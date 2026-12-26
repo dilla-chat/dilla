@@ -171,6 +171,12 @@ func TestANoSettleSendReturnsBusyAtOnce(t *testing.T) {
 	}
 }
 
+func isHeld(in SendInput) bool {
+	sendsHeld.mu.Lock()
+	defer sendsHeld.mu.Unlock()
+	return sendsHeld.held[[2]id.ID{in.OperationID, in.AttemptID}] > 0
+}
+
 // A post without an outcome is settled for the next one only when nobody makes it any more: to settle it closes it at
 // the server, which would then refuse the upload that is under way, or that the server only put off.
 func TestASendSettlesAPostWithoutAnOutcomeOnlyWhenNobodyMakesIt(t *testing.T) {
@@ -183,22 +189,24 @@ func TestASendSettlesAPostWithoutAnOutcomeOnlyWhenNobodyMakesIt(t *testing.T) {
 	c.native = refusingNative{sendNativeFake: n, refusals: 2, status: helperStatusBusy, calls: &calls}
 	ps := postingSession{sendSessionFake: s, accepted: sendReceipt(in.OperationID, in.AttemptID, in.GroupID, in.ExpectedGeneration, 9, protocol.ReceiptAccepted)}
 
-	release := sendsHeld.hold(left.Operation, left.Attempt)
-	if _, err := c.WithoutSettleWait().send(t.Context(), ps, in); !errors.Is(err, ErrGroupBusy) || s.resolves != 0 {
+	release, _ := sendsHeld.hold(left.Operation, left.Attempt)
+	c.settlePoll, c.settleWait = time.Millisecond, time.Microsecond
+	var status *helper.StatusError
+	if _, err := c.send(t.Context(), ps, in); !errors.As(err, &status) || s.resolves != 0 {
 		t.Fatalf("beside a send under way: resolves=%d, %v", s.resolves, err)
 	}
 	release()
-	got, err := c.WithoutSettleWait().send(t.Context(), ps, in)
+	got, err := c.send(t.Context(), ps, in)
 	if err != nil || got.Outcome != protocol.ReceiptAccepted || s.resolves != 1 || s.resolutions[0].AttemptID != left.Attempt || n.confirmCalls != 2 || s.posts != 1 {
 		t.Fatalf("after it: outcome=%d resolves=%d confirms=%d posts=%d, %v", got.Outcome, s.resolves, n.confirmCalls, s.posts, err)
 	}
-	if sendsHeld.has(in.OperationID, in.AttemptID) {
+	if isHeld(in) {
 		t.Fatal("a finished send is still held")
 	}
 
 	in.OperationID, in.AttemptID = sendID(50), sendID(51)
 	s.postErr = client.ErrNoGateway
-	if _, err := c.send(t.Context(), ps, in); !client.IsDeferred(err) || !sendsHeld.has(in.OperationID, in.AttemptID) {
+	if _, err := c.send(t.Context(), ps, in); !client.IsDeferred(err) || !isHeld(in) {
 		t.Fatalf("a send that was put off is not held: %v", err)
 	}
 }
@@ -206,7 +214,7 @@ func TestASendSettlesAPostWithoutAnOutcomeOnlyWhenNobodyMakesIt(t *testing.T) {
 // A server that refuses to settle a post is not asked again each second, and the log says why it refused.
 func TestARefusedSettleBacksOffAndSaysWhy(t *testing.T) {
 	c, n, s, in := sendFixture()
-	left := native.WaitingSend{Group: in.GroupID, Operation: sendID(60), Attempt: sendID(61), Generation: 12, Epoch: 9, CiphertextSHA256: sha256.Sum256([]byte("ciphertext"))}
+	left := native.WaitingSend{Group: in.GroupID, Operation: id.New(), Attempt: id.New(), Generation: 12, Epoch: 9, CiphertextSHA256: sha256.Sum256([]byte("ciphertext"))}
 	n.waiting = []native.WaitingSend{left}
 	s.resolveErr = &client.APIError{Status: 403, Code: "E_FORBIDDEN", Outcome: client.OutcomeDefinitive}
 	var calls []id.ID
@@ -272,7 +280,7 @@ func TestTheTickSettlesPostsLeftWithoutAnOutcomeEveryTenMinutes(t *testing.T) {
 	}
 	held, first, second := left(70, in.GroupID), left(72, sendID(90)), left(74, sendID(91))
 	n.waiting = []native.WaitingSend{held, first}
-	release := sendsHeld.hold(held.Operation, held.Attempt)
+	release, _ := sendsHeld.hold(held.Operation, held.Attempt)
 	defer release()
 	start := time.Unix(1_800_000_000, 0)
 	tick := func(after time.Duration) int {
@@ -330,8 +338,8 @@ func TestATickAsksAboutOnePostAndDoesNotWaitLong(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c, n, s, _ := sendFixture()
 		c.binding.Installation = id.New()
-		for at := byte(100); at < 106; at += 2 {
-			n.waiting = append(n.waiting, native.WaitingSend{Group: sendID(at), Operation: sendID(at), Attempt: sendID(at + 1), Generation: 12, Epoch: 9, CiphertextSHA256: sha256.Sum256([]byte("ciphertext"))})
+		for at := byte(100); at < 103; at++ {
+			n.waiting = append(n.waiting, native.WaitingSend{Group: sendID(at), Operation: id.New(), Attempt: id.New(), Generation: 12, Epoch: 9, CiphertextSHA256: sha256.Sum256([]byte("ciphertext"))})
 		}
 		var logs bytes.Buffer
 		previous := slog.Default()

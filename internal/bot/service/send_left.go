@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"sync"
 	"time"
 
@@ -28,13 +29,16 @@ const settleLeftEvery = 10 * time.Minute
 // loop, and settleSendMost when a send waits for it.
 const settleTickMost, settleSendMost = 5 * time.Second, 30 * time.Second
 
-// heldSends are the sends that somebody makes or is about to make again, counted by operation and attempt, and what
-// settleLeft remembers of the others.
+// heldSends are the sends that somebody makes or is about to make again, counted by operation and attempt, those that
+// are being settled, and what settleLeft remembers of the others. A send is never held and claimed at the same time. Its
+// lock is not held across a call to the helper or the server.
 type heldSends struct {
-	mu      sync.Mutex
-	held    map[[2]id.ID]int
+	mu   sync.Mutex
+	held map[[2]id.ID]int
+	// claimed are the sends that are being settled. The channel is closed when the settling ends.
+	claimed map[[2]id.ID]chan struct{}
 	refused map[[2]id.ID]settleRetry
-	rounds  map[id.ID]settleRound
+	rounds  map[id.ID]*settleRound
 }
 
 type settleRetry struct {
@@ -44,19 +48,25 @@ type settleRetry struct {
 }
 
 // settleRound is one installation's next round of SettleLeftDue, or the one under way: when it is or was due, and which
-// posts it has asked about.
+// posts it has asked about. wanted are the posts that a send ran into which could not wait: the next tick asks about
+// them, also between two rounds.
 type settleRound struct {
-	due   time.Time
-	asked map[[2]id.ID]bool
+	due           time.Time
+	asked, wanted map[[2]id.ID]bool
 }
 
 // sendsHeld is the process's: every feature has a coordinator of its own, and one group.
-var sendsHeld = heldSends{held: map[[2]id.ID]int{}, refused: map[[2]id.ID]settleRetry{}, rounds: map[id.ID]settleRound{}}
+var sendsHeld = heldSends{held: map[[2]id.ID]int{}, claimed: map[[2]id.ID]chan struct{}{}, refused: map[[2]id.ID]settleRetry{}, rounds: map[id.ID]*settleRound{}}
 
-func (h *heldSends) hold(operation, attempt id.ID) (release func()) {
+// hold keeps a send from being settled until release. While it is being settled it is not held: then hold answers the
+// channel that is closed when the settling ends.
+func (h *heldSends) hold(operation, attempt id.ID) (release func(), claimed <-chan struct{}) {
 	key := [2]id.ID{operation, attempt}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if settling, ok := h.claimed[key]; ok {
+		return nil, settling
+	}
 	h.held[key]++
 	return func() {
 		h.mu.Lock()
@@ -64,18 +74,30 @@ func (h *heldSends) hold(operation, attempt id.ID) (release func()) {
 		if h.held[key]--; h.held[key] <= 0 {
 			delete(h.held, key)
 		}
+	}, nil
+}
+
+// claim takes a send to settle it, if nobody makes or settles it and its turn has come, which is asked under the same
+// lock. Whoever makes the send again waits for release.
+func (h *heldSends) claim(operation, attempt id.ID, turn func() bool) (release func(), ok bool) {
+	key := [2]id.ID{operation, attempt}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.held[key] > 0 || h.claimed[key] != nil || !turn() {
+		return nil, false
 	}
+	ended := make(chan struct{})
+	h.claimed[key] = ended
+	return func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		delete(h.claimed, key)
+		close(ended)
+	}, true
 }
 
-func (h *heldSends) has(operation, attempt id.ID) bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.held[[2]id.ID{operation, attempt}] > 0
-}
-
+// mayAsk answers whether the wait after the last refusal is over. The caller holds the lock.
 func (h *heldSends) mayAsk(operation, attempt id.ID, now time.Time) bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
 	return !now.Before(h.refused[[2]id.ID{operation, attempt}].at)
 }
 
@@ -100,60 +122,86 @@ func (h *heldSends) settled(operation, attempt id.ID) {
 	delete(h.refused, [2]id.ID{operation, attempt})
 }
 
-// roundDue answers whether an installation's round is due or under way. The first is due settleLeftEvery after the first
-// question.
-func (h *heldSends) roundDue(installation id.ID, now time.Time) bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	round, known := h.rounds[installation]
-	if !known {
-		h.rounds[installation] = settleRound{due: now.Add(settleLeftEvery), asked: map[[2]id.ID]bool{}}
+// round is an installation's round. The first is due settleLeftEvery after the first question. The caller holds the lock.
+func (h *heldSends) round(installation id.ID, now time.Time) *settleRound {
+	r := h.rounds[installation]
+	if r == nil {
+		r = &settleRound{due: now.Add(settleLeftEvery), asked: map[[2]id.ID]bool{}, wanted: map[[2]id.ID]bool{}}
+		h.rounds[installation] = r
 	}
-	return known && !now.Before(round.due)
+	return r
 }
 
-// firstInRound answers whether the round has not asked about a post yet, and counts it as asked.
-func (h *heldSends) firstInRound(installation, operation, attempt id.ID) bool {
+// want has the next tick ask about a post, unless somebody makes or settles it, or the server refused it lately.
+func (h *heldSends) want(installation, operation, attempt id.ID, now time.Time) {
 	key := [2]id.ID{operation, attempt}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	asked := h.rounds[installation].asked
-	first := !asked[key]
-	asked[key] = true
-	return first
+	if h.held[key] == 0 && h.claimed[key] == nil && h.mayAsk(operation, attempt, now) {
+		h.round(installation, now).wanted[key] = true
+	}
 }
 
-func (h *heldSends) endRound(installation id.ID, now time.Time) {
+// beginTick answers whether an installation's round is due or under way, and which posts are wanted.
+func (h *heldSends) beginTick(installation id.ID, now time.Time) (due bool, wanted map[[2]id.ID]bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.rounds[installation] = settleRound{due: now.Add(settleLeftEvery), asked: map[[2]id.ID]bool{}}
+	r := h.round(installation, now)
+	return !now.Before(r.due), maps.Clone(r.wanted)
+}
+
+// turn answers whether a tick is to ask about a post: it is wanted, or the round that is due has not asked about it. It
+// counts the post as asked. The caller holds the lock.
+func (r *settleRound) turn(key [2]id.ID, due bool) bool {
+	turn := r.wanted[key] || due && !r.asked[key]
+	delete(r.wanted, key)
+	if due {
+		r.asked[key] = true
+	}
+	return turn
+}
+
+// endTick is for a tick that found nothing to ask: the round is over, and the posts that were wanted wait no more.
+func (h *heldSends) endTick(installation id.ID, now time.Time, due bool, wanted map[[2]id.ID]bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	r := h.round(installation, now)
+	maps.DeleteFunc(r.wanted, func(key [2]id.ID, _ bool) bool { return wanted[key] })
+	if due {
+		r.due, r.asked = now.Add(settleLeftEvery), map[[2]id.ID]bool{}
+	}
 }
 
 // SettleLeftDue settles the posts of every group that were left without an outcome, for a maintenance tick: most calls do
 // nothing. The first round comes ten minutes after the start, when each feature has taken up its own posts again, and
-// the next ten minutes after the end of the one before. A call asks about one post at most and does not wait long, since
-// the tick holds up the Bot's main loop. An error is the helper's or the context's; a post that cannot be settled is in
-// the log.
+// the next ten minutes after the end of the one before. A post that keeps a send busy which must not wait (wantLeft) has
+// its turn at the next call. A call asks about one post at most and does not wait long, since the tick holds up the
+// Bot's main loop. An error is the helper's or the context's; a post that cannot be settled is in the log.
 func (s *SendCoordinator) SettleLeftDue(ctx context.Context, session SendSession, now time.Time) error {
 	installation := s.binding.Installation
-	if !sendsHeld.roundDue(installation, now) {
+	due, wanted := sendsHeld.beginTick(installation, now)
+	if !due && len(wanted) == 0 {
 		return nil
 	}
 	waiting, err := s.native.WaitingSends(ctx, nil)
 	for _, w := range waiting {
-		if !sendsHeld.has(w.Operation, w.Attempt) && sendsHeld.firstInRound(installation, w.Operation, w.Attempt) {
-			_, err = s.settleOne(ctx, session, w, settleTickMost)
+		release, ok := sendsHeld.claim(w.Operation, w.Attempt, func() bool {
+			return sendsHeld.round(installation, now).turn([2]id.ID{w.Operation, w.Attempt}, due)
+		})
+		if ok {
+			_, err = s.settleClaimed(ctx, session, w, settleTickMost, release)
 			return err
 		}
 	}
-	sendsHeld.endRound(installation, now)
+	sendsHeld.endTick(installation, now, due, wanted)
 	return err
 }
 
 // settleLeft settles the group's post that was sealed and left without an outcome: its caller ran out of time before the
 // server answered and makes it no more (a webhook delivery), or the Bot stopped then. The helper refuses the group's
 // next post until it is settled. A post that somebody is still making is left alone. While the server refuses, it is
-// asked more and more seldom. It answers whether it settled one.
+// asked more and more seldom. It answers whether it settled one. It waits for the server, up to settleSendMost: a send
+// that must not wait calls wantLeft.
 func (s *SendCoordinator) settleLeft(ctx context.Context, session sendSession, group id.ID) bool {
 	waiting, err := s.native.WaitingSends(ctx, &group)
 	if err != nil {
@@ -161,16 +209,35 @@ func (s *SendCoordinator) settleLeft(ctx context.Context, session sendSession, g
 	}
 	settled := false
 	for _, w := range waiting {
-		if sendsHeld.has(w.Operation, w.Attempt) || !sendsHeld.mayAsk(w.Operation, w.Attempt, time.Now()) {
+		release, ok := sendsHeld.claim(w.Operation, w.Attempt, func() bool { return sendsHeld.mayAsk(w.Operation, w.Attempt, time.Now()) })
+		if !ok {
 			continue
 		}
-		one, err := s.settleOne(ctx, session, w, settleSendMost)
+		one, err := s.settleClaimed(ctx, session, w, settleSendMost, release)
 		if err != nil {
 			return settled
 		}
 		settled = settled || one
 	}
 	return settled
+}
+
+// wantLeft is settleLeft for a send that must not wait: it asks the helper alone which post keeps the group busy, and
+// the next maintenance tick asks the server about it.
+func (s *SendCoordinator) wantLeft(ctx context.Context, group id.ID) {
+	waiting, err := s.native.WaitingSends(ctx, &group)
+	if err != nil {
+		return
+	}
+	for _, w := range waiting {
+		sendsHeld.want(s.binding.Installation, w.Operation, w.Attempt, time.Now())
+	}
+}
+
+// settleClaimed is settleOne for a claimed post. The claim ends with it, whatever happens.
+func (s *SendCoordinator) settleClaimed(ctx context.Context, session sendSession, w native.WaitingSend, most time.Duration, release func()) (settled bool, err error) {
+	defer release()
+	return s.settleOne(ctx, session, w, most)
 }
 
 // settleOne asks the server about one post. It says for good whether it has the post; one that it does not have it never

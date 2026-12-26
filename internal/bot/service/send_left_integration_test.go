@@ -29,6 +29,8 @@ type postOffice struct {
 	delivered map[[32]byte]int
 	// lose makes the next upload time out: before the server has it, or after.
 	lose string
+	// questions counts the resolves.
+	questions int
 }
 
 func (o *postOffice) receipt(op id.ID, attempt id.ID, predecessor *id.ID, group id.ID, generation, epoch, class uint64, hash [32]byte, outcome protocol.SendOutcome) protocol.SendReceipt {
@@ -71,6 +73,7 @@ func (o *postOffice) BotMessageReceipt(ctx context.Context, _, _, attempt, _ id.
 }
 
 func (o *postOffice) ResolveBotMessage(ctx context.Context, _, op id.ID, r client.BotMessageResolution) (protocol.SendReceipt, error) {
+	o.questions++
 	if ctx.Err() != nil {
 		return protocol.SendReceipt{}, ctx.Err()
 	}
@@ -78,8 +81,9 @@ func (o *postOffice) ResolveBotMessage(ctx context.Context, _, op id.ID, r clien
 }
 
 // A post whose caller ran out of time before the server's answer, and is not made again (a webhook delivery), waits in
-// the helper. The next post to the channel asks the server about it first, also after a restart, so it is neither
-// blocked by it nor sends it again. Without a next post the maintenance tick asks, ten minutes after the start.
+// the helper. The next post to the channel asks the server about it first, so it is neither blocked by it nor sends it
+// again. One that must not wait (a welcome) is refused at once, and the next maintenance tick asks. Without a next post
+// the tick asks ten minutes after the start.
 func TestCompiledHelperAPostLeftWithoutAnOutcomeDoesNotBlockItsChannel(t *testing.T) {
 	binary := os.Getenv("DILLA_BOT_HELPER_BIN")
 	if binary == "" || os.Getenv("DILLA_BOT_HELPER_INTEGRATION") != "1" {
@@ -90,12 +94,9 @@ func TestCompiledHelperAPostLeftWithoutAnOutcomeDoesNotBlockItsChannel(t *testin
 		t.Fatal(err)
 	}
 	for _, lose := range []string{"before", "after"} {
-		for _, restart := range []bool{false, true} {
-			name := "lost " + lose + " the server had it"
-			if restart {
-				name += ", then a restart"
-			}
-			t.Run(name, func(t *testing.T) {
+		for _, then := range []string{"a post that waits", "a post that must not wait", "a restart"} {
+			restart, noWait := then == "a restart", then == "a post that must not wait"
+			t.Run("lost "+lose+" the server had it, then "+then, func(t *testing.T) {
 				ctx := t.Context()
 				binding := sendBinding()
 				options := helper.Options{Executable: binary, StateDir: filepath.Join(t.TempDir(), "state")}
@@ -132,7 +133,10 @@ func TestCompiledHelperAPostLeftWithoutAnOutcomeDoesNotBlockItsChannel(t *testin
 					if err != nil {
 						t.Fatal(err)
 					}
-					return coordinator.WithoutSettleWait().send(ctx, server, SendInput{OperationID: sendID(at), AttemptID: sendID(at + 1), GroupID: group, RequestBody: body, OriginalNow: 100, ExpectedGeneration: 12})
+					if noWait {
+						coordinator = coordinator.WithoutSettleWait()
+					}
+					return coordinator.send(ctx, server, SendInput{OperationID: sendID(at), AttemptID: sendID(at + 1), GroupID: group, RequestBody: body, OriginalNow: 100, ExpectedGeneration: 12})
 				}
 				short, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 				_, err = post(short, 20)
@@ -158,6 +162,19 @@ func TestCompiledHelperAPostLeftWithoutAnOutcomeDoesNotBlockItsChannel(t *testin
 						if waiting, err := n.WaitingSends(ctx, nil); err != nil || len(waiting) != want {
 							t.Fatalf("tick %d: %d posts wait, want %d, %v", after, len(waiting), want, err)
 						}
+					}
+				}
+				if noWait {
+					asked := server.questions
+					if _, err = post(ctx, 30); !errors.Is(err, ErrGroupBusy) || server.questions != asked {
+						t.Fatalf("a post that must not wait: %d questions, %v", server.questions-asked, err)
+					}
+					tick, err := NewSendCoordinatorWithAdapters(n, authority)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err = tick.SettleLeftDue(ctx, server, time.Now()); err != nil || server.questions != asked+1 {
+						t.Fatalf("the next tick: %d questions, %v", server.questions-asked, err)
 					}
 				}
 				for at := byte(30); at < 50; at += 10 {
