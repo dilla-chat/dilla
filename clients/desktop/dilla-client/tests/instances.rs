@@ -10,17 +10,16 @@ use dilla_client::instances::{InstanceError, Instances, MAX_INSTANCES, delete_in
 use dilla_client::keychain::MemoryKeychain;
 use dilla_client::seams::{InstanceId, Keychain};
 use dilla_client::store::{StoreError, open_store, store_keychain_account};
+use dilla_client::testing::scratch::ScratchDir;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
-fn root() -> PathBuf {
-    let p = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+fn root() -> ScratchDir {
+    ScratchDir::at(Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
         "instances-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    let _ = std::fs::remove_dir_all(&p);
-    p
+    )))
 }
 
 fn url(s: &str) -> url::Url {
@@ -45,8 +44,8 @@ fn the_data_dir_override_picks_the_root_and_profiles_do_not_share_keys() {
     let os = Some(PathBuf::from("/home/u/.local/share"));
     let other = root();
     assert_eq!(
-        root_from(Some(other.clone().into_os_string()), os.clone()).unwrap(),
-        other
+        root_from(Some(other.to_path_buf().into_os_string()), os.clone()).unwrap(),
+        *other
     );
     assert_eq!(
         root_from(None, os.clone()).unwrap(),
@@ -263,7 +262,7 @@ fn concurrent_additions_are_all_kept() {
     Instances::load(&root).unwrap();
     let threads: Vec<_> = (0..8)
         .map(|n| {
-            let root = root.clone();
+            let root = root.to_path_buf();
             std::thread::spawn(move || {
                 let mut instances = Instances::load(&root).unwrap();
                 instances
@@ -286,7 +285,7 @@ fn concurrent_first_loads_agree_on_the_install_id() {
     let root = root();
     let threads: Vec<_> = (0..6)
         .map(|_| {
-            let root = root.clone();
+            let root = root.to_path_buf();
             std::thread::spawn(move || Instances::load(&root).unwrap().install_id().to_owned())
         })
         .collect();

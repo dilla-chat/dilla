@@ -18,6 +18,7 @@ use dilla_client::instances::Instances;
 use dilla_client::keychain::MemoryKeychain;
 use dilla_client::seams::{Keychain, KeychainError};
 use dilla_client::store::open_store;
+use dilla_client::testing::scratch::ScratchDir;
 use dilla_desktop::native::notifier;
 use dilla_desktop::screens::ring::effects;
 use dilla_desktop::{Launch, windows};
@@ -26,14 +27,12 @@ use zeroize::Zeroizing;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
-fn root() -> PathBuf {
-    let p = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+fn root() -> ScratchDir {
+    ScratchDir::at(Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
         "desktop-hidden-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    let _ = std::fs::remove_dir_all(&p);
-    p
+    )))
 }
 
 /// A keychain whose collection is locked: a plain read would show the unlock dialog (counted in `asked`), a quiet one
@@ -96,7 +95,7 @@ fn a_locked_key_skips_the_instance_without_a_prompt(cx: &mut TestAppContext) {
     // A signed-in device's store and key (the key in the keyring that is now locked).
     drop(open_store(&cfg, &kc.inner).unwrap());
     let accounts = kc.inner.accounts();
-    let launch = Launch::live(Some(root), kc.clone());
+    let launch = Launch::live(Some(root.to_path_buf()), kc.clone());
     cx.update(dilla_desktop::install);
     cx.executor().allow_parking();
 

@@ -1,6 +1,6 @@
 //! Task 6: instances, the encrypted store and the keychain that holds its key.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use dilla_client::instances::{Instances, MAX_INSTANCES};
@@ -9,19 +9,18 @@ use dilla_client::seams::{InstanceConfig, InstanceId, Keychain, KeychainError};
 use dilla_client::store::{
     DB_FILE, StoreError, keychain_account, open_store, store_keychain_account,
 };
+use dilla_client::testing::scratch::ScratchDir;
 use zeroize::Zeroizing;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
 /// A fresh root under the test target dir (not /tmp, which is small on the build hosts).
-fn root() -> PathBuf {
-    let p = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+fn root() -> ScratchDir {
+    ScratchDir::at(Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
         "store-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    let _ = std::fs::remove_dir_all(&p);
-    p
+    )))
 }
 
 /// The keychain account that holds instance `n`'s key now in `instances`' root (its generation record read as an
