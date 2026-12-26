@@ -1821,8 +1821,10 @@ slowmode or send permission to a historical result.
 The helper refuses a group's next post as busy while one before it has no outcome. A caller that ran out of time and
 makes the same post no more, as a webhook delivery does, or a Bot that stopped, leaves such a post. So when a post is
 refused as busy, the Bot asks the helper which post waits (operation 4, suboperation 8), and the server, with resolve,
-what became of it, and confirms that receipt. It uploads nothing, so the post is shown once or never. It leaves a post
-alone that it is still making, and for 30 seconds one that the server put off.
+what became of it, and confirms that receipt. A welcome or a release post does not wait for that: the Bot asks the server
+within its next rounds of upkeep, and makes the post again after it. The Bot uploads nothing for the post that waits, so
+that one is shown once or never. It leaves a post alone that it is still making, and for 30 seconds one that the server
+put off; a post it is asking about, it does not make again before the answer.
 
 In a channel where the Bot posts nothing more, no post is refused. So the Bot also asks about the waiting posts of every
 group, ten minutes after its start and then every ten minutes; not at the start, since its features take up their own
