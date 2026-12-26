@@ -681,7 +681,7 @@ func (r *restorer) inspect(ctx context.Context) error {
 	// At least the time, so that no two restores give the same number. Counting on from the archive alone would: on a fresh
 	// host every restore of one archive would be the same generation, and a client that saw the first could not tell that
 	// the second is another one.
-	r.plan.GenerationNew = max(r.plan.GenerationOld+1, archivedGen+1, uint64(max(r.now.Unix(), 0))) //nolint:gosec // G115: never negative
+	r.plan.GenerationNew = max(r.plan.GenerationOld+1, archivedGen+1, uint64(max(r.now.Unix(), 0)))
 	r.plan.HealDeadline = r.now.Add(ds.DefaultPolicy().HealWindow).Unix()
 	return nil
 }

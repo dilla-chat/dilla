@@ -467,7 +467,7 @@ func TestRestoreOntoAnEmptyDataDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Restore: %v", err)
 	}
-	if want := uint64(h.Clock.Now().Unix()); plan.GenerationOld != 1 || plan.GenerationNew != want { //nolint:gosec // G115: the test's clock
+	if want := uint64(h.Clock.Now().Unix()); plan.GenerationOld != 1 || plan.GenerationNew != want {
 		t.Fatalf("plan generations = %d -> %d, want 1 -> %d", plan.GenerationOld, plan.GenerationNew, want)
 	}
 	read, err := sqlite.OpenRead(fresh.DB.Path)
