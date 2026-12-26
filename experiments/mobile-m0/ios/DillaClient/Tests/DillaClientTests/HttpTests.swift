@@ -71,6 +71,12 @@ import Testing
     ("https://chat.example/\n", "E_ADDRESS", "E_ADDRESS"), ("https://chat.example/\u{0}", "E_ADDRESS", "E_ADDRESS"),
     ("https://chat.example/\u{2003}a", "E_ADDRESS", "E_ADDRESS"), ("https://chat.example/\u{feff}", "E_ADDRESS", "E_ADDRESS"),
     ("https://chat.example/\u{85}", "E_ADDRESS", "E_ADDRESS"),
+    // A name outside ASCII, which every platform turns into another one: no host until the shared core does it.
+    ("https://stra\u{df}e.example", "E_ADDRESS", "E_ADDRESS"), ("https://\u{3b1}\u{3c2}.example", "E_ADDRESS", "E_ADDRESS"),
+    ("https://chat\u{200d}.example", "E_ADDRESS", "E_ADDRESS"), ("https://chat\u{ad}.example", "E_ADDRESS", "E_ADDRESS"),
+    ("https://\u{ff43}hat.example", "E_ADDRESS", "E_ADDRESS"), ("https://stra%C3%9Fe.example", "E_ADDRESS", "E_ADDRESS"),
+    ("https://chat\u{3002}example", "E_ADDRESS", "E_ADDRESS"), ("https://ch%61t.example", "E_ADDRESS", "E_ADDRESS"),
+    ("https://xn--strae-oqa.example", "https://xn--strae-oqa.example", "https://xn--strae-oqa.example"),
     // No host, or one that ends in a dot.
     ("https://", "E_ADDRESS", "E_ADDRESS"), ("https:///a", "E_ADDRESS", "E_ADDRESS"), ("chat.example", "E_ADDRESS", "E_ADDRESS"),
     ("https://chat.example./", "E_ADDRESS", "E_ADDRESS"), ("", "E_ADDRESS", "E_ADDRESS"),
@@ -92,6 +98,11 @@ import Testing
       _ = try? await http.call("GET", "/v1/instance")
       #expect(asked.withLock { $0 } == (expected.hasPrefix("E_") ? 0 : 1))
     }
+  }
+
+  @Test func aRequestLastsAsLongAsOnTheDesktop() {
+    #expect(Http.limits("/v1/instance").seconds == 30 && Http.limits("/v1/users/00/device-list").seconds == 30)
+    #expect(Http.limits("/v1/backups/1/0").seconds == 120)
   }
 
   /// An instance may live under a path, beside others' at the same origin. Neither a password nor a token may reach the root.

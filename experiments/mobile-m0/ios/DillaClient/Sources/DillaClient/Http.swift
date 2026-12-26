@@ -15,8 +15,8 @@ struct Http: Sendable {
     var answer = 5 << 20
     /// Of every status but a 2xx: a code, a text and a few numbers.
     var refusal = 16 << 10
-    /// The whole request. A server that sends one byte now and then is never idle.
-    var seconds: Double = 60
+    /// The whole request, as long as the desktop waits (dilla-client/src/http/mod.rs). A server that sends one byte now and then is never idle.
+    var seconds: Double = 30
   }
 
   let server: URL
@@ -46,9 +46,9 @@ struct Http: Sendable {
     return (status, answer)
   }
 
-  private static func limits(_ path: String) -> Limits {
+  static func limits(_ path: String) -> Limits {
     // A sealed backup may take its time on a slow line.
-    if path.hasPrefix("/v1/backups/") { return Limits(seconds: 300) }
+    if path.hasPrefix("/v1/backups/") { return Limits(seconds: 120) }
     return Limits(answer: path.contains("/device-list") ? 1 << 20 : 64 << 10)
   }
 

@@ -83,7 +83,12 @@ actor Gateway {
       try await socket.send(Frame(Frame.Op.identify, [.text(token), .uint(wire), .uint(1), .uint(1), .uint(0)]).encoded)
       do {
         let ready = try await next(socket)
-        guard ready.op == Frame.Op.ready else { throw DillaError(ready.op == Frame.Op.error ? .version : .sessionRefused) }
+        if ready.op == Frame.Op.error {
+          // It may close at once behind this, and then only the closing arrives.
+          let error = try Http.refusal(0, Cbor.array([ready[1], .null, .null]).encoded)
+          throw error.code == "E_UNAUTHENTICATED" ? DillaError(.sessionRefused) : error
+        }
+        guard ready.op == Frame.Op.ready else { throw DillaError(.sessionRefused) }
         let gateway = Gateway(
           socket, backoff: (min(backoff.0, 60_000), min(backoff.1, 60_000)), bound: Int(min(bound, UInt64(mostNamed))),
           beat: .milliseconds(max(1_000, min(beat / 2, 15_000))), newest: ready.n)
@@ -118,7 +123,7 @@ actor Gateway {
         end(error as? DillaError ?? DillaError(.network))
       }
     }
-    Task {
+    _ = Task {
       while true {
         try await Task.sleep(for: beat)
         guard ended == nil else { return }

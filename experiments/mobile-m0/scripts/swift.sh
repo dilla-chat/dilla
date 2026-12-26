@@ -3,6 +3,7 @@
 # Xcode's own, for macOS. The package for the iPhone is build-ios.sh's.
 # Usage: swift.sh <swift arguments>      swift.sh build -c release · swift.sh test --filter CborTests
 # `swift.sh test` starts three test hosts with an account each first (swift-world.mjs), and stops them at the end.
+# `swift.sh client <name> <arguments>` runs the m0-client of a release build in a container of that name (check-b.mjs).
 # M0_BINDING names the binding's package for Package.swift. What Swift writes goes to $M0_OUT/swift.
 # Source env.sh first, and build the library: m0cargo build -p m0-core-ffi -p uniffi-bindgen --release.
 # Exit: swift's, or 2 when something is missing.
@@ -15,6 +16,12 @@ lib=$CARGO_TARGET_DIR/release gen=$M0_OUT/gen/swift/m0_core_ffi out=$M0_OUT/swif
 # On a Mac build-ios.sh writes that folder, for a library with `selftest`.
 if [ "$(uname)" = Darwin ]; then gen=$out/gen so=libm0_core_ffi.dylib; fi
 [ -f "$lib/$so" ] || { echo "swift.sh: no $so: m0cargo build -p m0-core-ffi --release" >&2; exit 2; }
+
+if [ "$1" = client ]; then
+  name=${2:?a name for the container}; shift 2
+  exec podman run --rm --init --interactive --name "$name" --network host --security-opt label=disable \
+    -v "$M0_OUT:$M0_OUT" "$image" "$out/build/release/m0-client" "$@"
+fi
 
 if [ "$1" = test ] && [ -z "${M0_SECRETS:-}" ]; then
   exec node "$M0/scripts/swift-world.mjs" "$0" "$@"

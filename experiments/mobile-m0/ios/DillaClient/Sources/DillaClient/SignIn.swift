@@ -73,7 +73,8 @@ struct SignIn: Sendable {
   /// Whether the key has the form of one. It is asked first: a mistyped key should cost no code and no device. Only the
   /// form is known here, and the core asks for it again.
   static func looksLikeAKey(_ typed: String) -> Bool {
-    let key = typed.uppercased().filter { !$0.isWhitespace && !"-\u{2013}\u{2014}".contains($0) }
+    // The separators the core drops (`recovery_key_normalise`), and no others.
+    let key = String(String.UnicodeScalarView(typed.uppercased().unicodeScalars.filter { !" \t\r\n-\u{2013}\u{2014}".unicodeScalars.contains($0) }))
     // Crockford's 32 characters, and the three people write for 1 and 0. Of the last one only the first bit counts.
     return key.count == 52 && key.allSatisfy { "0123456789ABCDEFGHJKMNPQRSTVWXYZILO".contains($0) } && "0OG".contains(key.last!)
   }
@@ -199,7 +200,7 @@ struct SignIn: Sendable {
     guard theirs > own else { throw Lost.race }
     let trust = Trust(core: core, http: http)
     do {
-      guard try await trust.adoptOwnList(user, token) else { throw Lost.evicted }
+      guard try await trust.adoptOwnList(user) else { throw Lost.evicted }
     } catch let error as DillaError where error.origin == .core || error == .decode {
       throw Lost.race  // Their list stands on another one than this phone's.
     }
@@ -246,8 +247,11 @@ struct SignIn: Sendable {
     let answer = try await http.call("POST", "/v1/devices/\(device.hex)/sessions", body)
     let parts = try Cbor(decoding: answer.body).array(7)
     guard let scope = Session.Scope(rawValue: try parts[1].uint()), try parts[3].bytes(16) == device else { throw DillaError.decode }
+    let token = try parts[0].text()
+    // It goes into a header, and one with a line's end in it would write more than one.
+    guard !token.isEmpty, token.utf8.count <= 4096, token.utf8.allSatisfy({ (0x21...0x7e).contains($0) }) else { throw DillaError.decode }
     return try Session(
-      token: parts[0].text(), scope: scope, user: parts[2].bytes(16), expires: parts[4].uint(), idleExpires: parts[5].uint())
+      token: token, scope: scope, user: parts[2].bytes(16), expires: parts[4].uint(), idleExpires: parts[5].uint())
   }
 
   /// The server's id, and the key it signs membership changes with.

@@ -12,8 +12,8 @@ import Testing
 
   private func frame(_ bytes: Int) -> Data { Frame(Frame.Op.message, [.bytes(Data(repeating: 7, count: bytes)), .text("end")]).encoded }
 
-  /// Foundation on Linux cuts a message into pieces of 4 KiB.
-  @Test(arguments: [1, 4_000, 4_096, 8_192, 197_120, 5 << 20]) func aFrameArrivesWhole(bytes: Int) async throws {
+  /// Up to the largest body an answer may have. Foundation on Linux cuts a message into pieces of 4 KiB.
+  @Test(arguments: [1, 4_000, 4_096, 8_192, 197_120, 16 << 20]) func aFrameArrivesWhole(bytes: Int) async throws {
     let (frame, small) = (frame(bytes), frame(1))
     let socket = try socket {
       $0.frame(frame)
@@ -82,6 +82,50 @@ import Testing
       $0.close(4004)
     }
     await #expect(throws: DillaError(code: "E_SESSION_REFUSED")) { try await Gateway.open(socket, token: "a token") }
+  }
+
+  /// It says so in a frame first, which may arrive or not.
+  @Test(arguments: [("E_UNAUTHENTICATED", DillaError(.sessionRefused)), ("E_TEST", DillaError(.instance, "E_TEST"))])
+  func anErrorAfterTheTokenIsTheServersAnswer(code: String, expected: DillaError) async throws {
+    let socket = try socket {
+      $0.frame(hello(bound: 20_000))
+      $0.frame(Frame(Frame.Op.error, [.uint(0), .text(code), .text("detail")]).encoded)
+    }
+    await #expect(throws: expected) { try await Gateway.open(socket, token: "a token") }
+  }
+
+  /// Many small pieces cost far more than their bytes: one of a byte, or of none, counts as 64.
+  @Test(arguments: [0, 1]) func aFrameOfCrumbsIsCutOff(bytes: Int) throws {
+    var end = CborEnd()
+    try end.pass(Data([0x5b, 0, 0, 0, 0, 1, 0, 0, 0]))  // 16 MiB of bytes are to come
+    for _ in 1..<Gateway.largest / 64 { try end.pass(Data(count: bytes)) }
+    #expect(throws: DillaError(code: "E_TOO_LARGE")) { try end.pass(Data(count: bytes)) }
+  }
+
+  /// Foundation answers pings by itself and shows none, so nobody here can count them. They do not stand for an answer, so the
+  /// connection ends as if nothing had come. What they cost is in results/b.md.
+  @Test(arguments: [0x89, 0x8a], [0.0005, 0]) func aFloodOfPingsIsLetGo(kind: Int, pause: Double) async throws {
+    let socket = try socket { peer in
+      let many = Data((0..<10_000).flatMap { _ in [UInt8(kind), 0] })
+      let end = ContinuousClock.now + .seconds(4)
+      while ContinuousClock.now < end, peer.raw(many) {
+        if pause > 0 { Thread.sleep(forTimeInterval: pause) }
+      }
+    }
+    let start = ContinuousClock.now
+    await #expect(throws: DillaError.self) { try await Gateway.open(socket, token: "a token", within: .seconds(3)) }
+    #expect(ContinuousClock.now - start < .seconds(5))
+  }
+
+  /// Whoever is offline must not look connected to the others.
+  @Test func aShutSocketSaysGoodbye() async throws {
+    let server = try SocketServer { $0.frame(Data([0x07])) }
+    let socket = try LiveSocket(#require(URL(string: server.address)))
+    _ = try await socket.receive()
+    let waiting = Task { try await socket.receive() }
+    await socket.shut()
+    await #expect(throws: DillaError.self) { try await waiting.value }
+    try await eventually(within: .seconds(5)) { server.isLeft ? true : nil }
   }
 
   @Test func aServerThatSaysNothingIsLetGo() async throws {

@@ -27,6 +27,12 @@ public struct DillaError: Error, Equatable, CustomStringConvertible {
   /// An error of the client's side, as from the app's own `GatewaySocket` or `KeyStore`.
   public init(code: String) { self.init(.client, code) }
 
+  /// The phone can never finish or go on: `startOver` and a new sign-in are what is left, and a screen should offer them. Never
+  /// true for the server's own word, nor for a lost key (`E_STORE_KEY_LOST`), since a Keychain may be locked for a moment.
+  public var onlyStartingOverHelps: Bool {
+    [Own.listRace, .signInEvicted, .revoked].contains { self == DillaError($0) }
+  }
+
   public var description: String { code }
   /// The rest only says what to do about it.
   public static func == (a: Self, b: Self) -> Bool { a.origin == b.origin && a.code == b.code }
@@ -47,6 +53,8 @@ public struct DillaError: Error, Equatable, CustomStringConvertible {
     case notSignedIn = "E_NOT_SIGNED_IN"
     case notConnected = "E_NOT_CONNECTED"
     case otherAccount = "E_OTHER_ACCOUNT"
+    /// The server lets this phone into a channel's group and out again.
+    case outOfGroup = "E_OUT_OF_GROUP"
     /// A change was asked for, and the connection ended before the answer.
     case outcomeUnknown = "E_OUTCOME_UNKNOWN"
     case passkeyRequired = "E_PASSKEY_REQUIRED"

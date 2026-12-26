@@ -9,7 +9,10 @@ final class SocketServer: @unchecked Sendable {
   private let lock = NSLock()
   private var connected = false
   private var request = ""
+  private var left = false
   var asked: Bool { lock.withLock { connected } }
+  /// The client said goodbye, or is gone.
+  var isLeft: Bool { lock.withLock { left } }
   var head: String { lock.withLock { request } }
 
   /// The other side of the connection.
@@ -95,7 +98,11 @@ final class SocketServer: @unchecked Sendable {
       let upgrade = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: \(accept)\r\nSec-WebSocket-Protocol: dilla.v1\r\n\r\n"
       peer.raw(Data((answer ?? upgrade).utf8))
       if answer == nil { body(peer) }
-      while read(peer.fd, &buffer, buffer.count) > 0 {}
+      while true {
+        let count = read(peer.fd, &buffer, buffer.count)
+        if count <= 0 || buffer[0] == 0x88 { lock.withLock { left = true } }
+        if count <= 0 { break }
+      }
       Foundation.close(peer.fd)
       Foundation.close(fd)
     }

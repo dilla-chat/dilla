@@ -78,6 +78,13 @@ import m0_core_ffi
     #expect(phone.wire.seen.withLock { $0 }.isEmpty)
   }
 
+  @Test func aRecoveryKeyMayBeGroupedAsTheCoreAllows() {
+    let key = String(repeating: "A", count: 51) + "0"
+    for separator in [" ", "\t", "\r\n", "-", "\u{2013}", "\u{2014}"] { #expect(SignIn.looksLikeAKey(key.prefix(4) + separator + key.dropFirst(4))) }
+    // The core keeps these, and would refuse the key after the code was spent.
+    for other in ["\u{a0}", "\u{2003}", "\u{2012}", "_"] { #expect(!SignIn.looksLikeAKey(key.prefix(4) + other + key.dropFirst(4))) }
+  }
+
   @Test func aRecoveryKeyOfAnotherAccountLeavesNothingBehind() async throws {
     let phone = try Phone()
     let other = String(repeating: "A", count: 51) + "0"
@@ -201,11 +208,14 @@ import m0_core_ffi
     #expect(phone.keys.isEmpty)
     #expect(!FileManager.default.fileExists(atPath: phone.store))
   }
+}
 
+/// What was cut short, refused or lost on the way, and the store. Another account, because one has room for few devices.
+@Suite(.serialized) struct UnfinishedSignInTests {
   /// Whatever the instance answers, in whatever words, a stored identity stays: it may be on the instance's list already.
   @Test(arguments: [putList, "PUT /v1/backups/"])
   func noAnswerOfTheInstanceErasesTheStore(cutShortAt: String) async throws {
-    let phone = try Phone()
+    let phone = try Phone(.unfinished)
     phone.wire.faults.withLock { $0 = [(cutShortAt, .answerLost)] }
     await #expect(throws: DillaError(code: "E_NETWORK")) { try await phone.signIn() }
     let before = try await phone.core { try $0.identity() }
@@ -215,7 +225,7 @@ import m0_core_ffi
       for status in [400, 401, 403, 409, 500] {
         phone.wire.hostile.withLock { $0 = (status, code) }
         let error = await #expect(throws: DillaError.self) { try await phone.client.resumeSignIn() }
-        #expect(error?.origin == .instance)
+        #expect(error?.origin == .instance && error?.onlyStartingOverHelps == false)
         #expect(error != DillaError(code: code) && error != DillaError(.core, code))
         #expect(try await unchanged())
       }
@@ -224,11 +234,12 @@ import m0_core_ffi
 
     if cutShortAt == putList {
       let refused = [putList, "/sessions", "/sessions"].map { ($0, Wire.Fault.refused(401)) }
-      let another = Cbor.array([.uint(9), .bytes(Data()), .bytes(Data()), .bytes(Data())]).encoded
-      let raced = [(putList, Wire.Fault.refused(409)), ("GET /v1/users/", .answered(200, another))]
+      let older = Cbor.array([.uint(1), .bytes(Data()), .bytes(Data()), .bytes(Data())]).encoded
+      let raced = [(putList, Wire.Fault.refused(409)), ("GET /v1/users/", .answered(200, older))]
       for (faults, code) in [(refused, "E_SIGNIN_EVICTED"), (raced, "E_LIST_RACE")] {
         phone.wire.faults.withLock { $0 = faults }
-        await #expect(throws: DillaError(code: code)) { try await phone.client.resumeSignIn() }
+        let error = await #expect(throws: DillaError(code: code)) { try await phone.client.resumeSignIn() }
+        #expect(error?.onlyStartingOverHelps == true)  // Asked again it says the same.
         #expect(try await unchanged())
         phone.wire.faults.withLock { $0 = faults }
         await #expect(throws: DillaError(code: code)) { try await phone.client.renewSession() }
@@ -240,7 +251,7 @@ import m0_core_ffi
   }
 
   @Test func aPhoneWithoutAStoreHasNothingToResume() async throws {
-    let phone = try Phone()
+    let phone = try Phone(.unfinished)
     await #expect(throws: DillaError(code: "E_NOT_SIGNED_IN")) { try await phone.client.resumeSignIn() }
     #expect(phone.keys.isEmpty)
     #expect(!FileManager.default.fileExists(atPath: phone.store))
@@ -248,7 +259,7 @@ import m0_core_ffi
 
   /// The app was ended in the middle of an erase, before or after the key went.
   @Test(arguments: [true, false]) func anEraseCutShortIsFinishedAtTheNextOpen(keyGone: Bool) async throws {
-    let phone = try Phone()
+    let phone = try Phone(.unfinished)
     try await phone.core { _ = try $0.enrolBegin(instanceId: Data(count: 16)) }
     #expect(try await phone.core { try $0.identity() }.phase == 3)
     await phone.client.disconnect()
@@ -268,7 +279,7 @@ import m0_core_ffi
   /// A phone restored from a backup has the store and not its key. Nothing is erased for that unasked: a Keychain that is
   /// locked for a moment looks the same.
   @Test func aLostKeyHasAWayOut() async throws {
-    let phone = try Phone()
+    let phone = try Phone(.unfinished)
     try await phone.core { _ = try $0.enrolBegin(instanceId: Data(count: 16)) }
     await phone.client.disconnect()
     phone.keys.forget()
@@ -283,7 +294,7 @@ import m0_core_ffi
 
   /// Two closings at once, and an opening after the first of them: what is open then stays open.
   @Test func theSecondOfTwoClosingsLeavesANewStoreAlone() async throws {
-    let client = try Phone().client
+    let client = try Phone(.unfinished).client
     for _ in 0..<300 {
       let first = try await client.opened()
       // Both closings wait for this call to end.
@@ -329,7 +340,7 @@ import m0_core_ffi
 
   /// Another of the account's sessions may cut this one before the list is up. The key asks for a new one, once.
   @Test func aSessionCutBeforeTheListIsUpIsAskedForAgain() async throws {
-    let phone = try Phone()
+    let phone = try Phone(.unfinished)
     phone.wire.faults.withLock { $0 = [(putList, .refused(401))] }
     try await phone.signIn()
     let me = try await phone.core { try $0.identity() }
@@ -338,11 +349,30 @@ import m0_core_ffi
     #expect(listed)
   }
 
+  /// A token goes into a header. One that could end the header's line is no token, and the next answer may be a better one.
+  @Test func aTokenThatIsNoneIsNotKept() async throws {
+    let phone = try Phone(.unfinished)
+    phone.wire.faults.withLock { $0 = [(putList, .answerLost)] }
+    await #expect(throws: DillaError(code: "E_NETWORK")) { try await phone.signIn() }
+    let me = try await phone.core { try $0.identity() }
+    let (user, device) = try (#require(me.userId), #require(me.deviceId))
+    let later = Cbor.uint(UInt64(Date().timeIntervalSince1970) + 3600)
+    for token in ["a\r\nX-A: b", "a\nb", "a\u{0}", "a b", "a\u{7f}", "\u{e5}", "", String(repeating: "a", count: 5_000)] {
+      let answer = Cbor.array([.text(token), .uint(0), .bytes(user), .bytes(device), later, later, .null]).encoded
+      phone.wire.faults.withLock { $0 = [("/sessions", .answered(200, answer))] }
+      await #expect(throws: DillaError(code: "E_DECODE")) { try await phone.client.resumeSignIn() }
+      let kept = try await phone.core { try $0.session()?.token.reveal() } == token
+      #expect(!kept)
+    }
+    try await phone.client.resumeSignIn()
+    try await phone.http.call("GET", "/v1/accounts/me", token: phone.token(), ok: [200])
+  }
+
   /// Another device changed the list meanwhile, or this one was put out: its list is signed on an old one and can never be
   /// published, so the phone is new again.
   @Test(arguments: [([409], "E_LIST_RACE"), ([401, 401], "E_SIGNIN_EVICTED")])
   func aPhoneThatLostTheRaceStartsOver(statuses: [Int], code: String) async throws {
-    let phone = try Phone()
+    let phone = try Phone(.unfinished)
     phone.wire.faults.withLock { $0 = statuses.map { (putList, .refused($0)) } }
     await #expect(throws: DillaError(code: code)) { try await phone.signIn() }
     #expect(phone.keys.isEmpty)
@@ -350,7 +380,7 @@ import m0_core_ffi
   }
 
   @Test func aRenewedSessionIsSignedByTheDeviceKey() async throws {
-    let phone = try Phone()
+    let phone = try Phone(.unfinished)
     try await phone.signIn()
     let first = try await phone.token()
     // Without its token the device has nothing but its key to show.
@@ -387,6 +417,7 @@ private let putList = "PUT /v1/users/"
 
 /// A phone with an empty store, in a folder of its own.
 private struct Phone {
+  let world: World
   let server: URL
   let keys = MemoryKeys()
   let wire = Wire()
@@ -395,8 +426,9 @@ private struct Phone {
   /// The test's own requests, which are not among those the client sent.
   let http: Http
 
-  init() throws {
-    server = try #require(URL(string: World.secret("server")))
+  init(_ world: World = .first) throws {
+    self.world = world
+    server = try #require(URL(string: world.secret("server")))
     let data = try World.newFolder()
     store = data.appendingPathComponent("store.db").path
     http = Http(server: server, allowLoopback: true)
@@ -415,10 +447,10 @@ private struct Phone {
 
   /// A nil code is the account's next one.
   func signIn(user: String? = nil, password: String? = nil, code: String? = nil, recoveryKey: String? = nil) async throws {
-    let next = if let code { code } else { try await Codes.shared.next() }
+    let next = if let code { code } else { try await (world == .first ? Codes.first : .unfinished).next() }
     try await client.signIn(
-      user: user ?? World.secret("username"), password: password ?? World.secret("password"), code: next,
-      recoveryKey: recoveryKey ?? World.secret("recovery_key"))
+      user: user ?? world.secret("username"), password: password ?? world.secret("password"), code: next,
+      recoveryKey: recoveryKey ?? world.secret("recovery_key"))
   }
 
   func core<T: Sendable>(_ body: @escaping @Sendable (M0Core) throws -> T) async throws -> T {
@@ -439,7 +471,7 @@ private struct Phone {
 
   /// Six digits that are no code of any counter the server would take now.
   func wrongCode() throws -> String {
-    let key = try Totp.key(base32: World.secret("totp_secret"))
+    let key = try Totp.key(base32: world.secret("totp_secret"))
     let now = Totp.counter(at: Date())
     let right = (now - 3...now + 3).map { Totp.code(key: key, counter: $0) }
     return try #require((0...9).map { String(repeating: "\($0)", count: 6) }.first { !right.contains($0) })
@@ -497,20 +529,6 @@ private final class Wire: Sendable {
     let answer = try await Http.live(request, limits)
     if case .answerLost = fault { throw DillaError(code: "E_NETWORK") }
     return answer
-  }
-}
-
-/// The codes of the one account: each counter once, in the whole run.
-private actor Codes {
-  static let shared = Codes()
-  private var last: UInt64?
-
-  func next() async throws -> String {
-    let spent = try last ?? (World.all()["totp_last"] as? NSNumber)?.uint64Value ?? 0
-    // A counter lasts 30 seconds, and the next unused one is at most two away.
-    let counter = try await eventually(within: .seconds(90), every: .seconds(1)) { Totp.next(after: spent) }
-    last = counter
-    return try Totp.code(key: Totp.key(base32: World.secret("totp_secret")), counter: counter)
   }
 }
 

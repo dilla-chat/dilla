@@ -40,7 +40,6 @@ public final class LiveSocket: NSObject, GatewaySocket, URLSessionWebSocketDeleg
       var (frame, end) = (Data(), CborEnd())
       while !end.reached {
         let piece = try await message(task)
-        guard !piece.isEmpty, frame.count + piece.count <= Gateway.largest else { throw DillaError(.tooLarge) }
         try end.pass(piece)
         frame.append(piece)
       }
@@ -57,7 +56,8 @@ public final class LiveSocket: NSObject, GatewaySocket, URLSessionWebSocketDeleg
         return (self.task == nil, self.closed)
       }
       if shut { return done.resume(throwing: DillaError(.network)) }
-      task.receive { self.answer($0.mapError { _ in self.reason(task) }) }
+      // On Linux this call waits for as long as a server never stops sending. Nobody's own thread may stand still for it.
+      DispatchQueue.global().async { task.receive { self.answer($0.mapError { _ in self.reason(task) }) } }
       // What came before the closing is handed over at once.
       if closed { giveUp(task) }
     }
@@ -127,6 +127,8 @@ public final class LiveSocket: NSObject, GatewaySocket, URLSessionWebSocketDeleg
 /// Finds where one CBOR item ends in bytes that come in pieces, without making anything of them.
 struct CborEnd {
   private(set) var reached = false
+  /// What came so far. Many small pieces cost far more than their bytes, so each counts as 64 at least.
+  private var cost = 0
   /// How many items each open array still waits for.
   private var open: [UInt64] = []
   /// What is left of a string.
@@ -136,6 +138,8 @@ struct CborEnd {
 
   /// Refuses what goes on after the end: a frame is a message of its own.
   mutating func pass(_ piece: Data) throws {
+    cost += max(piece.count, 64)
+    guard cost <= Gateway.largest else { throw DillaError(.tooLarge) }
     var rest = piece[...]
     while let byte = rest.first {
       guard !reached else { throw DillaError.decode }

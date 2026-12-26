@@ -7,8 +7,10 @@ import m0_core_ffi
 /// The store, its key and its lock. No server is asked.
 @Suite struct StoreTests {
   let keys = MemoryKeys()
-  let folder = FileManager.default.temporaryDirectory.appendingPathComponent("m0-\(UUID().uuidString)")
+  let folder: URL
   var path: String { folder.appendingPathComponent("store.db").path }
+
+  init() throws { folder = try World.newFolder() }
 
   /// A store with something in it.
   private func make(_ path: String) async throws {

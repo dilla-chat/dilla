@@ -14,6 +14,22 @@ public actor DillaClient {
   /// The last store's closing. It holds the lock until then.
   private var closing: Task<Void, Never>?
   private var signingIn = false
+  private var erasing = false
+  private let role: CoreActor.Role
+  private let rows: Int
+  /// Works on the store that is open. Both go together.
+  private var engine: SyncEngine?
+  /// What must not be shown yet, from one store's closing to its next opening.
+  private var hidden: [Data: UInt64] = [:]
+  private var link: Link?
+  /// A socket on which nobody was greeted yet.
+  private var dialing: GatewaySocket?
+
+  /// `first` ends with the first connection that caught up, `stay` when there will be none any more.
+  private struct Link {
+    let first: Task<Gateway, any Error>
+    let stay: Task<Void, Never>
+  }
 
   /// The server a person typed, in its one spelling. Ask this and not `URL(string:)`, which would mend what must be refused.
   public static func server(_ typed: String, allowLoopback: Bool = false) throws -> URL {
@@ -23,19 +39,21 @@ public actor DillaClient {
   /// Opens nothing yet. `data` is this client's own folder. A server without TLS is refused at the first request, with
   /// `E_INSECURE`; `allowLoopback` is for a test server on this very computer.
   public init(
-    server: URL, data: URL, keys: KeyStore, allowLoopback: Bool = false,
+    server: URL, data: URL, keys: KeyStore, role: CoreActor.Role = .app, allowLoopback: Bool = false,
     socket: @escaping @Sendable (URL) async throws -> GatewaySocket
   ) {
-    self.init(server: server, data: data, keys: keys, allowLoopback: allowLoopback, exchange: Http.live, socket: socket)
+    self.init(server: server, data: data, keys: keys, role: role, allowLoopback: allowLoopback, rows: SyncEngine.mostRows, socket: socket)
   }
 
   init(
-    server: URL, data: URL, keys: KeyStore, allowLoopback: Bool, exchange: @escaping Http.Exchange,
-    socket: @escaping @Sendable (URL) async throws -> GatewaySocket
+    server: URL, data: URL, keys: KeyStore, role: CoreActor.Role = .app, allowLoopback: Bool, exchange: @escaping Http.Exchange = Http.live,
+    rows: Int = SyncEngine.mostRows, socket: @escaping @Sendable (URL) async throws -> GatewaySocket
   ) {
     self.server = server
     self.path = data.appendingPathComponent("store.db").path
     self.keys = keys
+    self.role = role
+    self.rows = rows
     self.http = Http(server: server, allowLoopback: allowLoopback, exchange: exchange)
     self.socket = socket
   }
@@ -77,7 +95,7 @@ public actor DillaClient {
     try await alone {
       guard try await identity() != nil else { throw DillaError(.notSignedIn) }
       guard try await !SignIn.finished(opened()) else { throw DillaError(.alreadySignedIn) }
-      try await settle()
+      try await settle(opened())
     }
   }
 
@@ -95,9 +113,9 @@ public actor DillaClient {
     try await body()
   }
 
-  private func settle(purpose: UInt8 = 0) async throws {
+  private func settle(_ core: CoreActor, purpose: UInt8 = 0) async throws {
     do {
-      try await SignIn(http: http).settle(core: opened(), purpose: purpose)
+      try await SignIn(http: http).settle(core: core, purpose: purpose)
     } catch let lost as SignIn.Lost {
       throw lost.error
     }
@@ -105,28 +123,196 @@ public actor DillaClient {
 
   /// A new session in place of the stored one, shown by the device's key.
   public func renewSession() async throws {
-    try await alone { try await settle(purpose: 1) }
+    try await alone { try await settle(opened(create: false), purpose: 1) }
   }
 
-  /// Closes the store. The next call that needs it opens it again.
+  // MARK: the connection
+
+  /// Identifies, catches up every group, and answers; from then on what happens arrives by itself. A connection that is lost
+  /// later is made again until `disconnect`. When the first one fails there is none, and the error says why.
+  public func connect() async throws {
+    let engine = try await enrolled()
+    guard engine === self.engine else { throw DillaError(.notConnected) }  // Closed meanwhile.
+    if link == nil {
+      let first = Task { try await self.firstConnection(engine) }
+      link = Link(first: first, stay: Task { if let gateway = try? await first.value { await self.stay(gateway, engine) } })
+    }
+    let mine = link
+    do {
+      _ = try await mine?.first.value
+    } catch {
+      if let mine, link?.first == mine.first { link = nil }
+      throw (error as? DillaError) ?? DillaError(.notConnected)
+    }
+  }
+
+  private func firstConnection(_ engine: SyncEngine) async throws -> Gateway {
+    for attempt in 1... {
+      do {
+        let gateway = try await dial(engine.core)
+        try await engine.begin(gateway)
+        return gateway
+      } catch let error as DillaError where error == DillaError(.network) && attempt < 3 {
+        // It may have been cut in the middle of catching up. What was applied is kept.
+        try await Task.sleep(for: .milliseconds(200))
+      }
+    }
+    throw DillaError(.network)
+  }
+
+  private func stay(_ first: Gateway, _ engine: SyncEngine) async {
+    await engine.follow(first)
+    var wait = 0.25
+    while !Task.isCancelled, await !engine.revoked {
+      do {
+        try await Task.sleep(for: .seconds(wait * .random(in: 0.5...1)))
+        let gateway = try await dial(engine.core)
+        try await engine.begin(gateway)
+        wait = 0.25
+        await engine.follow(gateway)
+      } catch let error as DillaError where error == DillaError(.revoked) {
+        return
+      } catch {
+        wait = min(wait * 2, 30)
+      }
+    }
+  }
+
+  /// One connection. A session the server does not take is renewed with the device's key, once. Whoever closes the store waits for
+  /// this, so nothing here may ask for the store by `opened`.
+  private func dial(_ core: CoreActor) async throws -> Gateway {
+    for last in [false, true] {
+      let token = try await core.run { try $0.session()?.token.reveal() }
+      if let token {
+        let socket = try await self.socket(http.gateway())
+        dialing = socket
+        defer { dialing = nil }
+        do {
+          try Task.checkCancellation()
+          let gateway = try await Gateway.open(socket, token: token)
+          if Task.isCancelled {
+            await gateway.close()
+            throw CancellationError()
+          }
+          return gateway
+        } catch let error as DillaError where error == DillaError(.sessionRefused) && !last {
+        } catch {
+          await socket.shut()
+          throw error
+        }
+      }
+      try await renew(core, refused: token)
+    }
+    throw DillaError(.sessionRefused)
+  }
+
+  /// Waits for whoever is at the enrolment or the session now, and renews only if they did not.
+  private func renew(_ core: CoreActor, refused token: String?) async throws {
+    while signingIn { try await Task.sleep(for: .milliseconds(50)) }
+    let now = try await core.run { try $0.session()?.token.reveal() }
+    if now == nil || now == token { try await alone { try await settle(core, purpose: 1) } }
+  }
+
+  /// Ends the connection, says how far this phone is, and closes the store. The next call that needs the store opens it again.
   public func disconnect() async {
+    let link = self.link
+    self.link = nil
+    link?.first.cancel()
+    await dialing?.shut()
     if let open = core {
-      core = nil
-      closing = Task { await open.shut() }
+      let working = engine
+      (core, engine) = (nil, nil)
+      closing = Task {
+        // Before the task that follows the connection is let go: whoever stops following forgets the connection.
+        if let working { self.hidden = await working.rest() }
+        link?.stay.cancel()
+        _ = try? await link?.first.value
+        await link?.stay.value
+        await open.shut()
+      }
     }
     await closing?.value
   }
 
-  func opened() async throws -> CoreActor {
+  /// The store, and the engine on it. Without `create` a phone that has none gets none made for the question.
+  func opened(create: Bool = true) async throws -> CoreActor {
     while core == nil, let closing {
       await closing.value
       if self.closing == closing { self.closing = nil }
     }
+    guard !erasing else { throw DillaError(.signingIn) }
     if let core { return core }
-    let opened = try CoreActor(path: path, keys: keys, role: .app)
+    guard create || FileManager.default.fileExists(atPath: path) else { throw DillaError(.notSignedIn) }
+    let opened = try CoreActor(path: path, keys: keys, role: role)
     core = opened
+    engine = SyncEngine(core: opened, http: http, hidden: hidden, rows: rows)
     return opened
   }
+
+  /// The engine, on a phone whose enrolment got as far as the account's list.
+  private func enrolled() async throws -> SyncEngine {
+    let me = try await opened(create: false).run { try $0.identity() }
+    guard me.phase == 2 else { throw DillaError(.notSignedIn) }
+    guard me.listPublished else { throw DillaError(.signInUnfinished) }
+    guard let engine else { throw DillaError(.notConnected) }
+    return engine
+  }
+
+  // MARK: what the screens read and do
+
+  /// The servers with their channels, as the last connection saw them.
+  public func servers() async throws -> [ServerRow] {
+    guard link != nil, let engine else { throw DillaError(.notConnected) }
+    return await engine.servers
+  }
+
+  /// Whether a connection stands, this phone is in every channel and nothing waits to be tried again.
+  public func isUpToDate() async throws -> Bool {
+    guard link != nil, let engine else { return false }
+    return try await engine.isUpToDate()
+  }
+
+  /// The groups that have something new to show, for as long as the store stays open.
+  public func changes() async throws -> AsyncStream<Data> { try await enrolled().changes }
+
+  /// A channel's rows from the store, oldest first: the newest `limit` before `seq`, or of all.
+  public func timeline(of channel: Data, before seq: UInt64 = 0, limit: UInt32 = 100) async throws -> [TimelineRow] {
+    let engine = try await enrolled()
+    guard let group = try await engine.core.run({ try $0.groups().first { $0.kind == 0 && $0.targetId == channel } }) else { return [] }
+    return try await engine.timeline(group.groupId, before: seq, limit: limit)
+  }
+
+  /// The channels the store has messages of.
+  public func storedChannels() async throws -> [Data] {
+    return try await enrolled().core.run { try $0.groups().filter { $0.kind == 0 }.map(\.targetId) }
+  }
+
+  /// Answers when the server has the message. Until then the store keeps it, and sends it with the next connection.
+  public func send(_ text: String, to channel: Data) async throws {
+    guard link != nil, let engine else { throw DillaError(.notConnected) }
+    guard let group = await engine.channels.values.first(where: { $0.id == channel })?.group else { throw DillaError(.unknownChannel) }
+    try await engine.send(text, to: group)
+  }
+
+  /// One group and nothing else, then the connection ends: what a notification has time for. Answers the newest rows.
+  public func bringUpToDate(group: Data) async throws -> [TimelineRow] {
+    let engine = try await enrolled()
+    if link != nil {
+      await engine.tend(group)
+      return try await engine.timeline(group, before: 0, limit: 50)
+    }
+    do {
+      try await engine.bringUpToDate(group, dial(engine.core))
+      let rows = try await engine.timeline(group, before: 0, limit: 50)
+      await disconnect()
+      return rows
+    } catch {
+      await disconnect()
+      throw error
+    }
+  }
+
+  // MARK: the store
 
   /// Who the store belongs to. A phone without a store gets none made for the question.
   private func identity() async throws -> IdentityState? {
@@ -135,8 +321,12 @@ public actor DillaClient {
     return me.phase == 2 ? me : nil
   }
 
+  /// Whoever is connected or sends is stopped before, and cannot open the store while it goes.
   private func erase() async throws {
+    erasing = true
+    defer { erasing = false }
     await disconnect()
+    hidden = [:]
     try CoreActor.erase(path: path, keys: keys)
   }
 }

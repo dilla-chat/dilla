@@ -15,6 +15,7 @@ struct Address: Sendable, Equatable {
       typed.unicodeScalars.allSatisfy({
         !$0.properties.isWhitespace && $0.properties.generalCategory != .control && !"\\?#\u{feff}".unicodeScalars.contains($0)
       }),
+      Address.hostIsPlain(typed),
       !["%2f", "%5c", "%00", "%2e"].contains(where: lower.contains),
       let parts = URLComponents(string: typed), let scheme = parts.scheme?.lowercased(), let host = parts.host?.lowercased(),
       !host.isEmpty, !host.hasSuffix("."), parts.user == nil, parts.password == nil
@@ -33,6 +34,14 @@ struct Address: Sendable, Equatable {
     canonical.percentEncodedPath = path
     guard let base = canonical.string else { throw DillaError(.address) }
     self.base = base
+  }
+
+  /// Whether nothing but ASCII stands where the host does, and nothing encoded. What another name becomes depends on whose rules
+  /// are asked: `straße` is `strasse` under old ones, and that is somebody else's server. Until the shared core turns names
+  /// into hosts for every client, a person types the `xn--` form.
+  private static func hostIsPlain(_ typed: String) -> Bool {
+    guard let start = typed.range(of: "://")?.upperBound else { return false }
+    return typed[start...].prefix { $0 != "/" }.unicodeScalars.allSatisfy { $0.isASCII && $0 != "%" }
   }
 
   /// A route of the instance's: `path` starts with a slash.

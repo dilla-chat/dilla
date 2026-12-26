@@ -24,7 +24,8 @@ struct Trust: Sendable {
 
   /// Takes over a newer list of this account's from the server, a page at a time, after the core checked every signature and
   /// that each version stands on the one before. Answers whether this phone is still on it.
-  func adoptOwnList(_ user: Data, _ token: String) async throws -> Bool {
+  func adoptOwnList(_ user: Data) async throws -> Bool {
+    let token = try await token()
     let me = try await core.run { try $0.identity().deviceId }
     let own = try await Cbor(decoding: core.run { try $0.ownDeviceList() }).array(3)
     var version = try own[0].uint()
@@ -57,7 +58,8 @@ struct Trust: Sendable {
 
   /// The newest list, and the signed versions from `cached` (0: the first) up to it, with none left out. When a new one
   /// appears meanwhile, all of it is read once more.
-  private func history(_ user: Data, from cached: UInt64, _ token: String) async throws -> (head: [Cbor], rows: Data) {
+  private func history(_ user: Data, from cached: UInt64) async throws -> (head: [Cbor], rows: [Cbor]) {
+    let token = try await token()
     for _ in 0..<2 {
       guard let head = try await head(user, token) else { throw Trust.stale }
       let (newest, last) = try (head[0].uint(), Cbor.array(Array(head.prefix(4))))
@@ -80,9 +82,110 @@ struct Trust: Sendable {
         }
       }
       guard rows.last == last else { throw Trust.stale }
-      if try await self.head(user, token) == head { return (head, Cbor.array(rows).encoded) }
+      if try await self.head(user, token) == head { return (head, rows) }
     }
     throw Trust.stale
+  }
+
+  // MARK: who is in a group
+
+  /// One device in one group, as the core knows it now. When something about it changes it is another one of these.
+  struct Leaf: Hashable {
+    let group: Data
+    let index: UInt32
+    let user: Data
+    /// The version of the user's list the core has, 0 for none.
+    let cached: UInt64
+    let reason: String
+  }
+
+  /// Reads the list of every account the core asks about in `group`, but for the devices in `known`, and lets go the messages
+  /// that waited for one. Answers what was judged, and whether anything is left to try again.
+  func settle(_ group: Data, known: Set<Leaf>) async throws -> (judged: Set<Leaf>, left: Bool) {
+    let rows = try await Cbor(decoding: core.run { try $0.pendingLeaves() }).array(0)
+    let leaves = try rows.compactMap { row -> Leaf? in
+      let parts = try row.array(5)
+      let leaf = try Leaf(
+        group: parts[0].bytes(16), index: UInt32(clamping: parts[1].uint()), user: parts[2].bytes(16), cached: parts[3].uint(),
+        reason: parts[4].text())
+      return leaf.group == group && !known.contains(leaf) ? leaf : nil
+    }
+    var (judged, left) = (Set<Leaf>(), false)
+    for (user, leaves) in Dictionary(grouping: leaves, by: \.user) {
+      do {
+        var (head, rows) = try await history(user, from: leaves.map(\.cached).min() ?? 0)
+        await attested(user, head)
+        for leaf in leaves {
+          let (list, signed, now) = try (head[1].bytes(), Cbor.array(rows).encoded, now)
+          do {
+            let verdict = try await core.run {
+              try $0.deviceListIngest(
+                group: leaf.group, leafIndex: leaf.index, requestedUser: leaf.user, historyBody: signed, headList: list, now: now)
+            }
+            while try await core.run({ try $0.revalidatePending(group: leaf.group, leafIndex: leaf.index, limit: 256) }) == 256 {}
+            judged.insert(leaf)
+            // The core has this version now, and wants no older one.
+            let version = try Cbor(decoding: verdict).array(1)[0].uint()
+            let rest = try rows.filter { try $0.array(1)[0].uint() >= version }
+            if !rest.isEmpty { rows = rest }
+          } catch let error as DillaError where error.origin == .core {
+            left = true  // This device stays blocked, and says nothing about the account's others.
+          }
+        }
+      } catch let error as DillaError where error != DillaError(.core, "E_CORE_SHUT") {
+        left = true
+      }
+    }
+    return (judged, left)
+  }
+
+  /// What the account's head says it is, a person's or a Bot's. Without it, or with a wrong one, the core does without.
+  private func attested(_ user: Data, _ head: [Cbor]) async {
+    guard head.count > 4, let attestation = try? head[4].bytes() else { return }
+    try? await core.run { try $0.accountKindIngest(userId: user, attestation: attestation) }
+  }
+
+  /// Before a commit: the lists of the accounts whose devices `proposals` add. A device that is not on its list is left out by the
+  /// core when it builds the commit.
+  func judgeAdds(_ group: Data, _ proposals: Data) async throws {
+    let adds = try await Cbor(decoding: core.run { try $0.proposedAdds(group: group, proposalsBody: proposals) }).array(0)
+    for add in adds {
+      let parts = try add.array(3)
+      let (index, user) = try (parts[0].uint(), parts[1].bytes(16))
+      let (head, rows) = try await history(user, from: parts[2].uint())
+      await attested(user, head)
+      let (list, signed, now) = try (head[1].bytes(), Cbor.array(rows).encoded, now)
+      do {
+        _ = try await core.run {
+          try $0.deviceListIngestAdd(
+            group: group, proposalsBody: proposals, index: index, requestedUser: user, historyBody: signed, headList: list, now: now)
+        }
+      } catch let error as DillaError where error.origin == .core && Trust.verdicts.contains(error.code) {}
+    }
+  }
+
+  /// Before a page of the removal feed: the lists of those who removed something. They may have left the group since.
+  func judgeRemovers(_ group: Data, _ entries: [RemovalEntry]) async throws {
+    var seen = Set<Data>()
+    for entry in entries {
+      let proof = try Cbor(decoding: entry.proof).array(8)
+      let actor = try proof[2].bytes(16)
+      guard try proof[5].bytes(16) == group else { throw DillaError.decode }
+      guard seen.insert(actor).inserted else { continue }
+      let cached = try await core.run { try $0.removalActorHistoryVersion(group: group, entry: entry) }
+      let (head, rows) = try await history(actor, from: cached)
+      await attested(actor, head)
+      let (list, signed) = try (head[1].bytes(), Cbor.array(rows).encoded)
+      _ = try await core.run {
+        try $0.refreshRemovalActorHistory(group: group, entry: entry, historyBody: signed, headList: list)
+      }
+    }
+  }
+
+  /// The session's token as it is now: it may have been renewed since the connection was made.
+  private func token() async throws -> String {
+    guard let session = try await core.run({ try $0.session() }) else { throw DillaError(.notSignedIn) }
+    return try session.token.reveal()
   }
 
   private var now: UInt64 { UInt64(Date().timeIntervalSince1970) }
