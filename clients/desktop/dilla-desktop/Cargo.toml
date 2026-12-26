@@ -44,7 +44,7 @@ log = "0.4"
 # Message times, log timestamps and the updater feed's dates, in the local zone. Only what is used: `tz-system` finds the OS
 # zone (TZ, /etc/localtime, the Windows registry), `tzdb-zoneinfo` reads the zone rules from /usr/share/zoneinfo on Unix, and
 # `tzdb-bundle-platform` bundles them on Windows, which has no zoneinfo. (GPUI's own chrono use stays: RUSTSEC-2026-0543.)
-jiff = { version = "=0.2.46", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
+jiff = { version = "=1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 # The automation build's channel-view fixture (src/fixture.rs), and the updater's feed document (src/updater/feed.rs).
 serde = { version = "1", features = ["derive"] }
@@ -64,7 +64,7 @@ reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] 
 # - Task 12's inline audio (Jonas 2026-11-12: symphonia + rodio, no FFmpeg).
 sys-locale = "0.3.2"
 rodio = { version = "0.23.0", default-features = false, features = ["playback", "flac", "mp3", "mp4", "vorbis", "wav"] }
-symphonia = { version = "0.5.5", default-features = false, features = ["aac", "flac", "isomp4", "mkv", "mp3", "ogg", "pcm", "vorbis", "wav"] }
+symphonia = { version = "0.6.1", default-features = false, features = ["aac", "flac", "isomp4", "mkv", "mp3", "ogg", "pcm", "vorbis", "wav"] }
 # - Task 12's Opus: a pure-Rust port of libopus (BSD-3-Clause, no FFI), so no second libopus beside libwebrtc's.
 opus-pure = { version = "=0.2.6", default-features = false }
 # - Task 12: the random names of videos handed to the system player.
@@ -73,7 +73,7 @@ getrandom = "0.3"
 # through the patched webrtc-sys (core/vendor/README.md, "dilla_video_decoder"), already linked for calls, and two
 # pure-Rust demuxers for the web's playable containers (MP4, WebM/Matroska).
 webrtc-sys = "=0.3.54"
-re_mp4 = { version = "=0.5.1", default-features = false }
+re_mp4 = { version = "=0.6.0", default-features = false }
 matroska-demuxer = "=0.8.3"
 
 # The second-launch handover's peer check (native/single_instance.rs: SO_PEERCRED / getpeereid, getuid). Already in the
@@ -90,14 +90,14 @@ gpui-platform = { package = "gpui-pre-platform", version = "=0.3.12", features =
 gpui-linux = { package = "gpui-pre-linux", version = "=0.3.12", default-features = false }
 # Printing (src/print.rs): the XDG desktop portal's print dialog, and the anonymous memory file the document is handed
 # over in. Both already in the lock (ashpd through gpui-pre-linux, rustix through several crates).
-ashpd = { version = "0.13", default-features = false, features = ["async-io", "print", "global_shortcuts"] }
+ashpd = { version = "0.14", default-features = false, features = ["async-io", "print", "global_shortcuts"] }
 rustix = { version = "1", features = ["fs"] }
 # System-wide shortcuts (src/native/global_keys, #161, D4, D8): X11's observer reads XInput2 raw key events on its own
 # connection, through the XKB layout group in use (polish 2 §4; gpui-pre-linux enables x11rb's xkb already); the Wayland
 # portal's session runs on its own thread with futures-lite's block_on (ashpd's async-io). Both in the lock already
 # (x11rb through gpui-pre-linux, futures-lite through zbus). alpha.30 Task 20 (native/idle.rs) adds `screensaver`: the
 # time since the last input anywhere, for presence.
-x11rb = { version = "0.13", features = ["screensaver", "xinput", "xkb"] }
+x11rb = { version = "0.14", features = ["screensaver", "xinput", "xkb"] }
 futures-lite = "2"
 # alpha.30 Task 20 (native/idle.rs): on Wayland, the compositor's ext-idle-notify-v1 says when the seat had no input
 # (KDE answers the freedesktop ScreenSaver idle call with "not supported"). Both already in the lock through
@@ -128,7 +128,7 @@ block2 = "0.6.2"
 # GPUI parity Package 5: the tray (NSStatusItem on macOS, Shell_NotifyIcon on Windows) with muda menus, without its
 # Linux backends (Linux uses ksni above).
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
-tray-icon = { version = "0.26.1", default-features = false }
+tray-icon = { version = "0.29.0", default-features = false }
 # The window's NSView (src/native/window_buttons.rs: the traffic lights per window mode) and its HWND
 # (src/native/popup_menu.rs: the title bar's native menu) from GPUI's window handle. Already in the lock (through GPUI's
 # platforms).
@@ -143,11 +143,11 @@ raw-window-handle = "0.6"
 # System_SystemInformation. The Windows Store plan Task 2 (native/packaging.rs: GetCurrentPackageFullName, whether the
 # process runs in the MSIX) adds Storage_Packaging_Appx.
 [target.'cfg(target_os = "windows")'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_Storage_Packaging_Appx", "Win32_Storage_Xps", "Win32_System_Console", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_Controls_Dialogs", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_Storage_Packaging_Appx", "Win32_Storage_Xps", "Win32_System_Console", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_Controls_Dialogs", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 # The Windows Store plan Task 2: the packaged copy's WinRT calls, the StartupTask (native/autostart.rs: the login start)
 # and the activation kind (native/packaging.rs: a StartupTask launch starts hidden). 0.62 is the release that pairs with
 # windows-sys 0.61; already in the lock.
-windows = { version = "0.62.2", features = ["ApplicationModel", "ApplicationModel_Activation", "Foundation"] }
+windows = { version = "0.101.0", features = ["ApplicationModel", "ApplicationModel_Activation", "Foundation"] }
 
 # The video player's parity shots run in their own `main` on the main thread (GPUI's macOS platform requires it).
 [[test]]
