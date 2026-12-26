@@ -191,4 +191,16 @@ class SignInTest {
         assertArrayEquals(byteArrayOf(0x84.toByte(), 0, 0, 0xf6.toByte(), 0x89.toByte(), 0x81.toByte(), 10), socket.receive().copyOf(7))
         socket.shut()
     }
+
+    /** The server had this phone's list, and another device has added one since: the phone is in the newer list, and goes on. */
+    @Test fun aNewerListThatNamesThePhoneIsTakenOver(): Unit = runBlocking {
+        val late = phone()
+        late.wire.faults.add(PUT_LIST to Wire.Fault.AnswerLost)
+        assertEquals(DillaError("E_NETWORK"), failure { late.signIn() })
+        phone().signIn()
+        late.client.resumeSignIn()
+        assertEquals(1, late.timesListed())
+        assertTrue(late.me().listPublished)
+        assertEquals(DillaError("E_ALREADY_SIGNED_IN"), failure { late.client.resumeSignIn() })
+    }
 }

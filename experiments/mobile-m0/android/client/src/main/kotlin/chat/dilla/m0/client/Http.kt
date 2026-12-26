@@ -58,7 +58,10 @@ internal class Http(
     /** The same line of requests, with other limits. */
     fun with(limits: Limits) = Http(server, allowLoopback, limits, exchange)
 
-    private fun under(path: String) = address.newBuilder().encodedPath(address.encodedPath.trimEnd('/') + path).build()
+    private fun under(path: String) = address.newBuilder()
+        .encodedPath(address.encodedPath.trimEnd('/') + path.substringBefore('?'))
+        .encodedQuery(path.substringAfter('?', "").ifEmpty { null })
+        .build()
 
     /** Sends one request. `body` is CBOR. A status outside `ok` is thrown as the instance's code. */
     suspend fun call(
@@ -97,18 +100,20 @@ internal class Http(
         private val CBOR = "application/cbor".toMediaType()
         private val CODE = Regex("E_[A-Z0-9_]{1,46}")
 
-        private fun limitsOf(path: String) = when {
+        private fun limitsOf(path: String) = path.substringBefore('?').let { when {
             // It may take its time on a slow line.
-            path.startsWith("/v1/backups/") -> Limits(seconds = 120)
-            path.endsWith("/device-list") -> Limits(answer = 1 shl 20)
+            it.startsWith("/v1/backups/") -> Limits(seconds = 120)
+            it.endsWith("/device-list") -> Limits(answer = 1 shl 20)
             else -> Limits(answer = 64 shl 10)
-        }
+        } }
+
+        /** A code of the instance's, or null when it has not the form of one. */
+        fun code(item: Cbor?): String? = (item as? Cbor.Text)?.value?.takeIf(CODE::matches)
 
         /** The instance's refusal is [code, detail, retry_after_ms | null, …]. The detail is somebody's text and stays here. */
         fun refusal(answer: Answer): DillaError {
             val parts = try { Cbor.decode(answer.body).items(3) } catch (_: DillaError) { emptyList() }
-            val code = (parts.getOrNull(0) as? Cbor.Text)?.value?.takeIf(CODE::matches)
-            return DillaError(Origin.INSTANCE, code ?: "E_HTTP_${answer.status}", answer.status, (parts.getOrNull(2) as? Cbor.Uint)?.value)
+            return DillaError(Origin.INSTANCE, code(parts.getOrNull(0)) ?: "E_HTTP_${answer.status}", answer.status, (parts.getOrNull(2) as? Cbor.Uint)?.value)
         }
     }
 }

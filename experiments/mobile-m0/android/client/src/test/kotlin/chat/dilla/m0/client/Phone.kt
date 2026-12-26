@@ -6,11 +6,15 @@ import uniffi.m0_core_ffi.M0Core
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CopyOnWriteArrayList
 
 /** A phone with an empty store, in a folder of its own. */
 internal class Phone(private val server: String, private val world: World? = null, val keys: MemoryKeys = MemoryKeys()) {
     val wire = Wire()
+
+    /** What becomes of the phone's connections to the gateway. */
+    val script = Script()
     val data: File = Files.createTempDirectory("m0-phone").toFile()
     val store = File(data, "store.db")
     val erasing = File(data, "store.db.erasing")
@@ -29,7 +33,8 @@ internal class Phone(private val server: String, private val world: World? = nul
         client = started()
     }
 
-    fun started(server: String = this.server, keys: KeyStore = this.keys) = DillaClient(data, keys, Http(server, true, exchange = wire::exchange), { now })
+    fun started(server: String = this.server, keys: KeyStore = this.keys) = 
+        DillaClient(data, keys, Http(server, true, exchange = wire::exchange), { now }, script::open, script.patience)
 
     /** Nothing of an account: no key, no store, and no erase left to finish. */
     val isNew get() = keys.isEmpty && !store.exists() && !erasing.exists() && !id.exists()
@@ -55,6 +60,87 @@ internal class Phone(private val server: String, private val world: World? = nul
         val head = http.call("GET", "/v1/users/${me.userId!!.hex()}/device-list", token = token())
         val devices = Cbor.decode(Cbor.decode(head.body).items(4)[1].bytes()).items(6)[4].items()
         return devices.count { it.items(5)[0].bytes(16).contentEquals(me.deviceId) }
+    }
+}
+
+/**
+ * The phone's connections go to the real server, and a test decides what arrives. Whatever it does with a frame, it does it
+ * between the server and the client.
+ */
+internal class Script {
+    var patience = Patience(first = 50)
+
+    /** The requests that went out, as "METHOD route", with the time of each. */
+    val asked = CopyOnWriteArrayList<String>()
+    val opened = CopyOnWriteArrayList<Long>()
+
+    /** What becomes of a frame of the server's. `route` is the request it answers. None: it is lost. */
+    @Volatile var incoming: suspend (Frame, route: String?) -> List<Frame> = { frame, _ -> listOf(frame) }
+
+    /** Runs before a request goes out. False: it does not, unless it is let go later. */
+    @Volatile var outgoing: suspend (String) -> Boolean = { true }
+
+    /** Status and code for the next messages, which never get to the server. */
+    val refusals = ConcurrentLinkedQueue<Pair<Int, String>>()
+
+    /** The socket in use. */
+    @Volatile private var current: Cut? = null
+
+    /** So many connections cannot be opened. */
+    @Volatile var unreachable = 0
+
+    suspend fun open(url: String): GatewaySocket {
+        opened.add(System.nanoTime())
+        if (unreachable-- > 0) throw DillaError("E_NETWORK")
+        return Cut(openSocket(url)).also { current = it }
+    }
+
+    /** What was kept from going out goes out now. */
+    suspend fun letGo() = checkNotNull(current).run { kept.forEach { real.send(it) }; kept.clear() }
+
+    /** The network goes away. */
+    suspend fun cut() = end(DillaError("E_NETWORK"))
+    suspend fun end(why: DillaError) = checkNotNull(current).run { gone = why; real.shut() }
+
+    /** The server says something, and in the order of what it said before. */
+    fun say(frame: Frame) = checkNotNull(current).said.add(frame)
+
+    private inner class Cut(val real: GatewaySocket) : GatewaySocket {
+        private val routes = ConcurrentHashMap<ULong, String>()
+        private val refused = ConcurrentHashMap<ULong, List<Cbor>>()
+        private val ready = ArrayDeque<Frame>()
+        val said = CopyOnWriteArrayList<Frame>()
+        val kept = CopyOnWriteArrayList<ByteArray>()
+        @Volatile var gone: DillaError? = null
+
+        override suspend fun send(frame: ByteArray) {
+            gone?.let { throw it }
+            val it = Frame.decode(frame)
+            if (it.op == Frame.REQUEST) {
+                val route = "${it.payload[1].text()} ${it.payload[2].text()}"
+                asked.add(route)
+                routes[it.payload[0].uint()] = route
+                if (!outgoing(route)) { kept.add(frame); return }
+            }
+            val refusal = if (it.op == Frame.REQUEST && routes[it.payload[0].uint()]!!.endsWith("/message")) refusals.poll() else null
+            if (refusal == null) return real.send(frame)
+            // It asks something harmless in its place, and gets the refusal for an answer.
+            val (status, code) = refusal
+            refused[it.payload[0].uint()] = listOf(Cbor.Uint(status.toULong()), Cbor.Bytes(Cbor.of(Cbor.Text(code), Cbor.Text(""), Cbor.Null).encoded))
+            real.send(Frame(it.op, null, listOf(it.payload[0], Cbor.Text("GET"), Cbor.Text("/v1/communities"), Cbor.Bytes(ByteArray(0)), Cbor.Null)).encoded)
+        }
+
+        override suspend fun receive(): ByteArray {
+            while (true) {
+                ready.removeFirstOrNull()?.let { return it.encoded }
+                var frame = Frame.decode(try { real.receive() } catch (e: DillaError) { throw gone ?: e })
+                if (frame.op == Frame.RESPONSE) refused.remove(frame.payload[0].uint())?.let { frame = Frame(frame.op, null, listOf(frame.payload[0]) + it) }
+                ready.addAll(incoming(frame, if (frame.op == Frame.RESPONSE) routes[frame.payload[0].uint()] else null))
+                while (said.isNotEmpty()) ready.add(said.removeAt(0))
+            }
+        }
+
+        override suspend fun shut() = real.shut()
     }
 }
 

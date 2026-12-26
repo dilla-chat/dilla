@@ -1,6 +1,8 @@
 // area: the gateway and HTTP
 package chat.dilla.m0.client
 
+import kotlin.random.Random
+
 /** Who says that something failed. The same word from two of them is two errors. */
 enum class Origin { CLIENT, CORE, INSTANCE }
 
@@ -56,4 +58,33 @@ interface KeyStore {
 
     /** One that is not there is removed already: an erase that was cut short asks again. */
     fun remove(name: String)
+}
+
+/** The 16 bytes of an id, to compare and to look up. Printing one does not show it. */
+internal class Id(val bytes: ByteArray) {
+    val hex = bytes.hex()
+    override fun equals(other: Any?) = other is Id && hex == other.hex
+    override fun hashCode() = hex.hashCode()
+    override fun toString() = "Id"
+}
+
+/** What the client waits for, in milliseconds. A test waits less. */
+internal class Patience(
+    /** For an answer on the socket. The server gives itself 60 s. */
+    val answer: Long = 70_000,
+    /** For the echo of a message whose answer was lost: the server may still be at it. */
+    val echo: Long = 5_000,
+    /** For a member's commit while a group is frozen. */
+    val frozen: Long = 2_000,
+    /** Until the server is told how far a group was read. */
+    val cursor: Long = 30_000,
+    private val first: Long = 500,
+) {
+    /** Longer after each failure up to half a minute, and not the same for two phones. */
+    fun again(failures: Int): Long = minOf(first shl minOf(failures, 10), 30_000) + Random.nextLong(first)
+
+    companion object {
+        /** What a server asks for, up to ten minutes: any number may come. */
+        fun asked(ms: ULong?): Long = (ms ?: 0uL).coerceAtMost(600_000uL).toLong()
+    }
 }

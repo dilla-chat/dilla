@@ -5,6 +5,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -160,5 +161,31 @@ class SignInEndingTest {
             assertEquals(DillaError(code), failure { phone.signIn() })
             assertTrue(phone.isNew)
         }
+    }
+
+    /** What a call that was cut off tidies away at its end is its own store, and not the one that was opened since. */
+    @Test fun aCallThatWasCutOffDoesNotCloseTheNextStore(): Unit = runBlocking {
+        val phone = phone()
+        phone.signIn()
+        val connecting = CompletableDeferred<Job>()
+        phone.wire.during = Wire.Hook("/challenge") {
+            phone.client.disconnect()
+            connecting.complete(launch { phone.client.connect() })
+            delay(200) // It gets as far as it can.
+        }
+        assertEquals(DillaError(Origin.CORE, "E_CORE_SHUT"), failure { phone.client.renewSession() })
+        connecting.await().join()
+        repeat(3) { assertEquals(1, phone.client.servers().size) }
+
+        // Whoever closes the store while it is waited for has the last word.
+        val waiting = CompletableDeferred<Throwable?>()
+        phone.client.disconnect()
+        phone.wire.during = Wire.Hook("/challenge") {
+            launch(start = CoroutineStart.UNDISPATCHED) { waiting.complete(failure { phone.client.connect() }) }
+            phone.client.disconnect()
+        }
+        assertEquals(CoreDispatcher.SHUT, failure { phone.client.renewSession() })
+        assertEquals(CoreDispatcher.SHUT, waiting.await())
+        assertTrue(phone.isClosed())
     }
 }

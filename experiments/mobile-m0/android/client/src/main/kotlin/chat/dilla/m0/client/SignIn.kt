@@ -131,9 +131,8 @@ internal class SignIn(private val http: Http, private val clock: Clock) {
             when (e.status) {
                 401 -> false
                 409 -> {
-                    val served = deviceList(user, token)
-                    // On a list no newer than its own the phone's can never stand. A newer one may name it already.
-                    if (!served.contentEquals(list)) throw listRace(final = served == null || version(served) <= version(list))
+                    val served = deviceList(user, token) ?: throw RACED
+                    if (!served.contentEquals(list) && !adopt(core, me, served, version(list), token)) throw RACED
                     true
                 }
                 else -> throw e
@@ -150,10 +149,32 @@ internal class SignIn(private val http: Http, private val clock: Clock) {
             if (!publishedWith(token)) throw evicted()
         }
         core.run {
-            it.deviceListPublished()
+            if (!it.identity().listPublished) it.deviceListPublished()
             it.sessionClear() // It reaches nothing more: the next session is an enrolled one.
         }
     }
+
+    /**
+     * Takes a list over that is as new as the phone's own or newer, when it names the phone: the server had its list, and another
+     * device has added one since. The core checks every list on the way there. False: the phone's own can never be published.
+     */
+    private suspend fun adopt(core: CoreDispatcher, me: IdentityState, served: ByteArray, own: ULong, token: String): Boolean {
+        if (version(served) < own || !names(served, me.deviceId)) return false
+        val lists = DeviceLists.read(http, token, Id(me.userId ?: return false), own)
+        val (_, listed) = Cbor.decode(core.run { it.ownDeviceListUpdate(lists.since(own)) }).items(2)
+        return listed.uint() != 0uL
+    }
+
+    /** Asked before the core, which keeps what it is given. A list that cannot be read names nobody. */
+    private fun names(served: ByteArray, device: ByteArray?) = try {
+        val devices = Cbor.decode(Cbor.decode(served).items(4)[1].bytes()).items(6)[4].items()
+        devices.any { it.items(5)[0].bytes().contentEquals(device) && it.items()[4] == Cbor.Null }
+    } catch (_: DillaError) {
+        false
+    }
+
+    /** A session that reaches everything, for a phone that is signed in. */
+    suspend fun session(core: CoreDispatcher): String = establish(core, 0, setOf(Scope.ENROLLED))
 
     /**
      * A session for the device in the store, shown by its key alone, and stored. A refusal is tried once more, because the
@@ -186,8 +207,8 @@ internal class SignIn(private val http: Http, private val clock: Clock) {
 
     private class Session(val token: String, val scope: Scope, val user: ByteArray, val expires: ULong, val idleExpires: ULong)
 
-    /** The server's id, and the key it signs membership changes with. */
-    private class Instance(val id: ByteArray, val signer: ByteArray)
+    /** The server's id, the key it signs membership changes with, and the version of its rules. */
+    class Instance(val id: ByteArray, val signer: ByteArray, val policy: ULong)
 
     private suspend fun challenge(device: ByteArray): ByteArray =
         post("/v1/devices/${device.hex()}/sessions/challenge", Cbor.of()).items(2)[0].bytes(32)
@@ -202,9 +223,9 @@ internal class SignIn(private val http: Http, private val clock: Clock) {
         return Session(token, scope, parts[2].bytes(16), parts[4].uint(), parts[5].uint())
     }
 
-    private suspend fun instance(): Instance {
+    suspend fun instance(): Instance {
         val document = Cbor.decode(http.call("GET", "/v1/instance").body).items(11)
-        return Instance(document[3].bytes(16), document[10].bytes(32))
+        return Instance(document[3].bytes(16), document[10].bytes(32), document[8].uint())
     }
 
     private suspend fun post(path: String, body: Cbor) = Cbor.decode(http.call("POST", path, body.encoded).body)
@@ -214,7 +235,7 @@ internal class SignIn(private val http: Http, private val clock: Clock) {
         val LOST = setOf(DillaError("E_LIST_RACE"), DillaError("E_SIGNIN_EVICTED"))
         private val REVOKED get() = DillaError("E_REVOKED", 401)
         private fun evicted() = DillaError("E_SIGNIN_EVICTED", onlyStartOverHelps = true)
-        private fun listRace(final: Boolean) = DillaError("E_LIST_RACE", onlyStartOverHelps = final)
+        private val RACED get() = DillaError("E_LIST_RACE", onlyStartOverHelps = true)
         private fun version(list: ByteArray) = Cbor.decode(list).items(4)[0].uint()
 
         /** 32 bytes as base64url. */

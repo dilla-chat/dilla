@@ -133,4 +133,16 @@ class SignInFaultTest {
             assertTrue(step, phone.isNew)
         }
     }
+
+    /** The server got this phone's list twice, and another device came between: the sign-in erases what lost a race, and this did not. */
+    @Test fun aSignInFindsItselfInANewerList(): Unit = runBlocking {
+        val phone = phone()
+        phone.wire.during = Wire.Hook(PUT_LIST) {
+            val me = phone.me()
+            phone.http.call("PUT", "/v1/users/${me.userId!!.hex()}/device-list", phone.core { it.deviceListBody() }, phone.token())
+            phone().signIn()
+        }
+        phone.signIn()
+        assertEquals(1, phone.timesListed())
+    }
 }

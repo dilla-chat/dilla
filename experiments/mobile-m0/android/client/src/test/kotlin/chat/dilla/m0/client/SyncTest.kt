@@ -1,0 +1,357 @@
+package chat.dilla.m0.client
+
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.ClassRule
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.Timeout
+import uniffi.m0_core_ffi.TimelineRow
+import uniffi.m0_core_ffi.shortHash
+
+/**
+ * One phone and a desktop in one channel. The server and the messages are real, and a script stands between the phone and the
+ * server. The desktop knows what was sent, so it is what a phone's ledger is held against.
+ */
+class SyncTest {
+    companion object {
+        @JvmField @ClassRule val world = World("M0_SYNC_SECRETS")
+
+        /** One device for all tests: an account holds eight. */
+        private val phone by lazy { runBlocking { Phone(world.secret("server"), world).also { it.signIn() } } }
+        private lateinit var group: ByteArray
+        private lateinit var channel: ByteArray
+        private const val POST = "POST /v1/groups/"
+    }
+
+    @get:Rule val limit: Timeout = Timeout.seconds(100)
+    private val script get() = phone.script
+
+    @Before fun connected(): Unit = runBlocking {
+        phone.client.connect()
+        val room = phone.client.servers().single().channels.single()
+        group = checkNotNull(room.group)
+        channel = room.id
+    }
+
+    @After fun left(): Unit = runBlocking {
+        script.incoming = { frame, _ -> listOf(frame) }
+        script.outgoing = { true }
+        script.patience = Patience(first = 50)
+        phone.restart()
+        script.asked.clear()
+    }
+
+    private fun desktopSends(n: Int = 1) = world.desktop("""{"op":"send","n":$n}""")
+
+    private suspend fun shown(): List<TimelineRow> = phone.client.timeline(group).filter { it.status != 1uL && it.msgId != null }
+
+    /** What check-b.mjs compares: place, short hash and state. */
+    private suspend fun agrees(): Boolean {
+        val entries = try { shown() } catch (e: DillaError) { if (e == DillaError("E_REMOVALS_UNREAD")) return false else throw e }.map {
+            val edited = it.status == 0uL && it.editedSeq != 0uL
+            val hash = shortHash(if (edited) it.body.toByteArray() else it.msgId!!).hex()
+            """[${it.seq},"$hash","${if (it.status == 2uL) "deleted" else if (edited) "edited" else "live"}"]"""
+        }
+        return world.desktop("""{"op":"compare","shown":[${entries.joinToString(",")}]}""")["clean"].asBoolean
+    }
+
+    private suspend fun agreesSoon() {
+        val end = System.nanoTime() + 30_000_000_000
+        while (!agrees()) {
+            assertTrue("the ledgers differ after 30 s", System.nanoTime() < end)
+            delay(100)
+        }
+    }
+
+    private fun askedFor(what: String) = script.asked.count { it.contains(what) }
+    private fun posts() = script.asked.count { it.startsWith(POST) && it.endsWith("/message") }
+
+    @Test fun bothSidesReadEachOther(): Unit = runBlocking {
+        desktopSends(3)
+        agreesSoon()
+        repeat(3) { phone.client.send("text $it", channel) }
+        agreesSoon()
+        assertEquals(6, shown().size.coerceAtMost(6))
+        world.desktop("""{"op":"edit","which":"newest"}""")
+        world.desktop("""{"op":"delete","which":"oldest"}""")
+        agreesSoon()
+    }
+
+    @Test fun aLiveFrameBelowNextSeqIsDropped(): Unit = runBlocking {
+        val live = CompletableDeferred<Frame>()
+        script.incoming = { frame, _ -> if (frame.op == Frame.MESSAGE) live.complete(frame); listOf(frame) }
+        desktopSends()
+        val seen = live.await()
+        agreesSoon()
+        script.asked.clear()
+        script.say(seen)
+        script.say(seen)
+        desktopSends()
+        agreesSoon()
+        assertEquals("pages read", 0, askedFor("/messages?"))
+    }
+
+    @Test fun aGapStartsACatchUpAndAppliesOnce(): Unit = runBlocking {
+        var lost = 0
+        script.asked.clear()
+        script.incoming = { frame, _ -> if (frame.op == Frame.MESSAGE && lost++ < 2) emptyList() else listOf(frame) }
+        val before = shown().size
+        desktopSends(3)
+        agreesSoon()
+        assertEquals(before + 3, shown().size)
+        assertEquals("catch-ups", 1, askedFor("/messages?"))
+    }
+
+    /** The server has the message, and the phone does not know it: with the connection gone, and with it still there. */
+    @Test fun anAnswerLostOnSendDoesNotPostTwice(): Unit = runBlocking {
+        for (cut in listOf(true, false)) {
+            script.patience = Patience(answer = 1_000, echo = 1_000, first = 50)
+            phone.restart()
+            phone.client.connect()
+            script.asked.clear()
+            var lost = false
+            script.incoming = { frame, route ->
+                val answer = route?.endsWith("/message") == true && !lost
+                if (answer) lost = true
+                if (answer && cut) script.cut()
+                // Its echo does not come either.
+                if (answer || frame.op == Frame.MESSAGE) emptyList() else listOf(frame)
+            }
+            val before = shown().size
+            phone.client.send("once", channel)
+            assertTrue(lost)
+            assertEquals("posted, cut $cut", 1, posts())
+            agreesSoon()
+            assertEquals(before + 1, shown().size)
+        }
+    }
+
+    /** The server never had it. It is looked for, and then sent again. */
+    @Test fun aSendThatNeverArrivedIsSentAgain(): Unit = runBlocking {
+        for (cut in listOf(true, false)) {
+            script.patience = Patience(answer = 1_000, echo = 200, first = 50)
+            phone.restart()
+            phone.client.connect()
+            script.asked.clear()
+            var lost = false
+            script.outgoing = { route ->
+                val first = route.endsWith("/message") && !lost
+                if (first) lost = true
+                if (first && cut) script.cut()
+                !first
+            }
+            val before = shown().size
+            phone.client.send("again", channel)
+            assertEquals("posted, cut $cut", 2, posts())
+            assertTrue("looked for it twice", askedFor("/messages?") >= 2)
+            agreesSoon()
+            assertEquals(before + 1, shown().size)
+        }
+    }
+
+    /** Whatever the phone was asking for when it was closed. */
+    @Test fun closingInTheMiddleOfAPageLosesNothing(): Unit = runBlocking {
+        var at = 0
+        while (true) {
+            phone.client.disconnect()
+            desktopSends(2)
+            var asked = 0
+            var closing: Job? = null
+            script.incoming = { frame, route ->
+                if (route != null && asked++ == at) closing = launch { phone.client.disconnect() }
+                listOf(frame)
+            }
+            val ended = failure { phone.client.connect() }
+            closing?.join() ?: break
+            if (ended != null) assertEquals(CoreDispatcher.SHUT, ended)
+            at++
+        }
+        println("closed at each of $at answers")
+        assertTrue(at > 5)
+        agreesSoon()
+    }
+
+    /** A phone that was away does not know what was removed, so it says nothing before it does. */
+    @Test fun aRemovalFeedIsReadBeforeAGroupIsShown(): Unit = runBlocking {
+        val feed = "/moderation/removals"
+        phone.client.disconnect()
+        desktopSends()
+        val unread = DillaError("E_REMOVALS_UNREAD")
+        val reached = CompletableDeferred<Unit>()
+        val go = CompletableDeferred<Unit>()
+        script.incoming = { frame, route -> if (route?.contains(feed) == true) { reached.complete(Unit); go.await() }; listOf(frame) }
+        val connecting = async { phone.client.connect() }
+        reached.await()
+        assertEquals(unread, failure { phone.client.timeline(group) })
+        go.complete(Unit)
+        connecting.await()
+        agreesSoon()
+
+        // A feed that cannot be read, or that hides an entry: every way to it says no.
+        val proof = Cbor.Items(List(8) { Cbor.Bytes(ByteArray(16)) }) // One the client can read, so that only the gap is wrong.
+        val gap = Cbor.of(Cbor.of(Cbor.of(Cbor.Uint(2u), Cbor.Bytes(proof.encoded), Cbor.Bytes(ByteArray(64)), Cbor.Uint(1u))), Cbor.Uint(2u))
+        val refusal = Cbor.of(Cbor.Text("E_UNAVAILABLE"), Cbor.Text(""), Cbor.Null)
+        for ((status, body, error) in listOf(
+            Triple(503uL, refusal, DillaError(Origin.INSTANCE, "E_UNAVAILABLE")), Triple(200uL, gap, DillaError("E_DECODE")),
+        )) {
+            script.incoming = { frame, route ->
+                listOf(if (route?.contains(feed) == true) Frame(frame.op, null, listOf(frame.payload[0], Cbor.Uint(status), Cbor.Bytes(body.encoded))) else frame)
+            }
+            assertEquals(error, failure { phone.client.bringUpToDate(group) })
+            assertEquals(unread, failure { phone.client.timeline(group) })
+            script.incoming = { frame, _ -> listOf(frame) }
+            assertTrue(phone.client.bringUpToDate(group).isNotEmpty())
+        }
+    }
+
+    /** Whatever ends a connection, another one is made: later each time, and never at the same moment as everybody else's. */
+    @Test fun aConnectionThatEndsIsMadeAgain(): Unit = runBlocking {
+        script.opened.clear()
+        script.unreachable = 4
+        script.cut()
+        desktopSends()
+        // It waits in the store meanwhile.
+        phone.client.send("later", channel)
+        agreesSoon()
+        val waits = script.opened.zipWithNext { a, b -> (b - a) / 1_000_000 }
+        assertEquals(4, waits.size)
+        waits.forEachIndexed { i, ms -> assertTrue("$waits", ms >= 100L shl i) }
+        // And after each of the next ones, however it was ended.
+        for (code in listOf("E_CLOSED_4000", "E_CLOSED_4010", "E_TOO_LARGE")) {
+            val before = script.opened.size
+            script.end(DillaError(Origin.INSTANCE, code))
+            eventually { script.opened.size > before && failure { phone.client.servers() } == null }
+        }
+        desktopSends()
+        agreesSoon()
+    }
+
+    /** Closed while the request is out, and while it waits to look for the message again. */
+    @Test fun aMessageThatDidNotGetOutWaitsForTheNextConnection(): Unit = runBlocking {
+        for (looking in listOf(false, true)) {
+            script.patience = if (looking) Patience(answer = 200, echo = 60_000) else Patience()
+            phone.restart()
+            phone.client.connect()
+            script.asked.clear()
+            val before = shown().size
+            script.outgoing = { route -> !route.endsWith("/message") }
+            val sending = async { failure { phone.client.send("queued", channel) } }
+            eventually { if (looking) askedFor("/messages?") > 0 else posts() > 0 }
+            phone.client.disconnect()
+            assertEquals(DillaError("E_QUEUED"), withTimeout(5_000) { sending.await() })
+            assertEquals(DillaError("E_OFFLINE"), failure { phone.client.send("offline", channel) })
+            assertEquals(DillaError("E_OFFLINE"), failure { phone.client.bringUpToDate(group) })
+            // What it has is there without a connection.
+            assertEquals(before, shown().size)
+            script.outgoing = { true }
+            script.patience = Patience(echo = 100)
+            phone.restart()
+            phone.client.connect()
+            eventually { posts() == 2 }
+            agreesSoon()
+            assertEquals(before + 1, shown().size)
+        }
+    }
+
+    /** Each one is a request, and in a large server there are many: not with every message. */
+    @Test fun aDeviceListIsReadOnce(): Unit = runBlocking {
+        fun read() = phone.wire.seen.count { it.contains("/device-list") }
+        assertTrue(read() > 0)
+        val before = read()
+        desktopSends(3)
+        phone.client.send("text", channel)
+        phone.client.bringUpToDate(group)
+        agreesSoon()
+        assertEquals(before, read())
+    }
+
+    @Test fun aSessionThatRanOutIsReplaced(): Unit = runBlocking {
+        phone.client.disconnect()
+        val old = phone.core { it.sessionStore("A".repeat(43), 4_000_000_000u, 4_000_000_000u); "A".repeat(43) }
+        phone.client.connect()
+        assertTrue(phone.token() != old)
+        agreesSoon()
+        // And not without end, when the server takes none.
+        phone.client.disconnect()
+        script.incoming = { frame, _ -> if (frame.op == Frame.READY) throw DillaError(Origin.INSTANCE, "E_CLOSED_4003") else listOf(frame) }
+        val opened = script.opened.size
+        assertEquals(DillaError("E_SESSION_REFUSED"), failure { phone.client.connect() })
+        assertEquals(opened + 2, script.opened.size)
+    }
+
+    /** Somebody comes and somebody goes. The phone reads the newcomer, and commits as well when it is asked to. */
+    @Test fun aGroupThatChangesIsFollowed(): Unit = runBlocking {
+        val group = Id(group)
+        // The server asks the desktop. A phone that is asked at the same time may win, or lose to it.
+        script.incoming = { frame, _ ->
+            if (frame.op == Frame.HANDSHAKE && frame.payload[2] == Cbor.Uint(0u)) {
+                listOf(frame, Frame(Frame.COMMIT_NEEDED, group, listOf(frame.payload[1], Cbor.of(), Cbor.Uint(2000u), Cbor.Uint(1u))))
+            } else listOf(frame)
+        }
+        val epoch = phone.core { it.groups() }.single().epoch
+        script.asked.clear()
+        // The newcomer's lists cannot be read at first, and nothing else happens in the group that would make the phone look again.
+        phone.wire.faults.addAll(List(3) { "GET /v1/users/" to Wire.refused(503) })
+        world.desktop("""{"op":"add_member"}""")
+        eventually(20) { phone.wire.faults.isEmpty() && Cbor.decode(phone.core { it.pendingLeaves() }).items().all { it.items(5)[3].uint() > 0u } }
+        world.desktop("""{"op":"remove_member"}""")
+        desktopSends()
+        agreesSoon()
+        phone.client.send("after it", channel)
+        agreesSoon()
+        assertTrue(phone.core { it.groups() }.single().epoch >= epoch + 2u)
+        println("the phone sent ${askedFor("/commit")} commits")
+        assertTrue(askedFor("/commit") > 0)
+    }
+
+    /** The server was only slow: it stores the message after the phone looked for it in vain. */
+    @Test fun aMessageThatArrivesLateIsNotPostedTwice(): Unit = runBlocking {
+        script.patience = Patience(answer = 500, echo = 1_500, first = 50)
+        phone.restart()
+        phone.client.connect()
+        script.asked.clear()
+        script.outgoing = { route -> !route.endsWith("/message") }
+        script.incoming = { frame, route ->
+            if (route?.contains("/messages?") == true) launch { delay(300); script.letGo() }
+            // Neither the answer nor the echo comes.
+            if (frame.op == Frame.MESSAGE) emptyList() else listOf(frame)
+        }
+        val before = shown().size
+        phone.client.send("late", channel)
+        assertEquals(1, posts())
+        agreesSoon()
+        assertEquals(before + 1, shown().size)
+    }
+
+    /** What the server answers in place of taking a message, and how often it is asked again. */
+    @Test fun aRefusedMessageIsTriedAsOftenAsItIsWorth(): Unit = runBlocking {
+        script.patience = Patience(frozen = 200, first = 50)
+        phone.restart()
+        phone.client.connect()
+        suspend fun refused(times: Int, status: Int, code: String, vararg then: Pair<Int, String>): Pair<Throwable?, Int> {
+            script.asked.clear()
+            script.refusals.addAll(List(times) { status to code } + then)
+            return (failure { phone.client.send("refused", channel) } to posts()).also { script.refusals.clear() }
+        }
+        assertEquals(DillaError("E_NOT_SENT_FORBIDDEN") to 1, refused(1, 403, "E_FORBIDDEN"))
+        assertEquals(DillaError("E_NOT_SENT_COMMIT_REQUIRED") to 6, refused(9, 425, "E_COMMIT_REQUIRED"))
+        // A group that waited for a commit has moved on after it.
+        assertEquals(null to 5, refused(3, 425, "E_COMMIT_REQUIRED", 422 to "E_COMMIT_INVALID"))
+        // Nobody spins, however long the server says the same.
+        val began = System.nanoTime()
+        assertEquals(null to 4, refused(3, 401, "E_UNAUTHENTICATED"))
+        assertTrue(System.nanoTime() - began >= 600_000_000)
+        assertEquals(null to 2, refused(1, 429, "E_RATE_LIMITED"))
+        agreesSoon()
+    }
+}

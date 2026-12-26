@@ -157,7 +157,7 @@ object Tls {
 }
 
 /** Asks again and again until it is so, and not forever. */
-suspend fun eventually(seconds: Int = 30, asked: () -> Boolean) {
+suspend fun eventually(seconds: Int = 30, asked: suspend () -> Boolean) {
     val end = System.nanoTime() + seconds * 1_000_000_000L
     while (!asked()) {
         assertTrue("not in $seconds s", System.nanoTime() < end)

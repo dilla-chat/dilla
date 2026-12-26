@@ -20,20 +20,20 @@ class World(private val variable: String) : ExternalResource() {
     private var spent = 0L
 
     companion object {
-        private val names = listOf("M0_SECRETS", "M0_UNFINISHED_SECRETS", "M0_SYNC_SECRETS")
+        private val names = listOf("M0_SECRETS", "M0_UNFINISHED_SECRETS", "M0_SYNC_SECRETS", "M0_SYNC_PEER")
 
         /** Until this program lets go of the script's input. */
-        private val files: Map<String, File> by lazy {
+        private val variables: Map<String, String> by lazy {
             val script = File(System.getenv("M0"), "scripts/swift-world.mjs").path
             val process = ProcessBuilder("node", script, "sh", "-c", names.joinToString("; ") { "echo \"\$$it\"" } + "; read _ || true")
                 .redirectError(ProcessBuilder.Redirect.INHERIT).start()
             val lines = process.inputStream.bufferedReader()
-            names.associateWith { File(CompletableFuture.supplyAsync(lines::readLine).get(5, TimeUnit.MINUTES) ?: error("no test host")) }
+            names.associateWith { CompletableFuture.supplyAsync(lines::readLine).get(5, TimeUnit.MINUTES) ?: error("no test host") }
         }
     }
 
     override fun before() {
-        val file = files.getValue(variable)
+        val file = File(variables.getValue(variable))
         secrets = json(file.readText())
         control = json(File(file.parentFile, "world.json").readText())["control"].asString
         spent = secrets["totp_last"].asLong
@@ -60,13 +60,20 @@ class World(private val variable: String) : ExternalResource() {
         return (0..9).map { "$it".repeat(6) }.first { it !in right }
     }
 
-    private fun clock(step: String?): String = (URI("$control/debug/clock").toURL().openConnection() as HttpURLConnection).run {
-        if (step != null) {
+    private fun clock(step: String?) = ask("$control/debug/clock", step)
+
+    /** Has the desktop of M0_SYNC_SECRETS do something (m0-peer/src/peer.rs), and answers what it says. */
+    fun desktop(op: String): JsonObject = json(ask(variables.getValue("M0_SYNC_PEER"), op)).also {
+        check(it["ok"].asBoolean) { "the desktop: ${it["code"]}" }
+    }
+
+    private fun ask(address: String, line: String?): String = (URI(address).toURL().openConnection() as HttpURLConnection).run {
+        if (line != null) {
             doOutput = true
             setRequestProperty("Content-Type", "application/json")
-            outputStream.use { it.write(step.toByteArray()) }
+            outputStream.use { it.write(line.toByteArray()) }
         }
-        check(responseCode in 200..299) { "the host's clock answered $responseCode" }
+        check(responseCode in 200..299) { "the test host answered $responseCode" }
         inputStream.use { it.readBytes().decodeToString() }
     }
 }
