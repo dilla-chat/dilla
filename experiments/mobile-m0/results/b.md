@@ -50,8 +50,7 @@ the first draft of a page for whoever writes the next client.
 6. **A lost answer to the publication of one's own device list.** Sent again it is `409`, as a race with another device is. `02`
    does not say how to tell them apart. The desktop goes by the version: a served list as new as its own or newer is taken over, after
    the core has verified it, and says whether this device is still listed; an older one, or none, is a race. Found in
-   `dilla-client/src/client.rs` (`list_conflict`, `publish_own_list`). The Swift client does less so far: only a list equal to its own
-   is its publication, and anything else is a race.
+   `dilla-client/src/client.rs` (`list_conflict`, `publish_own_list`). The Swift client does the same.
 7. **When a new device pins the server's signing key.** `03` says every client pins it, not at which step: after the first
    enrolled session, and checked again at every later one. Found in `signin.rs`.
 8. **How a username is folded.** The server folds full-width characters and capitals, and takes ASCII only. A client that compares
@@ -63,14 +62,31 @@ the first draft of a page for whoever writes the next client.
     belong under its path, all of them: `https://host/team/v1/…` and `wss://host/team/gateway`. Whoever is at the root is somebody
     else, and the gateway is told the session token. The desktop asks its routes there and opens the gateway at the root
     (`gateway/mod.rs`, `gateway_url`), which is a fault of the desktop's and is to be corrected.
+11. **How far two pages may be applied.** Messages and handshakes share one count and come over two routes. No page says up to which
+    seq a client may apply what it has when one page is full and the other is not. Found in `sync/mod.rs` (`through_of`).
+12. **A live message as a row.** `mls.message` has six or seven elements and the route's row eight or nine: the live one names no
+    commitment, and has no mark for a deleted message. The core takes the route's form, and no page says how to make it. Found in `sync/mod.rs`.
+13. **How long a lost send may still be under way.** `09` § Socket requests says that catching up proves whether the message exists, and
+    that the server's record of a repeated key lasts five minutes and one process. It does not say how long the server may still be at work on the
+    first one when the phone is back, so one look proves nothing yet. The desktop looks, waits 5 s and looks again. Found in `sync/mod.rs`.
+14. **A join that was cut short.** After a lost answer to `resync` the core refuses a second join until the first one is discarded. Found
+    by trying, and in the desktop's code.
+15. **When to read the device lists of the others.** `03` says how to check one, not when a client has to: at each new epoch, before a commit
+    that adds a device, and before a removal by somebody who may have left. The core's wait for them (`pending_leaves`,
+    `revalidate_pending`) is on no page. Found in the desktop's code.
+16. **That new messages stay hidden until the removal feed was read.** `09` has the feed's route, and not that a screen must wait for it. Found in the
+    desktop's code.
+17. **An error frame between `identify` and `ready`.** `02` gives the close code 4003 for a token that is not taken. The server also sends
+    op 9 with `E_UNAUTHENTICATED` before it, and either may arrive alone. Found by a test that failed once in five runs.
 
 ## What Foundation on Linux cannot do
 
-Measured in the image (Swift 6.4.4). This is about the bench: a phone has Apple's Foundation, which is another implementation. The same
-tests must pass on a Mac (`HttpTests`; Task 9 is to run them there, and has not yet), and `aRedirectThatNeverEndsHoldsNobody` has no known issue there.
+Measured in the image (Swift 6.4.4). This is about the bench: a phone has Apple's Foundation, which is another implementation. The tests of
+part one passed on a Mac (macOS 27.2.1, 44 of 44), with no known issue in `aRedirectThatNeverEndsHoldsNobody`. The socket's and the sync's have not
+run there yet.
 
 - **The body of a 301, 307 or 308 has no ceiling** (302 and 303 were not tried). Foundation shows nothing until it ends: no delegate
-  call, no status, no count of bytes. The client lets its caller go at the deadline (60 s, a backup 300 s), and Foundation may
+  call, no status, no count of bytes. The client lets its caller go at the deadline (30 s, a backup 120 s, as on the desktop), and Foundation may
   go on reading and keeping it after that. 300 and 304 are shown at once.
 - **A server that never pauses can outrun a cancellation**, for every status. The client keeps no more than its ceiling, and its caller
   has the error, but the server may send all it has.
@@ -78,6 +94,19 @@ tests must pass on a Mac (`HttpTests`; Task 9 is to run them there, and has not 
 - **`timeoutIntervalForResource` and the answer `.cancel` to a response do nothing.** The client has a deadline of its own.
 - **Two ways to end the program** are avoided: a task made on an invalidated session, and a redirect answered after the request was
   given up.
+- **A WebSocket message arrives in pieces**, the first of 4,086 bytes, the others of up to 4,096, and each fragment by itself, with no sign
+  where a message ends. A frame is one CBOR item, so the client finds the end in the bytes (`CborEnd`). This is for Linux only.
+- **The code of a closing does not arrive** (4004 was seen as 1003), and a closing while nobody waits does not end a later `receive`.
+- **`receive` can hold the thread that calls it** for as long as a server never stops sending. It is called on a thread of its own.
+- **Unasked pongs cost memory:** 8 million in 3 s took about 850 MiB. Pings cost none (50 to 150 million in 3 s, under 4 MiB). Foundation shows
+  neither, so the client cannot count them: such a server is let go at the deadline for `ready` (15 s), and later when its answer to a
+  heartbeat is missing.
+- **Very small fragments** are taken at a few hundred to a few thousand a second. Each counts as 64 bytes towards the 16 MiB, but the
+  heartbeat ends such a connection first.
+
+And one limit of Apple's: an answer without a Content-Type, or with `text/plain`, shows nothing before its 512th byte. A server that sends
+less and stalls is let go at the 30 s deadline and not at once (measured on macOS 27.2.1; at most 511 bytes held back). Floods of pings and pongs were
+not measured there.
 
 ## Not the verdict
 
