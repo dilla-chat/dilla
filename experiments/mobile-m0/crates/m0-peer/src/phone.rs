@@ -127,13 +127,7 @@ impl Phone {
     // throwaway accounts only.
 
     fn save_keys(&self, keys: &MemoryKeychain) -> Result<(), String> {
-        let mut all = Map::new();
-        for account in keys.accounts() {
-            if let Ok(Some(secret)) = keys.get(&account) {
-                all.insert(account, json!(secret.to_vec()));
-            }
-        }
-        let bytes = Value::Object(all).to_string();
+        let bytes = keys_to_json(keys).to_string();
         Ok(write_private(&self.data.join("keys.json"), bytes.as_bytes()).map_err(|_| "E_FILE")?)
     }
 
@@ -142,13 +136,28 @@ impl Phone {
         if !file.exists() {
             return Ok(None);
         }
-        let keys = MemoryKeychain::new();
-        for (account, secret) in read_json(&file)?.as_object().ok_or("E_FILE")? {
-            let secret: Vec<u8> = serde_json::from_value(secret.clone()).map_err(|_| "E_FILE")?;
-            keys.set(account, &secret).map_err(|_| "E_FILE")?;
-        }
-        Ok(Some(Arc::new(keys)))
+        Ok(Some(Arc::new(keys_from(&read_json(&file)?)?)))
     }
+}
+
+/// Every secret of a keychain, for a private file.
+pub(crate) fn keys_to_json(keys: &MemoryKeychain) -> Value {
+    let mut all = Map::new();
+    for account in keys.accounts() {
+        if let Ok(Some(secret)) = keys.get(&account) {
+            all.insert(account, json!(secret.to_vec()));
+        }
+    }
+    Value::Object(all)
+}
+
+pub(crate) fn keys_from(all: &Value) -> Result<MemoryKeychain, String> {
+    let keys = MemoryKeychain::new();
+    for (account, secret) in all.as_object().ok_or("E_FILE")? {
+        let secret: Vec<u8> = serde_json::from_value(secret.clone()).map_err(|_| "E_FILE")?;
+        keys.set(account, &secret).map_err(|_| "E_FILE")?;
+    }
+    Ok(keys)
 }
 
 /// The next 30-second counter whose code the server takes: after `last`, and at most one ahead of the clock.
