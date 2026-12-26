@@ -156,7 +156,7 @@ pub async fn read_device_list_history(
 /// Why a device-list read failed: the served rows did not hold together, or the instance refused or never answered a
 /// request (its code and any `retry_after_ms` kept, so the trust pass can wait a rate limit out).
 #[derive(Debug, Clone)]
-enum ReadFailure {
+pub(super) enum ReadFailure {
     Stale,
     Api(super::api::ApiError),
 }
@@ -185,7 +185,7 @@ impl ReadFailure {
 }
 
 /// [`read_device_list_history`], keeping why a read failed.
-async fn read_history(
+pub(super) async fn read_history(
     api: &Api,
     user: &[u8; 16],
     cached_version: u64,
@@ -320,6 +320,15 @@ pub struct TrustMemory {
     fetched: HashSet<String>,
     /// Leaves whose read or ingest failed, by the same key: not read again before `due`.
     retry: HashMap<String, Retry>,
+    /// Users with a leaf in an active group whose last read of the signed list failed, whatever the reason, or whose list
+    /// the store did not take: what it says is not known yet. An answer that there is no such list is one.
+    unanswered: HashSet<[u8; 16]>,
+    /// The leaves themselves could not be read from the store: who else is unanswered is not known.
+    leaves_unread: bool,
+    /// Users answered since [`Self::take_answered_feeds`], and the feeds that wait for a moderator's list: by group and
+    /// moderator, so that one who goes on removing messages does not close the channel again and again.
+    answered: HashSet<[u8; 16]>,
+    list_waits: HashMap<([u8; 16], [u8; 16]), ListWait>,
     unlisted: HashSet<[u8; 16]>,
     history_failed: HashSet<[u8; 16]>,
     pending: HashSet<[u8; 16]>,
@@ -347,6 +356,28 @@ struct Retry {
     due: tokio::time::Instant,
     /// The last failure's outcome code: a failure is logged only when it is new for the leaf.
     code: String,
+}
+
+/// A removal feed's wait for one moderator's list. In memory only: a restart waits anew.
+#[derive(Clone, Copy)]
+struct ListWait {
+    last_try: tokio::time::Instant,
+    waited: std::time::Duration,
+}
+
+impl ListWait {
+    /// The wait up to `now`. The time since the last try counts for no more than the longest step between two: a device
+    /// that was away meanwhile did not try.
+    fn until(&self, now: tokio::time::Instant) -> std::time::Duration {
+        use crate::account::keypackages::RETRY_MAX_MS;
+        let step = std::time::Duration::from_millis(RETRY_MAX_MS);
+        self.waited + now.saturating_duration_since(self.last_try).min(step)
+    }
+
+    fn is_over(&self, now: tokio::time::Instant) -> bool {
+        use crate::account::keypackages::LIST_WAIT_MAX_MS;
+        self.until(now) >= std::time::Duration::from_millis(LIST_WAIT_MAX_MS)
+    }
 }
 
 /// The longest wait an instance's `retry_after_ms` can ask of a leaf's next read.
@@ -403,9 +434,80 @@ impl TrustMemory {
         (delay_ms, new)
     }
 
+    /// `group`'s feed met an entry of `user`, whose list no request got: whether it has waited for them long enough
+    /// ([`crate::account::keypackages::LIST_WAIT_MAX_MS`]), which stays so until the list is answered. Without `counts`
+    /// the time up to now is not added.
+    pub(super) fn list_wait_over(
+        &mut self,
+        group: [u8; 16],
+        user: [u8; 16],
+        now: tokio::time::Instant,
+        counts: bool,
+    ) -> bool {
+        let wait = self.list_waits.entry((group, user)).or_insert(ListWait {
+            last_try: now,
+            waited: std::time::Duration::ZERO,
+        });
+        if counts {
+            wait.waited = wait.until(now);
+        }
+        wait.last_try = now;
+        wait.is_over(now)
+    }
+
+    /// The lists `group`'s feed would no longer wait for at its next try are asked for once more by the next pass,
+    /// whatever their retry says.
+    pub(super) fn ask_again_for_ended_waits(
+        &mut self,
+        group: &[u8; 16],
+        now: tokio::time::Instant,
+    ) {
+        for ((g, user), wait) in &self.list_waits {
+            if g == group && wait.is_over(now) {
+                let user = format!(":{}:", crate::state::hex(user));
+                self.retry.retain(|key, _| !key.contains(&user));
+            }
+        }
+    }
+
+    /// `user`'s list was answered, whatever it says: no feed waits for it any more.
+    pub(super) fn list_answered(&mut self, user: &[u8; 16]) {
+        self.list_waits.retain(|(_, u), _| u != user);
+    }
+
+    /// Ends the waits for the lists a pass was answered since this was last asked, and names their groups.
+    pub(super) fn take_answered_feeds(&mut self) -> HashSet<[u8; 16]> {
+        let answered = std::mem::take(&mut self.answered);
+        let unanswered = &self.unanswered;
+        let ended = |u: &[u8; 16]| answered.contains(u) && !unanswered.contains(u);
+        let mut feeds = HashSet::new();
+        self.list_waits.retain(|(g, u), _| {
+            let ended = ended(u);
+            if ended {
+                feeds.insert(*g);
+            }
+            !ended
+        });
+        feeds
+    }
+
+    /// Every wait has lasted `by` longer. Answers whether there is one.
+    #[cfg(feature = "testing")]
+    pub(super) fn age_list_waits(&mut self, by: std::time::Duration) -> bool {
+        for wait in self.list_waits.values_mut() {
+            wait.waited += by;
+        }
+        !self.list_waits.is_empty()
+    }
+
     /// When the earliest failed leaf is due again, if any.
     pub fn next_retry(&self) -> Option<tokio::time::Instant> {
         self.retry.values().map(|r| r.due).min()
+    }
+
+    /// The users whose signed list could not be read for now ([`Self::unanswered`]); `None` when that is not known.
+    pub(super) fn unanswered(&self) -> Option<HashSet<[u8; 16]>> {
+        (!self.leaves_unread).then(|| self.unanswered.clone())
     }
 
     pub fn annotations(&self) -> Annotations {
@@ -569,15 +671,18 @@ pub async fn refresh_once(
     })
     .await
     else {
+        memory.lock().await.leaves_unread = true;
         return false;
     };
     let own = own_user(core).await;
     let before = memory.lock().await.annotations();
     {
         let mut m = memory.lock().await;
+        m.leaves_unread = false;
         // A user the core no longer reports in any active group has no history left to wait for.
         let present: HashSet<[u8; 16]> = leaves.iter().map(|l| l.user_id).collect();
         m.history_failed.retain(|u| present.contains(u));
+        m.unanswered.retain(|u| present.contains(u));
         // A refused own leaf the core no longer reports has left the group (a validated Remove).
         let current: HashSet<([u8; 16], u32)> =
             leaves.iter().map(|l| (l.group_id, l.leaf_index)).collect();
@@ -618,6 +723,12 @@ pub async fn refresh_once(
             faults::trust_read_gate(core, &user).await;
             let read = read_history(api, &user, from).await;
             let mut m = memory.lock().await;
+            if matches!(read, Err(ReadFailure::Api(_))) {
+                m.unanswered.insert(user);
+            } else {
+                m.unanswered.remove(&user);
+                m.answered.insert(user);
+            }
             match &read {
                 Ok(_) => {
                     m.history_failed.remove(&user);
@@ -672,6 +783,9 @@ pub async fn refresh_once(
                 let mut m = memory.lock().await;
                 if LEAF_VERDICTS.contains(&e.code) {
                     m.unlisted.insert(user);
+                }
+                if super::removals::store_code(e.code) {
+                    m.unanswered.insert(user);
                 }
                 if e.code == "E_UMK_CHANGED" && own == Some(user) {
                     m.own_refused.insert((g, index));
@@ -742,6 +856,8 @@ pub mod faults {
     /// One armed fault's state and what it saw.
     #[derive(Clone, Copy, Default)]
     struct Seen {
+        status: u16,
+        code: &'static str,
         /// Reads of the list it refused (any reader: the trust pass, an Add check, the Bot catalog's pin).
         refused: u32,
         /// Trust passes whose read of the list failed (each recorded the leaf's failure before this counts it).
@@ -774,12 +890,27 @@ pub mod faults {
         CHANGED.send_modify(|n| *n = n.wrapping_add(1));
     }
 
-    /// Every read of `user`'s device list by `device` is refused until the answered guard is dropped or
+    /// Every read of `user`'s device list by `device` is refused (429) until the answered guard is dropped or
     /// [`DeviceListFault::lift`]ed.
     pub fn fail_device_list_reads(device: [u8; 16], user: [u8; 16]) -> DeviceListFault {
+        fail_device_list_reads_with(device, user, 429, "E_RATE_LIMITED")
+    }
+
+    /// [`fail_device_list_reads`] with another `status` and `code` (0 for a local failure).
+    pub fn fail_device_list_reads_with(
+        device: [u8; 16],
+        user: [u8; 16],
+        status: u16,
+        code: &'static str,
+    ) -> DeviceListFault {
+        let seen = Seen {
+            status,
+            code,
+            ..Seen::default()
+        };
         faults()
             .get_or_insert_with(HashMap::new)
-            .insert((device, user), Seen::default());
+            .insert((device, user), seen);
         changed();
         DeviceListFault { device, user }
     }
@@ -882,17 +1013,18 @@ pub mod faults {
         user: &[u8; 16],
     ) -> Option<ApiError> {
         let device = own_device(core).await?;
-        {
+        let (status, code) = {
             let mut fail = faults();
             let seen = fail.as_mut()?.get_mut(&(device, *user))?;
             if seen.lifted {
                 return None;
             }
             seen.refused += 1;
-        }
+            (seen.status, seen.code)
+        };
         changed();
-        let mut e = ApiError::local(429, "E_RATE_LIMITED", "injected device-list read failure");
-        e.retry_after_ms = Some(1000);
+        let mut e = ApiError::local(status, code, "injected device-list read failure");
+        e.retry_after_ms = (status == 429).then_some(1000);
         Some(e)
     }
 
@@ -1259,6 +1391,75 @@ mod tests {
         m.forget_group(&[1; 16]);
         assert!(m.due(&key, t0));
         assert_eq!(m.next_retry(), None);
+    }
+
+    /// A feed waits ten minutes of tries for a moderator's list, from the first try that met them, and then no more until the
+    /// list is answered. Time the device was away counts as one step, and time in which the group's members were not all
+    /// read does not count.
+    #[test]
+    fn a_feed_waits_ten_minutes_of_tries_for_a_moderators_list() {
+        let (g, h, user) = ([7; 16], [6; 16], [9; 16]);
+        let t0 = tokio::time::Instant::now();
+        let at = |secs| t0 + std::time::Duration::from_secs(secs);
+        let mut m = TrustMemory::default();
+        // The feed's own steps: 5 s, doubling to 5 min.
+        for secs in [0, 5, 15, 35, 75, 155, 315, 599] {
+            assert!(!m.list_wait_over(g, user, at(secs), true), "{secs} s");
+        }
+        assert!(!m.list_wait_over(h, user, at(600), true), "another feed");
+        assert!(!m.list_wait_over(g, [8; 16], at(600), true), "another one");
+        assert!(m.list_wait_over(g, user, at(600), true));
+        assert!(m.list_wait_over(g, user, at(601), false), "over is over");
+        m.list_answered(&user);
+        assert!(!m.list_wait_over(g, user, at(602), true), "a new wait");
+        // Away for a day after a first try.
+        assert!(!m.list_wait_over(h, user, at(1000), true));
+        assert!(!m.list_wait_over(h, user, at(86_400), true));
+        // Behind for as long as that.
+        for step in 1..100 {
+            assert!(!m.list_wait_over(h, user, at(86_400 + step * 300), false));
+        }
+        let from = 86_400 + 99 * 300;
+        assert!(!m.list_wait_over(h, user, at(from + 299), true));
+        assert!(m.list_wait_over(h, user, at(from + 300), true));
+    }
+
+    /// Before a feed gives up on a list it is asked for once more, though its retry is not due; another one is not.
+    #[test]
+    fn a_list_is_asked_for_again_before_its_wait_ends() {
+        let (g, user, other) = ([7; 16], [9; 16], [8; 16]);
+        let key = |u: &[u8; 16]| {
+            let hex = crate::state::hex;
+            format!("{}:3:{}:0:unknown", hex(&g), hex(u))
+        };
+        let now = tokio::time::Instant::now();
+        let mut m = TrustMemory::default();
+        for u in [&user, &other] {
+            m.failed(key(u), now, Some(900_000), "E_RATE_LIMITED");
+        }
+        m.list_wait_over(g, user, now, true);
+        m.ask_again_for_ended_waits(&g, now);
+        assert!(!m.due(&key(&user), now), "not over yet");
+        m.list_waits.get_mut(&(g, user)).unwrap().waited = std::time::Duration::from_secs(600);
+        m.ask_again_for_ended_waits(&[6; 16], now);
+        assert!(!m.due(&key(&user), now), "another feed's");
+        m.ask_again_for_ended_waits(&g, now);
+        assert!(m.due(&key(&user), now) && !m.due(&key(&other), now));
+    }
+
+    /// The feeds that wait for a list are named once when it is answered, not while no request gets it.
+    #[test]
+    fn an_answered_list_names_the_feeds_that_wait_for_it() {
+        let (g, user) = ([7; 16], [9; 16]);
+        let now = tokio::time::Instant::now();
+        let mut m = TrustMemory::default();
+        m.list_wait_over(g, user, now, true);
+        m.list_wait_over([6; 16], [8; 16], now, true);
+        assert!(m.take_answered_feeds().is_empty());
+        m.answered.insert(user);
+        assert_eq!(m.take_answered_feeds(), HashSet::from([g]));
+        assert!(m.take_answered_feeds().is_empty());
+        assert_eq!(m.list_waits.len(), 1, "the other goes on");
     }
 
     /// A leaf verdict's refusal (the list was read and judged) backs off to 30 min; a failed or stale read to 5 min.

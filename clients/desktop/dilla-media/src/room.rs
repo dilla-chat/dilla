@@ -23,7 +23,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dilla_core::sframe::Slot;
 use futures_util::StreamExt;
@@ -49,6 +49,7 @@ use tokio::task::JoinHandle;
 use zeroize::Zeroizing;
 
 use crate::apm::{Apm, ApmFlags};
+use crate::backlog::Backlog;
 use crate::capture::{self, CaptureConfig};
 use crate::capture_source::{CaptureSource, Frame, PixelFormat, ShareKind, ShareOptions};
 use crate::devices::{self, AudioHost, DeviceId};
@@ -210,16 +211,16 @@ pub struct AudioEdge {
     pub audible: bool,
 }
 
-/// A room error's kind for a log line: a variant label, never the error's text (it carries the server's message, a
-/// track's SID or a room's name). A refused request adds its reason, which is an enum.
-fn room_kind(e: &RoomError) -> String {
+/// A room error's code for a log line: a variant label, never the error's text (it carries the server's message, a
+/// track's SID or a room's name). A refused request is just "request".
+fn room_code(e: &RoomError) -> &'static str {
     match e {
-        RoomError::Engine(_) => "engine".into(),
-        RoomError::Internal(_) => "room".into(),
-        RoomError::Rtc(_) => "rtc".into(),
-        RoomError::TrackAlreadyPublished => "already-published".into(),
-        RoomError::AlreadyClosed => "already-closed".into(),
-        RoomError::Request { reason, .. } => format!("request {reason:?}"),
+        RoomError::Engine(_) => "engine",
+        RoomError::Internal(_) => "room",
+        RoomError::Rtc(_) => "rtc",
+        RoomError::TrackAlreadyPublished => "already-published",
+        RoomError::AlreadyClosed => "already-closed",
+        RoomError::Request { .. } => "request",
     }
 }
 
@@ -501,6 +502,16 @@ pub struct StreamKey {
     pub kind: ShareKind,
 }
 
+/// What libwebrtc's receive stream of one remote video has counted since it was created ([`Call::received_video`]). A
+/// rebuilt stream counts from zero.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReceivedVideo {
+    /// Key frames it asked for (PLIs).
+    pub plis: u32,
+    /// Frames it decoded.
+    pub decoded: u32,
+}
+
 /// Every verified remote video stream's newest frame.
 pub type RemoteVideos = BTreeMap<StreamKey, RemoteFrame>;
 
@@ -703,6 +714,19 @@ pub fn link_path_of(report: &[livekit::webrtc::stats::RtcStats]) -> Option<LinkP
         protocol: LinkProtocol::of(&local.protocol),
         relay: local.relay_protocol,
     })
+}
+
+/// The ping and the [`LinkPath`] of the connection a call's media goes by: the publisher's when it has a path, else the
+/// subscriber's. Both are of one connection, so a path whose round trip is not measured yet has no ping. With no path at
+/// all, the ping is the first one measured.
+pub fn link_in_use(
+    publisher: &[livekit::webrtc::stats::RtcStats],
+    subscriber: &[livekit::webrtc::stats::RtcStats],
+) -> (Option<u32>, Option<LinkPath>) {
+    [publisher, subscriber]
+        .into_iter()
+        .find_map(|report| Some((rtt_ms_of(report), Some(link_path_of(report)?))))
+        .unwrap_or_else(|| (rtt_ms_of(publisher).or_else(|| rtt_ms_of(subscriber)), None))
 }
 
 /// The log line of a connection's path: `call link: pc=<publisher|subscriber> candidate=<type> proto=<p> relay=<p|->`.
@@ -940,7 +964,7 @@ impl EndOfShare {
             }
         }
         if let Err(e) = self.participant.unpublish_track(&self.sid).await {
-            log::warn!("dilla-media: unpublish an ended share ({})", room_kind(&e));
+            log::warn!("dilla-media: unpublish an ended share ({})", room_code(&e));
         }
         let _ = self.ended.send(kind);
     }
@@ -954,11 +978,13 @@ struct LocalAppAudio {
     _capture: crate::app_audio::AppCapture,
 }
 
-/// One read of the link (stats.ts `countersOf` over both peer connections): the ping, and the byte counter of each RTP
-/// stream sent and received, by stream id.
+/// One read of the link (stats.ts `countersOf` over both peer connections): the ping, the path, and the byte counter of
+/// each RTP stream sent and received, by stream id.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LinkRead {
     pub rtt_ms: Option<u32>,
+    /// `None` while no candidate pair is in use.
+    pub path: Option<LinkPath>,
     pub sent: HashMap<String, u64>,
     pub received: HashMap<String, u64>,
     /// The packets received and lost (cumulative) of each inbound RTP stream, by stream id.
@@ -974,8 +1000,10 @@ impl LinkRead {
         subscriber: &[livekit::webrtc::stats::RtcStats],
     ) -> LinkRead {
         use livekit::webrtc::stats::RtcStats;
+        let (rtt_ms, path) = link_in_use(publisher, subscriber);
         let mut read = LinkRead {
-            rtt_ms: rtt_ms_of(publisher).or_else(|| rtt_ms_of(subscriber)),
+            rtt_ms,
+            path,
             ..LinkRead::default()
         };
         for s in publisher.iter().chain(subscriber) {
@@ -1392,7 +1420,7 @@ pub struct Call {
     remotes: watch::Receiver<Vec<String>>,
     tails: Tails,
     screen_sound: ScreenSound,
-    muted: Arc<AtomicBool>,
+    muted: Arc<Mute>,
     videos: watch::Receiver<RemoteVideos>,
     /// What this device sends, for its own tile ([`Call::local_videos`]).
     local_videos: watch::Sender<LocalVideos>,
@@ -1602,7 +1630,7 @@ impl Call {
             .await
             .map_err(|e| {
                 // A kind only: neither the room URL nor the token goes into a log.
-                log::warn!("dilla-media: the room did not connect: {}", room_kind(&e));
+                log::warn!("dilla-media: the room did not connect: {}", room_code(&e));
                 MediaError::Room(e.to_string())
             })?;
 
@@ -1621,7 +1649,7 @@ impl Call {
         let (app_audio_ended, app_audio_ended_rx) = mpsc::unbounded_channel();
         let tails: Tails = Arc::default();
         let screen_sound: ScreenSound = Arc::default();
-        let muted = Arc::new(AtomicBool::new(options.muted));
+        let muted = Arc::new(Mute::new(options.muted));
         let (ended_tx, ended) = watch::channel(None);
         let (speaking_tx, speaking) = watch::channel(BTreeSet::new());
         let mut tasks = Vec::new();
@@ -1697,7 +1725,7 @@ impl Call {
         let track_id = track.rtc_track().id();
         self.media.expect_local(&track_id, Slot::Microphone);
         // A muted call: the track is muted (silence: DTX, nothing with content) before it is published.
-        if self.muted.load(Ordering::SeqCst) {
+        if self.muted.is_muted() {
             track.mute();
         }
         if let Err(e) = self
@@ -1977,9 +2005,12 @@ impl Call {
     }
 
     /// Mutes or unmutes the microphone: the track is disabled (libwebrtc encodes silence, which
-    /// DTX sends as no packet) and the SFU is told; a PCM microphone also stops forwarding its samples.
+    /// DTX sends as no packet) and the SFU is told; a PCM microphone also stops forwarding its samples. Push to talk, a
+    /// deafen and a moderator's mute come through here too. What a device microphone captured before an unmute is never
+    /// sent after it, however late it arrives (`Mute`).
     pub fn set_muted(&self, muted: bool) {
-        self.muted.store(muted, Ordering::SeqCst);
+        // Before the track opens: the moment that decides what of the microphone may be sent.
+        self.muted.set(muted, Instant::now());
         if let Some((track, _)) = &*self.local.lock().unwrap_or_else(|p| p.into_inner()) {
             if muted {
                 track.mute();
@@ -1990,7 +2021,7 @@ impl Call {
     }
 
     pub fn is_muted(&self) -> bool {
-        self.muted.load(Ordering::SeqCst)
+        self.muted.is_muted()
     }
 
     /// The identities of the room's remote participants, whether their frames verified or not: the web's SFU remotes,
@@ -2068,9 +2099,9 @@ impl Call {
         self.media.stats()
     }
 
-    /// The frames this call's transform dropped, over every reason ([`CallMedia::failed_total`]): no copy of the stats.
-    pub fn failed_total(&self) -> u64 {
-        self.media.failed_total()
+    /// The frames of the others that this device could not decrypt ([`CallMedia::undecrypted`]): no copy of the stats.
+    pub fn undecrypted(&self) -> u64 {
+        self.media.undecrypted()
     }
 
     /// Deafens or undeafens: every remote source plays silence (the echo reference with it), and
@@ -2126,9 +2157,8 @@ impl Call {
             .take()
     }
 
-    /// The link's ping now (session.ts `readLink`: the publisher's connection, else the subscriber's), in ms; `None`
-    /// while no round trip is measured or the stats cannot be read. It never goes to the server.
-    /// One read of the link ([`LinkRead`]): the ping and the RTP byte counters, `None` when the stats could not be read.
+    /// One read of the link ([`LinkRead`], session.ts `readLink`): the ping, the path and the RTP counters, `None` when
+    /// the stats could not be read. The app's coarse call statistics are made from it.
     /// Each read also logs a peer connection's [`LinkPath`] once it changes (type and protocol only, no address).
     pub async fn link(&self) -> Option<LinkRead> {
         let stats = self.room().get_stats().await.ok()?;
@@ -2229,6 +2259,54 @@ impl Call {
             .collect()
     }
 
+    /// The video this device receives now: the inbound statistics of each remote camera or screen it is subscribed to.
+    /// The check that an event rebuilt no watched video: libwebrtc starts a rebuilt receive stream without a key frame,
+    /// so it asks for one, and with its counts at zero. For the live tests' peer only (`examples/call-peer.rs`); the
+    /// app does not call it. Logs nothing.
+    pub async fn received_video(&self) -> Vec<(StreamKey, ReceivedVideo)> {
+        use livekit::webrtc::stats::RtcStats;
+        let Ok(stats) = self.room().get_stats().await else {
+            return Vec::new();
+        };
+        // Each subscribed remote video track's id, as the statistics name it, with its device and slot.
+        let mut tracks: Vec<(String, StreamKey)> = Vec::new();
+        for (identity, participant) in self.room().remote_participants() {
+            let Some(device) = device_of(identity.as_str()) else {
+                continue;
+            };
+            for publication in participant.track_publications().into_values() {
+                let kind = match slot_of(publication.source()) {
+                    Some(Slot::Camera) => ShareKind::Camera,
+                    Some(Slot::ScreenVideo) => ShareKind::Screen,
+                    _ => continue,
+                };
+                if let Some(RemoteTrack::Video(track)) = publication.track() {
+                    let device = hex(&device);
+                    tracks.push((track.rtc_track().id(), StreamKey { device, kind }));
+                }
+            }
+        }
+        // One PeerConnection receives: the subscriber's, or the publisher's when the room has only that one.
+        stats
+            .publisher_stats
+            .iter()
+            .chain(&stats.subscriber_stats)
+            .filter_map(|s| match s {
+                RtcStats::InboundRtp(i) if i.stream.kind == "video" => tracks
+                    .iter()
+                    .find(|(id, _)| *id == i.inbound.track_identifier)
+                    .map(|(_, stream)| {
+                        let received = ReceivedVideo {
+                            plis: i.inbound.pli_count,
+                            decoded: i.inbound.frames_decoded,
+                        };
+                        (stream.clone(), received)
+                    }),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The room's end on its own ([`RoomEnd`]): `None` while this device is in it. A [`Call::leave`] never sets it.
     pub fn ended(&self) -> watch::Receiver<Option<RoomEnd>> {
         self.ended.clone()
@@ -2321,7 +2399,7 @@ impl Call {
             .unpublish_track(&share.sid)
             .await
         {
-            log::warn!("dilla-media: unpublish ({})", room_kind(&e));
+            log::warn!("dilla-media: unpublish ({})", room_code(&e));
         }
         // The same source goes on: its self-view stays, so the own tile does not blink, and its last picture goes on to
         // the new track (a still KDE share sends nothing new).
@@ -2460,7 +2538,7 @@ impl Call {
                 .unpublish_track(&share.sid)
                 .await
             {
-                log::warn!("dilla-media: unpublish ({})", room_kind(&e));
+                log::warn!("dilla-media: unpublish ({})", room_code(&e));
             }
         }
     }
@@ -2570,7 +2648,7 @@ impl Call {
             if let Err(e) = self.room().local_participant().unpublish_track(&sid).await {
                 log::warn!(
                     "dilla-media: unpublish the application sound ({})",
-                    room_kind(&e)
+                    room_code(&e)
                 );
             }
         }
@@ -2663,7 +2741,7 @@ impl Call {
         if let Some(room) = self.room.take()
             && let Err(e) = room.close().await
         {
-            log::warn!("dilla-media: room close ({})", room_kind(&e));
+            log::warn!("dilla-media: room close ({})", room_code(&e));
         }
         self.router.end(&self.media);
         self.capture.take();
@@ -2683,7 +2761,7 @@ impl Drop for Call {
         if let Some(room) = self.room.take() {
             let close = self.runtime.spawn(async move {
                 if let Err(e) = room.close().await {
-                    log::warn!("dilla-media: room close ({})", room_kind(&e));
+                    log::warn!("dilla-media: room close ({})", room_code(&e));
                 }
             });
             self.room_closes.add(close);
@@ -2905,6 +2983,71 @@ impl Drop for DarkOnDrop {
     }
 }
 
+/// Whether the microphone is sent, and since when: the one switch behind a mute, a deafen, a moderator's mute and push to
+/// talk's key (the application asks for a mute for each: [`Call::set_muted`]).
+///
+/// A frame is judged by when it was captured, not by when it is sent: on the way from the device it may wait in the
+/// sound server, the worker's ring or its frame queue (after a stall for a second), and what was said while muted must
+/// not be sent because the mute ended meanwhile. The voice gate's opening is no such switch: the onset it sends from
+/// before it opened was captured unmuted, on purpose.
+#[derive(Debug)]
+struct Mute(Mutex<MuteState>);
+
+#[derive(Clone, Copy, Debug)]
+struct MuteState {
+    muted: bool,
+    /// When the last mute ended (`None`: there was none).
+    ended: Option<Instant>,
+}
+
+impl Mute {
+    fn new(muted: bool) -> Self {
+        Self(Mutex::new(MuteState { muted, ended: None }))
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, MuteState> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Mutes or unmutes at `now`. Asking for what already is changes nothing.
+    fn set(&self, muted: bool, now: Instant) {
+        let mut state = self.state();
+        if state.muted && !muted {
+            state.ended = Some(now);
+        }
+        state.muted = muted;
+    }
+
+    fn is_muted(&self) -> bool {
+        self.state().muted
+    }
+
+    /// A frame captured at `captured` is silence: the microphone is muted, or the frame is from before the last mute
+    /// ended. A frame that does not say (a PCM microphone's) goes by the mute alone.
+    fn covers(&self, captured: Option<Instant>) -> bool {
+        let state = *self.state();
+        state.muted || matches!((captured, state.ended), (Some(at), Some(ended)) if at < ended)
+    }
+}
+
+/// The next microphone frame. When a stall left more than 200 ms of a device's frames waiting ([`Backlog`]) the oldest go
+/// and the frame says so. A PCM microphone's frames are its application's to pace.
+async fn next_frame<F: Into<MicFrame>>(
+    frames: &mut mpsc::Receiver<F>,
+    backlog: &mut Backlog,
+) -> Option<MicFrame> {
+    let mut frame: MicFrame = frames.recv().await?.into();
+    if frame.captured.is_some() {
+        let excess = backlog.excess((1 + frames.len()) * FRAME_SAMPLES) / FRAME_SAMPLES;
+        for _ in 0..excess {
+            let Ok(next) = frames.try_recv() else { break };
+            frame = next.into();
+            frame.skipped = true;
+        }
+    }
+    Some(frame)
+}
+
 /// Feeds the microphone's 10 ms frames (a device's [`MicFrame`]s or an application's samples) through the [`Feeder`]
 /// into the published source. The level of each 100 ms sent goes to `level`; the own speaking ring to `speaking`, on
 /// its edges only.
@@ -2912,16 +3055,27 @@ async fn feed_pcm<F: Into<MicFrame>>(
     mut frames: mpsc::Receiver<F>,
     mut feeder: Feeder,
     source: NativeAudioSource,
-    (muted, level, speaking): (Arc<AtomicBool>, watch::Sender<f32>, watch::Sender<bool>),
+    (muted, level, speaking): (Arc<Mute>, watch::Sender<f32>, watch::Sender<bool>),
 ) {
     // However this task ends (frames stop, the capture fails, the call aborts it), the own ring goes dark.
     let speaking = DarkOnDrop(speaking);
-    while let Some(frame) = frames.recv().await {
+    let mut backlog = Backlog::default();
+    let mut covered_before = false;
+    while let Some(frame) = next_frame(&mut frames, &mut backlog).await {
         let MicFrame {
             mut samples,
             voice,
             level_db,
-        } = frame.into();
+            captured,
+            skipped,
+        } = frame;
+        let covered = muted.covers(captured);
+        if skipped || (covered && !covered_before) {
+            // The source sends at the clock's pace, so what waits there would stay as delay for the rest of the call, or be
+            // sent after a mute that came and went.
+            source.clear_buffer();
+        }
+        covered_before = covered;
         if samples.len() != FRAME_SAMPLES {
             log::warn!(
                 "dilla-media: a microphone frame of {} samples dropped",
@@ -2929,9 +3083,7 @@ async fn feed_pcm<F: Into<MicFrame>>(
             );
             continue;
         }
-        if let Some(rms) =
-            feeder.frame_at(&mut samples, voice, level_db, muted.load(Ordering::SeqCst))
-        {
+        if let Some(rms) = feeder.frame_at(&mut samples, voice, level_db, covered) {
             level.send_replace(rms);
         }
         let lit = feeder.speaking();
@@ -2990,7 +3142,7 @@ async fn feed_app_audio(
         if let Err(e) = participant.unpublish_track(&sid).await {
             log::warn!(
                 "dilla-media: unpublish an ended application sound ({})",
-                room_kind(&e)
+                room_code(&e)
             );
         }
         let _ = ended.send(());
@@ -4474,6 +4626,59 @@ mod link_path_tests {
         assert_eq!(link_path_of(&no_local), None);
     }
 
+    /// The link read names the path it goes by, for the call statistics report: the publisher's connection, else the
+    /// subscriber's, as its ping and as the statistics panel's; none while neither has a pair in use.
+    #[test]
+    fn the_link_read_names_the_path_in_use() {
+        let relayed = report(Type::Relay, "udp", Some(Relay::Tcp));
+        let direct = report(Type::Srflx, "udp", None);
+        let path = LinkRead::of(&relayed, &direct).path.unwrap();
+        assert_eq!(path.candidate, Type::Relay);
+        assert_eq!(path.relay, Some(Relay::Tcp));
+        // The subscriber's path only while the publisher's connection has none.
+        let path = LinkRead::of(&[], &direct).path.unwrap();
+        assert_eq!(path.candidate, Type::Srflx);
+        assert_eq!(path.relay, None);
+        assert_eq!(LinkRead::of(&[], &[]).path, None);
+        // The statistics panel's read says the same of the same reports.
+        let sources = crate::LocalSources::default();
+        assert_eq!(
+            LinkRead::of(&relayed, &direct).path,
+            crate::ConnRead::of(&relayed, &direct, &sources).path
+        );
+    }
+
+    /// The ping is that of the connection the path is of: a publisher's path without a measured round trip yet says no
+    /// ping, not the subscriber's.
+    #[test]
+    fn the_ping_and_the_path_are_of_one_connection() {
+        let answered = |mut report: Vec<RtcStats>, rtt: f64| {
+            for s in &mut report {
+                if let RtcStats::CandidatePair(p) = s {
+                    p.candidate_pair.current_round_trip_time = rtt;
+                    p.candidate_pair.responses_received = u64::from(rtt > 0.0);
+                }
+            }
+            report
+        };
+        let relayed = answered(report(Type::Relay, "udp", Some(Relay::Tcp)), 0.0);
+        let direct = answered(report(Type::Srflx, "udp", None), 0.03);
+        let sources = crate::LocalSources::default();
+        let read = |publisher: &[RtcStats], subscriber: &[RtcStats]| {
+            let link = LinkRead::of(publisher, subscriber);
+            let conn = crate::ConnRead::of(publisher, subscriber, &sources);
+            assert_eq!((link.rtt_ms, link.path), (conn.rtt_ms, conn.path));
+            (link.rtt_ms, link.path.map(|p| p.candidate))
+        };
+        assert_eq!(read(&relayed, &direct), (None, Some(Type::Relay)));
+        assert_eq!(read(&direct, &relayed), (Some(30), Some(Type::Srflx)));
+        assert_eq!(read(&[], &direct), (Some(30), Some(Type::Srflx)));
+        // With no path at all, a ping is still a ping.
+        let mut no_local = direct;
+        no_local.remove(0);
+        assert_eq!(read(&[], &no_local), (Some(30), None));
+    }
+
     /// The line is logged only when a connection's path changes, not on every 2 s link read.
     #[test]
     fn the_connection_line_is_logged_only_on_change() {
@@ -5173,3 +5378,6 @@ mod gate_tests {
 
 #[cfg(test)]
 mod strict_gate_tests;
+
+#[cfg(test)]
+mod late_tests;

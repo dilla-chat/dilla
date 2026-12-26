@@ -13,7 +13,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/dilla-chat/dilla/internal/bot/helper"
 	"github.com/dilla-chat/dilla/internal/bot/music"
+	"github.com/dilla-chat/dilla/internal/bot/music/persistence"
 )
 
 // ProcessError retains bounded subprocess diagnostics without putting command
@@ -176,6 +178,55 @@ func FailureClass(err error) string {
 	return "unknown"
 }
 
+// Diagnostic is what a log may say of a failed music command: its kind, from the fixed lists above and below, in
+// music.FailureClass and in helper.Class, and the failed process's exit status, 0 when no process failed. It never carries err's text or the
+// process's stderr.
+func Diagnostic(err error) (kind string, exitStatus int) {
+	if err == nil {
+		return "", 0
+	}
+	var process *ProcessError
+	var exit *exec.ExitError
+	if errors.As(err, &process) {
+		exitStatus = process.ExitCode
+	} else if errors.As(err, &exit) {
+		exitStatus = exit.ExitCode()
+	}
+	var stage *music.StartError
+	if errors.As(err, &stage) {
+		return music.FailureClass(err), exitStatus
+	}
+	if kind = FailureClass(err); kind == "unknown" {
+		// music's answer for an error it does not know is "invalid", which would name a fault nobody found.
+		if class := music.FailureClass(err); class != "invalid" {
+			kind = class
+		} else if class = localFailure(err); class != "" {
+			kind = class
+		}
+	}
+	return kind, exitStatus
+}
+
+// localFailure names a failure of the Bot's own: its queue, its stored state or its helper. It is "" for any other.
+func localFailure(err error) string {
+	for _, known := range []struct {
+		err  error
+		word string
+	}{
+		{music.ErrRevisionConflict, "queue_conflict"}, {music.ErrQueueFull, "queue_full"}, {music.ErrSupervisorClosed, "queue_closed"},
+		{persistence.ErrConflict, "store_conflict"}, {persistence.ErrMalformed, "store_malformed"}, {persistence.ErrTooLarge, "store_too_large"},
+	} {
+		if errors.Is(err, known.err) {
+			return known.word
+		}
+	}
+	if class := helper.Class(err); class != "other" {
+		return class
+	}
+	return ""
+}
+
+// FailureStderr is for dillabot doctor, which prints its own probe's failure to the operator. A log takes Diagnostic.
 func FailureStderr(err error) string {
 	var process *ProcessError
 	if errors.As(err, &process) {

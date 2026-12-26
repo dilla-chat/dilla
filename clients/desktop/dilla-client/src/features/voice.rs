@@ -1498,14 +1498,14 @@ impl Voice {
         })
     }
 
-    /// controller.ts `stats`: one coarse report of the call (op 58), at most every [`STATS_EVERY`]; `false` when it was
-    /// not sent (no call, throttled, offline).
-    pub fn send_stats(&self, report: CallStatsReport) -> bool {
+    /// controller.ts `stats`: one coarse report of `call` (op 58), at most every [`STATS_EVERY`]; `false` when it was
+    /// not sent (`call` is not the one this device is in, throttled, offline).
+    pub fn send_stats(&self, call: [u8; 16], report: CallStatsReport) -> bool {
         let rt = self.rt();
         let mut r = lock(&rt);
-        let Some(call) = r.live.as_ref().map(|l| l.call_id) else {
+        if r.live.as_ref().is_none_or(|l| l.call_id != call) {
             return false;
-        };
+        }
         if r.last_stats.is_some_and(|t| t.elapsed() < STATS_EVERY) {
             return false;
         }

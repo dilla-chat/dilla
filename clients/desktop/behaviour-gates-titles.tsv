@@ -206,3 +206,28 @@ packages/desktop/test/electron/shell.spec.ts	downloads a decrypted local attachm
 packages/desktop/test/electron/shell.spec.ts	a desktop resize fills the real native content area and cannot shrink into a mobile window
 packages/desktop/test/electron/shell.spec.ts	startup and sign-in use one compact window which expands only for the workspace
 packages/desktop/test/electron/trace-retention.spec.ts	retains both real peer renderer traces when body finally closes before failure status
+retired-media/audio.spec.ts	setProcessor and a mic restart keep the receiver decrypting (SP-10)
+retired-media/audio.spec.ts	the worklet compiles without atob and reports constructor timing (SP-35)
+retired-media/audio.spec.ts	the worklet's wasm compile under "${policy}" ${compiles ? 'succeeds' : 'fails'} (SP-35)
+retired-media/canary.spec.ts	a canary connected straight to the SFU is decoded by nobody (MD-13, SP-13, DEV-63)
+retired-media/cross-sdk.spec.ts	the Go peer and Chromium decrypt each other (SP-15 cross-SDK)
+retired-media/e2ee-call.spec.ts	three contexts decrypt per KID; a join and a leave move every receiver to the new KID
+retired-media/fail-closed.spec.ts	control: a dilla sender and receiver carry video, and the path is the expected one
+retired-media/fail-closed.spec.ts	a sender labelled with a server-forced codec (AV1) still attaches and encrypts what it sends
+retired-media/fail-closed.spec.ts	a sender whose frames have no prefix rule (AV1) sends 0 media bytes
+retired-media/fail-closed.spec.ts	a sender with no slot (unknown source) is blocked: 0 media bytes, reported and unpublished
+retired-media/fail-closed.spec.ts	control: a receiver without any transform renders a plaintext sender
+retired-media/fail-closed.spec.ts	a receiver whose transform cannot be attached at all renders 0 frames of that plaintext sender
+retired-media/fail-closed.spec.ts	a sender whose worker fails mid-call sends 0 media bytes afterwards, and nothing renders
+retired-media/fail-closed.spec.ts	a receiver whose worker fails mid-call decodes and renders 0 frames of a plaintext sender afterwards
+retired-media/fail-closed.spec.ts	a receiver whose dilla options are refused gets a blocking transform and renders 0 frames
+retired-media/firefox-smoke.spec.ts	Firefox joins a Chromium call with voice, camera and a canvas screen share (DEV-63)
+retired-media/frame-accounting.spec.ts	frame accounting rejects unauthenticated video and decoded audio while counting refused RTP packets
+retired-media/harness.spec.ts	three isolated Chromium contexts decode each other through the in-process SFU
+retired-media/provider-opus.spec.ts	mediabot timeout sends TERM, escalates to KILL, and reaps the process
+retired-media/provider-opus.spec.ts	mediabot output overflow is capped, terminated, and reaped
+retired-media/provider-opus.spec.ts	named Ogg Opus input is encrypted and authenticated in Chromium and Firefox
+retired-media/real-sfu-guards.spec.ts	audio stops at a failed worker and a dead sender refuses replaceTrack through the real SFU
+retired-media/real-sfu-guards.spec.ts	a recorded pre-connect microphone is refused through the real SFU
+retired-media/sender-binding.spec.ts	valid ciphertext under another member’s track identity is never rendered
+retired-media/unsupported-sfu-codec.spec.ts	the real SFU offers AV1 but the client negotiates and sends VP8

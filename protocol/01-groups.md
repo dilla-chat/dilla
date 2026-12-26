@@ -50,7 +50,10 @@ A community's Bot is a member of two kinds of group, and no other:
 The rule is enforced from both sides. Marking a channel adds the Bot's devices to its group. Unmarking voids
 the Bot's outstanding Adds there and proposes it out. The instance's commit-time access check refuses the Bot
 for the `text` group of any channel that is not a Bot channel, and its membership sync proposes out a stray
-Bot leaf found in one. The Bot forgets its local state of a text group it was removed from or that is not a
+Bot leaf found in one. The instance also refuses the Bot's join into a `text` group by external commit, on the
+resync route and in a heal's replayed tail, and lets the Bot register a `text` group only where that access
+check admits it (`10` § Bot channels lists every place).
+The Bot forgets its local state of a text group it was removed from or that is not a
 Bot channel (the helper's operation 27 `group_forget`, `10` § Native helper call-join operations) and refuses
 a Welcome into one. A member of a group can read it, which is why the Bot is in no other text group. Commands do not travel in
 groups; they are sealed requests (`10` § Sealed request).
@@ -197,7 +200,9 @@ the send block for that group alone; it does not verify the changed key or relea
 
 - An online device joins by **external commit** using the GroupInfo and ratchet tree served by
   the DS. The DS refuses external commits while a DS proposal is outstanding, except when no member
-  device is online (`02-delivery-service.md`, invariant 5).
+  device is online (`02-delivery-service.md`, invariant 5). The Bot's devices are the exception in
+  a `text` group: the DS refuses their join by external commit, and an Add brings them in
+  (`10` § Bot channels).
 - An offline device is added by a **DS Add proposal** carrying one of the device's KeyPackages,
   committed by an online member. Each device keeps 32 ordinary KeyPackages plus 1 **last-resort**
   KeyPackage on the DS; a join that consumed the last-resort package MUST be followed by an
@@ -324,7 +329,8 @@ they already hold that history, so nothing new leaks to them, and they never sho
   every 60 minutes after it joined, and again 60 minutes after each of its own commits. The DS never commits: it elects one
   committer per round for its own proposals (02, invariant 7).
 - **Inactivity:** a device that has not connected for **90 days** is removed from every group by a
-  DS `Remove` proposal (founder decision 2026-09-23). It rejoins by external commit.
+  DS `Remove` proposal (founder decision 2026-09-23). It rejoins by external commit; a device of
+  the Bot, in a `text` group, comes back by an Add instead (`10` § Bot channels).
 - **Quarantined and revoked devices:** the leaf of a device that is quarantined (`02` invariant 9)
   or revoked is removed from every `text`, `call` and `assets` group (DMs included) by a DS `Remove`, which
   the instance's periodic reconcile proposes again for as long as the device holds a leaf there

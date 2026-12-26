@@ -698,7 +698,7 @@ fn after_run(result: Result<(), AppAudioError>, started: bool, stopped: bool) ->
         Err(e) if !started => AfterRun::Refused(e),
         _ if stopped => AfterRun::Stopped,
         Err(e) => {
-            log::warn!("application audio ended ({})", e.kind());
+            log::warn!("application audio ended ({})", e.code());
             AfterRun::Ended
         }
         Ok(()) => AfterRun::Ended,

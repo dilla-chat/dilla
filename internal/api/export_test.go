@@ -186,3 +186,12 @@ func EndCallRow(h *Calls, ctx context.Context, row store.VoiceSessionRow) (bool,
 
 // MayReadAvatarForTest is the avatar read rule, for a test that counts its reads.
 var MayReadAvatarForTest = mayReadAvatar
+
+// SetCommitmentHookForTest makes the report routes call f each time they compute a submitted envelope's commitment,
+// the one step that decodes and hashes the envelope.
+func (h *Reports) SetCommitmentHookForTest(f func()) {
+	h.commitment = func(envelope, kf []byte) ([]byte, error) {
+		f()
+		return Commitment(envelope, kf)
+	}
+}

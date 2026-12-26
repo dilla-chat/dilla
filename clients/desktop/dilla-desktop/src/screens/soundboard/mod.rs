@@ -25,7 +25,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
-use dilla_client::features::soundboard::{AddError, AssetId, NewSound, RemoveError};
+use dilla_client::features::soundboard::{AddError, AssetId, NewSound, RemoveError, Soundboard};
 use dilla_client::state::soundboard::SoundEntry;
 use dilla_client::state::{AppState, CommunityId};
 use gpui::{App, Bounds, Entity, FocusHandle, Focusable, Global, Pixels, Subscription, WindowId};
@@ -153,10 +153,22 @@ pub struct SoundboardUi {
     pub flash: Option<(AssetId, Instant)>,
     /// The picker takes the focus at its next draw (it opened again after an add, not by a press).
     pub(crate) focus_picker: bool,
+    /// Counts the previews: every press of one, every stop and every close of the picker raises it, so a clip read for an
+    /// older press starts nothing ([`preview_read`]).
+    previews: u64,
     /// The press notice a wake-up is already set for.
     pub(crate) notice_wake: Option<Instant>,
     #[cfg(feature = "test-hooks")]
     test: Option<Rc<TestSounds>>,
+}
+
+impl SoundboardUi {
+    /// The picker closes with its menu, and a preview whose clip is still being read does not start any more.
+    pub(crate) fn shut(&mut self) {
+        self.open = false;
+        self.menu = None;
+        self.previews += 1;
+    }
 }
 
 #[derive(Default)]
@@ -274,16 +286,24 @@ pub enum Op {
     Remove(AssetId),
     /// A catalog sound previewed (to this device only).
     PreviewSound(AssetId),
+    /// A catalog sound's preview started once its clip was read, this many samples long.
+    PreviewStarted(usize),
     /// The add dialog's selection previewed, this many samples long.
     PreviewClip(usize),
     StopPreview,
 }
 
+/// Tests (feature `test-hooks`): the read of a sound's clip, run where the client's is
+/// ([`dilla_client::features::soundboard::Soundboard::clip`]).
+#[cfg(feature = "test-hooks")]
+pub type TestClips = Arc<dyn Fn(AssetId) -> Option<Arc<[i16]>> + Send + Sync>;
+
 /// Tests (feature `test-hooks`): the soundboard's client stands in here. Every command is recorded; an add and a remove
-/// answer what is set.
+/// answer what is set, and a preview reads its clip from `clips` (none is held until a test sets it).
 #[cfg(feature = "test-hooks")]
 pub struct TestSounds {
     pub ops: RefCell<Vec<Op>>,
+    pub clips: RefCell<TestClips>,
     pub add: Cell<Result<AssetId, AddError>>,
     pub remove: Cell<Result<(), RemoveError>>,
 }
@@ -293,6 +313,7 @@ impl Default for TestSounds {
     fn default() -> Self {
         Self {
             ops: RefCell::new(Vec::new()),
+            clips: RefCell::new(Arc::new(|_| None)),
             add: Cell::new(Err(AddError::Other)),
             remove: Cell::new(Ok(())),
         }
@@ -380,24 +401,105 @@ pub(crate) fn set_volume(window: WindowId, percent: u8, cx: &mut App) {
     }
 }
 
-/// Previews catalog sound `asset` to this device only (no play is sent): its cached clip through the call's player.
+/// Previews catalog sound `asset` to this device only (no play is sent): its cached clip through the call's player, once
+/// it is read ([`preview_read`]). A sound whose clip is not here plays nothing.
 pub(crate) fn preview_sound(window: WindowId, asset: AssetId, cx: &mut App) {
-    match via(window, cx) {
+    let (clips, play): (Clips, PlayClip) = match via(window, cx) {
         Some(Via::Client(c)) => {
-            if let (Some(samples), Some(player)) =
-                (c.soundboard().clip(asset), voice::player_of(window, cx))
-            {
-                player.preview(samples);
-            }
+            let Some(player) = voice::player_of(window, cx) else {
+                return;
+            };
+            // Not kept by the read: a window that closes or changes its client drops the player at once.
+            let player = Rc::downgrade(&player);
+            (
+                Clips::Client(c.soundboard()),
+                Box::new(move |samples| {
+                    if let Some(player) = player.upgrade() {
+                        player.preview(samples);
+                    }
+                }),
+            )
         }
         #[cfg(feature = "test-hooks")]
-        Some(Via::Test(t)) => t.ops.borrow_mut().push(Op::PreviewSound(asset)),
-        None => {}
+        Some(Via::Test(t)) => {
+            t.ops.borrow_mut().push(Op::PreviewSound(asset));
+            let clips = Clips::Test(t.clips.borrow().clone());
+            (
+                clips,
+                Box::new(move |samples| {
+                    t.ops.borrow_mut().push(Op::PreviewStarted(samples.len()));
+                }),
+            )
+        }
+        None => return,
+    };
+    preview_read(window, clips, asset, play, cx);
+}
+
+/// What plays a preview's clip once it is read.
+type PlayClip = Box<dyn FnOnce(Arc<[i16]>)>;
+
+/// Where a preview's clip is read. [`preview_sound`] picks the place and never the clip, so the read itself is the same
+/// code for a client and a test, and a test that holds the store catches one made in the press.
+enum Clips {
+    Client(Soundboard),
+    #[cfg(feature = "test-hooks")]
+    Test(TestClips),
+}
+
+impl Clips {
+    /// The clip of `asset`, if this device holds it. It may wait for the clip store: never on the UI thread.
+    fn read(&self, asset: AssetId) -> Option<Arc<[i16]>> {
+        match self {
+            Clips::Client(sb) => sb.clip(asset),
+            #[cfg(feature = "test-hooks")]
+            Clips::Test(clips) => clips(asset),
+        }
     }
+}
+
+/// Reads the clip of `asset` from `clips` on the background executor and hands it to `play` on the UI thread. The
+/// read may wait seconds for the clip store, which a download that writes its clip holds, so it never runs in the press
+/// itself.
+///
+/// The sound starts only while it is still the one wanted: no newer preview was pressed, none was stopped, the picker was
+/// not closed ([`SoundboardUi::previews`]) and this device is still in the call it was pressed in.
+fn preview_read(window: WindowId, clips: Clips, asset: AssetId, play: PlayClip, cx: &mut App) {
+    let press = next_preview(window, cx);
+    let call = call_of(window, cx);
+    let clip = cx
+        .background_executor()
+        .spawn(async move { clips.read(asset) });
+    cx.spawn(async move |cx| {
+        let Some(samples) = clip.await else {
+            return;
+        };
+        cx.update(|cx| {
+            let newest = ui_of(window, cx).is_some_and(|u| u.previews == press);
+            if newest && call.is_some() && call_of(window, cx) == call {
+                play(samples);
+            }
+        });
+    })
+    .detach();
+}
+
+/// A preview is pressed or stopped: every clip still being read for an older press starts nothing. Answers its number.
+fn next_preview(window: WindowId, cx: &mut App) -> u64 {
+    let ui = ui_mut(window, cx);
+    ui.previews += 1;
+    ui.previews
+}
+
+/// The community call `window` shows this device in, if any.
+fn call_of(window: WindowId, cx: &App) -> Option<(CommunityId, Option<[u8; 16]>)> {
+    let call = &voice::ui_of(window, cx)?.state.voice.call;
+    Some((call.community?, call.call_id))
 }
 
 /// Previews `samples` (the add dialog's selection, 48 kHz mono) to this device only.
 pub(crate) fn preview_clip(window: WindowId, samples: Arc<[i16]>, cx: &mut App) {
+    next_preview(window, cx);
     match via(window, cx) {
         Some(Via::Client(_)) => {
             if let Some(player) = voice::player_of(window, cx) {
@@ -410,7 +512,9 @@ pub(crate) fn preview_clip(window: WindowId, samples: Arc<[i16]>, cx: &mut App) 
     }
 }
 
+/// Stops the preview, also one whose clip is still being read.
 pub(crate) fn stop_preview(window: WindowId, cx: &mut App) {
+    next_preview(window, cx);
     match via(window, cx) {
         Some(Via::Client(_)) => {
             if let Some(player) = voice::player_of(window, cx) {
@@ -521,3 +625,6 @@ pub fn simulate(
     cx.refresh_windows();
     Ok(())
 }
+
+#[cfg(all(test, feature = "test-hooks"))]
+mod preview_tests;

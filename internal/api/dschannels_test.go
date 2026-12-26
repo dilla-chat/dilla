@@ -251,6 +251,17 @@ func TestManagedBotGroupRegistrationUsesTypedCommunityBinding(t *testing.T) {
 	if err := repo.CreateBotInstallation(ctx, installation); err != nil {
 		t.Fatal(err)
 	}
+	// Bot-channel rule R1 d (winter follow-ups Task 11, review M7): the Bot registers a text group only for a Bot
+	// channel it is in. A channel it can merely view is refused; a call group is not narrowed.
+	if err := f.src.MayRegister(ctx, botID, binding(&f.community, f.text, api.GroupText)); !errors.Is(err, ds.ErrNotEligible) {
+		t.Fatalf("joining bot text registration outside a Bot channel = %v, want ds.ErrNotEligible", err)
+	}
+	if err := f.src.MayRegister(ctx, botID, binding(&f.community, f.voice, api.GroupCall)); err != nil {
+		t.Fatalf("joining bot own-community call registration: %v", err)
+	}
+	if _, err := repo.MarkBotChannel(ctx, store.BotChannelRow{ChannelID: f.text, CommunityID: f.community, MarkedAt: 1, MarkedBy: f.member}); err != nil {
+		t.Fatalf("MarkBotChannel: %v", err)
+	}
 	if err := f.src.MayRegister(ctx, botID, binding(&f.community, f.text, api.GroupText)); err != nil {
 		t.Fatalf("joining bot own-community typed registration: %v", err)
 	}

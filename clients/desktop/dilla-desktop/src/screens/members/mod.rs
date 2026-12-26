@@ -27,7 +27,9 @@ use dilla_client::features::members::channel_viewers;
 use dilla_client::features::members::{
     GroupKind as Kind, MenuAction, member_card, member_groups, member_name, shown_presence,
 };
-use dilla_client::features::moderation::{BanLength, ReasonProblem, TimeoutLength, reason_problem};
+use dilla_client::features::moderation::{
+    BanLength, Evidence, ReasonProblem, TimeoutLength, WarnReceipt, reason_problem,
+};
 use dilla_client::features::roles::perm::{PermKey, ROLE_PERM_GROUPS};
 use dilla_client::features::roles::rank;
 use dilla_client::features::roles::{
@@ -1173,6 +1175,7 @@ pub fn profile_card(
         owner,
         state.roles.roles_of(community),
         moderated,
+        dilla_client::features::members::holds_mute_over(state, community, user),
     );
     let presence = shown_presence(state, community, user);
     let sub = if card.status.is_empty() {
@@ -1256,6 +1259,7 @@ fn person_menu(
         owner,
         state.roles.roles_of(community),
         moderated,
+        dilla_client::features::members::holds_mute_over(state, community, user),
     );
     let mut items = vec![MenuItem::new("profile", t("members.menu.profile")).icon(IconName::User)];
     if card.actions.contains(&MenuAction::Message) {
@@ -1429,9 +1433,22 @@ fn refusal_text(kind: ModKind, e: &ApiError, name: &str, server: &str) -> String
         (ModKind::Timeout, "E_FORBIDDEN", _) => tf("mod.timeout.error.forbidden", &vars),
         (ModKind::Timeout, "E_INVALID_REQUEST", 400) => t("mod.timeout.error.clock").to_owned(),
         (ModKind::Warn, "E_FORBIDDEN", _) => tf("mod.warn.error.forbidden", &vars),
-        (_, "E_NETWORK", _) => failure_text("E_NETWORK"),
+        (_, code @ ("E_NETWORK" | "E_UNAVAILABLE"), _) => failure_text(code),
         (_, code, _) => tf("mod.error.other", &[("code", code)]),
     }
+}
+
+/// What a moderator is told about a warning the instance recorded: where its case went. The dialog's toast and `/warn`'s
+/// result.
+pub(crate) fn warned_text(receipt: &WarnReceipt, name: &str) -> String {
+    let key = match receipt.evidence {
+        Evidence::Accepted => "mod.warn.done",
+        Evidence::NoBot => "mod.warn.doneNoBot",
+        Evidence::Rejected => "mod.warn.caseRefused",
+        Evidence::Pending | Evidence::Unknown => "mod.warn.evidencePending",
+    };
+    let code = receipt.refused.unwrap_or_default();
+    tf(key, &[("name", name), ("code", code)])
 }
 
 /// The open moderation dialog of `w`, for the integration tests: whether its confirm is busy, and the refusal it shows.
@@ -1487,14 +1504,11 @@ pub fn confirm(w: WindowId, cx: &mut App) {
     let job = dilla_client::waited(|| {
         client.moderation().run(move |m| async move {
             match d.kind {
-                ModKind::Kick => m.kick(c, user).await.map(|()| false),
-                ModKind::Ban => m.ban(c, user, &reason, ban.seconds()).await.map(|()| false),
-                ModKind::Unban => m.unban(c, user).await.map(|()| false),
-                ModKind::Timeout => m.timeout(c, user, timeout).await.map(|()| false),
-                ModKind::Warn => m
-                    .warn(c, user, request, &reason)
-                    .await
-                    .map(|r| r.evidence != dilla_client::features::moderation::Evidence::Accepted),
+                ModKind::Kick => m.kick(c, user).await.map(|()| None),
+                ModKind::Ban => m.ban(c, user, &reason, ban.seconds()).await.map(|()| None),
+                ModKind::Unban => m.unban(c, user).await.map(|()| None),
+                ModKind::Timeout => m.timeout(c, user, timeout).await.map(|()| None),
+                ModKind::Warn => m.warn(c, user, request, &reason).await.map(Some),
             }
         })
     });
@@ -1508,7 +1522,7 @@ pub fn confirm(w: WindowId, cx: &mut App) {
             }
             u.busy = false;
             match answer {
-                Ok(pending) => {
+                Ok(warned) => {
                     u.dialog = None;
                     let vars = [("name", d.name.as_str()), ("server", d.server.as_str())];
                     let done = match d.kind {
@@ -1516,8 +1530,8 @@ pub fn confirm(w: WindowId, cx: &mut App) {
                         ModKind::Ban => tf("mod.ban.done", &vars),
                         ModKind::Unban => tf("admin.bans.unbanned", &vars),
                         ModKind::Timeout => tf("mod.timeout.done", &vars),
-                        ModKind::Warn if pending => tf("mod.warn.evidencePending", &vars),
-                        ModKind::Warn => tf("mod.warn.done", &vars),
+                        ModKind::Warn => warned
+                            .map_or_else(String::new, |receipt| warned_text(&receipt, &d.name)),
                     };
                     show_toast_in(Some(w), done, cx);
                 }
@@ -1531,7 +1545,6 @@ pub fn confirm(w: WindowId, cx: &mut App) {
 
 fn dialog_overlay(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     let w = window.window_handle().window_id();
-    let _ = ctx;
     let d = ui(w, cx).dialog.clone()?;
     let vars = [("name", d.name.as_str()), ("server", d.server.as_str())];
     let (title, body, ok, busy) = match d.kind {
@@ -1555,7 +1568,11 @@ fn dialog_overlay(ctx: &SlotCx, window: &mut Window, cx: &mut App) -> Option<Any
         ),
         ModKind::Warn => (
             "mod.warn.title",
-            "mod.warn.body",
+            if ctx.state.bot.takes_cases(d.community) {
+                "mod.warn.body"
+            } else {
+                "mod.warn.bodyNoBot"
+            },
             "mod.warn.confirm",
             "mod.warn.busy",
         ),
@@ -2837,5 +2854,127 @@ mod tests {
         vcx.run_until_parked();
         assert!(button_at(vcx, t("settingsRedesign.state.retry")).is_none());
         assert!(row(vcx).is_some(), "the list is back");
+    }
+
+    /// An instance that cannot act right now says so in words, as anywhere else, and not by its code.
+    #[test]
+    fn a_refusal_by_an_unavailable_instance_says_try_again() {
+        for code in ["E_UNAVAILABLE", "E_NETWORK"] {
+            let e = ApiError::local(503, code, "");
+            for kind in [ModKind::Warn, ModKind::Timeout, ModKind::Kick] {
+                assert_eq!(refusal_text(kind, &e, "Bea", "Midgard"), failure_text(code));
+            }
+        }
+    }
+
+    /// Where a warning's case went, in the words of the dialog's toast and of `/warn`.
+    #[test]
+    fn a_warning_says_where_its_case_went() {
+        let said = |evidence, refused| {
+            let receipt = WarnReceipt {
+                request_id: [1; 16],
+                action_id: [2; 16],
+                revision: 1,
+                accepted_at: T,
+                evidence,
+                refused,
+            };
+            warned_text(&receipt, "Bea")
+        };
+        for (evidence, refused, text) in [
+            (
+                Evidence::Accepted,
+                None,
+                "Warning sent to the moderation log for Bea.",
+            ),
+            (
+                Evidence::Pending,
+                None,
+                "Warning accepted for Bea; case delivery is pending and will retry.",
+            ),
+            (Evidence::NoBot, None, "Warning recorded for Bea."),
+            (
+                Evidence::Rejected,
+                Some("E_INVALID"),
+                "Warning recorded for Bea, but the Bot refused its case (E_INVALID).",
+            ),
+        ] {
+            assert_eq!(said(evidence, refused), text);
+        }
+    }
+
+    /// The open moderation dialog, alone in a window.
+    struct DialogHost(SlotCx);
+
+    impl gpui::Render for DialogHost {
+        fn render(
+            &mut self,
+            window: &mut Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            div()
+                .size_full()
+                .children(dialog_overlay(&self.0, window, cx))
+        }
+    }
+
+    /// The warning's question says what becomes of its reason: the moderation log, or nothing without a Bot that keeps
+    /// one. The longer of the two still leaves the confirm button inside the smallest window.
+    #[gpui::test]
+    fn the_warning_dialog_says_what_becomes_of_the_reason(cx: &mut gpui::TestAppContext) {
+        use dilla_client::state::bot::{BotCatalogView, BotStatus, BotStatusState};
+        cx.update(|cx| {
+            dilla_desktop_ui::theme::install(cx);
+            gpui_component::init(cx);
+        });
+        let c = CommunityId([7; 16]);
+        let mut without = AppState::default();
+        without.bot.catalogs.insert(
+            c,
+            BotCatalogView {
+                revision: 1,
+                commands: Vec::new(),
+                status: BotStatus {
+                    state: BotStatusState::Absent,
+                    since: None,
+                },
+                bot_channels: None,
+                bot_user: None,
+                fingerprint: None,
+            },
+        );
+        for (state, body) in [
+            (AppState::default(), "mod.warn.body"),
+            (without, "mod.warn.bodyNoBot"),
+        ] {
+            let ctx = host(state, c).ctx;
+            let (_view, vcx) = cx.add_window_view(move |_, _| DialogHost(ctx));
+            let w = vcx.update(|window, _| window.window_handle().window_id());
+            vcx.update(|window, cx| {
+                ui(w, cx).dialog = Some(ModDialog {
+                    kind: ModKind::Warn,
+                    community: c,
+                    target: UserId([1; 16]),
+                    name: "Ada".to_owned(),
+                    server: "Midgard".to_owned(),
+                    request: [9; 16],
+                });
+                window.refresh();
+            });
+            vcx.simulate_resize(gpui::size(
+                gpui::px(crate::WORKSPACE_MIN.0),
+                gpui::px(crate::WORKSPACE_MIN.1),
+            ));
+            vcx.run_until_parked();
+            let button = button_at(vcx, t("mod.warn.confirm")).expect("the confirm is drawn");
+            assert!(button.bottom() <= gpui::px(crate::WORKSPACE_MIN.1));
+            let wanted = tf(body, &[("name", "Ada")]);
+            let said = vcx.update(|window, _| {
+                let tree = window.a11y_tree_update().expect("accessibility is on");
+                let mut nodes = tree.nodes.iter();
+                nodes.any(|(_, n)| n.description() == Some(wanted.as_str()))
+            });
+            assert!(said, "{body}");
+        }
     }
 }

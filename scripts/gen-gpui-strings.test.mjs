@@ -39,7 +39,7 @@ test('desktop overrides replace the web copy and keep its placeholders', async (
   assert.equal(table.get('boot.error.detail'), 'Error {code}. Reload to try again, or switch to another instance.');
   assert.equal(table.get('search.note'), 'Searches messages held on this device');
   assert.deepEqual(applyOverrides({ a: 'x {n}' }, { a: 'y {n}' }), { a: 'y {n}' });
-  assert.throws(() => applyOverrides({ a: 'x' }, { b: 'y' }), /no web key b/);
+  assert.throws(() => applyOverrides({ a: 'x' }, { b: 'y' }), /no key b/);
   assert.throws(() => applyOverrides({ a: 'x {n}' }, { a: 'y {m}' }), /changes its placeholders/);
 });
 

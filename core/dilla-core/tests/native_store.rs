@@ -1,4 +1,4 @@
-// Native only: the browser core keys its OPFS store in dilla-core-wasm.
+// Native only.
 #![cfg(not(target_arch = "wasm32"))]
 
 //! Task 6b: the native store on SQLite3 Multiple Ciphers. New stores are ChaCha20-Poly1305 with a

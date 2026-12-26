@@ -41,7 +41,8 @@ sudo sh install.sh --upgrade
 sudo sh install-bot.sh --upgrade
 ```
 
-`install.sh` alone leaves the old unit in place.
+`install.sh` alone leaves the old unit in place. It backs up the database before it replaces anything (see
+[The backup an upgrade takes](#the-backup-an-upgrade-takes)); `install-bot.sh` takes no copy of the Bot's state.
 
 ### Retired music provider settings and queues
 
@@ -512,15 +513,17 @@ sh install.sh --upgrade
 
 Add `--check-args` to the same command first: it checks the arguments and changes nothing, and exits 0 when they are valid, printing `arguments are valid; the release was not checked` on stderr: it does not look up the release, so a mistyped `--version` still passes here and is refused later, at the download, before anything on disk changes.
 
-It checks the new binary and core against `SHA256SUMS`, restarts the API while the sidecar SFU
+It checks the new binary and core against `SHA256SUMS`, backs up the database (see
+[The backup an upgrade takes](#the-backup-an-upgrade-takes)), replaces the pair, restarts the API while the sidecar SFU
 stays up, runs doctor, then restarts the media service. Restarting `dilla` also restarts the Bot it supervises, and
 the rollback's stop stops it too. `install.sh --upgrade` does not replace the Bot's binaries: run
 `install-bot.sh --upgrade` from the same release afterwards (see [Dilla Bot installation](#dilla-bot-installation)). The previous pair stays as `dillad.prev`
 and `dilla_core_wasi.wasm.prev`: one rollback set, which the next upgrade replaces. After a successful upgrade it
 removes the staging directories an interrupted earlier run left in `$TMPDIR` (or `/tmp`): only its own
 (`dilla-install.<10 letters or digits>`, a directory of the same user, untouched for over an hour), each logged with
-its path and size. It never deletes a backup (nothing under `/var/backups`, no `*.tar.gz`) or any path it did not
-create, and has no option to. `install-bot.sh` is the exception: after a healthy run it removes the superseded v1
+its path and size. It never deletes a backup (nothing under `/var/backups`, no `*.tar.gz`), except its own
+`pre-upgrade-*` archives beyond the newest three, or any path it did not
+create, and has no option to. `install-bot.sh` has an exception of its own: after a healthy run it removes the superseded v1
 database-key copies under `/var/backups/dillabot`, and its own rollback material (see **Old key copies** under
 [Dilla Bot installation](#dilla-bot-installation)). For a first upgrade from `in_process`, it saves `dilla.toml.prev`,
 stops the old combined process, changes `livekit.mode` to `sidecar`, and starts the two services.
@@ -532,7 +535,8 @@ window. The installer writes
 `install.sh` alone leaves the old unit (see [the `dilla.service` memory change](#the-dillaservice-memory-change-the-release-after-v010-bot24)).
 
 Before it replaces anything, it reads the database's schema version with the installed binary
-(`dillad migrate status`) and refuses the upgrade if it cannot. If the restart fails, it rolls
+(`dillad migrate status`) and refuses the upgrade if it cannot. It then checks for live calls, takes the backup below,
+and checks for live calls once more, because a backup can take minutes. If the restart fails, it rolls
 back:
 
 1. It stops `dilla`, which systemd would otherwise keep restarting.
@@ -549,6 +553,41 @@ A `dillad` refuses to start on a database newer than its own migrations. So if t
 fails, if `dilla` cannot be stopped before a down migration, or if the down migration fails, it
 does not start the previous binary. It leaves the new binary in place, says whether `dilla` is
 stopped, and prints the ways out, which are the manual rollback below.
+
+#### The backup an upgrade takes
+
+`install.sh --upgrade` runs `dillad backup --include-blobs=false` with the **installed** binary, while dilla keeps
+serving, and checks the result with `dillad backup verify`. Only then does it replace a file. It works the same for
+SQLite and Postgres. The archive is `/var/backups/dilla/pre-upgrade-<UTC time>.tar.gz`; the installer prints its path.
+
+- **What it holds.** The database, `dilla.toml` and the instance keys, so the directory is readable by root only (0700)
+  and so is the file (0600). The installer sets that mode on an existing `/var/backups/dilla` too, so a backup of your own
+  that runs as `dillad` needs another directory. Keep a copy as you would a private key. It leaves out the attachments, which an upgrade does
+  not touch, and the Bot's state (see [Dilla Bot installation](#dilla-bot-installation)). It is for undoing this
+  upgrade and is no replacement for your own backups (§4), which should include attachments and leave the host.
+- **How many are kept.** The newest three. Older `pre-upgrade-<UTC time>.tar.gz` files are removed right before the new
+  release goes in, and a half-written one (`.partial`) that a killed run left goes at the next upgrade. No other file in
+  the directory is removed. An upgrade that is refused or interrupted before it replaces anything removes its own
+  archive, so the newest one always belongs to the last upgrade that replaced the binary, also when that one failed.
+- **Disk space.** `dillad` first writes a snapshot under the data directory, then the archive. The installer asks for
+  the size of the database plus a tenth plus 64 MiB for each of the two: twice that when the data directory and
+  `/var/backups` share a file system. It cannot measure a Postgres database, so there it asks for at least 192 MiB free
+  and lets each of the two files take at most a third of the free space, or two thirds when the two directories are on
+  file systems of their own. While the backup runs, SQLite's write-ahead
+  log grows by what is written meanwhile. A 400 MiB database took about a second on a fast SSD;
+  larger ones and slower disks have not been measured.
+- **When it cannot be made.** With too little space, or if the backup or its check fails, the upgrade stops: nothing is
+  replaced, the installed release keeps running, and the message says why. Fix that and run the upgrade again.
+- **When it is interrupted.** Ctrl-C, a closed terminal or a `systemctl stop` of whatever runs the installer ends the
+  backup and removes its files. A backup that is killed outright (`kill -9`, a power cut), yours or the installer's,
+  leaves a copy of the database in `<data_dir>/.backup-<number>`. The installer names such a directory with its size and
+  does not remove it. If no `dillad backup` is running, remove it with
+  `runuser -u dillad -- rm -rf <data_dir>/.backup-<number>`. After either, dilla does not clean up attachments that
+  nothing uses any more until a later backup finishes: the next upgrade makes one, or run `dillad backup` yourself.
+- **Without it.** `install.sh --upgrade --no-backup` skips the backup and says so in one line.
+
+The installed `dillad` must know `backup --include-blobs` and `backup verify`. Every release from `v0.1.0-web3`, the
+first, does. An older build of your own stops the upgrade; take a copy your own way and pass `--no-backup`.
 
 #### Rolling back by hand
 
@@ -568,13 +607,43 @@ go back one release:
    `cp -p /usr/local/bin/dilla_core_wasi.wasm.prev /usr/local/bin/dilla_core_wasi.wasm`.
 5. Start it again: `systemctl start dilla`.
 
-Always do step 3 before step 4. An older `dillad doctor` does not catch a database left too new: the web-3.5 doctor
+This keeps everything written since the upgrade, except what the down migration removes. Always do step 3 before step 4. An older `dillad doctor` does not catch a database left too new: the web-3.5 doctor
 reports `OK database schema version 17` on a web-3.6 database. Only `serve` refuses it.
 
-If step 3 fails on SQLite, there is a fallback: the copy `dillad serve` takes before it migrates,
+If step 3 fails, or the new release damaged data that a down migration does not bring back, go back to the database as
+it was before the upgrade. **Everything written since the upgrade is lost**, every call ends, every client syncs again,
+and the groups heal as after any restore (see [The 24-hour heal window](#the-24-hour-heal-window)). In a root shell,
+since only root can read the archive:
+
+```sh
+systemctl stop dilla
+cp -p /usr/local/bin/dillad.prev /usr/local/bin/dillad
+cp -p /usr/local/bin/dilla_core_wasi.wasm.prev /usr/local/bin/dilla_core_wasi.wasm
+ls /var/backups/dilla/pre-upgrade-*.tar.gz   # the newest is the last upgrade's, unless that ran with --no-backup
+runuser -u dillad -- /usr/local/bin/dillad restore --config=/etc/dilla/dilla.toml --from=- \
+  </var/backups/dilla/pre-upgrade-20261225T120000Z.tar.gz
+systemctl start dilla
+```
+
+- `dillad.prev` is the release the last upgrade replaced, so use the archive that same upgrade made.
+- Attachments stay in place: the archive holds none, and the restore keeps the files the server has. One that was
+  deleted since the upgrade does not come back.
+- The restore needs room for one more copy of the database in the data directory. It moves what it replaces to
+  `<data_dir>/.old-<hex>`; delete that directory once the instance runs well. The attachments are safe when you do.
+- If the blob directory is a mount of its own inside the data directory, the restore cannot move it: it stops with
+  `device or resource busy` and leaves everything as it was. Run `umount /var/lib/dillad/blobs` before the `restore`
+  line and `mount /var/lib/dillad/blobs` after it, before the start. That `mount` needs the directory's line in
+  `/etc/fstab`; without one, mount it as you did at first. A mount that the host gives an LXC container is not the
+  container's to remove: stop the container, take it out of the container's configuration on the host, and put it back
+  after the restore.
+- On Postgres, a restore refuses a database at a newer schema than the archive's. Unless step 3 worked, create an empty
+  database and set `db.dsn` in `/etc/dilla/dilla.toml` to it before the `restore` line.
+- If the upgrade also moved `livekit.mode` from `in_process` to `sidecar`, run
+  `systemctl disable --now dilla-media` and `cp -p /etc/dilla/dilla.toml.prev /etc/dilla/dilla.toml` after the first line.
+
+If that upgrade ran with `--no-backup`, there may be another copy on SQLite: the one `dillad serve` takes before it migrates,
 `<db.path>.pre-migration-<unix time>` beside the database (`db.pre_migration_backup`, on by
-default). It exists only when that upgrade ran a migration: a release with no migration takes no copy, so before such an
-upgrade take your own with `dillad backup` and verify it (see §4, Backup and restore). After each successful migration `dillad` keeps the newest 3 such copies and deletes the older ones. With `dilla` stopped, remove the database's `-wal`, `-shm` and `-journal` files and
+default). It exists only when that upgrade ran a migration: a release with no migration takes no copy. After each successful migration `dillad` keeps the newest 3 such copies and deletes the older ones. With `dilla` stopped, remove the database's `-wal`, `-shm` and `-journal` files and
 move that copy over the database file. Then do steps 4 and 5. Everything written since the upgrade is lost.
 
 What a down migration removes is listed per release under "Client data version per release" in §5.
@@ -748,7 +817,8 @@ with its path and size. That clean-up never touches `/var/backups` or a `*.tar.g
   `sudo chown dillabot:dillabot /var/lib/dillabot/runtime.token` (or `chown -R` the state directory after a
   root restore), then run the script again. The Bot itself accepts only a 0600 regular file that `dillabot` owns.
 - **Old key copies.** The copies an older `install-bot.sh` left under `/var/backups/dillabot` (they hold the
-  database key) are removed only after the Bot is healthy, on a no-op run as well, and are named if kept. This is the
+  database key) are removed only after the Bot is healthy, on a no-op run as well, and are named if kept. Besides
+  `install.sh`'s own `pre-upgrade-*` archives beyond the newest three, this is the
   one thing the installers delete from `/var/backups` that you might think of as a backup. After a healthy run,
   `install-bot.sh` removes every superseded v1 database-key copy there, not just the oldest ones, and keeps none.
   `install-bot.sh` no longer prunes to a number of copies, and `--keep-backups` is refused. Its own `bot-v1-*` and
@@ -918,9 +988,39 @@ again** on **Server settings → Bot**, and **Add the Bot again** fixes it.
   `commands failing since <time>`), the same way as any failed command. While the polls keep failing it counts one more per report period, so the mark holds. A poll that fails at another
   stage, or the next clean poll, ends the run. `bot installation poll recovered` is logged once, on the next clean poll; dillad clears
   the degraded mark on the Bot's next report that has no failed commands and a newer passing probe, up to a minute later.
+- Every id in the Bot's journal is its first eight characters, as in dillad's (see [What the journals
+  hold](#what-the-journals-hold)). `bot music operation refused` and `bot automatic music playback failed` name a
+  failure by its kind (`error`) and the failed process's `exit_status`; they do not carry yt-dlp's own output.
+  `dillabot doctor` prints it for its own probe.
 - Diagnostics rule: the journal carries verdicts and opaque ids, never a track's title, link, video id, query or
   duration. Those come from end-to-end encrypted command arguments. Music lines name a queue item by a random `item_id`
   and say `restored=true|false`. When debugging music, read the `detail` and `item_id`, and do not ask for the track.
+
+### What the journals hold
+
+`dillad` and the Bot write their logs to stderr, so `journalctl -u dilla` holds both. They pass through the same
+redactor. A line holds what happened, the route pattern (never the URL), codes, counts, durations and error texts. An
+id (a user, device, channel, group, call, installation or queue item) is cut to its first eight hex characters, the
+same eight that begin the id wherever `dillad admin` prints it whole: enough to follow one through the journal, and to
+search with `journalctl -u dilla | grep 0123abcd`. An IP address of a client or a peer is written `[addr]`, and an email
+address, the ACME contact in your `dilla.toml` included, `[email]`. The values of tokens, passwords, keys and codes are
+written `[redacted]`. A text over 16 KiB is cut and ends `…[N more bytes]`. No line is written to hold message content,
+file contents or what a member asked the Bot to play. When `dillad` answers on port 443 itself, a failed certificate
+challenge says whether the client asked for a `known host` or an `unknown host`, not which.
+
+The journal does hold some of the instance's own details: its domain, its relay and media addresses, and file paths on
+the host. A version of four numbers (`1.2.3.4`) looks like an address and is masked too.
+
+What the redactor does not catch:
+
+- An error text can quote a name, a title or a word that nothing recognises as private.
+- A few lines do not pass through it: the last line of a `dillad` that ends with an error, a failed migration's, a
+  warning about a stale lock file in the certificate storage, and the stack of a crash inside the call server's HTTP
+  handler. The first three name only the instance's own paths, addresses and domain.
+
+A test in the source holds the rules for `dillad`'s and the Bot's own log lines. It reads the code, so it cannot see a
+private text that reaches a line through a variable with an ordinary name, or a library that starts to log on its own.
+Read an excerpt before you post it in public.
 
 ## 4. Backup and restore
 

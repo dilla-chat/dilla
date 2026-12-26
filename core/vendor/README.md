@@ -267,10 +267,14 @@ before cxx's `catch (const std::exception&)` copied it. The text arrived garbled
 `E_DILLA_NO_FRAME_HOOK` check on Windows), or, when the heap reused the block, the debug `copy_nonoverlapping`
 precondition aborted the test process. `include/livekit/rtc_error.h` adds `OwnedError` (a `std::exception` that owns
 its `std::string` and returns it from the virtual `what()`) and `throw_error(std::string)`; every throw under `src/`
-and `include/` (the `src/*.cpp` error paths, `frame_cryptor.h`'s key-index errors and `yuv_helper.h`'s
-`THROW_ON_ERROR`) goes through it, each marked `DILLA PATCH`. Linux and macOS behave as before (their
-`std::runtime_error` already copied). Guard: `clients/desktop/dilla-desktop/tests/vendored_patches.rs`
-(`webrtc_sys_throws_only_owned_errors`) fails on any `throw std::runtime_error(` under those directories; and
+(except the vendored NVIDIA SDK in `src/nvidia/`, whose exceptions own their text; `NvCodecUtils.h`'s
+`std::invalid_argument` is a known exclusion) and `include/` (the `src/*.cpp` error paths, `frame_cryptor.h`'s
+key-index errors and `yuv_helper.h`'s `THROW_ON_ERROR`) goes through it, each marked `DILLA PATCH`. Linux and macOS
+behave as before (their `std::runtime_error` already copied). Guard:
+`clients/desktop/dilla-desktop/tests/vendored_patches.rs` (`webrtc_sys_throws_only_owned_errors`)
+scans the whole text of every file under those directories (skipping `src/nvidia/`), with comments and string literals masked, and fails on any `throw` of a std exception type
+(`runtime_error`, `logic_error`, `invalid_argument`, ...), spelled `std::` or `::std::` or bare, followed by
+parentheses or brace-init, even when split across lines; and
 `clients/desktop/dilla-media/tests/hook_enforced.rs` checks the reason on every OS. Drop this when upstream owns its
 messages or the glue stops inheriting `_HAS_EXCEPTIONS=0`.
 
@@ -298,7 +302,9 @@ Apache-2.0. The published copy is the first commit that adds it (`vendor: liveki
 published`): the published crate minus its `Cargo.lock`, so the diff of that commit's successor
 shows the whole patch. Patched into the root workspace (`[patch.crates-io]`, 2026-11-22).
 
-The one change (`src/rtc_engine/rtc_session.rs`, `DILLA PATCH`): a closed session's fast-publish
+Two changes.
+
+The first change (`src/rtc_engine/rtc_session.rs`, `DILLA PATCH`): a closed session's fast-publish
 negotiation stops. dillad's SFU asks for fast publish, and `execute_negotiation_with_retry` sends the
 publisher's offer and then waits up to 10 s for the answer, holding the session (both
 PeerConnections, every transceiver and its dilla frame transformer). A room closed while an offer
@@ -310,7 +316,162 @@ the desktop's dock-leave test on CI; pinned by dilla-media's
 `leaving_while_the_publisher_renegotiates_releases_every_frame_transformer` (tests/call.rs), which
 leaves right after publishing a camera and failed every time before the patch.
 
-Remove this copy when upstream stops the negotiation on close.
+Drop this change when upstream stops the negotiation on close.
+
+The second change (winter follow-ups Task 13, 2026-12-24, in this form since its fix round of 2026-12-25;
+`src/rtc_engine/peer_transport.rs`, `DILLA PATCH`): the start bitrate of a first video publish goes to libwebrtc
+through its API, and the offer is not rewritten for it.
+
+What upstream does. On the first offer made after a video publish, the SDK computes a start bitrate
+(`compute_start_bitrate_kbps`: 90 % of the track's target; a camera at most 1000 kb/s, less on a connection that was
+slow to set up; a screen share uncapped) and `munge_x_google_start_bitrate` writes it as `x-google-start-bitrate` into
+the fmtp of every video codec, in every `m=video` section. The SFU's answer returns it for the published section, and
+libwebrtc, applying that answer, starts the connection's bandwidth estimate there and not at its 300 kb/s default.
+
+Why that broke. 0.11.0 uses one PeerConnection for publish and subscribe by default (`single_peer_connection: true`), so
+that offer also holds a receive-only section for each subscribed video. The rewrite changed their receive codecs, and
+libwebrtc destroyed and recreated every video receive stream (`~VideoReceiveStream2` with `codec_params: {}`, then
+`VideoReceiveStream2` with `{x-google-start-bitrate: 1000}`). For a person in a call, every video they watched froze
+for about half a second when they started their first camera or screen share. A packet in flight during the
+recreation could also leave a stream without its sink for good (libwebrtc then logs "VideoReceiveStreamInterface not
+connected to a VideoSink" for each decoded frame), and that video stayed frozen until it was subscribed again. Found as
+a 1-in-6 failure of dilla-media's three-peer live test.
+
+What the patch does. Three edits, each marked:
+
+- `apply_start_bitrate` (new) calls `PeerConnection::set_bitrate` (in libwebrtc 0.4.1 as published) with the start in
+  bits per second, and no minimum or maximum: those would bound everything the connection sends. Inside libwebrtc the
+  call ends where the fmtp parameter ended: `RtpBitrateConfigurator::UpdateConstraints`, then the estimator's
+  `OnTargetRateConstraints` (webrtc-sdk/webrtc `m150_release`, `call/rtp_bitrate_configurator.cc` and
+  `call/rtp_transport_controller_send.cc`). The start is kept for a network route change in the same way.
+- `create_and_send_offer` calls it where upstream rewrote and parsed the offer. The conditions around the call are
+  upstream's, untouched: once per PeerConnection, on the first offer made after a video publish set a target of
+  300 kb/s or more, with the one-shot latch set when that offer has become the local description. A start that
+  libwebrtc refuses does not set the latch.
+- `munge_x_google_start_bitrate` and `is_video_codec` stay where they are, with upstream's ten tests, under
+  `#[allow(dead_code)]`. Nothing calls them.
+
+No offer and no answer carries the hint any more, so no video section differs from another.
+
+Measured on 2026-12-25 with two call-peer processes against dilla-testhost's SFU, from libwebrtc's own log
+(`BWE Setting start bitrate to:` in `delay_based_bwe.cc`, and `SetStartBitrate` in `video_stream_encoder.cc`, the
+bitrate the encoder of the published video starts at):
+
+| First video publish | Hint in the SDP | Through the API (this patch) |
+|---|---|---|
+| Camera, 4.5 Mb/s target | 1000 kb/s, `SetStartBitrate 1000000` | 1000 kb/s, `SetStartBitrate 1000000` |
+| Screen share, 4.5 Mb/s target | 4050 kb/s, `SetStartBitrate 4050000` | 4050 kb/s, `SetStartBitrate 4050000` |
+| Screen share, 1080p at 60 fps, 8.4 Mb/s target | 7560 kb/s, `SetStartBitrate 7560000` | 7560 kb/s, `SetStartBitrate 7560000` |
+| Camera, 250 kb/s target: under the floor, no start is given | | `SetStartBitrate 300000`, libwebrtc's default |
+
+With the patch no receive stream was rebuilt, and libwebrtc logged no "not connected to a VideoSink" and no codec
+collision for a video payload type.
+
+The table is one run per row over loopback. Not measured: a camera and a share in one offer (one start, from whichever
+set its target last); a second video published later (no new start: the latch is one-shot); a slow or lossy link, and a
+connection that was slow to set up (its start is lower); a reconnect, an ICE restart or a network route change; two
+PeerConnections.
+
+What it costs:
+
+- libwebrtc gets the start when the offer is made. The fmtp parameter took effect when the answer was applied, one
+  signalling round trip later (6 to 7 ms in the runs above). So the start is given one round trip before there is
+  video to use it. In between, the estimate moves on feedback for what the connection already sends, a microphone for
+  instance. Congestion in that window can lower it, and the start is then lost, because it is given once: the video
+  starts at the lower estimate. That follows from the code and has not been seen: the runs above are over loopback,
+  where the window is a few milliseconds. Not measured over a long round trip.
+- The start is given before the offer becomes the local description. If libwebrtc then refuses the offer, the latch
+  stays unset and the next offer gives the start once more.
+- libwebrtc clamps a start given through the API between the connection's minimum and maximum of that moment. In
+  single PC mode the join has negotiated audio and video sections before anything is published, and the runs above
+  show no clamp. With two PeerConnections (the SDK's fallback when a server declines single PC mode; dillad's SFU
+  accepts it) a video can be the publisher connection's first section, and its start is then given under libwebrtc's
+  factory limits. `m150_release` has a 30 kb/s minimum and no maximum there (`pc/peer_connection_factory.cc`). Not
+  measured.
+- Upstream's rewrite stays in the file as dead code, and the SDK's log line still says "Applying
+  x-google-start-bitrate".
+
+The first form of this change (2026-12-24) kept the rewrite and limited it to video sections that
+send. The same payload type then had a different fmtp in the sending section, so libwebrtc logged "A BUNDLE group
+contains a codec collision" at error level, twice for every later local offer, with the hint's value in the line. The
+desktop's default log filter lets libwebrtc's errors into the person's log file, and a screen share's hint follows its
+resolution and frame rate. That is why the rewrite went.
+
+libwebrtc still logs the same collision line for payload type 111, and not from this change: twice for each answer once
+a microphone is published, because the SFU returns `usedtx=1` in the published section only. It names opus parameters
+and nothing of a share. The desktop's logger drops that line (`is_opus_collision` in
+`clients/desktop/dilla-desktop/src/logging.rs`), and with it any other collision of two opus codecs on payload type 111,
+whichever parameter differs: a future one of another kind would be hidden too. A collision for a video payload type
+still reaches the log, because it is the sign that this patch was lost. libwebrtc accepts those answers; the field trial
+`WebRTC-SdpBundlePayloadTypeCollisionCheck` would make it refuse them, and the dropped line would be the reason. Check
+that when the prebuilt libwebrtc changes.
+
+Pinned by:
+
+- dilla-media's `tests/vendored_livekit.rs`, in CI's `cargo test` of the desktop crates, on Linux. Cargo refuses
+  `cargo test -p livekit` from this workspace, because the package is outside it and has dev-dependencies. So the test
+  takes `compute_start_bitrate_kbps` with its constants, `apply_start_bitrate`, the block of `create_and_send_offer`
+  around the call and upstream's rewrite out of the vendored file as text, puts them between stand-ins for
+  libwebrtc's types, compiles that with `rustc --test` and runs it: six tests of its own and upstream's five of
+  `compute_start_bitrate_kbps`. They hold that the first video offer gives libwebrtc the start once, in bits per
+  second, with no minimum or maximum, and that the offer which becomes the local description is the one that came in,
+  byte for byte. They also hold that nothing else in the file calls the rewrite as
+  `Self::munge_x_google_start_bitrate(`, the one spelling they search for. The same file shows the pin failing on
+  upstream's rewrite, inside the block and before it, on a start in kilobits, on a maximum beside the start, and on a
+  file without the patch.
+- dilla-media's `starting_a_camera_does_not_rebuild_the_videos_being_watched` (tests/live.rs, in CI's media call
+  tests): Bob watches Alice's camera and starts his own. Across that, his receive stream for hers asks for no key frame,
+  and it decoded as many frames as he was shown (`Call::received_video`, the inbound PLI count and decoded frames). On
+  upstream's SDK it asked for one, because a recreated stream starts without a key frame; a recreated stream also
+  counts its decoded frames from zero.
+
+Not pinned by a test: that libwebrtc's `SetBitrate` still moves the estimate. Check it by hand when the prebuilt
+libwebrtc or the SDK changes. It needs a logger, and the committed `call-peer` installs none, so make two temporary
+edits and commit neither:
+
+1. In `clients/desktop/dilla-media/examples/call-peer.rs`, at the start of `main`: a `log::Log` that writes every record
+   to stderr, installed with `log::set_boxed_logger`, and `log::set_max_level(log::LevelFilter::Debug)`. libwebrtc's own
+   lines arrive with the target `libwebrtc`.
+2. In `clients/desktop/dilla-media/tests/support/live.rs`, `Peer::start_with`: the peer's stderr to a file, where it is
+   `Stdio::null()`.
+
+Then run `starting_a_camera_does_not_rebuild_the_videos_being_watched`. Each peer's log must hold
+`BWE Setting start bitrate to: 1000 kbps` (at the offer, after a `300 kbps` line from the join) and
+`SetStartBitrate 1000000` (at the answer). `SetStartBitrate 300000` means the start no longer takes effect.
+
+Drop this change when upstream gives libwebrtc the start bitrate without rewriting a receive-only section. Remove this
+copy when both changes are gone.
+
+## cpal 0.18.2
+
+Upstream: <https://github.com/RustAudio/cpal> (`.cargo_vcs_info.json` has the commit). Apache-2.0. The copy is the
+published crate (its `.crate` has the checksum the lock held, `6f02e8d0327b42d3e2e4ab2119af397344eb9fc54a34bf0ddeaa1277af8681f1`)
+minus `.cargo-ok` and `Cargo.lock`. Every platform builds this copy; the change is in the Linux PulseAudio host only.
+
+One change (2026-12-25), marked `DILLA PATCH`: in `src/host/pulseaudio/mod.rs`, `make_record_buffer_attr` no longer sends
+a fixed buffer's length as the record stream's `max_length`, only as its `fragment_size`. `max_length` keeps the protocol's
+"server decides" value (`u32::MAX`, `BufferAttr`'s default). It is upstream's own fix, commit
+d558e572de0912e8d7058f992bce73e3bd5dfab7 ("fix(pulseaudio): don't cap record max_length at one fragment", 2026-09-26, on
+master as `src/host/pulseaudio.rs`), without its changelog line; that commit leaves the playback attributes alone, and so
+does this copy.
+
+Why: dilla asks for 10 ms (`with_buffer` in `clients/desktop/dilla-media/src/devices.rs`). pipewire-pulse raises a capped
+maximum to four fragments (40 ms) and no further, so a graph cycle longer than that (2048 samples, 42.7 ms, on a headset in
+the Pro Audio profile) never fitted, and the server skipped all but its newest 10 ms: a robotic, choppy microphone.
+Measured on a private PipeWire 1.6.12, share of the audio that arrived before and after: 23.4 % and 99.7 % at quantum 2048,
+10.2 % and 100.6 % at 4096, 100.1 % both at 1024 and 256. The callbacks stay 480 samples and the reported latency stays
+the same (median 34 ms at 1024, 13 ms at 256). PulseAudio itself was not run; by its protocol the open maximum is 4 MiB and
+the fragment still sets the delivery. Tests: `a_quantum_over_40_ms_loses_no_audio` and
+`an_open_maxlength_keeps_the_10_ms_fragments_and_loses_nothing` in `clients/desktop/dilla-media/tests/mic_bursts.rs`, run by
+hand with `scripts/private-pipewire-burst.sh` (CI has no PipeWire).
+
+What it changes besides: audio captured while this process stalls is now kept by the server and delivered afterwards.
+dilla-media throws such a backlog away (more than 200 ms waiting: all but the newest 20 ms, `src/backlog.rs`), so a call is
+back in real time at once, and it judges a mute by when a frame was captured, so nothing said while muted is sent late.
+Test: `a_stall_leaves_no_delay_in_the_call` in `clients/desktop/dilla-media/src/room/late_tests.rs`, by hand as above.
+
+Drop this copy (the directory, the `[patch.crates-io]` line and the `cpal` entry in `.github/dependabot.yml`) when a cpal
+release after 0.18.2 leaves a record stream's `max_length` open.
 
 ## gpui-pre-wgpu 0.3.12
 
@@ -458,8 +619,8 @@ database (`.superpowers/sdd/2026-10-08-dilla-web-2c/opfs-report.md`).
 
 sqlite-wasm-vfs 0.3.0 answers from the handle's own lock level (`self.lock_level >=
 LockLevel::Reserved`), so a fresh connection reports no RESERVED lock and plays the journal back.
-Covered across the upgrade by `core/dilla-core-wasm/tests/sqlite_compat.rs` (a hot journal
-written by the 0.5.5 build is played back by the current one).
+Covered across the upgrade by the browser core's `sqlite_compat` test (a hot journal
+written by the 0.5.5 build is played back by the current one); the browser core has since been removed.
 
 ## gpui-pre 0.3.12
 

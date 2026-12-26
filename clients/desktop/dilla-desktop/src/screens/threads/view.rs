@@ -7,7 +7,9 @@ use std::rc::Rc;
 
 use dilla_client::state::bot::Conversation;
 use dilla_client::state::threads::{OpenThread, ThreadData};
-use dilla_client::state::{AppState, DividerKey, MessageId, TimelineItem, TimelineItemState};
+use dilla_client::state::{
+    AppState, DividerKey, MessageId, TimelineItem, TimelineItemState, UserId,
+};
 use dilla_desktop_ui::IconName;
 use dilla_desktop_ui::a11y::{Accessible, Role};
 use dilla_desktop_ui::components::button::{Button, ButtonVariant};
@@ -120,15 +122,20 @@ pub fn earlier_shown(data: Option<&ThreadData>, loading: bool) -> Option<bool> {
     data.filter(|d| d.has_earlier).map(|_| !loading)
 }
 
-/// Task 28 item 12 (ThreadView.tsx's MessageItem rows): what a thread message offers: Edit and Delete for the own message
-/// once it is stored (an id and a seq, read as sent); and (review A M4) Remove for everyone on another person's stored
-/// message, for a reader whose channel `bits` are known and hold manage_messages (`may_remove_for_everyone`).
-pub fn row_actions(item: &TimelineItem, bits: Option<u64>) -> Vec<&'static str> {
+/// Task 28 item 12 (ThreadView.tsx's MessageItem rows): what a thread message offers: Edit and Delete for the message of
+/// `viewer` (from any of their devices) once it is stored (an id and a seq, read as sent); and (review A M4) Remove for
+/// everyone on another person's stored message, for a reader whose channel `bits` are known and hold manage_messages
+/// (`may_remove_for_everyone`).
+pub fn row_actions(
+    item: &TimelineItem,
+    viewer: Option<UserId>,
+    bits: Option<u64>,
+) -> Vec<&'static str> {
     let stored = item.state == TimelineItemState::Ok && item.msg_id.is_some() && item.seq.is_some();
     if !stored {
         return Vec::new();
     }
-    let mut out = if item.own {
+    let mut out = if item.mine(viewer) {
         vec!["edit", "delete"]
     } else if dilla_client::features::moderation::may_remove_for_everyone(false, true, bits) {
         vec![crate::screens::messages::actions::MODERATE_REMOVE]
@@ -154,7 +161,7 @@ pub fn unread_of(state: &AppState, open: OpenThread) -> UnreadAt {
         state.threads.threads.get(&open.root),
     ) {
         (Some(marker), Some(d)) if d.channel == open.channel => {
-            unread_among(&d.replies, d.has_earlier, *marker)
+            unread_among(&d.replies, state.account.user_id, d.has_earlier, *marker)
         }
         _ => UnreadAt::None,
     }
@@ -834,13 +841,12 @@ impl PaneView {
         // The reactions under it (and the open grid), wrapped in the pane's text column.
         let reactions =
             crate::screens::reactions::thread_reaction_bar(item, ctx, column, window, cx);
-        if poll.is_some() || reactions.is_some() {
-            // The row's own gap sits above the first part, so that part is the slot and the next one follows it.
-            let (slot, rest) = match poll {
-                Some(poll) => (Some(poll), reactions),
-                None => (reactions, None),
-            };
-            let (element, height) = crate::slots::stack_after(slot, rest);
+        // A change that waits or was refused, and a reply that was not sent: the log's own lines.
+        let state = crate::screens::messages::send_state::send_state(item, ctx, column);
+        // The row's own gap sits above the first part, so that part is the slot and the next ones follow it.
+        let mut parts = [poll, reactions, state].into_iter().flatten();
+        if let Some(first) = parts.next() {
+            let (element, height) = crate::slots::stack_after(Some(first), parts);
             row = row.extra(element, height);
         }
         // Task 28 item 12: the message being edited shows the messages area's editor in its body's place.
@@ -1162,7 +1168,7 @@ pub(super) fn row_text_spoilers(
         ),
         TimelineItemState::Deleted => (
             ThreadRowKind::Note,
-            t("shell.message.deleted").to_owned(),
+            t(crate::screens::timeline::deleted_key(item)).to_owned(),
             Vec::new(),
             Vec::new(),
         ),
@@ -1181,10 +1187,10 @@ pub(super) fn pane_actions(
     ctx: &crate::slots::SlotCx,
     thread: Option<MessageId>,
 ) -> Vec<&'static str> {
-    let bits = ctx
-        .channel
-        .and_then(|c| dilla_client::features::roles::viewer_channel_bits(&ctx.state, c));
-    let mut actions = row_actions(item, bits);
+    let bits = ctx.channel.and_then(|c| {
+        dilla_client::features::moderation::bits_over_message(&ctx.state, c, item.sender_user)
+    });
+    let mut actions = row_actions(item, ctx.state.account.user_id, bits);
     if thread.is_some() && item.msg_id == thread {
         actions.retain(|a| *a != crate::screens::messages::actions::MARK_UNREAD);
     }
@@ -2600,6 +2606,25 @@ mod tests {
         assert_eq!(links[0].chars, 6..13);
         let (_, plain) = row_text(&item, &ctx, None);
         assert_eq!(plain, text);
+    }
+
+    /// A deleted row says so, and also that this device could not check who removed it when it could not.
+    #[test]
+    fn a_deleted_row_says_when_its_removal_was_not_checked() {
+        let ctx = crate::slots::SlotCx::default();
+        let mut gone = post(1, false, 2, "");
+        gone.state = TimelineItemState::Deleted;
+        for (reason, key) in [
+            ("", "shell.message.deleted"),
+            (
+                dilla_client::state::messages::REMOVAL_UNVERIFIED,
+                "shell.message.deletedUnverified",
+            ),
+        ] {
+            gone.reason = reason.into();
+            let row = row_text(&gone, &ctx, None);
+            assert_eq!(row, (ThreadRowKind::Note, t(key).to_owned()));
+        }
     }
 
     /// A channel the reader may not see is `#unknown`, with no link and no part of its id.

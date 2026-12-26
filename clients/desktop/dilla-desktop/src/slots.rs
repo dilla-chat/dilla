@@ -132,7 +132,11 @@ pub fn message_extras(
         commands::poll_card_below_body(item, ctx, last, window, cx),
         reactions::reaction_bar(item, ctx, window, cx),
         threads::thread_count(item, ctx, window, cx),
-        crate::screens::messages::send_state::send_state(item, ctx, window, cx),
+        crate::screens::messages::send_state::send_state(
+            item,
+            ctx,
+            crate::screens::reactions::column_width(window, cx),
+        ),
     ];
     stack_after(slot, parts.into_iter().flatten())
 }
@@ -191,13 +195,13 @@ pub fn stack_after(
 /// The message toolbar's and context menu's entries: the message's own (9), then reply and thread (11), then react
 /// (10).
 pub fn message_actions(item: &TimelineItem, ctx: &SlotCx) -> Vec<MessageAction> {
-    let bits = ctx
-        .channel
-        .and_then(|c| dilla_client::features::roles::viewer_channel_bits(&ctx.state, c));
+    let bits = ctx.channel.and_then(|c| {
+        dilla_client::features::moderation::bits_over_message(&ctx.state, c, item.sender_user)
+    });
     // Copy text needs text: not the history gap's marker, not a body with nothing in it (the log's collapsed rows draw no
     // toolbar and open no menu).
     let copyable = !item.is_history_gap() && !item.body.trim().is_empty();
-    let mut out = messages::message_actions(item, bits, copyable);
+    let mut out = messages::message_actions(item, ctx.state.account.user_id, bits, copyable);
     out.extend(threads::message_actions(item, ctx));
     out.extend(reactions::message_actions(item));
     out

@@ -1,0 +1,29 @@
+# Exceptions to TestNoLogCallGoesPastTheRedactor: "<file> <finding> # <why this one is safe>". A fixed word means every
+# value the call can carry is a literal in this repository, not text from a client, a member or another program. " x2" after
+# the finding: the file holds two such calls, each looked at.
+cmd/dillabot/webhook_post.go value: reason=webhookReason(err) # a fixed word
+cmd/dillad/admin.go message: "user " + past # "enabled" or "disabled"
+cmd/dillad/serve.go value: path=c.DB.Path # the operator's own database path, in a warning to fix its mode
+cmd/dillad/serve_premigration.go value: files=removed # database copies' paths on the operator's host
+cmd/dillad/serve_premigration.go value: path=c.path # a database copy's path on the operator's host
+internal/api/bot_feed.go value: reason=reason # a fixed word
+internal/api/callqueue.go message: "the call work queue is full; the room sweep, run at once, covers this " + what # four callers, four literals
+internal/api/callqueue.go value: reason=reason x2 # a fixed word
+internal/api/calls.go value: reason=reason # a fixed word
+internal/bot/gatewayclient/client.go value: reason=err.Error() # an error's text, which the redactor masks as it does "err"
+internal/bot/helper/client.go value: reason=reason # a fixed word
+internal/bot/music/livekit/diagnostics.go value: reason=reason x2 # a fixed word
+internal/bot/music/livekit/pool.go value: epoch_reason=reason # a fixed word
+internal/bot/music/livekit/stream.go value: reason=reason # a fixed word
+internal/bot/music/start_stage.go value: epoch_reason=reason # a fixed word
+internal/bot/service/botchannel.go value: reason=refusalReason(err) # a fixed word
+internal/bot/service/music_interactions.go value: reason=reason # a fixed word
+internal/bot/service/role_panel_interactions.go value: reason=refusalReason(err) x2 # a fixed word
+internal/desktopdownload/download.go value: reason=verified.storeRejected # a fixed word; the refused value is never logged
+internal/dillad/server.go value: path=o.Config.Metrics.Path # the operator's configured metrics route
+internal/ds/commit.go message: err.Error() # not a log call: refuse is a parameter that builds the client's refusal
+internal/gateway/writer.go value: reason=reason # a literal, "write: " and socketErrorKind, or an encoder error the redactor masks
+internal/ops/doctor.go logger: turn.ClientConfig without LoggerFactory # `dillad doctor` writes to the operator's terminal
+internal/server/tlslog.go logger: slog.New(certLog{next: log.Handler(), hosts: hosts}) # a filter in front of the handler it is given, which is dillad's own
+internal/server/turn.go message: obs.MaskAddrs(fmt.Sprintf(format, args...)) # pion's own line, masked in the adapter
+internal/server/turn.go message: obs.MaskAddrs(msg) x4 # pion's own line, masked in the adapter

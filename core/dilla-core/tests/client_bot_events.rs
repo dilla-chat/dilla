@@ -6,10 +6,12 @@ use client_support::{
     INSTANCE_SIGNER_PUB, Instance, MsgRow, RawPeer, Relay, dm_binding, fold_envelope, request,
     sec_entry, sec_next, text_binding,
 };
+use dilla_core::bot::RemovalProof;
 use dilla_core::cbor::{Encoder, decode_strict};
-use dilla_core::client::ClientCore;
+use dilla_core::client::{ClientCore, RemovalFeedEntry};
 use dilla_core::envelope::EnvelopeType;
 use dilla_core::identity::DeviceList;
+use dilla_core::ids::{CommunityId, DeviceId, MsgId, UserId};
 use dilla_core::mls::{ConnHandle, DillaBinding, GroupKind};
 use std::sync::{Arc, Mutex};
 
@@ -904,6 +906,46 @@ fn group_apply_server_tombstone_clears_a_queued_body_and_advances_the_marker() {
         )
         .expect("tombstone leaves compact journal metadata");
     assert_eq!(retained, (None, 1, 2));
+}
+
+/// A removal this Bot cannot verify (its feed names a signer whose signature does not check) withholds the queued event,
+/// and wipes neither the message nor the event's copy of it.
+#[test]
+fn an_unverified_removal_withholds_the_queued_event_and_wipes_nothing() {
+    let (mut bot, connection, mut relay, mut peer) = bot_with_trusted_peer();
+    let source_seq = peer.send(&mut relay, "removed by whom");
+    let source = relay.messages.last().expect("message").clone();
+    bot.group_apply(&GROUP, &[0x80], &encode_rows(&[&source]), source_seq)
+        .expect("accept event");
+    let queued = decode_events(&bot.bot_events_read(0, 10).expect("queued"));
+    assert_eq!(queued.len(), 1);
+    let proof = RemovalProof {
+        request_id: MsgId::from_bytes([0xd1; 16]),
+        actor_user: UserId::from_bytes(PEER_USER),
+        actor_device: DeviceId::from_bytes(PEER_DEVICE),
+        community_id: CommunityId::from_bytes(COMMUNITY),
+        group_id: MsgId::from_bytes(GROUP),
+        target_seq: source_seq,
+        expires: NOW + 30,
+    };
+    let entry = RemovalFeedEntry {
+        revision: 1,
+        proof: proof.encode().expect("proof"),
+        signature: [7; 64],
+        accepted_at: NOW + 1,
+    };
+    assert_eq!(bot.ingest_removals(&GROUP, &[entry]).expect("moves on"), 1);
+    assert!(decode_events(&bot.bot_events_read(0, 10).expect("withheld")).is_empty());
+    let kept: String = connection
+        .lock()
+        .expect("lock")
+        .query_row(
+            "SELECT body FROM app_removal_held WHERE group_id=?1 AND seq=?2",
+            rusqlite::params![GROUP.as_slice(), source_seq as i64],
+            |r| r.get(0),
+        )
+        .expect("the held message");
+    assert_eq!(kept, "removed by whom");
 }
 
 #[test]

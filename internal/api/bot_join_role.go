@@ -34,12 +34,14 @@ func (h *Roles) getBotJoinRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	bot, err := h.repo.GetUser(r.Context(), *installation.UserID)
-	if err != nil || bot.Kind != 1 {
-		h.fail(w, r, "get bot join role", server.Errorf(server.CodeNotFound, "ready community bot not found"))
+	noBot := server.Errorf(server.CodeNotFound, "ready community bot not found")
+	if err := refuseRow(err, bot.Kind != 1, noBot); err != nil {
+		h.fail(w, r, "get bot join role", err)
 		return
 	}
-	if _, err := h.repo.GetMember(r.Context(), cid, bot.ID); err != nil {
-		h.fail(w, r, "get bot join role", server.Errorf(server.CodeNotFound, "ready community bot not found"))
+	_, err = h.repo.GetMember(r.Context(), cid, bot.ID)
+	if err := refuseRow(err, false, noBot); err != nil {
+		h.fail(w, r, "get bot join role", err)
 		return
 	}
 	policyRepo, ok := h.repo.(store.BotJoinRolePolicy)
@@ -101,18 +103,21 @@ func (h *Roles) configureBotJoinRole(w http.ResponseWriter, r *http.Request) {
 			return server.Errorf(server.CodeForbidden, "manage_roles required")
 		}
 		installation, err := tx.GetActiveBotInstallationByCommunity(r.Context(), cid)
-		if err != nil || installation.State != store.BotInstallationReady || installation.UserID == nil || installation.DeviceID == nil {
-			return server.Errorf(server.CodeForbidden, "ready community bot required")
+		noBot := server.Errorf(server.CodeForbidden, "ready community bot required")
+		misfit := installation.State != store.BotInstallationReady || installation.UserID == nil || installation.DeviceID == nil
+		if err := refuseRow(err, misfit, noBot); err != nil {
+			return err
 		}
 		if installation.ID != req.InstallationID {
 			return server.WithStatus(http.StatusConflict, server.Errorf(server.CodeInvalidRequest, "bot installation changed"))
 		}
 		bot, err := tx.GetUser(r.Context(), *installation.UserID)
-		if err != nil || bot.Kind != 1 {
-			return server.Errorf(server.CodeForbidden, "ready community bot required")
+		if err := refuseRow(err, bot.Kind != 1, noBot); err != nil {
+			return err
 		}
-		if _, err := tx.GetMember(r.Context(), cid, bot.ID); err != nil {
-			return server.Errorf(server.CodeForbidden, "installed bot must be a community member")
+		_, err = tx.GetMember(r.Context(), cid, bot.ID)
+		if err := refuseRow(err, false, server.Errorf(server.CodeForbidden, "installed bot must be a community member")); err != nil {
+			return err
 		}
 		policyRepo, ok := tx.(store.BotJoinRolePolicy)
 		if !ok {

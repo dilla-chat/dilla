@@ -1835,4 +1835,156 @@ mod afk_tests {
         // An older host's five elements have none.
         assert_eq!(decode_afk(&body(4, None)).unwrap().moved_to, None);
     }
+
+    /// A scripted socket: records the id of each request written, and answers only when the test says.
+    struct Scripted {
+        sent: Mutex<Vec<u64>>,
+    }
+
+    impl crate::sync::requests::RequestSink for Scripted {
+        fn send_now(&self, frame: Vec<u8>) -> Result<(), crate::seams::GatewayError> {
+            let f = crate::gateway::frames::decode(&frame).expect("a request frame");
+            let id = f.payload[0].as_uint().expect("an id");
+            self.sent.lock().unwrap().push(id);
+            Ok(())
+        }
+    }
+
+    impl Scripted {
+        /// A client over an offline store whose socket is this script's.
+        fn client() -> (
+            Arc<Inner>,
+            Arc<Scripted>,
+            crate::client::tests::Published,
+            tempfile::TempDir,
+        ) {
+            let (store, _) = crate::client::tests::seeded_community_store();
+            let (inner, published, dir) =
+                crate::client::tests::offline_inner(store, crate::client::tests::seeded_state());
+            let script = Arc::new(Scripted {
+                sent: Mutex::new(Vec::new()),
+            });
+            let socket = inner.socket_requests();
+            socket.attach_sink(Some(script.clone()));
+            socket.on_ready("one".into());
+            (inner, script, published, dir)
+        }
+
+        fn count(&self) -> usize {
+            self.sent.lock().unwrap().len()
+        }
+
+        /// Answers the `n`th request (from 0) with `status` and `body`.
+        fn answer(&self, inner: &Arc<Inner>, n: usize, status: u64, body: Vec<u8>) {
+            use crate::gateway::frames::{self, Frame, Op};
+            let id = self.sent.lock().unwrap()[n];
+            let reply = frames::encode(&Frame {
+                op: Op::RESPONSE,
+                n: 0,
+                group_id: None,
+                payload: vec![Value::Uint(id), Value::Uint(status), Value::Bytes(body)],
+            })
+            .expect("a response frame");
+            inner.socket_requests().on_response(&reply);
+        }
+    }
+
+    /// A read of timeout `timeout` and nobody away.
+    fn read_of(timeout: u64) -> Vec<u8> {
+        Value::Array(vec![
+            Value::Null,
+            Value::Uint(timeout),
+            Value::Array(vec![]),
+            Value::Uint(0),
+            Value::Array(vec![]),
+        ])
+        .encode()
+    }
+
+    /// Lets the spawned tasks run until `done` holds (virtual time stands still on a paused clock).
+    async fn until(mut done: impl FnMut() -> bool) {
+        for _ in 0..200 {
+            if done() {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("the condition never held");
+    }
+
+    /// Review (winter task 7): an op 54 that arrives while a read is in flight returns at once without a second request;
+    /// once the first read lands and publishes, exactly one more read follows, published after it.
+    #[tokio::test(start_paused = true)]
+    async fn an_op_54_during_an_in_flight_read_reads_again_after_the_first_publishes() {
+        let (inner, script, mut published, _dir) = Scripted::client();
+        let c = CommunityId([4; 16]);
+        let first = read_afk(&inner, c, false);
+        until(|| script.count() == 1).await;
+        // Parked: the second call answers Ok at once and writes nothing.
+        read_afk(&inner, c, true).await.unwrap().unwrap();
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            script.count(),
+            1,
+            "no second request while one is in flight"
+        );
+        script.answer(&inner, 0, 200, read_of(60));
+        first.await.unwrap().unwrap();
+        until(|| script.count() == 2).await;
+        let mut state = crate::client::tests::seeded_state();
+        published.apply(&mut state);
+        let held = state.ring.afk.get(&c).expect("the first read is published");
+        assert_eq!((held.timeout_seconds, held.seq), (60, 1));
+        script.answer(&inner, 1, 200, read_of(120));
+        until(|| {
+            published.apply(&mut state);
+            state.ring.afk.get(&c).is_some_and(|a| a.seq == 2)
+        })
+        .await;
+        assert_eq!(state.ring.afk[&c].timeout_seconds, 120);
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(script.count(), 2, "exactly two reads in all");
+    }
+
+    /// A failed read that was wanted again reads once more after the back-off, not before; a second op 54 while it
+    /// waits adds no read of its own.
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_read_with_again_reads_after_the_back_off_once() {
+        let (inner, script, _published, _dir) = Scripted::client();
+        let c = CommunityId([4; 16]);
+        let first = read_afk(&inner, c, false);
+        until(|| script.count() == 1).await;
+        read_afk(&inner, c, true).await.unwrap().unwrap();
+        let refusal = Value::Array(vec![
+            Value::Text("E_BUSY".into()),
+            Value::Text(String::new()),
+            Value::Null,
+        ])
+        .encode();
+        script.answer(&inner, 0, 500, refusal);
+        assert!(first.await.unwrap().is_err());
+        // Backing off: another op 54 takes no second sleeper and starts no read.
+        read_afk(&inner, c, true).await.unwrap().unwrap();
+        tokio::time::advance(AFK_RETRY - Duration::from_millis(100)).await;
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(script.count(), 1, "nothing before the back-off ends");
+        tokio::time::advance(Duration::from_millis(200)).await;
+        until(|| script.count() == 2).await;
+        // Read #2 lands; the second op 54 left nothing wanted, so no sleeper wakes for a third read.
+        script.answer(&inner, 1, 200, read_of(60));
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::advance(AFK_RETRY * 3).await;
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(script.count(), 2, "one read after the back-off, no more");
+    }
 }

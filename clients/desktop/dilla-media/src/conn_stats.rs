@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use livekit::webrtc::stats::{QualityLimitationReason, RtcStats};
 
 use crate::ShareKind;
-use crate::room::{LinkPath, link_path_of, rtt_ms_of};
+use crate::room::{LinkPath, link_in_use};
 
 /// The local track ids of what this device sends, to tell the microphone's stream from a share's.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -67,8 +67,9 @@ impl ConnRead {
     /// The read of the publisher's and the subscriber's reports: ping and path from the publisher's connection, else
     /// the subscriber's (as [`crate::Call::link`]).
     pub fn of(publisher: &[RtcStats], subscriber: &[RtcStats], sources: &LocalSources) -> ConnRead {
+        let (rtt_ms, path) = link_in_use(publisher, subscriber);
         ConnRead {
-            rtt_ms: rtt_ms_of(publisher).or_else(|| rtt_ms_of(subscriber)),
+            rtt_ms,
             jitter_ms: jitter_ms_of(publisher, subscriber),
             mic: mic_send_of(publisher, sources.mic.as_deref()),
             // Every inbound audio stream, others' screen-share audio too: for the receive rate only. People are
@@ -83,7 +84,7 @@ impl ConnRead {
                 })
                 .collect(),
             videos: video_sends_of(publisher, sources),
-            path: link_path_of(publisher).or_else(|| link_path_of(subscriber)),
+            path,
         }
     }
 }

@@ -809,7 +809,9 @@ impl Signup {
             drop(token);
             let signer = self.authenticated_signer().await?;
             let name = username.clone();
-            self.with_core(|c| c.signup_complete(&user_id, &name, now_s(), &signer))?;
+            // By the instance's clock, as signin.rs `complete` says.
+            let now = self.http.server_now_s();
+            self.with_core(|c| c.signup_complete(&user_id, &name, now, &signer))?;
             self.publish_device_list().await
         }
         .await;
@@ -818,6 +820,12 @@ impl Signup {
             username,
             pending_join: community.map(CommunityId),
         })
+    }
+
+    /// Feature `testing`: the instance's clock is `ahead` seconds ahead of this device's ([`ReqwestHttp::pin_server_ahead_s`]).
+    #[cfg(feature = "testing")]
+    pub fn pin_server_ahead_s(&self, ahead: i64) {
+        self.http.pin_server_ahead_s(ahead);
     }
 
     /// Test fault (feature `testing`): the next account POST's answer reads as undecodable, as a garbled answer would.
@@ -857,7 +865,8 @@ impl Signup {
                 let (user_id, username) =
                     decode_me(&me).ok_or_else(|| SignupError::Other("E_DECODE account".into()))?;
                 let signer = self.authenticated_signer().await?;
-                self.with_core(|c| c.signup_complete(&user_id, &username, now_s(), &signer))?;
+                let now = self.http.server_now_s();
+                self.with_core(|c| c.signup_complete(&user_id, &username, now, &signer))?;
             }
             _ => return Ok(Resumed::Revoked),
         }

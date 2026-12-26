@@ -5,16 +5,16 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
 	"github.com/go-logr/logr"
 	"github.com/livekit/protocol/logger"
+
+	"github.com/dilla-chat/dilla/internal/obs"
 )
 
 // The bridge's bounds (branch review SFU-2 and parked item 2). A participant's signalling socket
@@ -28,6 +28,9 @@ const (
 	maxMessage = 256
 	maxValue   = 64
 	maxError   = 256
+	// maxRead is how much of a text the bridge masks before it cuts it to one of the three above. An error can quote a
+	// member's SDP whole.
+	maxRead = 4096
 	// maxAttrs is the most attributes one record, or one WithAttrs, carries on.
 	maxAttrs = 16
 	// bridgeRate and bridgeBurst are the token bucket per (level, logger, message): 5 lines a second
@@ -186,48 +189,13 @@ func text(v slog.Value) string {
 	return v.String()
 }
 
-// addrPattern is an IPv4 literal, an IPv6 one (in brackets; with an embedded IPv4 such as the
-// IPv4-mapped ::ffff:203.0.113.7 netip prints; with "::", leading groups included; or with at least
-// five groups), each with an optional %zone and port. A pion ICE or DTLS error embeds both sides'
-// addresses. The embedded-IPv4 form comes before plain IPv4, so no octet survives.
-//
-// Every repetition of a group is bounded. An unbounded one made the engine read to the end of a run
-// of "1:" before it answered with a match of a few bytes, once for each group in the run: seconds
-// of one core for 64 KB, an hour for the 2 MiB a signalling message may hold.
-var addrPattern = regexp.MustCompile(`\[[0-9a-fA-F:.%\w]*:[0-9a-fA-F:.%\w]*\](?::\d{1,5})?` +
-	`|(?:[0-9a-fA-F]{0,4}:){2,6}(?:\d{1,3}\.){3}\d{1,3}(?:%[\w.]+)?(?::\d{1,5})?` +
-	`|(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?` +
-	`|(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){0,6})?::(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){0,6})?(?:%[\w.]+)?` +
-	`|(?:[0-9a-fA-F]{1,4}:){4,7}[0-9a-fA-F]{1,4}(?:%[\w.]+)?`)
-
-// maxScan is the most of any one text the bridge reads. A client chooses the text of an SDP that
-// pion cannot parse, megabytes of it, and pion's error quotes it; the log keeps maxError bytes.
-const maxScan = 4 << 10
-
-// addrChars are the characters an address is written in, its brackets and its zone's "%" included.
-const addrChars = "0123456789abcdefABCDEF:.%[]"
-
-// masked is s with every address replaced by [addr], cut to n bytes. A text over maxScan is cut to
-// that before it is masked, and further back past the address the cut may have fallen in, so the
-// mask never reads more than maxScan bytes and no half of an address is left for it to miss.
+// masked is s with its ids, emails and addresses masked, in at most n bytes. The masks come before that cap, which would
+// otherwise leave half of one, and no more than maxRead of s is looked at.
 func masked(s string, n int) string {
-	if len(s) > maxScan {
-		end := maxScan
-		for end > 0 && !utf8.RuneStart(s[end]) {
-			end--
-		}
-		s = strings.TrimRight(s[:end], addrChars) + "…"
-	}
-	return capString(maskAddrs(s), n)
+	return capString(mask(s), n)
 }
 
-// maskAddrs replaces every address in s with [addr].
-func maskAddrs(s string) string {
-	if !strings.ContainsAny(s, ".:") {
-		return s
-	}
-	return addrPattern.ReplaceAllString(s, "[addr]")
-}
+func mask(s string) string { return obs.Mask(obs.Cut(s, maxRead)) }
 
 // capString cuts s to at most n bytes, on a rune boundary, marking the cut.
 func capString(s string, n int) string {
@@ -242,7 +210,7 @@ func capString(s string, n int) string {
 
 // short is the first eight characters of an identifier, as dillad's redactor logs every *_id.
 func short(v slog.Value) string {
-	s := text(v)
+	s := mask(text(v))
 	if len(s) > 8 {
 		return s[:8]
 	}
@@ -253,14 +221,15 @@ func short(v slog.Value) string {
 // first eight characters (SFU-9): enough to correlate lines, not the call id. What follows the first
 // "-" is kept, capped. A room already short is unchanged.
 func shortRoom(room string) string {
-	call, rest, found := strings.Cut(room, "-")
+	// Masked as a whole: the first "-" may stand inside an email.
+	call, rest, found := strings.Cut(mask(room), "-")
 	if len(call) > 8 {
 		call = call[:8]
 	}
 	if !found {
 		return call
 	}
-	return call + "-" + masked(rest, maxValue)
+	return call + "-" + capString(rest, maxValue)
 }
 
 // bridgeLimits is the bridge's rate limiter, shared by every handler derived from one NewLogBridge.

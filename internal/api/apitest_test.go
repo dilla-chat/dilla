@@ -68,7 +68,13 @@ func newEnv(t *testing.T) *env {
 	}
 	repo := sqlite.New(write, read)
 	t.Cleanup(func() { _ = repo.Close() })
+	return newEnvOn(t, repo)
+}
 
+// newEnvOn is newEnv over a migrated repository the caller owns and closes: the Postgres leg of a test that runs on
+// both engines (policyEngines).
+func newEnvOn(t *testing.T, repo store.Repository) *env {
+	t.Helper()
 	clk := clock.NewFake(time.Unix(1_790_000_000, 0).UTC())
 	e := &env{
 		t:    t,
@@ -423,6 +429,8 @@ type stubSFU struct {
 	hang         bool // pushes and removals block until their context ends: a hung SFU
 	present      map[string][]*livekit.ParticipantInfo
 	listFail     error
+	// listed is every room Participants was asked about, in order, whether or not the listing failed.
+	listed []string
 	// rooms is every room the stub SFU holds: opened by CreateRoom or setPresent, closed by a
 	// DeleteRoom that succeeds. roomsFail fails Rooms.
 	rooms     map[string]bool
@@ -623,10 +631,18 @@ func (s *stubSFU) lastPerms() map[string]*livekit.ParticipantPermission {
 func (s *stubSFU) Participants(_ context.Context, room string) ([]*livekit.ParticipantInfo, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.listed = append(s.listed, room)
 	if s.listFail != nil {
 		return nil, s.listFail
 	}
 	return s.present[room], nil
+}
+
+// listedRooms is every room Participants was asked about so far.
+func (s *stubSFU) listedRooms() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.listed)
 }
 
 func (s *stubSFU) deletedRooms() []string {

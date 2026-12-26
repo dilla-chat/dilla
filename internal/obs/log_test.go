@@ -100,6 +100,16 @@ func TestCallIdentifiersAreShortenedToo(t *testing.T) {
 	}
 }
 
+// A name before the room's first "-" is masked as a whole, not up to that "-", which may stand inside an email.
+func TestAnEmailWithADashInARoomNameIsMasked(t *testing.T) {
+	var buf bytes.Buffer
+	log := obs.NewLogger(config.Log{Level: "info", Format: "json"}, &buf)
+	log.Info("call", "room", "anna-lisa@mail.example.org 1790000000-deadbeef")
+	if out := buf.String(); strings.Contains(out, "anna") || strings.Contains(out, "lisa") {
+		t.Fatalf("part of an email reached the log: %s", out)
+	}
+}
+
 // secretHolder is the hole a key-based redactor has if it does not resolve:
 // slog expands a LogValuer AFTER the handler chain, so an unresolved one walks
 // its whole group past the redactor.

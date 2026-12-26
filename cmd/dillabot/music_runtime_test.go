@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -951,6 +952,38 @@ func TestAutomaticPlaybackFailureLogsOnce(t *testing.T) {
 	}
 	if strings.Count(logs.String(), `"msg":"bot music playback start failed"`) != 1 || strings.Count(logs.String(), `"msg":"bot music playback ended"`) != 1 {
 		t.Fatalf("logs=%s", logs.String())
+	}
+}
+
+// The line for a queue's next track that would not start carries the failure's kind and yt-dlp's exit status, and nothing
+// yt-dlp wrote. This logger has no redactor.
+func TestAnAutomaticPlaybackFailureIsLoggedByItsKind(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	defer slog.SetDefault(previous)
+	process := &youtube.ProcessError{Cause: youtube.ErrExtractFailed, Stderr: "ERROR: Private title: https://youtu.be/abcdefghijk", ExitCode: 3}
+	exited := exec.CommandContext(t.Context(), "/bin/sh", "-c", "echo Private title >&2; exit 4").Run()
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{process, `"error":"extract_failed","exit_status":3`},
+		{&music.StartError{Stage: "provider_pcm", Cause: process}, `"class":"pcm_start","error":"pcm_start","exit_status":3`},
+		{fmt.Errorf("Private title: %w", exited), `"error":"exit_4","exit_status":4`},
+		{&client.APIError{Status: http.StatusBadGateway}, `"error":"http_502","exit_status":0`},
+		// The Bot's own store and its helper, by the helper's word for them.
+		{fmt.Errorf("Private title: %w", &helper.StatusError{Status: 6}), `"error":"status_busy","exit_status":0`},
+		{fmt.Errorf("Private title: %w", &helper.StatusError{Status: 4}), `"error":"status_conflict","exit_status":0`},
+		{fmt.Errorf("Private title: %w", helper.ErrClosed), `"error":"closed","exit_status":0`},
+		{fmt.Errorf("Private title: %w", music.ErrQueueFull), `"error":"queue_full","exit_status":0`},
+		{errors.New("Private title"), `"error":"unknown","exit_status":0`},
+	} {
+		logs.Reset()
+		logAutomaticPlaybackFailure(t.Context(), id.New(), tc.err)
+		if out := logs.String(); !strings.Contains(out, tc.want) || strings.Contains(out, "Private") || strings.Contains(out, "youtu") {
+			t.Errorf("log = %s, want %s and nothing of the track", out, tc.want)
+		}
 	}
 }
 

@@ -39,13 +39,15 @@ pub fn spoken_step(remaining_ms: i64) -> String {
 }
 
 /// When the next post may go, in ms: the channel's own latest confirmed post plus its slow-mode seconds; 0 when slow mode
-/// is off, the person bypasses it, or the wait has passed. `last_own` is that post's time in unix seconds.
+/// is off, the person bypasses it, or the wait has passed. `last_own` is that post's time in unix seconds; one after
+/// `now_ms` (the clocks disagree) makes nobody wait longer than the slow mode itself.
 pub fn wait_until_ms(slowmode: u32, last_own: Option<u64>, bypass: bool, now_ms: u64) -> u64 {
     if slowmode == 0 || bypass {
         return 0;
     }
     let Some(last) = last_own else { return 0 };
-    let until = (last + u64::from(slowmode)) * 1000;
+    let wait_ms = u64::from(slowmode) * 1000;
+    let until = (last * 1000).min(now_ms) + wait_ms;
     if until > now_ms { until } else { 0 }
 }
 

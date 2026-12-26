@@ -569,6 +569,12 @@ impl ClientCore {
                         "app_authority_known",
                         "app_authority_mentionable",
                         "app_awaiting_kind",
+                        // All five or none: a tombstone without its unverified mark reads as a checked one.
+                        "app_removal_cursor",
+                        "app_removal_tombstones",
+                        "app_removal_entries",
+                        "app_removal_unverified",
+                        "app_removal_held",
                     ] {
                         c.execute(
                             &format!("DELETE FROM {table} WHERE group_id=?1"),

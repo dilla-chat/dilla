@@ -2,8 +2,8 @@
 //! ([`super::join_call`], [`super::leave_call`], [`super::rotate_call`], [`super::decline_ring`],
 //! [`super::media_epoch`]) to the client's own store core and to its gateway socket.
 //!
-//! Every call route is one the instance serves only as a gateway request frame (socket-routes.ts
-//! `SOCKET_ROUTES`), so the routes go through [`SocketHttp`]: while the socket is up they are
+//! Every call route is one the instance serves only as a gateway request frame (the `socket`
+//! list of protocol/socket-routes.json), so the routes go through [`SocketHttp`]: while the socket is up they are
 //! written on it, while it reconnects they wait for it, and none of them ever falls back to HTTP.
 //! The HTTP transport `H` is reached only by a route the table names `Http`, and no call route is
 //! one ([`Client::calls`] passes [`NoHttp`], which refuses every request).

@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import * as yaml from 'js-yaml';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const script = join(root, 'scripts', 'desktop-gpui-package-linux.sh');
@@ -159,4 +160,13 @@ test('the desktop entry, metainfo and nfpm recipe use chat.dilla.Dilla (KDE stri
   for (const dst of ['usr/share/applications/chat.dilla.Dilla.desktop', 'usr/share/metainfo/chat.dilla.Dilla.metainfo.xml',
     ...['16x16', '22x22', '24x24', '32x32', '48x48', '64x64', '128x128', '256x256', '512x512'].map((s) => `usr/share/icons/hicolor/${s}/apps/chat.dilla.Dilla.png`),
     'usr/share/icons/hicolor/scalable/apps/chat.dilla.Dilla.svg']) assert.ok(nfpm.includes(`/${dst}`), dst);
+});
+
+// xz, not zstd: every dpkg and rpm on a distribution the app supports reads xz, and Debian 11's dpkg opens no zstd deb.
+// nfpm falls back to gzip when a format's own section names no compression, and refuses a level on the deb's xz. The
+// real packages are built by desktop-release.yml's build-linux job and installed by its smoke job.
+test('the_deb_and_the_rpm_are_xz_compressed', () => {
+  const nfpm = yaml.load(readFileSync(join(root, 'clients', 'desktop', 'packaging', 'linux', 'nfpm.yaml'), 'utf8'));
+  assert.equal(nfpm.deb.compression, 'xz');
+  assert.equal(nfpm.rpm.compression, 'xz');
 });

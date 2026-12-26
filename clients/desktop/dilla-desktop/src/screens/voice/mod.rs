@@ -19,6 +19,7 @@ pub mod panel;
 pub mod session;
 mod stage;
 pub mod stats;
+mod stats_report;
 pub mod watching;
 mod your_share;
 
@@ -2753,6 +2754,8 @@ fn handover_then(
         areas.handovers
     };
     let newest = move |cx: &App| cx.try_global::<VoiceAreas>().map(|a| a.handovers) == Some(ticket);
+    // Weak: the task lives up to minutes, and a strong handle would block Forget's `Rc::try_unwrap` and the sign-out wipe.
+    let refresher = weak_handle(client_of(window, cx));
     cx.spawn(async move |cx| {
         let mut waited = Duration::ZERO;
         let mut own_waited = Duration::ZERO;
@@ -2850,6 +2853,14 @@ fn handover_then(
                 }
             }
         };
+        // A gone channel leaves the list: the structure is read again, even when the window closed meanwhile (one per
+        // failed join, `voice.gone` only).
+        if let (Err(e), Some(client)) =
+            (&answer, refresher.as_ref().and_then(std::rc::Weak::upgrade))
+            && join_failure_refreshes(e)
+        {
+            client.refresh();
+        }
         cx.update(|cx| {
             if !area_open(window, cx) {
                 undo();
@@ -2864,6 +2875,11 @@ fn handover_then(
         });
     })
     .detach();
+}
+
+/// A non-owning handle to `strong`, for a task that outlives the moment and must not keep the value alive.
+fn weak_handle<T>(strong: Option<Rc<T>>) -> Option<std::rc::Weak<T>> {
+    strong.as_ref().map(Rc::downgrade)
 }
 
 /// Whether `window` is open and its voice area is live (`window_closed` has not let it go).
@@ -2945,22 +2961,19 @@ pub fn join_failure_key(e: &dilla_client::ClientError) -> Option<&'static str> {
     }
 }
 
-/// A join's error for the log: its kind and, for a refusal, its `E_*` code (the HTTP status was logged where it was
+/// Whether a join that answered `e` leaves the channel list stale: the channel is gone (`voice.gone`), so the structure is
+/// read again and the row goes. Never for a cancel or a full call.
+pub fn join_failure_refreshes(e: &dilla_client::ClientError) -> bool {
+    join_failure_key(e) == Some("voice.gone")
+}
+
+/// A join's error for the log: its code and, for a refusal, its `E_*` code (the HTTP status was logged where it was
 /// known, dilla-client calls/join.rs). Never the error's text.
 pub fn join_error_line(e: &dilla_client::ClientError) -> String {
-    use dilla_client::ClientError as E;
-    let kind = match e {
-        E::Store(_) => "store",
-        E::NoIdentity => "no identity",
-        E::Revoked => "revoked",
-        E::FactorRequired => "factor required",
-        E::Network(_) => "network",
-        E::Sync(_) => return format!("refused {}", e.code()),
-        E::UnknownChannel => "unknown channel",
-        E::Stopped => "stopped",
-        E::Runtime(_) => "runtime",
-    };
-    kind.to_owned()
+    match e {
+        dilla_client::ClientError::Sync(_) => format!("refused {}", e.code()),
+        _ => e.code().to_owned(),
+    }
 }
 
 /// A join that did not happen: `window` says so (VoiceView.tsx's `voice.failed`).
@@ -7824,6 +7837,18 @@ fn count_label(n: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// The handover task's refresh handle does not own the client (Forget needs the last `Rc`), and it upgrades while it lives.
+    #[test]
+    fn the_handover_refresh_handle_does_not_keep_the_client_alive() {
+        let strong = std::rc::Rc::new(7u8);
+        let weak = super::weak_handle(Some(strong.clone())).expect("a handle");
+        assert_eq!(std::rc::Rc::strong_count(&strong), 1);
+        assert_eq!(weak.upgrade().as_deref(), Some(&7));
+        drop(strong);
+        assert!(weak.upgrade().is_none());
+        assert!(super::weak_handle::<u8>(None).is_none());
+    }
+
     /// A refused sharing slot (a full call) says so, not "not available here".
     #[test]
     fn a_full_call_s_share_notice_says_sharers_full() {

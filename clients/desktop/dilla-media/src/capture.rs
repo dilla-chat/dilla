@@ -7,8 +7,8 @@
 //! module (echo cancellation, gain control, high-pass filter, no suppressor), as the web client's deepfilter-worker.ts
 //! took it on the browser's capture with its echo cancellation and gain control and without noise suppression.
 //!
-//! The device callback is real-time: it only writes the samples into a preallocated SPSC
-//! [`Ring`] (a full ring drops them: a stalled worker never blocks the callback). The worker
+//! The device callback is real-time: it only writes the samples and when they came into a
+//! preallocated SPSC [`StampedRing`] (a full ring drops them: a stalled worker never blocks the callback). The worker
 //! thread, which also owns the device stream (cpal's streams are not `Send` everywhere), polls the
 //! ring every few milliseconds and does all the processing.
 //!
@@ -23,6 +23,7 @@
 //!   server) is opened again, and nothing is said: a picked device on itself, System default when it
 //!   opens on the device it was on. One that dies sooner falls back to System default with a notice.
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -31,15 +32,24 @@ use tokio::sync::mpsc::{Receiver, UnboundedReceiver, UnboundedSender};
 
 use crate::MediaError;
 use crate::apm::{Apm, ApmFlags};
+use crate::backlog::{self, Backlog, Producer, StampedRing};
 use crate::devices::{self, AudioHost, DeviceId, Running, SETTLED};
 use crate::noise::{FRAME_SAMPLES, ModelLoader, NoiseMode, NoiseProcessor, embedded_model};
-use crate::ring::Ring;
 use crate::voice::{MicFrame, Voice, VoiceDetector};
 use crate::{MediaEvent, Side};
 
 /// Capacity of the device-to-worker ring: 1 s. Beyond it new samples are dropped (the worker fell
 /// behind) rather than the delay growing.
 const RING_SAMPLES: usize = 48_000;
+/// Taken off the moment a frame's samples were captured, for what a host leaves out of a delivery's latency. The wavering
+/// of that reading needs none (`backlog.rs`, `Arrivals`), nor do the stages' own delays ([`APM_REACH`]).
+const CAPTURED_MARGIN: Duration = Duration::from_millis(10);
+/// How many frames before the newest one are still heard in what the audio processing gives out: its filters and the
+/// standard suppressor's overlap hold up to 20 ms.
+const APM_REACH: usize = 2;
+/// The same with the enhanced suppressor after it: its overlap and its filter over five frames reach 60 ms back, into
+/// frames that hold what the audio processing did.
+const ENHANCED_REACH: usize = 6 + APM_REACH;
 /// Processed frames waiting for the consumer.
 const OUTPUT_FRAMES: usize = 100;
 /// How often the worker empties the ring and reads the stream's latency.
@@ -98,8 +108,18 @@ struct Worker {
     stream: Option<Box<dyn Running>>,
     /// When the current stream opened, on the host's clock: a loss after [`SETTLED`] may reopen silently.
     opened_at: Instant,
+    /// What the ring's stamps count from: just before the stream opened.
+    ring_from: Instant,
     /// The current stream's ring (a new stream gets a new one).
-    ring: Arc<Ring>,
+    ring: Arc<StampedRing>,
+    /// Samples taken from (or skipped in) the ring: the position of the next one.
+    taken: u64,
+    backlog: Backlog,
+    /// Samples were thrown away since the last frame.
+    skipped: bool,
+    /// When the last frames the stages took in were captured, the newest last. They outlive a skip and a new stream, as
+    /// what the stages hold does.
+    fed: VecDeque<Instant>,
     dfn: Option<NoiseProcessor>,
     dfn_failed: bool,
     pending: Vec<i16>,
@@ -134,19 +154,28 @@ impl Worker {
     fn try_open(&mut self, device: Option<&DeviceId>) -> Result<(), MediaError> {
         self.generation += 1;
         let generation = self.generation;
-        let ring = Arc::new(Ring::new(RING_SAMPLES));
+        let ring = Arc::new(StampedRing::new(RING_SAMPLES));
         let sink_ring = ring.clone();
-        // Real-time: a ring write, nothing else.
-        let sink = Box::new(move |samples: &[i16]| {
-            sink_ring.push(samples);
+        let (clock, opened, mut by) = (
+            self.config.host.clone(),
+            self.config.host.now(),
+            Producer::new(),
+        );
+        // Real-time: the clock and a ring write, nothing else.
+        let sink = Box::new(move |samples: &[i16], latency: Option<Duration>| {
+            let now = clock.now().saturating_duration_since(opened);
+            sink_ring.push(&mut by, samples, now.as_nanos() as i64, latency);
         });
         let tx = self.ctl.clone();
         let on_lost = Box::new(move || {
             let _ = tx.send(Msg::Lost(generation));
         });
-        self.stream = Some(self.config.host.open_input(device, sink, on_lost)?);
+        self.stream = Some(self.config.host.open_input_timed(device, sink, on_lost)?);
         self.opened_at = self.config.host.now();
         self.ring = ring;
+        self.ring_from = opened;
+        self.taken = 0;
+        self.backlog = Backlog::default();
         Ok(())
     }
 
@@ -181,26 +210,74 @@ impl Worker {
     /// Only that much: a device that delivers faster than the chain processes (ALSA's null device never paces; a slow
     /// machine falls behind real time) never empties the ring, and an unbounded drain then never returned to read the
     /// control messages, so a [`Msg::Stop`] went unread and the microphone's drop waited on this thread for good.
+    ///
+    /// A stall's backlog ([`Backlog`]) is thrown away here, before any processing, so the frames are of now again: the
+    /// newest 20 ms are kept and the partial frame goes. The echo canceller and the suppressors keep what they learnt
+    /// (the room did not change); to them the cut is a dropout. What they still hold from before it keeps its time
+    /// ([`Worker::captured`]).
     fn drain(&mut self) -> bool {
         if let Some(stream) = &self.stream {
             self.config.apm.set_capture_latency_ms(stream.latency_ms());
         }
+        if self.ring.out_of_range() {
+            log::warn!("dilla-media: capture_latency_out_of_range");
+        }
         let mut chunk = [0i16; FRAME_SAMPLES];
-        let mut left = self.ring.len();
+        let mut left = self.ring.samples().len();
+        let excess = self.backlog.excess(left);
+        if excess > 0 {
+            self.pending.clear();
+            self.ring.samples().skip(excess);
+            self.taken += excess as u64;
+            left -= excess;
+            if !self.skipped {
+                log::debug!("dilla-media: late microphone samples dropped (a stall)");
+            }
+            self.skipped = true;
+        }
         while left > 0 {
-            let n = self.ring.pop(&mut chunk[..left.min(FRAME_SAMPLES)]);
+            let n = self
+                .ring
+                .samples()
+                .pop(&mut chunk[..left.min(FRAME_SAMPLES)]);
             if n == 0 {
                 break;
             }
             left -= n;
+            self.taken += n as u64;
             self.pending.extend_from_slice(&chunk[..n]);
             self.frames_out();
         }
-        !self.ring.is_empty()
+        !self.ring.samples().is_empty()
+    }
+
+    /// When the oldest sound in the next frame out can have been captured at the latest, the frame's first input sample
+    /// being the one at `position`: that one's own time, or an earlier frame's that the stages still hold. Those can be much
+    /// older, after a skip, a dropout or a new stream. The oldest decides whether a mute covers the frame.
+    fn captured(&mut self, position: u64) -> Instant {
+        let own = backlog::instant(
+            self.ring_from,
+            self.ring.captured(position),
+            CAPTURED_MARGIN,
+        );
+        let reach = if self.dfn.is_some() {
+            ENHANCED_REACH
+        } else {
+            APM_REACH
+        };
+        let held = self.fed.iter().rev().take(reach).min();
+        let oldest = held.map_or(own, |held| own.min(*held));
+        self.fed.push_back(own);
+        if self.fed.len() > ENHANCED_REACH {
+            self.fed.pop_front();
+        }
+        oldest
     }
 
     fn frames_out(&mut self) {
         while self.pending.len() >= FRAME_SAMPLES {
+            let first = self.taken - self.pending.len() as u64;
+            let captured = self.captured(first);
             let mut frame: Vec<i16> = self.pending.drain(..FRAME_SAMPLES).collect();
             // A frame that cannot be processed is silenced: never the raw microphone. Its level is taken before the
             // suppressor and gain control (`Apm::process_capture`), for the input stage's level gate.
@@ -238,6 +315,8 @@ impl Worker {
                     samples: frame,
                     voice,
                     level_db: Some(level_db),
+                    captured: Some(captured),
+                    skipped: std::mem::take(&mut self.skipped),
                 })
                 .is_err()
             {
@@ -363,7 +442,12 @@ impl Mic {
                     generation: 0,
                     stream: None,
                     opened_at: Instant::now(),
-                    ring: Arc::new(Ring::new(2)),
+                    ring_from: Instant::now(),
+                    ring: Arc::new(StampedRing::new(2)),
+                    taken: 0,
+                    backlog: Backlog::default(),
+                    skipped: false,
+                    fed: VecDeque::with_capacity(ENHANCED_REACH + 1),
                     dfn: None,
                     dfn_failed: false,
                     pending: Vec::with_capacity(2 * FRAME_SAMPLES),

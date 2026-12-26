@@ -4,8 +4,7 @@
 //! `dilla-client`) keys it here, so there is one order and one fallback.
 //!
 //! - A new store, and every store this build wrote, is ChaCha20-Poly1305 (sqlite3mc's `chacha20`)
-//!   keyed with the raw key, exactly as the browser core keys its OPFS store
-//!   (`core/dilla-core-wasm/src/store.rs`): `PRAGMA cipher = 'chacha20'`, then
+//!   keyed with the raw key: `PRAGMA cipher = 'chacha20'`, then
 //!   `PRAGMA key = 'raw:<hex>'`, then a real read. The order is load-bearing: the cipher must be
 //!   chosen before the key, and `PRAGMA key` reports success whatever the key is, so only the read
 //!   of `sqlite_schema` proves it.

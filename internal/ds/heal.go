@@ -8,6 +8,7 @@ import (
 	"strconv"
 
 	"github.com/dilla-chat/dilla/internal/auth"
+	"github.com/dilla-chat/dilla/internal/bot/access"
 	"github.com/dilla-chat/dilla/internal/id"
 	"github.com/dilla-chat/dilla/internal/mlswasi"
 	"github.com/dilla-chat/dilla/internal/store"
@@ -760,6 +761,18 @@ func (d *DS) checkHealedCommit(ctx context.Context, g DeviceListVerifier, groupI
 // Removes that same device's previous leaf, so a removed device must be back in the tree after the
 // merge; on a fresh join nothing is removed and the joiner is the one device the merge added,
 // which must pass the same eligibility clause an Add does.
+//
+// Bot-channel rule R1 d (guardBotTextResync states it and lists every route) is held here in part,
+// because a tail is history and the ACL describes now:
+//   - a join: a managed Bot's external join into a text group is refused, as the live route refuses
+//     it (refuseHealedBotTextJoin). No Bot ever made one, so no honest tail holds one.
+//   - a resync: a managed Bot's own-leaf resync is replayed with NO ACL question, where the live
+//     route asks one. An honest tail holds a resync the live route accepted while the channel was
+//     a Bot channel; if the channel was unmarked since, the ACL refuses the Bot now, and asking it
+//     here would refuse honest history and strand the heal of the whole group. The cost, which is
+//     accepted: a Bot whose channel is no longer a Bot channel (or a modified Bot that heals with
+//     a resync the live route never saw) keeps the leaf it held until the membership sync's Remove
+//     of it is committed (R1 c). It gets the new epoch only, as any leaf holder does.
 func (d *DS) checkHealedExternalCommit(ctx context.Context, g DeviceListVerifier, groupID id.ID, before map[uint32]leafIdentity, after mlswasi.GroupState, applied []mlswasi.AppliedProposal) (id.ID, error) {
 	present := make(map[id.ID]struct{}, len(before))
 	for _, who := range before {
@@ -803,6 +816,19 @@ func (d *DS) checkHealedExternalCommit(ctx context.Context, g DeviceListVerifier
 			func(detail string) error { return errCommitInvalid("external_joiner", detail) }); err != nil {
 			return id.ID{}, err
 		}
+		// A managed Bot's new leaf carries the credential its installation verified, as
+		// checkExternalJoiner requires of a live resync (review M8). requireCurrent is false here
+		// and true there: "the installation may admit a leaf now" would refuse the honest resync of
+		// a Bot that was disabled or removed after it, while "this is the device's verified
+		// credential" cannot refuse one. A Bot device's credential is bound once, when its
+		// installation's credential is finalized, and never rewritten; the installation row that
+		// records the verification is kept when the Bot is disabled or removed; a Bot leaf is only
+		// ever admitted under that credential; and a resync keeps its leaf's credential byte for
+		// byte. It is the clause replaceMembersTx already applies to every Bot leaf of the tree a
+		// heal adopts, so this adds a refusal only for a leaf that is gone again by the tail's end.
+		if _, err := checkManagedBotCredential(ctx, d.opts.Store, device.UserID, device, now[joiner], false); err != nil {
+			return id.ID{}, errCommitInvalid("external_joiner", "the Bot credential is not its installation's verified credential")
+		}
 		return joiner, nil
 	}
 
@@ -822,7 +848,39 @@ func (d *DS) checkHealedExternalCommit(ctx context.Context, g DeviceListVerifier
 	}); err != nil {
 		return id.ID{}, err
 	}
+	if err := d.refuseHealedBotTextJoin(ctx, groupID, now[added[0]]); err != nil {
+		return id.ID{}, err
+	}
 	return added[0], nil
+}
+
+// refuseHealedBotTextJoin is Bot-channel rule R1 d on a replayed external join: a managed Bot enters
+// a text group through an Add's Welcome, so its external join into one is refused however eligible
+// it is, with the Add clause's own refusal of a user the group does not take (add_acl). The live
+// route refuses the same join with 404 (guardBotTextResync), and no shipped Bot ever made one, so
+// no honest tail is refused. identity is the joiner's credential, which checkAddedMember has
+// already passed. A call group is untouched: the Bot joins a call by external commit (music), and
+// a healed call group's tail may hold that join.
+func (d *DS) refuseHealedBotTextJoin(ctx context.Context, groupID id.ID, identity []byte) error {
+	row, err := d.opts.Store.GetGroup(ctx, groupID)
+	if err != nil {
+		return err
+	}
+	if row.Kind != groupKindText {
+		return nil
+	}
+	_, userID, err := decodeCredentialIdentity(identity)
+	if err != nil {
+		return errCommitInvalid("add_key_package", "undecodable credential identity")
+	}
+	bot, err := access.IsBotUser(ctx, d.opts.Store, userID)
+	if err != nil {
+		return err
+	}
+	if !bot {
+		return nil
+	}
+	return errCommitInvalid("add_acl", "a managed Bot enters a text group through an Add's Welcome, not by an external join")
 }
 
 // checkReseededLeaves is what a reseed may adopt (finding G2b of the second hardening review). The

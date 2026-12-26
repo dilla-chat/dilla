@@ -9,7 +9,10 @@ use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use std::sync::{Arc, Mutex};
 
 mod client_support;
-use client_support::{COMMUNITY, Instance, NOW, ready_core_with_key};
+use client_support::{COMMUNITY, Instance, ready_core_with_key};
+
+/// Ten seconds after the device was added.
+const NOW: u64 = client_support::NOW + 10;
 
 const GROUP: [u8; 16] = [0x61; 16];
 const CHANNEL: [u8; 16] = [0x62; 16];
@@ -87,6 +90,47 @@ fn removal_proof_derives_actor_and_signs_exact_domain_for_active_community_group
             &Signature::from_bytes(&signature),
         )
         .expect("signature uses the registered device key");
+}
+
+/// A device whose clock was ahead when it signed up signs no removal before the time its list gives it: the members would
+/// refuse the entry the instance accepts, and read the group no more. `client_sync.rs` has their side.
+#[test]
+fn no_removal_is_signed_from_before_the_device_was_added() {
+    const ADDED: u64 = client_support::NOW;
+    let (mut core, _) = ready_core_with_key(0x4a, "moderator");
+    let instance = Instance::generate();
+    core.core
+        .group_create(&GROUP, Some(&COMMUNITY), &CHANNEL, 1, &instance.public())
+        .expect("create group");
+    core.core.group_registered(&GROUP, 1).expect("active group");
+    let mut prepare = |at: u64| {
+        core.core
+            .prepare_manual_removal_evidence(
+                &REQUEST,
+                &[0x72; 16],
+                &COMMUNITY,
+                &GROUP,
+                &CHANNEL,
+                &[0x73; 16],
+                TARGET_SEQUENCE,
+                "reason",
+                "",
+                at,
+                at + 25,
+                at,
+            )
+            .map(|_| core.core.manual_removal_evidence().unwrap().len())
+            .map_err(|e| (e.code, core.core.manual_removal_evidence().unwrap().len()))
+    };
+    // The instance may be up to the margin behind the caller's clock: until then nothing is signed or kept.
+    for at in [ADDED - 3600, ADDED - 60, ADDED, ADDED + 4] {
+        assert_eq!(prepare(at), Err(("E_REMOVAL_CLOCK", 0)), "at {at}");
+    }
+    assert_eq!(prepare(ADDED + 5), Ok(1));
+    // Without evidence too, by the members' own rule.
+    let mut sign = |at| core.core.sign_removal(&REQUEST, &GROUP, 1, at + 30, at);
+    assert_eq!(err(sign(ADDED - 1)).code, "E_REMOVAL_CLOCK");
+    assert!(sign(ADDED).is_ok());
 }
 
 #[test]
@@ -179,6 +223,350 @@ fn manual_removal_evidence_is_durable_and_follows_the_acceptance_state() {
     core.core.mark_manual_removal_submitted(&refused).unwrap();
     core.core.reject_manual_removal(&refused, NOW + 3).unwrap();
     assert!(core.core.manual_removal_evidence().unwrap().is_empty());
+}
+
+/// The settled rows of a busy month never refuse a new removal: at the total limit the oldest settled one goes. Rows the
+/// instance has not answered are never dropped, and 32 of them still refuse the next.
+#[test]
+fn settled_removals_make_room_and_unanswered_ones_do_not() {
+    let (mut core, _) = ready_core_with_key(0x49, "moderator");
+    let instance = Instance::generate();
+    core.core
+        .group_create(&GROUP, Some(&COMMUNITY), &CHANNEL, 1, &instance.public())
+        .expect("create group");
+    core.core.group_registered(&GROUP, 1).expect("active group");
+    let id = |n: u16| {
+        let mut id = [0x90; 16];
+        id[..2].copy_from_slice(&n.to_be_bytes());
+        id
+    };
+    let mut prepare = |n: u16, reason: &str| {
+        let at = NOW + u64::from(n);
+        core.core
+            .prepare_manual_removal_evidence(
+                &id(n),
+                &[0x91; 16],
+                &COMMUNITY,
+                &GROUP,
+                &CHANNEL,
+                &[0x92; 16],
+                TARGET_SEQUENCE,
+                reason,
+                "",
+                at,
+                at + 30,
+                at,
+            )
+            .map(|_| ())
+            .map_err(|e| e.code)?;
+        if reason == "settled" {
+            core.core.mark_manual_removal_submitted(&id(n)).unwrap();
+            core.core.reject_manual_removal(&id(n), at).unwrap();
+        }
+        Ok::<_, &str>(())
+    };
+    // Unsettled first, so they are the oldest rows of all.
+    for n in 0..31 {
+        prepare(n, "waiting").unwrap();
+    }
+    for n in 31..300 {
+        assert_eq!(prepare(n, "settled"), Ok(()), "removal {n}");
+    }
+    // A row still held refuses its proof id for other evidence: the newest settled one is, the oldest is gone.
+    assert_eq!(prepare(299, "other"), Err("E_CORE_STATE"));
+    // It comes back as the 32nd unsettled, the 33rd is refused, and no unsettled one was dropped for room.
+    assert_eq!(prepare(31, "waiting"), Ok(()));
+    assert_eq!(prepare(300, "waiting"), Err("E_CORE_LIMIT"));
+    let held = core.core.manual_removal_evidence().unwrap();
+    assert_eq!(held.len(), 32);
+    assert!((0..31).all(|n| held.iter().any(|r| r.proof_request_id == id(n))));
+}
+
+/// 32 removals without an answer refuse the next one; the pass after a ready asks again, and one verdict frees a place.
+#[test]
+fn a_verdict_on_one_removal_makes_room_for_the_next() {
+    for accepted in [false, true] {
+        let (mut core, _) = ready_core_with_key(0x52, "moderator");
+        let instance = Instance::generate();
+        core.core
+            .group_create(&GROUP, Some(&COMMUNITY), &CHANNEL, 1, &instance.public())
+            .expect("create group");
+        core.core.group_registered(&GROUP, 1).expect("active group");
+        let prepare = |core: &mut client_support::Core, n: u8| {
+            let at = NOW + u64::from(n);
+            let member = [0x92; 16];
+            let core = &mut core.core;
+            core.prepare_manual_removal_evidence(
+                &[n; 16],
+                &[0x91; 16],
+                &COMMUNITY,
+                &GROUP,
+                &CHANNEL,
+                &member,
+                TARGET_SEQUENCE,
+                "reason",
+                "",
+                at,
+                at + 30,
+                at,
+            )
+            .map_err(|e| e.code)?;
+            core.mark_manual_removal_submitted(&[n; 16]).unwrap();
+            Ok::<_, &str>(())
+        };
+        for n in 1..=32 {
+            assert_eq!(prepare(&mut core, n), Ok(()), "removal {n}");
+        }
+        assert_eq!(prepare(&mut core, 33), Err("E_CORE_LIMIT"));
+        if accepted {
+            core.core.mark_manual_removal_accepted(&[7; 16]).unwrap();
+        } else {
+            core.core
+                .reject_manual_removal(&[7; 16], NOW + 100)
+                .unwrap();
+        }
+        assert_eq!(prepare(&mut core, 33), Ok(()));
+        let held = core.core.manual_removal_evidence().unwrap();
+        let held: Vec<_> = held.iter().map(|r| r.proof_request_id[0]).collect();
+        let kept: Vec<_> = (1..=33).filter(|n| *n != 7).collect();
+        assert_eq!(held, kept);
+    }
+}
+
+/// The same for warnings at the total limit: settled ones make room, oldest first, and no unanswered one goes for them.
+#[test]
+fn settled_warnings_make_room_before_unanswered_ones() {
+    let (mut core, _) = ready_core_with_key(0x4b, "moderator");
+    let id = |n: u16| {
+        let mut id = [0x90; 16];
+        id[..2].copy_from_slice(&n.to_be_bytes());
+        id
+    };
+    let mut prepare = |n: u16, reason: &str| {
+        let at = NOW + u64::from(n);
+        let member = [0x73; 16];
+        core.core
+            .prepare_manual_warning_evidence(
+                &id(n),
+                &[0x91; 16],
+                &COMMUNITY,
+                &member,
+                reason,
+                at,
+                at,
+            )
+            .map_err(|e| e.code)?;
+        if reason != "asked" {
+            core.core
+                .mark_manual_warning_accepted(&id(n), &[0x74; 16], 9, at)
+                .unwrap();
+        }
+        if reason == "settled" {
+            core.core
+                .complete_manual_warning_evidence(&id(n), at)
+                .unwrap();
+        }
+        Ok::<_, &str>(())
+    };
+    // Unsettled first, so they are the oldest rows of all.
+    for n in 0..31 {
+        prepare(n, "asked").unwrap();
+    }
+    for n in 31..300 {
+        assert_eq!(prepare(n, "settled"), Ok(()), "warning {n}");
+    }
+    // A row still held refuses its request id for another reason: the newest settled one is, the oldest is gone.
+    assert_eq!(prepare(299, "other"), Err("E_CORE_STATE"));
+    // It comes back as the 32nd unsettled, and no unsettled one was dropped for room.
+    assert_eq!(prepare(31, "asked"), Ok(()));
+    let held = core.core.manual_warning_evidence().unwrap();
+    assert_eq!(held.len(), 32);
+    assert!((0..31).all(|n| held.iter().any(|r| r.request_id == id(n))));
+}
+
+/// 32 accepted removals whose evidence nobody took (a server without a Bot) do not block the next: the oldest gives way.
+/// One without an answer never does, however old.
+#[test]
+fn an_accepted_removal_whose_evidence_is_owed_makes_room() {
+    let (mut core, _) = ready_core_with_key(0x4f, "moderator");
+    let instance = Instance::generate();
+    core.core
+        .group_create(&GROUP, Some(&COMMUNITY), &CHANNEL, 1, &instance.public())
+        .expect("create group");
+    core.core.group_registered(&GROUP, 1).expect("active group");
+    let mut prepare = |n: u8| {
+        let at = NOW + u64::from(n);
+        let core = &mut core.core;
+        core.prepare_manual_removal_evidence(
+            &[n; 16],
+            &[0x91; 16],
+            &COMMUNITY,
+            &GROUP,
+            &CHANNEL,
+            &[0x92; 16],
+            TARGET_SEQUENCE,
+            "reason",
+            "",
+            at,
+            at + 30,
+            at,
+        )
+        .map_err(|e| e.code)?;
+        core.mark_manual_removal_submitted(&[n; 16]).unwrap();
+        if n > 1 {
+            core.mark_manual_removal_accepted(&[n; 16]).unwrap();
+        }
+        Ok::<_, &str>(())
+    };
+    for n in 1..=34 {
+        assert_eq!(prepare(n), Ok(()), "removal {n}");
+    }
+    let held = core.core.manual_removal_evidence().unwrap();
+    let held: Vec<_> = held.iter().map(|r| r.proof_request_id[0]).collect();
+    assert_eq!(held, [vec![1], (4..=34).collect()].concat());
+}
+
+/// A warning is never refused for a full outbox: among 32 that all lack an answer, the oldest gives way.
+#[test]
+fn the_oldest_unanswered_warning_makes_room() {
+    let (mut core, _) = ready_core_with_key(0x53, "moderator");
+    stage_warnings(&mut core, &(1..=33).map(|n| (n, None)).collect::<Vec<_>>());
+    assert_eq!(warning_ids(&core), (2..=33).collect::<Vec<u8>>());
+}
+
+/// An accepted warning gives way before any without an answer, however new it is.
+#[test]
+fn an_accepted_warning_makes_room_before_an_unanswered_one() {
+    let (mut core, _) = ready_core_with_key(0x54, "moderator");
+    stage_warnings(&mut core, &(1..=31).map(|n| (n, None)).collect::<Vec<_>>());
+    stage_warnings(&mut core, &[(32, Some(NOW + 100)), (33, None)]);
+    let left = (1..=31).chain([33]).collect::<Vec<u8>>();
+    assert_eq!(warning_ids(&core), left);
+    stage_warnings(&mut core, &[(34, None)]);
+    let left = (2..=31).chain([33, 34]).collect::<Vec<u8>>();
+    assert_eq!(warning_ids(&core), left);
+}
+
+/// The same for warnings, whose rows carry the instance's own time of acceptance: the one it accepted first gives way, not
+/// the one staged first.
+#[test]
+fn the_warning_accepted_first_makes_room() {
+    let (mut core, _) = ready_core_with_key(0x50, "moderator");
+    let rows: Vec<_> = (1..=32u8)
+        .map(|n| (n, (n > 1).then(|| NOW + 100 - u64::from(n))))
+        .collect();
+    stage_warnings(&mut core, &rows);
+    stage_warnings(&mut core, &[(33, Some(NOW + 200)), (34, None)]);
+    let expected: Vec<u8> = (1..=30).chain([33, 34]).collect();
+    assert_eq!(warning_ids(&core), expected);
+}
+
+/// Warnings staged for the retirement tests, `(id, accepted_at)`: `None` was never accepted.
+fn stage_warnings(core: &mut client_support::Core, rows: &[(u8, Option<u64>)]) {
+    for &(n, accepted_at) in rows {
+        let at = NOW + u64::from(n);
+        core.core
+            .prepare_manual_warning_evidence(
+                &[n; 16],
+                &[0x91; 16],
+                &COMMUNITY,
+                &[0x73; 16],
+                "reason",
+                at,
+                at,
+            )
+            .unwrap();
+        if let Some(accepted_at) = accepted_at {
+            core.core
+                .mark_manual_warning_accepted(&[n; 16], &[0x74; 16], 9, accepted_at)
+                .unwrap();
+        }
+    }
+}
+
+fn warning_ids(core: &client_support::Core) -> Vec<u8> {
+    let held = core.core.manual_warning_evidence().unwrap();
+    held.iter().map(|r| r.request_id[0]).collect()
+}
+
+/// What an earlier session left: a warning it never saw accepted is dropped (it must not be issued late), and so is an
+/// accepted one whose case the Bot no longer takes (90 days). This session's own waits for its answer.
+#[test]
+fn stale_warnings_are_retired_and_owed_ones_are_kept() {
+    let (mut core, _) = ready_core_with_key(0x4c, "moderator");
+    let now = NOW + 100 * 86_400;
+    let limit = now - 90 * 86_400;
+    let rows = [
+        (1, None),
+        (2, None),
+        (3, Some(limit)),
+        (4, Some(limit + 1)),
+        (5, Some(now)),
+    ];
+    stage_warnings(&mut core, &rows);
+    let retired = core.core.retire_stale_manual_warnings(&[[2; 16]], now);
+    assert_eq!(retired, Ok(2));
+    assert_eq!(warning_ids(&core), [2, 4, 5]);
+    // Dropped, not settled: no reason of theirs is left on the device.
+    let conn = core.probe.lock().unwrap();
+    let rows: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM app_manual_warning_evidence",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, 3);
+}
+
+/// The retirement empties an outbox full of forgotten warnings.
+#[test]
+fn retired_warnings_empty_a_full_outbox() {
+    let (mut core, _) = ready_core_with_key(0x4d, "moderator");
+    let now = NOW + 100 * 86_400;
+    stage_warnings(&mut core, &(1..=32).map(|n| (n, None)).collect::<Vec<_>>());
+    core.core.retire_stale_manual_warnings(&[], now).unwrap();
+    assert_eq!(warning_ids(&core), Vec::<u8>::new());
+    stage_warnings(&mut core, &(33..=64).map(|n| (n, None)).collect::<Vec<_>>());
+    assert_eq!(warning_ids(&core).len(), 32);
+}
+
+/// The instance's refusal of a warning drops it only while it is not known to be recorded: one it accepted before keeps its
+/// case.
+#[test]
+fn a_late_refusal_leaves_a_recorded_warning() {
+    let (mut core, _) = ready_core_with_key(0x51, "moderator");
+    stage_warnings(&mut core, &[(1, None), (2, Some(NOW))]);
+    for n in 1..=2 {
+        core.core.reject_manual_warning(&[n; 16]).unwrap();
+    }
+    assert_eq!(warning_ids(&core), [2]);
+}
+
+/// A warning the instance or the Bot refused is dropped whole: its reason leaves the device and its request id may be used
+/// again. One whose case is stored stays the local record it was.
+#[test]
+fn a_refused_warning_leaves_nothing_behind() {
+    let (mut core, _) = ready_core_with_key(0x4e, "moderator");
+    stage_warnings(&mut core, &[(1, None), (2, Some(NOW)), (3, Some(NOW))]);
+    core.core
+        .complete_manual_warning_evidence(&[3; 16], NOW)
+        .unwrap();
+    for n in 1..=3 {
+        core.core.retire_manual_warning(&[n; 16]).unwrap();
+    }
+    assert!(warning_ids(&core).is_empty());
+    stage_warnings(&mut core, &[(1, None), (2, None)]);
+    let stored = core.core.prepare_manual_warning_evidence(
+        &[3; 16],
+        &[0x92; 16],
+        &COMMUNITY,
+        &[0x73; 16],
+        "another reason",
+        NOW,
+        NOW,
+    );
+    assert_eq!(err(stored).code, "E_CORE_STATE");
 }
 
 #[test]

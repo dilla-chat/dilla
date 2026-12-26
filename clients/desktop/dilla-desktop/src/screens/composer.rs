@@ -114,6 +114,8 @@ pub struct Composer {
     /// The text `used` was worked out for, and the bytes of it as posted (mentions encoded).
     /// When this composer first drew (unix seconds): only own posts from then on start slow mode's wait.
     opened_s: Option<u64>,
+    /// Slow mode's wait after a post that is ahead of the clock ([`composing::Slow::hold`]).
+    slow_held: Option<(u64, u64)>,
     /// The message the reply bar aimed this field at when it last drew: a new target takes the keyboard.
     reply_seen: Option<dilla_client::state::MessageId>,
     /// Tracks the box, so the ring follows the focus anywhere in it (Composer.css `.d-composer__box:focus-within`): the
@@ -602,6 +604,7 @@ impl Composer {
             loaded: None,
             mentions: MentionPicker::default(),
             opened_s: None,
+            slow_held: None,
             reply_seen: None,
             box_focus: cx.focus_handle(),
             used_for: SharedString::default(),
@@ -1031,7 +1034,9 @@ impl Composer {
                 .slots
                 .channel
                 .and_then(|c| self.slots.state.timelines.get(&c))
-                .and_then(|tl| composing::edit_target(&tl.items).cloned());
+                .and_then(|tl| {
+                    composing::edit_target(&tl.items, self.slots.state.account.user_id).cloned()
+                });
             if let (Some(item), Some(h)) = (target, ui::handle(window, cx)) {
                 let slots = self.slots.clone();
                 h.update(cx, |ui, cx| ui.begin_edit(&slots, &item, window, cx));
@@ -1430,13 +1435,16 @@ impl Render for Composer {
         // Slow mode (never for a read-only composer: its line says why nothing can be sent).
         let opened_s = *self.opened_s.get_or_insert(now_ms / 1000);
         let slow_wait = self.channel().filter(|_| blocked.is_none()).map(|c| {
-            let items = ctx
-                .channel
-                .and_then(|id| ctx.state.timelines.get(&id))
-                .map(|tl| tl.items.as_slice())
-                .unwrap_or_default();
-            composing::slow_state_since(c, items, false, now_ms, opened_s)
+            // A fixture's frozen clock is the instance's too.
+            let ahead_s = match (ctx.clock, ctx.client.as_ref()) {
+                (crate::screens::shell::Clock::Local, Some(client)) => {
+                    client.messages().server_ahead_s()
+                }
+                _ => 0,
+            };
+            composing::slow_wait(&ctx.state, c, now_ms, opened_s, ahead_s)
         });
+        let slow_wait = slow_wait.map(|s| s.hold(&mut self.slow_held));
         let waiting = slow_wait.is_some_and(|s| s.until_ms > now_ms);
         // A timeout lifts by itself at its expiry: the tick redraws until then (Shell.tsx's expiry timer).
         self.arm_tick(waiting || matches!(blocked, Some(Blocked::TimedOut(_))), cx);
@@ -1992,46 +2000,60 @@ mod tests {
         );
     }
 
+    /// A stored post of the account of `state`, sent from this device at `ts`.
+    fn own_post(
+        state: &dilla_client::state::AppState,
+        ts: u64,
+    ) -> dilla_client::state::TimelineItem {
+        dilla_client::state::TimelineItem {
+            provenance: Default::default(),
+            previews: Vec::new(),
+            key: "s1".into(),
+            state: dilla_client::state::TimelineItemState::Ok,
+            reason: String::new(),
+            sender_user: state.account.user_id,
+            sender_device: None,
+            own: true,
+            bot: false,
+            ts,
+            body: "x".into(),
+            msg_id: Some(dilla_client::state::MessageId([1; 16])),
+            seq: Some(1),
+            edited: false,
+            reply: None,
+            reactions: Vec::new(),
+            pinned: false,
+            attachments: Vec::new(),
+            mention: false,
+            actions: Vec::new(),
+        }
+    }
+
+    /// The log of `channel` holding `item` alone.
+    fn log_of(
+        channel: ChannelId,
+        item: dilla_client::state::TimelineItem,
+    ) -> dilla_client::state::Timeline {
+        dilla_client::state::Timeline {
+            channel_id: channel,
+            group: dilla_client::state::ChannelGroupState::Active,
+            items: vec![item],
+            has_earlier: false,
+        }
+    }
+
     /// Composer.tsx: the slow-mode notice comes after `top` (the reply bar and the tray), just above the box.
     #[gpui::test]
     fn the_slow_mode_notice_is_under_the_tray_and_over_the_box(cx: &mut gpui::TestAppContext) {
         use dilla_client::state::attachments::{TrayItem, TrayPhase};
-        use dilla_client::state::messages::{Timeline, TimelineItem, TimelineItemState};
-        use dilla_client::state::{ChannelGroupState, MessageId};
         cx.update(crate::install);
         let now = 1_000_000_u64;
         let (mut state, channel, _) = world(0, false);
         state.channels[0].slowmode = 30;
-        state.timelines.insert(
-            channel,
-            Timeline {
-                channel_id: channel,
-                group: ChannelGroupState::Active,
-                items: vec![TimelineItem {
-                    provenance: Default::default(),
-                    previews: Vec::new(),
-                    key: "s1".into(),
-                    state: TimelineItemState::Ok,
-                    reason: String::new(),
-                    sender_user: state.account.user_id,
-                    sender_device: None,
-                    own: true,
-                    bot: false,
-                    ts: now - 10,
-                    body: "x".into(),
-                    msg_id: Some(MessageId([1; 16])),
-                    seq: Some(1),
-                    edited: false,
-                    reply: None,
-                    reactions: Vec::new(),
-                    pinned: false,
-                    attachments: Vec::new(),
-                    mention: false,
-                    actions: Vec::new(),
-                }],
-                has_earlier: false,
-            },
-        );
+        // Sent from another of the person's devices: the server makes them wait on this one too.
+        let mut sent = own_post(&state, now - 10);
+        sent.own = false;
+        state.timelines.insert(channel, log_of(channel, sent));
         state.attachments.trays.insert(
             channel,
             vec![TrayItem {
@@ -2072,6 +2094,133 @@ mod tests {
             notice.bottom() <= boxed.top(),
             "the notice is over the box: {notice:?} {boxed:?}"
         );
+    }
+
+    /// Follow-up 2: slow mode's wait shows for the people the server makes wait (`postpolicy.go`, the resolved channel bits),
+    /// and for nobody else.
+    #[gpui::test]
+    fn who_may_bypass_slow_mode_sees_no_countdown(cx: &mut gpui::TestAppContext) {
+        use dilla_client::features::roles::perm;
+        use dilla_client::state::roles::OverwriteSummary;
+        cx.update(crate::install);
+        let now = 1_000_000_u64;
+        let (composer, vcx) = cx.add_window_view(Composer::new);
+        // (who, owner, the role's allow, the channel's allow and deny for that role, waits)
+        for (who, owner, role, (allow, deny), waits) in [
+            ("the owner", true, 0, (0, 0), false),
+            (
+                "an administrator",
+                false,
+                perm::ADMINISTRATOR,
+                (0, 0),
+                false,
+            ),
+            ("a role's bit", false, perm::BYPASS_SLOWMODE, (0, 0), false),
+            (
+                "a channel allow",
+                false,
+                0,
+                (perm::BYPASS_SLOWMODE, 0),
+                false,
+            ),
+            (
+                "a channel deny over the role",
+                false,
+                perm::BYPASS_SLOWMODE,
+                (0, perm::BYPASS_SLOWMODE),
+                true,
+            ),
+            ("an ordinary member", false, 0, (0, 0), true),
+        ] {
+            let (mut state, channel, _) = world(perm::SEND_MESSAGES, true);
+            let community = state.channels[0].community_id;
+            state.channels[0].slowmode = 30;
+            if owner {
+                state.communities[0].owner = state.account.user_id.unwrap();
+            }
+            let mods = state.roles.roles.get_mut(&community).unwrap();
+            mods[1].allow = role;
+            let mods = mods[1].id;
+            state.members.get_mut(&community).unwrap()[0].role_ids = vec![mods];
+            state.roles.overwrites.entry(community).or_default().insert(
+                channel,
+                vec![OverwriteSummary {
+                    kind: 0,
+                    target_id: mods,
+                    allow,
+                    deny,
+                }],
+            );
+            let sent = own_post(&state, now - 10);
+            state.timelines.insert(channel, log_of(channel, sent));
+            composer.update(vcx, |c, cx| {
+                c.opened_s = Some(now - 60);
+                c.set_slots(SlotCx {
+                    channel: Some(channel),
+                    state: std::sync::Arc::new(state),
+                    clock: crate::screens::shell::Clock::Fixed { now, utc: true },
+                    ..SlotCx::default()
+                });
+                cx.notify();
+            });
+            vcx.run_until_parked();
+            vcx.update(|window, cx| window.draw(cx).clear(cx));
+            assert_eq!(composer.read_with(vcx, |c, _| c.blocked()), None, "{who}");
+            assert_eq!(
+                vcx.debug_bounds("composer-notice").is_some(),
+                waits,
+                "{who}"
+            );
+        }
+    }
+
+    /// Follow-up 2: the wait is counted from the instance's time of the post by the instance's clock, and is never longer
+    /// than the channel's slow mode, whatever this device's clock says.
+    #[test]
+    fn the_wait_is_counted_by_the_instances_clock() {
+        let sent = 1_000_000_u64;
+        let (mut state, channel, _) = world(0, false);
+        state.channels[0].slowmode = 30;
+        let post = own_post(&state, sent);
+        state.timelines.insert(channel, log_of(channel, post));
+        // What is left `after` seconds of real time since the post, in a composer opened `before` seconds before it.
+        let left = |clock_off: i64, ahead_s: i64, after: u64, before: i64| {
+            let here = (sent + after).saturating_add_signed(clock_off) * 1000;
+            let opened = sent.saturating_add_signed(clock_off - before);
+            let s = composing::slow_wait(&state, &state.channels[0], here, opened, ahead_s);
+            s.until_ms.saturating_sub(here) / 1000
+        };
+        for off in [0, -60, 60] {
+            assert_eq!(left(off, -off, 0, 5), 30, "just sent, clock {off}");
+            assert_eq!(left(off, -off, 12, 5), 18, "clock {off}");
+            assert_eq!(left(off, -off, 30, 5), 0, "over, clock {off}");
+            assert_eq!(left(off, -off, 12, -5), 0, "an earlier post, clock {off}");
+        }
+        // Before the instance's clock is known, a slow one here shows no more than the interval.
+        assert_eq!(left(-60, 0, 0, 5), 30);
+    }
+
+    /// Moderation Task 5: Up in the empty field opens the person's newest message, sent from another of their devices too.
+    #[gpui::test]
+    fn up_opens_the_message_my_other_device_sent(cx: &mut gpui::TestAppContext) {
+        use crate::screens::messages::ui::ui_for_test;
+        cx.update(crate::install);
+        let (mut state, channel, _) = world(0, false);
+        let mut sent = own_post(&state, 10);
+        sent.own = false;
+        state.timelines.insert(channel, log_of(channel, sent));
+        let (composer, vcx) = cx.add_window_view(Composer::new);
+        let ui = vcx.update(|window, cx| ui_for_test(window.window_handle().window_id(), cx));
+        composer.update_in(vcx, |c, window, cx| {
+            c.set_slots(SlotCx {
+                channel: Some(channel),
+                state: std::sync::Arc::new(state),
+                ..SlotCx::default()
+            });
+            assert!(c.nav("up", window, cx), "Up is taken");
+        });
+        let open = ui.read_with(vcx, |u, _| u.editing.as_ref().map(|e| e.key.clone()));
+        assert_eq!(open.as_deref(), Some("s1"));
     }
 
     #[test]

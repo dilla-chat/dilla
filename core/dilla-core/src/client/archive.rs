@@ -721,7 +721,7 @@ pub(super) fn release_restored(u: &UnitScope<'_>, stored: &[Vec<u8>]) -> Result<
 }
 
 /// What became of one entry.
-enum Fate {
+pub(super) enum Fate {
     /// Stored: a new row, or a shared row raised to the archive's rank.
     Imported,
     /// Not stored yet: a body over 4 000 bytes from an account this device holds no attestation
@@ -737,7 +737,10 @@ enum Fate {
 }
 
 /// One entry under the rank rule (`Fate`).
-fn restore_entry(c: &rusqlite::Connection, entry: &Entry<'_>) -> Result<Fate, StorageError> {
+pub(super) fn restore_entry(
+    c: &rusqlite::Connection,
+    entry: &Entry<'_>,
+) -> Result<Fate, StorageError> {
     use rusqlite::{OptionalExtension, params};
     let target: Option<Vec<u8>> = c
         .query_row(
@@ -752,16 +755,20 @@ fn restore_entry(c: &rusqlite::Connection, entry: &Entry<'_>) -> Result<Fate, St
     if target != entry.channel_id {
         return Ok(Fate::Skipped);
     }
-    // A removal always wins (ruling R54): a removed message is never restored.
-    if super::removals::is_tombstoned(c, &entry.group_id, entry.seq)? {
-        return Ok(Fate::Skipped);
-    }
     let (Some(envelope), Some(sender_user)) = (entry.envelope, entry.sender_user.as_ref()) else {
+        // The writer's device saw it deleted. A removal this device checked has nothing left to blank.
+        if super::removals::is_removed(c, &entry.group_id, entry.seq)? {
+            return Ok(Fate::Skipped);
+        }
         return restore_deletion(c, entry);
     };
     let Ok(env) = Envelope::decode(envelope) else {
         return Ok(Fate::Skipped);
     };
+    // A removal always wins (ruling R54): a removed message is never restored.
+    if super::removals::keeps_out(c, &entry.group_id, entry.seq, env.kind)? {
+        return Ok(Fate::Skipped);
+    }
     // protocol/04 § Envelope limits: an entry carries no credential, so a type-0 body over 4 000
     // bytes needs the instance's attestation that its sender is a Bot. Without one yet, the entry
     // waits unseen for it (`account_kind_ingest` settles it); another kind refuses it for good.
@@ -769,6 +776,11 @@ fn restore_entry(c: &rusqlite::Connection, entry: &Entry<'_>) -> Result<Fate, St
         StoredBody::Allowed => {}
         StoredBody::Refused => return Ok(Fate::Skipped),
         StoredBody::Unknown => {
+            // What waits is the whole entry. A held row would keep it out later too, and a deleted one must not have
+            // its text in the store again.
+            if super::history::seq_held(c, &entry.group_id, entry.seq, env.kind)? {
+                return Ok(Fate::Skipped);
+            }
             let encoded = encode_entry(&EntryFields {
                 group_id: &entry.group_id,
                 channel_id: &entry.channel_id,
@@ -906,9 +918,11 @@ fn restore_entry(c: &rusqlite::Connection, entry: &Entry<'_>) -> Result<Fate, St
 /// A deletion entry (ruling R55): the writer's device saw the row deleted or removed. It blanks a
 /// held restored or shared copy and folds again (`Imported`), or stores a deleted marker at an
 /// unheld seq as provenance 1, archived, so older content for that seq meets an equal rank and is
-/// skipped. A live row (live wins), or a row already deleted, is left as it is (`Skipped`).
+/// skipped. A live row (live wins), or a row already deleted, is left as it is (`Skipped`). A copy
+/// that waits for its sender's attested kind goes in every case.
 fn restore_deletion(c: &rusqlite::Connection, entry: &Entry<'_>) -> Result<Fate, StorageError> {
     use rusqlite::{OptionalExtension, params};
+    super::removals::drop_waiting(c, &entry.group_id, entry.seq)?;
     let key = params![entry.group_id.as_slice(), entry.seq as i64];
     let held: Option<(i64, i64, super::messages::FoldShape)> = c
         .query_row(
@@ -920,7 +934,11 @@ fn restore_deletion(c: &rusqlite::Connection, entry: &Entry<'_>) -> Result<Fate,
         .optional()?;
     match held {
         Some((provenance, status, shape)) => {
-            if provenance == 0 || status == STATUS_DELETED {
+            if provenance == 0 {
+                return Ok(Fate::Skipped);
+            }
+            super::removals::drop_held(c, &entry.group_id, entry.seq)?;
+            if status == STATUS_DELETED {
                 return Ok(Fate::Skipped);
             }
             c.execute(

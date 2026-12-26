@@ -1,7 +1,7 @@
 # Linux parity references
 
-`<area>/<state>[-b]-2x.png` is the web client's frame of the screen fixture `../../fixtures/<area>/<state>[-b].json`, shot
-at device scale 2 (so 1280x800 is 2560x1600). `<area>/<state>[-b].shot.json` beside it is the sidecar: the SHA-256 of the
+`<area>/<state>[-b]-2x.png` is the web client's frame of the screen fixture `../../fixtures/<area>/<state>[-b].json`
+(frozen, see "How the web references were made"), shot at device scale 2 (so 1280x800 is 2560x1600). `<area>/<state>[-b].shot.json` beside it is the sidecar: the SHA-256 of the
 fixture file the shot was made from (a reference shot from another version of the fixture is refused as stale), the clock
 shift the shot ran under and the ids the real dillad handed out (the web client sorts equal positions by id, so the GPUI
 side draws the same ids). A reference without a sidecar is drawn with the fixture's own times and derived ids.
@@ -17,7 +17,7 @@ side draws the same ids). A reference without a sidecar is drawn with the fixtur
 | `messages/reply-compose`, `messages/reply-compose-b` | Task 42: row 2 hovered and its toolbar's reply pressed (`message-action-reply-<n>`, probed): the reply bar on the composer's box (outside it, the box's top corners squared, the box in the accent ring as the field has the keyboard), the replied-to row in `--accent-faint` with the accent edge (`data-replying`); `-b` replies to a message that wraps (`dilla-desktop::tests/messages::parity_messages_reply_compose{,_b}`) |
 | `commands/private-result` | Task 42: `/selfrole list` typed and run (Enter, Enter) in the Bot's world with no approved self role: "No self-assignable roles are available." as a private row under the log, Done and "Only you can see this". The web shot has the real Bot answer and closes the members pane first (typing in a Bot world leaves its members list on "Loading members..." for good in the shooter's browser); the fixture window has no Bot, so it ends the row from its own state (`builtins::run_in_fixture`). Mira's name is her role's colour on both sides (`dilla-desktop::tests/bot::parity_commands_private_result`) |
 | `app/toast` | Task 42: a 25 MB + 1 file picked for the composer (the `attach` step): the toast "Files over 25 MB can’t be sent" centred over the composer's foot, the tray's refused card ("Over 25 MB") over the box, send lit. The browser's clock is frozen, so its toast stays; a drawn fixture's toast never ends (`toast::freeze`) (`dilla-desktop::tests/toasts::parity_app_toast`) |
-| `messages/typing`, `messages/typing-several` | Task 34: Mira typing in `#general` ("Mira is typing…" in the composer's foot), and Mira with Björn ("Several people are typing…"). `world.typing` is sent by the web shooter just before the frame as dilla-testhost's `POST /debug/parity/typing` (op 49 with typing on, ends 10 s after the host's clock); the GPUI fixture holds a row that outlasts the frozen clock (`dilla-desktop::tests/messages::parity_messages_typing{,_several}`) |
+| `messages/typing`, `messages/typing-several` | Task 34: Mira typing in `#general` ("Mira is typing…" in the composer's foot), and Mira with Björn ("Several people are typing…"). `world.typing` was sent by the web shooter just before the frame as dilla-testhost's `POST /debug/parity/typing` (op 49 with typing on, ended 10 s after the host's clock; the route is gone with the web shooter); the GPUI fixture holds a row that outlasts the frozen clock (`dilla-desktop::tests/messages::parity_messages_typing{,_several}`) |
 | `threads/poll-card` | Task 41: a Bot's poll posted in the open thread (`thread_of`; Mira asked, two answers, Close poll for Mira) in the pane: the Bot's name with its `BOT` tag, the `Mira asked:` body and the card in the pane's text column, whose 276 px wraps the question and the meta line beside Close poll (`dilla-desktop::tests/threads::parity_threads_poll_card`) |
 | `polls/card` | Task 40: the Bot's poll card under its post in `#general` (Mira asked "What should we raid on Friday?", two answers, no votes, Close poll for Mira). Shot with the server's real test Bot (`ServerSpec::bot`, polls): Mira's client asks it for the poll (operation 70) and it posts the card, which the browser reads and verifies; the Bot's member row, `BOT` mark on the channel and square avatar are the web's too (`dilla-desktop::tests/bot::parity_polls_card`; chrome limit 1.19 % for a measured 0.5945 %, TOLERANCES.md "Linux per-screen") |
 | `polls/card-b` | Task 40: 1440x900, a closed poll of three answers by six voters (Mira votes two) with a four-line question beside the CLOSED tag, in a second server: the web draws the question in the room the tag leaves, the voters' avatars between the answer and its percentage, the winner's row bordered and the answer that wraps two lines tall (`dilla-desktop::tests/bot::parity_polls_card_b`) |
@@ -195,78 +195,15 @@ one-time bless of desktop polish 2, which added all of them). Read a changed sid
 it: it is hand-reviewed like the picture, and never edited by hand. A string that moves with the clock or a caret in a
 fixture would make the gate flaky, so a fixture's clock is frozen and a caret is not text.
 
-## How they are made
+## How the web references were made
 
-> The web references are frozen and cannot be re-shot: the web client (`packages/web`) was removed, so the
-> `npm run build:desktop-strings -w @dilla/web` build that every step below needs no longer exists. This section is
-> kept as a record of how the existing references were made.
+They are frozen and cannot be shot again: the web client was removed, and the tools that shot it (`parity/shoot.mjs`, the
+`parity_world` example, the video player's `shot.mjs`) after it. In short, a real dillad was seeded with the fixture's world
+(the "parity world"), a fresh Chromium signed the viewer in on a new device, the history was posted, the browser replayed the
+steps' `web` selectors and one viewport frame was taken: device scale 2, reduced motion, UTC, en-US, the browser's clock frozen,
+and `--font-render-hinting=none --enable-font-subpixel-positioning` (Jonas's 2026-11-12 decision for the Linux reference). The
+host's clock only moves forward, so the world lifted every message time by a shift, which the sidecar records with the ids
+the host handed out. The code is in git history before 2026-12-25.
 
-`node clients/desktop/parity/shoot.mjs clients/desktop/parity/fixtures/<area>/<state>.json` (from the repository root,
-Linux):
-
-1. `cargo run -p dilla-desktop --example parity_world -- <fixture> <out>` starts dilla-testhost serving `packages/web/dist-desktop-strings`
-   (the web client with the desktop app's wording, `packages/web/src/strings/desktopOverrides.ts` put over `en`, so a
-   reference says "this device" where the web says "this browser", as the GPUI frame does),
-   signs the world's people up the way the app does (each with an authenticator app, a password and a sealed backup), makes
-   its servers and channels and stops for the browser.
-2. A fresh Chromium signs the viewer in on a new device the way a person does (password, authenticator code, recovery key,
-   "Open dilla"), visits every channel that will hold history (joining its group), with the browser's clock frozen at the
-   fixture's `clock` (lifted by the shift, below).
-3. The world posts the history in time order. The host's clock is frozen and moves only forward from the moment the host
-   starts, so the world lifts the whole fixture by a shift (every message time and the clock) and records it in the
-   sidecar. It stops every client, so only the browser is online.
-4. The browser opens the fixture's route, replays the steps' `web` selectors (`-`: no web counterpart; `if:` a selector
-   that clicks only when the element is there), moves the pointer to the corner (unless a step hovers), blurs the focus,
-   awaits `document.fonts` and takes one viewport screenshot.
-
-Chromium runs with `--use-fake-device-for-media-stream --use-fake-ui-for-media-stream` (a granted fake microphone, so the
-Voice page's mic test runs; T6c) and, on Linux, `--font-render-hinting=none --enable-font-subpixel-positioning` (Jonas's 2026-11-12 decision for the Linux
-reference), `deviceScaleFactor: 2`, `reducedMotion: 'reduce'`, `timezoneId: 'UTC'`, `locale: 'en-US'`.
-
-## Prerequisites (once per worktree)
-
-Verified end to end on 2026-11-12 (CachyOS, clang 23.1.4, a machine shared with other builds; wall-clock times). From the
-worktree root, every step in order. `CC=clang CXX=clang++` is needed on Linux (the sqlite3mc and WASI builds want clang >= 21):
-
-```
-export CC=clang CXX=clang++
-npm ci                                                                  #   3 s
-wasm-pack build core/dilla-core-wasm --target web --profile wasm-release --mode no-install \
-  --out-dir ../../packages/core-wasm/pkg                                # 1 m 48 s: the web client imports @dilla/core-wasm
-# (removed: npm run build:desktop-strings -w @dilla/web, the web client is gone) #  15 s (failed with "Failed to resolve entry for package
-                                                                        #  @dilla/core-wasm" if the wasm-pack step is missing)
-go build -o target/dilla-testhost ./cmd/dilla-testhost                  #   9 s
-cargo build -p dilla-core-wasi --target wasm32-wasip1 --release         # 2 m 01 s
-```
-
-The removed `npm run build:desktop-strings -w @dilla/web` did not build `packages/core-wasm/pkg`; one ran `wasm-pack` by hand as above. Playwright's
-Chromium (revision 1248) must be in `~/.cache/ms-playwright` (`npx playwright install chromium` otherwise).
-
-## Shooting
-
-```
-node clients/desktop/parity/shoot.mjs clients/desktop/parity/fixtures/shell/channel-view-b.json --out target/shots/run1
-```
-
-The first run in a worktree also compiles `parity_world` (gpui, dilla-client, sqlite3mc): about 15 min on a shared machine;
-every later shot takes about 2 min (`shell/channel-view-b`: 1 m 59 s). With `--out <dir>` the PNG and the sidecar go to
-`<dir>/shots/<area>/<state>-2x.png` and `<state>.shot.json`, and the world's files (`state.json` with throwaway secrets,
-`world.json`, `<state>.layout.json` with every box and text run of the frame) to `<dir>`. Without `--out` the shot REPLACES the
-committed reference and its sidecar in this directory: do that only to refresh a reference on purpose, then commit the PNG and
-the sidecar together (a PNG and its sidecar are only valid as a pair: the sidecar carries the ids and clock shift the world
-handed out). To try a fresh shot against the GPUI frame without touching the committed pair, copy
-`fixtures/<area>/` and your shot (PNG and sidecar) into a scratch `parity/{fixtures,references/linux}/<area>/` tree and call
-`dilla_parity::screen::assert_screen` on the scratch fixture path (it derives the references from the fixture's location).
-
-Re-shooting the same fixture is not byte-identical to the committed shot: the clock shift differs (the message times in the
-header rows are the only pixels that change in `shell/channel-view`: 0.13 % of the pixels, all inside x 626..687, one band per
-message header) and the host hands out new ids, which reorder anything sorted by id (`shell/channel-view-b`: 1.3 % differ).
-
-
-A fixture with a poll or a `bot` server runs the host that supervises dilla's real Bot (`start_bot_host_with_web`; `target/dillabot` and `dilla-bot-core` must be built), and a reference of it takes 60 to 90 s to shoot. The world derives that from the fixture (`seed::needs_bot` and the polls), so every such fixture keeps its server's `bot` block: without it the world refuses the poll.
-
-`node shoot.mjs <fixture> --check` prints the fixture line (`fixture <name> <sha256> <kind:local=hex;...>`) without a
-browser; the GPUI driver's `fixture` command prints the same line (`shooters_agree_on_fixture`). The parity world seeds
-plain text history only; each area adds the seeding of its own facets (reactions, replies, polls, ...) in
-`dilla-desktop/examples/parity_world/` (`unseedable` and `seed_facets`) and the mapping into its state slice in
-`dilla-desktop/src/fixture.rs`.
+A screen that is changed on purpose drops its web frame: add the fixture's name to `parity/retired-web-frames.txt`, delete
+its PNG and sidecar, bless a native golden (above) and record why in `parity/TOLERANCES.md` ("Retired web frames").

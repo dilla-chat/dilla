@@ -544,20 +544,34 @@ func (c *Client) DiscardGroup(ctx context.Context, operation, group id.ID) error
 	_, e := c.groupCall(ctx, []any{uint64(4), operation, group}, true, voidResult)
 	return e
 }
-func decodeExternalJoin(b []byte) (any, error) {
-	a, e := groupBodyArray(b)
+
+// DecodeExternalJoin decodes a staged external join, [commit, group_info], both non-empty: the helper's answer to
+// ExternalJoin, and what it keeps with the join's intent (GroupIntentResult.Result). It is the one decoder of that
+// body: this client's own calls, the text resync's resume and the music call join's all read it here. The answer owns
+// its bytes.
+func DecodeExternalJoin(body []byte) (GroupExternalJoinResult, error) {
+	a, e := groupBodyArray(body)
 	if e != nil || len(a) != 2 {
-		return nil, errors.New("external join result shape")
+		return GroupExternalJoinResult{}, errors.New("external join result shape")
 	}
 	commit, e := groupBytes(a[0], 1, maxGroupBody)
 	if e != nil {
-		return nil, e
+		return GroupExternalJoinResult{}, e
 	}
 	gi, e := groupBytes(a[1], 1, maxGroupBody)
 	if e != nil {
-		return nil, e
+		return GroupExternalJoinResult{}, e
 	}
 	return GroupExternalJoinResult{Commit: commit, GroupInfo: gi}, nil
+}
+
+// decodeExternalJoin is DecodeExternalJoin as a group call's decoder.
+func decodeExternalJoin(b []byte) (any, error) {
+	joined, e := DecodeExternalJoin(b)
+	if e != nil {
+		return nil, e
+	}
+	return joined, nil
 }
 func (c *Client) ExternalJoin(ctx context.Context, operation, group, channel id.ID, kind, policy uint64, groupInfo, tree []byte) (GroupExternalJoinResult, error) {
 	if operation.IsZero() || group.IsZero() || channel.IsZero() || kind > 1 || policy > math.MaxInt64 || validateInfoAndTree(groupInfo, tree) != nil {

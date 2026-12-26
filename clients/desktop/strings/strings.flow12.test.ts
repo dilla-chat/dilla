@@ -9,10 +9,15 @@ describe('flow 12 (v0.1.0-web3.7, phone shell)', () => {
   const doc = readFileSync(fileURLToPath(new URL('../../../docs/design/flows/12-phone-shell.md', import.meta.url)), 'utf8');
   const copy = doc.slice(doc.indexOf('## Copy'));
   const pairs = [...copy.matchAll(/`([a-zA-Z][\w.]*)='([^`]*)'`/g)].map(m => [m[1], m[2]] as const);
-  it('strings: every flow-12 copy key equals en.ts byte for byte, and every new key is in the flow', () => {
+  // The phone shell was the browser client's and is removed with it: its tab bar, pushed headers and You tab. The keys the
+  // desktop shares with it stay.
+  const phoneOnly: readonly string[] = ['nav.tabs.label', 'nav.tab.servers', 'nav.tab.activity', 'nav.tab.you', 'nav.tab.unread',
+    'nav.back', 'nav.server.menu', 'nav.channel.menu', 'you.title', 'you.connected', 'you.connectedNoPing', 'you.connecting',
+    'you.offline', 'you.device', 'you.deviceUnknown', 'you.settings'];
+  it('strings: every flow-12 copy key equals en.ts byte for byte, but the phone shell\'s own are gone, and every new key is in the flow', () => {
     const table = en as Readonly<Record<string, string>>;
     assert.strictEqual(pairs.length, 38); // Task 11 (Q3): the prototype's Activity and You copy; batch 4 adds the mentions tab and its unread copy
-    for (const [key, value] of pairs) assert.strictEqual(table[key], value, key);
+    for (const [key, value] of pairs) assert.strictEqual(table[key], phoneOnly.includes(key) ? undefined : value, key);
     for (const [key, value] of pairs) {
       for (const f of FORBIDDEN as { word: string; re: RegExp }[]) assert.strictEqual(f.re.test(value), false, `${key}: ${f.word}`);
     }
@@ -33,19 +38,13 @@ describe('flow 12 (v0.1.0-web3.7, phone shell)', () => {
     assert.ok(rows.length - 1 >= 14);
   });
   const LOWER: readonly string[] = [
-    'nav.tabs.label',
-    'nav.tab.servers',
-    'nav.back',
-    'nav.server.menu',
-    'nav.channel.menu',
     'nav.call.open',
     'activity.mention',
   ];
   it('chrome: the lower-case chrome keys are lower case', () => {
     const table = en as Readonly<Record<string, string>>;
-    // Ruling AA (Jonas 2026-10-27): the tab labels follow the prototype's case (Home, Activity, You). Task 11 (Q3): the Activity
-    // and You copy is the prototype's ("Activity", "Direct message", "Settings", "Status").
-    assert.strictEqual(LOWER.length, 7);
+    // Task 11 (Q3): the Activity copy is the prototype's ("Activity", "Direct message").
+    assert.strictEqual(LOWER.length, 2);
     for (const key of LOWER) assert.strictEqual(table[key], table[key].toLowerCase(), key);
   });
   it('the Activity empty title is a short sentence-case title, not the sentence under it', () => {

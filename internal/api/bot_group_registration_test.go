@@ -5,7 +5,9 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"errors"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"sync"
@@ -75,102 +77,10 @@ func (c *revokeMemberAfterEarlyRegistrationACL) MayRegister(ctx context.Context,
 func testManagedBotGroupRegistrationReceipt(t *testing.T, h *groupsAPI) {
 	t.Helper()
 	ctx := context.Background()
-	f := apiRegistrationData(t)
-	now := h.deps.Clock.Now().Unix()
-	fixtureGroup := f.groups["community-one-leaf"]
-	var fixtureBinding struct {
-		_             struct{} `cbor:",toarray"`
-		V             uint64
-		InstanceID    id.ID
-		CommunityID   *id.ID
-		TargetID      id.ID
-		Kind          uint8
-		PolicyVersion uint64
-		E2EEVersion   uint64
-		MediaVersion  uint64
-	}
-	err := cborx.Unmarshal(fixtureGroup.binding, &fixtureBinding)
-	if err != nil || fixtureBinding.CommunityID == nil {
-		t.Fatalf("decode community registration fixture: %+v %v", fixtureBinding, err)
-	}
-	guest, err := h.wasm.Acquire(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	publicGroup, err := guest.PublicGroupFromExternal(ctx, fixtureGroup.ratchetTree, fixtureGroup.groupInfo)
-	if err != nil {
-		guest.Release()
-		t.Fatal(err)
-	}
-	groupState, err := publicGroup.State(ctx)
-	if err != nil || len(groupState.Members) != 1 {
-		_ = publicGroup.Close(ctx)
-		guest.Release()
-		t.Fatalf("read registration fixture leaf: %v", err)
-	}
-	verifiedCredential := append([]byte(nil), groupState.Members[0].CredentialIdentity...)
-	_ = publicGroup.Close(ctx)
-	guest.Release()
-	ssk := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x74}, 32))
-	entries := []apiListEntry{{DeviceID: f.deviceID[:], DSKPub: f.dsk, AddedAt: 1}}
-	unsigned, err := cborx.Marshal(apiListUnsigned{V: 1, UserID: f.userID[:], Version: 1, PrevHash: make([]byte, 32), Entries: entries})
-	if err != nil {
-		t.Fatal(err)
-	}
-	sig := ed25519.Sign(ssk, append([]byte("dilla devices v1"), unsigned...))
-	signed, err := cborx.Marshal(apiListSigned{V: 1, UserID: f.userID[:], Version: 1, PrevHash: make([]byte, 32), Entries: entries, SigSSK: sig})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := h.deps.Repo.CreateUser(ctx, store.UserRow{ID: f.userID, Username: "bot" + f.userID.String()[:8], Display: "Bot", Kind: 1, UMKPub: make([]byte, 32), SSKPub: ssk.Public().(ed25519.PublicKey), SigUMKSSK: make([]byte, 64), Created: now}); err != nil {
-		t.Fatal(err)
-	}
-	verified := now
-	if err := h.deps.Repo.CreateDevice(ctx, store.DeviceRow{ID: f.deviceID, UserID: f.userID, DSKPub: f.dsk, CredentialBlob: verifiedCredential, VerifiedAt: &verified, Created: now, LastSeen: now}); err != nil {
-		t.Fatal(err)
-	}
-	if err := h.deps.Repo.PutDeviceList(ctx, store.DeviceListRow{UserID: f.userID, Version: 1, Blob: signed, SSKSignature: sig, PrevHash: make([]byte, 32), Created: now}); err != nil {
-		t.Fatal(err)
-	}
-	community := *fixtureBinding.CommunityID
-	communityOwner, _, _ := seedAPIDevice(t, h.deps)
-	if err := h.deps.Repo.CreateCommunity(ctx, store.CommunityRow{ID: community, Owner: communityOwner.ID, Name: "bot-registration", PolicyJSON: []byte(`{}`), PolicyVersion: 1, Created: now}); err != nil {
-		t.Fatal(err)
-	}
-	if err := h.deps.Repo.PutMember(ctx, store.MemberOfCommunityRow{CommunityID: community, UserID: f.userID, Joined: now}); err != nil {
-		t.Fatal(err)
-	}
-	role := store.RoleRow{ID: id.New(), CommunityID: community, Name: "@everyone", Position: 0,
-		Allow: uint64(dillaapi.PermViewChannel | dillaapi.PermConnect), Created: now}
-	if err := h.deps.Repo.PutRole(ctx, role); err != nil {
-		t.Fatal(err)
-	}
-	if err := h.deps.Repo.CreateChannel(ctx, store.ChannelRow{ID: fixtureBinding.TargetID, CommunityID: &community,
-		Kind: dillaapi.ChannelText, Mode: dillaapi.ModeE2EE, Visibility: dillaapi.VisPrivate,
-		SettingsJSON: []byte(`{}`), HostPolicyVersion: 1, Created: now}); err != nil {
-		t.Fatal(err)
-	}
-	runtime := store.BotRuntimeRow{ID: id.New(), TokenHash: bytes.Repeat([]byte{1}, 32), Created: now, Rotated: now}
-	if err := h.deps.Repo.CreateBotRuntime(ctx, runtime); err != nil {
-		t.Fatal(err)
-	}
-	installation := store.BotInstallationRow{ID: id.New(), CommunityID: community, RuntimeID: &runtime.ID, UserID: &f.userID, DeviceID: &f.deviceID, State: store.BotInstallationJoining, Revision: 1, ApprovedBy: f.userID, ApprovedAt: now, CredentialVerifiedAt: &verified, Created: now, Updated: now}
-	if err := h.deps.Repo.CreateBotInstallation(ctx, installation); err != nil {
-		t.Fatal(err)
-	}
-	var token string
-	if err := h.deps.Repo.Tx(ctx, func(tx store.Repository) error {
-		token = "test-managed-bot-registration-token"
-		if err := tx.CreateSession(ctx, store.SessionRow{TokenHash: auth.TokenHash(token), DeviceID: f.deviceID, UserID: f.userID, Scope: uint8(auth.ScopeEnrolled), Created: now, Expires: now + 3600, IdleExpires: now + 3600}); err != nil {
-			return err
-		}
-		return tx.CreateBotSessionBinding(ctx, store.BotSessionBindingRow{TokenHash: auth.TokenHash(token), InstallationID: installation.ID, UserID: f.userID, DeviceID: f.deviceID, Created: now})
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if got := h.do(t, http.MethodPost, "/v1/sessions/negotiate", token, mustCBOR(t, []any{[]any{uint64(10)}, []any{uint64(1)}, []any{uint64(1)}})); got.Code != http.StatusOK {
-		t.Fatalf("negotiate Bot session: %d %x", got.Code, got.Body.Bytes())
-	}
+	bot := seedBotRegistrant(t, h)
+	// The Bot registers a text group only for a Bot channel it is in (R1 d; the two tests below).
+	bot.markChannel(t, h)
+	f, community, token, now := apiRegistrationData(t), bot.community, bot.token, bot.now
 
 	registrationBody, groupID := oneLeafBody(t, "community-one-leaf")
 	operation := id.New()
@@ -179,7 +89,7 @@ func testManagedBotGroupRegistrationReceipt(t *testing.T, h *groupsAPI) {
 		t.Fatal(err)
 	}
 	request := mustCBOR(t, []any{operation, instance.Generation, registrationBody})
-	path := "/v1/bot-runtime/installations/" + installation.ID.String() + "/groups"
+	path := bot.path
 	for _, badAdmissionID := range [][]byte{make([]byte, len(id.ID{})), []byte("short")} {
 		bad := h.do(t, http.MethodPost, path, token, mustCBOR(t, []any{id.New(), instance.Generation, registrationBody, badAdmissionID}))
 		if bad.Code != http.StatusBadRequest || errorCode(t, bad) != "E_INVALID_REQUEST" {
@@ -308,6 +218,247 @@ func testManagedBotGroupRegistrationReceipt(t *testing.T, h *groupsAPI) {
 	}
 	if got, err := h.deps.Repo.GetGroup(ctx, groupID); err != nil || got.GroupID != groupID {
 		t.Fatalf("generic registration changed the accepted group: %+v %v", got, err)
+	}
+}
+
+// Winter follow-ups Task 11, fix round 1 (review M7): Bot-channel rule R1 d on the Bot's own registration. A registered
+// group holds its registrant's leaf with no Welcome, so the managed Bot registers a channel's first text group only
+// while that channel is a Bot channel it is in: the same verdict the commit-time ACL gives an Add of the Bot and the
+// resync guard gives its own-leaf resync (api.ResolverACL). Through the real route, the real delivery service and the
+// real channel source, on SQLite and, when DILLA_TEST_PG names a server, on Postgres.
+func TestABotCannotRegisterATextGroupOutsideABotChannel(t *testing.T) {
+	for engine, h := range botRegistrationHarnesses(t) {
+		t.Run(engine, func(t *testing.T) {
+			ctx := context.Background()
+			bot := seedBotRegistrant(t, h)
+			body, groupID := oneLeafBody(t, "community-one-leaf")
+			instance, err := h.deps.Repo.GetInstance(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			refused := func(when string) {
+				t.Helper()
+				res := h.do(t, http.MethodPost, bot.path, bot.token, mustCBOR(t, []any{id.New(), instance.Generation, body}))
+				if res.Code != http.StatusForbidden || errorCode(t, res) != "E_FORBIDDEN" {
+					t.Fatalf("%s: %d %x, want 403 E_FORBIDDEN", when, res.Code, res.Body.Bytes())
+				}
+				if _, err := h.deps.Repo.GetGroup(ctx, groupID); !errors.Is(err, store.ErrNotFound) {
+					t.Fatalf("%s: the refused registration wrote a group (GetGroup: %v)", when, err)
+				}
+				if members, err := h.deps.Repo.ListMembers(ctx, groupID); err != nil || len(members) != 0 {
+					t.Fatalf("%s: the refused registration wrote %d member rows (%v)", when, len(members), err)
+				}
+			}
+			// The Bot may view the channel, which is all the registration ACL asked before.
+			refused("a channel that was never a Bot channel")
+			bot.markChannel(t, h)
+			bot.unmarkChannel(t, h)
+			refused("a channel that is no longer a Bot channel")
+			// The refusals above are the mark's: with it, the same Bot registers the same group.
+			bot.markChannel(t, h)
+			res := h.do(t, http.MethodPost, bot.path, bot.token, mustCBOR(t, []any{id.New(), instance.Generation, body}))
+			if res.Code != http.StatusCreated {
+				t.Fatalf("the same registration for a Bot channel: %d %x, want 201", res.Code, res.Body.Bytes())
+			}
+		})
+	}
+}
+
+// The flow R1 d leaves open: the Bot registers the first text group of a Bot channel it is in, and holds that group's
+// one leaf. A Bot channel the Bot may not view is still refused, as it was: "in" is the channel's own permission.
+func TestABotRegistersTheTextGroupOfItsBotChannel(t *testing.T) {
+	for engine, h := range botRegistrationHarnesses(t) {
+		t.Run(engine, func(t *testing.T) {
+			ctx := context.Background()
+			bot := seedBotRegistrant(t, h)
+			bot.markChannel(t, h)
+			body, groupID := oneLeafBody(t, "community-one-leaf")
+			instance, err := h.deps.Repo.GetInstance(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			post := func() *httptest.ResponseRecorder {
+				return h.do(t, http.MethodPost, bot.path, bot.token, mustCBOR(t, []any{id.New(), instance.Generation, body}))
+			}
+
+			// A user overwrite (channel_overwrites.target_kind 1) that hides the channel from the Bot.
+			hidden := store.OverwriteRow{ChannelID: bot.channel, TargetKind: 1, TargetID: *bot.installation.UserID,
+				Deny: uint64(dillaapi.PermViewChannel)}
+			if err := h.deps.Repo.PutOverwrite(ctx, hidden); err != nil {
+				t.Fatalf("PutOverwrite: %v", err)
+			}
+			if res := post(); res.Code != http.StatusForbidden || errorCode(t, res) != "E_FORBIDDEN" {
+				t.Fatalf("a Bot channel the Bot may not view: %d %x, want 403 E_FORBIDDEN", res.Code, res.Body.Bytes())
+			}
+			if err := h.deps.Repo.DeleteOverwrite(ctx, bot.channel, hidden.TargetKind, hidden.TargetID); err != nil {
+				t.Fatalf("DeleteOverwrite: %v", err)
+			}
+
+			if res := post(); res.Code != http.StatusCreated {
+				t.Fatalf("the Bot channel's first text group: %d %x, want 201", res.Code, res.Body.Bytes())
+			}
+			group, err := h.deps.Repo.GetGroup(ctx, groupID)
+			if err != nil || group.Kind != dillaapi.GroupText || group.TargetID != bot.channel {
+				t.Fatalf("the registered group = %+v, %v; want the channel's text group", group, err)
+			}
+			members, err := h.deps.Repo.ListMembers(ctx, groupID)
+			if err != nil || len(members) != 1 || members[0].DeviceID != *bot.installation.DeviceID {
+				t.Fatalf("the registered group's members = %+v, %v; want the Bot's one leaf", members, err)
+			}
+		})
+	}
+}
+
+// botRegistrationHarnesses is the groups harness over the real channel source (api.StructureChannels) on SQLite, plus
+// one over a migrated Postgres database of its own when DILLA_TEST_PG names a server.
+func botRegistrationHarnesses(t *testing.T) map[string]*groupsAPI {
+	t.Helper()
+	channels := func(r store.Repository) ds.Channels { return dillaapi.StructureChannels{Repo: r} }
+	out := map[string]*groupsAPI{"sqlite": newGroupsAPIWith(t, channels)}
+	dsn := os.Getenv("DILLA_TEST_PG")
+	if dsn == "" {
+		t.Log("DILLA_TEST_PG is unset: the Postgres leg runs in CI's service container")
+		return out
+	}
+	out["postgres"] = newGroupsAPIWithRepository(t, botRegistrationPostgresRepo(t, dsn), channels)
+	return out
+}
+
+// botRegistrant is the registration fixture's creator as this instance's managed Bot (seedBotRegistrant).
+type botRegistrant struct {
+	token string
+	// path is the installation-scoped registration route.
+	path string
+	// community and channel are what the fixture's community-one-leaf binding names.
+	community, channel id.ID
+	installation       store.BotInstallationRow
+	now                int64
+}
+
+// seedBotRegistrant makes the registration fixture's creator a managed Bot of this instance, as enrolment leaves one:
+// a Bot account whose device holds the fixture leaf's credential as its verified one and is in its signed device list,
+// a joining installation in the community the community-one-leaf binding names, and that binding's target as a private
+// end-to-end encrypted text channel the Bot may view. The session is negotiated at the Bot wire. The channel is not a
+// Bot channel until markChannel.
+func seedBotRegistrant(t *testing.T, h *groupsAPI) botRegistrant {
+	t.Helper()
+	ctx := context.Background()
+	f := apiRegistrationData(t)
+	now := h.deps.Clock.Now().Unix()
+	fixtureGroup := f.groups["community-one-leaf"]
+	var fixtureBinding struct {
+		_             struct{} `cbor:",toarray"`
+		V             uint64
+		InstanceID    id.ID
+		CommunityID   *id.ID
+		TargetID      id.ID
+		Kind          uint8
+		PolicyVersion uint64
+		E2EEVersion   uint64
+		MediaVersion  uint64
+	}
+	err := cborx.Unmarshal(fixtureGroup.binding, &fixtureBinding)
+	if err != nil || fixtureBinding.CommunityID == nil {
+		t.Fatalf("decode community registration fixture: %+v %v", fixtureBinding, err)
+	}
+	guest, err := h.wasm.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publicGroup, err := guest.PublicGroupFromExternal(ctx, fixtureGroup.ratchetTree, fixtureGroup.groupInfo)
+	if err != nil {
+		guest.Release()
+		t.Fatal(err)
+	}
+	groupState, err := publicGroup.State(ctx)
+	if err != nil || len(groupState.Members) != 1 {
+		_ = publicGroup.Close(ctx)
+		guest.Release()
+		t.Fatalf("read registration fixture leaf: %v", err)
+	}
+	verifiedCredential := append([]byte(nil), groupState.Members[0].CredentialIdentity...)
+	_ = publicGroup.Close(ctx)
+	guest.Release()
+	ssk := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x74}, 32))
+	entries := []apiListEntry{{DeviceID: f.deviceID[:], DSKPub: f.dsk, AddedAt: 1}}
+	unsigned, err := cborx.Marshal(apiListUnsigned{V: 1, UserID: f.userID[:], Version: 1, PrevHash: make([]byte, 32), Entries: entries})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig := ed25519.Sign(ssk, append([]byte("dilla devices v1"), unsigned...))
+	signed, err := cborx.Marshal(apiListSigned{V: 1, UserID: f.userID[:], Version: 1, PrevHash: make([]byte, 32), Entries: entries, SigSSK: sig})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.deps.Repo.CreateUser(ctx, store.UserRow{ID: f.userID, Username: "bot" + f.userID.String()[:8], Display: "Bot", Kind: 1, UMKPub: make([]byte, 32), SSKPub: ssk.Public().(ed25519.PublicKey), SigUMKSSK: make([]byte, 64), Created: now}); err != nil {
+		t.Fatal(err)
+	}
+	verified := now
+	if err := h.deps.Repo.CreateDevice(ctx, store.DeviceRow{ID: f.deviceID, UserID: f.userID, DSKPub: f.dsk, CredentialBlob: verifiedCredential, VerifiedAt: &verified, Created: now, LastSeen: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.deps.Repo.PutDeviceList(ctx, store.DeviceListRow{UserID: f.userID, Version: 1, Blob: signed, SSKSignature: sig, PrevHash: make([]byte, 32), Created: now}); err != nil {
+		t.Fatal(err)
+	}
+	community := *fixtureBinding.CommunityID
+	communityOwner, _, _ := seedAPIDevice(t, h.deps)
+	if err := h.deps.Repo.CreateCommunity(ctx, store.CommunityRow{ID: community, Owner: communityOwner.ID, Name: "bot-registration", PolicyJSON: []byte(`{}`), PolicyVersion: 1, Created: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.deps.Repo.PutMember(ctx, store.MemberOfCommunityRow{CommunityID: community, UserID: f.userID, Joined: now}); err != nil {
+		t.Fatal(err)
+	}
+	role := store.RoleRow{ID: id.New(), CommunityID: community, Name: "@everyone", Position: 0,
+		Allow: uint64(dillaapi.PermViewChannel | dillaapi.PermConnect), Created: now}
+	if err := h.deps.Repo.PutRole(ctx, role); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.deps.Repo.CreateChannel(ctx, store.ChannelRow{ID: fixtureBinding.TargetID, CommunityID: &community,
+		Kind: dillaapi.ChannelText, Mode: dillaapi.ModeE2EE, Visibility: dillaapi.VisPrivate,
+		SettingsJSON: []byte(`{}`), HostPolicyVersion: 1, Created: now}); err != nil {
+		t.Fatal(err)
+	}
+	runtime := store.BotRuntimeRow{ID: id.New(), TokenHash: bytes.Repeat([]byte{1}, 32), Created: now, Rotated: now}
+	if err := h.deps.Repo.CreateBotRuntime(ctx, runtime); err != nil {
+		t.Fatal(err)
+	}
+	installation := store.BotInstallationRow{ID: id.New(), CommunityID: community, RuntimeID: &runtime.ID, UserID: &f.userID, DeviceID: &f.deviceID, State: store.BotInstallationJoining, Revision: 1, ApprovedBy: f.userID, ApprovedAt: now, CredentialVerifiedAt: &verified, Created: now, Updated: now}
+	if err := h.deps.Repo.CreateBotInstallation(ctx, installation); err != nil {
+		t.Fatal(err)
+	}
+	var token string
+	if err := h.deps.Repo.Tx(ctx, func(tx store.Repository) error {
+		token = "test-managed-bot-registration-token"
+		if err := tx.CreateSession(ctx, store.SessionRow{TokenHash: auth.TokenHash(token), DeviceID: f.deviceID, UserID: f.userID, Scope: uint8(auth.ScopeEnrolled), Created: now, Expires: now + 3600, IdleExpires: now + 3600}); err != nil {
+			return err
+		}
+		return tx.CreateBotSessionBinding(ctx, store.BotSessionBindingRow{TokenHash: auth.TokenHash(token), InstallationID: installation.ID, UserID: f.userID, DeviceID: f.deviceID, Created: now})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.do(t, http.MethodPost, "/v1/sessions/negotiate", token, mustCBOR(t, []any{[]any{uint64(10)}, []any{uint64(1)}, []any{uint64(1)}})); got.Code != http.StatusOK {
+		t.Fatalf("negotiate Bot session: %d %x", got.Code, got.Body.Bytes())
+	}
+	return botRegistrant{
+		token: token, path: "/v1/bot-runtime/installations/" + installation.ID.String() + "/groups",
+		community: community, channel: fixtureBinding.TargetID, installation: installation, now: now,
+	}
+}
+
+// markChannel and unmarkChannel make the fixture's channel a Bot channel of its community, and take the mark away.
+func (b botRegistrant) markChannel(t *testing.T, h *groupsAPI) {
+	t.Helper()
+	if _, err := h.deps.Repo.MarkBotChannel(context.Background(), store.BotChannelRow{
+		ChannelID: b.channel, CommunityID: b.community, MarkedAt: b.now, MarkedBy: *b.installation.UserID,
+	}); err != nil {
+		t.Fatalf("MarkBotChannel: %v", err)
+	}
+}
+
+func (b botRegistrant) unmarkChannel(t *testing.T, h *groupsAPI) {
+	t.Helper()
+	if removed, err := h.deps.Repo.UnmarkBotChannel(context.Background(), b.community, b.channel); err != nil || !removed {
+		t.Fatalf("UnmarkBotChannel: %v, %v", removed, err)
 	}
 }
 

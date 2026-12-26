@@ -683,13 +683,17 @@ fn enhanced_lowers_noise_10db_on_device_path() {
 
 /// Pushes `input` frame by frame (faster than real time, but never more than [`MAX_AHEAD`] frames ahead of the capture
 /// thread) and returns every output frame.
-/// Held by the tests that load every core (the playout test's four spinning pushers) and by the ones that need CPU time
-/// to finish ([`run_frames`]'s noise suppression): side by side on a 4-vCPU runner, the pushers starved the suppression
-/// thread past its stall bound and the playout callback past its budget (PR #176, run 43839509719).
+/// Held by the tests that load a core (a spinning pusher) and by the ones that need CPU time to finish ([`run_frames`]'s
+/// noise suppression): side by side on a 4-vCPU runner, the four spinning pushers of the playout timing test that was
+/// here starved the suppression thread past its stall bound (PR #176, run 43839509719). That test needs no clock and
+/// spins nothing now: `the_playout_callback_never_waits_for_a_pusher` in src/playout.rs.
 static CPU_HEAVY: Mutex<()> = Mutex::new(());
 
-/// Half a second of audio: well inside the capture's 1 s device ring, so the fake device never overflows it.
-const MAX_AHEAD: usize = 50;
+/// A tenth of a second of audio: half of what the capture lets wait. More than 200 ms waiting in its device ring is a
+/// stall's backlog to it, and all but the newest 20 ms of that is thrown away (`backlog.rs`, right for a live call).
+/// At 50 frames a capture thread slower than the pushes fell 200 ms behind and lost frames (PR #313, run 51840860783,
+/// `gpui-win-x64`: fewer frames out than in; reproduced under a 25 % CPU quota).
+const MAX_AHEAD: usize = 10;
 
 fn run_frames(mode: NoiseMode, input: &[Vec<i16>]) -> Vec<Vec<i16>> {
     let _cpu = CPU_HEAVY
@@ -842,13 +846,34 @@ async fn two_quick_microphone_switches_end_on_the_second() {
     drop(mic);
 }
 
+/// How long a callback may take to return before a test calls it stuck. A stall bound, not a budget: the test goes on
+/// as soon as the callback returns, and only a callback that waits ever gets this far. A callback that returns late
+/// (it sleeps, waits a while, or does too much) fails the two `..._stays_within_its_cpu_budget` tests, on Linux, and
+/// one that waits a while for room in a full ring fails the test below, on Linux too.
+const STUCK: Duration = Duration::from_secs(30);
+
+/// The capture callback only writes into the device ring, and a full ring drops what does not fit: the callback never
+/// waits for the worker that empties it. The worker is stalled for certain: the switch to Enhanced waits in the model
+/// loader, which says when the worker is in it and keeps it there until the test lets go. 3.5 seconds of audio then go
+/// into the callback, more than the ring holds, so it meets a full ring too. A callback that waited for the worker
+/// could not return before the test lets the worker go, so the return of every one is the proof, however loaded the
+/// machine is.
+///
+/// A callback that waits for room for a while and then gives up does return. On Linux the pushes are therefore counted
+/// as the budget tests count theirs ([`cost_of`]): the ring (65,536 samples) is full from the 137th of the 350 pushes,
+/// so more than 200 of the 300 counted ones meet it full, and at most one of the 300 may wait.
+///
+/// This slept 200 ms for the worker to get stuck and bounded each callback at 5 ms of wall-clock time: the assertion
+/// that failed the playout test on a busy macOS runner (PR #304, `the_playout_callback_never_waits_for_a_pusher` in
+/// src/playout.rs).
 #[test]
 fn a_stalled_consumer_never_blocks_the_capture_callback() {
     let host = Fake::new();
-    // Stall the worker: switching to Enhanced waits in the model loader.
+    let (entered_tx, entered) = std::sync::mpsc::channel::<()>();
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
     let release_rx = Mutex::new(release_rx);
     let loader: ModelLoader = Arc::new(move || {
+        let _ = entered_tx.send(());
         let _ = release_rx.lock().unwrap().recv();
         embedded_model()
     });
@@ -860,22 +885,29 @@ fn a_stalled_consumer_never_blocks_the_capture_callback() {
         let mic = mic.clone();
         std::thread::spawn(move || mic.switch(None, NoiseMode::Enhanced))
     };
-    std::thread::sleep(Duration::from_millis(200));
-    // Two seconds of audio into the callback while the worker is stuck.
-    let frame = Noise(5).frame(500.0);
-    let mut slowest = Duration::ZERO;
-    for _ in 0..200 {
-        let t = Instant::now();
-        host.push(&frame);
-        slowest = slowest.max(t.elapsed());
-    }
-    println!("stalled worker: slowest callback {slowest:?}");
-    assert!(
-        slowest < Duration::from_millis(5),
-        "a callback took {slowest:?} with the worker stalled"
-    );
+    entered
+        .recv_timeout(STUCK)
+        .expect("the worker never reached the model loader");
+    let (returned_tx, returned) = std::sync::mpsc::channel();
+    let device = {
+        let host = host.clone();
+        std::thread::spawn(move || {
+            let frame = Noise(5).frame(500.0);
+            let push = || host.push(&frame);
+            #[cfg(target_os = "linux")]
+            let cost = cost_of(push, || {});
+            #[cfg(not(target_os = "linux"))]
+            (0..350).for_each(|_| push());
+            let _ = returned_tx.send(());
+            #[cfg(target_os = "linux")]
+            within_budget("full-ring capture", cost);
+        })
+    };
+    let returned = returned.recv_timeout(STUCK);
     release_tx.send(()).unwrap();
     assert_eq!(switching.join().unwrap().unwrap(), NoiseMode::Enhanced);
+    device.join().unwrap();
+    returned.expect("the capture callback waited for the stalled worker");
 }
 
 /// PR #230's CI flake: a device that delivers faster than the chain processes (ALSA's null device on the CI runner
@@ -922,49 +954,315 @@ fn a_microphone_faster_than_its_chain_still_stops() {
     );
 }
 
+/// Sources push while the device callback mixes, on two threads, until each has done its share beside the other: what
+/// the playout timing test that was here did on the side, while it asserted only time. No clock decides anything. The
+/// callbacks, the pushes and the samples heard are counted, and the 30 s bound only ends a run in which none of the
+/// counts moved (a push and a callback that wait for each other).
+///
+/// Two sources flood: bursts of one constant every round, so their rings overflow and the mix skips what queued too
+/// long. The third is a ramp that counts every sample and is pushed only when it fits, so none of it is ever dropped
+/// (it never queues more than 780 samples, far under the 200 ms a source may). The callback then has to play the ramp
+/// whole and in order, each sample once, under whichever floods had samples: a sample taken before it was written, or
+/// one taken twice, breaks the count. One thread pushes all three: of two that spin on the source map's lock, one
+/// starves.
 #[test]
-fn the_playout_callback_never_waits_for_a_pusher() {
+fn sources_push_while_the_playout_callback_mixes() {
+    /// What a flooding source plays; the ramp stays under it, so a mixed sample splits into the two.
+    const FLOOD: i16 = 10_000;
+    const FLOODS: i16 = 2;
+    /// The ramp counts 1 to this and starts over: never 0, which is a source with nothing queued.
+    const RAMP: i16 = 9_973;
+    /// The share each side does beside the other: callbacks, rounds of pushes, ramp samples played.
+    const CALLBACKS: usize = 2000;
+    const PUSHES: usize = 2000;
+    const HEARD: usize = 500 * FRAME_SAMPLES;
+
     let _cpu = CPU_HEAVY
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let host = Fake::new();
     let speaker = Speaker::open_with(Arc::new(host.clone()), Apm::default(), None, None).unwrap();
-    let sink = speaker.sink();
     let stop = Arc::new(AtomicBool::new(false));
-    // Several remote sources push as fast as they can while the callback runs. `mix` takes no lock
-    // and allocates nothing, so only the harness could slow it: PR #183's macOS run (3-core runner)
-    // timed a 12.8 ms callback with four spinning pushers that each allocated their key per push.
-    // The pushers build their key once and leave the callback a core of its own, so the test times
-    // the mix, not the scheduler or the allocator.
-    let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
-    let pushers: Vec<_> = (0..cores.saturating_sub(1).clamp(1, 4))
-        .map(|n| {
-            let (sink, stop) = (sink.clone(), stop.clone());
-            std::thread::spawn(move || {
-                let burst = vec![1000i16; 4800];
-                let key = format!("src{n}");
-                while !stop.load(Ordering::SeqCst) {
-                    sink.push(&key, &burst);
+    let pushed = Arc::new(AtomicUsize::new(0));
+    let pusher = {
+        let (sink, stop, pushed) = (speaker.sink(), stop.clone(), pushed.clone());
+        std::thread::spawn(move || {
+            let burst = vec![FLOOD; 4800];
+            let floods: Vec<String> = (0..FLOODS).map(|n| format!("flood{n}")).collect();
+            let (mut next, mut frame) = (1, [0i16; 300]);
+            while !stop.load(Ordering::SeqCst) {
+                for flood in &floods {
+                    sink.push(flood, &burst);
                 }
-            })
+                // Only the device takes samples out, so a frame that fits now still fits when it is pushed.
+                if sink.queued("ramp").is_none_or(|q| q <= FRAME_SAMPLES) {
+                    for s in &mut frame {
+                        *s = next;
+                        next = next % RAMP + 1;
+                    }
+                    sink.push("ramp", &frame);
+                }
+                pushed.fetch_add(1, Ordering::SeqCst);
+            }
         })
-        .collect();
-    let mut slowest = Duration::ZERO;
-    for _ in 0..500 {
-        let t = Instant::now();
-        let out = host.pull(FRAME_SAMPLES);
-        slowest = slowest.max(t.elapsed());
-        assert_eq!(out.len(), FRAME_SAMPLES);
-    }
+    };
+    // The device: callbacks until every share is done, or a sample is wrong. `done` is how much of the shares is.
+    let done = Arc::new(AtomicUsize::new(0));
+    let (finished_tx, finished) = std::sync::mpsc::channel();
+    let device = {
+        let (host, pushed, done) = (host.clone(), pushed.clone(), done.clone());
+        std::thread::spawn(move || {
+            let before = pushed.load(Ordering::SeqCst);
+            let (mut callbacks, mut heard, mut expected, mut wrong) = (0, 0, 1, None);
+            while wrong.is_none() && done.load(Ordering::SeqCst) < CALLBACKS + PUSHES + HEARD {
+                let mut dry = false;
+                for sample in host.pull(FRAME_SAMPLES) {
+                    let (floods, ramp) = (sample / FLOOD, sample % FLOOD);
+                    // A source plays the start of a callback's frame and nothing after it ran dry.
+                    let in_order = if ramp == 0 {
+                        dry = true;
+                        true
+                    } else if !dry && ramp == expected {
+                        expected = expected % RAMP + 1;
+                        heard += 1;
+                        true
+                    } else {
+                        false
+                    };
+                    if !in_order || !(0..=FLOODS).contains(&floods) {
+                        wrong.get_or_insert((sample, expected));
+                    }
+                }
+                callbacks += 1;
+                let pushes = pushed.load(Ordering::SeqCst) - before;
+                done.store(
+                    callbacks.min(CALLBACKS) + pushes.min(PUSHES) + heard.min(HEARD),
+                    Ordering::SeqCst,
+                );
+            }
+            let _ = finished_tx.send(wrong);
+        })
+    };
+    let mut seen = 0;
+    let wrong = loop {
+        match finished.recv_timeout(STUCK) {
+            Ok(wrong) => break wrong,
+            Err(_) => {
+                let now = done.load(Ordering::SeqCst);
+                if now == seen {
+                    // Whoever is stuck stays stuck: nothing is joined, and the speaker's worker is left running.
+                    stop.store(true, Ordering::SeqCst);
+                    std::mem::forget(speaker);
+                    panic!(
+                        "a push and the playout callback stopped beside each other at {now} of their shares"
+                    );
+                }
+                seen = now;
+            }
+        }
+    };
     stop.store(true, Ordering::SeqCst);
-    for p in pushers {
-        p.join().unwrap();
-    }
-    println!("busy pushers: slowest playout callback {slowest:?}");
-    assert!(
-        slowest < Duration::from_millis(5),
-        "a playout callback took {slowest:?}"
+    device.join().unwrap();
+    pusher.join().unwrap();
+    assert_eq!(
+        wrong, None,
+        "a mixed sample (with the ramp value due) that no mix of the sources gives"
     );
+}
+
+// ---- what a callback costs its own thread (Linux) ------------------------------------------------
+//
+// The stall bounds above fail a callback that never returns. These figures fail one that returns late: one that
+// sleeps, waits for a lock or for I/O, or just does too much. A wall clock cannot judge that on a shared runner: it
+// also counts the time the thread is switched out (PR #304's flake). The thread's own account can: its CPU time stands
+// still while it is switched out, and its count of voluntary switches moves only when it gives the CPU up itself.
+//
+// Linux only: per-thread accounts are `CLOCK_THREAD_CPUTIME_ID` and `getrusage(RUSAGE_THREAD)`, and the second is
+// Linux's own. macOS's `getrusage` counts the whole process, whose other threads here sleep by design.
+
+/// The CPU time the calling thread has used so far.
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+fn thread_cpu() -> Duration {
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: clock_gettime writes only the timespec of this stack frame.
+    assert_eq!(
+        unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) },
+        0
+    );
+    Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
+}
+
+/// How often the calling thread has given the CPU up of its own accord so far (`ru_nvcsw`): it slept, or waited for a
+/// lock or for I/O. Being switched out by the scheduler is not counted.
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+fn thread_waits() -> i64 {
+    // SAFETY: an rusage is plain integers, so all zeros is one, and getrusage writes only this one.
+    unsafe {
+        let mut usage: libc::rusage = std::mem::zeroed();
+        assert_eq!(libc::getrusage(libc::RUSAGE_THREAD, &mut usage), 0);
+        usage.ru_nvcsw
+    }
+}
+
+/// The CPU time one callback may use: the 5 ms the timing tests allowed it, half of the 10 ms between two callbacks,
+/// now counted on the thread's own clock.
+///
+/// Measured in this (debug) build on a Ryzen 7 7800X3D: a playout callback that mixes all 16 slots uses about 0.2 ms,
+/// and the most any of 165,000 used was 0.39 ms; a capture callback uses about 7 µs, and the most any of 54,000 used
+/// was 25 µs.
+#[cfg(target_os = "linux")]
+const CPU_BUDGET: Duration = Duration::from_millis(5);
+
+/// What 300 callbacks cost their thread ([`cost_of`]).
+#[cfg(target_os = "linux")]
+struct Cost {
+    /// The most CPU time one of them used.
+    most: Duration,
+    /// How many used more than [`CPU_BUDGET`].
+    over: usize,
+    /// How many gave the CPU up of their own accord.
+    waited: usize,
+}
+
+/// Calls `callback` 300 times on this thread, with `between` after each call, and answers what the calls cost the
+/// thread.
+///
+/// 50 calls before those are not counted. A thread's first calls fault its stack and the code in, and a page fault can
+/// have to wait: the first callback of a process gave the CPU up in 4 of 1000 runs measured for PR #304's flake (49 to
+/// 76 µs, 13 to 16 page faults each).
+#[cfg(target_os = "linux")]
+fn cost_of(mut callback: impl FnMut(), mut between: impl FnMut()) -> Cost {
+    for _ in 0..50 {
+        callback();
+        between();
+    }
+    let mut cost = Cost {
+        most: Duration::ZERO,
+        over: 0,
+        waited: 0,
+    };
+    for _ in 0..300 {
+        let waits = thread_waits();
+        let used = thread_cpu();
+        callback();
+        let used = thread_cpu() - used;
+        cost.most = cost.most.max(used);
+        cost.over += usize::from(used > CPU_BUDGET);
+        cost.waited += usize::from(thread_waits() > waits);
+        between();
+    }
+    cost
+}
+
+/// Prints what 300 callbacks cost ([`cost_of`]; the test harness shows it for a failing test, or with `--show-output`),
+/// and fails when more than one of them gave the CPU up or more than one used more than [`CPU_BUDGET`].
+///
+/// One of each is let pass, for a run of 300 and no more if more are measured, because the kernel can put either on a
+/// thread whose code did nothing wrong:
+/// - a wait: neither callback makes a system call, but a page fault the kernel cannot serve at once makes the thread
+///   wait. After the first 50 calls, 1 playout callback in 1.5 million measured gave the CPU up and none of 240,000
+///   capture callbacks: with none allowed, about one run in 5,000 would fail;
+/// - CPU time: a kernel that does not account interrupts apart charges them to the thread they interrupt, and a virtual
+///   machine that is not told of the time its host took from a CPU charges that too. Not seen in the runs measured,
+///   which were not on a shared CI runner.
+///
+/// Neither hides a fault in the callback, which costs the same again and again: all 300 waited with a 1 ms sleep in it,
+/// 265 of 300 with the source map's lock taken in it, and at least 299 of 300 were over the budget with 6 ms of
+/// spinning in it.
+#[cfg(target_os = "linux")]
+fn within_budget(what: &str, cost: Cost) {
+    let Cost { most, over, waited } = cost;
+    println!(
+        "{what} callback: at most {most:?} of CPU time, {over} of 300 over {CPU_BUDGET:?}, {waited} of 300 gave the CPU up"
+    );
+    assert!(
+        waited <= 1,
+        "{waited} of 300 {what} callbacks slept or waited"
+    );
+    assert!(
+        over <= 1,
+        "{over} of 300 {what} callbacks used more than {CPU_BUDGET:?} of CPU time, the worst {most:?}"
+    );
+}
+
+/// The playout callback of a full call: every slot has a source, and a second thread pushes a frame of each as fast as
+/// it can, so the source map's lock is held most of the time. The callbacks don't sleep or wait, and stay within their
+/// CPU budget ([`within_budget`] says what one of them may do).
+///
+/// A lock shows here only when the callback has to wait for it. That it never takes the source map's lock at all is
+/// `the_playout_callback_never_waits_for_a_pusher`'s to prove (src/playout.rs).
+#[cfg(target_os = "linux")]
+#[test]
+fn the_playout_callback_never_blocks_and_stays_within_its_cpu_budget() {
+    let _cpu = CPU_HEAVY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let host = Fake::new();
+    let speaker = Speaker::open_with(Arc::new(host.clone()), Apm::default(), None, None).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let pusher = {
+        let (sink, stop) = (speaker.sink(), stop.clone());
+        std::thread::spawn(move || {
+            let sources: Vec<String> = (0..dilla_media::playout::SLOTS)
+                .map(|n| format!("voice{n}"))
+                .collect();
+            let frame = Noise(7).frame(500.0);
+            while !stop.load(Ordering::SeqCst) {
+                for source in &sources {
+                    sink.push(source, &frame);
+                }
+            }
+        })
+    };
+    // The stream's callback itself: none of the fake's locks is around a call but this one, which nothing else takes.
+    let callback = host
+        .0
+        .lock()
+        .unwrap()
+        .output
+        .as_ref()
+        .unwrap()
+        .source
+        .clone();
+    let mut callback = callback.lock().unwrap();
+    let mut out = [0i16; FRAME_SAMPLES];
+    let cost = cost_of(|| callback(&mut out), || {});
+    stop.store(true, Ordering::SeqCst);
+    pusher.join().unwrap();
+    within_budget("playout", cost);
+}
+
+/// The capture callback, a 10 ms frame at a time, one a millisecond, so the worker (it wakes every 5 ms) empties the
+/// ring and processes beside it: `a_stalled_consumer_never_blocks_the_capture_callback` is the one with a full ring. The
+/// callbacks don't sleep or wait, and stay within their CPU budget ([`within_budget`] says what one of them may do).
+#[cfg(target_os = "linux")]
+#[test]
+fn the_capture_callback_never_blocks_and_stays_within_its_cpu_budget() {
+    let host = Fake::new();
+    let mut mic = Mic::open_with(
+        config(&host, Apm::default(), embedded()),
+        None,
+        NoiseMode::Off,
+    )
+    .unwrap();
+    let mut frames = mic.take_frames().unwrap();
+    // The stream's callback itself, as in the playout test.
+    let callback = host.0.lock().unwrap().input.as_ref().unwrap().sink.clone();
+    let mut callback = callback.lock().unwrap();
+    let frame = Noise(5).frame(500.0);
+    let cost = cost_of(
+        || callback(&frame),
+        || {
+            std::thread::sleep(Duration::from_millis(1));
+            while frames.try_recv().is_ok() {}
+        },
+    );
+    within_budget("capture", cost);
 }
 
 #[test]

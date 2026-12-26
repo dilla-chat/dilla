@@ -1287,7 +1287,7 @@ fn import_entry(
         StoredBody::Allowed => store_shared(c, entry, &env, envelope, user, &print.t, imp.sharer),
         StoredBody::Refused => Ok(Fate::Dropped),
         StoredBody::Unknown => {
-            if seq_held(c, &entry.group_id, entry.seq)? {
+            if seq_held(c, &entry.group_id, entry.seq, env.kind)? {
                 return Ok(Fate::Held);
             }
             let encoded = encode_entry(&EntryFields {
@@ -1317,8 +1317,13 @@ fn import_entry(
     }
 }
 
-/// Whether `seq` of `group` is held: a row of any rank, or a removal (ruling R54).
-fn seq_held(c: &rusqlite::Connection, group: &[u8; 16], seq: u64) -> Result<bool, StorageError> {
+/// Whether `seq` of `group` is held for an entry of `kind`: a row of any rank, or a removal (ruling R54) that keeps it out.
+pub(super) fn seq_held(
+    c: &rusqlite::Connection,
+    group: &[u8; 16],
+    seq: u64,
+    kind: EnvelopeType,
+) -> Result<bool, StorageError> {
     let held = c
         .query_row(
             "SELECT 1 FROM app_messages WHERE group_id = ?1 AND seq = ?2",
@@ -1327,7 +1332,7 @@ fn seq_held(c: &rusqlite::Connection, group: &[u8; 16], seq: u64) -> Result<bool
         )
         .optional()?
         .is_some();
-    Ok(held || super::removals::is_tombstoned(c, group, seq)?)
+    Ok(held || super::removals::keeps_out(c, group, seq, kind)?)
 }
 
 /// Stores one verified entry as shared history under the rank rule: shared is the lowest rank, and
@@ -1341,7 +1346,7 @@ fn store_shared(
     tag: &[u8; 32],
     sharer: &[u8; 16],
 ) -> Result<Fate, StorageError> {
-    if seq_held(c, &entry.group_id, entry.seq)? {
+    if seq_held(c, &entry.group_id, entry.seq, env.kind)? {
         return Ok(Fate::Held);
     }
     insert_message(

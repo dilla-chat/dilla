@@ -32,7 +32,6 @@ use dilla_client::calls::CallPhase;
 use dilla_client::features::bot::memory::{Publications, TimeoutAttempt};
 use dilla_client::features::bot::{self, Ask, Attempt, Builtin, GateAction, Outcome, RemovalStep};
 use dilla_client::features::moderation::{self, Evidence, Moderation, Removal, RemovalOutcome};
-use dilla_client::features::roles::{perm, viewer_channel_bits};
 use dilla_client::features::server_admin::{Parent, hex_id};
 use dilla_client::state::bot::{Conversation, ResultStatus};
 use dilla_client::state::roles::SelfRole;
@@ -226,7 +225,15 @@ pub fn run(
             seq,
             reason,
             excerpt,
-        } => remove_other(&client, channel, (msg, seq), reason, excerpt, finish, cx),
+        } => remove_other(
+            &client,
+            conversation,
+            (msg, seq),
+            reason,
+            excerpt,
+            finish,
+            cx,
+        ),
         Builtin::Pin { msg, on } => {
             let done = client.messages().pin(channel, msg, on);
             let text = if on {
@@ -295,7 +302,8 @@ pub fn run(
             let job = client
                 .moderation()
                 .run(move |mo| async move { mo.timeout_for(community, user, request, None).await });
-            moderated(job, format!("{name}’s timeout was removed."), finish, cx);
+            let said = move |()| format!("{name}’s timeout was removed.");
+            moderated(job, said, finish, cx);
         }
         Builtin::Warn {
             community,
@@ -308,10 +316,11 @@ pub fn run(
                 return finish(failed(RANK_CHANGED));
             }
             // builtin.ts:267: the command's request id.
-            let job = client.moderation().run(move |mo| async move {
-                mo.warn(community, user, request, &reason).await.map(|_| ())
-            });
-            moderated(job, format!("{name} was warned."), finish, cx);
+            let job = client
+                .moderation()
+                .run(move |mo| async move { mo.warn(community, user, request, &reason).await });
+            let said = move |receipt| crate::screens::members::warned_text(&receipt, &name);
+            moderated(job, said, finish, cx);
         }
         Builtin::Unban {
             community,
@@ -370,7 +379,7 @@ pub fn run(
             } else {
                 format!("{} removed from {}.", role.name, member.name)
             };
-            moderated(job, ok, finish, cx);
+            moderated(job, move |()| ok, finish, cx);
         }
         Builtin::SelfRoleList { community } => {
             let job = client
@@ -526,7 +535,7 @@ fn timeout(
             .detach();
         return;
     }
-    let expires = moderation::now_s() + seconds;
+    let expires = client.moderation().ends_in(seconds);
     let begun = lock(&memory).timeouts.begin(
         request,
         TimeoutAttempt {
@@ -820,18 +829,18 @@ fn still_target(client: &Rc<Client>, community: CommunityId, user: UserId) -> bo
     .is_some_and(|t| t.user == user)
 }
 
-/// Waits for a moderation `job` and answers `ok`, or the refusal (builtin.ts `mutationError`: a definitive one fails, any
-/// other is uncertain). A client that stopped refuses the job (E_STOPPED): the row still ends.
-fn moderated(
-    job: impl std::future::Future<Output = Result<(), ApiError>> + Send + 'static,
-    ok: String,
+/// Waits for a moderation `job` and answers what `ok` makes of its result, or the refusal (builtin.ts `mutationError`: a
+/// definitive one fails, any other is uncertain). A client that stopped refuses the job (E_STOPPED): the row still ends.
+fn moderated<T: 'static>(
+    job: impl std::future::Future<Output = Result<T, ApiError>> + Send + 'static,
+    ok: impl FnOnce(T) -> String + Send + 'static,
     finish: impl FnOnce(Outcome) + Send + 'static,
     cx: &mut App,
 ) {
     cx.background_executor()
         .spawn(async move {
             finish(match job.await {
-                Ok(()) => Outcome::Success(ok),
+                Ok(done) => Outcome::Success(ok(done)),
                 Err(e) => bot::mutation_outcome(&e),
             });
         })
@@ -945,11 +954,11 @@ fn sent_answer(sent: Result<MessageId, ClientError>) -> Outcome {
     }
 }
 
-/// builtin.ts `removeOtherMessage` (:337-376): Manage Messages is checked again against the live state, then the one
-/// `remove_message`, then only the steps [`bot::removal_step`] names, on the client's runtime.
+/// builtin.ts `removeOtherMessage` (:337-376): Manage Messages and the rank above the author are checked again against the
+/// live state ([`bot::delete_other_refused`]), then the one `remove_message`, then only the steps [`bot::removal_step`] names, on the client's runtime.
 fn remove_other(
     client: &Rc<Client>,
-    channel: ChannelId,
+    conversation: Conversation,
     (msg, seq): (MessageId, u64),
     reason: String,
     excerpt: String,
@@ -957,11 +966,11 @@ fn remove_other(
     cx: &mut App,
 ) {
     let (reason, excerpt) = (Zeroizing::new(reason), Zeroizing::new(excerpt));
+    let channel = conversation.channel;
     let state = client.state().borrow().clone();
-    let manages = viewer_channel_bits(&state, channel)
-        .is_some_and(|b| b & u64::from(perm::MANAGE_MESSAGES) != 0);
-    if !manages || reason.trim().is_empty() {
-        return finish(failed(bot::DELETE_OTHER_REFUSED));
+    let item = bot::exact_message_in(&state, conversation, &msg.hex());
+    if let Some(why) = bot::delete_other_refused(&state, channel, item, &reason) {
+        return finish(failed(why));
     }
     let Some(community) = state.channel(channel).map(|c| c.community_id) else {
         return finish(failed(
@@ -979,6 +988,12 @@ fn remove_other(
         .detach();
 }
 
+/// The outcome of a removal that ended in `e`: one the core did not take sent nothing.
+fn not_removed(e: &ApiError) -> Outcome {
+    crate::screens::messages::actions::too_many_removals(&e.code)
+        .map_or_else(|| bot::removal_outcome(e), failed)
+}
+
 /// The removal's sequence: one `remove_message`, then each [`RemovalStep`] at most once.
 async fn removal(
     mo: &Moderation,
@@ -991,7 +1006,7 @@ async fn removal(
 ) -> Outcome {
     let mut o = match mo.remove_message(channel, msg, seq, reason, excerpt).await {
         Ok(o) => o,
-        Err(e) => return bot::removal_outcome(&e),
+        Err(e) => return not_removed(&e),
     };
     let (mut resolved, mut evidence_sent) = (false, false);
     loop {
@@ -1023,8 +1038,14 @@ async fn removal(
                 text,
                 uncertain,
             } => return removal_done(status, text, uncertain),
+            RemovalStep::Refused(why) => return removal_refused(why),
         }
     }
+}
+
+/// A removal the instance refused, in the words of the removal's dialog: nothing was removed.
+fn removal_refused(why: moderation::Refusal) -> Outcome {
+    failed(crate::strings::t(why.key()))
 }
 
 /// A removal's last step as the run's [`Outcome`]: the web's `result('uncertain', …)` lines are uncertain.
@@ -1042,6 +1063,16 @@ pub(super) mod tests {
     use dilla_client::state::{
         ChannelGroupState, Timeline, TimelineItem, TimelineItemState, UserId,
     };
+
+    /// A 33rd removal without an answer to any of the 32 before it is a failure, not an uncertain result.
+    #[test]
+    fn a_removal_the_core_did_not_take_failed() {
+        let full = ApiError::local(0, "E_CORE_LIMIT", "");
+        let said = crate::strings::t("mod.error.waiting").to_owned();
+        assert_eq!(not_removed(&full), Outcome::Failure(said));
+        let lost = ApiError::local(0, "E_NETWORK", "");
+        assert_eq!(not_removed(&lost), bot::removal_outcome(&lost));
+    }
 
     /// Review M5: Remove timeout's confirm names its verb, as Delete, Timeout and Remove do; its tone stays the accent.
     #[test]
@@ -1353,6 +1384,17 @@ pub(super) mod tests {
         assert_eq!(
             removal_done(ResultStatus::Failed, "x".into(), false),
             failed("x")
+        );
+        // The command refuses a rank with the words the instance's own refusal gets.
+        assert_eq!(
+            removal_refused(moderation::Refusal::NotAllowed),
+            failed(bot::DELETE_OTHER_OUTRANKED)
+        );
+        assert_eq!(
+            removal_refused(moderation::Refusal::Gone),
+            failed(
+                "This message is already gone, or you can no longer see the channel. Nothing was removed."
+            )
         );
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "dilla-desktop"
-version = "0.2.0-alpha.48"
+version = "0.2.0-alpha.49"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -167,12 +167,12 @@ embed-resource = "3.0.12"
 [dev-dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"] }
 dilla-desktop-ui = { path = "../dilla-desktop-ui", features = ["probe"] }
-# The slice test and the parity world (tests/support/world.rs) run a real dillad and headless clients, made the way
-# dilla-client's sync tests make them. All already in the lock.
+# The slice test and the other real-dillad tests (tests/support/world.rs) run a real dillad and headless clients, made
+# the way dilla-client's sync tests make them. All already in the lock.
 dilla-core = { path = "../../../core/dilla-core" }
 dilla-testkit = { path = "../../../testkit" }
 dilla-parity = { path = "../parity" }
-# The shared real-dillad helpers (dilla-client src/testing/host.rs): tests/support/world.rs and the parity world.
+# The shared real-dillad helpers (dilla-client src/testing/host.rs): tests/support/world.rs builds on them.
 dilla-client = { path = "../dilla-client", features = ["testing-host"] }
 # The test hooks of AppView (feature `test-hooks`), for this crate's own integration tests, and the soundboard's recording
 # speaker mix (feature `testing`, Task 9), so its tests run in every test build.

@@ -29,11 +29,13 @@ A trailing `/` means the whole directory, its existing stubs and any new file in
 | Task | Owns (may create or edit) |
 |---|---|
 | 2 client carry-overs | `C/client.rs`, `C/client/tests.rs`, `C/sync/mod.rs`, `C/sync/removals.rs`, `C/store.rs`, `C/gateway/mod.rs`, `C/account/` (stubs `mod.rs`, `keypackages.rs`, `backups.rs`); new `CT/{removals,keypackages,backups,lifecycle}.rs`. The removal tombstone may touch `C/state/messages.rs` (Wave 0: before Task 9 owns it) |
-| 3 E_ codes, calls | `C/seams.rs`, `C/http/`, `C/sync/requests.rs`, `C/calls/`, `CT/http.rs`, `CT/calls.rs`, `CT/support/dump-routes.mjs`; `dilla-media/src/transform.rs` (the `decode_media_epoch` zeroize only), `dilla-media/tests/glue.rs`, new `dilla-media/tests/e2e_call.rs`, `dilla-media/browser/`. The `HttpError::Status` change edits its matchers wherever they are in dilla-client: only those lines (it merges after Task 2) |
+| 3 E_ codes, calls | `C/seams.rs`, `C/http/`, `C/sync/requests.rs`, `C/calls/`, `CT/http.rs`, `CT/calls.rs`; `dilla-media/src/transform.rs` (the `decode_media_epoch` zeroize only), `dilla-media/tests/glue.rs`, new `dilla-media/tests/e2e_call.rs`. The `HttpError::Status` change edits its matchers wherever they are in dilla-client: only those lines (it merges after Task 2) |
 | 4 device audio | `dilla-media/` except the Task 3 lines above: new `src/{capture,playout,apm}.rs`, `src/{devices,noise,room,lib}.rs`, new `tests/audio.rs`, `dilla-media/Cargo.toml` |
 | 5 parity harness | `parity/` (new `src/{screen,fixture}.rs`, `src/{driver,lib}.rs`, new `shoot.mjs`, `tests/`, `Cargo.toml`, `references/shoot-channel-view.mjs` folded into `shoot.mjs`); the move of the channel-view fixture and reference into `PF/shell/` and `PR/shell/`; `D/automation.rs`; `DT/support/`, `DT/slice.rs` (paths only), `dilla-desktop/examples/parity_world.rs`; `C/testing.rs` (stub, feature `testing` declared) and its optional dependencies in `dilla-client/Cargo.toml`; `CT/sync.rs` (the helpers moved out) |
 | 6 shared components | `U/{dialog,confirm_dialog,action_menu,tooltip,toast,text_field,toggle,segmented,select,banner,link_banner,empty_state,pill,tag,check_list,choice_cards,icon_button,key_hint,trailing_slot,state_dot,audio_meter,qr_code}.rs` (stubs), `U/settings/` (stubs), `U/{button,row,badge,avatar}.rs`, `dilla-desktop-ui/src/lib.rs` (a new module such as `roving`); `D/{strings,format,edit_state}.rs` (stubs); new `scripts/gen-gpui-strings.mjs` and `.test.mjs`; new `dilla-desktop/examples/gallery.rs`; new `DT/components.rs`; `PF/components/`, `PR/components/` |
 | 7 CI | `.github/workflows/desktop-gpui.yml`, `scripts/ci-local*.mjs`, `scripts/check-ci-workflow*`, `deny.toml`, `core/testkit` (the guard's name), the stale comments in `CT/sync.rs` and `DT/slice.rs`. In Wave 1 the controller appends one matrix line per merged test file |
+
+Row 5's `shoot.mjs` and `examples/parity_world.rs` were removed on 2026-12-25 with the last of the web client's tools.
 
 ## Wave 1 (Tasks 8-27)
 
@@ -106,7 +108,7 @@ lists) follow the rules below: a package writes what it needs into its report, a
 ## Task 1's files: only the controller edits them in Wave 1, at merge
 
 - `C/lib.rs`, `C/features/mod.rs` (the `Area` enum), `C/state/mod.rs` (the `AppState` fields), `C/sync/route.rs` (the op
-  table) and `CT/support/dump-ops.mjs`.
+  table).
 - `D/lib.rs` (its module list), `D/screens/mod.rs`, `D/slots.rs`, `D/keys.rs` and `DT/scaffold.rs`.
 - `U/mod.rs` (`dilla-desktop-ui/src/components/mod.rs`).
 - This file.
@@ -124,7 +126,7 @@ lists) follow the rules below: a package writes what it needs into its report, a
 | `D/slots.rs`, `D/keys.rs` | A task fills its own hooks in `D/screens/<area>/` and its own `keys.rs`. The order of the guests in a slot is the controller's. |
 | Workflows, `scripts/ci-local*.mjs`, `deny.toml` | Task 7 only. Other tasks write what they need into their report. |
 | `D/app.rs`, `D/lib.rs` window functions, `D/main.rs` | Task 8 (Task 27 the `--instance` flag in `main.rs`). The boot splash (24), the sign-in and factor flow (26) and the instance windows (27) need hooks there: each of those tasks reports the exact change, and the controller applies it at merge. |
-| Parity fixture extension points (ruling R11): `D/fixture/<facet>.rs` (`apply`) and `dilla-desktop/examples/parity_world/seed/<facet>.rs` (`unseedable`, `seed`) | One module per facet, owned by its area: `messages` 9, `reactions` 10, `threads` 11, `attachments` 12, `dms` 13, `members` and `roles` 14, `calls` 17, `polls` 20. A task whose fixtures need a facet without a module creates `<facet>.rs` in both places and adds one line, in sorted position, to `D/fixture.rs` and `seed/mod.rs`; the controller resolves those list lines at merge. Nobody else edits `D/fixture.rs`, `seed/mod.rs` or `parity_world/main.rs`. |
+| Parity fixture extension points (ruling R11): `D/fixture/<facet>.rs` (`apply`) | One module per facet, owned by its area: `messages` 9, `reactions` 10, `threads` 11, `attachments` 12, `dms` 13, `members` and `roles` 14, `calls` 17, `polls` 20. A task whose fixtures need a facet without a module creates `<facet>.rs` and adds one line, in sorted position, to `D/fixture.rs`; the controller resolves those list lines at merge. Nobody else edits `D/fixture.rs`. |
 | `D/screens/composer.rs` | Task 9's. Its static paperclip and smile tools are placeholders until Tasks 12 and 10 fill `composer_buttons`; the controller removes each one when it merges the task that replaces it. |
 
 ## Slots and cross-area calls
@@ -171,8 +173,9 @@ Calls from one area into another, declared as stubs and implemented by the calle
 
 ## Gateway frames (`C/sync/route.rs`)
 
-The sync engine consumes ops 16 to 21 and 54. Every other op the TS client dispatches on goes to one area, and
-`route_table_covers_ts_ops` checks this against `clients/desktop/reference/web-client/client-core`:
+The sync engine consumes ops 13, 16 to 22 and 54. Every other op the instance sends to an app goes to one area, or
+is listed in the test with the reason it has none. `route_table_covers_the_servers_ops` checks this against the
+instance's opcode table (`opSpecs` in `internal/gateway/frame.go`):
 
 | Op | Area (task): feature |
 |---|---|

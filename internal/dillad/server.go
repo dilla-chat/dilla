@@ -728,7 +728,7 @@ func New(ctx context.Context, o Options) (*Server, error) {
 		},
 	}).WithRoles(roles).Register(mux, sessions) // rows 11, 17, 18 and the cursor
 	if o.SFU != nil {
-		if err := mountRTC(mux, o.SFU, callRoutes, o.Config.Server.TrustedProxyCIDRs, limiter); err != nil {
+		if err := mountRTC(mux, o.SFU, callRoutes, o.Config.Server.TrustedProxyCIDRs, limiter, o.Log); err != nil {
 			closeWasmOnError()
 			return nil, err
 		}
@@ -811,7 +811,7 @@ func New(ctx context.Context, o Options) (*Server, error) {
 	// h2c behind a proxy (facts-http-gateway §4.1), HTTP/1.1 plus h2 over TLS on
 	// the direct listener. /gateway stays HTTP/1.1 either way: a WebSocket
 	// upgrade is an HTTP/1.1 mechanism, and GODEBUG=http2xconnect stays unset.
-	s.httpSrv = server.NewHTTPServer(h, o.Config)
+	s.httpSrv = server.NewHTTPServer(h, o.Config, o.Log)
 	o.Health.Gate("db").Set(true, "")
 	o.Health.Gate("schema").Set(true, "")
 	// The wasi runtime is built (or was handed in) and the delivery service it validates in has
@@ -1049,7 +1049,7 @@ func (s *Server) ServeBot(ln net.Listener) error {
 	}
 	mux := BotSocketHandler(s.gw.BotHandler(), s.handler, s.o.Log)
 	// The public listener's limits and timeouts (server.NewHTTPServer), and the peer's pid in every request context.
-	srv := server.NewHTTPServer(mux, s.o.Config)
+	srv := server.NewHTTPServer(mux, s.o.Config, s.o.Log)
 	srv.ConnContext = gateway.BotConnContext
 	s.botMu.Lock()
 	s.botSrvs = append(s.botSrvs, srv)

@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -8,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -105,7 +107,9 @@ func fakeOIDCProvider(t *testing.T) *oidcIDP {
 			return
 		}
 		if r.Form.Get("code") != "code-good" {
-			http.Error(w, `{"error":"invalid_grant"}`, http.StatusBadRequest)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, `{"error":"invalid_grant"}`)
 			return
 		}
 		nonce, subject := idp.claims()
@@ -469,7 +473,11 @@ func TestAnOIDCCallbackWhoseStateDoesNotMatchTheCookieIsRefused(t *testing.T) {
 func TestAnOIDCLoginWithNoMappedAccountIsForbidden(t *testing.T) {
 	for _, autoCreate := range []bool{false, true} {
 		t.Run(fmt.Sprintf("auto_create=%v", autoCreate), func(t *testing.T) {
-			h, _, idp := newOIDCAPI(t, autoCreate)
+			_, d, idp := newOIDCAPI(t, autoCreate)
+			var logs bytes.Buffer
+			d.Log = slog.New(slog.NewJSONHandler(&logs, nil)) // no redactor: what the route passes on is what is checked
+			h := server.NewMux()
+			api.Register(h, d)
 			idp.setSubject("sub-nobody")
 			cookie, state, nonce := startOIDC(t, h).parts()
 			idp.setNonce(nonce)
@@ -482,6 +490,59 @@ func TestAnOIDCLoginWithNoMappedAccountIsForbidden(t *testing.T) {
 			}
 			if n := idp.exchanges(); n != 1 {
 				t.Fatalf("the callback made %d exchanges, want 1", n)
+			}
+			// auto_create logs that the login needs an account and why, and nothing of who it was.
+			if got := strings.Contains(logs.String(), `"err_code":"no_mapped_account"`); got != autoCreate {
+				t.Errorf("the refusal is logged = %v, want %v: %s", got, autoCreate, logs.String())
+			}
+			for _, leak := range []string{"sub-nobody", idp.URL, "jonas@example"} {
+				if strings.Contains(logs.String(), leak) {
+					t.Errorf("%q reached the log: %s", leak, logs.String())
+				}
+			}
+		})
+	}
+}
+
+// The callback's error parameter is whatever the browser sent: a code the specifications define is logged, anything else
+// is "other".
+func TestAnOIDCCallbackErrorIsLoggedByItsCode(t *testing.T) {
+	_, d, _ := newOIDCAPI(t, false)
+	var logs bytes.Buffer
+	d.Log = slog.New(slog.NewJSONHandler(&logs, nil))
+	h := server.NewMux()
+	api.Register(h, d)
+	for _, e := range []string{"access_denied", "somebody@example.test"} {
+		if res := getWithCookies(h, "/v1/auth/oidc/callback?error="+url.QueryEscape(e)); res.Code != http.StatusUnauthorized {
+			t.Fatalf("status = %d, want 401", res.Code)
+		}
+	}
+	if out := logs.String(); !strings.Contains(out, `"error":"access_denied"`) || !strings.Contains(out, `"error":"other"`) || strings.Contains(out, "somebody") {
+		t.Errorf("log: %s", out)
+	}
+}
+
+// A failed exchange is logged by its step, the token endpoint's status and the code it answered, never by the library's
+// text, which quotes the provider's answer and its address.
+func TestAFailedOIDCExchangeIsLoggedByItsStep(t *testing.T) {
+	for _, tc := range []struct{ name, code, nonce, want string }{
+		{"the provider refuses the code", "code-bad", "", `"step":"token","status":400,"error":"invalid_grant"`},
+		{"the id_token has another nonce", "code-good", "not-this-login", `"step":"nonce","status":0,"error":""`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, d, idp := newOIDCAPI(t, false)
+			var logs bytes.Buffer
+			d.Log = slog.New(slog.NewJSONHandler(&logs, nil)) // no redactor: what the route passes on is what is checked
+			h := server.NewMux()
+			api.Register(h, d)
+			start := startOIDC(t, h)
+			idp.setNonce(tc.nonce)
+			res := getWithCookies(h, "/v1/auth/oidc/callback?code="+tc.code+"&state="+url.QueryEscape(start.state), start.cookie)
+			if res.Code != http.StatusUnauthorized {
+				t.Fatalf("status = %d, want 401", res.Code)
+			}
+			if out := logs.String(); !strings.Contains(out, tc.want) || strings.Contains(out, idp.URL) || strings.Contains(out, "auth: ") {
+				t.Errorf("log = %s, want %s and nothing of the provider's text", out, tc.want)
 			}
 		})
 	}

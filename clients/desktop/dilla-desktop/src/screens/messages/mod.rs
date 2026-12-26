@@ -109,10 +109,11 @@ pub fn probe(_id: &'static str) -> gpui::AnyElement {
 /// channel's permission `bits` (`None`: not resolved yet).
 pub fn message_actions(
     item: &TimelineItem,
+    viewer: Option<dilla_client::state::UserId>,
     bits: Option<u64>,
     copyable: bool,
 ) -> Vec<MessageAction> {
-    actions::message_actions(item, bits, copyable)
+    actions::message_actions(item, viewer, bits, copyable)
 }
 
 /// A moderated removal's result that the dialog was closed on before it settled, with its retry (the composer's leading

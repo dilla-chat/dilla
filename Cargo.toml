@@ -3,7 +3,6 @@ resolver = "3"
 members = [
     "core/dilla-core",
     "core/dilla-bot-core",
-    "core/dilla-core-wasm",
     "core/dilla-core-wasi",
     "testkit",
     "clients/desktop/dilla-client",
@@ -32,12 +31,6 @@ unsafe_code = "warn"          # dilla-core forbids it outright; the wasi crate o
 lto = "thin"
 codegen-units = 1
 
-# C16 / web-1 ruling 23: the browser core. wasm-pack selects it with --profile wasm-release.
-[profile.wasm-release]
-inherits = "release"
-opt-level = "z"
-strip = true
-
 [patch.crates-io]
 # libsqlite3-sys 0.39.1 with a `bundled-sqlite3mc` feature: the native store is SQLite3 Multiple
 # Ciphers 2.6.1 on SQLite 3.54.0 (RUSTSEC-2026-0459 fixed) with its built-in crypto, so no OpenSSL
@@ -59,9 +52,10 @@ webrtc-sys = { path = "core/vendor/webrtc-sys" }
 # LiveKit's libwebrtc 0.4.1 with a track's C++ handle public (Task 11), so a receiver is bound by
 # its own track object, never by a track id the SFU chose. core/vendor/README.md, "libwebrtc 0.4.1".
 libwebrtc = { path = "core/vendor/libwebrtc" }
-# LiveKit's Rust SDK 0.11.0 whose fast-publish negotiation stops when its session closes: it waited up to 10 s for an
-# answer a closed room never gets, holding the closed PeerConnections and their frame transformers. core/vendor/README.md,
-# "livekit 0.11.0".
+# LiveKit's Rust SDK 0.11.0 with two changes. Its fast-publish negotiation stops when its session closes: it waited up to
+# 10 s for an answer a closed room never gets, holding the closed PeerConnections and their frame transformers. And a
+# first video publish hands its start bitrate to libwebrtc's API: the SDK wrote it into every video section of the offer,
+# which made libwebrtc rebuild the receive stream of every video being watched. core/vendor/README.md, "livekit 0.11.0".
 livekit = { path = "core/vendor/livekit" }
 # GPUI's text system 0.3.12 with Noto Color Emoji allowed as a font family (R20): upstream skips any face whose cmap lacks
 # 'm', which drops the colour emoji face, so emoji drew as monochrome symbols. core/vendor/README.md, "gpui-pre-wgpu 0.3.12".
@@ -78,3 +72,8 @@ gpui-pre-linux = { path = "core/vendor/gpui-pre-linux" }
 # "gpui-pre-windows 0.3.12".
 gpui-pre-apple = { path = "core/vendor/gpui-pre-apple" }
 gpui-pre-windows = { path = "core/vendor/gpui-pre-windows" }
+# cpal 0.18.2 with a PulseAudio record stream's `max_length` left to the server, as its unreleased master has it: capped at
+# one 10 ms fragment, pipewire-pulse threw away all but 10 ms of every graph cycle over 40 ms (a Pro Audio headset's 2048
+# samples), and the microphone was robotic and choppy. Drop when a cpal release after 0.18.2 leaves a record stream's
+# max_length open. core/vendor/README.md, "cpal 0.18.2".
+cpal = { path = "core/vendor/cpal" }

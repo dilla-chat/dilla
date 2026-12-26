@@ -473,7 +473,7 @@ permission checks still apply.
 | `POST /v1/bot-runtime/replies` | B (ready, own community) | `[device_id, request_id, seq, sealed, final]` (`10` § Sealed request, § Reply and § State hints) | `204`; gateway op 62 to that device only; `404` unless that device sent the request into the Bot's community in the last five minutes; `413 E_TOO_LARGE` past 16 replies or 256 KiB for the request; metered in the Bot device's `bot_reply` bucket (200/s, burst 400) |
 | `POST /v1/bot-runtime/state-hints` | B (ready, own community) | `[scope_kind, scope_id]` | `[revision]`; gateway op 63 to the scope's audience only; `404` for a scope outside the Bot's community or a channel that is not a Bot channel |
 | `PUT /v1/bot-runtime/health` | B (ready, own community), socket | `[probe_ok(0\|1), probe_at, queue_depth, oldest_wait_ms, music_start_p95_ms, failing_since\|null]` (`10` § Bot health) | `204`; `400` for another shape |
-| `POST /v1/groups/{group}/moderation/removals` | E (a Bot is refused 403) | `[proof_bstr, signature64]` | `[action_id, removal_revision]` |
+| `POST /v1/groups/{group}/moderation/removals` | E (a Bot is refused 403) | `[proof_bstr, signature64]` | `[action_id, removal_revision]`, also for a message that retention has pruned; `403 E_FORBIDDEN` without `manage_messages` in the channel or when the author does not rank below the caller; `404 E_NOT_FOUND` for a channel the caller cannot view, a message already deleted or removed, one the instance holds no record of and one whose author is no longer known; `400 E_REMOVAL_PROOF_EXPIRED` for a proof outside its acceptance window; `400 E_INVALID_REQUEST` when the caller's newest signed device list does not name the device, with its key, as valid at the acceptance time; `401 E_UNAUTHENTICATED` for a signature that does not verify, or whose public key or `R` has small order (`10` § Role delegation and human moderation API) |
 | `GET /v1/groups/{group}/moderation/removals?after=N&limit=L` | E or B | — | `[removal_rows, next_revision]` |
 | `GET /v1/communities/{id}/self-roles` | E (community member) | — | `[[role_id, role_name, position, selected(uint)]]` |
 | `PUT /v1/communities/{id}/self-roles/policy` | E (manage_roles) | `[request_id, role_ids]` | `[request_id, accepted_count]` |
@@ -484,7 +484,7 @@ permission checks still apply.
 | `GET /v1/communities/{community}/bot/members/{member}/episode` | B (ready, wire v3, current installed bot/member) | Empty | `[member_id, episode_id]` for the current membership episode; 404 when the member is absent |
 | `POST /v1/communities/{community}/bot/join-role-grants` | E (ready Bot session, wire v3, roles capability) | `[request_id, member_id, episode_id]` | `[request_id, installation_id, community_id, member_id, episode_id, role_id]` immutable grant receipt; 204 when the episode is current but no join role is configured; 404 for a stale episode; repeated identical requests return the same receipt |
 | `PUT /v1/communities/{id}/role-panels` | E (current manage_roles session; ready Roles-capable Bot) | `[request_id, channel_id, accepted_message_seq, [[emoji, role_id]...]]` | `[request_id, accepted_option_count]`; requires an accepted Bot send receipt for the channel and every role must remain approved and eligible; readable rows, when present, must match the receipt |
-| `POST /v1/communities/{id}/role-panels/{channel_id}/{message_seq}/reaction` | E (current human channel member; after an accepted encrypted event) | `[group_id, event_seq, emoji, enabled(uint 0 or 1)]` | `204`; actor is the session user, and only the exact approved mapping for this registered panel may change that actor's reaction grant source |
+| `POST /v1/communities/{id}/role-panels/{channel_id}/{message_seq}/reaction` | E (current human channel member; after an accepted encrypted event) | `[group_id, event_seq, emoji, enabled(uint 0 or 1)]` | `204`; actor is the session user, and only the exact approved mapping for this registered panel may change that actor's reaction grant source; an event that retention has pruned still counts, from its fingerprint row (`10` § Role delegation and human moderation API) |
 | `PUT /v1/communities/{id}/members/{user_id}/timeout` | E (moderate_members) | `[request_id, expires_unix]` | `[request_id, expires_unix]` |
 | `DELETE /v1/communities/{id}/members/{user_id}/timeout` | E (moderate_members) | `[request_id]` | `204` |
 | `GET /v1/communities/{id}/members/{user_id}/timeout` | E (member or moderate_members) | — | `[expires_unix|null]` |
@@ -505,6 +505,10 @@ was later withdrawn.
 The warning route writes an immutable warning action and audit metadata. It does
 not accept or store a plaintext reason. The request ID is idempotent for the same
 actor, device, community, and target; reusing it for another action conflicts.
+The server looks for that receipt before it checks the permission and the rank, so
+a member who retries after a lost answer gets the original receipt even if they may
+no longer warn, and a `403` means that the request recorded nothing. (Servers up to
+0.5.5 checked the permission first.)
 The human client stages the reason in its encrypted local outbox before posting
 the action, then sends operation 61 to the Bot as a sealed command (app operation
 161, `10`). The Bot attaches the case only when the authoritative receipt matches the
@@ -755,6 +759,12 @@ community answers `404` to everyone.
   moderation bit (manage messages, kick, ban, manage channels, manage roles, manage community,
   administrator) to a user who holds neither a confirmed TOTP secret nor a passkey for this
   instance's relying party.
+  It gates role grants only. A channel overwrite that allows a moderation bit is not checked, and
+  needs no such check: every person whose session reaches a moderation route holds a second factor.
+  A person who still owes one is refused `403 E_FACTOR_REQUIRED` on every route outside the short
+  list for adding a factor and signing in (the `F` and `P` routes), and nobody can remove their last
+  factor (§ Second factors). A managed Bot holds no factor, and its session reaches only the Bot's
+  own routes (`10`).
 - A member's `nick` is a **display name**, not a handle: free Unicode, NFC, at most 64 characters,
   under the text rule above (no control, bidi, zero-width or other invisible character). The handle rules do not apply to it. An empty `nick` means the
   member's own display name shows.
@@ -981,7 +991,7 @@ and are out of scope. Every route below is `E`; a caller who is not a member of 
 
 | Method and path | Request | Response | Permission |
 |---|---|---|---|
-| `PUT /v1/communities/{id}/voice-moderation/{user_id}` | `[muted(uint), deafened(uint)]`, each `0` or `1` | `204`; sets both flags (`[0, 0]` lifts both); `400 E_INVALID_REQUEST` for any other body; `404 E_NOT_FOUND` when the target is not a member; `403 E_FORBIDDEN` without the permission or the rank | `mute_members` community-wide, and the rank rule of § Bans |
+| `PUT /v1/communities/{id}/voice-moderation/{user_id}` | `[muted(uint), deafened(uint)]`, each `0` or `1` | `204`; sets both flags (`[0, 0]` lifts both); `400 E_INVALID_REQUEST` for any other body; `404 E_NOT_FOUND` when the target is not a member; `403 E_FORBIDDEN` without the permission or the rank, and while the member is in a voice channel the caller views that denies the caller the permission | `mute_members` community-wide, and the rank rule of § Bans; a channel's overwrites can only take it away (below) |
 | `GET /v1/communities/{id}/voice-moderation` | — | `200 [[user_id(bstr16), flags(uint)]]`: every member who is server muted or deafened, sorted by `user_id`; `flags` is `1` muted, `2` deafened, `3` both | community membership |
 | `POST /v1/channels/{id}/voice/{user_id}/move` | `[to_channel_id(bstr16)]` | `204` once the member's devices are cut from `{id}`'s call (below); `404 E_NOT_FOUND` for a channel the caller cannot see, a target who is not a member, or a member with no device in `{id}`'s live call; `400 E_INVALID_REQUEST` for any other body, and unless `{id}` and `to_channel_id` are two different voice channels of one community; `403 E_FORBIDDEN` without the permission or the rank, and when the member could not view or connect in the destination (the built-in AFK channel's grant counts); `409 E_CALL_FULL` when the destination's live call is full; `409 E_BOT_NOT_MOVABLE` when the target is the managed Bot | `move_members` in `{id}` and in the destination, each with its channel's overwrites, and the rank rule of § Bans |
 | `POST /v1/channels/{id}/voice/{user_id}/disconnect` | `[]` | `204` once the member's devices are cut from `{id}`'s call; `404 E_NOT_FOUND`, `400 E_INVALID_REQUEST` and `403 E_FORBIDDEN` as for a move, without the destination's | `move_members` in `{id}`, with its overwrites, and the rank rule of § Bans |
@@ -992,6 +1002,15 @@ and are out of scope. Every route below is `E`; a caller who is not a member of 
   The rank rule is the one bans and kicks follow: nobody acts on the owner, anyone but the owner
   acts only on a member whose highest role is strictly below their own, and nobody acts on themself.
   Both checks are repeated under the community lock in the transaction that writes the row.
+- **A channel's deny.** A channel's overwrites can only take the right away. A request that passed
+  the body, the permission and the rank is refused `403 E_FORBIDDEN` while the member has a device
+  in the live call of a voice channel (the devices whose identity, before any `#`, the call's SFU
+  room lists, as for a move) that the caller can view and whose permissions, resolved with that
+  channel's overwrites as § Permissions does, leave the caller no `mute_members`. A channel the
+  caller cannot view is never consulted and its room is never listed, so the answer does not depend
+  on whether the member is in one. The SFU is asked only about a channel that denies the caller; while
+  it cannot list that room, the answer is `503 E_UNAVAILABLE` with `retry_after_ms` and nothing
+  changes. This is read once, before the transaction.
 - **Persistence.** The flags belong to the member's place in the community, not to a call or a
   membership: they survive leaving and rejoining any voice channel, and leaving and rejoining the
   community, until a moderator lifts them. A deleted community takes them with it.
@@ -1031,7 +1050,8 @@ and are out of scope. Every route below is `E`; a caller who is not a member of 
   the sweep marks one (§ Voice), and a client whose `moved_to` is the snapshot's `channel_id` joins
   nothing and shows the user in AFK. The managed Bot can be disconnected and muted like any member,
   but its runtime does not follow a move, so a move of it is refused `409 E_BOT_NOT_MOVABLE` before
-  anything is cut. When no removal goes through the
+  anything is cut. While the SFU cannot list `{id}`'s room, the answer to a move or a disconnect is
+  `503 E_UNAVAILABLE` with `retry_after_ms`, and nothing is cut. When no removal goes through the
   answer is `500 E_INTERNAL` and nothing is recorded; when some but not all do, the action is
   recorded and the answer is still `500 E_INTERNAL`.
 - **Records.** Each flag that changes writes, in the same transaction, one audit row naming the
@@ -1926,7 +1946,7 @@ caller who may not view the channel gets `404 E_NOT_FOUND`, as for an unknown on
   `WrappedJoinRequest`'s `JoinRequest`, uncompressed or gzip. A `join_request` the SFU would refuse —
   not base64url, not protobuf, or larger than 1 MiB raw or once decompressed — is
   `400 E_INVALID_REQUEST`. A join the checks above admit must also name signalling protocol 17
-  (the web client and the Go SDK) or 18 (the desktop client's LiveKit Rust SDK) — the `protocol`
+  (the Go SDK) or 18 (the desktop client's LiveKit Rust SDK) — the `protocol`
   query parameter without `join_request`, the `JoinRequest`'s `client_info.protocol` with it —
   and, with `join_request`, a `client_info.sdk` the SFU's enum names; any other value,
   including none, is `400 E_INVALID_REQUEST`, because the SFU labels its metrics with both. The
@@ -2030,13 +2050,19 @@ caller who may not view the channel gets `404 E_NOT_FOUND`, as for an unknown on
   since its last authenticated request while it held one; other bytes, an `Allocate` refused after
   authentication, and requests that fail authentication (a revoked device, an expired credential)
   keep no connection open.
-- **Call stats.** A device in a call reports its connection about every 30 seconds: the selected
-  candidate's type (0 host, 1 srflx, 2 prflx, 3 relay), the relay's transport when it is a relay
-  (0 udp, 1 tcp, 2 tls; null for any other type), the round-trip time in milliseconds (at most
-  60 000), the fraction of packets lost in thousandths (at most 1000), and the frames it failed to
-  decrypt and the frames it encrypted since its previous report (each at most 1 048 576). Anything
-  else is `400 E_INVALID_REQUEST`. The leaf gate and `connect` apply as for a share
-  (`403 E_FORBIDDEN` without `connect`), and a barred device is `403 E_FORBIDDEN`. The instance
+- **Call stats.** A device in a call reports its connection about every 10 seconds, once the path
+  its media takes and its round-trip time are known: the selected candidate's type (0 host, 1 srflx,
+  2 prflx, 3 relay), the relay's transport when it is a relay (0 udp, 1 tcp, 2 tls; null for any
+  other type), the round-trip time in milliseconds (at most 60 000), the fraction of packets lost in
+  thousandths (at most 1000), and the others' frames it failed to decrypt and the frames it encrypted
+  since its previous report (each at most 1 048 576). A device sends no report when it leaves, so what
+  it counted after a call's last report is never reported: the desktop client offers a report every 2
+  seconds and sends one at most every 10, so the sums fall short by up to about 12 seconds of frames
+  for each call. That holds while its gateway is connected and the path and the round-trip time are
+  known: without one of them it sends no report, and what it counted meanwhile is reported only if a
+  later report of that call goes out. Anything else is `400 E_INVALID_REQUEST`. The
+  leaf gate and `connect` apply as for a share (`403 E_FORBIDDEN` without `connect`), and a barred
+  device is `403 E_FORBIDDEN`. The instance
   keeps the reports in memory only, for the admin's diagnostics (§ Admin) and counters that name no
   device, and accepts one per device per 5 seconds (`429 E_RATE_LIMITED` with `retry_after_ms`); a
   report sent sooner is refused before anything else is checked.
@@ -2154,7 +2180,7 @@ caller who may not view the channel gets `404 E_NOT_FOUND`, as for an unknown on
 ### Reports
 
 A report reveals one message to the instance's admins so they can verify what was sent (`04` §
-Franking). Every route below is `E`: filing is open to any enrolled session; the queue and its
+Franking). Every route below is `E`: who may file what is below (**Who may file**); the queue and its
 status are instance-admin only (§ Flags), `403 E_FORBIDDEN` for anyone else.
 
 | Method and path | Request | Response |
@@ -2167,16 +2193,27 @@ status are instance-admin only (§ Flags), `403 E_FORBIDDEN` for anyone else.
   group; any other is read as a server-readable channel's `channel_id`, whose messages carry the
   same franking tuple with the channel id in the `group_id` slot and epoch `0` (§ Readable
   channels). A message the instance never stored is `404 E_NOT_FOUND`; a deleted one is still
-  reportable, because the tuple outlives the content. A malformed body, or a `k_f` that is not 32
+  reportable, because the tuple outlives the content. So is a ciphertext message that retention has
+  pruned: the tuple is read from its fingerprint row (`02` § Retention). A pruned message with no
+  fingerprint row is `404 E_NOT_FOUND`. A malformed body, or a `k_f` that is not 32
   bytes, is `400 E_INVALID_REQUEST`. The body cap is `max_ciphertext_bytes`, as on the envelope routes, so a
   maximal legal envelope can be reported.
+- **Who may file.** A caller who can view the reported message's channel, or one of whose devices
+  holds a leaf in the reported group, files any report. Anyone else files only a report whose
+  `verification_result` is `verified`: it takes the message's own `envelope` and `k_f`, so it proves
+  that they received the message, and someone who was kicked can still report it, while the instance
+  holds the franking key the message records. Every other report
+  of theirs is `404 E_NOT_FOUND` with the body an unknown message gets, whether or not the message
+  exists, and nothing is stored, so the answer tells an outsider nothing about a channel's messages.
+  The instance computes `C` from the submitted bytes before it looks the message up, for every
+  caller, so that the time of the answer does not depend on the message by more than a row read or two.
 - **Verification.** The instance recomputes `04`'s `C` from the submitted `envelope` and `k_f` and
   compares it with the `C` it stored at upload, then recomputes `T` from its own stored `(group_id,
   epoch, seq, uploader_device, recv_ts)` and that `C` under the franking key the message records
   (`03` § Instance keys: retired franking keys are kept for this), and compares it with the stored
   tag. On a server-readable message edited since, the stored tuple is the edit's: the editing
-  device and the edit's time. A report that does not verify is still filed: it is evidence about
-  the reporter. `verification_result` is exactly one of `verified` (both equations hold),
+  device and the edit's time. A report that does not verify is still filed when the reporter is
+  inside the channel (above): it is evidence about the reporter. `verification_result` is exactly one of `verified` (both equations hold),
   `envelope_malformed` (not a `04` envelope, so no `C`), `no_commitment_stored` (the instance holds
   no `C` for the message), `commitment_mismatch` (the envelope or `k_f` is not what was sent),
   `franking_key_unavailable` (the key the message names is no longer held), `franking_key_unknown`
@@ -2284,7 +2321,7 @@ are stored in a signed 64-bit integer on Postgres. A stored bit outside this tab
 | 8 | `speak` | channel |
 | 9 | `video` | channel |
 | 10 | `screen_share` | channel |
-| 11 | `create_invite` | channel |
+| 11 | `create_invite` | channel (the invite routes read it community-wide, and a channel's overwrites change nothing: § Invites) |
 | 12 | `kick_members` | community |
 | 13 | `ban_members` | community |
 | 14 | `manage_channels` | channel |
@@ -2294,7 +2331,7 @@ are stored in a signed 64-bit integer on Postgres. A stored bit outside this tab
 | 18 | `mention_everyone` | channel |
 | 19 | `bypass_slowmode` | channel |
 | 20 | `administrator` | community |
-| 21 | `mute_members` | channel (server mute and deafen read it community-wide: § Voice moderation) |
+| 21 | `mute_members` | channel (server mute and deafen read it community-wide, and a channel's overwrites can only take it away: § Voice moderation) |
 | 22 | `move_members` | channel |
 | 23 | `manage_nicknames` | community |
 | 24 | `moderate_members` | community |

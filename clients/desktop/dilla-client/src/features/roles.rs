@@ -11,10 +11,12 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use crate::client::{Client, Inner};
+use crate::features::server_admin::is_private;
 use crate::gateway::frames::Value;
 use crate::http::routes as r;
 use crate::seams::Route;
 use crate::state::roles::{CommunityAccess, OverwriteSummary, RoleId, RoleSummary, SelfRole};
+use crate::state::server_admin::Overwrite;
 use crate::state::{ChannelId, CommunityId, UserId, hex};
 use crate::sync::api::ApiError;
 use crate::sync::value::{DecodeError, Rows, at_least, bin16, text, u53, uint};
@@ -442,13 +444,6 @@ pub mod perm {
         } else {
             bits
         }
-    }
-
-    /// A channel is private when @everyone's overwrite denies viewing it.
-    pub fn is_private(overwrites: &[PermOverwrite], everyone_id: RoleId) -> bool {
-        overwrites
-            .iter()
-            .any(|o| o.kind == 0 && o.target_id == everyone_id && o.deny & VIEW_CHANNEL != 0)
     }
 }
 
@@ -1552,18 +1547,19 @@ pub(crate) fn private_ids(
     everyone: RoleId,
     overwrites: &[(ChannelId, OverwriteSummary)],
 ) -> std::collections::HashSet<ChannelId> {
-    // Each channel's overwrites go through the one predicate (`perm::is_private`).
-    let mut by: HashMap<ChannelId, Vec<perm::PermOverwrite>> = HashMap::new();
+    // Each channel's overwrites go through the one predicate (`server_admin::is_private`).
+    let mut by: HashMap<ChannelId, Vec<Overwrite>> = HashMap::new();
     for (channel, o) in overwrites {
-        by.entry(*channel).or_default().push(perm::PermOverwrite {
+        by.entry(*channel).or_default().push(Overwrite {
+            channel: *channel,
             kind: o.kind,
-            target_id: o.target_id,
+            target: o.target_id,
             allow: o.allow,
             deny: o.deny,
         });
     }
     by.into_iter()
-        .filter(|(_, rows)| perm::is_private(rows, everyone))
+        .filter(|(channel, rows)| is_private(rows, *channel, everyone))
         .map(|(channel, _)| channel)
         .collect()
 }
@@ -1595,24 +1591,56 @@ pub(crate) fn mark_private(s: &mut crate::state::AppState, community: CommunityI
     }
 }
 
-/// The privacy of `community`'s channels as the structure read found it: `None` when either read was refused or failed,
-/// which keeps what the list showed before. A plain member may read both (internal/api/roles.go: "Any member may read it").
+/// Why [`read_private`] could not tell a community's private channels: the HTTP status (0: no answer) and the error's
+/// code, nothing of the body.
+#[derive(Debug)]
+pub(crate) struct PrivacyUnread {
+    pub status: u16,
+    pub code: String,
+}
+
+impl PrivacyUnread {
+    /// Whether a later read may be answered: the instance was not reached, was too busy (429) or failed (5xx). A refusal
+    /// (any other 4xx) or an answer that cannot be used stays what it is until something changes.
+    pub(crate) fn may_pass(&self) -> bool {
+        matches!(self.status, 0 | 429 | 500..)
+    }
+
+    /// The instance answered, with rows that cannot be used.
+    fn unusable() -> Self {
+        Self {
+            status: 200,
+            code: "E_DECODE".into(),
+        }
+    }
+}
+
+impl From<ApiError> for PrivacyUnread {
+    fn from(e: ApiError) -> Self {
+        Self {
+            status: e.status,
+            code: e.code,
+        }
+    }
+}
+
+/// The privacy of `community`'s channels as the structure read found it; an error (either read was refused or failed)
+/// keeps what the list showed before. A plain member may read both (internal/api/roles.go: "Any member may read it").
 pub(crate) async fn read_private(
     api: &crate::sync::api::Api,
     community: &[u8; 16],
-) -> Option<std::collections::HashSet<ChannelId>> {
+) -> Result<std::collections::HashSet<ChannelId>, PrivacyUnread> {
     let c = hex(community);
     let roles = api
         .socket_call::<r::ListRoles>(&[&c], None, None, true)
-        .await
-        .ok()?;
+        .await?;
     let overwrites = api
         .socket_call::<r::ListOverwrites>(&[&c], None, None, true)
-        .await
-        .ok()?;
-    let roles = decode_roles(&roles.body).ok()?;
-    let overwrites = decode_overwrites(&overwrites.body).ok()?;
-    Some(private_ids(everyone_of(&roles)?, &overwrites))
+        .await?;
+    let roles = decode_roles(&roles.body).map_err(|_| PrivacyUnread::unusable())?;
+    let overwrites = decode_overwrites(&overwrites.body).map_err(|_| PrivacyUnread::unusable())?;
+    let everyone = everyone_of(&roles).ok_or_else(PrivacyUnread::unusable)?;
+    Ok(private_ids(everyone, &overwrites))
 }
 
 /// The members of `community` sorted by user id: the shape [`authority::authority_for`] takes.
@@ -1986,5 +2014,25 @@ mod tests {
         s.roles.overwrites.remove(&community);
         super::mark_private(&mut s, community);
         assert!(s.channels[0].private, "unread overwrites change nothing");
+    }
+
+    /// Which failed privacy reads the structure's retry reads again.
+    #[test]
+    fn only_a_privacy_failure_that_may_pass_is_owed_again() {
+        use super::PrivacyUnread;
+        let failed = |status| PrivacyUnread {
+            status,
+            code: "E_HTTP".into(),
+        };
+        for status in [0, 429, 500, 502, 503, 504] {
+            assert!(failed(status).may_pass(), "{status}");
+        }
+        for status in [400, 401, 403, 404, 410] {
+            assert!(!failed(status).may_pass(), "{status}");
+        }
+        assert!(
+            !PrivacyUnread::unusable().may_pass(),
+            "rows that cannot be used would come again"
+        );
     }
 }

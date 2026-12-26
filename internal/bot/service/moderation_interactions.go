@@ -150,6 +150,10 @@ func decodeEvidenceInteractionCursor(value any, community, installation id.ID) (
 	return append([]byte(nil), after...), true
 }
 
+// saveManualEvidence stores the reason and excerpt of a removal or warning. Any current member's request reaches it: the
+// instance's receipt is the only authorization. It must name this community and exactly this user and device as the actor;
+// without one nothing is stored, and the answer is the same whether or not a receipt names another actor.
+//
 //nolint:nilerr // Invalid client input intentionally maps to an unavailable protocol result.
 func (h ModerationInteractions) saveManualEvidence(ctx context.Context, actor InteractionActor, request protocol.Request) (InteractionResult, error) {
 	if ctx == nil || h.CommunityID.IsZero() || request.CommunityID != h.CommunityID || actor.User.IsZero() || actor.Device.IsZero() ||

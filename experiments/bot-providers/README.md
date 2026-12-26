@@ -90,42 +90,14 @@ Use the file only after the command exits successfully. The probe buffers the
 bounded result before writing it; failed extraction can leave an empty redirected
 file.
 
-## Browser audio verification
+## Encrypted audio verification
 
-`e2e/media/provider-opus.spec.ts` uses the existing Go media peer, MLS test driver,
-LiveKit SFU and browser encryption worker. It requires authenticated frames for
-the expected publisher, microphone track and epoch, decoded samples and nonzero
-rendered audio. Its source is an explicit Ogg file, not a live provider pipe.
+The browser verification (a Playwright spec that fed an explicit Ogg Opus file through the Go media peer into
+Chromium and Firefox) was removed on 2026-12-24 with the browser media engine. The Rust live test
+`the_go_peer_and_a_rust_client_decrypt_each_other` (`clients/desktop/dilla-media/tests/live.rs`) now covers the
+encrypted path: the Go media peer's Ogg Opus (`internal/media/testdata/tone.ogg`) is encrypted by the Go peer and
+authenticated and decrypted at a Rust client through the in-process LiveKit SFU. It runs in the `media` shard of
+`desktop-gpui.yml` and locally with `cargo test -p dilla-media --test live -- --ignored`.
 
-Build the existing media prerequisites from the repository root:
-
-```sh
-cargo build -p dilla-testkit --release --locked
-npm run build:wasm -w @dilla/media
-go build -o target/dilla-mediabot ./cmd/dilla-mediabot
-```
-
-The generated WASI fixture must also exist at
-`internal/mlswasi/testdata/dilla_core_wasi.wasm`, as described in the baseline
-record. Install the repository's Playwright Chromium and Firefox builds. Firefox
-needs a working audio backend; the existing CI setup is
-`scripts/ci-audio-server.sh`. A private null sink suffices for this check.
-
-Set `DILLA_PROVIDER_OPUS_FILE` to the absolute path of the captured file and
-`DILLA_PROVIDER_NAME` to `youtube`, then run:
-
-```sh
-npx playwright test --config e2e/playwright.media.config.ts --project=chromium-media --project=firefox-media provider-opus.spec.ts
-```
-
-Use `DILLA_PROVIDER_NAME=synthetic` for harness checks. Synthetic results are
-labeled `harness-smoke-only`; missing inputs skip rather than qualify a provider.
-The provider label is operator-supplied provenance, not independent proof of the
-file's origin. Preserve the actual capture result with the file hash. The browser
-test suppresses traces containing call credentials and passes the room token via
-a private file and the SFrame key via stdin.
-
-The qualification record distinguishes synthetic browser checks from real source
-playback and records the encryption-removal negative control. This file-based
-check does not qualify live queues, provider control, rekeying, restart or the
-shipping bot UI.
+The captured-provider-file variant (`DILLA_PROVIDER_OPUS_FILE`) was not ported. This check does not qualify live
+queues, provider control, rekeying, restart or the shipping bot UI.

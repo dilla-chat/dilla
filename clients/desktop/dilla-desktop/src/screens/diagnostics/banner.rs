@@ -1,7 +1,8 @@
 //! The banners over the shell (`slots::banners`): the offline link line, and the version refusals that keep the work.
 //!
-//! packages/web Shell.tsx and desktop.ts: while the instance refuses this client, the link line is not drawn (the refusal
-//! says why the link is down) and a warn banner takes its place:
+//! The former web client (tag desktop-v0.1.0-beta.5, packages/web `Shell.tsx` and `packages/web/src/desktop.ts`): while the
+//! instance refuses this client, the link line is not drawn (the refusal says why the link is down) and a warn banner takes
+//! its place:
 //!
 //! - `VersionRefused { upgrade: true }` (the instance speaks only newer wires, or said E_UPGRADE_REQUIRED): "Update dilla to
 //!   continue" with the Update button. The app never reloads or reconnects by itself: an open composer, a half-written edit
@@ -21,7 +22,7 @@ use crate::slots::SlotCx;
 use crate::strings::{t, tf};
 use crate::tracked_box;
 
-/// What the update banner says (desktop.ts `UpgradeRequiredSurface.message`).
+/// What the update banner says (`packages/web/src/desktop.ts` at tag desktop-v0.1.0-beta.5, `UpgradeRequiredSurface.message`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum UpdateMessage {
     /// "Update dilla to continue".
@@ -46,8 +47,8 @@ impl UpdateMessage {
     }
 }
 
-/// What one update attempt came to (desktop.ts: the shell updater's `idle`, `available`, `error` phases; `ready` restarts
-/// the app and has no outcome to show).
+/// What one update attempt came to (`packages/web/src/desktop.ts` at tag desktop-v0.1.0-beta.5: the shell updater's `idle`,
+/// `available`, `error` phases; `ready` restarts the app and has no outcome to show).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UpdateOutcome {
     Unavailable,
@@ -72,7 +73,8 @@ pub fn check_for_update() -> UpdateOutcome {
     UpdateOutcome::Unavailable
 }
 
-/// The message the update banner shows now; the press changes it, as desktop.ts's `onChange` does.
+/// The message the update banner shows now; the press changes it, as `onChange` does in
+/// `packages/web/src/desktop.ts` at tag desktop-v0.1.0-beta.5.
 /// App-wide by design (final review sweep): an update is the app's, the same in every window and for every account.
 #[derive(Default)]
 struct UpdateSurface(UpdateMessage);

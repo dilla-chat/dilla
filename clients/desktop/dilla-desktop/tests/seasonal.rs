@@ -929,7 +929,7 @@ fn the_turn_off_button_is_reached_by_tab(cx: &mut TestAppContext) {
 /// The toast adds nothing the lint finds, its button sits inside the status, and its sentence is read once.
 #[gpui::test]
 fn the_toast_a11y_is_lint_clean(cx: &mut TestAppContext) {
-    let dir = root("a11y");
+    let dir = root("toast-a11y");
     let (_view, vcx) = app(cx, &dir, Some(date(2027, 12, 24)), true, false);
     let lint_of = |vcx: &mut VisualTestContext| -> Vec<String> {
         tree_now(vcx)

@@ -9,7 +9,7 @@ Windows](#install-on-macos-and-windows)). From the first signed alpha on it chec
 **The Electron desktop app is discontinued.** Its last release is `desktop-v0.1.0-beta.5`. A copy you already
 installed keeps working against a compatible server, but it gets no further updates and no fixes.
 
-The desktop app needs a server at v0.1.0-signal1.5 or later. Passkey and identity-provider sign-in go through the
+The desktop app needs a server at v0.5.0 or later. Passkey and identity-provider sign-in go through the
 server's `/desktop-auth` routes; an older instance cannot take them, and the app says the instance needs an update.
 
 ## The native client (GPUI)
@@ -59,7 +59,9 @@ These are frames of the client itself (Linux, 1280 by 800 at twice the scale), s
 - A link in a message opens in your browser when you click it. It shows exactly the address it opens, so a lookalike
   host is shown as `xn--...`. Right-click a link (or press the menu key or Shift+F10 on it) for **Open link** and
   **Copy link**. From a message, Tab reaches its links and Enter opens one. A code block's **Copy** copies the code and
-  says **Copied** for a moment.
+  says **Copied** for a moment. A code block that names its language after the opening backticks (` ```rust `) is
+  coloured for YAML, JSON, JavaScript and TypeScript, shell, Rust, Go, Python, C, C++, Java, Kotlin, C#, Swift, Ruby, PHP,
+  Lua, SQL, TOML, INI, HTML and XML, CSS, diff, Dockerfile and PowerShell.
 - **Selecting and copying message text.** Drag over a message to select its text, double-click for a word,
   triple-click for a line, and Shift+click to extend the selection. A drag can run across several messages. Press
   Control+C (⌘+C, or Edit → Copy on macOS) to copy it. Selecting alone copies nothing, and there is no middle-click
@@ -103,7 +105,7 @@ These are frames of the client itself (Linux, 1280 by 800 at twice the scale), s
 **Settings and moderation**
 
 - A ban shows its details: who, when, why and for how long.
-- Server settings → Welcome messages sets the channel and text the Bot welcomes new members with.
+- Server settings → New members sets the channel and text the Bot welcomes new members with.
 - Check boxes keep the Electron app's size, and the bio field in your profile can be dragged taller by its corner grip.
 - Compact message density applies to the whole app.
 - GIFs animate in the picker, in messages and in the preview, and stay still under reduced motion. A GIF in a message
@@ -230,9 +232,10 @@ own profile's app. The database keys stay in the operating system's keychain, na
 so the two profiles never share a key. A relative path is refused (the app says it cannot store anything); unset or
 empty, the usual data folder is used.
 
-The client keeps its data apart from any installed Electron app. Like it, it is a **new device** on your
-account: sign in, complete your second factor, then enrol it with your saved 52-character recovery key. Messages sent
-before it joined are not shown on it. Keep another signed-in device and the recovery key at hand.
+The client keeps its data apart from any installed Electron app. Like it, it is a **new device** on your account: sign
+in, complete your second factor, then enrol it with your saved 52-character recovery key. Messages sent before it
+joined come back from your [history backup](getting-started.md#history-backup-and-a-new-device), if another device of
+yours has Sync on. Keep another signed-in device and the recovery key at hand.
 
 ### How it works
 
@@ -281,12 +284,13 @@ terminal window and prints its log only to the file):
 | Windows (Microsoft Store copy) | `%LOCALAPPDATA%\Packages\JonasThim.Dilla_xzwwtnqghrg0p\LocalState\logs\dilla-desktop.log` |
 
 At about 5 MiB the file moves to `dilla-desktop.log.1` (the one before that is deleted). By default it holds warnings
-and errors, and Dilla's own progress notes. For more, start the app with `RUST_LOG` set, for example
-`RUST_LOG=debug` or `RUST_LOG=warn,dilla=debug,livekit=info` (a level, or `name=level` pairs separated by commas; a
-name matches every module whose name starts with it). On macOS, quit Dilla and run
-`open --env RUST_LOG=debug /Applications/Dilla.app`. The log never contains message text, keys, tokens,
-passwords or recovery codes, nor file paths, web and network addresses or long ids, so you can attach it to a bug
-report. A crash logs only where it happened, not its message, and audio errors log only their kind.
+and errors, and Dilla's own progress notes. One error of the call library, about two versions of the Opus codec, is
+always left out, with `RUST_LOG` set too: it comes once your microphone is on in a call, and nothing is wrong. For
+more, start the app with `RUST_LOG` set, for example `RUST_LOG=debug` or `RUST_LOG=warn,dilla=debug,livekit=info` (a
+level, or `name=level` pairs separated by commas; a name matches every module whose name starts with it). On macOS,
+quit Dilla and run `open --env RUST_LOG=debug /Applications/Dilla.app`. The log never contains message text, keys,
+tokens, passwords or recovery codes, nor file paths, web and network addresses or long ids, so you can attach it to a
+bug report. A crash logs only where it happened, not its message, and audio errors log only their kind.
 
 ### Keyboard shortcuts
 
@@ -296,6 +300,7 @@ Control+/ stay Control there).
 | Windows and Linux | macOS | What it does |
 |---|---|---|
 | Control+K, Control+/ | ⌘+K, Control+/ | Opens search (Escape closes it; the arrows choose, Enter opens) |
+| Control+F | ⌘+F | Opens search on the open channel only (in a direct message or a voice channel it opens empty) |
 | Control+, | ⌘+, | Opens your settings |
 | Alt+Arrow Up, Alt+Arrow Down | ⌥+Arrow Up, ⌥+Arrow Down | Opens the previous or next channel |
 | Alt+Arrow Left, Alt+Arrow Right | ⌥+Arrow Left, ⌥+Arrow Right | Goes back or forward through the places you have been |
@@ -317,7 +322,7 @@ Control+/ stay Control there).
 | Enter, Escape on an incoming ring | the same | Answers, declines |
 | Arrow Up, Arrow Down, Tab, Enter, Escape in the `/` list | the same | Chooses, completes, runs, closes |
 
-Settings → Keyboard lists seven of these, and lets you rebind mute and deafen (**Change**, **Reset**; a chord Dilla already uses, or a key that types text without Control, Alt or ⌘ (on macOS without Control or ⌘), is refused with the reason). Mute and deafen keys are kept per device, the push-to-talk key per instance and is set in **Settings → Voice & audio**, which Keyboard links to. [More in Voice & audio](voice.md#rebinding-the-keys). A direct message's header has no call button: right-click the direct message in the list for its menu, which starts (or joins) its call and opens its pinned
+Settings → Keyboard lists ten of these, and lets you rebind mute and deafen (**Change**, **Reset**; a chord Dilla already uses, or a key that types text without Control, Alt or ⌘ (on macOS without Control or ⌘), is refused with the reason). Mute and deafen keys are kept per device, the push-to-talk key per instance and is set in **Settings → Voice & audio**, which Keyboard links to. [More in Voice & audio](voice.md#rebinding-the-keys). A direct message's header has no call button: right-click the direct message in the list for its menu, which starts (or joins) its call and opens its pinned
 messages.
 
 ### Platform notes
@@ -355,8 +360,8 @@ what the client still does not do.
   lost. A deb, rpm, AUR or tar.gz install only says that a new version is available: update it with your package
   manager or from the release page. An alpha before the first signed one does not check: download the next alpha by
   hand. From alpha.28 on, Dilla gets its updates from the new feed. Older versions update to alpha.28 first. Linux has an AppImage, a tar.gz, a deb, an rpm and an AUR recipe (a release file, not on the AUR).
-- **Screen capture and camera:** sharing a screen or a window works. Share opens the share panel above the Share button
-  (quality and frame rate); Go live opens Dilla's picker with a thumbnail of every screen and window. On KDE Plasma
+- **Screen capture and camera:** sharing a screen or a window works. Share opens one dialog, **Share your screen**, with
+  a thumbnail of every window and screen, the sound others hear, and the quality. On KDE Plasma
   (Wayland) the picker is Dilla's own too: Plasma 6.8 or newer needs nothing, and Plasma 6.0 to 6.7 needs the deb, rpm
   or AUR package installed (Plasma trusts the installed app; the AppImage and the tar.gz get the system's dialog there).
   Elsewhere on Wayland (GNOME, and a Flatpak or Snap build) the system's own dialog chooses what to share, every time; before it opens, Dilla asks which application's sound to share, with "No sound" first. On macOS the first share asks for Screen Recording
@@ -365,36 +370,40 @@ what the client still does not do.
   of one application on Linux, on Windows 10 version 2004 (build 19041) or newer, and on macOS 14.2 or newer. On an
   older Windows or macOS the share has no application sound and the picker shows no Sound row. You set the sound in the share dialog,
   before the share starts. Pick a window and Dilla brings that window's application's sound automatically ("{app}'s
-  sound"); you can switch it off with "No sound". Pick a screen and it brings every application's sound except Dilla's
-  own (**All apps**, on Linux, where application audio exists), or just one application playing now, or none. Your
-  choice, and the quality, are remembered for the next share. Dilla's own sound is never shared. If a share has no sound, the share panel says so while you share. macOS may ask for
+  sound"); you can switch it off with "No sound". Pick a screen and no sound is shared unless you choose **All
+  apps** (every application's sound except Dilla's own, on Linux only) or one application playing now. The quality is
+  remembered for the next share; the sound is not. Dilla's own sound is never shared. If a share has no sound, your
+  share tile says "Sharing without sound". macOS may ask for
   permission to record system audio the first time. The camera works on Linux, Windows and macOS (the built-in camera,
   an external one, and Continuity Camera on macOS 14 or newer). Your own tiles show what you send: your share, and your
   camera mirrored as a mirror shows you (the others see it the right way round).
-- **Screen readers:** the app exposes itself to Orca, VoiceOver and NVDA through AccessKit: every control is named, the shell has
-  its landmarks (servers, channels, the message log, the call controls), messages are read with their author and time,
-  and new messages, rings, joining or leaving a call and the microphone and sound switches are announced. Tab reaches
-  the newest message; Up, Down, Home and End step through the messages, Tab reaches the focused message's actions and
-  Escape goes back to the composer. A message's focus ring shows when the keyboard reaches it, and its menu has **copy text**. A
-  thread's messages are one Tab stop: Up, Down, Home and End move between them, a `#channel` link in the focused message is one more stop, and Shift+F10 opens a message's menu. The recovery key and an authenticator's setup key are read out only on request: Tab to "Read aloud" beside them
-  (shown while it has the focus) and press it; the key is read once, in groups of four.
+- **Screen readers:** the app exposes itself to Orca, VoiceOver and NVDA (through AccessKit): every control is named,
+  the shell has its landmarks (servers, channels, the message log, the call controls), messages are read with their
+  author and time, and new messages, rings, joining or leaving a call and the microphone and sound switches are
+  announced. Tab reaches the newest message; Up, Down, Home and End step through the messages, Tab reaches the focused
+  message's actions and Escape goes back to the composer. A message's focus ring shows when the keyboard reaches it,
+  and its menu has **copy text**. A thread's messages are one Tab stop: Up, Down, Home and End move between them, a
+  `#channel` link in the focused message is one more stop, and Shift+F10 opens a message's menu. The recovery key and
+  an authenticator's setup key are read out only on request: Tab to "Read aloud" beside them (shown while it has the
+  focus) and press it; the key is read once, in groups of four.
 - **Shortcuts in other apps:** the **Shortcuts work in other apps** switch in Settings → Keyboard (per device, off by
   default) makes mute, deafen and push to talk work while another window has focus. On X11, Windows and macOS Dilla
   observes the keys without taking them; macOS asks for Input Monitoring once ("Allow Dilla in System Settings →
   Privacy & Security → Input Monitoring"). On Windows a key another program sends (an AutoHotkey script, a mouse's own
-  utility) counts like one you press, as in Discord, so any program that sends the bound key can trigger it; a key sent
-  by a program with fewer rights than Dilla (such as a browser's sandboxed page process) does not. On Wayland Dilla
-  uses the desktop's GlobalShortcuts portal (KDE Plasma 5.27 or newer, GNOME 48 or newer, Hyprland): the desktop shows
-  its own dialog and asks again only when a binding changes. Where the portal is missing the switch is unavailable and
-  says why. With the switch off, a push-to-talk key is released when the window loses focus. On X11, Windows and macOS
-  a key is matched by the character it types on your current keyboard layout, and follows you when you switch layouts.
-  If that layout has no such character, the key where a US keyboard has it is used, so Ctrl+Shift+M still mutes on a
-  Russian layout and Ctrl+1 works on AZERTY. If neither works, the row says "This key isn’t on your current keyboard
-  layout". If a fallback key would collide with a key bound by character, the one bound by character wins and the other
-  row says "Another shortcut uses this key on your current keyboard layout". Wayland is unchanged: the portal decides.
+  utility) counts like one you press, as in Discord, so any program that sends the bound key can trigger it; a key
+  sent by a program with fewer rights than Dilla (such as a browser's sandboxed page process) does not. On Wayland
+  Dilla uses the desktop's own service for shortcuts, the GlobalShortcuts portal (KDE Plasma 5.27 or newer, GNOME 48
+  or newer, Hyprland): the desktop shows its own dialog and asks again only when a binding changes. Where the portal
+  is missing the switch is unavailable and says why. With the switch off, a push-to-talk key is released when the
+  window loses focus. On X11, Windows and macOS a key is matched by the character it types on your current keyboard
+  layout, and follows you when you switch layouts. If that layout has no such character, the key where a US keyboard
+  has it is used, so Ctrl+Shift+M still mutes on a Russian layout and Ctrl+1 works on AZERTY. If neither works, the
+  row says "This key isn’t on your current keyboard layout". If a fallback key would collide with a key bound by
+  character, the one bound by character wins and the other row says "Another shortcut uses this key on your current
+  keyboard layout". Wayland is unchanged: the portal decides.
 - **Video playback speed:** a speed other than Normal changes the pitch of the sound.
-- **Picture in picture on Wayland:** the window opens, but the compositor decides whether it stays above the others
-  (as for any window); on X11 it stays on top but cannot be dragged.
+- **Picture in picture on Wayland:** the window opens, but the system (the compositor) decides whether it stays above
+  the others (as for any window); on X11 it stays on top but cannot be dragged.
 
 ## Notifications
 
@@ -458,15 +467,19 @@ required second factor, then use the **saved 52-character recovery key** to enro
 account's keys on a fresh device. Backup codes replace a second factor; they are not the recovery key. This is the
 ordinary recovery-key enrolment, not device linking or key export.
 
-Messages sent before a new device joins are not shown on it. Keep an already signed-in device until you have confirmed
+Messages sent before a new device joins come back from your encrypted history backup, if another device of yours has
+Sync on ([History backup and a new device](getting-started.md#history-backup-and-a-new-device)). Without a backup they
+are not shown on it. Keep an already signed-in device until you have confirmed
 that the desktop account, its identity and its conversations are there, and do not sign out, revoke or forget that
 device while it is needed. If the saved recovery key is unavailable, keep the working device and do not remove it.
 
-The server has an explicit `dillad serve` flag, `--desktop-downloads`, which defaults to **false**. When it is on, the
-instance's `/download` page offers the desktop app, and **Open Dilla desktop** on a public invite uses the
+The instance's `/download` page always offers the desktop app, and **Open Dilla desktop** on a public invite uses the
 `dilla://invite/<HTTPS host[:port]>/<code>` link, which carries no credentials. Path-scoped instances still need the
-complete HTTPS instance URL and the displayed code pasted in. Leave the flag off until a native desktop build is
-released: the download page links to the fixed `desktop-beta` release aliases, which are the discontinued Electron builds.
+complete HTTPS instance URL and the displayed code pasted in. Unless the server's operator chose the native line
+([Desktop
+downloads](../deploy/README.md#desktop-downloads---desktop-downloads-channel-and-the-deprecated---desktop-downloads)),
+that page still offers the discontinued Electron builds: install the native client as in [Install the Linux
+alpha](#install-the-linux-alpha) or [Install on macOS and Windows](#install-on-macos-and-windows).
 
 ## Electron app (discontinued)
 

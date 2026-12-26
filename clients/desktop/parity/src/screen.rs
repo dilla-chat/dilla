@@ -154,14 +154,14 @@ pub fn assert_screen_with(
     // The sidecar is what ties a reference to the fixture it was shot from; a reference without one is unchecked.
     let Some(shot) = &loaded.shot else {
         return Err(fixture_failure(
-            "no sidecar (<state>.shot.json) beside the reference: shoot it with parity/shoot.mjs",
+            "no sidecar (<state>.shot.json) beside the web reference: retire the frame (parity/TOLERANCES.md) and bless a native golden",
             fixture,
         ));
     };
     if shot.digest != loaded.digest {
         return Err(fixture_failure(
             format!(
-                "the reference was shot from another version of this fixture (shot {}, fixture {}): shoot it again with parity/shoot.mjs",
+                "the reference was shot from another version of this fixture (shot {}, fixture {}) and a web frame cannot be shot again: retire it (parity/TOLERANCES.md) and bless a native golden",
                 shot.digest, loaded.digest
             ),
             fixture,

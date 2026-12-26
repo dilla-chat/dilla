@@ -242,9 +242,9 @@ fn a_sender_without_signed_history_stays_pending_and_unsearchable() {
     assert!(
         alice
             .core
-            .search(2, None, "untrusted comet", None, 50)
+            .search(2, None, None, "untrusted comet", None, 50)
             .expect("search")
-            == [0x80]
+            == NO_HITS
     );
 }
 
@@ -367,9 +367,9 @@ fn signed_history_revalidates_a_previously_neutral_message() {
     assert_ne!(
         alice
             .core
-            .search(2, None, "late signed", None, 50)
+            .search(2, None, None, "late signed", None, 50)
             .expect("search"),
-        [0x80]
+        NO_HITS
     );
 }
 
@@ -418,9 +418,9 @@ fn one_history_ingest_revalidates_more_than_one_page_past_an_unrecoverable_row()
     assert_ne!(
         alice
             .core
-            .search(2, None, "batch comet 256", None, 50)
+            .search(2, None, None, "batch comet 256", None, 50)
             .expect("search"),
-        [0x80]
+        NO_HITS
     );
     let db = alice.probe.lock().expect("db");
     let status: i64 = db
@@ -576,9 +576,9 @@ fn later_sender_verdict_retracts_visible_history_and_advances_generation() {
     assert_ne!(
         alice
             .core
-            .search(2, None, "previously visible", None, 50)
+            .search(2, None, None, "previously visible", None, 50)
             .unwrap(),
-        [0x80]
+        NO_HITS
     );
 
     // A signed list can be revoked or replaced between two application rows.
@@ -601,9 +601,9 @@ fn later_sender_verdict_retracts_visible_history_and_advances_generation() {
     assert_eq!(
         alice
             .core
-            .search(2, None, "previously visible", None, 50)
+            .search(2, None, None, "previously visible", None, 50)
             .unwrap(),
-        [0x80]
+        NO_HITS
     );
     let generation: Vec<u8> = alice
         .probe
@@ -664,9 +664,9 @@ fn signed_revocation_retracts_earlier_text_and_search_hits() {
     assert_ne!(
         alice
             .core
-            .search(2, None, "revoked visible", None, 50)
+            .search(2, None, None, "revoked visible", None, 50)
             .unwrap(),
-        [0x80]
+        NO_HITS
     );
     let mut survivor = RawPeer::new_with_keys(0xb2, 0xd4, 0xb2, 0xf2);
     survivor.join_external(&mut relay);
@@ -699,16 +699,16 @@ fn signed_revocation_retracts_earlier_text_and_search_hits() {
     assert_eq!(
         alice
             .core
-            .search(2, None, "legacy revoked", None, 50)
+            .search(2, None, None, "legacy revoked", None, 50)
             .unwrap(),
-        [0x80]
+        NO_HITS
     );
     assert_eq!(
         alice
             .core
-            .search(2, None, "revoked visible", None, 50)
+            .search(2, None, None, "revoked visible", None, 50)
             .unwrap(),
-        [0x80]
+        NO_HITS
     );
 }
 
@@ -1568,9 +1568,9 @@ fn sec_unverified_key_change_cannot_erase_history_accepted_under_the_pinned_key(
     assert_ne!(
         alice
             .core
-            .search(2, None, "pinned honest", None, 50)
+            .search(2, None, None, "pinned honest", None, 50)
             .unwrap(),
-        [0x80]
+        NO_HITS
     );
     assert_eq!(sec_send(&mut alice), "E_UMK_CHANGED");
 }

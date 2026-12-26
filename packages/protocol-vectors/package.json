@@ -6,12 +6,7 @@
   "type": "module",
   "engines": { "node": ">=24" },
   "scripts": {
-    "test": "vitest run",
+    "test": "node src/run-tests.ts",
     "vectors": "node --experimental-strip-types src/generate.ts"
-  },
-  "devDependencies": {
-    "@types/node": "^24",
-    "typescript": "^7.1.2",
-    "vitest": "^5.1.2"
   }
 }

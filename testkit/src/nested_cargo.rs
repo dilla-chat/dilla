@@ -10,8 +10,7 @@
 //! (`CARGO`, `CARGO_HOME`, `CARGO_TARGET_DIR`, `CARGO_BUILD_*`, `RUSTFLAGS`, `CC`, ...).
 //!
 //! `dilla-parity` carries a copy of this (`clients/desktop/parity/src/driver.rs`): it has no
-//! dependency on the testkit, and gains none for a helper this small. Keep the two in step. So does
-//! `clients/desktop/dilla-media/browser/desktop-web-call.spec.ts` (`cargoEnv`), for its own `cargo build`.
+//! dependency on the testkit, and gains none for a helper this small. Keep the two in step.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
@@ -60,9 +59,9 @@ pub fn command() -> Command {
 /// `["-p", "dilla-media", "--example", "call-peer", "--release"]`; do not pass `build` or `--message-format`.
 ///
 /// The path returned is a copy ([`private_copy`]), not cargo's own file: any other cargo run that builds the same
-/// target (a parallel test's nested build, a spec's own `cargo build` under a different environment) re-links cargo's
+/// target (a parallel test's nested build, another process's own `cargo build` under a different environment) re-links cargo's
 /// file and removes it for a moment while it does. A test that spawned cargo's path in that moment failed with
-/// `NotFound` (desktop-gpui run 50611225824: `desktop_and_web_in_one_call`'s spec rebuilt `call-peer` while
+/// `NotFound` (desktop-gpui run 50611225824: a browser spec rebuilt `call-peer` while
 /// `leaving_while_the_publisher_renegotiates_releases_every_frame_transformer` spawned it). No cargo run touches the
 /// copy, so its path stays valid for the whole test process.
 ///

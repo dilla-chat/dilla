@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
 import { frameVectors } from './frames.ts';
 import { decode } from './cbor.ts';
 // bytes.ts exports hex, fromHex, concat, utf8, be64, be16 — there is no `unhex`.
@@ -10,22 +11,22 @@ describe('gateway frame vectors', () => {
   it('carries one accept case per opcode in the catalogue', () => {
     const ops = new Set(v.cases.map((c) => c.op));
     for (const op of [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 16, 17, 18, 19, 20, 21, 32, 33, 48, 49, 50, 51, 52, 53, 54, 55]) {
-      expect(ops.has(op), `opcode ${op} has no case`).toBe(true);
+      assert.strictEqual(ops.has(op), true, `opcode ${op} has no case`);
     }
   });
 
   it('every frame decodes to four elements whose first two are the op and n', () => {
     for (const c of v.cases) {
       const parts = decode(fromHex(c.frame)) as unknown[];
-      expect(parts).toHaveLength(4);
-      expect(parts[0]).toBe(c.op);
-      expect(parts[1]).toBe(c.n);
+      assert.strictEqual(parts.length, 4);
+      assert.strictEqual(parts[0], c.op);
+      assert.strictEqual(parts[1], c.n);
     }
   });
 
   it('every reject case names a frame-level error code', () => {
     for (const r of v.rejects) {
-      expect(['E_FRAME_SHAPE', 'E_FRAME_TYPE', 'E_FRAME_CBOR', 'E_FRAME_LIMIT']).toContain(r.code);
+      assert.ok(['E_FRAME_SHAPE', 'E_FRAME_TYPE', 'E_FRAME_CBOR', 'E_FRAME_LIMIT'].includes(r.code), `${r.name}: ${r.code} is not a frame-level error code`);
     }
   });
 
@@ -46,16 +47,16 @@ describe('gateway frame vectors', () => {
     ];
     for (const want of cases) {
       const found = v.cases.find(c => c.name === want.name);
-      expect(found?.op).toBe(want.op);
-      expect(found?.n).toBe(0);
-      expect(found?.group_id).toBe('');
-      expect(decode(fromHex(found!.payload))).toEqual(want.payload);
+      assert.strictEqual(found?.op, want.op);
+      assert.strictEqual(found?.n, 0);
+      assert.strictEqual(found?.group_id, '');
+      assert.deepStrictEqual(decode(fromHex(found!.payload)), want.payload);
       const frame = decode(fromHex(found!.frame)) as unknown[];
-      expect(frame).toHaveLength(4);
-      expect(frame[0]).toBe(want.op);
-      expect(frame[1]).toBe(0);
-      expect(frame[2]).toBeNull();
-      expect(frame[3]).toEqual(want.payload);
+      assert.strictEqual(frame.length, 4);
+      assert.strictEqual(frame[0], want.op);
+      assert.strictEqual(frame[1], 0);
+      assert.strictEqual(frame[2], null);
+      assert.deepStrictEqual(frame[3], want.payload);
     }
   });
 
@@ -68,8 +69,8 @@ describe('gateway frame vectors', () => {
     ];
     for (const want of rejects) {
       const found = v.rejects.find(r => r.name === want.name);
-      expect(found?.code).toBe('E_FRAME_SHAPE');
-      expect(decode(fromHex(found!.frame))).toEqual([want.op, 0, want.group, want.payload]);
+      assert.strictEqual(found?.code, 'E_FRAME_SHAPE');
+      assert.deepStrictEqual(decode(fromHex(found!.frame)), [want.op, 0, want.group, want.payload]);
     }
   });
 
@@ -84,24 +85,22 @@ describe('gateway frame vectors', () => {
     ];
     for (const want of rejects) {
       const found = v.rejects.find(r => r.name === want.name);
-      expect(found?.code).toBe('E_FRAME_TYPE');
-      expect(decode(fromHex(found!.frame))).toEqual([53, 0, null, want.payload]);
+      assert.strictEqual(found?.code, 'E_FRAME_TYPE');
+      assert.deepStrictEqual(decode(fromHex(found!.frame)), [53, 0, null, want.payload]);
     }
   });
 
   // op 54 is server-to-client as op 53 is: the corpus code is the instance decoder's verdict.
   it('commits the community_changed refusal with the instance code E_FRAME_TYPE', () => {
     const found = v.rejects.find(r => r.name === 'community_changed with 2 elements');
-    expect(found?.code).toBe('E_FRAME_TYPE');
-    expect(decode(fromHex(found!.frame))).toEqual([54, 0, null, [new Uint8Array(16).fill(0x0e), 1]]);
+    assert.strictEqual(found?.code, 'E_FRAME_TYPE');
+    assert.deepStrictEqual(decode(fromHex(found!.frame)), [54, 0, null, [new Uint8Array(16).fill(0x0e), 1]]);
   });
 
   // op 55 is server-to-client as op 54 is: the corpus code is the instance decoder's verdict.
   it('commits the afk_away refusal with the instance code E_FRAME_TYPE', () => {
     const found = v.rejects.find(r => r.name === 'afk_away with 4 elements');
-    expect(found?.code).toBe('E_FRAME_TYPE');
-    expect(decode(fromHex(found!.frame))).toEqual(
-      [55, 0, null, [new Uint8Array(16).fill(0x0e), new Uint8Array(16).fill(0x09), 1758659040, 1]],
-    );
+    assert.strictEqual(found?.code, 'E_FRAME_TYPE');
+    assert.deepStrictEqual(decode(fromHex(found!.frame)), [55, 0, null, [new Uint8Array(16).fill(0x0e), new Uint8Array(16).fill(0x09), 1758659040, 1]]);
   });
 });

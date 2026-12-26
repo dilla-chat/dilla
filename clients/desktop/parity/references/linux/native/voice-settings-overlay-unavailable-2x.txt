@@ -45,7 +45,7 @@ About & updates
 Ring for calls
 Diagnostics
 Silent while your status is do not disturb
-Dilla 0.2.0-alpha.48
+Dilla 0.2.0-alpha.49
 Seasonal sounds
 Holiday versions of the call sounds on a few days a year. Turning	them off lasts one holiday.
 Seasonal effects

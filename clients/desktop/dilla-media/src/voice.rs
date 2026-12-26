@@ -1,6 +1,6 @@
-//! Voice activity on the voice itself (gpui13 Task 7), the web client's primary gate: RNNoise's per-frame voice
+//! Voice activity on the voice itself (gpui13 Task 7), the primary gate: RNNoise's per-frame voice
 //! probability ([`VoiceDetector`], through `nnnoiseless`, the pure-Rust RNNoise port) decides whether the microphone
-//! may be heard ([`VoiceGate`], packages/media/src/audio/gate.ts), in series with the level gate
+//! may be heard ([`VoiceGate`]), in series with the level gate
 //! ([`crate::gate::InputStage`]). A key click or a steady room is over the level line often enough, but it is not a
 //! voice, so it is not sent.
 //!
@@ -16,6 +16,8 @@
 //! until RNNoise loaded. Push to talk turns the gate off altogether ([`crate::gate::InputStage`]).
 //!
 //! Never logged: a probability is a property of the audio.
+
+use std::time::Instant;
 
 use nnnoiseless::DenoiseState;
 
@@ -60,6 +62,11 @@ pub struct MicFrame {
     /// ([`crate::apm::Apm::process_capture`]): what the level gate decides on. `None`: the samples are as they came
     /// (a PCM microphone), and the feeder measures them before its own processor.
     pub level_db: Option<f32>,
+    /// No sample of the frame was captured later than this: what a mute is judged by, however late the frame comes.
+    /// `None`: not known (a PCM microphone, whose application gives its frames as it captures them).
+    pub captured: Option<Instant>,
+    /// Older samples were thrown away before this frame (a stall's backlog): what still waits ahead of it is late too.
+    pub skipped: bool,
 }
 
 /// Samples alone carry no probability and no level.
@@ -69,6 +76,8 @@ impl From<Vec<i16>> for MicFrame {
             samples,
             voice: Voice::Unknown,
             level_db: None,
+            captured: None,
+            skipped: false,
         }
     }
 }

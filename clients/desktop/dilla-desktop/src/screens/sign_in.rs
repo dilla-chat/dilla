@@ -6,7 +6,7 @@
 //!
 //! Against the web screen: the desktop asks for the server's address on the first step (a browser is already on its
 //! instance) unless the window is pinned to one instance (Task 27), and a passkey or the identity provider runs in the
-//! system browser (`features::browser_auth`), as the Electron app does. Each step runs on a thread of its own with a
+//! system browser (`features::browser_auth`), as the Electron app did. Each step runs on a thread of its own with a
 //! small runtime, so the window never waits on the network.
 
 use std::collections::HashMap;
@@ -1064,7 +1064,7 @@ impl Render for SignInView {
                         cx.listener(|this, _: &ClickEvent, window, cx| this.oidc(window, cx)),
                     ));
                 }
-                // The desktop has no passkey autofill (webauthn.ts refuses a conditional request in the shell): the button.
+                // The desktop has no passkey autofill (the ceremony runs in the system browser): the button.
                 if passkeys {
                     links.push(link(
                         "signin-passkey",

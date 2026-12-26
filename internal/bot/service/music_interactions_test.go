@@ -613,11 +613,10 @@ func TestMusicEnqueueResolveFailureIsDefiniteUnavailable(t *testing.T) {
 		if row["level"] != "WARN" || row["installation_id"] != installation.String() {
 			t.Fatalf("log=%v", row)
 		}
-		stderr, _ := row["stderr"].(string)
-		if len(stderr) != 512 || !strings.HasSuffix(stderr, "…") || strings.ContainsAny(stderr, "\n\x00") {
-			t.Fatalf("stderr=%q (%d bytes)", stderr, len(stderr))
+		if row["error"] != "sandbox_unavailable" || row["exit_status"] != 1.0 || row["stderr"] != nil {
+			t.Fatalf("log=%v, want the failure's kind and exit status alone", row)
 		}
-		if strings.Contains(line, input) || row["url"] != nil || row["input"] != nil {
+		if strings.Contains(line, "namespace") || strings.Contains(line, "xxx") || strings.Contains(line, input) || row["url"] != nil || row["input"] != nil {
 			t.Fatalf("input leaked: %s", line)
 		}
 	}
@@ -889,8 +888,13 @@ func TestMusicSandboxFailureRedactsContentAndLogsOnce(t *testing.T) {
 	if err := json.Unmarshal(logs.Bytes(), &row); err != nil {
 		t.Fatal(err)
 	}
-	if got := row["stderr"]; got != "[redacted] [redacted] [redacted] [redacted] [youtube] [redacted]: failed" {
-		t.Fatalf("stderr=%q", got)
+	if row["error"] != "sandbox_unavailable" || row["exit_status"] != 42.0 || row["stderr"] != nil {
+		t.Fatalf("row=%v, want the failure's kind and exit status alone", row)
+	}
+	for _, private := range []string{"private", "song", "ZYXwvutsrqp", "[youtube]", "redacted"} {
+		if strings.Contains(logs.String(), private) {
+			t.Fatalf("%q of yt-dlp's stderr reached the log: %s", private, logs.String())
+		}
 	}
 }
 

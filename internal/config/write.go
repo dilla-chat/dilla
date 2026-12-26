@@ -27,6 +27,10 @@ func (c *Config) WriteConfig(w io.Writer) error {
 	return nil
 }
 
+// OwnAddr is an address of the instance itself in a log line. dillad's redactor masks every other address; obs.OwnAddr
+// makes one for a log call (the type is here because obs imports config).
+type OwnAddr string
+
 // Redacted is the ONLY way a Config reaches a log. slog.Any on a Config is
 // forbidden (R20): it would print db.dsn, which carries a password.
 func (c *Config) Redacted() slog.Value {
@@ -34,7 +38,7 @@ func (c *Config) Redacted() slog.Value {
 		slog.String("domain", c.Instance.Domain),
 		slog.String("data_dir", c.Instance.DataDir),
 		slog.String("tls_mode", string(c.TLS.Mode)),
-		slog.String("listen", c.Server.Listen),
+		slog.Any("listen", OwnAddr(c.Server.Listen)),
 		slog.String("db_driver", c.DB.Driver),
 		slog.Bool("turn_enabled", c.TURN.Enabled),
 		slog.Bool("livekit_enabled", c.LiveKit.Enabled),

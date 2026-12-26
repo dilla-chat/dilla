@@ -1,6 +1,6 @@
 //! Task 28: the pre-account screens against the web client's references, and the routing between them. A `signed_out`
-//! fixture is a device with no account: `shoot.mjs` opens the route in a fresh browser without signing in and drives
-//! the steps against the parity world's dillad; the app draws the same route with no client (`fixture::screen_of`),
+//! fixture is a device with no account: its reference, a stored shot, was taken in a fresh browser that had not signed in and was
+//! driven through the steps against the parity world's dillad; the app draws the same route with no client (`fixture::screen_of`),
 //! starting where the instance's answers left the web (`fixture::pre_account`). The `create/*` fixtures are a viewer in
 //! no server, signed in: the shell's empty view and its two dialogs.
 
@@ -172,7 +172,7 @@ fn an_empty_invite_is_refused_under_its_field() {
 }
 
 /// The card's heading sits where the web puts it: the web's `h1.d-onboarding-frame__title` on the sign-in form (viewport
-/// 1280x800, shot by `shoot.mjs` with the form fixture) has its box at y 268.38 CSS px (the card's top at 202.38, its
+/// 1280x800, in the stored shot of the form fixture) has its box at y 268.38 CSS px (the card's top at 202.38, its
 /// 28px padding and 1px edge, the 15px step row, its 2px margin and the card's 20px gap), 30px tall. The app snaps a box to
 /// a whole logical px, half up, as Chromium paints it, so the card's quarter-pixel top (202.375) puts the heading on 268.
 #[test]

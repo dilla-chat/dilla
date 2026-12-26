@@ -12,7 +12,8 @@ name: desktop release
 # adds the macOS and Windows assets, signs the update feed, completes SHA256SUMS and only then publishes it.
 #
 # The jobs, in order, each needing the ones before it:
-#   tag          the tag is the ref the run is on and names the version; its commit is on main, its tree has a green
+#   tag          the tag is the ref the run is on and names the version; the pinned Windows bridge is a published setup
+#                (scripts/desktop-gpui-win-bridge.mjs check); its commit is on main, its tree has a green
 #                desktop-gpui [nightly] or [release] run (or the gate dispatches a [release] run and waits for it) and
 #                no open ci-nightly issue exists (scripts/server-release-gate.mjs --workflow=desktop-gpui; docs/dev/testing.md),
 #                and dilla-desktop's Cargo version equals the tag's; no release exists for it yet
@@ -83,6 +84,12 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+      # The Windows setup "desktop sign" carries into this release (bridge.json): a wrong pin fails here, before the gate
+      # below may wait for a full run, and not in build-win beside a Mac job. The token reads one public release.
+      - name: The Windows bridge pin is a published setup
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/desktop-gpui-win-bridge.mjs check --pin clients/desktop/packaging/windows/bridge.json
       - name: The tagged commit's tree has a green nightly or release desktop-gpui run
         env:
           GH_TOKEN: ${{ github.token }}

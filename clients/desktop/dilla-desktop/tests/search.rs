@@ -180,6 +180,7 @@ fn state() -> Arc<AppState> {
                     "bring a rope this time",
                     "two ropes then",
                     "the café compass",
+                    "in general the stove in the harbour is out again",
                 ],
             ),
             timeline(3, &["the rope is in the loot pile"]),
@@ -385,6 +386,130 @@ fn edit_found_by_prefix_offline_match(cx: &mut TestAppContext) {
     );
 }
 
+/// The chord of "Search this channel" on this system.
+const CHANNEL_CHORD: &str = if cfg!(target_os = "macos") {
+    "cmd-f"
+} else {
+    "ctrl-f"
+};
+
+fn typed(cx: &mut VisualTestContext) -> String {
+    cx.update(|window, cx| search::inspect(window, cx).map_or_else(String::new, |s| s.typed))
+}
+
+fn labels(cx: &mut VisualTestContext) -> Vec<String> {
+    rows(cx).into_iter().map(|(label, _)| label).collect()
+}
+
+/// `in:#channel` in the text searches that channel's messages alone, wherever it stands, and lists no channel, person,
+/// setting or action; a name of no channel is ordinary text.
+#[gpui::test]
+fn a_token_searches_one_channels_messages(cx: &mut TestAppContext) {
+    let (_host, cx, _) = host(cx, true);
+    open(cx);
+    cx.simulate_input("rope");
+    assert_eq!(
+        labels(cx),
+        [
+            "two ropes then",
+            "bring a rope this time",
+            "the rope is in the loot pile"
+        ]
+    );
+    cx.simulate_input(" in:#loot");
+    assert_eq!(labels(cx), ["the rope is in the loot pile"]);
+    // Nothing of that channel: the palette names all that was typed.
+    cx.simulate_input(" lantern");
+    assert_eq!(labels(cx), Vec::<String>::new());
+    assert_eq!(
+        status(cx).as_deref(),
+        Some("Nothing on this device matches “rope in:#loot lantern”.")
+    );
+    cx.simulate_keystrokes("escape");
+    open(cx);
+    // "general" alone lists the channel; the token alone lists nothing and says nothing yet.
+    cx.simulate_input("in:#general ");
+    assert_eq!(labels(cx), Vec::<String>::new());
+    assert_eq!(status(cx).as_deref(), Some(""));
+    cx.simulate_keystrokes("escape");
+    open(cx);
+    // Without the `#` it is plain text, and so is `in:#` with no name.
+    let stove = "in general the stove in the harbour is out again";
+    for text in ["in:general stove", "in:# stove"] {
+        cx.simulate_input(text);
+        assert_eq!(labels(cx), [stove], "{text}");
+        cx.simulate_keystrokes("escape");
+        open(cx);
+    }
+}
+
+/// While a token's name is the start of a channel's and the last thing typed, it may still become that channel's:
+/// nothing is searched, and the row says nothing yet.
+#[gpui::test]
+fn a_half_typed_channel_name_is_no_error(cx: &mut TestAppContext) {
+    let (_host, cx, _) = host(cx, true);
+    for text in ["in:#g", "stove in:#gen", "in:#GENERA", "in:#gen "] {
+        open(cx);
+        cx.simulate_input(text);
+        assert_eq!(labels(cx), Vec::<String>::new(), "{text}");
+        assert_eq!(status(cx).as_deref(), Some(""), "{text}");
+        cx.simulate_keystrokes("escape");
+    }
+}
+
+/// A token whose name neither is nor starts a text channel's (a voice channel's, an unknown one), or only starts one with
+/// text after it, searches nothing, though a message elsewhere has every word of it, and says so.
+#[gpui::test]
+fn a_token_that_names_no_channel_searches_nothing(cx: &mut TestAppContext) {
+    let (_host, cx, _) = host(cx, true);
+    for (text, name) in [
+        ("in:#harbour stove", "harbour"),
+        ("stove in:#generals", "generals"),
+        ("in:#out stove", "out"),
+        ("in:#gen stove", "gen"),
+        ("in:#Settings", "Settings"),
+    ] {
+        open(cx);
+        cx.simulate_input(text);
+        assert_eq!(labels(cx), Vec::<String>::new(), "{text}");
+        assert_eq!(status(cx), Some(format!("No channel named #{name}")));
+        cx.simulate_keystrokes("escape");
+    }
+}
+
+/// Ctrl+F (Cmd+F on macOS) opens the palette with the open channel's token typed and the caret after it; an open palette
+/// ignores the chord, and in a direct message or a voice channel the palette opens empty.
+#[gpui::test]
+fn the_channel_chord_searches_the_open_channel(cx: &mut TestAppContext) {
+    let (host, cx, _) = host(cx, true);
+    let opener = host.read_with(cx, |h, _| h.opener.clone());
+    cx.update(|window, cx| opener.focus(window, cx));
+    cx.simulate_keystrokes(CHANNEL_CHORD);
+    cx.run_until_parked();
+    assert!(is_open(cx));
+    assert_eq!(typed(cx), "in:#general ");
+    cx.simulate_input("rope");
+    assert_eq!(labels(cx), ["two ropes then", "bring a rope this time"]);
+    cx.simulate_keystrokes(CHANNEL_CHORD);
+    cx.run_until_parked();
+    assert_eq!(typed(cx), "in:#general rope", "an open palette ignores it");
+    // 9 is no channel of the list: a direct message. 4 is a voice channel.
+    for open_now in [9, 4] {
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(!is_open(cx));
+        host.update(cx, |h, cx| {
+            h.env.ctx.channel = Some(ChannelId(id(open_now)));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes(CHANNEL_CHORD);
+        cx.run_until_parked();
+        assert!(is_open(cx));
+        assert_eq!(typed(cx), "", "{open_now}");
+    }
+}
+
 /// e2e/web/search-settings.spec.ts `scopes and keyboard selection stay on the textbox until a target is chosen`: there
 /// is no scope control, the arrows move the active result while the textbox keeps the focus, and Enter opens the active
 /// result.
@@ -443,6 +568,34 @@ fn a_result_that_is_gone_keeps_the_palette_open(cx: &mut TestAppContext) {
     assert!(is_open(cx), "the palette stays open");
     assert_eq!(status(cx).as_deref(), Some(t("search.unavailable")));
     assert_eq!(focus_name(cx), Some("search-input"));
+}
+
+/// The marked result's message is removed while the palette is open: the mark moves to the first result, and Enter opens
+/// that one.
+#[gpui::test]
+fn a_marked_result_that_leaves_hands_the_mark_to_the_first(cx: &mut TestAppContext) {
+    let (host, cx, opened) = host(cx, true);
+    open(cx);
+    cx.simulate_input("rope");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("down");
+    cx.run_until_parked();
+    let first = "two ropes then";
+    assert_eq!(labels(cx)[..2], [first, "bring a rope this time"]);
+    host.update(cx, |h, cx| {
+        let state = Arc::make_mut(&mut h.env.ctx.state);
+        let timeline = state.timelines.get_mut(&ChannelId(id(2))).unwrap();
+        timeline
+            .items
+            .retain(|i| i.body != "bring a rope this time");
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(labels(cx), [first, "the rope is in the loot pile"]);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(opened.borrow().len(), 1, "Enter opens the marked result");
+    assert!(!is_open(cx));
 }
 
 /// A result that is looked for (a message further back loads earlier pages) keeps the palette open until it answers; a

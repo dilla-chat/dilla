@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"math"
 	"net/http"
@@ -13,8 +14,8 @@ import (
 	"github.com/dilla-chat/dilla/internal/bot/client"
 	"github.com/dilla-chat/dilla/internal/bot/gatewayclient"
 	"github.com/dilla-chat/dilla/internal/bot/health"
-	"github.com/dilla-chat/dilla/internal/bot/helper"
 	"github.com/dilla-chat/dilla/internal/bot/native"
+	"github.com/dilla-chat/dilla/internal/bot/service"
 	"github.com/dilla-chat/dilla/internal/id"
 )
 
@@ -50,6 +51,13 @@ type botGatewayRuntime struct {
 	// gatewayEnds is each installation's backoff for restarting a gateway that ended with an error, reset by its ready
 	// (guarded by mu; fix round 2, N-3).
 	gatewayEnds map[id.ID]time.Duration
+	// passWakes is each installation's one scheduled pass request, and resyncMemories what its membership passes
+	// remember between passes (guarded by mu; winter follow-ups Task 14, membership_follow.go).
+	passWakes      map[id.ID]*passWake
+	resyncMemories map[id.ID]*service.ResyncMemory
+	// groupFailures is the failures of single groups each installation's last completed pass met (newGroupFailures;
+	// guarded by mu).
+	groupFailures map[id.ID]map[groupFailure]bool
 	// helperRespawns is each installation's backoff for replacing a helper the due tick found gone, reset when a
 	// replacement serves a maintenance run (guarded by mu; fix round, I-1).
 	helperRespawns map[id.ID]*helperRespawn
@@ -368,6 +376,22 @@ func (r *botGatewayRuntime) RetainOnly(active []id.ID) {
 			delete(r.feeds, installation)
 		}
 	}
+	for installation, wake := range r.passWakes {
+		if !keep[installation] {
+			wake.cancel()
+			delete(r.passWakes, installation)
+		}
+	}
+	for installation := range r.resyncMemories {
+		if !keep[installation] {
+			delete(r.resyncMemories, installation)
+		}
+	}
+	for installation := range r.groupFailures {
+		if !keep[installation] {
+			delete(r.groupFailures, installation)
+		}
+	}
 	r.sealed.retain(keep)
 	r.webhooks.retain(keep)
 	r.mu.Unlock()
@@ -463,12 +487,13 @@ func boundHelperCurrent(reg registeredNative, installation, community id.ID, bou
 
 // helperBoundPoller is a pass's text poller, which runs on the helper the pass bound: it runs only while that helper
 // is still the installation's registered one and usable, and otherwise does nothing and says nothing (v0.1.0-bot2.2,
-// F4: the poller kept calling the closed client). The pass that replaces the helper binds a new poller.
+// F4: the poller kept calling the closed client). Such a poll answers errTextPollSkipped, never nil: no journal was
+// drained, so it is not a clean poll (review M-6). The pass that replaces the helper binds a new poller.
 func helperBoundPoller(reg registeredNative, installation, community id.ID, bound musicRuntimeNative, poll func(context.Context) error) func(context.Context) error {
 	current := boundHelperCurrent(reg, installation, community, bound)
 	return func(ctx context.Context) error {
 		if !current() || !nativeUsable(bound) {
-			return nil
+			return errTextPollSkipped
 		}
 		return poll(ctx)
 	}
@@ -504,14 +529,15 @@ type eventsDegradedState struct {
 // mark it degraded: the Bot counts one failed command, which dillad's failed_commands latch turns into "commands
 // failing" (dillad ignores the Bot's own failing_since), and the monitor's failing_since is set for the Bot's own
 // doctor. The next clean poll clears the mark; dillad's latch then clears on its next report with no failures and a
-// newer passing probe. Each transition logs once. The outcome is what ended the poll (textPollEnding): a group's
-// failed sync, which the poll runs past, is not part of it, whatever its cause. A drain that fails beside one is an
-// events-stage failure, and a poll whose only failure is one is a clean poll. A poll that ended rate limited or
-// waiting for the gateway says nothing about the event journal and leaves the run as it was; one that ended at an
-// earlier stage breaks the run.
+// newer passing probe. Each transition logs once. The outcome is what ended the poll (textPollEnding): a group that
+// failed alone, which the poll runs past, is not part of it, whatever its cause. A drain that fails beside one is an
+// events-stage failure, and a poll whose only failures are such groups is a clean poll. A poll that says nothing
+// about the event journal leaves the run as it was: one that ended rate limited or waiting for the gateway, and one
+// whose membership pass ended early, which never reached the journal (Task 14). A poll that was skipped is not counted
+// at all (PollText). A failed subscribe breaks the run.
 func (r *botGatewayRuntime) noteEventsStage(installation id.ID, err error) {
 	err = textPollEnding(err)
-	if err != nil && (client.RateLimitError(err) != nil || client.IsDeferred(err)) {
+	if err != nil && (client.RateLimitError(err) != nil || client.IsDeferred(err) || textPollStage(err) == textPollMembership) {
 		return
 	}
 	eventsFailed := err != nil && textPollStage(err) == textPollEvents
@@ -589,20 +615,27 @@ func (r *botGatewayRuntime) PollText(ctx context.Context) {
 	r.mu.Unlock()
 	for installation, poll := range pollers {
 		err := poll(ctx)
+		if errors.Is(err, errTextPollSkipped) {
+			continue // no poll ran: it says nothing about the journal, and logs nothing
+		}
 		if ctx.Err() == nil {
 			r.noteEventsStage(installation, err)
 		}
-		if err == nil || ctx.Err() != nil {
+		if ctx.Err() != nil {
 			continue
 		}
-		// A group's failed sync beside a later stage's failure logs each part on its own (review r1 m-1).
-		for _, err := range textPollParts(err) {
+		// Each class of group failure, and a later stage's failure beside them, logs on its own (review r1 m-1).
+		for _, err := range r.newPollFailures(installation, err) {
 			if refusal := client.RateLimitError(err); refusal != nil {
 				logBotRateLimit(r.log, installation, refusal)
 			} else {
-				attrs := []any{"installation_id", installation.String(), "error_class", helper.Class(err)}
+				attrs := []any{"installation_id", installation.String(), "error_class", passErrorClass(err)}
 				if stage := textPollStage(err); stage != "" {
 					attrs = append(attrs, "stage", stage)
+				}
+				var membershipErr *service.MembershipPhaseError
+				if errors.As(err, &membershipErr) {
+					attrs = append(attrs, groupFailureAttrs(membershipErr)...)
 				}
 				if detail := native.DecodeDetail(err); detail != 0 {
 					attrs = append(attrs, "detail", detail.String()) // a fixed token, never the page bytes or the error text

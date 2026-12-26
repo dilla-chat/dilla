@@ -29,9 +29,12 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 use tokio::sync::broadcast;
+#[cfg(any(test, feature = "testing"))]
+use tokio::sync::oneshot;
 
 use crate::client::{Client, Inner};
 use crate::gateway::frames::Value;
+use crate::read_order::ReadOrder;
 use crate::state::soundboard::{Catalog, PlayNotice, Playing, SoundEntry};
 use crate::state::{CommunityId, DeviceId, UserId, hex};
 use crate::sync::Source;
@@ -557,9 +560,93 @@ pub(crate) struct Runtime {
     gate: Mutex<PlayGate>,
     clock: Mutex<ClockOffset>,
     clips: ClipStore,
+    /// Held across a clip write, which waits up to 10 s for the core's writes to the same database file
+    /// ([`Self::keep_download`]): never taken on the UI thread.
     st: Mutex<RtState>,
+    /// Which read of each community's catalog may still land ([`Self::start_read`], [`Self::end_read`]). The reads run
+    /// beside each other (a ready's, an op 54's, an assets message's, a remove's); beside them a download writes the
+    /// clip store ([`Self::keep_download`]) and a star is written to the prefs ([`Self::favourites_written`]). An older
+    /// read ending late would put back the entries it read, show a clip as missing that was kept since, or undo the
+    /// star, and nothing reads the catalog again before the next ready or op 54.
+    ///
+    /// Every catalog, `cached` flag and star is queued for publishing under this lock, so they queue in the order the
+    /// reads and writes were counted. It is a lock of its own because a star is pressed on the UI thread: it is held
+    /// only to count and to queue, never across a store call, a core call or the taking of another lock. Where the
+    /// state lock is held too, that one is taken first.
+    order: Mutex<HashMap<CommunityId, ReadOrder>>,
     fetcher: Mutex<Option<Arc<dyn AssetFetch>>>,
+    /// Tests and feature `testing`: the hold armed for the next read of one community's catalog
+    /// ([`Soundboard::hold_next_catalog_read`]).
+    #[cfg(any(test, feature = "testing"))]
+    next_hold: Mutex<Option<(CommunityId, HeldRead)>>,
 }
+
+/// Tests and feature `testing`: one read of a community's catalog held once it has read what it publishes
+/// ([`Soundboard::hold_next_catalog_read`]).
+#[cfg(any(test, feature = "testing"))]
+pub struct CatalogHold {
+    /// The held read has read the catalog from the core, the clip store and the favourites, and waits.
+    pub reached: oneshot::Receiver<()>,
+    /// Lets it go on.
+    pub release: oneshot::Sender<()>,
+    /// Whether it landed, sent once any publish it makes is queued.
+    pub landed: oneshot::Receiver<bool>,
+}
+
+/// The read's side of a [`CatalogHold`].
+#[cfg(any(test, feature = "testing"))]
+struct HeldRead {
+    reached: oneshot::Sender<()>,
+    release: oneshot::Receiver<()>,
+    landed: oneshot::Sender<bool>,
+}
+
+/// Tests and feature `testing`: the hold one read took, if any; nothing in a shipping build.
+#[cfg(any(test, feature = "testing"))]
+type Hold = Option<HeldRead>;
+#[cfg(not(any(test, feature = "testing")))]
+type Hold = NoHold;
+
+/// Tests and feature `testing`: where a held read tells whether it landed.
+#[cfg(any(test, feature = "testing"))]
+type Landed = Option<oneshot::Sender<bool>>;
+#[cfg(not(any(test, feature = "testing")))]
+type Landed = NoHold;
+
+/// A shipping build's [`Hold`] and [`Landed`]: no read is ever held.
+#[cfg(not(any(test, feature = "testing")))]
+struct NoHold;
+
+/// A read of a community's catalog from its start to its end: its number ([`ReadOrder::start`]) and the test hold it
+/// took.
+struct CatalogRead {
+    seq: u64,
+    hold: Hold,
+}
+
+/// Tests and feature `testing`: a held read says it got here and waits to be let go.
+#[cfg(any(test, feature = "testing"))]
+async fn wait_hold(hold: Hold) -> Landed {
+    let hold = hold?;
+    let _ = hold.reached.send(());
+    let _ = hold.release.await;
+    Some(hold.landed)
+}
+
+#[cfg(not(any(test, feature = "testing")))]
+async fn wait_hold(_: Hold) -> Landed {
+    NoHold
+}
+
+#[cfg(any(test, feature = "testing"))]
+fn tell_landed(landed: Landed, lands: bool) {
+    if let Some(tx) = landed {
+        let _ = tx.send(lands);
+    }
+}
+
+#[cfg(not(any(test, feature = "testing")))]
+fn tell_landed(_: Landed, _: bool) {}
 
 /// What [`Runtime::receive_play`] needs to know of the app beside the play: whether it arrived live, the sender's
 /// moderation bits, the instance clock and the sound's length.
@@ -581,7 +668,10 @@ impl Runtime {
             clock: Mutex::default(),
             clips,
             st: Mutex::default(),
+            order: Mutex::default(),
             fetcher: Mutex::new(None),
+            #[cfg(any(test, feature = "testing"))]
+            next_hold: Mutex::new(None),
         }
     }
 
@@ -688,22 +778,131 @@ impl Runtime {
         out
     }
 
-    /// A finished download's clip kept, unless its community was forgotten since (or is no longer known).
+    /// A download of `asset` failed: the sound waits out its backoff, doubled per failure, before the plan names it
+    /// again.
+    fn fetch_failed(&self, asset: AssetId) {
+        let mut st = lock(&self.st);
+        let failures = st.fetch.get(&asset).map_or(0, |b| b.failures) + 1;
+        let wait = FETCH_BACKOFF_MIN
+            .saturating_mul(1u32 << failures.min(10).saturating_sub(1))
+            .min(FETCH_BACKOFF_MAX);
+        st.fetch.insert(
+            asset,
+            FetchBackoff {
+                failures,
+                next: Instant::now() + wait,
+            },
+        );
+    }
+
+    /// A read of `community`'s catalog starts, before it reads the core: its number, and the test hold if one is armed
+    /// for the community.
+    fn start_read(&self, community: CommunityId) -> CatalogRead {
+        let seq = lock(&self.order).entry(community).or_default().start();
+        #[cfg(any(test, feature = "testing"))]
+        let hold = lock(&self.next_hold)
+            .take_if(|(armed, _)| *armed == community)
+            .map(|(_, held)| held);
+        #[cfg(not(any(test, feature = "testing")))]
+        let hold = NoHold;
+        CatalogRead { seq, hold }
+    }
+
+    /// The read `seq` of `community`'s catalog has what it publishes. It lands only if no newer read has landed and
+    /// neither the clip store nor a favourite was written since it started ([`Self::keep_download`],
+    /// [`Self::favourites_written`]); then `publish` queues its catalog under the order lock, so the catalogs queue in
+    /// the order they land. `publish` changes the state it is handed and must take neither lock again. Answers whether
+    /// it landed.
+    fn end_read(
+        &self,
+        community: CommunityId,
+        seq: u64,
+        publish: impl FnOnce(&mut RtState),
+    ) -> bool {
+        let mut st = lock(&self.st);
+        let mut order = lock(&self.order);
+        let lands = order.entry(community).or_default().lands(seq);
+        if lands {
+            publish(&mut st);
+        }
+        lands
+    }
+
+    /// A download wrote `community`'s clip store (a clip kept, a sound marked bad) and the write has returned. Every
+    /// read of the catalog started so far counts as older than the write ([`ReadOrder::written`]), so one that looked at
+    /// the store before it does not land over what `published` queues now, under the order lock; a read that starts
+    /// after this looks at the store after the write. Answers whether such a read may be in flight: it may carry another
+    /// change than this write, so the catalog is to be read again.
+    fn store_written(&self, community: CommunityId, published: impl FnOnce()) -> bool {
+        let mut order = lock(&self.order);
+        let again = order.entry(community).or_default().written();
+        published();
+        again
+    }
+
+    /// A finished download's clip kept, unless its community was forgotten since (or is no longer known), and then,
+    /// once the write has returned, `published` called under the order lock ([`Self::store_written`]). `None` when
+    /// nothing was kept; else whether the catalog is to be read again.
     pub(crate) fn keep_download(
         &self,
         community: CommunityId,
         asset: AssetId,
         pcm: Arc<[i16]>,
         generation: u64,
-    ) -> bool {
+        published: impl FnOnce(),
+    ) -> Option<bool> {
         // Checked and kept under the state lock, so a forget cannot fall between (the lock order is state, then clips).
+        // The write waits for the core's writes, so nothing on the UI thread takes this lock.
         let st = lock(&self.st);
         if st.generation.get(&community).copied().unwrap_or(0) != generation
             || st.known.as_ref().is_some_and(|k| !k.contains(&community))
         {
-            return false;
+            return None;
         }
-        self.clips.put(community, asset, pcm).is_ok()
+        self.clips.put(community, asset, pcm).ok()?;
+        Some(self.store_written(community, published))
+    }
+
+    /// A favourite was written to the prefs, of `community`'s sound or (`None`) of any community's: `published` queues
+    /// the stars under the order lock. A catalog read in flight may have read the prefs before that write, so every
+    /// read of those communities started so far counts as older than it ([`ReadOrder::written`]) and does not land over
+    /// the stars. Answers the communities that may have one in flight: such a read may carry another change, so their
+    /// catalogs are to be read again.
+    ///
+    /// A star is pressed on the UI thread, so this takes the order lock and no other: the state lock is held across a
+    /// clip write.
+    fn favourites_written(
+        &self,
+        community: Option<CommunityId>,
+        published: impl FnOnce(),
+    ) -> Vec<CommunityId> {
+        let mut order = lock(&self.order);
+        let again = match community {
+            Some(c) => {
+                let read = order.entry(c).or_default().written();
+                read.then_some(c).into_iter().collect()
+            }
+            // A community that never started a read has none in flight.
+            None => order
+                .iter_mut()
+                .filter_map(|(c, order)| order.written().then_some(*c))
+                .collect(),
+        };
+        published();
+        again
+    }
+
+    /// A download whose blob failed to open or validate: the sound is marked bad and then, once the write has returned,
+    /// `published` called under the order lock ([`Self::store_written`]). Answers whether the catalog is to be read
+    /// again.
+    fn mark_bad_download(
+        &self,
+        community: CommunityId,
+        asset: AssetId,
+        published: impl FnOnce(),
+    ) -> bool {
+        let _ = self.clips.mark_bad(community, asset);
+        self.store_written(community, published)
     }
 
     /// The communities this account is in, read: the clips of every other community go (left while this client was
@@ -731,11 +930,14 @@ impl Runtime {
     }
 
     /// Forgets `community` (left, kicked, banned or deleted): its clips and bad marks, its catalog's rows, what plays
-    /// from it. Answers the sounds it held and the favourite keys among `prefs_keys` to tombstone.
+    /// from it. `removed` queues the removal of its published catalog, under the order lock: no read in flight lands
+    /// after it, and a read started later (the community joined again) queues its catalog behind it. Answers the sounds
+    /// it held and the favourite keys among `prefs_keys` to tombstone.
     pub(crate) fn forget_community(
         &self,
         community: CommunityId,
         prefs_keys: &[String],
+        removed: impl FnOnce(),
     ) -> (HashSet<AssetId>, Vec<String>) {
         let mut gone: HashSet<AssetId> = self
             .clips
@@ -749,6 +951,12 @@ impl Runtime {
                 gone.extend(rows.into_iter().map(|(a, _, _)| a));
             }
             *st.generation.entry(community).or_default() += 1;
+            {
+                // A read of its catalog still in flight does not land after this.
+                let mut order = lock(&self.order);
+                order.entry(community).or_default().written();
+                removed();
+            }
             st.reconciled.remove(&community);
             st.active.remove(&community);
             st.joined_at.remove(&community);
@@ -910,7 +1118,7 @@ impl Soundboard {
         if written.is_err() {
             log::warn!("soundboard: a favourite was not written: E_PREFS");
         }
-        publish_favourites(&self.inner);
+        publish_favourites(&self.inner, Some(community));
     }
 
     /// The soundboard slider, 0 to 100 (a local preference).
@@ -926,24 +1134,59 @@ impl Soundboard {
     pub fn clip(&self, asset: AssetId) -> Option<Arc<[i16]>> {
         self.inner.soundboard().clips.get(asset)
     }
+
+    /// Tests and feature `testing`: holds the next read of `community`'s catalog to start, once it has read what it
+    /// publishes (the core, the clip store, the favourites) and before it is told whether it lands, until
+    /// [`CatalogHold::release`]; [`CatalogHold::landed`] then says whether it did, once any publish it makes is queued.
+    /// Later reads pass. A test lets a newer read land first, or writes something the held read has read.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn hold_next_catalog_read(&self, community: CommunityId) -> CatalogHold {
+        let (reached_tx, reached) = oneshot::channel();
+        let (release, release_rx) = oneshot::channel();
+        let (landed_tx, landed) = oneshot::channel();
+        *lock(&self.inner.soundboard().next_hold) = Some((
+            community,
+            HeldRead {
+                reached: reached_tx,
+                release: release_rx,
+                landed: landed_tx,
+            },
+        ));
+        CatalogHold {
+            reached,
+            release,
+            landed,
+        }
+    }
 }
 
-/// The favourite flags of every published entry, read again from the prefs.
-fn publish_favourites(inner: &Arc<Inner>) {
+/// The favourite flags of every published entry, read again from the prefs: a favourite was just written there, of
+/// `community`'s sound or (`None`) of any community's. A catalog read that read the prefs before that write does not
+/// land over these stars ([`Runtime::favourites_written`]); its community's catalog is read again instead.
+fn publish_favourites(inner: &Arc<Inner>, community: Option<CommunityId>) {
     let prefs = inner.prefs().clone();
-    inner.publish(move |s| {
-        for (c, catalog) in s.soundboard.catalogs.iter_mut() {
-            for e in catalog.entries.iter_mut() {
-                e.favourite =
-                    prefs.get::<String>(&favourite_key(*c, e.asset)).as_deref() == Some("1");
+    let again = inner.soundboard().favourites_written(community, || {
+        inner.publish(move |s| {
+            for (c, catalog) in s.soundboard.catalogs.iter_mut() {
+                for e in catalog.entries.iter_mut() {
+                    e.favourite =
+                        prefs.get::<String>(&favourite_key(*c, e.asset)).as_deref() == Some("1");
+                }
             }
-        }
+        });
     });
+    for c in again {
+        let me = inner.clone();
+        drop(inner.spawn(async move {
+            reconcile_catalog(&me, c).await;
+            Ok(())
+        }));
+    }
 }
 
 /// A synced favourite key another device changed was applied here ([`crate::features::sync`]).
 pub(crate) fn favourites_changed(inner: &Arc<Inner>) {
-    publish_favourites(inner);
+    publish_favourites(inner, None);
 }
 
 pub(crate) async fn core_call<T: Send + 'static>(
@@ -1559,9 +1802,15 @@ fn tombstone(inner: &Arc<Inner>, key: &str) {
 }
 
 /// The catalog of `community` published again from the core, with what the clip store holds; a change resets the
-/// repeat-request backoff; the prefetcher looks again.
+/// repeat-request backoff; the prefetcher looks again. Several of these run beside each other, beside the downloads
+/// and beside a star being pressed: one that ends after a newer one has landed, or after the clip store or a favourite
+/// was written, publishes nothing and starts nothing ([`Runtime::end_read`]): a newer read has landed, or the writer
+/// reads the catalog again ([`downloaded`], [`publish_favourites`]), or the community was forgotten.
 pub(crate) async fn reconcile_catalog(inner: &Arc<Inner>, community: CommunityId) {
     let c = community.0;
+    let rt = inner.soundboard();
+    // Numbered before it reads the core: what it publishes is as old as its start.
+    let read = rt.start_read(community);
     let raw = match core_call(inner, move |core| core.assets_catalog(&c)).await {
         Ok(r) => r,
         Err(code) => {
@@ -1576,36 +1825,38 @@ pub(crate) async fn reconcile_catalog(inner: &Arc<Inner>, community: CommunityId
     let complete: bool = try_core(inner.engine().core(), move |core| core.assets_complete(&c))
         .await
         .unwrap_or_default();
-    let rt = inner.soundboard();
     let (cached, bad) = rt.clips.status(community);
     let prefs = inner.prefs().clone();
     let entries = entries_of(&rows, &cached, &bad, |a| {
         prefs.get::<String>(&favourite_key(community, a)).as_deref() == Some("1")
     });
-    let live_refs = {
-        let mut st = lock(&rt.st);
+    let landed = wait_hold(read.hold).await;
+    let lands = rt.end_read(community, read.seq, |st| {
         st.plan_rows.insert(
             community,
             rows.iter().map(|r| (r.asset, r.blob, r.size)).collect(),
         );
-        let live = st.live_refs.get(&community).copied().unwrap_or(0);
-        let sig = (rows.iter().map(|r| r.asset).collect::<Vec<_>>(), live);
+        let live_refs = st.live_refs.get(&community).copied().unwrap_or(0);
+        let sig = (rows.iter().map(|r| r.asset).collect::<Vec<_>>(), live_refs);
         if st.signature.get(&community) != Some(&sig) {
             st.signature.insert(community, sig);
             st.requests.entry(community).or_default().reset();
         }
-        live
-    };
-    inner.publish(move |s| {
-        s.soundboard.catalogs.insert(
-            community,
-            Catalog {
-                entries,
-                complete,
-                live_refs,
-            },
-        );
+        inner.publish(move |s| {
+            s.soundboard.catalogs.insert(
+                community,
+                Catalog {
+                    entries,
+                    complete,
+                    live_refs,
+                },
+            );
+        });
     });
+    tell_landed(landed, lands);
+    if !lands {
+        return;
+    }
     prefetch(inner);
     // Wire 9: the same catalog holds the server icon.
     crate::features::avatars::runtime::icon_changed(inner, community);
@@ -1778,25 +2029,11 @@ async fn download(
 ) {
     let rt = inner.soundboard();
     let cap = size.saturating_add(16);
-    let backoff = |rt: &Runtime| {
-        let mut st = lock(&rt.st);
-        let failures = st.fetch.get(&asset).map_or(0, |b| b.failures) + 1;
-        let wait = FETCH_BACKOFF_MIN
-            .saturating_mul(1u32 << failures.min(10).saturating_sub(1))
-            .min(FETCH_BACKOFF_MAX);
-        st.fetch.insert(
-            asset,
-            FetchBackoff {
-                failures,
-                next: Instant::now() + wait,
-            },
-        );
-    };
     let stored = match fetcher.get(community, blob, cap).await {
         Ok(Some(b)) => b,
         Ok(None) => {
             // The reference is gone: the next list read drops the entry.
-            backoff(rt);
+            rt.fetch_failed(asset);
             return;
         }
         Err(e) => {
@@ -1805,7 +2042,7 @@ async fn download(
                 e.status,
                 e.code
             );
-            backoff(rt);
+            rt.fetch_failed(asset);
             return;
         }
     };
@@ -1813,7 +2050,7 @@ async fn download(
     let raw = match core_call(inner, move |core| core.assets_catalog(&c)).await {
         Ok(r) => r,
         Err(_) => {
-            backoff(rt);
+            rt.fetch_failed(asset);
             return;
         }
     };
@@ -1825,39 +2062,62 @@ async fn download(
     } else {
         None
     };
-    match opened.map(|clip| clip::validate_clip(&clip)) {
-        Some(Ok(pcm)) => {
-            if rt.keep_download(community, asset, pcm, generation) {
-                lock(&rt.st).fetch.remove(&asset);
-            } else if lock(&rt.st)
-                .generation
-                .get(&community)
-                .copied()
-                .unwrap_or(0)
-                == generation
+    let pcm = opened.and_then(|clip| clip::validate_clip(&clip).ok());
+    downloaded(inner, community, asset, generation, pcm).await;
+}
+
+/// A download's end: `pcm` is its validated clip, `None` when its blob failed to open or validate. The clip is kept or
+/// the sound marked bad, the entry shown as the clip store now holds it, and the catalog read again when a read of it
+/// was in flight: that read does not land over this write, and it may have carried another change.
+async fn downloaded(
+    inner: &Arc<Inner>,
+    community: CommunityId,
+    asset: AssetId,
+    generation: u64,
+    pcm: Option<Arc<[i16]>>,
+) {
+    let rt = inner.soundboard();
+    // The entry shown as the clip store now holds it: cached, or bad. Queued under the order lock once the store was
+    // written (`keep_download`, `mark_bad_download`), where every catalog read still in flight is made older than it.
+    let show = |cached: bool| {
+        inner.publish(move |s| {
+            if let Some(cat) = s.soundboard.catalogs.get_mut(&community)
+                && let Some(e) = cat.entries.iter_mut().find(|e| e.asset == asset)
             {
-                // The store was busy (or failed): the sound waits out its backoff before it is fetched again.
-                backoff(rt);
-                return;
-            } else {
-                // Forgotten meanwhile: nothing is kept, nothing published.
-                return;
+                e.cached = cached;
+                e.bad = !cached;
             }
-        }
-        _ => {
+        });
+    };
+    let again = match pcm {
+        Some(pcm) => match rt.keep_download(community, asset, pcm, generation, || show(true)) {
+            Some(again) => {
+                lock(&rt.st).fetch.remove(&asset);
+                again
+            }
+            None => {
+                if lock(&rt.st)
+                    .generation
+                    .get(&community)
+                    .copied()
+                    .unwrap_or(0)
+                    == generation
+                {
+                    // The store was busy (or failed): the sound waits out its backoff before it is fetched again.
+                    rt.fetch_failed(asset);
+                }
+                // Else forgotten meanwhile: nothing is kept, nothing published.
+                false
+            }
+        },
+        None => {
             log::info!("soundboard: a sound failed validation and is shown unavailable");
-            let _ = rt.clips.mark_bad(community, asset);
+            rt.mark_bad_download(community, asset, || show(false))
         }
+    };
+    if again {
+        reconcile_catalog(inner, community).await;
     }
-    let cached = rt.clips.get(asset).is_some();
-    inner.publish(move |s| {
-        if let Some(cat) = s.soundboard.catalogs.get_mut(&community)
-            && let Some(e) = cat.entries.iter_mut().find(|e| e.asset == asset)
-        {
-            e.cached = cached;
-            e.bad = !cached;
-        }
-    });
 }
 
 /// Starts the client's soundboard tick: reconciles each community that needs it, runs `assets_due`, ages the
@@ -1992,14 +2252,15 @@ fn forget(inner: &Arc<Inner>, community: CommunityId) {
         .collect();
     crate::features::avatars::runtime::community_forgotten(inner, community);
     crate::features::emoji::runtime::community_forgotten(inner, community);
-    let (gone, tombstones) = inner.soundboard().forget_community(community, &keys);
+    let (gone, tombstones) = inner.soundboard().forget_community(community, &keys, || {
+        inner.publish(move |s| {
+            s.soundboard.catalogs.remove(&community);
+        });
+    });
     for k in tombstones {
         tombstone(inner, &k);
     }
-    inner.publish(move |s| {
-        s.soundboard.catalogs.remove(&community);
-        s.soundboard.playing.retain(|_, p| !gone.contains(&p.asset));
-    });
+    inner.publish(move |s| s.soundboard.playing.retain(|_, p| !gone.contains(&p.asset)));
 }
 
 /// Acts on `assets_due` for `community` (spec § 4; the outbox's retry and deadline).

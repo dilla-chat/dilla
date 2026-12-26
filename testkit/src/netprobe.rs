@@ -25,8 +25,8 @@
 //! control listener, and the machine's clock otherwise. A real instance runs on real time, and the
 //! one confirm is the only code spent (`start` re-establishes with the device key), so the probe
 //! runs against a real instance as it runs against `dilla-testhost`. The testkit speaks
-//! plain `http://` only; against a TLS instance both verbs go through the probe page's dev server,
-//! which proxies `/v1`, `/gateway` and `/rtc` to it (`packages/media/vite.probe.config.ts`).
+//! plain `http://` only; against a TLS instance both verbs need a plain-`http://` proxy in front of it
+//! (for `/v1`, `/gateway` and `/rtc`).
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};

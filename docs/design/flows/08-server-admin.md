@@ -125,6 +125,7 @@ Every key below is one string of `packages/web/src/strings/en.ts`, byte for byte
 - `mod.ban.error.reasonControl='A reason cannot hold control characters other than line breaks and tabs.'`
 - `mod.ban.error.clock='The ban length was refused. Check this device’s clock and try again.'`
 - `mod.error.other='That did not work ({code}). Try again.'`
+- `mod.error.waiting='Too many of your removals still wait for the server’s answer, so this one was not sent. Dilla checks them each time it connects. Try again after that.'`
 - `removed.notice='You are no longer in {server}.'`
 
 *Admin overview:*
@@ -360,12 +361,15 @@ Every key below is one string of `packages/web/src/strings/en.ts`, byte for byte
 - `admin.bot.rolePanel.error='Could not publish the role panel ({code}). Try again.'`
 - `mod.warn.menu='Warn member'`
 - `mod.warn.title='Warn {name} in {server}'`
-- `mod.warn.body='The warning will be added to the moderation log. Its case is private to moderators and retained for 90 days.'`
+- `mod.warn.body='The warning will be added to the moderation log. Its case is private to moderators and retained for 90 days. {name} is not notified.'`
+- `mod.warn.bodyNoBot='This server keeps no moderation log for warnings. The warning is recorded for the instance’s administrators without its reason. {name} is not notified.'`
 - `mod.warn.reason='Reason'`
 - `mod.warn.confirm='Warn'`
 - `mod.warn.busy='Sending warning…'`
 - `mod.warn.done='Warning sent to the moderation log for {name}.'`
 - `mod.warn.evidencePending='Warning accepted for {name}; case delivery is pending and will retry.'`
+- `mod.warn.doneNoBot='Warning recorded for {name}.'`
+- `mod.warn.caseRefused='Warning recorded for {name}, but the Bot refused its case ({code}).'`
 - `mod.warn.error.forbidden='You cannot warn {name}. Check your moderator permission and role rank.'`
 - `mod.warn.error.reasonEmpty='Enter a reason for this warning.'`
 - `mod.warn.error.reasonLong='That reason is too long. A reason is up to 512 characters (fewer for some letters).'`

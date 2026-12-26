@@ -16,9 +16,10 @@ use ed25519_dalek::{Signature, VerifyingKey};
 
 mod client_support;
 use client_support::{
-    Core, GROUP as MLS_GROUP, INSTANCE, INSTANCE_SIGNER_PUB, Instance, NOW, RawPeer, Relay,
-    account_kind_attestation, activity, alice_and_bob_trusted, code, enrolled_core, fold_envelope,
-    ingest_list_body, list_of, ready_core, ready_core_with_key, sec_entry, sec_ingest, sec_next,
+    Core, GROUP as MLS_GROUP, INSTANCE, INSTANCE_SIGNER_PUB, Instance, NO_HITS, NOW, RawPeer,
+    Relay, account_kind_attestation, activity, alice_and_bob_trusted, code, enrolled_core,
+    fold_envelope, ingest_list_body, list_of, ready_core, ready_core_with_key, search_page,
+    sec_entry, sec_ingest, sec_next,
 };
 
 /// SHA-256 of the staged manifest's stored bytes: what a client hashes over the object it PUT.
@@ -1400,9 +1401,9 @@ fn restoring_fills_an_empty_store() {
     assert!(bodies.contains(&body) && bodies.contains(&"second comet".to_owned()));
     assert_ne!(
         b.core
-            .search(2, None, "second comet", None, 50)
+            .search(2, None, None, "second comet", None, 50)
             .expect("search"),
-        [0x80],
+        NO_HITS,
         "restored rows are searchable"
     );
     // Review Focus 4: history is not new. No unread, no mention.
@@ -1626,9 +1627,9 @@ fn an_edit_and_a_delete_in_the_archive_fold() {
     assert_eq!(held_row(&b, &GROUP, 2).expect("row").status, 2, "deleted");
     assert_eq!(
         b.core
-            .search(2, None, "second comet", None, 50)
+            .search(2, None, None, "second comet", None, 50)
             .expect("search"),
-        [0x80]
+        NO_HITS
     );
 }
 
@@ -1690,9 +1691,9 @@ fn a_restored_message_from_a_revoked_leaf_is_retracted() {
     assert_eq!(
         alice
             .core
-            .search(2, None, "restored comet", None, 50)
+            .search(2, None, None, "restored comet", None, 50)
             .expect("search"),
-        [0x80]
+        NO_HITS
     );
     // A row of the revoked device restored after the list is retracted as it lands.
     restore_into(&mut alice, &mut w, 101, bob_pair, "later comet");
@@ -1710,6 +1711,30 @@ fn a_restored_message_from_a_revoked_leaf_is_retracted() {
         "kept comet",
     );
     assert_eq!(alice.row_at(&MLS_GROUP, 102).body, "kept comet");
+}
+
+/// A search lists restored history by when it was received at first, not by when it was restored: a row restored after
+/// a live message, at a later seq, is still the older of the two.
+#[test]
+fn a_search_orders_restored_history_by_its_own_time() {
+    let instance = Instance::generate();
+    let mut relay = Relay::new(MLS_GROUP);
+    let mut alice = ready_core(0xa1, "alice");
+    alice.create_and_register(&mut relay, &instance);
+    let mut bob = RawPeer::new(0xb2, 0xb3);
+    bob.join_external(&mut relay);
+    alice.sync(&relay);
+    let (_, live) = alice.send(&mut relay, &MLS_GROUP, "live comet", NOW + 1);
+    let mut w = Writer::new();
+    // The chunk carries the live row too, which this device holds already.
+    let old = archive_into(&mut alice, &mut w, 100, (bob.user, bob.device), "old comet");
+    assert_eq!(old, (1, 1, 0, None));
+    let found = alice.core.search(2, None, None, "comet", None, 50);
+    let found = search_page(&found.expect("search")).1;
+    assert_eq!(
+        found.iter().map(|h| (h.seq, h.ts)).collect::<Vec<_>>(),
+        [(live, alice.row_at(&MLS_GROUP, live).recv_ts), (100, 1_100)]
+    );
 }
 
 #[test]
@@ -1831,8 +1856,11 @@ fn assert_blanked(alice: &Core, seq: u64, words: &str) {
     let row = held_row(alice, &MLS_GROUP, seq).expect("row");
     assert_eq!((row.status, row.body.as_str()), (2, ""), "seq {seq}");
     assert_eq!(
-        alice.core.search(2, None, words, None, 50).expect("search"),
-        [0x80],
+        alice
+            .core
+            .search(2, None, None, words, None, 50)
+            .expect("search"),
+        NO_HITS,
         "seq {seq}"
     );
 }
@@ -2280,9 +2308,9 @@ fn assert_restored_deleted(core: &mut Core) {
     );
     assert_eq!(
         core.core
-            .search(2, None, "first comet", None, 50)
+            .search(2, None, None, "first comet", None, 50)
             .expect("search"),
-        [0x80]
+        NO_HITS
     );
     assert_eq!(
         core.core.archive_chunk_build(4 << 20).expect("build"),
@@ -2381,9 +2409,9 @@ fn a_deleted_message_s_edits_do_not_survive_on_a_restorer() {
     assert_eq!(at_rest, (2, None), "no edit envelope at rest");
     assert_eq!(
         b.core
-            .search(2, None, "edited comet", None, 50)
+            .search(2, None, None, "edited comet", None, 50)
             .expect("search"),
-        [0x80]
+        NO_HITS
     );
 }
 
@@ -2498,6 +2526,64 @@ fn awaiting(core: &Core) -> i64 {
         .expect("lock")
         .query_row("SELECT COUNT(*) FROM app_awaiting_kind", [], |r| r.get(0))
         .expect("count")
+}
+
+/// A long post whose seq this device holds as deleted does not wait for the attestation: its text would be in the store
+/// again, for as long as no attestation comes. One whose seq is not held still waits.
+#[test]
+fn a_long_post_that_is_deleted_here_does_not_wait() {
+    let (mut a, rk) = ready_core_with_key(0x42, "alice");
+    add_group(&a);
+    let sender = (PEER, PEER_DEVICE);
+    let long = "a".repeat(16_000);
+    for seq in [1, 2] {
+        let post = env(seq as u8, EnvelopeType::Message, None, &long);
+        put_message(&a, &GROUP, seq, sender, &post, 0, None);
+    }
+    let mut w = Writer::new();
+    let (stored, blob) = w.chunk(&mut a);
+    let mut b = restorer(&a, &rk, &w);
+    let post = env(1, EnvelopeType::Message, None, "short");
+    put_message(&b, &GROUP, 1, sender, &post, 0, None);
+    b.core.message_deleted(&GROUP, 1).expect("op 21");
+    let deleted = held_row(&b, &GROUP, 1);
+    assert_eq!(deleted.as_ref().expect("the row").status, 2);
+
+    assert_eq!(import(&mut b, &stored, &blob), (0, 2, 0, None));
+    let waiting: Vec<i64> = b
+        .probe
+        .lock()
+        .expect("lock")
+        .prepare("SELECT seq FROM app_awaiting_kind")
+        .and_then(|mut q| q.query_map([], |r| r.get(0))?.collect())
+        .expect("waiting");
+    assert_eq!(waiting, [2], "only the post that is not held waits");
+    assert_eq!(held_row(&b, &GROUP, 1), deleted);
+}
+
+/// The other order: the long post waits, and a later chunk says that it was deleted. The waiting copy goes, and an
+/// attestation that comes after it has nothing to show.
+#[test]
+fn the_archives_deletion_takes_a_long_post_that_waits() {
+    let (mut a, rk) = ready_core_with_key(0x42, "alice");
+    add_group(&a);
+    let post = env(1, EnvelopeType::Message, None, &"a".repeat(16_000));
+    put_message(&a, &GROUP, 1, (PEER, PEER_DEVICE), &post, 0, None);
+    let mut w = Writer::new();
+    let content = w.chunk(&mut a);
+    a.core.message_deleted(&GROUP, 1).expect("op 21");
+    let deletion = w.chunk(&mut a);
+    let mut b = restorer(&a, &rk, &w);
+    b.core
+        .instance_signer_key_pin(&INSTANCE, &INSTANCE_SIGNER_PUB)
+        .expect("pinned");
+    assert_eq!(import(&mut b, &content.0, &content.1), (0, 1, 0, None));
+    assert_eq!(awaiting(&b), 1);
+    assert_eq!(import(&mut b, &deletion.0, &deletion.1), (1, 0, 0, None));
+    assert_eq!(awaiting(&b), 0, "the deleted text waits no more");
+    attest_peer(&mut b, 1);
+    let marker = held_row(&b, &GROUP, 1).expect("the deleted marker");
+    assert_eq!((marker.status, marker.body.as_str()), (2, ""));
 }
 
 #[test]

@@ -2,13 +2,11 @@
 //!
 //! - Task 2's interop tests 1 to 3, here with keys a real `ClientCore` derives for a real call
 //!   group (`call_media_epoch`) instead of fixed ones: alice is this desktop (`ClientCore`, through
-//!   the C++ `DillaFrameTransformer` and this crate's router); bob is the web client's side, a
-//!   member built on `DillaGroup` whose sender and receiver are `SframeSender` and `KeyRing`, the
-//!   code `dilla-core-wasm`'s `MediaSender` and `MediaReceiver` wrap.
+//!   the C++ `DillaFrameTransformer` and this crate's router); bob is a raw peer, a member built on
+//!   `DillaGroup` whose sender and receiver are `SframeSender` and `KeyRing`.
 //! - `noise_modes_available`: off, standard and enhanced each process a noise fixture; enhanced
-//!   (DeepFilterNet3) lowers it by at least 10 dB within the web client's per-frame budget.
-//! - `desktop_and_web_in_one_call`: the desktop and the web client in one live call (see its
-//!   comment; tests/live.rs runs two desktops through the SFU).
+//!   (DeepFilterNet3) lowers it by at least 10 dB within the per-frame budget.
+//! - tests/live.rs runs two desktops through the SFU.
 
 #[allow(dead_code, unused_imports, clippy::all)]
 #[path = "../../../../core/dilla-core/tests/client_support/mod.rs"]
@@ -355,32 +353,6 @@ fn noise_modes_available() {
     let mut short = vec![1000i16; FRAME_SAMPLES - 1];
     assert!(p.process(&mut short).is_err());
     assert!(short.iter().all(|s| *s == 0));
-}
-
-/// The desktop and the web client in one call: browser/desktop-web-call.spec.ts, through the e2e
-/// media suite's own host (dilla-testhost with its in-process LiveKit, the packages/media harness).
-/// A desktop `Call` (examples/call-peer.rs) and the web client's real `DillaE2EEManager`, media
-/// worker and dilla-core-wasm hear each other's tones under a real call group's keys (the desktop's
-/// from its `ClientCore`), then change epoch mid-call with no frame dropped or accepted under a
-/// wrong key. dillad's call routes are not in this path: the desktop has no signed-in sync engine
-/// yet (Task 9), so the token comes from the host's debug route; `dilla_client::calls` covers the
-/// routes. Needs Node with the repository's dependencies, the packages/media WASM build, Go and the
-/// WASI core (the media suite's prerequisites).
-#[test]
-#[ignore = "needs the e2e media suite's prerequisites (npm ci, packages/media wasm, Go, WASI core)"]
-fn desktop_and_web_in_one_call() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-    let status = std::process::Command::new("npx")
-        .args([
-            "playwright",
-            "test",
-            "-c",
-            "clients/desktop/dilla-media/browser/playwright.config.ts",
-        ])
-        .current_dir(root)
-        .status()
-        .expect("npx runs");
-    assert!(status.success(), "browser/desktop-web-call.spec.ts failed");
 }
 
 // ---- Task 28 wave 2 (lane C): the Bot's music in a real call (e2e/voice/bot-music.spec.ts, G3) ----
@@ -1008,7 +980,7 @@ fn a_forced_codec_sender_attaches_and_encrypts() {
     assert_eq!(s.media.stats().total_failed(), 0);
 }
 
-/// fail-closed.spec.ts "a sender whose frames have no prefix rule (AV1) sends 0 media bytes": every AV1 frame of a bound
+/// A sender whose frames have no prefix rule (AV1) sends 0 media bytes: every AV1 frame of a bound
 /// screen sender is dropped (`unsupportedCodec`); nothing leaves, not even a header.
 #[test]
 fn av1_without_prefix_rule_sends_nothing() {

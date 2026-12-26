@@ -1,7 +1,7 @@
 //! Task 9's parity, behaviour and keyboard tests for the messages area (standard procedure S4-S6).
 //!
-//! - `parity_messages_*`: one per fixture of `parity/fixtures/messages/`, each the GPUI frame against the web reference
-//!   shot by `parity/shoot.mjs`. A failure whose cause is another area's component carries `#[ignore = "shared component
+//! - `parity_messages_*`: one per fixture of `parity/fixtures/messages/`, each the GPUI frame against its reference, a
+//!   stored shot of the retired web client. A failure whose cause is another area's component carries `#[ignore = "shared component
 //!   parity (T6c)"]` and the cause beside it;
 //! - the slow-mode and announcement logic of e2e/web/slowmode-announce.spec.ts runs without a host (the link rule is a
 //!   client test, `dilla-client/tests/messages.rs`);
@@ -103,7 +103,7 @@ fn slow_mode_wait_queue_and_announcement_read_only() {
     let now = 1_000_000;
     let ch = channel(0, 30);
     let items = [post(true, TimelineItemState::Ok, now - 10)];
-    let wait = composing::slow_state(&ch, &items, false, now * 1000);
+    let wait = composing::slow_state(&ch, &items, None, false, now * 1000);
     assert_eq!(wait.until_ms, (now + 20) * 1000);
     assert!(!wait.queued);
     assert_eq!(
@@ -115,15 +115,15 @@ fn slow_mode_wait_queue_and_announcement_read_only() {
         items[0].clone(),
         post(true, TimelineItemState::Pending, now - 1),
     ];
-    assert!(composing::slow_state(&ch, &queued, false, now * 1000).queued);
+    assert!(composing::slow_state(&ch, &queued, None, false, now * 1000).queued);
     // A person who bypasses slow mode does not wait.
     assert_eq!(
-        composing::slow_state(&ch, &items, true, now * 1000).until_ms,
+        composing::slow_state(&ch, &items, None, true, now * 1000).until_ms,
         0
     );
     // The wait is over: nothing is shown, nothing is queued.
     assert_eq!(
-        composing::slow_state(&ch, &items, false, (now + 21) * 1000),
+        composing::slow_state(&ch, &items, None, false, (now + 21) * 1000),
         composing::Slow::default()
     );
     // The countdown is spoken by the minute, then every ten seconds.
@@ -812,9 +812,25 @@ mod driven {
                 app.wait_for("composer", Duration::from_secs(30));
                 app.click("composer");
                 app.wait_idle();
-                app.type_focused("read this https://valheim.example/patch-notes");
+                app.type_focused("read this https://valheim.example.com/patch-notes");
                 app.advance(700);
                 app.wait_idle();
+                // The card itself, so a re-recorded picture cannot lose it unnoticed: the sent card draws the title
+                // once, the draft card a second time (a card has no automation probe to wait for by id).
+                let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                while app
+                    .text_lines()
+                    .iter()
+                    .filter(|l| l.text == "Ashlands patch notes")
+                    .count()
+                    != 2
+                {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "the draft card did not appear within 5s"
+                    );
+                    std::thread::sleep(Duration::from_millis(100));
+                }
             },
         )
         .unwrap_or_else(|e| {

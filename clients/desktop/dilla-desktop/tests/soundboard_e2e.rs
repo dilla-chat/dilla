@@ -159,9 +159,8 @@ fn sound(name: &str, ms: usize) -> NewSound {
 
 /// The host, with `names` signed up; the first owns the community `sounds` (a voice channel `room`), every other one
 /// is a member. The instance logs at debug level (its stderr is the test's), so the log check reads all it says. The
-/// host is `start_sfu_host`'s, whose call starts name its own listener as the LiveKit URL, so the
-/// listener's media reaches the SFU (`start_host_with_sfu`'s parity rooms name `wss://dilla.test`, for the browser
-/// fixtures, which a desktop media session cannot reach). The host's clock is moved past the sign-ups: an add is judged by its reference's instance time, which
+/// host is `start_sfu_host`'s, whose call starts name its own listener as the LiveKit URL, so the listener's media
+/// reaches the SFU. The host's clock is moved past the sign-ups: an add is judged by its reference's instance time, which
 /// must not be earlier than the uploader's device-list entry (the strict rule, no skew window).
 async fn world(tag: &'static str, names: &[&str]) -> (Host, Vec<Person>, CommunityId) {
     let host = tokio::task::spawn_blocking(move || start_sfu_host_logging(tag, "debug"))

@@ -117,7 +117,8 @@ pub fn access_of(bits: u64, top: u64, owner: bool) -> Access {
     Access::from(&crate::features::roles::rank::access_of(bits, top, owner))
 }
 
-/// perm.ts `isPrivate`: a channel is private when `@everyone`'s overwrite denies viewing it.
+/// perm.ts `isPrivate`: a channel is private when `@everyone`'s overwrite denies viewing it. The one predicate: the
+/// channel list's lock (`features::roles::private_ids`), the access picker and the Channels page all ask it.
 pub fn is_private(overwrites: &[Overwrite], channel: ChannelId, everyone: [u8; 16]) -> bool {
     overwrites.iter().any(|o| {
         o.channel == channel

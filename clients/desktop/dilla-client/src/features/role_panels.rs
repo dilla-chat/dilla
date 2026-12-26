@@ -2,28 +2,40 @@
 //! (sealed app operation 31, SelfRolesSection.tsx `publishPanel`), registers its mappings (`register_role_panel`), and
 //! every member's confirmed reaction on a message the community's Bot authored is offered to the instance as a panel
 //! action (controller.ts `onPosted` → `applyRolePanelReaction`); the instance grants or revokes only for a registered
-//! panel. A reaction on any other message is never sent outside its MLS group (w2-bot-review I-B2, "Bot messages only").
+//! panel. A reaction on any other message is never sent outside its MLS group (w2-bot-review I-B2, "Bot messages
+//! only").
 //!
-//! The action is durable, as the web's: written to the store's settings (`rolePanel.pending.<event msg id>`) before it
-//! is sent, deleted once the instance answers it definitively, retried with a backoff while the answer may still
-//! change, and sent again at every gateway ready (controller.ts `retryPendingRolePanelActions`). Only this account's
-//! and this device's own actions are ever sent.
+//! The action is durable: written to the store's settings (`rolePanel.pending.<group>.<panel seq>.<emoji>`) before it
+//! is sent, deleted once the instance answers it definitively, retried with a backoff while the answer may still change
+//! ([`Fate`]), then slowly ([`SLOW_RETRY`]), and sent again at every gateway ready (controller.ts
+//! `retryPendingRolePanelActions`). Only this account's and this device's own actions are ever sent, and in the order
+//! the member made them ([`PerClient`]), which the web did not keep: the instance has no order of its own, so an older
+//! reaction sent last would give a dropped role back.
 
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
+use dilla_core::client::ClientCore;
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
 
-use crate::client::{Client, Inner};
-use crate::features::bot_admin::{BotArg, BotRequest, OpError};
+use crate::client::{Inner, now_s};
 use crate::features::members::reload_members;
 use crate::features::roles::{call_once, refusal};
 use crate::gateway::frames::Value;
 use crate::http::routes as r;
-use crate::state::roles::RoleId;
-use crate::state::{AppState, ChannelId, CommunityId, ConnectionStatus, TimelineItemState, hex};
+use crate::state::messages::decode_timeline;
+use crate::state::{CommunityId, hex};
+use crate::sync::GroupRow;
 use crate::sync::api::{ApiError, try_core};
+use crate::sync::requests::FIRST_UNAVAILABLE;
+
+mod publish;
+
+pub use publish::*;
 
 /// controller.ts / settings.ts `PENDING_ROLE_PANEL_ACTION_PREFIX`.
 pub const PENDING_PREFIX: &str = "rolePanel.pending.";
@@ -31,16 +43,25 @@ pub const PENDING_PREFIX: &str = "rolePanel.pending.";
 pub const RETRY_BASE: Duration = Duration::from_millis(500);
 pub const RETRY_MAX: Duration = Duration::from_secs(8);
 pub const RETRY_LIMIT: u32 = 5;
+/// The wait between two sends of an action whose back-offs are spent, or that was refused for the connection or the
+/// account, while the socket stays up: a stable connection may bring no ready before [`MAX_AGE_S`] ends the action.
+pub const SLOW_RETRY: Duration = Duration::from_secs(15 * 60);
+/// How many `E_FORBIDDEN` answers, each at its own ready, end an action ([`Fate::Ask`]).
+pub const ASK_LIMIT: u8 = 3;
+/// How long an action is kept: 24 hours from its confirmation. A longer kept one could undo what happened since: a
+/// newer choice made on the member's other device, or a moderator taking the role away. Both times are this device's
+/// clock, so one that jumps by more than a day in between drops a fresh action. The instance's clock would not help: a
+/// `Date` header more than a day off this device's clock is not taken as a reading.
+pub const MAX_AGE_S: u64 = 24 * 60 * 60;
 /// The outbox kinds of a reaction added (3) and removed (4).
 const REACT_ON: u8 = 3;
 const REACT_OFF: u8 = 4;
-/// SelfRolesSection.tsx: an emoji is 1..=32 bytes, a role name at most 100, the whole mapping at most 2200.
+/// SelfRolesSection.tsx: an emoji is 1..=32 bytes.
 const EMOJI_MAX: usize = 32;
-const NAME_MAX: usize = 100;
-const MAPPINGS_MAX: usize = 2200;
 const SEQ_MAX: u64 = i64::MAX as u64;
 
-/// One confirmed reaction waiting for the instance (controller.ts `PendingRolePanelAction`), stored as the web stores it.
+/// One confirmed reaction waiting for the instance (controller.ts `PendingRolePanelAction`), stored as the web stores
+/// it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PendingAction {
@@ -53,6 +74,17 @@ pub struct PendingAction {
     pub enabled: bool,
     pub user_id: String,
     pub device_id: String,
+    /// How many times the instance answered `E_FORBIDDEN` ([`Fate::Ask`]). Absent from a row of the released app.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub refusals: u8,
+    /// When the reaction was confirmed, Unix seconds by this device's clock ([`MAX_AGE_S`]). Absent from a row of the
+    /// released app until this one reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed: Option<u64>,
+}
+
+fn is_zero(n: &u8) -> bool {
+    *n == 0
 }
 
 fn is_id(s: &str) -> bool {
@@ -101,61 +133,75 @@ impl PendingAction {
     }
 }
 
+/// The message a reaction aims at, as this device stores it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Target {
+    seq: u64,
+    /// It was decrypted and is neither deleted nor removed.
+    readable: bool,
+    sender: Option<[u8; 16]>,
+    /// The sender's credential is a Bot's.
+    bot: bool,
+}
+
+impl Target {
+    /// The held root of a `ClientCore::thread_timeline` answer, `[root|null, [row, …]]`: the core's one lookup of a
+    /// message by its id. A panel is always a root; `None` for a message that is not held, or is a thread reply.
+    fn of_thread(raw: &[u8]) -> Option<Self> {
+        let root = Value::decode(raw).ok()?.as_array()?.first()?.clone();
+        if root == Value::Null {
+            return None;
+        }
+        let row = decode_timeline(&Value::Array(vec![root]).encode())
+            .ok()?
+            .pop()?;
+        Some(Self {
+            seq: row.seq,
+            readable: row.status == 0,
+            sender: row.sender_user,
+            bot: row.sender_kind == Some(1),
+        })
+    }
+
+    /// Whether the community's Bot wrote it, by its credential and as the Bot user this device pinned: only the Bot
+    /// posts role panels.
+    fn is_panel(&self, bot_user: Option<[u8; 16]>) -> bool {
+        self.readable && self.bot && bot_user.is_some() && self.sender == bot_user
+    }
+}
+
 /// controller.ts `onPosted`: the action a confirmed own fold makes, or `None` for anything but a reaction (kind 3 or 4)
-/// on a stored message (`target`, its seq known) of a community channel that the community's Bot authored. `group` is
-/// the channel's text group, `event_seq` the seq the instance gave the reaction, `bot_user` the Bot user this device
-/// pinned for the community.
-///
-/// w2-bot-review I-B2 (Jonas: "Bot messages only"): only the Bot posts role panels, so only a reaction on a message
-/// whose sender credential is a Bot's and whose sender is the pinned Bot user is sent in plaintext (emoji and target
-/// seq). Every other reaction stays inside the MLS group.
-#[allow(clippy::too_many_arguments)]
-pub fn action_of(
-    state: &AppState,
-    channel: ChannelId,
-    group: [u8; 16],
+/// in a community channel's text group (`row`). `event_seq` is the seq the instance gave the reaction. Whether it may
+/// be sent is [`Target::is_panel`]'s to say.
+fn action_of(
+    row: &GroupRow,
+    (user, device): ([u8; 16], [u8; 16]),
     kind: u8,
-    target: Option<[u8; 16]>,
+    target: &Target,
     emoji: &str,
     event_seq: u64,
-    bot_user: Option<[u8; 16]>,
 ) -> Option<PendingAction> {
-    if kind != REACT_ON && kind != REACT_OFF {
+    if row.kind != 0 || (kind != REACT_ON && kind != REACT_OFF) {
         return None;
     }
-    let target = target?;
-    let community = state.channel(channel)?.community_id;
-    let item = state
-        .timelines
-        .get(&channel)?
-        .items
-        .iter()
-        .find(|i| i.msg_id.is_some_and(|m| m.0 == target))?;
-    if item.state != TimelineItemState::Ok
-        || !item.bot
-        || bot_user.is_none()
-        || item.sender_user.map(|u| u.0) != bot_user
-    {
-        return None;
-    }
-    let message_seq = item.seq?;
-    let (user, device) = (state.account.user_id?, state.account.device_id?);
     let action = PendingAction {
-        community_id: community.hex(),
-        channel_id: channel.hex(),
-        message_seq: message_seq.to_string(),
-        group_id: hex(&group),
+        community_id: hex(&row.community_id?),
+        channel_id: hex(&row.target_id),
+        message_seq: target.seq.to_string(),
+        group_id: hex(&row.group_id),
         event_seq: event_seq.to_string(),
         emoji: emoji.to_owned(),
         enabled: kind == REACT_ON,
-        user_id: user.hex(),
-        device_id: device.hex(),
+        user_id: hex(&user),
+        device_id: hex(&device),
+        refusals: 0,
+        confirmed: None,
     };
-    action.valid_for(user.0, device.0).then_some(action)
+    action.valid_for(user, device).then_some(action)
 }
 
-/// The store's settings `[[k, v], …]` whose key is a pending action: `(key, action)`, the malformed ones as `None` (they
-/// are deleted).
+/// The store's settings `[[k, v], …]` whose key is a pending action: `(key, action)`, the malformed ones as `None`
+/// (they are deleted).
 pub fn pending_of(settings: &[u8]) -> Vec<(String, Option<PendingAction>)> {
     let Ok(Value::Array(rows)) = Value::decode(settings) else {
         return Vec::new();
@@ -185,33 +231,215 @@ pub fn retry_delay(attempt: u32) -> Option<Duration> {
     Some((RETRY_BASE * 2u32.pow(attempt - 1)).min(RETRY_MAX))
 }
 
-/// Only an outcome that may still change is retried; a definitive refusal is final, so it can never become a later
-/// grant after the policy or the permissions changed.
+/// An outcome that may change within seconds.
 pub fn retryable(e: &ApiError) -> bool {
     e.status == 0 || e.status == 408 || e.status == 425 || e.status == 429 || e.status >= 500
 }
 
-/// This device refused to build the request (`apply`'s `E_ROUTE_INPUT`): no answer from the instance, so the stored
-/// action is neither retried nor deleted (w2-bot-review M-B4: controller.ts deletes only on a `DillaHttpError`).
+/// This device refused to build the request (`apply`'s `E_ROUTE_INPUT`): no answer from the instance
+/// (w2-bot-review M-B4: controller.ts deletes only on a `DillaHttpError`).
 const LOCAL_REFUSAL: &str = "E_ROUTE_INPUT";
 
-/// What an answer does to a stored action: `Some(true)` retry, `Some(false)` delete, `None` keep as it is.
-pub fn on_refusal(e: &ApiError) -> Option<bool> {
-    if e.code == LOCAL_REFUSAL {
-        None
-    } else {
-        Some(retryable(e))
+/// What an answer does to the stored action it is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fate {
+    /// Sent again after a back-off, after the last one every [`SLOW_RETRY`], and at the next ready.
+    Retry,
+    /// Sent again every [`SLOW_RETRY`] and at the next ready: the answer is about the session, the account or this
+    /// app's version, not about the action, and every other action would get it too ([`drain`] stops). Nothing counts
+    /// these; [`MAX_AGE_S`] ends it.
+    Keep,
+    /// Sent again at the next ready, [`ASK_LIMIT`] times in all, then deleted.
+    ///
+    /// `E_FORBIDDEN` is final from today's instance. An older one also gives it for what passes (the Bot is not ready,
+    /// this device is being taken back into the group), and only the detail tells them apart, which a client must not
+    /// parse (protocol/02 § Errors). Asking again cannot give more than the member
+    /// could take now: the instance checks everything again, and it is still the newest thing the member did there.
+    Ask,
+    /// Final.
+    Delete,
+}
+
+pub fn on_refusal(e: &ApiError) -> Fate {
+    match (e.status, e.code.as_str()) {
+        (_, LOCAL_REFUSAL) => Fate::Keep,
+        _ if retryable(e) => Fate::Retry,
+        // The instance also answers 401 when it cannot read the session. The request layer gives a 401 or a 426 of its
+        // own to all that is unsent once the gateway stopped for good, and otherwise only the status 0 (Retry).
+        (401 | 426, _) | (403, "E_FACTOR_REQUIRED" | "E_PROVISIONAL_OUTSIDE_PAIRING") => Fate::Keep,
+        (403, "E_FORBIDDEN") => Fate::Ask,
+        _ => Fate::Delete,
     }
 }
 
 // ---- the running client ----
 
+/// The stored settings, as one call on the core sees them: what a call reads and writes, no other call comes between.
+trait Rows {
+    /// `ClientCore::settings`, or `None` when they cannot be read.
+    fn read(&self) -> Option<Vec<u8>>;
+    fn put(&mut self, key: &str, value: &str) -> bool;
+    fn remove(&mut self, key: &str) -> bool;
+}
+
+impl Rows for ClientCore {
+    fn read(&self) -> Option<Vec<u8>> {
+        self.settings().ok()
+    }
+    fn put(&mut self, key: &str, value: &str) -> bool {
+        self.setting_put(key, value).is_ok()
+    }
+    fn remove(&mut self, key: &str) -> bool {
+        self.setting_delete(key).is_ok()
+    }
+}
+
+/// What the queue needs of the client: [`Inner`], or a fake in the tests.
+trait Host: Send + Sync + 'static {
+    /// This account and this device.
+    fn own(&self) -> Option<([u8; 16], [u8; 16])>;
+    /// Whether the socket takes requests now.
+    fn online(&self) -> bool;
+    /// Unix seconds.
+    fn now(&self) -> u64;
+    /// Runs `f` on the stored settings; `None` when the core did not run it.
+    fn rows<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut dyn Rows) -> T + Send + 'static,
+    ) -> impl Future<Output = Option<T>> + Send;
+    fn send(&self, action: &PendingAction) -> impl Future<Output = Result<(), ApiError>> + Send;
+    /// The instance applied actions in `community`: its members' roles are read back.
+    fn applied(self: &Arc<Self>, community: CommunityId) -> impl Future<Output = ()> + Send;
+}
+
+impl Host for Inner {
+    fn own(&self) -> Option<([u8; 16], [u8; 16])> {
+        let s = self.snapshot();
+        Some((s.account.user_id?.0, s.account.device_id?.0))
+    }
+    /// The word of the socket the actions go over: the snapshot can still say offline when the first answers after a
+    /// ready are in.
+    fn online(&self) -> bool {
+        self.api().socket().up()
+    }
+    fn now(&self) -> u64 {
+        now_s()
+    }
+    async fn rows<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut dyn Rows) -> T + Send + 'static,
+    ) -> Option<T> {
+        let core = self.engine().core().clone();
+        try_core(&core, move |c| f(c)).await.ok()
+    }
+    async fn send(&self, action: &PendingAction) -> Result<(), ApiError> {
+        apply(self, action).await
+    }
+    /// The grant is an authenticated state change: the member roles are read back now, so this device shows it even
+    /// when its community_changed frame is late or lost.
+    async fn applied(self: &Arc<Self>, community: CommunityId) {
+        let _ = reload_members(self, community).await;
+    }
+}
+
+/// What a pending action is about: one emoji of one panel message. The newest action of an entry says what the member
+/// wants, so a newer one takes the place of an older one.
+///
+/// The group is part of it because an `event_seq` is the instance's count in one group: two actions of one entry are
+/// always comparable, two actions of different groups never are.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Entry {
+    group: String,
+    message_seq: u64,
+    emoji: String,
+}
+
+impl PendingAction {
+    fn community(&self) -> Option<CommunityId> {
+        unhex(&self.community_id).map(CommunityId)
+    }
+
+    /// Whether it is too old to be sent. A clock set back makes an action's time lie ahead: up to [`MAX_AGE_S`] that
+    /// is fresh, and further it is as old as one that far behind, so no clock keeps an action for ever.
+    fn expired(&self, now: u64) -> bool {
+        self.confirmed.is_some_and(|t| t.abs_diff(now) > MAX_AGE_S)
+    }
+
+    /// The entry and the `event_seq`; `None` for a seq that is not one ([`PendingAction::valid_for`] refuses it too).
+    fn place(&self) -> Option<(Entry, u64)> {
+        let entry = Entry {
+            group: self.group_id.clone(),
+            message_seq: seq_of(&self.message_seq)?,
+            emoji: self.emoji.clone(),
+        };
+        Some((entry, seq_of(&self.event_seq)?))
+    }
+}
+
+impl Entry {
+    /// The setting an entry's action is stored under: one per entry, at most 103 bytes (the core takes 128). The
+    /// released app keyed by the reaction's own message id, one per event. Those rows are read like any other: the
+    /// entry comes from the action in the value, never from the key.
+    fn key(&self) -> String {
+        format!(
+            "{PENDING_PREFIX}{}.{}.{}",
+            self.group, self.message_seq, self.emoji
+        )
+    }
+}
+
+/// What an action that was sent and is still stored waits for. A ready ends every wait.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum When {
+    /// Nothing but the next ready.
+    Ready,
+    /// The end of its back-off ([`retry_after`]).
+    Backoff,
+    /// The next slow retry ([`slow_retries`]).
+    Slow,
+    /// Its time has come.
+    Now,
+}
+
+/// An action that was sent and is still stored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Turn {
+    event_seq: u64,
+    /// How many times it was sent.
+    attempt: u32,
+    when: When,
+}
+
+#[derive(Default)]
+struct Turns {
+    /// The newest `event_seq` this run has seen of each entry. It outlives the stored row, so an older action that
+    /// comes late is dropped also when the newer one was already answered and deleted.
+    newest: HashMap<Entry, u64>,
+    waiting: HashMap<Entry, Turn>,
+    /// How many readies there were: an answer or a retry from before the last one arms nothing.
+    readies: u64,
+    /// Whether [`slow_retries`] runs since the last ready.
+    slow: bool,
+    /// The communities whose members are being read back ([`read_back`]), and whether an action was applied since.
+    reading: HashMap<CommunityId, bool>,
+}
+
+/// The queue of one client's actions. The instance keeps no order, so the last action it applies wins, and these two
+/// rules make that the member's last one:
+///
+/// 1. One stored action per [`Entry`]: a newer one replaces it, an older one that comes late is dropped.
+/// 2. One send at a time, in each group by ascending `event_seq`. An action that waits for its retry (or for
+///    the next ready) holds back nothing but its own entry, and there a newer action replaces it. So an
+///    action the instance keeps refusing for now never stops the others.
+///
+/// A send holds the queue until it is answered or given up; the request layer bounds that, and hands the first
+/// `503 E_UNAVAILABLE` back at once ([`FIRST_UNAVAILABLE`]), so waiting for a Bot holds up nobody else's action.
 #[derive(Default)]
 struct PerClient {
-    /// Actions being sent now (one send per key at a time).
-    jobs: Mutex<HashSet<String>>,
-    /// Each key's armed retry.
-    retries: Mutex<HashMap<String, tokio::task::AbortHandle>>,
+    /// Held by the one task that sends.
+    sending: tokio::sync::Mutex<()>,
+    /// Locked inside a core call or on its own, and never held while the core is taken.
+    turns: Mutex<Turns>,
 }
 
 type Clients = Vec<(Weak<Inner>, Arc<PerClient>)>;
@@ -233,156 +461,444 @@ fn per_client(inner: &Arc<Inner>) -> Arc<PerClient> {
     s
 }
 
-/// The sync engine stored an own outbox row `msg` of `group` (kind, the message it folds onto, its body) at `event_seq`.
+/// The sync engine stored an own outbox row of `group` (kind, the message it folds onto, its body) at `event_seq`.
+///
+/// The message is read from the store and not from the published timeline: that one is a page of the channel, and
+/// after a reconnect it waits for the removal feeds, so a reaction can be confirmed when no timeline holds its message.
+/// Nothing of the message is shown here, so the removal feed's gate ([`Inner::stored_access`]) is not asked: it waits
+/// after every ready, when this runs.
+///
+/// w2-bot-review I-B2 (Jonas: "Bot messages only"): only a reaction on a panel is sent in plaintext (emoji and panel
+/// seq). Every other one stays inside the MLS group.
 pub(crate) fn on_posted(
     inner: &Arc<Inner>,
     group: [u8; 16],
-    msg: [u8; 16],
     kind: u8,
     target: Option<[u8; 16]>,
     body: String,
     event_seq: u64,
 ) {
-    if (kind != REACT_ON && kind != REACT_OFF) || target.is_none() {
+    let Some(target) = target.filter(|_| kind == REACT_ON || kind == REACT_OFF) else {
         return;
-    }
+    };
     let weak = Arc::downgrade(inner);
     drop(inner.spawn(async move {
         let Some(inner) = weak.upgrade() else {
             return Ok(());
         };
         let rows = inner.engine().groups().await;
-        let Some(row) = rows.iter().find(|r| r.group_id == group && r.kind == 0) else {
+        let Some(row) = rows.iter().find(|r| r.group_id == group) else {
             return Ok(());
         };
-        let channel = ChannelId(row.target_id);
-        let state = inner.snapshot();
-        let Some(community) = state.channel(channel).map(|c| c.community_id) else {
+        let (Some(own), Some(community)) = (inner.own(), row.community_id) else {
             return Ok(());
         };
-        // The Bot user this device pinned for the community (the web's `core.botUserPinned`): only its messages are
-        // role panels (w2-bot-review I-B2).
         let core = inner.engine().core().clone();
-        let bot_user = try_core(&core, move |c| c.bot_user_pinned(&community.0))
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .flatten();
-        let Some(action) = action_of(
-            &state, channel, group, kind, target, &body, event_seq, bot_user,
-        ) else {
+        let read = try_core(&core, move |c| {
+            let raw = Zeroizing::new(c.thread_timeline(&group, &target, 0, 1).ok()?);
+            // The Bot user this device pinned for the community (the web's `core.botUserPinned`).
+            Some((
+                Target::of_thread(&raw)?,
+                c.bot_user_pinned(&community).ok().flatten(),
+            ))
+        })
+        .await;
+        let Ok(Some((target, bot_user))) = read else {
             return Ok(());
         };
-        // Keyed by the reaction's own message id, as the web keys it: one action per reaction event.
-        let key = format!("{PENDING_PREFIX}{}", hex(&msg));
-        let json = serde_json::to_string(&action).unwrap_or_default();
-        let core = inner.engine().core().clone();
-        let stored = {
-            let (k, v) = (key.clone(), json);
-            try_core(&core, move |c| c.setting_put(&k, &v)).await
-        };
-        if matches!(stored, Ok(Ok(()))) {
-            submit(&inner, key, action, 0).await;
+        if let Some(action) = action_of(row, own, kind, &target, &body, event_seq) {
+            let panel = target.is_panel(bot_user);
+            arrived(&inner, &per_client(&inner), action, panel).await;
         }
         Ok(())
     }));
 }
 
-/// Every gateway ready: the armed retries are dropped and every stored action of this device is sent again; one of
+/// A confirmed action: stored in the place of its entry's older one, or dropped when a newer one was seen; then the
+/// queue runs. Checked and written in one core call, so two that arrive together cannot pass each other.
+///
+/// `panel` says that the message is known to be a panel ([`Target::is_panel`]). When it is not (this device has no Bot
+/// pinned, say), an action stored for the entry says so just as well: it is replaced, and otherwise nothing is stored.
+async fn arrived<H: Host>(
+    host: &Arc<H>,
+    pc: &Arc<PerClient>,
+    mut action: PendingAction,
+    panel: bool,
+) {
+    action.confirmed = Some(host.now());
+    let (Some((entry, seq)), Some((user, device))) = (action.place(), host.own()) else {
+        return;
+    };
+    let json = serde_json::to_string(&action).unwrap_or_default();
+    let queue = pc.clone();
+    host.rows(move |rows| {
+        let mut turns = lock(&queue.turns);
+        if turns.newest.get(&entry).is_some_and(|n| *n >= seq) {
+            return;
+        }
+        let stored: Vec<(String, u64)> = pending_of(&rows.read().unwrap_or_default())
+            .into_iter()
+            .filter_map(|(key, a)| {
+                let (e, s) = a.filter(|a| a.valid_for(user, device))?.place()?;
+                (e == entry).then_some((key, s))
+            })
+            .collect();
+        if stored.iter().any(|(_, s)| *s > seq) || (stored.is_empty() && !panel) {
+            return;
+        }
+        let key = entry.key();
+        turns.waiting.remove(&entry);
+        // Also when the write fails: the older action must not be sent after this one was made.
+        turns.newest.insert(entry, seq);
+        if rows.put(&key, &json) {
+            for (old, _) in stored.iter().filter(|(k, _)| *k != key) {
+                rows.remove(old);
+            }
+        }
+    })
+    .await;
+    drain(host, pc).await;
+}
+
+/// Every gateway ready: no action waits any more, and every stored one of this device is sent again, in order; one of
 /// another account or device, or a malformed one, is deleted.
 pub(crate) fn on_ready(inner: &Arc<Inner>) {
     let pc = per_client(inner);
-    for (_, h) in lock(&pc.retries).drain() {
-        h.abort();
-    }
+    ready(&pc);
     let weak = Arc::downgrade(inner);
     drop(inner.spawn(async move {
-        let Some(inner) = weak.upgrade() else {
-            return Ok(());
-        };
-        let s = inner.snapshot();
-        let (Some(user), Some(device)) = (s.account.user_id, s.account.device_id) else {
-            return Ok(());
-        };
-        let core = inner.engine().core().clone();
-        let Ok(Ok(settings)) = try_core(&core, |c| c.settings()).await else {
-            return Ok(());
-        };
-        for (key, action) in pending_of(&settings) {
-            match action.filter(|a| a.valid_for(user.0, device.0)) {
-                Some(a) => submit(&inner, key, a, 0).await,
-                None => {
-                    let _ = try_core(&core, move |c| c.setting_delete(&key)).await;
-                }
-            }
+        if let Some(inner) = weak.upgrade() {
+            drain(&inner, &pc).await;
         }
         Ok(())
     }));
 }
 
-/// controller.ts `submitPendingRolePanelAction`.
-async fn submit(inner: &Arc<Inner>, key: String, action: PendingAction, attempt: u32) {
-    let pc = per_client(inner);
-    if !lock(&pc.jobs).insert(key.clone()) {
-        return;
-    }
-    let answer = apply(inner, &action).await;
-    let core = inner.engine().core().clone();
-    match answer {
-        Ok(()) => {
-            let k = key.clone();
-            let _ = try_core(&core, move |c| c.setting_delete(&k)).await;
-            // The grant is an authenticated state change: read the member roles back now, so this device shows it
-            // even when its community_changed frame is late or lost.
-            if let Some(c) = unhex(&action.community_id) {
-                let _ = reload_members(inner, CommunityId(c)).await;
-            }
-        }
-        Err(e) => match on_refusal(&e) {
-            Some(true) => schedule(inner, &pc, key.clone(), action, attempt + 1),
-            Some(false) => {
-                let k = key.clone();
-                let _ = try_core(&core, move |c| c.setting_delete(&k)).await;
-            }
-            None => {}
-        },
-    }
-    lock(&pc.jobs).remove(&key);
+fn ready(pc: &PerClient) {
+    let mut turns = lock(&pc.turns);
+    turns.readies += 1;
+    turns.slow = false;
+    turns.waiting.clear();
 }
 
-fn schedule(
-    inner: &Arc<Inner>,
-    pc: &Arc<PerClient>,
-    key: String,
-    action: PendingAction,
-    attempt: u32,
-) {
-    let Some(delay) = retry_delay(attempt) else {
-        return;
-    };
-    if inner.snapshot().connection.status != ConnectionStatus::Online
-        || lock(&pc.retries).contains_key(&key)
+/// Sends the stored actions until none is left that may be sent now, or until an answer says that none can be. The
+/// members of a community are read back once none of its actions is left to send, and no send waits for that.
+async fn drain<H: Host>(host: &Arc<H>, pc: &Arc<PerClient>) {
+    let mut applied: HashSet<CommunityId> = HashSet::new();
     {
-        return;
+        let _one_at_a_time = pc.sending.lock().await;
+        loop {
+            let step = next(host, pc).await.unwrap_or_default();
+            applied.retain(|c| {
+                let more = step.open.contains(c);
+                if !more {
+                    read_back(host, pc, *c);
+                }
+                more
+            });
+            let Some(sending) = step.sending else {
+                break;
+            };
+            let answer = host.send(&sending.action).await;
+            let none_can = answer
+                .as_ref()
+                .is_err_and(|e| e.code != LOCAL_REFUSAL && on_refusal(e) == Fate::Keep);
+            if answer.is_ok() {
+                applied.extend(sending.action.community());
+            }
+            settle(host, pc, sending, answer).await;
+            if none_can {
+                break;
+            }
+        }
     }
-    let weak = Arc::downgrade(inner);
-    let k = key.clone();
-    let task = tokio::spawn(async move {
-        tokio::time::sleep(delay).await;
-        let Some(inner) = weak.upgrade() else {
-            return;
-        };
-        lock(&per_client(&inner).retries).remove(&k);
-        if inner.snapshot().connection.status != ConnectionStatus::Online {
+    for community in applied {
+        read_back(host, pc, community);
+    }
+}
+
+/// Reads the members of `community` back in a task of its own. One read at a time: what is applied during one is read
+/// by one more after it, however many there were.
+fn read_back<H: Host>(host: &Arc<H>, pc: &Arc<PerClient>, community: CommunityId) {
+    {
+        let mut turns = lock(&pc.turns);
+        if let Some(again) = turns.reading.get_mut(&community) {
+            *again = true;
             return;
         }
-        Box::pin(submit(&inner, k, action, attempt)).await;
+        turns.reading.insert(community, false);
+    }
+    let (host, pc) = (host.clone(), pc.clone());
+    tokio::spawn(async move {
+        loop {
+            host.applied(community).await;
+            let mut turns = lock(&pc.turns);
+            if turns.reading.insert(community, false) != Some(true) {
+                turns.reading.remove(&community);
+                return;
+            }
+        }
     });
-    lock(&pc.retries).insert(key, task.abort_handle());
+}
+
+/// What [`next`] found.
+#[derive(Default)]
+struct Step {
+    sending: Option<Sending>,
+    /// The communities with an action that may be sent now, `sending`'s included.
+    open: HashSet<CommunityId>,
+}
+
+/// An action on its way to the instance.
+struct Sending {
+    action: PendingAction,
+    entry: Entry,
+    event_seq: u64,
+    /// How many times it was sent before.
+    attempt: u32,
+    /// [`Turns::readies`] when it was sent.
+    readies: u64,
+}
+
+/// The next action to send, read from the store each time. The rows that are never sent (malformed, another device's,
+/// superseded by a newer action of their entry, or too old) are deleted here, and nothing is said about them.
+async fn next<H: Host>(host: &Arc<H>, pc: &Arc<PerClient>) -> Option<Step> {
+    let (user, device) = host.own()?;
+    let now = host.now();
+    let queue = pc.clone();
+    host.rows(move |rows| {
+        let stored = pending_of(&rows.read()?);
+        let mut turns = lock(&queue.turns);
+        let mut newest: HashMap<Entry, (u64, String, PendingAction)> = HashMap::new();
+        let mut never = Vec::new();
+        for (key, action) in stored {
+            let placed = action
+                .filter(|a| a.valid_for(user, device))
+                .and_then(|a| a.place().map(|(entry, seq)| (entry, seq, a)));
+            let Some((entry, seq, action)) = placed else {
+                never.push(key);
+                continue;
+            };
+            let superseded = turns.newest.get(&entry).is_some_and(|n| *n > seq)
+                || newest.get(&entry).is_some_and(|(s, ..)| *s >= seq);
+            if superseded {
+                never.push(key);
+            } else if let Some((_, older, _)) = newest.insert(entry, (seq, key, action)) {
+                never.push(older);
+            }
+        }
+        // After the newest were found: one that is too old still supersedes the older ones of its entry.
+        newest.retain(|entry, (seq, key, action)| {
+            if action.confirmed.is_none() {
+                action.confirmed = Some(now);
+                rows.put(key, &serde_json::to_string(action).unwrap_or_default());
+            }
+            let expired = action.expired(now);
+            if expired {
+                never.push(key.clone());
+                turns.newest.insert(entry.clone(), *seq);
+                turns.waiting.remove(entry);
+            }
+            !expired
+        });
+        for key in never {
+            rows.remove(&key);
+        }
+        newest.retain(|entry, (seq, ..)| {
+            let waiting = turns.waiting.get(entry);
+            waiting.is_none_or(|t| t.when == When::Now || t.event_seq != *seq)
+        });
+        let open = newest
+            .values()
+            .filter_map(|(.., action)| action.community())
+            .collect();
+        // By group, then by the group's own count. The order of the groups themselves means nothing.
+        let first = newest
+            .into_iter()
+            .min_by(|(a, (s, ..)), (b, (t, ..))| (&a.group, s).cmp(&(&b.group, t)));
+        let Some((entry, (event_seq, _, action))) = first else {
+            return Some(Step::default());
+        };
+        turns.newest.insert(entry.clone(), event_seq);
+        let attempt = turns
+            .waiting
+            .get(&entry)
+            .filter(|t| t.event_seq == event_seq)
+            .map_or(0, |t| t.attempt);
+        let sending = Some(Sending {
+            action,
+            entry,
+            event_seq,
+            attempt,
+            readies: turns.readies,
+        });
+        Some(Step { sending, open })
+    })
+    .await
+    .flatten()
+}
+
+/// What an answer does to the action it is for ([`on_refusal`]). A newer action of the entry, stored while this one was
+/// in flight, is left alone; this one is then neither kept nor retried.
+async fn settle<H: Host>(
+    host: &Arc<H>,
+    pc: &Arc<PerClient>,
+    sent: Sending,
+    answer: Result<(), ApiError>,
+) {
+    // Sent before the last ready: that one sends it again at once, and the answer to that send is the one that counts.
+    let before_ready = lock(&pc.turns).readies != sent.readies;
+    let fate = match &answer {
+        Ok(()) => Fate::Delete,
+        Err(e) => match on_refusal(e) {
+            Fate::Ask if before_ready => Fate::Keep,
+            Fate::Ask if sent.action.refusals + 1 >= ASK_LIMIT => Fate::Delete,
+            fate => fate,
+        },
+    };
+    let attempt = sent.attempt + 1;
+    // The instance's own delay when it is longer than the back-off.
+    let hint = answer.as_ref().err().and_then(|e| e.retry_after_ms);
+    let hint = Duration::from_millis(hint.unwrap_or(0)).min(SLOW_RETRY);
+    let delay = retry_delay(attempt).map(|d| d.max(hint));
+    let turn = Turn {
+        event_seq: sent.event_seq,
+        attempt,
+        when: match fate {
+            Fate::Retry if delay.is_some() => When::Backoff,
+            Fate::Retry | Fate::Keep => When::Slow,
+            Fate::Ask | Fate::Delete => When::Ready,
+        },
+    };
+    if fate == Fate::Delete {
+        let (queue, entry) = (pc.clone(), sent.entry);
+        host.rows(move |rows| {
+            let mut turns = lock(&queue.turns);
+            let mut deleted = true;
+            for (key, action) in pending_of(&rows.read().unwrap_or_default()) {
+                let answered = action
+                    .and_then(|a| a.place())
+                    .is_some_and(|(e, s)| e == entry && s <= turn.event_seq);
+                deleted &= !answered || rows.remove(&key);
+            }
+            if deleted {
+                turns.waiting.remove(&entry);
+            } else {
+                // Still stored: it waits for the next ready, or it would be sent again at once and for ever.
+                turns.waiting.insert(entry, turn);
+            }
+        })
+        .await;
+        return;
+    }
+    if fate == Fate::Ask {
+        // Counted in the row itself, so the count outlives the app.
+        let (entry, mut asked) = (sent.entry.clone(), sent.action.clone());
+        asked.refusals += 1;
+        let json = serde_json::to_string(&asked).unwrap_or_default();
+        host.rows(move |rows| {
+            for (key, action) in pending_of(&rows.read().unwrap_or_default()) {
+                if action.and_then(|a| a.place()) == Some((entry.clone(), turn.event_seq)) {
+                    rows.put(&key, &json);
+                }
+            }
+        })
+        .await;
+    }
+    // With the socket down nothing is armed: the ready that ends that sends every stored action.
+    let online = host.online();
+    let start_slow = {
+        let mut turns = lock(&pc.turns);
+        // A newer action is stored, or a ready came meanwhile and sends every stored action again.
+        if turns.readies != sent.readies
+            || turns
+                .newest
+                .get(&sent.entry)
+                .is_some_and(|n| *n > sent.event_seq)
+        {
+            return;
+        }
+        turns.waiting.insert(sent.entry.clone(), turn);
+        online && turn.when == When::Slow && !std::mem::replace(&mut turns.slow, true)
+    };
+    if start_slow {
+        slow_retries(host, pc, sent.readies);
+    }
+    if online
+        && turn.when == When::Backoff
+        && let Some(delay) = delay
+    {
+        retry_after(host, pc, sent.entry, turn, sent.readies, delay);
+    }
+}
+
+/// Every [`SLOW_RETRY`], lets the actions that wait for it be sent again, until none does, the socket is down or a
+/// ready came. One task per client: [`Turns::slow`]. An answer about the connection ends that round with one request
+/// ([`drain`]), and the action it was for waits for the next.
+fn slow_retries<H: Host>(host: &Arc<H>, pc: &Arc<PerClient>, readies: u64) {
+    let (weak, pc) = (Arc::downgrade(host), pc.clone());
+    let task: Pin<Box<dyn Future<Output = ()> + Send>> = Box::pin(async move {
+        loop {
+            tokio::time::sleep(SLOW_RETRY).await;
+            let Some(host) = weak.upgrade() else {
+                return;
+            };
+            let online = host.online();
+            {
+                let mut turns = lock(&pc.turns);
+                if turns.readies != readies {
+                    return;
+                }
+                let mut any = false;
+                for turn in turns.waiting.values_mut().filter(|_| online) {
+                    if turn.when == When::Slow {
+                        turn.when = When::Now;
+                    }
+                    any |= turn.when == When::Now;
+                }
+                if !any {
+                    turns.slow = false;
+                    return;
+                }
+            }
+            drain(&host, &pc).await;
+        }
+    });
+    tokio::spawn(task);
+}
+
+/// Lets `turn` be sent again after `delay`, unless it was replaced or a ready came by then.
+fn retry_after<H: Host>(
+    host: &Arc<H>,
+    pc: &Arc<PerClient>,
+    entry: Entry,
+    turn: Turn,
+    readies: u64,
+    delay: Duration,
+) {
+    let (weak, pc) = (Arc::downgrade(host), pc.clone());
+    let task: Pin<Box<dyn Future<Output = ()> + Send>> = Box::pin(async move {
+        tokio::time::sleep(delay).await;
+        let Some(host) = weak.upgrade().filter(|h| h.online()) else {
+            return;
+        };
+        {
+            let mut turns = lock(&pc.turns);
+            if turns.readies != readies {
+                return;
+            }
+            match turns.waiting.get_mut(&entry) {
+                Some(t) if *t == turn => t.when = When::Now,
+                _ => return,
+            }
+        }
+        drain(&host, &pc).await;
+    });
+    tokio::spawn(task);
 }
 
 /// routes.ts `applyRolePanelReaction`: `POST …/role-panels/{channel}/{message_seq}/reaction [group, event_seq, emoji,
-/// enabled]`, no 429 wait.
+/// enabled]`, no 429 wait, and no 503 wait either: this queue has its own.
 async fn apply(inner: &Inner, a: &PendingAction) -> Result<(), ApiError> {
     let (Some(group), Some(event_seq)) = (unhex(&a.group_id), seq_of(&a.event_seq)) else {
         return Err(refusal("E_ROUTE_INPUT", "invalid role panel reaction"));
@@ -397,545 +913,10 @@ async fn apply(inner: &Inner, a: &PendingAction) -> Result<(), ApiError> {
         Value::Uint(a.enabled.into()),
     ])
     .encode();
-    call_once::<r::ApplyRolePanelReaction>(
-        inner,
-        &[&a.community_id, &a.channel_id, &a.message_seq],
-        Some(body),
-        None,
-    )
-    .await
-    .map(|_| ())
-}
-
-// ---- publishing a panel ----
-
-/// One role of a panel: the reaction that picks it, the role, and its name as the panel shows it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PanelOption {
-    pub emoji: String,
-    pub role: RoleId,
-    pub name: String,
-}
-
-/// Why a panel was not published and registered.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum PanelError {
-    /// No channel, no role, an empty, long, repeated or control-character emoji, or too large a panel
-    /// (`admin.bot.rolePanel.invalid`).
-    #[error("invalid role panel")]
-    Invalid,
-    /// No answer in time: the Bot may have posted. Publishing again with the same request id settles it
-    /// (`admin.bot.rolePanel.uncertain`, Retry).
-    #[error("the role panel's publication is not confirmed")]
-    Uncertain { request_id: [u8; 16] },
-    /// The Bot answered the publication with a status other than accepted or forbidden (busy, stale, unavailable, …).
-    /// Nothing was posted. The web's command handler keeps its attempt (bot-handlers.ts:496), which the Bot would only
-    /// answer again; the desktop's command takes it as a refusal with a fresh request instead (Jonas's decision, Task 29
-    /// fix round 2), and the Role panels page shows its code like a refusal.
-    #[error("the Bot's answer to the role panel was {0}")]
-    Status(String),
-    /// Refused, by code (`admin.bot.rolePanel.error`).
-    #[error("the role panel was refused ({0})")]
-    Refused(String),
-}
-
-/// The accepted panel message's seq, or the failure of a receipt that cannot be read once the Bot has posted: the panel
-/// exists, so the answer is uncertain and a retry under the same request id finishes without posting again
-/// (bot-handlers.ts:500-501, R30).
-fn receipt_seq(data: &[u8], channel: ChannelId, request_id: [u8; 16]) -> Result<u64, PanelError> {
-    accepted_seq(data, channel).ok_or(PanelError::Uncertain { request_id })
-}
-
-/// A failure after the Bot posted the panel (the registration's refusal, a timeout or a lost answer): the panel exists, so
-/// it is uncertain whatever the code, and a retry under the same request id registers it without posting a second one
-/// (bot-handlers.ts:533-535).
-fn after_post(request_id: [u8; 16]) -> PanelError {
-    PanelError::Uncertain { request_id }
-}
-
-/// The CBOR the Bot posts from: `[[emoji, role, name], …]`.
-pub fn mappings(options: &[PanelOption]) -> Vec<u8> {
-    Value::Array(
-        options
-            .iter()
-            .map(|o| {
-                Value::Array(vec![
-                    Value::Text(o.emoji.trim().to_owned()),
-                    Value::Bytes(o.role.to_vec()),
-                    Value::Text(o.name.clone()),
-                ])
-            })
-            .collect(),
-    )
-    .encode()
-}
-
-/// SelfRolesSection.tsx `publishPanel`'s check.
-pub fn panel_valid(options: &[PanelOption]) -> bool {
-    let mut seen = HashSet::new();
-    !options.is_empty()
-        && options.len() <= 100
-        && options.iter().all(|o| {
-            let e = o.emoji.trim();
-            emoji_ok(e) && o.name.len() <= NAME_MAX && seen.insert(e.to_owned())
-        })
-        && mappings(options).len() <= MAPPINGS_MAX
-}
-
-/// The accepted panel message `[channel, seq]`: its seq, when it names `channel`.
-pub fn accepted_seq(data: &[u8], channel: ChannelId) -> Option<u64> {
-    let v = Value::decode(data).ok()?;
-    match v.as_array()? {
-        [c, s] if c.as_bytes() == Some(&channel.0[..]) => {
-            s.as_uint().filter(|n| (1..=SEQ_MAX).contains(n))
-        }
-        _ => None,
-    }
-}
-
-/// The role panels area's handle.
-#[derive(Clone)]
-pub struct RolePanels {
-    inner: Arc<Inner>,
-    admin: crate::features::bot_admin::BotAdmin,
-}
-
-impl Client {
-    /// The [`RolePanels`] handle. Hold one per page: a Retry of an unconfirmed publication resends its request.
-    pub fn role_panels(&self) -> RolePanels {
-        RolePanels {
-            inner: self.inner().clone(),
-            admin: self.bot_admin(),
-        }
-    }
-}
-
-impl RolePanels {
-    /// [`RolePanels::publish`] on the client's runtime, for a view on another executor.
-    pub fn publish_job(
-        &self,
-        community: CommunityId,
-        channel: ChannelId,
-        options: Vec<PanelOption>,
-        request_id: [u8; 16],
-    ) -> impl std::future::Future<Output = Result<(), PanelError>> + use<> {
-        let this = self.clone();
-        let rx = self
-            .inner
-            .spawn(async move { Ok(this.publish(community, channel, &options, request_id).await) });
-        async move {
-            match rx.await {
-                Ok(Ok(answer)) => answer,
-                // The runtime stopped: the Bot may or may not have posted, and the request id settles it.
-                _ => Err(PanelError::Uncertain { request_id }),
-            }
-        }
-    }
-
-    /// SelfRolesSection.tsx `publishPanel`: the Bot posts the panel into `channel` (a Bot channel; sealed operation 31 at
-    /// revision 0, answered with the accepted message), then the mappings are registered against that message. A Retry
-    /// passes the same `request_id`: the Bot answers what it did and never posts a second panel.
-    pub async fn publish(
-        &self,
-        community: CommunityId,
-        channel: ChannelId,
-        options: &[PanelOption],
-        request_id: [u8; 16],
-    ) -> Result<(), PanelError> {
-        if !panel_valid(options) {
-            return Err(PanelError::Invalid);
-        }
-        let ops = self.admin.operations(community);
-        let answer = ops
-            .request(BotRequest {
-                operation: 31,
-                channel: None,
-                args: vec![
-                    BotArg::Text(channel.hex()),
-                    BotArg::Bytes(mappings(options)),
-                ],
-                revision: Some(0),
-                request_id: Some(request_id),
-            })
-            .await;
-        let result = match answer {
-            Ok(r) => r,
-            Err(OpError::Uncertain { request_id } | OpError::Unreadable { request_id }) => {
-                return Err(PanelError::Uncertain { request_id });
-            }
-            Err(OpError::Refused { code, .. }) => return Err(PanelError::Refused(code)),
-            Err(OpError::Invalid) => return Err(PanelError::Invalid),
-        };
-        if result.status != 0 {
-            let code = status_code(result.status).to_owned();
-            return Err(if result.status == 2 {
-                PanelError::Refused(code)
-            } else {
-                PanelError::Status(code)
-            });
-        }
-        let seq = receipt_seq(&result.data, channel, request_id)?;
-        self.register(community, request_id, channel, seq, options)
-            .await
-            .map_err(|_| after_post(request_id))
-    }
-
-    /// routes.ts `registerRolePanel`: `PUT …/role-panels [request, channel, seq, [[emoji, role], …]]`, acknowledged
-    /// with `[request, count]`.
-    async fn register(
-        &self,
-        community: CommunityId,
-        request_id: [u8; 16],
-        channel: ChannelId,
-        seq: u64,
-        options: &[PanelOption],
-    ) -> Result<(), ApiError> {
-        let rows = options
-            .iter()
-            .map(|o| {
-                Value::Array(vec![
-                    Value::Text(o.emoji.trim().to_owned()),
-                    Value::Bytes(o.role.to_vec()),
-                ])
-            })
-            .collect();
-        let body = Value::Array(vec![
-            Value::Bytes(request_id.to_vec()),
-            Value::Bytes(channel.0.to_vec()),
-            Value::Uint(seq),
-            Value::Array(rows),
-        ])
-        .encode();
-        let c = community.hex();
-        let raw = call_once::<r::RegisterRolePanel>(
-            &self.inner,
-            &[&c],
-            Some(body),
-            Some(request_id.to_vec()),
-        )
-        .await?;
-        let ok = Value::decode(&raw).ok().is_some_and(|v| {
-            v.as_array().is_some_and(|a| {
-                a.len() == 2
-                    && a[0].as_bytes() == Some(&request_id[..])
-                    && a[1].as_uint() == Some(options.len() as u64)
-            })
-        });
-        if ok {
-            Ok(())
-        } else {
-            Err(refusal(
-                "E_CBOR_SHAPE",
-                "invalid role panel acknowledgement",
-            ))
-        }
-    }
-}
-
-/// SelfRolesSection.tsx `STATUS_CODE`: a sealed answer's v1 status as the code it stands for.
-pub fn status_code(status: u8) -> &'static str {
-    match status {
-        1 => "E_INVALID",
-        2 => "E_FORBIDDEN",
-        3 => "E_BOT_STALE",
-        4 => "E_CONFLICT",
-        5 => "E_UNAVAILABLE",
-        6 => "E_BUSY",
-        7 => "E_NOT_FOUND",
-        8 => "E_UPGRADE_REQUIRED",
-        9 => "E_INTERNAL",
-        _ => "E_UNKNOWN",
-    }
+    let args = [&*a.community_id, &a.channel_id, &a.message_seq];
+    let call = call_once::<r::ApplyRolePanelReaction>(inner, &args, Some(body), None);
+    FIRST_UNAVAILABLE.scope((), call).await.map(|_| ())
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::state::{
-        Channel, ChannelGroupState, DeviceId, MessageId, Timeline, TimelineItem, UserId,
-    };
-
-    const COMMUNITY: CommunityId = CommunityId([0xa1; 16]);
-    const GENERAL: ChannelId = ChannelId([0xc3; 16]);
-    const GROUP: [u8; 16] = [0x61; 16];
-    const PANEL: [u8; 16] = [0x70; 16];
-    const ME: UserId = UserId([0x11; 16]);
-    const DEVICE: DeviceId = DeviceId([0x12; 16]);
-    /// The community's Bot user, the panel's author.
-    const BOT: [u8; 16] = [0xb0; 16];
-
-    fn world(panel_state: TimelineItemState, seq: Option<u64>) -> AppState {
-        let mut s = AppState::default();
-        s.account.user_id = Some(ME);
-        s.account.device_id = Some(DEVICE);
-        s.channels.push(Channel {
-            id: GENERAL,
-            community_id: COMMUNITY,
-            kind: 0,
-            mode: 0,
-            name: "general".into(),
-            topic: String::new(),
-            parent_id: None,
-            position: 0,
-            slowmode: 0,
-            text_group_id: None,
-            group: ChannelGroupState::default(),
-            private: false,
-        });
-        let mut t = Timeline {
-            channel_id: GENERAL,
-            group: ChannelGroupState::default(),
-            items: Vec::new(),
-            has_earlier: false,
-        };
-        t.items.push(TimelineItem {
-            provenance: Default::default(),
-            previews: Vec::new(),
-            key: "s7".into(),
-            state: panel_state,
-            reason: String::new(),
-            sender_user: Some(UserId([0xb0; 16])),
-            sender_device: None,
-            own: false,
-            bot: true,
-            ts: 1,
-            body: "React with the matching emoji to choose a role:\n👍 Readers".into(),
-            msg_id: Some(MessageId(PANEL)),
-            seq,
-            edited: false,
-            reply: None,
-            reactions: Vec::new(),
-            pinned: false,
-            attachments: Vec::new(),
-            mention: false,
-            actions: Vec::new(),
-        });
-        s.timelines.insert(GENERAL, t);
-        s
-    }
-
-    /// bot-handlers.ts:498-536: once the Bot has posted the panel, a receipt that cannot be read and any failure of the
-    /// registration (a refusal, a timeout, a lost answer) are uncertain under the same request id, never a refusal: a refusal
-    /// would let the next publish post a second panel.
-    #[test]
-    fn a_failure_after_the_post_is_uncertain_under_the_same_request() {
-        let request = [0x42; 16];
-        let ok = Value::Array(vec![Value::Bytes(GENERAL.0.to_vec()), Value::Uint(7)]).encode();
-        assert_eq!(receipt_seq(&ok, GENERAL, request), Ok(7));
-        let other = Value::Array(vec![Value::Bytes(vec![9; 16]), Value::Uint(7)]).encode();
-        for bad in [&b"\xff\x00"[..], &[][..], &other[..]] {
-            assert_eq!(
-                receipt_seq(bad, GENERAL, request),
-                Err(PanelError::Uncertain {
-                    request_id: request
-                }),
-                "an undecodable or mismatched receipt"
-            );
-        }
-        assert_eq!(
-            after_post(request),
-            PanelError::Uncertain {
-                request_id: request
-            },
-            "the registration failed after the post"
-        );
-    }
-
-    #[test]
-    fn a_confirmed_reaction_on_a_stored_message_is_an_action_and_nothing_else_is() {
-        let s = world(TimelineItemState::Ok, Some(7));
-        let on =
-            action_of(&s, GENERAL, GROUP, 3, Some(PANEL), "👍", 9, Some(BOT)).expect("a reaction");
-        assert_eq!(
-            on,
-            PendingAction {
-                community_id: COMMUNITY.hex(),
-                channel_id: GENERAL.hex(),
-                message_seq: "7".into(),
-                group_id: hex(&GROUP),
-                event_seq: "9".into(),
-                emoji: "👍".into(),
-                enabled: true,
-                user_id: ME.hex(),
-                device_id: DEVICE.hex(),
-            }
-        );
-        assert!(
-            !action_of(&s, GENERAL, GROUP, 4, Some(PANEL), "👍", 10, Some(BOT))
-                .unwrap()
-                .enabled
-        );
-        // A post, a pin, an edit: not reactions.
-        for kind in [0, 1, 2, 5, 6] {
-            assert_eq!(
-                action_of(&s, GENERAL, GROUP, kind, Some(PANEL), "👍", 9, Some(BOT)),
-                None
-            );
-        }
-        assert_eq!(
-            action_of(&s, GENERAL, GROUP, 3, None, "👍", 9, Some(BOT)),
-            None
-        );
-        assert_eq!(
-            action_of(&s, GENERAL, GROUP, 3, Some([1; 16]), "👍", 9, Some(BOT)),
-            None,
-            "not loaded"
-        );
-        assert_eq!(
-            action_of(
-                &s,
-                ChannelId([9; 16]),
-                GROUP,
-                3,
-                Some(PANEL),
-                "👍",
-                9,
-                Some(BOT)
-            ),
-            None,
-            "a DM"
-        );
-        assert_eq!(
-            action_of(&s, GENERAL, GROUP, 3, Some(PANEL), "", 9, Some(BOT)),
-            None
-        );
-        let unread = world(TimelineItemState::CannotRead, Some(7));
-        assert_eq!(
-            action_of(&unread, GENERAL, GROUP, 3, Some(PANEL), "👍", 9, Some(BOT)),
-            None
-        );
-        let pending = world(TimelineItemState::Ok, None);
-        assert_eq!(
-            action_of(&pending, GENERAL, GROUP, 3, Some(PANEL), "👍", 9, Some(BOT)),
-            None
-        );
-    }
-
-    /// w2-bot-review I-B2 (Jonas: "Bot messages only"): only a reaction on a message the community's Bot authored (a
-    /// role panel) is offered to the instance in plaintext; one on anybody else's message stays E2EE-only.
-    #[test]
-    fn only_a_reaction_on_the_communitys_bot_message_is_an_action() {
-        let s = world(TimelineItemState::Ok, Some(7));
-        assert!(action_of(&s, GENERAL, GROUP, 3, Some(PANEL), "👍", 9, Some(BOT)).is_some());
-        assert_eq!(
-            action_of(&s, GENERAL, GROUP, 3, Some(PANEL), "👍", 9, None),
-            None,
-            "no Bot pinned for the community"
-        );
-        assert_eq!(
-            action_of(
-                &s,
-                GENERAL,
-                GROUP,
-                3,
-                Some(PANEL),
-                "👍",
-                9,
-                Some([0x55; 16])
-            ),
-            None,
-            "another Bot user than the community's"
-        );
-        let mut friend = s.clone();
-        let item = &mut friend.timelines.get_mut(&GENERAL).unwrap().items[0];
-        item.bot = false;
-        item.sender_user = Some(UserId([0x22; 16]));
-        assert_eq!(
-            action_of(&friend, GENERAL, GROUP, 3, Some(PANEL), "🍆", 9, Some(BOT)),
-            None,
-            "a friend's message"
-        );
-        let mut claims = s.clone();
-        claims.timelines.get_mut(&GENERAL).unwrap().items[0].bot = false;
-        assert_eq!(
-            action_of(&claims, GENERAL, GROUP, 3, Some(PANEL), "👍", 9, Some(BOT)),
-            None,
-            "the Bot user's message without a Bot credential"
-        );
-        let mut posing = s.clone();
-        posing.timelines.get_mut(&GENERAL).unwrap().items[0].sender_user = Some(UserId([0x22; 16]));
-        assert_eq!(
-            action_of(&posing, GENERAL, GROUP, 3, Some(PANEL), "👍", 9, Some(BOT)),
-            None,
-            "a Bot credential of another user"
-        );
-    }
-
-    #[test]
-    fn stored_actions_read_back_and_only_this_devices_own_are_valid() {
-        let s = world(TimelineItemState::Ok, Some(7));
-        let a = action_of(&s, GENERAL, GROUP, 3, Some(PANEL), "👍", 9, Some(BOT)).unwrap();
-        let json = serde_json::to_string(&a).unwrap();
-        assert!(
-            json.contains("\"communityId\"") && json.contains("\"eventSeq\":\"9\""),
-            "{json}"
-        );
-        let settings = Value::Array(vec![
-            Value::Array(vec![Value::Text("other".into()), Value::Text("x".into())]),
-            Value::Array(vec![
-                Value::Text(format!("{PENDING_PREFIX}a")),
-                Value::Text(json),
-            ]),
-            Value::Array(vec![
-                Value::Text(format!("{PENDING_PREFIX}b")),
-                Value::Text("{not json".into()),
-            ]),
-        ])
-        .encode();
-        let read = pending_of(&settings);
-        assert_eq!(read.len(), 2);
-        assert_eq!(read[0].1.as_ref(), Some(&a));
-        assert_eq!(read[1].1, None, "malformed: deleted");
-        assert!(a.valid_for(ME.0, DEVICE.0));
-        assert!(!a.valid_for([0x99; 16], DEVICE.0), "another account's");
-        assert!(!a.valid_for(ME.0, [0x99; 16]), "another device's");
-        let mut bad = a.clone();
-        bad.message_seq = "0".into();
-        assert!(!bad.valid_for(ME.0, DEVICE.0));
-        bad.message_seq = "9223372036854775808".into();
-        assert!(!bad.valid_for(ME.0, DEVICE.0));
-    }
-
-    #[test]
-    fn retries_back_off_to_a_bound_and_only_an_outcome_that_may_change_is_retried() {
-        assert_eq!(retry_delay(0), None);
-        assert_eq!(retry_delay(1), Some(Duration::from_millis(500)));
-        assert_eq!(retry_delay(2), Some(Duration::from_secs(1)));
-        assert_eq!(retry_delay(5), Some(Duration::from_secs(8)));
-        assert_eq!(retry_delay(6), None);
-        let e = |status| ApiError::local(status, "E", "");
-        for s in [0, 408, 425, 429, 500, 503] {
-            assert!(retryable(&e(s)), "{s}");
-        }
-        for s in [400, 403, 404, 409] {
-            assert!(!retryable(&e(s)), "{s}");
-        }
-        // w2-bot-review M-B4: a refusal of this device's own (no answer from the instance) is kept, never deleted or
-        // retried; the instance's answers are retried or deleted.
-        assert_eq!(on_refusal(&refusal(LOCAL_REFUSAL, "")), None);
-        assert_eq!(on_refusal(&e(503)), Some(true));
-        assert_eq!(on_refusal(&e(0)), Some(true));
-        assert_eq!(on_refusal(&e(404)), Some(false));
-    }
-
-    #[test]
-    fn a_panel_needs_unique_short_emojis_and_its_accepted_message_names_its_channel() {
-        let o = |emoji: &str, role: u8| PanelOption {
-            emoji: emoji.into(),
-            role: [role; 16],
-            name: "Readers".into(),
-        };
-        assert!(panel_valid(&[o("👍", 1), o(" 🎉 ", 2)]));
-        assert!(!panel_valid(&[]));
-        assert!(!panel_valid(&[o("", 1)]));
-        assert!(!panel_valid(&[o("👍", 1), o("👍", 2)]), "repeated");
-        assert!(!panel_valid(&[o("a\u{7}", 1)]), "control");
-        assert!(!panel_valid(&[o(&"x".repeat(33), 1)]));
-        let accepted =
-            Value::Array(vec![Value::Bytes(GENERAL.0.to_vec()), Value::Uint(12)]).encode();
-        assert_eq!(accepted_seq(&accepted, GENERAL), Some(12));
-        assert_eq!(accepted_seq(&accepted, ChannelId([1; 16])), None);
-        let zero = Value::Array(vec![Value::Bytes(GENERAL.0.to_vec()), Value::Uint(0)]).encode();
-        assert_eq!(accepted_seq(&zero, GENERAL), None);
-    }
-}
+mod tests;

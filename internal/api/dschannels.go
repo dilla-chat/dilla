@@ -64,6 +64,10 @@ func (c StructureChannels) Channel(ctx context.Context, targetID id.ID) (uint8, 
 //     target is not a live channel of it is refused: target_id is the channel id
 //     for both kinds (protocol/01 dilla_binding; R9 keeps a call's id in a
 //     companion column), and ResolverACL refuses the same group to a joiner.
+//     The community's managed Bot registers a text group only for a Bot channel
+//     it is in (ds.ErrNotEligible otherwise): ResolverACL's verdict for the group
+//     the registration would create, since registering puts the Bot's leaf in
+//     the group with no Welcome (Bot-channel rule R1 d).
 //   - text and call with no community: a DM or group DM (task 6). The target
 //     must be a live DM channel (ds.ErrBindingTarget otherwise, a community
 //     channel included) and the user one of its participants, its
@@ -106,6 +110,7 @@ func (c StructureChannels) MayRegister(ctx context.Context, userID id.ID, b ds.B
 	case err != nil:
 		return err
 	}
+	managedBot := false
 	if b.CommunityID == nil {
 		bot, err := botaccess.IsBotUser(ctx, c.Repo, userID)
 		if err != nil {
@@ -125,6 +130,7 @@ func (c StructureChannels) MayRegister(ctx context.Context, userID id.ID, b ds.B
 		if bot && (binding.State != store.BotInstallationJoining && binding.State != store.BotInstallationReady || binding.CommunityID != *b.CommunityID) {
 			return fmt.Errorf("%w: bot is not eligible for this community", ds.ErrNotEligible)
 		}
+		managedBot = bot
 	}
 
 	switch {
@@ -143,6 +149,21 @@ func (c StructureChannels) MayRegister(ctx context.Context, userID id.ID, b ds.B
 		return fmt.Errorf("%w: a text group is bound to a text channel", ds.ErrBindingTarget)
 	case b.Kind == groupCall && row.Kind != ChannelVoice && row.CommunityID != nil:
 		return fmt.Errorf("%w: a call group is bound to a voice channel", ds.ErrBindingTarget)
+	}
+	// Bot-channel rule R1 d on registration (winter follow-ups Task 11, review M7). A registered group
+	// holds its registrant's leaf from the first epoch, with no Add and no Welcome, so the managed Bot
+	// registers a text group only where it may hold a text-group leaf at all: for a Bot channel it is
+	// in. The verdict is invariant 4's own, asked for the group this registration would create
+	// (eligibleForGroup), so the registration ACL and the ACL every Add, external join and Bot resync
+	// is answered with cannot drift apart. Call groups are not narrowed, as there.
+	if managedBot && b.Kind == groupText {
+		ok, err := eligibleForGroup(ctx, c.Repo, store.GroupRow{Kind: b.Kind, CommunityID: b.CommunityID, TargetID: b.TargetID}, userID)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("%w: a managed Bot registers a text group only for a Bot channel it is in", ds.ErrNotEligible)
+		}
 	}
 	// The resolver answers a DM with its participants (channel_members) and a
 	// community channel with roles and overwrites.

@@ -6,17 +6,38 @@ import { fileURLToPath } from 'node:url';
  * it. The release gate (CI speed plan, Task 5) refuses while an open issue with this title and label exists.
  *
  * Usage: GH_TOKEN=... GITHUB_REPOSITORY=owner/name node scripts/ci-nightly-issue.mjs <success|failure|cancelled> <run url>
- *        GH_TOKEN=... GITHUB_REPOSITORY=owner/name node scripts/ci-nightly-issue.mjs --needs <result>... -- <run url>
+ *        GH_TOKEN=... GITHUB_REPOSITORY=owner/name node scripts/ci-nightly-issue.mjs --needs <toJSON(needs)> -- <run url>
  */
 export const ISSUE_TITLE = 'nightly desktop-gpui red';
 export const ISSUE_LABEL = 'ci-nightly';
 const API_ORIGIN = 'https://api.github.com';
 
 /**
- * The workflow's conclusion from its jobs' `needs.*.result` values: any failure or cancellation is a failure, and so is a
- * run where nothing succeeded (all skipped, or no jobs): a nightly that proved nothing is not green.
+ * The two results a needed job may end with for a run to count as green. An allowlist: every other value is red, which
+ * covers `failure` and `cancelled`, an empty value, a word GitHub adds later, and `abandoned`, the result a job that never
+ * got a runner reports although the documentation of `needs.<job>.result` lists four words (nightly run 51562972317
+ * counted as green on it). The ok jobs of both workflows carry the same rule (OK_NEEDS_STEP in
+ * scripts/check-ci-workflow.mjs is built from this list).
  */
-export const conclusionOf = (results) => (results.some((r) => r === 'failure' || r === 'cancelled') || !results.includes('success') ? 'failure' : 'success');
+export const PASSING_RESULTS = ['success', 'skipped'];
+
+/**
+ * The workflow's conclusion from its jobs' `needs.*.result` values: a result outside PASSING_RESULTS is a failure, and so
+ * is a run where nothing succeeded (all skipped, or no jobs): a nightly that proved nothing is not green.
+ */
+export const conclusionOf = (results) => (results.every((r) => PASSING_RESULTS.includes(r)) && results.includes('success') ? 'success' : 'failure');
+
+/**
+ * The results in `toJSON(needs)`, one per needed job, for conclusionOf: the text the ok jobs' jq rule reads. A need with
+ * no `result` gives `undefined`, and text that is not a JSON object of needs gives one result, `unreadable`. Both are
+ * outside PASSING_RESULTS: what cannot be read is not green.
+ */
+export function resultsOfNeeds(json) {
+  let needs;
+  try { needs = JSON.parse(json); } catch { return ['unreadable']; }
+  if (needs === null || typeof needs !== 'object' || Array.isArray(needs)) return ['unreadable'];
+  return Object.values(needs).map((need) => need?.result);
+}
 
 /** One GitHub API call. Redirects are refused and the token is never logged. A 4xx/5xx is an error unless its status is in `tolerate`. */
 async function call({ token, fetchImpl, method = 'GET', path, body, tolerate = [] }) {
@@ -56,24 +77,34 @@ const isMain = (() => {
   try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
 })();
 
-if (isMain) {
-  const args = process.argv.slice(2);
+/** A command line this script cannot act on; the process exits 2 on it. */
+export class UsageError extends Error {}
+const USAGE = 'usage: GH_TOKEN=... GITHUB_REPOSITORY=owner/name node scripts/ci-nightly-issue.mjs <success|failure|cancelled> <run url>\n       GH_TOKEN=... GITHUB_REPOSITORY=owner/name node scripts/ci-nightly-issue.mjs --needs <toJSON(needs)> -- <run url>';
+
+/**
+ * The command line (`args` after the script's name, `env` for the token and the repository): resolves to what `report`
+ * did. `--needs` takes the whole needs context as one argument, exactly `--needs <json> -- <run url>`. It used to take
+ * the results as words, which the workflow's shell split: an empty result was gone before conclusionOf saw it. A list
+ * of words is a usage error now.
+ */
+export async function main(args, env, fetchImpl = fetch) {
   let conclusion;
   let runUrl;
   if (args[0] === '--needs') {
-    const dash = args.indexOf('--');
-    conclusion = conclusionOf(args.slice(1, dash));
-    runUrl = args[dash + 1];
+    if (args.length !== 4 || args[2] !== '--') throw new UsageError(USAGE);
+    conclusion = conclusionOf(resultsOfNeeds(args[1]));
+    runUrl = args[3];
   } else [conclusion, runUrl] = args;
-  const { GH_TOKEN: token, GITHUB_REPOSITORY: repo } = process.env;
-  if (!['success', 'failure', 'cancelled'].includes(conclusion) || !runUrl || !token || !repo) {
-    console.error('usage: GH_TOKEN=... GITHUB_REPOSITORY=owner/name node scripts/ci-nightly-issue.mjs <success|failure|cancelled> <run url>');
-    process.exit(2);
-  }
+  const { GH_TOKEN: token, GITHUB_REPOSITORY: repo } = env;
+  if (!['success', 'failure', 'cancelled'].includes(conclusion) || !runUrl || !token || !repo) throw new UsageError(USAGE);
+  return report({ conclusion, runUrl, token, repo, fetchImpl });
+}
+
+if (isMain) {
   try {
-    console.log(await report({ conclusion, runUrl, token, repo, fetchImpl: fetch }));
+    console.log(await main(process.argv.slice(2), process.env));
   } catch (error) {
     console.error(error.message);
-    process.exit(1);
+    process.exit(error instanceof UsageError ? 2 : 1);
   }
 }

@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
  * - server: the Go server (internal/, cmd/, deploy/), the two desktop files Go tests read, and the scripts server.yml's
  *   server-scripts and Go jobs and the server release run.
  * - shared: what both products build from: core/, testkit/, protocol/, the Cargo and npm manifests, the protocol vectors.
- * - desktop: the GPUI desktop client (clients/desktop/), packages/media, the e2e media suite, and the scripts
+ * - desktop: the GPUI desktop client (clients/desktop/) and the scripts
  *   desktop-gpui.yml and the desktop release flows run.
  * Every file under scripts/ is named by a rule (the guard test in ci-areas.test.mjs): a script both products' CI
  * runs, and CI machinery itself (this table, the workflow checker, ci:local, the release gates), is `ci`.
@@ -25,6 +25,8 @@ import { fileURLToPath } from 'node:url';
  *   regenerates them against unicode.org runs for.
  * - lock: Cargo.lock changed, whatever packages it touches: the workspace's dependency policy (the deny job: advisories,
  *   bans, licenses, sources) must run for every lock change, including the ones lockAreas narrows to the desktop.
+ * - bot (BOT_AREA, apart from AREAS): the Bot's own paths. It gates no job: a pull request that changes them also runs
+ *   the two Linux Bot shards (gpuiLinuxShards), which every other pull request leaves to the push to main.
  * `code` is true when anything other than docs changed. Docs-only changes (every file under docs/ or a *.md at any
  * depth, README.md and protocol/*.md included) set no area, so only each workflow's infrastructure
  * (WORKFLOWS[workflow].always: changes, server's docs, the watchdog, the barrier, desktop-gpui's same-tree check and the
@@ -41,6 +43,14 @@ import { fileURLToPath } from 'node:url';
  * does, so its main push runs every area.
  */
 export const AREAS = ['server', 'shared', 'desktop', 'server-contract', 'text', 'lock'];
+/**
+ * The Bot's area, kept apart from AREAS: it gates no job and is no part of "every area". It is on only when a changed
+ * file is the Bot's own (its rule in PATH_RULES), and all it does is add the Bot shards to a pull request's Linux shards
+ * (gpuiLinuxShards). Nothing forces it (FORCES), not even `ci`, and the fail-safe cases leave it off. So a pull request
+ * that does not touch the Bot runs exactly what it ran before the area existed, and the push to main that follows runs
+ * the Bot shards as it always did. scripts/check-ci-workflow.mjs holds the shard to that (botShardProblems).
+ */
+export const BOT_AREA = 'bot';
 
 /**
  * The path tables. A pattern with a slash matches the whole path (`**` crosses directories, `*` does not); a pattern
@@ -62,6 +72,8 @@ export const DOC_RULES = [
   // dilla-desktop's markdown.rs tests parse the gpui14 release notes (include_str!(concat!(env!("CARGO_MANIFEST_DIR"), ...))).
   // The notes of new releases (docs/releases/**) are read only by scripts, which force every area.
   { areas: ['desktop'], patterns: ['docs/deploy/releases/v0.1.0-gpui14.md'] },
+  // The Bot's helper crate is under core/, so the same holds for it: a file beside its sources may be compiled in.
+  { areas: [BOT_AREA], patterns: ['core/dilla-bot-core/**'] },
 ];
 export const PATH_RULES = [
   { areas: ['ci'], patterns: ['.github/**', '.editorconfig', '.gitattributes', '.gitignore', '.gitleaks.toml'] },
@@ -81,40 +93,64 @@ export const PATH_RULES = [
   // reads (internal/releasefeed), published by desktop-sign.yml and releases-feed.yml.
   { areas: ['ci'], patterns: ['scripts/desktop-gpui-feed*', 'scripts/desktop-gpui-pages*', 'scripts/pages-*', 'scripts/releases-feed*'] },
   // Local tools for both products, run by no workflow: the cargo wrapper, the target/ cap, the toolchain doctor.
-  { areas: ['ci'], patterns: ['scripts/cargo.*', 'scripts/target-cap.mjs', 'scripts/doctor-rust.sh'] },
+  { areas: ['ci'], patterns: ['scripts/cargo.*', 'scripts/target-cap.mjs', 'scripts/doctor-rust.sh', 'scripts/private-pipewire-burst.sh'] },
   // desktop-gpui.yml's gpui job: the token and string generators' tests, the behaviour gates, the strings tests that
   // import check-ui-copy's FORBIDDEN, the log-privacy guard (check-log-privacy, its test and allowlist), the macOS audio-device probe; the emoji table generator (dilla-emoji).
   { areas: ['desktop'], patterns: ['scripts/gen-gpui-*', 'scripts/behaviour-gates*', 'scripts/check-ui-copy*', 'scripts/check-log-privacy*', 'scripts/gen-emoji-data.mjs', 'scripts/mac-*.swift'] },
   // The desktop packaging, smoke and store steps of desktop-gpui.yml (gpui-linux, gpui-mac-package, gpui-win-package)
   // and of desktop-release.yml, desktop-sign.yml and store-submit.yml; the Linux apt and LLVM installers only desktop jobs run.
-  { areas: ['desktop'], patterns: ['scripts/desktop-gpui-*', 'scripts/desktop-third-party*', 'scripts/check-desktop-release-binary*', 'scripts/check-exe-icon*', 'scripts/fetch-libwebrtc*', 'scripts/ci-hdiutil*', 'scripts/ci-llvm*', 'scripts/ci-apt-*', 'scripts/ci-audio-server.sh', 'scripts/msix-logos*', 'scripts/store-identity*', 'scripts/msstore-*'] },
+  { areas: ['desktop'], patterns: ['scripts/desktop-gpui-*', 'scripts/desktop-third-party*', 'scripts/check-desktop-release-binary*', 'scripts/check-exe-icon*', 'scripts/fetch-libwebrtc*', 'scripts/ci-hdiutil*', 'scripts/ci-apt-*', 'scripts/ci-audio-server.sh', 'scripts/msix-logos*', 'scripts/store-identity*', 'scripts/msstore-*'] },
   // The desktop docs: the design brief, the user-docs screenshots and the tool that shoots them (docs job).
   { areas: ['desktop'], patterns: ['scripts/check-design-brief*', 'scripts/check-docs-shots*', 'scripts/docs-shots-desktop*'] },
-  // server.yml's server-scripts job (the bot-ops and socket-route guards, the desktop-auth bundle) and its Go jobs (the
+  // server.yml's server-scripts job (the bot-ops and socket-route guards, the desktop-auth bundle, the
+  // runner of the sign-in page's and the protocol vectors' tests) and its Go jobs (the
   // shard splitter and its timings); the protocol-docs check against the Go routes; server-release.yml's notes.
-  { areas: ['server'], patterns: ['scripts/check-bot-operations*', 'scripts/check-socket-routes*', 'scripts/build-desktop-auth.mjs', 'scripts/go-shard*', 'scripts/check-protocol-docs*', 'scripts/server-release-notes*', 'scripts/testdata/server-release-notes/**'] },
+  { areas: ['server'], patterns: ['scripts/check-bot-operations*', 'scripts/check-socket-routes*', 'scripts/build-desktop-auth.mjs', 'scripts/run-counted-tests*', 'scripts/go-shard*', 'scripts/check-protocol-docs*', 'scripts/server-release-notes*', 'scripts/testdata/server-release-notes/**'] },
   // server-scripts' "profile-text tables are current" step: the generator and the fetch it downloads the inputs with.
   { areas: ['server', 'text'], patterns: ['scripts/gen-profile-text-tables.mjs', 'scripts/fetch-retry*'] },
+  // internal/** holds the desktop sign-in page too (internal/desktopauth): its script, sources and tests run server-scripts.
   { areas: ['server'], patterns: ['internal/**', 'cmd/**', 'go.mod', 'go.sum', 'sqlc*', 'deploy/**', '.golangci.yml'] },
   { areas: ['lock'], patterns: ['Cargo.lock'] },
   { areas: ['shared'], patterns: ['core/**', 'testkit/**', 'protocol/**', 'Cargo.*', 'rust-toolchain.toml', 'deny.toml', '.cargo/**', 'package.json', 'package-lock.json', '.nvmrc', 'packages/protocol-vectors/**'] },
-  { areas: ['desktop'], patterns: ['clients/desktop/**', 'packages/media/**', 'e2e/**', 'experiments/**'] },
+  { areas: ['desktop'], patterns: ['clients/desktop/**', 'experiments/**'] },
   // What cmd/dilla-testhost builds from, which dilla-client's real-server suites run against. `go list -deps
   // ./cmd/dilla-testhost` reaches far beyond the wire-facing packages (internal/store, internal/web, internal/bot/...,
   // internal/ops, internal/obs and more) and no other cmd/ package, so every Go package under internal/ counts (fix
   // round 1, ruling T4-a): a store migration that breaks the suites runs the client shard. Other cmd/ binaries stay server-only.
   { areas: ['server-contract'], patterns: ['internal/**', 'cmd/dilla-testhost/**', 'go.mod', 'go.sum'] },
-  // packages/media/scripts/check-protocol-schema.mjs reads the LiveKit signal schema the SFU tests pin.
+  // internal/sfu/schema_test.go pins the LiveKit signal schema the desktop's media speaks; a change to it runs the desktop jobs too.
   { areas: ['desktop'], patterns: ['internal/sfu/testdata/**'] },
   // The generator, the tables it writes and the Go rule that reads them: `server-scripts`' "profile-text tables are current" step.
   { areas: ['text'], patterns: ['internal/auth/profile_tables.go', 'internal/auth/profile_text.go', 'internal/auth/testdata/rgi-zwj-sequences.txt'] },
   // Go tests read these two desktop files (internal/web/downloads_test.go: the brand tray icon; internal/api/invites_test.go: the tokens).
   { areas: ['server'], patterns: ['clients/desktop/assets/brand/tray.png', 'clients/desktop/design/tokens.css'] },
+  // The Bot (BOT_AREA): what exists for the Bot and only desktop-gpui.yml's Bot shards run against a live one. Each
+  // path keeps the areas the rules above give it; this one adds the Bot shards to its pull request.
+  // - The Bot itself: dillabot (cmd/dillabot, the shard's `go build -tags dilla_testhost ./cmd/dillabot`), its packages
+  //   (internal/bot/**), its native helper (core/dilla-bot-core, the shard's `cargo build -p dilla-bot-core --release`)
+  //   and the keeper dillad and the test host run it under (internal/botsupervisor).
+  // - The test host's Bot side, in both languages: cmd/dilla-testhost's `-bot` and dilla-client's src/testing/host/.
+  // - The Bot's own suites, which only the Bot shard runs: dilla-client's bot, bot_admin and releases, dilla-desktop's
+  //   bot and bot_admin (a guard test in ci-areas.test.mjs finds each in the Bot step's cargo lines).
+  // - What only they reach: internal/permbits, which no other binary links, and the test host's releases feed
+  //   (cmd/dilla-testhost/releases_feed*.go), which only the releases suite drives.
+  // Not the Bot's: the Go that dillabot shares with dillad (internal/api, internal/store and the rest: the test host
+  // builds from it too), the libraries it links beside other tools (internal/media, internal/sframe),
+  // the server's Bot routes, and the desktop app's own Bot screens and commands.
+  {
+    areas: [BOT_AREA],
+    patterns: [
+      'internal/bot/**', 'internal/botsupervisor/**', 'internal/permbits/**', 'cmd/dillabot/**', 'core/dilla-bot-core/**',
+      'cmd/dilla-testhost/bot*.go', 'cmd/dilla-testhost/releases_feed*.go', 'clients/desktop/dilla-client/src/testing/host/**',
+      'clients/desktop/dilla-client/tests/bot.rs', 'clients/desktop/dilla-client/tests/bot_admin.rs', 'clients/desktop/dilla-client/tests/releases.rs',
+      'clients/desktop/dilla-desktop/tests/bot.rs', 'clients/desktop/dilla-desktop/tests/bot_admin.rs',
+    ],
+  },
 ];
 
 /**
  * What an area drags in with it: the shared core is built into both products. A server-only or desktop-only change
- * drags in nothing of the other product.
+ * drags in nothing of the other product. No area drags the Bot's in, `ci` included, and the Bot's drags none.
  */
 export const FORCES = {
   ci: ['server', 'shared', 'desktop', 'server-contract', 'text', 'lock'],
@@ -124,21 +160,33 @@ export const FORCES = {
   'server-contract': [],
   text: [],
   lock: [],
+  [BOT_AREA]: [],
 };
+
+/**
+ * The Bot shards of the gpui-linux job, always listed together: `bot` runs the suites that need a live Bot or server
+ * and the app suites that share their builds, `bot-app` the rest of the app's suites with the automation interface.
+ * They were one shard until 2026-12-25: it took 57 to 80 minutes of a 90-minute limit. The release gate needs both
+ * green (BOT_JOBS in scripts/server-release-gate.mjs; server-release-gate.test.mjs holds the two lists together).
+ */
+export const BOT_SHARDS = ['bot', 'bot-app'];
 
 /**
  * The Linux shards of the desktop workflow's gpui-linux job for an event: the desktop ones when the desktop changed,
  * and otherwise only the integration shard (dilla-client's real-server suites) when the test host's Go changed. Every
- * event but a pull request adds the Bot shard: a push to main always runs it (narrowed by its push base or not), and
- * the schedule and a manual run turn every area on, so they run all four. `bot: false` drops the Bot shard: a release
- * run the gate dispatches with the input bot off (desktop-gpui.yml's WITH_BOT), when main's push run on the tree has a
- * green or running one the gate counts instead (scripts/server-release-gate.mjs).
+ * event but a pull request adds the two Bot shards (BOT_SHARDS): a push to main always runs them (narrowed by its push
+ * base or not), and the schedule and a manual run turn every area on, so they run all five. A pull request adds them
+ * only when it changes the Bot (BOT_AREA is `true`; a missing output is no Bot change): they take the longest of all,
+ * so every other pull request leaves them to the push to main, as before.
+ * `bot: false` drops both: a release run the gate dispatches with the input bot off (desktop-gpui.yml's WITH_BOT), when
+ * main's push run on the tree has them green or running and the gate counts those instead
+ * (scripts/server-release-gate.mjs).
  */
 export function gpuiLinuxShards(eventName, outputs, { bot: withBot = true } = {}) {
-  const bot = eventName !== 'pull_request' && withBot;
-  if (outputs.desktop !== false) return bot ? ['client', 'bot', 'desktop', 'media'] : ['client', 'desktop', 'media'];
-  if (outputs['server-contract'] !== false) return bot ? ['client', 'bot'] : ['client'];
-  return bot ? ['bot'] : [];
+  const bot = withBot && (eventName !== 'pull_request' || outputs[BOT_AREA] === true) ? BOT_SHARDS : [];
+  if (outputs.desktop !== false) return ['client', ...bot, 'desktop', 'media'];
+  if (outputs['server-contract'] !== false) return ['client', ...bot];
+  return [...bot];
 }
 
 /**
@@ -234,7 +282,8 @@ export function classifyFile(file) {
   return areas.length === 0 ? { unknown: true, areas: [] } : { areas };
 }
 
-const everything = () => ({ ...Object.fromEntries(AREAS.map((area) => [area, true])), code: true });
+/** Every area on: the fail-safe answer. The Bot's area stays off: it is no part of "every area" (BOT_AREA). */
+const everything = () => ({ ...Object.fromEntries(AREAS.map((area) => [area, true])), code: true, [BOT_AREA]: false });
 
 /** Parses a Cargo.lock into its header and its packages, keyed `name version`; throws on anything it does not understand. */
 function parseLock(text) {
@@ -356,20 +405,23 @@ export function lockVerdict({ files, base, head }) {
 
 /**
  * The outputs for a list of changed files. `null` (the diff could not be computed), an empty list and an unnamed
- * file all fail safe to everything.
+ * file all fail safe to everything. A file no rule names turns every area on beside the Bot's own answer: a change to
+ * the Bot next to it is still a change to the Bot.
  */
 export function areasFor(files, { lock = null } = {}) {
   if (files === null || files.length === 0) return everything();
   const on = new Set();
+  let unknown = false;
   for (const file of files) {
     const result = file === 'Cargo.lock' && lock !== null && lockNarrowed(lock) ? { areas: ['desktop', 'lock'] } : classifyFile(file);
-    if (result.unknown) return everything();
+    unknown ||= result.unknown === true;
     for (const area of result.areas) {
       on.add(area);
       for (const forced of FORCES[area]) on.add(forced);
     }
   }
-  return { ...Object.fromEntries(AREAS.map((area) => [area, on.has(area)])), code: on.size > 0 };
+  if (unknown) return { ...everything(), [BOT_AREA]: on.has(BOT_AREA) };
+  return { ...Object.fromEntries(AREAS.map((area) => [area, on.has(area)])), code: on.size > 0, [BOT_AREA]: on.has(BOT_AREA) };
 }
 
 /** The files of the checkout, NUL-separated by git so that no name is split. */
@@ -377,7 +429,7 @@ export function trackedFiles() {
   return execFileSync('git', ['ls-files', '-z'], { cwd: fileURLToPath(new URL('..', import.meta.url)), encoding: 'utf8', maxBuffer: 64 << 20 }).split('\0').filter(Boolean);
 }
 
-const OUTPUT_NAMES = [...AREAS, 'code'];
+const OUTPUT_NAMES = [...AREAS, 'code', BOT_AREA];
 const NONE = Object.fromEntries(OUTPUT_NAMES.map((name) => [name, false]));
 
 /**
@@ -393,7 +445,7 @@ export function reachableOutputs(files = null) {
     try {
       list = trackedFiles();
     } catch {
-      list = ['docs/a.md', 'scripts/ci-areas.mjs', 'internal/x.go', 'core/x.rs', 'clients/desktop/x.rs', 'internal/api/x.go', 'no-rule-names-this'];
+      list = ['docs/a.md', 'scripts/ci-areas.mjs', 'internal/x.go', 'core/x.rs', 'clients/desktop/x.rs', 'internal/api/x.go', 'internal/bot/x.go', 'cmd/dillabot/x.go', 'no-rule-names-this'];
     }
   }
   const singles = new Map();

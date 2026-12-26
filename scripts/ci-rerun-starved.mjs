@@ -29,21 +29,62 @@ function realFailure(job) {
  * rerun-failed-jobs re-runs every failed job too, so a real failure must never get a free second try: only a
  * failed run whose sole damage is jobs that never got a runner is re-run. A cancelled run (watchdog after a real
  * failure, fail-fast siblings, supersede, user cancel) also leaves never-started jobs behind and is never re-run.
+ * (One cancelled run is answered, with a fresh dispatch: signStarvedAndStopped.)
  */
 export function shouldRerun({ attempt, conclusion, jobs }) {
   return attempt === 1 && conclusion === 'failure' && starvedJobs(jobs).length > 0 && !jobs.some(realFailure);
 }
 
 /**
- * A "desktop sign" run (desktop-sign.yml) is not re-run: every job but feed refuses a second attempt ("First attempt
- * only"), since a partial re-run would reuse the gate's outputs without re-running it. A sign run starved of a runner
- * is dispatched afresh instead, once: only a workflow_run-triggered run is (a dispatched one that starves too is left
- * to a person, RELEASING.md), and only when its title, `desktop sign <tag>`, names a desktop release tag. The tag and
- * the release run are hints the new run's gate re-derives from the API (scripts/desktop-gpui-gate.mjs).
+ * A "desktop sign" run (desktop-sign.yml) is never re-run by this script. Its gate and the jobs that build, sign and
+ * attach refuse a second attempt ("First attempt only"), since a partial re-run would reuse the gate's outputs without
+ * re-running it. A sign run starved of a runner is dispatched afresh instead, once: only a workflow_run-triggered run
+ * is (a dispatched one that starves too is left to a person, RELEASING.md), and only when its title,
+ * `desktop sign <tag>`, names a desktop release tag. The tag and the release run are hints the new run's gate
+ * re-derives from the API (scripts/desktop-gpui-gate.mjs).
+ *
+ * And never once the run's attach job succeeded (the release hold, backlog R4). The draft then holds all nine files,
+ * and the gate accepts only the six of the Linux draft, so a fresh run would only be refused. That covers every job
+ * after attach that never started: a publish the reviewer rejected (it may look exactly like a starved job), a
+ * publish or a feed that got no runner. Those jobs may run on a later attempt of the same run, but only a person
+ * re-runs them (RELEASING.md): re-running a rejected publish from here would ask for the go a second time, or publish
+ * at once if the hold had been switched off meanwhile.
  */
 export const SIGN_PATH = '.github/workflows/desktop-sign.yml';
 export const SIGN_TITLE = /^desktop sign ((?:desktop-v|desktop-gpui-v)\d+\.\d+\.\d+-alpha\.\d+)$/;
 const RELEASE_RUNS = 'actions/workflows/desktop-release.yml/runs';
+/** desktop-sign.yml's job that completes the draft; it has no display name, so the API reports it under its key. */
+export const SIGN_ATTACH_JOB = 'attach';
+
+/** Whether a sign run's attach job succeeded: the draft is complete, and a fresh sign run would be refused. */
+export function draftIsComplete(jobs) {
+  return jobs.some((job) => job?.name === SIGN_ATTACH_JOB && job.status === 'completed' && job.conclusion === 'success');
+}
+
+/**
+ * desktop-sign.yml's starved-watchdog job (scripts/ci-watchdog.py, `sign-watch`). When a build never got a runner it runs
+ * the marker step, then cancels its own run, so the run need not wait for the other build. A job cannot cancel its run
+ * and be sure to finish, so the marker is a step that has already succeeded: GitHub keeps the conclusion of a completed
+ * step when its run is cancelled (run 51756321181, cancelled by its own ci-watchdog).
+ */
+export const SIGN_WATCHDOG_JOB = 'starved-watchdog';
+export const SIGN_STARVED_MARKER = 'A build job never got a runner';
+export const SIGN_CANCEL_STEP = 'Cancel this run';
+export const SIGN_BUILD_JOBS = ['build-mac', 'build-win'];
+
+/**
+ * Whether a cancelled sign run was ended by its watchdog and nothing in it really failed. A run a person cancelled has
+ * no succeeded marker step, and is never dispatched afresh: cancelling a release must stop it. When GitHub refused the
+ * watchdog's cancel (its step failed), the run went on and a later cancel was not the watchdog's either. Jobs cancelled after they
+ * started are the watchdog's doing here, so they do not count as failures, but one with a failed step does.
+ */
+export function signStarvedAndStopped(jobs) {
+  const ended = (item, ...conclusions) => item?.status === 'completed' && conclusions.includes(item.conclusion);
+  const watchdogStep = (name, conclusion) => jobs.some((job) => job?.name === SIGN_WATCHDOG_JOB && job.steps?.some((step) => step?.name === name && ended(step, conclusion)));
+  const marked = watchdogStep(SIGN_STARVED_MARKER, 'success') && !watchdogStep(SIGN_CANCEL_STEP, 'failure');
+  const failed = jobs.some((job) => job?.name !== SIGN_WATCHDOG_JOB && [job, ...(job?.steps ?? [])].some((item) => ended(item, 'failure', 'timed_out')));
+  return marked && !failed && jobs.some((job) => SIGN_BUILD_JOBS.includes(job?.name) && neverStarted(job));
+}
 
 /** The tag to dispatch a starved sign run afresh for, or null when the run is not one to dispatch. */
 export function signRedispatchTag(run) {
@@ -86,6 +127,21 @@ async function call({ token, fetchImpl, sleep, path, method = 'GET', body }) {
   }
 }
 
+/**
+ * Whether another "desktop sign" run for the tag than `runId` is still queued, in progress or waiting: a person
+ * dispatched one meanwhile, or an older one still builds or is held. The gate would refuse a fresh run beside it. One
+ * page, newest first, is plenty. A list that cannot be read throws: a wrong second sign run is worse than a late one,
+ * so nothing is dispatched and the failed job makes a person look.
+ */
+export async function signRunInFlight({ api, repository, tag, runId }) {
+  const body = await call({ ...api, path: `/repos/${repository}/actions/workflows/desktop-sign.yml/runs?per_page=${PAGE_SIZE}` });
+  const runs = body?.workflow_runs;
+  if (!Array.isArray(runs) || !runs.every((r) => Number.isSafeInteger(r?.id) && typeof r.status === 'string')) {
+    throw new Error(`run ${runId}: the list of desktop sign runs is malformed; nothing dispatched (RELEASING.md)`);
+  }
+  return runs.some((r) => r.id !== Number(runId) && r.status !== 'completed' && SIGN_TITLE.exec(r.display_title ?? '')?.[1] === tag);
+}
+
 export async function run(env, { fetchImpl = fetch, sleep = (ms) => delay(ms), log = (line) => console.log(line) } = {}) {
   const { GH_TOKEN: token, GITHUB_REPOSITORY: repository, RUN_ID: runId, RUN_ATTEMPT: attempt, RUN_CONCLUSION: conclusion } = env;
   if (!token) throw new Error('GH_TOKEN is required');
@@ -93,21 +149,27 @@ export async function run(env, { fetchImpl = fetch, sleep = (ms) => delay(ms), l
   if (!/^[1-9]\d*$/.test(runId ?? '')) throw new Error('RUN_ID must be a run number');
   if (Number(attempt) !== 1) { log(`run ${runId} attempt ${attempt}: only attempt 1 is re-run`); return false; }
   if (!/^[a-z_]+$/.test(conclusion ?? '')) throw new Error('RUN_CONCLUSION must be a run conclusion');
-  if (conclusion !== 'failure') { log(`run ${runId} concluded ${conclusion}; only a failed run is re-run`); return false; }
+  if (conclusion !== 'failure' && conclusion !== 'cancelled') { log(`run ${runId} concluded ${conclusion}; only a failed run is re-run`); return false; }
 
   const api = { token, fetchImpl, sleep };
   const base = `/repos/${repository}/actions/runs/${runId}`;
   const theRun = await call({ ...api, path: base });
   if (String(theRun?.id) !== runId || theRun?.repository?.full_name !== repository) throw new Error(`run ${runId} is not a run of this repository`);
   const isSign = theRun.path === SIGN_PATH;
+  const stopped = conclusion === 'cancelled';
+  if (stopped && !isSign) { log(`run ${runId} was cancelled; only a failed run is re-run`); return false; }
   const jobs = [];
   for (let page = 1; ; page++) {
     const body = await call({ ...api, path: `${base}/attempts/1/jobs?per_page=${PAGE_SIZE}&page=${page}` });
     jobs.push(...body.jobs);
     if (body.jobs.length < PAGE_SIZE) break;
   }
-  const starved = starvedJobs(jobs);
-  if (!shouldRerun({ attempt: 1, conclusion, jobs })) { log(`run ${runId}: no starved job, or a job really failed; nothing to do`); return false; }
+  // The sign run's watchdog says nothing about the release, whether it broke or never got a runner itself.
+  const judged = isSign ? jobs.filter((job) => job?.name !== SIGN_WATCHDOG_JOB) : jobs;
+  const starved = starvedJobs(judged);
+  if (stopped && !signStarvedAndStopped(jobs)) { log(`run ${runId} was cancelled, and not by its own watchdog over a starved build alone; nothing dispatched`); return false; }
+  if (!stopped && !shouldRerun({ attempt: 1, conclusion, jobs: judged })) { log(`run ${runId}: no starved job, or a job really failed; nothing to do`); return false; }
+  if (isSign && draftIsComplete(jobs)) { log(`run ${runId}: attach succeeded, so the draft is complete and the gate would refuse a fresh desktop sign run; nothing dispatched, and nothing re-run from here: a person re-runs the failed jobs (RELEASING.md)`); return false; }
   if (isSign) return dispatchSign({ api, env, repository, runId, theRun, starved, log });
   // Job ids, never names: a fork controls names, and a line starting with :: is a workflow command.
   log(`run ${runId}: ${starved.length} job(s) never got a runner (ids ${starved.map((job) => Number(job.id)).join(', ')}); re-running failed jobs once`);
@@ -126,6 +188,7 @@ async function dispatchSign({ api, env, repository, runId, theRun, starved, log 
     .filter((r) => r?.head_branch === tag && Number.isSafeInteger(r?.id) && r.id > 0)
     .sort((a, b) => b.id - a.id)[0];
   if (!green) throw new Error(`run ${runId}: no green desktop release run of ${tag}; dispatch desktop sign by hand (RELEASING.md)`);
+  if (await signRunInFlight({ api, repository, tag, runId })) { log(`run ${runId}: another desktop sign run for ${tag} is queued or in progress; nothing dispatched`); return false; }
   log(`run ${runId}: ${starved.length} job(s) never got a runner; dispatching desktop sign afresh for ${tag} (release run ${green.id})`);
   await call({ ...api, path: `/repos/${repository}/actions/workflows/desktop-sign.yml/dispatches`, method: 'POST', body: { ref: branch, inputs: { tag, release_run: String(green.id) } } });
   return true;

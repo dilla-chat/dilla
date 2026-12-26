@@ -435,7 +435,7 @@ pub fn provided_suggestions(
                 .filter_map(|i| Some((i, i.msg_id?.hex())))
                 .filter(|(i, id)| id == query || i.body.to_lowercase().contains(&needle))
                 .map(|(i, id)| {
-                    let own = me.is_some() && i.sender_user == me;
+                    let own = i.mine(me);
                     // `body.slice(0, 100)` in one line: HTML shows a line break as a space.
                     let label: String = i
                         .body

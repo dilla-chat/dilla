@@ -3,7 +3,8 @@
 #   dilla-<v>-linux-x64.AppImage   appimagetool (pinned) with the pinned type2 runtime; nothing bundled but the binary
 #   dilla-<v>-linux-x64.tar.gz     dilla-<v>/{dilla-desktop, chat.dilla.Dilla.desktop, chat.dilla.Dilla.metainfo.xml,
 #                                  icons/hicolor/..., licenses/...}, reproducible (sorted, root-owned, fixed mtime)
-#   dilla-<v>-linux-x64.deb        nfpm (pinned) from clients/desktop/packaging/linux/nfpm.yaml: package `dilla`
+#   dilla-<v>-linux-x64.deb        nfpm (pinned) from clients/desktop/packaging/linux/nfpm.yaml: package `dilla`,
+#                                  xz-compressed
 #   dilla-<v>-linux-x64.rpm        the same, rpm
 #   dilla-<v>-linux-x64.aur.tar.gz the AUR recipe (dilla-bin) pinning the tar.gz (scripts/desktop-gpui-aur.mjs)
 # and nothing else: the out-dir must be empty, and the script fails if anything is missing or extra at the end.

@@ -16,6 +16,7 @@
 
 pub mod keys;
 mod providers;
+mod scope;
 pub mod settings_index;
 
 pub use providers::settings_access;
@@ -38,6 +39,7 @@ use gpui::{
 use gpui_component::input::{Input, InputEvent, InputState, MoveDown, MoveUp};
 
 use self::providers::{Group, Inputs, Item};
+use self::scope::Scope;
 use crate::router::{ServerSection, UserSection};
 use crate::screens::FocusPrevious;
 use crate::slots::SlotCx;
@@ -137,6 +139,7 @@ fn forget_palette(window: WindowId, cx: &mut App) {
         p.unavailable = false;
         p.rows.clear();
         p.status.clear();
+        p.asked = Default::default();
         p.input.clone()
     });
     // The field is emptied in its window, once nothing else updates it (a release can run inside that window's update).
@@ -166,16 +169,39 @@ struct OpenRequest(bool);
 /// Asks for the palette to open in the window that has the keyboard (the key binding's action, and any button that opens
 /// search), never in another window.
 pub fn request_open(cx: &mut App) {
-    // Without an active window (a headless or test platform), the one window that hosts a palette, if only one does.
-    let target = cx.active_window().map(|w| w.window_id()).or_else(|| {
-        let mut hosts = Vec::new();
-        crate::per_window::each_mut::<SearchEnv>(cx, |w, _| hosts.push(w));
-        (hosts.len() == 1).then(|| hosts[0])
-    });
-    if let Some(window) = target {
+    if let Some(window) = target_window(cx) {
         crate::per_window::get_mut::<OpenRequest>(window, cx).0 = true;
     }
     cx.refresh_windows();
+}
+
+/// The window a key's request is for: the active one. Without one (a headless or test platform), the one window that
+/// hosts a palette, if only one does.
+fn target_window(cx: &mut App) -> Option<WindowId> {
+    cx.active_window().map(|w| w.window_id()).or_else(|| {
+        let mut hosts = Vec::new();
+        crate::per_window::each_mut::<SearchEnv>(cx, |w, _| hosts.push(w));
+        (hosts.len() == 1).then(|| hosts[0])
+    })
+}
+
+/// [`request_open`] for a search of the open channel (Ctrl+F): the palette opens with the channel's `in:#name` typed.
+/// Empty where no token names what is open (a direct message, a voice channel); an open palette ignores it.
+pub fn request_open_channel(cx: &mut App) {
+    let Some(window) = target_window(cx) else {
+        return;
+    };
+    if crate::per_window::get::<PaletteOf>(window, cx).is_some_and(|p| p.0.read(cx).open) {
+        return;
+    }
+    let token = env_of(window, cx).and_then(|e| {
+        let open = e.ctx.channel?;
+        scope::token_of(&e.ctx.state, e.ctx.community, open)
+    });
+    match token {
+        Some(token) => request_open_with(window, token, cx),
+        None => request_open_in(window, cx),
+    }
 }
 
 /// Asks for `window`'s palette to open (a button in that window).
@@ -212,6 +238,8 @@ struct Palette {
     rows: Vec<Shown>,
     /// The status line as last drawn.
     status: String,
+    /// The search last asked for ([`search_messages`]): where, and for what.
+    asked: (Scope, String),
     _subscriptions: Vec<Subscription>,
 }
 
@@ -248,6 +276,7 @@ impl Palette {
             focus: OpenFocus::default(),
             rows: Vec::new(),
             status: String::new(),
+            asked: Default::default(),
             _subscriptions: vec![sub],
         }
     }
@@ -263,8 +292,6 @@ impl Palette {
             InputEvent::Change => {
                 self.active = None;
                 self.unavailable = false;
-                let query = input.read(cx).value().to_string();
-                search_messages(window.window_handle().window_id(), &query, cx);
                 window.refresh();
             }
             InputEvent::PressEnter { .. } => {
@@ -286,21 +313,53 @@ impl Palette {
     }
 }
 
-/// Starts the message search for `query` on a live client (two or more characters: the palette's own gate).
-fn search_messages(window: WindowId, query: &str, cx: &mut App) {
+/// Whether `query` is long enough to search messages for (the palette's own gate).
+fn long_enough(query: &str) -> bool {
+    query.encode_utf16().count() >= 2
+}
+
+/// Starts the message search for `query` on a live client, or forgets the last one when there is nothing to search for.
+fn search_messages(window: WindowId, scope: &Scope, query: &str, cx: &mut App) {
     let Some(client) = env_of(window, cx).and_then(|e| e.ctx.client.clone()) else {
         return;
     };
-    let query = query.trim();
-    if query.encode_utf16().count() < 2 {
-        client.search().clear();
-        return;
-    }
-    let answer = client.search().query(query);
+    let answer = match scope {
+        Scope::Everywhere if long_enough(query) => client.search().query(query),
+        Scope::Channel(channel) if long_enough(query) => client.search().query_in(*channel, query),
+        _ => return client.search().clear(),
+    };
     cx.background_spawn(async move {
         let _ = answer.await;
     })
     .detach();
+}
+
+/// The row under the results, empty for none: what the search is doing, or why it lists `nothing`. A search that goes on
+/// past the first part of a large store says so under the hits it has found; before that it is over too soon to say. One
+/// that `failed` says that first, also under hits: they are not all there are.
+fn status_of(
+    scope: &Scope,
+    wanted: &str,
+    typed: &str,
+    nothing: bool,
+    loading: bool,
+    going_on: bool,
+    failed: bool,
+) -> String {
+    if let Scope::NoChannel(name) = scope {
+        tf("search.noChannel", &[("name", name)])
+    } else if long_enough(wanted) && failed {
+        t("search.failed").to_owned()
+    } else if long_enough(wanted) && (going_on || (loading && nothing)) {
+        t("search.loading").to_owned()
+    } else if !nothing
+        || wanted.is_empty()
+        || (matches!(scope, Scope::Channel(_)) && !long_enough(wanted))
+    {
+        String::new()
+    } else {
+        tf("search.empty", &[("query", typed)])
+    }
 }
 
 /// The palette of `window`, made on first use.
@@ -320,6 +379,7 @@ fn close(palette: &Entity<Palette>, keep_focus: bool, window: &mut Window, cx: &
         p.open = false;
         p.active = None;
         p.unavailable = false;
+        p.asked = Default::default();
         if keep_focus {
             p.focus = OpenFocus::default();
         }
@@ -418,6 +478,8 @@ pub struct Inspect {
     pub active: Option<String>,
     /// The status line.
     pub status: String,
+    /// The text in the textbox.
+    pub typed: String,
     pub input: FocusHandle,
     pub close: FocusHandle,
     pub results: FocusHandle,
@@ -441,6 +503,7 @@ pub fn inspect(window: &Window, cx: &App) -> Option<Inspect> {
             .or_else(|| p.rows.first().map(|r| r.id.clone()))
             .map(|a| a.to_string()),
         status: p.status.clone(),
+        typed: p.input.read(cx).value().to_string(),
         input: p.input.read(cx).focus_handle(cx),
         close: p.esc.clone(),
         results: p.results.clone(),
@@ -487,17 +550,36 @@ pub fn palette(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     let state = env.ctx.state.clone();
     let value = input.read(cx).value().to_string();
     let trimmed = value.trim().to_owned();
+    // What is searched for: all of it, or the rest of it in the channel it names.
+    let channels = scope::channels(&state, env.ctx.community, env.ctx.channel);
+    let asked = scope::parse_scope(&value, &channels);
+    // Asked for here, whatever changed it: typing, text a command gave the field, or the channel list, in which a name
+    // can come and go while it stands in the text.
+    if memory.read(cx).asked != asked {
+        memory.update(cx, |p, _| p.asked = asked.clone());
+        let (scope, query) = asked.clone();
+        window.defer(cx, move |_, cx| search_messages(wid, &scope, &query, cx));
+    }
+    let (scope, wanted) = asked;
+    let channel = match &scope {
+        Scope::Channel(id) => Some(*id),
+        _ => None,
+    };
     // The hits for what is typed now: the client's newest search when it is for this query, else (no client) the state's own.
-    let (hits, loading) = if env.ctx.client.is_some() {
+    let (hits, loading, going_on, failed) = if matches!(scope, Scope::NoChannel(_)) {
+        (Vec::new(), false, false, false)
+    } else if env.ctx.client.is_some() {
         let s = &state.search;
-        if s.query == trimmed {
-            (s.hits.clone(), s.loading)
+        if s.query == wanted && s.scope == channel {
+            (s.hits.clone(), s.loading, s.going_on, s.failed)
         } else {
-            (Vec::new(), true)
+            (Vec::new(), true, false, false)
         }
     } else {
         (
-            dilla_client::features::search::local_hits(&state, &trimmed),
+            dilla_client::features::search::local_hits(&state, channel, &wanted),
+            false,
+            false,
             false,
         )
     };
@@ -516,12 +598,13 @@ pub fn palette(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
             current: env.ctx.channel,
             clock: env.ctx.clock,
             hits: &hits,
+            scoped: scope != Scope::Everywhere,
             people: &[],
             afk: &afk,
             muted: false,
             shake: crate::screens::effects::can_shake(wid, cx),
         },
-        &value,
+        &wanted,
     );
     let items: Vec<&Item> = groups.iter().flat_map(|g| g.items.iter()).collect();
     let ids: Vec<SharedString> = items
@@ -536,6 +619,11 @@ pub fn palette(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
         .unwrap_or(0);
     let active_id = ids.get(active_ix).cloned();
     memory.update(cx, |p, _| {
+        // A result that is gone (its message was removed, or its author blocked) is not what Enter opens: the first one,
+        // marked now, is.
+        if p.active.as_ref().is_some_and(|a| !ids.contains(a)) {
+            p.active = None;
+        }
         p.rows = items
             .iter()
             .map(|i| Shown {
@@ -557,14 +645,18 @@ pub fn palette(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
         }
     }
 
-    let status_text: String = if memory.read(cx).unavailable {
+    let status_text = if memory.read(cx).unavailable {
         t("search.unavailable").to_owned()
-    } else if !items.is_empty() || trimmed.is_empty() {
-        String::new()
-    } else if loading && trimmed.encode_utf16().count() >= 2 {
-        t("search.loading").to_owned()
     } else {
-        tf("search.empty", &[("query", &trimmed)])
+        status_of(
+            &scope,
+            &wanted,
+            &trimmed,
+            items.is_empty(),
+            loading,
+            going_on,
+            failed,
+        )
     };
 
     memory.update(cx, |p, _| p.status = status_text.clone());
@@ -763,7 +855,12 @@ pub fn palette(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
         .child(ui::foot(
             t("layout.search.hint.move"),
             t("layout.search.hint.open"),
-            t("search.note"),
+            // The tip while nothing is typed; from the first character, what the search reads.
+            if value.is_empty() {
+                t("search.scopeTip")
+            } else {
+                t("search.note")
+            },
         ))
         // Seasonal effects: the panel is a box (and a ledge) over the page, and the scrim covers what is under it.
         .child(dilla_desktop_ui::ledge::ledge(
@@ -801,6 +898,43 @@ pub fn palette(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// "Searching your messages" stays under the hits a search has found until it ends, and shows alone while nothing is
+    /// listed; only a search that ended with nothing says that nothing matches.
+    #[test]
+    fn the_searching_row_stays_until_the_search_ends() {
+        let said = |nothing, loading, going_on, failed| {
+            status_of(
+                &Scope::Everywhere,
+                "lamp",
+                "lamp",
+                nothing,
+                loading,
+                going_on,
+                failed,
+            )
+        };
+        let status = |nothing, loading, going_on| said(nothing, loading, going_on, false);
+        let searching = t("search.loading");
+        assert_eq!(status(true, true, false), searching);
+        assert_eq!(status(false, true, false), "", "the first part is read");
+        assert_eq!(status(false, true, true), searching, "with hits so far");
+        assert_eq!(status(true, true, true), searching, "with none so far");
+        assert_eq!(status(false, false, false), "");
+        let none = tf("search.empty", &[("query", "lamp")]);
+        assert_eq!(status(true, false, false), none);
+        let failed = t("search.failed");
+        assert_eq!(
+            said(true, false, false, true),
+            failed,
+            "not that nothing matches"
+        );
+        assert_eq!(
+            said(false, false, false, true),
+            failed,
+            "under what was found"
+        );
+    }
 
     /// Final review sweep: each window's palette has its own host environment and open request: window B's host never
     /// replaces A's (so A never searches on, or opens a result in, B's client), and a request for A opens only A.

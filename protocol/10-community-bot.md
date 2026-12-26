@@ -177,14 +177,16 @@ They use catalog entries of `handler_kind` 1, which the picker never shows:
   cancel, `183` dismiss.
 - the admin settings pages: Welcome settings `101` read `[5]` and `102` save `[revision, 5, document]`
   (feature Welcome, `manage_community`, which the handler checks again), and moderation evidence `161`
-  `[0, receipt_id, reason, excerpt]` (any moderation feature). Evidence is admitted, as v1 admitted it, only from a
-  member holding `view_audit_log` or `manage_messages` in the Bot's feed state (the dispatcher's check: a
-  `permission_bit` says "all of"), and its handler binds it to that member's own accepted removal or warning. The app's
+  `[0, receipt_id, reason, excerpt]` (any moderation feature). The Bot admits evidence from any current member, whatever
+  permissions they hold, because the instance already decided the action the evidence is about. It stores the evidence
+  only when the instance's receipt for `receipt_id` (an accepted removal or warning) names this community and exactly the
+  sending user and device as the actor. A request with no such receipt is refused
+  `503 E_UNAVAILABLE`, the same answer whoever sends it and whether or not a receipt exists for somebody else. The app's
   device sends it itself when it resumes evidence after a reload, under the request id its protected outbox reserved;
 - the Bot page's status, the sealed read `94` `[]` (`manage_community`, offered whatever the features), answered by
   the Bot from its own state: `[null, [1, needs_re_add, starts]]`, `needs_re_add` the Bot channels whose group the Bot
-  cannot join on its own and the caller can view (16-byte ids, ascending: its Welcome to that group went stale or never
-  came), `starts` the last
+  cannot join on its own and the caller can view (16-byte ids, ascending: its Welcome to that group went stale, never
+  came or can never be applied, or its resync of its own leaf was refused for good, § Bot channels), `starts` the last
   20 music starts, oldest first, as `[first_frame_ms, cold(0|1)]`.
 
 The moderation log reads its two pages as the app operations `160` (`moderation.cases`) and `164`
@@ -297,7 +299,7 @@ the revisions of `GET /v1/bot/revisions` at connect and fetches once if behind.
 An admin marks a text channel as a Bot channel, in the channel's settings or on the Bot page. The Bot is a member of
 Bot channels and posts only there.
 
-The Bot lives only in Bot channel groups. The rule is kept in four places:
+The Bot lives only in Bot channel groups. The rule is kept in seven places:
 
 - Marking a channel runs that channel's membership sync at once. It proposes the Bot's devices into the
   channel's text group, a member of the group (the marking admin's device first) commits the Add, and the Bot
@@ -309,11 +311,51 @@ The Bot lives only in Bot channel groups. The rule is kept in four places:
   stray leaf the Bot holds there (a commit in flight across an unmark, or a stale read, can carry one in). When
   the Bot-channel rule cannot be read, the sync fails closed for the Bot alone: it is left out of the Adds, no
   Bot leaf is proposed out on that guess, and the Removes of members who lost access still run.
+- The Bot's resync of its own leaf in a `text` group (`POST /v1/groups/{id}/resync` from a managed Bot's session,
+  `02` invariant 5) needs its leaf and a Bot channel. With no leaf in the group the request would be a join by
+  external commit, and it is refused however eligible the Bot is. With a leaf it is refused once the access check
+  no longer admits the Bot: the group's channel is not a Bot channel the Bot can view, or the Bot's installation is
+  neither joining nor ready. Both are `404 E_NOT_FOUND`. `call` groups are not narrowed: the Bot joins a call by
+  external commit.
+- A heal (`02` invariant 11) cannot join the Bot to a `text` group: a Bot's external join in a replayed tail is
+  `422 E_COMMIT_INVALID` with `rule = "add_acl"`. A Bot's own-leaf resync in a tail is replayed as it was accepted,
+  whatever the channel is now, because a tail is history and refusing it would strand the heal of the whole group;
+  a leaf this leaves the Bot outside a Bot channel is the stray leaf the membership sync proposes out. A heal that
+  reseeds the group asks the access check for every leaf of the tree it adopts.
+- The Bot registers a `text` group (§ Managed Bot group registration and recovery) only for a Bot channel it can
+  view. For any other text channel the registration is `403 E_FORBIDDEN` and nothing is written. A registered
+  group starts at its registrant's own leaf, with no Add and no Welcome.
 
-On its side the Bot forgets its local MLS state of a text group it was removed from or that is not a Bot
-channel (helper op 27 `group_forget`) and refuses, without applying, a Welcome into such a group. A Bot whose
-Welcome to a Bot channel went stale says so in its status read (`94`), and the Bot page's re-add (below)
-proposes its old leaf out and then its devices in.
+On its side the Bot forgets its local MLS state of a text group it was removed from or that is not a Bot channel's
+(helper op 27 `group_forget`). A Welcome into the text group of a channel that is not a Bot channel is acknowledged
+without being applied; a Welcome into a Bot channel's text group is applied, also after the Bot was removed from it. A
+Bot whose history in a Bot channel's text group was pruned before it read it (its catch-up answers `410 E_PRUNED`,
+`02` § Retention) rejoins by resyncing its own leaf: the external commit gives it the new epoch only, never a pruned
+one, and it reads on from that commit. A Bot channel's text group that the Bot's helper holds as `NEEDS_RESYNC` (group
+state 3) recovers the same way, once the Bot has checked that the instance still counts its leaf.
+
+The Bot posts at most one group's resync on a pass. What it does with the answer:
+
+- **A final refusal** forgets the group at once: any `404` or `403`, `E_REMOVE_PENDING`, `E_GROUP_CLOSED`, or
+  `E_COMMIT_INVALID` with a `rule` other than `epoch`. The same answers are final when the Bot reads the GroupInfo and
+  the tree for the commit. A leaf the instance no longer counts is final too.
+- **No verdict** keeps the upload staged, and a later pass posts the same bytes again: `E_BUSY`, `E_UNAVAILABLE`,
+  `E_RATE_LIMITED`, `E_COMMIT_REQUIRED`, any `5xx`, `429` or `408`, or no answer. If the group's current GroupInfo is
+  the staged one, the instance took the upload and the Bot has rejoined. A try that fails before its post has no
+  verdict either.
+- **Any other answer** drops the upload, and the Bot tries again later. The third such answer before the group has
+  rejoined is final. A stale epoch (`E_COMMIT_INVALID`, `rule = "epoch"`) is first tried once more on fresh state in
+  the same pass, unless the instance answered another try within the last hour; the answer that leads to that second
+  try is not counted.
+
+After any verdict, an acceptance included, the Bot stages no new resync of that group for an hour, apart from that one
+second try. The staged upload, the start of that hour and the count of refused tries survive a restart of the Bot.
+
+The Bot also forgets the group when it holds a join with no staged upload to resume, or when the channel stopped being
+a Bot channel it can view by the time the resync landed.
+
+A Bot whose Welcome to a Bot channel went stale, or whose resync was refused for good, says so in its status read
+(`94`), and the Bot page's re-add (below) proposes its old leaf out and then its devices in.
 
 A Bot channel is unmarked in the same transaction when its channel stops being an end-to-end text
 channel (a channel PATCH to readable), when the channel is deleted (which also deletes the webhooks
@@ -328,6 +370,97 @@ command key and webhooks).
 | `POST /v1/communities/{community}/channels/{channel}/bot-channel/re-add` | E (manage_community and `view_channel`), socket, audited (`bot.channel_readd`) | — | `[state]`: `1` while the Bot still holds a leaf in the channel's text group (each such leaf is proposed out; ask again once that commit lands), `0` once the Bot's devices are proposed in; `409 E_NOT_BOT_CHANNEL` for a channel that is not a Bot channel, `404` with no Bot |
 | `GET /v1/communities/{community}/releases` | E (any member), socket | — | `[enabled(uint), channel_id(bstr16\|null), availability(uint)]`: availability `0` available, `1` no Bot on this instance or its releases feed is off, `2` the Bot is not installed and ready; `channel_id` is null when none was chosen, it is deleted, or the caller cannot view it; `404` for a non-member |
 | `PUT /v1/communities/{community}/releases` | E (a human member; the rights below), socket, audited | `[enabled(uint), channel_id(bstr16\|null)]` | `204`. Rights, checked under the community lock: turning it on into the stored live releases channel (`channel_id` null or that channel) needs `manage_channels` **in that channel**, overwrites applied; `channel_id` null with no live releases channel makes the server **create** a fresh end-to-end text channel named `releases` in the same transaction, on community-wide `manage_channels` (a member's client then creates its group, as for any new channel); any other existing channel also needs `manage_community`, the Bot-channel mark's authority; every overwrite bit the turn-on changes must be one the caller holds in the channel (`403` otherwise); turning it off needs `manage_channels` in the stored live channel, else community-wide. Turning it on needs availability `0` (else `409 E_RELEASES_UNAVAILABLE`) and a live end-to-end text channel of the community that is not the AFK channel (`400`; `404` outside the community or unviewable) while no other live channel is the releases channel (`409 E_CONFLICT`). It writes the server-only marker, the Bot-channel mark, an `@everyone` overwrite denying `send_messages`, the Bot role's overwrite allowing `view_channel` and `send_messages` and the history policy All, then sends op 54. Turning it off sets enabled to 0 only. In a releases channel only the Bot posts a class-0 upload; no overwrite's `send_messages` bit changes, the Bot role's `view_channel` bits stay, no overwrite on the Bot's user denies it `view_channel` or `send_messages` (`403`), and the mode and visibility stay |
+
+### The Bot's membership pass
+
+The Bot keeps its groups current in passes, and a pass that left work to do asks for the next one. A pass reads the
+community's channel list, then does three steps in this order. Until the Bot has its first feed snapshot it does not
+know its Bot channels: it forgets no `text` group in step 1, reads no Welcome and syncs no `text` group.
+
+**1. Forget.** The Bot first forgets each call group of its community whose voice channel is gone from the list, unless
+it is using that call. The list has only what the Bot may view, so a voice channel hidden from the Bot counts as gone;
+if the Bot can view it again, it joins the next call there as it joins any other. A call group that the Bot's helper
+refuses to forget is kept, and the refusal is that group's own (step 3). A list that could not be read ends the pass,
+and nothing is forgotten. A Bot that then still holds more than 64 groups ends every pass here and logs
+`error_class=too_many_groups`.
+
+Before any Welcome is applied, the Bot also forgets each `text` group of its community that it still holds and whose
+channel is gone, is not a Bot channel, or now names another `text` group. A group that is still its Bot channel's
+`text` group is never forgotten here. A Welcome cannot join a channel's new group while the Bot still holds the old one.
+
+**2. Welcomes.** The Bot reads one page of Welcomes a pass, after a cursor it stores (32 a page). The cursor moves past
+the page only once every Welcome in it is handled, so a Welcome that ended the pass is read again. A full page asks for
+another pass. The Bot sorts each Welcome by its group:
+
+- *The `text` group of a channel that is not a Bot channel:* acknowledged, never applied.
+- *The `text` group of a Bot channel, or a call group the Bot is active in:* applied. If the Bot has a resync of that
+  `text` group staged, it discards the staged upload first and the Welcome is judged on its own.
+- *Any other group:* the Welcome proves no membership and is never applied. The Bot reads the channel list once more.
+  If a channel now names the group as its `text` group, the pass ends with the Welcome unacknowledged and the next
+  pass sorts it again. Otherwise the Bot forgets what it holds for the group, if anything, and acknowledges the
+  Welcome. It keeps a call it is using, as below.
+
+The Bot's helper can refuse a Welcome **for good**: no later try of the same Welcome could succeed. That is a refusal
+with `E_CORE_INPUT`, `E_CORE_MLS` or `E_CORE_STATE`, or with `E_BINDING` unless the Bot's own registration of that
+group is still open. The Bot then forgets the group and acknowledges the Welcome, in that order, and the pass goes on.
+A `text` group's channel is then reported in `needs_re_add`. A call group needs no re-add, because the Bot joins a
+call by external commit when music needs it. Three things are kept, and the Welcome is still acknowledged:
+
+- the join of a later Welcome to the same group that the helper accepted from the same page;
+- a call the Bot is using: it has a call session in use for that voice channel, and its row of the call group is
+  active or joining. The Bot joined that call by its own commit, so the Welcome is redundant;
+- a `text` group the Bot holds as active at the Welcome's epoch or a later one, while the instance still counts the
+  Bot's leaf in it. The Bot has resynced past the Add that the Welcome belongs to. When the instance gives no verdict
+  on the leaf, the pass ends and the Welcome is not acknowledged.
+
+The Bot acknowledges an accepted Welcome only after it has read the community and the channel list again and the
+channel still names the group (for a call: the Bot is still active in that voice channel's group, with no commit of its
+own pending). A failure of that check, or any other failure to apply, forget or acknowledge a Welcome, ends the pass.
+That Welcome is not acknowledged, so the instance serves it again.
+
+Then the Bot sets `needs_re_add` anew, on every pass that knows the Bot channels: every Bot channel that names a `text`
+group which the Bot does not hold as active and is not rejoining by a resync.
+
+**3. Sync.** The Bot reads each group on from its cursor, and resyncs its own leaf where that is needed (above). What
+a failure means depends on its cause:
+
+| Failure of one group's sync or resync | Effect |
+|---|---|
+| A refusal the instance answered with a 4xx other than `429`, a refusal of the helper's, or the Bot's own verdict on what it read | The group's own. It is reported and the pass goes on to the next group |
+| The instance failed: a `5xx`, no answer, an unknown outcome, or a `429` other than `E_RATE_LIMITED` | Ends the pass, except in a retry turn (below) |
+| `429 E_RATE_LIMITED`, no gateway connection, a cancel or a stop, or a helper that is gone or did not answer in time | Always ends the pass |
+
+Three refusals are not failures of the pass: a sync's `404 E_NOT_FOUND`, on which the Bot forgets a `text` group because
+its leaf was removed; a call group's `403 E_FORBIDDEN`; and a final refusal of a resync, which forgets the group
+(above). When the forget after a sync's `404` fails, the pass ends.
+
+A pass that ran to its end counts as completed even when groups failed alone: such a group does not keep the
+installation from becoming ready. A pass that ended early does. After a completed pass a joining Bot asks the instance
+to mark it ready (`POST /v1/bot-runtime/installations/{installation}/ready`), and the instance decides (§ Installation
+and enrollment API): for groups, its device must hold a leaf in the `text` group of every end-to-end Bot channel it can
+view. While that is pending the answer is `409`, and the Bot asks again after a later pass.
+
+**Groups in trouble.** A group is in trouble when the instance failed its last sync, or when its last resync try got
+no verdict. A failure of the instance's that puts a group in trouble still ends its pass. From then on:
+
+- The pass syncs every other group first and leaves the groups in trouble alone. Then each of them takes a turn, the
+  one that has waited longest first. Its sync and its resync both run in that turn.
+- When the instance fails a group in its turn and another group has synced on this pass, the failure is that group's
+  own. The pass still completes, but no further group in trouble is tried on it. When no group has synced on the
+  pass, the failure ends the pass. Either way a group whose sync hangs costs a pass one client timeout (30 seconds by
+  default).
+- Each failure in a row lengthens the group's back-off: 5 seconds, then twice the last one, up to one hour, where it
+  stays. A failure during the back-off does not lengthen it. The back-off holds the resync only: the sync is tried on
+  every pass that reaches the group's turn. Failed syncs and tries without a verdict count alike, but a try that had
+  no gateway connection, or that a stop of the pass cut off, before or after its post, does not count. A sync answered `410 E_PRUNED`, or one whose events
+  leave the group `NEEDS_RESYNC`, ends a back-off that only failed syncs built, so the first resync does not wait for
+  it.
+- The Bot asks for a pass when the back-off ends, and when the hour after a verdict ends. A group whose turn was not
+  reached asks for a pass at once when its back-off is over, and otherwise for when it ends. So a group the instance
+  serves again can stay unread for up to an hour when no other pass runs sooner.
+- A sync that is served, a resync that gets a verdict, a Welcome that joins the group, a call sync's `404 E_NOT_FOUND`
+  or `403 E_FORBIDDEN`, and forgetting the group each end the trouble. The Bot keeps the trouble and the back-off in
+  memory only, so a restart clears them.
 
 ### Release posts
 
@@ -649,7 +782,7 @@ Operation, arguments, channel requirement, mutation:
 - 51 announcements.put: [schedule_id|null, document bstr(1..2200)], no channel, mutation; request revision is the expected scheduler document revision, while the document carries its own per-schedule revision
 - 52 announcements.delete: [schedule_id, expected_schedule_revision], no channel, mutation; request revision is the expected scheduler document revision and the argument's positive revision must match the stored schedule
 - 60 moderation.cases: [cursor bstr(1..256)|null], no channel, read; null requests the first page
-- 61 moderation.evidence: legacy removal `[action_request_id, reason tstr(1..1024 UTF8 bytes), excerpt tstr(0..512 UTF8 bytes)]`, or manual warning `[action_request_id, "warn", reason tstr(1..1024 UTF8 bytes), ""]`; no channel, mutation. The warning form is accepted only after authoritative lookup of the matching human warning receipt.
+- 61 moderation.evidence: `[action_request_id, reason tstr(1..1024 UTF8 bytes), excerpt tstr(0..512 UTF8 bytes)]`, for a removal and for a manual warning (whose excerpt is empty); no channel, mutation. The tuple names no action: the one accepted human receipt with that request ID, a removal's or a warning's, says which it is, and without exactly one the write is refused.
 - 62, 63: retired (AutoModeration, § Retired v1 surfaces)
 - 64 moderation.evidence.list: [cursor bstr(1..256)|null], no channel, read; null requests the first page
 - 3: retired (the capabilities report, § Retired v1 surfaces)
@@ -705,7 +838,7 @@ prefix. Leases expire when their read context is forgotten. A stale or mismatche
 lease is rejected. Reads keep their normal live authorization checks; a cached
 response is not new evidence of current permissions or provider state.
 
-Operation 61 uses revision `0` and the standard mutation expiry (at most 30 seconds). Its legacy removal form resolves `action_request_id` against an accepted, signed human message-removal receipt, checks its community and authenticated actor/device, and stores the reason and excerpt in the Bot's encrypted state. The warning form resolves the request against the persisted human warning receipt and checks its community, target user, and authenticated actor/device before saving a manual warning case. A missing or conflicting receipt refuses the write. Both forms use the immutable action request ID as the evidence key; the revision is checked by this handler rather than against a shared settings revision. Evidence is encrypted in Bot state and retained for 90 days.
+Operation 61 uses revision `0` and the standard mutation expiry (at most 30 seconds). For a removal it resolves `action_request_id` against an accepted, signed human message-removal receipt, checks its community and authenticated actor/device, and stores the reason and excerpt in the Bot's encrypted state. For a warning (an empty excerpt) it resolves the request against the persisted human warning receipt and checks its community, target user, and authenticated actor/device before saving a manual warning case. A missing or conflicting receipt refuses the write. Both use the immutable action request ID as the evidence key; the revision is checked by this handler rather than against a shared settings revision. Evidence is encrypted in Bot state and retained for 90 days. The intake's `E_FORBIDDEN` (a sender who is timed out) says nothing about the evidence and passes: a client keeps a warning's reason and sends it again later. Only `E_INVALID` is final.
 
 Operation 64 returns `[version=1, rows, cursor|null]`, where each row is
 `[evidence_id, action, reason, excerpt, accepted_at_unix]`. The server checks
@@ -1053,20 +1186,23 @@ It signs the exact removal preimage above after validating the 30-second window.
 
 Op17 accepts only a text group bound to the installation's community. Empty
 entries query its durable cursor. Nonempty entries must have contiguous revisions
-after that cursor; an exact replay is allowed, while a conflicting replay or gap
-fails without a partial write. The core checks each proof's group and community,
-server acceptance window, signed device-list chain anchored to the pinned user
-key, device validity at acceptance and detached signature. An actor whose
-authenticated signing history is unavailable fails closed. Each successful page
-atomically stores tombstones and its cursor, and suppresses late message content.
+after that cursor; an exact replay is allowed, while a conflicting replay, a gap, a
+proof that does not decode or a number out of range fails without a partial write.
+The core checks each proof's group and community, server acceptance window, signed
+device-list chain anchored to the pinned user key, device validity at acceptance
+and detached signature. An entry that fails one of these checks, or whose actor has
+no authenticated signing history here, is applied as an unverified removal
+(§ Role delegation and human moderation API) and does not fail the page: a queued
+event of its target is not delivered. Each successful page atomically stores
+tombstones and its cursor, and suppresses late message content.
 
 Op18 requires an active text group in the installation's community and an
 existing pinned, signed device-list cache for the proof actor. With both history
 and head null, it returns the cached version as a fetch hint without accepting
 the proof. With both byte strings present, it validates the complete forward
-history chain from that anchor under the pinned signing key, then checks the
-proof signature and device validity at server acceptance time before updating
-the cache. Mixed null/bytes arguments fail. Combined history and head bytes are
+history chain from that anchor under the pinned signing key and updates the
+cache, also when the newest list speaks against the proof: Op17 judges the entry,
+by that list. Mixed null/bytes arguments fail. Combined history and head bytes are
 bounded below the 1 MiB helper frame. An unknown actor cannot be bootstrapped by
 this operation and must fail closed.
 
@@ -1759,24 +1895,193 @@ meanings. Owners and administrators are exempt from automatic moderation.
 | `GET /v1/bot-runtime/installations/{installation}/moderation/removals/{request}` | B, ready installation with removal capability | — | `[action_id,community_id,group_id,actor_user_id,actor_device_id,target_seq,removal_revision,accepted_at]`; authoritative accepted-action lookup for encrypted case attachment |
 | `GET /v1/groups/{group}/moderation/removals?after=N&limit=L` | E or B, group access | — | `[removal_rows, next_revision]` |
 
-Removal request IDs are idempotency keys. An exact accepted proof/signature replay
-returns its original receipt before checking proof expiry or mutable moderator
-authority. If no receipt exists and the proof is outside its acceptance window,
-the server returns `400 E_REMOVAL_PROOF_EXPIRED`; the signer may create a fresh
-proof with the same request ID. Clients must preserve the exact proof after any
-unknown network outcome and must not infer expiry from transport errors.
+A removal acts in the channel the group is the text group of. The session's user
+must be able to view that channel, with its overwrites applied (`09` § Permissions;
+the owner and an administrator view every channel). A group whose channel the
+caller cannot view, a group whose channel is gone and a caller who is not a member
+of the community all answer `404 E_NOT_FOUND` with the body an unknown group gets,
+before the proof is checked against the group or the session, so the route does not
+reveal a private channel's group. The caller then needs `manage_messages` in that
+channel, resolved with the channel's overwrites (`403 E_FORBIDDEN` otherwise): a
+channel's deny removes it there and its allow grants it there. The rank rule is
+the community's: the caller's highest role is strictly above the uploader's (the
+owner is above every role, and a caller who holds no role is above nobody). The
+view, the permission and the rank are checked under the community lock in the
+transaction that accepts the removal.
+
+Removal request IDs are idempotency keys. For a caller who can view the channel,
+an exact accepted proof/signature replay returns its original receipt before
+checking proof expiry, the permission or the rank. If no receipt exists and the
+proof is outside its acceptance window, the server returns
+`400 E_REMOVAL_PROOF_EXPIRED`; the signer may create a fresh proof with the same
+request ID. Clients must preserve the exact proof after any unknown network
+outcome and must not infer expiry from transport errors.
+
+A client reads the recovery feed in order and verifies each entry. Two kinds of fault
+have two answers:
+
+- The feed itself does not hold together: a page or a proof does not decode, a
+  revision is skipped or repeated with other content, or a revision, a target or an
+  acceptance time is out of range. The client fails closed. It cannot tell which
+  removals it is missing, so it does not move its cursor and shows no messages of the
+  channel.
+- The entry names its target, but the client cannot verify who signed it, for any
+  reason: the signer's user key is not pinned, the device list does not name the
+  device with that key or says that it was added later or revoked earlier, the
+  signature or the acceptance window does not check, or the proof names another group
+  or community. The client applies the entry as an **unverified removal** and moves its
+  cursor on.
+
+Before a client judges the entries of a page, it reads the signed history of each
+signer it has a trusted list of, from that list up to the newest one the instance
+serves. It judges by the newest list that continues the trusted one, also when only
+the older one would vouch for the signer. A request for that history that fails ends
+the read before the entries, to be tried again; a history that does not continue the
+trusted list changes nothing, and the client judges by the list it has.
+
+A signer the client may still come to know is not one it cannot verify. While the
+group's own backlog since the last connection is unread, or while the request for a
+present member's device list fails for any reason, the client does not apply that signer's
+entries as unverified. An answer that there is no such user or list is not a failure. The
+client stops before the entry, shows no messages of the channel, as after any failed read
+of the feed, and tries again.
+
+A request for a signer's list or history that keeps failing has an end. Once the client
+has tried for ten minutes for a signer in a group, it applies that signer's entries there
+as unverified, also when an older list it has would vouch for the signer, and goes on to
+do so until a request for the list is answered. It asks for the list again before each of
+them, also while the backlog is unread; an answer ends this, and a later failure has its
+own ten minutes. Entries applied so stay unverified. So a
+channel stays closed for ten minutes per signer and group, in practice 10 to 15, since
+only a new try ends the wait. Time in which the backlog is unread is not meant to count,
+but up to five minutes of each such gap can, for a signer whose user key is not pinned.
+
+An unverified removal only hides its target. The message is not shown, found, pinned,
+quoted, shared or delivered, whether it arrived before the entry or arrives after it.
+The client wipes nothing on such an entry's word: it keeps the stored text and files,
+does not delete its own uploaded blobs, and does not take the entry as the outcome of a
+removal that is still waiting for one. It remembers that the removal is unverified and
+tells the person that it could not check who removed the message. An entry whose target is
+an edit, a delete, a taken back reaction or an unpin hides nothing: without that envelope
+the older text, the message, the reaction or the pin would be back, so its effect stays,
+and the client only remembers the entry as unverified. If a verified entry
+for the same target follows, or the author's own delete does, that one applies in full:
+the client then wipes the text it set aside of the message and of its edits. A delete
+that does not count, for example one the instance dropped, ends nothing. The instance's
+own `message.deleted`, or its deleted row in catch-up, wipes a hidden message like any
+other; who removed it is still unknown. The client does not go back to an unverified
+entry by itself.
+
+Some text can outlast a deletion in the device's encrypted store. None of it is shown, but for the known gap named last.
+
+- An edit names its message by the message's id, so an edit whose message was deleted
+  before its id was stored here keeps its text. That is so when the instance deleted the
+  message before the device had it, when the message was still waiting for its sender's
+  device list as the deletion applied, and when the archive brings its copy of a message
+  that is already removed, since that copy is skipped whole. Like any stored envelope, such
+  an edit goes into the account's archive and into history that a member shares.
+- An edit that is itself waiting for its sender's device list keeps its text until the list
+  comes, for good if it never does.
+- A long post from the archive or from shared history, over 4,000 bytes, waits for the
+  instance's attestation of its sender's account kind. The author's own delete names an id
+  that is not stored while the post waits, so the text stays until the attestation comes,
+  for good if it never does. If the attestation says that the sender is not a Bot, the post
+  is dropped and never stored. If it says Bot, the post is stored, and a delete at least as
+  trusted as the post applies in the same step. A deletion that names the message's `seq`
+  (a verified removal, the instance's, or the archive's deletion entry) takes the waiting
+  post at once.
+
+Known gap: when the post comes from the archive and its author's delete only from shared
+history, the delete is less trusted than the post and does not count (`06` § Archive,
+"Merging"). The deleted post is then stored and shown.
+
+What waits, as in the last two points of the list, stays on the device: neither the archive nor shared
+history reads it.
+
+An instance that forges entries can therefore hide messages one by one, one entry for
+each, and the client marks every message it hides so as unverified. If one such entry closed the
+channel, a single forged entry would hide all of its messages. The rule does not help an
+instance to keep a removed message visible: for that it must withhold the newest
+entries, which a client cannot detect, or break the feed, which closes the channel.
+
+Clients judge the signer by the signed device list (`03` § Device list), not by the
+instance's device record. So at acceptance the instance makes these comparisons
+against the newest list it stores for the account: the first entry that names the
+proof's `actor_device` must carry the `dsk_pub` that verifies the signature, with
+`added_at <= accepted_at` and `revoked_at` null or `accepted_at < revoked_at`, where
+`accepted_at` is the instance's own time that the feed carries. Otherwise, and when
+the account has published no list, the answer is `400 E_INVALID_REQUEST` and nothing
+is stored. The instance makes this check last, after the acceptance window. The
+signature is verified strictly, as clients do: one that RFC 8032 verification alone
+would take, with a public key or an `R` of small order, is `401 E_UNAUTHENTICATED`.
+
+These checks do not cover every entry that a client cannot verify. The instance accepts
+a removal that some clients apply only as an unverified removal, in these cases among
+others:
+
+- A list published after the acceptance changes the answer for a client that has not
+  read the entry yet, for example with a `revoked_at` at or before `accepted_at`.
+- The newest list drops an entry of an earlier list or changes its `dsk_pub`, instead
+  of revoking the device. A client whose credential for the account is of that device
+  goes on judging by the earlier list, which may not name the signer.
+- The client has not pinned the signer's user key, or has pinned another one. The
+  instance does not know what a client has pinned.
+- The client's trusted list of the account is more than 1024 versions behind the newest
+  one. It does not read a history that long.
 
 Role lists have at most 100 unique ids and entries are `[role_id, emoji|null]`,
 emoji at most32 UTF8 bytes. Configuring human must satisfy normal rank and
 permission ceilings; privileged roles and roles above the ceiling are refused.
 Panels must name an accepted bot-authored send receipt in that channel; spoofed
-panels, deleted roles and inactive panels are inert. Human selection acts only
+panels, deleted roles and inactive panels are inert, and so is a panel whose message
+a moderator removed, whether retention pruned the message before the removal, after
+it or not at all. A panel whose message was only pruned stays active. Human selection acts only
 on the session user. In E2EE channels, the client submits an explicit
 human-authenticated panel action only after the encrypted reaction upload is
 accepted. The server binds its event sequence to the session device's accepted
 application message, but cannot inspect the encrypted emoji plaintext; the API
 action is constrained to the exact registered mapping and current self-role
-policy. Reaction grants use the authenticated session user, never the panel
+policy. The bound message must be class 1, uploaded by the session's device in the
+channel's open text group, and neither deleted nor removed. This holds for a reaction
+and for its removal. Once retention has pruned the message (`02` § Retention), its
+fingerprint row answers instead: it must show class 1, the session's device and, as
+`uploader_user`, the session's user (the device's user when that is the all-zero id),
+and an accepted moderator removal still refuses it. Accepted weakness: the
+instance keeps no record of the author's own delete of a pruned message, so an event
+deleted and then pruned is accepted, and a member can hold a self-role the panel offers
+without a visible reaction on the panel. The instance keeps no order of panel actions
+either: the last one it applies decides, whatever its event sequence. So a client keeps at
+most one unanswered action for each emoji of a panel message, the one with the highest event
+sequence of the group, and never sends an action before an older one of the same emoji is
+answered or given up. It drops an action unsent once 24 hours have passed since the reaction was
+accepted, so that an old choice does not undo a newer one.
+
+Two conditions of a panel action pass by themselves and answer `503 E_UNAVAILABLE` with
+`retry_after_ms`: the action takes a role and the panel's Bot is installed but not ready
+(pending, enrolling, joining or in error; no instance sets the last one yet), or the
+session's device, whose own accepted event the action names, has no leaf in the channel's
+group although its user can view the channel and the device is neither revoked nor
+quarantined, so it may join the group again. An action that gives a role back does not depend on the Bot's
+state. Every `403 E_FORBIDDEN` is a refusal of the action as it stands, including for taking a
+role from a Bot that was disabled or removed and for a member who can no longer view the
+channel.
+
+What a client does with a pending action after each answer:
+
+- `204`, `404` and any other 4xx not named below: final. It drops the action.
+- `403 E_FORBIDDEN`: final from this instance. A released instance also gives it for the two
+  passing conditions above, and a client does not read the detail (`02` § Errors), so it may
+  ask again after a reconnect and drops the action at the third such answer.
+- `408`, `425`, `429`, `500`, `503` and any other 5xx, or no answer: it keeps the action and
+  sends it again after a back-off of its own or `retry_after_ms`, whichever is longer. Once its
+  back-offs are spent it sends it again slowly, and after a reconnect.
+- `401`, `426`, `403 E_FACTOR_REQUIRED` and `403 E_PROVISIONAL_OUTSIDE_PAIRING`: about the session
+  or the client, not the action. It keeps the action, sends no other one now, and tries again
+  slowly and after a reconnect.
+
+In every case the 24 hours above end the action.
+
+Reaction grants use the authenticated session user, never the panel
 author. Tracking independent sources preserves a manual grant when a panel
 reaction is removed, including after the self-role approval is withdrawn. A
 manual revocation clears relevant selection sources; new selection reevaluates
@@ -1785,7 +2090,7 @@ current policy. The bot never receives unrestricted manage_roles.
 Action uses the structural-event moderation enum. Normal current permissions,
 hierarchy and step-up apply; manual UI requests use the initiating human session.
 The human warning endpoint above accepts no reason and stores none in plaintext;
-the encrypted manual warning-case submission flow is not yet defined.
+the client seals the reason to the Bot afterwards, with operation 61.
 Timeout defaults ten minutes for automation, maximum28 days per request. Expiry
 is evaluated at request time without a cleanup dependency. Timeout blocks text,
 reactions, edits and pins before encrypted class-1 shortcuts and on readable
@@ -1808,26 +2113,48 @@ markers before publishing recovered timelines and exclude removed content from
 late originals/edits, search, pins, replies and attachment previews. Expiry gates
 new acceptance only, not interpretation of already accepted proofs.
 
+Retention can prune the target about a minute after the last device acknowledged it
+(`02` § Retention). Its removal is still accepted, under the same checks. The
+instance reads the message and its author from the fingerprint row; there is no
+message row left to make a tombstone of, and the rest is written and sent as above.
+The author for the rank rule is the row's `uploader_user`, or the uploading device's
+user when that is the all-zero id. A target with no fingerprint row, or whose author
+is not known by either, is `404 E_NOT_FOUND`: a removal is never accepted without
+the rank rule. A second removal of a message is `404 E_NOT_FOUND`, pruned or not
+(an exact replay returns its receipt). The instance keeps no record that an author
+deleted a message once that message is pruned, so it accepts a removal of one.
+An author's `DELETE` reaches a device by the replayable `message.deleted` frame, and a
+device that has not acknowledged the message also gets the tombstone on catch-up. A
+device that acknowledged the message and then missed the frame gets neither: it still
+shows the message until it reads the removal from the recovery feed.
+
 ## Native helper call-join operations
 
 The local encrypted helper request envelope accepts operation codes 1 through 27.
 Codes 19, 20 and 27 are private IPC operations, not Bot request operation codes:
 
-- 19 `call_join_check`: payload `[call_channel_id]`; checks a staged external call-group
+- 19 `call_join_check`: payload `[call_group_id]`; checks a staged external call-group
   join against the native media-key and trust gate before the commit is posted.
-- 20 `call_group_forget`: payload `[call_channel_id]`; forgets a gone local call group
-  so the same channel can be joined in a later call.
+- 20 `call_group_forget`: payload `[call_group_id]`; forgets the local MLS state of a call
+  group, whatever state its row is in, so the same channel can be joined in a later call.
+  Unlike 27 it refuses an unknown id; it also refuses a group that is not a call group.
 - 27 `group_forget` (Bot v2): payload `[group_id]`; forgets the local MLS state of
-  a text group of this installation's community the Bot was removed from or that is not a
-  Bot channel, so a later mark rejoins it afresh. An unknown group is no error; a call group
-  or another community's group is refused.
+  a text group of this installation's community, so a later Welcome can join it afresh. The Bot
+  calls it for a group it was removed from, one whose channel is not a Bot channel or now names
+  another group, one whose Welcome or resync was refused for good, and in the other cases
+  § Bot channels and § The Bot's membership pass name. An unknown group is no error; a call
+  group or another community's group is refused.
 
 Installation reconciliation may retain local groups from calls that have ended.
 A call-source `403 E_FORBIDDEN` or member-only `404 E_NOT_FOUND` leaves that
 source unapplied and unacknowledged and permits unrelated installation
 reconciliation to continue. It is not evidence of current call authority; a later
-pass retries, and new playback still requires fresh call admission. Text-source
-403 errors and transport failures remain terminal for that reconciliation pass.
+pass retries, and new playback still requires fresh call admission. A text-source
+`403` is that group's own failure, like any other 4xx except `404 E_NOT_FOUND` (the group
+is forgotten), a Bot channel's `410 E_PRUNED` (the Bot resyncs its leaf) and `429`: it is
+reported and the pass goes on. A transport failure or a `5xx` ends the pass, unless the group is
+taking its retry turn and another group has synced on that pass: then it is that
+group's own too (§ Bot channels, The Bot's membership pass).
 
 Call-group membership still follows the normal external-join sequence. A helper check
 does not authorize a server request or mint media credentials; the server's current-leaf

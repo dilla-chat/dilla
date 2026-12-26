@@ -12,7 +12,7 @@ workspace = true
 
 [features]
 # The recording `PlayoutSink` (`PlayoutSink::recording`, soundboard Task 9): a working sink that also logs every call, for
-# dilla-desktop's soundboard tests. Never in a shipping build.
+# dilla-desktop's soundboard tests, and `Router::live_stats`, the current call's counters. Never in a shipping build.
 testing = []
 
 [dependencies]

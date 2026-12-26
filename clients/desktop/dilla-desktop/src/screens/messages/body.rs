@@ -1888,6 +1888,8 @@ fn token_color(kind: TokenKind) -> (Hsla, FontWeight) {
         TokenKind::Kw => color::CODE_KEYWORD,
         TokenKind::Punct => color::FG_2,
         TokenKind::Text => color::FG_BODY,
+        TokenKind::Add => color::OK_TEXT,
+        TokenKind::Del => color::DANGER,
     };
     (c, font::WEIGHT_BODY)
 }

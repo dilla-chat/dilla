@@ -519,7 +519,7 @@ async fn edit_and_delete_own_thread_reply() {
     })
     .await;
 
-    a.threads()
+    a.messages()
         .edit(general, first, "edited".into())
         .await
         .unwrap()
@@ -536,7 +536,7 @@ async fn edit_and_delete_own_thread_reply() {
     })
     .await;
 
-    a.threads()
+    a.messages()
         .delete(general, first)
         .await
         .unwrap()
@@ -554,6 +554,77 @@ async fn edit_and_delete_own_thread_reply() {
     // The channel never listed the reply, edited or not, and the root survives.
     assert!(!channel_lists(&s, general, "edited") && !channel_lists(&s, general, "first"));
     assert!(channel_lists(&s, general, "plan"));
+}
+
+/// Moderation Task 5 fix round 1, I2: the server refuses what a timed-out person changes. Their edit of a reply says so on
+/// the reply, in the pane, until they discard it or try again; a new reply says so too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_refused_edit_of_a_reply_shows_in_the_pane() {
+    use dilla_client::features::moderation::TimeoutLength;
+    let (_host, pa, pb, c) = two_people("thread-refused").await;
+    let a = start(&pa).await;
+    let b = start(&pb).await;
+    let general = channel_named(&a, c, "general").await;
+    channel_named(&b, c, "general").await;
+    both_in(&a, &b, general).await;
+    let root = root_by(&a, &b, general, "plan").await;
+    let opened = b.threads().open(general, root).await.unwrap();
+    opened.expect("opens");
+    let sent = b.threads().send_in_thread(general, root, "first".into());
+    let first = sent.await.unwrap().expect("queued");
+    let of = |s: &AppState, msg: MessageId| {
+        let d = s.threads.threads.get(&root)?;
+        d.replies.iter().find(|r| r.msg_id == Some(msg)).cloned()
+    };
+    wait_for(&b, WAIT, "the reply stored", |s| {
+        of(s, first).is_some_and(|r| r.seq.is_some())
+    })
+    .await;
+
+    let (community, bjorn) = (CommunityId(c), UserId(pb.user_id));
+    let ten = TimeoutLength::TenMinutes;
+    let timed_out = a.moderation().timeout(community, bjorn, ten).await;
+    timed_out.expect("timed out");
+    let edited = b.messages().edit(general, first, "edited".into());
+    edited.await.unwrap().expect("queued");
+    let refused = |s: &AppState| {
+        let r = of(s, first)?;
+        let edit = r.actions.iter().find(|x| x.failed && x.kind == 1)?;
+        Some((r.body.clone(), edit.msg_id))
+    };
+    let s = wait_for(&b, WAIT, "the refusal in the pane", |s| {
+        refused(s).is_some()
+    })
+    .await;
+    let (body, edit) = refused(&s).unwrap();
+    assert_eq!(body, "first");
+    let discarded = b.messages().discard(edit).await.unwrap();
+    discarded.expect("discarded");
+    wait_for(&b, WAIT, "the line gone", |s| {
+        of(s, first).is_some_and(|r| r.actions.is_empty())
+    })
+    .await;
+    let sent = b.threads().send_in_thread(general, root, "second".into());
+    let second = sent.await.unwrap().expect("queued");
+    wait_for(&b, WAIT, "the refused reply in the pane", |s| {
+        of(s, second).is_some_and(|r| r.state == TimelineItemState::Failed)
+    })
+    .await;
+
+    // Once the timeout is lifted, the retry of a refused edit goes through.
+    let edited = b.messages().edit(general, first, "edited".into());
+    edited.await.unwrap().expect("queued");
+    let s = wait_for(&b, WAIT, "refused again", |s| refused(s).is_some()).await;
+    let (_, edit) = refused(&s).unwrap();
+    let clear = TimeoutLength::Clear;
+    let lifted = a.moderation().timeout(community, bjorn, clear).await;
+    lifted.expect("lifted");
+    b.messages().retry(edit).await.unwrap().expect("queued");
+    wait_for(&b, WAIT, "the edit stored", |s| {
+        of(s, first).is_some_and(|r| r.body == "edited" && r.actions.is_empty())
+    })
+    .await;
 }
 
 /// e2e/web/conversation.spec.ts, "edit, reply, react, pin and delete" (its reply part): the post names the original, the
@@ -864,7 +935,7 @@ async fn a_stale_thread_read_never_puts_a_deleted_reply_back() {
         .expect("a read is held");
 
     // Björn deletes his reply: the loop's later read sees it gone and lands.
-    b.threads()
+    b.messages()
         .delete(general, first)
         .await
         .unwrap()

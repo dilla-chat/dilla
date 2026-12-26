@@ -2,6 +2,7 @@ package ds_test
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -161,6 +162,47 @@ func TestOnlyAcknowledgedRoundsCountAgainstADevice(t *testing.T) {
 	}
 	if h.removedLeaves(t, g) != 1 {
 		t.Fatal("three acknowledged-and-lost rounds must remove the device by an instance Remove")
+	}
+}
+
+// Two watchdog passes at once, the ticker's and the test host's advance_clock, charge one lost round
+// once. The second pass starts inside the first one's RequestCommit: the round is charged and not
+// yet replaced.
+func TestTwoWatchdogPassesChargeOneRoundOnce(t *testing.T) {
+	h := newDSHarness(t)
+	g := h.groupWithMembers(t, 1)
+	h.online(g.members[0])
+	h.proposeRemoveOf(t, g, 1)
+	ctx := context.Background()
+	if err := h.ds.AckCommitNeeded(ctx, g.id, g.members[0], h.ds.CurrentRound(g.id)); err != nil {
+		t.Fatalf("AckCommitNeeded: %v", err)
+	}
+	h.clk.Advance(h.policy().WatchdogInterval)
+
+	var reads atomic.Int64
+	second := make(chan struct{})
+	hook := func() {
+		// The first read is the pass's own epoch check, the second its RequestCommit's.
+		if reads.Add(1) != 2 {
+			return
+		}
+		go func() {
+			defer close(second)
+			h.ds.RunWatchdogOnce(ctx)
+		}()
+		select {
+		case <-second: // the passes overlapped
+		case <-time.After(300 * time.Millisecond): // the second pass waits for this one to end
+		}
+	}
+	h.repo.groupReadHook.Store(&hook)
+	h.ds.RunWatchdogOnce(ctx)
+	if reads.Load() < 2 {
+		t.Fatal("the first pass requested no commit, so no second pass ran")
+	}
+	<-second
+	if n := ds.LostRoundsForTest(h.ds, g.id, g.members[0]); n != 1 {
+		t.Fatalf("one acknowledged-and-lost round was charged %d times", n)
 	}
 }
 

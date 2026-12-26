@@ -1,7 +1,7 @@
 //! The notify facet of a fixture: `AppState::unread` and `AppState::notify`. Owned by Task 22; no other file maps it.
 //!
-//! What the web reference's browser holds when it is shot (`parity/shoot.mjs`): it opens the fixture's route channels
-//! and every other channel with history only joins; the history is then posted by its senders while only the browser is
+//! What the web reference's browser held when it was shot: it opened the fixture's route channels
+//! and every other channel with history only joined; the history was then posted by its senders while only the browser was
 //! online. So every message another person sent to a channel the route does not show is unread, and the browser's
 //! `Notification.permission` is `denied` (headless Chromium, as the settings reference shows: "Blocked in the browser").
 

@@ -23,6 +23,7 @@ func TestSignedModeratorRemovalTombstonesAndPagesDurably(t *testing.T) {
 	})
 	ctx := context.Background()
 	actor, actorDevice, actorKey := seedAPIDevice(t, deps)
+	publishList(t, deps, actor.ID, listEntryOf(actorDevice, actorDevice.Created, nil))
 	nonce, _, err := deps.Sessions.Challenge(ctx, actorDevice.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -40,7 +41,7 @@ func TestSignedModeratorRemovalTombstonesAndPagesDurably(t *testing.T) {
 	if err := deps.Repo.PutMember(ctx, store.MemberOfCommunityRow{CommunityID: cid, UserID: target.ID, Joined: deps.Clock.Now().Unix()}); err != nil {
 		t.Fatal(err)
 	}
-	channel := id.New()
+	channel := seedRemovalChannel(t, deps, cid)
 	group := id.New()
 	if err := deps.Repo.CreateGroup(ctx, store.GroupRow{GroupID: group, Binding: []byte{0x80}, Kind: 0, CommunityID: &cid, TargetID: channel,
 		Ciphersuite: 1, ExternalSenderKeyID: id.New(), E2EEVersion: 1, MediaVersion: 1, PolicyVersion: 1, Created: deps.Clock.Now().Unix()}); err != nil {
@@ -187,8 +188,17 @@ func TestSignedRemovalRequiresManageMessagesPermission(t *testing.T) {
 	if err := deps.Repo.PutMember(ctx, store.MemberOfCommunityRow{CommunityID: cid, UserID: actor.ID, Joined: deps.Clock.Now().Unix()}); err != nil {
 		t.Fatal(err)
 	}
+	// The actor can view the channel (a role gives the view) and holds no manage_messages: the 403 is the permission's.
+	viewers := id.New()
+	if err := deps.Repo.PutRole(ctx, store.RoleRow{ID: viewers, CommunityID: cid, Name: "viewers", Position: 1,
+		Allow: uint64(api.PermViewChannel), Created: deps.Clock.Now().Unix()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := deps.Repo.PutMemberRole(ctx, cid, actor.ID, viewers); err != nil {
+		t.Fatal(err)
+	}
 	group := id.New()
-	if err := deps.Repo.CreateGroup(ctx, store.GroupRow{GroupID: group, Binding: []byte{0x80}, Kind: 0, CommunityID: &cid, TargetID: id.New(),
+	if err := deps.Repo.CreateGroup(ctx, store.GroupRow{GroupID: group, Binding: []byte{0x80}, Kind: 0, CommunityID: &cid, TargetID: seedRemovalChannel(t, deps, cid),
 		Ciphersuite: 1, ExternalSenderKeyID: id.New(), E2EEVersion: 1, MediaVersion: 1, PolicyVersion: 1, Created: deps.Clock.Now().Unix()}); err != nil {
 		t.Fatal(err)
 	}
@@ -212,6 +222,18 @@ func TestSignedRemovalRequiresManageMessagesPermission(t *testing.T) {
 	if got.Code != http.StatusForbidden {
 		t.Fatalf("actor without manage_messages = %d %x, want 403", got.Code, got.Body.Bytes())
 	}
+}
+
+// seedRemovalChannel is a text channel of cid for a removal test's group to name: the route answers 404 for a group
+// whose channel does not exist, as for one the actor cannot view (moderation_per_channel_test.go).
+func seedRemovalChannel(t *testing.T, d api.Deps, cid id.ID) id.ID {
+	t.Helper()
+	channel := id.New()
+	if err := d.Repo.CreateChannel(t.Context(), store.ChannelRow{ID: channel, CommunityID: &cid, Kind: api.ChannelText,
+		Name: "general", SettingsJSON: []byte("{}"), HostPolicyVersion: 1, Created: d.Clock.Now().Unix()}); err != nil {
+		t.Fatalf("CreateChannel: %v", err)
+	}
+	return channel
 }
 
 func doCBORAuth(h http.Handler, method, path string, body []byte, token string) *httptest.ResponseRecorder {

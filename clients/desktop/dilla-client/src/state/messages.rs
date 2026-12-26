@@ -84,6 +84,8 @@ pub enum Provenance {
 /// The reason the core gives a history gap row (protocol/06 § History bundle): fingerprinted rows of the instance that
 /// the shared bundle did not carry, shown as one row at the gap's newest seq.
 pub const HISTORY_GAP: &str = "E_HISTORY_GAP";
+/// The reason of a deleted row whose removal this device could not check: it is hidden, and nothing of it was wiped.
+pub const REMOVAL_UNVERIFIED: &str = "E_REMOVAL_UNVERIFIED";
 
 /// Part C wave 4, Task 26: a newcomer's import of the history a member shared with it, per channel
 /// ([`crate::features::history::receive`]). Codes and counts only: what the UI renders (Task 29 owns the labels).
@@ -103,10 +105,11 @@ pub struct TimelineItem {
     /// `o<msg id hex>` for an outbox row and an own stored row with a known message id; `s<seq>` otherwise.
     pub key: String,
     pub state: TimelineItemState,
-    /// The raw code for `CannotRead` and `Failed`, else empty.
+    /// The raw code for `CannotRead` and `Failed`, [`REMOVAL_UNVERIFIED`] or empty for `Deleted`, else empty.
     pub reason: String,
     pub sender_user: Option<UserId>,
     pub sender_device: Option<DeviceId>,
+    /// Sent from this device, so its key is the outbox's. What the author may do goes by [`TimelineItem::mine`].
     pub own: bool,
     /// The sender credential claims a Bot (types.ts `bot`).
     pub bot: bool,
@@ -133,9 +136,20 @@ pub struct TimelineItem {
 }
 
 impl TimelineItem {
+    /// Whether `viewer`, the signed-in user, sent this message, from any of their devices. An author's edit and delete go
+    /// by the user (protocol/04 § Semantics); [`TimelineItem::own`] is this device only.
+    pub fn mine(&self, viewer: Option<UserId>) -> bool {
+        self.own || (self.sender_user.is_some() && self.sender_user == viewer)
+    }
+
     /// A history gap row: earlier messages the instance fingerprinted that the shared bundle did not carry.
     pub fn is_history_gap(&self) -> bool {
         self.state == TimelineItemState::CannotRead && self.reason == HISTORY_GAP
+    }
+
+    /// A message removed by someone this device could not check.
+    pub fn is_unverified_removal(&self) -> bool {
+        self.state == TimelineItemState::Deleted && self.reason == REMOVAL_UNVERIFIED
     }
 
     /// The member who shared this row (ruling R79: the type 7's authenticated sender); `None` for any other row.
@@ -484,8 +498,63 @@ fn list<T>(v: &Value, f: impl Fn(&Value) -> Result<T, DecodeError>) -> Result<Ve
         .collect()
 }
 
-/// derive.ts `buildTimeline`, without the fold actions (edits, reactions and pins still queued) and threads.
+/// A change still in the outbox, with the message it aims at.
+pub(crate) type AimedFold = (MessageId, PendingAction);
+
+/// The edits, deletes, reactions and pins of `outbox`, in queue order.
+pub(crate) fn pending_folds(outbox: &[OutboxRow]) -> Vec<AimedFold> {
+    let folds = outbox.iter().filter(|r| r.kind != 0);
+    folds
+        .filter_map(|row| {
+            let failed = row.state == 2;
+            let action = PendingAction {
+                msg_id: MessageId(row.msg_id),
+                kind: row.kind,
+                failed,
+                reason: if failed {
+                    row.error.clone()
+                } else {
+                    String::new()
+                },
+            };
+            Some((MessageId(row.reply_to?), action))
+        })
+        .collect()
+}
+
+/// derive.ts: each fold shows on the item it aims at, in queue order; what an item showed before is dropped.
+pub(crate) fn aim_folds(items: &mut [TimelineItem], folds: &[AimedFold]) {
+    for item in items.iter_mut() {
+        item.actions.clear();
+    }
+    for (target, action) in folds {
+        if let Some(item) = items.iter_mut().find(|i| i.msg_id == Some(*target)) {
+            item.actions.push(action.clone());
+        }
+    }
+}
+
+/// derive.ts `buildTimeline`: the channel's log. A pending thread reply is not a row of the channel (controller.ts
+/// `threadSends`; Task 11), so it is left out; the thread's pane shows it ([`build_rows`]).
 pub(crate) fn build_timeline(
+    channel_id: ChannelId,
+    group: ChannelGroupState,
+    rows: &[TimelineRow],
+    outbox: &[OutboxRow],
+    own_user: [u8; 16],
+    own_device: [u8; 16],
+    limit: u32,
+) -> Timeline {
+    let mut timeline = build_rows(channel_id, group, rows, outbox, own_user, own_device, limit);
+    let thread_send = |id: MessageId| crate::features::threads::is_thread_send(&id.0);
+    timeline
+        .items
+        .retain(|i| i.seq.is_some() || !i.msg_id.is_some_and(thread_send));
+    timeline
+}
+
+/// The items of `rows` (the log's, or a thread's) and of the outbox's posts, each with the changes that wait for it.
+pub(crate) fn build_rows(
     channel_id: ChannelId,
     group: ChannelGroupState,
     rows: &[TimelineRow],
@@ -515,10 +584,10 @@ pub(crate) fn build_timeline(
                 1 => TimelineItemState::CannotRead,
                 _ => TimelineItemState::Deleted,
             },
-            reason: if row.status == 1 {
-                row.reason.clone()
-            } else {
+            reason: if row.status == 0 {
                 String::new()
+            } else {
+                row.reason.clone()
             },
             sender_user: row.sender_user.map(UserId),
             sender_device: Some(DeviceId(row.sender_device)),
@@ -544,12 +613,8 @@ pub(crate) fn build_timeline(
         });
     }
     for row in outbox {
-        // An edit, delete, reaction or pin is never an item of its own; nor is a pending thread reply, which is not a
-        // row of the channel (controller.ts `threadSends`; Task 11).
-        if row.kind != 0
-            || stored.contains(&row.msg_id)
-            || crate::features::threads::is_thread_send(&row.msg_id)
-        {
+        // An edit, delete, reaction or pin is never an item of its own.
+        if row.kind != 0 || stored.contains(&row.msg_id) {
             continue;
         }
         let failed = row.state == 2;
@@ -584,27 +649,7 @@ pub(crate) fn build_timeline(
             actions: Vec::new(),
         });
     }
-    // derive.ts: each fold (an edit, delete, reaction or pin) shows on the item it aims at, in queue order.
-    for row in outbox.iter().filter(|r| r.kind != 0) {
-        let Some(target) = row.reply_to else { continue };
-        let Some(item) = items
-            .iter_mut()
-            .find(|i| i.msg_id == Some(MessageId(target)))
-        else {
-            continue;
-        };
-        let failed = row.state == 2;
-        item.actions.push(PendingAction {
-            msg_id: MessageId(row.msg_id),
-            kind: row.kind,
-            failed,
-            reason: if failed {
-                row.error.clone()
-            } else {
-                String::new()
-            },
-        });
-    }
+    aim_folds(&mut items, &pending_folds(outbox));
     Timeline {
         channel_id,
         group,
@@ -818,6 +863,32 @@ mod tests {
         assert!(t.items[1].body.is_empty());
     }
 
+    /// A deleted row says so when this device could not check who removed it; its body is empty either way.
+    #[test]
+    fn a_removal_that_could_not_be_checked_says_so() {
+        let deleted = |seq, reason: &str| {
+            let Value::Array(mut row) =
+                wire_row(seq, vec![Value::Null, Value::Uint(0), Value::Null])
+            else {
+                unreachable!()
+            };
+            row[3] = Value::Uint(2);
+            row[4] = Value::Text(reason.into());
+            row[11] = Value::Text(String::new());
+            Value::Array(row)
+        };
+        let rows = Value::Array(vec![deleted(3, ""), deleted(5, REMOVAL_UNVERIFIED)]);
+        let rows = decode_timeline(&rows.encode()).expect("decodes");
+        let (at, group) = (ChannelId([9; 16]), ChannelGroupState::Active);
+        let t = build_timeline(at, group, &rows, &[], [1; 16], [1; 16], 100);
+        let of = |n: usize| {
+            let i: &TimelineItem = &t.items[n];
+            (i.state, i.is_unverified_removal(), i.body.is_empty())
+        };
+        assert_eq!(of(0), (TimelineItemState::Deleted, false, true));
+        assert_eq!(of(1), (TimelineItemState::Deleted, true, true));
+    }
+
     fn queued(msg: u8, body: &str) -> OutboxRow {
         OutboxRow {
             msg_id: [msg; 16],
@@ -896,6 +967,7 @@ mod tests {
         state.search = crate::state::search::SearchState {
             request: 1,
             query: SECRET.into(),
+            scope: Some(ch),
             hits: vec![crate::state::search::SearchHit {
                 channel: ch,
                 community: None,
@@ -906,6 +978,8 @@ mod tests {
                 thread_root: None,
             }],
             loading: false,
+            going_on: false,
+            failed: false,
         };
         state.attachments.trays.insert(
             ch,
@@ -1110,6 +1184,35 @@ mod tests {
         assert!(decode_outbox(&Value::Array(vec![row(1, 10, "x")]).encode()).is_err());
     }
 
+    /// A message from another of the viewer's devices is theirs, and is not this device's: its key stays the store's.
+    #[test]
+    fn a_message_from_the_viewers_other_device_is_mine_and_not_own() {
+        let (me, phone, desktop) = ([1; 16], [2; 16], [3; 16]);
+        let mut from_phone = stored(1, 2, Some(5), "from my phone");
+        from_phone.sender_user = Some(me);
+        assert_eq!(from_phone.sender_device, phone);
+        let mut nobody = stored(3, 5, Some(8), "unknown sender");
+        nobody.sender_user = None;
+        let t = build_timeline(
+            ChannelId([9; 16]),
+            ChannelGroupState::Active,
+            &[from_phone, stored(2, 4, Some(6), "someone else's"), nobody],
+            &[queued(7, "from this device")],
+            me,
+            desktop,
+            100,
+        );
+        let viewer = Some(UserId(me));
+        let facts: Vec<_> = t.items.iter().map(|i| (i.own, i.mine(viewer))).collect();
+        assert_eq!(
+            facts,
+            [(false, true), (false, false), (false, false), (true, true)]
+        );
+        assert_eq!(t.items[0].key, "s1");
+        // Nobody signed in: an unknown sender is not them.
+        assert!(!t.items[2].mine(None));
+    }
+
     #[test]
     fn a_confirmed_send_keeps_its_key_and_is_not_shown_twice() {
         let ch = ChannelId([9; 16]);
@@ -1189,11 +1292,18 @@ pub enum TimelineUnavailable {
     /// The instance refused the removal feed (its status and code: 403 `E_FORBIDDEN`, 404 `E_NOT_FOUND` after the
     /// resync a lost leaf gets, ...).
     FeedRefused { status: u16, code: String },
-    /// The feed does not hold together (`E_REMOVAL_FEED`: a revision gap, a proof for another group, a bad page).
+    /// The feed does not hold together (`E_REMOVAL_FEED`: a revision gap, a proof that does not decode, a bad page), or
+    /// this device could not take it in (the core's code).
     FeedInvalid { code: String },
-    /// A removal could not be verified (the core's code: a moderator this device cannot pin, a proof that does not
-    /// check).
-    RemovalUnverified { code: String },
+}
+
+impl TimelineUnavailable {
+    /// The refusal's code, as an open or a send of the channel answers it.
+    pub fn code(&self) -> &str {
+        match self {
+            Self::FeedRefused { code, .. } | Self::FeedInvalid { code } => code,
+        }
+    }
 }
 
 /// `pins` rows: `[target_seq, msg_id, pinned_seq, by_user, author|null, excerpt, target_ts, thread_root?]`.

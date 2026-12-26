@@ -304,12 +304,6 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn now_s() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
-}
-
 fn cbor_list_of_bytes(object: &[u8]) -> Raw {
     let mut e = dilla_core::cbor::Encoder::new();
     e.array(1).bytes(object);
@@ -359,6 +353,13 @@ impl SignIn {
             #[cfg(feature = "testing")]
             list_put_fault: None,
         })
+    }
+
+    /// Feature `testing`: the instance's clock is `ahead` seconds ahead of this device's
+    /// ([`ReqwestHttp::pin_server_ahead_s`]).
+    #[cfg(feature = "testing")]
+    pub fn pin_server_ahead_s(&self, ahead: i64) {
+        self.http.pin_server_ahead_s(ahead);
     }
 
     /// Feature `testing`: the key step's own list PUT fails as `fault` says (a transport error, after the enrolment was
@@ -805,6 +806,9 @@ impl SignIn {
     async fn complete(&mut self, key: &str, fetched: &Fetched) -> Result<(), SignInError> {
         let username = self.username.clone();
         let core = self.core()?;
+        // The other members hold the time this device was added against the instance's times: a fast clock of its own
+        // would make them refuse what it signs.
+        let now = self.http.server_now_s();
         let signed = {
             let mut c = core
                 .lock()
@@ -815,7 +819,7 @@ impl SignIn {
                 &fetched.state,
                 &fetched.list_body,
                 &username,
-                now_s(),
+                now,
             )
             .map_err(|e| {
                 if e.code == "E_RECOVERY_KEY" {

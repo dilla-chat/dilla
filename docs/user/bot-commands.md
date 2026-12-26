@@ -58,8 +58,10 @@ arrives while its Bot channel is busy is posted once the channel settles, and ne
 
 ![Server settings → Bot: Glenn, "Managed bot · online", with Restart and ⋯, "Commands are working", and under Capabilities a switch for each part of the Bot (Polls, Reminders and Welcome messages on)](screenshots/bot-admin-installed.png)
 
-If the Bot section says **The Bot needs adding to this channel again**, press **Add the Bot again**. This can happen when
-marking a channel and a Bot restart land at the same moment. It takes a minute at most.
+If the Bot falls behind in a Bot channel, it catches up by itself. When it cannot catch up, or could not join a channel
+it was added to (marking a channel and a Bot restart can land at the same moment), the Bot section says **The Bot needs
+adding to this channel again** for that channel. Press **Add the Bot again**. If the channel then shows **Still
+adding the Bot**, the Bot is first being taken out of the channel: wait a moment and press the button again.
 
 ## Greyed commands
 
@@ -103,6 +105,10 @@ built-in](screenshots/threads-command-list.png)
 
 ![A private result in #general: "No self-assignable roles are available." with Done, "Only you can see this" and
 Dismiss](screenshots/commands-private-result.png)
+
+**/warn** asks you to confirm, records the warning and sends its reason to the
+moderation log; the result says where it went, also when the server has no Bot to
+keep it. See [Server settings](getting-started.md#server-settings).
 
 **/kick** and **/ban** ask you to confirm, with the person’s avatar and a Logged row.
 Ban also shows Duration and Reason; Kick has neither. **Cancel** adds a private

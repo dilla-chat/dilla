@@ -1,4 +1,5 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
 import { encode, decode } from './cbor.ts';
 import { hex, fromHex } from './bytes.ts';
 
@@ -15,14 +16,14 @@ const cases: Array<[unknown, string]> = [
 describe('deterministic CBOR encode', () => {
   for (const [value, expected] of cases) {
     it(`encodes ${JSON.stringify(value, (_, v) => typeof v === 'bigint' ? v.toString() : v)} as ${expected}`, () => {
-      expect(hex(encode(value as never))).toBe(expected);
+      assert.strictEqual(hex(encode(value as never)), expected);
     });
   }
   it('rejects negative numbers, floats, maps and undefined', () => {
-    expect(() => encode(-1 as never)).toThrow();
-    expect(() => encode(1.5 as never)).toThrow();
-    expect(() => encode({} as never)).toThrow();
-    expect(() => encode(undefined as never)).toThrow();
+    assert.throws(() => encode(-1 as never));
+    assert.throws(() => encode(1.5 as never));
+    assert.throws(() => encode({} as never));
+    assert.throws(() => encode(undefined as never));
   });
 });
 
@@ -32,13 +33,13 @@ describe('CBOR decode', () => {
       const decoded = decode(fromHex(expected));
       // Both sides: bigints that fit in a safe integer become numbers (decode returns numbers for those), larger ones become decimal strings.
       const replacer = (_: string, v: unknown) => typeof v === 'bigint' ? (v <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(v) : v.toString()) : v instanceof Uint8Array ? hex(v) : v;
-      expect(JSON.stringify(decoded, replacer)).toBe(JSON.stringify(value, replacer));
+      assert.strictEqual(JSON.stringify(decoded, replacer), JSON.stringify(value, replacer));
     });
   }
   it('rejects indefinite-length and non-minimal encodings', () => {
-    expect(() => decode(fromHex('9f01ff'))).toThrow();   // indefinite array
-    expect(() => decode(fromHex('1801'))).toThrow();     // 1 encoded with one extra byte
-    expect(() => decode(fromHex('a0'))).toThrow();       // map
-    expect(() => decode(fromHex('0101'))).toThrow();     // trailing bytes
+    assert.throws(() => decode(fromHex('9f01ff')));   // indefinite array
+    assert.throws(() => decode(fromHex('1801')));     // 1 encoded with one extra byte
+    assert.throws(() => decode(fromHex('a0')));       // map
+    assert.throws(() => decode(fromHex('0101')));     // trailing bytes
   });
 });

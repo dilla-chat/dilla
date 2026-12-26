@@ -4,8 +4,8 @@
 //!   behind a counting TCP proxy that reads the request line of every HTTP request and counts the WebSocket upgrades.
 //!   They are `#[ignore]`d so a plain `cargo test` needs no Go toolchain.
 //! - Parity and keyboard tests drive the automation build on a screen fixture, drawn in the settings host (Task 1b,
-//!   merged in integration 3 with its `Settings` fixture arm), against the references `shoot.mjs` shot in the parity
-//!   world's parity-fixture mode.
+//!   merged in integration 3 with its `Settings` fixture arm), against its reference, a stored shot of the retired
+//!   web client.
 
 mod support;
 
@@ -235,8 +235,8 @@ fn pump_requests(mut from: TcpStream, mut to: TcpStream, log: &Log) {
     let _ = to.shutdown(std::net::Shutdown::Both);
 }
 
-/// The routes that may use HTTP while the socket is up: `PRE_GATEWAY_ROUTES` of
-/// packages/client-core/src/http/socket-routes.ts (session establishment repeats), and the binary transfers the spec
+/// The routes that may use HTTP while the socket is up: the `preGateway` list of
+/// protocol/socket-routes.json (session establishment repeats), and the binary transfers the spec
 /// keeps on HTTP (blobs, GIF media, backup chunks; e2e/web/socket-only.spec.ts `TRANSFERS`).
 const ALLOWED_WHILE_UP: &[(&str, &str)] = &[
     ("GET", "/v1/instance"),

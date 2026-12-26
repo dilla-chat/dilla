@@ -411,6 +411,133 @@ fn thread_opens_from_search_hit(cx: &mut TestAppContext) {
     scene.bjorn.stop();
 }
 
+/// Ada's window on #general of her server, which has a second channel, #random; one message in each holds `word`.
+fn two_channels_with<'a>(
+    w: &World,
+    cx: &'a mut TestAppContext,
+    word: &str,
+) -> (
+    Rc<Client>,
+    Client,
+    ChannelId,
+    Entity<AppView>,
+    &'a mut VisualTestContext,
+) {
+    let ada = Rc::new(w.start(&w.ada));
+    let bjorn = w.start(&w.bjorn);
+    let general = w.general(&ada);
+    w.general(&bjorn);
+    let random =
+        w.rt.block_on(ada.onboarding().create_channel(
+            CommunityId(w.community),
+            dilla_client::features::signup::NewChannelKind::Text,
+            "random",
+            None,
+            &[],
+        ))
+        .expect("Ada makes #random");
+    w.wait(&bjorn, "#random in Björn's list", |s| {
+        s.channel(random).is_some()
+    });
+    for (channel, name) in [(general, "general"), (random, "random")] {
+        w.open(&ada, channel);
+        w.open(&bjorn, channel);
+        let body = format!("{word} in {name}");
+        w.send(&bjorn, channel, &body);
+        w.stored(&ada, channel, &body);
+    }
+    let (app, vcx) = window_on(cx, &w.ada, &ada);
+    until(vcx, "the shell", |vcx| {
+        app.read_with(vcx, |a, _| a.shell().is_some())
+    });
+    go_to(&app, vcx, w.community, general);
+    (ada, bjorn, random, app, vcx)
+}
+
+/// What the palette lists and says: the rows' labels and the status line.
+fn palette_says(vcx: &mut VisualTestContext) -> (Vec<String>, String) {
+    vcx.update(|window, cx| {
+        dilla_desktop::screens::search::inspect(window, cx).map_or_else(Default::default, |p| {
+            (
+                p.rows.into_iter().map(|(label, _)| label).collect(),
+                p.status,
+            )
+        })
+    })
+}
+
+/// Text a command gives the palette (`/search word`) is searched for as typed text is: its hits come with no key press.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_search_command_finds_its_word(cx: &mut TestAppContext) {
+    let w = world("t3-search-command", 0);
+    let (_ada, bjorn, _, app, vcx) = two_channels_with(&w, cx, "quokka");
+    vcx.update(|window, cx| {
+        let id = window.window_handle().window_id();
+        dilla_desktop::screens::search::request_open_with(id, "quokka".into(), cx);
+    });
+    until(vcx, "the hits", |vcx| palette_says(vcx).0.len() == 2);
+    let (mut rows, status) = palette_says(vcx);
+    rows.sort();
+    assert_eq!(rows, ["quokka in general", "quokka in random"]);
+    assert_eq!(status, "");
+    drop(app);
+    bjorn.stop();
+}
+
+/// Ctrl+F (Cmd+F on macOS) on a real client searches the open channel alone.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn the_channel_chord_finds_only_the_open_channels_messages(cx: &mut TestAppContext) {
+    let w = world("t3-search-chord", 0);
+    let (_ada, bjorn, _, app, vcx) = two_channels_with(&w, cx, "quokka");
+    vcx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-f"
+    } else {
+        "ctrl-f"
+    });
+    until(vcx, "the palette", |vcx| {
+        vcx.update(|window, cx| {
+            dilla_desktop::screens::search::inspect(window, cx).is_some_and(|p| p.open)
+        })
+    });
+    vcx.simulate_input("quokka");
+    until(vcx, "the hit", |vcx| !palette_says(vcx).0.is_empty());
+    assert_eq!(palette_says(vcx).0, ["quokka in general"]);
+    drop(app);
+    bjorn.stop();
+}
+
+/// A token follows the channel list while it stands in the palette, with no key press: a channel that takes the name is
+/// searched, and once it loses the name the palette says there is none.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_typed_token_follows_the_channel_list(cx: &mut TestAppContext) {
+    let w = world("t3-search-rename", 0);
+    let (ada, bjorn, random, app, vcx) = two_channels_with(&w, cx, "quokka");
+    vcx.simulate_keystrokes("ctrl-k");
+    pump(vcx);
+    vcx.simulate_input("in:#harbour quokka");
+    let none = (Vec::new(), "No channel named #harbour".to_owned());
+    until(vcx, "the no-channel row", |vcx| palette_says(vcx) == none);
+    let rename = |name: &str| {
+        let parent = dilla_client::features::server_admin::Parent::Keep;
+        let admin = ada.server_admin();
+        let renamed = admin.update_channel(random, Some(name), None, parent, None);
+        w.rt.block_on(renamed.wait()).expect("renamed");
+    };
+    rename("harbour");
+    until(vcx, "the renamed channel's hit", |vcx| {
+        palette_says(vcx).0 == ["quokka in random"]
+    });
+    rename("random");
+    until(vcx, "the no-channel row again", |vcx| {
+        palette_says(vcx) == none
+    });
+    drop(app);
+    bjorn.stop();
+}
+
 /// Ruling R16: opening a mention in the inbox marks its channel read, as opening the channel does, and nothing else. Ada
 /// sits on the inbox (nothing shown, so nothing reads itself), Björn mentions her in #random (not the server's first
 /// channel) and writes in #general; the click leaves #random with no unread mention and the rail's `@` count at none, and
@@ -1051,6 +1178,12 @@ fn edit_reply_react_pin_delete_one_flow(cx: &mut TestAppContext) {
     until_item(vcx, &ada, general, theirs, "the row unpinned", |i| {
         !i.pinned
     });
+    until(vcx, "the dialog's list without the pin", |_| {
+        let state = ada.state();
+        let state = state.borrow();
+        let pins = state.messages.pins.get(&general);
+        pins.is_some_and(|p| p.iter().all(|pin| pin.msg_id != theirs))
+    });
     w.wait(&bjorn, "the unpin at the peer", |s| {
         s.timelines.get(&general).is_some_and(|t| {
             t.items
@@ -1091,10 +1224,10 @@ fn edit_reply_react_pin_delete_one_flow(cx: &mut TestAppContext) {
     until_item(vcx, &ada, general, mine, "her message deleted", |i| {
         i.state == TimelineItemState::Deleted && !i.body.contains("edited")
     });
-    assert!(
-        message_ui(vcx, |ui| ui.deleting.is_none()),
-        "the dialog closed"
-    );
+    // The row changes when the delete's echo is applied; the dialog closes a moment later, when the request returns.
+    until(vcx, "the dialog closed", |vcx| {
+        message_ui(vcx, |ui| ui.deleting.is_none())
+    });
     w.wait(&bjorn, "the delete at the peer", |s| {
         s.timelines.get(&general).is_some_and(|t| {
             t.items
@@ -1397,6 +1530,170 @@ fn a_confirm_dialog_unlocks_the_same_way(cx: &mut TestAppContext) {
             .is_some_and(|l| l.iter().any(|x| x.user_id == bea)),
         "the kick never landed"
     );
+    drop(app);
+    m.bea.stop();
+}
+
+const TOO_MANY: &str = "Too many of your removals still wait for the server’s answer, so this one was not sent. \
+    Dilla checks them each time it connects. Try again after that.";
+
+/// Ada's device holds 32 removals and 32 warnings that the server never answered. Another removal is refused, in the
+/// dialog and in `/delete`, with the words that say what helps, and Bea's message stays; `/warn` and the warning dialog
+/// both go through. `/unban`, which keeps nothing on the device, answers as ever.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_full_outbox_stops_removals_and_never_warnings(cx: &mut TestAppContext) {
+    use dilla_client::features::bot::Builtin;
+    use dilla_client::state::UserId;
+    use dilla_client::state::bot::{Conversation, ResultProvider, ResultStatus};
+    use dilla_desktop::screens::commands::{self, builtins};
+    use dilla_desktop::screens::members;
+    use dilla_desktop::screens::messages::{actions::MODERATE_REMOVE, ui::ModPhase};
+    use dilla_desktop_ui::components::toast;
+
+    let m = moderation_world("full-outbox");
+    let (community, bea) = (CommunityId(m.w.community), UserId(m.w.bjorn.user_id));
+    let (app, vcx) = window_on(cx, &m.w.ada, &m.ada);
+    until(vcx, "the shell", |vcx| {
+        app.read_with(vcx, |a, _| a.shell().is_some())
+    });
+    go_to(&app, vcx, m.w.community, m.general);
+    let item = until_item(vcx, &m.ada, m.general, m.theirs, "Ada holds it", |i| {
+        i.seq.is_some()
+    });
+    until(vcx, "Ada holds the member list", |_| {
+        let state = m.ada.state().borrow().clone();
+        let list = state.members.get(&community);
+        list.is_some_and(|l| l.iter().any(|x| x.user_id == bea))
+    });
+    m.w.rt
+        .block_on(m.ada.moderation().leave_unanswered(m.general, bea))
+        .expect("the outboxes are full");
+    let id = vcx.update(|window, _| {
+        window.activate_window();
+        window.window_handle().window_id()
+    });
+
+    // The removal dialog.
+    run_action(&app, vcx, &item, MODERATE_REMOVE);
+    vcx.update(|window, cx| {
+        let ui = dilla_desktop::screens::messages::ui::handle(window, cx).expect("the log drew");
+        let reason = ui.read(cx).moderating.as_ref().unwrap().reason.clone();
+        reason.update(cx, |s, cx| s.set_value("spam", window, cx));
+    });
+    pump(vcx);
+    let remove = vcx
+        .debug_bounds("message-moderate-confirm")
+        .expect("the dialog's Remove is drawn");
+    vcx.simulate_click(remove.center(), gpui::Modifiers::none());
+    until(vcx, "the dialog's toast", |vcx| {
+        vcx.update(|_, cx| toast::current_in(id, cx)).is_some()
+    });
+    let said = vcx.update(|_, cx| toast::current_in(id, cx));
+    assert_eq!(said.as_deref(), Some(TOO_MANY));
+    assert!(message_ui(vcx, |ui| {
+        let asks = ui.moderating.as_ref();
+        asks.is_some_and(|m| m.phase == ModPhase::Confirm)
+    }));
+    vcx.simulate_keystrokes("escape");
+    pump(vcx);
+    assert!(message_ui(vcx, |ui| ui.moderating.is_none()), "it closed");
+
+    // The commands, as their confirmation runs them.
+    let at = Conversation {
+        channel: m.general,
+        thread: None,
+    };
+    let run = |builtin: Builtin, draft: &str, vcx: &mut VisualTestContext| {
+        let ctx = dilla_desktop::slots::SlotCx {
+            state: m.ada.state().borrow().clone(),
+            client: Some(m.ada.clone()),
+            community: Some(community),
+            channel: Some(m.general),
+            ..Default::default()
+        };
+        let row = m.ada.bot().add_result(
+            at,
+            ResultStatus::Pending,
+            draft.to_owned(),
+            ResultProvider::Builtin,
+        );
+        let attempt = commands::attempt_of(&ctx, at, draft);
+        vcx.update(|_, cx| {
+            builtins::run(builtin, row, attempt, at, &ctx, id, cx);
+        });
+        let mut settled = None;
+        until(vcx, draft, |_| {
+            let state = m.ada.state().borrow().clone();
+            let last = state.bot.results(&at).last().cloned();
+            settled = last
+                .filter(|r| r.status != ResultStatus::Pending)
+                .map(|r| (r.status, r.text.clone()));
+            settled.is_some()
+        });
+        settled.unwrap()
+    };
+    let name = "Bea".to_owned();
+    let removal = Builtin::RemoveOther {
+        msg: m.theirs,
+        seq: item.seq.unwrap(),
+        reason: "spam".to_owned(),
+        excerpt: String::new(),
+    };
+    let draft = format!("/delete message:{} reason:spam", m.theirs.hex());
+    assert_eq!(
+        run(removal, &draft, vcx),
+        (ResultStatus::Failed, TOO_MANY.to_owned())
+    );
+    let warn = Builtin::Warn {
+        community,
+        user: bea,
+        name: name.clone(),
+        reason: "spam".to_owned(),
+    };
+    let draft = format!("/warn user:{} reason:spam", bea.hex());
+    // This server has no Bot, so nothing says that the case was sent.
+    let recorded = (
+        ResultStatus::Success,
+        "Warning recorded for Bea.".to_owned(),
+    );
+    assert_eq!(run(warn, &draft, vcx), recorded);
+    let unban = |name: &str| Builtin::Unban {
+        community,
+        user: bea,
+        name: name.to_owned(),
+    };
+    let draft = format!("/unban user:{}", bea.hex());
+    let not_banned = "That member is no longer banned.".to_owned();
+    assert_eq!(
+        run(unban(&name), &draft, vcx),
+        (ResultStatus::Failed, not_banned)
+    );
+
+    // The warning dialog closes once it was sent. The warnings are filled up again first (the removals still are full).
+    let moderation = m.ada.moderation();
+    let filled = m.w.rt.block_on(moderation.leave_unanswered(m.general, bea));
+    let full = filled.unwrap_err();
+    assert_eq!(full.code, "E_CORE_LIMIT");
+    vcx.update(|window, cx| members::choose(id, community, bea, "warn", window, cx));
+    pump(vcx);
+    vcx.simulate_keystrokes("shift-tab");
+    vcx.simulate_input("spam");
+    pump(vcx);
+    vcx.update(|_, cx| members::confirm(id, cx));
+    until(vcx, "the warning dialog closed", |vcx| {
+        let dialog = vcx.update(|_, cx| members::moderation_dialog(id, cx));
+        assert!(
+            dialog.as_ref().is_none_or(|(_, e)| e.is_none()),
+            "{dialog:?}"
+        );
+        dialog.is_none()
+    });
+
+    for client in [&*m.ada, &m.bea] {
+        let theirs = by_id(client, m.general, m.theirs).expect("the message is held");
+        assert_eq!(theirs.state, TimelineItemState::Ok, "nothing was removed");
+    }
     drop(app);
     m.bea.stop();
 }

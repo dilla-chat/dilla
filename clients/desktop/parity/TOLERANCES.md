@@ -141,8 +141,7 @@ frames put every glyph in the same cell. So the advances match and the residue i
 macOS does not use these entries; the five tests stay `#[ignore]`d there until its own limits are measured.
 
 **`voice-settings/mic-test-running{,-b}`: the automatic threshold (Task 33, no limit raised).** The web's frame shows the line at
--70 dB and "threshold -70 dB", GPUI's at -38 dB. The rule is the same on both sides (`packages/media/src/audio/sensitivity.ts`:
-start at -38 dB, then the room's noise floor plus 18 dB, held between -38 and -30 dB; the native gate's test is
+-70 dB and "threshold -70 dB", GPUI's at -38 dB. The rule is the same on both sides (start at -38 dB, then the room's noise floor plus 18 dB, held between -38 and -30 dB; the native gate's test is
 `automatic_starts_at_minus_38_then_follows_the_floor_plus_18`). The web fixture's microphone is silence (`silence.wav`), so by the
 shot its floor has fallen to the dead-silent end and the line sits on the -70 clamp; GPUI's headless test has measured no frame yet
 when it captures and shows the resting -48. It is the fixture's noise floor at capture time, not a drawing difference: the line is

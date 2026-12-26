@@ -2,9 +2,11 @@
 
 use super::bot_identity;
 use super::error::{E_CORE_INPUT, E_CORE_NO_IDENTITY, E_CORE_STATE};
-use super::{ClientCore, ClientError, groups};
+use super::identity::IdentityRecord;
+use super::{ClientCore, ClientError, groups, schema};
 use crate::bot::RemovalProof;
 use crate::cbor::Encoder;
+use crate::identity::DeviceList;
 use crate::ids::{CommunityId, DeviceId, MsgId, UserId};
 use crate::mls::StorageError;
 use openmls_traits::signatures::Signer;
@@ -53,9 +55,95 @@ pub struct ManualWarningEvidence {
     pub evidence_expires: u64,
 }
 
+/// This device's signed list says that it was added after the time of the removal it is asked to sign: its clock ran ahead
+/// when it signed in. No member can verify such a removal (`removals::verify_entry_with_list`): it would only hide the
+/// message there, and a client older than that rule reads the channel no more. Nothing was signed; it works once the
+/// instance's clock is past that time.
+pub(crate) const E_REMOVAL_CLOCK: &str = "E_REMOVAL_CLOCK";
+/// The instance takes a removal, and members check it, only this long before its proof expires.
+pub(super) const REMOVAL_WINDOW_SECS: u64 = 30;
+/// How long a client's removal proof lives: the rest of [`REMOVAL_WINDOW_SECS`] is kept for clocks that disagree.
+pub const REMOVAL_PROOF_LIFETIME_SECS: u64 = 25;
+/// How far the instance may be behind the caller's `now` and still take the proof. Members compare the instance's own time,
+/// so a device must have been added at least this long before `now`.
+const REMOVAL_CLOCK_MARGIN_SECS: u64 = REMOVAL_WINDOW_SECS - REMOVAL_PROOF_LIFETIME_SECS;
+
 const MANUAL_EVIDENCE_PENDING_MAX: i64 = 32;
+/// Settled rows beyond it make room, oldest first ([`EvidenceOutbox::make_room`]).
 const MANUAL_EVIDENCE_TOTAL_MAX: i64 = 256;
 const MANUAL_EVIDENCE_RETENTION_SECS: u64 = 30 * 24 * 60 * 60;
+/// How long after a warning was accepted the Bot takes its case (`protocol/10`, operation 61).
+const WARNING_CASE_LIFETIME_SECS: u64 = 90 * 24 * 60 * 60;
+
+/// An outbox of manual evidence: its table, the column of a row's own request id, and the state of a settled row. In the
+/// state before it the instance has accepted the action and only the copy for the moderation log is owed.
+struct EvidenceOutbox {
+    table: &'static str,
+    key: &'static str,
+    settled: i64,
+    /// Orders accepted rows by when the instance accepted them. A removal's row does not keep that time; the instance takes
+    /// a proof only within 30 seconds of `created_at`, so that stands for it.
+    accepted_order: &'static str,
+    /// The refusal when no unsettled row has the instance's answer. None: such rows give way too, so nothing is refused.
+    full: Option<&'static str>,
+}
+
+const REMOVALS: EvidenceOutbox = EvidenceOutbox {
+    table: "app_manual_removal_evidence",
+    key: "proof_request_id",
+    settled: 3,
+    accepted_order: "created_at",
+    full: Some("manual removal evidence outbox is full"),
+};
+const WARNINGS: EvidenceOutbox = EvidenceOutbox {
+    table: "app_manual_warning_evidence",
+    key: "request_id",
+    settled: 2,
+    accepted_order: "accepted_at",
+    full: None,
+};
+
+impl EvidenceOutbox {
+    /// Makes room for one more row. At the limit of unsettled rows the one accepted first goes: its action stands, and what
+    /// nobody took from it in that time (no Bot, or one that keeps no such log) must not stop the next action. When none
+    /// is accepted, a removal is refused, as each row holds the signed proof that settles it, but the oldest warning gives way.
+    /// What is lost is at most the sealed reason of a warning sent 32 warnings ago whose answer never came. A settled row is
+    /// a local record, read only when its own random request id comes again, so at the total limit the oldest go.
+    fn make_room(&self, c: &rusqlite::Connection) -> Result<(), ClientError> {
+        let Self {
+            table,
+            key,
+            settled,
+            accepted_order,
+            full,
+        } = self;
+        let count = |which: &str| -> Result<i64, ClientError> {
+            let sql = format!("SELECT count(*) FROM {table} WHERE {which}");
+            Ok(c.query_row(&sql, [], |r| r.get(0))
+                .map_err(StorageError::from)?)
+        };
+        let drop_first = |state: i64, order: &str, over: i64| -> Result<usize, ClientError> {
+            let first = format!(
+                "SELECT {key} FROM {table} WHERE state={state} ORDER BY {order},{key} LIMIT ?1"
+            );
+            let sql = format!("DELETE FROM {table} WHERE {key} IN ({first})");
+            Ok(c.execute(&sql, [over]).map_err(StorageError::from)?)
+        };
+        if count(&format!("state<{settled}"))? >= MANUAL_EVIDENCE_PENDING_MAX
+            && drop_first(settled - 1, accepted_order, 1)? == 0
+        {
+            if let Some(full) = full {
+                return Err(ClientError::new(super::error::E_CORE_LIMIT, *full));
+            }
+            drop_first(0, "created_at", 1)?;
+        }
+        let over = count("1")? + 1 - MANUAL_EVIDENCE_TOTAL_MAX;
+        if over > 0 {
+            drop_first(*settled, "created_at", over)?;
+        }
+        Ok(())
+    }
+}
 
 fn manual_evidence_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ManualRemovalEvidence> {
     use rusqlite::types::Type;
@@ -195,6 +283,8 @@ fn manual_warning_evidence_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Manu
 impl ClientCore {
     /// Sign and persist the complete evidence record before a caller can POST the removal.
     /// Repeating the same proof request is idempotent only when every input matches.
+    /// `now` is the instance's clock as the caller knows it: until it is a few seconds past the time this device was
+    /// added, nothing is signed or kept (`E_REMOVAL_CLOCK`).
     #[allow(clippy::too_many_arguments)]
     pub fn prepare_manual_removal_evidence(
         &mut self,
@@ -239,6 +329,7 @@ impl ClientCore {
                 "manual removal evidence requires a human identity",
             ));
         }
+        self.check_added_by(now.saturating_sub(REMOVAL_CLOCK_MARGIN_SECS))?;
         let signed_body =
             self.sign_removal(proof_request_id, group_id, target_sequence, expires, now)?;
         let target_sql = i64::try_from(target_sequence)
@@ -263,11 +354,9 @@ impl ClientCore {
                             && prior.signed_body == signed_body { return Ok(()); }
                         return Err(ClientError::new(E_CORE_STATE, "proof request id is already bound to other evidence"));
                     }
-                    let pending: i64 = c.query_row("SELECT count(*) FROM app_manual_removal_evidence WHERE state<3", [], |r| r.get(0)).map_err(StorageError::from)?;
-                    let total: i64 = c.query_row("SELECT count(*) FROM app_manual_removal_evidence", [], |r| r.get(0)).map_err(StorageError::from)?;
-                    if pending >= MANUAL_EVIDENCE_PENDING_MAX || total >= MANUAL_EVIDENCE_TOTAL_MAX {
-                        return Err(ClientError::new(super::error::E_CORE_LIMIT, "manual removal evidence outbox is full"));
-                    }
+                    // Safe to drop: what keeps a removed message removed and a feed entry from being taken twice is the
+                    // group's own (app_removal_entries, _cursor and _tombstones).
+                    REMOVALS.make_room(c)?;
                     c.execute(
                         "INSERT INTO app_manual_removal_evidence(proof_request_id,evidence_request_id,actor_user_id,actor_device_id,community_id,group_id,channel_id,message_id,target_sequence,reason,excerpt,signed_body,state,created_at,expires,evidence_expires) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,0,?13,?14,0)",
                         rusqlite::params![proof_request_id.as_slice(), evidence_request_id.as_slice(), own.user_id.as_slice(), own.device_id.as_slice(), community_id.as_slice(), group_id.as_slice(), channel_id.as_slice(), message_id.as_slice(), target_sql, reason, excerpt, signed_body, created, expires_sql],
@@ -515,11 +604,7 @@ impl ClientCore {
                         }
                         return Err(ClientError::new(E_CORE_STATE, "warning request id is already bound to other evidence"));
                     }
-                    let pending: i64 = c.query_row("SELECT count(*) FROM app_manual_warning_evidence WHERE state<2", [], |r| r.get(0)).map_err(StorageError::from)?;
-                    let total: i64 = c.query_row("SELECT count(*) FROM app_manual_warning_evidence", [], |r| r.get(0)).map_err(StorageError::from)?;
-                    if pending >= MANUAL_EVIDENCE_PENDING_MAX || total >= MANUAL_EVIDENCE_TOTAL_MAX {
-                        return Err(ClientError::new(super::error::E_CORE_LIMIT, "manual warning evidence outbox is full"));
-                    }
+                    WARNINGS.make_room(c)?;
                     c.execute("INSERT INTO app_manual_warning_evidence(request_id,evidence_request_id,actor_user_id,actor_device_id,community_id,target_user_id,reason,state,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,0,?8)",
                         rusqlite::params![request_id.as_slice(), evidence_request_id.as_slice(), own.user_id.as_slice(), own.device_id.as_slice(), community_id.as_slice(), target_user_id.as_slice(), reason, created]).map_err(StorageError::from)?;
                     Ok(())
@@ -642,6 +727,59 @@ impl ClientCore {
         })?)
     }
 
+    /// The instance refused a warning: drops it, with its reason, and the request id is free again. One already accepted
+    /// stays, as an accepted removal does ([`ClientCore::reject_manual_removal`]).
+    pub fn reject_manual_warning(&mut self, request_id: &[u8; 16]) -> Result<(), ClientError> {
+        self.drop_manual_warning(request_id, 0)
+    }
+
+    /// Drops a warning whose case will never be stored: the Bot refused it, or no Bot takes one. The reason leaves this
+    /// device with it, and the request id is free again. A stored case's record stays.
+    pub fn retire_manual_warning(&mut self, request_id: &[u8; 16]) -> Result<(), ClientError> {
+        self.drop_manual_warning(request_id, 1)
+    }
+
+    fn drop_manual_warning(
+        &mut self,
+        request_id: &[u8; 16],
+        last_state: i64,
+    ) -> Result<(), ClientError> {
+        self.write(|_, unit| {
+            Ok(unit.with_conn(|c| {
+                c.execute(
+                    "DELETE FROM app_manual_warning_evidence WHERE request_id=?1 AND state<=?2",
+                    rusqlite::params![request_id.as_slice(), last_state],
+                )
+                .map_err(StorageError::from)?;
+                Ok(())
+            })?)
+        })
+    }
+
+    /// Drops the warnings nothing can come of any more, and answers how many: those never accepted, except the ids in
+    /// `current` (this session's own; an older one must not be issued late), and those accepted so long ago that the Bot
+    /// no longer takes their case.
+    pub fn retire_stale_manual_warnings(
+        &mut self,
+        current: &[[u8; 16]],
+        now: u64,
+    ) -> Result<usize, ClientError> {
+        let oldest = now.saturating_sub(WARNING_CASE_LIFETIME_SECS);
+        let stale: Vec<[u8; 16]> = self
+            .manual_warning_evidence()?
+            .iter()
+            .filter(|r| match r.state {
+                0 => !current.contains(&r.request_id),
+                _ => r.accepted_at <= oldest,
+            })
+            .map(|r| r.request_id)
+            .collect();
+        for request_id in &stale {
+            self.retire_manual_warning(request_id)?;
+        }
+        Ok(stale.len())
+    }
+
     #[expect(
         clippy::let_and_return,
         reason = "The transaction wrapper preserves the existing nested error mapping."
@@ -667,6 +805,29 @@ impl ClientCore {
         })
     }
 
+    /// The members' check of a signer's time (`removals::verify_entry_with_list`), run by the signer on its own list:
+    /// `E_REMOVAL_CLOCK` when they would refuse what the instance accepts at `at`. A list that does not name this
+    /// device yet decides nothing.
+    fn check_added_by(&self, at: u64) -> Result<(), ClientError> {
+        let raw = self
+            .read(|c| schema::meta_get(c, schema::IDENTITY))?
+            .ok_or_else(|| ClientError::new(E_CORE_NO_IDENTITY, ""))?;
+        let record = IdentityRecord::decode(&raw)?;
+        let list = DeviceList::decode(&record.device_list).map_err(|_| {
+            ClientError::new(
+                super::error::E_CORE_STORAGE,
+                "identity record: device list does not decode",
+            )
+        })?;
+        match list.lookup(&DeviceId::from_bytes(record.device_id)) {
+            Some(entry) if entry.added_at > at => Err(ClientError::new(
+                E_REMOVAL_CLOCK,
+                "members would refuse a removal from before this device was added",
+            )),
+            _ => Ok(()),
+        }
+    }
+
     /// Sign the reviewed moderation-removal preimage for an active community group.
     /// Actor, device and community are taken from the ready identity and stored group binding.
     pub fn sign_removal(
@@ -690,7 +851,7 @@ impl ClientCore {
             ));
         }
         let latest = now
-            .checked_add(30)
+            .checked_add(REMOVAL_WINDOW_SECS)
             .ok_or_else(|| ClientError::new(E_CORE_INPUT, "expiry window overflows"))?;
         if expires <= now || expires > latest {
             return Err(ClientError::new(
@@ -706,6 +867,7 @@ impl ClientCore {
                 "identity kind is unsupported",
             ));
         }
+        self.check_added_by(now)?;
         let row = self
             .read(|c| groups::group_row(c, group_id))?
             .ok_or_else(|| ClientError::new(E_CORE_STATE, "group is not locally joined"))?;
@@ -724,8 +886,7 @@ impl ClientCore {
             return Err(ClientError::new(E_CORE_STATE, "group community is invalid"));
         }
         if own.kind == 1 {
-            let binding_raw =
-                self.read(|c| super::schema::meta_get(c, super::schema::BOT_BINDING))?;
+            let binding_raw = self.read(|c| schema::meta_get(c, schema::BOT_BINDING))?;
             let binding = binding_raw
                 .as_deref()
                 .map(bot_identity::decode_binding)

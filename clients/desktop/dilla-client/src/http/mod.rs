@@ -66,6 +66,9 @@ const MAX_OFFSET_S: i64 = 86_400;
 pub struct ServerClock {
     /// Instance seconds minus local seconds; `i64::MIN` while no answer carried a date.
     offset: std::sync::atomic::AtomicI64,
+    /// A test said what the offset is: no answer changes it.
+    #[cfg(feature = "testing")]
+    pinned: std::sync::atomic::AtomicBool,
 }
 
 fn local_now_s() -> i64 {
@@ -78,11 +81,17 @@ impl ServerClock {
     fn new() -> Self {
         Self {
             offset: std::sync::atomic::AtomicI64::new(i64::MIN),
+            #[cfg(feature = "testing")]
+            pinned: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
     /// Records an answer's `Date` header.
     pub fn observe(&self, date: &str) {
+        #[cfg(feature = "testing")]
+        if self.pinned.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
         // A date more than a day off this device's clock is no clock reading (a proxy's cache, a broken header).
         if let Some(at) = parse_http_date(date)
             && (at - local_now_s()).abs() <= MAX_OFFSET_S
@@ -92,11 +101,15 @@ impl ServerClock {
         }
     }
 
+    /// How many seconds the instance's clock is ahead of this device's (negative: behind); 0 while no answer was seen.
+    pub fn ahead_s(&self) -> i64 {
+        let offset = self.offset.load(std::sync::atomic::Ordering::Relaxed);
+        if offset == i64::MIN { 0 } else { offset }
+    }
+
     /// Unix seconds by the instance's clock, else this device's (no answer seen yet).
     pub fn now_s(&self) -> u64 {
-        let offset = self.offset.load(std::sync::atomic::Ordering::Relaxed);
-        let offset = if offset == i64::MIN { 0 } else { offset };
-        u64::try_from(local_now_s().saturating_add(offset)).unwrap_or(0)
+        u64::try_from(local_now_s().saturating_add(self.ahead_s())).unwrap_or(0)
     }
 }
 
@@ -121,11 +134,7 @@ pub fn parse_http_date(text: &str) -> Option<i64> {
     if hms.len() != 3 || !(1..=31).contains(&day) || hms[0] > 23 || hms[1] > 59 || hms[2] > 60 {
         return None;
     }
-    let y = if month <= 2 { year - 1 } else { year };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let doy = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
-    let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
+    let days = crate::features::utilities::time::days_from_civil(year, month, day);
     Some(days * 86_400 + hms[0] * 3600 + hms[1] * 60 + hms[2])
 }
 
@@ -138,6 +147,28 @@ impl ReqwestHttp {
     /// Unix seconds by the instance's clock (its last `Date` header), else this device's.
     pub fn server_now_s(&self) -> u64 {
         self.clock.now_s()
+    }
+
+    /// How far the instance's clock is ahead of this device's ([`ServerClock::ahead_s`]).
+    pub fn server_ahead_s(&self) -> i64 {
+        self.clock.ahead_s()
+    }
+
+    /// The instance's clock is `ahead` seconds ahead of this device's (negative: behind), as if an answer had said so.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn set_server_ahead_s(&self, ahead: i64) {
+        self.clock
+            .offset
+            .store(ahead, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Feature `testing`: [`ServerClock::ahead_s`] is `ahead` from here on, whatever the answers say. The test host's
+    /// `Date` is the wall clock's, not that of the clock its control moves.
+    #[cfg(feature = "testing")]
+    pub(crate) fn pin_server_ahead_s(&self, ahead: i64) {
+        let order = std::sync::atomic::Ordering::Relaxed;
+        self.clock.pinned.store(true, order);
+        self.clock.offset.store(ahead, order);
     }
 
     /// A transport for the instance at `base`. It fails only when the TLS backend cannot start.
@@ -187,9 +218,8 @@ fn slot_of(name: &str) -> Slot {
     }
 }
 
-/// The check a path slot gets, by the slot's name: `id`, `digest`, `count`, `kind`, `gif` or `free` (the names
-/// `tests/support/dump-routes.mjs` gives the routes.ts validators: `id()`, `digest()`, `count()`, `kindOf()`, the GIF
-/// id's own check, and a free segment). `route_table_matches_ts` holds this to the TypeScript source.
+/// The check a path slot gets, by the slot's name: `id`, `digest`, `count`, `kind`, `gif` (the GIF id's own check) or
+/// `free` (any one segment). `every_path_slot_is_checked` in `tests/http.rs` holds the route table's slots to these.
 pub fn slot_check(name: &str) -> &'static str {
     match slot_of(name) {
         Slot::Id => "id",
@@ -541,6 +571,7 @@ mod clock_tests {
             (3599..=3601).contains(&(ahead as i64 - local_now_s())),
             "an hour ahead is taken: {date}"
         );
+        assert!((3599..=3601).contains(&clock.ahead_s()));
     }
 
     fn chrono_free_date(t: i64) -> String {

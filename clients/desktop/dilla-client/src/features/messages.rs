@@ -73,7 +73,9 @@ pub(crate) fn delete_path(
     }
 }
 
-/// Deletes `msg` of `channel` (text group `g`) through the instance, by its stored seq.
+/// Deletes `msg` of `channel` (text group `g`) through the instance, by its stored seq, and applies the deletion here
+/// once the instance took it: its `message.deleted` may never come (an app closed now and away past the resume window),
+/// and the message's files are queued for deletion where it is applied. The frame then changes nothing.
 async fn delete_through_instance(
     inner: &Arc<Inner>,
     s: &crate::state::AppState,
@@ -82,7 +84,7 @@ async fn delete_through_instance(
     msg: MessageId,
 ) -> Result<(), ClientError> {
     let seq = stored_seq(s, channel, msg).ok_or_else(|| ClientError::Sync("E_BAD_INPUT".into()))?;
-    inner
+    let (status, _) = inner
         .api()
         .socket_route::<crate::http::routes::DeleteGroupMessage>(
             &[&crate::state::hex(&g), &seq.to_string()],
@@ -90,6 +92,17 @@ async fn delete_through_instance(
         )
         .await
         .map_err(crate::features::profile::refusal)?;
+    // A 404 may also be a group this device is out of: nothing to apply.
+    if status == 204 {
+        match try_core(inner.engine().core(), move |c| c.message_deleted(&g, seq)).await {
+            Ok(Ok(_)) => {
+                inner.reread(g);
+                crate::features::purge::on_group_changed(inner);
+            }
+            Ok(Err(e)) => log::warn!("messages: a deletion was not applied: {}", e.code),
+            Err(_) => log::warn!("messages: a deletion was not applied: core"),
+        }
+    }
     Ok(())
 }
 
@@ -275,13 +288,16 @@ const PIN: u8 = 5;
 const UNPIN: u8 = 6;
 
 impl Messages {
-    /// The channel's text group, opened (a no-op when it is).
-    async fn group_of(inner: &Arc<Inner>, channel: ChannelId) -> Result<[u8; 16], ClientError> {
-        let known = inner
-            .snapshot()
-            .channel(channel)
-            .cloned()
-            .ok_or(ClientError::UnknownChannel)?;
+    /// The text group of `channel`, a server's channel or a direct message, opened (a no-op when it is). What a person does
+    /// to a message goes here (edit, delete, pin, react, the pins list): the channel list holds the servers' only, so any
+    /// other channel is asked of the DMs, as a DM's own sends are.
+    pub(crate) async fn group_of(
+        inner: &Arc<Inner>,
+        channel: ChannelId,
+    ) -> Result<[u8; 16], ClientError> {
+        let Some(known) = inner.snapshot().channel(channel).cloned() else {
+            return crate::features::dms::open_group(inner, channel).await;
+        };
         if !known.is_text() {
             return Err(ClientError::UnknownChannel);
         }
@@ -357,6 +373,12 @@ impl Messages {
                 .await?;
             Ok(())
         })
+    }
+
+    /// How many seconds the instance's clock is ahead of this device's (negative: behind): messages carry the instance's
+    /// time, so slow mode's countdown is reckoned by it.
+    pub fn server_ahead_s(&self) -> i64 {
+        self.inner.api().server_ahead_s()
     }
 
     /// Pins (`on`) or unpins `msg`.
@@ -470,11 +492,15 @@ impl Messages {
     }
 }
 
-/// The name a typing row shows: the member's display name, else the username (controller.ts `nameOf`).
+/// The name a typing row shows: the member's display name, else the username (controller.ts `nameOf`). A DM is in no
+/// server's channel list: its people are named as the DM list names them.
 fn name_of(state: &crate::state::AppState, channel: ChannelId, user: UserId) -> String {
+    let Some(listed) = state.channel(channel) else {
+        return crate::features::trust::name_of(state, user);
+    };
     state
-        .channel(channel)
-        .and_then(|c| state.members.get(&c.community_id))
+        .members
+        .get(&listed.community_id)
         .and_then(|m| m.iter().find(|m| m.user_id == user))
         .map_or_else(
             // A person no member list names yet: the first eight digits of the id, as the log names an unknown author.
@@ -613,6 +639,63 @@ mod tests {
             DeletePath::Fold,
             "another member"
         );
+    }
+
+    /// Moderation Task 5 fix round 2, R2: a DM is in no server's channel list, and its typing line still names the person,
+    /// as the DM list does: from any member list that has them, without the invisible characters.
+    #[tokio::test]
+    async fn the_typing_line_of_a_dm_names_the_person() {
+        use crate::client::tests::{
+            SEED_COMMUNITY, offline_inner, seeded_community_store, seeded_state,
+        };
+        let (store, _) = seeded_community_store();
+        let dm = ChannelId([0xD1; 16]);
+        let person = |id: u8, username: &str, display: &str| crate::state::Member {
+            user_id: UserId([id; 16]),
+            username: username.into(),
+            display: display.into(),
+            kind: 0,
+            role_ids: Vec::new(),
+            status_msg: String::new(),
+            bio: String::new(),
+        };
+        let mut state = seeded_state();
+        state.connection.status = ConnectionStatus::Online;
+        state.members.insert(
+            crate::state::CommunityId(SEED_COMMUNITY),
+            vec![person(7, "mira", "Mi\u{200b}ra"), person(8, "ada", "")],
+        );
+        state.timelines.insert(
+            dm,
+            crate::state::Timeline {
+                channel_id: dm,
+                group: crate::state::ChannelGroupState::Active,
+                items: Vec::new(),
+                has_earlier: false,
+            },
+        );
+        let (inner, mut published, _dir) = offline_inner(store, state.clone());
+        for user in [7, 8, 9] {
+            let payload = vec![
+                Value::Bytes(dm.0.to_vec()),
+                Value::Bytes(vec![user; 16]),
+                Value::Bytes(vec![1; 16]),
+                Value::Uint(1),
+                Value::Uint(0),
+            ];
+            let frame = Frame {
+                op: Op::TYPING,
+                n: 0,
+                group_id: None,
+                payload,
+            };
+            Messages::on_frame(&inner, &frame);
+        }
+        published.apply(&mut state);
+        let rows = &state.messages.typing[&dm];
+        let names: Vec<_> = rows.iter().map(|r| r.name.as_str()).collect();
+        // The last is in no list this device has read: the DM list names them the same way.
+        assert_eq!(names, ["Mira", "ada", "09090909"]);
     }
 
     fn item(msg: u8, seq: u64) -> crate::state::TimelineItem {
@@ -812,5 +895,132 @@ mod tests {
         })
         .await
         .expect("the reopened dialog's pins are read");
+    }
+
+    /// An instance whose moderation removal feed is empty: opening a community channel's group completes.
+    struct EmptyFeed(Arc<crate::sync::requests::SocketRequests>);
+
+    impl crate::sync::requests::RequestSink for EmptyFeed {
+        fn send_now(&self, frame: Vec<u8>) -> Result<(), crate::seams::GatewayError> {
+            use crate::gateway::frames::{self, Frame, Op};
+            let id = frames::decode(&frame).expect("a request frame").payload[0]
+                .as_uint()
+                .expect("an id");
+            let page = Value::Array(vec![Value::Array(vec![]), Value::Uint(0)]).encode();
+            let reply = frames::encode(&Frame {
+                op: Op::RESPONSE,
+                n: 0,
+                group_id: None,
+                payload: vec![Value::Uint(id), Value::Uint(200), Value::Bytes(page)],
+            })
+            .expect("a response frame");
+            let socket = self.0.clone();
+            tokio::spawn(async move { socket.on_response(&reply) });
+            Ok(())
+        }
+    }
+
+    fn feed_answers(inner: &Inner) {
+        let socket = inner.api().socket().clone();
+        socket.attach_sink(Some(Arc::new(EmptyFeed(socket.clone()))));
+        socket.on_ready("one".into());
+    }
+
+    /// The generation a read is asked in is taken when `load_pins` is called, not when its task first runs: a close
+    /// between the call and the first poll still drops the read.
+    #[tokio::test(start_paused = true)]
+    async fn load_pins_reads_the_dialog_generation_when_called_not_when_polled() {
+        use crate::client::tests::{
+            SEED_CHANNEL, offline_inner, seeded_community_store, seeded_state,
+        };
+        let (store, _) = seeded_community_store();
+        // The gate is open: a read that was not dropped would publish.
+        let (inner, mut published, _dir) = offline_inner(store, seeded_state());
+        let channel = ChannelId(SEED_CHANNEL);
+        feed_answers(&inner);
+        let messages = Messages {
+            inner: inner.clone(),
+        };
+        // A current-thread runtime: the read's task cannot run before the next await, so the close comes first.
+        let rx = messages.load_pins(channel);
+        messages.close_pins(channel);
+        rx.await.unwrap().unwrap();
+        let mut state = seeded_state();
+        published.apply(&mut state);
+        assert!(
+            !state.messages.pins.contains_key(&channel),
+            "a read asked before the close publishes nothing"
+        );
+        assert!(
+            inner.pins_waiting().lock().unwrap().waiting.is_empty(),
+            "and parks for nothing"
+        );
+        // Control: a read asked after the reopen lands, so the harness does publish pins.
+        messages.load_pins(channel).await.unwrap().unwrap();
+        published.apply(&mut state);
+        assert!(state.messages.pins.contains_key(&channel), "reopened");
+    }
+
+    /// A close while the channel's group is still being opened (the read waits on the channel's lane): the read
+    /// publishes nothing once the group opens.
+    #[tokio::test(start_paused = true)]
+    async fn a_close_while_the_group_is_still_being_opened_publishes_nothing() {
+        use crate::client::tests::{
+            SEED_CHANNEL, offline_inner, seeded_community_store, seeded_state,
+        };
+        let (store, _) = seeded_community_store();
+        let (inner, mut published, _dir) = offline_inner(store, seeded_state());
+        let channel = ChannelId(SEED_CHANNEL);
+        let messages = Messages {
+            inner: inner.clone(),
+        };
+        feed_answers(&inner);
+        // Hold the channel's lane: `group_of` queues behind this.
+        let lanes = inner.engine().lanes_for_test();
+        let (release, held) = oneshot::channel::<()>();
+        let key = format!("c:{}", crate::state::hex(&channel.0));
+        let holder = tokio::spawn(async move {
+            lanes
+                .run(&key, async {
+                    let _ = held.await;
+                })
+                .await;
+        });
+        let lanes = inner.engine().lanes_for_test();
+        let parked = |n: usize| {
+            let (lanes, key) = (
+                lanes.clone(),
+                format!("c:{}", crate::state::hex(&channel.0)),
+            );
+            async move {
+                for _ in 0..200 {
+                    if lanes.queued(&key) >= n {
+                        return;
+                    }
+                    tokio::task::yield_now().await;
+                }
+                panic!("the lane never held {n} jobs");
+            }
+        };
+        // The holder has the lane.
+        parked(1).await;
+        let rx = messages.load_pins(channel);
+        // The read's `group_of` waits behind the holder.
+        parked(2).await;
+        messages.close_pins(channel);
+        release.send(()).unwrap();
+        holder.await.unwrap();
+        rx.await.unwrap().unwrap();
+        let mut state = seeded_state();
+        published.apply(&mut state);
+        assert!(
+            !state.messages.pins.contains_key(&channel),
+            "a closed dialog's read publishes nothing"
+        );
+        assert!(inner.pins_waiting().lock().unwrap().waiting.is_empty());
+        // Control: a read asked after the reopen lands.
+        messages.load_pins(channel).await.unwrap().unwrap();
+        published.apply(&mut state);
+        assert!(state.messages.pins.contains_key(&channel), "reopened");
     }
 }

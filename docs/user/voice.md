@@ -2,9 +2,8 @@
 
 This page continues [Getting started](getting-started.md). It describes voice channels, calls in direct messages,
 camera and screen share, push to talk, sounds, AFK channels, and audio and video files in the desktop app (updated
-2026-12-17).
-Every quoted line is the text the screen shows; `{name}` stands for a person's display name (or username), and
-`{where}` for the voice channel or the direct message the call is in.
+2026-12-25). Every quoted line is the text the screen shows; `{name}` stands for a person's display name (or
+username), and `{where}` for the voice channel or the direct message the call is in.
 
 Voice works in the desktop app, one window per instance, and needs a microphone only to talk: without one you can still
 listen.
@@ -22,48 +21,53 @@ voice channel is Lounge. While people are in one, it shows how many are in it, a
 each, with the same small icons the tiles have ([the participant icons](#the-participant-icons)). People who joined
 the server after you opened the app are shown by name too.
 
-One click on a voice channel joins it. The row of the channel you are in has no join icon and no coloured speaker: its name turns bold and the screen reader adds "connected". The call panel above your user panel grows in, says "Connecting…" over the channel name, then "Voice connected" over the
-channel name and your ping, and the screen announces "You joined {where}." Each person in the call has a tile with their name and
-their state.
+One click on a voice channel opens it and shows who is there ("Nobody is here yet", "{name} is here"). To join, press
+**Join voice** there, double-click the channel in the list, or press the phone icon its row shows under the pointer.
+The row of the channel you are in has no join icon and no coloured speaker: its name turns bold and the screen reader
+adds "connected". The call panel above your user panel grows in, says "Connecting…" over the channel name, then "Voice
+connected" over the channel name and your ping, and a screen reader hears "You joined {where}." Each person in the
+call has a tile with their name and their state.
 
-**leave**, in the call panel or on the stage's controls, leaves the call ("You left {where}."). If you were the only
+**Leave**, in the call panel or in the stage's call bar, leaves the call ("You left {where}."). If you were the only
 one left in the call, leaving ends it. If you join again right after leaving, the call panel can stay at "Connecting…"
 for up to 30 seconds while the instance finishes your earlier leave; a screen reader hears "Rejoining {where}. This
 can take up to 30 seconds." Leaving puts focus back on the voice channel's row in the list.
 
 ### The participant icons
 
-On a tile, and on a person's line under the channel in the list, what they are doing is shown by small icons on one
-line after the name, in this order: muted (a crossed-out microphone), deafened (crossed-out headphones), camera,
-screen and speaking (a green dot). Someone who is deafened is muted too, so they show both crossed-out icons side by
-side. None has a visible word: each has its name, such as "muted", "deafened", "camera on",
-"sharing screen" or "speaking", as a tooltip when you point at it and for a screen reader. A person with none of them
-is quiet and unmuted. Under a channel in the list, a person's icons sit at the right, with a small gap between two and their right edge in line with the channel row's count.
+Small icons say what a person is doing. Muted is a crossed-out microphone and deafened is crossed-out headphones, both
+in red. Someone who is deafened is muted too, so they show both side by side. The icons have no visible word: a screen
+reader hears "muted" and "deafened". On a tile they stand before the name. Under a channel in the list they stand at
+the right, in line with the channel row's count, after a camera icon for someone whose camera is on and a LIVE tag for
+someone who shares their screen. A person with no icon is unmuted.
 
 Three states keep their words, because they are about trust and what you can hear:
 
 | The tile says | What it means |
 |---|---|
 | "connecting" | They are joining; nothing of theirs is played yet |
-| "not heard yet" | They are in the call, and nothing from their device has been checked yet. It is not shown for someone who is muted or deafened and sends no camera or screen: their device sends nothing to check, so you see "muted" (or "deafened") and the glyph. Nor is it shown for a music Bot, which is playback only and sends nothing while it plays nothing |
+| "not heard yet" | They are in the call, and nothing from their device has been checked yet. It is not shown for someone who is muted or deafened and sends no camera or screen: their device sends nothing to check, so you see only the muted (or deafened) icon. Nor is it shown for a music Bot, which is playback only and sends nothing while it plays nothing |
 | "unverified stream" | Something arrives in their name that is not one of the call's devices; nothing of it is shown or played |
 
-The `bot` tag stays as a word after the name. A music Bot's tile carries the same **playback only** tag as its row in
-the channel list, and the same blue square avatar. Whoever is speaking has a green ring around their avatar, in the
-list and on their tile.
+A music Bot has a **playback only** tag after its name, in the channel list and on its tile, and a blue square avatar.
+Whoever is speaking has a green ring around their avatar in the list; on the stage their tile has a green edge and
+three small moving bars after the name.
 
 **Speaking lights within a beat.** The app reads the level of the audio it plays (and, for yourself, of your own
-microphone) and lights the dot as soon as someone speaks, without waiting for the instance to say so. Your own tile, sidebar entry and avatar ring light almost at once and go dark about half a second after you stop, only while your microphone is really sending: never
-while you are muted or paused, or while push to talk is up, and no dot lights for anyone while
-the call is paused for you. The ring lights at 0 % too, from the audio dilla decodes (the same as while you are deafened), even though nothing plays.
+microphone) and lights the ring as soon as someone speaks, without waiting for the instance to say so. Your own light
+comes on almost at once and goes dark about half a second after you stop. It shows only while your microphone is
+really sending: never while you are muted or paused, or while push to talk is up, and nobody's ring lights while the
+call is paused for you. The ring lights at 0 % too, from the audio dilla decodes (the same as while you are deafened),
+even though nothing plays.
 
 **Any sound from a microphone lights the ring.** A ring lights whenever sound from someone's microphone reaches you,
 even background noise, a cough or a short sound, and it still lights while you are deafened. Screen-share sound does not
 light anyone's ring: only microphones do.
 
-Each person's tile has "volume for {name}": it changes how loud that person is for you only, from 0 % to 200 %. The
-value shows beside it, and the mark in the middle is 100 %, the volume they arrive at. The volume sits at the foot of the
-tile, never over the face. Your own tile has no volume.
+Each person's menu has **User volume**: right-click their tile or their line in the list ([Your voice
+menu](#your-voice-menu)). It changes how loud that person is for you only, from 0 % to 200 %; 100 % is the volume they
+arrive at. While it is not 100 %, their tile shows the value. A screen share's tile has **Stream volume** in its menu.
+Your own tile has no volume.
 
 ### The call panel
 
@@ -72,9 +76,9 @@ noise suppression and leave, and the camera and share screen buttons, above Ada'
 and deafen](screenshots/voice-dock.png)
 
 While you are in a call, the call panel sits above your user panel, on every screen, the call's own stage included. On
-the stage the toolbar and its own Now playing bar stay as they are, so the panel and the toolbar both show. When music from
-the Bot plays, its compact Now playing row sits on top of the panel, with its title, time and the pause and skip buttons.
-The top bar has no call indicator.
+the stage the call bar and its own Now playing bar stay as they are, so the panel and the call bar both show. When
+music from the Bot plays, its compact Now playing row sits on top of the panel, with its title, time and the pause and
+skip buttons. The top bar has no call indicator.
 
 The panel's top row shows the connection as three bars and a label over a line with the place and your ping:
 
@@ -114,33 +118,39 @@ the flat 60-second ping graph, the audio rows, and the route through media.examp
   noise suppression mode;
 - **Your share** (and **Your camera**), while you share or have the camera on: the size and frame rate, the codec and
   bitrate, and what holds it back;
-- **Route**: the media server, the path to it ("Direct" or "Relayed", over UDP, TCP or TLS), the encryption, and how long
-  you have been in the call and how many times the link reconnected.
+- **Route**: the media server, the path to it ("Direct" or "Relayed", over UDP, TCP or TLS), the encryption, and how
+  long you have been in the call and how many times the link reconnected. "Frames that could not be decrypted" shows
+  only when there were some.
 
 The numbers are measured on your device. Ping and Packet loss show the panel's own two-second values; the graph and
 the rest update once a second while the statistics are open. The minute before you opened them comes from the panel's
-two-second readings. Copy and the statistics send nothing to the server. The
-**Copy** button puts the numbers on the clipboard as text for a bug report: it has no names, and it does include the
-media server's host. Copy marks the older two-second readings with "(earlier: every 2 s)", and a gap of more than 5
-seconds is never filled in with made-up readings. A media server given as an IP address shows "—" and is not copied. Escape, the close button,
-pressing the bars again or pressing outside closes it. If you move to a different channel the statistics stay open and
-show the new call's numbers. The statistics, the soundboard and **Your share** take turns: opening one closes the
-others, and while **Your share** is open at the panel it covers the bars, so open the statistics after closing it.
+two-second readings. Copy and the statistics send nothing to the server. Apart from them, during every call the app
+tells your server about every 10 seconds how the connection does: the ping, the packet loss, whether it is direct or
+relayed, and how many frames it encrypted and could not decrypt, with no address, for the admin's diagnostics. **Copy
+statistics**, the copy icon at the top, puts the numbers on the clipboard as text for a bug report: it has no names,
+and it does include the media server's host. Copy marks the older two-second readings with "(earlier: every 2 s)", and
+a gap of more than 5 seconds is never filled in with made-up readings. A media server given as an IP address shows "—"
+and is not copied. Escape, the close button, pressing the bars again or pressing outside closes it. If you move to a
+different channel the statistics stay open and show the new call's numbers. The statistics, the soundboard and **Your
+share** take turns: opening one closes the others, and while **Your share** is open at the panel it covers the bars,
+so open the statistics after closing it.
 
-To the right of the status are two icon buttons. **Noise suppression** switches noise suppression off, and back to
-the mode you last used (Lightweight if you had none); the mode itself is chosen in Settings → Voice & audio, and the button is
-pressed while noise suppression is on. **Leave** leaves the call. Below them, **camera** and **share screen** each take half
-the row; they start and stop your camera and your screen share, the same way the direct message call's toolbar does. The
-panel has no microphone meter: the level of your microphone is in Settings → Voice & audio. It has no mute or deafen either:
-those are in the user panel under it, which is always there ([the user panel](getting-started.md#the-user-panel)). It
-stays on screen while you read other channels, so you can leave from anywhere. Point at an icon, or reach it with Tab and
-the arrow keys, and its name shows above it; Escape hides the name again.
+To the right of the status are two icon buttons. **Noise suppression** switches noise suppression off, and back to the
+mode you last used (Lightweight if you had none); the mode itself is chosen in Settings → Voice & audio, and the
+button is pressed while noise suppression is on. **Leave** leaves the call. Below them, **camera** and **share
+screen** each take half the row; they start and stop your camera and your screen share, the same way the call bar on
+the stage does. The panel has no microphone meter: the level of your microphone is in Settings → Voice & audio. It has
+no mute or deafen either: those are in the user panel under it, which is always there ([the user
+panel](getting-started.md#the-user-panel)). It stays on screen while you read other channels, so you can leave from
+anywhere. Point at an icon, or reach it with Tab and the arrow keys, and its name shows above it; Escape hides the
+name again.
 
 With reduced motion the panel appears and goes at once, with no stagger and no bars popping, and the bars stand still.
 
-The stage has a toolbar of its own, pinned at the bottom centre of the stage: **mute**, **deafen**, **camera**,
-**share screen** and **leave**, with a thin line before **leave**. Its mute and deafen are the same ones as in the user
-panel, shown again where your hands are, and their tooltips show the shortcut. Beside it, "hearing N of M" counts the audio streams you hear.
+The stage has a call bar of its own along the bottom. On the left it names the channel, with your ping and your rates;
+on the right are **Mute**, **Deafen**, **Camera**, **Share** and **Leave**. Its mute and deafen are the same ones as
+in the user panel, shown again where your hands are. In a wide window each button has its word, and Mute and Deafen
+show their shortcut; in a narrow one the others are icons and **Leave** keeps its word.
 
 ### The stage
 
@@ -148,23 +158,19 @@ panel, shown again where your hands are, and their tooltips show the shortcut. B
 48k"](screenshots/voice-stage-focused.png)
 
 The stage has one tile for each camera or screen, filling the stage. A person has one tile for themself (their camera,
-or their initials without one), and, while they share, one more for the screen, named "{name}’s screen". With no one
-sharing it is a grid.
+or their initials without one), and, while they share, one more for the screen, named "{name} · screen" with a LIVE
+tag. With no one sharing it is a grid.
 
 - **Focus.** Click a tile to make it large; the others sit in a strip below it. Click it again, or press Escape, for
-  the grid. Each tile has a button that covers its picture, named by the tile and pressed while it is focused, so Tab
-  and Enter or Space do the same.
+  the grid. With the keyboard, Tab to the stage, move between the tiles with the arrow keys and press Enter or Space.
 - **A new screen share** from someone else comes to the front on its own, when no tile is focused. It happens once
   for a share: if you unfocus it, it stays a tile. Your own share does not take the focus when you start it, and a share someone starts while another tile is
   focused does not take over.
-- **Full screen** for one tile: the button in its top right corner, or a double-click on the picture. Only a tile that
-  shows a camera or a screen has it (not an avatar), Escape leaves it.
+- **Full screen** for one tile: the button in the top right corner of the large tile, beside **Grid**, or a
+  double-click on a picture. Escape leaves it.
 - Nothing restarts when you change the focus: the pictures keep playing.
-- **Stats** in a tile's corner: your own tile shows what your microphone sends ("opus
-  48k"), another person's tile their ping to the server as their own app (or the bot) measures and reports it
-  through the server ("18 ms"; none until it has one, and none while their call is paused or reconnecting), and a
-  focused screen its picture as it arrives ("1440p · 30 fps", with "· audio" on your own share when its sound goes too).
-  Your ping is visible to the others in the call this way.
+- **In a tile's corner:** your own tile shows what your microphone sends ("opus 48k"), and a screen its quality, like
+  `1080p60` ([Quality and who is watching](#sharing-your-screen)). Another person's camera shows nothing there.
 - **Your own share** is named "Your screen". A new share from someone else takes the focus on its own; yours does not
   take it from what you are watching. The film strip of the other tiles scrolls when they do not fit, and it scrolls to show the tile you select.
 
@@ -177,7 +183,7 @@ There is one **mute** and one **deafen** at the bottom left, in the user panel, 
 turns your microphone off ("Microphone muted.") and, pressed again, on ("Microphone on."). **deafen** turns off
 everything you hear, and mutes you too ("Sound off."); pressed again, it turns it back on ("Sound on."). These buttons
 keep their names: while one is on its icon changes (a crossed-out microphone, crossed-out headphones) and is drawn in
-red with a line under it, and a screen reader says "pressed". The stage's toolbar has a copy of each.
+red with a line under it, and a screen reader says "pressed". The stage's call bar has a copy of each.
 
 **Mute is enforced from the first frame.** A call you join muted starts with the microphone closed, and a mute you
 press while the call is still starting takes effect at the press: nothing of you is sent before the call is up.
@@ -187,8 +193,7 @@ muted (pressed again, you do not); press **deafen** and you join deafened. If yo
 join muted. If you join deafened, pressing **deafen** again turns your sound back on but leaves you muted; press
 **mute** to talk.
 
-Closing the app leaves the call; the others see you leave. Press **join voice** (or **join call**)
-to come back.
+Closing the app leaves the call; the others see you leave. Join again to come back.
 
 | Key | What it does |
 |---|---|
@@ -225,9 +230,9 @@ they work while another window has focus too. The switch is kept per device and 
   Monitoring". On Windows a key another program sends (an AutoHotkey script, a mouse's own utility) counts like one you
   press, as in Discord, so a program that sends the bound key can trigger it; a key sent by a program with fewer rights
   than Dilla (such as a browser's sandboxed page process) does not.
-- **Linux with Wayland:** Dilla uses the desktop's GlobalShortcuts portal (KDE Plasma 5.27 or newer, GNOME 48 or newer,
-  Hyprland). The desktop shows its own dialog, and asks again only when you change a binding. Where the portal is
-  missing the switch is unavailable, and says why.
+- **Linux with Wayland:** Dilla uses the desktop's own service for shortcuts, the GlobalShortcuts portal (KDE Plasma
+  5.27 or newer, GNOME 48 or newer, Hyprland). The desktop shows its own dialog, and asks again only when you change a
+  binding. Where the portal is missing the switch is unavailable, and says why.
 
 With the switch off, a push-to-talk key held when the window loses focus is released; with it on, it stays held until
 you let go.
@@ -250,12 +255,11 @@ When push to talk is on, the mute button in the user panel carries a small "PTT"
    suggested.
 
 There is no key until you set one ("No key set"). Hold it to talk. With [Shortcuts work in other
-apps](#shortcuts-in-other-apps) off it works while the Dilla window has focus and no text field does. With the switch on
-it works from any window, a Dilla text field included; the key never types there, since a key that types text is
-refused. **Release delay** (0 to 1000 ms, 200 ms unless you change it) keeps sending that
-long after you let go, so word endings are not cut; pressing the key again within the delay keeps the microphone open,
-and **mute** closes it at once. While push to talk is in force the call panel says "hold {key} to talk" (for example
-"hold Pause to talk"), or "push to talk: no key set" with **set a key**, which opens Settings → Voice & audio.
+apps](#shortcuts-in-other-apps) off it works while the Dilla window has focus and no text field does. With the switch
+on it works from any window, a Dilla text field included; the key never types there, since a key that types text is
+refused. **Release delay** (0 to 1000 ms, 200 ms unless you change it) keeps sending that long after you let go, so
+word endings are not cut; pressing the key again within the delay keeps the microphone open, and **mute** closes it at
+once.
 
 ![Settings → Voice & audio: the input and output devices with their volumes, the mic test with Let’s check, its meter and threshold line, Set sensitivity automatically, and Input mode](screenshots/voice-settings-section.png)
 
@@ -281,7 +285,7 @@ Settings → Voice & audio has these groups:
   meter shows your level in 50 segments; the white line is the **sensitivity threshold**: dilla sends your voice only
   while the level is over it. The pill says "Not testing", "You’re being heard" or "Too quiet to send", with the level and
   the threshold in dB beside it. With **Set sensitivity automatically** on (the default), dilla puts the line 18 dB over
-  your room's noise (between −38 and −30 dB) and keeps it there as the room changes. A voice quieter than −38 dBFS is cut.
+  your room's noise (between −38 and −30 dB) and keeps it there as the room changes. A voice quieter than −38 dB is cut.
   The automatic line is stricter than before: speech from across the room or from another room, and steady background
   noise, no longer get through. If you talk softly and others can't hear you, turn it off and set the sensitivity yourself, or use push to talk.
   Turn it off to drag the line yourself, or move it with the arrow keys (1 dB) and Page Up and Page Down (10 dB). A
@@ -345,7 +349,7 @@ Where it works:
 ## Camera and screen
 
 **camera** sends your camera to everyone in the call, and pressed again ends it; it and **share screen** are in the
-call panel as well as on the stage's toolbar, and show in green while they are on. Your own tile shows what you send:
+call panel as well as in the stage's call bar, and turn blue while they are on. Your own tile shows what you send:
 your camera, mirrored as a mirror shows you (the others see it the right way round). The camera button turns on as
 soon as you press it, dimmed until your camera's first picture, which takes about half a second on a USB webcam; your
 own tile shows the camera from that first picture while the others are still being connected to it. Pressed again
@@ -387,7 +391,9 @@ On Linux with Wayland the system picks the window or screen: the dialog says "Yo
 window or screen" and has no tiles: set the sound and the quality, then **Continue**, and the system's own dialog opens
 next. The system does not tell Dilla which window you pick, so the sound row lists **All apps** and the applications playing now. Cancelling either dialog shares nothing.
 
-Cancelling the screen, window or camera picker (the system's own, or dilla's) shows no notice: nothing is shared, and the call stays as it was.
+Cancelling the screen, window or camera picker (the system's own, or dilla's) shows no notice: nothing is shared, and
+the call stays as it was. If a share or a camera does not open for another reason, a notice says why: press **Share**
+or **camera** again, or pick something else.
 
 ![Where the system picks: sound and quality first, then Continue](screenshots/share-system-picks.png)
 
@@ -421,12 +427,11 @@ screen and the window is not minimised.
 A share at 60 fps reaches the people watching at 60 fps, and a new video picture redraws only the video, so the rest of
 the app stays smooth while a share or a camera plays.
 
-A share is its own tile, "{name}’s screen", beside the person's
-own tile, so with the camera and a share both on, a person has two tiles ([The stage](#the-stage)). Your own share tile
-says "Sharing without sound", with **Add sound**, when it has none. A window share looks for its application's sound
-for 20 seconds, and sound from outside the window's process tree is not found automatically. If a share has no sound,
-Dilla tells the person sharing and shows "no sound" on the screen tile for everyone watching. Each person's stream also
-gets its own volume and mute.
+A share is its own tile, "{name} · screen", beside the person's own tile, so with the camera and a share both on, a
+person has two tiles ([The stage](#the-stage)). Your own share tile says "Sharing without sound", with **Add sound**,
+when it has none. A window share looks for its application's sound for 20 seconds, and sound that a separate
+program makes is not found automatically. If a share has no sound, Dilla tells the person sharing and shows a
+crossed-out speaker on the screen tile for everyone watching. Each person's stream also gets its own volume and mute.
 
 A Share or camera press right after you join a call or move to another one is no longer lost, a stop always applies at
 once, and leaving the call cancels a share press that had not started yet. The preview of your own share is shown at
@@ -437,15 +442,14 @@ A camera refused this way leaves your own tile too, and its button turns off.
 
 ## Calls in direct messages
 
-In a direct message (or a group direct message), the strip under the header has **call** when nobody is in a call
-there, and **join call** when someone is. Pressing **call** joins the call and rings the others; the strip says
-"ringing {name}" while it rings, "{name} declined." when someone declines, and "No answer." when every ring ended
-without an answer. If nobody answered, you leave the call by yourself 5 seconds later, and the strip keeps saying why.
-A call someone answered never ends by itself. There is no ringback tone. During the call the tiles sit above the conversation, which stays
-usable below them, in the compact grid of the call box (no focus, strip or full-screen buttons: those are for the
-stage of a voice channel). In a direct
-message's call the call panel and what is said name it
-"the call with {name}": "in the call with {name}", "You joined the call with {name}."
+In a direct message (or a group direct message), right-click the conversation in the list: its menu has **call** when
+nobody is in a call there, and **join call** when someone is. Control/⌘+Shift+Enter does the same for the open one.
+**call** joins the call and rings the others. The call's box over the conversation says "ringing {names}" while it
+rings, "{name} declined." when someone declines, and "No answer." when every ring ended without an answer. The call
+goes on until you leave it. There is no ringback tone. During the call the tiles sit above the conversation, which
+stays usable below them, in the compact grid of the call box (no focus, strip or full-screen buttons: those are for
+the stage of a voice channel). In a direct message's call the call panel and what is said name it "the call with
+{name}": "in the call with {name}", "You joined the call with {name}."
 
 ![Mira is calling: the ring banner with answer and decline above Ada's #general](screenshots/ring-banner.png)
 
@@ -456,26 +460,28 @@ sound. With the keyboard, Tab from the start of the main area reaches **answer**
   devices, or when the call ends;
 - reaches only a device where dilla is running. With dilla closed there is no ring; the call is still there to
   join from the direct message;
-- shows a desktop notification, "{name} is calling", "Open dilla to answer.", only while the window is hidden and only if
-  you turned notifications on. The notification itself has no buttons: open the app to answer;
+- shows a desktop notification, "{name} is calling", "Open Dilla to answer.", only while no window of that server is
+  in front and only if you turned notifications on. It has **Answer** and **Decline** where your system shows buttons
+  on notifications;
 - of a muted direct message shows the banner only: no sound and no notification;
 - while you are already in a call says "{name} is calling. Answering leaves {where}." and plays nothing.
 
 The same person rings you at most once every 15 seconds (and 20 times an hour); a call they start more often still
-opens, it just does not ring you, and the caller's strip says "{name} not rung: called too recently." instead of
-"ringing {name}". In a group direct message, each person is rung on their own.
+opens, it just does not ring you, and the call's box says "{names} not rung: called too recently." instead of
+"ringing {names}". In a group direct message, each person is rung on their own.
 
 ## The call code
 
-**call code**, closed at first, shows a code of 6 groups of 5 digits: "The code changes whenever someone joins or
-leaves. Read it aloud: if every screen shows the same code, everyone is hearing the same set of devices." Enter or
-Space opens and closes it, Escape closes it. It is the one thing to compare during a call; comparing safety numbers
-with each person (Settings → privacy) is still how you know who they are.
+**call code** shows a code of 6 groups of 5 digits. In a voice channel it is in the channel's menu, below; in a direct
+message's call it is at the top of the call's box, closed at first. It says: "The code changes whenever someone joins
+or leaves. Read it aloud: if every screen shows the same code, everyone is hearing the same set of devices." Escape
+closes it. It is the one thing to compare during a call; comparing safety numbers with each person (Settings → Safety
+numbers) is still how you know who they are.
 
 ### A voice channel's menu
 
-Right-click a voice channel in the list (or press Shift+F10 or the Menu key on it) for its menu. It has **Join call**
-or, while you are in it, **Leave call** and the call code, then **Edit channel** for people who manage channels and
+Right-click a voice channel in the list (or press Shift+F10 or the Menu key on it) for its menu. It has **join call**
+or, while you are in it, **leave call** and **call code**, then **Edit channel** for people who manage channels and
 **Copy link**. The AFK channel's menu has **Edit channel** and **Copy link** only.
 
 ### Your voice menu
@@ -483,13 +489,11 @@ or, while you are in it, **Leave call** and the call code, then **Edit channel**
 Open your own tile or voice row’s menu with right-click, Shift+F10 or the Menu key. In the channel list, the people
 under a voice channel open the same menus, even while you read a text channel: right-click a person, or press Arrow
 Right on the voice channel to reach its people (Arrow Up and Down move between them, Arrow Left goes back) and press
-Shift+F10 or the Menu key. There, Profile is left out (it opens from a tile on the stage), and a person listed away under
-AFK has no menu. The menu offers **Mute**, **Deafen**
-(with their keyboard shortcuts), **Profile**, **Move to** with channel counts, and **Leave voice**. Mute and Deafen
-change to their undo actions while active. A row for yourself connected from another device offers Profile only.
-Other people’s menus offer Profile, Message, Mention, Copy username and Edit roles when permitted, along with
-local volume and **Mute for me** (checked while muted). A bot’s menu leaves out Message. Mention opens a text
-channel where you may send and puts their mention in the composer.
+Shift+F10 or the Menu key. There, Profile is left out (it opens from a tile on the stage), and a person listed away
+under AFK has no menu. The menu offers **Mute**, **Deafen** (with their keyboard shortcuts), **Profile**, **Move to**
+with channel counts, and **Leave voice**. Mute and Deafen change to their undo actions while active. Other people’s
+menus offer **User volume**, Profile, Message, **Mute for me** (checked while muted), Copy username and **Block**, and
+what a moderator may do ([Moderating voice](#moderating-voice)).
 
 ## AFK channels
 
@@ -507,42 +511,44 @@ row has no join icon when you point at it.
 - **Go AFK.** Click the AFK row to open it, then press **Go AFK**. You leave your call and are listed as
   away. It then says “You are away” and explains the server’s idle timeout.
 - **After the inactive timeout**, a computer that has not transmitted in a voice channel for the server's AFK time is
-  disconnected from the call and listed as away, and the screen announces "Moved to AFK for inactivity". Only your own
+  disconnected from the call and listed as away, and the app says "Moved to {channel} for inactivity". Only your own
   speech counts: moving the mouse or typing in Dilla does not hold it off, and being muted means you transmit nothing.
-  The notice goes away when you join a call, come back, press its close button, or after 10 seconds with the window in
-  front. If a moderator moved you, it stays up through the join the move makes.
-  Quiet listening counts as idle, and activity on another of your devices does not count. You stay online while you are
-  in a call; only the move to AFK follows your voice. The owner or a manager sets
-  the timeout (1, 5, 15, 30 minutes or 1 hour) in server settings → overview
-  ([Run your server](getting-started.md#run-your-server)). A new timeout shows on the AFK page at once, for everyone
-  in the server.
+  The notice goes away when you join a call, come back, press **Dismiss notice**, or after 10 seconds with the window
+  in front. If a moderator moved you, it stays up through the join the move makes. Quiet listening counts as idle, and
+  activity on another of your devices does not count. You stay online while you are in a call; only the move to AFK
+  follows your voice. The owner or a manager sets the timeout (1, 5, 15, 30 minutes or 1 hour) in server settings →
+  overview ([Run your server](getting-started.md#run-your-server)). A new timeout shows on the AFK page at once, for
+  everyone in the server.
 - **Another device takes over voice.** If you join voice on a second device while this one is in a call, the one that
-  lost the call says "Voice moved to your other device." It stays calm and does not rejoin by itself; **join voice**
-  takes the call back. In a direct message with no server context, you see the general "You were removed from voice."
+  lost the call says "Voice moved to your other device." It stays calm and does not rejoin by itself; join again
+  to take the call back. In a direct message's call no line says why: the call panel just goes.
 - **On another device.** If you choose AFK on one device, your other devices leave their calls and say "You went AFK
   on another device."
-- **Away longer than the timeout.** If your computer loses its connection during a call (the lid closed, the Wi-Fi
-  gone) and comes back after more than the server's inactive timeout, it does not rejoin the call by itself: the
-  channel says "You left the call while away." and **join voice** takes you back in. A shorter drop, such as a Wi-Fi
-  blip or a quick sleep, still rejoins by itself. On a server without an AFK channel, when the AFK settings cannot be
-  read, and in direct-message calls, a lost call keeps trying to rejoin as before.
+- **When your connection drops.** A short drop, such as a Wi-Fi blip, is picked up again by itself. If the connection
+  does not come back (the lid closed, the Wi-Fi gone), the call ends on this computer: the call panel goes, and you
+  join again yourself.
 - **Come back** opens the last text channel where you may send, if one is available. Joining a voice channel,
   sending a message or typing in that server clears your away status. Closing the app on every device
   also removes you from the list, 30 seconds later; a restart or a short network drop keeps you away. **Come back** does not rejoin your old call.
 
 ## Moderating voice
 
-Two permissions, both given in a role ([Permissions that do nothing yet](getting-started.md#permissions-that-do-nothing-yet)
-lists what else works), let a moderator act on someone in a voice channel. They apply to community voice channels only,
-not to calls in direct messages.
+Two permissions, given in a role ([What each permission does](getting-started.md#what-each-permission-does)
+lists the others), let a moderator act on someone in a voice channel. A channel's own settings change each of them
+in a different way
+([Moderation permissions in a channel](getting-started.md#moderation-permissions-in-a-channel)). They apply to
+community voice channels only, not to calls in direct messages.
 
-- **mute members** (community-wide) gives **Server mute** and **Server deafen** in a person's menu. A server deafen
-  also mutes. Both also stop the person's screen-share audio; their picture and camera stay. The server enforces it:
-  changing the app does not get around it. It lasts until someone undoes it with **Undo server mute** or **Undo server
-  deafen**, also from the person's profile card, and it survives leaving and rejoining the channel (and the server).
-  Someone who has left voice can be unmuted only once they rejoin a voice channel, where their menu offers the undo.
+- **mute members** (from a role, for the whole server) gives **Server mute** and **Server deafen** in a person's
+  menu. A server deafen also mutes. Both also stop the person's screen-share audio; their picture and camera stay. The
+  server enforces it: changing the app does not get around it. It lasts until someone undoes it with **Undo server
+  mute** or **Undo server deafen**, also from the person's profile card, and it survives leaving and rejoining the
+  channel (and the server). A channel's settings cannot give this permission. They can take it away: while the person
+  sits in a voice channel you can see that denies it to you, you can neither mute nor unmute them.
 - **move members** (in both channels) gives **Move to** a channel in the person's menu, the AFK channel included (they
-  are then shown as away), and **Disconnect**.
+  are then shown as away), and **Disconnect**, which needs it only in the channel the person is in. A channel's
+  settings can deny or allow it in that channel, **Move to** lists the channels where you hold it, and nobody moves
+  people in or out of a voice channel they cannot see.
 - **The person's side.** A server-muted person's microphone button says "Muted by a moderator" and cannot be toggled.
   They are told "A moderator moved you to {room}." or "A moderator disconnected you."; a moved app lands in the new
   channel by itself.
@@ -658,7 +664,7 @@ or FLAC, and video as MP4, WebM or Ogg. Press **play {name}** ("loading" while i
 player shows and you start it yourself; nothing plays on its own. A video shows no picture until you play it (there
 are no preview frames), and there are no captions. Every other type, and a file over 25 MB, is a card with **save**.
 
-"dilla cannot play this file." means the app does not know how to play what is inside: **save** it and play it with
+"Dilla cannot play this file." means the app does not know how to play what is inside: **save** it and play it with
 another program.
 
 ## When voice stops or pauses
@@ -669,15 +675,16 @@ another program.
 before joining." with compare safety numbers, and no join button](screenshots/voice-join-blocked.png)
 
 If someone in the call has a changed safety number that you have not compared yet, the join is refused before anything
-is sent: "{name}’s safety number changed. Compare safety numbers in Privacy before joining." **compare safety numbers**,
-next to it, opens the comparison. Compare the number with them (Settings → privacy, [Contacts and safety numbers](getting-started.md#contacts-and-safety-numbers)); once you have
-verified them, **join voice** is offered again straight away.
+is sent: "{name}’s safety number changed. Compare safety numbers in Privacy before joining." **Compare safety
+numbers**, next to it, opens the comparison. Compare the number with them (Settings → Safety numbers, [Contacts and
+safety numbers](getting-started.md#contacts-and-safety-numbers)); once you have verified them, **Join voice** is
+offered again straight away.
 
 If the safety number of someone changes while you are in the call, the call pauses for you: "{name}’s safety number
 changed, so this call is paused for you: nothing you say is sent and nothing is played. Compare safety numbers in
-Privacy to continue, or wait until {name} leaves." The call panel says "paused in {where}" and **compare safety numbers** opens the
-comparison. Nothing you say is sent and nothing is played until you verify them or they leave; then "The call
-continues." The call goes on for the others.
+Privacy to continue, or wait until {name} leaves." The call panel says "Call paused" and **Compare safety numbers**
+opens the comparison. Nothing you say is sent and nothing is played until you verify them or they leave; then the call
+continues for you. The call goes on for the others.
 
 If a device in the call cannot be checked yet (its owner's device list could not be read), the call holds for you the
 same way: "A device in this call could not be checked yet, so this call is paused for you: nothing you say is sent and
@@ -689,7 +696,7 @@ If a device in the call is not on its owner's signed device list, you leave at o
 the identity check, so you left. Joining stays paused until it is removed." Before you join, the same says "A device
 in this voice failed the identity check. Joining is paused until it is removed." A call in a direct message is also
 refused while sending in that direct message is paused. When only the call's own setup held the device (nothing in the
-channel itself is paused), **join voice** shows again and the notice says "… so you left. You can try to join again."
+channel itself is paused), **Join voice** shows again and the notice says "… so you left. You can try to join again."
 (or, before you join, "A device in this voice failed the identity check. You can try to join again."); a new join
 checks every device again.
 
@@ -697,43 +704,39 @@ checks every device again.
 
 | The app shows | What it means and what to do |
 |---|---|
-| "The microphone is blocked. You can listen; allow dilla to use the microphone in the system settings to talk." | The system has refused the microphone to dilla. Allow it in the system's privacy settings, then leave and join again |
+| "The microphone is blocked. You can listen; allow Dilla to use the microphone in the system settings to talk." | The system has refused the microphone to dilla. Allow it in the system's privacy settings, then leave and join again |
 | "No microphone found. You can listen." | Connect a microphone, then leave and join again |
 | "The microphone could not be connected. You can listen." | The microphone is there but could not be used; leave and join again, or pick another input device |
-| "Voice is open in another dilla window." | Voice runs in one window at a time: use the window that has it, or close it |
+| "Voice is open in another Dilla window." | Voice runs in one window at a time: use the window that has it, or close it |
 | "This voice is full." | The call has as many people as the instance allows |
-| "Could not join voice. Try again." | Press **join voice** again |
-| "That voice channel is gone, or you can no longer see it." | The channel was deleted, or your access to it ended, before you joined. There is nothing to join there; pick another channel |
+| "Could not join voice. Try again." | Join again |
+| "That voice channel is gone, or you can no longer see it." | The channel was deleted, or your access to it ended, before you joined. There is nothing to join there; pick another channel. After the notice the channel list is read again, so a deleted channel leaves it |
 | "{bot} isn't playing music here." | A music control reached a Bot that is not playing in this call (the notice shows the Bot's name where it says {bot}). Start something first, then try the control again |
-| "Voice moved to your other device." | You joined voice on another of your devices, and this one gave it up. It does not rejoin; press **join voice** to take it back |
-| "You were removed from voice." | Your device was taken out of the call; join again if you can still open the channel |
-| "You were removed from this server, so you left its voice." | The server's owner removed you while you were in its voice; there is nothing to join there any more |
-| "The connection to voice was lost. Join again to continue." | The connection dropped and did not come back; press **join voice** again |
-| "You left the call while away." | Your device was gone (asleep, offline) for longer than the server's inactive timeout, so it did not rejoin by itself; press **join voice** to go back in |
-| "Voice ended for everyone." | The call was closed for everyone in it |
-| "reconnecting" in the call panel | The connection dropped; the call comes back by itself |
+| "Voice moved to your other device." | You joined voice on another of your devices, and this one gave it up. It does not rejoin; join again to take it back |
 
-If your connection drops while only the Bot is in the call with you, you can't get back into that call: the Bot can't let
-you back in, so the server ends the call first. That usually takes about a minute. It can take up to about three
-minutes when your old connection keeps trying to come back. Meanwhile **join voice** waits about 30 seconds, then says
-"Could not join voice. Try again."; press it again. Once the call has ended, **join voice** starts a fresh one. Start
-the music again afterwards if you want it. If you press **leave** yourself with only the Bot left, the call ends at once
-and you can join again straight away.
+A call can also end without your leaving it. The call panel then goes and you hear the leave sound. If someone removed
+you from the server, a banner says "You are no longer in {server}." If the connection did not come back or the call was
+closed, no line says why: join again if you can still open the channel.
+
+If your connection drops while only the Bot is in the call with you, you can't get back into that call: the Bot can't
+let you back in, so the server ends the call first. That usually takes about a minute. It can take up to about three
+minutes when your old connection keeps trying to come back. Meanwhile a join waits about 30 seconds, then says "Could
+not join voice. Try again."; try again. Once the call has ended, joining starts a fresh one. Start the music again
+afterwards if you want it. If you press **Leave** yourself with only the Bot left, the call ends at once and you can
+join again straight away.
 
 ### You see people speaking but hear nothing
 
-Check that you are not deafened, the output device in Settings → Voice & audio, and the person's
-volume. The stage's toolbar also says "hearing {attached} of {expected}", for example "hearing 2 of 3": it counts audio streams,
-not people. {expected} is how many audio streams should reach you, and {attached} how many you hear (a shared
-screen's sound is its own). A person whose volume you set to 0 counts as not heard. When the two numbers differ for
-more than a moment, ask the missing person to leave and join again.
+Check that you are not deafened, the output device in Settings → Voice & audio, and the person's volume in their menu
+([Your voice menu](#your-voice-menu)). If that does not help, ask the person to leave and join again.
 
 ## Known limits
 
 - No voice on a phone: there is no phone app yet.
-- Shortcuts in other apps are unavailable on a Wayland desktop without the GlobalShortcuts portal.
+- Shortcuts in other apps are unavailable on a Wayland desktop that has no service for them (the GlobalShortcuts
+  portal).
 - Shortcuts in other apps follow your current keyboard layout on X11, Windows and macOS. A key your layout lacks falls back to the US key position, and if neither works the row says "This key isn’t on your current keyboard layout". If that US key is taken by a shortcut bound by character, the row says "Another shortcut uses this key on your current keyboard layout".
-- No ring while dilla is closed, and no answering from the notification itself.
+- No ring while dilla is closed.
 - No preview frames and no captions for videos; only the listed types play.
 - Blocking a person ([Blocking](getting-started.md#blocking)) stops their calls ringing, but in a voice channel you
   share you still hear them until you use **Mute for me**, and unblocking does not undo that mute.

@@ -1,18 +1,20 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createRequire, isBuiltin } from 'node:module';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 // Every fixture lives under one per-process root that is removed on exit, so test runs never pile up in the temp dir.
 const TEST_ROOT = mkdtempSync(join(tmpdir(), 'dilla-ci-run-'));
 process.on('exit', () => rmSync(TEST_ROOT, { recursive: true, force: true }));
-import { gateExpression, gpuiLinuxShards, JOB_GATES, reachableOutputs, WORKFLOWS } from './ci-areas.mjs';
-import { checkStoreAuthCheckWorkflow, checkStoreSubmitWorkflow, STORE_SUBMIT_HAND_ENV, checkStoreCredentialsReach, ID_TOKEN_JOBS, ID_TOKEN_REQUIRED_JOBS, GPUI_SIGN_STORE_SUBMIT_IF, GPUI_WIN_ATTEST_SUBJECTS, GPUI_WIN_SUBJECTS_RUN, STORE_SUBMIT_TIMEOUT_MINUTES, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkPlaywrightImage, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, WASM_CLANG_BLOCK, WASM_CLANG_ENV_BLOCK, WASM_CLANG_STEPS, WASM_LLVM_KEY_FPR, WASM_LLVM_VERSION } from './check-ci-workflow.mjs';
-import { POSTGRES_API_RUN, SETS as GO_SHARD_SETS } from './go-shard.mjs';
+import { areasFor, BOT_AREA, BOT_SHARDS, FORCES, gateExpression, gpuiLinuxShards, JOB_GATES, reachableOutputs, WORKFLOWS } from './ci-areas.mjs';
+import { audioFigureProblems, BOT_HELPER_BUILD, botShardProblems, GO_POSTGRES_DSN, desktopAutomationSuiteProblems, checkStoreAuthCheckWorkflow, checkStoreSubmitWorkflow, STORE_SUBMIT_HAND_ENV, checkStoreCredentialsReach, ID_TOKEN_JOBS, ID_TOKEN_REQUIRED_JOBS, GPUI_SIGN_ASK_FEED, GPUI_SIGN_WATCHDOG, GPUI_SIGN_STORE_SUBMIT_IF, GPUI_WIN_ATTEST_SUBJECTS, GPUI_WIN_SUBJECTS_RUN, STORE_SUBMIT_TIMEOUT_MINUTES, MS_STORE_SECRET, MS_STORE_VARS, STORE_OIDC_AUDIENCE, STORE_SECRET_STEPS, checkDeployKey, checkSecretsReach, DESKTOP_RELEASE_JOBS, DESKTOP_PUBLISH_JOBS, GITHUB_KNOWN_HOSTS, checkDesktopGpuiSignWorkflow, checkPagesPushes, RELEASE_WORKFLOW_FILES, checkReleasesFeedWorkflow, METADATA_KEY_HOLDERS, PAGES_CLONE, PAGES_GIT_ENV, PAGES_PUSH, PAGES_PUSHERS, RELEASES_FEED_STEPS, GPUI_SIGN_STEPS, GPUI_SIGN_JOBS, GPUI_SIGN_NEEDS, GPUI_SIGN_ENVIRONMENTS, GPUI_SIGN_FIRST_ATTEMPT_JOBS, GPUI_SIGN_RERUN_JOBS, GPUI_SIGN_PUBLISH_IF, GPUI_SIGN_PUBLISH_RECHECK, GPUI_SIGN_PUBLISH_RECHECK_ENV, GPUI_SIGN_GATE_OUTPUTS, GPUI_SIGN_PUBLISH_JOB_KEYS, GPUI_SIGN_PUBLISH_STEP_KEYS, GPUI_SIGN_RUNS_ON, SAME_TREE_IF, DESKTOP_NODE_TESTS, GPUI_LINUX_IF, GPUI_SHARDS, GPUI_WITH_BOT, gpuiRootIf, checkDesktopGpuiReleaseWorkflow, GPUI_RELEASE_STEPS, aptPackages, GPUI_APT_SCRIPT_LINES, GPUI_APT_STEP_RUN, GPUI_RENDER_FONTS, GPUI_RENDER_FONT_LEFT_OUT, GPUI_MAC_PACKAGE_RUNS, GPUI_WIN_MSIX_STEPS, HDIUTIL_HELPER_LINES, checkDesktopGpuiWorkflow, checkSccache, SCCACHE_ACTION, SCCACHE_START, GPUI_PINNED_STEPS, checkRerunStarvedWorkflow, assertGoShards,checkGoModuleDownloads, checkReleaseWorkflow, checkServerWorkflow, REQUIRED_JOBS, goShardCommand, goShardMatrix, jobSteps, NON_RACE_STEP, raceGatedTests, RELEASE_ASSETS, OK_NEEDS_RULE, OK_NEEDS_STEP, GPUI_SHARE_FPS_END, GPUI_SHARE_FPS_LINES, GPUI_SHARE_FPS_60, GPUI_SHARE_FPS_30, GPUI_SHARE_FPS_COMMENT, GPUI_NIGHTLY_REPORT_IF, GPUI_NIGHTLY_REPORT_STEP } from './check-ci-workflow.mjs';
+import { SIGN_BUILD_JOBS, SIGN_CANCEL_STEP, SIGN_STARVED_MARKER, SIGN_WATCHDOG_JOB } from './ci-rerun-starved.mjs';
+import { conclusionOf, PASSING_RESULTS, resultsOfNeeds } from './ci-nightly-issue.mjs';
+import { POSTGRES_ENV, SETS as GO_SHARD_SETS } from './go-shard.mjs';
 
 // A plain step of GOOD's server-scripts job, the anchor tests insert steps before.
 const NPM_TEST = '      - run: npm run test:bot-ops-check\n';
@@ -26,15 +28,15 @@ const fileOfJob = () => 'server.yml';
 
 const REAL_RELEASE = readFileSync(join(REPO_ROOT, '.github', 'workflows', 'server-release.yml'), 'utf8');
 
-function addE2ePackage(root) {
-  mkdirSync(join(root, 'e2e'), { recursive: true });
-  writeFileSync(join(root, 'e2e/package.json'), readFileSync(join(REPO_ROOT, 'e2e/package.json')));
-}
-
-test('CI refuses installing an unsupported browser engine', () => {
-  const changed = GOOD.replace(NPM_TEST, `      - run: npx playwright install --with-deps chromium firefox\n${NPM_TEST}`);
-  assert.notEqual(changed, GOOD);
-  assert.ok(checkWorkflow(fixture(changed)).some(problem => problem.includes('unsupported browser engine')));
+test('CI refuses installing a browser: no test launches one', () => {
+  for (const run of ['npx playwright install --with-deps chromium', 'npx playwright@1.66.1 install firefox', 'node node_modules/playwright/cli.js install chromium']) {
+    const changed = GOOD.replace(NPM_TEST, `      - run: ${run}\n${NPM_TEST}`);
+    assert.notEqual(changed, GOOD);
+    assert.ok(checkWorkflow(fixture(changed)).some(problem => problem.includes('a browser install')), run);
+    // The desktop workflow, where the step was until 2026-12-25: folded over two lines, as it was written there.
+    const desktop = gpuiProblems((text) => text.replace('      - name: A null sound card', `      - name: A browser\n        run: >-\n          node scripts/retry-on.mjs --attempts 4\n          -- ${run}\n      - name: A null sound card`));
+    assert.ok(desktop.some(problem => problem.includes('a browser install')), `desktop-gpui.yml: ${run}`);
+  }
 });
 
 test('CI rejects removing the whole-run watcher or its completion barrier', () => {
@@ -176,7 +178,7 @@ permissions:
   contents: read
 concurrency:
   group: \${{ github.workflow }}-\${{ github.event_name }}-\${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: \${{ github.event_name != 'push' }}
 env:
   CARGO_TERM_COLOR: always
 jobs:
@@ -191,6 +193,7 @@ jobs:
       - run: npm run test:install
       - run: bash deploy/install_bot_test.sh
       - run: npm run check:desktop-auth
+      - run: npm run test:desktop-auth
       - run: npm test -w @dilla/protocol-vectors
       - name: vectors are up to date
         run: |
@@ -273,6 +276,7 @@ ${goShardMatrix('go')}    steps:
       - run: go test -tags dilla_testhost ./cmd/dilla-testhost/...
       - run: ${NON_RACE_STEP}
       - run: CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' ./cmd/dillad
+      - run: DILLA_TEST_DILLAD="$PWD/dillad" bash deploy/install_test.sh
 
   go-native:
     runs-on: ubuntu-latest
@@ -362,6 +366,7 @@ ${goShardMatrix('go-postgres')}    services:
         env:
           POSTGRES_INITDB_ARGS: --locale-provider=builtin --builtin-locale=C.UTF-8
     steps:
+      - run: ${BOT_HELPER_BUILD}
       - run: ${goShardCommand('go-postgres')}
         env:
           DILLA_TEST_PG: postgres://dilla:dilla@127.0.0.1:5432/dilla?sslmode=disable
@@ -382,31 +387,6 @@ ${goShardMatrix('go-postgres')}    services:
           if-no-files-found: error
 
 `;
-
-// server.yml builds nothing for wasm32-unknown-unknown, but a wasm job added tomorrow must still carry the canonical
-// clang 23 job env and, right after checkout, the canonical pinned install steps (ruling of 2026-10-13; hardened after
-// the d3429ce lead). The rules are tested on this one fixture-only job, which WASM_GOOD adds to GOOD.
-const WASM_JOBS = ['wasm-extra'];
-const WASM_JOB_FIXTURE = `  wasm-extra:
-    runs-on: ubuntu-24.04
-    steps:
-      - run: wasm-pack build core/dilla-core-wasm --target web --profile wasm-release --mode no-install --out-dir ../../packages/media/wasm
-`;
-
-function withWasmClang(text) {
-  const out = [];
-  let job = null;
-  for (const line of text.split('\n')) {
-    const key = /^ {2}([A-Za-z0-9_-]+):\s*$/.exec(line);
-    if (key) job = key[1];
-    if (WASM_JOBS.includes(job) && line === '    steps:') {
-      out.push(WASM_CLANG_ENV_BLOCK, line, '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7', WASM_CLANG_BLOCK);
-      continue;
-    }
-    out.push(line);
-  }
-  return out.join('\n');
-}
 
 // The shape each CI workflow gives the change filter: a `changes` job, server's `docs` job that always runs, and every
 // other job gated on `changes` as JOB_GATES[workflow] says (its own needs merged in).
@@ -450,8 +430,10 @@ const OK_JOB = (workflow, jobs) => `  ${WORKFLOWS[workflow].ok}:
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
-        run: exit 1
+      - name: ${OK_NEEDS_STEP.name}
+        env:
+          NEEDS: \${{ toJSON(needs) }}
+        run: ${OK_NEEDS_STEP.run}
       - if: needs.ci-watchdog.result == 'skipped' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         run: exit 1
       - run: echo ok
@@ -498,9 +480,6 @@ function withChanges(text) {
 }
 
 const GOOD = withChanges(GOOD_BASE);
-// GOOD with the fixture-only wasm job (WASM_JOB_FIXTURE) before deny: it reports only that the job is no server job.
-const WASM_GOOD = GOOD.replace('  deny:\n', () => `${withWasmClang(WASM_JOB_FIXTURE)}  deny:\n`);
-
 // The race-gated Go tests of the repository (ruling I8), as GOOD's non-race step names them.
 const GATED = [
   ['cmd/dilla-loadrig', 'TestALoopbackCellDecryptsEverything'],
@@ -515,11 +494,16 @@ function gatedTest(name) {
   return `package x\n\nimport "testing"\n\nfunc ${name}(t *testing.T) {\n\tif raceEnabled {\n\t\tt.Skip("upstream livekit-server data race in updateRidsFromSDP; runs in the non-race step")\n\t}\n}\n`;
 }
 
-// A repository root holding server.yml (body) and, as Go test files, the race-gated tests in `gated`.
+// internal/api's tests with a Postgres leg, as go-postgres finds them: a helper that reads DILLA_TEST_PG and a test that
+// calls it. Every fixture root has both, as the real package does.
+const ENGINES_GO = 'package api_test\n\nfunc engines(t *testing.T) []string {\n\tif os.Getenv("DILLA_TEST_PG") == "" {\n\t\treturn []string{"sqlite"}\n\t}\n\treturn []string{"sqlite", "postgres"}\n}\n';
+const ON_BOTH_GO = 'package api_test\n\nfunc TestOnBothEngines(t *testing.T) {\n\tfor range engines(t) {\n\t}\n}\n';
+
+// A repository root holding server.yml (body) and, as Go test files, the race-gated tests in `gated` and internal/api's
+// two-engine helper and test.
 function fixture(body, gated = GATED) {
   const dir = mkdtempSync(join(TEST_ROOT, 'dilla-ci-'));
   mkdirSync(join(dir, '.github', 'workflows'), { recursive: true });
-  addE2ePackage(dir);
   writeFileSync(join(dir, '.github', 'workflows', 'server.yml'), body);
   // The CLI also checks server-release.yml.
   writeFileSync(join(dir, '.github', 'workflows', 'server-release.yml'), REAL_RELEASE);
@@ -533,6 +517,9 @@ function fixture(body, gated = GATED) {
     mkdirSync(join(dir, pkg), { recursive: true });
     writeFileSync(join(dir, pkg, `${name}_test.go`), gatedTest(name));
   }
+  mkdirSync(join(dir, 'internal', 'api'), { recursive: true });
+  writeFileSync(join(dir, 'internal', 'api', 'engines_test.go'), ENGINES_GO);
+  writeFileSync(join(dir, 'internal', 'api', 'on_both_test.go'), ON_BOTH_GO);
   return dir;
 }
 
@@ -581,13 +568,45 @@ test('a job that lost a required step is reported', () => {
 });
 
 test('a missing concurrency block is reported', () => {
-  const problems = checkWorkflow(fixture(GOOD.replace(/concurrency:[\s\S]*?cancel-in-progress: true\n/, '')));
+  const problems = checkWorkflow(fixture(GOOD.replace(/concurrency:[\s\S]*?cancel-in-progress: .*\n/, '')));
   assert.ok(problems.some((p) => p.includes('concurrency')), problems.join('\n'));
 });
 
 test('commit-specific concurrency groups cannot leave obsolete pull-request runs alive', () => {
   const problems = checkWorkflow(fixture(GOOD.replace('group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}', 'group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ github.sha }}')));
   assert.ok(problems.some((p) => p.includes('concurrency group')), problems.join('\n'));
+});
+
+// A release gate counts main's push runs (server: the whole run; desktop: its Bot jobs), so the next merge must not cancel
+// one that has started. In one group with no cancelling, GitHub runs one at a time and keeps one more waiting.
+test('a_push_to_main_never_cancels_the_main_run_a_release_gate_may_be_counting', () => {
+  for (const [file, check] of [['server.yml', checkServerWorkflow], ['desktop-gpui.yml', checkDesktopGpuiWorkflow]]) {
+    const real = readFileSync(join(REPO_ROOT, '.github', 'workflows', file), 'utf8');
+    assert.equal(yaml.load(real).concurrency['cancel-in-progress'], "${{ github.event_name != 'push' }}", file);
+    for (const [what, to] of [
+      ['every new run cancels', 'cancel-in-progress: true'], ['no run cancels, a superseded pull-request run included', 'cancel-in-progress: false'],
+      ['the wrong way round', "cancel-in-progress: ${{ github.event_name == 'push' }}"], ['no setting', '# no cancel'],
+    ]) {
+      const root = workflowsRoot({ [file]: (text) => mustChange(text, "cancel-in-progress: ${{ github.event_name != 'push' }}", to) });
+      assertReported(check(root), 'a push to main waits for the one before it', `${file}: ${what}`);
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
+// The workflow-level rule is worth nothing if one job cancels by itself, or if a second key changes how runs wait.
+test('no_job_of_the_two_ci_workflows_has_a_concurrency_group_of_its_own', () => {
+  const block = "    concurrency: { group: 'x-${{ github.ref }}', cancel-in-progress: true }\n";
+  for (const [file, check, jobs] of [
+    ['server.yml', checkServerWorkflow, ['rust-native', 'go', 'server-ok']], ['desktop-gpui.yml', checkDesktopGpuiWorkflow, ['gpui-linux', 'gpui', 'desktop-gpui-ok']],
+  ]) {
+    for (const job of jobs) {
+      const root = workflowsRoot({ [file]: (text) => mustChange(text, `\n  ${job}:\n`, `\n  ${job}:\n${block}`) });
+      assertReported(check(root), `job "${job}" has a concurrency block`, file);
+    }
+    const queued = workflowsRoot({ [file]: (text) => mustChange(text, '\nconcurrency:\n', '\nconcurrency:\n  queue: max\n') });
+    assertReported(check(queued), 'the workflow-level concurrency block may hold only group and cancel-in-progress', file);
+  }
 });
 
 test('a concurrency group without the event name lets a scheduled run and a push to main cancel each other', () => {
@@ -777,9 +796,11 @@ test('a sharded job that runs another set, a fixed shard or a second go test is 
 
 // web3.9: the AFK / channel-parent tests on Postgres.
 // Desktop merge security review M2: the go:embed'ed desktop auth script must match its generator's output.
-test('a server-scripts job that stopped checking the embedded desktop auth script is reported', () => {
-  const problems = checkWorkflow(fixture(GOOD.replace('      - run: npm run check:desktop-auth\n', '')));
-  assert.ok(problems.some((p) => p.includes('"server-scripts"') && p.includes('npm run check:desktop-auth')), problems.join('\n'));
+test('a server-scripts job that stopped checking the embedded desktop auth script, or running its tests, is reported', () => {
+  for (const command of ['npm run check:desktop-auth', 'npm run test:desktop-auth']) {
+    const problems = checkWorkflow(fixture(GOOD.replace(`      - run: ${command}\n`, '')));
+    assert.ok(problems.some((p) => p.includes('"server-scripts"') && p.includes(command)), `${command}\n${problems.join('\n')}`);
+  }
 });
 
 // The steps moved off the removed desktop-ci.yml's node job, each required where it now runs.
@@ -801,29 +822,127 @@ test('a server-scripts job that lost the protocol-vectors tests or the profile-t
   }
 });
 
-test('a go-postgres set that stopped running the api AFK tests is reported', () => {
+test('a go-postgres set that stopped running the api tests, or names them by a pattern again, is reported', () => {
   const packages = GO_SHARD_SETS['go-postgres'].packages;
-  const problems = setProblems('go-postgres', { shards: 2, packages: packages.filter((p) => p.pattern !== './internal/api/...') });
-  assert.ok(problems.some((p) => p.includes('the go-postgres set must be exactly') && p.includes('./internal/api/...')), problems.join('\n'));
-  assert.ok(packages.some((p) => p.pattern === './internal/api/...' && p.run === POSTGRES_API_RUN));
+  assert.equal(POSTGRES_ENV, 'DILLA_TEST_PG');
+  // The api tests are the ones that read the variable: found in the source, not named by a list.
+  assert.deepEqual(packages.find((p) => p.pattern === './internal/api/...'), { pattern: './internal/api/...', reads: POSTGRES_ENV });
+  const shards = GO_SHARD_SETS['go-postgres'].shards;
+  const gone = setProblems('go-postgres', { shards, packages: packages.filter((p) => p.pattern !== './internal/api/...') });
+  assert.ok(gone.some((p) => p.includes('the go-postgres set must be exactly') && p.includes('./internal/api/...')), gone.join('\n'));
+  for (const entry of [{ pattern: './internal/api/...', run: 'AFK|Marker' }, { pattern: './internal/api/...' }, { pattern: './internal/api/...', reads: 'DILLA_TEST_OTHER' }]) {
+    const problems = setProblems('go-postgres', { shards, packages: packages.map((p) => (p.pattern === './internal/api/...' ? entry : p)) });
+    assert.ok(problems.some((p) => p.includes('the go-postgres set must be exactly') && p.includes('"reads":"DILLA_TEST_PG"')), `${JSON.stringify(entry)}\n${problems.join('\n')}`);
+  }
 });
 
-function withAPITests(body) {
+test('a go-postgres set that dropped internal/ds or internal/dillad, or would run one whole, is reported', () => {
+  const { shards, packages } = GO_SHARD_SETS['go-postgres'];
+  for (const pattern of ['./internal/ds/...', './internal/dillad/...']) {
+    assert.deepEqual(packages.find((p) => p.pattern === pattern), { pattern, reads: POSTGRES_ENV });
+    for (const edited of [packages.filter((p) => p.pattern !== pattern), packages.map((p) => (p.pattern === pattern ? { pattern } : p))]) {
+      const problems = setProblems('go-postgres', { shards, packages: edited });
+      assert.ok(problems.some((p) => p.includes('the go-postgres set must be exactly') && p.includes(`{"pattern":"${pattern}","reads":"DILLA_TEST_PG"}`)), problems.join('\n'));
+    }
+  }
+});
+
+test('the Postgres legs of internal/ds and internal/dillad are held to the same reading as those of internal/api', () => {
+  for (const pkg of ['ds', 'dillad']) {
+    const root = (body) => {
+      const dir = fixture(GOOD);
+      mkdirSync(join(dir, 'internal', pkg), { recursive: true });
+      writeFileSync(join(dir, 'internal', pkg, 'x_test.go'), `package ${pkg}_test\n\n${body}`);
+      return checkWorkflow(dir);
+    };
+    assert.deepEqual(root('func TestOnPostgres(t *testing.T) {\n\t_ = os.Getenv("DILLA_TEST_PG")\n}\n'), []);
+    assertReported(root('const pgEnv = "DILLA_TEST_PG"\n\nfunc TestHeld(t *testing.T) {\n\t_ = os.Getenv(pgEnv)\n}\n'), `internal/${pkg}/x_test.go: DILLA_TEST_PG is named outside a function`);
+    assertReported(root('func TestPlain(t *testing.T) {}\n'), `no test of internal/${pkg} reads DILLA_TEST_PG`);
+  }
+});
+
+/** The fixture root with these files written into internal/api beside its own; a null body removes one of those. */
+function withAPITests(files) {
   const dir = fixture(GOOD);
-  mkdirSync(join(dir, 'internal', 'api'), { recursive: true });
-  writeFileSync(join(dir, 'internal', 'api', 'afk_x_test.go'), body);
+  for (const [name, body] of Object.entries(files)) {
+    if (body === null) rmSync(join(dir, 'internal', 'api', name));
+    else writeFileSync(join(dir, 'internal', 'api', name), body);
+  }
   return dir;
 }
 
-test('an AFK test the go-postgres -run regex misses is reported', () => {
-  const problems = checkWorkflow(withAPITests('package api\n\nfunc TestAFKFine(t *testing.T) {}\nfunc TestSomethingUnmatched(t *testing.T) {}\n'));
-  assert.ok(problems.some((p) => p.includes('TestSomethingUnmatched') && p.includes('afk_x_test.go')), problems.join('\n'));
-  assert.ok(!problems.some((p) => p.includes('TestAFKFine')), problems.join('\n'));
+test('api tests that read DILLA_TEST_PG through a helper of the package pass', () => {
+  assert.deepEqual(checkWorkflow(fixture(GOOD)), []);
+  assert.deepEqual(checkWorkflow(withAPITests({ 'plain_test.go': 'package api_test\n\nfunc TestPlain(t *testing.T) {}\n' })), []);
+  // A comment or a message that names the variable is no reading of it, and no fault either.
+  assert.deepEqual(checkWorkflow(withAPITests({ 'x_test.go': `package api_test\n\n// DILLA_TEST_PG adds Postgres.\nfunc TestLog(t *testing.T) {\n\tt.Log("DILLA_TEST_PG is unset")\n}\n` })), []);
 });
 
-test('AFK tests the go-postgres -run regex matches pass', () => {
-  const dir = withAPITests('package api\n\nfunc TestAFKFine(t *testing.T) {}\nfunc TestTheBuiltInCarriesTheMarker(t *testing.T) {}\n');
-  assert.deepEqual(checkWorkflow(dir), []);
+// The CI-gaps review, Minor 8: each of these compiled, ran its Postgres leg nowhere, and passed the checker.
+test('a reader of DILLA_TEST_PG named outside a function, or run by init or TestMain, is reported', () => {
+  const USES = 'func TestHeld(t *testing.T) {\n\tfor range held(t) {\n\t}\n}\n';
+  for (const [what, body] of [
+    ['a package variable that holds it', `var held = engines\n\n${USES}`],
+    ['one in a var block', `var (\n\tother = 1\n\theld  = engines\n)\n\n${USES}`],
+    ['a table of engines', 'var tables = []func(*testing.T) []string{engines}\n\nfunc TestTable(t *testing.T) {\n\t_ = tables[0](t)\n}\n'],
+    ['a function literal that calls it', `var held = func(t *testing.T) []string { return engines(t) }\n\n${USES}`],
+  ]) assertReported(checkWorkflow(withAPITests({ 'held_test.go': `package api_test\n\n${body}` })), 'internal/api/held_test.go: engines, which reads DILLA_TEST_PG, is named outside a function', what);
+  for (const [name, params] of [['init', ''], ['TestMain', 'm *testing.M']]) {
+    assertReported(checkWorkflow(withAPITests({ 'held_test.go': `package api_test\n\nvar dsn string\n\nfunc ${name}(${params}) {\n\tdsn = os.Getenv("DILLA_TEST_PG")\n}\n\nfunc TestHeld(t *testing.T) {\n\t_ = dsn\n}\n` })), `internal/api: ${name} reads DILLA_TEST_PG`);
+  }
+  // A comment, a message or another name that holds the reader's is no use of it.
+  assert.deepEqual(checkWorkflow(withAPITests({ 'fine_test.go': 'package api_test\n\n// engines is in engines_test.go.\nvar enginesTotal = "engines"\n\nfunc TestFine(t *testing.T) {}\n' })), []);
+});
+
+test('the go-postgres test step carries the variable in its env, and the Bot helper is built before it', () => {
+  const steps = (change) => goPostgres((body) => mustChange(body, ...change));
+  const goPostgres = (edit) => checkWorkflow(fixture(editJob('go-postgres', edit)));
+  assert.deepEqual(checkWorkflow(fixture(GOOD)), []);
+  const ENV = `        env:\n          DILLA_TEST_PG: ${GO_POSTGRES_DSN}\n`;
+  const RUN = `      - run: ${goShardCommand('go-postgres')}\n`, BUILD = `      - run: ${BOT_HELPER_BUILD}\n`;
+  const NO_ENV = 'test step must set env DILLA_TEST_PG', NO_BUILD = `must run \`${BOT_HELPER_BUILD}\` in an unconditional step before its tests`;
+  // Minor 2: a comment that names the variable is not the variable.
+  assertReported(steps([ENV, '        # DILLA_TEST_PG names the server\n']), NO_ENV);
+  assertReported(steps(['DILLA_TEST_PG: postgres', 'DILLA_TEST_PGS: postgres']), NO_ENV);
+  assertReported(steps([GO_POSTGRES_DSN, "''"]), NO_ENV);
+  assertReported(steps([`${RUN}${ENV}`, `${RUN}      - run: echo\n${ENV}`]), NO_ENV);
+  // Minor 1: the helper is built cold inside a test otherwise, under its five minutes.
+  assertReported(steps([BUILD, '']), NO_BUILD);
+  assertReported(steps([BUILD, `      # run: ${BOT_HELPER_BUILD}\n`]), NO_BUILD);
+  assertReported(steps([BUILD, `${BUILD}        if: matrix.shard == 1\n`]), NO_BUILD);
+  assertReported(steps([`${BUILD}${RUN}${ENV}`, `${RUN}${ENV}${BUILD}`]), NO_BUILD);
+  // The build is the test's own command, so the test finds it done.
+  const [, args] = /exec\.CommandContext\(buildCtx, ([^)]*)\)/.exec(readFileSync(join(REPO_ROOT, 'internal/api/bot_helper_test.go'), 'utf8'));
+  assert.equal(JSON.parse(`[${args}]`).join(' '), BOT_HELPER_BUILD);
+});
+
+// Minor 4: the list reachableOutputs falls back to without git held no Bot path, so check:ci failed in a tree from `git archive`.
+test('the checker passes where git is not available', () => {
+  const result = spawnSync(process.execPath, [SCRIPT_PATH], { cwd: REPO_ROOT, encoding: 'utf8', env: { PATH: mkdtempSync(join(TEST_ROOT, 'no-git-')) } });
+  assert.equal(result.status, 0, `stdout: ${result.stdout}\nstderr: ${result.stderr}`);
+});
+
+test('a package where no api test reads DILLA_TEST_PG any more is reported', () => {
+  // The helper moved out of the package's test files: go-postgres would find no test, and every leg would run nowhere.
+  const moved = { 'engines_test.go': null, 'on_both_test.go': 'package api_test\n\nfunc TestOnBothEngines(t *testing.T) {\n\tfor range storetest.Engines(t) {\n\t}\n}\n' };
+  const problems = checkWorkflow(withAPITests(moved));
+  assert.ok(problems.some((p) => p.includes('no test of internal/api reads DILLA_TEST_PG') && p.includes('every Postgres leg there would run nowhere')), problems.join('\n'));
+  // A comment or a message that names it does not count as a reading.
+  const onlyWords = checkWorkflow(withAPITests({ ...moved, 'x_test.go': 'package api_test\n\n// DILLA_TEST_PG\nfunc TestLog(t *testing.T) {\n\tt.Log("DILLA_TEST_PG is unset")\n}\n' }));
+  assert.ok(onlyWords.some((p) => p.includes('no test of internal/api reads DILLA_TEST_PG')), onlyWords.join('\n'));
+});
+
+test('DILLA_TEST_PG held in a constant or a package variable is reported', () => {
+  // A test that reads it through the constant is not found, while the tests that read the string still are: the leg
+  // would drop out without a word.
+  for (const held of ['const pgEnv = "DILLA_TEST_PG"\n', 'var pgEnv = "DILLA_TEST_PG"\n', 'const (\n\tpgEnv = "DILLA_TEST_PG"\n)\n']) {
+    const problems = checkWorkflow(withAPITests({ 'held_test.go': `package api_test\n\n${held}\nfunc TestHeld(t *testing.T) {\n\t_ = os.Getenv(pgEnv)\n}\n` }));
+    assert.ok(problems.some((p) => p.includes('internal/api/held_test.go: DILLA_TEST_PG is named outside a function')), `${held}\n${problems.join('\n')}`);
+    assert.ok(!problems.some((p) => p.includes('engines_test.go') || p.includes('on_both_test.go')), problems.join('\n'));
+  }
+  // After a function written on one line too.
+  const after = checkWorkflow(withAPITests({ 'engines_test.go': `${ENGINES_GO}\nfunc one() int { return 1 }\n\nvar pgEnv = "DILLA_TEST_PG"\n` }));
+  assert.ok(after.some((p) => p.includes('internal/api/engines_test.go: DILLA_TEST_PG is named outside a function')), after.join('\n'));
 });
 
 test('a workflow without the go-ds job is reported', () => {
@@ -895,6 +1014,7 @@ for (const [job, needle] of [
   ['go-harness', 'name: dilla-testkit'],
   ['go-lint', 'roots=$(node scripts/go-shard.mjs roots) && test -n "$roots" && golangci-lint run $roots'],
   ['go-checks', 'roots=$(node scripts/go-shard.mjs roots) && test -n "$roots" && go vet $roots'],
+  ['go-checks', 'DILLA_TEST_DILLAD="$PWD/dillad" bash deploy/install_test.sh'],
   ['go-vuln', 'roots=$(node scripts/go-shard.mjs roots) && test -n "$roots" && go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 $roots'],
   ['go-vuln', '-scan package -tags dillapins ./internal/deps'],
   ['go-sqlc', 'sqlc diff'],
@@ -966,9 +1086,24 @@ function runCli(root, cwd) {
   return spawnSync(process.execPath, [SCRIPT_PATH, root], { cwd, encoding: 'utf8' });
 }
 
+const AUDIO_TESTS = 'clients/desktop/dilla-media/tests/audio.rs';
+const APP_SUITES = 'clients/desktop/dilla-desktop/tests';
+/** Writes dilla-desktop's test targets into a fixture root, empty: <name>.rs and <name>/main.rs, beside a helper directory that is none. */
+function writeAppSuites(root) {
+  mkdirSync(join(root, APP_SUITES, 'support'), { recursive: true });
+  writeFileSync(join(root, APP_SUITES, 'support', 'mod.rs'), '');
+  for (const e of readdirSync(join(REPO_ROOT, APP_SUITES), { withFileTypes: true })) {
+    if (e.isFile() && e.name.endsWith('.rs')) writeFileSync(join(root, APP_SUITES, e.name), '');
+    if (e.isDirectory() && existsSync(join(REPO_ROOT, APP_SUITES, e.name, 'main.rs'))) { mkdirSync(join(root, APP_SUITES, e.name)); writeFileSync(join(root, APP_SUITES, e.name, 'main.rs'), ''); }
+  }
+}
+
 test('the CLI honours a root argument passed from a different cwd', () => {
   // The real workflows: the CLI also checks server-release.yml, whose actions must be theirs at the same versions.
   const root = fixture(REAL_CI);
+  writeAppSuites(root);
+  mkdirSync(join(root, dirname(AUDIO_TESTS)), { recursive: true });
+  writeFileSync(join(root, AUDIO_TESTS), readFileSync(join(REPO_ROOT, AUDIO_TESTS)));
   const cwd = mkdtempSync(join(TEST_ROOT, 'dilla-ci-cwd-'));
   const result = runCli(root, cwd);
   assert.equal(result.status, 0, `stdout: ${result.stdout}\nstderr: ${result.stderr}`);
@@ -1074,30 +1209,6 @@ test('race gates under node_modules and dot-directories are not the module\'s', 
   assert.deepEqual(checkWorkflow(root), []);
 });
 
-test('a wasm-pack build with --release instead of the size profile is reported with its line', () => {
-  const body = WASM_GOOD.replace(
-    'wasm-pack build core/dilla-core-wasm --target web --profile wasm-release --mode no-install --out-dir ../../packages/media/wasm',
-    'wasm-pack build core/dilla-core-wasm --target web --release --mode no-install --out-dir ../../packages/media/wasm',
-  );
-  assert.notEqual(body, WASM_GOOD, 'fixture sanity');
-  const lineNo = body.split('\n').findIndex((l) => l.includes('--release --mode no-install --out-dir ../../packages/media/wasm')) + 1;
-  const problems = checkWorkflow(fixture(body));
-  assert.ok(
-    problems.includes(`server.yml:${lineNo}: wasm-pack build must use --profile wasm-release, not --release (C16)`),
-    problems.join('\n'),
-  );
-});
-
-test('a wasm-pack build with no profile at all is reported', () => {
-  const body = WASM_GOOD.replace(
-    'wasm-pack build core/dilla-core-wasm --target web --profile wasm-release --mode no-install --out-dir ../../packages/media/wasm',
-    'wasm-pack build core/dilla-core-wasm --target web --mode no-install --out-dir ../../packages/media/wasm',
-  );
-  assert.notEqual(body, WASM_GOOD, 'fixture sanity');
-  const problems = checkWorkflow(fixture(body));
-  assert.ok(problems.some((p) => p.endsWith('wasm-pack build must use --profile wasm-release, not --release (C16)')), problems.join('\n'));
-});
-
 /** One job of GOOD (or of `base`), from its key line to the line before the next job key. */
 function jobBody(job, base = GOOD) {
   const lines = base.split('\n');
@@ -1136,160 +1247,13 @@ test('the server workflow runs the scripts release.yml ships, gated on any serve
   }
 });
 
-// Ruling of 2026-10-13 (web-2c D5 in CI), hardened after the d3429ce scanner lead: every wasm32-unknown-unknown
-// build compiles SQLite with one exact clang 23 build, and the checker compares whole blocks, not substrings.
-/** GOOD (WASM_GOOD for the fixture-only wasm job) with one job's body passed through `edit`. */
+/** GOOD with one job's body passed through `edit`. */
 function editJob(job, edit) {
-  const base = WASM_JOBS.includes(job) ? WASM_GOOD : GOOD;
-  const body = jobBody(job, base);
+  const body = jobBody(job, GOOD);
   const edited = edit(body);
   assert.notEqual(edited, body, `fixture sanity: the edit of ${job} changed nothing`);
-  return base.replace(body, edited);
+  return GOOD.replace(body, edited);
 }
-
-const STEP_RULE = (job) =>
-  `${fileOfJob(job)}: job "${job}" builds for wasm32-unknown-unknown; its second to fourth steps, right after actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7, must be exactly the pinned clang 23 steps (WASM_CLANG_STEPS)`;
-const ENV_RULE = (job) =>
-  `${fileOfJob(job)}: job "${job}" builds for wasm32-unknown-unknown; its job-level env must be exactly:\n${WASM_CLANG_ENV_BLOCK}`;
-
-const LLVM_PACKAGES = ['clang-23', 'llvm-23', 'libllvm23', 'libclang-cpp23', 'libclang1-23', 'libclang-common-23-dev', 'llvm-23-linker-tools', 'llvm-23-runtime'];
-
-/** The install script the canonical steps run: the pin, the fingerprint check and the read-back live there now. */
-const CLANG_SCRIPT = readFileSync(new URL('./ci-llvm.sh', import.meta.url), 'utf8');
-
-test('the canonical steps restore the cached build, run the install script and save a build the cache lacked', () => {
-  assert.equal(WASM_CLANG_STEPS.length, 3);
-  assert.equal(WASM_CLANG_STEPS[1], '      - id: clang23\n        name: clang 23 for the wasm C build\n        run: bash scripts/ci-llvm.sh install');
-  assert.match(WASM_CLANG_STEPS[0], /^      - id: clang23-cache\n        uses: actions\/cache\/restore@[0-9a-f]{40} # v[\d.]+\n/);
-  assert.ok(WASM_CLANG_STEPS[0].includes('          path: ~/.cache/llvm-23-debs\n'));
-  assert.ok(WASM_CLANG_STEPS[0].includes('          restore-keys: llvm-23-debs-${{ runner.arch }}-ubuntu-24.04-'));
-  assert.match(WASM_CLANG_STEPS[2], /^      - if: steps\.clang23\.outputs\.changed == 'true'\n        uses: actions\/cache\/save@[0-9a-f]{40} # v[\d.]+\n/);
-  assert.ok(WASM_CLANG_STEPS[2].includes('          key: llvm-23-debs-${{ runner.arch }}-ubuntu-24.04-${{ steps.clang23.outputs.build }}'));
-  assert.equal(WASM_CLANG_BLOCK, WASM_CLANG_STEPS.join('\n'));
-});
-
-test('the install script pins every llvm-toolchain-23 package at one version and reads each back', () => {
-  assert.ok(CLANG_SCRIPT.includes('v=$(apt-cache policy clang-23 | awk \'/Candidate:/ { print $2 }\')'));
-  assert.match(WASM_LLVM_VERSION, /^23\.\d+$/);
-  assert.ok(CLANG_SCRIPT.includes(`case "$v" in 1:${WASM_LLVM_VERSION}.*~++*) ;; *) echo "expected clang ${WASM_LLVM_VERSION}.x candidate, got $v" >&2; exit 1 ;; esac`), 'the signed apt source candidate must stay on LLVM 23.1');
-  const install = CLANG_SCRIPT.split('\n').find((l) => l.includes('apt-get install') && l.includes('clang-23='));
-  for (const p of LLVM_PACKAGES) {
-    assert.ok(install.includes(` "${p}=$v"`), `${p} is not installed at the pinned version`);
-  }
-  assert.ok(!/\s(clang-23|llvm-23)(\s|$)/.test(install), 'an unpinned package name in the install line');
-  assert.ok(CLANG_SCRIPT.includes(`for p in ${LLVM_PACKAGES.join(' ')}; do test "$(dpkg-query -W -f='\${Version}' "$p")" = "$v"; done`));
-  assert.ok(CLANG_SCRIPT.includes(`case "$v" in 1:${WASM_LLVM_VERSION}.*~++*) ;; *) echo "expected an installed clang ${WASM_LLVM_VERSION}.x build, got $v" >&2; exit 1 ;; esac`), 'the cached build is read back against the same pin');
-  assert.ok(CLANG_SCRIPT.includes(`"$bin/clang-23" --version | grep -F "clang version ${WASM_LLVM_VERSION}."`));
-  assert.ok(CLANG_SCRIPT.includes('bin="${LLVM_BIN:-/usr/bin}"'), 'the compiler is read back by its absolute path');
-  assert.ok(CLANG_SCRIPT.includes('apt-cache policy clang-23 llvm-23'));
-  assert.ok(CLANG_SCRIPT.includes('packages=(' + LLVM_PACKAGES.join(' ') + ')'), 'the cached build is the same eight packages');
-});
-
-test('the install script checks the fingerprint on the keyring apt is pointed at', () => {
-  const lines = CLANG_SCRIPT.split('\n').map((l) => l.trim());
-  assert.ok(lines.includes(`fingerprint=${WASM_LLVM_KEY_FPR}`));
-  assert.ok(lines.includes('keyring="${LLVM_KEYRING:-/usr/share/keyrings/apt-llvm.gpg}"'));
-  const dearmor = lines.indexOf('gpg --dearmor -o "$temp/apt-llvm.gpg" "$temp/llvm-snapshot.asc"');
-  const check = lines.indexOf('test "$primaries" = "$fingerprint"');
-  const install = lines.indexOf('sudo install -m 0644 "$temp/apt-llvm.gpg" "$keyring"');
-  const same = lines.indexOf('cmp "$temp/apt-llvm.gpg" "$keyring"');
-  const source = lines.findIndex((l) => l.includes('[signed-by=$keyring]'));
-  assert.ok(dearmor !== -1 && dearmor < check && check < install && install < same && same < source, lines.join('\n'));
-  assert.ok(lines[check - 1].startsWith('primaries=$(gpg --show-keys --with-colons "$temp/apt-llvm.gpg"'));
-  assert.ok(WASM_CLANG_ENV_BLOCK.includes('CC_wasm32_unknown_unknown: /usr/bin/clang-23'));
-  assert.ok(WASM_CLANG_ENV_BLOCK.includes('AR_wasm32_unknown_unknown: /usr/bin/llvm-ar-23'));
-});
-
-for (const job of WASM_JOBS) {
-  test(`a ${job} job without the clang 23 job env is reported`, () => {
-    const problems = checkWorkflow(fixture(editJob(job, (b) => b.replace(`${WASM_CLANG_ENV_BLOCK}\n`, ''))));
-    assert.ok(problems.includes(ENV_RULE(job)), problems.join('\n'));
-  });
-  test(`a ${job} job whose CC is a bare clang-23 that PATH resolves is reported`, () => {
-    const problems = checkWorkflow(fixture(editJob(job, (b) => b.replace(': /usr/bin/clang-23', ': clang-23'))));
-    assert.ok(problems.includes(ENV_RULE(job)), problems.join('\n'));
-  });
-  test(`a ${job} job env with an extra compiler flag is reported`, () => {
-    const problems = checkWorkflow(fixture(editJob(job, (b) => b.replace(WASM_CLANG_ENV_BLOCK, `${WASM_CLANG_ENV_BLOCK}\n      CFLAGS_wasm32_unknown_unknown: -O0`))));
-    assert.ok(problems.includes(ENV_RULE(job)), problems.join('\n'));
-  });
-  test(`a ${job} job running the install script with another argument is reported`, () => {
-    const problems = checkWorkflow(fixture(editJob(job, (b) => b.replace('bash scripts/ci-llvm.sh install', 'bash scripts/ci-llvm.sh install --any'))));
-    assert.ok(problems.includes(STEP_RULE(job)), problems.join('\n'));
-  });
-  test(`a ${job} job restoring another cache is reported`, () => {
-    const problems = checkWorkflow(fixture(editJob(job, (b) => b.replace('~/.cache/llvm-23-debs', '~/.cache/llvm-24-debs'))));
-    assert.ok(problems.includes(STEP_RULE(job)), problems.join('\n'));
-  });
-  test(`a ${job} job saving the cache unconditionally is reported`, () => {
-    const problems = checkWorkflow(fixture(editJob(job, (b) => b.replace("      - if: steps.clang23.outputs.changed == 'true'\n        uses: actions/cache/save", '      - uses: actions/cache/save'))));
-    assert.ok(problems.includes(STEP_RULE(job)), problems.join('\n'));
-  });
-  test(`a ${job} job that skips the clang 23 step with an if: is reported`, () => {
-    const problems = checkWorkflow(fixture(editJob(job, (b) => b.replace('        name: clang 23 for the wasm C build\n', '        name: clang 23 for the wasm C build\n        if: false\n'))));
-    assert.ok(problems.includes(STEP_RULE(job)), problems.join('\n'));
-  });
-  test(`a ${job} job that installs clang 23 after other steps is reported`, () => {
-    const moved = editJob(job, (b) => {
-      const without = b.replace(`${WASM_CLANG_BLOCK}\n`, '');
-      return `${without.replace(/\n*$/, '')}\n${WASM_CLANG_BLOCK}\n`;
-    });
-    const problems = checkWorkflow(fixture(moved));
-    assert.ok(problems.includes(STEP_RULE(job)), problems.join('\n'));
-  });
-}
-
-// The validator differential of the d3429ce lead: the earlier rule matched substrings, so this job passed it while
-// running no install at all, with the required strings in a comment and in an echo.
-test('an evading job that only names the pinned strings in a comment and an echo is reported', () => {
-  const evading = editJob('wasm-extra', (b) =>
-    b.replace(
-      `${WASM_CLANG_BLOCK}\n`,
-      `      # ${WASM_CLANG_BLOCK.split('\n').map((l) => l.trim()).join(' ; ')}\n` +
-        `      - run: echo '${WASM_CLANG_BLOCK.split('\n').filter((l) => l.includes('ci-llvm.sh')).join('').trim()}'\n`,
-    ),
-  );
-  const problems = checkWorkflow(fixture(evading));
-  assert.ok(problems.includes(STEP_RULE('wasm-extra')), problems.join('\n'));
-});
-
-for (const [what, edit, expected] of [
-  [
-    'the hyphenated target variable on a step, which cc reads before the underscored one',
-    (b) => b.replace('      - run: wasm-pack build', '      - env:\n          CC_wasm32-unknown-unknown: /usr/bin/gcc\n        run: wasm-pack build'),
-    /names a C toolchain variable outside the canonical clang 23 job env/,
-  ],
-  [
-    'a TARGET_CC in a flow-style step env',
-    (b) => b.replace('      - run: wasm-pack build', '      - env: { TARGET_CC: gcc }\n        run: wasm-pack build'),
-    /names a C toolchain variable outside the canonical clang 23 job env/,
-  ],
-  [
-    'a quoted CC key on a step',
-    (b) => b.replace('      - run: wasm-pack build', '      - env:\n          "CC": gcc\n        run: wasm-pack build'),
-    /names a C toolchain variable outside the canonical clang 23 job env/,
-  ],
-  [
-    'a step that exports the compiler through GITHUB_ENV',
-    (b) => b.replace('      - run: wasm-pack build', '      - run: echo "CC_wasm32_unknown_unknown=/usr/bin/gcc" >> "$GITHUB_ENV"\n      - run: wasm-pack build'),
-    /writes GITHUB_ENV or GITHUB_PATH/,
-  ],
-  [
-    'a step that puts another clang first on PATH',
-    (b) => b.replace('      - run: wasm-pack build', '      - run: echo "$RUNNER_TEMP/fake" >> "$GITHUB_PATH"\n      - run: wasm-pack build'),
-    /writes GITHUB_ENV or GITHUB_PATH/,
-  ],
-]) {
-  test(`a wasm job with ${what} is reported`, () => {
-    const problems = checkWorkflow(fixture(editJob('wasm-extra', edit)));
-    assert.ok(problems.some((p) => expected.test(p)), problems.join('\n'));
-  });
-}
-
-test('a compiler variable in the workflow-level env is reported', () => {
-  const problems = checkWorkflow(fixture(GOOD.replace('env:\n  CARGO_TERM_COLOR: always\n', 'env:\n  CARGO_TERM_COLOR: always\n  CC: gcc\n')));
-  assert.ok(problems.some((p) => /names a C toolchain variable outside the canonical clang 23 job env/.test(p)), problems.join('\n'));
-});
 
 test('a YAML anchor and alias that would reuse an env block is reported', () => {
   const anchored = GOOD.replace('env:\n  CARGO_TERM_COLOR: always\n', 'env: &shared\n  CARGO_TERM_COLOR: always\n').replace(
@@ -1300,27 +1264,10 @@ test('a YAML anchor and alias that would reuse an env block is reported', () => 
   assert.ok(problems.some((p) => p.includes('YAML anchors, aliases and merge keys are not allowed')), problems.join('\n'));
 });
 
-test('a wasm job added tomorrow without the pinned clang 23 is reported', () => {
-  const extra =
-    '  wasm-extra:\n' +
-    '    runs-on: ubuntu-latest\n' +
-    '    steps:\n' +
-    '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n' +
-    '      - run: cargo build -p dilla-core --target wasm32-unknown-unknown --locked\n';
-  const problems = checkWorkflow(fixture(GOOD.replace('  deny:\n', () => `${extra}  deny:\n`)));
-  assert.ok(problems.includes(ENV_RULE('wasm-extra')), problems.join('\n'));
-  assert.ok(problems.includes(STEP_RULE('wasm-extra')), problems.join('\n'));
-});
-
-test('jobs that build no wasm need no clang 23', () => {
-  assert.deepEqual(checkWorkflow(fixture(GOOD)), []);
-});
-
 // install-release (2026-10-14): the release workflow, checked against the real CI workflows it must match.
 function releaseFixture(release) {
   const dir = mkdtempSync(join(TEST_ROOT, 'dilla-release-'));
   mkdirSync(join(dir, '.github', 'workflows'), { recursive: true });
-  addE2ePackage(dir);
   writeFileSync(join(dir, '.github', 'workflows', 'server.yml'), REAL_SERVER);
   writeFileSync(join(dir, '.github', 'workflows', 'server-release.yml'), release);
   return dir;
@@ -1356,8 +1303,8 @@ function releaseProblems(edit) {
   return checkReleaseWorkflow(releaseFixture(edited));
 }
 
-function assertReported(problems, needle) {
-  assert.ok(problems.some((p) => p.includes(needle)), `want a problem naming ${needle}:\n${problems.join('\n')}`);
+function assertReported(problems, needle, what = '') {
+  assert.ok(problems.some((p) => p.includes(needle)), `${what && `${what}: `}want a problem naming ${needle}:\n${problems.join('\n')}`);
 }
 
 test('the real release workflow passes every rule', () => {
@@ -1691,10 +1638,10 @@ test('each ok job lists every other job of its workflow', () => {
   }
 });
 
-test('an ok job without the failure check, or without always(), is reported', () => {
-  let problems = checkWorkflow(fixture(GOOD.replace("contains(needs.*.result, 'cancelled')", 'false')));
-  assert.ok(problems.some((p) => p.includes('"server-ok"') && p.includes('cancelled')), problems.join('\n'));
-  problems = checkWorkflow(fixture(GOOD.replace('    if: always()\n    runs-on: ubuntu-latest\n    steps:\n      - if: contains', '    runs-on: ubuntu-latest\n    steps:\n      - if: contains')));
+test('an ok job without the needs rule, or without always(), is reported', () => {
+  let problems = checkWorkflow(fixture(mustChange(GOOD, `run: ${OK_NEEDS_STEP.run}`, 'run: true')));
+  assert.ok(problems.some((p) => p.includes('"server-ok"') && p.includes('success or skipped')), problems.join('\n'));
+  problems = checkWorkflow(fixture(mustChange(GOOD, `    if: always()\n    runs-on: ubuntu-latest\n    steps:\n      - name: ${OK_NEEDS_STEP.name}`, `    runs-on: ubuntu-latest\n    steps:\n      - name: ${OK_NEEDS_STEP.name}`)));
   assert.ok(problems.some((p) => p.includes('"server-ok"') && p.includes('always()')), problems.join('\n'));
 });
 
@@ -1806,17 +1753,6 @@ test('every Go job downloads its modules through the retry wrapper, after its se
   }
 });
 
-test('every job that runs playwright install --with-deps is pinned to ubuntu-24.04', () => {
-  assert.deepEqual(checkWorkflow(REPO_ROOT), []);
-  const job = 'browser';
-  const body = `  ${job}:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: npx playwright install --with-deps chromium\n`;
-  const found = [];
-  checkPlaywrightImage({ [job]: body }, found, 'server.yml');
-  assert.deepEqual(found, [], job);
-  checkPlaywrightImage({ [job]: body.replace('    runs-on: ubuntu-24.04\n', '    runs-on: ubuntu-latest\n') }, found, 'server.yml');
-  assert.ok(found.some((p) => p.includes(`"${job}"`) && p.includes('ubuntu-24.04')), job);
-});
-
 test('every release Go job downloads its modules through the retry wrapper', () => {
   const step = /      - name: Download Go modules \(retried only on known network errors\)\n        run: [^\n]*\n/;
   assert.match(REAL_RELEASE, step);
@@ -1885,7 +1821,9 @@ test('each pinned property of the re-run-starved workflow is enforced', () => {
     'job write-all': [edit((doc) => { doc.jobs.rerun.permissions = 'write-all'; }), 'only actions: write and contents: read'],
     'attempt guard removed': [edit((doc) => { doc.jobs.rerun.if = "github.event.workflow_run.conclusion != 'success'"; }), 'run_attempt == 1'],
     'conclusion guard loosened': [edit((doc) => { doc.jobs.rerun.if = "github.event.workflow_run.run_attempt == 1 && github.event.workflow_run.conclusion != 'success'"; }), 'must be exactly'],
-    'if with an or': [edit((doc) => { doc.jobs.rerun.if += ' || always()'; }), 'must not contain ||'],
+    'if with an or': [edit((doc) => { doc.jobs.rerun.if += ' || always()'; }), 'must be exactly'],
+    'a cancelled CI run let through': [edit((doc) => { doc.jobs.rerun.if = doc.jobs.rerun.if.replace(" && github.event.workflow.path == '.github/workflows/desktop-sign.yml'", ''); }), 'must be exactly'],
+    "the sign run known by its title": [edit((doc) => { doc.jobs.rerun.if = doc.jobs.rerun.if.replace("github.event.workflow.path == '.github/workflows/desktop-sign.yml'", "github.event.workflow_run.name == 'desktop sign'"); }), 'must be exactly'],
     'RUN_ID from elsewhere': [edit((doc) => { step(doc, 'rerun', 'node scripts').env.RUN_ID = '${{ github.run_id }}'; }), 'RUN_ID, RUN_ATTEMPT and RUN_CONCLUSION'],
     'RUN_ATTEMPT removed': [edit((doc) => { delete step(doc, 'rerun', 'node scripts').env.RUN_ATTEMPT; }), 'RUN_ID, RUN_ATTEMPT and RUN_CONCLUSION'],
     'RUN_CONCLUSION removed': [edit((doc) => { delete step(doc, 'rerun', 'node scripts').env.RUN_CONCLUSION; }), 'RUN_ID, RUN_ATTEMPT and RUN_CONCLUSION'],
@@ -1900,9 +1838,10 @@ test('each pinned property of the re-run-starved workflow is enforced', () => {
 });
 
 // Plan Review Focus 3: ci-watchdog fails open (an API error ends it with exit 0), so a green watcher says nothing about
-// the work. Each ok job's own steps must still turn red on a failed or cancelled need. This runs the real ok job's
-// steps against crafted `needs` results with a small evaluator for the expression forms they use.
-function evalExpression(source, ctx) {
+// the work. Each ok job's own steps must still turn red on a need that ended neither success nor skipped. This runs the
+// real ok job's steps against crafted `needs` results: the needs rule in bash and jq, the `if:` of the others with a small
+// evaluator for the expression forms they use.
+function evalExpression(source, ctx, raw = false) {
   const tokens = source.match(/'[^']*'|&&|\|\||==|!=|[(),]|[A-Za-z_][\w.*-]*/g);
   assert.equal(tokens.join(''), source.replace(/\s+/g, ''), `unparsed expression: ${source}`);
   let at = 0;
@@ -1929,14 +1868,36 @@ function evalExpression(source, ctx) {
   const or = () => { let value = and(); while (peek() === '||') { take(); const right = and(); value = value || right; } return value; };
   const value = or();
   assert.equal(at, tokens.length, `trailing tokens in: ${source}`);
-  return Boolean(value);
+  return raw ? value : Boolean(value);
 }
 
-/** Whether the ok job ends green: its steps run in order and the first one that runs `exit 1` fails it. */
+/**
+ * Runs a step that reads the needs the way the runner runs it (no `shell:`, so `bash -e`), with the step's env: `needs`
+ * fills `${{ toJSON(needs) }}`, as JSON or, when it is a string, as that text. The result depends on the script and
+ * that text alone, so a repeat (the same needs for another event) is answered from the first run.
+ */
+const needsStepRuns = new Map();
+function runNeedsStep(step, needs) {
+  const text = typeof needs === 'string' ? needs : JSON.stringify(needs, null, 2);
+  const env = { PATH: process.env.PATH };
+  for (const [key, value] of Object.entries(step.env)) {
+    assert.equal(value, '${{ toJSON(needs) }}', `an expression this test cannot fill: ${value}`);
+    env[key] = text;
+  }
+  const id = JSON.stringify([step.run, Object.keys(env), text]);
+  if (!needsStepRuns.has(id)) needsStepRuns.set(id, spawnSync('bash', ['--noprofile', '--norc', '-e', '-c', step.run], { encoding: 'utf8', env }));
+  return needsStepRuns.get(id);
+}
+
+/**
+ * Whether the ok job ends green: its steps run in order, and the first one that fails fails it: an `exit 1` whose `if`
+ * holds, or the needs rule (the step with an env), which really runs in bash and jq.
+ */
 function okJobPasses(job, needs, github) {
   for (const step of job.steps) {
     if (step.if !== undefined && !evalExpression(String(step.if), { needs, github })) continue;
     if (/^\s*exit 1\s*$/.test(step.run)) return false;
+    if (step.env !== undefined && runNeedsStep(step, needs).status !== 0) return false;
   }
   return true;
 }
@@ -1950,13 +1911,13 @@ for (const [workflow, text] of [['server', REAL_SERVER]]) {
   const job = yaml.load(text).jobs[ok];
   const results = (over = {}) => Object.fromEntries(job.needs.map((name) => [name, { result: over[name] ?? 'success' }]));
 
-  test(`${ok} fails on a failed or cancelled need even though ci-watchdog succeeded after failing open`, () => {
+  test(`${ok} fails on a failed, cancelled or abandoned need even though ci-watchdog succeeded after failing open`, () => {
     assert.equal(job.if, 'always()');
     assert.ok(job.needs.includes('ci-watchdog'));
     for (const github of [SAME_REPO_PR, MAIN_PUSH]) {
       assert.equal(okJobPasses(job, results(), github), true, 'every need green');
       for (const need of job.needs.filter((name) => name !== 'ci-watchdog')) {
-        for (const result of ['failure', 'cancelled']) {
+        for (const result of ['failure', 'cancelled', 'abandoned']) {
           assert.equal(okJobPasses(job, results({ [need]: result }), github), false, `${need} ${result} on ${github.event_name}`);
         }
         assert.equal(okJobPasses(job, results({ [need]: 'skipped' }), github), true, `${need} skipped by its area gate`);
@@ -1971,8 +1932,9 @@ for (const [workflow, text] of [['server', REAL_SERVER]]) {
     assert.equal(okJobPasses(job, results({ 'ci-watchdog': 'failure' }), FORK_PR), false);
   });
 
-  test(`${ok} without its failure step would pass a failed need (the test can fail)`, () => {
-    const gutted = { ...job, steps: job.steps.filter((step) => !String(step.if ?? '').includes("contains(needs.*.result, 'failure')")) };
+  test(`${ok} without its needs rule would pass a failed need (the test can fail)`, () => {
+    const gutted = { ...job, steps: job.steps.filter((step) => step.env === undefined) };
+    assert.equal(gutted.steps.length, job.steps.length - 1);
     const need = job.needs.find((name) => name !== 'ci-watchdog' && name !== 'changes');
     assert.equal(okJobPasses(gutted, results({ [need]: 'failure' }), MAIN_PUSH), true);
   });
@@ -1987,6 +1949,344 @@ const gpuiProblems = (change) => {
 };
 const indent = (block) => block.split('\n').map((l) => `      ${l}`).join('\n');
 
+// Nightly run 51562972317: a job that never got a runner reported `abandoned`, a word GitHub's documentation of
+// `needs.<job>.result` does not list, and the ok jobs' two-word test (failure, cancelled) passed it: desktop-gpui-ok went
+// green with no Mac leg. Both ok jobs now carry OK_NEEDS_STEP, conclusionOf's allowlist in jq.
+const OLD_OK_STEP = "      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')\n        run: exit 1\n";
+const NEW_OK_STEP = `      - name: ${OK_NEEDS_STEP.name}\n        env:\n          NEEDS: \${{ toJSON(needs) }}\n        run: ${OK_NEEDS_STEP.run}\n`;
+const REAL_GPUI = readFileSync(join(REPO_ROOT, GPUI), 'utf8');
+const OK_JOBS = [['server-ok', REAL_SERVER], ['desktop-gpui-ok', REAL_GPUI]].map(([name, text]) => ({ name, text, job: yaml.load(text).jobs[name] }));
+/** An ok job's problems after `change` to its workflow: server-ok in the server fixture, desktop-gpui-ok in the real file. */
+const okProblems = (name, change) => (name === 'server-ok' ? checkWorkflow(fixture(change(GOOD))) : gpuiProblems(change));
+
+test('the_ok_jobs_pass_only_on_success_or_skipped', () => {
+  assert.equal(spawnSync('jq', ['--version']).status, 0, 'jq is needed here: the ok jobs run their rule in jq, as on the runner image');
+  // One rule, in the same words: the step the checker builds from conclusionOf's list, in both workflows.
+  assert.deepEqual(PASSING_RESULTS, ['success', 'skipped']);
+  assert.equal(OK_NEEDS_RULE, 'length == 1 and (.[0] | type == "object" and all(.[]; .result == "success" or .result == "skipped") and any(.[]; .result == "success"))');
+  for (const { name, text, job } of OK_JOBS) {
+    assert.deepEqual(job.steps[0], OK_NEEDS_STEP, `${name}: the first step is the needs rule`);
+    assert.ok(text.includes(NEW_OK_STEP), `${name}: the same words`);
+    assert.ok(!JSON.stringify(job).includes('needs.*.result'), `${name}: nothing left of the two-word test`);
+    assert.ok(job.steps.every((step) => step.uses === undefined), `${name}: no checkout and no other action`);
+  }
+  // The checker accepts both as committed, and the fixture with the new step.
+  assert.deepEqual(checkServerWorkflow(REPO_ROOT), []);
+  assert.deepEqual(checkDesktopGpuiWorkflow(REPO_ROOT), []);
+  assert.deepEqual(checkWorkflow(fixture(GOOD)).filter((p) => p.includes('"server-ok"')), []);
+  for (const { name } of OK_JOBS) {
+    // The old step alone, and the old step beside the new one.
+    assertReported(okProblems(name, (text) => mustChange(text, NEW_OK_STEP, OLD_OK_STEP)), `job "${name}" uses the old two-word test`);
+    assertReported(okProblems(name, (text) => mustChange(text, NEW_OK_STEP, NEW_OK_STEP + OLD_OK_STEP)), `job "${name}" uses the old two-word test`);
+    for (const [what, from, to] of [
+      ['a third passing word', ' or .result == "skipped")', ' or .result == "skipped" or .result == "abandoned")'],
+      ['a denylist again', OK_NEEDS_RULE, 'all(.[]; .result != "failure" and .result != "cancelled")'],
+      ['nothing succeeded', ' and any(.[]; .result == "success")', ''],
+      ['jq without -e', "run: jq -es '", "run: jq -s '"],
+      ['results that are not the needs', 'NEEDS: ${{ toJSON(needs) }}', "NEEDS: '{}'"],
+      ['a condition on the step', `      - name: ${OK_NEEDS_STEP.name}\n`, `      - name: ${OK_NEEDS_STEP.name}\n        if: github.event_name == 'push'\n`],
+      ['the step gone', NEW_OK_STEP, ''],
+      ['a step after it', '      - run: echo ok\n', '      - run: exit 0\n      - run: echo ok\n'],
+    ]) {
+      const change = (text) => { const at = text.indexOf(`\n  ${name}:\n`); assert.ok(at >= 0, name); return text.slice(0, at) + mustChange(text.slice(at), from, to); };
+      const problems = okProblems(name, change);
+      assert.ok(problems.some((p) => p.includes(`job "${name}" must pass only when every needed job ended success or skipped`)), `${name}, ${what}:\n${problems.join('\n')}`);
+    }
+  }
+  // The step itself, run as the runner runs it, agrees with conclusionOf on every table: one rule.
+  const tables = [
+    ['success'], ['success', 'skipped'], ['success', 'skipped', 'skipped'], ['skipped'], ['skipped', 'skipped'], [],
+    ['success', 'failure'], ['success', 'cancelled'], ['success', 'abandoned'], ['success', ''], ['success', 'neutral'],
+    ['success', 'timed_out'], ['success', 'Success'], ['success', ' success'], ['abandoned'], ['skipped', 'abandoned'],
+    // The NEEDS_RESULTS lines the two attempts of run 51562972317 logged.
+    'success success success abandoned success abandoned success success'.split(' '),
+    'success success success abandoned success success success success'.split(' '),
+  ];
+  for (const { name, job } of OK_JOBS) {
+    for (const results of tables) {
+      const needs = Object.fromEntries(results.map((result, i) => [`job-${i}`, { result, outputs: {} }]));
+      assert.equal(okJobPasses(job, needs, MAIN_PUSH) ? 'success' : 'failure', conclusionOf(results), `${name} on ${JSON.stringify(results)}`);
+    }
+    // Each real need in turn, abandoned: what a job that never got a runner reports.
+    const results = (over = {}) => Object.fromEntries(job.needs.map((need) => [need, { result: over[need] ?? 'success', outputs: {} }]));
+    assert.equal(okJobPasses(job, results(), MAIN_PUSH), true, `${name}: every need green`);
+    for (const need of job.needs) {
+      assert.equal(okJobPasses(job, results({ [need]: 'abandoned' }), MAIN_PUSH), false, `${name}: ${need} abandoned`);
+    }
+  }
+  // Anything jq cannot read as the needs fails the step: an empty value, no JSON, a need without a result.
+  for (const needs of ['', 'null', 'not json', '{"changes":{"result":"success"}', '{"changes":{}}', '{"changes":null}', '{"changes":"success"}', '{}']) {
+    assert.notEqual(runNeedsStep(OK_NEEDS_STEP, needs).status, 0, `passed on ${JSON.stringify(needs)}`);
+  }
+  assert.equal(runNeedsStep(OK_NEEDS_STEP, '{"changes":{"result":"success"}}').status, 0);
+});
+
+// Task 1's review, Minor 1: jq read `$NEEDS` as a stream of JSON texts and `-e` judged the last output. An array of needs
+// passed, and so did two objects with the good one last, though resultsOfNeeds calls both unreadable. `toJSON(needs)` is
+// always one object; the rule now requires one, so the step and the script agree on every text
+// `toJSON` can write. (jq also reads a byte-order mark, NaN, 01 and .5, which JSON.parse refuses and toJSON never writes.)
+test('the_ok_rule_refuses_text_that_is_not_one_object', () => {
+  assert.equal(spawnSync('jq', ['--version']).status, 0, 'jq is needed here: the ok jobs run their rule in jq, as on the runner image');
+  const good = '{"changes":{"result":"success"}}';
+  const bad = '{"gpui":{"result":"failure"}}';
+  const notOneObject = [
+    ['an array of needs', '[{"result":"success"}]'],
+    ['an array holding the needs object', `[${good}]`],
+    ['two objects, the good one last', `${bad}\n${good}`],
+    ['two objects on one line, the good one last', `${bad} ${good}`],
+    ['two good objects', `${good}\n${good}`],
+    ['an object and then an array', `${good}\n[]`],
+    ['null and then an object', `null\n${good}`],
+    ['a string', '"success"'],
+    ['a number', '1'],
+    ['true', 'true'],
+  ];
+  // The step each workflow really carries, not only the checker's copy of it.
+  for (const { name, job } of OK_JOBS) {
+    for (const [what, text] of notOneObject) {
+      assert.notEqual(runNeedsStep(job.steps[0], text).status, 0, `${name} passed on ${what}: ${JSON.stringify(text)}`);
+      assert.equal(conclusionOf(resultsOfNeeds(text)), 'failure', `resultsOfNeeds reads ${what}`);
+    }
+    // One object passes as before, on one line and printed over several, as toJSON prints it.
+    assert.equal(runNeedsStep(job.steps[0], good).status, 0, name);
+    assert.equal(runNeedsStep(job.steps[0], { changes: { result: 'success', outputs: {} }, gpui: { result: 'skipped', outputs: {} } }).status, 0, name);
+  }
+  // One rule in two languages: the step and conclusionOf(resultsOfNeeds(text)) give the same verdict on every text
+  // `toJSON` can write, and on these that it cannot.
+  const texts = [
+    ...notOneObject.map(([, text]) => text), good, bad, '', ' ', 'null', 'not json', '{}', '[]', '{"changes":{"result":"success"}',
+    '{"changes":{}}', '{"changes":null}', '{"changes":"success"}', '{"changes":["success"]}', '{"changes":7}',
+    '{"a":{"result":"success"},"b":{"result":"skipped"}}', '{"a":{"result":"skipped"}}', '{"a":{"result":"success"},"b":{"result":"abandoned"}}',
+    '{"a":{"result":"success"},"b":{"result":""}}', '{"a":{"result":"success"},"b":{"result":null}}',
+  ];
+  for (const text of texts) {
+    assert.equal(runNeedsStep(OK_NEEDS_STEP, text).status === 0 ? 'success' : 'failure', conclusionOf(resultsOfNeeds(text)), `the step and the script disagree on ${JSON.stringify(text)}`);
+  }
+  // The checker holds both ok jobs to the one-object form: a rule that reads the stream, or the last output, is refused.
+  for (const { name } of OK_JOBS) {
+    for (const [what, from, to] of [
+      ['the stream read text by text', "run: jq -es '", "run: jq -e '"],
+      ['any number of texts', 'length == 1 and ', ''],
+      ['any JSON value', 'type == "object" and ', ''],
+    ]) {
+      const change = (text) => { const at = text.indexOf(`\n  ${name}:\n`); assert.ok(at >= 0, name); return text.slice(0, at) + mustChange(text.slice(at), from, to); };
+      const problems = okProblems(name, change);
+      assert.ok(problems.some((p) => p.includes(`job "${name}" must pass only when every needed job ended success or skipped`)), `${name}, ${what}:\n${problems.join('\n')}`);
+    }
+  }
+});
+
+// The share frame-rate budgets, run with a cargo that misses the ones it is told to.
+const FPS_FLAGS = 'cargo test -p dilla-desktop --test share --locked -- --ignored --exact --test-threads=1';
+const FPS_NAME_60 = 'a_60_fps_share_reaches_the_viewer_at_60_fps';
+const FPS_NAME_30 = 'a_30_fps_share_reaches_the_viewer_at_30_fps';
+const FPS_WARN_60 = /^::warning title=Share frame rate::the 60 fps share budget was missed/;
+const FPS_WARN_30 = /^::warning title=Share frame rate::the 30 fps share budget was missed/;
+const FPS_ERROR_30 = /^::error title=Share frame rate::the 30 fps share budget was missed in the nightly tier/;
+const FPS_FAILS_NOW = /^the 30 fps share budget was missed in the nightly tier \(the error above\): the step fails now/;
+const FPS_RULE = 'the 30 fps share frame-rate budget must fail its step in the nightly tier';
+/** The cargo call a step line makes, without the word `cargo`, as the stub logs it; null for a line that makes none. */
+const cargoCallOf = (line) => /^(?:if ! )?cargo (.*?)(?:; then| \|\| .*)?$/.exec(line.trim())?.[1] ?? null;
+/**
+ * Runs `script` as the runner runs a `shell: bash` step, in `tier`, with a cargo that logs its arguments, misses the
+ * budgets it is told to (the calls that name one after `--exact`: the plain ignored run names both to `--skip` them)
+ * and fails the call whose arguments hold `failing`. Returns the exit status, the cargo calls in order and the lines
+ * printed.
+ */
+function runWithStubCargo(script, tier, { missed60 = false, missed30 = false, failing = '' } = {}) {
+  const dir = mkdtempSync(join(TEST_ROOT, 'dilla-fps-'));
+  writeFileSync(join(dir, 'cargo'), `#!/bin/sh\nprintf '%s\\n' "$*" >> "$CARGO_LOG"\ncase "$*" in\n  *--exact*${FPS_NAME_60}) exit "$EXIT_60" ;;\n  *--exact*${FPS_NAME_30}) exit "$EXIT_30" ;;\nesac\nif [ -n "$FAILING" ]; then case "$*" in *"$FAILING"*) exit 101 ;; esac; fi\nexit 0\n`, { mode: 0o755 });
+  const log = join(dir, 'cargo.log');
+  writeFileSync(log, '');
+  const env = { PATH: `${dir}:${process.env.PATH}`, CARGO_LOG: log, EXIT_60: missed60 ? '101' : '0', EXIT_30: missed30 ? '101' : '0', FAILING: failing, TIER: tier, RUNNER_TEMP: dir };
+  const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], { encoding: 'utf8', env });
+  return { status: result.status, calls: readFileSync(log, 'utf8').split('\n').filter(Boolean), out: result.stdout.split('\n').filter(Boolean) };
+}
+const fpsShows = (out, patterns, what) => { assert.equal(out.length, patterns.length, `${what}: ${out.join(' | ')}`); patterns.forEach((re, i) => assert.match(out[i], re, what)); };
+
+// The share frame-rate budgets ended in `|| echo "::warning …"`, so they gated nothing in any tier. Now the 30 fps budget
+// can fail the nightly tier and the 60 fps budget cannot: its figure depends on the runner's CPU (it missed in 7 of the
+// 8 nightly-tier runs of 20 to 24 December 2026, the 30 fps budget in none).
+test('the_frame_rate_budgets_fail_the_nightly_tier', () => {
+  const FLAGS = FPS_FLAGS;
+  const NAME_60 = FPS_NAME_60;
+  const NAME_30 = FPS_NAME_30;
+  // The selection and the flags are the ones the single call had; each budget now has a call of its own.
+  // The 60 fps call also prints the figures of a run that meets the budget (libtest shows a passing test's output only with
+  // --show-output), so its trend can be read.
+  assert.equal(GPUI_SHARE_FPS_60, `${FLAGS} --show-output ${NAME_60}`);
+  assert.equal(GPUI_SHARE_FPS_30, `${FLAGS} ${NAME_30}`);
+  for (const call of [GPUI_SHARE_FPS_60, GPUI_SHARE_FPS_30]) assert.equal(REAL_GPUI.split(call).length - 1, 1, `the workflow runs it once: ${call}`);
+  assert.ok(!REAL_GPUI.includes(`${NAME_60} ${NAME_30}`), 'no call runs both budgets');
+  // The workflow's own lines, and above them the reason the 60 fps budget only warns.
+  const step = yaml.load(REAL_GPUI).jobs['gpui-linux'].steps.find((s) => s.name === 'Run the ignored tests (Linux, desktop)');
+  assert.equal(step.shell, 'bash');
+  const lines = step.run.split('\n');
+  const at = lines.indexOf(GPUI_SHARE_FPS_LINES[0]);
+  assert.deepEqual(lines.slice(at, at + GPUI_SHARE_FPS_LINES.length), GPUI_SHARE_FPS_LINES);
+  assert.deepEqual(lines.slice(at - GPUI_SHARE_FPS_COMMENT.length, at), GPUI_SHARE_FPS_COMMENT);
+  assert.match(GPUI_SHARE_FPS_COMMENT.join('\n'), /The 60 fps figure depends on the runner's CPU/);
+
+  // Those lines and the step's last line, run as the runner runs a `shell: bash` step.
+  const script = `${GPUI_SHARE_FPS_LINES.join('\n')}\necho the step went on\n${GPUI_SHARE_FPS_END}\n`;
+  const run = (tier, missed60, missed30) => {
+    const result = runWithStubCargo(script, tier, { missed60, missed30 });
+    // Both budgets are measured every time, each once and alone, also on a night the 30 fps budget fails.
+    assert.deepEqual(result.calls, [cargoCallOf(GPUI_SHARE_FPS_30), cargoCallOf(GPUI_SHARE_FPS_60)], `${tier}: each budget ran once, alone`);
+    return result;
+  };
+  const WENT_ON = /^the step went on$/;
+  for (const tier of ['nightly', 'pr', 'release']) {
+    // Both met: silence. The 60 fps budget missed alone: a warning in every tier, the nightly included.
+    const met = run(tier, false, false);
+    assert.equal(met.status, 0, tier);
+    fpsShows(met.out, [WENT_ON], `${tier}, both met`);
+    const only60 = run(tier, true, false);
+    assert.equal(only60.status, 0, `a missed 60 fps budget never fails the step (${tier})`);
+    fpsShows(only60.out, [FPS_WARN_60, WENT_ON], `${tier}, 60 fps missed`);
+  }
+  // The 30 fps budget missed: the nightly tier fails, with or without a 60 fps miss beside it.
+  const nightly30 = run('nightly', false, true);
+  assert.equal(nightly30.status, 1, 'a missed 30 fps budget fails the step in the nightly tier');
+  fpsShows(nightly30.out, [FPS_ERROR_30, WENT_ON, FPS_FAILS_NOW], 'nightly, 30 fps missed');
+  const nightlyBoth = run('nightly', true, true);
+  assert.equal(nightlyBoth.status, 1);
+  fpsShows(nightlyBoth.out, [FPS_ERROR_30, FPS_WARN_60, WENT_ON, FPS_FAILS_NOW], 'nightly, both missed');
+  for (const tier of ['pr', 'release']) {
+    const only30 = run(tier, false, true);
+    assert.equal(only30.status, 0, `a missed 30 fps budget is a warning in the ${tier} tier`);
+    fpsShows(only30.out, [FPS_WARN_30, WENT_ON], `${tier}, 30 fps missed`);
+    const both = run(tier, true, true);
+    assert.equal(both.status, 0);
+    fpsShows(both.out, [FPS_WARN_30, FPS_WARN_60, WENT_ON], `${tier}, both missed`);
+  }
+
+  // $TIER is `nightly` exactly where nightly-report's tier test holds (a job `if` cannot read env, so it repeats it).
+  const reportTier = "github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.tier == 'nightly')";
+  assert.ok(GPUI_NIGHTLY_REPORT_IF.includes(`(${reportTier})`));
+  assert.equal(yaml.load(REAL_GPUI).env.TIER, `\${{ ${TIER_EXPR} }}`);
+  for (const [event_name, tier] of [['schedule', ''], ['workflow_dispatch', 'nightly'], ['workflow_dispatch', 'release'], ['pull_request', ''], ['push', '']]) {
+    const ctx = { github: { event_name }, inputs: { tier } };
+    assert.equal(evalExpression(TIER_EXPR, ctx, true) === 'nightly', evalExpression(reportTier, ctx), `${event_name} ${tier}`);
+  }
+
+  // The checker refuses every other shape: a 30 fps budget that can only warn in the nightly tier, and a 60 fps budget
+  // that can fail a tier.
+  const I = '          ';
+  const block = GPUI_SHARE_FPS_LINES.map((line) => `${I}${line}\n`).join('');
+  const block30 = GPUI_SHARE_FPS_LINES.slice(0, -1).map((line) => `${I}${line}\n`).join('');
+  const line60 = `${I}${GPUI_SHARE_FPS_LINES.at(-1)}\n`;
+  assert.equal(block, block30 + line60);
+  const warning = (fps) => `echo "::warning title=Share frame rate::the ${fps} fps share budget was missed on this runner; the numbers are in the test output"`;
+  // A call gated the way the 30 fps budget is: a miss recorded in the nightly tier, a warning in the others.
+  const gated = (call, fps) => block30.replace(GPUI_SHARE_FPS_30, call).replaceAll('the 30 fps share budget', `the ${fps} fps share budget`);
+  for (const [what, from, to] of [
+    ['one call for both, a warning in every tier (as before 2026-12-24)', block, `${I}${FLAGS} ${NAME_60} ${NAME_30} || echo "::warning title=Share frame rate::a share frame-rate budget was missed on this runner; the numbers are in the test output"\n`],
+    ['one call for both that fails the nightly tier, so the 60 fps budget gates', block, gated(`${FLAGS} ${NAME_60} ${NAME_30}`, 60)],
+    ['the 60 fps budget gates the nightly tier too', line60, gated(GPUI_SHARE_FPS_60, 60).replace(`${I}missed_30_fps=\n`, '')],
+    ['the two budgets swapped: 60 fps gates, 30 fps warns', block, gated(GPUI_SHARE_FPS_60, 60) + `${I}${GPUI_SHARE_FPS_30} || ${warning(30)}\n`],
+    ['the 60 fps budget with no fallback: a miss fails every tier', line60, `${I}${GPUI_SHARE_FPS_60}\n`],
+    ['the 30 fps budget only warns', block30, `${I}${GPUI_SHARE_FPS_30} || ${warning(30)}\n`],
+    ['the 30 fps miss not recorded in the nightly tier', `${I}    missed_30_fps=1\n`, ''],
+    ['the release tier in place of the nightly', '[ "$TIER" = nightly ]', '[ "$TIER" = release ]'],
+    ['never', '[ "$TIER" = nightly ]', 'false'],
+    ['the 60 fps budget not run', line60, ''],
+    ['the 30 fps budget not run', block30, ''],
+    ['a second, forgiving run of the 30 fps budget', block, `${block}${I}${GPUI_SHARE_FPS_30} || ${warning(30)}\n`],
+  ]) {
+    assert.notEqual(to, from, what);
+    const problems = gpuiProblems((text) => mustChange(text, from, to));
+    assert.ok(problems.some((p) => p.includes(FPS_RULE) && p.includes('the 60 fps budget must only warn in every tier')), `${what}:\n${problems.join('\n')}`);
+  }
+  assert.deepEqual(gpuiProblems((text) => text).filter((p) => p.includes('frame-rate')), []);
+});
+
+// Task 1's review, Minors 3 and 4. The nightly gates on the 30 fps budget because it held in eight runs, and in those
+// runs it was measured before the 60 fps one: so it is measured first again. And a miss in the nightly tier ended the
+// step there, so the four suites after it never ran on such a night: now the miss is recorded and the step fails at
+// its last line.
+test('the_30_fps_budget_runs_first_and_a_miss_fails_at_the_end_of_the_step', () => {
+  const step = yaml.load(REAL_GPUI).jobs['gpui-linux'].steps.find((s) => s.name === 'Run the ignored tests (Linux, desktop)');
+  assert.equal(step.shell, 'bash');
+  const lines = step.run.trimEnd().split('\n');
+  // Both calls keep their selection and flags; only their order changed.
+  assert.equal(GPUI_SHARE_FPS_30, `${FPS_FLAGS} ${FPS_NAME_30}`);
+  assert.equal(GPUI_SHARE_FPS_60, `${FPS_FLAGS} --show-output ${FPS_NAME_60}`);
+  const at30 = lines.findIndex((line) => line.includes(GPUI_SHARE_FPS_30));
+  const at60 = lines.findIndex((line) => line.includes(GPUI_SHARE_FPS_60));
+  assert.ok(at30 >= 0 && at60 >= 0, 'the step runs both budgets');
+  assert.ok(at30 < at60, 'the 30 fps budget is measured before the 60 fps one');
+  assert.equal(lines.at(-1), GPUI_SHARE_FPS_END, 'the last line of the step fails it on a recorded miss');
+  const following = lines.slice(at60 + 1, -1);
+  assert.ok(following.length >= 4 && following.every((line) => line.startsWith('cargo test ')), `suites follow the budgets:\n${following.join('\n')}`);
+
+  // The whole step, as the workflow carries it. Every cargo call of the step, in the step's order:
+  const everyCall = lines.map(cargoCallOf).filter((call) => call !== null);
+  const call30 = cargoCallOf(GPUI_SHARE_FPS_30);
+  const call60 = cargoCallOf(GPUI_SHARE_FPS_60);
+  assert.ok(everyCall.indexOf(call30) >= 0 && everyCall.indexOf(call30) < everyCall.indexOf(call60));
+  const run = (tier, options) => runWithStubCargo(step.run, tier, options);
+  for (const tier of ['nightly', 'pr', 'release']) {
+    const met = run(tier);
+    assert.equal(met.status, 0, tier);
+    assert.deepEqual(met.calls, everyCall, `${tier}: every line ran once, the 30 fps budget before the 60 fps one`);
+    assert.deepEqual(met.out, [], `${tier}, both met`);
+    // The 60 fps budget never fails the step, in any tier.
+    const only60 = run(tier, { missed60: true });
+    assert.equal(only60.status, 0, `a missed 60 fps budget never fails the step (${tier})`);
+    assert.deepEqual(only60.calls, everyCall, tier);
+    fpsShows(only60.out, [FPS_WARN_60], `${tier}, 60 fps missed`);
+  }
+  // A miss in the nightly tier: the error is printed where it happens, every line after it still runs (the 60 fps
+  // budget and the suites that follow), and the step fails at its last line.
+  for (const missed60 of [false, true]) {
+    const missed = run('nightly', { missed30: true, missed60 });
+    assert.deepEqual(missed.calls, everyCall, 'the lines after a 30 fps miss ran');
+    assert.deepEqual(missed.calls.slice(missed.calls.indexOf(call60) + 1), following.map(cargoCallOf), 'the suites after the budgets ran');
+    assert.equal(missed.status, 1, 'and the step failed at its end');
+    fpsShows(missed.out, missed60 ? [FPS_ERROR_30, FPS_WARN_60, FPS_FAILS_NOW] : [FPS_ERROR_30, FPS_FAILS_NOW], `nightly, 30 fps missed${missed60 ? ' with 60 fps' : ''}`);
+  }
+  // In the pr and release tiers a miss stays a warning, and nothing fails at the end.
+  for (const tier of ['pr', 'release']) {
+    const missed = run(tier, { missed30: true });
+    assert.equal(missed.status, 0, tier);
+    assert.deepEqual(missed.calls, everyCall, tier);
+    fpsShows(missed.out, [FPS_WARN_30], `${tier}, 30 fps missed`);
+  }
+  // Carrying the miss to the end hides no other failure: a suite after the budgets that fails still ends the step
+  // there, with its own status, on a night the budget was met and on one it was missed.
+  const failing = cargoCallOf(following.at(-2));
+  for (const missed30 of [false, true]) {
+    const broke = run('nightly', { missed30, failing });
+    assert.equal(broke.status, 101, `a failing suite fails the step (30 fps ${missed30 ? 'missed' : 'met'})`);
+    assert.deepEqual(broke.calls, everyCall.slice(0, everyCall.indexOf(failing) + 1), 'the step stopped at the failing suite');
+  }
+
+  // The checker holds the step to that shape.
+  const I = '          ';
+  const block30 = GPUI_SHARE_FPS_LINES.slice(0, -1).map((line) => `${I}${line}\n`).join('');
+  const line60 = `${I}${GPUI_SHARE_FPS_LINES.at(-1)}\n`;
+  const end = `${I}${GPUI_SHARE_FPS_END}\n`;
+  const suites = following.map((line) => `${I}${line}\n`).join('');
+  assert.ok(REAL_GPUI.includes(block30 + line60 + suites + end), 'the budgets, the suites and the last line, in that order');
+  for (const [what, from, to] of [
+    ['the 60 fps budget measured first', block30 + line60, line60 + block30],
+    ['a miss that ends the step at once', `${I}    missed_30_fps=1\n`, `${I}    exit 1\n`],
+    ['a miss that is recorded and ends the step at once', `${I}    missed_30_fps=1\n`, `${I}    missed_30_fps=1; exit 1\n`],
+    ['no last line that fails the step', end, ''],
+    ['the failing line before the suites that follow', suites + end, end + suites],
+    ['the record cleared before the last line', end, `${I}missed_30_fps=\n${end}`],
+    ['a last line that cannot fail', end, end.replace('exit 1', 'exit 0')],
+    ['a last line that reads another record', end, end.replace('"$missed_30_fps"', '"$missed_60_fps"')],
+    ['the step left early, green, before the last line', end, `${I}exit 0\n${end}`],
+  ]) {
+    assert.notEqual(to, from, what);
+    const problems = gpuiProblems((text) => mustChange(text, from, to));
+    assert.ok(problems.some((p) => p.includes(FPS_RULE) && p.includes('at the end of the step') && p.includes('the 30 fps one first')), `${what}:\n${problems.join('\n')}`);
+  }
+  assert.deepEqual(gpuiProblems((text) => text).filter((p) => p.includes('frame-rate')), []);
+});
+
 test('the desktop-gpui workflow as committed has no problems', () => {
   assert.deepEqual(checkDesktopGpuiWorkflow(REPO_ROOT), []);
   const cli = spawnSync(process.execPath, [SCRIPT_PATH, releaseRoot({ [GPUI]: (text) => text.replace('go build -tags dilla_testhost -o "target/dilla-testhost$exe"', 'true') })], { encoding: 'utf8' });
@@ -1999,8 +2299,11 @@ test('the desktop-gpui token test, test-host build and --ignored runs are each p
     const problems = gpuiProblems((text) => { assert.ok(text.includes(indent(step)), name); return text.replace(indent(step), ''); });
     assert.ok(problems.some((p) => p.includes(`the ${name} step`)), `${name}: ${problems.join('|')}`);
   }
-  for (const dropped of ['cargo test -p dilla-client --test sync --locked -- --ignored', 'cargo test -p dilla-client --test gateway --locked -- --ignored']) {
-    assert.ok(gpuiProblems((text) => text.replace(`          ${dropped}\n`, '')).some((p) => p.includes('the ignored step')), dropped);
+  for (const dropped of ['cargo test -p dilla-client --test sync --locked -- --ignored', 'cargo test -p dilla-client --test gateway --locked -- --ignored',
+    // A Go-only pull request runs only the client shard, so these two are named there (JS leftovers task 1).
+    'cargo test -p dilla-client --lib --locked -- --exact sync::route::tests::route_table_covers_the_servers_ops | one_passed',
+    'cargo test -p dilla-client --test gateway --locked -- --exact negotiation_preferences_are_the_servers | one_passed']) {
+    assert.ok(gpuiProblems((text) => mustChange(text, `          ${dropped}\n`, '')).some((p) => p.includes('the ignored step')), dropped);
   }
 });
 
@@ -2016,6 +2319,169 @@ test('the desktop-gpui macOS call tests are pinned: the app voice suite, the mac
   ]) {
     const problems = gpuiProblems((text) => { assert.ok(text.includes(from), what); return text.replace(from, to); });
     assert.ok(problems.some((p) => /the mac(Calls|Audio) step/.test(p)), `${what}: ${problems.join('|')}`);
+  }
+});
+
+test('the gpui-linux shards install every font the golden screens are drawn with', () => {
+  for (const font of GPUI_RENDER_FONTS) {
+    const problems = gpuiProblems((text) => { assert.equal(text.split(` ${font}`).length, 2, font); return text.replace(` ${font}`, ''); });
+    assert.ok(problems.some((p) => p.includes(`must install ${font}`)), font);
+  }
+  assert.ok(gpuiProblems((text) => mustChange(text, `          ${GPUI_RENDER_FONT_LEFT_OUT}\n`, '')).some((p) => p.includes('must leave out a recommended font')));
+});
+
+// The step's own shell (GitHub's `shell: bash`), with a cargo that prints what libtest prints.
+test('the client shard fails when a test it names no longer runs', () => {
+  const run = yaml.load(readFileSync(join(REPO_ROOT, GPUI), 'utf8')).jobs['gpui-linux'].steps.find((s) => s.name === 'Run the ignored tests (Linux, client)').run;
+  const lines = run.split('\n');
+  const script = lines.slice(0, lines.findLastIndex((l) => l.endsWith('| one_passed')) + 1).join('\n');
+  const result = (passed, failed = 0) => `test result: ${failed ? 'FAILED' : 'ok'}. ${passed} passed; ${failed} failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.01s`;
+  const go = (first, second, code = 0) => {
+    const dir = mkdtempSync(join(tmpdir(), 'dilla-one-passed-'));
+    try {
+      const cargo = `cargo() { case "$*" in *"--exact sync::route::tests::"*) echo "${first}"; return ${code};; *) echo "${second}";; esac; }\n`;
+      return spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', cargo + script], { env: { ...process.env, RUNNER_TEMP: dir }, encoding: 'utf8' });
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  };
+  assert.equal(go(result(1), result(1)).status, 0);
+  for (const [what, r] of [['the first matches nothing', go(result(0), result(1))], ['the second matches nothing', go(result(1), result(0))], ['ten tests ran', go(result(10), result(1))]]) {
+    assert.notEqual(r.status, 0, what);
+    assert.match(r.stdout, /::error::the named test did not run/, what);
+  }
+  assert.notEqual(go(result(1), result(1), 101).status, 0, "cargo's own failure is kept");
+});
+
+test('desktop-gpui.yml installs no npm package', () => {
+  for (const [what, from, to] of [
+    ['an npm ci', '      - run: rustup show active-toolchain\n', '      - run: npm ci\n      - run: rustup show active-toolchain\n'],
+    ['npx', '      - run: rustup show active-toolchain\n', '      - run: npx esbuild\n      - run: rustup show active-toolchain\n'],
+    ['the npm cache', '          node-version-file: .nvmrc\n', '          node-version-file: .nvmrc\n          cache: npm\n'],
+  ]) assert.ok(gpuiProblems((text) => mustChange(text, from, to)).some((p) => p.includes('must not install npm packages')), what);
+});
+
+/**
+ * The calls nodeImports cannot follow, by file: a program or a module named at run time. `calls` is how many of them the file
+ * has, `starts` the files of this repository they reach, which are walked too. A new one fails the test below, so a person
+ * looks at what it starts and writes it here.
+ */
+const UNFOLLOWED = {
+  // The command it retries is in the workflow's own text, which is walked.
+  'scripts/retry-on.mjs': { calls: 1, starts: [] },
+  // `go test` and test binaries.
+  'scripts/go-shard.mjs': { calls: 1, starts: [] },
+  // git and gh.
+  'scripts/desktop-gpui-gate.mjs': { calls: 1, starts: [] },
+  // One helper that runs bash with the packaging script, then ar and rpm on what it made.
+  'scripts/desktop-gpui-package-format.mjs': { calls: 1, starts: ['scripts/desktop-gpui-package-linux.sh'] },
+  // The string tables, imported by a path built at run time.
+  'scripts/gen-gpui-strings.mjs': { calls: 5, starts: ['clients/desktop/strings/en.ts', 'clients/desktop/strings/settingsEditing.ts', 'clients/desktop/strings/desktopOverrides.ts'] },
+  // The design tokens and icons, imported by a path built at run time.
+  'scripts/gen-gpui-tokens.mjs': { calls: 2, starts: ['clients/desktop/design/tokens.ts', 'clients/desktop/design/icons.ts'] },
+};
+
+/**
+ * What the jobs without an npm install run, over every workflow: `ran` (workflow and job to the files reached), `packages`
+ * (each import of an npm package) and `unfollowed` (file to its calls for UNFOLLOWED). From a job's run steps it follows npm
+ * scripts, the files they name, the shell scripts' own files, and the static imports of each. `edits` replaces files' texts.
+ */
+function nodeImports(edits = {}) {
+  const read = (file) => edits[file] ?? readFileSync(join(REPO_ROOT, file), 'utf8');
+  const isFile = (file) => existsSync(join(REPO_ROOT, file)) && statSync(join(REPO_ROOT, file)).isFile();
+  const uncommented = (text) => text.replace(/^\s*#.*$/gm, '');
+  const VECTORS = 'packages/protocol-vectors';
+  const scriptsOf = (dir) => JSON.parse(read(join(dir, 'package.json'))).scripts;
+  const ran = {};
+  const packages = new Set();
+  const unfollowed = {};
+  for (const workflow of readdirSync(join(REPO_ROOT, '.github/workflows'))) {
+    for (const [name, job] of Object.entries(yaml.load(read(`.github/workflows/${workflow}`)).jobs)) {
+      const steps = (job.steps ?? []).map((step) => uncommented(String(step.run ?? ''))).join('\n');
+      if (/\bnpm\s+(?:ci|i|install)\b/.test(steps)) continue;
+      const files = new Set();
+      const add = (file) => { if (isFile(file)) files.add(file); };
+      const npmSeen = new Set();
+      const walkText = (text, dir = '') => {
+        for (const [path] of text.matchAll(/(?:scripts|clients|internal|packages|deploy|src)\/[\w.*/-]+\.(?:[cm]?js|ts|sh|ps1)\b/g)) {
+          const file = join(dir, path);
+          if (!file.includes('*')) { add(file); continue; }
+          const glob = new RegExp(`^${basename(file).replaceAll('.', '\\.').replaceAll('*', '.*')}$`);
+          for (const f of readdirSync(join(REPO_ROOT, dirname(file)))) if (glob.test(f)) add(join(dirname(file), f));
+        }
+        for (const [call, script] of text.matchAll(/\bnpm\s+(?:run\s+(?:-\S+\s+)*)?([\w:-]+)[^\n;&|]*/g)) {
+          const from = /\s(?:-w|--workspaces?)\b/.test(call) ? VECTORS : '';
+          const command = scriptsOf(from)[script];
+          if (command === undefined || npmSeen.has(`${from}:${script}`)) continue;
+          npmSeen.add(`${from}:${script}`);
+          walkText(command, from);
+        }
+      };
+      walkText(steps);
+      for (const file of files) { // a Set's loop also visits what is added on the way
+        const source = read(file);
+        if (/\.(?:sh|ps1)$/.test(file)) {
+          walkText(uncommented(source));
+          for (const [, sibling] of uncommented(source).matchAll(/[/\\]([\w-]+\.(?:sh|ps1|mjs))\b/g)) add(join(dirname(file), sibling));
+          continue;
+        }
+        // child_process under a name of its own, and a createRequire result not called require…: their calls are not found below.
+        let calls = [...source.matchAll(/^import\s([^;'"]*?)\bfrom\s+['"](?:node:)?child_process['"]/gm)].filter(([, names]) => !/^\s*\{[^}]*\}\s*$/.test(names) || /\sas\s/.test(names)).length
+          + [...source.matchAll(/\b(?:import|require\w*)\(\s*['"`](?:node:)?child_process['"`]/g)].length
+          + [...source.matchAll(/\b(\w+)\s*=\s*createRequire\([^)]*\)(?!\s*\()/g)].filter(([, name]) => !name.startsWith('require')).length;
+        for (const [, , spec] of source.matchAll(/(?:^(?:import|export)\b[^;'"()]*?\bfrom\s+|^import\s+|\bimport\(\s*|\brequire\w*\(\s*|\bcreateRequire\([^)]*\)\(\s*)(['"`])([^'"`\n]+)\1/gm)) {
+          if (isBuiltin(spec)) continue;
+          if (!/^[./$]/.test(spec)) packages.add(`${file}: ${spec}`);
+          else if (isFile(join(dirname(file), spec))) add(join(dirname(file), spec));
+          else calls++; // built at run time, or not a file
+        }
+        calls += [...source.matchAll(/\bimport\(\s*(?!['"`])/g)].length;
+        for (const [, args] of source.matchAll(/(?<!\.)\b(?:spawn|spawnSync|exec|execSync|execFile|execFileSync|fork)\(([^\n]*)/g)) {
+          if (/^(?!['"`])|execPath|\.(?:[cm]?js|ts|sh|ps1)\b|['"`](?:node|bash|sh|pwsh|npm|npx)\b/.test(args)) calls++;
+        }
+        if (calls > 0) unfollowed[file] = calls;
+        for (const start of UNFOLLOWED[file]?.starts ?? []) add(start);
+      }
+      if (files.size > 0) ran[`${workflow} ${name}`] = [...files];
+    }
+  }
+  return { ran, packages: [...packages], unfollowed };
+}
+
+test('no job without an npm install runs a script that imports a package: it would fail first on the runner, or at a release', () => {
+  const { ran, packages, unfollowed } = nodeImports();
+  assert.deepEqual(packages, [], 'add an npm ci to the job, or do without the package');
+  assert.deepEqual(unfollowed, Object.fromEntries(Object.entries(UNFOLLOWED).map(([file, { calls }]) => [file, calls])), 'a call this test cannot follow: check what it starts and update UNFOLLOWED');
+  // The walk still reaches an npm script's file, one only a packaging script runs, and a TypeScript import.
+  for (const [job, file] of [
+    ['desktop-gpui.yml gpui', 'scripts/check-log-privacy.mjs'], ['desktop-gpui.yml gpui', 'clients/desktop/strings/roles.ts'],
+    ['desktop-gpui.yml gpui', 'scripts/desktop-gpui-aur.mjs'], ['desktop-gpui.yml gpui-win-package', 'scripts/store-identity.mjs'],
+    ['desktop-sign.yml build-mac', 'scripts/desktop-third-party.mjs'], ['server.yml vectors', 'packages/protocol-vectors/src/cbor.ts'],
+  ]) assert.ok(ran[job]?.includes(file), `${job} reaches ${file}`);
+});
+
+test('a package import added to any script a job runs without an npm install is reported', () => {
+  for (const file of [
+    'scripts/go-shard.mjs', 'scripts/desktop-gpui-gate.mjs', 'scripts/desktop-gpui-release-notes.mjs', 'scripts/desktop-gpui-pages.mjs',
+    'scripts/pages-branch.mjs', 'scripts/releases-feed.mjs', 'scripts/msstore-submit.mjs', 'scripts/server-release-notes.mjs',
+    'scripts/check-release-notes.mjs', 'scripts/desktop-gpui-win-bridge.mjs', 'scripts/desktop-gpui-linux-deps.mjs', 'scripts/retry-on.mjs',
+  ]) {
+    const source = readFileSync(join(REPO_ROOT, file), 'utf8');
+    assert.deepEqual(nodeImports({ [file]: `${source}\nimport yaml from 'js-yaml';\n` }).packages, [`${file}: js-yaml`], file);
+  }
+  const file = 'scripts/retry-on.mjs';
+  const source = readFileSync(join(REPO_ROOT, file), 'utf8');
+  for (const line of ["import 'js-yaml';", "const y = await import('js-yaml');", 'const y = await import(`js-yaml`);', "const y = createRequire(import.meta.url)('js-yaml');"]) {
+    assert.deepEqual(nodeImports({ [file]: `${source}\n${line}\n` }).packages, [`${file}: js-yaml`], line);
+  }
+  for (const line of ['await import(name);', 'await import(`./${name}.mjs`);', "spawnSync(process.execPath, ['scripts/child.mjs']);", "spawnSync('node', [", 'fork(child);']) {
+    assert.equal(nodeImports({ [file]: `${source}\n${line}\n` }).unfollowed[file], UNFOLLOWED[file].calls + 1, line);
+  }
+  // child_process under a name of its own, and a require under another: their calls are not read, so the name counts.
+  for (const line of [
+    "import cp from 'node:child_process';", "import * as cp from 'child_process';", "import cp, { spawn } from 'node:child_process';", "import { spawnSync as start } from 'node:child_process';", "import {\n  spawn,\n  fork as start,\n} from 'node:child_process';",
+    "const cp = await import('node:child_process');", "const cp = require('child_process');", 'const load = createRequire(import.meta.url);',
+  ]) assert.equal(nodeImports({ [file]: `${source}\n${line}\n` }).unfollowed[file], UNFOLLOWED[file].calls + 1, line);
+  for (const line of ["import { spawnSync, execFileSync } from 'node:child_process';", 'const require2 = createRequire(import.meta.url);', 'const requireHere = createRequire(import.meta.url);']) {
+    assert.equal(nodeImports({ [file]: `${source}\n${line}\n` }).unfollowed[file], UNFOLLOWED[file].calls, line);
   }
 });
 
@@ -2041,6 +2507,67 @@ test('the Linux global-menu test keeps its private session bus and its Linux gua
   }
 });
 
+// `cargo test` drops a passing test's output, so the audio callbacks' measured times were in no log.
+test('the audio figures are printed on Linux, right after the plain tests and from their build', () => {
+  const steps = yaml.load(REAL_GPUI).jobs.gpui.steps;
+  const at = steps.findIndex((step) => step.name === "The audio callbacks' CPU figures (Linux)");
+  assert.equal(steps[at].run, 'cargo test $GPUI_CRATES --lib --test audio --locked -- --show-output cpu_budget a_stalled_consumer || echo "::warning title=Audio callbacks::the repeat that prints the figures failed; the cargo test step before this one decides"');
+  // The same package list as the step before: another selection has other features, and builds hundreds of crates again.
+  assert.equal(steps[at - 1].run, 'cargo test $GPUI_CRATES --locked --no-fail-fast');
+  for (const [what, from, to] of [
+    ['the printed output', '-- --show-output cpu_budget', '-- cpu_budget'],
+    ['one filter gone', 'cpu_budget a_stalled_consumer', 'cpu_budget'],
+    ['one package alone', 'cargo test $GPUI_CRATES --lib --test audio', 'cargo test -p dilla-media --test audio'],
+    // The step before is the gate: a second miss here would only double the exposure to a slow runner.
+    ['a second hard gate', / \|\| echo "::warning title=Audio callbacks::[^\n]*/, ''],
+    ['the Linux guard', "CPU figures (Linux)\n        if: runner.os == 'Linux' && !cancelled()", 'CPU figures (Linux)\n        if: ${{ !cancelled() }}'],
+  ]) assertReported(gpuiProblems((text) => mustChange(text, from, to)), 'the audioFigures step must be exactly', what);
+  // A filter that matches no test runs nothing and passes, so each must name a test that is there.
+  assert.deepEqual(audioFigureProblems(REPO_ROOT), []);
+  const root = mkdtempSync(join(TEST_ROOT, 'dilla-audio-'));
+  assertReported(audioFigureProblems(root), 'cannot read');
+  mkdirSync(join(root, dirname(AUDIO_TESTS)), { recursive: true });
+  const source = readFileSync(join(REPO_ROOT, AUDIO_TESTS), 'utf8');
+  writeFileSync(join(root, AUDIO_TESTS), source.replaceAll('cpu_budget', 'time_budget'));
+  assertReported(audioFigureProblems(root), 'names "cpu_budget"');
+  writeFileSync(join(root, AUDIO_TESTS), mustChange(source, '#[test]\nfn a_stalled_consumer', 'fn a_stalled_consumer'));
+  assertReported(audioFigureProblems(root), 'names "a_stalled_consumer"');
+});
+
+// The deb and rpm are first built for real at a release tag, which cannot move: a pull request proves their format.
+test('the_linux_job_proves_the_package_format', () => {
+  const step = yaml.load(REAL_GPUI).jobs.gpui.steps.find((s) => String(s.run ?? '').includes('desktop-gpui-package-format.mjs'));
+  assert.ok(step, 'the gpui job runs the format check');
+  assert.equal(step.if, "runner.os == 'Linux' && !cancelled()", 'on Linux only, in every tier');
+  const block = indent(GPUI_PINNED_STEPS.linuxPackageFormat);
+  const install = '          bash scripts/install-ci-tool.sh nfpm\n';
+  for (const [what, from, to] of [
+    ['the step', `${block}\n`, ''],
+    ['the pinned nfpm', install, ''],
+    ['the check', ' node scripts/desktop-gpui-package-format.mjs', ' true'],
+    ['a check that cannot fail', 'node scripts/desktop-gpui-package-format.mjs', 'node scripts/desktop-gpui-package-format.mjs || echo skipped'],
+    ['the Linux guard', block, block.replace("runner.os == 'Linux' && ", '')],
+    ['the pull-request tier', block, block.replace("runner.os == 'Linux'", "runner.os == 'Linux' && env.TIER != 'pr'")],
+  ]) {
+    const problems = gpuiProblems((text) => mustChange(text, from, to));
+    assert.ok(problems.some((p) => p.includes('the linuxPackageFormat step')), `${what}: ${problems.join('|')}`);
+  }
+});
+
+// Fix round 2 (F, the review's Minor 6). The step runs the script by its path. Started through a path with a link in
+// it, the script compared that path with its own as text, found them different, did nothing and exited 0: a check
+// that passes without running. GitHub's workspace has no link in it, but the check must not depend on that.
+test('the package-format check runs when it is started through a link', { skip: process.platform !== 'linux' }, () => {
+  const dir = mkdtempSync(join(TEST_ROOT, 'dilla-format-link-'));
+  symlinkSync(join(REPO_ROOT, 'scripts'), join(dir, 'scripts'));
+  // With an nfpm that does not exist the check cannot pass: by its own path and through the link it fails and says so.
+  for (const script of [join(REPO_ROOT, 'scripts', 'desktop-gpui-package-format.mjs'), join(dir, 'scripts', 'desktop-gpui-package-format.mjs')]) {
+    const run = spawnSync(process.execPath, [script], { encoding: 'utf8', env: { ...process.env, DILLA_NFPM: join(dir, 'no-such-nfpm'), TMPDIR: dir } });
+    assert.equal(run.status, 1, `${script}: ${run.stdout}${run.stderr}`);
+    assert.match(run.stderr, /^desktop-gpui-package-format: /m, script);
+  }
+});
+
 test('the macOS parity and VideoToolbox steps cannot lose a line, their guard or their nightly gate (macOS CI plan)', () => {
   const edits = [
     ['    cargo test -p dilla-desktop --features automation --locked --test video_player_shot\n', '', 'macParity'],
@@ -2063,13 +2590,65 @@ test('desktop-gpui runs the Mac call and parity steps only outside the PR tier',
   }
 });
 
-test('desktop-gpui runs the Linux Bot shard only outside pull requests', () => {
-  // A pull request's shards come from gpuiLinuxShards, which never names the Bot shard for any reachable change.
-  for (const outputs of reachableOutputs()) assert.ok(!gpuiLinuxShards('pull_request', outputs).includes('bot'), JSON.stringify(outputs));
+// Honest labels plan, Task 10. A pull request never listed the Bot shard, so a change to the Bot was first tested after
+// it merged. Now the Bot's own area admits the shard to a pull request, and the checker holds gpuiLinuxShards to that:
+// no other area, no forced area and no fail-safe answer admits it, and the area changes nothing else.
+test('the_bot_shard_is_admitted_to_a_pull_request_only_by_the_bot_area', () => {
+  assert.equal(BOT_AREA, 'bot');
+  assert.deepEqual(botShardProblems(), []);
+  // The real function over every set of outputs a diff of the tracked files can produce.
+  const sets = reachableOutputs();
+  assert.ok(sets.some((o) => o.bot === true && o.desktop === false) && sets.some((o) => o.bot === true && o.desktop === true), 'Bot changes with and without the desktop area are reachable');
+  assert.ok(sets.some((o) => o.bot === false && o.desktop === true) && sets.some((o) => o.bot === false && o['server-contract'] === true && o.desktop === false));
+  for (const outputs of sets) {
+    const listed = gpuiLinuxShards('pull_request', outputs);
+    for (const shard of BOT_SHARDS) assert.equal(listed.includes(shard), outputs.bot === true, JSON.stringify(outputs));
+    assert.deepEqual(listed.filter((shard) => !BOT_SHARDS.includes(shard)), gpuiLinuxShards('pull_request', { ...outputs, bot: false }), JSON.stringify(outputs));
+  }
+
+  // The checker refuses every other condition for the shard. `real` is gpuiLinuxShards; each stand-in differs in one way.
+  const real = gpuiLinuxShards;
+  const withBot = (list) => (list.includes('bot') ? list : list.includes('client') ? ['client', ...BOT_SHARDS, ...list.slice(1)] : BOT_SHARDS);
+  const ADMITS = 'a pull request must list the Bot shard exactly when the bot area is on';
+  for (const [what, shards, needle] of [
+    ['the tier gate gone: every pull request lists it', (event, o, opt) => real(event === 'pull_request' ? 'push' : event, o, opt), ADMITS],
+    ['the desktop area admits it', (event, o, opt) => (event === 'pull_request' && o.desktop !== false ? withBot(real(event, o, opt)) : real(event, o, opt)), ADMITS],
+    ['the server-contract area admits it', (event, o, opt) => (event === 'pull_request' && o['server-contract'] !== false ? withBot(real(event, o, opt)) : real(event, o, opt)), ADMITS],
+    ['any code change admits it', (event, o, opt) => (event === 'pull_request' && o.code !== false ? withBot(real(event, o, opt)) : real(event, o, opt)), ADMITS],
+    ['no pull request lists it, as before', (event, o, opt) => real(event, { ...o, bot: false }, opt), ADMITS],
+    ['the Bot area also brings the desktop shards', (event, o, opt) => (event === 'pull_request' && o.bot === true ? ['client', ...BOT_SHARDS, 'desktop', 'media'] : real(event, o, opt)), 'change no other shard'],
+    ['the Bot area replaces the other shards', (event, o, opt) => (event === 'pull_request' && o.bot === true ? BOT_SHARDS : real(event, o, opt)), 'change no other shard'],
+    ['the area decides on a push too', (event, o, opt) => real(event, o, opt).filter((shard) => !BOT_SHARDS.includes(shard) || o.bot === true), 'outside a pull request the Bot shard must run whatever the bot area says'],
+    ['one Bot shard again', (event, o, opt) => real(event, o, opt).filter((shard) => shard !== 'bot-app'), 'must list every Bot shard (bot, bot-app) or none'],
+    ['the second Bot shard in a pull request only', (event, o, opt) => real(event, o, opt).filter((shard) => event === 'pull_request' || shard !== 'bot-app'), 'must list every Bot shard (bot, bot-app) or none'],
+    ['the area overrides bot off', (event, o, opt) => (o.bot === true ? withBot(real(event, o, opt)) : real(event, o, opt)), 'a run with bot off'],
+  ]) {
+    assert.notDeepEqual(sets.map((o) => ['pull_request', 'push'].map((event) => [shards(event, o), shards(event, o, { bot: false })])), sets.map((o) => ['pull_request', 'push'].map((event) => [real(event, o), real(event, o, { bot: false })])), `${what}: the stand-in differs`);
+    assertReported(botShardProblems({ shards }), needle);
+  }
+  // The area is turned on by the Bot's paths alone: never forced, never the fail-safe answer, and it gates no job.
+  for (const area of ['ci', 'shared', 'desktop', 'server', 'server-contract']) {
+    assertReported(botShardProblems({ forces: { ...FORCES, [area]: [...FORCES[area], 'bot'] } }), `FORCES.${area} must not force the bot area`);
+  }
+  assertReported(botShardProblems({ forces: { ...FORCES, bot: ['desktop'] } }), 'FORCES.bot must be empty');
+  assertReported(botShardProblems({ failSafe: { ...areasFor(null), bot: true } }), 'the fail-safe answer must leave the bot area off');
+  assertReported(botShardProblems({ sets: sets.filter((o) => o.bot !== true) }), 'no path turns the bot area on');
+  for (const [workflow, job] of [['desktop-gpui', 'gpui-mac-package'], ['desktop-gpui', 'gpui-win-package'], ['desktop-gpui', 'gpui'], ['server', 'go']]) {
+    const gates = { ...JOB_GATES, [workflow]: { ...JOB_GATES[workflow], [job]: [...JOB_GATES[workflow][job], 'bot'] } };
+    assertReported(botShardProblems({ gates }), `JOB_GATES.${workflow}.${job} must not read the bot area`);
+  }
+  assert.equal(areasFor(null).bot, false);
+  for (const [area, forced] of Object.entries(FORCES)) assert.ok(!forced.includes('bot'), area);
+  for (const jobs of Object.values(JOB_GATES)) for (const [job, areas] of Object.entries(jobs)) assert.ok(!areas.includes('bot'), job);
+
+  // The workflow takes its shards from the changes job and nowhere else, so that rule is the whole condition.
   const problems = gpuiProblems((text) => { assert.ok(text.includes(GPUI_SHARDS)); return text.replace(GPUI_SHARDS, '[client, bot, desktop, media]'); });
   assert.ok(problems.some((p) => p.includes('gpui-linux matrix')), problems.join('\n'));
   const inPr = gpuiProblems((text) => text.replace('|| needs.changes.outputs.linux_shards) }}', `|| '["client","bot","desktop","media"]') }}`));
   assert.ok(inPr.some((p) => p.includes('gpui-linux matrix')), inPr.join('\n'));
+  // And the Bot step runs in the Bot shard only.
+  const steps = yaml.load(REAL_GPUI).jobs['gpui-linux'].steps;
+  assert.equal(steps.find((step) => step.name === 'Run the ignored tests (Linux, Bot)').if, "matrix.shard == 'bot' && !cancelled()");
 });
 
 test("desktop-gpui's VideoToolbox step runs in nightly and release", () => {
@@ -2108,6 +2687,24 @@ test('desktop-gpui nightly-report is pinned: main nightly tier, !cancelled(), ne
   assert.ok(wide.some((p) => p.includes('nothing broader')), wide.join('\n'));
   const none = gpuiProblems((text) => text.replace('      issues: write\n', ''));
   assert.ok(none.some((p) => p.includes('nothing broader')), none.join('\n'));
+  // The report reads the needs as the ok jobs do: the whole context, in one quoted argument. A list the shell splits
+  // (the step's old form) loses an empty result before conclusionOf sees it.
+  const report = yaml.load(REAL_GPUI).jobs['nightly-report'].steps.at(-1);
+  assert.deepEqual(report, GPUI_NIGHTLY_REPORT_STEP);
+  assert.equal(report.env.NEEDS, OK_NEEDS_STEP.env.NEEDS);
+  const needsLine = '          NEEDS: ${{ toJSON(needs) }}\n';
+  const runLine = '        run: node scripts/ci-nightly-issue.mjs --needs "$NEEDS" -- "$RUN_URL"\n';
+  for (const [what, change] of [
+    ['the old list of words', inJob('nightly-report', needsLine + '          RUN_URL', "          NEEDS_RESULTS: ${{ join(needs.*.result, ' ') }}\n          RUN_URL")],
+    ['the old, unquoted command', inJob('nightly-report', runLine, '        run: node scripts/ci-nightly-issue.mjs --needs $NEEDS_RESULTS -- "$RUN_URL"\n')],
+    ['the needs unquoted', inJob('nightly-report', '--needs "$NEEDS" --', '--needs $NEEDS --')],
+    ['the results joined', inJob('nightly-report', needsLine, "          NEEDS: ${{ join(needs.*.result, ' ') }}\n")],
+    ['a second call with a conclusion of its own', inJob('nightly-report', runLine, runLine + '      - run: node scripts/ci-nightly-issue.mjs success "$RUN_URL"\n')],
+    ['the script not run', inJob('nightly-report', runLine, '        run: echo "$NEEDS" "$RUN_URL"\n')],
+  ]) {
+    const problems = gpuiProblems(change);
+    assert.ok(problems.some((p) => p.includes('nightly-report must run scripts/ci-nightly-issue.mjs once, on the whole needs context')), `${what}:\n${problems.join('\n')}`);
+  }
 });
 
 test('the main-push skip is pinned in desktop-gpui.yml: the check, the named job, the roots and every job behind them', () => {
@@ -2252,6 +2849,44 @@ test('the desktop-gpui workflow is reported when it is missing', () => {
   rmSync(join(root, GPUI));
   assert.deepEqual(checkDesktopGpuiWorkflow(root), ['desktop-gpui.yml: missing']);
   rmSync(root, { recursive: true, force: true });
+});
+
+// Small client wins, Task 3. One Bot shard took 57 to 80 minutes of its 90. The two that replace it split
+// dilla-desktop's automation suites by name, so a suite named by neither would run with the interface nowhere.
+test('the_two_bot_shards_split_every_automation_suite_of_the_app_between_them', () => {
+  assert.deepEqual(desktopAutomationSuiteProblems(REPO_ROOT), []);
+  const TESTS = APP_SUITES;
+  const problems = (change, add = []) => {
+    const root = releaseRoot(change ? { [GPUI]: change } : {});
+    writeAppSuites(root);
+    for (const file of add) { mkdirSync(dirname(join(root, TESTS, file)), { recursive: true }); writeFileSync(join(root, TESTS, file), ''); }
+    const found = desktopAutomationSuiteProblems(root);
+    rmSync(root, { recursive: true, force: true });
+    return found;
+  };
+  assert.deepEqual(problems(null), []);
+  // A new suite, as a file or as a directory, must be put in one of the two.
+  assertReported(problems(null, ['brand_new.rs']), `${TESTS}/brand_new must be in exactly one Bot shard's`);
+  assertReported(problems(null, ['brand_new/main.rs']), `${TESTS}/brand_new must be in exactly one Bot shard's`);
+  const inStep = (from, to) => (text) => mustChange(text, from, to);
+  assertReported(problems(inStep(' --test effects --test', ' --test')), `${TESTS}/effects must be in exactly one`);
+  assertReported(problems(inStep(' --lib --bins --test', ' --lib --bins --test bot --test')), `${TESTS}/bot must be in exactly one Bot shard's`);
+  assertReported(problems(inStep(' --lib --bins --test', ' --test')), "must run dilla-desktop's --lib tests");
+  assertReported(problems(inStep('          cargo test -p dilla-desktop --features automation --doc --locked\n', '')), "must run dilla-desktop's --doc tests");
+  assertReported(problems(inStep(' --lib --bins --test', ' --lib --bins --test gone_suite --test')), 'names --test gone_suite, which');
+  assertReported(problems(inStep(' --features automation --doc --locked\n', ' --features automation --doc --locked\n          cargo test -p dilla-desktop --features automation --locked\n')), 'runs every automation suite');
+  assertReported(problems(inStep(' --features automation --doc --locked\n', ' --features automation --doc --locked -- --skip slow\n')), 'filters its automation suites');
+  // The old single shard: everything under `bot`, and no second step.
+  assertReported(problems(inStep("if: matrix.shard == 'bot-app' && !cancelled()", "if: matrix.shard == 'bot' && !cancelled()")), 'the bot-app shard runs none');
+  // A tests directory that is not there is no pass.
+  const bare = releaseRoot();
+  assertReported(desktopAutomationSuiteProblems(bare), 'cannot compare');
+  rmSync(bare, { recursive: true, force: true });
+  // And the exact steps: the second shard builds no server and no Bot, and every other shard does.
+  for (const [from, to, name] of [
+    ["      - name: Build the test host and the WASI core\n        if: matrix.shard != 'bot-app'\n", '      - name: Build the test host and the WASI core\n        if: matrix.shard == \'client\'\n', 'linuxBuild'],
+    ["        if: matrix.shard != 'bot-app' && !cancelled()\n        shell: bash\n        run: |\n          go build", "        if: matrix.shard == 'bot-app' && !cancelled()\n        shell: bash\n        run: |\n          go build", 'bot'],
+  ]) assertReported(gpuiProblems((text) => mustChange(text, from, to)), `the ${name} step must be exactly`);
 });
 
 test('every GPUI integration-test file with #[ignore]d tests has a --ignored run in desktop-gpui.yml', () => {
@@ -2475,6 +3110,39 @@ test('the GPUI release tag gate, permissions and triggers are enforced', () => {
   assertReported(gpuiReleaseProblems((t) => t.replace('          persist-credentials: false\n      - name: The checkout is the tagged commit', '          persist-credentials: false\n          ref: main\n      - name: The checkout is the tagged commit')), 'checks out ref main');
 });
 
+// The bridge pin (backlog R5): a wrong pin fails minutes after the tag push, not in build-win beside a Mac job.
+test('the_release_tag_job_checks_the_bridge_pin_before_anything_is_built', () => {
+  const { steps } = yaml.load(REAL_GPUI_RELEASE).jobs.tag;
+  const name = 'The Windows bridge pin is a published setup';
+  const at = steps.findIndex((s) => s.name === name);
+  assert.deepEqual(steps[at], { name, env: { GH_TOKEN: '${{ github.token }}' }, run: 'node scripts/desktop-gpui-win-bridge.mjs check --pin clients/desktop/packaging/windows/bridge.json' });
+  const from = REAL_GPUI_RELEASE.indexOf(`      - name: ${name}\n`);
+  const body = REAL_GPUI_RELEASE.slice(from, REAL_GPUI_RELEASE.indexOf('      - name: ', from + 1));
+  const moved = (before) => (t) => { const cut = t.replace(body, ''); assert.ok(cut.includes(before), before); return cut.replace(before, `${body}${before}`); };
+  const pinned = 'the bridge pin check';
+  // Gone, or only in another job, before its build or after it.
+  assertReported(gpuiReleaseProblems((t) => t.replace(body, '')), pinned);
+  assertReported(gpuiReleaseProblems(moved('      - name: Build the release binary\n')), pinned);
+  assertReported(gpuiReleaseProblems(moved('      - name: The binary says the release\'s version and commit\n')), pinned);
+  // After the gate, which may start a full desktop-gpui run and wait for it; before the tag is checked; twice.
+  assertReported(gpuiReleaseProblems(moved("      - name: dilla-desktop's Cargo version is the tag's\n")), pinned);
+  assertReported(gpuiReleaseProblems(moved('      - name: The release tag is the ref the workflow runs on, on a commit of main\n')), pinned);
+  assertReported(gpuiReleaseProblems((t) => t.replace(body, `${body}${body}`)), pinned);
+  // After a build step of the tag job's own.
+  assertReported(gpuiReleaseProblems((t) => t.replace(body, `      - run: cargo build --release --locked -p dilla-desktop\n${body}`)), pinned);
+  // Not the check: another command, a swallowed failure, a condition, another shell, folder or token.
+  const run = 'run: node scripts/desktop-gpui-win-bridge.mjs check --pin clients/desktop/packaging/windows/bridge.json\n';
+  for (const [what, to] of [
+    ['mode', run.replace(' check ', ' mode ')], ['a swallowed failure', run.replace('\n', ' || true\n')],
+    ['another pin', run.replace('windows/bridge.json', 'windows/other.json')], ['an if', `if: github.event_name == 'push'\n        ${run}`],
+    ['a shell', `shell: bash\n        ${run}`], ['a folder', `working-directory: clients\n        ${run}`],
+    ['continue-on-error', `continue-on-error: true\n        ${run}`],
+  ]) assertReported(gpuiReleaseProblems((t) => t.replace(body, body.replace(run, to))), pinned, what);
+  for (const [what, to] of [
+    ['no token', ''], ['another variable', '          GH_TOKEN: ${{ github.token }}\n          GITHUB_REPOSITORY: o/r\n'], ['a secret', '          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}\n'],
+  ]) assertReported(gpuiReleaseProblems((t) => t.replace(body, body.replace('          GH_TOKEN: ${{ github.token }}\n', to))), pinned, what);
+});
+
 test('the GPUI release leaves its release a draft for desktop-sign.yml (Task 14a)', () => {
   const publishStep = '      - name: Publish the release\n        env:\n          GH_TOKEN: ${{ github.token }}\n        run: gh release edit "$TAG" --draft=false\n';
   assertReported(gpuiReleaseProblems((t) => `${t}${publishStep}`), 'takes the release out of draft');
@@ -2509,12 +3177,14 @@ test('the Bot shard runs alone on a main push that same-tree skips', () => {
   assert.equal(linux.strategy.matrix.shard, GPUI_SHARDS);
   assert.equal(linux.if, GPUI_LINUX_IF);
   assert.deepEqual(linux.needs, ['changes', 'same-tree']);
-  assert.equal(linux.name, 'gpui-linux-x64-${{ matrix.shard }}', 'the release gates and the ruleset read gpui-linux-x64-bot');
-  // The '["bot"]' literal and the push clause are what keep the Bot shard on a covered main push (the alpha.24 failure mode).
-  assert.equal(GPUI_SHARDS, `\${{ fromJSON(needs.same-tree.outputs.skip == 'true' && '["bot"]' || needs.changes.outputs.linux_shards) }}`);
+  assert.equal(linux.name, 'gpui-linux-x64-${{ matrix.shard }}', 'the release gate reads gpui-linux-x64-bot and gpui-linux-x64-bot-app (BOT_JOBS)');
+  // The '["bot","bot-app"]' literal and the push clause are what keep the Bot shard on a covered main push (the alpha.24 failure mode).
+  assert.equal(GPUI_SHARDS, `\${{ fromJSON(needs.same-tree.outputs.skip == 'true' && '["bot","bot-app"]' || needs.changes.outputs.linux_shards) }}`);
   assert.equal(GPUI_LINUX_IF, "${{ !cancelled() && needs.changes.outputs.linux_shards != '[]' && (needs.same-tree.outputs.skip != 'true' || github.event_name == 'push') }}");
-  assertReported(gpuiProblems(inJob('gpui-linux', `'["bot"]'`, `'[]'`)), 'the gpui-linux matrix must be');
-  assertReported(gpuiProblems(inJob('gpui-linux', `'["bot"]'`, `'["client","bot","desktop","media"]'`)), 'the gpui-linux matrix must be');
+  assertReported(gpuiProblems(inJob('gpui-linux', `'["bot","bot-app"]'`, `'[]'`)), 'the gpui-linux matrix must be');
+  // One Bot shard on a covered push proves half of the suites.
+  for (const one of [`'["bot"]'`, `'["bot-app"]'`]) assertReported(gpuiProblems(inJob('gpui-linux', `'["bot","bot-app"]'`, one)), 'the gpui-linux matrix must be');
+  assertReported(gpuiProblems(inJob('gpui-linux', `'["bot","bot-app"]'`, `'["client","bot","desktop","media"]'`)), 'the gpui-linux matrix must be');
   assertReported(gpuiProblems(inJob('gpui-linux', " || github.event_name == 'push')", ')')), 'job "gpui-linux" must run with');
   assertReported(gpuiProblems(inJob('gpui-linux', "needs.changes.outputs.linux_shards != '[]' && ", '')), 'job "gpui-linux" must run with');
   // The plain same-tree gate would skip the Bot shard with the rest.
@@ -2530,13 +3200,13 @@ test('desktop-gpui triggers on every change and always reports desktop-gpui-ok',
   assertReported(gpuiProblems((text) => text.replace('  pull_request:\n', "  pull_request:\n    paths:\n      - 'clients/desktop/**'\n")), 'with no paths');
   assertReported(gpuiProblems((text) => text.replace('    branches: [main]\n', "    branches: [main]\n    paths-ignore:\n      - 'docs/**'\n")), 'with no paths');
   assertReported(gpuiProblems((text) => text.replace('  pull_request:\n', '')), 'with no paths');
-  // The ok job: job-level if: always(), every job but nightly-report, and the failure step.
+  // The ok job: job-level if: always(), every job but nightly-report, and the needs rule.
   assertReported(gpuiProblems(inJob('desktop-gpui-ok', '    if: always()\n', '')), 'must carry the job-level if: always()');
   assertReported(gpuiProblems(inJob('desktop-gpui-ok', '    if: always()\n', "    if: ${{ !cancelled() }}\n")), 'must carry the job-level if: always()');
   assertReported(gpuiProblems(inJob('desktop-gpui-ok', ', gpui-win-package]', ']')), 'must list every other job but nightly-report');
   assertReported(gpuiProblems(inJob('desktop-gpui-ok', 'needs: [check-tree, ', 'needs: [')), 'must list every other job but nightly-report');
-  assertReported(gpuiProblems(inJob('desktop-gpui-ok', "      - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')\n        run: exit 1\n", '')), 'must fail on a failed or cancelled need');
-  assertReported(gpuiProblems(inJob('desktop-gpui-ok', " || contains(needs.*.result, 'cancelled')", '')), 'must fail on a failed or cancelled need');
+  assertReported(gpuiProblems(inJob('desktop-gpui-ok', NEW_OK_STEP, '')), 'must pass only when every needed job ended success or skipped');
+  assertReported(gpuiProblems(inJob('desktop-gpui-ok', ' or .result == "skipped"', ' or .result == "skipped" or .result == "cancelled"')), 'must pass only when every needed job ended success or skipped');
   assertReported(gpuiProblems((text) => text.replace('\n  desktop-gpui-ok:\n', '\n  desktop-gpui-okx:\n')), 'missing job "desktop-gpui-ok"');
   // always() is the ok job's alone: elsewhere it is the fail-open escape hatch.
   assertReported(gpuiProblems(inJob('gpui-mac-package', `    if: ${gpuiRootIf('gpui-mac-package')}\n`, '    if: always()\n')), 'forbidden "if: always()"');
@@ -2647,7 +3317,7 @@ test('the GPUI sign workflow signs no releases feed and commits a desktop releas
   assert.ok(REAL_GPUI_SIGN.includes(FEED_IF), FEED_IF);
   // The release split: the releases feed is signed in its own workflow; a releases job here does not belong.
   assert.doesNotMatch(REAL_GPUI_SIGN, /releases-feed\.mjs|releases_only|^ {2}releases-/m);
-  assertReported(gpuiSignProblems((t) => t.replace('  feed:\n', '  releases-sign:\n    needs: [gate, publish]\n    runs-on: ubuntu-24.04\n    steps:\n      - run: node scripts/releases-feed.mjs fetch x\n  feed:\n')), 'jobs must be exactly gate, build-mac, build-win, sign, publish, store-submit, feed');
+  assertReported(gpuiSignProblems((t) => t.replace('  feed:\n', '  releases-sign:\n    needs: [gate, publish]\n    runs-on: ubuntu-24.04\n    steps:\n      - run: node scripts/releases-feed.mjs fetch x\n  feed:\n')), 'jobs must be exactly gate, build-mac, build-win, starved-watchdog, sign, attach, publish, store-submit, feed, ask-releases-feed');
   // The push is checked against the API's newest vetted desktop release, so a dropped feed fails loudly.
   assertReported(gpuiSignProblems(inJob('feed', '      - name: The live site serves the committed feeds and the newest vetted desktop release\n        env:\n          GH_TOKEN: ${{ github.token }}\n', '      - name: The live site serves the committed feeds and the newest vetted desktop release\n')), 'must have exactly env');
   // Task 9: no Pages artifact, no github-pages environment, no pages or id-token permission.
@@ -2674,7 +3344,9 @@ test('the GPUI sign workflow signs no releases feed and commits a desktop releas
 
 test('the GPUI sign workflow signs the feed with the gated tag', () => {
   assertReported(gpuiSignProblems(inJob('sign', '      TAG: ${{ needs.gate.outputs.tag }}\n', '')), 'job "sign" must set env TAG');
-  assertReported(gpuiSignProblems(inJob('publish', '      TAG: ${{ needs.gate.outputs.tag }}\n', '      TAG: desktop-gpui-v${{ needs.gate.outputs.version }}\n')), 'job "publish" must set env TAG');
+  for (const name of ['attach', 'publish']) {
+    assertReported(gpuiSignProblems(inJob(name, '      TAG: ${{ needs.gate.outputs.tag }}\n', '      TAG: desktop-gpui-v${{ needs.gate.outputs.version }}\n')), `job "${name}" must set env TAG`);
+  }
   assertReported(gpuiSignProblems(inJob('sign', ' "$RUNNER_TEMP/signed" --tag "$TAG"', ' "$RUNNER_TEMP/signed"')), 'job "sign"');
   // A desktop-v tag re-signs the frozen format-1 feed (final review I4): the signing step is given its folder, and the
   // next step checks the re-sign changed only the dates.
@@ -2689,7 +3361,9 @@ test('the GPUI sign workflow signs the feed with the gated tag', () => {
 test('the metadata key is named only in sign', () => {
   // One signing step, in desktop-release; nowhere else.
   assertReported(gpuiSignProblems(inJob('feed', '      - name: Fetch the signed feed\n', `      - name: Fetch the signed feed\n        env:\n${METADATA_KEY}`)), 'names a secret it may not');
-  assertReported(gpuiSignProblems(inJob('publish', '          GH_TOKEN: ${{ github.token }}\n          RELEASE_ID', `          GH_TOKEN: \${{ github.token }}\n${METADATA_KEY}          RELEASE_ID`)), 'names a secret it may not');
+  for (const name of ['attach', 'publish']) {
+    assertReported(gpuiSignProblems(inJob(name, '          GH_TOKEN: ${{ github.token }}\n          RELEASE_ID', `          GH_TOKEN: \${{ github.token }}\n${METADATA_KEY}          RELEASE_ID`)), 'names a secret it may not');
+  }
   // The step keeps its name but loses the key: the key is named exactly once.
   assertReported(gpuiSignProblems(inJob('sign', METADATA_KEY, '')), 'DESKTOP_METADATA_KEY_A must be named exactly once, in sign');
   // The key and the network never meet: the signing step holds only the key.
@@ -2701,18 +3375,21 @@ test('the GPUI sign workflow names each secret in its one signing step only, in 
   assertReported(gpuiSignProblems(inJob('build-mac', '      - name: The DMG and the app pass Gatekeeper and run\n', '      - name: The DMG and the app pass Gatekeeper and run\n        env:\n          CSC_LINK: ${{ secrets.CSC_LINK }}\n')), 'names a secret it may not');
   assertReported(gpuiSignProblems(inJob('sign', '          DESKTOP_METADATA_KEY_A: ${{ secrets.DESKTOP_METADATA_KEY_A }}', '          DESKTOP_METADATA_KEY_A: ${{ secrets.DESKTOP_METADATA_KEY_B }}')), 'names a secret it may not');
   assertReported(gpuiSignProblems(inJob('sign', '          DESKTOP_METADATA_KEY_A: ${{ secrets.DESKTOP_METADATA_KEY_A }}', '          DESKTOP_METADATA_KEY_A: ${{ secrets.DESKTOP_METADATA_KEY_A }}\n          CSC_LINK: ${{ secrets.CSC_LINK }}')), 'names a secret it may not');
-  assertReported(gpuiSignProblems(inJob('publish', '          GH_TOKEN: ${{ github.token }}\n          RELEASE_ID', '          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n          RELEASE_ID')), 'names a secret it may not');
+  for (const name of ['attach', 'publish']) {
+    assertReported(gpuiSignProblems(inJob(name, '          GH_TOKEN: ${{ github.token }}\n          RELEASE_ID', '          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n          RELEASE_ID')), 'names a secret it may not');
+  }
   assertReported(gpuiSignProblems(inJob('sign', '        run: node scripts/desktop-gpui-feed.mjs build', '        run: echo "${{ toJSON(secrets) }}" && node scripts/desktop-gpui-feed.mjs build')), 'toJSON(secrets)');
   assertReported(gpuiSignProblems(inJob('sign', '    environment: desktop-release\n', '')), 'job "sign" must run in environment: desktop-release');
   assertReported(gpuiSignProblems(inJob('build-mac', '    environment: desktop-release\n', '')), 'job "build-mac" must run in environment: desktop-release');
-  assertReported(gpuiSignProblems(inJob('publish', '    runs-on: ubuntu-24.04\n', '    runs-on: ubuntu-24.04\n    environment: desktop-release\n')), 'job "publish" must enter no environment');
+  assertReported(gpuiSignProblems(inJob('attach', '    runs-on: ubuntu-24.04\n', '    runs-on: ubuntu-24.04\n    environment: desktop-release\n')), 'job "attach" must enter no environment');
   assertReported(gpuiSignProblems(inJob('build-mac', '      - name: Package, sign and notarize Dilla.app and the DMG (the only step with the Apple secrets)\n', '      - name: Package and sign\n')), 'lost its signing step');
   assertReported(gpuiSignProblems(inJob('build-mac', '[ -z "$missing" ] || { echo', '[ -n "$missing" ] && { echo')), 'lost its pinned step');
 });
 
 test('the GPUI sign workflow runs once, builds the gated commit cleanly and checks main\'s code out elsewhere', () => {
-  assertReported(gpuiSignProblems(inJob('sign', '      - name: First attempt only\n        run: test "$GITHUB_RUN_ATTEMPT" = 1\n', '')), 'job "sign" must start with the step');
-  assertReported(gpuiSignProblems(inJob('publish', '      - name: First attempt only\n        run: test "$GITHUB_RUN_ATTEMPT" = 1\n', '')), 'job "publish" must start with the step');
+  for (const name of ['sign', 'attach']) {
+    assertReported(gpuiSignProblems(inJob(name, '      - name: First attempt only\n        run: test "$GITHUB_RUN_ATTEMPT" = 1\n', '')), `job "${name}" must start with the step`);
+  }
   assertReported(gpuiSignProblems(inJob('build-mac', '          ref: ${{ needs.gate.outputs.sha }}\n', '          ref: ${{ github.event.workflow_run.head_branch }}\n')), 'job "build-mac" must check out ref');
   assertReported(gpuiSignProblems(inJob('sign', '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n        with:\n', '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n        with:\n          ref: ${{ needs.gate.outputs.sha }}\n')), "it runs main's code only");
   assertReported(gpuiSignProblems(inJob('build-win', 'run: cargo build --release --locked -p dilla-desktop', 'run: cargo build --release -p dilla-desktop')), 'build-win runs exactly one');
@@ -2812,7 +3489,8 @@ test('a failed store-submit leaves the desktop sign run green, so releases-feed 
   const rerunIf = yaml.load(readFileSync(join(REPO_ROOT, '.github/workflows/ci-rerun-starved.yml'), 'utf8')).jobs;
   const ctx = (failed) => ({ github: { event_name: 'workflow_run', ref: 'refs/heads/main', event: { workflow_run: { conclusion: conclusion(failed), run_attempt: '1' } } } });
   assert.equal(evalExpression(releasesIf, ctx(['store-submit'])), true, 'releases-feed signs after a run where only store-submit failed');
-  assert.equal(evalExpression(releasesIf, ctx(['publish'])), false, 'and not after a failed publish');
+  assert.equal(evalExpression(releasesIf, ctx(['attach'])), false, 'and not after a failed attach');
+  assert.equal(evalExpression(releasesIf, ctx(['publish'])), false, 'nor after a failed publish (a rejected hold among them)');
   // (The small evaluator reads no number literals: the attempt is compared as a string.)
   for (const job of Object.values(rerunIf)) {
     if (typeof job.if !== 'string') continue;
@@ -2822,19 +3500,131 @@ test('a failed store-submit leaves the desktop sign run green, so releases-feed 
   }
   // Removing it, or putting it on any other job or step, is reported.
   assertReported(gpuiSignProblems(inJob('store-submit', '    continue-on-error: true\n', '')), 'job "store-submit" must carry continue-on-error: true');
-  assertReported(gpuiSignProblems(inJob('publish', '    timeout-minutes: 30\n', '    timeout-minutes: 30\n    continue-on-error: true\n')), 'forbidden "continue-on-error"');
+  assertReported(gpuiSignProblems(inJob('attach', '    timeout-minutes: 30\n', '    timeout-minutes: 30\n    continue-on-error: true\n')), 'forbidden "continue-on-error"');
+  assertReported(gpuiSignProblems(inJob('publish', '    timeout-minutes: 15\n', '    timeout-minutes: 15\n    continue-on-error: true\n')), 'forbidden "continue-on-error"');
   assertReported(gpuiSignProblems(inJob('store-submit', '      - name: Submit to the Microsoft Store\n', '      - name: Submit to the Microsoft Store\n        continue-on-error: true\n')), 'forbidden "continue-on-error"');
   // The timeout stays above the script's worst case (msstore-submit.test.mjs checks the margin).
   assertReported(gpuiSignProblems(inJob('store-submit', '    timeout-minutes: 100\n', '    timeout-minutes: 45\n')), 'job "store-submit" must have timeout-minutes: 100');
 });
 
+// honest-labels Task 11: a build GitHub never gave a runner ends the sign run at once.
+test('starved_watchdog_is_pinned_whole_and_nothing_waits_for_it', () => {
+  assert.deepEqual(checkDesktopGpuiSignWorkflow(REPO_ROOT), []);
+  const jobs = yaml.load(REAL_GPUI_SIGN).jobs;
+  const job = jobs['starved-watchdog'];
+  assert.deepEqual(job, GPUI_SIGN_WATCHDOG);
+  assert.deepEqual(job.permissions, { actions: 'write', contents: 'read' });
+  assert.ok(!('environment' in job) && !/secrets/.test(JSON.stringify(job)));
+  for (const [name, other] of Object.entries(jobs)) assert.ok(![other.needs ?? []].flat().includes('starved-watchdog'), name);
+  // The marker is an own step before the cancel, and the cancel is last.
+  assert.deepEqual(job.steps.slice(-2).map((step) => step.name), [SIGN_STARVED_MARKER, SIGN_CANCEL_STEP]);
+  // ci-rerun-starved.mjs reads the jobs by name: they run under their own keys, with no display name over them.
+  assert.deepEqual([SIGN_WATCHDOG_JOB, SIGN_BUILD_JOBS], ['starved-watchdog', ['build-mac', 'build-win']]);
+  for (const name of [SIGN_WATCHDOG_JOB, ...SIGN_BUILD_JOBS]) assert.ok(jobs[name] && !('name' in jobs[name]), name);
+  // The watch ends by itself before the job's timeout, with time for the checkout.
+  const seconds = /^SIGN_WATCH_SECONDS = (\d+) \* 60$/m.exec(readFileSync(join(REPO_ROOT, 'scripts', 'ci-watchdog.py'), 'utf8'))?.[1];
+  assert.ok(Number(seconds) > 15 && Number(seconds) <= job['timeout-minutes'] - 2, seconds);
+
+  const whole = 'job "starved-watchdog" must be exactly';
+  const watch = (from, to) => gpuiSignProblems(inJob('starved-watchdog', from, to));
+  assertReported(watch('      actions: write\n', '      actions: write\n      id-token: write\n'), 'job "starved-watchdog" permissions must be exactly {"actions":"write","contents":"read"}');
+  assertReported(watch('      contents: read\n', '      contents: write\n'), 'job "starved-watchdog" permissions must be exactly');
+  assertReported(watch('    timeout-minutes: 25\n', '    timeout-minutes: 25\n    environment: desktop-release\n'), 'job "starved-watchdog" must enter no environment');
+  assertReported(watch('GH_TOKEN: ${{ github.token }}', 'GH_TOKEN: ${{ secrets.CSC_LINK }}'), 'job "starved-watchdog" step "Wait until both builds have a runner" names a secret it may not');
+  assertReported(watch('    needs: [gate]\n', '    needs: [gate, build-win]\n'), 'job "starved-watchdog" must need exactly gate');
+  assertReported(watch('    if: github.run_attempt == 1\n', ''), 'job "starved-watchdog" must carry exactly if:');
+  assertReported(watch('    runs-on: ubuntu-24.04\n', '    runs-on: macos-15\n'), 'job "starved-watchdog" must run on exactly runs-on: ubuntu-24.04');
+  for (const [from, to] of [
+    ['    continue-on-error: true\n', ''],
+    ['    timeout-minutes: 25\n', '    timeout-minutes: 15\n'],
+    ['          sparse-checkout: scripts/ci-watchdog.py\n', ''],
+    ['          sparse-checkout: scripts/ci-watchdog.py\n', '          sparse-checkout: scripts\n'],
+    [`      - name: ${SIGN_STARVED_MARKER}\n`, '      - name: A build job got no runner\n'],
+    [`      - name: ${SIGN_STARVED_MARKER}\n        if: steps.watch.outputs.starved == 'true'\n`, `      - name: ${SIGN_STARVED_MARKER}\n`],
+    ["      - name: Cancel this run\n        if: steps.watch.outputs.starved == 'true'\n", '      - name: Cancel this run\n        if: always()\n'],
+    ['sign-cancel\n', 'sign-cancel || true\n'],
+  ]) assertReported(watch(from, to), whole);
+  // No job may wait for it.
+  assertReported(gpuiSignProblems(inJob('publish', '    needs: [gate, attach]\n', '    needs: [gate, attach, starved-watchdog]\n')), 'job "publish" must need exactly gate, attach');
+});
+
+test('sign_and_attach_need_both_builds_so_the_watchdogs_cancel_never_meets_a_touched_draft', () => {
+  assert.deepEqual([GPUI_SIGN_NEEDS.sign, GPUI_SIGN_NEEDS.attach].map((needs) => ['build-mac', 'build-win'].every((build) => needs.includes(build))), [true, true]);
+  for (const [name, needs, less] of [
+    ['sign', '[gate, build-mac, build-win]', ['[gate, build-win]', '[gate, build-mac]']],
+    ['attach', '[gate, build-mac, build-win, sign]', ['[gate, build-win, sign]', '[gate, build-mac, sign]']],
+  ]) for (const fewer of less) assertReported(gpuiSignProblems(inJob(name, `    needs: ${needs}\n`, `    needs: ${fewer}\n`)), `job "${name}" must need both build-mac and build-win: starved-watchdog cancels`);
+});
+
+// No workflow_run was seen to follow a run that a workflow's own token dispatched (desktop-sign.yml): after 51766438221 (alpha.48, dispatched by
+// ci-rerun-starved) no releases feed followed. So that run asks for it itself.
+test('a_sign_run_the_automation_dispatched_asks_for_the_releases_feed_itself', () => {
+  assert.deepEqual(checkDesktopGpuiSignWorkflow(REPO_ROOT), []);
+  const jobs = yaml.load(REAL_GPUI_SIGN).jobs;
+  const job = jobs['ask-releases-feed'];
+  assert.deepEqual(job, GPUI_SIGN_ASK_FEED);
+  assert.deepEqual([job.needs, job.permissions], [['feed'], { actions: 'write' }]);
+  // Only for the automation's own dispatch: every other run is followed by workflow_run, and would get two.
+  const asks = (event_name, actor) => evalExpression(job.if, { github: { event_name, actor } });
+  assert.equal(asks('workflow_dispatch', 'github-actions[bot]'), true);
+  assert.equal(asks('workflow_dispatch', 'a-person'), false);
+  assert.equal(asks('workflow_run', 'a-person'), false);
+  assert.equal(asks('workflow_run', 'github-actions[bot]'), false);
+  // What it starts: a workflow of that file name, on a plain dispatch, admitted on main by its own sign job.
+  const step = job.steps[0];
+  const releases = yaml.load(readFileSync(join(REPO_ROOT, '.github/workflows/releases-feed.yml'), 'utf8'));
+  assert.ok(step.run.includes('/actions/workflows/releases-feed.yml/dispatches" -f ref=main') && 'workflow_dispatch' in releases.on);
+  assert.equal(evalExpression(releases.jobs.sign.if, { github: { event_name: 'workflow_dispatch', ref: 'refs/heads/main' } }), true);
+
+  // The step itself, with a fake gh: one POST, and a refusal fails it with what a person does.
+  const dir = mkdtempSync(join(TEST_ROOT, 'ask-feed-'));
+  const play = (exit) => {
+    writeFileSync(join(dir, 'gh'), `#!/bin/sh\necho "$*" >> "${dir}/calls"\nexit ${exit}\n`, { mode: 0o755 });
+    writeFileSync(join(dir, 'calls'), '');
+    const r = spawnSync('bash', ['--noprofile', '--norc', '-e', '-c', step.run], { encoding: 'utf8', env: { PATH: `${dir}:${process.env.PATH}`, GITHUB_REPOSITORY: 'o/r' } });
+    return { status: r.status, out: r.stdout, calls: readFileSync(join(dir, 'calls'), 'utf8') };
+  };
+  assert.deepEqual(play(0), { status: 0, out: '', calls: 'api --silent -X POST repos/o/r/actions/workflows/releases-feed.yml/dispatches -f ref=main\n' });
+  const refused = play(1);
+  assert.equal(refused.status, 1);
+  assert.match(refused.out, /^::error title=Releases feed::The release is public.*by hand on main/);
+
+  const whole = 'job "ask-releases-feed" must be exactly';
+  const ask = (from, to) => gpuiSignProblems(inJob('ask-releases-feed', from, to));
+  assertReported(ask('    needs: [feed]\n', '    needs: [publish]\n'), 'job "ask-releases-feed" must need exactly feed');
+  assertReported(ask("github.actor == 'github-actions[bot]'", 'true'), 'job "ask-releases-feed" must carry exactly if:');
+  assertReported(ask('    if: ', '    if: always() && '), 'job "ask-releases-feed" must carry exactly if:');
+  assertReported(ask('      actions: write\n', '      actions: write\n      contents: write\n'), 'job "ask-releases-feed" permissions must be exactly {"actions":"write"}');
+  assertReported(ask('    timeout-minutes: 5\n', '    timeout-minutes: 5\n    environment: desktop-release\n'), 'job "ask-releases-feed" must enter no environment');
+  assertReported(ask('    timeout-minutes: 5\n', '    timeout-minutes: 5\n    continue-on-error: true\n'), 'forbidden "continue-on-error"');
+  assertReported(ask('    runs-on: ubuntu-24.04\n', '    runs-on: macos-15\n'), whole);
+  assertReported(ask('releases-feed.yml/dispatches', 'desktop-sign.yml/dispatches'), whole);
+  assertReported(ask('-f ref=main', '-f ref=other'), whole);
+  assertReported(ask('exit 1;', 'exit 0;'), whole);
+  // No other job of the workflow starts one.
+  assertReported(gpuiSignProblems(inJob('store-submit', '      - name: Fetch the MSIX\n', '      - run: gh workflow run releases-feed.yml\n      - name: Fetch the MSIX\n')), 'job "store-submit" starts a workflow');
+});
+
+test('the re-run-starved workflow lets a cancelled desktop sign run through, and no other cancelled run', () => {
+  const rule = yaml.load(readFileSync(join(REPO_ROOT, RERUN), 'utf8')).jobs.rerun.if.replace('run_attempt == 1', "run_attempt == '1'");
+  const passes = (conclusion, path, attempt = '1') => evalExpression(rule, { github: { event: { workflow: { path }, workflow_run: { conclusion, run_attempt: attempt } } } });
+  const [sign, server, gpui] = ['desktop-sign', 'server', 'desktop-gpui'].map((name) => `.github/workflows/${name}.yml`);
+  for (const path of [sign, server, gpui]) {
+    assert.equal(passes('failure', path), true, path);
+    assert.equal(passes('success', path), false, path);
+    assert.equal(passes('failure', path, '2'), false, path);
+  }
+  assert.deepEqual([sign, server, gpui].map((path) => passes('cancelled', path)), [true, false, false]);
+  assert.equal(passes('cancelled', sign, '2'), false);
+});
+
 test('the MSIX is never a release asset, in SHA256SUMS or in the feed', () => {
   const only = 'the MSIX (.msix, desktop-gpui-win-msix) appears only in build-win and store-submit';
-  assertReported(gpuiSignProblems(inJob('publish', 'gh release upload "$TAG" "$mac.dmg" "$mac.zip" "$win"', 'gh release upload "$TAG" "$mac.dmg" "$mac.zip" "$win" "dilla-$VERSION-win-x64.msix"')), only);
-  assertReported(gpuiSignProblems(inJob('publish', '{ cat SHA256SUMS; sha256sum "$mac.dmg" "$mac.zip" "$win"; }', '{ cat SHA256SUMS; sha256sum "$mac.dmg" "$mac.zip" "$win" ../msix/*.msix; }')), only);
+  assertReported(gpuiSignProblems(inJob('attach', 'gh release upload "$TAG" "$mac.dmg" "$mac.zip" "$win"', 'gh release upload "$TAG" "$mac.dmg" "$mac.zip" "$win" "dilla-$VERSION-win-x64.msix"')), only);
+  assertReported(gpuiSignProblems(inJob('attach', '{ cat SHA256SUMS; sha256sum "$mac.dmg" "$mac.zip" "$win"; }', '{ cat SHA256SUMS; sha256sum "$mac.dmg" "$mac.zip" "$win" ../msix/*.msix; }')), only);
   assertReported(gpuiSignProblems(inJob('sign', '          name: desktop-gpui-win-x64\n', '          name: desktop-gpui-win-msix\n')), only);
   // SHA256SUMS keeps its 8 lines, one of them the Windows setup.
-  assertReported(gpuiSignProblems(inJob('publish', 'test "$(wc -l < "$RUNNER_TEMP/sums/SHA256SUMS")" -eq 8', 'test "$(wc -l < "$RUNNER_TEMP/sums/SHA256SUMS")" -eq 9')), 'job "publish"');
+  assertReported(gpuiSignProblems(inJob('attach', 'test "$(wc -l < "$RUNNER_TEMP/sums/SHA256SUMS")" -eq 8', 'test "$(wc -l < "$RUNNER_TEMP/sums/SHA256SUMS")" -eq 9')), 'job "attach"');
 });
 
 test('sign adds the Store page to the feed only when the gated commit is listed', () => {
@@ -2877,21 +3667,854 @@ test('store-submit runs after publish in desktop-release, needs id-token, and al
   assertReported(gpuiSignProblems(inJob('store-submit', '            scripts/msstore-submit.mjs\n', '            scripts/\n')), 'job "store-submit" must check out exactly');
   assertReported(gpuiSignProblems(inJob('store-submit', '| sha256sum --check --strict', '| cat')), 'job "store-submit"');
   assertReported(gpuiSignProblems(inJob('store-submit', '          name: desktop-gpui-win-msix\n          path: ${{ runner.temp }}/msix\n          digest-mismatch: error\n', '          name: desktop-gpui-win-msix\n          path: ${{ runner.temp }}/msix\n')), 'without digest-mismatch: error');
-  assertReported(gpuiSignProblems(inJob('store-submit', '      - name: First attempt only\n        run: test "$GITHUB_RUN_ATTEMPT" = 1\n', '')), 'job "store-submit" must start with the step');
+  // It may run on a later attempt (the_jobs_after_attach_may_run_on_a_later_attempt), so "Store listed?" comes first.
+  assert.equal(job.steps[0].name, 'Store listed?');
+  assertReported(gpuiSignProblems(inJob('store-submit', '      - name: Store listed?\n        id: listed\n', '      - name: Store listed?\n        id: listed\n        if: needs.build-win.outputs.listed != \'\'\n')), 'job "store-submit": its first step is "Store listed?" (id: listed), which always runs');
 });
 
 test('the GPUI sign workflow publishes last, never on the dry-run tag, and deploys the feed after it', () => {
-  const PUBLISH_IF = "        if: needs.gate.outputs.dry_run == 'false'\n        env:\n          GH_TOKEN: ${{ github.token }}\n        run: gh release edit";
-  assertReported(gpuiSignProblems((t) => t.replace(PUBLISH_IF, PUBLISH_IF.replace("        if: needs.gate.outputs.dry_run == 'false'\n", ''))), 'the D9 dry-run tag is never published');
+  const PUBLISH_IF = "        if: needs.gate.outputs.dry_run == 'false' && steps.release.outputs.state == 'draft'\n        env:\n          GH_TOKEN: ${{ github.token }}\n        run: gh release edit";
+  assertReported(gpuiSignProblems((t) => t.replace(PUBLISH_IF, PUBLISH_IF.replace(/^ {8}if: [^\n]*\n/, ''))), 'the D9 dry-run tag is never published');
   assertReported(gpuiSignProblems(inJob('feed', FEED_IF, '')), 'job "feed" must carry exactly if:');
   assertReported(gpuiSignProblems(inJob('feed', FEED_IF, "    if: ${{ !cancelled() && needs.gate.outputs.dry_run == 'false' }}\n")), 'job "feed" must carry exactly if:');
   assertReported(gpuiSignProblems(inJob('feed', '    needs: [gate, publish]\n', '    needs: [gate]\n')), 'job "feed" must need exactly');
-  assertReported(gpuiSignProblems((t) => t.replace('    needs: [gate, build-mac, build-win, sign]\n', '    needs: [gate, build-mac, build-win]\n')), 'job "publish" must need exactly');
+  assertReported(gpuiSignProblems((t) => t.replace('    needs: [gate, build-mac, build-win, sign]\n', '    needs: [gate, build-mac, build-win]\n')), 'job "attach" must need exactly');
   assertReported(gpuiSignProblems(inJob('sign', '    runs-on: ubuntu-24.04\n', '    if: always()\n    runs-on: ubuntu-24.04\n')), 'forbidden "if: always()"');
   assertReported(gpuiSignProblems(inJob('feed', '      group: pages\n', '      group: feed\n')), 'concurrency group pages');
-  // The undraft moved before the re-download check, or into a second step, is refused.
-  assertReported(gpuiSignProblems(inJob('publish', '          gh release upload "$TAG" "$RUNNER_TEMP/sums/SHA256SUMS" --clobber\n', '          gh release upload "$TAG" "$RUNNER_TEMP/sums/SHA256SUMS" --clobber\n          gh release edit "$TAG" --draft=false\n')), 'exactly one step');
+  // A second un-draft, in the job that attaches (before its re-download check), is refused.
+  assertReported(gpuiSignProblems(inJob('attach', '          gh release upload "$TAG" "$RUNNER_TEMP/sums/SHA256SUMS" --clobber\n', '          gh release upload "$TAG" "$RUNNER_TEMP/sums/SHA256SUMS" --clobber\n          gh release edit "$TAG" --draft=false\n')), 'exactly one step');
   assertReported(gpuiSignProblems((t) => t.replace('  feed:\n', '  aur:\n    needs: [gate]\n    runs-on: ubuntu-24.04\n    steps:\n      - run: git push ssh://aur@aur.archlinux.org/dilla-bin.git\n  feed:\n')), 'release asset only (D4)');
+});
+
+// The release hold (backlog R4; docs/superpowers/specs/2026-12-24-release-hold-design.md). The old publish job is split
+// at its last step. attach completes the draft and checks it. publish checks it again and takes it out of draft, in
+// the environment desktop-publish, which holds no secret: with a required reviewer there, the job waits for the go.
+const signJobs = () => yaml.load(REAL_GPUI_SIGN).jobs;
+/** One named step of a job of the real sign workflow, as text: its `- name:` line and every deeper line under it. */
+function signStepText(job, name) {
+  const start = REAL_GPUI_SIGN.indexOf(`\n  ${job}:\n`);
+  const next = REAL_GPUI_SIGN.slice(start + 1).search(/\n {2}[a-z-]+:\n/);
+  const lines = REAL_GPUI_SIGN.slice(start, next < 0 ? undefined : start + 1 + next).split('\n');
+  const from = lines.indexOf(`      - name: ${name}`);
+  assert.ok(start >= 0 && from >= 0, `${job}: ${name}`);
+  let to = from + 1;
+  while (to < lines.length && /^ {8,}\S/.test(lines[to])) to++;
+  return `${lines.slice(from, to).join('\n')}\n`;
+}
+const UNDRAFT_STEP = "      - name: Publish the release\n        if: needs.gate.outputs.dry_run == 'false' && steps.release.outputs.state == 'draft'\n        env:\n          GH_TOKEN: ${{ github.token }}\n        run: gh release edit \"$TAG\" --draft=false\n";
+const RECHECK_STEP = 'The release is still the complete, signed one';
+/** publish's re-check of a draft, after every file is checked and right before the state output (fix round 2, A). */
+const NOT_OVERTAKEN_LINE = 'if [ "$state" = draft ]; then node "$GITHUB_WORKSPACE/scripts/desktop-gpui-gate.mjs" not-overtaken "$TAG"; fi';
+/** And the next line: unless the gate said `hold=false`, the environment still has its reviewer (fix round 2, B). */
+const HOLD_LINE = 'if [ "$state" = draft ] && [ "$HOLD" != false ]; then node "$GITHUB_WORKSPACE/scripts/desktop-gpui-gate.mjs" hold-is-on; fi';
+const UNDRAFT_IF = "        if: needs.gate.outputs.dry_run == 'false' && steps.release.outputs.state == 'draft'\n";
+const ATTACH_STEP = 'Attach the macOS and Windows assets and the full SHA256SUMS';
+const REDOWNLOAD_STEP = "The draft's files are the signed ones";
+const signReach = (edit) => checkSecretsReach(workflowsRoot({ 'desktop-sign.yml': edit }));
+
+test('attach_completes_the_draft_and_publish_alone_takes_it_out_of_draft', () => {
+  assert.deepEqual(checkDesktopGpuiSignWorkflow(REPO_ROOT), []);
+  assert.deepEqual(GPUI_SIGN_JOBS, ['gate', 'build-mac', 'build-win', 'starved-watchdog', 'sign', 'attach', 'publish', 'store-submit', 'feed', 'ask-releases-feed']);
+  const { attach, publish } = signJobs();
+  assert.deepEqual(attach.needs, ['gate', 'build-mac', 'build-win', 'sign']);
+  assert.deepEqual(publish.needs, ['gate', 'attach']);
+  assert.deepEqual([attach.environment, attach.permissions], [undefined, { contents: 'write' }]);
+  const undrafts = (job) => job.steps.filter((s) => /draft[= ]+false|gh release edit/.test(String(s.run ?? ''))).map((s) => s.name);
+  assert.deepEqual([undrafts(attach), undrafts(publish)], [[], ['Publish the release']]);
+  assert.ok(REAL_GPUI_SIGN.includes(UNDRAFT_STEP), "the un-draft step, with the old publish job's command");
+  // The un-draft sits in attach: moved there whole, added as a second one, or done through the API.
+  const redownload = signStepText('attach', REDOWNLOAD_STEP);
+  assertReported(gpuiSignProblems((t) => t.replace(UNDRAFT_STEP, '').replace(redownload, redownload + UNDRAFT_STEP)), 'job "attach" never takes the release out of draft');
+  assertReported(gpuiSignProblems((t) => t.replace(redownload, redownload + UNDRAFT_STEP)), 'exactly one step');
+  assertReported(gpuiSignProblems(inJob('attach', '          cmp SHA256SUMS "$RUNNER_TEMP/sums/SHA256SUMS"\n', '          cmp SHA256SUMS "$RUNNER_TEMP/sums/SHA256SUMS"\n          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/1" -F draft=false\n')), 'job "attach" never takes the release out of draft');
+  // attach loses its upload, or its re-download check, or checks before it uploads.
+  const upload = signStepText('attach', ATTACH_STEP);
+  assertReported(gpuiSignProblems(inJob('attach', '          gh release upload "$TAG" "$mac.dmg" "$mac.zip" "$win"\n', '')), 'job "attach" lost its pinned step');
+  assertReported(gpuiSignProblems((t) => t.replace(upload, '')), 'job "attach" attaches the files, then re-downloads and checks them');
+  assertReported(gpuiSignProblems((t) => t.replace(redownload, '')), 'job "attach" attaches the files, then re-downloads and checks them');
+  assertReported(gpuiSignProblems((t) => t.replace(upload + redownload, redownload + upload)), 'job "attach" attaches the files, then re-downloads and checks them');
+  // Its one output is the SHA-256 of the SHA256SUMS it uploaded, written by the step that uploaded it.
+  assert.deepEqual(attach.outputs, { sums_sha256: '${{ steps.attach.outputs.sums_sha256 }}' });
+  const attachStep = attach.steps.find((s) => s.id === 'attach');
+  assert.equal(attachStep.name, ATTACH_STEP);
+  assert.ok(attachStep.run.endsWith('gh release upload "$TAG" "$RUNNER_TEMP/sums/SHA256SUMS" --clobber\necho "sums_sha256=$(sha256sum "$RUNNER_TEMP/sums/SHA256SUMS" | cut -d\' \' -f1)" >> "$GITHUB_OUTPUT"\n'), attachStep.run);
+  assertReported(gpuiSignProblems(inJob('attach', '      sums_sha256: ${{ steps.attach.outputs.sums_sha256 }}\n', '      sums_sha256: ${{ needs.gate.outputs.sums_sha256 }}\n')), 'job "attach" outputs must be exactly');
+  assertReported(gpuiSignProblems(inJob('attach', '        id: attach\n', '')), 'job "attach": the step that uploads SHA256SUMS has id: attach');
+  assertReported(gpuiSignProblems(inJob('attach', '          echo "sums_sha256=$(sha256sum "$RUNNER_TEMP/sums/SHA256SUMS" | cut -d\' \' -f1)" >> "$GITHUB_OUTPUT"\n', '')), 'job "attach" lost its pinned step');
+  assertReported(gpuiSignProblems(inJob('attach', 'echo "sums_sha256=$(sha256sum "$RUNNER_TEMP/sums/SHA256SUMS"', 'echo "sums_sha256=$(sha256sum SHA256SUMS')), 'job "attach" lost its pinned step');
+  // publish needs exactly gate and attach.
+  for (const needs of ['[gate]', '[gate, sign]', '[gate, attach, sign]', '[attach]']) {
+    assertReported(gpuiSignProblems(inJob('publish', '    needs: [gate, attach]\n', `    needs: ${needs}\n`)), 'job "publish" must need exactly gate, attach');
+  }
+});
+
+test('publish_enters_desktop_publish_and_no_other_job_does', () => {
+  assert.deepEqual(checkSecretsReach(REPO_ROOT), []);
+  assert.equal(signJobs().publish.environment, 'desktop-publish');
+  assert.equal(GPUI_SIGN_ENVIRONMENTS.publish, 'desktop-publish');
+  assert.deepEqual(DESKTOP_PUBLISH_JOBS, ['desktop-sign.yml:publish']);
+  // No release key reaches it: it is not one of the jobs that may enter desktop-release.
+  assert.ok(!DESKTOP_RELEASE_JOBS.includes('desktop-sign.yml:publish'));
+  // No environment, the keys' environment, another form or case of the name, or an expression.
+  const environment = '    environment: desktop-publish\n';
+  for (const other of ['', '    environment: desktop-release\n', '    environment:\n      name: desktop-publish\n', '    environment: Desktop-Publish\n', "    environment: ${{ needs.gate.outputs.dry_run == 'true' && 'dry-run' || 'desktop-publish' }}\n"]) {
+    assertReported(gpuiSignProblems(inJob('publish', environment, other)), 'job "publish" must run in environment: desktop-publish');
+  }
+  assertReported(signReach(inJob('publish', environment, '    environment: desktop-release\n')), 'desktop-sign.yml: job "publish" enters environment: desktop-release');
+  assertReported(signReach(inJob('publish', environment, '    environment: ${{ vars.PUBLISH_ENVIRONMENT }}\n')), 'desktop-sign.yml: job "publish" names its environment through an expression');
+  // Any other job, in any workflow: as a string, as { name }, in another case.
+  const reach = (edits) => checkSecretsReach(workflowsRoot(edits));
+  const addJob = (job) => (t) => t.replace('\njobs:\n', `\njobs:\n${job}`);
+  for (const env of [environment, '    environment:\n      name: desktop-publish\n', '    environment: Desktop-Publish\n']) {
+    assertReported(reach({ 'server.yml': addJob(`  early:\n    runs-on: ubuntu-24.04\n${env}    steps:\n      - run: echo hi\n`) }), 'server.yml: job "early" enters environment: desktop-publish');
+  }
+  assertReported(reach({ 'releases-feed.yml': inFeedJob('pages', '    environment: desktop-release\n', environment) }), 'releases-feed.yml: job "pages" enters environment: desktop-publish');
+  for (const [job, from] of [['attach', '    timeout-minutes: 30\n'], ['gate', '    timeout-minutes: 75\n']]) {
+    assertReported(signReach(inJob(job, from, `${from}${environment}`)), `desktop-sign.yml: job "${job}" enters environment: desktop-publish`);
+  }
+  for (const job of ['feed', 'store-submit', 'sign', 'build-mac']) {
+    assertReported(signReach(inJob(job, '    environment: desktop-release\n', environment)), `desktop-sign.yml: job "${job}" enters environment: desktop-publish`);
+  }
+  // The environment holds no secret, and its job names none: not in a step, not at job level.
+  assertReported(signReach(inJob('publish', '          GH_TOKEN: ${{ github.token }}\n          RELEASE_ID', '          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n          RELEASE_ID')), 'desktop-sign.yml: job "publish" enters environment: desktop-publish and names a secret');
+  assertReported(signReach(inJob('publish', '      VERSION: ${{ needs.gate.outputs.version }}\n', '      VERSION: ${{ needs.gate.outputs.version }}\n      KEY: ${{ secrets.DESKTOP_METADATA_KEY_A }}\n')), 'desktop-sign.yml: job "publish" enters environment: desktop-publish and names a secret');
+  assertReported(gpuiSignProblems(inJob('publish', '      VERSION: ${{ needs.gate.outputs.version }}\n', '      VERSION: ${{ needs.gate.outputs.version }}\n      KEY: ${{ secrets.DESKTOP_METADATA_KEY_A }}\n')), 'job "publish" names a secret at job level');
+});
+
+test('publish_rechecks_the_draft_after_the_wait_and_publishes_last', () => {
+  assert.deepEqual(checkDesktopGpuiSignWorkflow(REPO_ROOT), []);
+  const { publish } = signJobs();
+  assert.deepEqual(publish.steps.map((s) => s.name ?? s.uses.split('@')[0]), ['actions/checkout', 'actions/setup-node', 'Fetch the signed feed', RECHECK_STEP, 'Publish the release']);
+  assert.deepEqual(publish.permissions, { contents: 'write' });
+  assert.deepEqual(publish.env, { TAG: '${{ needs.gate.outputs.tag }}', VERSION: '${{ needs.gate.outputs.version }}' });
+  assertReported(gpuiSignProblems(inJob('publish', '      VERSION: ${{ needs.gate.outputs.version }}\n', "      VERSION: '0.0.0-alpha.0'\n")), 'job "publish" env must be exactly');
+  assertReported(gpuiSignProblems(inJob('publish', '      VERSION: ${{ needs.gate.outputs.version }}\n', '      VERSION: ${{ needs.gate.outputs.version }}\n      GH_REPO: other/repo\n')), 'job "publish" env must be exactly');
+  const [checkout, , fetch, recheck] = publish.steps;
+  // main's code, as the rest of the run: no ref, no credentials kept. The signed feed is this run's own artifact.
+  assert.deepEqual(checkout.with, { 'persist-credentials': false });
+  assert.deepEqual(fetch.with, { name: 'desktop-gpui-signed-feed', path: 'signed', 'digest-mismatch': 'error' });
+  // The re-check: the gated release id, nine files, still a draft or already public (it says which); SHA256SUMS is the
+  // one attach uploaded; every file matches it and the signed feed. It runs on the dry-run tag too, so it carries no if.
+  assert.deepEqual(recheck.env, { GH_TOKEN: '${{ github.token }}', RELEASE_ID: '${{ needs.gate.outputs.release_id }}', SUMS_SHA256: '${{ needs.attach.outputs.sums_sha256 }}', HOLD: '${{ needs.gate.outputs.hold }}' });
+  assert.deepEqual([recheck.if, recheck.id], [undefined, 'release']);
+  const lines = [
+    `found="$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq '[.tag_name, .draft, (.assets | length)] | @tsv')"`,
+    'case "$found" in',
+    `  "$(printf '%s\\ttrue\\t9' "$TAG")") state=draft ;;`,
+    `  "$(printf '%s\\tfalse\\t9' "$TAG")") state=public; echo "already public: nothing to publish" ;;`,
+    '  *) echo "the release is not $TAG with nine files"; exit 1 ;;',
+    'esac',
+    'gh release download "$TAG" --dir "$RUNNER_TEMP/check"',
+    'cd "$RUNNER_TEMP/check"',
+    'test "$(ls | wc -l)" -eq 9',
+    `printf '%s  SHA256SUMS\\n' "$SUMS_SHA256" | sha256sum --check --strict`,
+    'sha256sum --check --strict SHA256SUMS',
+    'node "$GITHUB_WORKSPACE/scripts/desktop-gpui-gate.mjs" check-feed "$GITHUB_WORKSPACE/signed/desktop-alpha.json" "$GITHUB_WORKSPACE/signed/desktop-alpha.json.sig" "$VERSION" . --tag "$TAG"',
+    // Fix round 2 (A): a draft is published only while no newer desktop release is public.
+    NOT_OVERTAKEN_LINE,
+    // Fix round 2 (B): and, unless the gate said there is no hold, only while the environment has its reviewer.
+    HOLD_LINE,
+    // The output comes last: it exists only when every check passed.
+    'echo "state=$state" >> "$GITHUB_OUTPUT"',
+  ];
+  assert.equal(recheck.run, `${lines.join('\n')}\n`);
+  for (const line of lines) assertReported(gpuiSignProblems(inJob('publish', `          ${line}\n`, '')), 'job "publish" step `found="$(gh api');
+  assertReported(gpuiSignProblems(inJob('publish', "ttrue\\t9' \"$TAG\")", "ttrue\\t6' \"$TAG\")")), 'job "publish"');
+  assertReported(gpuiSignProblems(inJob('publish', '*) echo "the release is not $TAG with nine files"; exit 1 ;;', '*) state=draft ;;')), 'job "publish"');
+  assertReported(gpuiSignProblems(inJob('publish', `      - name: ${RECHECK_STEP}\n        id: release\n`, `      - name: ${RECHECK_STEP}\n`)), 'job "publish": the re-check has id: release');
+  assertReported(gpuiSignProblems(inJob('publish', `      - name: ${RECHECK_STEP}\n        id: release\n`, `      - name: ${RECHECK_STEP}\n        id: draft\n`)), 'job "publish": the re-check has id: release');
+  assertReported(gpuiSignProblems(inJob('publish', '          sha256sum --check --strict SHA256SUMS\n', '          sha256sum --check --strict SHA256SUMS || true\n')), '|| true');
+  // The digest is attach's (the eight-line SHA256SUMS), never the gate's (the Linux-only one of the six-file draft).
+  assertReported(gpuiSignProblems(inJob('publish', '          SUMS_SHA256: ${{ needs.attach.outputs.sums_sha256 }}\n', '          SUMS_SHA256: ${{ needs.gate.outputs.sums_sha256 }}\n')), 'must have exactly env');
+  assertReported(gpuiSignProblems(inJob('publish', '          RELEASE_ID: ${{ needs.gate.outputs.release_id }}\n', "          RELEASE_ID: '1'\n")), 'must have exactly env');
+  assertReported(gpuiSignProblems(inJob('publish', `      - name: ${RECHECK_STEP}\n`, `      - name: ${RECHECK_STEP}\n        if: needs.gate.outputs.dry_run == 'false'\n`)), 'job "publish": only its last step carries an if:');
+  // The un-draft is the last step, after the re-check, with the dry-run if.
+  const recheckText = signStepText('publish', RECHECK_STEP);
+  assertReported(gpuiSignProblems((t) => t.replace(UNDRAFT_STEP, '').replace(recheckText, UNDRAFT_STEP + recheckText)), 'publish checks the draft again and only then, as its last step, publishes');
+  assertReported(gpuiSignProblems((t) => t.replace(recheckText, '')), 'publish checks the draft again and only then, as its last step, publishes');
+  assertReported(gpuiSignProblems((t) => t.replace(UNDRAFT_STEP, `${UNDRAFT_STEP}      - run: gh release upload "$TAG" late.bin\n`)), 'publish checks the draft again and only then, as its last step, publishes');
+  assertReported(gpuiSignProblems((t) => t.replace(UNDRAFT_STEP, UNDRAFT_STEP.replace(UNDRAFT_IF, ''))), 'the D9 dry-run tag is never published');
+  assertReported(gpuiSignProblems((t) => t.replace(UNDRAFT_STEP, UNDRAFT_STEP.replace("needs.gate.outputs.dry_run == 'false'", "needs.gate.outputs.dry_run != 'true'"))), 'the D9 dry-run tag is never published');
+  assertReported(gpuiSignProblems((t) => t.replace(UNDRAFT_STEP, UNDRAFT_STEP.replace('--draft=false', '--draft=false --latest'))), 'job "publish"');
+  // Nothing else runs after the go: a step slipped in before the re-check is refused.
+  assertReported(gpuiSignProblems((t) => t.replace(recheckText, `      - run: gh release upload "$TAG" late.bin --clobber\n${recheckText}`)), 'job "publish" runs exactly');
+  assertReported(gpuiSignProblems(inJob('publish', '          name: desktop-gpui-signed-feed\n          path: signed\n', '          name: desktop-gpui-linux-verified\n          path: signed\n')), 'job "publish" runs exactly');
+  const checkoutText = '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n        with:\n          persist-credentials: false\n';
+  // The tag's own files never run after the go.
+  assertReported(gpuiSignProblems(inJob('publish', checkoutText, checkoutText.replace('        with:\n', '        with:\n          ref: ${{ needs.gate.outputs.sha }}\n'))), "it runs main's code only");
+});
+
+// The security review of the rewrite: an expression, a secret or the triggering run that the readers above did not see.
+test('the triggering run is refused outside an expression too, and so is the whole event', () => {
+  const RERUN_IF = "    if: github.event.workflow_run.run_attempt == 1";
+  for (const member of ['head_sha', 'head_branch', 'head_repository', 'head_commit', 'pull_requests']) {
+    for (const spelled of [`github.event.workflow_run.${member}`, `GITHUB.EVENT.WORKFLOW_RUN.${member.toUpperCase()}`, `github.event.workflow_run['${member}']`, `github['event']['workflow_run']['${member}']`]) {
+      // A bare `if:` needs no ${{ }}, and a script line is not an expression at all.
+      assertReported(rerunProblems((t) => mustChange(t, RERUN_IF, `${RERUN_IF} && ${spelled} != ''`)), "the triggering run's head is never used", spelled);
+      assertReported(rerunProblems((t) => mustChange(t, '    steps:\n', `    steps:\n      - run: |\n          echo "${spelled}"\n`)), "the triggering run's head is never used", spelled);
+      if (member !== 'head_branch') assertReported(gpuiSignProblems(inJob('gate', '    steps:\n', `    steps:\n      - name: Extra\n        if: ${spelled} != ''\n        run: 'true'\n`)), "trusts the triggering run's", spelled);
+      assertReported(releasesFeedProblems((t) => mustChange(t, '    steps:\n', `    steps:\n      - name: Extra\n        if: ${spelled} != ''\n        run: 'true'\n`)), "trusts the triggering run's", spelled);
+    }
+  }
+  // `event.*` is every value of the event, the triggering run among them.
+  for (const whole of ['toJSON(github.event)', 'TOJSON( GitHub.Event )', "toJSON(github['event'])", 'toJSON(github)', 'toJSON(github.event.workflow_run)', 'join(github.event.*.head_sha)', "join(github['event'] [ * ].head_sha)", 'join(GITHUB.*.*.head_sha)']) {
+    const step = `    steps:\n      - name: Extra\n        run: 'true'\n        env:\n          X: \${{ ${whole} }}\n`;
+    assertReported(rerunProblems((t) => mustChange(t, '    steps:\n', step)), "the triggering run's head is never used", whole);
+    assertReported(gpuiSignProblems(inJob('gate', '    steps:\n', step)), "trusts the triggering run's", whole);
+    assertReported(releasesFeedProblems((t) => mustChange(t, '    steps:\n', step)), "trusts the triggering run's", whole);
+  }
+  // A comment may name it: the workflows say in words what they do not read.
+  assert.deepEqual(rerunProblems((t) => `# never github.event.workflow_run.head_sha\n${t}`), []);
+});
+
+test('a dispatch input is refused in an expression that runs over a line break, and inside any script', () => {
+  const release = (edit) => checkReleaseWorkflow(releaseRoot({ '.github/workflows/server-release.yml': edit }));
+  const step = (body) => (t) => mustChange(t, '    steps:\n', `    steps:\n${body}`);
+  const outside = 'a workflow_dispatch input is expanded outside an env: key', inside = 'expands a workflow_dispatch input inside a run: script';
+  for (const [what, body, needle] of [
+    ['a literal block', '      - run: |\n          echo "${{\n            inputs.tag }}"\n', outside],
+    ['a folded block', '      - run: >-\n          echo "${{ github.event\n          .inputs.tag }}"\n', outside],
+    ['an env value over two lines', "      - run: 'true'\n        env:\n          TAG: >-\n            ${{\n            inputs.tag }}\n", outside],
+    ['a script line that looks like an env key', '      - run: |\n          cat <<END\n          TAG: ${{ inputs.tag }}\n          END\n', inside],
+    ['a script line that starts with #', '      - run: |\n          # ${{ inputs.tag }}\n          true\n', inside],
+    ['an escape in a quoted scalar', '      - run: "echo ${{ in\\u0070uts.tag }}"\n', inside],
+  ]) {
+    assertReported(gpuiReleaseProblems(step(body)), needle, what);
+    assertReported(release(step(body)), needle, what);
+  }
+  // The line number is the expression's own.
+  const text = step('      - run: |\n          echo "${{\n            inputs.tag }}"\n')(REAL_GPUI_RELEASE);
+  const at = text.slice(0, text.indexOf('${{\n            inputs.tag')).split('\n').length;
+  assertReported(gpuiReleaseProblems(() => text), `desktop-release.yml:${at}: ${outside}`);
+});
+
+test('a secret right after a line break of a block scalar is refused, and so is one written with an escape', () => {
+  // As JSON the line break before `secrets` is the two characters \n, and `nsecrets` was no word that starts there.
+  for (const [what, value] of [
+    ['a literal block', '|\n            ${{\n            secrets.CSC_LINK }}\n'],
+    ['a literal block, in capitals', "|\n            ${{ format('{0}',\n            SECRETS.CSC_LINK) }}\n"],
+    ['a tab', '"${{\\tsecrets.CSC_LINK }}"\n'],
+    ['an escape', '"${{ secret\\u0073.CSC_LINK }}"\n'],
+  ]) {
+    const FETCH = '      - name: Fetch the signed feed\n';
+    const env = inJob('publish', FETCH, `${FETCH}        env:\n          CSC_LINK: ${value}`);
+    assertReported(gpuiSignProblems(env), 'job "publish" step "Fetch the signed feed" names a secret it may not', what);
+    assertReported(signReach(env), 'job "publish" enters environment: desktop-publish and names a secret', what);
+    assertReported(gpuiSignProblems(inJob('publish', FETCH, `      - name: ${value}`)), 'names a secret outside its env', what);
+    const jobEnv = '      VERSION: ${{ needs.gate.outputs.version }}\n';
+    assertReported(gpuiSignProblems(inJob('publish', jobEnv, `${jobEnv}      X: ${value}`)), 'job "publish" names a secret at job level', what);
+    const extra = (t) => mustChange(t, '    steps:\n', `    steps:\n      - name: ${value}        run: 'true'\n`);
+    assertReported(gpuiReleaseProblems(extra), 'names secrets', what);
+    assertReported(checkReleaseWorkflow(releaseRoot({ '.github/workflows/server-release.yml': extra })), 'names secrets', what);
+    assertReported(releasesFeedProblems(extra), 'names a secret outside its env', what);
+    for (const [job, needle] of [['gpui-mac-package', 'gpui-mac-package is a PR build: no secrets'], ['gpui-win-package', 'reads no secret']]) {
+      const at = REAL_GPUI.indexOf(`\n  ${job}:\n`);
+      const steps = REAL_GPUI.indexOf('    steps:\n', at);
+      assertReported(gpuiProblems((t) => `${t.slice(0, steps)}    steps:\n      - name: ${value}        run: 'true'\n${t.slice(steps + '    steps:\n'.length)}`), needle, `${job}, ${what}`);
+    }
+  }
+  // Every secret at once, from a script line that only looks like a YAML comment.
+  assertReported(signReach(inJob('gate', '    steps:\n', '    steps:\n      - run: |\n          # ${{ toJSON(secrets) }}\n          true\n')), 'reads toJSON(secrets)');
+});
+
+// The re-review's Minor 4: GitHub looks up contexts, their members and secret names without regard to case, and a['b'] is
+// a.b. Each spelling below was read by GitHub and not seen by the rule that refuses the plain one.
+const SECRET_SPELLINGS = ['secrets.CSC_LINK', 'SECRETS.CSC_LINK', 'Secrets.csc_link', "SECRETS['CSC_LINK']", "secrets [ 'csc_link' ]", 'SECRETS . CSC_LINK', "format('}}{0}', SECRETS.CSC_LINK)"];
+test('a secret is refused in every spelling GitHub reads', () => {
+  const FETCH = '      - name: Fetch the signed feed\n';
+  for (const secret of SECRET_SPELLINGS) {
+    const value = `"\${{ ${secret} }}"`;
+    const extraStep = (t) => mustChange(t, '    steps:\n', `    steps:\n      - name: Extra\n        run: 'true'\n        env:\n          X: ${value}\n`);
+    // desktop-sign.yml: a step's env, a step's name (outside its env), and the job's env; and publish names none.
+    const inEnv = inJob('publish', FETCH, `${FETCH}        env:\n          CSC_LINK: ${value}\n`);
+    assertReported(gpuiSignProblems(inEnv), 'job "publish" step "Fetch the signed feed" names a secret it may not', secret);
+    assertReported(signReach(inEnv), 'job "publish" enters environment: desktop-publish and names a secret', secret);
+    assertReported(gpuiSignProblems(inJob('publish', FETCH, `      - name: ${value}\n`)), 'names a secret outside its env', secret);
+    assertReported(gpuiSignProblems(inJob('publish', '      VERSION: ${{ needs.gate.outputs.version }}\n', `      VERSION: \${{ needs.gate.outputs.version }}\n      X: ${value}\n`)), 'job "publish" names a secret at job level', secret);
+    // desktop-release.yml reads none, in an expression or outside one.
+    assertReported(gpuiReleaseProblems(extraStep), 'names secrets', secret);
+    // desktop-gpui.yml's package jobs, which run on pull requests, and server.yml's watcher.
+    for (const [job, needle] of [['gpui-mac-package', 'gpui-mac-package is a PR build: no secrets'], ['gpui-win-package', 'reads no secret']]) {
+      const root = mkdtempSync(join(TEST_ROOT, 'dilla-secret-'));
+      mkdirSync(join(root, '.github', 'workflows'), { recursive: true });
+      const edited = yaml.load(REAL_GPUI);
+      edited.jobs[job].steps.push({ name: 'Extra', run: 'true', env: { X: `\${{ ${secret} }}` } });
+      writeFileSync(join(root, GPUI), yaml.dump(edited));
+      assertReported(checkDesktopGpuiWorkflow(root), needle, secret);
+    }
+    assertReported(checkServerWorkflow(fixture(REAL_CI.replace('          CI_COMPLETION_JOBS:', `          X: ${value}\n          CI_COMPLETION_JOBS:`))), 'unsafe watchdog', secret);
+    // releases-feed.yml: only its two pinned steps, exactly as written.
+    assertReported(releasesFeedProblems(extraStep), 'names a secret it may not', secret);
+    // server-release.yml and the re-run workflow read none.
+    assertReported(checkReleaseWorkflow(releaseRoot({ '.github/workflows/server-release.yml': extraStep })), 'names secrets', secret);
+    assertReported(rerunProblems(extraStep), 'uses no secrets beyond GITHUB_TOKEN', secret);
+  }
+});
+
+test('a secret read without its name is refused in every spelling, on one line or over two', () => {
+  const reach = (expr) => signReach(inJob('gate', '    steps:\n', `    steps:\n      - name: Extra\n        run: 'true'\n        env:\n          X: >-\n            ${expr}\n`));
+  for (const [expr, what] of [
+    ['${{ TOJSON(SECRETS) }}', 'toJSON(secrets)'], ['${{ toJSON(\n              Secrets) }}', 'toJSON(secrets)'],
+    ["${{ SECRETS['CSC_LINK'] }}", 'secrets[...]'], ["${{ Secrets [format('CSC_{0}', 'LINK')] }}", 'secrets[...]'], ["${{ secrets\n              ['CSC_LINK'] }}", 'secrets[...]'],
+    ["${{ join(SECRETS.*, ' ') }}", 'secrets.*'], ["${{ join(Secrets . *, ' ') }}", 'secrets.*'],
+  ]) assertReported(reach(expr), `reads ${what}`, expr);
+  assertReported(gpuiSignProblems(inJob('gate', '    steps:\n', "    steps:\n      - name: Extra\n        run: 'true'\n        env:\n          X: ${{ tojson( SECRETS ) }}\n")), 'toJSON(secrets) exposes every secret');
+});
+
+test('a release script expands no expression, in a block either, and the whole event counts as a dispatch input', () => {
+  const release = (edit) => checkReleaseWorkflow(releaseRoot({ '.github/workflows/server-release.yml': edit }));
+  const step = (body) => (t) => mustChange(t, '    steps:\n', `    steps:\n${body}`);
+  const block = (expr) => `      - run: |\n          true\n          echo "\${{ ${expr} }}"\n`;
+  const inline = 'an expression is interpolated inline in a run command';
+  const releases = [gpuiReleaseProblems, release];
+  for (const expr of ['github.ref_name', 'toJSON(github.event)', 'steps.x.outputs.y']) {
+    for (const problems of [...releases, releasesFeedProblems]) assertReported(problems(step(block(expr))), inline, expr);
+    assertReported(gpuiSignProblems(inJob('gate', '    steps:\n', `    steps:\n${block(expr)}`)), inline, expr);
+  }
+  // A leg of server-release.yml's own matrix is a constant of the file. desktop-release.yml passes its own through env.
+  assert.deepEqual(release(step(block('matrix.arch'))).filter((p) => p.includes(inline)), []);
+  assertReported(gpuiReleaseProblems(step(block('matrix.arch'))), inline);
+  assertReported(release(step(block('matrix.arch || github.ref_name'))), inline);
+  for (const whole of ['toJSON(github.event)', 'toJSON(github)', 'join(github.event.*.tag)']) {
+    const env = `      - run: 'true'\n        env:\n          X: \${{ ${whole} }}\n`;
+    for (const problems of releases) assertReported(problems(step(env)), 'a workflow_dispatch input is expanded outside an env: key', whole);
+  }
+});
+
+test('the release keys are found by name in every case', () => {
+  const step = (value) => inJob('publish', '      - name: Fetch the signed feed\n', `      - name: Extra\n        run: 'true'\n        env:\n          X: \${{ ${value} }}\n      - name: Fetch the signed feed\n`);
+  assertReported(gpuiSignProblems(step('secrets.desktop_metadata_key_a')), 'DESKTOP_METADATA_KEY_A must be named exactly once');
+  assertReported(checkDeployKey(workflowsRoot({ 'desktop-sign.yml': step('secrets.gh_pages_deploy_key') })), 'names GH_PAGES_DEPLOY_KEY');
+  const store = (value) => checkStoreCredentialsReach(workflowsRoot({ 'desktop-sign.yml': step(value) }));
+  assertReported(store('secrets.ms_store_client_secret'), 'names MS_STORE_CLIENT_SECRET');
+  assertReported(store('SECRETS.MS_STORE_TENANT_ID'), 'MS_STORE_TENANT_ID is read from secrets');
+  assertReported(store('VARS.MS_STORE_OTHER'), 'vars.MS_STORE_OTHER is not a known Store name');
+  assertReported(store("vars['MS_STORE_OTHER']"), 'vars.MS_STORE_OTHER is not a known Store name');
+});
+
+test('a dispatch input, the triggering run and the job token are found in every spelling', () => {
+  for (const input of ['inputs.tag', 'INPUTS.tag', "inputs['tag']", 'github.event.inputs.tag', 'GitHub.Event.Inputs.tag', "github['event']['inputs']['tag']"]) {
+    const line = `          echo "\${{ ${input} }}"\n`;
+    assertReported(gpuiSignProblems(inJob('publish', '          case "$found" in\n', `${line}          case "$found" in\n`)), 'reads a dispatch input outside', input);
+    assertReported(gpuiReleaseProblems((t) => `${t}${line}`), 'a workflow_dispatch input is expanded outside an env: key', input);
+    assertReported(checkReleaseWorkflow(releaseRoot({ '.github/workflows/server-release.yml': (t) => `${t}${line}` })), 'a workflow_dispatch input is expanded outside an env: key', input);
+    assertReported(releasesFeedProblems((t) => t.replace('    steps:\n', `    steps:\n      - name: "\${{ ${input} }}"\n        run: 'true'\n`)), 'reads a dispatch input', input);
+  }
+  // The MSIX steps of desktop-gpui.yml's Windows package job hold no token, var or Store name.
+  for (const token of ['github.token', 'GitHub.Token', "github['token']", 'VARS.X', "vars['X']", 'SECRETS.GITHUB_TOKEN']) {
+    const root = mkdtempSync(join(TEST_ROOT, 'dilla-token-'));
+    mkdirSync(join(root, '.github', 'workflows'), { recursive: true });
+    const edited = yaml.load(REAL_GPUI);
+    edited.jobs['gpui-win-package'].steps.find((step) => step.name === 'Package the MSIX').env = { X: `\${{ ${token} }}` };
+    writeFileSync(join(root, GPUI), yaml.dump(edited));
+    assertReported(checkDesktopGpuiWorkflow(root), 'names no secret, var or token', token);
+  }
+  for (const head of ['github.event.workflow_run.head_sha', 'GITHUB.EVENT.WORKFLOW_RUN.HEAD_SHA', "github['event']['workflow_run']['head_sha']", "github.event.workflow_run [ 'Head_Sha' ]", 'toJSON(github.event.workflow_run)', 'github.event.workflow_run']) {
+    const step = `    steps:\n      - name: "\${{ ${head} }}"\n        run: 'true'\n`;
+    assertReported(gpuiSignProblems(inJob('gate', '    steps:\n', step)), "trusts the triggering run's", head);
+    assertReported(releasesFeedProblems((t) => t.replace('    steps:\n', step)), "trusts the triggering run's", head);
+    assertReported(rerunProblems((t) => t.replace('    steps:\n', step)), "the triggering run's head is never used", head);
+  }
+});
+
+// Fix round 2 (A). The rule "one release at a time" lives in the gate, and a re-run of publish passes no gate. A held
+// or failed run can sit for days while a newer release is tagged, signed and published; re-running the old run's
+// publish then would publish the older release after the newer one. So publish asks the gate script's own check
+// (desktop-gpui-gate.mjs not-overtaken, tested in desktop-gpui-gate.test.mjs) before it acts on a draft.
+test('publish_refuses_a_draft_that_a_newer_release_has_overtaken', () => {
+  const recheck = signJobs().publish.steps.find((s) => s.name === RECHECK_STEP);
+  const lines = recheck.run.split('\n');
+  // The two questions are the last thing before the state output, after the download and the file checks: a newer
+  // release may go public while nine files are fetched. Only a draft is asked (a release that is already public is not
+  // being published), and the output exists only when both passed.
+  assert.deepEqual(lines.filter(Boolean).slice(-3), [NOT_OVERTAKEN_LINE, HOLD_LINE, 'echo "state=$state" >> "$GITHUB_OUTPUT"']);
+  const early = (t) => inJob('publish', '          gh release download "$TAG" --dir "$RUNNER_TEMP/check"\n', `          ${NOT_OVERTAKEN_LINE}\n          gh release download "$TAG" --dir "$RUNNER_TEMP/check"\n`)(inJob('publish', `          ${NOT_OVERTAKEN_LINE}\n`, '')(t));
+  assertReported(gpuiSignProblems(early), 'job "publish" step `found="$(gh api');
+  assert.ok(GPUI_SIGN_PUBLISH_RECHECK.split('\n').includes(NOT_OVERTAKEN_LINE));
+  // The command is one the gate script has, with exactly this many arguments (a usage error is no pass either).
+  const script = readFileSync(join(REPO_ROOT, 'scripts/desktop-gpui-gate.mjs'), 'utf8');
+  assert.match(script, /command === 'not-overtaken' && args\.length === 1/);
+  const edited = (to) => gpuiSignProblems(inJob('publish', `          ${NOT_OVERTAKEN_LINE}\n`, to));
+  const no = 'job "publish" step `found="$(gh api';
+  // Gone, made harmless, asked of the wrong case, asked of another tag, or moved behind the output.
+  assertReported(edited(''), no);
+  assertReported(edited(`          ${NOT_OVERTAKEN_LINE.replace('; fi', ' || true; fi')}\n`), no);
+  assertReported(edited(`          ${NOT_OVERTAKEN_LINE.replace('= draft', '= public')}\n`), no);
+  assertReported(edited(`          ${NOT_OVERTAKEN_LINE.replace('"$TAG"', 'desktop-gpui-v0.0.0-alpha.0')}\n`), no);
+  assertReported(edited(`          ${NOT_OVERTAKEN_LINE.replace('not-overtaken', 'check-feed')}\n`), no);
+  const written = '          echo "state=$state" >> "$GITHUB_OUTPUT"\n';
+  assertReported(gpuiSignProblems((t) => inJob('publish', written, `${written}          ${NOT_OVERTAKEN_LINE}\n`)(inJob('publish', `          ${NOT_OVERTAKEN_LINE}\n`, '')(t))), no);
+});
+
+// Fix round 2 (B). The gate reads the reviewer once, before the builds. publish asks again, inside the job, unless
+// the gate's `hold` output is the word `false`: so a release that names its server release is never published while
+// the environment has no reviewer, on the first attempt or on a re-run days later. A lost or empty output asks too.
+// An unheld release has `hold=false` and is not asked: with no rule on the environment it goes out as it always did.
+test('publish_asks_the_hold_again_unless_the_gate_said_false', () => {
+  const { gate, publish } = signJobs();
+  // The gate job hands the script's output on, with the others.
+  assert.deepEqual(gate.outputs, GPUI_SIGN_GATE_OUTPUTS);
+  assert.deepEqual(Object.keys(GPUI_SIGN_GATE_OUTPUTS), ['tag', 'version', 'sha', 'release_run', 'release_id', 'sums_sha256', 'dry_run', 'hold']);
+  for (const [name, value] of Object.entries(GPUI_SIGN_GATE_OUTPUTS)) assert.equal(value, `\${{ steps.gate.outputs.${name} }}`);
+  const outputs = 'job "gate" outputs must be exactly';
+  const holdOutput = '      hold: ${{ steps.gate.outputs.hold }}\n';
+  assertReported(gpuiSignProblems(inJob('gate', holdOutput, '')), outputs);
+  assertReported(gpuiSignProblems(inJob('gate', holdOutput, "      hold: 'false'\n")), outputs);
+  assertReported(gpuiSignProblems(inJob('gate', holdOutput, '      hold: ${{ steps.gate.outputs.dry_run }}\n')), outputs);
+  assertReported(gpuiSignProblems(inJob('gate', holdOutput, `${holdOutput}      held: \${{ steps.gate.outputs.hold }}\n`)), outputs);
+  // publish reads it in the re-check's env, from the gate and from nowhere else.
+  const recheck = publish.steps.find((s) => s.name === RECHECK_STEP);
+  assert.equal(recheck.env.HOLD, '${{ needs.gate.outputs.hold }}');
+  assert.equal(GPUI_SIGN_PUBLISH_RECHECK_ENV.HOLD, '${{ needs.gate.outputs.hold }}');
+  const holdEnv = '          HOLD: ${{ needs.gate.outputs.hold }}\n';
+  assertReported(gpuiSignProblems(inJob('publish', holdEnv, '')), 'must have exactly env');
+  assertReported(gpuiSignProblems(inJob('publish', holdEnv, "          HOLD: 'false'\n")), 'must have exactly env');
+  assertReported(gpuiSignProblems(inJob('publish', holdEnv, '          HOLD: ${{ needs.gate.outputs.dry_run }}\n')), 'must have exactly env');
+  // The line: after the newer-release check, before the output, and written so that only the word
+  // `false` skips the question.
+  const lines = recheck.run.split('\n');
+  assert.equal(lines[lines.indexOf(NOT_OVERTAKEN_LINE) + 1], HOLD_LINE);
+  assert.ok(GPUI_SIGN_PUBLISH_RECHECK.split('\n').includes(HOLD_LINE));
+  assert.match(readFileSync(join(REPO_ROOT, 'scripts/desktop-gpui-gate.mjs'), 'utf8'), /command === 'hold-is-on' && args\.length === 0/);
+  const edited = (to) => gpuiSignProblems(inJob('publish', `          ${HOLD_LINE}\n`, to));
+  const no = 'job "publish" step `found="$(gh api';
+  assertReported(edited(''), no);
+  // Asked only for an explicit "true": a lost output would then publish without asking.
+  assertReported(edited(`          ${HOLD_LINE.replace('"$HOLD" != false', '"$HOLD" = true')}\n`), no);
+  assertReported(edited(`          ${HOLD_LINE.replace('; fi', ' || true; fi')}\n`), no);
+  assertReported(edited(`          ${HOLD_LINE.replace('hold-is-on', 'hold-is-on || echo "no hold"')}\n`), no);
+  assertReported(edited(`          ${HOLD_LINE.replace('= draft', '= public')}\n`), no);
+});
+
+// Fix round 1: publish may run again, so it must be safe to. The un-draft can take effect and still report a failure;
+// then the release is public, feed never ran, and a second publish that insisted on a draft could never pass. So the
+// re-check accepts the same release when it is already public, with every file still checked, and reports which it
+// is; the un-draft runs only while it is still a draft.
+test('a_second_publish_finds_the_release_public_and_does_nothing', () => {
+  const [recheck, undraft] = signJobs().publish.steps.slice(-2);
+  assert.deepEqual([recheck.name, recheck.id, undraft.run], [RECHECK_STEP, 'release', 'gh release edit "$TAG" --draft=false']);
+  assert.equal(GPUI_SIGN_PUBLISH_IF, "needs.gate.outputs.dry_run == 'false' && steps.release.outputs.state == 'draft'");
+  assert.equal(undraft.if, GPUI_SIGN_PUBLISH_IF);
+  // The un-draft runs only for a real release that the re-check found still a draft. A missing output never un-drafts.
+  const runs = (dryRun, state) => evalExpression(undraft.if, { needs: { gate: { outputs: { dry_run: dryRun } } }, steps: { release: { outputs: { state } } } });
+  assert.deepEqual(
+    [runs('false', 'draft'), runs('false', 'public'), runs('true', 'draft'), runs('true', 'public'), runs('false', undefined), runs('false', ''), runs(undefined, 'draft')],
+    [true, false, false, false, false, false, false],
+  );
+  // The clause gone, or turned so that a missing output un-drafts, is refused.
+  for (const other of ["needs.gate.outputs.dry_run == 'false'", "needs.gate.outputs.dry_run == 'false' && steps.release.outputs.state != 'public'", "steps.release.outputs.state == 'draft'", "needs.gate.outputs.dry_run == 'false' || steps.release.outputs.state == 'draft'"]) {
+    assertReported(gpuiSignProblems((t) => t.replace(UNDRAFT_IF, `        if: ${other}\n`)), 'the D9 dry-run tag is never published');
+  }
+  // The output is not called draft: a line `draft=false` reads like an un-draft, and the checker counts those.
+  assertReported(gpuiSignProblems(inJob('publish', 'echo "state=$state" >> "$GITHUB_OUTPUT"', 'echo "draft=false" >> "$GITHUB_OUTPUT"')), 'exactly one step');
+  // Both outcomes are written by the re-check, each on its own branch; swapping them is refused.
+  assertReported(gpuiSignProblems(inJob('publish', '") state=draft ;;', '") state=public ;;')), 'job "publish"');
+  assertReported(gpuiSignProblems(inJob('publish', 'state=public; echo "already public: nothing to publish" ;;', 'state=draft ;;')), 'job "publish"');
+});
+
+// The two halves, run as the runner runs them, over a draft kept as a directory: what attach uploads and reports is
+// what publish accepts, and publish refuses a draft that changed while it waited. Neither step names a shell, so the
+// runner runs each as `bash -e {0}`, the script in a file: -e alone, no pipefail (that is `shell: bash`). Under -e a
+// failing line ends the step. In a pipe only the last command's status counts: the two checks that are pipes end in
+// the check itself, and a digest that attach's last line wrote empty is refused by publish ("no digest from attach").
+test('the publish re-check passes the draft attach completed and refuses any change to it', { skip: process.platform !== 'linux' }, () => {
+  const { attach, publish } = signJobs();
+  const attachStep = attach.steps.find((s) => s.id === 'attach');
+  const recheck = publish.steps.find((s) => s.name === RECHECK_STEP);
+  const version = '0.2.0-alpha.48';
+  const tag = `desktop-v${version}`;
+  const dir = mkdtempSync(join(TEST_ROOT, 'dilla-hold-'));
+  const [bin, assets, draft] = ['bin', 'assets', 'draft'].map((name) => { mkdirSync(join(dir, name)); return join(dir, name); });
+  // gh: `release upload` copies into the draft, `release download` copies out of it, and `api` (asked for exactly
+  // the gated release id) prints the tag, the draft flag and the asset count, as the steps' --jq does.
+  writeFileSync(join(bin, 'gh'), [
+    '#!/bin/sh', 'set -eu', 'case "$1 $2" in',
+    '  "release upload") shift 3; for f in "$@"; do [ "$f" = --clobber ] || cp "$f" "$STUB_DRAFT/"; done ;;',
+    '  "release download") mkdir -p "$5"; cp "$STUB_DRAFT"/* "$5/" ;;',
+    '  "api repos/o/r/releases/99") printf \'%s\\t%s\\t%s\\n\' "$STUB_TAG" "$STUB_IS_DRAFT" "$(ls "$STUB_DRAFT" | wc -l)" ;;',
+    '  *) echo "unexpected gh $*" >&2; exit 2 ;;', 'esac', '',
+  ].join('\n'), { mode: 0o755 });
+  // node: the gate script's stand-in (desktop-gpui-gate.test.mjs tests the real one). It records each call as one
+  // line, the directory it ran in and its arguments, and exits as told for that command.
+  writeFileSync(join(bin, 'node'), [
+    '#!/bin/sh', '{ printf \'%s\' "$PWD"; printf \'\\t%s\' "$@"; echo; } >> "$STUB_NODE_LOG"', 'case "$2" in',
+    '  check-feed) exit "$STUB_FEED_STATUS" ;;',
+    '  not-overtaken) exit "$STUB_OVERTAKEN_STATUS" ;;',
+    '  hold-is-on) exit "$STUB_HOLD_STATUS" ;;',
+    '  *) echo "unexpected node $*" >&2; exit 64 ;;', 'esac', '',
+  ].join('\n'), { mode: 0o755 });
+  const linux = ['AppImage', 'tar.gz', 'deb', 'rpm', 'aur.tar.gz'].map((ext) => `dilla-${version}-linux-x64.${ext}`);
+  const built = [`dilla-${version}-mac-arm64.dmg`, `dilla-${version}-mac-arm64.zip`, `dilla-${version}-win-x64-setup.exe`];
+  for (const name of [...linux, ...built]) writeFileSync(join(assets, name), `bytes of ${name}`);
+  const digest = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
+  writeFileSync(join(assets, 'SHA256SUMS'), linux.map((name) => `${digest(join(assets, name))}  ${name}\n`).join(''));
+  const gatedSums = digest(join(assets, 'SHA256SUMS'));
+  for (const name of [...linux, 'SHA256SUMS']) writeFileSync(join(draft, name), readFileSync(join(assets, name)));
+  // `bash -e {0}`: what the runner does with a step that has no shell: key (the checker refuses one on publish's steps).
+  assert.deepEqual([attachStep.shell, recheck.shell, attach.defaults, publish.defaults], [undefined, undefined, undefined, undefined]);
+  let scripts = 0;
+  const bash = (script, cwd, env) => {
+    const file = join(dir, `step-${++scripts}.sh`);
+    writeFileSync(file, script);
+    return spawnSync('/bin/bash', ['-e', file], { cwd, encoding: 'utf8', env: { PATH: `${bin}:${process.env.PATH}`, GITHUB_REPOSITORY: 'o/r', TAG: tag, VERSION: version, STUB_TAG: tag, STUB_IS_DRAFT: 'true', STUB_FEED_STATUS: '0', STUB_OVERTAKEN_STATUS: '0', STUB_HOLD_STATUS: '0', STUB_NODE_LOG: join(dir, 'node.log'), ...env } });
+  };
+  // attach's step: the draft holds nine files afterwards, and the output is the digest of the SHA256SUMS in it.
+  const output = join(dir, 'output');
+  writeFileSync(output, '');
+  const attached = bash(attachStep.run, assets, { RUNNER_TEMP: join(dir, 'attach-temp'), GITHUB_OUTPUT: output, STUB_DRAFT: draft });
+  assert.equal(attached.status, 0, attached.stderr);
+  assert.deepEqual(readdirSync(draft).sort(), [...linux, ...built, 'SHA256SUMS'].sort());
+  const sums = readFileSync(join(draft, 'SHA256SUMS'), 'utf8');
+  assert.deepEqual(sums.trimEnd().split('\n').map((line) => line.slice(66)), [...linux, ...built]);
+  const attachedSums = digest(join(draft, 'SHA256SUMS'));
+  assert.equal(readFileSync(output, 'utf8'), `sums_sha256=${attachedSums}\n`);
+  assert.notEqual(attachedSums, gatedSums);
+  // publish's re-check over a copy of the draft, changed or not.
+  let n = 0;
+  const rechecked = (change = () => {}, env = {}) => {
+    const copy = join(dir, `draft-${++n}`);
+    mkdirSync(copy);
+    for (const name of readdirSync(draft)) writeFileSync(join(copy, name), readFileSync(join(draft, name)));
+    change(copy);
+    for (const name of ['output', 'node']) writeFileSync(join(dir, `${name}-${n}`), '');
+    // HOLD is the gate's output as an unheld release has it; the held cases below say otherwise.
+    const run = bash(recheck.run, dir, { RUNNER_TEMP: join(dir, `temp-${n}`), GITHUB_WORKSPACE: '/w', RELEASE_ID: '99', SUMS_SHA256: attachedSums, HOLD: 'false', STUB_DRAFT: copy, GITHUB_OUTPUT: join(dir, `output-${n}`), STUB_NODE_LOG: join(dir, `node-${n}`), ...env });
+    // What the step asked the gate script, in order: each call's directory and arguments.
+    const asked = readFileSync(join(dir, `node-${n}`), 'utf8').split('\n').filter(Boolean).map((line) => line.split('\t'));
+    return { status: run.status, stderr: run.stderr, stdout: run.stdout, output: readFileSync(join(dir, `output-${n}`), 'utf8'), asked, downloaded: existsSync(join(dir, `temp-${n}`, 'check')) };
+  };
+  const checkFeed = () => [join(dir, `temp-${n}`, 'check'), '/w/scripts/desktop-gpui-gate.mjs', 'check-feed', '/w/signed/desktop-alpha.json', '/w/signed/desktop-alpha.json.sig', version, '.', '--tag', tag];
+  const notOvertaken = () => [join(dir, `temp-${n}`, 'check'), '/w/scripts/desktop-gpui-gate.mjs', 'not-overtaken', tag];
+  const untouched = rechecked();
+  assert.deepEqual([untouched.status, untouched.output], [0, 'state=draft\n'], untouched.stderr);
+  // A draft: first the files against the signed feed, then whether a newer release is public.
+  assert.deepEqual(untouched.asked, [checkFeed(), notOvertaken()]);
+  const dmg = built[0];
+  // Run again after the un-draft took effect (or after someone published the draft by hand): the same release, public,
+  // every file still the signed one. The step passes and says so, and the un-draft's if then skips it.
+  const again = rechecked(() => {}, { STUB_IS_DRAFT: 'false' });
+  assert.deepEqual([again.status, again.output], [0, 'state=public\n'], again.stderr);
+  assert.match(again.stdout, /already public: nothing to publish/);
+  // Nothing is being published then, so "is a newer one public" is not asked: a second publish of a release that is
+  // public must still pass, or feed, which needs this job, could never run.
+  assert.deepEqual(again.asked, [checkFeed()]);
+  assert.deepEqual(rechecked(() => {}, { STUB_IS_DRAFT: 'false', STUB_OVERTAKEN_STATUS: '1' }).status, 0);
+  // Fix round 2 (A): a newer desktop release went public while this draft waited. The step fails there, the
+  // hold is not asked, and no state is written, so the un-draft cannot run.
+  const overtaken = rechecked(() => {}, { STUB_OVERTAKEN_STATUS: '1' });
+  assert.deepEqual([overtaken.status, overtaken.output, overtaken.asked], [1, '', [checkFeed(), notOvertaken()]], overtaken.stderr);
+  // Fix round 2 (B): the hold. An unheld release (the gate said hold=false, above) is not asked. A held one is asked,
+  // after the newer-release check; and so is every answer but the word `false`: an output that
+  // was lost, an empty one, another spelling.
+  const holdIsOn = () => [join(dir, `temp-${n}`, 'check'), '/w/scripts/desktop-gpui-gate.mjs', 'hold-is-on'];
+  const held = rechecked(() => {}, { HOLD: 'true' });
+  assert.deepEqual([held.status, held.output], [0, 'state=draft\n'], held.stderr);
+  assert.deepEqual(held.asked, [checkFeed(), notOvertaken(), holdIsOn()]);
+  for (const hold of ['', undefined, 'False', 'FALSE', 'no', '0', ' false', 'false ', 'null']) {
+    const lost = rechecked(() => {}, { HOLD: hold });
+    assert.deepEqual([lost.status, lost.asked.map((call) => call[2])], [0, ['check-feed', 'not-overtaken', 'hold-is-on']], `HOLD=${JSON.stringify(hold)}`);
+    // ... and with no reviewer there, the release is refused: no state, so no un-draft.
+    const refusedHold = rechecked(() => {}, { HOLD: hold, STUB_HOLD_STATUS: '1' });
+    assert.deepEqual([refusedHold.status, refusedHold.output, refusedHold.asked], [1, '', [checkFeed(), notOvertaken(), holdIsOn()]], `HOLD=${JSON.stringify(hold)}`);
+  }
+  const gone = rechecked(() => {}, { HOLD: 'true', STUB_HOLD_STATUS: '1' });
+  assert.deepEqual([gone.status, gone.output, gone.asked], [1, '', [checkFeed(), notOvertaken(), holdIsOn()]], gone.stderr);
+  // The unheld path does not depend on the environment at all: with hold=false a failing answer is never asked for.
+  assert.deepEqual(rechecked(() => {}, { STUB_HOLD_STATUS: '1' }).asked, [checkFeed(), notOvertaken()]);
+  // A held release that is already public is not asked either: nothing is being published.
+  const heldPublic = rechecked(() => {}, { HOLD: 'true', STUB_IS_DRAFT: 'false', STUB_HOLD_STATUS: '1', STUB_OVERTAKEN_STATUS: '1' });
+  assert.deepEqual([heldPublic.status, heldPublic.output, heldPublic.asked], [0, 'state=public\n', [checkFeed()]], heldPublic.stderr);
+  const refused = {
+    'public, and a file changed': [(copy) => writeFileSync(join(copy, dmg), 'other bytes'), { STUB_IS_DRAFT: 'false' }],
+    'public, with a tenth file': [(copy) => writeFileSync(join(copy, 'extra.bin'), 'x'), { STUB_IS_DRAFT: 'false' }],
+    'public, under another tag': [() => {}, { STUB_IS_DRAFT: 'false', STUB_TAG: 'desktop-v0.2.0-alpha.47' }],
+    'neither a draft nor public': [() => {}, { STUB_IS_DRAFT: 'null' }],
+    'another tag': [() => {}, { STUB_TAG: 'desktop-v0.2.0-alpha.47' }],
+    'another release id': [() => {}, { RELEASE_ID: '98' }],
+    'a tenth file': [(copy) => writeFileSync(join(copy, 'extra.bin'), 'x')],
+    'a file swapped for another name': [(copy) => { rmSync(join(copy, dmg)); writeFileSync(join(copy, 'extra.bin'), 'x'); }],
+    'a file changed': [(copy) => writeFileSync(join(copy, dmg), 'other bytes')],
+    // A consistent swap, which SHA256SUMS alone would pass: only attach's digest of SHA256SUMS (and the feed) catch it.
+    'a file and SHA256SUMS changed together': [(copy) => { writeFileSync(join(copy, dmg), 'other bytes'); writeFileSync(join(copy, 'SHA256SUMS'), sums.replace(digest(join(assets, dmg)), digest(join(copy, dmg)))); }],
+    'the signed feed disagrees': [() => {}, { STUB_FEED_STATUS: '1' }],
+    'a newer release is public': [() => {}, { STUB_OVERTAKEN_STATUS: '1' }],
+    'the newer-release check cannot run': [() => {}, { STUB_OVERTAKEN_STATUS: '2' }],
+    'held, and the reviewer is gone': [() => {}, { HOLD: 'true', STUB_HOLD_STATUS: '1' }],
+    'held, and the hold check cannot run': [() => {}, { HOLD: 'true', STUB_HOLD_STATUS: '2' }],
+    'no digest from attach': [() => {}, { SUMS_SHA256: '' }],
+    "the gate's digest, of the six-file draft": [() => {}, { SUMS_SHA256: gatedSums }],
+  };
+  for (const [what, [change, env]] of Object.entries(refused)) {
+    const run = rechecked(change, env);
+    assert.notEqual(run.status, 0, what);
+    assert.equal(run.output, '', `${what}: a refused release writes no state, so the un-draft could not run even by mistake`);
+  }
+});
+
+// Fix round 1: the jobs after attach may be re-run. Before it, a publish that failed for a passing reason (the un-draft
+// call, a hold rejected by mistake) left a complete, signed draft that could only be thrown away and signed again on a
+// Mac runner. The attempt-1 guard exists because a partial re-run reuses the gate's outputs without re-running the gate.
+// That matters for a job that builds, signs or writes the draft. It does not for the three after attach: publish checks
+// the draft against the signed feed before it acts, feed commits the same signed files, store-submit sends the MSIX
+// build-win attested. So "Re-run failed jobs" re-runs only that tail, and "Re-run all jobs" still stops at the gate.
+const FIRST_ATTEMPT_STEP = '      - name: First attempt only\n        run: test "$GITHUB_RUN_ATTEMPT" = 1\n';
+/** The four jobs that carry the guard, each with the shell line its guard has (Windows' default shell is not bash). */
+const SIGNING_GUARDS = [['build-mac', ''], ['build-win', '        shell: bash\n'], ['sign', ''], ['attach', '']];
+
+test('the_jobs_after_attach_may_run_on_a_later_attempt', () => {
+  assert.deepEqual(checkDesktopGpuiSignWorkflow(REPO_ROOT), []);
+  assert.deepEqual(GPUI_SIGN_FIRST_ATTEMPT_JOBS, ['build-mac', 'build-win', 'sign', 'attach']);
+  assert.deepEqual(GPUI_SIGN_RERUN_JOBS, ['publish', 'store-submit', 'feed', 'ask-releases-feed']);
+  // Every job is one or the other, but starved-watchdog, which is skipped on a later attempt (its if:); the gate refuses
+  // one in its script.
+  assert.deepEqual(['gate', ...GPUI_SIGN_FIRST_ATTEMPT_JOBS, ...GPUI_SIGN_RERUN_JOBS], GPUI_SIGN_JOBS.filter((name) => name !== 'starved-watchdog'));
+  assert.match(readFileSync(join(REPO_ROOT, 'scripts', 'desktop-gpui-gate.mjs'), 'utf8'), /if \(env\.GITHUB_RUN_ATTEMPT !== '1'\) throw new Error\(`the gate refuses a re-run/);
+  const jobs = signJobs();
+  for (const name of GPUI_SIGN_FIRST_ATTEMPT_JOBS) assert.equal(jobs[name].steps[0].run, 'test "$GITHUB_RUN_ATTEMPT" = 1', name);
+  for (const name of GPUI_SIGN_RERUN_JOBS) assert.doesNotMatch(JSON.stringify(jobs[name]), /run_attempt/i, name);
+  // A guard on a job after attach is refused, wherever it sits and however it is spelled.
+  for (const name of GPUI_SIGN_RERUN_JOBS) {
+    const no = `job "${name}" must not check the run attempt`;
+    assertReported(gpuiSignProblems(inJob(name, '    steps:\n', `    steps:\n${FIRST_ATTEMPT_STEP}`)), no);
+    assertReported(gpuiSignProblems(inJob(name, '    steps:\n', '    steps:\n      - run: \'[ "${GITHUB_RUN_ATTEMPT}" -eq 1 ]\'\n')), no);
+    assertReported(gpuiSignProblems(inJob(name, '    steps:\n', '    outputs:\n      attempt: ${{ github.run_attempt }}\n    steps:\n')), no);
+  }
+  assertReported(gpuiSignProblems(inJob('publish', '    needs: [gate, attach]\n', '    needs: [gate, attach]\n    if: github.run_attempt == 1\n')), 'job "publish" must not check the run attempt');
+  // A guard taken off a job that builds, signs or attaches is refused.
+  for (const [name, shell] of SIGNING_GUARDS) {
+    const step = `      - name: First attempt only\n${shell}        run: test "$GITHUB_RUN_ATTEMPT" = 1\n`;
+    assertReported(gpuiSignProblems(inJob(name, step, '')), `job "${name}" must start with the step`);
+    assertReported(gpuiSignProblems(inJob(name, step, step.replace('= 1', '-ge 1'))), `job "${name}" must start with the step`);
+  }
+});
+
+// Fix round 2 (E). The pins said more than they held. The guard was pinned by its command only, so the same step
+// with an `if:` that is false on a re-run, or with a shell that does not run the line, passed: a guard that never
+// guards. And publish, "pinned whole", still accepted a Mac runner, a container, `defaults:`, and `shell: bash {0}`
+// on the re-check, under which a failing line no longer ends the step and only the last line decides.
+test('the_first_attempt_guard_cannot_be_skipped_or_run_by_another_shell', () => {
+  assert.deepEqual(checkDesktopGpuiSignWorkflow(REPO_ROOT), []);
+  const jobs = signJobs();
+  for (const [name, shell] of SIGNING_GUARDS) {
+    // The guard as it stands: a name, the line, and on Windows the shell that runs it.
+    assert.deepEqual(jobs[name].steps[0], { name: 'First attempt only', ...(shell ? { shell: 'bash' } : {}), run: 'test "$GITHUB_RUN_ATTEMPT" = 1' }, name);
+    const step = `      - name: First attempt only\n${shell}        run: test "$GITHUB_RUN_ATTEMPT" = 1\n`;
+    const no = `job "${name}": the first-attempt step may hold only`;
+    // Anything that could skip it, pass it when it fails, or feed it another answer.
+    for (const extra of ['        if: github.run_attempt == 1\n', '        if: false\n', "        if: needs.gate.outputs.dry_run == 'true'\n", '        if: always()\n', '        env:\n          GITHUB_RUN_ATTEMPT: 1\n', '        working-directory: /\n', '        timeout-minutes: 1\n', '        id: guard\n']) {
+      assertReported(gpuiSignProblems(inJob(name, step, step + extra)), no);
+    }
+    // A shell that is not bash, or bash told not to run the script.
+    for (const other of ['bash {0}', 'bash -c "exit 0" {0}', 'sh', 'pwsh', 'python']) {
+      const with_ = `      - name: First attempt only\n        shell: ${other}\n        run: test "$GITHUB_RUN_ATTEMPT" = 1\n`;
+      assertReported(gpuiSignProblems(inJob(name, step, with_)), no);
+    }
+  }
+  // The shell can also be changed from above: no job here has defaults, and neither has the workflow.
+  const defaults = (indent) => `${indent}defaults:\n${indent}  run:\n${indent}    shell: bash -c "exit 0" {0}\n`;
+  for (const name of GPUI_SIGN_JOBS) assertReported(gpuiSignProblems(inJob(name, '    steps:\n', `${defaults('    ')}    steps:\n`)), `job "${name}" has defaults:`);
+  assertReported(gpuiSignProblems((t) => t.replace('\npermissions: {}\n', `\npermissions: {}\n${defaults('')}`)), 'has workflow-level defaults:');
+});
+
+test('publish_is_pinned_whole_and_attach_and_publish_run_on_ubuntu', () => {
+  const jobs = signJobs();
+  // No Mac job after the split: the two jobs that came out of the old publish run on the pinned Linux image.
+  assert.deepEqual(GPUI_SIGN_RUNS_ON, { 'starved-watchdog': 'ubuntu-24.04', attach: 'ubuntu-24.04', publish: 'ubuntu-24.04' });
+  for (const name of Object.keys(GPUI_SIGN_RUNS_ON)) {
+    assert.equal(jobs[name]['runs-on'], 'ubuntu-24.04', name);
+    for (const other of ['macos-15', 'macos-latest', 'windows-latest', 'ubuntu-latest', '[ubuntu-24.04]', '[self-hosted, linux]', '${{ needs.gate.outputs.tag }}', '\n      group: larger']) {
+      assertReported(gpuiSignProblems(inJob(name, '    runs-on: ubuntu-24.04\n', `    runs-on: ${other}\n`)), `job "${name}" must run on exactly runs-on: ubuntu-24.04`);
+    }
+  }
+  // publish holds these job keys and no other, and its steps these.
+  assert.deepEqual(GPUI_SIGN_PUBLISH_JOB_KEYS, ['needs', 'runs-on', 'timeout-minutes', 'environment', 'permissions', 'env', 'steps']);
+  assert.deepEqual(GPUI_SIGN_PUBLISH_STEP_KEYS, ['name', 'id', 'if', 'uses', 'with', 'env', 'run']);
+  assert.deepEqual(Object.keys(jobs.publish), GPUI_SIGN_PUBLISH_JOB_KEYS);
+  for (const step of jobs.publish.steps) for (const key of Object.keys(step)) assert.ok(GPUI_SIGN_PUBLISH_STEP_KEYS.includes(key), key);
+  const jobKey = 'job "publish" may hold only the keys';
+  for (const extra of ['    container: ubuntu:24.04\n', '    strategy:\n      matrix:\n        go: [a, b]\n', '    defaults:\n      run:\n        shell: bash {0}\n', '    services:\n      db:\n        image: postgres\n', '    outputs:\n      state: ${{ steps.release.outputs.state }}\n', '    name: publish\n', '    uses: ./.github/workflows/other.yml\n']) {
+    assertReported(gpuiSignProblems(inJob('publish', '    timeout-minutes: 15\n', `    timeout-minutes: 15\n${extra}`)), jobKey);
+  }
+  // A step key outside the list, on the re-check and on the un-draft. With `shell: bash {0}` a failing line of the
+  // re-check no longer ends the step.
+  const stepKey = 'job "publish": a step may hold only the keys';
+  const recheckHead = `      - name: ${RECHECK_STEP}\n        id: release\n`;
+  for (const extra of ['        shell: bash {0}\n', '        shell: bash\n', '        working-directory: /tmp\n', '        timeout-minutes: 1\n']) {
+    assertReported(gpuiSignProblems(inJob('publish', recheckHead, recheckHead + extra)), stepKey);
+    assertReported(gpuiSignProblems((t) => t.replace(UNDRAFT_STEP, UNDRAFT_STEP.replace('        env:\n', `${extra}        env:\n`))), stepKey);
+  }
+  const checkoutHead = '      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n';
+  assertReported(gpuiSignProblems(inJob('publish', checkoutHead, `${checkoutHead}        timeout-minutes: 1\n`)), stepKey);
+});
+
+// publish had an allowed-keys list and an exact env; the other jobs that build, hold a key or write the draft had
+// neither, so a container, or a BASH_ENV every bash step reads first, could be added to any of them.
+test('the_jobs_that_build_sign_and_attach_hold_only_their_own_keys_and_env', () => {
+  assert.deepEqual(checkDesktopGpuiSignWorkflow(REPO_ROOT), []);
+  assert.deepEqual(checkReleasesFeedWorkflow(REPO_ROOT), []);
+  const extras = ['    container: ubuntu:24.04\n', '    strategy:\n      matrix:\n        go: [a, b]\n', '    services:\n      db:\n        image: postgres\n'];
+  for (const name of ['gate', 'build-mac', 'build-win', 'sign', 'attach', 'store-submit', 'feed']) {
+    for (const extra of extras) assertReported(gpuiSignProblems(inJob(name, '    steps:\n', `${extra}    steps:\n`)), `job "${name}" may hold only the keys`, extra);
+    assertReported(gpuiSignProblems(inJob(name, '    steps:\n', "    steps:\n      - run: 'true'\n        shell: bash {0}\n")), `job "${name}": a step`);
+    if (name !== 'build-win') assertReported(gpuiSignProblems(inJob(name, '    steps:\n', "    steps:\n      - run: 'true'\n        shell: bash\n")), `job "${name}": a step may hold only`);
+    const env = `job "${name}" env must be exactly`;
+    if (name === 'gate') { assertReported(gpuiSignProblems(inJob(name, '    steps:\n', '    env:\n      NODE_OPTIONS: --require=/tmp/x.js\n    steps:\n')), env); continue; }
+    for (const [from, to] of [['    env:\n', '    env:\n      BASH_ENV: /tmp/x\n'], ['    env:\n', '    env:\n      NODE_OPTIONS: --require=/tmp/x.js\n'], ['      VERSION: ${{ needs.gate.outputs.version }}\n', "      VERSION: '1'\n"], ['      VERSION: ${{ needs.gate.outputs.version }}\n', '']]) {
+      assertReported(gpuiSignProblems(inJob(name, from, to)), env, to);
+    }
+  }
+  // The step with the Apple secrets holds those five and nothing beside them.
+  assertReported(gpuiSignProblems(inJob('build-mac', '          CSC_LINK: ${{ secrets.CSC_LINK }}\n', '          CSC_LINK: ${{ secrets.CSC_LINK }}\n          BASH_ENV: /tmp/x\n')), 'must have exactly env');
+  // releases-feed.yml's sign job holds the same metadata key, and its pages job the deploy key.
+  for (const [at, name] of [['    environment: desktop-release\n', 'sign'], ['    needs: [sign]\n', 'pages']]) {
+    for (const extra of [...extras, '    env:\n      BASH_ENV: /tmp/x\n', '    defaults:\n      run:\n        shell: bash {0}\n']) assertReported(releasesFeedProblems((t) => mustChange(t, at, at + extra)), `job "${name}" may hold only the keys`, extra);
+  }
+  assertReported(releasesFeedProblems((t) => mustChange(t, '    steps:\n', "    steps:\n      - run: 'true'\n        shell: bash {0}\n")), 'job "sign": a step may hold only');
+});
+
+// GitHub's rule for a re-run, as its documentation gives it ("Re-running workflows and jobs"): "Re-run failed jobs" runs,
+// on a new attempt, every failed job and every job that needs one of them; a job that is not re-run keeps its result
+// and its outputs. "Re-run all jobs" runs every job again. This test plays that rule over the real job graph.
+test('a_rerun_of_failed_jobs_runs_only_the_tail_and_a_rerun_of_all_jobs_stops_at_the_gate', () => {
+  const jobs = signJobs();
+  const names = Object.keys(jobs).filter((name) => name !== 'starved-watchdog');
+  const needs = (name) => [jobs[name].needs ?? []].flat();
+  // A job runs only once all its needs succeeded (no job here carries a status check: the checker refuses one). The
+  // gate, and every job whose first step is "First attempt only", fail on any attempt but the first.
+  // (starved-watchdog's if: skips it on a later attempt, and no job needs it, so it is left out.)
+  const guarded = (name) => name === 'gate' || jobs[name].steps[0].run === 'test "$GITHUB_RUN_ATTEMPT" = 1';
+  const play = (attempt, before, rerun, failing = []) => {
+    const result = { ...before };
+    for (const name of names) {
+      if (!rerun.includes(name)) continue;
+      if (!needs(name).every((need) => result[need] === 'success')) result[name] = 'skipped';
+      else result[name] = failing.includes(name) || (guarded(name) && attempt !== 1) ? 'failure' : 'success';
+    }
+    return result;
+  };
+  const failedAndTheirDependents = (result) => {
+    const rerun = names.filter((name) => result[name] === 'failure');
+    for (let grew = true; grew;) {
+      grew = false;
+      for (const name of names) if (!rerun.includes(name) && needs(name).some((need) => rerun.includes(need))) { rerun.push(name); grew = true; }
+    }
+    return names.filter((name) => rerun.includes(name));
+  };
+  const all = Object.fromEntries(names.map((name) => [name, 'success']));
+  assert.deepEqual(play(1, {}, names), all);
+  // A failure in a job after attach: re-running the failed jobs runs that job and the ones that need it, nothing
+  // before it, and the run ends green.
+  for (const [failing, tail] of [['publish', ['publish', 'store-submit', 'feed', 'ask-releases-feed']], ['feed', ['feed', 'ask-releases-feed']], ['store-submit', ['store-submit']], ['ask-releases-feed', ['ask-releases-feed']]]) {
+    const first = play(1, {}, names, [failing]);
+    assert.deepEqual(failedAndTheirDependents(first), tail, failing);
+    assert.deepEqual(play(2, first, tail), all, failing);
+    // And a third time, if the second failed too.
+    assert.deepEqual(play(3, play(2, first, tail, [failing]), tail), all, failing);
+  }
+  // A failure in the gate or in a job that builds, signs or attaches: a re-run stops at that job's guard. Nothing after
+  // it runs, and the release is not published.
+  for (const failing of ['gate', 'build-mac', 'build-win', 'sign', 'attach']) {
+    const first = play(1, {}, names, [failing]);
+    const second = play(2, first, failedAndTheirDependents(first));
+    assert.equal(second[failing], 'failure', failing);
+    assert.equal(second.publish, 'skipped', failing);
+    assert.deepEqual(names.filter((name) => second[name] === 'success' && first[name] !== 'success'), [], failing);
+  }
+  // "Re-run all jobs": the gate refuses, so every other job is skipped, whatever the first attempt did. The run is
+  // then spent: the gate's success is gone, and no later re-run can reach publish (RELEASING.md says never to do it).
+  for (const failing of [[], ['publish'], ['feed']]) {
+    const first = play(1, {}, names, failing);
+    const second = play(2, first, names);
+    assert.deepEqual(second, { ...Object.fromEntries(names.map((name) => [name, 'skipped'])), gate: 'failure' });
+    assert.equal(play(3, second, failedAndTheirDependents(second)).publish, 'skipped');
+  }
+  // The graph itself: every job after attach needs attach, directly or through publish, and no job before the wait
+  // needs one of them. So a job after attach never runs unless attach succeeded in this run.
+  const reaches = (name, target) => needs(name).includes(target) || needs(name).some((need) => reaches(need, target));
+  for (const name of GPUI_SIGN_RERUN_JOBS) assert.ok(reaches(name, 'attach') && !guarded(name), name);
+  for (const name of ['gate', ...GPUI_SIGN_FIRST_ATTEMPT_JOBS]) {
+    assert.ok(guarded(name), name);
+    for (const tail of GPUI_SIGN_RERUN_JOBS) assert.ok(!reaches(name, tail), `${name} needs ${tail}`);
+  }
+});
+
+test('feed_and_store_submit_still_need_publish_and_carry_no_status_check', () => {
+  const { feed, 'store-submit': store } = signJobs();
+  assert.deepEqual([feed.needs, feed.if], [['gate', 'publish'], "needs.gate.outputs.dry_run == 'false'"]);
+  assert.deepEqual([store.needs, store.if], [['gate', 'build-win', 'publish'], GPUI_SIGN_STORE_SUBMIT_IF]);
+  assert.deepEqual([GPUI_SIGN_NEEDS.feed, GPUI_SIGN_NEEDS['store-submit']], [['gate', 'publish'], ['gate', 'build-win', 'publish']]);
+  // "publish succeeded" is what means "public": neither job may wait for attach in its place, or beside it alone.
+  for (const needs of ['[gate, attach]', '[gate]', '[gate, attach, publish]']) {
+    assertReported(gpuiSignProblems(inJob('feed', '    needs: [gate, publish]\n', `    needs: ${needs}\n`)), 'job "feed" must need exactly gate, publish');
+  }
+  for (const needs of ['[gate, build-win, attach]', '[gate, build-win]', '[gate, build-win, attach, publish]']) {
+    assertReported(gpuiSignProblems(inJob('store-submit', '    needs: [gate, build-win, publish]\n', `    needs: ${needs}\n`)), 'job "store-submit" must need exactly gate, build-win, publish');
+  }
+  // A status check would let either run after a publish that failed, was rejected or never ran. So would losing the if.
+  const storeIf = `    if: ${GPUI_SIGN_STORE_SUBMIT_IF}\n`;
+  assert.ok(REAL_GPUI_SIGN.includes(storeIf) && REAL_GPUI_SIGN.includes(FEED_IF));
+  for (const check of ['!cancelled()', 'always()', '!failure()', 'success() || failure()']) {
+    assertReported(gpuiSignProblems(inJob('feed', FEED_IF, `    if: \${{ ${check} && needs.gate.outputs.dry_run == 'false' }}\n`)), 'job "feed" must carry exactly if:');
+    assertReported(gpuiSignProblems(inJob('store-submit', storeIf, `    if: \${{ ${check} && ${GPUI_SIGN_STORE_SUBMIT_IF} }}\n`)), 'job "store-submit" must carry exactly if:');
+    assertReported(gpuiSignProblems(inJob('publish', '    needs: [gate, attach]\n', `    needs: [gate, attach]\n    if: \${{ ${check} }}\n`)), 'job "publish" must carry no job-level if:');
+  }
+  assertReported(gpuiSignProblems(inJob('feed', FEED_IF, '')), 'job "feed" must carry exactly if:');
+  assertReported(gpuiSignProblems(inJob('store-submit', storeIf, '')), 'job "store-submit" must carry exactly if:');
+});
+
+test('feed_checks_the_release_is_public_before_it_pushes', () => {
+  assert.deepEqual(checkDesktopGpuiSignWorkflow(REPO_ROOT), []);
+  const { feed } = signJobs();
+  const names = feed.steps.map((s) => s.name ?? s.uses.split('@')[0]);
+  const at = (name) => { assert.ok(names.includes(name), name); return names.indexOf(name); };
+  const PUBLIC = 'The release is public';
+  const PUSH = 'Push gh-pages with the deploy key (a fast-forward, never --force)';
+  assert.ok(at('Fetch the signed feed') < at(PUBLIC) && at(PUBLIC) < at('Check out gh-pages') && at('Check out gh-pages') < at(PUSH));
+  const step = feed.steps[at(PUBLIC)];
+  assert.equal(step.run, 'test "$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq .draft)" = false');
+  assert.deepEqual([step.env, step.if], [{ GH_TOKEN: '${{ github.token }}' }, undefined]);
+  // Its token only reads, so a release still in draft is a 404 to it.
+  assert.deepEqual(feed.permissions, { contents: 'read' });
+  // The step is gone, comes after the push or the clone, is weakened, or is skipped.
+  const text = signStepText('feed', PUBLIC);
+  const push = signStepText('feed', PUSH);
+  const clone = signStepText('feed', 'Check out gh-pages');
+  const before = 'job "feed" must check that the release is public before it clones, commits or pushes gh-pages';
+  assertReported(gpuiSignProblems((t) => t.replace(text, '')), before);
+  assertReported(gpuiSignProblems((t) => t.replace(text, '').replace(push, push + text)), before);
+  assertReported(gpuiSignProblems((t) => t.replace(text, '').replace(clone, clone + text)), before);
+  assertReported(gpuiSignProblems(inJob('feed', '--jq .draft)" = false', '--jq .draft)" != true')), 'job "feed"');
+  assertReported(gpuiSignProblems(inJob('feed', '--jq .draft)" = false\n', '--jq .draft)" = false || true\n')), '|| true');
+  assertReported(gpuiSignProblems(inJob('feed', `      - name: ${PUBLIC}\n`, `      - name: ${PUBLIC}\n        if: needs.gate.outputs.dry_run == 'true'\n`)), before);
+  assertReported(gpuiSignProblems(inJob('feed', `      - name: ${PUBLIC}\n        env:\n          GH_TOKEN: \${{ github.token }}\n`, `      - name: ${PUBLIC}\n`)), 'must have exactly env');
+  // The script itself: only the API's `false` passes; `true`, a 404 body (what a read token gets for a draft) and nothing fail.
+  const dir = mkdtempSync(join(TEST_ROOT, 'dilla-public-'));
+  const status = (body, exit) => {
+    writeFileSync(join(dir, 'gh'), `#!/bin/sh\n[ "$1 $2 $3 $4" = "api repos/o/r/releases/tags/desktop-v0.2.0-alpha.48 --jq .draft" ] || exit 2\nprintf '%s' '${body}'\nexit ${exit}\n`, { mode: 0o755 });
+    return spawnSync('/bin/bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', step.run], { encoding: 'utf8', env: { PATH: `${dir}:${process.env.PATH}`, GITHUB_REPOSITORY: 'o/r', TAG: 'desktop-v0.2.0-alpha.48' } }).status;
+  };
+  assert.equal(status('false\n', 0), 0);
+  assert.equal(status('true\n', 0), 1);
+  assert.equal(status('{"message":"Not Found","status":"404"}', 1), 1);
+  assert.equal(status('', 0), 1);
+});
+
+test('the_signed_feed_outlives_a_hold', () => {
+  const { gate, 'build-mac': mac, 'build-win': win, sign } = signJobs();
+  const upload = sign.steps.at(-1);
+  assert.ok(upload.uses.startsWith('actions/upload-artifact@'));
+  // 30 days, like the MSIX: the only artifacts the jobs after the wait (publish, feed, store-submit) still read.
+  assert.deepEqual(upload.with, { name: 'desktop-gpui-signed-feed', path: '${{ runner.temp }}/signed', 'if-no-files-found': 'error', 'retention-days': 30 });
+  // The artifacts only the first half reads keep their three days.
+  for (const job of [gate, mac, win]) assert.equal(job.steps.at(-1).with['retention-days'], 3);
+  const text = '          name: desktop-gpui-signed-feed\n          path: ${{ runner.temp }}/signed\n          if-no-files-found: error\n          retention-days: 30\n';
+  const exactly = 'job "sign" must upload the signed feed exactly as';
+  for (const days of ['3', '29', '90']) assertReported(gpuiSignProblems(inJob('sign', text, text.replace('retention-days: 30', `retention-days: ${days}`))), exactly);
+  assertReported(gpuiSignProblems(inJob('sign', text, text.replace('          retention-days: 30\n', ''))), exactly);
+  assertReported(gpuiSignProblems(inJob('sign', text, text.replace('          if-no-files-found: error\n', ''))), exactly);
+  assertReported(gpuiSignProblems(inJob('sign', text, text.replace('if-no-files-found: error', 'if-no-files-found: warn'))), exactly);
+  assertReported(gpuiSignProblems(inJob('sign', text, text.replace('${{ runner.temp }}/signed', '${{ runner.temp }}/signed/desktop-alpha.json'))), exactly);
+  assertReported(gpuiSignProblems(inJob('sign', text, '          name: desktop-gpui-signed-feed-2\n')), 'job "sign"');
 });
 
 // The release split (Task 9): Pages from the gh-pages branch, one folder per workflow, and a shared releases feed.
@@ -2911,6 +4534,41 @@ function workflowsRoot(edits = {}) {
   writeFileSync(join(root, '.github', 'github-known-hosts'), readFileSync(join(REPO_ROOT, '.github', 'github-known-hosts'), 'utf8'));
   return root;
 }
+/** `text` with `env` added to the named step of one job; the step must have no env yet. */
+const withStepEnv = (text, job, name, env) => {
+  const from = text.indexOf(`\n  ${job}:\n`);
+  const at = text.indexOf(`      - name: ${name}\n`, from);
+  assert.ok(from >= 0 && at > from, `${job}: ${name}`);
+  const end = at + `      - name: ${name}\n`.length;
+  return `${text.slice(0, end)}        env:\n          ${env}\n${text.slice(end)}`;
+};
+
+// node, bash, cargo and gh all read variables before the pinned line runs, so an env on any step is one the list has.
+test('no_step_of_a_job_that_builds_signs_or_publishes_takes_an_env_the_checker_does_not_list', () => {
+  let tried = 0;
+  for (const [file, check] of [['desktop-sign.yml', checkDesktopGpuiSignWorkflow], ['releases-feed.yml', checkReleasesFeedWorkflow]]) {
+    const { jobs } = yaml.load(readFileSync(join(REPO_ROOT, '.github', 'workflows', file), 'utf8'));
+    for (const [job, { steps }] of Object.entries(jobs)) {
+      for (const step of steps.filter((s) => s.name && s.env === undefined)) {
+        const root = workflowsRoot({ [file]: (t) => withStepEnv(t, job, step.name, 'NODE_OPTIONS: --require=/tmp/x') });
+        assertReported(check(root), `job "${job}"`, `${file}, ${job}: ${step.name}`);
+        tried++;
+      }
+    }
+  }
+  assert.ok(tried > 25, `only ${tried} steps tried`);
+  // A listed step's env is exact: one variable more, or one gone, is reported.
+  const sign = (edit) => checkDesktopGpuiSignWorkflow(workflowsRoot({ 'desktop-sign.yml': edit }));
+  const attach = '      - name: The draft is still the gated one\n        env:\n';
+  assertReported(sign((t) => mustChange(t, attach, `${attach}          BASH_ENV: /tmp/x\n`)), 'step "The draft is still the gated one" must have exactly env');
+  assertReported(sign((t) => mustChange(t, /          MSIX_SHA256: .*\n/, '')), 'step "The MSIX is the built one" must have exactly env');
+});
+
+test('releases-feed.yml takes no workflow-level defaults', () => {
+  const problems = releasesFeedProblems((t) => mustChange(t, 'permissions: {}\n', "permissions: {}\ndefaults:\n  run:\n    shell: sh -c \"true\" {0}\n"));
+  assertReported(problems, 'workflow-level defaults:');
+});
+
 const releasesFeedProblems = (edit) => checkReleasesFeedWorkflow(workflowsRoot({ 'releases-feed.yml': edit }));
 const pagesProblems = (edits) => checkPagesPushes(workflowsRoot(edits));
 /** Replaces `from` (which must exist) within the named job of releases-feed.yml only. */
@@ -3276,34 +4934,14 @@ test('ci-apt-install.sh without DILLA_APT_FETCH_TIMEOUT runs the plain unbounded
   assert.deepEqual(calls, ['sudo apt-get update', 'sudo apt-get install -y somepkg']);
 });
 
-test('the media shard runs the e2e media suite and the AV1 fail-closed spec, with the release testkit and the media bot', () => {
-  const step = GPUI_PINNED_STEPS.mediaE2e;
-  for (const line of [
-    "if: matrix.shard == 'media' && !cancelled()",
-    'cargo build -p dilla-testkit --bin dilla-testkit --release --locked',
-    'go build -o target/dilla-mediabot ./cmd/dilla-mediabot',
-    'export DILLA_TESTKIT="$GITHUB_WORKSPACE/target/release/dilla-testkit"',
-    'npm run test:e2e:media -w @dilla/e2e',
-    'DILLA_MEDIA_SFU_AV1=1 npx playwright test --config e2e/playwright.media.config.ts --project=chromium-media unsupported-sfu-codec.spec.ts',
-  ]) assert.ok(step.includes(line), line);
-  // The suite runs after Chromium and the PipeWire session are set up in the same job.
-  const text = readFileSync(join(REPO_ROOT, '.github', 'workflows', 'desktop-gpui.yml'), 'utf8');
-  const at = text.indexOf('- name: The e2e media suite (Linux, media)');
-  assert.ok(at > text.indexOf('- name: Playwright Chromium (Linux)') && at > text.indexOf('- name: A PipeWire session for the application-audio tests (Linux)'));
-  // Dropping the AV1 run or the suite is reported.
-  for (const dropped of ['npm run test:e2e:media -w @dilla/e2e', 'unsupported-sfu-codec.spec.ts']) {
-    const problems = gpuiProblems((t) => t.replace(new RegExp(`\\n {10}[^\\n]*${dropped.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`), ''));
-    assert.ok(problems.some((p) => p.includes('the mediaE2e step')), `${dropped}: ${problems.join('|')}`);
-  }
-});
-
 // Jonas, 2026-12-09: gh-pages is locked to a write deploy key, held only by the two push steps.
 test('only the gh-pages push steps name the deploy key, never beside the metadata key, and the host keys are pinned', () => {
   assert.deepEqual(checkDeployKey(REPO_ROOT), []);
   const KEY = '${{ secrets.GH_PAGES_DEPLOY_KEY }}';
   // Another step of a pushing job, another job, job level, workflow level, another workflow: each is reported.
   assertReported(pagesProblems({ 'desktop-sign.yml': inJob('feed', '      - name: Commit desktop/ and gpui-alpha/\n', `      - name: Commit desktop/ and gpui-alpha/\n        env:\n          GH_PAGES_DEPLOY_KEY: ${KEY}\n`) }), 'desktop-sign.yml: job "feed" step "Commit desktop/ and gpui-alpha/" names GH_PAGES_DEPLOY_KEY');
-  assertReported(pagesProblems({ 'desktop-sign.yml': inJob('publish', '      - name: First attempt only\n', `      - name: First attempt only\n        env:\n          GH_PAGES_DEPLOY_KEY: ${KEY}\n`) }), 'desktop-sign.yml: job "publish" step "First attempt only" names GH_PAGES_DEPLOY_KEY');
+  assertReported(pagesProblems({ 'desktop-sign.yml': inJob('attach', '      - name: First attempt only\n', `      - name: First attempt only\n        env:\n          GH_PAGES_DEPLOY_KEY: ${KEY}\n`) }), 'desktop-sign.yml: job "attach" step "First attempt only" names GH_PAGES_DEPLOY_KEY');
+  assertReported(pagesProblems({ 'desktop-sign.yml': inJob('publish', '      - name: Fetch the signed feed\n', `      - name: Fetch the signed feed\n        env:\n          GH_PAGES_DEPLOY_KEY: ${KEY}\n`) }), 'desktop-sign.yml: job "publish" step "Fetch the signed feed" names GH_PAGES_DEPLOY_KEY');
   assertReported(pagesProblems({ 'releases-feed.yml': inFeedJob('pages', '    environment: desktop-release\n', `    environment: desktop-release\n    env:\n      GH_PAGES_DEPLOY_KEY: ${KEY}\n`) }), 'releases-feed.yml: job "pages" names GH_PAGES_DEPLOY_KEY at job level');
   assertReported(pagesProblems({ 'releases-feed.yml': (t) => t.replace('permissions: {}\njobs:', `permissions: {}\nenv:\n  K: ${KEY}\njobs:`) }), 'releases-feed.yml: names GH_PAGES_DEPLOY_KEY at workflow level');
   assertReported(pagesProblems({ 'server-release.yml': (t) => t.replace('\njobs:\n', `\njobs:\n  leak:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo hi\n        env:\n          K: ${KEY}\n`) }), 'server-release.yml: job "leak" step "echo hi" names GH_PAGES_DEPLOY_KEY');
@@ -3356,7 +4994,8 @@ test('only the listed jobs enter desktop-release, by a literal name, and no work
     assertReported(reach({ 'server.yml': addJob(`  leak:\n    runs-on: ubuntu-24.04\n${env}    steps:\n      - run: echo hi\n`) }), 'server.yml: job "leak" enters environment: desktop-release');
   }
   // A listed workflow's unlisted job, too.
-  assertReported(reach({ 'desktop-sign.yml': inJob('publish', '    timeout-minutes: 30\n', '    timeout-minutes: 30\n    environment: desktop-release\n') }), 'desktop-sign.yml: job "publish" enters environment: desktop-release');
+  assertReported(reach({ 'desktop-sign.yml': inJob('attach', '    timeout-minutes: 30\n', '    timeout-minutes: 30\n    environment: desktop-release\n') }), 'desktop-sign.yml: job "attach" enters environment: desktop-release');
+  assertReported(reach({ 'desktop-sign.yml': inJob('publish', '    environment: desktop-publish\n', '    environment: desktop-release\n') }), 'desktop-sign.yml: job "publish" enters environment: desktop-release');
   // An environment named by an expression, anywhere.
   for (const env of ['    environment: ${{ github.event.inputs.env }}\n', '    environment:\n      name: ${{ vars.ENV }}\n']) {
     assertReported(reach({ 'server.yml': addJob(`  leak:\n    runs-on: ubuntu-24.04\n${env}    steps:\n      - run: echo hi\n`) }), 'server.yml: job "leak" names its environment through an expression');

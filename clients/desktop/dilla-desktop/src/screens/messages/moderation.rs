@@ -3,13 +3,19 @@
 //! `dilla_client::features::moderation` (`remove_message`, `resolve_removal`, `send_removal_evidence`); the state is
 //! [`super::ui::Moderating`].
 
-use gpui::{AnyElement, App, Entity, IntoElement, ParentElement, Styled, Window, div};
+use dilla_client::features::moderation::Refusal;
+use gpui::{
+    AnyElement, App, Entity, InteractiveElement, IntoElement, ParentElement, Styled, Window, div,
+};
 use gpui_component::input::Textarea;
 
+use dilla_desktop_ui::a11y::{Accessible, Live, Role};
 use dilla_desktop_ui::components::button::{Button, ButtonSize, ButtonVariant};
 use dilla_desktop_ui::components::dialog::{Dialog, DialogKind};
-use dilla_desktop_ui::text::{Face, chromium_baseline, line, paragraph, wrap};
-use dilla_desktop_ui::tokens::{color, text};
+use dilla_desktop_ui::icon::Icon;
+use dilla_desktop_ui::icon_names::IconName;
+use dilla_desktop_ui::text::{Face, chromium_baseline, flow_paragraph, line, paragraph, wrap};
+use dilla_desktop_ui::tokens::{color, font, text};
 
 use super::css::len;
 use super::ui::{MessageUi, ModPhase, Moderating};
@@ -92,11 +98,39 @@ fn body(m: &Moderating, width: f32) -> AnyElement {
                 .child(para(t("shell.moderation.removeBody"), width))
                 .child(reason_label(m))
                 .child(excerpt_line(&m.excerpt, width, lh))
+                .children(m.refused.map(refused_line))
                 .into_any_element()
         }
         ModPhase::Sending => para(t("shell.moderation.submitting"), width).into_any_element(),
         ModPhase::Result => para(t(m.result_key()), width).into_any_element(),
     }
+}
+
+/// Why the last attempt was refused, as the pins dialog says its failed read (`settings::CouldNotLoad`: the triangle and
+/// the sentence in `--danger`, an alert), without its card and Retry: Remove is the way to try again.
+fn refused_line(why: Refusal) -> AnyElement {
+    let said = t(why.key());
+    let lh = dilla_desktop_ui::text::root_line_height(text::SM);
+    div()
+        .id("message-moderate-refused")
+        .a11y(Role::Alert, said)
+        .live(Live::Assertive)
+        .flex()
+        .items_start()
+        .gap(len(8.0))
+        .child(
+            div().h(len(lh)).flex().items_center().child(
+                Icon::new(IconName::TriangleAlert)
+                    .size(len(14.0))
+                    .color(color::DANGER),
+            ),
+        )
+        .child(
+            div().flex_1().min_w_0().child(
+                flow_paragraph(said, text::SM, lh, color::DANGER).weight(font::WEIGHT_LABEL),
+            ),
+        )
+        .into_any_element()
 }
 
 /// `<label>Reason (required)<textarea/></label>`: the label's text, then the textarea on the same line. The textarea is
@@ -250,4 +284,267 @@ pub fn status_line(ui: &Entity<MessageUi>, cx: &App) -> Option<AnyElement> {
             .child(div().flex().child(action))
             .into_any_element(),
     )
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+    use crate::screens::shell::{Clock, ShellView};
+    use crate::slots::SlotCx;
+    use dilla_client::features::moderation::{Evidence, Refusal, Removal, RemovalOutcome};
+    use dilla_client::state::{
+        AppState, Channel, ChannelGroupState, ChannelId, Community, CommunityId, MessageId,
+        TimelineItem, TimelineItemState, UserId,
+    };
+    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+    use std::sync::Arc;
+
+    const NOT_ALLOWED: &str = "You can\u{2019}t remove this message. Your role must be above the author\u{2019}s, and you need Manage messages in this channel.";
+    const GONE: &str =
+        "This message is already gone, or you can no longer see the channel. Nothing was removed.";
+    const CLOCK: &str = "This device’s clock was ahead when you signed in, so it can’t remove messages yet. Nothing was removed. If the clock was an hour ahead, try again an hour after you signed in.";
+    const OTHER: &str = "The server refused this. Nothing was removed. Try again.";
+
+    /// A shell on one channel, and the messages area's state.
+    fn shell(cx: &mut TestAppContext) -> (SlotCx, Entity<MessageUi>, &mut VisualTestContext) {
+        cx.update(crate::install);
+        let mut s = AppState::default();
+        s.account.user_id = Some(UserId([5; 16]));
+        s.communities.push(Community {
+            id: CommunityId([1; 16]),
+            name: "Midgard".into(),
+            owner: UserId([5; 16]),
+            policy_version: 0,
+        });
+        s.channels = vec![Channel {
+            id: ChannelId([2; 16]),
+            community_id: CommunityId([1; 16]),
+            kind: 0,
+            mode: 0,
+            name: "general".into(),
+            topic: String::new(),
+            parent_id: None,
+            position: 0,
+            slowmode: 0,
+            text_group_id: None,
+            group: ChannelGroupState::Active,
+            private: false,
+        }];
+        let ctx = SlotCx {
+            state: Arc::new(s),
+            community: Some(CommunityId([1; 16])),
+            channel: Some(ChannelId([2; 16])),
+            ..SlotCx::default()
+        };
+        let state = ctx.state.clone();
+        let (_shell, vcx) = cx.add_window_view(move |window, cx| {
+            ShellView::new(
+                state,
+                None,
+                None,
+                Clock::Fixed { now: 0, utc: true },
+                window,
+                cx,
+            )
+        });
+        vcx.run_until_parked();
+        let ui = vcx
+            .update(|window, cx| super::super::ui::handle(window, cx))
+            .expect("the messages area's ui");
+        (ctx, ui, vcx)
+    }
+
+    /// Asks to remove another person's message `n`.
+    fn ask(ctx: &SlotCx, ui: &Entity<MessageUi>, n: u8, vcx: &mut VisualTestContext) {
+        let item = TimelineItem {
+            provenance: Default::default(),
+            previews: Vec::new(),
+            key: format!("m{n}"),
+            state: TimelineItemState::Ok,
+            reason: String::new(),
+            sender_user: Some(UserId([6; 16])),
+            sender_device: None,
+            own: false,
+            bot: false,
+            ts: 1,
+            body: "spam".into(),
+            msg_id: Some(MessageId([n; 16])),
+            seq: Some(u64::from(n)),
+            edited: false,
+            reply: None,
+            reactions: Vec::new(),
+            pinned: false,
+            attachments: Vec::new(),
+            mention: false,
+            actions: Vec::new(),
+        };
+        vcx.update(|window, cx| {
+            ui.update(cx, |ui, cx| ui.ask_moderate(ctx, &item, "spam", window, cx));
+        });
+        vcx.run_until_parked();
+    }
+
+    /// The person types `text` into the reason.
+    fn type_reason(text: &str, vcx: &mut VisualTestContext) {
+        let field = vcx.debug_bounds("moderation-reason").expect("the reason");
+        vcx.simulate_click(field.center(), Modifiers::none());
+        vcx.simulate_input(text);
+        vcx.run_until_parked();
+    }
+
+    /// The attempt being sent is answered with `removal`.
+    fn answer(ui: &Entity<MessageUi>, removal: Removal, vcx: &mut VisualTestContext) {
+        vcx.update(|_, cx| {
+            ui.update(cx, |ui, cx| {
+                let m = ui.moderating.as_mut().expect("the dialog");
+                m.phase = ModPhase::Sending;
+                m.take(RemovalOutcome {
+                    removal,
+                    proof_request_id: [7; 16],
+                    evidence_request_id: None,
+                    evidence: Evidence::Unknown,
+                });
+                cx.notify();
+            });
+        });
+        vcx.run_until_parked();
+    }
+
+    /// What a screen reader is alerted to, in the frame now drawn.
+    fn alerts(vcx: &mut VisualTestContext) -> Vec<String> {
+        vcx.update(|window, cx| {
+            window.activate_a11y_for_test();
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            window
+                .a11y_tree_update()
+                .expect("a frame with accessibility on")
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.role() == gpui::accesskit::Role::Alert)
+                .filter_map(|(_, n)| n.label().map(str::to_owned))
+                .collect()
+        })
+    }
+
+    fn reason(ui: &Entity<MessageUi>, vcx: &mut VisualTestContext) -> String {
+        vcx.update(|_, cx| {
+            let ui = ui.read(cx);
+            let m = ui.moderating.as_ref().expect("the dialog is open");
+            assert!(m.open && m.phase == ModPhase::Confirm, "it asks again");
+            m.reason_text(cx).to_string()
+        })
+    }
+
+    #[gpui::test]
+    fn a_refusal_says_why_and_keeps_the_reason(cx: &mut TestAppContext) {
+        let (ctx, ui, vcx) = shell(cx);
+        ask(&ctx, &ui, 3, vcx);
+        type_reason("rude", vcx);
+        assert!(alerts(vcx).is_empty(), "nothing was refused yet");
+        for (why, said) in [
+            (Refusal::NotAllowed, NOT_ALLOWED),
+            (Refusal::Gone, GONE),
+            (Refusal::Clock, CLOCK),
+            (Refusal::Other, OTHER),
+        ] {
+            answer(&ui, Removal::Rejected(why), vcx);
+            assert_eq!(alerts(vcx), [said], "{why:?}");
+            assert_eq!(reason(&ui, vcx), "rude", "{why:?}: the reason is kept");
+        }
+    }
+
+    /// The retry of an outcome that was unknown ends in the same line.
+    #[gpui::test]
+    fn a_refused_retry_says_why(cx: &mut TestAppContext) {
+        let (ctx, ui, vcx) = shell(cx);
+        ask(&ctx, &ui, 3, vcx);
+        type_reason("rude", vcx);
+        answer(&ui, Removal::Unknown, vcx);
+        assert!(alerts(vcx).is_empty(), "an unknown outcome is no refusal");
+        answer(&ui, Removal::Rejected(Refusal::NotAllowed), vcx);
+        assert_eq!(alerts(vcx), [NOT_ALLOWED]);
+        assert_eq!(reason(&ui, vcx), "rude");
+    }
+
+    /// The other answer of a retry: the removal landed and its evidence is stored, so the dialog says removed and is done.
+    #[gpui::test]
+    fn a_retry_that_finds_the_removal_done_says_removed(cx: &mut TestAppContext) {
+        let (ctx, ui, vcx) = shell(cx);
+        ask(&ctx, &ui, 3, vcx);
+        type_reason("rude", vcx);
+        answer(&ui, Removal::Unknown, vcx);
+        vcx.update(|_, cx| {
+            ui.update(cx, |ui, _| {
+                let m = ui.moderating.as_mut().unwrap();
+                assert_eq!(m.result_key(), "shell.moderation.removalUnknown");
+                m.phase = ModPhase::Sending;
+                m.take(RemovalOutcome {
+                    removal: Removal::Accepted,
+                    proof_request_id: [7; 16],
+                    evidence_request_id: Some([8; 16]),
+                    evidence: Evidence::Accepted,
+                });
+                assert_eq!(m.result_key(), "shell.moderation.evidenceSent");
+                assert!(m.settled());
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn typing_or_a_new_attempt_clears_the_line(cx: &mut TestAppContext) {
+        let (ctx, ui, vcx) = shell(cx);
+        ask(&ctx, &ui, 3, vcx);
+        type_reason("rude", vcx);
+        answer(&ui, Removal::Rejected(Refusal::Other), vcx);
+        assert_eq!(alerts(vcx), [OTHER]);
+        type_reason("!", vcx);
+        assert!(alerts(vcx).is_empty(), "typing clears it");
+
+        answer(&ui, Removal::Rejected(Refusal::Other), vcx);
+        assert_eq!(alerts(vcx), [OTHER]);
+        // No client runs here: the new attempt sends nothing and goes straight back to the reason, without the old line.
+        let remove = vcx
+            .debug_bounds("message-moderate-confirm")
+            .expect("Remove is drawn");
+        vcx.simulate_click(remove.center(), Modifiers::none());
+        vcx.run_until_parked();
+        assert!(alerts(vcx).is_empty(), "a new attempt clears it");
+    }
+
+    /// Review Focus 5: the line belongs to its attempt. Another message's dialog, or the same message asked about again,
+    /// never shows it, not even when the first attempt is answered after the dialog was replaced.
+    #[gpui::test]
+    fn another_dialog_never_shows_the_line(cx: &mut TestAppContext) {
+        let (ctx, ui, vcx) = shell(cx);
+        ask(&ctx, &ui, 3, vcx);
+        type_reason("rude", vcx);
+        answer(&ui, Removal::Rejected(Refusal::Gone), vcx);
+        assert_eq!(alerts(vcx), [GONE]);
+        vcx.simulate_keystrokes("escape");
+        vcx.run_until_parked();
+        assert!(ui.read_with(vcx, |ui, _| ui.moderating.is_none()), "closed");
+        for n in [4, 3] {
+            ask(&ctx, &ui, n, vcx);
+            assert!(alerts(vcx).is_empty(), "message {n}");
+        }
+        // The dialog now asks; no attempt of its own is being sent.
+        vcx.update(|_, cx| {
+            ui.update(cx, |ui, _| {
+                let m = ui.moderating.as_mut().unwrap();
+                m.take(RemovalOutcome {
+                    removal: Removal::Rejected(Refusal::Gone),
+                    proof_request_id: [7; 16],
+                    evidence_request_id: None,
+                    evidence: Evidence::Unknown,
+                });
+            });
+        });
+        assert!(alerts(vcx).is_empty(), "an earlier attempt's late answer");
+    }
 }

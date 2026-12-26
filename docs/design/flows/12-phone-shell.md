@@ -51,15 +51,17 @@ The link banner (`nav.link.offline`, `nav.link.connecting`) is `role="status"`. 
 
 ## Copy
 
-- `nav.tabs.label='sections'`
-- `nav.tab.servers='servers'`
+Struck keys were shown only by the browser client. They were removed with it (commit `c94573cc3`) and are no longer in the app's strings.
+
+- ~~`nav.tabs.label='sections'`~~
+- ~~`nav.tab.servers='servers'`~~
 - `nav.tab.dms='DMs'`
-- `nav.tab.activity='Activity'` (Ruling AA, Jonas 2026-10-27: the prototype's case)
-- `nav.tab.you='You'`
-- `nav.tab.unread='{name}, {count} new'`
-- `nav.back='back'`
-- `nav.server.menu='server menu'`
-- `nav.channel.menu='channel menu'`
+- ~~`nav.tab.activity='Activity'`~~ (Ruling AA, Jonas 2026-10-27: the prototype's case)
+- ~~`nav.tab.you='You'`~~
+- ~~`nav.tab.unread='{name}, {count} new'`~~
+- ~~`nav.back='back'`~~
+- ~~`nav.server.menu='server menu'`~~
+- ~~`nav.channel.menu='channel menu'`~~
 - `nav.channel.menuOf='{name} menu'` (Ruling X: a channel or DM row's context menu, named after its row)
 - `nav.call.open='open the call in {where}'`
 - `nav.link.offline='Offline. Reconnecting…'`
@@ -72,8 +74,8 @@ The link banner (`nav.link.offline`, `nav.link.connecting`) is `role="status"`. 
 - `activity.emptyTitle='Nothing new'`
 - `activity.more='Show older mentions'`, `activity.unread='unread'` (Batch 4: the mentions list's older-page button and the unread mark)
 - `activity.reminder='Reminder · {where}'` (a due reminder's row, first on the tab, as the prototype lists it)
-- `you.title='You'`, `you.line='@{handle} · {status}'`, `you.connected='Connected to {host} · {ms} ms'`, `you.connectedNoPing='Connected to {host}'`, `you.connecting='Connecting to {host}…'`, `you.offline='Offline · reconnecting to {host}'`, `you.device='{browser} on {os} · device {id}'`, `you.deviceUnknown='This browser · device {id}'`
-- `you.settings='Settings'`
+- ~~`you.title='You'`~~, `you.line='@{handle} · {status}'`, ~~`you.connected='Connected to {host} · {ms} ms'`~~, ~~`you.connectedNoPing='Connected to {host}'`~~, ~~`you.connecting='Connecting to {host}…'`~~, ~~`you.offline='Offline · reconnecting to {host}'`~~, ~~`you.device='{browser} on {os} · device {id}'`~~, ~~`you.deviceUnknown='This browser · device {id}'`~~
+- ~~`you.settings='Settings'`~~
 - `signIn.key.isBackupCode='That looks like a backup code, not the recovery key. This step needs the 52-character recovery key you saved when you created the account.'`
 
 

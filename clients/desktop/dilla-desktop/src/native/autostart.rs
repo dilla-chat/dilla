@@ -82,8 +82,8 @@ pub enum StartupError {
 }
 
 impl StartupError {
-    /// The variant for a log line, never its text.
-    pub fn kind(&self) -> &'static str {
+    /// The code for a log line, never its text.
+    pub fn code(&self) -> &'static str {
         match self {
             Self::NotChangeable => "not-changeable",
             Self::Failed(_) => "failed",
@@ -364,7 +364,7 @@ pub fn toggle(cx: &mut App) {
                     // The Windows Settings copy or an HRESULT: never an id or a path.
                     log::warn!(
                         "dilla-desktop: the startup task was not changed ({})",
-                        e.kind()
+                        e.code()
                     );
                     // Off by the person or by policy: tell them where it is changed.
                     if e == StartupError::NotChangeable {
