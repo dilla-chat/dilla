@@ -19,15 +19,18 @@
  *   one        the text for exactly one. A desktop key takes it by itself from its neighbour (`x.other` and `x.one`).
  *   split      several texts in one entry: { new key: text }. A new key can be changed like any other.
  *   neverOne   texts with {n} or {count} that read the same for one
- * values.json: { colors: { token: { value, from } }, sizes: { token: { ios, android, unit?, note?, from } } }: what the return
+ * values.json: { colors: { token: { value, from } }, sizes: { token: { ios, android, unit?, note?, from } }, type: { token: { …as in the return, note?, from } } }: what the return
  *   leaves out, with the artboard it was read from. A size with a unit is a plain number, as in the return.
  * avatars.json: [{ name, ground, initials }], examples of the desktop's rule for a person without a picture, for the phones' tests:
  *   `ground` is the place in Colors.avatarGrounds, FNV-1a over the code points of `avatar58:<name>`, modulo their number.
  * icons.json:  { name: { view: "24", stroke or fill, shapes: [{ path | circle: [x, y, r] | rect: [x, y, w, h, r], fill?, alpha? }], from } }
- * catalogue.json: [{ id, artboard, title, family, kind, platforms, looks, spoken?, why? }], one entry for each state:
+ * catalogue.json: [{ id, artboard, title, family, kind, platforms, looks, spoken?, why?, ours? }], one entry for each state:
  *   id         "Start", "A-1.2" for the second drawing of States-A-1, "VoiceRoom:banner=left" for a value of an artboard's list
  *   kind       screen and component are built; system, web and later say why they are not; a table is only read
- *   spoken     the stops of a screen reader in their order, for the screens whose order is checked
+ *              "K-2-rows:part=buttons" for a section of a component sheet: the sheet's own id is its first section
+ *   spoken     the stops of a screen reader in their order, for the screens whose order is checked: a text, or { ios, android }
+ *              where the phones say another one, null for the phone that has no such stop
+ *   ours       for a state that no artboard draws: from which parts and words it is made. `artboard` is the nearest one.
  * cast.json:   { people: { id: { name, handle, isBot? } }, servers: { id: { name, host, handle } }, texts: { group: { name: text } }, lists: { name: [text] } }
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -172,13 +175,14 @@ export function buildValues(tokens, own = {}, grounds = []) {
     const dp = android < 0 ? `(${android}).dp` : `${android}.dp`;
     return { token, note, kotlin: length ? ['Dp', dp] : ['Int', `${android}`], swift: [length ? 'CGFloat' : 'Int', `${ios}`] };
   });
-  const type = tokens.type.map((t) => {
+  const styles = [...tokens.type, ...Object.entries(own.type ?? {}).map(([token, style]) => ({ token, ...style, note: [read(token, style.from), style.note].filter(Boolean).join(' ') }))];
+  const type = styles.map((t) => {
     const [family, capitals] = FAMILIES[t.family] ?? [];
     if (family === undefined) throw new Error(`${t.token}: a style of the unknown family ${t.family}`);
     const list = [['size', t.size], ['line', t.line], ['weight', t.weight, 'Int'], ['tracking', t.tracking_em], ['largestSize', t.largest_size], ['largestLine', t.largest_line]];
     const kotlin = [...list.map(([k, v, int]) => `${k} = ${int ? v : f(v)}`), `family = TypeFamily.${family}`, `capitals = ${capitals}`];
     const swift = [...list.map(([k, v]) => `${k}: ${v}`), `family: .${camel(family)}`, `capitals: ${capitals}`];
-    return { token: t.token, note: '', kotlin: ['TypeToken', `TypeToken(${kotlin.join(', ')})`], swift: ['TypeToken', `TypeToken(${swift.join(', ')})`] };
+    return { token: t.token, note: t.note ?? '', kotlin: ['TypeToken', `TypeToken(${kotlin.join(', ')})`], swift: ['TypeToken', `TypeToken(${swift.join(', ')})`] };
   });
   const motion = tokens.motion.map(({ token, ms, reduced_ms: reducedMs, reduced }) => {
     const curve = /^cubic-bezier\((.*)\)$/.exec(ms)?.[1].split(',').map(Number);
@@ -199,7 +203,7 @@ export function buildValues(tokens, own = {}, grounds = []) {
 
 const KINDS = {
   Colors: "The design's colours. The names that start with `ic` replace others when the system asks for more contrast.",
-  Sizes: 'Lengths, and plain numbers where the design counts lines, rows, characters or per cent.',
+  Sizes: 'Lengths, and plain numbers where the design counts lines, rows, characters or per cent. The names that start with `ic` are for more contrast.',
   Type: 'The text styles at the normal text size, and the largest each grows to.',
   Motion: 'Times in milliseconds, the second with reduced motion, and the one curve.',
 };
@@ -607,7 +611,7 @@ const isBuilt = ({ kind }) => kind === 'screen' || kind === 'component';
 export function buildCatalogue(list) {
   const seen = new Set();
   for (const entry of list) {
-    const { id, title, family, kind, platforms, looks, why } = entry;
+    const { id, title, family, kind, platforms, looks, why, ours, spoken = [] } = entry;
     const known = (what, values, all) => {
       const odd = values.filter((value) => !all.includes(value));
       if (odd.length > 0) throw new Error(`${id}: ${what} has no ${odd.join(', ')}`);
@@ -622,8 +626,11 @@ export function buildCatalogue(list) {
     if (platforms.length === 0) throw new Error(`${id}: platforms is empty`);
     if (isBuilt(entry) !== looks.includes('normal')) throw new Error(`${id}: looks belong to what is built, and to nothing else`);
     if (['system', 'web', 'later'].includes(kind) && !why?.trim()) throw new Error(`${id}: needs why it is not built`);
+    if (ours !== undefined && !ours.trim()) throw new Error(`${id}: ours says from what it is made`);
+    for (const stop of spoken) if (typeof stop !== 'string') for (const platform of PLATFORMS) if (stop[platform] === undefined) throw new Error(`${id}: a stop needs a text for ${platform}, or null`);
   }
-  return Object.fromEntries(PLATFORMS.map((platform) => [platform, new Map(FAMILIES_OF_SCREENS.map((family) => [family, list.filter((entry) => isBuilt(entry) && entry.family === family && entry.platforms.includes(platform))]))]));
+  const on = (platform) => (entry) => ({ ...entry, spoken: (entry.spoken ?? []).map((stop) => (typeof stop === 'string' ? stop : stop[platform])).filter((stop) => stop !== null) });
+  return Object.fromEntries(PLATFORMS.map((platform) => [platform, new Map(FAMILIES_OF_SCREENS.map((family) => [family, list.filter((entry) => isBuilt(entry) && entry.family === family && entry.platforms.includes(platform)).map(on(platform))]))]));
 }
 /** A text as a literal of the language: both read JSON's escapes, and Kotlin reads `$` too. */
 const kotlinText = (text) => JSON.stringify(text).replaceAll('$', '\\$');
@@ -655,11 +662,12 @@ data class CatalogueEntry(
 /** Every screen, state and component of the design that is built on Android. */
 object Catalogue {
 ${[...families].map(([family, entries]) => `    private val ${camel(family)}: List<CatalogueEntry> = listOf(
-${entries.map(({ id, title, looks, spoken = [] }) => `        CatalogueEntry(${kotlinText(id)}, ${kotlinText(title)}, Family.${capital(camel(family))}, listOf(${looks.map((look) => `Look.${capital(look)}`).join(', ')}), ${spoken.length === 0 ? 'emptyList()' : `listOf(\n${spoken.map((stop) => `            ${kotlinText(stop)},\n`).join('')}        )`}),`).join('\n')}
+${entries.map(({ id, title, looks, spoken }) => `        CatalogueEntry(${kotlinText(id)}, ${kotlinText(title)}, Family.${capital(camel(family))}, listOf(${looks.map((look) => `Look.${capital(look)}`).join(', ')}), ${spoken.length === 0 ? 'emptyList()' : `listOf(\n${spoken.map((stop) => `            ${kotlinText(stop)},\n`).join('')}        )`}),`).join('\n')}
     )
 `).join('\n')}
     val entries: List<CatalogueEntry> = listOf(${[...families.keys()].map(camel).join(', ')}).flatten()
 
+    /** Always in the same order, so part i of n of a sweep is every n-th entry from i on. */
     fun of(family: Family): List<CatalogueEntry> = entries.filter { it.family == family }
 }
 `;
@@ -685,11 +693,12 @@ public struct CatalogueEntry: Equatable, Identifiable, Sendable {
 /// Every screen, state and component of the design that is built on the iPhone.
 public enum Catalogue {
 ${[...families].map(([family, entries]) => `  private static let ${camel(family)}: [CatalogueEntry] = [
-${entries.map(({ id, title, looks, spoken = [] }) => `    CatalogueEntry(id: ${swiftText(id)}, title: ${swiftText(title)}, family: .${camel(family)}, looks: [${looks.map((look) => `.${look}`).join(', ')}], spoken: [${spoken.length === 0 ? '' : `\n${spoken.map((stop) => `      ${swiftText(stop)},\n`).join('')}    `}]),`).join('\n')}
+${entries.map(({ id, title, looks, spoken }) => `    CatalogueEntry(id: ${swiftText(id)}, title: ${swiftText(title)}, family: .${camel(family)}, looks: [${looks.map((look) => `.${look}`).join(', ')}], spoken: [${spoken.length === 0 ? '' : `\n${spoken.map((stop) => `      ${swiftText(stop)},\n`).join('')}    `}]),`).join('\n')}
   ]
 `).join('\n')}
   public static let entries: [CatalogueEntry] = [${[...families.keys()].map(camel).join(', ')}].flatMap { $0 }
 
+  /// Always in the same order, so part i of n of a sweep is every n-th entry from i on.
   public static func of(_ family: Family) -> [CatalogueEntry] { entries.filter { $0.family == family } }
 }
 `;

@@ -8614,6 +8614,17 @@
         }
       }
     },
+    "voice.cameraOn": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "camera"
+          }
+        }
+      }
+    },
     "voice.dock.connected": {
       "extractionState": "manual",
       "localizations": {
@@ -8840,7 +8851,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "CAM"
+            "value": "cam"
           }
         }
       }
@@ -8939,7 +8950,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "✓ in use"
+            "value": "in use"
           }
         }
       }
@@ -8950,7 +8961,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "LIVE"
+            "value": "live"
           }
         }
       }
@@ -8973,6 +8984,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Mic off"
+          }
+        }
+      }
+    },
+    "voice_room.more": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "More…"
           }
         }
       }

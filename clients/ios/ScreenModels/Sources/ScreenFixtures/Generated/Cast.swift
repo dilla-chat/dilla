@@ -42,6 +42,7 @@ public enum Cast {
   public static let bridgeWatch: CastServer = CastServer(id: "bridgeWatch", name: "Bridge Watch", host: "dilla.bridgewatch.example", handle: "ada_bw")
   public static let servers: [CastServer] = [midgard, vanaheim, bridgeWatch]
 
+  public static let pickerEmoji: [String] = ["😀", "😂", "🥲", "😎", "🤔", "😴", "🙃", "😡", "👍", "👎", "👏", "🙏", "💪", "👀", "🔥", "✨", "🎉", "❤", "🧌", "🛡", "🗝"]
   public static let backupCodes: [String] = ["7K2M-9QXD", "P4TV-H8RA", "W3NC-6FJE", "B9GY-2MKS", "D5HX-R7PL", "T8QA-4VNZ", "J2FE-K9WC", "M6RS-3BYD", "X4LP-8HGT", "C7VN-5QJA"]
   public static let safetyNumber: [String] = ["40713", "95518", "02264", "77190", "38452", "61037", "25986", "14703", "80649", "53271", "09935", "66418"]
   public static let days: [String] = ["Thursday 26 November", "Monday 21 December"]
@@ -146,12 +147,18 @@ public enum Cast {
     public static let foundTheStain = "found it. the stain is the lake"
     public static let turnLeft = "so we turn left at the stain"
     public static let bridgeAtSunset = "the bridge at sunset"
+    public static let raidQuestion = "raid tonight at 20:00?"
+    public static let tookEverything = "last time the troll took everything"
+    public static let shortList = "packing list: rope, torches"
+    public static let whereTheMapIs = "@Ada the map is in #loot, see maps.midgard.example/bridge and ask @Björn"
   }
 
   public enum Drafts {
     public static let shieldsAndRope = "in. I bring the good shields and rope"
     public static let shop = "the shop: https://carry-shop.example"
     public static let mention = "thanks @mi"
+    public static let short = "found it"
+    public static let halfTyped = "found it, sen"
     public static let nearTheLimit = "…and that is the whole story of the bridge"
     public static let overTheLimit = "…and that is the whole story of the bridge, twice"
   }
@@ -203,6 +210,7 @@ public enum Cast {
 
   public enum Secrets {
     public static let password = "correct-horse-battery"
+    public static let signInCode = "902715"
     public static let setupKey = "DILL AFIX TURE TOTP KEYF ORDO CSHO TSAA"
     public static let recoveryKey = "0123456789ABCDEFGHJKMNPQRSTVWXYZ0123456789ABCDEFGHJK"
     public static let contact = "host@midgard.example"
