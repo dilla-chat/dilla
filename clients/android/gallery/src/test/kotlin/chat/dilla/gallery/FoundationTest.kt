@@ -150,6 +150,14 @@ class FoundationTest {
             compose.onNodeWithText("Start", substring = true).performClick()
             assertEquals("Start", written("drawn").removePrefix(NOT_BUILT))
         }
+        // A phone that is turned makes the activity again: what was tapped stays open.
+        open().use { scenario ->
+            assertEquals("list", written("drawn"))
+            compose.onNodeWithText("Start", substring = true).performClick()
+            assertEquals("Start", written("drawn").removePrefix(NOT_BUILT))
+            scenario.recreate()
+            assertEquals("Start", written("drawn").removePrefix(NOT_BUILT))
+        }
         open("id" to "Nowhere").use { assertEquals("${UNKNOWN}Nowhere", written("drawn")) }
     }
 

@@ -1,5 +1,6 @@
 package chat.dilla.gallery
 
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -14,27 +15,42 @@ import org.robolectric.annotation.GraphicsMode
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class SweepTest {
-    private val families = familiesToSweep(System.getProperty("dilla.family").orEmpty())
-    private val fixtures = families.flatMap { it.built.fixtures }
-
     @Test fun everyIdOfTheFamilyOpens() {
         for (family in families) assertEquals(family.id, Catalogue.of(family).map { it.id }.sorted(), family.built.fixtures.map { it.id }.sorted())
-        none(Sweep().run(fixtures, check = somethingIsDrawn))
+        none(found.filter { it.check == null }.map { it.text } + families.flatMap { family -> likeness.problems(family.built.fixtures.map { it.id }, SHOW_THE_SAME) })
     }
 
-    @Test fun noTextIsCutAtTheLargestSize() = none(Sweep().run(fixtures, listOf(Sweep.LARGEST), check = noTextIsCut))
+    @Test fun noTextIsCutAtTheLargestSize() = none(noTextIsCut, everyTextHasAStyle, everyTextIsSeen)
 
-    @Test fun everyTargetIsLargeEnough() = none(Sweep().run(fixtures, check = everyTargetIsLarge))
+    @Test fun everyTargetIsLargeEnough() = none(everyTargetIsLarge)
 
-    @Test fun everyControlHasAName() = none(Sweep().run(fixtures, check = everyControlIsNamed))
+    @Test fun everyControlHasAName() = none(everyControlIsNamed)
 
-    @Test fun nothingLeavesTheSmallPhone() = none(Sweep().run(fixtures, check = nothingLeavesTheSides))
+    @Test fun nothingLeavesTheSmallPhone() = none(nothingLeavesTheSides, nothingStandsInTheBars)
 
-    @Test fun itIsReadInTheOrderOfTheList() {
-        screenReaderOn(RuntimeEnvironment.getApplication())
-        val spoken = Catalogue.entries.filter { it.spoken.isNotEmpty() }.associate { it.id to it.spoken }
-        none(fixtures.filter { it.id in spoken }.flatMap { Sweep().readingProblems(it, spoken.getValue(it.id)) })
-    }
+    @Test fun itIsReadInTheOrderOfTheList() = none(order)
 
+    private fun none(vararg checks: Check) = none(found.filter { it.check in checks }.map { it.text })
     private fun none(found: List<String>) = assertEquals("${found.size} findings", "", found.joinToString("\n"))
+
+    private companion object {
+        /** Ids of a family that show the same on purpose, the first of them first, each with the reason. */
+        val SHOW_THE_SAME: Map<Pair<String, String>, String> = emptyMap()
+
+        val families = familiesToSweep(System.getProperty("dilla.family").orEmpty())
+        val likeness = Likeness()
+        val spoken = Catalogue.entries.filter { it.spoken.isNotEmpty() }.associate { it.id to it.spoken }
+        val order = readInOrder(spoken::get)
+
+        /** One walk through every page for all the tests: opening a page costs more than looking at it. */
+        val found: List<Finding> by lazy {
+            screenReaderOn(RuntimeEnvironment.getApplication())
+            val sweep = Sweep()
+            val checks = listOf(noTextIsCut, everyTextHasAStyle, everyTextIsSeen, everyTargetIsLarge, everyControlIsNamed, nothingLeavesTheSides, nothingStandsInTheBars, order, likeness.look)
+            sweep.run(families.flatMap { it.built.fixtures }, checks).also {
+                val times = sweep.times.map { (kind, times) -> "$kind: ${times.size} pages, ${times.sum()} ms, the slowest ${times.max()} ms\n" }
+                File("build/reports").apply { mkdirs() }.resolve("sweep-times.txt").writeText(times.joinToString(""))
+            }
+        }
+    }
 }

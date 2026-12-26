@@ -39,6 +39,7 @@ start() {
   fi
   local pid
   pid=$(cat "$pid_file")
+  trap 'stop; exit 1' INT TERM
   for _ in $(seq 150); do
     if ! kill -0 "$pid" 2>/dev/null; then echo "emulator.sh: it ended while starting, see $log" >&2; return 1; fi
     if [ "$("${adb[@]}" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; then
@@ -49,7 +50,8 @@ start() {
     fi
     sleep 2
   done
-  echo "emulator.sh: not up after 300 s, see $log" >&2
+  echo "emulator.sh: not up after 300 s, stopped again, see $log" >&2
+  stop
   return 1
 }
 

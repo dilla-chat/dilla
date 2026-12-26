@@ -23,6 +23,8 @@ android {
     }
     testOptions.unitTests.isIncludeAndroidResources = true
 }
+// It is for people who build it. There is nothing to release.
+androidComponents { beforeVariants(selector().withBuildType("release")) { it.enable = false } }
 kotlin {
     compilerOptions {
         jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17

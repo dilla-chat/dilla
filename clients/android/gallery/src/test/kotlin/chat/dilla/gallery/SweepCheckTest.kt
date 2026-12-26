@@ -5,13 +5,20 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.absoluteOffset
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredHeight
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -23,9 +30,17 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
@@ -34,19 +49,28 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.traversalIndex
 import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withLink
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import chat.dilla.design.Colors
 import chat.dilla.design.Dilla
 import chat.dilla.design.DillaText
+import chat.dilla.design.LookSettings
 import chat.dilla.design.Shortening
 import chat.dilla.design.Type
+import chat.dilla.design.style
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -61,14 +85,14 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class SweepCheckTest {
     @Test fun anEmptyScreenIsFound() {
-        finds("nothing is on the screen", somethingIsDrawn) { Box(Modifier.size(100.dp)) }
-        passes(somethingIsDrawn) { Say("general") }
+        finds("nothing is on the screen", nothingToFind) { Box(Modifier.size(100.dp)) }
+        passes(nothingToFind) { Say("general") }
     }
 
     @Test fun aCutTextIsFound() {
         finds("\"$LONG\" is cut", noTextIsCut) { DillaText(LONG, Type.row, maxLines = 1) }
         finds("cut off by what is around it", noTextIsCut) { Box(Modifier.height(20.dp).clipToBounds()) { Say(LONG, Modifier.requiredHeight(120.dp)) } }
-        finds("cut off by what is around it", noTextIsCut) { Column { repeat(60) { Say("row $it") } } }
+        finds("\"row 59\" has no room", noTextIsCut) { Column { repeat(60) { Say("row $it") } } }
         // Only the text that carries the tag is excused, not the one beside it or what is cut in another way.
         finds("\"$LONG\" is cut", noTextIsCut) { Column { DillaText(LONG, Type.row, shorten = Shortening.Header); DillaText(LONG, Type.row, maxLines = 1) } }
         finds("$LONG\" is cut", noTextIsCut) { BasicText("$LONG $LONG $LONG", Modifier.testTag(MAY_SHORTEN), maxLines = 1) }
@@ -135,28 +159,138 @@ class SweepCheckTest {
                 Say("Harbour")
             }
         }
-        fun problems(vararg wanted: String) = Sweep().readingProblems(Fixture("bad", screen = rows), wanted.toList())
+        fun problems(vararg wanted: String) = readingProblems(Fixture("bad", screen = rows), wanted.toList())
         assertEquals(emptyList<String>(), problems("Back", "loot, channel · 1 mention", "Harbour"))
         assertTrue(problems("loot, channel · 1 mention", "Back").first().endsWith("\"Back\" is read too early"))
         assertTrue(problems("Back", "loot, channel · 2 mentions").first().endsWith("\"loot, channel, 2 mentions\" is not read"))
+        // The list writes " · " between the parts of a stop, and some texts have one of their own.
+        assertEquals(emptyList<String>(), readingProblems(Fixture("dot") { Say("New account · step 3 of 6") }, listOf("New account · step 3 of 6")))
         // One stop alone on the screen has no neighbour, and is still read.
         val alone = Fixture("alone") { Column(Modifier.verticalScroll(rememberScrollState())) { for (name in listOf("one", "two", "three")) Say(name, Modifier.height(2000.dp)) } }
-        assertEquals(emptyList<String>(), Sweep().readingProblems(alone, listOf("one", "two", "three")))
+        assertEquals(emptyList<String>(), readingProblems(alone, listOf("one", "two", "three")))
         // The order is the one Compose gives Android, not the one in the source.
         val moved = Fixture("bad") { Column(Modifier.semantics { isTraversalGroup = true }) { Say("second"); Say("first", Modifier.semantics { traversalIndex = -1f }) } }
-        assertEquals(emptyList<String>(), Sweep().readingProblems(moved, listOf("first", "second")))
+        assertEquals(emptyList<String>(), readingProblems(moved, listOf("first", "second")))
+        // With large text a page may stack what stood side by side, and in another order.
+        val stacked = Fixture("bad") { Column { for (name in if (Dilla.look.textFactor > 1f) listOf("second", "first") else listOf("first", "second")) Say(name) } }
+        assertEquals(listOf("bad, 360 x 640, text 2.0", "bad, 412 x 915, text 2.0"), readingProblems(stacked, listOf("first", "second")).map { it.substringBefore(":") }.distinct())
+    }
+
+    @Test fun aPageIsLookedAtBeforeItMoves() {
+        val sheet: @Composable (@Composable () -> Unit) -> Unit = { head ->
+            Column { Say("behind") }
+            Sheet { Column { head(); LazyColumn { items(90) { Say("row $it") } } } }
+        }
+        finds("a control has no name", everyControlIsNamed) { sheet { Box(Modifier.size(48.dp).clickable {}) } }
+        finds("\"Members\" is gone once its list was scrolled to the start", nothingToFind) { sheet { Say("Members") } }
+        passes(everyControlIsNamed) { Column { Button("Close", 48.dp); LazyColumn { items(90) { Say("row $it") } } } }
+    }
+
+    @Test fun whatASmallThingCoversIsNotCovered() {
+        passes(everyTargetIsLarge) { Box { Button("picture", 200.dp); Box(Modifier.align(Alignment.Center)) { Button("play", 48.dp) } } }
+        passes(everyTargetIsLarge) { Box { Button("picture", 300.dp); Say("starting", Modifier.align(Alignment.Center)) } }
+        // Two thirds of it, the middle too.
+        finds("\"picture\" is covered by \"reconnecting\"", everyTargetIsLarge) { Box { Button("picture", 200.dp); Say("reconnecting", Modifier.size(200.dp, 130.dp)) } }
+    }
+
+    @Test fun whatLiesBehindASheetIsOutOfThePage() {
+        val behind: @Composable () -> Unit = { Button("behind", 100.dp) }
+        val sheet: @Composable () -> Unit = { Box(Modifier.fillMaxSize().background(Colors.surface).pointerInput(Unit) {}) { Button("Close", 48.dp) } }
+        passes(everyTargetIsLarge) { Box { Box(Modifier.clearAndSetSemantics {}) { behind() }; sheet() } }
+        finds("\"behind\" cannot be tapped", everyTargetIsLarge) { Box { Box(Modifier.padding(80.dp)) { behind() }; sheet() } }
+    }
+
+    @Test fun aControlThatAReaderDoesNotFindIsFound() {
+        finds("a finger finds \"mute\", a screen reader does not", everyTargetIsLarge) { Column { Say("Lounge"); Box(Modifier.clearAndSetSemantics {}) { Button("mute", 48.dp) } } }
+        finds("a finger finds \"a control without a name\", a screen reader does not", everyTargetIsLarge) {
+            Column { Say("Lounge"); Box(Modifier.size(10.dp).clickable {}.semantics { hideFromAccessibility() }) }
+        }
+        // "Off" says how it stands, not what it is.
+        finds("a control has no name", everyControlIsNamed) { Row { Say("Also block Tor"); Box(Modifier.size(48.dp).toggleable(value = false, role = Role.Switch) {}) } }
+        passes(everyControlIsNamed) { Row(Modifier.toggleable(value = false, role = Role.Switch) {}) { Say("Also block Tor"); Box(Modifier.size(48.dp)) } }
+    }
+
+    @Test fun whatIsSqueezedToNothingIsFound() {
+        val sign: @Composable () -> Unit = { Box(Modifier.size(20.dp).semantics { contentDescription = "Microphone off" }) }
+        finds("\"Microphone off\" has no room: it is 0 x", noTextIsCut) { Row { Say(LONG); sign() } }
+        passes(noTextIsCut) { Row { Say(LONG, Modifier.weight(1f)); sign() } }
+        finds("\"mute\" has no room: it is drawn 0 x", everyTargetIsLarge) { Row(Modifier.padding(24.dp)) { Say(LONG); Button("mute", 44.dp) } }
+        passes(everyTargetIsLarge) { Row(Modifier.padding(24.dp)) { Say(LONG, Modifier.weight(1f)); Button("mute", 44.dp) } }
+        val name: @Composable (Dp) -> Unit = { width -> DillaText("general-and-more", Type.row, Modifier.width(width), shorten = Shortening.Header) }
+        finds("\"general-and-more\" is shortened to", noTextIsCut) { name(10.dp) }
+        finds("\"general-and-more\" has no room", noTextIsCut) { LazyColumn { item { name(0.dp) }; item { Say("loot") } } }
+        passes(noTextIsCut) { name(160.dp) }
+    }
+
+    @Test fun aTextThatGoesRoundTheThemeIsFound() {
+        finds("\"body\" is 29.0 high, and no style is at text 2.0", everyTextHasAStyle) { BasicText("body", style = TextStyle(fontSize = 17.sp)) }
+        finds("and no style is at text 2.0", everyTextHasAStyle) { BasicText("server", style = TextStyle(fontSize = Type.serverName.size.sp)) }
+        finds("and no style is at text 2.0", everyTextHasAStyle) { DillaText("server", Type.serverName); BasicText(buildAnnotatedString { append("a "); withStyle(SpanStyle(fontSize = 9.sp)) { append("b") } }, style = Type.body.style()) }
+        passes(everyTextHasAStyle) { Column { DillaText("server", Type.serverName); DillaText("body", Type.body); DillaText("small", Type.micro) } }
+        // And what else a person asks of the look comes with the largest text.
+        val looks = mutableSetOf<LookSettings>()
+        passes(nothingToFind) { Say("look"); looks += Dilla.look }
+        assertEquals(setOf(LookSettings(1f, contrast = false, reducedMotion = false), LookSettings(2f, contrast = true, reducedMotion = true)), looks)
+    }
+
+    @Test fun whatStandsInTheBarsIsFound() {
+        val rows: @Composable (Modifier) -> Unit = { LazyColumn(it) { items(90) { Say("row $it") } } }
+        finds("\"Lounge\" stands under the clock", nothingStandsInTheBars) { Say("Lounge") }
+        passes(nothingStandsInTheBars) { Say("Lounge", Modifier.safeDrawingPadding()) }
+        finds("\"Join\" stands under the line for gestures", nothingStandsInTheBars) { Box(Modifier.fillMaxSize()) { Box(Modifier.align(Alignment.BottomStart)) { Button("Join", 48.dp) } } }
+        passes(nothingStandsInTheBars) { Box(Modifier.fillMaxSize().safeDrawingPadding()) { Box(Modifier.align(Alignment.BottomStart)) { Button("Join", 48.dp) } } }
+        finds("\"row 0\" stands under the clock", nothingStandsInTheBars) { rows(Modifier) }
+        finds("\"row 89\" stands under the line for gestures", nothingStandsInTheBars) { rows(Modifier.statusBarsPadding()) }
+        // A list may run under both bars, if its ends do not stop there.
+        passes(nothingStandsInTheBars) { LazyColumn(contentPadding = WindowInsets.safeDrawing.asPaddingValues()) { items(90) { Say("row $it") } } }
+        // A picture that is a button fills the screen.
+        passes(nothingStandsInTheBars) { Box(Modifier.fillMaxSize().clickable {}.semantics { contentDescription = "Show the controls" }) }
+    }
+
+    @Test fun aTextThatIsPaintedOverIsFound() {
+        val ground: @Composable (Modifier) -> Unit = { Box(it.background(Colors.surface)) }
+        finds("\"Lounge\" is not to be seen", everyTextIsSeen) { Box { Say("Lounge"); ground(Modifier.size(300.dp)) } }
+        passes(everyTextIsSeen) { Box { ground(Modifier.size(300.dp)); Say("Lounge") } }
+        // The last rows end under a bar that is a plain ground with a small text on it.
+        val list: @Composable (Dp) -> Unit = { end ->
+            Box(Modifier.fillMaxSize()) {
+                LazyColumn(contentPadding = PaddingValues(bottom = end)) { items(60) { Say("row $it") } }
+                Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(100.dp).background(Colors.surface)) { Say("in a call") }
+            }
+        }
+        finds("\"row 59\" is not to be seen", everyTextIsSeen) { list(0.dp) }
+        passes(everyTextIsSeen) { list(100.dp) }
+        // The smallest and the quietest letters too, on every ground, and a text behind a sheet in a part without semantics.
+        passes(everyTextIsSeen) { Column { for (type in listOf(Type.micro, Type.extraSmall, Type.tabLabel, Type.body)) for (color in listOf(Dilla.colors.textQuiet, Dilla.colors.textBody, Colors.text3, Dilla.colors.accentSign)) Box(Modifier.background(Colors.surfaceHigh)) { DillaText("illi", type, color = color) } } }
+        passes(everyTextIsSeen) { Box { Box(Modifier.clearAndSetSemantics {}) { Say("Lounge") }; ground(Modifier.size(300.dp)); Say("Close", Modifier.padding(100.dp)) } }
+    }
+
+    @Test fun aSecondWindowIsFound() =
+        finds("it has 2 windows", nothingToFind) { Say("page"); Dialog({}) { Say("sheet") } }
+
+    @Test fun twoIdsThatShowTheSameAreFound() {
+        val likeness = Likeness()
+        val screens = listOf(
+            Fixture("a") { Say("Lounge") }, Fixture("b") { Say("Lounge") }, Fixture("c") { Say("Lounge") }, Fixture("d") { Say("Raid") },
+            Fixture("on") { Box(Modifier.size(48.dp).semantics { contentDescription = "tab"; selected = true }) }, Fixture("off") { Box(Modifier.size(48.dp).semantics { contentDescription = "tab"; selected = false }) },
+        )
+        Sweep().run(screens, check = likeness.look)
+        val ids = screens.map { it.id }
+        assertEquals(listOf("a and b", "a and c"), likeness.problems(ids, emptyMap()).map { it.substringBefore(" show") })
+        assertEquals(emptyList<String>(), likeness.problems(ids, mapOf(("a" to "b") to "a reason", ("a" to "c") to "a reason")))
+        assertEquals("a and d no longer show the same", likeness.problems(ids, mapOf(("a" to "b") to "", ("a" to "c") to "", ("a" to "d") to "")).single().substringBefore(":"))
     }
 
     @Test fun aSwitchIsReadWithItsState() {
         screenReaderOn(RuntimeEnvironment.getApplication())
         val screen = Fixture("switch") { Column { Say("Report"); Row(Modifier.toggleable(value = false, role = Role.Switch) {}) { Say("Also block Tor"); Say("Tor is not told.") } } }
-        assertEquals(emptyList<String>(), Sweep().readingProblems(screen, listOf("Report", "Also block Tor · Tor is not told. · Off")))
-        assertTrue(Sweep().readingProblems(screen, listOf("Also block Tor · Tor is not told. · On")).first().endsWith("is not read"))
+        assertEquals(emptyList<String>(), readingProblems(screen, listOf("Report", "Also block Tor · Tor is not told. · Off")))
+        assertTrue(readingProblems(screen, listOf("Also block Tor · Tor is not told. · On")).first().endsWith("is not read"))
     }
 
     @Test fun aTextThatIsReadTwiceIsWantedTwice() {
         screenReaderOn(RuntimeEnvironment.getApplication())
-        fun problems(vararg rows: String) = Sweep().readingProblems(Fixture("bad") { Column { rows.forEach { Say(it) } } }, listOf("general", "loot", "general"))
+        fun problems(vararg rows: String) = readingProblems(Fixture("bad") { Column { rows.forEach { Say(it) } } }, listOf("general", "loot", "general"))
         assertEquals(emptyList<String>(), problems("general", "loot", "general"))
         assertTrue(problems("general", "loot").first().endsWith("\"general\" is read too early"))
         assertTrue(problems("general", "general", "loot").first().endsWith("\"general\" is read too early"))
@@ -171,8 +305,8 @@ class SweepCheckTest {
             { Column(Modifier.verticalScroll(rememberScrollState(100_000))) { repeat(60) { Say("message $it") } } },
         )
         for (screen in opened) {
-            assertEquals(emptyList<String>(), Sweep().readingProblems(Fixture("talk", screen = screen), said))
-            assertTrue(Sweep().readingProblems(Fixture("talk", screen = screen), said + "message 0").first().endsWith("\"message 0\" is read too early"))
+            assertEquals(emptyList<String>(), readingProblems(Fixture("talk", screen = screen), said))
+            assertTrue(readingProblems(Fixture("talk", screen = screen), said + "message 0").first().endsWith("\"message 0\" is read too early"))
         }
         finds("\"$LONG\" is cut", noTextIsCut) { LazyColumn(reverseLayout = true) { items(60) { Say("message $it") }; item { DillaText(LONG, Type.row, maxLines = 1) } } }
     }
@@ -189,7 +323,7 @@ class SweepCheckTest {
             LazyColumn { items(90) { Say("behind $it") } }
             Box(Modifier.fillMaxSize().pointerInput(Unit) {}) { LazyColumn { items(90) { Say("sheet $it") } } }
         }
-        Sweep().run(listOf(sheet)) { shown -> seen += shown.parts.mapNotNull { node -> node.config.getOrNull(SemanticsProperties.Text)?.joinToString() }; emptyList() }
+        Sweep().run(listOf(sheet), check = Check { shown -> seen += shown.parts.mapNotNull { node -> node.config.getOrNull(SemanticsProperties.Text)?.joinToString() }; emptyList() })
         assertTrue("sheet 89" in seen)
         assertTrue("behind 89" !in seen)
     }
@@ -204,7 +338,7 @@ class SweepCheckTest {
             Fixture("mute") { Say("mute", Modifier.clearAndSetSemantics {}) },
             Fixture("last") { Say("last") },
         )
-        val found = Sweep().run(fixtures, listOf(1f), listOf(Sweep.Phone.Small)) { shown -> drawn += shown.stops.flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty() }.map { it.text }; emptyList() }
+        val found = Sweep().run(fixtures, listOf(1f), listOf(Sweep.Phone.Small), Check { shown -> drawn += shown.stops.flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty() }.map { it.text }; emptyList() })
         assertEquals(
             listOf("broken, 360 x 640, text 1.0: it crashes: no such person", "blank, 360 x 640, text 1.0: nothing is on the screen", "mute, 360 x 640, text 1.0: nothing is on the screen"),
             found,
@@ -219,7 +353,7 @@ class SweepCheckTest {
         }
         // It is no crash of one id: the sweep stops with that sentence.
         val screens = listOf(Fixture("one") { Say("one") }, Fixture("two") { Say("two") })
-        assertThrows(ComposeChanged::class.java) { Sweep().run(screens) { throw ComposeChanged("where a tap lands", "HitTestResult") } }
+        assertThrows(ComposeChanged::class.java) { Sweep().run(screens, check = Check { throw ComposeChanged("where a tap lands", "HitTestResult") }) }
     }
 
     @Test fun aFamilyThatDoesNotExistFails() {
@@ -230,13 +364,13 @@ class SweepCheckTest {
 
     @Test fun bothPhonesAreSweptWithTheUsualAndTheLargestText() {
         val seen = mutableSetOf<Pair<Float, Float>>()
-        Sweep().run(listOf(Fixture("one") { Say("one"); val factor = Dilla.look.textFactor; val width = LocalConfiguration.current.screenWidthDp; SideEffect { seen += width.toFloat() to factor } }), check = somethingIsDrawn)
+        Sweep().run(listOf(Fixture("one") { Say("one"); val factor = Dilla.look.textFactor; val width = LocalConfiguration.current.screenWidthDp; SideEffect { seen += width.toFloat() to factor } }), check = nothingToFind)
         assertEquals(setOf(360f to 1f, 360f to 2f, 412f to 1f, 412f to 2f), seen)
     }
 
     @Test fun aFixtureOnItsSideGetsAWidePhone() {
         val wide = mutableListOf<Float>()
-        Sweep().run(listOf(Fixture("wide", sideways = true) { Say("wide") }), listOf(1f)) { shown -> wide += shown.parts.first().let { it.size.width / it.layoutInfo.density.density }; emptyList() }
+        Sweep().run(listOf(Fixture("wide", sideways = true) { Say("wide") }), listOf(1f), check = Check { shown -> wide += shown.parts.first().let { it.size.width / it.layoutInfo.density.density }; emptyList() })
         assertEquals(listOf(640f, 915f), wide)
     }
 
@@ -247,6 +381,22 @@ class SweepCheckTest {
     private fun passes(check: Check, screen: @Composable () -> Unit) =
         assertEquals(emptyList<String>(), Sweep().run(listOf(Fixture("good", screen = screen)), check = check))
 
+    private val nothingToFind = Check { emptyList() }
+    private fun readingProblems(fixture: Fixture, wanted: List<String>) = Sweep().run(listOf(fixture), check = readInOrder { wanted })
+
+    /** A sheet over a page. It closes when a finger pulls it down once its list is at the start. */
+    @Composable private fun Sheet(content: @Composable () -> Unit) {
+        var isOpen by remember { mutableStateOf(true) }
+        val pull = remember {
+            object : NestedScrollConnection {
+                override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                    if (available.y > 1f) isOpen = false
+                    return available
+                }
+            }
+        }
+        if (isOpen) Box(Modifier.fillMaxSize().background(Colors.surface).pointerInput(Unit) {}.nestedScroll(pull)) { content() }
+    }
     @Composable private fun Say(text: String, modifier: Modifier = Modifier) = DillaText(text, Type.row, modifier)
     @Composable private fun Button(name: String, size: Dp) = Box(Modifier.size(size).clickable {}.semantics { contentDescription = name }.background(Colors.accent))
 

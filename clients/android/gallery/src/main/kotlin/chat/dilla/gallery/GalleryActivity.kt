@@ -36,7 +36,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
@@ -88,6 +87,7 @@ class GalleryActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        models.tapped = null
         asked = Request(intent)
     }
 }
@@ -113,8 +113,7 @@ internal class Request(intent: Intent) {
 @Composable
 internal fun Gallery(request: Request, files: File, models: Models, fixtures: List<Fixture> = Family.entries.flatMap { it.built.fixtures }) {
     val look = request.look(system = systemLook())
-    var tapped by rememberSaveable { mutableStateOf<String?>(null) }
-    val id = tapped ?: request.id
+    val id = models.tapped ?: request.id
     val fixture = fixtures.firstOrNull { it.id == id }
     val walk = Family.entries.firstNotNullOfOrNull { family -> family.built.walks.firstOrNull { it.number == request.walk } }
     val sideways = fixture?.sideways == true
@@ -123,7 +122,7 @@ internal fun Gallery(request: Request, files: File, models: Models, fixtures: Li
 
     DillaTheme(look, PlaceholderPictures) {
         Frame(if (sideways) request.frame?.let { DpSize(it.height, it.width) } else request.frame) {
-            BackHandler(enabled = tapped != null) { tapped = null }
+            BackHandler(enabled = models.tapped != null) { models.tapped = null }
             val entry = Catalogue.entries.firstOrNull { it.id == id }
             val shows = when {
                 fixture != null -> fixture.id
@@ -137,7 +136,7 @@ internal fun Gallery(request: Request, files: File, models: Models, fixtures: Li
                 CompositionLocalProvider(LocalModels provides remember { models.of(shows) }) {
                     when {
                         fixture != null -> fixture.screen()
-                        shows == LIST -> List { tapped = it }
+                        shows == LIST -> List { models.tapped = it }
                         walk != null && id == null -> walk.screen()
                         else -> Message(listOfNotNull(shows, entry?.title))
                     }

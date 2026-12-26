@@ -5,6 +5,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.ViewModel
@@ -42,6 +44,8 @@ class FixtureModel<S, A>(start: S, val next: (S, A) -> S = { state, _ -> state }
 
 /** The models of what is open. They outlive a recomposition, a new text size and a turned phone, and go when another id is opened. */
 class Models : ViewModel() {
+    /** The id that a person tapped in the list. A fixture that lies on its side turns the phone, and the activity is made again. */
+    var tapped by mutableStateOf<String?>(null)
     private var open: String? = null
     private val kept = mutableMapOf<String, FixtureModel<*, *>>()
 
