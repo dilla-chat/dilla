@@ -126,6 +126,10 @@ import m0_core_ffi
       try await Cbor(decoding: client.opened().run { try $0.outbox(group: group) }).array(0).map { try $0.array(2)[1].uint() }
     }
     #expect(try await states() == [0])
+    // As a `send` that is still at work does.
+    let engine = try #require(await client.engine)
+    await #expect(throws: DillaError(code: "E_OUT_OF_GROUP")) { try await engine.lane(group) { try await engine.drain(group) } }
+    #expect(try await states() == [0])
     phone.wire.rule { _ in .pass }
     let end = ContinuousClock.now + .seconds(20)
     while try await !states().isEmpty, ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(50)) }
@@ -264,7 +268,7 @@ import m0_core_ffi
     let place = try await phone.says("removed")
     await phone.client.disconnect()
     try await World.peer("remove", ["which": "newest"])
-    #expect(try await phone.row(place).status == 0)  // Nobody could tell it.
+    #expect(try await phone.status(place) == 0)  // Nobody could tell it.
     // Its notice would do for the message, and is not to be had after a long absence.
     phone.wire.rule {
       if case .frame(let frame) = $0, frame.op == Frame.Op.deleted { return .instead([]) }
@@ -273,7 +277,8 @@ import m0_core_ffi
     phone.wire.forget()
     try await phone.client.connect()
     let row = try await phone.row(place)
-    #expect(row.status == 2 && row.body.isEmpty)
+    let isEmpty = row.status == 2 && row.body.isEmpty
+    #expect(isEmpty)
     #expect(phone.wire.count("GET", "/moderation/removals") == 1)
     let sent = try await phone.agrees()
 
@@ -283,13 +288,14 @@ import m0_core_ffi
     try await phone.client.connect()
     #expect(try await phone.agrees() == sent)
     let never = try #require(await phone.client.timeline(of: phone.channel(), limit: 1).last)
-    #expect(never.seq > place && never.status == 2 && never.msgId == nil)
+    let isEmptyToo = never.seq > place && never.status == 2 && never.msgId == nil
+    #expect(isEmptyToo)
 
     phone.wire.rule { _ in .pass }
     let last = try await phone.says("removed")
     try await World.peer("remove", ["which": "newest"])
     try await phone.agrees()
-    #expect(try await phone.row(last).status == 2)
+    #expect(try await phone.status(last) == 2)
   }
 
   /// The feed may have more than the notice says, so the group stays closed until it was read.
@@ -310,7 +316,7 @@ import m0_core_ffi
     #expect(try await !phone.client.isUpToDate())
     phone.wire.rule { _ in .pass }
     try await phone.agrees()
-    #expect(try await phone.row(place).status == 2)
+    #expect(try await phone.status(place) == 2)
   }
 
   /// What its author deleted through the server is in no feed, and the server says it once. The phone is waiting for an answer then:
@@ -327,7 +333,7 @@ import m0_core_ffi
     try await phone.showsNothing()
     phone.wire.rule { _ in .pass }
     try await phone.client.connect()
-    #expect(try await phone.row(place).status == 2)
+    #expect(try await phone.status(place) == 2)
     try await phone.agrees()
   }
 
@@ -344,7 +350,7 @@ import m0_core_ffi
     try await phone.soonShowsNothing()
     try await busy.answered()
     try await phone.agrees()
-    #expect(try await phone.row(busy.place).status == 2)
+    #expect(try await phone.status(busy.place) == 2)
     #expect(phone.wire.connections == connections)
   }
 
@@ -360,7 +366,7 @@ import m0_core_ffi
     // It makes the next connection by itself, and nothing of the flood is left.
     try await phone.agrees()
     #expect(phone.wire.connections == connections + 1)
-    #expect(try await phone.row(busy.place).status == 2)
+    #expect(try await phone.status(busy.place) == 2)
     #expect(try await phone.client.isUpToDate())
   }
 
@@ -540,10 +546,15 @@ private struct Phone {
     return try #require(await client.timeline(of: channel, before: seq + 1, limit: 1).last { $0.seq == seq })
   }
 
+  /// 2 is deleted. A failed expectation prints what it looked at, so it is not given the row.
+  func status(_ seq: UInt64) async throws -> UInt64 { try await UInt64(row(seq).status) }
+
   /// The group may hold what was removed, and is closed.
   func showsNothing(_ at: SourceLocation = #_sourceLocation) async throws {
     let channel = try #require(await client.storedChannels().first)
-    await #expect(throws: DillaError(code: "E_REMOVALS_UNREAD"), sourceLocation: at) { try await client.timeline(of: channel) }
+    await #expect(throws: DillaError(code: "E_REMOVALS_UNREAD"), sourceLocation: at) {
+      try await client.timeline(of: channel).count  // Rows would be printed, with their text.
+    }
   }
 
   func soonShowsNothing(_ at: SourceLocation = #_sourceLocation) async throws {

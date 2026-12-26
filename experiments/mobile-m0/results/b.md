@@ -78,6 +78,12 @@ the first draft of a page for whoever writes the next client.
     desktop's code.
 17. **An error frame between `identify` and `ready`.** `02` gives the close code 4003 for a token that is not taken. The server also sends
     op 9 with `E_UNAUTHENTICATED` before it, and either may arrive alone. Found by a test that failed once in five runs.
+18. **That a deletion through the server is told once.** `02` has `message.deleted` (op 21) "with replay", which is for a resumed connection
+    only. A device that connects anew and has the message already asks for what comes after it, and the feed of removals has moderators'
+    removals only, so nothing ever says it. No page warns of that. A client has to keep each notice until its store took it. What
+    was deleted while the phone was away it cannot learn. Found in the review of the Kotlin client.
+19. **A notice that comes before its message.** The core does not remember a deletion of a message it lacks (`message_deleted`), so a client
+    keeps the notice and catches up first. On no page. Found in `client/sync.rs`.
 
 ## What Foundation on Linux cannot do
 
