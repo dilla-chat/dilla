@@ -892,25 +892,30 @@ fn nothing_of_an_older_bots_text_is_left_in_the_file() {
     assert_eq!(zebras_in_file(&path), 0);
 }
 
-/// A Bot that read 100,000 messages of many different words is back within seconds. Taking each message out of the index
-/// by itself, as the index does for one deletion, needs minutes for them.
+/// The clearing takes no message out of the index by itself while `secure-delete` is on. That rewrites the index's pages
+/// for each of them, which needs minutes for 100,000 messages; the index is emptied whole instead. No word of any message
+/// is left either way.
 #[test]
-fn a_large_store_is_cleared_in_seconds() {
-    let folder = Folder::new("large");
+fn a_clearing_does_not_take_each_message_out_of_the_index() {
+    let folder = Folder::new("whole");
     let path = folder.at("state.db");
-    an_older_bots_file_of(&path, None, 100_000, 1_000, many_words);
-    assert!(zebras_in_file(&path) > 1_000_000);
+    an_older_bots_file_of(&path, None, 2_000, 1_000, many_words);
+    assert!(zebras_in_file(&path) > 20_000);
     let connection = file_store(&path, None);
-    let begun = std::time::Instant::now();
+    connection
+        .lock()
+        .expect("lock")
+        .execute_batch(
+            "CREATE TRIGGER slow BEFORE DELETE ON app_search_rows
+             WHEN (SELECT v FROM app_search_config WHERE k='secure-delete') IS 1
+             BEGIN SELECT RAISE(ABORT,'one by one'); END;",
+        )
+        .expect("a guard");
     let core = ClientCore::open(connection.clone()).expect("open");
-    let took = begun.elapsed();
-    eprintln!("cleared 100,000 messages in {took:?}");
-    assert!(!core.bot_stored_text_kept());
+    assert!(!core.bot_stored_text_kept(), "the clearing was refused");
     assert_eq!(places_of(&connection, &["zebra"]), NOWHERE);
     assert_eq!(zebras_in_file(&path), 0);
     sound_index(&connection);
-    // Here it is 25 s without optimisation on a busy machine, and was 150 s.
-    assert!(took.as_secs() < 90, "{took:?}");
 }
 
 /// A clearing that is undone after the index was emptied leaves the index as it was: whole, and with a deleted message's
