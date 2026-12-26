@@ -62,14 +62,17 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import chat.dilla.design.Colors
 import chat.dilla.design.Dilla
 import chat.dilla.design.DillaText
+import chat.dilla.design.DillaTheme
 import chat.dilla.design.LookSettings
 import chat.dilla.design.Shortening
 import chat.dilla.design.Type
+import chat.dilla.design.fixedSize
 import chat.dilla.design.style
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
@@ -184,6 +187,13 @@ class SweepCheckTest {
         finds("a control has no name", everyControlIsNamed) { sheet { Box(Modifier.size(48.dp).clickable {}) } }
         finds("\"Members\" is gone once its list was scrolled to the start", nothingToFind) { sheet { Say("Members") } }
         passes(everyControlIsNamed) { Column { Button("Close", 48.dp); LazyColumn { items(90) { Say("row $it") } } } }
+        // Its title scrolls with the rest.
+        finds("\"Members\" is gone once its list was scrolled to the start", nothingToFind) { Column { Say("behind") }; Sheet { LazyColumn { item { Say("Members") }; items(90) { Say("row $it") } } } }
+        // A way to the newest message goes when the list is there, and nothing in front has closed.
+        passes(nothingToFind) {
+            val list = rememberLazyListState(initialFirstVisibleItemIndex = 40)
+            Box { LazyColumn(state = list) { items(90) { Say("message $it") } }; if (list.canScrollBackward) Say("To the start") }
+        }
     }
 
     @Test fun whatASmallThingCoversIsNotCovered() {
@@ -198,6 +208,29 @@ class SweepCheckTest {
         val sheet: @Composable () -> Unit = { Box(Modifier.fillMaxSize().background(Colors.surface).pointerInput(Unit) {}) { Button("Close", 48.dp) } }
         passes(everyTargetIsLarge) { Box { Box(Modifier.clearAndSetSemantics {}) { behind() }; sheet() } }
         finds("\"behind\" cannot be tapped", everyTargetIsLarge) { Box { Box(Modifier.padding(80.dp)) { behind() }; sheet() } }
+        // A list that nobody can scroll stays where it stood, at its start or at its end.
+        for (first in listOf(0, 60)) passes(nothingStandsInTheBars) {
+            Box(Modifier.clearAndSetSemantics {}) { LazyColumn(state = rememberLazyListState(first), contentPadding = WindowInsets.safeDrawing.asPaddingValues()) { items(90) { Say("row $it") } } }
+            Box(Modifier.fillMaxSize().pointerInput(Unit) {}.safeDrawingPadding()) { Say("Members") }
+        }
+        finds("\"tab\" stands under the line for gestures", nothingStandsInTheBars) { Say("page", Modifier.safeDrawingPadding()); Box(Modifier.fillMaxSize().clearAndSetSemantics {}) { Say("tab", Modifier.align(Alignment.BottomStart)) } }
+    }
+
+    @Test fun aTextThatIsFixedOnPurposeIsListed() {
+        val initials: @Composable (Modifier) -> Unit = { BasicText("MI", it, style = TextStyle(color = Colors.avatarInitials, fontSize = 9.sp)) }
+        val emoji: @Composable (Modifier) -> Unit = { BasicText("\uD83C\uDF89", it, style = TextStyle(fontSize = 24.sp)) }
+        finds("\"MI\" is", everyTextHasAStyle) { initials(Modifier) }
+        passes(everyTextHasAStyle) { Column { initials(Modifier.fixedSize()); emoji(Modifier.fixedSize()) } }
+        // An emoji has its own colours. Under a ground it is not to be seen all the same, and neither are initials.
+        passes(everyTextIsSeen) { Column { emoji(Modifier); DillaText("\uD83D\uDC4D", Type.body) } }
+        finds("\uD83C\uDF89\" is not to be seen", everyTextIsSeen) { Box { emoji(Modifier); Box(Modifier.size(300.dp).background(Colors.surface)) } }
+        finds("\"MI\" is not to be seen", everyTextIsSeen) { Box { initials(Modifier.fixedSize()); Box(Modifier.size(300.dp).background(Colors.surface)) } }
+        // The mark hides nothing: every page says which texts carry it.
+        val fixed = FixedSizes()
+        val screens = listOf(Fixture("a") { LazyColumn { items(60) { Say("row $it") }; item { initials(Modifier.fixedSize()) } } }, Fixture("b") { Say("general", Modifier.fixedSize()) }, Fixture("c") { Say("loot") })
+        Sweep().run(screens, check = fixed.look)
+        assertEquals(listOf("b: \"general\" does not grow with the text, and the list of what may does not say so"), fixed.problems(listOf("a", "b", "c"), mapOf("a" to setOf("MI"))))
+        assertEquals(listOf("c: \"LO\" is on the list of what does not grow, and is not there"), fixed.problems(listOf("a", "b", "c"), mapOf("a" to setOf("MI"), "b" to setOf("general"), "c" to setOf("LO"), "z" to setOf("other family"))))
     }
 
     @Test fun aControlThatAReaderDoesNotFindIsFound() {
@@ -226,6 +259,11 @@ class SweepCheckTest {
         finds("\"body\" is 29.0 high, and no style is at text 2.0", everyTextHasAStyle) { BasicText("body", style = TextStyle(fontSize = 17.sp)) }
         finds("and no style is at text 2.0", everyTextHasAStyle) { BasicText("server", style = TextStyle(fontSize = Type.serverName.size.sp)) }
         finds("and no style is at text 2.0", everyTextHasAStyle) { DillaText("server", Type.serverName); BasicText(buildAnnotatedString { append("a "); withStyle(SpanStyle(fontSize = 9.sp)) { append("b") } }, style = Type.body.style()) }
+        // At this text the design has a size of 15 and one of 16, with other lines.
+        finds("\"body\" is 15.0 high in lines of 22.0, and no style is at text 2.0", everyTextHasAStyle) { DillaTheme(LookSettings(1f, contrast = true, reducedMotion = true), PlaceholderPictures) { DillaText("body", Type.body) } }
+        finds("\"row\" is 16.0 high in lines of 22.0, and no style", everyTextHasAStyle) { DillaTheme(LookSettings(1f, contrast = true, reducedMotion = true), PlaceholderPictures) { DillaText("row", Type.row) } }
+        finds("\"plain\" has no size of its own", everyTextHasAStyle) { BasicText("plain") }
+        finds("\"a b\" has no size of its own", everyTextHasAStyle) { BasicText(buildAnnotatedString { append("a "); withStyle(SpanStyle(fontSize = 0.5.em)) { append("b") } }, style = Type.body.style()) }
         passes(everyTextHasAStyle) { Column { DillaText("server", Type.serverName); DillaText("body", Type.body); DillaText("small", Type.micro) } }
         // And what else a person asks of the look comes with the largest text.
         val looks = mutableSetOf<LookSettings>()
@@ -279,6 +317,18 @@ class SweepCheckTest {
         assertEquals(listOf("a and b", "a and c"), likeness.problems(ids, emptyMap()).map { it.substringBefore(" show") })
         assertEquals(emptyList<String>(), likeness.problems(ids, mapOf(("a" to "b") to "a reason", ("a" to "c") to "a reason")))
         assertEquals("a and d no longer show the same", likeness.problems(ids, mapOf(("a" to "b") to "", ("a" to "c") to "", ("a" to "d") to "")).single().substringBefore(":"))
+    }
+
+    @Test fun aPageWithoutAnOrderIsNamedAndTheRestIsSwept() {
+        screenReaderOn(RuntimeEnvironment.getApplication())
+        val covered = { id: String -> Fixture(id) { Box { Say("one"); Say("two", Modifier.padding(top = 100.dp)); Say("over all", Modifier.fillMaxSize()) } } }
+        val fine = Fixture("fine") { Column { Say("one"); Say("two") } }
+        val order = { readInOrder { listOf("one", "two") } }
+        val found = Sweep().run(listOf(covered("bad"), fine), check = order())
+        assertTrue("$found", found.isNotEmpty() && found.all { it.startsWith("bad, ") } && found.any { "one part covers the others" in it })
+        // Two pages without one, and none with: then it is Compose.
+        assertThrows(ComposeChanged::class.java) { Sweep().run(listOf(covered("bad"), covered("worse")), check = order()) }
+        assertTrue(Sweep().run(listOf(fine, covered("bad"), covered("worse")), check = order()).any { it.startsWith("worse, ") })
     }
 
     @Test fun aSwitchIsReadWithItsState() {

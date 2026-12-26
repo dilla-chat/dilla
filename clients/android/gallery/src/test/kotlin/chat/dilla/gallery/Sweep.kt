@@ -184,12 +184,16 @@ class Sweep {
         val opened = shown(page)
         // Read now: a part that a list lets go of no longer knows where it stood.
         val fixed = opened.fixed()
+        val lists = opened.areas.filterNot { it.scrolls() }.associate { list -> list.id to opened.stops.firstOrNull { stop -> stop.speech().isNotEmpty() && stop.above().any { it.id == list.id } }?.speech()?.joinToString().orEmpty() }
         if (opened.areas.isEmpty()) look(atStart = true)
         else {
             // Before anything moves: a sheet that is pulled down with its list is gone after that.
             look(opening = true)
             walk(forward = false) {}
-            for (gone in fixed - shown(page).fixed().toSet()) found += Finding(null, "\"$gone\" is gone once its list was scrolled to the start")
+            // Only where a list went away has something closed: a button that leads to the newest message goes by itself when it is there.
+            val now = shown(page)
+            val closed = lists.filterKeys { id -> now.parts.none { it.id == id } }.values
+            if (closed.isNotEmpty()) for (gone in (fixed - now.fixed().toSet()).ifEmpty { closed }) found += Finding(null, "\"$gone\" is gone once its list was scrolled to the start")
             walked.clear()
             look(atStart = true)
             walk(forward = true) { look() }
@@ -273,6 +277,8 @@ internal fun SemanticsNode.isCut(whole: Rect, seen: Rect): Boolean {
     return visible.width < whole.width - ROUNDING && !scrollsAcross || visible.height < whole.height - ROUNDING && !scrollsDown
 }
 
+/** Whether it lies in a part that a screen reader does not enter, such as the page behind a sheet. */
+internal val SemanticsNode.isCleared: Boolean get() = above().any { it.config.isClearingSemantics }
 internal val SemanticsNode.isHidden: Boolean get() = SemanticsProperties.HideFromAccessibility in config
 
 /** What a screen reader says at a stop, part by part, without what the system adds ("button"). [alone]: only what names it, not what stands in a field nor how a switch stands. */
@@ -327,14 +333,14 @@ fun <T> insideCompose(what: String, names: String, ask: () -> T): T = try {
 } catch (gone: Exception) {
     throw ComposeChanged(what, names, gone)
 }
-/** What a screen reader says at each stop, in the order Compose gives Android. */
-internal fun Shown.readAloud(): List<Pair<Int, String>> = stops.groupBy { it.top().id }.values.flatMap { stops ->
+/** What a screen reader says at each stop, in the order Compose gives Android. Null when it gives several stops no order. */
+internal fun Shown.readAloud(): List<Pair<Int, String>>? = stops.groupBy { it.top().id }.values.flatMap { stops ->
     val byId = stops.associateBy { it.id }
     val provider = (stops.first().root as ViewRootForTest).view.accessibilityNodeProvider
     // One stop alone has no neighbour, and what is scrolled out of sight has no place in the order.
     val speaking = stops.filter { it.speech().isNotEmpty() && !it.boundsInRoot.isEmpty }
     val first = parts.firstOrNull { provider.neighbour(it.id, PREVIOUS) == null && provider.neighbour(it.id, NEXT) != null }
-        ?: if (speaking.size > 1) throw ComposeChanged("in which order a screen is read", "the extras $PREVIOUS and $NEXT") else speaking.firstOrNull()
+        ?: if (speaking.size > 1) return null else speaking.firstOrNull()
     generateSequence(first?.id) { provider.neighbour(it, NEXT) }
         .mapNotNull { id -> byId[id]?.speech()?.takeIf { it.isNotEmpty() }?.let { id to it.joinToString() } }.toList()
 }
@@ -361,9 +367,9 @@ class Reading {
     /** The list writes " · " where a reader pauses. */
     val said: List<String> get() = stops.map { it.second.replace(" · ", ", ") }
 
-    fun add(shown: Shown) {
+    fun add(read: List<Pair<Int, String>>) {
         var at = 0
-        for (stop in shown.readAloud()) {
+        for (stop in read) {
             val known = stops.indexOfFirst { it.first == stop.first }
             if (known < 0) stops.add(at, stop)
             at = (if (known < 0) at else known) + 1
@@ -383,9 +389,22 @@ class Reading {
 }
 
 /** The stops of a page come in the order of [wanted], for the ids that have one. It needs [screenReaderOn]. */
-fun readInOrder(wanted: (String) -> List<String>?) = Check(atEnd = { shown -> wanted(shown.page.id)?.let(shown.page.reading::problems).orEmpty() }) { shown ->
-    if (!shown.opening) shown.page.reading.add(shown)
-    emptyList()
+fun readInOrder(wanted: (String) -> List<String>?): Check {
+    var anyHadOne = false
+    val without = mutableSetOf<String>()
+    return Check(atEnd = { shown -> wanted(shown.page.id)?.let(shown.page.reading::problems).orEmpty() }) { shown ->
+        if (shown.opening) return@Check emptyList()
+        val read = shown.readAloud()
+        if (read != null) {
+            anyHadOne = true
+            shown.page.reading.add(read)
+            return@Check emptyList()
+        }
+        without += shown.page.id
+        // One page can be at fault. That several are, and none has an order, is Compose.
+        if (!anyHadOne && without.size > 1) throw ComposeChanged("in which order a screen is read", "the extras $PREVIOUS and $NEXT")
+        listOf("it has no order in which it is read: one part covers the others")
+    }
 }
 
 /** In pixels: places are rounded to whole ones. */

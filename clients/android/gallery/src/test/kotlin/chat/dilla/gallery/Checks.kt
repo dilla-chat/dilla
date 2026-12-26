@@ -26,6 +26,8 @@ import kotlin.math.roundToInt
 
 /** The tag that DillaText gives every text it may shorten. */
 const val MAY_SHORTEN = "may-shorten"
+/** The mark of a text whose size is fixed on purpose. [FixedSizes] lists them. */
+const val FIXED_SIZE = "fixed-size"
 
 private val CONTROLS = listOf(SemanticsActions.OnClick, SemanticsActions.OnLongClick, SemanticsActions.SetText, SemanticsActions.SetProgress)
 /** What can be tapped, typed in or moved, also when a screen reader does not find it. A link inside a text is as high as its line: no size is asked of it. */
@@ -35,7 +37,7 @@ private val SemanticsNode.called: String get() = speech().joinToString().ifEmpty
 private val SemanticsNode.hasNoRoom: Boolean get() = size.width == 0 || size.height == 0
 
 private class Text(val node: SemanticsNode, val words: String, val layout: TextLayoutResult)
-/** Every text with a letter in it, also inside of a control. */
+/** Every text that is not blank, also inside of a control. */
 private val Shown.texts: List<Text>
     get() = parts.filter { SemanticsActions.GetTextLayoutResult in it.config }.mapNotNull { node ->
         val words = (node.config.getOrNull(SemanticsProperties.EditableText)?.text ?: node.config.getOrNull(SemanticsProperties.Text)?.joinToString { it.text }).orEmpty()
@@ -69,16 +71,27 @@ private val TextLayoutResult.isTooLong: Boolean
     get() = multiParagraph.didExceedMaxLines || size.height < multiParagraph.height - ROUNDING ||
         (0 until lineCount).any { getLineRight(it) - getLineLeft(it) > size.width + ROUNDING }
 
-/** Every text has the size of a style of the design at the phone's text size: one that goes round the theme has not. */
+/**
+ * Every text has the size of a style of the design at the phone's text size, and its lines: one that goes round the theme has not.
+ * One that is marked with [FIXED_SIZE] is right in any size.
+ */
 val everyTextHasAStyle = Check { shown ->
-    val sizes = STYLES.map { it.at(shown.page.factor).size }
-    shown.texts.mapNotNull { text ->
+    val styles = STYLES.map { it.at(shown.page.factor) }
+    shown.texts.filter { it.node.config.getOrNull(SemanticsProperties.TestTag) != FIXED_SIZE }.mapNotNull { text ->
         val input = text.layout.layoutInput
+        val sizes = listOf(input.style.fontSize) + input.text.spanStyles.map { it.item.fontSize }.filter { it.isSpecified }
+        if (sizes.any { !it.isSp }) return@mapNotNull "\"${text.words}\" has no size of its own"
         fun TextUnit.shown() = with(input.density) { toPx() / density }
-        val wrong = (listOf(input.style.fontSize) + input.text.spanStyles.map { it.item.fontSize }.filter { it.isSpecified }).map { it.shown() }.firstOrNull { size -> sizes.none { abs(it - size) < 0.1f } }
-        wrong?.let { "\"${text.words}\" is $it high, and no style is at text ${shown.page.factor}" }
+        val wrong = sizes.map { it.shown() }.firstOrNull { size -> styles.none { it.size.isAbout(size) } }
+        if (wrong != null) return@mapNotNull "\"${text.words}\" is $wrong high, and no style is at text ${shown.page.factor}"
+        val size = sizes.first().shown()
+        val line = input.style.lineHeight.let { if (it.isEm) it.value * size else if (it.isSp) it.shown() else 0f }
+        // Two styles meet in a size at different texts, such as body as designed and a tab's label at its largest, but not in their lines.
+        if (styles.any { it.size.isAbout(size) && it.line.isAbout(line) }) null
+        else "\"${text.words}\" is $size high in lines of ${(line * 10).roundToInt() / 10f}, and no style is at text ${shown.page.factor}"
     }
 }
+private fun Float.isAbout(other: Float) = abs(this - other) < 0.1f
 private val STYLES: List<TypeToken> = Type.javaClass.methods.filter { it.returnType == TypeToken::class.java && it.parameterCount == 0 }.map { it.invoke(Type) as TypeToken }
 
 /**
@@ -87,25 +100,29 @@ private val STYLES: List<TypeToken> = Type.javaClass.methods.filter { it.returnT
  * - a text under another text of its colour, or over a ground of its colour, counts as seen;
  * - of a text that is half covered it says nothing;
  * - it knows the colour that was asked for. A text that is drawn half transparent with its parent is reported: give it a colour instead;
- * - what a sheet covers in a part without semantics is left out, and so is a control without a text.
+ * - what a sheet covers in a part without semantics is left out, and so is a control without a text;
+ * - an emoji has colours of its own: it counts as seen if its place is not all of one colour.
  */
 val everyTextIsSeen = Check { shown ->
-    shown.texts.filterNot { text -> text.node.hasNoRoom || (sequenceOf(text.node) + text.node.above()).any { it.config.isClearingSemantics } }.mapNotNull { text ->
+    shown.texts.filterNot { it.node.hasNoRoom || it.node.isCleared }.mapNotNull { text ->
         val style = text.layout.layoutInput
         val colors = (listOf(style.style.color) + style.text.spanStyles.map { it.item.color }).filter { it.isSpecified }.ifEmpty { listOf(Color.Black) }.map { it.toArgb() }
-        shown.orElsewhere(this, text.node, if (shown.picture.has(colors, text.node.boundsInRoot)) null else "\"${text.words}\" is not to be seen: something is painted over it")
+        shown.orElsewhere(this, text.node, if (if (EMOJI_ALONE.matches(text.words)) shown.picture.hasSeveralColors(text.node.boundsInRoot) else shown.picture.has(colors, text.node.boundsInRoot)) null else "\"${text.words}\" is not to be seen: something is painted over it")
     }
 }
-private fun Bitmap.has(colors: List<Int>, place: Rect): Boolean {
+private val EMOJI_ALONE = Regex("""[^\p{L}\p{N}]*\p{IsExtended_Pictographic}[^\p{L}\p{N}]*""")
+private fun Bitmap.has(colors: List<Int>, place: Rect) = rows(place).any { row -> row.any { spot -> colors.any { it.isNear(spot) } } }
+private fun Bitmap.hasSeveralColors(place: Rect): Boolean {
+    val ground = rows(place).firstOrNull()?.first() ?: return false
+    return rows(place).any { row -> row.any { it != ground } }
+}
+/** What was painted at [place], line by line. The array is the same each time. */
+private fun Bitmap.rows(place: Rect): Sequence<IntArray> {
     val (left, top) = max(0, place.left.toInt()) to max(0, place.top.toInt())
     val (across, down) = min(width, place.right.toInt()) - left to min(height, place.bottom.toInt()) - top
-    if (across <= 0 || down <= 0) return false
+    if (across <= 0 || down <= 0) return emptySequence()
     val row = IntArray(across)
-    for (y in 0 until down) {
-        getPixels(row, 0, across, left, top + y, across, 1)
-        if (row.any { spot -> colors.any { it.isNear(spot) } }) return true
-    }
-    return false
+    return (0 until down).asSequence().map { y -> row.also { getPixels(it, 0, across, left, top + y, across, 1) } }
 }
 /** The edges of a letter are mixed with its ground, and a small one is little more than edges. */
 private fun Int.isNear(other: Int): Boolean = listOf(16, 8, 0).all { abs((this shr it and 0xFF) - (other shr it and 0xFF)) <= 24 }
@@ -118,10 +135,10 @@ private fun Shown.inTheBars(atStart: Boolean): List<String> {
         val seen = node.boundsInRoot
         val screen = node.top().size.height
         val (status, line) = Bars.STATUS * node.inDp to screen - Bars.NAVIGATION * node.inDp
-        // A list goes on beyond the other end.
+        // A list goes on beyond the other end, and one behind a sheet, which nobody can scroll, beyond both.
         val down = node.isIn(SemanticsProperties.VerticalScrollAxisRange)
-        val above = (atStart || !down) && seen.top < status - ROUNDING
-        val below = (!atStart || !down) && seen.bottom > line + ROUNDING
+        val above = (!down || atStart && !node.isCleared) && seen.top < status - ROUNDING
+        val below = (!down || !atStart && !node.isCleared) && seen.bottom > line + ROUNDING
         // A picture that is a button, or a tab whose ground goes on to the edge, may reach into a bar: what counts is that a finger finds enough of it outside.
         val enough = node.id in controls && min(seen.bottom, line) - max(seen.top, status) >= Sizes.touchTarget.value * node.inDp - ROUNDING
         when {
@@ -221,3 +238,18 @@ private val TELLING = listOf(
     SemanticsProperties.ContentDescription, SemanticsProperties.Text, SemanticsProperties.EditableText, SemanticsProperties.StateDescription, SemanticsProperties.ToggleableState,
     SemanticsProperties.Selected, SemanticsProperties.Disabled, SemanticsProperties.Error, SemanticsProperties.ProgressBarRangeInfo,
 )
+
+/** The texts of a page that do not grow with the phone's text, by the mark [FIXED_SIZE]: each needs its place on a list, so that the mark hides nothing. */
+class FixedSizes {
+    private val marked = mutableMapOf<String, MutableSet<String>>()
+    val look = Check { shown ->
+        for (text in shown.texts) if (text.node.config.getOrNull(SemanticsProperties.TestTag) == FIXED_SIZE) marked.getOrPut(shown.page.id) { linkedSetOf() } += text.words
+        emptyList()
+    }
+
+    /** The marked texts of [family] that [allowed] does not name for their id, and those it names that are not there. */
+    fun problems(family: List<String>, allowed: Map<String, Set<String>>): List<String> = family.flatMap { id ->
+        val (found, known) = marked[id].orEmpty() to allowed[id].orEmpty()
+        (found - known).map { "$id: \"$it\" does not grow with the text, and the list of what may does not say so" } + (known - found).map { "$id: \"$it\" is on the list of what does not grow, and is not there" }
+    }
+}

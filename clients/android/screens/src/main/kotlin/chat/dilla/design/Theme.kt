@@ -131,3 +131,6 @@ fun DillaText(
         maxLines = if (shorten != null && Dilla.look.textFactor > 1f) maxOf(maxLines, shorten.lines) else maxLines,
     )
 }
+
+/** For a text whose size is fixed on purpose: initials in their disc, an emoji in its cell. The sweep lists them by page. */
+fun Modifier.fixedSize(): Modifier = testTag("fixed-size")

@@ -35,7 +35,7 @@ export const rulesOf = (path) => RULES.find(([start]) => path.startsWith(start))
 const GENERATED = new Set(['Values', 'Words', 'Icons', 'Fonts'].flatMap((name) => [`${SOURCES[0]}/chat/dilla/design/${name}.kt`, `${SOURCES[1]}/Generated/${name}.swift`]));
 
 /** The files that build the palette: they alone take the colours that change with contrast from Colors. */
-const PALETTES = new Set([`${SOURCES[0]}/chat/dilla/design/Look.kt`, `${SOURCES[0]}/chat/dilla/design/Theme.kt`, `${SOURCES[1]}/Design/Look.swift`]);
+const PALETTES = new Set([`${SOURCES[0]}/chat/dilla/design/Look.kt`, `${SOURCES[1]}/Design/Look.swift`]);
 export const buildsPalette = (path) => PALETTES.has(path);
 
 /** The code with every comment and every string's text blanked at the same place, and the strings: { at, text } without what they interpolate. */

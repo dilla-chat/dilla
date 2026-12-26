@@ -121,9 +121,9 @@ test('a colour that changes with contrast is taken from the look', () => {
   allowed('kt', ['Dilla.colors.text2', 'Colors.accent', 'Colors.text', 'Colors.scrimless']);
   allowed('swift', ['look.colors.textBody', 'Colors.accent', 'Colors.textStrong']);
   // The palette is built from them. Its files keep every other rule.
-  const palette = ['clients/ios/DillaUI/Sources/DillaUI/Design/Look.swift', 'clients/android/screens/src/main/kotlin/chat/dilla/design/Look.kt', 'clients/android/screens/src/main/kotlin/chat/dilla/design/Theme.kt'];
+  const palette = ['clients/ios/DillaUI/Sources/DillaUI/Design/Look.swift', 'clients/android/screens/src/main/kotlin/chat/dilla/design/Look.kt'];
   for (const path of palette) assert.ok(buildsPalette(path), path);
-  for (const path of ['clients/ios/DillaUI/Sources/DillaUI/Home/Look.swift', 'clients/android/screens/src/main/kotlin/chat/dilla/home/Theme.kt']) assert.ok(!buildsPalette(path), path);
+  for (const path of ['clients/ios/DillaUI/Sources/DillaUI/Home/Look.swift', 'clients/android/screens/src/main/kotlin/chat/dilla/design/Theme.kt']) assert.ok(!buildsPalette(path), path);
   assert.deepEqual(check('val a = Colors.text2', 'kt', { palette: true }), []);
   assert.equal(check('val a = Color.White', 'kt', { palette: true }).length, 1);
 });
