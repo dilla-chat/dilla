@@ -128,6 +128,7 @@ func sendReceipt(op, attempt, group id.ID, generation, epoch uint64, outcome pro
 	return r
 }
 
+// sendFixture makes a send of its own for each test: sendsHeld is the process's, and holds a put-off send for 30 seconds.
 func sendFixture() (*SendCoordinator, *sendNativeFake, *sendSessionFake, SendInput) {
 	b := sendBinding()
 	group := sendID(4)
@@ -136,7 +137,7 @@ func sendFixture() (*SendCoordinator, *sendNativeFake, *sendSessionFake, SendInp
 	s := &sendSessionFake{receipts: map[id.ID]protocol.SendReceipt{}}
 	a := sendAuthorityFake{discovery: client.Discovery{InstanceID: b.Instance, Generation: 12}}
 	c, _ := newSendCoordinator(n, a)
-	return c, n, s, SendInput{OperationID: sendID(6), AttemptID: sendID(7), GroupID: group, RequestBody: []byte{0x84, 0, 0xf6, 0x60, 0x80}, OriginalNow: 100, ExpectedGeneration: 12}
+	return c, n, s, SendInput{OperationID: id.New(), AttemptID: id.New(), GroupID: group, RequestBody: []byte{0x84, 0, 0xf6, 0x60, 0x80}, OriginalNow: 100, ExpectedGeneration: 12}
 }
 
 func TestSendRecoversLostAcceptedResponseAndRestartDoesNotPostAgain(t *testing.T) {
