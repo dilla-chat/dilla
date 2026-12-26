@@ -696,6 +696,9 @@ pub struct Client {
     instance: InstanceConfig,
     /// This client's number in the process (from 1, never reused).
     serial: u64,
+    /// The test's folder its data directory is in. Declared last: it goes when everything above is let go.
+    #[cfg(feature = "testing-host")]
+    scratch: Option<Arc<crate::testing::scratch::ScratchDir>>,
 }
 
 /// The last [`Client::serial`] handed out.
@@ -1028,6 +1031,8 @@ impl Client {
             inner,
             instance: cfg,
             serial: SERIALS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1,
+            #[cfg(feature = "testing-host")]
+            scratch: None,
         })
     }
 
@@ -1350,6 +1355,13 @@ impl Client {
         let (tx, rx) = oneshot::channel();
         let _ = self.inner.updates.send(Update::Hold(rx));
         tx
+    }
+
+    /// Feature `testing-host`: keeps the test's folder this client's data directory is in until the client is dropped, so
+    /// that no pref written later makes a removed folder again.
+    #[cfg(feature = "testing-host")]
+    pub fn hold_scratch(&mut self, dir: Arc<crate::testing::scratch::ScratchDir>) {
+        self.scratch = Some(dir);
     }
 
     /// Feature `testing`: this client's core, for a test that records or reads what the UI does not reach yet.

@@ -22,6 +22,7 @@ use dilla_desktop::router::Route;
 use dilla_desktop::screens::shell::ShellView;
 use gpui::{Entity, TestAppContext, VisualTestContext};
 
+use dilla_client::testing::scratch::ScratchDir;
 use support::world::{self, Host, Person};
 
 const WAIT: Duration = Duration::from_secs(60);
@@ -1328,7 +1329,6 @@ fn delete_confirm_sends_once_and_toasts_a_refusal(cx: &mut TestAppContext) {
     );
     drop(app);
     b.stop();
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 // ---- a busy dialog whose request cannot be sent ----
@@ -1729,11 +1729,8 @@ fn start_device(
     })
 }
 
-fn scratch_root(tag: &str) -> std::path::PathBuf {
-    let dir = world::repo_root().join(format!("target/t28-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn scratch_root(tag: &str) -> ScratchDir {
+    ScratchDir::in_target(&format!("t28-{tag}"))
 }
 
 /// A PNG of `w`x`h` drawn from a gradient.
@@ -1994,7 +1991,6 @@ fn own_devices_fold_everything() {
         });
     }
     b.stop();
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// The app quits: everything of `client` is let go (what the process's exit does: `release_client`, then the window's
@@ -2085,7 +2081,7 @@ fn restart_mid_sync_reads_every_group(cx: &mut TestAppContext) {
     let phone = Rc::new(start_device(&w, &cfg, &kc));
     cx.executor().allow_parking();
     cx.update(dilla_desktop::install);
-    let mut launch = Launch::live(Some(root.clone()), kc.clone());
+    let mut launch = Launch::live(Some(root.to_path_buf()), kc.clone());
     launch.shipping = false;
     launch.resume = false;
     launch.handoff = Some(phone.clone());
@@ -2127,7 +2123,6 @@ fn restart_mid_sync_reads_every_group(cx: &mut TestAppContext) {
         });
     }
     drop(app);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// e2e/web/installed-upgrade-account.spec.ts, "installed upgrade preserves the actual device keystore, encrypted history,

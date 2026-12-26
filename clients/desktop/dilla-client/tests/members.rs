@@ -2690,7 +2690,7 @@ mod removal {
         for client in [&a, &b] {
             client.open_channel(ch).await.unwrap().unwrap();
         }
-        let (second, root) = second_device(&host, &mut ada, tag).await;
+        let second = second_device(&host, &mut ada, tag).await;
         general(&second, c).await;
         second.open_channel(ch).await.unwrap().unwrap();
         let s = wait_for(
@@ -2740,7 +2740,6 @@ mod removal {
         let row = s.timelines[&ch].items.iter().find(|i| i.seq == Some(seq));
         let unverified = row.expect("the removed row").is_unverified_removal();
         second.stop();
-        let _ = std::fs::remove_dir_all(root);
         unverified
     }
 
@@ -3023,7 +3022,7 @@ mod removal {
             evidence_of(&cato, c).await.is_err(),
             "the warned member may not read the log"
         );
-        let (second, root) = second_device(&host, &mut ps[1], "m7-warn").await;
+        let second = second_device(&host, &mut ps[1], "m7-warn").await;
         wait_for_catalog(&second, c.0, Duration::from_secs(90)).await;
         assert_eq!(warnings_of(&second, c, 1).await, rows);
 
@@ -3058,7 +3057,6 @@ mod removal {
         reasons.sort();
         assert_eq!(reasons, [WARNED_LATER, WARNED]);
         drop(host);
-        let _ = std::fs::remove_dir_all(root);
     }
 
     /// A removal whose moderator is no longer in the server, read by a device that comes afterwards. Such a device has
@@ -3067,7 +3065,6 @@ mod removal {
     /// CORE-C1: that device cannot check the removal, so it hides the removal's message and nothing else: it reads the
     /// channel, sends to it, and neither sees nor finds what was removed.
     mod departed {
-        use std::path::PathBuf;
         use std::sync::Arc;
 
         use dilla_client::instances::Instances;
@@ -3081,8 +3078,9 @@ mod removal {
             fail_device_list_reads, fail_device_list_reads_with,
         };
         use dilla_client::testing::host::PASSWORD;
+        use dilla_client::testing::scratch::ScratchDir;
 
-        use super::super::world::{Socket, hex, repo_root, stop};
+        use super::super::world::{Socket, hex, stop};
         use super::*;
 
         /// What becomes of the moderator after the removal.
@@ -3116,12 +3114,8 @@ mod removal {
         }
 
         /// `person` signs in on another device, as [`second_device`]: not started, so that the test can start it twice.
-        async fn sign_in(host: &Host, person: &mut Person, tag: &str) -> (Device, PathBuf) {
-            let root = repo_root().join(format!(
-                "target/testing-client-{tag}-later-{}",
-                std::process::id()
-            ));
-            let _ = std::fs::remove_dir_all(&root);
+        async fn sign_in(host: &Host, person: &mut Person, tag: &str) -> (Device, ScratchDir) {
+            let root = ScratchDir::in_target(&format!("testing-client-{tag}-later"));
             let cfg = Instances::load(&root)
                 .unwrap()
                 .add(person.cfg.server.clone())
@@ -3245,7 +3239,7 @@ mod removal {
 
             departs(&host, &a, (&ada, &cato), c, ch, then).await;
 
-            let (device, root) = if later == Later::SecondDevice {
+            let (device, _root) = if later == Later::SecondDevice {
                 let (device, root) = sign_in(&host, &mut bea, tag).await;
                 (device, Some(root))
             } else {
@@ -3281,9 +3275,6 @@ mod removal {
             body_nowhere(&s, "the later device");
             found_nowhere(&n).await;
             stop(n).await;
-            if let Some(root) = root {
-                let _ = std::fs::remove_dir_all(root);
-            }
             assert!(
                 wrong.is_empty(),
                 "the later device's channel is closed (it has the moderator's key: {knows}):\n{}",

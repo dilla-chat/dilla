@@ -21,6 +21,7 @@ use crate::keychain::MemoryKeychain;
 use crate::seams::{Http, InstanceConfig};
 use crate::state::AppState;
 use crate::store::open_store;
+use crate::testing::scratch::ScratchDir;
 use dilla_core::cbor::{Encoder, decode_strict};
 
 pub mod bot;
@@ -40,7 +41,8 @@ pub struct Host {
     pub public: String,
     pub control: String,
     pub invites: Vec<String>,
-    data: PathBuf,
+    /// Removed after the child is gone, by its own drop.
+    data: ScratchDir,
     /// The Bot side of a [`start_bot_host`] host.
     bot: Option<bot::BotSide>,
 }
@@ -54,8 +56,9 @@ impl Drop for Host {
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
-        let _ = std::fs::remove_dir_all(&self.data);
         if self.bot.is_some() {
+            // Under /tmp, which is memory on many machines: gone even when the test failed.
+            let _ = std::fs::remove_dir_all(&self.data);
             let _ = std::fs::remove_dir_all(bot::socket_dir(&self.data));
         }
     }
@@ -181,20 +184,15 @@ fn launch_with_args(
     let data = if with_bot {
         // The Bot's socket is `<data-dir>-bot/gateway.sock`: a Unix socket path holds 107 bytes, so it lives under a
         // short root (host.ts `DILLA_E2E_HOST_DATA_ROOT`, default /tmp/dw), not under a worktree's target/.
-        bot::data_dir(tag)
+        ScratchDir::at(bot::data_dir(tag))
     } else {
-        root.join(format!(
-            "target/slice-test-host-{tag}-{}",
-            std::process::id()
-        ))
+        ScratchDir::in_target(&format!("slice-test-host-{tag}"))
     };
-    let _ = std::fs::remove_dir_all(&data);
-    std::fs::create_dir_all(&data).unwrap();
     #[cfg(unix)]
     if with_bot {
         // Private from the start (t28-bot-review M4), not only once the Bot starts.
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::set_permissions(&*data, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
     let mut cmd = std::process::Command::new(bin);
     cmd.args([
@@ -209,7 +207,7 @@ fn launch_with_args(
     .arg("-core")
     .arg(&wasm)
     .arg("-data-dir")
-    .arg(&data);
+    .arg(&*data);
     cmd.args(extra);
     if let Some(web) = web_root {
         cmd.arg("-web-root").arg(web);
@@ -358,16 +356,9 @@ pub struct Person {
     pub totp_secret: String,
     /// The last TOTP counter the instance accepted from this account.
     pub totp_last: u64,
-    /// The data root to delete with the person; `None` when the caller owns it ([`sign_up_at`]).
-    cleanup: Option<PathBuf>,
-}
-
-impl Drop for Person {
-    fn drop(&mut self) {
-        if let Some(root) = &self.cleanup {
-            let _ = std::fs::remove_dir_all(root);
-        }
-    }
+    /// The data root, which goes with the person and the clients [`start`] started for them; `None` when the caller owns
+    /// it ([`sign_up_at`]).
+    scratch: Option<Arc<ScratchDir>>,
 }
 
 impl Person {
@@ -391,7 +382,7 @@ fn cbor(f: impl FnOnce(&mut Encoder)) -> Vec<u8> {
     e.into_vec()
 }
 
-/// [`sign_up_at`] on a data root of its own under `target/`, deleted with the person.
+/// [`sign_up_at`] on a data root of its own under `target/`, deleted with the person and their clients.
 pub async fn sign_up(
     host: &Host,
     invite: &str,
@@ -399,11 +390,7 @@ pub async fn sign_up(
     display: &str,
     tag: &str,
 ) -> Person {
-    let root = repo_root().join(format!(
-        "target/testing-client-{tag}-{username}-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = ScratchDir::in_target(&format!("testing-client-{tag}-{username}"));
     let mut person = sign_up_at(
         &host.public,
         &host.control,
@@ -413,7 +400,7 @@ pub async fn sign_up(
         display,
     )
     .await;
-    person.cleanup = Some(root);
+    person.scratch = Some(Arc::new(root));
     person
 }
 
@@ -451,11 +438,7 @@ pub async fn sign_up_ahead(
     tag: &str,
     ahead: u64,
 ) -> Person {
-    let root = repo_root().join(format!(
-        "target/testing-client-{tag}-{username}-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = ScratchDir::in_target(&format!("testing-client-{tag}-{username}"));
     let mut person = sign_up_with(
         &host.public,
         &host.control,
@@ -467,7 +450,7 @@ pub async fn sign_up_ahead(
         ahead.cast_signed(),
     )
     .await;
-    person.cleanup = Some(root);
+    person.scratch = Some(Arc::new(root));
     person
 }
 
@@ -480,11 +463,7 @@ pub async fn sign_up_answer_lost(
     display: &str,
     tag: &str,
 ) -> Person {
-    let root = repo_root().join(format!(
-        "target/testing-client-{tag}-{username}-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = ScratchDir::in_target(&format!("testing-client-{tag}-{username}"));
     let mut person = sign_up_with(
         &host.public,
         &host.control,
@@ -496,7 +475,7 @@ pub async fn sign_up_answer_lost(
         -ADDED_BEFORE_S.cast_signed(),
     )
     .await;
-    person.cleanup = Some(root);
+    person.scratch = Some(Arc::new(root));
     person
 }
 
@@ -655,7 +634,7 @@ async fn sign_up_with(
         recovery_key,
         totp_secret: secret,
         totp_last: counter,
-        cleanup: None,
+        scratch: None,
     }
 }
 
@@ -755,22 +734,21 @@ pub fn community_placed(
 /// `Client::start` blocks on its own runtime, so it is called off the caller's.
 pub async fn start(p: &Person) -> Client {
     let (cfg, kc) = (p.cfg.clone(), p.kc.clone());
-    tokio::task::spawn_blocking(move || Client::start(cfg, kc).expect("client starts"))
-        .await
-        .unwrap()
+    let mut client =
+        tokio::task::spawn_blocking(move || Client::start(cfg, kc).expect("client starts"))
+            .await
+            .unwrap();
+    if let Some(dir) = &p.scratch {
+        client.hold_scratch(dir.clone());
+    }
+    client
 }
 
 /// A new device of `person`'s account, signed in as the app does on a fresh install (password, authenticator code,
-/// recovery key), on a data root of its own under `target/` (named by `tag`), and started. Answers the client and the
-/// data root (the caller's to delete).
-pub async fn second_device(host: &Host, person: &mut Person, tag: &str) -> (Client, PathBuf) {
+/// recovery key), on a data root of its own under `target/` (named by `tag`, deleted with the client), and started.
+pub async fn second_device(host: &Host, person: &mut Person, tag: &str) -> Client {
     use crate::signin::{Owed, SignIn};
-    let root = repo_root().join(format!(
-        "target/testing-client-{tag}-{}-second-{}",
-        person.username,
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = ScratchDir::in_target(&format!("testing-client-{tag}-{}-second", person.username));
     let cfg = Instances::load(&root)
         .expect("an instance list")
         .add(person.cfg.server.clone())
@@ -789,28 +767,24 @@ pub async fn second_device(host: &Host, person: &mut Person, tag: &str) -> (Clie
         .await
         .expect("the recovery key");
     drop(sign_in);
-    let client =
+    let mut client =
         tokio::task::spawn_blocking(move || Client::start(cfg, kc).expect("the device starts"))
             .await
             .unwrap();
-    (client, root)
+    client.hold_scratch(Arc::new(root));
+    client
 }
 
 /// [`second_device`]'s sign-in with its own list PUT failing as `fault` says, not started: the key step answers that the
-/// start must finish it. Answers the device's instance, keychain and data root (the caller's to delete).
+/// start must finish it. Answers the device's instance, keychain and data root (to hold until its client is gone).
 pub async fn second_device_faulted(
     host: &Host,
     person: &mut Person,
     tag: &str,
     fault: crate::signin::ListPutFault,
-) -> (InstanceConfig, Arc<MemoryKeychain>, PathBuf) {
+) -> (InstanceConfig, Arc<MemoryKeychain>, ScratchDir) {
     use crate::signin::{Enrolled, Owed, SignIn};
-    let root = repo_root().join(format!(
-        "target/testing-client-{tag}-{}-faulted-{}",
-        person.username,
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = ScratchDir::in_target(&format!("testing-client-{tag}-{}-faulted", person.username));
     let cfg = Instances::load(&root)
         .expect("an instance list")
         .add(person.cfg.server.clone())

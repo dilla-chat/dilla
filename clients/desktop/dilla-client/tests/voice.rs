@@ -682,7 +682,7 @@ async fn a_known_contacts_new_device_joining_keeps_the_call() {
     })
     .await;
     // Bob's new device: signed in and started, its own list published; alice has not read it.
-    let (d, data) = th::second_device(&host, &mut bob, tag).await;
+    let d = th::second_device(&host, &mut bob, tag).await;
     d.voice().start();
     room_named(&d, community, "room").await;
     d.voice()
@@ -709,7 +709,6 @@ async fn a_known_contacts_new_device_joining_keeps_the_call() {
     assert_eq!(s.voice.call.phase, CallPhase::In, "ring {:?}", s.ring);
     assert_eq!(s.voice.call.error, None);
     drop((a, b, d));
-    let _ = std::fs::remove_dir_all(data);
 }
 
 /// Alice's call routes, with one step in: her call's start waits until the test lets it go, and says when it got there

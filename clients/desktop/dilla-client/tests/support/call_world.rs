@@ -33,6 +33,7 @@ use dilla_client::keychain::MemoryKeychain;
 use dilla_client::seams::{Http, InstanceConfig};
 use dilla_client::store::open_store;
 use dilla_client::testing::host::ADDED_BEFORE_S;
+use dilla_client::testing::scratch::ScratchDir;
 use dilla_core::cbor::{Encoder, decode_strict};
 use serde_json::{Value, json};
 
@@ -79,7 +80,7 @@ pub struct Host {
     pub public: String,
     pub control: String,
     pub invites: Vec<String>,
-    data: PathBuf,
+    data: ScratchDir,
     /// The room is reached over TLS ([`start_host_wss`]): call starts answer `wss://`, kept as is by [`Host::rtc_url`].
     wss: bool,
 }
@@ -88,7 +89,6 @@ impl Drop for Host {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        let _ = std::fs::remove_dir_all(&self.data);
     }
 }
 
@@ -198,12 +198,7 @@ fn start_host_with(
         "{} missing: cargo build -p dilla-core-wasi --target wasm32-wasip1 --release",
         wasm.display()
     );
-    let data = root.join(format!(
-        "target/calls-test-host-{tag}-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&data);
-    std::fs::create_dir_all(&data).unwrap();
+    let data = ScratchDir::in_target(&format!("calls-test-host-{tag}"));
     // Every port is the host's own pick, never one probed here and released: a parallel test could take it before the
     // host binds it (CI run 44520186466, "bind: address already in use"). The host binds its listeners before it names
     // one as the LiveKit URL, and prints them (`public …`); with `-sfu-any-port` it leases the SFU's signalling and
@@ -245,7 +240,7 @@ fn start_host_with(
         .arg("-core")
         .arg(&wasm)
         .arg("-data-dir")
-        .arg(&data)
+        .arg(&*data)
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .spawn()
@@ -415,14 +410,8 @@ pub struct Person {
     pub user_id: [u8; 16],
     pub device_id: [u8; 16],
     pub token: String,
-    _root: TempRoot,
-}
-
-struct TempRoot(PathBuf);
-impl Drop for TempRoot {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
+    /// The data root: it goes with the person and the clients started for them.
+    scratch: Arc<ScratchDir>,
 }
 
 fn cbor(f: impl FnOnce(&mut Encoder)) -> Vec<u8> {
@@ -433,11 +422,7 @@ fn cbor(f: impl FnOnce(&mut Encoder)) -> Vec<u8> {
 
 /// signup.ts `submit` from a fresh client core, then the device list and an authenticator app.
 pub async fn sign_up(host: &Host, invite: &str, username: &str, tag: &str) -> Person {
-    let root = repo_root().join(format!(
-        "target/calls-test-client-{tag}-{username}-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = ScratchDir::in_target(&format!("calls-test-client-{tag}-{username}"));
     let mut instances = Instances::load(&root).unwrap();
     let cfg = instances.add(host.public.parse().unwrap()).unwrap();
     let kc = Arc::new(MemoryKeychain::new());
@@ -543,7 +528,7 @@ pub async fn sign_up(host: &Host, invite: &str, username: &str, tag: &str) -> Pe
         user_id,
         device_id,
         token,
-        _root: TempRoot(root),
+        scratch: Arc::new(root),
     }
 }
 
@@ -581,9 +566,12 @@ pub fn voice_community(host: &Host, owner: &Person, members: &[&Person]) -> ([u8
 /// `Client::start` blocks on its own runtime, so it is called off the test's.
 pub async fn start(p: &Person) -> Client {
     let (cfg, kc) = (p.cfg.clone(), p.kc.clone());
-    tokio::task::spawn_blocking(move || Client::start(cfg, kc).expect("client starts"))
-        .await
-        .unwrap()
+    let mut client =
+        tokio::task::spawn_blocking(move || Client::start(cfg, kc).expect("client starts"))
+            .await
+            .unwrap();
+    client.hold_scratch(p.scratch.clone());
+    client
 }
 
 /// Waits until the client's gateway is ready (its socket carries requests).

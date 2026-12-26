@@ -457,7 +457,7 @@ fn b_joins_later_and_gets_the_snapshot() {
 
     drop(b);
     clear_session(&bob);
-    let (d, root) = rt.block_on(second_device(&host, &mut bob, tag));
+    let d = rt.block_on(second_device(&host, &mut bob, tag));
     // Bob's second device is a device of this run too: the log check looks for its id.
     let s = rt.block_on(wait_for(&d, WAIT, "the second device's id", |s| {
         s.account.device_id.is_some()
@@ -466,7 +466,6 @@ fn b_joins_later_and_gets_the_snapshot() {
     rt.block_on(cached(&d, c, asset));
     drop(rt);
     drop((a, d));
-    let _ = std::fs::remove_dir_all(root);
 }
 
 /// B adds a sound; A, holding Manage sounds, removes it: the entry and the cached clip are gone on both devices, the

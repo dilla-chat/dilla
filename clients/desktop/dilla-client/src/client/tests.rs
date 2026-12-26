@@ -1990,6 +1990,7 @@ async fn a_renames_answer_comes_with_the_renamed_channel_published() {
             data_dir: dir.path().to_path_buf(),
         },
         serial: 0,
+        scratch: None,
     };
     let updates = p.updates.clone();
     tokio::spawn(p.run(rx));
@@ -2124,6 +2125,7 @@ fn offline_client_tapped(
             data_dir: dir.path().to_path_buf(),
         },
         serial: 0,
+        scratch: None,
     };
     (client, dir, rx)
 }

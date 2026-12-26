@@ -20,9 +20,9 @@ use dilla_client::signin::{Owed, SignIn};
 use dilla_client::state::attachments::TrayPhase;
 use dilla_client::state::{AppState, ChannelId, CommunityId, TimelineItemState, UserId};
 use dilla_client::testing::host::{
-    Host, PASSWORD, Person, clear_session, community, repo_root, sign_up, start, start_host,
-    wait_for,
+    Host, PASSWORD, Person, clear_session, community, sign_up, start, start_host, wait_for,
 };
+use dilla_client::testing::scratch::ScratchDir;
 
 async fn two_people(tag: &str) -> (Host, Person, Person, [u8; 16]) {
     let host = tokio::task::spawn_blocking({
@@ -101,11 +101,7 @@ fn shows(s: &AppState, channel: ChannelId, author: [u8; 16], body: &str) -> bool
 /// Bob signs in on a second device the way the app does (password, authenticator code, recovery key): the device is
 /// registered, recovers the account from its sealed backup and publishes the device list that names it.
 async fn second_device(host: &Host, bob: &mut Person, tag: &str) -> (Client, Arc<MemoryKeychain>) {
-    let root = repo_root().join(format!(
-        "target/testing-client-{tag}-bob2-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = ScratchDir::in_target(&format!("testing-client-{tag}-bob2"));
     let cfg = Instances::load(&root)
         .unwrap()
         .add(url::Url::parse(&host.public).unwrap())
@@ -124,12 +120,13 @@ async fn second_device(host: &Host, bob: &mut Person, tag: &str) -> (Client, Arc
         .await
         .expect("the second device is added");
     drop(signin);
-    let client = tokio::task::spawn_blocking({
+    let mut client = tokio::task::spawn_blocking({
         let (cfg, kc) = (cfg, kc.clone());
         move || Client::start(cfg, kc).expect("the second device starts")
     })
     .await
     .unwrap();
+    client.hold_scratch(Arc::new(root));
     (client, kc)
 }
 
@@ -561,7 +558,7 @@ async fn a_recovery_start_after_a_lost_list_answer_adopts_the_served_list() {
         published_at(&cfg, &kc),
         "the adopted list is the published one"
     );
-    let _ = std::fs::remove_dir_all(root);
+    drop(root);
 }
 
 /// Wave 2 H (recovery re-review): the unlisted refusal at the start, which the web treats as a revocation
@@ -609,5 +606,5 @@ async fn a_start_left_off_the_served_list_is_revoked() {
     tokio::task::spawn_blocking(move || b1.stop())
         .await
         .unwrap();
-    let _ = std::fs::remove_dir_all(root);
+    drop(root);
 }

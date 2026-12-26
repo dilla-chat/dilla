@@ -869,8 +869,7 @@ async fn a_new_device_uses_play_within_its_first_session() {
     let room = w.rooms[0];
     let (listener, first) = seat_both(&mut w, room).await;
     listener.quiet().await;
-    let (client, data) =
-        dilla_client::testing::host::second_device(&w.host, &mut w.bea, "g3-device").await;
+    let client = dilla_client::testing::host::second_device(&w.host, &mut w.bea, "g3-device").await;
     w.ready(&client).await;
     let mut device = Seat::new(client);
     device.join(room).await;
@@ -906,7 +905,6 @@ async fn a_new_device_uses_play_within_its_first_session() {
         "a new device is heard within the cold budget: {elapsed:.0} ms"
     );
     drop(device);
-    let _ = std::fs::remove_dir_all(data);
 }
 
 /// A screen sender bound under fixed keys (alice at leaf 0, a viewer at leaf 1), as `Call::publish_video` binds one.
