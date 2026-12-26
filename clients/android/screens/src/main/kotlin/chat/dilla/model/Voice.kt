@@ -24,7 +24,6 @@ data class StageTileState(
     val watchers: Int,
     val phase: TilePhase,
     val hasSound: Boolean,
-    val onStage: Boolean,
 )
 enum class TilePhase { Starting, Live, Paused }
 sealed interface StageAction {

@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -220,9 +219,7 @@ private fun TrayTile(file: FileCard.Upload, onRetry: () -> Unit, onRemove: () ->
     Column(Modifier.width(Sizes.trayTileWidth).semantics { isTraversalGroup = true }) {
         Box(Modifier.fillMaxWidth().height(Sizes.trayTileHeight).clip(RoundedCornerShape(Sizes.radiusButton)).background(Colors.surfaceHigh).progress(file.step), Alignment.Center) {
             if (file.picture != null) Dilla.pictures.Picture(file.picture, Modifier.matchParentSize()) else Sign(Icons.file, Sizes.headerIcon, Colors.textStrong)
-            SignButton(Words.shellTrayRemove(name), onRemove, Modifier.align(Alignment.TopEnd)) {
-                Box(Modifier.size(Sizes.floatingPictureClose).background(Dilla.colors.chipOnPicture, CircleShape), Alignment.Center) { Sign(Icons.close, Sizes.categoryIcon, Colors.text) }
-            }
+            CloseOnPicture(Words.shellTrayRemove(name), onRemove, Modifier.align(Alignment.TopEnd))
         }
         Column(Modifier.padding(top = Sizes.rowPreviewGap).semantics(mergeDescendants = true) { traversalIndex = -1f }) {
             DillaText(isolated(name), Type.extraSmall, color = Colors.textStrong, shorten = Shortening.File, maxLines = 1)

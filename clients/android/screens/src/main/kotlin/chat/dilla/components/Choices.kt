@@ -60,6 +60,7 @@ import chat.dilla.design.Icons
 import chat.dilla.design.Sizes
 import chat.dilla.design.Type
 import chat.dilla.design.TypeToken
+import chat.dilla.design.Words
 import chat.dilla.design.at
 import chat.dilla.design.spokenName
 import kotlin.math.min
@@ -100,7 +101,7 @@ fun SliderRow(label: String, percent: Int, onChange: (Int) -> Unit, modifier: Mo
 /** A name, its value and the track. The whole line of the track takes the finger; a reader and a keyboard move it in steps. */
 @Composable
 internal fun Slider(label: String, percent: Int, onChange: (Int) -> Unit, modifier: Modifier, range: IntRange, type: TypeToken, color: Color, gap: Dp) {
-    val value = "$percent %"
+    val value = Words.voiceVolumeValue(percent)
     val change by rememberUpdatedState(onChange)
     val now by rememberUpdatedState(percent)
     val touches = remember { MutableInteractionSource() }

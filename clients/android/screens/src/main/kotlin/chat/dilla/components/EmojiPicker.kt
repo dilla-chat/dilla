@@ -1,17 +1,14 @@
 package chat.dilla.components
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
@@ -22,7 +19,6 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -31,9 +27,11 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
@@ -54,7 +52,6 @@ import chat.dilla.model.Emoji
 import chat.dilla.model.EmojiPickerAction
 import chat.dilla.model.EmojiPickerState
 import chat.dilla.model.EmojiTab
-import kotlin.math.min
 
 /** Every emoji there is, for a reaction: found by a word, or among the recent ones, the server's own and all. With large text half of the page would hold two rows. */
 @Composable
@@ -72,6 +69,8 @@ fun EmojiPicker(state: EmojiPickerState, onAction: (EmojiPickerAction) -> Unit, 
                 ) { DillaText(name, if (isShown) Type.`interface`.copy(weight = BOLD) else Type.`interface`, color = if (isShown) Colors.text else Dilla.colors.textQuiet, shorten = Shortening.Name) }
             }
         }
+        // Said as it comes: whoever types does not look for it.
+        if (state.query.isNotBlank() && state.groups.all { it.emoji.isEmpty() }) DillaText(Words.emojiPickerEmpty(), Type.interfaceLarge, Modifier.padding(horizontal = Sizes.sheetRowPadding, vertical = Sizes.rowGap).semantics { liveRegion = LiveRegionMode.Polite }, Dilla.colors.textQuiet)
         LazyVerticalGrid(GridCells.Adaptive(Sizes.emojiButton), Modifier.weight(1f).padding(horizontal = Sizes.dropdownPadding), contentPadding = PaddingValues(bottom = Sizes.sheetPaddingBottom)) {
             for (group in state.groups) {
                 val title = group.title
@@ -100,15 +99,8 @@ private fun EmojiSearch(query: String, onQuery: (String) -> Unit) {
     Field(query, onQuery, Modifier.padding(horizontal = Sizes.sheetRowPadding).fillMaxWidth(), busy = false, isSecret = false, Type.field, error = null, name = null, state = null, content = null, keyboard, onDone = { focus.clearFocus() }) { isFocused, inner ->
         Box {
             Box(Modifier.matchParentSize().semantics { text = AnnotatedString(label) })
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = Sizes.touchTarget).background(Colors.surface, RoundedCornerShape(Sizes.radiusButton)).fieldEdge(isFocused, false).padding(horizontal = Sizes.fieldPadding),
-                Arrangement.spacedBy(Sizes.fieldGap), Alignment.CenterVertically,
-            ) {
-                Sign(Icons.search, Sizes.rowIcon, Dilla.colors.textQuiet)
-                Box(Modifier.weight(1f).padding(vertical = Sizes.fieldGap)) {
-                    if (query.isEmpty()) DillaText(label, Type.field, Modifier.unspoken(), Dilla.colors.textQuiet)
-                    inner()
-                }
+            FieldBox(isFocused, isWrong = false, Sizes.touchTarget, Sizes.fieldGap, inner, before = { Sign(Icons.search, Sizes.rowIcon, Dilla.colors.textQuiet) }) {
+                if (query.isEmpty()) DillaText(label, Type.field, Modifier.unspoken(), Dilla.colors.textQuiet)
             }
         }
     }

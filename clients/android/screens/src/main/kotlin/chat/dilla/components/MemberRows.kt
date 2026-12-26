@@ -25,7 +25,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.style.TextAlign
@@ -52,10 +54,14 @@ import kotlin.math.min
 fun MemberRow(person: Person, onOpen: () -> Unit, onActions: () -> Unit, modifier: Modifier = Modifier, isOwner: Boolean = false, isYou: Boolean = false) {
     val (state, you) = person.presence.word() to Words.voiceRoomYou().takeIf { isYou }
     val handle = "@${isolated(person.handle)}"
+    val openSheet = Words.s413MemberActions()
     val said = (if (person.isBot) listOf(person.name, Tag.Bot.spoken()) else listOfNotNull(person.name, Words.layoutProfileOwner().takeIf { isOwner }, state, handle, you)).joinToString(" · ")
     val isOffline = person.presence == Presence.Offline && !person.isBot
     Row(
-        modifier.fillMaxWidth().heightIn(min = Sizes.memberRow).combinedClickable(null, Touch.raised(Sizes.radiusRow), role = Role.Button, onLongClick = onActions, onClick = onOpen).semantics { spokenName = said }
+        modifier.fillMaxWidth().heightIn(min = Sizes.memberRow).combinedClickable(null, Touch.raised(Sizes.radiusRow), role = Role.Button, onLongClickLabel = openSheet, onLongClick = onActions, onClick = onOpen).semantics {
+                spokenName = said
+                customActions = listOf(CustomAccessibilityAction(openSheet) { onActions(); true })
+            }
             .padding(horizontal = Sizes.marginRow, vertical = Sizes.chipGap),
         Arrangement.spacedBy(Sizes.memberRowGap), Alignment.CenterVertically,
     ) {
@@ -104,9 +110,13 @@ private fun ServerItem(server: ServerRow, onOpen: () -> Unit, onActions: () -> U
     val count = server.count?.run { listOfNotNull(Words.layoutSidebarOnline(online), if (inVoice > 0) Words.layoutSidebarInVoice(inVoice) else null).joinToString(" · ") }
     val said = listOfNotNull(server.name, Words.c1C3ServerOpenNow().takeIf { server.isOpen }, server.mark.spoken(), count).joinToString(" · ")
     val row = RoundedCornerShape(Sizes.radiusCard)
+    val openSheet = Words.createActions()
     Row(
         Modifier.fillMaxWidth().heightIn(min = Sizes.dropdownRow).clip(row).then(if (server.isOpen) Modifier.selectedEdge(Colors.accent).background(Colors.surfaceHigh) else Modifier)
-            .combinedClickable(null, Touch.raised(Sizes.radiusCard), role = Role.Button, onLongClick = onActions, onClick = onOpen).semantics { spokenName = said }.padding(Sizes.dropdownRowPadding),
+            .combinedClickable(null, Touch.raised(Sizes.radiusCard), role = Role.Button, onLongClickLabel = openSheet, onLongClick = onActions, onClick = onOpen).semantics {
+                spokenName = said
+                customActions = listOf(CustomAccessibilityAction(openSheet) { onActions(); true })
+            }.padding(Sizes.dropdownRowPadding),
         Arrangement.spacedBy(Sizes.dropdownRowGap), Alignment.CenterVertically,
     ) {
         val open = server.isOpen

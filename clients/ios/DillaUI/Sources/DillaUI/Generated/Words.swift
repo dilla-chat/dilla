@@ -53,6 +53,9 @@ public enum Words {
   /// Half
   public static func s413Half() -> String { Self.text("4_13.half") }
 
+  /// Member actions
+  public static func s413MemberActions() -> String { Self.text("4_13.member_actions") }
+
   /// Message actions
   public static func s413MessageActions() -> String { Self.text("4_13.message_actions") }
 
@@ -764,6 +767,9 @@ public enum Words {
   /// Retry
   public static func commandsRetry() -> String { Self.text("commands.retry") }
 
+  /// Server actions
+  public static func createActions() -> String { Self.text("create.actions") }
+
   /// Discard
   public static func dDiscard() -> String { Self.text("d.discard") }
 
@@ -1387,6 +1393,9 @@ public enum Words {
 
   /// {n} in voice · you
   public static func j3HomeDuringNInVoiceYou(n: Int) -> String { Self.text("j3_home_during.n_in_voice_you", n) }
+
+  /// {name}’s camera, live. Back to the room
+  public static func j3HomeDuringNameSCameraLiveRoom(name: String) -> String { Self.text("j3_home_during.name_s_camera_live_room", name) }
 
   /// {name}’s screen, live. Back to Dilla
   public static func j3HomeDuringNameSScreenLiveDilla(name: String) -> String { Self.text("j3_home_during.name_s_screen_live_dilla", name) }

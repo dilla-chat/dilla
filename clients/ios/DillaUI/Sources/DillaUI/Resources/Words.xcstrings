@@ -155,6 +155,17 @@
         }
       }
     },
+    "4_13.member_actions": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Member actions"
+          }
+        }
+      }
+    },
     "4_13.message_actions": {
       "extractionState": "manual",
       "localizations": {
@@ -2828,6 +2839,17 @@
         }
       }
     },
+    "create.actions": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Server actions"
+          }
+        }
+      }
+    },
     "d.discard": {
       "extractionState": "manual",
       "localizations": {
@@ -5288,6 +5310,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "%1$lld in voice · you"
+          }
+        }
+      }
+    },
+    "j3_home_during.name_s_camera_live_room": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@’s camera, live. Back to the room"
           }
         }
       }

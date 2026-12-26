@@ -15,6 +15,7 @@
     <string name="s4_13_full">Full</string>
     <string name="s4_13_full_screen">Full screen</string>
     <string name="s4_13_half">Half</string>
+    <string name="s4_13_member_actions">Member actions</string>
     <string name="s4_13_message_actions">Message actions</string>
     <string name="s4_13_microphone_on">Microphone on.</string>
     <string name="s4_13_n_of_6_digits">%1$,d of 6 digits</string>
@@ -273,6 +274,7 @@
     <string name="chperm_create_private">Private channel</string>
     <string name="chperm_privateTag">private</string>
     <string name="commands_retry">Retry</string>
+    <string name="create_actions">Server actions</string>
     <string name="d_discard">Discard</string>
     <string name="d1_day_today">Today</string>
     <string name="d1_day_yesterday">Yesterday</string>
@@ -502,6 +504,7 @@
     <string name="j3_you_are_no_longer_in">You are no longer in %1$s: the connection was lost.</string>
     <string name="j3_home_during_leave_voice">Leave voice</string>
     <string name="j3_home_during_n_in_voice_you">%1$,d in voice · you</string>
+    <string name="j3_home_during_name_s_camera_live_room">%1$s’s camera, live. Back to the room</string>
     <string name="j3_home_during_name_s_screen_live_dilla">%1$s’s screen, live. Back to Dilla</string>
     <string name="j3_home_during_name_s_screen_live_room">%1$s’s screen, live. Back to the room</string>
     <string name="j3_home_during_voice_connected_in_room_return">Voice connected in %1$s. Return to the call</string>

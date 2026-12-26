@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
@@ -75,6 +76,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.semantics.traversalIndex
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import chat.dilla.design.Colors
@@ -237,8 +239,8 @@ fun BottomSheet(size: SheetSize, title: String, onClose: () -> Unit, modifier: M
     val shape = RoundedCornerShape(topStart = Sizes.radiusSheetTop, topEnd = Sizes.radiusSheetTop)
     val (edge, scrim) = Dilla.colors.cardEdge to Dilla.colors.scrim
     val aboveFull = with(density) { WindowInsets.statusBars.getTop(this) + Sizes.sheetFullTopBelowStatus.roundToPx() }
-    // With large text half of the screen holds too little of a question or its answers.
-    val most = if (Dilla.look.stacks) 1f else Sizes.sheetSmallMax / WHOLE
+    // With large text or on a low phone half of the screen holds too little of a question or its answers.
+    val stacks = Dilla.look.stacks
     val gone = if (turn.isOpen) Modifier else Modifier.clearAndSetSemantics {}
     // The finger is followed here and not on the sheet: Compose leaves out a move after which the finger is where it was on what moved with it.
     val pulled = Modifier.draggable(rememberDraggableState { place.follow(it) }, Orientation.Vertical, turn.isOpen, onDragStopped = { letGo(it) })
@@ -250,7 +252,7 @@ fun BottomSheet(size: SheetSize, title: String, onClose: () -> Unit, modifier: M
                 val full = max(0, room.maxHeight - aboveFull)
                 val half = room.maxHeight - room.maxHeight * Sizes.sheetHalfTop / WHOLE.toInt()
                 val sheet = when (size) {
-                    SheetSize.Small -> measurable.measure(room.copy(minHeight = 0, maxHeight = minOf(full, (room.maxHeight * most).roundToInt())))
+                    SheetSize.Small -> measurable.measure(room.copy(minHeight = 0, maxHeight = if (stacks || room.maxHeight < Sizes.lowPhone.roundToPx()) full else minOf(full, room.maxHeight * Sizes.sheetSmallMax / WHOLE.toInt())))
                     SheetSize.Full -> measurable.measure(room.copy(minHeight = full, maxHeight = full))
                     SheetSize.Half -> (half + (full - half) * (place.at - 1).coerceAtLeast(0f)).roundToInt().let { measurable.measure(room.copy(minHeight = it, maxHeight = it)) }
                 }
@@ -325,15 +327,20 @@ fun ActionSheet(title: String, actions: List<SheetAction>, onClose: () -> Unit, 
     for (action in actions) SheetRow(action)
 }
 
+/** A row of a sheet under a line. [press]: what a tap on it does. */
+@Composable
+internal fun SheetLine(high: Dp, gap: Dp, press: Modifier, content: @Composable RowScope.() -> Unit) {
+    val line = Dilla.colors.hairline
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = high).drawBehind { drawRect(line, size = size.copy(height = 1.dp.toPx())) }.then(press).padding(horizontal = Sizes.sheetRowPadding, vertical = if (Dilla.look.stacks) Sizes.largestRowPadding else Sizes.chipGap),
+        Arrangement.spacedBy(gap), Alignment.CenterVertically, content,
+    )
+}
+
 @Composable
 private fun SheetRow(action: SheetAction) {
     val large = Dilla.look.stacks
-    val line = Dilla.colors.hairline
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = Sizes.sheetAction).drawBehind { drawRect(line, size = size.copy(height = 1.dp.toPx())) }
-            .clickable(null, Touch.raised(Sizes.radiusCard), role = Role.Button, onClick = action.onClick).padding(horizontal = Sizes.sheetRowPadding, vertical = if (large) Sizes.largestRowPadding else Sizes.chipGap),
-        Arrangement.spacedBy(Sizes.settingsRowGap), Alignment.CenterVertically,
-    ) {
+    SheetLine(Sizes.sheetAction, Sizes.settingsRowGap, Modifier.clickable(null, Touch.raised(Sizes.radiusCard), role = Role.Button, onClick = action.onClick)) {
         Column(Modifier.weight(1f), Arrangement.spacedBy(Sizes.textGapSmall)) {
             DillaText(action.text, Type.row, color = if (action.danger) Colors.danger else Colors.text)
             if (action.second != null) DillaText(action.second, Type.`interface`, color = Dilla.colors.textQuiet)

@@ -52,15 +52,19 @@ internal fun PictureChip(modifier: Modifier = Modifier, height: Dp = Sizes.stage
 
 /** Whose picture it is, as a reader hears it. */
 @Composable
-private fun StageTileState.spoken(): String = when { isCamera -> Words.voiceRoomNameCamera(by); phase == TilePhase.Live -> Words.s413NameSScreenLive(by); else -> Words.callStageScreenOf(by) }
+internal fun StageTileState.spoken(): String = when { isCamera -> Words.voiceRoomNameCamera(by); phase == TilePhase.Live -> Words.s413NameSScreenLive(by); else -> Words.callStageScreenOf(by) }
 @Composable
-private fun StageTileState.drawn(): String = if (isCamera) Words.voiceRoomNameCamera(isolated(by)) else Words.callStageScreenOf(isolated(by))
+internal fun StageTileState.drawn(): String = if (isCamera) Words.voiceRoomNameCamera(isolated(by)) else Words.callStageScreenOf(isolated(by))
+
+/** What there is to say of it while it is not simply live. */
+@Composable
+internal fun TilePhase.word(): String? = when (this) { TilePhase.Starting -> Words.voiceRoomStarting(); TilePhase.Paused -> Words.voiceRoomPicturePaused(); TilePhase.Live -> null }
 
 /** A shared screen or a camera, across the width and never cropped. [controls]: with the words and the buttons on it, which a tap shows and hides. */
 @Composable
 fun StageTile(state: StageTileState, controls: Boolean, onAction: (StageAction) -> Unit, modifier: Modifier = Modifier) {
     val quality = if (state.lowered) Words.voiceRoomQualityLowerQuality(state.quality) else state.quality
-    val phase = when (state.phase) { TilePhase.Starting -> Words.voiceRoomStarting(); TilePhase.Paused -> Words.voiceRoomPicturePaused(); TilePhase.Live -> null }
+    val phase = state.phase.word()
     val name = listOfNotNull(state.spoken(), phase, Words.callStageWatchingSpoken(state.watchers).takeIf { state.watchers > 0 }, quality).joinToString(" · ")
     val toggle = Words.voiceRoomShowOrHideTheControls()
     Box(modifier.fillMaxWidth().aspectRatio(Sizes.stageWidth / Sizes.stageHeight).background(Colors.stageTile).semantics { isTraversalGroup = true }) {
@@ -107,13 +111,7 @@ private fun PictureButton(name: String, icon: Int, onClick: () -> Unit) {
 @Composable
 fun StageControls(state: StageTileState, percent: Int, onAction: (StageAction) -> Unit, modifier: Modifier = Modifier) {
     val large = Dilla.look.stacks
-    val stop: @Composable () -> Unit = {
-        val shape = RoundedCornerShape(Sizes.radiusButton)
-        Box(
-            Modifier.heightIn(min = Sizes.touchTarget).border(1.dp, Dilla.colors.controlEdge, shape).clickable(null, Touch.raised(Sizes.radiusButton), role = Role.Button) { onAction(StageAction.Stop) }.padding(horizontal = Sizes.fieldPadding, vertical = Sizes.rowPreviewGap),
-            Alignment.Center,
-        ) { DillaText(Words.voiceRoomStopWatching(), Type.interfaceLarge, color = Colors.text) }
-    }
+    val stop: @Composable () -> Unit = { SmallButton(Words.voiceRoomStopWatching(), { onAction(StageAction.Stop) }) }
     Column(modifier.fillMaxWidth().padding(horizontal = Sizes.fieldPadding, vertical = Sizes.rowGap)) {
         Row(horizontalArrangement = Arrangement.spacedBy(Sizes.rowGap), verticalAlignment = Alignment.CenterVertically) {
             Sign(if (state.hasSound) Icons.speaker else Icons.soundOff, Sizes.callBarIcon, Colors.textStrong)

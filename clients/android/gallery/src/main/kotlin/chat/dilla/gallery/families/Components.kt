@@ -280,7 +280,7 @@ private fun TypedField(name: String, start: FieldState.Open) {
     MessageField(state, model::send)
 }
 
-private fun stage(by: String = Cast.sam.name) = StageTileState("sam", by, PictureRef("stage"), isCamera = false, Cast.Technical.quality, lowered = false, watchers = 3, TilePhase.Live, hasSound = true, onStage = true)
+private fun stage(by: String = Cast.sam.name) = StageTileState("sam", by, PictureRef("stage"), isCamera = false, Cast.Technical.quality, lowered = false, watchers = 3, TilePhase.Live, hasSound = true)
 
 internal val components = Built(
     fixtures = listOf(
@@ -442,8 +442,8 @@ internal val components = Built(
         },
         Fixture("K-2-rows:part=swipes") {
             Board {
-                MessageView(packing, {})
-                Box(Modifier.padding(horizontal = 8.dp)) { ChannelRow(unread, none, none, none) }
+                MessageView(packing, {}, swiped = true)
+                Box(Modifier.padding(horizontal = 8.dp)) { ChannelRow(unread, none, none, none, swiped = true) }
             }
         },
         Fixture("K-3-messages") {
@@ -551,6 +551,7 @@ internal val components = Built(
                 for (people in listOf(
                     listOf(VoicePerson(ada, isYou = true) to 1, VoicePerson(mira, speaking = true) to 2), listOf(VoicePerson(sam) to 3, VoicePerson(bjorn) to 7, VoicePerson(lin) to 13),
                     listOf(VoicePerson(Cast.kari.person(), microphoneOff = true) to 3, VoicePerson(Cast.tor.person(), soundOff = true) to 7, VoicePerson(Cast.edda.person(), live = true) to 13),
+                    listOf(VoicePerson(Cast.finn.person(), microphoneOff = true, live = true) to 3),
                 )) for (row in people.chunked(group)) Row(Modifier.fillMaxWidth(), Arrangement.SpaceAround, Alignment.Bottom) { for ((person, count) in row) RoomPerson(person, roomAvatar(count), none) }
             }
         },
@@ -578,6 +579,8 @@ internal val components = Built(
             Board(16.dp, side = 16.dp) {
                 FloatingPicture(stage(), none, none)
                 FloatingPicture(stage(), none, none, width = Sizes.floatingPictureMinWidth)
+                FloatingPicture(stage(Cast.mira.name).copy(isCamera = true), none, none)
+                FloatingPicture(stage(Cast.lin.name).copy(phase = TilePhase.Starting), none, none)
             }
         },
         Fixture("K-6-system:part=icon") {

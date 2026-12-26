@@ -757,6 +757,8 @@ public enum Sizes {
   public static let groupFirstAvatar: Int = 68
   /// In %. Read from K-5-calls.
   public static let leaveSoftEdgeOpacity: Int = 50
+  /// Read from K-4-sheets. On a lower one a small sheet may be as high as a full one, so that its last answers are in sight.
+  public static let lowPhone: CGFloat = 700
 }
 
 /// The text styles at the normal text size, and the largest each grows to.

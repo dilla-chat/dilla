@@ -59,7 +59,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
-/** A short message that goes by itself. One with the same [id] is the same one, however often it is given. */
+/** A short message that goes by itself. One with the same [id] is the same one, however often it is given while it shows. */
 class Toast(val id: String, val text: String, val isWarning: Boolean = false, val button: ToastButton? = null)
 class ToastButton(val text: String, val onClick: () -> Unit)
 
@@ -72,9 +72,11 @@ fun ToastHost(toast: Toast?, onGone: () -> Unit, modifier: Modifier = Modifier) 
     // The one that goes is drawn as it was.
     var last by remember { mutableStateOf<Toast?>(null) }
     if (toast != null && toast.id != last?.id) last = toast
+    val showing = remember { Showing() }
+    showing.given(toast)
     val shown = toast ?: last ?: return
     Box(modifier.fillMaxWidth()) {
-        key(shown.id) {
+        key(shown.id, showing.number) {
             val there = remember { MutableTransitionState(false) }
             there.targetState = toast != null
             if (there.isIdle && !there.currentState && toast == null) LaunchedEffect(Unit) { last = null }
@@ -83,8 +85,27 @@ fun ToastHost(toast: Toast?, onGone: () -> Unit, modifier: Modifier = Modifier) 
                 there,
                 enter = fadeIn(Dilla.tween(Motion.toast), FAINT).let { if (moves) it + slideInVertically(Dilla.tween(Motion.toast)) { high -> high } else it },
                 exit = fadeOut(Dilla.tween(Motion.toast)).let { if (moves) it + slideOutVertically(Dilla.tween(Motion.toast)) { high -> high } else it },
-            ) { ToastView(shown, if (toast == null) null else onGone) }
+            ) { ToastView(shown, if (toast == null) null else ({ showing.over = toast; onGone() })) }
         }
+    }
+}
+
+/**
+ * Each showing has a life of its own: a toast that comes again while it leaves begins anew, with all of its time. It may even come again
+ * before anybody has seen that it was gone: then only another object tells it from the one whose time is [over].
+ */
+private class Showing {
+    var number = 0
+        private set
+    var over: Toast? = null
+    private var isThere = false
+
+    fun given(toast: Toast?) {
+        if (toast != null && (!isThere || over != null && over !== toast)) {
+            number++
+            over = null
+        }
+        isThere = toast != null
     }
 }
 

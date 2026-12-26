@@ -32,6 +32,7 @@ import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -59,6 +60,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
@@ -125,9 +127,10 @@ internal class Part(val words: String, val tap: MessageAction)
  * A message with what hangs on it. A long press opens its sheet and a swipe to the right answers it. To a reader all of it is one stop,
  * with who wrote it and when, also where that is not drawn; its actions are the sheet's, and then its parts. Where there are too many of
  * those (Sizes.messagePartsAsActions), each part is a stop of its own after the message's instead, in the order in which it is drawn.
+ * [swiped]: as if a finger held it, for a picture of that.
  */
 @Composable
-fun MessageView(message: MessageRow, onAction: (MessageAction) -> Unit, modifier: Modifier = Modifier) {
+fun MessageView(message: MessageRow, onAction: (MessageAction) -> Unit, modifier: Modifier = Modifier, swiped: Boolean = false) {
     val large = Dilla.look.stacks
     val body = message.body
     if (body is MessageBody.Blocked && body.shown == null) {
@@ -142,7 +145,7 @@ fun MessageView(message: MessageRow, onAction: (MessageAction) -> Unit, modifier
     val parts = message.parts(spans, canReact)
     val isOne = parts.size <= Sizes.messagePartsAsActions
     val held = remember { Held() }
-    SwipeToReply(if (MessageActionKind.Reply in message.actions) ({ onAction(MessageAction.Do(MessageActionKind.Reply)) }) else null, modifier) {
+    SwipeToReply(if (MessageActionKind.Reply in message.actions) ({ onAction(MessageAction.Do(MessageActionKind.Reply)) }) else null, modifier, swiped) {
         Column(
             Modifier.fillMaxWidth().then(if (aboutYou) Modifier.aboutYou() else Modifier).onLongPress(message.actions.isNotEmpty(), held) { onAction(MessageAction.OpenActions) }
                 .then(if (isOne) Modifier else Modifier.semantics { isTraversalGroup = true }).padding(start = Sizes.marginRow, top = above, end = Sizes.marginRow, bottom = gap),
@@ -409,16 +412,18 @@ private fun Modifier.onLongPress(enabled: Boolean, held: Held, open: () -> Unit)
 
 /** The message follows the finger to the right and snaps back. Let go far enough, it is answered. From the edges of the screen the phone goes back instead. */
 @Composable
-private fun SwipeToReply(onReply: (() -> Unit)?, modifier: Modifier, content: @Composable () -> Unit) {
+private fun SwipeToReply(onReply: (() -> Unit)?, modifier: Modifier, swiped: Boolean, content: @Composable () -> Unit) {
     if (onReply == null) return Box(modifier) { content() }
     val reply by rememberUpdatedState(onReply)
     val scope = rememberCoroutineScope()
     val moved = remember { Animatable(0f) }
     val back = Dilla.tween<Float>(Motion.swipeToReplyBack)
     val place = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    var width by remember { mutableIntStateOf(0) }
+    val at = if (swiped) width * Sizes.swipeToReply / WHOLE else moved.value
     Box(
         // no role: a reader answers by the action of the text.
-        modifier.onPlaced { place[0] = it }.pointerInput(Unit) {
+        modifier.onSizeChanged { width = it.width }.onPlaced { place[0] = it }.pointerInput(Unit) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
                 val here = place[0]?.takeIf { it.isAttached } ?: return@awaitEachGesture
@@ -442,11 +447,11 @@ private fun SwipeToReply(onReply: (() -> Unit)?, modifier: Modifier, content: @C
             }
         },
     ) {
-        if (moved.value > 0f) Row(Modifier.matchParentSize().padding(start = Sizes.marginForm).unspoken(), Arrangement.spacedBy(Sizes.fieldGap), Alignment.CenterVertically) {
+        if (at > 0f) Row(Modifier.matchParentSize().padding(start = Sizes.marginForm).unspoken(), Arrangement.spacedBy(Sizes.fieldGap), Alignment.CenterVertically) {
             Sign(Icons.reply, Sizes.rowSign, Dilla.colors.accentSign)
             DillaText(Words.shellMessageReply(), Type.`interface`, Modifier.unspoken(), Dilla.colors.accentSign)
         }
-        Box(Modifier.offset { IntOffset(moved.value.roundToInt(), 0) }.background(if (moved.value > 0f) Colors.ground else Color.Transparent)) { content() }
+        Box(Modifier.offset { IntOffset(at.roundToInt(), 0) }.background(if (at > 0f) Colors.ground else Color.Transparent)) { content() }
     }
 }
 

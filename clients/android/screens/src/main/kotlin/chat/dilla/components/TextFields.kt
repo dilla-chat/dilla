@@ -58,6 +58,7 @@ import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withAnnotation
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import chat.dilla.design.Colors
 import chat.dilla.design.Dilla
@@ -163,9 +164,23 @@ private val NONE = TextSelectionColors(Color.Transparent, Color.Transparent)
 private val SELECTION = TextSelectionColors(handleColor = Colors.accent, backgroundColor = Colors.accent.copy(alpha = 0.4f))
 
 @Composable
-internal fun Modifier.fieldEdge(isFocused: Boolean, isWrong: Boolean): Modifier {
+private fun Modifier.fieldEdge(isFocused: Boolean, isWrong: Boolean): Modifier {
     val color = if (isWrong) Colors.danger else if (isFocused) Colors.accent else Dilla.colors.controlEdge
     return border(if (isFocused) Dilla.lengths.fieldBorder else 1.dp, color, RoundedCornerShape(Sizes.radiusButton))
+}
+
+/** The box of a field, with what stands [before] and [after] the text in it. [hint] is drawn where the text begins. */
+@Composable
+internal fun FieldBox(isFocused: Boolean, isWrong: Boolean, high: Dp, around: Dp, inner: @Composable () -> Unit, modifier: Modifier = Modifier, before: (@Composable () -> Unit)? = null, after: (@Composable () -> Unit)? = null, hint: @Composable () -> Unit) = Row(
+    modifier.fillMaxWidth().heightIn(min = high).background(Colors.surface, RoundedCornerShape(Sizes.radiusButton)).fieldEdge(isFocused, isWrong).padding(start = Sizes.fieldPadding, end = if (after == null) Sizes.fieldPadding else Sizes.textGapSmall),
+    Arrangement.spacedBy(Sizes.fieldGap), Alignment.CenterVertically,
+) {
+    before?.invoke()
+    Box(Modifier.weight(1f).padding(vertical = around)) {
+        hint()
+        inner()
+    }
+    after?.invoke()
 }
 
 /** What the keyboard is for. The password manager and the keyboard's suggestions go by it. */
@@ -206,16 +221,8 @@ fun LabelledField(
                 if (count != null && !Dilla.look.stacks) Count(count)
             }
             if (count != null && Dilla.look.stacks) Count(count)
-            Row(
-                Modifier.padding(top = Sizes.fieldLabelGap).fillMaxWidth().heightIn(min = Sizes.fieldHeight).background(Colors.surface, RoundedCornerShape(Sizes.radiusButton)).fieldEdge(isFocused, error != null)
-                    .padding(start = Sizes.fieldPadding, end = if (helper == null) Sizes.fieldPadding else Sizes.textGapSmall),
-                Arrangement.spacedBy(Sizes.fieldGap), Alignment.CenterVertically,
-            ) {
-                Box(Modifier.weight(1f).padding(vertical = Sizes.buttonPaddingVertical)) {
-                    if (text.isEmpty() && hint.isNotEmpty()) DillaText(hint, Type.field, color = Dilla.colors.textQuiet)
-                    inner()
-                }
-                helper?.invoke()
+            FieldBox(isFocused, error != null, Sizes.fieldHeight, Sizes.buttonPaddingVertical, inner, Modifier.padding(top = Sizes.fieldLabelGap), after = helper) {
+                if (text.isEmpty() && hint.isNotEmpty()) DillaText(hint, Type.field, color = Dilla.colors.textQuiet)
             }
         }
     }

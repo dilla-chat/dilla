@@ -78,6 +78,11 @@ object Words {
     fun s413Half(): String =
         stringResource(R.string.s4_13_half)
 
+    /** Member actions */
+    @Composable
+    fun s413MemberActions(): String =
+        stringResource(R.string.s4_13_member_actions)
+
     /** Message actions */
     @Composable
     fun s413MessageActions(): String =
@@ -1323,6 +1328,11 @@ object Words {
     fun commandsRetry(): String =
         stringResource(R.string.commands_retry)
 
+    /** Server actions */
+    @Composable
+    fun createActions(): String =
+        stringResource(R.string.create_actions)
+
     /** Discard */
     @Composable
     fun dDiscard(): String =
@@ -2347,6 +2357,11 @@ object Words {
     @Composable
     fun j3HomeDuringNInVoiceYou(n: Int): String =
         stringResource(R.string.j3_home_during_n_in_voice_you, n)
+
+    /** {name}’s camera, live. Back to the room */
+    @Composable
+    fun j3HomeDuringNameSCameraLiveRoom(name: String): String =
+        stringResource(R.string.j3_home_during_name_s_camera_live_room, name)
 
     /** {name}’s screen, live. Back to Dilla */
     @Composable

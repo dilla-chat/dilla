@@ -268,6 +268,7 @@
     "toast-swipe-away": { "ios": 30, "android": 30, "unit": "%", "note": "Of the width. The board has no number.", "from": "K-4-sheets" },
     "row-value-max": { "ios": 46, "android": 46, "unit": "%", "note": "Of the width of a row with a value at its right.", "from": "K-2-rows" },
     "group-first-avatar": { "ios": 68, "android": 68, "unit": "%", "note": "30 of 44, of a group’s two pictures.", "from": "K-2-rows" },
-    "leave-soft-edge-opacity": { "ios": 50, "android": 50, "unit": "%", "from": "K-5-calls" }
+    "leave-soft-edge-opacity": { "ios": 50, "android": 50, "unit": "%", "from": "K-5-calls" },
+    "low-phone": { "ios": 700, "android": 700, "note": "On a lower one a small sheet may be as high as a full one, so that its last answers are in sight.", "from": "K-4-sheets" }
   }
 }

@@ -35,12 +35,18 @@ class SweepTest {
 
     @Test fun itIsReadInTheOrderOfTheList() = none(order)
 
-    private fun none(vararg checks: Check) = none(found.filter { it.check in checks }.map { it.text })
+    @Test fun whatIsHeldAsideIsAside() = assertEquals(HELD_ASIDE, HELD_ASIDE.filter { page -> found.any { it.check == nothingLeavesTheSides && it.text.startsWith("$page,") } }.toSet())
+
+    private fun none(vararg checks: Check) = none(found.filterNot { found -> found.check in BY_PLACE && HELD_ASIDE.any { found.text.startsWith("$it,") } }.filter { it.check in checks }.map { it.text })
     private fun none(found: List<String>) = assertEquals("${found.size} findings", "", found.joinToString("\n"))
 
     private companion object {
         /** Ids of a family that show the same on purpose, the first of them first, each with the reason. */
         val SHOW_THE_SAME: Map<Pair<String, String>, String> = emptyMap()
+
+        /** Pages with rows as a finger holds them, partly beyond the edge. The same rows stand in their place on other pages, where these checks see them. */
+        val HELD_ASIDE = setOf("K-2-rows:part=swipes")
+        val BY_PLACE = setOf(nothingLeavesTheSides, noTextIsCut, everyTextIsSeen)
 
         /** By id, the texts that keep their size at every text size, such as initials: what a view marks with fixedSize(). */
         val DO_NOT_GROW: Map<String, Set<String>> = listOf("Start", "A-1.1", "A-1.2", "A-1.3").associateWith { setOf("D") } + listOf("Main", "410-1.1").associateWith { setOf("MI", "SA", "BJ") } + mapOf(
@@ -48,7 +54,7 @@ class SweepTest {
             "K-2-rows:part=categories" to setOf("MI", "SA", "BJ", "LI", "AD"), "K-2-rows:part=dms" to setOf("MI", "BJ", "KA", "SA", "LI", "MV"),
             "K-2-rows:part=members" to setOf("SA", "RB", "MI", "BJ", "AD", "LI"), "K-2-rows:part=swipes" to setOf("MI"),
             "K-3-messages" to setOf("BJ", "AD", "MI", "LI", "RB", "VE", "SA", "KA"), "K-3-messages:part=cards" to setOf("MI", "RB"), "K-3-messages:part=field" to setOf("MI"), "K-3-messages:part=actions" to setOf("MI"),
-            "K-5-calls:part=people" to setOf("AD", "MI", "SA", "BJ", "LI", "KA", "TO", "ED"),
+            "K-5-calls:part=people" to setOf("AD", "MI", "SA", "BJ", "LI", "KA", "TO", "ED", "FI"),
         ) + listOf("K-4-sheets:part=half", "K-4-sheets:part=full").associateWith { Cast.people.map { initialsOf(it.name) }.toSet() }
 
         val families = familiesToSweep(System.getProperty("dilla.family").orEmpty())

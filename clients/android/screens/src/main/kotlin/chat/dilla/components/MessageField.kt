@@ -135,16 +135,9 @@ private fun FieldRow(state: FieldState.Open, onAction: (FieldAction) -> Unit) {
             Box {
                 // The label of the field, also once something stands in it.
                 Box(Modifier.matchParentSize().semantics { text = AnnotatedString(plain(label)) })
-                Row(
-                    Modifier.fillMaxWidth().heightIn(min = high).background(Colors.surface, RoundedCornerShape(Sizes.radiusButton)).fieldEdge(isFocused, tooLong != null).padding(horizontal = Sizes.fieldPadding),
-                    Arrangement.spacedBy(Sizes.fieldGap), Alignment.CenterVertically,
-                ) {
-                    DillaText("›", Type.field.copy(weight = BOLD), Modifier.unspoken(), Colors.accent)
-                    Box(Modifier.weight(1f).padding(vertical = Sizes.composerPaddingVertical)) {
-                        // With large text a long name would make the empty field three lines high.
-                        if (state.text.isEmpty()) DillaText(if (large) Words.dmCallMessage() else label, Type.field, Modifier.unspoken(), Dilla.colors.textQuiet, shorten = Shortening.Name, maxLines = 1)
-                        inner()
-                    }
+                FieldBox(isFocused, tooLong != null, high, Sizes.composerPaddingVertical, inner, before = { DillaText("›", Type.field.copy(weight = BOLD), Modifier.unspoken(), Colors.accent) }) {
+                    // With large text a long name would make the empty field three lines high.
+                    if (state.text.isEmpty()) DillaText(if (large) Words.dmCallMessage() else label, Type.field, Modifier.unspoken(), Dilla.colors.textQuiet, shorten = Shortening.Name, maxLines = 1)
                 }
             }
         }

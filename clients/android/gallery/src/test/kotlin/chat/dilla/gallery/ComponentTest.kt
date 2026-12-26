@@ -2,10 +2,12 @@ package chat.dilla.gallery
 
 import android.content.Context
 import android.graphics.drawable.AdaptiveIconDrawable
+import android.view.inputmethod.InputMethodManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,10 +50,14 @@ import chat.dilla.components.ChannelRow
 import chat.dilla.components.DillaButton
 import chat.dilla.components.DmRowView
 import chat.dilla.components.Dock
+import chat.dilla.components.EmojiPicker
+import chat.dilla.components.FloatingPicture
 import chat.dilla.components.MemberRow
 import chat.dilla.components.MessageField
 import chat.dilla.components.MessageSheet
 import chat.dilla.components.MessageView
+import chat.dilla.components.RoomPerson
+import chat.dilla.components.ServerList
 import chat.dilla.components.SheetOver
 import chat.dilla.components.SheetSize
 import chat.dilla.components.SwitchRow
@@ -65,7 +71,21 @@ import chat.dilla.design.Type
 import chat.dilla.home.DmPreview
 import chat.dilla.home.DmRow
 import chat.dilla.home.HomeRow
+import chat.dilla.home.HomeRows
+import chat.dilla.home.HomeScreen
+import chat.dilla.home.HomeState
+import chat.dilla.home.ServerHead
+import chat.dilla.home.ServerRow
+import chat.dilla.home.TabMarks
+import chat.dilla.home.VoicePerson
+import chat.dilla.model.CallBar
+import chat.dilla.model.CallBarState
+import chat.dilla.model.CallPlace
 import chat.dilla.model.DockState
+import chat.dilla.model.Emoji
+import chat.dilla.model.EmojiGroup
+import chat.dilla.model.EmojiPickerState
+import chat.dilla.model.EmojiTab
 import chat.dilla.model.Excerpt
 import chat.dilla.model.FieldAction
 import chat.dilla.model.FieldPlace
@@ -75,10 +95,13 @@ import chat.dilla.model.MessageAction
 import chat.dilla.model.MessageActionKind
 import chat.dilla.model.Mic
 import chat.dilla.model.OutputKind
+import chat.dilla.model.PictureRef
 import chat.dilla.model.Presence
 import chat.dilla.model.Reaction
 import chat.dilla.model.ReplyLine
+import chat.dilla.model.StageTileState
 import chat.dilla.model.ThreadChip
+import chat.dilla.model.TilePhase
 import java.io.File
 import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
@@ -86,6 +109,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -177,6 +202,33 @@ class ComponentTest : OnStage() {
         compose.mainClock.autoAdvance = true
     }
 
+    @Test fun aToastThatComesAgainWhileItLeavesGoesAgain() {
+        var toast by mutableStateOf<Toast?>(null)
+        var gone = 0
+        show { ToastHost(toast, { gone++; toast = null }) }
+        compose.mainClock.autoAdvance = false
+        fun give() { compose.runOnUiThread { toast = Toast("saved", "Saved") }; compose.waitForIdle() }
+        give()
+        while (gone == 0) compose.mainClock.advanceTimeByFrame()
+        // On its way out, and not yet away.
+        repeat(3) { compose.mainClock.advanceTimeByFrame() }
+        assertEquals(listOf("Saved"), said())
+        give()
+        compose.mainClock.advanceTimeBy(5_000)
+        assertEquals("it has its whole time again", listOf("Saved") to 1, said() to gone)
+        compose.mainClock.advanceTimeBy(2_000)
+        assertEquals("and then it goes", emptyList<String>() to 2, said() to gone)
+        give()
+        compose.mainClock.advanceTimeBy(6_000 - 20)
+        while (gone == 2) compose.mainClock.advanceTimeByFrame()
+        give()
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithText("Saved").performTouchInput { down(center); moveBy(Offset(300.dp.toPx(), 0f)); up() }
+        compose.mainClock.advanceTimeBy(1_000)
+        assertEquals("a swipe takes it as well", emptyList<String>() to 4, said() to gone)
+        compose.mainClock.autoAdvance = true
+    }
+
     @Test fun aSwipeFromTheEdgeNeverReplies() {
         val sent = mutableListOf<MessageAction>()
         show { MessageView(packing, { sent += it }, Modifier.testTag("message")) }
@@ -230,6 +282,8 @@ class ComponentTest : OnStage() {
             Column {
                 ChannelRow(HomeRow.Channel("general", "general", null, Mark.New(3)), {}, { asked += "channel" }, { asked += "read channel" })
                 DmRowView(dm, {}, { asked += "dm" }, { asked += "read dm" })
+                MemberRow(Cast.sam.person(), {}, { asked += "person" })
+                ServerList(listOf(ServerRow("crew", "Midgard Crew", "MC", null, Mark.None, isOpen = false)), {}, { asked += "server $it" })
             }
         }
         for (row in listOf("general, channel", "Mira · 2 new")) {
@@ -240,6 +294,14 @@ class ComponentTest : OnStage() {
             node.fetchSemanticsNode().config[SemanticsActions.CustomActions].forEach { compose.runOnUiThread { it.action() } }
         }
         assertEquals(listOf("channel", "read channel", "channel", "read channel", "dm", "read dm", "dm", "read dm"), asked)
+        asked.clear()
+        for (row in listOf("Sam · online", "Midgard Crew")) {
+            val node = compose.onNode(hasContentDescription(row, substring = true))
+            node.performTouchInput { longClick() }
+            node.fetchSemanticsNode().does().single().press()
+            assertEquals("the press is called what the action is", actionsOf(node.fetchSemanticsNode()), listOf(node.fetchSemanticsNode().config[SemanticsActions.OnLongClick].label))
+        }
+        assertEquals(listOf("person", "person", "server crew", "server crew"), asked)
     }
 
     /** A message is one stop: what can be tapped in it is named among its actions, after the sheet and what is in that. */
@@ -292,14 +354,82 @@ class ComponentTest : OnStage() {
             SheetOver(if (sheet) ({ BottomSheet(SheetSize.Full, "Sheet", { sheet = false }) { MessageField(FieldState.Open("", FieldPlace.Thread), {}) } }) else null) { DillaText("Page", Type.body) }
         }
         compose.onNode(hasSetTextAction()).requestFocus()
-        // The keyboard takes the first one before the app hears of it: that is the phone's own doing.
-        assertEquals(listOf("sheet", "viewer", "screen"), open())
-        back()
+        compose.waitForIdle()
+        // The keyboard takes the first one before the app hears of it: that is the phone's own doing, and so it is here.
+        val keyboard = RuntimeEnvironment.getApplication().getSystemService(InputMethodManager::class.java)
+        fun phoneGoesBack() = if (shadowOf(keyboard).isSoftInputVisible) activity.onActivity { keyboard.hideSoftInputFromWindow(it.window.decorView.windowToken, 0) } else back()
+        assertTrue("the field has brought up the keyboard", shadowOf(keyboard).isSoftInputVisible)
+        phoneGoesBack()
+        assertEquals(false to listOf("sheet", "viewer", "screen"), shadowOf(keyboard).isSoftInputVisible to open())
+        phoneGoesBack()
         assertEquals(listOf("viewer", "screen"), open())
-        back()
+        phoneGoesBack()
         assertEquals(listOf("screen"), open())
-        back()
+        phoneGoesBack()
         assertEquals(emptyList<String>(), open())
+    }
+
+    /** The time in the call bar and the wait of slow mode change every second. */
+    @Test fun whatTicksDrawsNoRowAgain() {
+        class Asked<T>(private val all: List<T>) : List<T> by all {
+            var times = 0
+            override fun iterator(): Iterator<T> = all.iterator().also { times++ }
+        }
+        val people = Asked(listOf(VoicePerson(Cast.mira.person())))
+        val room = HomeRow.Voice("lounge", "Lounge", people)
+        var home by mutableStateOf(HomeState(ServerHead("Midgard Crew", 4, 1, 0), null, HomeRows.Ready(listOf(room)), CallBar(CallPlace.Dm("Mira"), "02:14", CallBarState.Connected), TabMarks(Mark.None, Mark.None), null))
+        val actions = Asked(listOf(MessageActionKind.CopyText))
+        var field by mutableStateOf(FieldState.Open("", FieldPlace.Thread).copy(slowFor = "0:42"))
+        val message = packing.copy(actions = actions)
+        show {
+            Column {
+                Box(Modifier.height(500.dp)) { HomeScreen(home) {} }
+                MessageView(message, {})
+                MessageField(field, {})
+            }
+        }
+        val before = people.times to actions.times
+        assertTrue("$before", before.first > 0 && before.second > 0)
+        for (second in 15..18) {
+            home = home.copy(callBar = home.callBar?.copy(time = "02:$second"))
+            field = field.copy(slowFor = "0:${50 - second}")
+            compose.waitForIdle()
+        }
+        assertTrue("the time is drawn", nodes().any { "02:18" in it.speech().joinToString() || it.config.getOrNull(SemanticsProperties.Text).orEmpty().any { text -> "02:18" in text.text } })
+        assertEquals("and no row again", before, people.times to actions.times)
+        home = home.copy(rows = HomeRows.Ready(listOf(room.copy(name = "Harbour"))))
+        compose.waitForIdle()
+        assertTrue("one that changes is", people.times > before.first)
+    }
+
+    @Test fun somebodyInACallIsSaidWithAllThatLasts() {
+        val sam = Cast.sam.person()
+        val cases = listOf(
+            VoicePerson(sam, microphoneOff = true, live = true) to "Sam · muted · sharing a screen", VoicePerson(sam, soundOff = true, microphoneOff = true, live = true) to "Sam · deafened · sharing a screen",
+            VoicePerson(sam, isYou = true, live = true) to "Sam · you · sharing a screen", VoicePerson(sam, speaking = true, live = true) to "Sam · sharing a screen", VoicePerson(sam, speaking = true) to "Sam · speaking",
+        )
+        show { Column { for ((person) in cases) RoomPerson(person, 48.dp, {}) } }
+        assertEquals(cases.map { it.second }, said())
+    }
+
+    @Test fun aCameraIsNoScreenAndNothingIsLiveBeforeItIs() {
+        val tile = StageTileState("t", "Sam", PictureRef("t"), isCamera = false, "1080p60", lowered = false, watchers = 0, TilePhase.Live, hasSound = false)
+        show { Column { for (state in listOf(tile, tile.copy(isCamera = true), tile.copy(phase = TilePhase.Starting), tile.copy(isCamera = true, phase = TilePhase.Paused))) FloatingPicture(state, {}, {}) } }
+        assertEquals(listOf("Sam’s screen, live. Back to the room", "Sam’s camera, live. Back to the room", "Sam · screen · Starting…", "Sam · camera · Picture paused"), said().filter { it.startsWith("Sam") })
+    }
+
+    @Test fun aSearchWithoutAnEmojiSaysSo() {
+        fun picker(query: String, vararg emoji: Emoji) = show { Box(Modifier.testTag(query)) { SheetOver({ EmojiPicker(EmojiPickerState(query, EmojiTab.All, "Crew", listOf(EmojiGroup(null, emoji.toList()))), {}, {}) }) {} } }
+        picker("hat", recent.first())
+        assertEquals(0, said().count { it == "No emoji found" })
+        picker("lunchbox")
+        assertEquals(1, said().count { it == "No emoji found" })
+    }
+
+    @Test @Config(qualifiers = "w360dp-h640dp-xhdpi") fun onALowPhoneTheLastAnswerIsInSight() {
+        show { SheetOver({ MessageSheet(packing, recent, {}, {}) }) {} }
+        val last = compose.onNodeWithText("Block Mira").fetchSemanticsNode()
+        assertTrue("${last.place} of ${last.boundsInRoot}", last.boundsInRoot.height == last.size.height.toFloat() && last.size.height > 0)
     }
 
     @Test fun aSheetFollowsTheFingerAndReducedMotionFades() {

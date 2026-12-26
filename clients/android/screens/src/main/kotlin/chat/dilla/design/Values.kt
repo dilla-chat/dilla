@@ -753,6 +753,8 @@ object Sizes {
     val groupFirstAvatar: Int = 68
     /** In %. Read from K-5-calls. */
     val leaveSoftEdgeOpacity: Int = 50
+    /** Read from K-4-sheets. On a lower one a small sheet may be as high as a full one, so that its last answers are in sight. */
+    val lowPhone: Dp = 700.dp
 }
 
 /** The text styles at the normal text size, and the largest each grows to. */

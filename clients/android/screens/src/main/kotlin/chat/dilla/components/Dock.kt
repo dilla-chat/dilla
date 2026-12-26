@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -123,7 +122,6 @@ fun Dock(state: DockState, onAction: (DockAction) -> Unit, modifier: Modifier = 
 /** Where the sound can go right now. A headset that is plugged in takes it by itself. */
 @Composable
 fun OutputSheet(outputs: List<Output>, onPick: (String) -> Unit, onClose: () -> Unit) = BottomSheet(SheetSize.Small, Words.voiceRoomSoundOutput(), onClose) {
-    val line = Dilla.colors.hairline
     Column(Modifier.padding(top = Sizes.chipGap).selectableGroup()) {
         for (output in outputs) {
             val (name, about) = when (output.kind) {
@@ -139,11 +137,7 @@ fun OutputSheet(outputs: List<Output>, onPick: (String) -> Unit, onClose: () -> 
                     DillaText(Words.voiceRoomInUse(), Type.`interface`, color = Dilla.colors.accentSign)
                 }
             }
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = Sizes.outputRow).drawBehind { drawRect(line, size = Size(size.width, 1.dp.toPx())) }
-                    .selectable(output.inUse, null, Touch.raised(Sizes.radiusCard), role = Role.RadioButton) { onPick(output.id) }.padding(horizontal = Sizes.sheetRowPadding, vertical = if (large) Sizes.largestRowPadding else Sizes.chipGap),
-                Arrangement.spacedBy(Sizes.rowGap), Alignment.CenterVertically,
-            ) {
+            SheetLine(Sizes.outputRow, Sizes.rowGap, Modifier.selectable(output.inUse, null, Touch.raised(Sizes.radiusCard), role = Role.RadioButton) { onPick(output.id) }) {
                 Column(Modifier.weight(1f)) {
                     DillaText(name, if (output.inUse) Type.row.copy(weight = BOLD) else Type.row, color = Colors.text)
                     DillaText(about, Type.extraSmall, color = Dilla.colors.textQuiet)
@@ -168,16 +162,16 @@ fun roomAvatar(count: Int): Dp = when {
 @Composable
 fun RoomPerson(person: VoicePerson, size: Dp, onOpen: () -> Unit, modifier: Modifier = Modifier) {
     val sign = if (person.soundOff) Icons.headsetOff else if (person.microphoneOff) Icons.microphoneOff else null
-    val how = when {
+    // Whoever hears nothing is muted as well, without saying. Who speaks changes too fast to stand beside what lasts.
+    val off = when {
         person.isYou && person.soundOff -> Words.voiceRoomYouDeafened()
         person.isYou && person.microphoneOff -> Words.voiceRoomYouMuted()
         person.soundOff -> Words.voiceRoomDeafened()
         person.microphoneOff -> Words.voiceRoomMuted()
-        person.speaking && !person.isYou -> Words.voiceRoomSpeaking()
-        person.live -> Words.j1BeforeJoiningSharingAScreen()
         person.isYou -> Words.voiceRoomYou()
         else -> null
     }
+    val how = listOfNotNull(off, Words.j1BeforeJoiningSharingAScreen().takeIf { person.live }).joinToString(" · ").ifEmpty { if (person.speaking) Words.voiceRoomSpeaking() else null }
     val name = listOfNotNull(person.person.name, how).joinToString(" · ")
     val color = if (person.speaking && !person.microphoneOff && !person.isYou) Colors.liveText else Dilla.colors.textQuiet
     val large = Dilla.look.stacks

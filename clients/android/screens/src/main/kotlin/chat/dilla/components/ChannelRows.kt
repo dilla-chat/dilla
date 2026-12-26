@@ -61,10 +61,10 @@ import kotlinx.coroutines.launch
 
 /**
  * A text channel. A tap opens it, a long press its sheet, and a swipe to the left marks it as read; a screen reader has both as
- * actions of the row. [selected]: its conversation stands beside the list, on a wide screen.
+ * actions of the row. [selected]: its conversation stands beside the list, on a wide screen. [swiped]: as if a finger held it, for a picture of that.
  */
 @Composable
-fun ChannelRow(row: HomeRow.Channel, onOpen: () -> Unit, onActions: () -> Unit, onRead: () -> Unit, modifier: Modifier = Modifier, selected: Boolean = false) {
+fun ChannelRow(row: HomeRow.Channel, onOpen: () -> Unit, onActions: () -> Unit, onRead: () -> Unit, modifier: Modifier = Modifier, selected: Boolean = false, swiped: Boolean = false) {
     val large = Dilla.look.stacks
     // A muted channel counts nothing but mentions, and one that is still checked nothing at all.
     val mark = if (row.checking || row.muted && row.mark is Mark.New) Mark.None else row.mark
@@ -76,7 +76,7 @@ fun ChannelRow(row: HomeRow.Channel, onOpen: () -> Unit, onActions: () -> Unit, 
     val preview = row.last?.run { excerpt.writtenBy(author) }
     val (openSheet, markRead) = Words.s413ChannelActions() to Words.shellChannelsMarkRead()
     val color = if (row.muted) Dilla.colors.textQuiet else if (isUnread || selected) Colors.text else Colors.textStrong
-    SwipeToRead(isUnread, markRead, onRead, modifier) {
+    SwipeToRead(isUnread, markRead, onRead, modifier, swiped) {
         RowBody(
             Modifier.selectedGround(selected).combinedClickable(null, Touch.raised(Sizes.radiusRow), role = Role.Button, onLongClickLabel = openSheet, onLongClick = onActions, onClick = onOpen).semantics {
                 spokenName = name
@@ -220,12 +220,13 @@ private fun Modifier.selectedGround(selected: Boolean): Modifier =
 
 /** The row follows the finger to the left and snaps back. Let go far enough, it is read. */
 @Composable
-internal fun SwipeToRead(enabled: Boolean, words: String, onRead: () -> Unit, modifier: Modifier, content: @Composable () -> Unit) {
+internal fun SwipeToRead(enabled: Boolean, words: String, onRead: () -> Unit, modifier: Modifier, swiped: Boolean = false, content: @Composable () -> Unit) {
     val scope = rememberCoroutineScope()
     val moved = remember { Animatable(0f) }
     var width by remember { mutableIntStateOf(0) }
     val back = Dilla.tween<Float>(Motion.swipeToReplyBack)
     val drag = rememberDraggableState { by -> scope.launch { moved.snapTo((moved.value + by).coerceIn(-width * Sizes.swipeToRead / WHOLE, 0f)) } }
+    val at = if (swiped) -width * Sizes.swipeToRead / WHOLE else moved.value
     Box(
         modifier.onSizeChanged { width = it.width }.draggable(
             drag, Orientation.Horizontal, enabled,
@@ -235,9 +236,9 @@ internal fun SwipeToRead(enabled: Boolean, words: String, onRead: () -> Unit, mo
             },
         ),
     ) {
-        if (moved.value < 0f) Box(Modifier.matchParentSize().background(Colors.accent), Alignment.CenterEnd) {
+        if (at < 0f) Box(Modifier.matchParentSize().background(Colors.accent), Alignment.CenterEnd) {
             DillaText(words, Type.`interface`.copy(weight = BOLD), Modifier.fillMaxWidth(Sizes.swipeToRead / WHOLE).unspoken(), Colors.inkOnAccent, TextAlign.Center)
         }
-        Box(Modifier.offset { IntOffset(moved.value.roundToInt(), 0) }.background(if (moved.value < 0f) Colors.ground else Color.Transparent)) { content() }
+        Box(Modifier.offset { IntOffset(at.roundToInt(), 0) }.background(if (at < 0f) Colors.ground else Color.Transparent)) { content() }
     }
 }
