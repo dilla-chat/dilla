@@ -2,7 +2,7 @@ package chat.dilla.model
 
 
 // A message as a conversation, a thread and a report show it, and the field that it is written in. What prints one of these, such as a
-// log line or the report of a crash, prints no text of a person, no draft and no name of a file: only what kind it is and how long.
+// log line or the report of a crash, prints only what kind it is and how long ([printed]).
 
 /**
  * A message. [startsGroup]: its author and [time] are drawn; the ones that follow within a few minutes share them, and a screen reader
@@ -24,7 +24,9 @@ data class MessageRow(
     val marks: Set<MessageMark> = emptySet(),
     val actions: List<MessageActionKind> = emptyList(),
     val opened: Opened = Opened(),
-)
+) {
+    override fun toString() = printed(author, own, time, startsGroup, body, replyTo, files, preview, reactions, thread, marks, actions, opened, id = id)
+}
 
 /** [hidden]: the hidden texts, by their place among the spans. [reactions]: all of them, where not all have room. */
 data class Opened(val hidden: Set<Int> = emptySet(), val blocked: Boolean = false, val reactions: Boolean = false)
@@ -72,10 +74,12 @@ sealed interface Span {
 
 /**
  * A line of a message for another place, such as a quote or a row of a list. What is hidden there, or was written by a blocked person, is
- * not in it: so it can be neither drawn nor said there. It is made with [excerpt] and nothing else.
+ * not in it: so it can be neither drawn nor said there. The way to one with a text is [excerpt], from the body of a message: whoever fills
+ * the screens cannot make it of a raw text, where nothing says what is hidden.
  */
 sealed interface Excerpt {
-    data class Text(val text: String) : Excerpt { override fun toString() = printed(text) }
+    @ConsistentCopyVisibility
+    data class Text internal constructor(val text: String) : Excerpt { override fun toString() = printed(text) }
     /** Something in it is hidden, so nothing of it stands here. */
     data object Hidden : Excerpt
     data object Blocked : Excerpt
@@ -111,7 +115,7 @@ sealed interface MessageMark {
     data object Waiting : MessageMark
     data object NotSent : MessageMark
     /** From before this person came: a member has handed it on. */
-    data class SharedBy(val name: String) : MessageMark
+    data class SharedBy(val name: String) : MessageMark { override fun toString() = printed(name) }
 }
 
 /** [React] stands first where reactions are allowed: then a chip can be tapped and the sheet begins with a row of emoji. */
@@ -120,12 +124,12 @@ enum class MessageActionKind { React, Reply, ReplyInThread, CopyText, MarkUnread
 /** [name] is what a screen reader says, in small letters. */
 sealed interface Emoji {
     val name: String
-    data class Sign(val text: String, override val name: String) : Emoji
+    data class Sign(val text: String, override val name: String) : Emoji { override fun toString() = printed(text, name) }
     /** One of the server's own. */
-    data class Own(val picture: PictureRef, override val name: String) : Emoji
+    data class Own(val picture: PictureRef, override val name: String) : Emoji { override fun toString() = printed(picture, name) }
 }
 data class Reaction(val emoji: Emoji, val count: Int, val yours: Boolean)
-data class ThreadChip(val replies: Int, val last: String)
+data class ThreadChip(val replies: Int, val last: String) { override fun toString() = printed(replies, last) }
 
 /** What hangs on a message, or in the tray above the field. A size is finished short text. */
 sealed interface FileCard {
@@ -140,7 +144,7 @@ sealed interface PictureState {
     data object Ready : PictureState
     data object Loading : PictureState
     /** Large, and on mobile data: it comes when it is asked for. */
-    data class Waits(val size: String) : PictureState
+    data class Waits(val size: String) : PictureState { override fun toString() = printed(size) }
     /** The phone had no room to keep it. */
     data object NotSaved : PictureState
 }
@@ -155,7 +159,7 @@ sealed interface UploadStep {
     data object Waiting : UploadStep
     data class Failed(val code: String) : UploadStep
     data object TooLarge : UploadStep
-    data class Ready(val size: String) : UploadStep
+    data class Ready(val size: String) : UploadStep { override fun toString() = printed(size) }
 }
 
 /** What a page tells about itself. Where it is comes from the [link], not from the page. */
@@ -192,16 +196,16 @@ sealed interface MessageAction {
 
 /** Where the field writes to. */
 sealed interface FieldPlace {
-    data class Channel(val name: String) : FieldPlace
-    data class Person(val name: String) : FieldPlace
-    data class Room(val name: String) : FieldPlace
+    data class Channel(val name: String) : FieldPlace { override fun toString() = printed(name) }
+    data class Person(val name: String) : FieldPlace { override fun toString() = printed(name) }
+    data class Room(val name: String) : FieldPlace { override fun toString() = printed(name) }
     data object Thread : FieldPlace
 }
 
 sealed interface FieldState {
     /**
      * [left]: how many characters may still come, near the limit only; less than 0 are too many. [slowFor]: how long until the next message
-     * may go; until then the reason stands in the place of the field, and [text] is kept. [fetchesPreview]: the page of a link is on its way.
+     * may go; until then a person can write on, and only the sending waits. A change of an old message is no new one and waits for nothing. [fetchesPreview]: the page of a link is on its way.
      */
     data class Open(
         val text: String,
@@ -214,17 +218,19 @@ sealed interface FieldState {
         val slowFor: String? = null,
         val fetchesPreview: Boolean = false,
     ) : FieldState {
+        /** Slow mode holds back what would be sent now. */
+        val waits: Boolean get() = slowFor != null && !editing
         /** Whether there is something to send, and nothing in its way. */
-        val canSend: Boolean get() = (text.isNotBlank() || files.isNotEmpty()) && (left ?: 0) >= 0 && files.all { it !is FileCard.Upload || it.step is UploadStep.Ready }
+        val canSend: Boolean get() = !waits && (text.isNotBlank() || files.isNotEmpty()) && (left ?: 0) >= 0 && files.all { it !is FileCard.Upload || it.step is UploadStep.Ready }
         override fun toString() = printed(text)
     }
     data class Closed(val reason: FieldClosed) : FieldState
 }
 sealed interface FieldClosed {
     /** Only some may post there. */
-    data class ReadOnly(val channel: String) : FieldClosed
-    data class MayNotWrite(val channel: String) : FieldClosed
-    data class TimedOut(val until: String) : FieldClosed
+    data class ReadOnly(val channel: String) : FieldClosed { override fun toString() = printed(channel) }
+    data class MayNotWrite(val channel: String) : FieldClosed { override fun toString() = printed(channel) }
+    data class TimedOut(val until: String) : FieldClosed { override fun toString() = printed(until) }
     data class Paused(val stop: TrustStop) : FieldClosed
     data object WaitsForUpdate : FieldClosed
 }
@@ -233,7 +239,7 @@ sealed interface FieldClosed {
 sealed interface Suggestion {
     data class Someone(val person: Person) : Suggestion
     data object Everyone : Suggestion
-    data class Channel(val name: String) : Suggestion
+    data class Channel(val name: String) : Suggestion { override fun toString() = printed(name) }
     data class OfEmoji(val emoji: Emoji) : Suggestion
 }
 
@@ -251,15 +257,12 @@ sealed interface FieldAction {
 }
 
 /** The picker shows [groups] of the [tab]; with a [query], what fits it. Without a [server] there is no tab for its own. */
-data class EmojiPickerState(val query: String, val tab: EmojiTab, val server: String?, val groups: List<EmojiGroup>)
+data class EmojiPickerState(val query: String, val tab: EmojiTab, val server: String?, val groups: List<EmojiGroup>) { override fun toString() = printed(query, tab, server, groups) }
 enum class EmojiTab { Recent, Server, All }
 /** [title] is null where the tab says it already. */
 data class EmojiGroup(val title: EmojiTab?, val emoji: List<Emoji>)
 sealed interface EmojiPickerAction {
-    data class Search(val query: String) : EmojiPickerAction
+    data class Search(val query: String) : EmojiPickerAction { override fun toString() = printed(query) }
     data class ShowTab(val tab: EmojiTab) : EmojiPickerAction
     data class Pick(val emoji: Emoji) : EmojiPickerAction
 }
-
-/** What is printed of something that holds a text of a person: its kind, and how long each [part] is. */
-internal fun Any.printed(vararg part: Any?): String = part.joinToString(prefix = "${javaClass.simpleName}(", postfix = ")") { if (it is String) "${it.length}" else "$it" }

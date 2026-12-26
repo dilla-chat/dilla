@@ -14,10 +14,14 @@ import androidx.lifecycle.ViewModel
 import chat.dilla.design.PictureSource
 import chat.dilla.design.avatarGround
 import chat.dilla.design.initialsOf
+import chat.dilla.model.Excerpt
+import chat.dilla.model.MessageBody
 import chat.dilla.model.Person
 import chat.dilla.model.PictureRef
 import chat.dilla.model.Presence
 import chat.dilla.model.ScreenModel
+import chat.dilla.model.Span
+import chat.dilla.model.excerpt
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -82,6 +86,9 @@ fun <S, A> fixture(id: String, start: S, sideways: Boolean = false, next: (S, A)
 /** Someone of the cast as the screens show them. */
 fun CastPerson.person(presence: Presence = Presence.Online, picture: PictureRef? = null) =
     Person(id, name, handle, initialsOf(name), picture, isBot, presence)
+
+/** What somebody wrote, as another place shows it: by the way that every message takes. */
+fun excerptOf(text: String): Excerpt = checkNotNull(MessageBody.Text(listOf(Span.Plain(text))).excerpt())
 
 /** A ground of the avatars for each picture: the gallery has no photo. */
 object PlaceholderPictures : PictureSource {

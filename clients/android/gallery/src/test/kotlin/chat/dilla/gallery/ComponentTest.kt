@@ -86,7 +86,6 @@ import chat.dilla.model.Emoji
 import chat.dilla.model.EmojiGroup
 import chat.dilla.model.EmojiPickerState
 import chat.dilla.model.EmojiTab
-import chat.dilla.model.Excerpt
 import chat.dilla.model.FieldAction
 import chat.dilla.model.FieldPlace
 import chat.dilla.model.FieldState
@@ -330,7 +329,7 @@ class ComponentTest : OnStage() {
         assertTrue(messages()[8].speech().joinToString(), Cast.Messages.bossDrops in messages()[8].speech().joinToString())
 
         val sent = mutableListOf<MessageAction>()
-        val whole = packing.copy(actions = listOf(MessageActionKind.React), reactions = listOf(Reaction(recent.first(), 1, yours = false)), thread = ThreadChip(2, "20:14"), replyTo = ReplyLine.To("Sam", Excerpt.Text("agreed")))
+        val whole = packing.copy(actions = listOf(MessageActionKind.React), reactions = listOf(Reaction(recent.first(), 1, yours = false)), thread = ThreadChip(2, "20:14"), replyTo = ReplyLine.To("Sam", excerptOf("agreed")))
         show { MessageView(whole, { sent += it }, Modifier.testTag("whole")) }
         val parts = listOf("Go to the original message", "Thumbs up, 1 reaction", "More emoji", "Who reacted", "2 replies · last 20:14")
         val actions = compose.onNode(hasText("Mira, 20:11", substring = true)).fetchSemanticsNode().config[SemanticsActions.CustomActions].drop(2)

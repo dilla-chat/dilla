@@ -24,10 +24,10 @@ data class HomeState(
 )
 
 /** [mentionsElsewhere]: in the other servers of this phone. */
-data class ServerHead(val name: String, val online: Int, val inVoice: Int, val mentionsElsewhere: Int)
+data class ServerHead(val name: String, val online: Int, val inVoice: Int, val mentionsElsewhere: Int) { override fun toString() = printed(name, online, inVoice, mentionsElsewhere) }
 
 /** A server in the list that the header opens. [initials] stand in its tile. [count]: who is there, once it is known. */
-data class ServerRow(val id: String, val name: String, val initials: String, val count: ServerCount?, val mark: Mark, val isOpen: Boolean)
+data class ServerRow(val id: String, val name: String, val initials: String, val count: ServerCount?, val mark: Mark, val isOpen: Boolean) { override fun toString() = printed(name, count, mark, isOpen, id = id) }
 data class ServerCount(val online: Int, val inVoice: Int)
 
 /** A conversation with one person or a group. [callTime]: this phone is in a call there, for so long. */
@@ -40,7 +40,9 @@ data class DmRow(
     val mark: Mark,
     val muted: Boolean,
     val callTime: String?,
-)
+) {
+    override fun toString() = printed(people, title, preview, time, mark, muted, callTime, id = id)
+}
 /** The last message, by who wrote it. */
 sealed interface DmPreview {
     data class FromThem(val excerpt: Excerpt) : DmPreview
@@ -69,13 +71,15 @@ sealed interface HomeRow {
         val isSlow: Boolean = false,
         val muted: Boolean = false,
         val checking: Boolean = false,
-    ) : HomeRow
+    ) : HomeRow {
+        override fun toString() = printed(name, last, mark, isPrivate, isSlow, muted, checking, id = id)
+    }
 
     /** [count]: how many are there. It can be known before the [people] are, who then are none. */
-    data class Voice(override val id: String, val name: String, val people: List<VoicePerson>, val isAfk: Boolean = false, val count: Int = people.size) : HomeRow
+    data class Voice(override val id: String, val name: String, val people: List<VoicePerson>, val isAfk: Boolean = false, val count: Int = people.size) : HomeRow { override fun toString() = printed(name, people, isAfk, count, id = id) }
 
     /** Of [total] channels a folded category still shows [shown]: those with something unread. They come after it as rows of their own. */
-    data class Category(override val id: String, val name: String, val folded: Boolean, val shown: Int, val total: Int) : HomeRow
+    data class Category(override val id: String, val name: String, val folded: Boolean, val shown: Int, val total: Int) : HomeRow { override fun toString() = printed(name, folded, shown, total, id = id) }
 }
 
 /** [author] is null where the text says itself who did what. Of a blocked person the row draws no name either. The screen puts the two together, so that neither turns the other's letters round. */

@@ -132,7 +132,6 @@ import chat.dilla.model.EmojiGroup
 import chat.dilla.model.EmojiPickerAction
 import chat.dilla.model.EmojiPickerState
 import chat.dilla.model.EmojiTab
-import chat.dilla.model.Excerpt
 import chat.dilla.model.FieldAction
 import chat.dilla.model.FieldClosed
 import chat.dilla.model.FieldPlace
@@ -217,8 +216,8 @@ private val own = listOf(Cast.Emoji.gg, Cast.Emoji.rip, Cast.Emoji.loot, Cast.Em
 private fun channel(id: String, name: String, mark: Mark = Mark.None, last: LastMessage? = null, isPrivate: Boolean = false, muted: Boolean = false, checking: Boolean = false) =
     HomeRow.Channel(id, name, last, mark, isPrivate, muted = muted, checking = checking)
 private val general = channel("general", Cast.Channels.general)
-private val unread = channel("unread", Cast.Channels.general, Mark.New(3), LastMessage(Cast.mira.name, Excerpt.Text(Cast.Messages.shortList)))
-private val loot = channel("loot", Cast.Channels.loot, Mark.Mention(1), LastMessage(Cast.lin.name, Excerpt.Text("@${Cast.ada.name} ${Cast.Messages.whichChest}")))
+private val unread = channel("unread", Cast.Channels.general, Mark.New(3), LastMessage(Cast.mira.name, excerptOf(Cast.Messages.shortList)))
+private val loot = channel("loot", Cast.Channels.loot, Mark.Mention(1), LastMessage(Cast.lin.name, excerptOf("@${Cast.ada.name} ${Cast.Messages.whichChest}")))
 private val lounge = HomeRow.Voice("lounge", Cast.Rooms.lounge, listOf(VoicePerson(mira, speaking = true), VoicePerson(sam, live = true), VoicePerson(bjorn, microphoneOff = true)))
 
 private fun link(address: String) = checkNotNull(Link.of(address))
@@ -244,7 +243,7 @@ private val messages = listOf(
     message("hello", bjorn, "19:53", text(Cast.Messages.hello), startsGroup = false),
     message("mention", mira, "19:53", text(Span.Mention(Cast.ada.id, Cast.ada.name, you = true), Span.Plain(" the map from saturday is in "), Span.ChannelLink("loot", Cast.Channels.loot)), marks = setOf(MessageMark.Pinned)),
     message("shields", ada, "19:54", text(Cast.Messages.shields), marks = setOf(MessageMark.Edited)),
-    message("reply", sam, "19:58", text(Cast.Messages.thursdayItIs), replyTo = ReplyLine.To(Cast.mira.name, Excerpt.Text(Cast.Messages.thursdayWorks))),
+    message("reply", sam, "19:58", text(Cast.Messages.thursdayItIs), replyTo = ReplyLine.To(Cast.mira.name, excerptOf(Cast.Messages.thursdayWorks))),
     message("lost", rota, "20:00", text(Cast.Messages.rotaIsUp), replyTo = ReplyLine.Deleted),
     message("spoiler", lin, "20:02", text(Span.Spoiler(Cast.Messages.bossDrops), Span.Plain(" "), Span.Emoji(PictureRef(Cast.Emoji.loot), Cast.Emoji.loot), Span.Plain(" "), Span.Emoji(PictureRef(Cast.Emoji.gg), Cast.Emoji.gg))),
     message("shared", Cast.kari.person(), "Mon 18:02", text(Cast.Messages.foundIt), marks = setOf(MessageMark.SharedBy(Cast.mira.name))),
@@ -359,11 +358,11 @@ internal val components = Built(
             Board {
                 fun row(id: String, person: Person, preview: DmPreview, time: String, mark: Mark = Mark.None, muted: Boolean = false, callTime: String? = null) = DmRow(id, listOf(person), person.name, preview, time, mark, muted, callTime)
                 for (row in listOf(
-                    row("mira", mira, DmPreview.FromThem(Excerpt.Text(Cast.Messages.sendTheMap)), "20:14", Mark.New(2)),
-                    row("bjorn", bjorn, DmPreview.FromYou(Excerpt.Text(Cast.Messages.atTheBridge)), "18:02"),
-                    row("kari", Cast.kari.person(Presence.Offline), DmPreview.FromThem(Excerpt.Text(Cast.Messages.patchNotes)), Cast.times[2], muted = true),
-                    DmRow("group", listOf(sam, lin, bjorn), "${Cast.sam.name}, ${Cast.lin.name}, ${Cast.bjorn.name}", DmPreview.FromMember(Cast.lin.name, Excerpt.Text(Cast.Messages.whoBringsSnacks)), Cast.times[0], Mark.Mention(1), muted = false, callTime = null),
-                    row("call", mira, DmPreview.FromThem(Excerpt.Text(Cast.Messages.sendTheMap)), "now", callTime = "02:14"),
+                    row("mira", mira, DmPreview.FromThem(excerptOf(Cast.Messages.sendTheMap)), "20:14", Mark.New(2)),
+                    row("bjorn", bjorn, DmPreview.FromYou(excerptOf(Cast.Messages.atTheBridge)), "18:02"),
+                    row("kari", Cast.kari.person(Presence.Offline), DmPreview.FromThem(excerptOf(Cast.Messages.patchNotes)), Cast.times[2], muted = true),
+                    DmRow("group", listOf(sam, lin, bjorn), "${Cast.sam.name}, ${Cast.lin.name}, ${Cast.bjorn.name}", DmPreview.FromMember(Cast.lin.name, excerptOf(Cast.Messages.whoBringsSnacks)), Cast.times[0], Mark.Mention(1), muted = false, callTime = null),
+                    row("call", mira, DmPreview.FromThem(excerptOf(Cast.Messages.sendTheMap)), "now", callTime = "02:14"),
                     row("long", long, DmPreview.NoMessages, ""),
                 )) DmRowView(row, none, none, none)
             }
@@ -472,7 +471,7 @@ internal val components = Built(
             Board(8.dp) {
                 TypedField("empty", open())
                 TypedField("typed", open(Cast.Drafts.halfTyped))
-                TypedField("reply", open(Cast.Drafts.short).copy(reply = ReplyLine.To(Cast.mira.name, Excerpt.Text(Cast.Messages.sendTheMap))))
+                TypedField("reply", open(Cast.Drafts.short).copy(reply = ReplyLine.To(Cast.mira.name, excerptOf(Cast.Messages.sendTheMap))))
                 MessageField(open().copy(slowFor = "0:42"), {})
                 MessageField(FieldState.Closed(FieldClosed.Paused(TrustStop.PersonChanged(Cast.mira.name))), {})
                 TypedField("editing", open(Cast.Messages.shields).copy(editing = true))

@@ -11,12 +11,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import chat.dilla.components.ChannelRow
@@ -41,6 +47,7 @@ import chat.dilla.model.Mark
 import chat.dilla.model.MessageAction
 import chat.dilla.model.MessageActionKind
 import chat.dilla.model.MessageBody
+import chat.dilla.model.MessageRow
 import chat.dilla.model.Opened
 import chat.dilla.model.OpenedParts
 import chat.dilla.model.PictureRef
@@ -51,6 +58,8 @@ import chat.dilla.model.Span
 import chat.dilla.model.ThreadChip
 import chat.dilla.model.UploadStep
 import chat.dilla.model.excerpt
+import java.io.File
+import java.util.jar.JarFile
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -172,7 +181,7 @@ class MessageTest : OnStage() {
     @Test fun aQuoteTellsNothingOfWhatIsHidden() {
         val spoiler = MessageBody.Text(listOf(Span.Plain("it drops "), Span.Spoiler("a hat")))
         val blocked = MessageBody.Blocked(shown = null)
-        assertEquals(listOf(Excerpt.Hidden, Excerpt.Text("it drops a hat"), Excerpt.Blocked, Excerpt.Text("gold"), null), listOf(spoiler.excerpt(), spoiler.excerpt(Opened(hidden = setOf(1))), blocked.excerpt(), MessageBody.Blocked(MessageBody.Text(listOf(Span.Plain("gold")))).excerpt(), MessageBody.Deleted.excerpt()))
+        assertEquals(listOf(Excerpt.Hidden, excerptOf("it drops a hat"), Excerpt.Blocked, excerptOf("gold"), null), listOf(spoiler.excerpt(), spoiler.excerpt(Opened(hidden = setOf(1))), blocked.excerpt(), MessageBody.Blocked(MessageBody.Text(listOf(Span.Plain("gold")))).excerpt(), MessageBody.Deleted.excerpt()))
         show {
             Column {
                 for (body in listOf(spoiler, blocked)) {
@@ -209,23 +218,68 @@ class MessageTest : OnStage() {
         assertEquals(tooLong, fieldAfter(tooLong, FieldAction.Send))
     }
 
+    /** Slow mode holds back the sending, not the writing: who has just sent something writes the next one, with the keyboard up. */
+    @Test fun slowModeOnlyHoldsBackTheSending() {
+        var state by mutableStateOf(FieldState.Open("agreed", FieldPlace.Thread))
+        val sent = mutableListOf<String>()
+        show { MessageField(state, { action -> if (action == FieldAction.Send && state.canSend) { sent += state.text; state = fieldAfter(state, action).copy(slowFor = "0:42") } else state = fieldAfter(state, action) }) }
+        fun field() = compose.onNode(hasSetTextAction())
+        fun send() = compose.onNode(hasContentDescription("Send"))
+        fun waits() = said().filter { "Slow mode is on" in it }
+        field().performClick()
+        send().performTouchInput { click() }
+        assertEquals(listOf("agreed"), sent)
+        assertEquals(listOf("Slow mode is on. You can send again in 0:42."), waits())
+        assertTrue("the person is still in the field", field().fetchSemanticsNode().config[SemanticsProperties.Focused])
+        field().performTextInput("and one more")
+        assertEquals("and one more", state.text)
+        send().assertIsNotEnabled()
+        assertEquals("what is over is not sent either", state, fieldAfter(state, FieldAction.Send))
+        // It runs down without a word of its own, or a reader would say it every second.
+        state = state.copy(slowFor = "0:41")
+        compose.waitForIdle()
+        assertEquals(listOf("Slow mode is on. You can send again in 0:41."), waits())
+        assertTrue(nodes().none { SemanticsProperties.LiveRegion in it.config })
+        // To change a message is not to send one.
+        state = state.copy(editing = true)
+        compose.waitForIdle()
+        assertEquals(emptyList<String>(), waits())
+        send().assertIsEnabled()
+        state = state.copy(editing = false, slowFor = null)
+        send().performTouchInput { click() }
+        assertEquals(listOf("agreed", "and one more"), sent)
+    }
+
     @Test fun aNameStandsOutWhereItIsAndNowhereElse() {
-        show { MessageField(FieldState.Open("", FieldPlace.Thread).copy(reply = ReplyLine.To("to", Excerpt.Text("agreed"))), {}) }
+        show { MessageField(FieldState.Open("", FieldPlace.Thread).copy(reply = ReplyLine.To("to", excerptOf("agreed"))), {}) }
         val strip = layouts().map { it.layoutInput.text }.single { it.text.startsWith("Replying") }
         assertEquals(listOf("to"), strip.spanStyles.filter { it.item.fontWeight != null }.map { strip.text.substring(it.start, it.end) }.map { it.trim('\u2068', '\u2069') })
         assertTrue("$strip", strip.spanStyles.single().start > "Replying to".length)
         assertTrue(compose.onAllNodes(hasText("Replying to to")).fetchSemanticsNodes().isNotEmpty())
     }
 
-    /** Everything that holds a text of a person, filled with one that no log line and no report of a crash may show. */
+    /**
+     * Every state and action that there is, with a secret in place of each text: no line of a log and no report of a crash may show one, be it a
+     * message, a password or only a name. A new type is among them by itself.
+     */
     @Test fun whatIsPrintedHoldsNoTextOfAnybody() {
         val secret = "the troll is in the lunchbox"
-        val roots = listOf(Span::class, Excerpt::class, ReplyLine::class, DmPreview::class, LastMessage::class, FileCard::class, LinkPreview::class, MessageBody::class, FieldState.Open::class, FieldAction.Edit::class, MessageAction.OpenLink::class).map { it.java }
-        val made = roots.flatMap { filled(it, secret) }
-        assertTrue("${made.size} kinds", made.size >= 24)
+        val made = printedTypes().flatMap { filled(it, secret) }
+        assertTrue("${made.size} kinds", made.size >= 150)
         assertEquals(emptyList<String>(), made.map { "$it" }.filter { "troll" in it || "lunchbox" in it })
-        val message = everything.copy(body = MessageBody.Text(filled(Span::class.java, secret).map { it as Span }), replyTo = ReplyLine.To("Sam", Excerpt.Text(secret)), files = filled(FileCard::class.java, secret).map { it as FileCard }, preview = LinkPreview(link(1), secret, secret, null))
-        assertTrue("$message", "troll" !in "$message" && "Spoiler(${secret.length})" in "$message")
+        val message = everything.copy(body = MessageBody.Text(filled(Span::class.java, secret).map { it as Span }), files = filled(FileCard::class.java, secret).map { it as FileCard })
+        assertTrue("$message", "troll" !in "$message" && "Spoiler(${secret.length})" in "$message" && "Person(id=${message.author.id}, " in "$message")
+    }
+    /** The types of the models, from where they were compiled to. */
+    private fun printedTypes(): List<Class<*>> {
+        val one = MessageRow::class.java.name.replace('.', '/') + ".class"
+        val at = checkNotNull(checkNotNull(javaClass.classLoader).getResource(one)).toString().removeSuffix(one)
+        val files = if (at.startsWith("jar:")) JarFile(at.removePrefix("jar:file:").removeSuffix("!/")).use { jar -> jar.entries().toList().map { it.name } }
+        else File(at.removePrefix("file:")).run { walk().filter { it.isFile }.map { it.relativeTo(this).path }.toList() }
+        val models = Regex("chat/dilla/(model|[a-z]+)/([A-Za-z]+)(\\$[A-Za-z]+)*\\.class")
+        // Beside each model lie its screens, whose classes are made by the compiler and hold a state, not a text of their own.
+        val names = files.filter { models.matches(it) && !it.startsWith("chat/dilla/components/") && !it.startsWith("chat/dilla/design/") }.map { it.removeSuffix(".class").replace('/', '.') }
+        return names.map { Class.forName(it, false, javaClass.classLoader) }.filter { type -> !type.isInterface && !type.isEnum && !type.isAnonymousClass && type.simpleName !in setOf("Companion", "WhenMappings", "Secret", "Link") && type.declaredMethods.any { it.name == "toString" && it.parameterCount == 0 } }
     }
     /** One of each kind of [type], with [text] wherever a text goes. An interface has its kinds inside it. */
     private fun filled(type: Class<*>, text: String): List<Any> = when {
@@ -234,8 +288,11 @@ class MessageTest : OnStage() {
         type == Float::class.javaPrimitiveType -> listOf(1f)
         type == Boolean::class.javaPrimitiveType -> listOf(false)
         type == List::class.java -> listOf(emptyList<Any>())
+        type == Set::class.java -> listOf(emptySet<Any>())
+        type == Map::class.java -> listOf(emptyMap<Any, Any>())
+        type == Any::class.java -> listOf(1)
         type.isEnum -> listOf(checkNotNull(type.enumConstants).first())
-        // Its name is no text of a message, and says whom a line of a log is about.
+        // Its id is opaque.
         type == PictureRef::class.java -> listOf(PictureRef("picture"))
         type.isInterface -> type.declaredClasses.filter { type.isAssignableFrom(it) }.flatMap { filled(it, text) }
         else -> type.declaredFields.firstOrNull { it.name == "INSTANCE" }?.let { listOf(it.get(null)) } ?: run {
@@ -243,7 +300,7 @@ class MessageTest : OnStage() {
             val build = type.declaredConstructors.filterNot { it.parameterTypes.any { each -> each == Int::class.javaPrimitiveType && it.isSynthetic } }.maxBy { it.parameterCount }
             build.isAccessible = true
             val names = type.declaredFields.filterNot { java.lang.reflect.Modifier.isStatic(it.modifiers) }.map { it.name }
-            val given = build.parameterTypes.mapIndexed { at, each -> if (each.simpleName == "DefaultConstructorMarker") null else if (names.getOrNull(at) in setOf("to", "link")) "good.example/$text".replace(' ', '-') else if (names.getOrNull(at) == "id") "id" else filled(each, text).first() }
+            val given = build.parameterTypes.mapIndexed { at, each -> if (each.simpleName == "DefaultConstructorMarker") null else if (names.getOrNull(at) in setOf("to", "link")) "good.example/$text".replace(' ', '-') else if (names.getOrNull(at) in setOf("id", "instanceId", "file") || type == UploadStep.Failed::class.java) "id" else filled(each, text).first() }
             listOf(build.newInstance(*given.toTypedArray()))
         }
     }

@@ -13,3 +13,10 @@ import androidx.compose.ui.semantics.text
 value class Secret(val text: String) {
     override fun toString() = "•••"
 }
+
+/**
+ * What is printed of a state, an action or a part of one: its kind and what [part] it has, and of every text only how long it is. That goes for what people
+ * write and for the names of people, channels, servers, files and devices, for handles and addresses. An [id] is opaque and says which one a line is about.
+ */
+internal fun Any.printed(vararg part: Any?, id: String? = null): String =
+    (listOfNotNull(id?.let { "id=$it" }) + part.map { if (it is String) "${it.length}" else "$it" }).joinToString(prefix = "${javaClass.simpleName}(", postfix = ")")

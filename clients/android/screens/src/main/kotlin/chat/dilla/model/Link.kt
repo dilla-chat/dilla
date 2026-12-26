@@ -1,23 +1,24 @@
 package chat.dilla.model
 
 /**
- * An address of http or https that may be drawn as a link and opened. There is no other way to one than [of], and what opens, [address],
- * is what is [shown]: only the https in front may have been left out by whoever wrote it.
+ * An address that may be drawn as a link and opened: a page of http or https, or one address to write a letter to. There is no other way to one
+ * than [of], and what opens, [address], is what is [shown]: only the https in front may have been left out by whoever wrote it.
  *
- * The desktop's `safe_link`: a real host, no name or password in front of it, no letters in it that pass for others, and no sign that
- * nobody sees or that turns the letters round. The links of a message come parsed from the shared core; this is no parser, only what
- * keeps a phone from ever drawing or opening one that breaks the rule.
+ * The desktop's `safe_link`: a real host, no name or password in front of it, no letters in it that pass for others, no sign that nobody
+ * sees or that turns the letters round, and nothing after the address of a letter, as that could put a file into it. The links of a message
+ * come parsed from the shared core; this is no parser, only what keeps a phone from ever drawing or opening one that breaks the rule.
  */
 @JvmInline
 value class Link private constructor(val shown: String) {
-    val address: String get() = if (SCHEME.containsMatchIn(shown)) shown else "https://$shown"
+    val address: String
+        get() = LETTER.matchEntire(shown)?.let { "mailto:${it.groupValues[1]}" } ?: if (SCHEME.containsMatchIn(shown)) shown else "https://$shown"
     /** Where it leads, for a line that has no room for all of it. */
-    val host: String get() = checkNotNull(WEB.matchEntire(shown)).groupValues[1]
+    val host: String get() = LETTER.matchEntire(shown)?.groupValues?.get(2) ?: checkNotNull(WEB.matchEntire(shown)).groupValues[1]
     override fun toString() = "Link(${shown.length})"
 
     companion object {
         /** Null for what may only stand there as a text. */
-        fun of(written: String): Link? = if (written.hasUnseen() || !WEB.matches(written)) null else Link(written)
+        fun of(written: String): Link? = if (written.hasUnseen() || !(WEB.matches(written) || LETTER.matches(written))) null else Link(written)
     }
 }
 
@@ -33,6 +34,14 @@ private fun String.hasUnseen(): Boolean {
 /** Line and paragraph separators and the fillers that are drawn as nothing. */
 private val UNSEEN = setOf(0x2028, 0x2029, 0x34F, 0x115F, 0x1160, 0x180E, 0x2800, 0x3164, 0xFFA0) + (0x206A..0x206F)
 private val TAGS = 0xE0000..0xE007F
-private val SCHEME = Regex("^https?://", RegexOption.IGNORE_CASE)
-/** With its scheme, or a host with a dot in it. The first group is the host. */
-private val WEB = Regex("""(?:(?=https?://)https?://|(?!https?://)(?=[a-z0-9-]+\.))([a-z0-9][a-z0-9.-]*|\[[0-9a-f:.]+])(?::[0-9]+)?(?:[/?#].*)?""", RegexOption.IGNORE_CASE)
+
+// Both cases are written out. An engine that ignores the case may take a long s and the sign of Kelvin for s and k as well.
+private const val HTTP = "[Hh][Tt][Tt][Pp][Ss]?://"
+private val SCHEME = Regex("^$HTTP")
+/**
+ * With its scheme, or a host with a dot and a letter in it: numbers alone would be drawn turned round before Hebrew or Arabic letters.
+ * The first group is the host.
+ */
+private val WEB = Regex("""(?:$HTTP|(?!$HTTP)(?=[0-9.-]*[A-Za-z])(?=[A-Za-z0-9-]+\.))([A-Za-z0-9][A-Za-z0-9.-]*|\[[0-9A-Fa-f:.]+])(?::[0-9]+)?(?:[/?#].*)?""")
+/** One address, whole and in its second group the domain. */
+private val LETTER = Regex("""[Mm][Aa][Ii][Ll][Tt][Oo]:([A-Za-z0-9._%+-]+@([A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?))""")
