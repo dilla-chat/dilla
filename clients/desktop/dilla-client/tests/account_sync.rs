@@ -124,7 +124,8 @@ async fn posts(
 
 /// A halted device's core and its #general group, with `n` posts by Björn held: no engine of the client's own writes
 /// to it any more. With `other`, a second device of Ada's account is enrolled first (so the halted device's own device
-/// list names it) and answered halted too.
+/// list names it) and answered halted too: the client, not its core alone, because the client holds the folder the core
+/// writes in.
 async fn halted_core(
     tag: &str,
     n: usize,
@@ -136,13 +137,13 @@ async fn halted_core(
     CoreHandle,
     [u8; 16],
     Vec<u64>,
-    Option<CoreHandle>,
+    Option<Client>,
 ) {
     let (host, mut ada, bjorn, c) = people(tag).await;
     let other = if other {
         let o = second_device(&host, &mut ada, tag).await;
         o.halt();
-        Some(o.core_handle())
+        Some(o)
     } else {
         None
     };
@@ -456,7 +457,8 @@ async fn uploads_happen_only_on_the_tick_and_are_bucketed() {
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 async fn a_lost_race_is_merged_and_retried_three_times_a_tick() {
     let (_host, _ada, bjorn, core, group, seqs, other) = halted_core("sync-race", 2, true).await;
-    let other_core = other.unwrap();
+    let other = other.unwrap();
+    let other_core = other.core_handle();
     let fake = Arc::new(Fake::default());
     let bjorn_id = bjorn.user_id;
     on_paused_clock(move || async move {
@@ -596,7 +598,8 @@ async fn a_rate_limited_section_waits_out_its_retry_after() {
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 async fn a_newer_copy_that_does_not_open_is_never_written_over() {
     let (_host, _ada, _bjorn, core, group, seqs, other) = halted_core("sync-skew", 2, true).await;
-    let other_core = other.unwrap();
+    let other = other.unwrap();
+    let other_core = other.core_handle();
     let fake = Arc::new(Fake::default());
     on_paused_clock(move || async move {
         let (engine, start) = flushed(&core, &fake).await;
@@ -653,7 +656,8 @@ async fn a_newer_copy_that_does_not_open_is_never_written_over() {
 async fn a_rolled_back_instance_is_written_over_above_the_floor() {
     let (_host, _ada, _bjorn, core, _group, _seqs, other) =
         halted_core("sync-rollback", 1, true).await;
-    let other_core = other.unwrap();
+    let other = other.unwrap();
+    let other_core = other.core_handle();
     let fake = Arc::new(Fake::default());
     on_paused_clock(move || async move {
         let (engine, start) = flushed(&core, &fake).await;
@@ -764,7 +768,8 @@ fn other_copy(other: &CoreHandle, version: u64) -> Vec<u8> {
 async fn a_change_survives_a_rollback_when_the_floors_differ() {
     let (_host, _ada, _bjorn, core, _group, _seqs, other) =
         halted_core("sync-floors", 1, true).await;
-    let b_core = other.unwrap();
+    let other = other.unwrap();
+    let b_core = other.core_handle();
     let fake = Arc::new(Fake::default());
     on_paused_clock(move || async move {
         let (a, _start) = flushed(&core, &fake).await;
@@ -825,7 +830,8 @@ async fn a_change_survives_a_rollback_when_the_floors_differ() {
 async fn a_misreported_write_and_a_deep_rollback_stay_failed() {
     let (_host, _ada, _bjorn, core, _group, _seqs, other) =
         halted_core("sync-hostile", 1, true).await;
-    let b_core = other.unwrap();
+    let other = other.unwrap();
+    let b_core = other.core_handle();
     let fake = Arc::new(Fake::default());
     on_paused_clock(move || async move {
         let (a, _start) = flushed(&core, &fake).await;

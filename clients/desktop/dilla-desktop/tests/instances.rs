@@ -25,11 +25,10 @@ use gpui::{TestAppContext, VisualTestContext, WindowHandle};
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
 fn root() -> ScratchDir {
-    ScratchDir::at(Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "desktop-instances-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    )))
+    ScratchDir::under(
+        Path::new(env!("CARGO_TARGET_TMPDIR")),
+        &format!("desktop-instances-{}", NEXT.fetch_add(1, Ordering::Relaxed)),
+    )
 }
 
 type Opened = Rc<RefCell<Vec<(InstanceConfig, Option<String>)>>>;

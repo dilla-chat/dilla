@@ -28,11 +28,10 @@ use zeroize::Zeroizing;
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
 fn root() -> ScratchDir {
-    ScratchDir::at(Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "desktop-hidden-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    )))
+    ScratchDir::under(
+        Path::new(env!("CARGO_TARGET_TMPDIR")),
+        &format!("desktop-hidden-{}", NEXT.fetch_add(1, Ordering::Relaxed)),
+    )
 }
 
 /// A keychain whose collection is locked: a plain read would show the unlock dialog (counted in `asked`), a quiet one

@@ -16,12 +16,22 @@ pub struct ScratchDir(PathBuf);
 impl ScratchDir {
     /// `target/<name>-<pid>`, empty.
     pub fn in_target(name: &str) -> Self {
-        Self::at(super::host::repo_root().join(format!("target/{name}-{}", std::process::id())))
+        Self::under(&super::host::repo_root().join("target"), name)
     }
 
-    /// The folder `path`, empty: what an earlier run left there goes first.
-    pub fn at(path: PathBuf) -> Self {
-        let _ = std::fs::remove_dir_all(&path);
+    /// `<base>/<name>-<pid>`, empty.
+    pub fn under(base: &Path, name: &str) -> Self {
+        Self::at(base.join(format!("{name}-{}", std::process::id())))
+    }
+
+    /// The folder `path`, empty: what an earlier run left there goes first, whatever it is.
+    pub(super) fn at(path: PathBuf) -> Self {
+        match std::fs::remove_dir_all(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                panic!("{}: {e}", path.display())
+            }
+            _ => {}
+        }
         std::fs::create_dir_all(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         Self(path)
     }

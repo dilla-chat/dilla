@@ -15,11 +15,10 @@ use dilla_client::testing::scratch::ScratchDir;
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
 fn root() -> ScratchDir {
-    ScratchDir::at(Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "instances-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    )))
+    ScratchDir::under(
+        Path::new(env!("CARGO_TARGET_TMPDIR")),
+        &format!("instances-{}", NEXT.fetch_add(1, Ordering::Relaxed)),
+    )
 }
 
 fn url(s: &str) -> url::Url {
@@ -70,6 +69,21 @@ fn the_data_dir_override_picks_the_root_and_profiles_do_not_share_keys() {
         keychain_account(a.install_id(), id),
         keychain_account(b.install_id(), id)
     );
+}
+
+/// A first start: the data root is not there yet, and is made for its owner alone.
+#[test]
+fn a_first_start_makes_the_data_root_for_its_owner() {
+    let base = root();
+    let new = base.join("data").join("dilla");
+    Instances::load(&new).unwrap();
+    assert!(new.join("instances.json").exists());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&new).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
 }
 
 /// `instance identity includes scheme, port and the entire canonical URL` (policy.test.ts).

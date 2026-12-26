@@ -16,11 +16,10 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 
 /// A fresh root under the test target dir (not /tmp, which is small on the build hosts).
 fn root() -> ScratchDir {
-    ScratchDir::at(Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "store-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    )))
+    ScratchDir::under(
+        Path::new(env!("CARGO_TARGET_TMPDIR")),
+        &format!("store-{}", NEXT.fetch_add(1, Ordering::Relaxed)),
+    )
 }
 
 /// The keychain account that holds instance `n`'s key now in `instances`' root (its generation record read as an

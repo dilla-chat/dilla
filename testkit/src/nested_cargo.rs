@@ -102,7 +102,7 @@ fn build(args: &[OsString], target_name: &str) -> PathBuf {
         .unwrap_or_else(|| panic!("cargo reported no executable for {target_name}"))
 }
 
-/// A copy of the executable `built` that no cargo run replaces or removes: `.testkit-exe/<stem>-<len>-<mtime>[.ext]`
+/// A copy of the executable `built` that no cargo run replaces or removes: `.testkit-exe-2/<stem>-<len>-<mtime>[.ext]`
 /// beside it (inside the target directory, so `cargo clean` removes it). The name is keyed on the build it was copied
 /// from, so every test process of one build shares one copy, and a rebuild gets a new name rather than overwriting a
 /// copy a running test may still spawn. The copy is written under a unique temporary name and renamed into place, so
@@ -112,7 +112,8 @@ fn build(args: &[OsString], target_name: &str) -> PathBuf {
 /// A copy's age says nothing of whether a running test still spawns it (an old build's copy is reused as is), so a lock
 /// says it ([`hold`]): each process holds a shared lock on `<copy>.lock` from before it looks for the copy until it ends,
 /// and a process that has just made a new copy removes the older ones nobody holds ([`remove_free_copies`]). The lock
-/// files stay: they are empty, and a removed one would let two processes lock two different files of one name.
+/// files stay: they are empty, and a removed one would let two processes lock two different files of one name. The folder
+/// is the second of its kind: a checkout from before the locks uses the copies of `.testkit-exe` without holding them.
 fn private_copy(built: &Path) -> io::Result<PathBuf> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let mut source = File::open(built)?;
@@ -134,11 +135,11 @@ fn private_copy(built: &Path) -> io::Result<PathBuf> {
     let dir = built
         .parent()
         .unwrap_or_else(|| Path::new("."))
-        .join(".testkit-exe");
+        .join(".testkit-exe-2");
     fs::create_dir_all(&dir)?;
     let dest = dir.join(format!("{stem}-{}-{mtime}{ext}", meta.len()));
     // Before the look: a copy that is there once the lock is held stays there.
-    hold(&dest)?;
+    let held = hold(&dest)?;
     if fs::metadata(&dest).is_ok_and(|m| m.len() == meta.len()) {
         return Ok(dest);
     }
@@ -167,7 +168,9 @@ fn private_copy(built: &Path) -> io::Result<PathBuf> {
             return Err(err);
         }
     }
-    remove_free_copies(&dir, &stem, &ext);
+    if held {
+        remove_free_copies(&dir, &stem, &ext);
+    }
     Ok(dest)
 }
 
@@ -180,27 +183,32 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 
 /// Takes the shared lock of the copy `dest` for the rest of this process, once. The file is kept open on purpose: the
 /// system gives the lock back when the process ends, however it ends. It waits only while another process removes this
-/// very copy. A file system without locks is no error: nobody gets the exclusive lock there either, so no copy goes.
-fn hold(dest: &Path) -> io::Result<()> {
+/// very copy. Answers whether it has the lock: a file system may refuse a shared one and still give an exclusive one, so a
+/// process that holds nothing removes nothing ([`private_copy`]).
+fn hold(dest: &Path) -> io::Result<bool> {
     static HELD: Mutex<Option<HashMap<PathBuf, File>>> = Mutex::new(None);
     let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
     let held = held.get_or_insert_default();
     if held.contains_key(dest) {
-        return Ok(());
+        return Ok(true);
     }
     let lock = open_lock(&with_suffix(dest, LOCK))?;
-    if lock.lock_shared().is_ok() {
+    let locked = lock.lock_shared().is_ok();
+    if locked {
         held.insert(dest.to_owned(), lock);
     }
-    Ok(())
+    Ok(locked)
 }
 
 const LOCK: &str = ".lock";
 
+/// The lock file, open for reading and writing: NFS emulates these locks with byte ranges, where a shared lock needs a file
+/// open for reading and an exclusive one a file open for writing.
 fn open_lock(path: &Path) -> io::Result<File> {
     File::options()
         .create(true)
         .truncate(false)
+        .read(true)
         .write(true)
         .open(path)
 }
@@ -219,10 +227,7 @@ fn remove_free_copies(dir: &Path, stem: &str, ext: &str) {
         if !is_copy_of(copy, stem, ext) {
             continue;
         }
-        let Ok(lock) = File::options()
-            .write(true)
-            .open(dir.join(format!("{copy}{LOCK}")))
-        else {
+        let Ok(lock) = open_lock(&dir.join(format!("{copy}{LOCK}"))) else {
             continue;
         };
         if lock.try_lock().is_err() {
@@ -259,10 +264,12 @@ fn executable_of(stdout: &[u8], target_name: &str) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{LOCK, executable_of, is_copy_of, is_per_crate, private_copy, with_suffix};
+    use super::{
+        LOCK, executable_of, hold, is_copy_of, is_per_crate, open_lock, private_copy, with_suffix,
+    };
     use std::ffi::OsStr;
     use std::fs;
-    use std::io::{BufRead, BufReader};
+    use std::io::{BufRead, BufReader, Read, Write};
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Stdio};
 
@@ -431,6 +438,19 @@ mod tests {
         for stays in [&with_suffix(&free, LOCK), &anothers, &unlocked, &other] {
             assert!(stays.exists(), "{}", stays.display());
         }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Over NFS a shared lock needs the file open for reading and an exclusive one for writing.
+    #[test]
+    fn a_lock_file_is_open_for_reading_and_writing_and_the_lock_is_answered() {
+        let dir = scratch("lock");
+        let copy = dir.join("call-peer-1-1");
+        let mut lock = open_lock(&with_suffix(&copy, LOCK)).unwrap();
+        lock.write_all(b"").unwrap();
+        assert_eq!(lock.read(&mut [0]).unwrap(), 0);
+        assert!(hold(&copy).unwrap() && hold(&copy).unwrap());
+        assert!(lock.try_lock().is_err(), "held by this process");
         fs::remove_dir_all(&dir).unwrap();
     }
 
