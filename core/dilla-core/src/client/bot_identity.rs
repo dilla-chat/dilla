@@ -343,6 +343,7 @@ fn clear_stored_text(
 ) -> Result<(), ClientError> {
     storage.unit(|u| -> Result<(), ClientError> {
         Ok(u.with_conn(|c| {
+            super::search_refill::deletes_securely(c, false)?;
             for (table, rows, change) in STORED_TEXT {
                 let clear = if change.is_empty() {
                     format!("DELETE FROM {table} WHERE {rows}")
@@ -352,6 +353,7 @@ fn clear_stored_text(
                 c.execute(&clear, [])?;
             }
             super::search::drop_words(c)?;
+            super::search_refill::deletes_securely(c, true)?;
             super::messages::left_request_hashes(c, true)?;
             text(c, true)?;
             Ok(())

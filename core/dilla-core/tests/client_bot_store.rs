@@ -764,9 +764,24 @@ fn file_store(path: &std::path::Path, key: Option<&[u8; 32]>) -> ConnHandle {
 /// A Bot's store in a file, with `messages` that an older Bot wrote one by one: each with its search row and its place in
 /// the queue for the reader, which took most of them; some edited, some deleted.
 fn an_older_bots_file(path: &std::path::Path, key: Option<&[u8; 32]>, messages: usize) {
+    // 5 to 200 bytes, in no order.
+    let text = |n: usize| "zebra ".repeat(34).chars().take(5 + n * 71 % 196).collect();
+    an_older_bots_file_of(path, key, messages, 1, text);
+}
+
+/// The same with message `n` saying `text(n)`, and `at_once` messages in each transaction.
+fn an_older_bots_file_of(
+    path: &std::path::Path,
+    key: Option<&[u8; 32]>,
+    messages: usize,
+    at_once: usize,
+    text: impl Fn(usize) -> String,
+) {
     let connection = file_store(path, key);
     enrol(&connection);
     let db = connection.lock().expect("lock");
+    db.execute_batch("INSERT INTO app_search(app_search,rank) VALUES('secure-delete',0)")
+        .expect("an older index");
     let mut post = db
         .prepare(
             "INSERT INTO app_messages(group_id,seq,epoch,recv_ts,status,sender_user,sender_device,msg_id,type,body,envelope,franking_tag)
@@ -786,9 +801,10 @@ fn an_older_bots_file(path: &std::path::Path, key: Option<&[u8; 32]>, messages: 
         )
         .expect("queue");
     for n in 1..=messages {
-        // 5 to 200 bytes, in no order.
-        let text: String = "zebra ".repeat(34).chars().take(5 + n * 71 % 196).collect();
-        let row = rusqlite::params![n as i64, text];
+        if at_once > 1 && n % at_once == 1 {
+            db.execute_batch("BEGIN").expect("begin");
+        }
+        let row = rusqlite::params![n as i64, text(n)];
         post.execute(row).expect("a post");
         words.execute(row).expect("its words");
         queue.execute(row).expect("its place in the queue");
@@ -804,12 +820,57 @@ fn an_older_bots_file(path: &std::path::Path, key: Option<&[u8; 32]>, messages: 
             ))
             .expect("an edit and a deletion");
         }
+        if !db.is_autocommit() && (n % at_once == 0 || n == messages) {
+            db.execute_batch("COMMIT").expect("commit");
+        }
     }
 }
 
-/// How often the word stands in the bytes of the store's file and of its log.
+/// Message `n` as people write: 4 to 24 words out of 60,000. Each ends in the word the tests look for, since the index
+/// leaves out the beginning that a word has in common with the one before it.
+fn many_words(n: usize) -> String {
+    // A plain multiplicative generator, the same at every run.
+    let mut state = n as u64 + 1;
+    let mut next = |below: u64| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        (state >> 33) % below
+    };
+    let words = 4 + next(21);
+    let word = |of: u64| {
+        let mut left = of.wrapping_mul(2_654_435_761) % 308_915_776;
+        let letters: String = (0..6)
+            .map(|_| {
+                let letter = char::from(b'a' + (left % 26) as u8);
+                left /= 26;
+                letter
+            })
+            .collect();
+        format!("{letters}zebra")
+    };
+    let said: Vec<String> = (0..words).map(|_| word(next(60_000))).collect();
+    said.join(" ")
+}
+
+/// The full-text index agrees with itself, and takes deleted words out of its pages.
+fn sound_index(connection: &ConnHandle) {
+    let db = connection.lock().expect("lock");
+    db.execute_batch("INSERT INTO app_search(app_search) VALUES('integrity-check')")
+        .expect("a sound index");
+    let secure: i64 = db
+        .query_row(
+            "SELECT v FROM app_search_config WHERE k='secure-delete'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("the setting");
+    assert_eq!(secure, 1);
+}
+
+/// How often the word stands in the bytes of the store's file, of its log and of the log's index.
 fn zebras_in_file(path: &std::path::Path) -> usize {
-    ["", "-wal"]
+    ["", "-wal", "-shm"]
         .iter()
         .filter_map(|suffix| std::fs::read(format!("{}{suffix}", path.display())).ok())
         .map(|bytes| bytes.windows(5).filter(|w| w == b"zebra").count())
@@ -829,6 +890,72 @@ fn nothing_of_an_older_bots_text_is_left_in_the_file() {
     assert!(!core.bot_stored_text_kept());
     assert_eq!(places_of(&connection, &["zebra"]), NOWHERE);
     assert_eq!(zebras_in_file(&path), 0);
+}
+
+/// A Bot that read 100,000 messages of many different words is back within seconds. Taking each message out of the index
+/// by itself, as the index does for one deletion, needs minutes for them.
+#[test]
+fn a_large_store_is_cleared_in_seconds() {
+    let folder = Folder::new("large");
+    let path = folder.at("state.db");
+    an_older_bots_file_of(&path, None, 100_000, 1_000, many_words);
+    assert!(zebras_in_file(&path) > 1_000_000);
+    let connection = file_store(&path, None);
+    let begun = std::time::Instant::now();
+    let core = ClientCore::open(connection.clone()).expect("open");
+    let took = begun.elapsed();
+    eprintln!("cleared 100,000 messages in {took:?}");
+    assert!(!core.bot_stored_text_kept());
+    assert_eq!(places_of(&connection, &["zebra"]), NOWHERE);
+    assert_eq!(zebras_in_file(&path), 0);
+    sound_index(&connection);
+    // Here it is 25 s without optimisation on a busy machine, and was 150 s.
+    assert!(took.as_secs() < 90, "{took:?}");
+}
+
+/// A clearing that is undone after the index was emptied leaves the index as it was: whole, and with a deleted message's
+/// words taken out of it at once.
+#[test]
+fn a_clearing_undone_leaves_the_index_whole() {
+    let folder = Folder::new("undone");
+    let path = folder.at("state.db");
+    an_older_bots_file_of(&path, None, 2_000, 1_000, |n| match n {
+        1_001 => "a lonely quokkaquokka".to_owned(),
+        n => many_words(n),
+    });
+    let connection = file_store(&path, None);
+    let sql = |sql: &str| {
+        let db = connection.lock().expect("lock");
+        db.execute_batch(sql).expect("beside the Bot");
+    };
+    let count = |sql: &str| -> i64 {
+        let db = connection.lock().expect("lock");
+        db.query_row(sql, [], |r| r.get(0)).expect("count")
+    };
+    const ROWS: &str = "SELECT count(*) FROM app_search_rows";
+    const TEXT: &str = "SELECT count(*) FROM app_messages WHERE body<>''";
+    const FOUND: &str = "SELECT count(*) FROM app_search WHERE app_search MATCH 'quokkaquokka'";
+    // Without the beginning, which the index leaves out when the word before it has the same.
+    const IN_PAGES: &str =
+        "SELECT count(*) FROM app_search_data WHERE instr(block,CAST('kaquokka' AS BLOB))>0";
+    let before = [ROWS, TEXT, FOUND].map(count);
+    assert_eq!(before[2], 1);
+    // The rows of the queue go after those of the search.
+    sql("CREATE TRIGGER cut BEFORE DELETE ON app_bot_events BEGIN SELECT RAISE(ABORT,'cut'); END;");
+    let core = ClientCore::open(connection.clone()).expect("the Bot starts");
+    assert!(core.bot_stored_text_kept());
+    assert_eq!([ROWS, TEXT, FOUND].map(count), before);
+    sound_index(&connection);
+    assert!(count(IN_PAGES) > 0);
+    sql("DELETE FROM app_search_rows WHERE body='a lonely quokkaquokka'");
+    assert_eq!([FOUND, IN_PAGES].map(count), [0, 0]);
+    drop(core);
+    sql("DROP TRIGGER cut;");
+    let core = ClientCore::open(connection.clone()).expect("the next open");
+    assert!(!core.bot_stored_text_kept());
+    assert_eq!(places_of(&connection, &["zebra", "quokka"]), NOWHERE);
+    assert_eq!(zebras_in_file(&path), 0);
+    sound_index(&connection);
 }
 
 /// A start that ends when the tables are clear and the file is not yet: the next one finishes, though no row holds text

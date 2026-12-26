@@ -113,11 +113,24 @@ pub(super) fn prepare(c: &rusqlite::Connection, filled: bool) -> Result<(), Stor
         )
         .optional()?;
     if on != Some(1) {
-        c.execute_batch("INSERT INTO app_search(app_search,rank) VALUES('secure-delete',1)")?;
+        deletes_securely(c, true)?;
     }
     c.execute_batch(OWED_TRIGGERS)?;
     if filled {
         meta_put(c, OWED, NO)?;
+    }
+    Ok(())
+}
+
+/// Whether the index takes each deleted row's words out of its pages (`secure-delete`). [`prepare`] turns that on for
+/// every store. It costs much for each row (a minute for 100,000 of them, not 6 s), so whoever deletes every row and then
+/// empties the index whole turns it off for that, in one transaction with both, and on again at its end.
+pub(super) fn deletes_securely(c: &rusqlite::Connection, on: bool) -> Result<(), StorageError> {
+    if has_index(c)? {
+        c.execute(
+            "INSERT INTO app_search(app_search,rank) VALUES('secure-delete',?1)",
+            [on],
+        )?;
     }
     Ok(())
 }
