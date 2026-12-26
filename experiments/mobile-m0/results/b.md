@@ -17,6 +17,21 @@ Limits this plan set itself: b1, b2, b3.
 b3 measured on: Linux x64, Linux 7.3.10-1-cachyos, build `40582ab29`. Two runs before it gave no number: the check asked the server to remove
 a message its sweep had already deleted, and was put right (4773ad3c1).
 
+What that number rests on, and what it does not:
+
+- It is **one** run, on a computer, with the client awake and its network whole: no sleep, no lost network, no iPhone, no Mac.
+- The program was built from the Swift sources of `acd8265bf`. The build above is the checkout's commit; no Swift source differs between the two.
+- **Before the merge the kill at a random moment was tried after 20 s offline only, never after 600 s:** five runs, four passed. The first ended with
+  `E_NOT_KILLED`, because podman took longer to delete the container than the check waits (mended in 9f442717e). Two of the four hit the middle of
+  the catch-up.
+- **Since main with server 0.6.0 was merged (`1e932aedd`) the check fails with both clients tried.** The Swift client's sources of `697e1254d`, after the review,
+  were run twice with 600 s offline, once with a kill at a random moment: **4 of 6 steps both times, 1 message of 46 missing**, nothing doubled, out of
+  order, stale or unknown. The desktop's own client in the phone's place (`--client peer`, 20 s) ends the same way. It is the message its author
+  deletes while the phone is away: the desktop now has the server drop its copy too (`features/purge.rs`), so whoever comes later gets the place of
+  the message and not its id, and the check wants it by id. The number above is from before the merge. **So b3 has no
+  passing run on the merged code, and by the rule below such a failure is NO-GO.** Whether the client owes that id or the check asks too much is not
+  decided here.
+
 The projection leaves out screens, calls, notification code and tests, and what is not in v1.
 
 b4 and b5 are reported as a range, with each share of `v1-areas.json` alone a tenth higher or lower, beside the value with the
@@ -87,6 +102,39 @@ the first draft of a page for whoever writes the next client.
     was deleted while the phone was away it cannot learn. Found in the review of the Kotlin client.
 19. **A notice that comes before its message.** The core does not remember a deletion of a message it lacks (`message_deleted`), so a client
     keeps the notice and catches up first. On no page. Found in `client/sync.rs`.
+20. **Which group belongs to a channel.** The channel list names one (`09`), and no page says that a client must not go by it. The group is bound to
+    its channel when it is made, and the store keeps that. A server that names channel B with the group of A would otherwise have a text for B
+    sealed for everybody in A: the Swift client did that until the review. The rule: a text goes to the group the store has for the
+    channel, and a list that says otherwise is not followed. The desktop and Kotlin do so.
+21. **What to do when a message is refused, and how often.** `09` has the codes, and no page says which of them are about the message. A 5xx is
+    not: the message waits for as long as it takes, and the first try may have been stored. A `425` and a stale epoch pass by themselves after a
+    commit; eight tries here, five in Kotlin. `E_LEAF_NOT_CURRENT` is answered with one rejoin, since each is a commit that every member has to
+    take. What else is a 4xx is for good.
+22. **Only a server's channels have a removal feed.** Direct messages have none, so a client that waits for the feed before it shows a group never
+    shows them. No page says it. Kotlin exempts them; the Swift client has no direct messages yet.
+
+## Left to the real client's plan
+
+Found in the reviews of the two clients, and left out here because this experiment measures and ships nothing. None of it changes b2 or b3. Where only
+one client is named, the other does better.
+
+1. **Nobody can see what waits or was refused** (I5 of the Kotlin review; both clients). `send` tells only the caller who still waits. A message that goes out
+   by itself after a connection and is refused then is lost without a word. Needed: a list of these messages with state and reason, to try again or to discard.
+   The core has `send_retry` and `send_discard`; the binding does not pass them on.
+2. **The groups have a lane each, and the work does not** (both). One frame after another is taken, and each is waited for, so a request that hangs, up to
+   75 s, or the 5 s after a lost answer hold up every channel. In Kotlin one lock covers all groups, and the device lists are read under it.
+3. **A `bringUpToDate` that failed or was cancelled is not tried again** (M2; Kotlin), nor is a feed refused with a 4xx. Nothing wrong is shown, and a screen
+   stays empty until the next frame.
+4. **A server that answers 500 for one message is asked without end, and what is behind it in the channel waits too** (M3; Kotlin every 5 s, Swift more and
+   more seldom, up to every 30 s to 60 s).
+5. **A connection that ends for good tells nobody** (M4; both). After `E_REVOKED` the next call says that there is no connection. A screen needs a state to follow.
+6. **A second repair of a group on the same connection is refused** (M5; Kotlin). The channel stays closed until the connection ends.
+7. **A key that could not be unsealed is reported as none** (M8; Kotlin). The store stays; only the word is wrong.
+8. **What an author deleted while the phone was away is never learnt** (both), unless new rows follow: entry 18. The server has to help.
+9. **A notice of a deletion is in memory only until the store took it** (both). Swift hands over at once what the store can take; a notice before its
+   message, or a program that ends in between, is lost.
+10. **The queue of frames is bounded in frames, 256, and not in bytes** (Swift).
+11. **Whether it is still the same instance is not asked at a connection** (Swift). Kotlin compares the id in `hello` (`E_OTHER_INSTANCE`). No page asks for it.
 
 ## What the real client must do otherwise
 
