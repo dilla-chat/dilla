@@ -71,23 +71,23 @@ class OthersWordsTest : OnStage() {
         val refused = listOf(
             "javascript:alert(1)", "JaVaScRiPt:alert(1)", "data:text/html,<script>alert(1)</script>", "vbscript:x", "file:///etc/passwd", "blob:https://example.com/x", "ftp://example.com", "tel:+4631", "//example.com",
             "https://user:pw@example.com", "https://user@example.com", "https://", "https:///x", "http://exa\u202Emple.com", "https://example.com/\u200Bx", "mailto:", "mailto:a@b.example?attach=/etc/passwd",
-            "mailto:a@b.example?body=x", "mailto:a@b.example,c@d.example", "mailto:?to=a@b.example", "mailto:nobody", "mailto:@b.example", "mailto:a@", "mailto:a@b.example@c.example", "mailto:a@b.example.", "mailto:a@-b.example", "mailto:a@b..example/", "mailto:a b@c.example", "mailto://a@b.example", "mailto:\u0430da@b.example", "mailto:a@\u0430pple.com", "ada@b.example", "1.2.3.4/x", "1.2.3.4/\u05D0/bank.example", "\u017Fam.example", "http\u017F://good.example", "https://ban\u212A.example", "ma\u0131lto:ada@b.example", "nohost", "https", "mailto:a@b.example/x", "https://good.example\\@bad.example", "https://\u0430pple.com/login",
+            "mailto:a@b.example?body=x", "mailto:a@b.example,c@d.example", "mailto:?to=a@b.example", "mailto:nobody", "mailto:@b.example", "mailto:a@", "mailto:a@b.example@c.example", "mailto:a@b.example.", "mailto:a@-b.example", "mailto:a@b..example/", "mailto:a b@c.example", "mailto:a%2Cb@c.example", "mailto:a%40b@c.example", "mailto:a%3Fattach=x@c.example", "mailto:a%0Ab@c.example", "mailto:a%b@c.example", "mailto:%@c.example", "mailto:a@b%2Eexample", "https://good%2Eexample/x", "https://good.example%2Fx", "https://good.example:80%2F/x", "good.example%40bad.example", "mailto://a@b.example", "mailto:\u0430da@b.example", "mailto:a@\u0430pple.com", "ada@b.example", "1.2.3.4/x", "1.2.3.4/\u05D0/bank.example", "\u017Fam.example", "http\u017F://good.example", "https://ban\u212A.example", "ma\u0131lto:ada@b.example", "nohost", "https", "mailto:a@b.example/x", "https://good.example\\@bad.example", "https://\u0430pple.com/login",
         )
         val unseen = listOf(0x61C, 0x115F, 0x1160, 0x3164, 0xFFA0, 0xE0041, 0xE0000, 0x34F, 0x180E, 0x2800, 0x200D, 0xAD, 0xFFF9, 0x2060, 0x202E, 0x2028, 0x0A).map { String(Character.toChars(it)) }
             .flatMap { listOf("https://good.example/${it}x", "https://good.example/x$it", "https://go${it}od.example/", "mailto:a${it}da@good.example", "mailto:ada@good.example$it") }
         assertEquals(emptyList<String>(), (refused + unseen).filter { Link.of(it) != null })
-        val opened = listOf("https://example.com", "HTTP://example.com:8080/a?b=c#d", "https://xn--pple-43d.com/login", "https://[2001:db8::1]/x", "https://1.2.3.4/x", "1a.example/\u05D0", "http://localhost:3000/", "https://example.com/räksmörgås", "https://evil.example/?moc.elgoog//:sptth", "maps.midgard.example/bridge")
+        val opened = listOf("https://example.com", "HTTP://example.com:8080/a?b=c#d", "https://xn--pple-43d.com/login", "https://[2001:db8::1]/x", "https://1.2.3.4/x", "1a.example/\u05D0", "http://localhost:3000/", "https://example.com/räksmörgås", "https://example.com/a%2Fb", "https://evil.example/?moc.elgoog//:sptth", "maps.midgard.example/bridge")
         assertEquals(opened, opened.map { Link.of(it)?.shown })
         assertEquals("what opens is what is shown", opened.map { if ("://" in it) it else "https://$it" }, opened.map { Link.of(it)?.address })
-        assertEquals(listOf("example.com", "example.com", "xn--pple-43d.com", "[2001:db8::1]", "1.2.3.4", "1a.example", "localhost", "example.com", "evil.example", "maps.midgard.example"), opened.map { Link.of(it)?.host })
+        assertEquals(listOf("example.com", "example.com", "xn--pple-43d.com", "[2001:db8::1]", "1.2.3.4", "1a.example", "localhost", "example.com", "example.com", "evil.example", "maps.midgard.example"), opened.map { Link.of(it)?.host })
     }
 
-    /** The desktop's rule: one plain address, and nothing that would go into the letter with it. */
+    /** One plain address, and nothing that would go into the letter with it: a mail app reads %2C as a comma, and the letter goes to two. */
     @Test fun aLetterMayBeWrittenToOneAddress() {
-        val opened = mapOf("mailto:Ada.L+x@example.com" to "mailto:Ada.L+x@example.com", "MAILTO:a_b%c-d@b.example" to "mailto:a_b%c-d@b.example", "mailto:a@localhost" to "mailto:a@localhost")
+        val opened = mapOf("mailto:Ada.L+x@example.com" to "mailto:Ada.L+x@example.com", "MAILTO:a_b-d@b.example" to "mailto:a_b-d@b.example", "mailto:a.b+c@b.example" to "mailto:a.b+c@b.example", "mailto:a@localhost" to "mailto:a@localhost")
         assertEquals(opened, opened.mapValues { Link.of(it.key)?.address })
         assertEquals(opened.keys.toList(), opened.keys.map { Link.of(it)?.shown })
-        assertEquals(listOf("example.com", "b.example", "localhost"), opened.keys.map { Link.of(it)?.host })
+        assertEquals(listOf("example.com", "b.example", "b.example", "localhost"), opened.keys.map { Link.of(it)?.host })
     }
 
     @Test fun aLinkOpensWhatItShows() {

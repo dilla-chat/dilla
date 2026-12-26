@@ -43,5 +43,5 @@ private val SCHEME = Regex("^$HTTP")
  * The first group is the host.
  */
 private val WEB = Regex("""(?:$HTTP|(?!$HTTP)(?=[0-9.-]*[A-Za-z])(?=[A-Za-z0-9-]+\.))([A-Za-z0-9][A-Za-z0-9.-]*|\[[0-9A-Fa-f:.]+])(?::[0-9]+)?(?:[/?#].*)?""")
-/** One address, whole and in its second group the domain. */
-private val LETTER = Regex("""[Mm][Aa][Ii][Ll][Tt][Oo]:([A-Za-z0-9._%+-]+@([A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?))""")
+/** One address, whole and in its second group the domain. It holds no percent sign: a mail app reads %2C as a comma, and then there are two. */
+private val LETTER = Regex("""[Mm][Aa][Ii][Ll][Tt][Oo]:([A-Za-z0-9._+-]+@([A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?))""")
