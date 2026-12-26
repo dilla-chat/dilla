@@ -28,7 +28,7 @@ use openmls::prelude::GroupId;
 use serde_json::{Value, json};
 use tokio::task::JoinSet;
 
-use crate::device::{called, instance, start, until};
+use crate::device::{called, instance, online, start, until};
 use crate::phone::{keys_from, keys_to_json};
 use crate::{code, read_json, write_private};
 
@@ -60,8 +60,8 @@ impl Plan {
         dms: 2,
         big_members: 12,
         channel_members: 6,
-        big: 60,
-        channel: 30,
+        big: 900,
+        channel: 300,
         dm: 12,
     };
 
@@ -74,14 +74,18 @@ impl Plan {
     }
 }
 
+const VIEW_CHANNEL: u32 = 1;
 /// The desktop, who owns the server, and two more write in the channels.
 const WRITERS: usize = 3;
 /// People signed up or joining at once.
 const AT_ONCE: usize = 6;
 /// How long a step may stand still.
-const STILL: Duration = Duration::from_secs(60);
-/// Messages one writer has waiting in one group, at most.
-const WAITING: usize = 40;
+const STILL: Duration = Duration::from_secs(300);
+/// How often somebody tries to get into a channel.
+const TRIES: u64 = 30;
+/// Channels one writer writes in at once, and the messages handed over at once in each.
+const WRITING: usize = 10;
+const LOT: usize = 20;
 
 /// Someone whose client can be started again.
 #[derive(Clone)]
@@ -152,10 +156,20 @@ pub async fn joined(client: &Client, channel: ChannelId) -> Result<GroupRow, Str
     Err("E_NOT_JOINED".to_owned())
 }
 
-/// Opens a channel that a client may not have heard of yet, and waits until it is in its group.
+/// Opens a channel that a client may not have heard of yet, and waits until it is in its group. Several people who join at once are
+/// in each other's way, and the ones who lose try again, as somebody who opens the channel once more does.
 async fn open(client: &Client, channel: ChannelId) -> Result<GroupRow, String> {
     until(client, |s| s.channels.iter().any(|c| c.id == channel)).await?;
-    called!(client.open_channel(channel))?;
+    let mut last = Ok(());
+    for wait in 1..=TRIES {
+        last = called!(client.open_channel(channel)).map(|_| ());
+        if last.is_ok() {
+            break;
+        }
+        let ms = wait * 100 + u64::from(random::<1>()?[0]) * 2;
+        tokio::time::sleep(Duration::from_millis(ms)).await;
+    }
+    last?;
     joined(client, channel).await
 }
 
@@ -183,7 +197,26 @@ pub async fn until_sent(client: &Client, group: [u8; 16], most: usize) -> Result
         if Instant::now() > end {
             return Err("E_NOT_SENT".to_owned());
         }
-        tokio::time::sleep(Duration::from_millis(30)).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Waits until a client has all of a channel's messages below `end`, its own among them. A send is answered only when the screen shows
+/// it, and here there is none, so this is how one knows that everything went out.
+async fn until_seq(client: &Client, channel: ChannelId, end: u64) -> Result<(), String> {
+    let (mut most, mut late) = (0, Instant::now() + STILL);
+    loop {
+        let now = joined(client, channel).await?.next_seq;
+        if now >= end {
+            return Ok(());
+        }
+        if now > most {
+            (most, late) = (now, Instant::now() + STILL);
+        }
+        if Instant::now() > late {
+            return Err("E_NOT_SENT".to_owned());
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
     }
 }
 
@@ -271,52 +304,34 @@ pub async fn seed(world: &Path, out: &Path, plan: Plan) -> Result<(), String> {
     called!(desk.open_channel(big))?;
     joined(&desk, big).await?;
 
-    // Everybody is there once. They leave key packages behind, by which others can add them later.
-    let there = Arrivals {
+    let mut there = Arrivals {
         server: public.clone(),
         desk: desk.clone(),
         community,
-        big,
+        channels: vec![big],
     };
-    let phone_client = Arc::new(there.take(phone).await?);
+    let mut phone_client = Arc::new(there.come(phone).await?);
+    there.enter(&phone_client, phone, &[big]).await?;
     let mut writers = vec![desk.clone()];
     for person in &people[2..=WRITERS] {
-        writers.push(Arc::new(there.take(person).await?));
+        let client = Arc::new(there.come(person).await?);
+        there.enter(&client, person, &[big]).await?;
+        writers.push(client);
     }
-    let there = Arc::new(there);
-    let mut tasks = JoinSet::new();
-    for person in people[WRITERS + 1..].iter().cloned() {
-        let (there, limit) = (there.clone(), limit.clone());
-        tasks.spawn(async move {
-            let _turn = limit.acquire_owned().await.map_err(|_| "E_OTHER")?;
-            there.take(&person).await?.stop();
-            Ok(())
-        });
-    }
-    all(tasks).await?;
-    say("everybody is in the big channel", began);
-
-    let mut channels = vec![(big, plan.big)];
-    // Who else is in which of the others, by their place in `people`.
-    let mut theirs: Vec<Vec<ChannelId>> = vec![Vec::new(); people.len()];
+    let access = PrivateAccess {
+        roles: Vec::new(),
+        members: [0]
+            .into_iter()
+            .chain(2..=WRITERS)
+            .map(|p| people[p].user)
+            .collect(),
+    };
     for n in 0..plan.channels {
-        // The phone, the writers, and a share of the others.
-        let few = plan.channel_members - WRITERS - 1;
-        let some = (0..few).map(|i| WRITERS + 1 + (n * few + i) % (people.len() - WRITERS - 1));
-        let some: Vec<usize> = some.collect();
-        let members = (0..=WRITERS)
-            .chain(some.iter().copied())
-            .map(|p| people[p].user);
-        let access = PrivateAccess {
-            roles: Vec::new(),
-            members: members.filter(|u| *u != desktop.user).collect(),
-        };
-        let name = format!("c{n:02}");
         let made = onboarding
             .create_channel_with(
                 community,
                 NewChannelKind::Text,
-                &name,
+                &format!("c{n:02}"),
                 None,
                 &[],
                 Some(&access),
@@ -324,87 +339,105 @@ pub async fn seed(world: &Path, out: &Path, plan: Plan) -> Result<(), String> {
             .await
             .map_err(|e| code(&e.code))?;
         called!(desk.open_channel(made))?;
-        channels.push((made, plan.channel));
-        some.iter().for_each(|p| theirs[*p].push(made));
-    }
-    say("the channels are there", began);
-    // Nobody is in a channel's group before they opened it.
-    for client in writers[1..].iter().chain([&phone_client]) {
-        for (channel, _) in &channels[1..] {
-            open(client, *channel).await?;
+        // Nobody is in a channel's group before they opened it.
+        for client in writers[1..].iter().chain([&phone_client]) {
+            open(client, made).await?;
         }
+        there.channels.push(made);
     }
+    say(&format!("{} channels", 1 + plan.channels), began);
+
+    // Each channel took one of the 32 key packages by which others add the phone, and a client makes new ones only when it connects.
+    // The direct messages need one each.
+    stop(phone_client).await?;
+    phone_client = Arc::new(phone.start(&public).await?);
+    online(&phone_client).await?;
+    let quiet = phone_client.hold_publisher();
+
+    // Each of the others comes once and leaves again: started a second time, a client first reads the lists of everybody who came after
+    // it. Before they enter the big channel they enter their share of the small ones, and the last ones write to the phone.
+    let there = Arc::new(there);
+    let few = plan.channel_members - WRITERS - 1;
+    let others = &people[WRITERS + 1..];
     let mut tasks = JoinSet::new();
-    for (person, theirs) in people.iter().cloned().zip(theirs) {
-        let (server, limit) = (public.clone(), limit.clone());
-        if theirs.is_empty() {
-            continue;
+    for (i, person) in others.iter().cloned().enumerate() {
+        let mut theirs: Vec<ChannelId> = Vec::new();
+        for n in 0..plan.channels {
+            if (0..few).any(|k| (n * few + k) % others.len() == i) {
+                theirs.push(there.channels[1 + n]);
+            }
         }
+        theirs.push(big);
+        let writes = i + plan.dms >= others.len();
+        let (there, limit, phone_client) = (there.clone(), limit.clone(), phone_client.clone());
+        let (me, count) = (phone.user, plan.dm);
         tasks.spawn(async move {
             let _turn = limit.acquire_owned().await.map_err(|_| "E_OTHER")?;
-            let client = person.start(&server).await?;
-            for channel in theirs {
-                open(&client, channel).await?;
+            let client = there.come(&person).await?;
+            if writes {
+                write_to(&client, me, &phone_client, count).await?;
             }
+            there.enter(&client, &person, &theirs).await?;
             client.stop();
             Ok(())
         });
     }
     all(tasks).await?;
-    for (channel, _) in &channels {
+    for channel in &there.channels {
         settled(&desk, *channel).await?;
     }
-    say(&format!("{} channels", channels.len()), began);
+    say("everybody was there", began);
+
+    let channels = there.channels.clone();
+    // It takes them in faster in pages, afterwards.
+    drop(quiet);
+    stop(phone_client).await?;
+    // For each message in any channel a client reads a page of the timeline for the screen, 0.3 s of work. Nobody looks at these.
+    let quiet = writers
+        .iter()
+        .map(|w| w.hold_publisher())
+        .collect::<Vec<_>>();
 
     let mut tasks = JoinSet::new();
-    let mut busy = Vec::new();
-    for _ in &writers {
-        busy.push(Arc::new(tokio::sync::Semaphore::new(6)));
-    }
-    for (channel, count) in &channels {
+    let busy: Vec<_> = writers
+        .iter()
+        .map(|_| Arc::new(tokio::sync::Semaphore::new(WRITING)))
+        .collect();
+    let mut ends = Vec::new();
+    for channel in channels {
+        let count = if channel == big {
+            plan.big
+        } else {
+            plan.channel
+        };
+        let group = joined(&writers[0], channel).await?;
+        ends.push((channel, group.next_seq + count as u64));
         for (w, writer) in writers.iter().enumerate() {
             let share = count / WRITERS + usize::from(w < count % WRITERS);
-            let (writer, busy, channel) = (writer.clone(), busy[w].clone(), *channel);
+            let (writer, busy) = (writer.clone(), busy[w].clone());
             tasks.spawn(async move {
                 let _turn = busy.acquire_owned().await.map_err(|_| "E_OTHER")?;
-                let group = joined(&writer, channel).await?.group_id;
                 for n in 0..share {
-                    called!(writer.send_text(channel, words(n)))?;
-                    if n % WAITING == WAITING - 1 {
-                        until_sent(&writer, group, WAITING / 2).await?;
+                    drop(writer.send_text(channel, words(n)));
+                    if n % LOT == LOT - 1 {
+                        until_sent(&writer, group.group_id, LOT / 4).await?;
                     }
                 }
-                until_sent(&writer, group, 0).await
+                Ok(())
             });
         }
     }
-    // Each direct message is written by the other person: they are the last ones, one after another.
-    let friends: Vec<Someone> = people[people.len() - plan.dms..].to_vec();
-    for friend in friends.iter().cloned() {
-        let (limit, server, me, count) = (limit.clone(), public.clone(), phone.user, plan.dm);
-        let phone_client = phone_client.clone();
-        tasks.spawn(async move {
-            let _turn = limit.acquire_owned().await.map_err(|_| "E_OTHER")?;
-            let client = friend.start(&server).await?;
-            let channel = called!(client.dms().open_dm(me))?;
-            called!(client.dms().open(channel))?;
-            let group = joined(&client, channel).await?.group_id;
-            joined(&phone_client, channel).await?;
-            settled(&client, channel).await?;
-            for n in 0..count {
-                called!(client.dms().send_text(channel, words(n)))?;
-                if n % WAITING == WAITING - 1 {
-                    until_sent(&client, group, WAITING / 2).await?;
-                }
-            }
-            until_sent(&client, group, 0).await?;
-            client.stop();
-            Ok(())
-        });
-    }
     all(tasks).await?;
+    for (channel, end) in ends {
+        for writer in &writers {
+            until_seq(writer, channel, end).await?;
+        }
+    }
     say(&format!("{} messages are sent", plan.messages()), began);
 
+    let phone_client = Arc::new(phone.start(&public).await?);
+    online(&phone_client).await?;
+    let quiet_phone = phone_client.hold_publisher();
     let cfg = phone.instance(&public)?;
     let from = cfg.data_dir.join(DB_FILE);
     let from = from.to_str().ok_or("E_FILE")?.to_owned();
@@ -425,8 +458,9 @@ pub async fn seed(world: &Path, out: &Path, plan: Plan) -> Result<(), String> {
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
     }
+    drop(quiet_phone);
     stop(phone_client).await?;
-    drop((there, desk));
+    drop((there, desk, quiet));
     for writer in writers {
         stop(writer).await?;
     }
@@ -465,9 +499,10 @@ pub async fn seed(world: &Path, out: &Path, plan: Plan) -> Result<(), String> {
     }
     let info = json!({ "server": public, "user": hex(&phone.user.0), "shape": shape });
     write_private(&out.join("phone.json"), info.to_string().as_bytes()).map_err(|_| "E_FILE")?;
+    let friend = people.last().ok_or("E_OTHER")?;
     // The last file: with it the seeding is whole.
     let left = json!({
-        "phone": phone.user.0, "desktop": desktop.to_json(), "friend": friends[0].to_json(), "community": community.0, "big": big.0,
+        "phone": phone.user.0, "desktop": desktop.to_json(), "friend": friend.to_json(), "community": community.0, "big": big.0,
         "members": people[WRITERS + 1..].iter().map(|p| p.user.0).collect::<Vec<_>>(),
     });
     write_private(&dir.join("people.json"), left.to_string().as_bytes()).map_err(|_| "E_FILE")?;
@@ -479,33 +514,83 @@ struct Arrivals {
     server: String,
     desk: Arc<Client>,
     community: CommunityId,
-    big: ChannelId,
+    /// The big one first. Everybody may see that one.
+    channels: Vec<ChannelId>,
 }
 
 impl Arrivals {
-    /// Starts `person`'s client, lets them join the server, and answers when they are in the big channel's group.
-    async fn take(&self, person: &Someone) -> Result<Client, String> {
+    /// Starts `person`'s client and lets them join the server.
+    async fn come(&self, person: &Someone) -> Result<Client, String> {
         let client = person.start(&self.server).await?;
         // An invite of the app's works ten times.
-        let invite = self
-            .desk
-            .onboarding()
-            .create_invite(self.community)
-            .await
-            .map_err(|e| code(&e.code))?;
-        client
-            .onboarding()
-            .join(&invite.code)
-            .await
-            .map_err(|e| code(&e.code))?;
+        let onboarding = self.desk.onboarding();
+        let invite = onboarding.create_invite(self.community).await;
+        let invite = invite.map_err(|e| code(&e.code))?;
+        let joined = client.onboarding().join(&invite.code).await;
+        joined.map_err(|e| code(&e.code))?;
         client.refresh();
-        open(&client, self.big).await?;
         Ok(client)
+    }
+
+    /// Lets them see `channels`, and answers when they are in the groups of all of them.
+    async fn enter(
+        &self,
+        client: &Client,
+        person: &Someone,
+        channels: &[ChannelId],
+    ) -> Result<(), String> {
+        for channel in channels {
+            if *channel != self.channels[0] {
+                see(&self.desk, self.community, *channel, person.user, true).await?;
+            }
+            open(client, *channel).await?;
+        }
+        Ok(())
     }
 }
 
+/// Lets a person see a private channel, or no longer. Either changes the members of its group.
+async fn see(
+    desk: &Client,
+    server: CommunityId,
+    channel: ChannelId,
+    who: UserId,
+    may: bool,
+) -> Result<(), String> {
+    const MEMBER: u8 = 1;
+    let allow = if may { VIEW_CHANNEL } else { 0 };
+    let admin = desk.server_admin();
+    let done = admin
+        .set_overwrite(server, channel, MEMBER, who.0, allow, 0)
+        .wait();
+    done.await.map_err(|e| code(&e.code))
+}
+
+/// One person's direct messages to the phone.
+async fn write_to(
+    client: &Client,
+    phone: UserId,
+    phone_client: &Client,
+    count: usize,
+) -> Result<(), String> {
+    let channel = called!(client.dms().open_dm(phone))?;
+    called!(client.dms().open(channel))?;
+    let group = joined(client, channel).await?.group_id;
+    joined(phone_client, channel).await?;
+    settled(client, channel).await?;
+    let end = joined(client, channel).await?.next_seq + count as u64;
+    let _quiet = client.hold_publisher();
+    for n in 0..count {
+        drop(client.dms().send_text(channel, words(n)));
+        if n % LOT == LOT - 1 {
+            until_sent(client, group, LOT / 4).await?;
+        }
+    }
+    until_seq(client, channel, end).await
+}
+
 /// Waits until nobody waits to be added or removed: the group's epoch stands still and no proposal is left.
-async fn settled(client: &Client, channel: ChannelId) -> Result<(), String> {
+pub async fn settled(client: &Client, channel: ChannelId) -> Result<(), String> {
     let (mut last, mut since) = (0, Instant::now());
     let end = Instant::now() + STILL;
     while Instant::now() < end {
@@ -556,7 +641,7 @@ fn secret<const N: usize>(keys: &MemoryKeychain, account: &str) -> Result<[u8; N
     Ok(found.as_slice().try_into().map_err(|_| "E_NO_KEY")?)
 }
 
-fn random<const N: usize>() -> Result<[u8; N], String> {
+pub fn random<const N: usize>() -> Result<[u8; N], String> {
     let mut bytes = [0; N];
     std::fs::File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut bytes))
@@ -564,7 +649,7 @@ fn random<const N: usize>() -> Result<[u8; N], String> {
     Ok(bytes)
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 

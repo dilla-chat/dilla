@@ -4,6 +4,8 @@
 //! - `m0-peer --world <file>`: the desktop. The file holds the line `run-host.mjs` printed, in a folder of its own under
 //!   `$M0_OUT/state` (`m0_peer::peer`).
 //!   Built with the feature `calls` it can call (`m0_peer::call`), and `--clock wall` is for a server that is no test host.
+//! - `m0-peer seed-host --world <file> --out <dir> [--small]`: no lines; a server full of messages, and a phone's store of it.
+//! - `m0-peer rounds --world <file> --phone <dir> --n <rounds> --membership <changes> -- <command>`: pushes for that phone.
 //! - `m0-peer client --secrets <file> --data <dir>`: the client under test, for the check's own proof (`m0_peer::phone`).
 
 use std::path::Path;
@@ -11,6 +13,7 @@ use std::process::ExitCode;
 
 use m0_peer::peer::Peer;
 use m0_peer::phone::Phone;
+use m0_peer::{rounds, seed_host};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
@@ -32,6 +35,12 @@ async fn main() -> ExitCode {
     }));
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    if let ["seed-host", rest @ ..] = args.as_slice() {
+        return seed_host::main(rest).await;
+    }
+    if let ["rounds", rest @ ..] = args.as_slice() {
+        return rounds::main(rest).await;
+    }
     let program = match args.as_slice() {
         ["--world", file] => Peer::new(Path::new(file)).map(|p| Program::Peer(Box::new(p))),
         #[cfg(feature = "calls")]

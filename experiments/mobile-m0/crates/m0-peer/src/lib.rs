@@ -7,6 +7,8 @@ pub mod device;
 pub mod ledger;
 pub mod peer;
 pub mod phone;
+pub mod rounds;
+pub mod seed_host;
 
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;

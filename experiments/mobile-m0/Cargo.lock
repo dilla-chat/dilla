@@ -3462,6 +3462,7 @@ dependencies = [
  "dilla-core",
  "dilla-media",
  "m0-core-ffi",
+ "openmls",
  "serde_json",
  "sha2",
  "tokio",

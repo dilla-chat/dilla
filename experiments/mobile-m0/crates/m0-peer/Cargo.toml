@@ -14,7 +14,9 @@ calls = ["dep:dilla-media"]
 dilla-client = { workspace = true, features = ["testing-host"] }
 dilla-core.workspace = true
 m0-core-ffi.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["process"] }
 serde_json.workspace = true
 sha2.workspace = true
+# To count a group's members in the phone's store.
+openmls.workspace = true
 dilla-media = { workspace = true, optional = true }
