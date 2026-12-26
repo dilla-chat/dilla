@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -115,7 +116,7 @@ class FoundationTest {
     @Test fun contrastChangesTheLengths() {
         fun of(contrast: Boolean) = Lengths(contrast).run { listOf(speakingRing, fieldBorder, mentionUnderline, selectedEdge, selectedOutline) to offBorder }
         assertEquals(listOf(2.dp, 1.dp, 0.dp, 2.dp, 0.dp) to null, of(contrast = false))
-        assertEquals(listOf(3.dp, 2.dp, 2.dp, 3.dp, 1.dp) to Dash(3.dp, 2.dp), of(contrast = true))
+        assertEquals(listOf(3.dp, 2.dp, 2.dp, 3.dp, 1.dp) to Dash(4.dp, 3.dp), of(contrast = true))
         // The theme gives those of its look.
         val seen = mutableListOf<Dp>()
         show(LookSettings(1f, contrast = true, reducedMotion = false)) { seen += Dilla.lengths.speakingRing }
@@ -125,6 +126,13 @@ class FoundationTest {
     @Test fun aCameraIsDrawnShortAndSaidWhole() {
         show { Column { for (tag in Tag.entries) TagView(tag) } }
         assertEquals(listOf("live", "camera", "bot"), Tag.entries.indices.map { compose.onAllNodes(hasContentDescription("", substring = true))[it].fetchSemanticsNode().config[SemanticsProperties.ContentDescription].single() })
+    }
+
+    @Test fun aTagHasTheHeightOfItsLook() {
+        for ((factor, height) in listOf(1f to 16, 2f to 22)) {
+            show(LookSettings(factor, contrast = false, reducedMotion = false)) { Column { for (tag in Tag.entries) TagView(tag, Modifier.testTag("$tag $factor")) } }
+            assertEquals("text $factor", Tag.entries.associateWith { height }, Tag.entries.associateWith { sizeOf("$it $factor").height })
+        }
     }
 
     @Test fun reducedMotionUsesTheReducedTime() {

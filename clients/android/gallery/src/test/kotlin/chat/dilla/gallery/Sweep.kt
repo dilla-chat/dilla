@@ -288,13 +288,15 @@ internal val SemanticsNode.isHidden: Boolean get() = SemanticsProperties.HideFro
 internal fun SemanticsNode.speech(alone: Boolean = false, whole: Boolean = config.isMergingSemanticsOfDescendants): List<String> {
     if (isHidden) return emptyList()
     val name = config.getOrNull(SemanticsProperties.ContentDescription)
-    val own = name ?: config.getOrNull(SemanticsProperties.Text)?.map { it.text } ?: listOfNotNull(config.getOrNull(SemanticsProperties.EditableText)?.text?.takeIf { !alone })
+    val own = name ?: config.getOrNull(SemanticsProperties.Text)?.map { it.text }.orEmpty()
+    // What stands in a field, after its label. Given a name, a field says that alone.
+    val typed = config.getOrNull(SemanticsProperties.EditableText)?.text?.takeIf { !alone && name == null }
     // A name given to the whole replaces what its parts would say. A control inside is a stop of its own.
     val below = if (whole && name == null) children.filterNot { it.config.isMergingSemanticsOfDescendants }.flatMap { it.speech(alone, whole = true) } else emptyList()
     // The state of a switch is the one that the list of the design writes down.
     val state = config.getOrNull(SemanticsProperties.StateDescription)
         ?: config.getOrNull(SemanticsProperties.ToggleableState)?.takeIf { config.getOrNull(SemanticsProperties.Role) == Role.Switch }?.name
-    return (own + below + listOfNotNull(state.takeIf { !alone })).filter { it.isNotBlank() }
+    return (own + below + listOfNotNull(typed, state.takeIf { !alone })).filter { it.isNotBlank() }
 }
 
 /** The middle, then points all over it, none at the edge. */

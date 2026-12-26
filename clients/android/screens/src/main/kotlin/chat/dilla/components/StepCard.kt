@@ -28,22 +28,31 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.traversalIndex
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import chat.dilla.design.Colors
 import chat.dilla.design.Dilla
 import chat.dilla.design.DillaText
 import chat.dilla.design.GlowToken
+import chat.dilla.design.Icons
 import chat.dilla.design.Sizes
 import chat.dilla.design.Type
+import chat.dilla.design.Words
+import chat.dilla.design.at
 
 /** The light behind the top of a page. */
 internal fun Modifier.glow(glow: GlowToken): Modifier = drawBehind {
@@ -104,6 +113,26 @@ private fun RowScope.HairlineAcross() = Box(Modifier.weight(1f).height(1.dp).bac
 fun Card(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     val shape = RoundedCornerShape(Sizes.radiusCard)
     Column(modifier.fillMaxWidth().background(Colors.surface, shape).border(1.dp, Dilla.colors.cardEdge, shape).padding(Sizes.cardPadding), content = content)
+}
+
+/** A card that tells of something that went wrong, with a [text] on what it means. It stays until the person closes it. */
+@Composable
+fun WarningCard(title: String, text: String, onClose: () -> Unit, modifier: Modifier = Modifier) {
+    val shape = RoundedCornerShape(Sizes.radiusCard)
+    Box(
+        modifier.fillMaxWidth().clip(shape).background(Colors.surface).border(1.dp, Dilla.colors.cardEdge, shape)
+            .drawWithContent { drawContent(); drawRect(Colors.warn, size = Size(Sizes.bannerEdge.toPx(), size.height)) }.semantics { isTraversalGroup = true },
+    ) {
+        Column(Modifier.padding(Sizes.cardPadding).padding(end = Sizes.touchTarget - Sizes.cardPadding), Arrangement.spacedBy(Sizes.fieldGap)) {
+            DillaText(title, Type.body.copy(weight = BOLD), Modifier.semantics { liveRegion = LiveRegionMode.Polite }, Colors.text)
+            DillaText(text, Type.interfaceLarge, Modifier.semantics { traversalIndex = 2f }, Colors.textStrong)
+        }
+        // Its sign stands at the height of the first line, and it is read after that line.
+        val line = Type.body.at(Dilla.look.textFactor).line.dp
+        SignButton(Words.shellLightboxClose(), onClose, Modifier.align(Alignment.TopEnd).padding(top = Sizes.cardPadding + (line - Sizes.touchTarget) / 2).semantics { traversalIndex = 1f }) {
+            Sign(Icons.close, Sizes.searchIcon, Colors.textStrong)
+        }
+    }
 }
 
 /** Half as strong as the tint of a row: the edge of the card says it already. */

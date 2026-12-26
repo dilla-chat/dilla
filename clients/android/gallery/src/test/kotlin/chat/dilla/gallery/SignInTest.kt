@@ -81,6 +81,8 @@ import chat.dilla.signin.AddedAction
 import chat.dilla.signin.AddedScreen
 import chat.dilla.signin.AddedState
 import chat.dilla.signin.CodeAction
+import chat.dilla.signin.CodeKind
+import chat.dilla.signin.CodeProblem
 import chat.dilla.signin.CodeScreen
 import chat.dilla.signin.CodeState
 import chat.dilla.signin.KeyHelper
@@ -190,7 +192,7 @@ class SignInTest {
         val (password, key) = Cast.Secrets.password to Cast.Secrets.recoveryKey
         show({
             CompositionLocalProvider(LocalSaveableStateRegistry provides registry) {
-                Box { SignInScreen(SIGN_IN.copy(password = Secret(password))) {}; AddDeviceScreen(ADD_DEVICE.copy(key = Secret(key))) {}; CodeScreen(CodeState(HOST, "ada", Secret(Cast.Secrets.signInCode), wrong = false, busy = false)) {} }
+                Box { SignInScreen(SIGN_IN.copy(password = Secret(password))) {}; AddDeviceScreen(ADD_DEVICE.copy(key = Secret(key))) {}; CodeScreen(CODE) {} }
             }
         }) {
             compose.waitForIdle()
@@ -204,10 +206,10 @@ class SignInTest {
 
     /** A line of the log and the report of a crash print states and actions as they are. */
     @Test fun noSecretIsPrinted() {
-        val secrets = listOf(Cast.Secrets.password, Cast.Secrets.signInCode, Cast.Secrets.recoveryKey)
-        val (password, digits, key) = secrets.map { Secret(it) }
+        val secrets = listOf(Cast.Secrets.password, Cast.Secrets.signInCode, Cast.Secrets.recoveryKey, BACKUP_CODE)
+        val (password, digits, key, backup) = secrets.map { Secret(it) }
         for (shown in listOf(
-            SIGN_IN.copy(password = password), SignInAction.EditPassword(password), CodeState(HOST, "ada", digits, wrong = false, busy = false), CodeAction.Edit(digits), ADD_DEVICE.copy(key = key), AddDeviceAction.Edit(key),
+            SIGN_IN.copy(password = password), SignInAction.EditPassword(password), CODE.copy(code = digits), CodeAction.Edit(digits), CODE.copy(kind = CodeKind.Backup, code = backup), ADD_DEVICE.copy(key = key), AddDeviceAction.Edit(key),
         )) {
             assertTrue("$shown", "•••" in "$shown")
             for (secret in secrets) assertFalse("$shown", secret in "$shown")
@@ -227,6 +229,7 @@ class SignInTest {
         val secret = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
         assertEquals("the password", secret, kindOf { SignInScreen(SIGN_IN) {} })
         assertEquals("the key", secret, kindOf { AddDeviceScreen(ADD_DEVICE) {} })
+        assertEquals("a backup code", secret, kindOf { CodeScreen(CODE.copy(kind = CodeKind.Backup)) {} })
         // It is still to be seen, for who types it from paper.
         show({ AddDeviceScreen(WHOLE_KEY) {} }) { assertFalse(SemanticsProperties.Password in field().fetchSemanticsNode().config) }
     }
@@ -238,8 +241,8 @@ class SignInTest {
             gallery(*extras) { scenario -> compose.waitForIdle(); scenario.onActivity { covered = it.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0 } }
             return covered
         }
-        for (id in listOf("SignInCode", "AddDevice", "B-1.2")) assertTrue(id, isCovered("id" to id))
-        for (id in listOf("SignIn", "Added", "Main")) assertFalse(id, isCovered("id" to id))
+        for (id in listOf("SignInCode", "SI-1.3", "AddDevice", "B-1.2")) assertTrue(id, isCovered("id" to id))
+        for (id in listOf("SignIn", "SI-2.3", "Added", "Main")) assertFalse(id, isCovered("id" to id))
         // The gallery's own secrets are invented, and somebody has to look at the page.
         assertFalse(isCovered("id" to "AddDevice", "pictures" to "on"))
         // From one page with a secret to the next, and on to one without.
@@ -253,13 +256,13 @@ class SignInTest {
 
     /** While the instance is asked, nothing can be typed, but the person is still in the field: a wrong code is typed anew at once. */
     @Test fun theFieldKeepsTheFocusWhileTheInstanceIsAsked() {
-        var code by mutableStateOf(CodeState(HOST, "ada", Secret(Cast.Secrets.signInCode), wrong = false, busy = false))
+        var code by mutableStateOf(CODE)
         show({ CodeScreen(code) {} }) {
             field().performClick()
             code = code.copy(busy = true)
             compose.onNode(hasSetTextAction()).assertDoesNotExist()
             compose.onNode(isFocused()).assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.EditableText))
-            code = code.copy(digits = Secret(""), busy = false, wrong = true)
+            code = code.copy(code = Secret(""), busy = false, problem = CodeProblem.Wrong)
             compose.onNode(isFocused()).assert(hasSetTextAction())
         }
     }
@@ -297,7 +300,7 @@ class SignInTest {
 
     /** A second tap comes before the screen can show that the first was taken. */
     @Test fun aDoublePressIsOnePress() {
-        var state by mutableStateOf(CodeState(HOST, "ada", Secret(Cast.Secrets.signInCode), wrong = false, busy = false))
+        var state by mutableStateOf(CODE)
         val sent = mutableListOf<CodeAction>()
         show({ CodeScreen(state) { sent += it } }) {
             val verify = compose.onNode(hasText("Verify") and hasClickAction())
@@ -317,9 +320,9 @@ class SignInTest {
     }
 
     @Test fun anUnfinishedCodeIsNotSent() {
-        var state by mutableStateOf(CodeState(HOST, "ada", Secret(""), wrong = false, busy = false))
+        var state by mutableStateOf(CODE.copy(code = Secret("")))
         val sent = mutableListOf<CodeAction>()
-        show({ CodeScreen(state) { sent += it; if (it is CodeAction.Edit) state = state.copy(digits = it.digits) } }) {
+        show({ CodeScreen(state) { sent += it; if (it is CodeAction.Edit) state = state.copy(code = it.code) } }) {
             fun isOff() = SemanticsProperties.Disabled in compose.onNode(hasText("Verify") and hasClickAction()).fetchSemanticsNode().config
             assertTrue(isOff())
             field().performTextInput("12345")
@@ -398,9 +401,9 @@ class SignInTest {
     }
 
     @Test fun theCodeFieldTakesAPastedCode() {
-        var state by mutableStateOf(CodeState(HOST, "ada", digits = Secret(""), wrong = false, busy = false))
+        var state by mutableStateOf(CODE.copy(code = Secret("")))
         val sent = mutableListOf<CodeAction>()
-        show({ CodeScreen(state) { sent += it; if (it is CodeAction.Edit) state = state.copy(digits = it.digits) } }) {
+        show({ CodeScreen(state) { sent += it; if (it is CodeAction.Edit) state = state.copy(code = it.code) } }) {
             field().performTextReplacement("123 456")
             assertEquals(listOf<CodeAction>(CodeAction.Edit(Secret("123456"))), sent)
             assertTyped("pasted", "123456", TextRange(6))
@@ -418,6 +421,7 @@ class SignInTest {
             fun add() = compose.onNode(hasText("Add device") and hasClickAction())
             fun isOff() = SemanticsProperties.Disabled in add().fetchSemanticsNode().config
             assertFalse(isOff())
+            // What would only be refused again is not sent again. A damaged backup may have been mended.
             for ((problem, words) in mapOf(
                 KeyProblem.TooShort to "A recovery key has 52 characters.",
                 KeyProblem.BackupCodeTyped to "That looks like a backup code",
@@ -426,11 +430,12 @@ class SignInTest {
             )) {
                 state = WHOLE_KEY.copy(problem = problem)
                 assertTrue("$problem in ${said()}", said().any { words in it })
-                assertEquals("$problem", problem == KeyProblem.TooManyDevices, isOff())
+                assertEquals("$problem", problem != KeyProblem.DamagedData, isOff())
             }
             compose.onNodeWithText("Try again").performClick()
             state = WHOLE_KEY.copy(problem = KeyProblem.ConnectionDropped)
-            assertFalse(isOff())
+            // "Try again" is the way on, and there is one.
+            assertTrue(isOff())
             compose.onNodeWithText("Try again").performClick()
             assertEquals(AddDeviceAction.Add, sent.removeAt(1))
             assertTyped("dropped", Cast.Secrets.recoveryKey, TextRange(52))
@@ -440,6 +445,7 @@ class SignInTest {
             // The typed key is dropped, and one way leads on.
             state = AddDeviceState.SignInRanOut(HOST, "ada")
             compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().let { assertEquals(0, it.size) }
+            compose.onNodeWithContentDescription("Back").assertDoesNotExist()
             compose.onNodeWithText("Sign in again").performClick()
             assertEquals(AddDeviceAction.SignInAgain, sent.last())
         }
@@ -447,11 +453,52 @@ class SignInTest {
 
     @Test fun aDroppedConnectionLeavesTheDigits() {
         val sent = mutableListOf<CodeAction>()
-        show({ CodeScreen(CodeState(HOST, "ada", Secret(Cast.Secrets.signInCode), wrong = false, busy = false, dropped = true)) { sent += it } }) {
+        show({ CodeScreen(CODE.copy(problem = CodeProblem.ConnectionDropped)) { sent += it } }) {
             assertTyped("dropped", Cast.Secrets.signInCode, TextRange(6))
             assertFalse("the code is not wrong", SemanticsProperties.Error in field().fetchSemanticsNode().config)
+            assertTrue(SemanticsProperties.Disabled in compose.onNode(hasText("Verify") and hasClickAction()).fetchSemanticsNode().config)
             compose.onNodeWithText("Try again").performClick()
             assertEquals(listOf<CodeAction>(CodeAction.Verify), sent)
+        }
+    }
+
+    @Test fun aBackupCodeTakesTheWayOfTheSixDigits() {
+        var state by mutableStateOf(CODE)
+        val sent = mutableListOf<CodeAction>()
+        show({ CodeScreen(state) { sent += it; if (it is CodeAction.Edit) state = state.copy(code = it.code, problem = null) } }) {
+            fun isOff() = SemanticsProperties.Disabled in compose.onNode(hasText("Verify") and hasClickAction()).fetchSemanticsNode().config
+            compose.onNodeWithText("Use a backup code").performClick()
+            assertEquals(CodeAction.UseBackupCode, sent.last())
+            state = CODE.copy(kind = CodeKind.Backup, code = Secret(""))
+            // As people type it: in small letters, with what they put between the groups.
+            field().performTextInput(BACKUP_CODE.lowercase().dropLast(1).replace('-', ' '))
+            field().performImeAction()
+            assertTrue(isOff())
+            assertFalse("$sent", CodeAction.Verify in sent)
+            field().performTextInput("m")
+            assertFalse(isOff())
+            field().performImeAction()
+            assertEquals(CodeAction.Verify, sent.last())
+            // Refused, in the desktop's words. A letter may be misread, so all of it stays, also once the field is left.
+            state = state.copy(problem = CodeProblem.Wrong)
+            assertTrue("${said()}", said().any { "That backup code did not work." in it })
+            compose.runOnUiThread { content.findFocus()?.clearFocus() }
+            compose.waitForIdle()
+            assertEquals(state.code.text, compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.EditableText)).fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+            assertFalse(isOff())
+            compose.onNodeWithText("Use your authenticator app instead").performClick()
+            assertEquals(CodeAction.UseAuthenticatorApp, sent.last())
+        }
+    }
+
+    /** One stop: its name, digit by digit what is there, and how much that is. */
+    @Test fun theSixDigitsAreOneStop() {
+        var state by mutableStateOf(CODE.copy(code = Secret("4812")))
+        show({ CodeScreen(state) {} }) {
+            assertTrue("${said()}", "Six-digit code, 4812, 4 of 6 digits" in said())
+            assertTrue(field().fetchSemanticsNode().config[SemanticsProperties.EditableText].getTtsAnnotations(0, 4).any { it.item is VerbatimTtsAnnotation })
+            state = CODE.copy(code = Secret(""))
+            assertTrue("${said()}", "Six-digit code, 0 of 6 digits" in said())
         }
     }
 
@@ -460,7 +507,7 @@ class SignInTest {
         show({ AddedScreen(state) { if (it == AddedAction.CloseHistory) state = state.copy(restored = null, hasGaps = false) } }) {
             // Never both: a history with gaps is not restored.
             assertFalse("${said()}", said().any { "is restored" in it })
-            compose.onNodeWithText("Close").performClick()
+            compose.onNodeWithContentDescription("Close").performClick()
             assertFalse("${said()}", said().any { "history" in it })
         }
     }
@@ -483,7 +530,7 @@ class SignInTest {
             assertEquals(SignInAction.OpenPageAgain, tap("Open the sign-in page again"))
             assertEquals(SignInAction.CancelProvider, tap("Cancel"))
             assertFalse("${said()}", said().any { "passkey" in it })
-            for (problem in listOf(SignInProblem.PasskeyClosed, SignInProblem.PasskeyUnknown)) {
+            for (problem in listOf(SignInProblem.PasskeyClosed, SignInProblem.PasskeyUnknown, SignInProblem.PasskeyOfAnotherAccount)) {
                 state = SIGN_IN.copy(problem = problem)
                 assertEquals(SignInAction.UsePasskey, tap("Sign in with a passkey"))
                 assertEquals(SignInAction.UsePassword, tap("Use username and password"))
@@ -603,12 +650,11 @@ class SignInTest {
     @Test fun whoIsInVoiceIsNotToldWhileOffline() {
         var state by mutableStateOf(HOME)
         show({ HomeScreen(state) {} }) {
-            assertTrue("Lounge, voice channel, 1 in voice · Mira" in said())
-            assertTrue("Mira, speaking" in said())
+            assertTrue("${said()}", "Lounge, voice channel, 1 in voice · Mira" in said())
             for (line in listOf(ConnectionLine.Offline, ConnectionLine.Connecting(Cast.Technical.node), ConnectionLine.CatchingUp)) {
                 state = HOME.copy(connection = line)
                 assertTrue("Lounge, voice channel, 1 in voice" in said())
-                assertFalse("$line: ${said()}", said().any { "Mira, speaking" in it })
+                assertFalse("$line: ${said()}", said().any { "Mira" in it })
             }
         }
     }
@@ -627,9 +673,9 @@ class SignInTest {
             assertTrue("Raids · 1 of 5 shown, collapsed" in said(HomeRow.Category("raids", "Raids", folded = true, shown = 1, total = 5)))
             assertTrue("Raids, collapsed" in said(HomeRow.Category("raids", "Raids", folded = true, shown = 0, total = 5)))
             val sam = VoicePerson(Cast.sam.person())
-            for ((person, words) in listOf(sam.copy(live = true) to "live", sam.copy(microphoneOff = true) to "Microphone off", sam.copy(soundOff = true, microphoneOff = true) to "Sound off.", sam.copy(isYou = true) to "You",
-                sam.copy(isYou = true, live = true, microphoneOff = true) to "You, live, Microphone off"))
-                assertTrue(words, said(HomeRow.Voice("lounge", "Lounge", listOf(person))).any { it.equals("Sam, $words", ignoreCase = true) })
+            for ((person, words) in listOf(sam to "", sam.copy(speaking = true) to "", sam.copy(live = true) to ", sharing a screen", sam.copy(microphoneOff = true) to ", muted", sam.copy(soundOff = true, microphoneOff = true) to ", deafened",
+                sam.copy(isYou = true) to ", you", sam.copy(isYou = true, live = true, microphoneOff = true) to ", you, sharing a screen, muted"))
+                said(HomeRow.Voice("lounge", "Lounge", listOf(person, VoicePerson(Cast.mira.person())))).filter { "Sam" in it || "Mira" in it }.let { assertEquals(listOf("Lounge, voice channel, 2 in voice · Sam$words · Mira"), it) }
         }
     }
 
@@ -698,7 +744,8 @@ class SignInTest {
             HomeAction.OpenChannel("long"), HomeAction.OpenChannel("officers"), HomeAction.OpenVoice("harbour"), HomeAction.OpenVoice("afk"),
             HomeAction.Tab(HomeTab.Home), HomeAction.Tab(HomeTab.Messages), HomeAction.Tab(HomeTab.Activity), HomeAction.Tab(HomeTab.You),
         )
-        val listed = Catalogue.entries.single { it.id == "Main" }.spoken.map { it.replace(" · ", ", ") }
+        // One of them is a text: who is there.
+        val listed = Catalogue.entries.single { it.id == "Main" }.spoken.map { it.replace(" · ", ", ") } - "4 online, 3 in voice"
         val models = Models().of("Main")
         show({ CompositionLocalProvider(LocalModels provides models) { signIn.fixtures.single { it.id == "Main" }.screen() } }) {
             for (stop in listed) assertTrue(stop, controls().single { it.speech().joinToString().replace(" · ", ", ") == stop }.press())
@@ -739,7 +786,7 @@ class SignInTest {
         tap("Add device")
         isAt("You’re in")
         tap("Open Dilla")
-        compose.onNodeWithContentDescription("Lounge, voice channel, 3 in voice · Mira, Sam, Björn").performClick()
+        compose.onNodeWithContentDescription("Lounge, voice channel, 3 in voice · Mira · Sam, sharing a screen · Björn, muted").performClick()
         compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.Selected, true)).assertExists()
     }
 
@@ -804,6 +851,8 @@ class SignInTest {
         val SIGN_IN = SignInState(HOST, name = "", password = Secret(""), passkey = PasskeyWay.Offered, problem = null, busy = false)
         val ADD_DEVICE = AddDeviceState.EnterKey(HOST, "ada", key = Secret(""), helpers = KeyHelper.entries.toSet(), problem = null, adding = false)
         val WHOLE_KEY = ADD_DEVICE.copy(key = Secret(Cast.Secrets.recoveryKey))
+        val BACKUP_CODE = Cast.backupCodes.first()
+        val CODE = CodeState(HOST, "ada", CodeKind.Authenticator, Secret(Cast.Secrets.signInCode), problem = null, busy = false)
         val HOME = HomeState(
             ServerHead("Midgard Crew", online = 4, inVoice = 1, mentionsElsewhere = 0), connection = null,
             HomeRows.Ready(listOf(

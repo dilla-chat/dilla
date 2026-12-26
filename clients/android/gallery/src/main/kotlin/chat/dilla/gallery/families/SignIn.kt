@@ -34,6 +34,8 @@ import chat.dilla.signin.AddedAction
 import chat.dilla.signin.AddedScreen
 import chat.dilla.signin.AddedState
 import chat.dilla.signin.CodeAction
+import chat.dilla.signin.CodeKind
+import chat.dilla.signin.CodeProblem
 import chat.dilla.signin.CodeScreen
 import chat.dilla.signin.CodeState
 import chat.dilla.signin.KeyHelper
@@ -52,10 +54,11 @@ import chat.dilla.signin.StartState
 private const val HOST = Cast.Hosts.midgard
 private val HANDLE = Cast.ada.handle
 private const val KEY = Cast.Secrets.recoveryKey
+private val backupCode = Cast.backupCodes.first()
 
 private val start = StartState(invite = "", address = HOST, instances = emptyList(), checking = false, problem = null)
 private val signInForm = SignInState(HOST, name = HANDLE, password = Secret(Cast.Secrets.password), passkey = PasskeyWay.Offered, problem = null, busy = false)
-private val code = CodeState(HOST, HANDLE, digits = Secret(Cast.Secrets.signInCode), wrong = false, busy = false)
+private val code = CodeState(HOST, HANDLE, CodeKind.Authenticator, Secret(Cast.Secrets.signInCode), problem = null, busy = false)
 private val addDevice = AddDeviceState.EnterKey(HOST, HANDLE, key = Secret(KEY.take(22)), helpers = KeyHelper.entries.toSet(), problem = null, adding = false)
 private val added = AddedState(HOST, HANDLE, Cast.Devices.phone, restored = Progress(3, 10))
 
@@ -88,7 +91,9 @@ private fun typed(state: SignInState, action: SignInAction) = when (action) {
     is SignInAction.EditPassword -> state.copy(password = action.password)
     else -> state
 }
-private fun typed(state: CodeState, action: CodeAction) = if (action is CodeAction.Edit) state.copy(digits = action.digits) else state
+private fun typed(state: CodeState, action: CodeAction) = if (action == CodeAction.UseBackupCode) state.copy(kind = CodeKind.Backup, code = Secret(""), problem = null)
+else if (action == CodeAction.UseAuthenticatorApp) state.copy(kind = CodeKind.Authenticator, code = Secret(""), problem = null)
+else if (action is CodeAction.Edit) state.copy(code = action.code, problem = null) else state
 private fun typed(state: AddDeviceState, action: AddDeviceAction): AddDeviceState = when {
     state !is AddDeviceState.EnterKey -> state
     action is AddDeviceAction.Edit -> state.copy(key = action.key, problem = null)
@@ -125,17 +130,25 @@ internal val signIn = Built(
         signIn("A-3.2", signInForm.copy(name = "", password = Secret(""), problem = SignInProblem.PasskeyClosed)),
         signIn("A-3.3", signInForm.copy(problem = SignInProblem.NoSecondFactor(HANDLE))),
         signIn("A-4.1", signInForm.copy(problem = SignInProblem.NoRecoveryData(HANDLE))),
-        signIn("SignIn:waiting=provider", signInForm.copy(name = "", password = Secret(""), atProvider = true)),
+        signIn("SI-3.1", signInForm.copy(name = "", password = Secret(""), atProvider = true)),
+        signIn("SI-3.2", signInForm.copy(name = "", password = Secret(""), problem = SignInProblem.PasskeyOfAnotherAccount)),
         enterCode("SignInCode", code),
-        enterCode("SignInCode:banner=dropped", code.copy(dropped = true)),
+        enterCode("SI-1.1", code.copy(code = Secret(""), problem = CodeProblem.Wrong)),
+        enterCode("SI-1.2", code.copy(code = Secret("4812"))),
+        enterCode("SI-1.3", code.copy(kind = CodeKind.Backup, code = Secret(backupCode))),
+        enterCode("SI-2.1", code.copy(problem = CodeProblem.ConnectionDropped)),
         addDevice("AddDevice", addDevice),
-        addDevice("AddDevice:banner=dropped", addDevice.copy(key = Secret(KEY), problem = KeyProblem.ConnectionDropped)),
+        addDevice("SI-2.2", addDevice.copy(key = Secret(KEY), problem = KeyProblem.ConnectionDropped)),
+        addDevice("SI-2.3", AddDeviceState.SignInRanOut(HOST, HANDLE)),
+        addDevice("SI-4.1", addDevice.copy(key = Secret(KEY.take(44)), problem = KeyProblem.TooShort)),
+        addDevice("SI-4.2", addDevice.copy(key = Secret(backupCode), problem = KeyProblem.BackupCodeTyped)),
+        addDevice("SI-4.3", addDevice.copy(key = Secret(KEY), problem = KeyProblem.TooManyDevices)),
         addDevice("B-1.1", addDevice.copy(key = Secret(KEY.replaceRange(23, 24, "O")), problem = KeyProblem.WrongKey(listOf(6)))),
         addDevice("B-1.2", addDevice.copy(key = Secret(KEY), adding = true)),
         addDevice("44-5.3", addDevice.copy(key = Secret(KEY), problem = KeyProblem.WrongKey(emptyList()))),
         done("Added", added),
-        done("Added:history=restored", added.copy(restored = Progress(10, 10))),
-        done("Added:history=gaps", added.copy(hasGaps = true)),
+        done("SI-5.1", added.copy(restored = Progress(10, 10))),
+        done("SI-5.2", added.copy(hasGaps = true)),
         home("Main", main),
         home("C-1.1", main.copy(server = main.server?.copy(online = 0, inVoice = 0, mentionsElsewhere = 0), rows = HomeRows.Loading)),
         home("C-1.2", main.copy(connection = ConnectionLine.Offline, rows = HomeRows.Ready(listOf(lounge, general, raids, loot, longName, harbour)))),
@@ -160,7 +173,7 @@ private fun SignInWalk() {
         Step.SignIn -> Shown("sign in", signInForm.copy(name = "", password = Secret("")), ::typed) { state, send ->
             SignInScreen(state) { send(it); when (it) { SignInAction.SignIn -> at = Step.Code; SignInAction.Back -> back(); else -> Unit } }
         }
-        Step.Code -> Shown("code", code.copy(digits = Secret("")), ::typed) { state, send ->
+        Step.Code -> Shown("code", code.copy(code = Secret("")), ::typed) { state, send ->
             CodeScreen(state) { send(it); when (it) { CodeAction.Verify -> at = Step.AddDevice; CodeAction.Back -> back(); else -> Unit } }
         }
         Step.AddDevice -> Shown("add device", addDevice.copy(key = Secret("")) as AddDeviceState, ::typed) { state, send ->

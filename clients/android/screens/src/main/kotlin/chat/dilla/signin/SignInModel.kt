@@ -11,6 +11,8 @@ import chat.dilla.model.Secret
 // The way back: `Back` is the arrow of the page and the phone's own way back, and the host sends it for both. Where a page draws no
 // arrow (Start, a second factor to add, "You're in") nothing leads back: there the phone's own way back leaves the app, as from any
 // first page, and sends nothing.
+//
+// The first edit after a problem clears it: what was wrong is not in the field any more.
 
 /** An instance that this phone knows. [handle] is without the @, and null where nobody is signed in. */
 data class InstanceRow(val id: String, val host: String, val handle: String?)
@@ -52,6 +54,8 @@ sealed interface SignInProblem {
     data class TooManyTries(val seconds: Int) : SignInProblem
     data object PasskeyClosed : SignInProblem
     data object PasskeyUnknown : SignInProblem
+    /** It is one that the instance knows, but not of the account that is signing in. */
+    data object PasskeyOfAnotherAccount : SignInProblem
     /** [handle]: whose account it is, as the instance says. */
     data class NoSecondFactor(val handle: String) : SignInProblem
     data class NoRecoveryData(val handle: String) : SignInProblem
@@ -78,14 +82,26 @@ sealed interface SignInAction {
     data object Back : SignInAction
 }
 
-/** [dropped]: the connection was lost while the code was on its way. The digits stay, and [CodeAction.Verify] tries again. */
-data class CodeState(val instance: String, val handle: String, val digits: Secret, val wrong: Boolean, val busy: Boolean, val dropped: Boolean = false)
+/** [code] is what was typed, of the [kind] that is asked for. Going from one kind to the other starts with an empty field. */
+data class CodeState(val instance: String, val handle: String, val kind: CodeKind, val code: Secret, val problem: CodeProblem?, val busy: Boolean)
+/** A code of the authenticator app has six digits, a backup code 26 letters and digits. */
+enum class CodeKind { Authenticator, Backup }
+enum class CodeProblem {
+    /**
+     * The page stays: the view-model signs in again by itself, with the password that it still has. It takes a wrong code of the
+     * authenticator app away, as that one is over. A backup code stays, as a letter of it may be misread.
+     */
+    Wrong,
+    /** Lost while the code was on its way. The code stays, and [CodeAction.Verify] tries again. */
+    ConnectionDropped,
+}
 
 sealed interface CodeAction {
-    /** Digits only, six at most. */
-    data class Edit(val digits: Secret) : CodeAction
+    /** Of the authenticator app's code digits only, six at most. A backup code comes as it was typed, with its dashes and in either case. */
+    data class Edit(val code: Secret) : CodeAction
     data object Verify : CodeAction
     data object UseBackupCode : CodeAction
+    data object UseAuthenticatorApp : CodeAction
     data object Back : CodeAction
 }
 
@@ -94,7 +110,7 @@ sealed interface AddDeviceState {
     val handle: String
 
     /**
-     * [key] is what was typed, as it was typed: the screen makes its groups. The first [AddDeviceAction.Edit] after a [problem] clears it.
+     * [key] is what was typed, as it was typed: the screen makes its groups.
      * [helpers] are those that work on this phone; [KeyHelper.Paste] always does. While [adding], the phone may be one of the devices already.
      */
     data class EnterKey(

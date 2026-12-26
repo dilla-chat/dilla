@@ -37,14 +37,22 @@ import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.VerbatimTtsAnnotation
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withAnnotation
 import androidx.compose.ui.unit.dp
 import chat.dilla.design.Colors
 import chat.dilla.design.Dilla
@@ -103,7 +111,7 @@ private class Typing(text: String, selection: TextRange) {
  */
 @Composable
 private fun Field(
-    text: String, onText: (String) -> Unit, modifier: Modifier, busy: Boolean, isSecret: Boolean, type: TypeToken, error: String?, name: String?, content: ContentType?, keyboard: KeyboardOptions, onDone: (() -> Unit)?,
+    text: String, onText: (String) -> Unit, modifier: Modifier, busy: Boolean, isSecret: Boolean, type: TypeToken, error: String?, name: String?, state: String?, content: ContentType?, keyboard: KeyboardOptions, onDone: (() -> Unit)?,
     shown: VisualTransformation = VisualTransformation.None, clean: (String) -> String = { it }, look: @Composable (isFocused: Boolean, inner: @Composable () -> Unit) -> Unit,
 ) {
     val fresh = { Typing(text, TextRange(text.length)) }
@@ -122,6 +130,7 @@ private fun Field(
             },
             modifier.semantics {
                 if (name != null) contentDescription = name
+                if (state != null) stateDescription = state
                 // Who is in the field hears it from the line below, which says it as it comes.
                 if (error != null && !isFocused) error(error)
                 if (content != null) contentType = content
@@ -140,7 +149,9 @@ private fun Modifier.fieldEdge(isFocused: Boolean, isWrong: Boolean): Modifier {
 }
 
 /** What the keyboard is for. The password manager and the keyboard's suggestions go by it. */
-enum class FieldKind { Address, Username, Password, Key }
+enum class FieldKind { Address, Username, Password, Key, BackupCode }
+/** What is read from paper: in capitals, in groups, and to be seen. */
+private val FieldKind.isKey get() = this == FieldKind.Key || this == FieldKind.BackupCode
 /** How much of the text is there. [done]: all of it. */
 class FieldCount(val text: String, val done: Boolean)
 
@@ -155,17 +166,17 @@ fun LabelledField(
     spoken: String? = null, onDone: (() -> Unit)? = null, count: FieldCount? = null, helper: (@Composable () -> Unit)? = null,
 ) {
     val keyboard = KeyboardOptions(
-        capitalization = if (kind == FieldKind.Key) KeyboardCapitalization.Characters else KeyboardCapitalization.None,
+        capitalization = if (kind.isKey) KeyboardCapitalization.Characters else KeyboardCapitalization.None,
         autoCorrectEnabled = false,
         // A key is shown, but the keyboard has to take it for a password: any other text it may suggest again, and learn.
-        keyboardType = when (kind) { FieldKind.Address -> KeyboardType.Uri; FieldKind.Password, FieldKind.Key -> KeyboardType.Password; FieldKind.Username -> KeyboardType.Text },
+        keyboardType = when (kind) { FieldKind.Address -> KeyboardType.Uri; FieldKind.Password, FieldKind.Key, FieldKind.BackupCode -> KeyboardType.Password; FieldKind.Username -> KeyboardType.Text },
         imeAction = if (onDone == null) ImeAction.Next else ImeAction.Go,
     )
     val content = when (kind) { FieldKind.Username -> ContentType.Username; FieldKind.Password -> ContentType.Password; else -> null }
     val type = if (kind == FieldKind.Key) Type.field.copy(tracking = Type.key.tracking) else Type.field
     Field(
-        text, onText, modifier.fillMaxWidth(), busy, isSecret = kind == FieldKind.Password || kind == FieldKind.Key, type, error, spoken, content, keyboard, onDone,
-        if (kind == FieldKind.Password) PasswordVisualTransformation() else VisualTransformation.None, clean = { typed -> if (kind == FieldKind.Key) typed.keyLetters() else typed },
+        text, onText, modifier.fillMaxWidth(), busy, isSecret = kind == FieldKind.Password || kind.isKey, type, error, spoken, state = null, content, keyboard, onDone,
+        if (kind == FieldKind.Password) PasswordVisualTransformation() else VisualTransformation.None, clean = { typed -> if (kind.isKey) typed.keyLetters() else typed },
     ) { isFocused, inner ->
         // The label lies inside the field, so that a reader says both at one stop and a tap on it opens the keyboard.
         Column {
@@ -207,15 +218,21 @@ fun FieldError(text: String, modifier: Modifier = Modifier, look: String? = null
     if (look != null) DillaText(look, Type.`interface`, color = Colors.textStrong)
 }
 
-/** The six digits, one field in six cells: a pasted code and the one that the phone offers land in it whole, with or without spaces. */
+/**
+ * The six digits, one field in six cells: a pasted code and the one that the phone offers land in it whole, with or without spaces. A
+ * reader has them as one stop, digit by digit.
+ */
 @Composable
 fun CodeField(digits: String, onDigits: (String) -> Unit, onDone: () -> Unit, modifier: Modifier = Modifier, busy: Boolean = false, error: String? = null) {
     val type = Type.heading.copy(weight = SEMI_BOLD)
+    val name = Words.s413SixDigitCode()
     Field(
-        digits, onDigits, modifier.fillMaxWidth(), busy, isSecret = false, type, error, Words.a2Step2SixDigitCode(), AuthenticatorCode, KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Go), onDone,
+        digits, onDigits, modifier.fillMaxWidth(), busy, isSecret = false, type, error, name = null, state = Words.s413NOf6Digits(digits.length), AuthenticatorCode, KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Go), onDone, DigitByDigit,
         clean = { typed -> typed.filter { it in '0'..'9' }.take(DIGITS) },
     ) { isFocused, inner ->
         Box {
+            // A label that nobody sees. As the name of the field it would keep a reader from what is in there.
+            Box(Modifier.matchParentSize().semantics { this.text = AnnotatedString(name) })
             Row(horizontalArrangement = Arrangement.spacedBy(Sizes.codeDigitGap)) {
                 for (at in 0 until DIGITS) Box(
                     Modifier.weight(1f).heightIn(min = Sizes.codeDigit).background(Colors.surface, RoundedCornerShape(Sizes.radiusButton)).fieldEdge(isFocused && at == digits.length.coerceAtMost(DIGITS - 1), error != null),
@@ -228,5 +245,7 @@ fun CodeField(digits: String, onDigits: (String) -> Unit, onDone: () -> Unit, mo
     }
 }
 internal const val DIGITS = 6
+/** "902715" is no number. */
+private val DigitByDigit = VisualTransformation { typed -> TransformedText(buildAnnotatedString { withAnnotation(VerbatimTtsAnnotation(typed.text)) { append(typed) } }, OffsetMapping.Identity) }
 /** Android's own name for the code of an authenticator app. Compose only knows the one for a code that comes as a text message. */
 private val AuthenticatorCode = ContentType("2faAppOTPCode")

@@ -3,11 +3,13 @@ package chat.dilla.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.paint
@@ -76,9 +78,9 @@ fun TagView(tag: Tag, modifier: Modifier = Modifier, silent: Boolean = false) {
     val (drawn, spoken) = tag.words()
     val shape = RoundedCornerShape(Sizes.radiusTag)
     // Live is the one that asks for a look.
-    val look = if (tag == Tag.Live) Modifier.background(Colors.danger, shape).padding(horizontal = Sizes.liveTagPaddingHorizontal, vertical = Sizes.liveTagPaddingVertical)
-    else Modifier.border(1.dp, Dilla.colors.controlEdge, shape).padding(horizontal = Sizes.tagPaddingHorizontal)
-    Box(modifier.then(look)) {
+    val look = if (tag == Tag.Live) Modifier.background(Colors.danger, shape).padding(horizontal = Sizes.markTagPaddingSide)
+    else Modifier.border(1.dp, Dilla.colors.controlEdge, shape).padding(horizontal = Sizes.markTagPaddingSideWithBorder)
+    Box(modifier.heightIn(min = if (Dilla.look.stacks) Sizes.markTagHeightLargestText else Sizes.markTagHeight).then(look), Alignment.Center) {
         DillaText(drawn, Type.mark, if (silent) Modifier.unspoken() else Modifier.semantics { contentDescription = spoken }, if (tag == Tag.Live) Colors.inkOnAccent else Colors.textStrong)
     }
 }

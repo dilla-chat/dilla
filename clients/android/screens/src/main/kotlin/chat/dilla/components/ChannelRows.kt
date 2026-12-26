@@ -104,13 +104,14 @@ fun ChannelRow(row: HomeRow.Channel, onOpen: () -> Unit, onActions: () -> Unit, 
 
 /**
  * A voice channel with the people in it. [current]: nothing is known about who is there while there is no connection, so nobody is
- * listed and the count is quiet. A tap anywhere on it opens the channel.
+ * listed and the count is quiet. A tap anywhere on it opens the channel, and
+ * to a reader all of it is one stop.
  */
 @Composable
 fun VoiceRow(row: HomeRow.Voice, current: Boolean, onOpen: () -> Unit, onActions: () -> Unit, modifier: Modifier = Modifier) {
     val people = if (current) row.people else emptyList()
     val count = row.count
-    val name = listOf(Words.s413NameVoiceChannelNIn(row.name, count), people.joinToString { it.person.name }).filter { it.isNotEmpty() }.joinToString(" · ")
+    val name = (listOf(Words.s413NameVoiceChannelNIn(row.name, count)) + people.map { it.spoken() }).joinToString(" · ")
     val openSheet = Words.s413ChannelActions()
     val color = if (people.isEmpty()) Dilla.colors.textQuiet else Colors.live
     RowBody(
@@ -126,17 +127,20 @@ fun VoiceRow(row: HomeRow.Voice, current: Boolean, onOpen: () -> Unit, onActions
     )
 }
 
+/** Who is there, with what lasts. Who speaks changes too fast to be told, and that who hears nothing is muted as well goes without saying. */
+@Composable
+private fun VoicePerson.spoken(): String = listOfNotNull(
+    person.name, Words.voiceRoomYou().takeIf { isYou }, Words.j1BeforeJoiningSharingAScreen().takeIf { live },
+    if (soundOff) Words.voiceRoomDeafened() else if (microphoneOff) Words.voiceRoomMuted() else null,
+).joinToString()
+
 /**
- * Someone in a voice channel. There is room for one sign, the one that matters most: who hears nothing is not spoken to, who is muted
- * does not speak. A reader is told all of it; that who hears nothing is muted as well goes without saying.
+ * Someone in a voice channel, as a part of its row, which says it all. There is room for one sign, the one that matters most: who hears
+ * nothing is not spoken to, who is muted does not speak.
  */
 @Composable
-fun VoicePersonRow(person: VoicePerson, modifier: Modifier = Modifier) {
+private fun VoicePersonRow(person: VoicePerson) {
     val you = if (person.isYou) Words.workspaceGroupYou() else null
-    val name = listOfNotNull(
-        person.person.name, you, Tag.Live.spoken().takeIf { person.live },
-        if (person.soundOff) Words.voiceAnnounceDeafened() else if (person.microphoneOff) Words.c1HomeMicrophoneOff() else if (person.speaking) Words.voiceRoomSpeaking() else null,
-    ).joinToString()
     val sign: (@Composable () -> Unit)? = when {
         person.soundOff -> ({ Sign(Icons.headsetOff, Sizes.spinner, Colors.danger) })
         person.microphoneOff -> ({ Sign(Icons.microphoneOff, Sizes.spinner, Colors.danger) })
@@ -147,7 +151,7 @@ fun VoicePersonRow(person: VoicePerson, modifier: Modifier = Modifier) {
     }
     val large = Dilla.look.stacks
     Row(
-        modifier.fillMaxWidth().heightIn(min = Sizes.voicePersonRow).semantics(mergeDescendants = true) { contentDescription = name }.padding(start = Sizes.voicePersonIndent, end = Sizes.rowPaddingHorizontal, bottom = if (large && sign != null) Sizes.rowPreviewGap else 0.dp),
+        Modifier.fillMaxWidth().heightIn(min = Sizes.voicePersonRow).padding(start = Sizes.voicePersonIndent, end = Sizes.rowPaddingHorizontal, bottom = if (large && sign != null) Sizes.rowPreviewGap else 0.dp),
         Arrangement.spacedBy(Sizes.voicePersonGap), if (large) Alignment.Top else Alignment.CenterVertically,
     ) {
         Box(if (large) Modifier.heightIn(min = Type.body.largestLine.dp) else Modifier, Alignment.Center) { Avatar(person.person, Sizes.avatarVoiceRow, speaking = person.speaking) }

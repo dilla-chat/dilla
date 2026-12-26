@@ -113,7 +113,7 @@ class Lengths(contrast: Boolean) {
     /** Around what is selected, beside that edge. */
     val selectedOutline: Dp = if (contrast) 1.dp else 0.dp
     /** The border of a button that is off. Without more contrast it has none. */
-    val offBorder: Dash? = if (contrast) Dash(Sizes.dash, Sizes.dashGap) else null
+    val offBorder: Dash? = if (contrast) Dash(Sizes.icOffButtonDash, Sizes.icOffButtonGap) else null
 }
 /** A dashed line: so long, then so far to the next. */
 data class Dash(val length: Dp, val gap: Dp)

@@ -31,10 +31,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
@@ -63,6 +65,7 @@ import chat.dilla.components.StepLine
 import chat.dilla.components.StepTitle
 import chat.dilla.components.TextButton
 import chat.dilla.components.Touch
+import chat.dilla.components.WarningCard
 import chat.dilla.components.stacks
 import chat.dilla.components.unspoken
 import chat.dilla.design.Colors
@@ -171,10 +174,11 @@ fun SignInScreen(state: SignInState, send: (SignInAction) -> Unit) = when (state
         val passkeyFailed = when (state.problem) {
             SignInProblem.PasskeyClosed -> Words.a2YouClosedTheSignIn()
             SignInProblem.PasskeyUnknown -> Words.factorSigninPasskeyUnknown(state.instance)
+            SignInProblem.PasskeyOfAnotherAccount -> Words.factorSigninPasskeyOtherAccount()
             else -> null
         }
         val byPasskey = state.passkey == PasskeyWay.Waiting || passkeyFailed != null
-        StepTitle(Words.signinLoginTitle(state.instance), if (state.atProvider) null else if (byPasskey) Words.a2WithAPasskey() else Words.signinLoginBody())
+        StepTitle(Words.signinLoginTitle(state.instance), if (state.atProvider) Words.a2WithYourIdentityProvider() else if (byPasskey) Words.a2WithAPasskey() else Words.signinLoginBody())
         when {
             state.atProvider -> PageIsOpen(state.instance, Words.factorSigninOidcWorking(), { send(SignInAction.OpenPageAgain) }, { send(SignInAction.CancelProvider) })
             state.passkey == PasskeyWay.Waiting -> PageIsOpen(state.instance, Words.factorPasskeyWorking(), { send(SignInAction.OpenPageAgain) }, { send(SignInAction.CancelPasskey) })
@@ -217,7 +221,7 @@ private fun ColumnScope.NameAndPassword(state: SignInState, send: (SignInAction)
 
 /** The connection was lost on the way. What was typed is still there. */
 @Composable
-private fun Dropped(onTryAgain: () -> Unit) = BannerBlock(BannerKind.Error, Words.signinErrorNetwork(), Modifier.padding(top = Sizes.formTitleTop), button = Words.j1TryAgain(), onButton = onTryAgain)
+private fun Dropped(onTryAgain: () -> Unit) = BannerBlock(BannerKind.Warning, Words.signinErrorNetwork(), Modifier.padding(top = Sizes.formTitleTop), button = Words.j1TryAgain(), onButton = onTryAgain)
 
 @Composable
 private fun ColumnScope.PageIsOpen(instance: String, waiting: String, onOpenAgain: () -> Unit, onCancel: () -> Unit) {
@@ -280,18 +284,56 @@ private fun NoRecoveryData(state: SignInState, handle: String, send: (SignInActi
 fun CodeScreen(state: CodeState, send: (CodeAction) -> Unit) = OnboardingPage(at(state.instance, state.handle), { send(CodeAction.Back) }) {
     SecretPage()
     Step(2)
+    when (state.kind) {
+        CodeKind.Authenticator -> SixDigits(state, send)
+        CodeKind.Backup -> BackupCode(state, send)
+    }
+}
+
+@Composable
+private fun ColumnScope.SixDigits(state: CodeState, send: (CodeAction) -> Unit) {
     StepTitle(Words.signinTotpTitle(), Words.signinTotpBody())
     Gap(Sizes.formFieldTop)
-    val wrong = Words.signinErrorTotpFailed().takeIf { state.wrong }
-    val isWhole = state.digits.text.length == DIGITS
-    CodeField(state.digits.text, { send(CodeAction.Edit(Secret(it))) }, { if (isWhole) send(CodeAction.Verify) }, busy = state.busy, error = wrong)
-    if (wrong != null) FieldError(wrong)
-    if (state.dropped) Dropped { send(CodeAction.Verify) }
-    Hint(Words.a2Step2YourPhoneCanFillThe(), Modifier.padding(top = Sizes.pickRowGap))
+    val isWhole = state.code.text.length == DIGITS
+    val wrong = Words.signinErrorTotpFailed().takeIf { state.problem == CodeProblem.Wrong }
+    CodeField(state.code.text, { send(CodeAction.Edit(Secret(it))) }, { if (isWhole) send(CodeAction.Verify) }, busy = state.busy, error = wrong)
+    when (state.problem) {
+        null -> Hint(Words.a2Step2YourPhoneCanFillThe(), Modifier.padding(top = Sizes.pickRowGap))
+        CodeProblem.Wrong -> FieldError(Words.signinErrorTotpFailed())
+        CodeProblem.ConnectionDropped -> {
+            Dropped { send(CodeAction.Verify) }
+            Hint(Words.a2CodeStepYourDigitsAreStillHere(), Modifier.padding(top = Sizes.pickRowGap))
+        }
+    }
     TextButton(Words.factorSigninUseBackup(), { send(CodeAction.UseBackupCode) }, enabled = !state.busy)
+    Verify(state, isWhole, send)
+}
+
+private const val BACKUP_CODE_LENGTH = 26
+
+@Composable
+private fun ColumnScope.BackupCode(state: CodeState, send: (CodeAction) -> Unit) {
+    StepTitle(Words.factorSigninUseBackup(), Words.factorSigninBackupBody())
+    Gap(Sizes.formFieldTop)
+    // With or without the dashes between its groups, it is the same code.
+    val isWhole = state.code.text.count { it.isLetterOrDigit() } == BACKUP_CODE_LENGTH
+    val wrong = Words.factorSigninBackupFailed().takeIf { state.problem == CodeProblem.Wrong }
+    LabelledField(
+        Words.a2BackupCodeBackupCode(), state.code.text, { send(CodeAction.Edit(Secret(it))) }, FieldKind.BackupCode, busy = state.busy, error = wrong, onDone = { if (isWhole) send(CodeAction.Verify) },
+    )
+    if (wrong != null) FieldError(wrong)
+    if (state.problem == CodeProblem.ConnectionDropped) Dropped { send(CodeAction.Verify) }
+    Hint(Words.factorSigninBackupFormat(), Modifier.padding(top = Sizes.fieldErrorGap))
+    TextButton(Words.a2BackupCodeUseYourAuthenticatorAppInstead(), { send(CodeAction.UseAuthenticatorApp) }, enabled = !state.busy)
+    Verify(state, isWhole, send)
+}
+
+/** While "Try again" stands in the banner, that is the way on. */
+@Composable
+private fun ColumnScope.Verify(state: CodeState, isWhole: Boolean, send: (CodeAction) -> Unit) {
     Push()
     Gap(Sizes.formButtonTop)
-    DillaButton(Words.signinTotpSubmit(), { send(CodeAction.Verify) }, enabled = isWhole, busy = state.busy, arrow = true)
+    DillaButton(Words.signinTotpSubmit(), { send(CodeAction.Verify) }, enabled = isWhole && state.problem != CodeProblem.ConnectionDropped, busy = state.busy, arrow = true)
 }
 
 // B1
@@ -301,18 +343,22 @@ private const val GROUP = 4
 private const val GROUPS_IN_A_ROW = 4
 
 @Composable
-fun AddDeviceScreen(state: AddDeviceState, send: (AddDeviceAction) -> Unit) = OnboardingPage(at(state.instance, state.handle), { send(AddDeviceAction.Back) }) {
-    SecretPage()
-    Step(3)
-    StepTitle(Words.signinKeyTitle(), Words.b1ThisPhoneIsNewEnter())
-    when (state) {
-        is AddDeviceState.EnterKey -> KeyForm(state, send)
-        is AddDeviceState.SignInRanOut -> {
-            BannerBlock(BannerKind.Warning, Words.enrolExpired(), Modifier.padding(top = Sizes.formButtonTop))
-            Push()
-            Gap(Sizes.formButtonTop)
-            DillaButton(Words.bSignInAgain(), { send(AddDeviceAction.SignInAgain) })
-        }
+fun AddDeviceScreen(state: AddDeviceState, send: (AddDeviceAction) -> Unit) = when (state) {
+    is AddDeviceState.EnterKey -> OnboardingPage(at(state.instance, state.handle), { send(AddDeviceAction.Back) }) {
+        SecretPage()
+        Step(3)
+        StepTitle(Words.signinKeyTitle(), Words.b1ThisPhoneIsNewEnter())
+        KeyForm(state, send)
+    }
+    // The sign-in is over, so nothing leads back into it.
+    is AddDeviceState.SignInRanOut -> OnboardingPage(at(state.instance, state.handle), onBack = null) {
+        Step(3)
+        StepTitle(Words.signinKeyTitle(), Words.a2HandleOnInstance("@${state.handle}", state.instance))
+        BannerBlock(BannerKind.Warning, Words.enrolExpired(), Modifier.padding(top = Sizes.formButtonTop))
+        Hint(Words.b1TheKeyYouTypedWas(), Modifier.padding(top = Sizes.pickRowGap))
+        Push()
+        Gap(Sizes.formButtonTop)
+        DillaButton(Words.bSignInAgain(), { send(AddDeviceAction.SignInAgain) })
     }
 }
 
@@ -322,8 +368,13 @@ private fun ColumnScope.KeyForm(state: AddDeviceState.EnterKey, send: (AddDevice
     val key = state.key.text.filter { it in '0'..'9' || it in 'A'..'Z' || it in 'a'..'z' }.uppercase()
     val isWhole = key.length == KEY_LENGTH
     val tooMany = state.problem == KeyProblem.TooManyDevices
-    // The same key would only be wrong again.
-    val canAdd = isWhole && !tooMany && state.problem !is KeyProblem.WrongKey
+    val canAdd = isWhole && when (state.problem) {
+        null, KeyProblem.DamagedData -> true
+        // The same key would only be wrong again.
+        is KeyProblem.WrongKey, KeyProblem.TooShort, KeyProblem.BackupCodeTyped -> false
+        // "Try again" stands in the banner.
+        KeyProblem.TooManyDevices, KeyProblem.ConnectionDropped -> false
+    }
     val wrongGroups = (state.problem as? KeyProblem.WrongKey)?.wrongGroups.orEmpty()
     val look = when (wrongGroups.size) { 0 -> null; 1 -> Words.b1LookAtGroup("${wrongGroups.single()}"); else -> Words.b1LookAtGroups(wrongGroups.joinToString()) }
     val wrong = when (state.problem) {
@@ -341,12 +392,13 @@ private fun ColumnScope.KeyForm(state: AddDeviceState.EnterKey, send: (AddDevice
         spoken = "${Words.onboardingKeysLabel()} · $count", onDone = { if (canAdd) send(AddDeviceAction.Add) },
         count = FieldCount(count, done = isWhole),
     )
-    Helpers(state, send)
+    // The key is right, and there is nothing to fill in.
+    if (!tooMany) Helpers(state, send)
     Gap(Sizes.pickRowGap)
-    KeyGroups(key, wrongGroups, isTyping = !isWhole && !state.adding)
-    if (wrong != null) FieldError(wrong, Modifier.padding(top = Sizes.fieldErrorGap), look) else if (state.problem != KeyProblem.ConnectionDropped) Hint(Words.b1ItIsThe52Characters(), Modifier.padding(top = Sizes.pickRowGap))
+    KeyGroups(key, wrongGroups, isTyping = !isWhole && !state.adding && state.problem == null)
+    if (wrong != null) FieldError(wrong, Modifier.padding(top = Sizes.fieldErrorGap), look) else if (state.problem == null) Hint(Words.b1ItIsThe52Characters(), Modifier.padding(top = Sizes.pickRowGap))
     if (state.problem == KeyProblem.ConnectionDropped) Dropped { send(AddDeviceAction.Add) }
-    if (tooMany) BannerBlock(BannerKind.Error, Words.signinErrorDeviceCap(state.instance), Modifier.padding(top = Sizes.formTitleTop), button = Words.j1TryAgain(), onButton = { send(AddDeviceAction.Add) })
+    if (tooMany) BannerBlock(BannerKind.Warning, Words.signinErrorDeviceCap(state.instance), Modifier.padding(top = Sizes.formTitleTop), button = Words.j1TryAgain(), onButton = { send(AddDeviceAction.Add) })
     Push()
     Gap(Sizes.formButtonTop)
     DillaButton(if (state.adding) Words.signinKeyWorking() else Words.signinKeySubmit(), { send(AddDeviceAction.Add) }, enabled = canAdd, busy = state.adding, saysBusy = true, arrow = !state.adding)
@@ -399,10 +451,7 @@ fun AddedScreen(state: AddedState, send: (AddedAction) -> Unit) = OnboardingPage
     StepTitle(Words.onboardingDoneTitle(), Words.signinDoneBody())
     Gap(Sizes.formFieldTop)
     if (state.hasGaps) {
-        Card {
-            DillaText(Words.restoreGaps(), Type.body, color = Colors.text)
-            SmallButton(Words.shellLightboxClose(), { send(AddedAction.CloseHistory) }, Modifier.padding(top = Sizes.pickRowGap))
-        }
+        WarningCard(Words.restoreGaps(), Words.b3YouCanUseDillaAs(), { send(AddedAction.CloseHistory) })
         Gap(Sizes.pickRowGap)
     } else if (state.restored != null) {
         Restoring(state.restored)
@@ -424,20 +473,24 @@ fun AddedScreen(state: AddedState, send: (AddedAction) -> Unit) = OnboardingPage
 
 @Composable
 private fun Restoring(progress: Progress) = Card {
-    val part = if (progress.total == 0) 1f else progress.done.toFloat() / progress.total
+    val isDone = progress.done >= progress.total
     val counted = Words.d5NOfTotal(progress.done, progress.total)
-    if (progress.done >= progress.total) DillaText(Words.restoreDone(), Type.body.copy(weight = Type.heading.weight), color = Colors.text)
-    else {
+    Column(Modifier.semantics(mergeDescendants = true) { if (isDone) liveRegion = LiveRegionMode.Polite }) {
         Row(horizontalArrangement = Arrangement.spacedBy(Sizes.rowGap), verticalAlignment = Alignment.CenterVertically) {
-            DillaText(Words.restoreTitle(), Type.body.copy(weight = Type.heading.weight), Modifier.weight(1f), Colors.text)
+            DillaText(if (isDone) Words.restoreDone() else Words.restoreTitle(), Type.body.copy(weight = Type.heading.weight), Modifier.weight(1f), Colors.text)
             if (!Dilla.look.stacks) Hint(counted)
         }
         if (Dilla.look.stacks) Hint(counted)
-        Gap(Sizes.pickRowGap)
-        val name = Words.b1HistoryRestored()
-        Box(Modifier.fillMaxWidth().height(Sizes.sliderTrack).background(Dilla.colors.cardEdge, CircleShape).semantics { contentDescription = name; progressBarRangeInfo = ProgressBarRangeInfo(part, 0f..1f) }) {
-            Box(Modifier.fillMaxWidth(part).height(Sizes.sliderTrack).background(Colors.accent, CircleShape))
-        }
+    }
+    Gap(Sizes.pickRowGap)
+    val part = if (progress.total == 0) 1f else progress.done.toFloat() / progress.total
+    val name = Words.b1HistoryRestored()
+    // Once it is full it says nothing that the words above it do not.
+    val spoken = if (isDone) Modifier else Modifier.semantics { contentDescription = name; progressBarRangeInfo = ProgressBarRangeInfo(part, 0f..1f) }
+    Box(Modifier.fillMaxWidth().height(Sizes.sliderTrack).background(Dilla.colors.cardEdge, CircleShape).then(spoken)) {
+        Box(Modifier.fillMaxWidth(part).height(Sizes.sliderTrack).background(Colors.accent, CircleShape))
+    }
+    if (!isDone) {
         Gap(Sizes.pickRowGap)
         DillaText(Words.b3YouCanStartNowOlder(), Type.interfaceLarge, color = Colors.textStrong)
     }
