@@ -146,7 +146,7 @@ public enum Colors {
   public static let avatarGrounds: [Color] = [avatarGround0, avatarGround1, avatarGround2, avatarGround3, avatarGround4, avatarGround5, avatarGround6]
 }
 
-/// Lengths, and plain numbers where the design counts lines, rows, characters or per cent.
+/// Lengths, and plain numbers where the design counts lines, rows, characters or per cent. The names that start with `ic` are for more contrast.
 public enum Sizes {
   public static let touchTarget: CGFloat = 44
   public static let screenWidth: CGFloat = 390
@@ -703,6 +703,18 @@ public enum Sizes {
   public static let choiceCardPadding: CGFloat = 14
   /// Read from States-C-1.
   public static let skeletonRow: CGFloat = 56
+  /// Read from K-2-rows. As a browser draws `1px dashed`, the design has no length. With more contrast the border of an off button too (T-414).
+  public static let dash: CGFloat = 3
+  /// Read from K-2-rows.
+  public static let dashGap: CGFloat = 2
+  /// Read from T-414. Replaces speaking-ring.
+  public static let icSpeakingRing: CGFloat = 3
+  /// Read from T-414. Of the message field, and of a field with the focus.
+  public static let icFieldBorder: CGFloat = 2
+  /// Read from T-414. In yellow under the tint.
+  public static let icMentionUnderline: CGFloat = 2
+  /// Read from T-414. At the left of a selected row or message, with an outline of 1.
+  public static let icSelectedEdge: CGFloat = 3
 }
 
 /// The text styles at the normal text size, and the largest each grows to.
@@ -723,6 +735,8 @@ public enum Type {
   public static let key: TypeToken = TypeToken(size: 17, line: 24, weight: 600, tracking: 0.04, largestSize: 25, largestLine: 32, family: .mono, capitals: false)
   public static let tabLabel: TypeToken = TypeToken(size: 11, line: 14, weight: 400, tracking: 0, largestSize: 15, largestLine: 18, family: .mono, capitals: false)
   public static let dockLabel: TypeToken = TypeToken(size: 12, line: 16, weight: 400, tracking: 0, largestSize: 16, largestLine: 20, family: .mono, capitals: false)
+  /// Read from K-2-rows. LIVE, CAM and BOT. The boards of whole screens draw LIVE in 11. It grows to 150 %, as labels in capitals do (T-410).
+  public static let mark: TypeToken = TypeToken(size: 10, line: 14, weight: 700, tracking: 0.06, largestSize: 15, largestLine: 20, family: .mono, capitals: true)
 }
 
 /// Times in milliseconds, the second with reduced motion, and the one curve.

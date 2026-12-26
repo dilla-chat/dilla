@@ -4,8 +4,9 @@
  * Refuses in .kt and .swift files a text, a colour, a length other than 0 and 1, a text style of the system's, a resource
  * taken by hand (R.string, stringResource), a tap without a role, a log call, and the network.
  *   - Signs without a letter or a digit (‹ · +) are no text: the design draws them, and its data has no word for them.
- *   - A colour that changes when the phone asks for more contrast comes from the look's palette, not from Colors.
- *   - A tap may go without a role where a comment on its line or the line above says why: `// no role: …`.
+ *   - A colour or a length that changes when the phone asks for more contrast comes from the look, not from Colors or Sizes.
+ *   - The mark of a camera gets two words in one call: “cam”, which is drawn, and “camera”, which is said.
+ *   - A tap may go without a role where a comment on its line, or alone on the line above, says why: `// no role: …`.
  *   - A preview may hold texts and values, an annotation its arguments; and a name for the code is no text: a test tag, an
  *     id, a key, a content type, an animation's label, Font.custom's font, what error() says to a developer.
  *   - Every source under clients/android and clients/ios is read, and a new folder counts as views until RULES says otherwise. The
@@ -34,7 +35,7 @@ const RULES = [
 export const rulesOf = (path) => RULES.find(([start]) => path.startsWith(start))?.[1] ?? 'views';
 const GENERATED = new Set(['Values', 'Words', 'Icons', 'Fonts'].flatMap((name) => [`${SOURCES[0]}/chat/dilla/design/${name}.kt`, `${SOURCES[1]}/Generated/${name}.swift`]));
 
-/** The files that build the palette: they alone take the colours that change with contrast from Colors. */
+/** The files that build the palette: they alone take the colours and lengths that change with contrast from Colors and Sizes. */
 const PALETTES = new Set([`${SOURCES[0]}/chat/dilla/design/Look.kt`, `${SOURCES[1]}/Design/Look.swift`]);
 export const buildsPalette = (path) => PALETTES.has(path);
 
@@ -202,16 +203,30 @@ const COLOURS = {
 const STYLE_CALLS = /\.(?:foregroundStyle|foregroundColor|tint|fill|stroke|strokeBorder|border|background|backgroundStyle|listItemTint)(?=\()|:\s*Color\??\s*=(?=\s*\.)/g;
 const SHADES = /(?<![\w)\]])\.(?:primary|secondary|tertiary|quaternary|quinary|accentColor|bar)\b/g;
 /** The colours of Colors that have a twin for more contrast (T-414), and the twins. The accent has one too, but only as a sign: as a ground it stays. */
-const CHANGING = /\bColors\.(?:text2|textBody|controlEdgePhone|controlEdgePhoneRaised|hairline2|hairline|scrim|chipOnPicture|ic[A-Z]\w*)\b/g;
-/** The taps that a screen reader hears as no button. */
+const CHANGING = /\bColors\s*\.\s*(?:text2|textBody|controlEdgePhone|controlEdgePhoneRaised|hairline2|hairline|scrim|chipOnPicture|ic[A-Z]\w*)\b/g;
+/** The lengths of Sizes that have a twin for more contrast, and the twins; some twins stand for no usual length at all. */
+const CHANGING_LENGTHS = /\bSizes\s*\.\s*(?:speakingRing|ic[A-Z]\w*)\b/g;
+/** Where the drawn word of the camera's mark is not in one call with the spoken one. */
+function* unspokenMarks(code) {
+  for (const { index } of code.matchAll(/\bvoiceRoomCam\b/g)) {
+    let open = index - 1;
+    for (let depth = 0; open >= 0 && !(code[open] === '(' && depth === 0); open -= 1) {
+      if (code[open] === ')') depth += 1;
+      if (code[open] === '(') depth -= 1;
+    }
+    if (open < 0 || !/\bvoiceCameraOn\b/.test(code.slice(open, closing(code, open)))) yield index;
+  }
+}
+const TAPS = 'clickable|combinedClickable|toggleable|triStateToggleable|selectable';
+/** The taps that a screen reader hears as no button. One that comes through another name, or a role in a variable, is not understood. */
 function* tapsWithoutRole(code, language) {
-  const plain = language === 'swift' ? /\.onTapGesture\b|\bTapGesture\s*\(/g : /\bdetectTapGestures\s*[({]/g;
+  const plain = language === 'swift' ? /\.on(?:Tap|LongPress)Gesture\b|\b(?:(?:Spatial)?Tap|LongPress)Gesture\s*(?:\.\s*init\s*)?(?:\(|=)/g : new RegExp(`\\bdetectTapGestures\\s*[({]|::\\s*(?:${TAPS})\\b`, 'g');
   for (const m of code.matchAll(plain)) yield m.index;
   if (language !== 'kt') return;
-  for (const m of code.matchAll(/\.(?:clickable|combinedClickable)\s*(?=[({])/g)) {
+  for (const m of code.matchAll(new RegExp(`(?<!\\bfun\\s+(?:<[^>]*>\\s*)?(?:\\w+\\.)*)\\b(?:${TAPS})\\s*(?=[({])`, 'g'))) {
     const at = m.index + m[0].length;
     const given = code[at] === '(' ? [...argumentsOf(code, at)] : [];
-    if (!given.some(({ label, from, to }) => ['role', 'onClickLabel'].includes(label) || /^\s*Role\./.test(code.slice(from, to)))) yield m.index;
+    if (!given.some(({ label, from, to }) => (['role', 'onClickLabel'].includes(label) && code.slice(from, to).replace(/[\s()]/g, '') !== 'null') || /^\s*Role\./.test(code.slice(from, to)))) yield m.index;
   }
 }
 const NO_ROLE = /\/\/\s*no role:\s*\S/;
@@ -264,9 +279,12 @@ export function check(source, language, { rules = 'views', palette = false } = {
     if (views) for (const { at, text } of texts) if (/[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(unescaped(text)) && inView(at) && !isName(code, at)) add(at, 'a text: words come from Words, icons from Icons, fonts from Fonts');
     for (const at of colours(code, language)) if (inView(at)) add(at, 'a colour: colours come from Colors');
     if (!palette) for (const m of code.matchAll(CHANGING)) if (inView(m.index)) add(m.index, "a colour that changes with contrast: it comes from the look's palette");
+    if (!palette) for (const m of code.matchAll(CHANGING_LENGTHS)) if (inView(m.index)) add(m.index, 'a length that changes with contrast: it comes from the look');
+    for (const at of unspokenMarks(code)) if (inView(at)) add(at, 'the mark of a camera: give it voiceCameraOn in the same call, for the screen reader');
     for (const at of tapsWithoutRole(code, language)) {
-      const reasoned = [line(at) - 1, line(at) - 2].some((i) => NO_ROLE.test(lines[i] ?? ''));
-      if (inView(at) && !reasoned) add(at, 'a tap without a role: make it a button, or say why not in a comment, `// no role: …`');
+      const [own, above] = [lines[line(at) - 1], lines[line(at) - 2] ?? ''];
+      const reasoned = NO_ROLE.test(own) || (NO_ROLE.test(above) && above.trimStart().startsWith('//'));
+      if (inView(at) && !reasoned) add(at, /^\W*\w*LongPress/.test(code.slice(at)) ? 'a long press that a screen reader does not find: offer the same as a spoken action (T-413), and name it in a comment, `// no role: …`' : 'a tap without a role: make it a button, or say why not in a comment, `// no role: …`');
     }
     if (language === 'swift') for (const m of code.matchAll(SYSTEM_STYLES)) if (inView(m.index)) add(m.index, "a text style of the system's: styles come from Type");
     if (language === 'kt') for (const m of code.matchAll(RESOURCES)) add(m.index, 'a resource taken by hand: Words and the values have them all');

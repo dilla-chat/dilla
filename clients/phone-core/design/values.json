@@ -245,6 +245,15 @@
     "start-caret-height": { "ios": 32, "android": 32, "from": "Start" },
     "card-padding": { "ios": 16, "android": 16, "from": "Added" },
     "choice-card-padding": { "ios": 14, "android": 14, "from": "States-A-3" },
-    "skeleton-row": { "ios": 56, "android": 56, "from": "States-C-1" }
+    "skeleton-row": { "ios": 56, "android": 56, "from": "States-C-1" },
+    "dash": { "ios": 3, "android": 3, "note": "As a browser draws `1px dashed`, the design has no length. With more contrast the border of an off button too (T-414).", "from": "K-2-rows" },
+    "dash-gap": { "ios": 2, "android": 2, "from": "K-2-rows" },
+    "ic-speaking-ring": { "ios": 3, "android": 3, "note": "Replaces speaking-ring.", "from": "T-414" },
+    "ic-field-border": { "ios": 2, "android": 2, "note": "Of the message field, and of a field with the focus.", "from": "T-414" },
+    "ic-mention-underline": { "ios": 2, "android": 2, "note": "In yellow under the tint.", "from": "T-414" },
+    "ic-selected-edge": { "ios": 3, "android": 3, "note": "At the left of a selected row or message, with an outline of 1.", "from": "T-414" }
+  },
+  "type": {
+    "mark": { "size": 10, "line": 14, "weight": 700, "tracking_em": 0.06, "largest_size": 15, "largest_line": 20, "family": "mono, capitals", "note": "LIVE, CAM and BOT. The boards of whole screens draw LIVE in 11. It grows to 150 %, as labels in capitals do (T-410).", "from": "K-2-rows" }
   }
 }

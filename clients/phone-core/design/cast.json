@@ -116,12 +116,18 @@
       "hereTheyAre": "here they are",
       "foundTheStain": "found it. the stain is the lake",
       "turnLeft": "so we turn left at the stain",
-      "bridgeAtSunset": "the bridge at sunset"
+      "bridgeAtSunset": "the bridge at sunset",
+      "raidQuestion": "raid tonight at 20:00?",
+      "tookEverything": "last time the troll took everything",
+      "shortList": "packing list: rope, torches",
+      "whereTheMapIs": "@Ada the map is in #loot, see maps.midgard.example/bridge and ask @Björn"
     },
     "drafts": {
       "shieldsAndRope": "in. I bring the good shields and rope",
       "shop": "the shop: https://carry-shop.example",
       "mention": "thanks @mi",
+      "short": "found it",
+      "halfTyped": "found it, sen",
       "nearTheLimit": "…and that is the whole story of the bridge",
       "overTheLimit": "…and that is the whole story of the bridge, twice"
     },
@@ -167,6 +173,7 @@
     },
     "secrets": {
       "password": "correct-horse-battery",
+      "signInCode": "902715",
       "setupKey": "DILL AFIX TURE TOTP KEYF ORDO CSHO TSAA",
       "recoveryKey": "0123456789ABCDEFGHJKMNPQRSTVWXYZ0123456789ABCDEFGHJK",
       "contact": "host@midgard.example"
@@ -182,6 +189,7 @@
     }
   },
   "lists": {
+    "pickerEmoji": ["😀", "😂", "🥲", "😎", "🤔", "😴", "🙃", "😡", "👍", "👎", "👏", "🙏", "💪", "👀", "🔥", "✨", "🎉", "❤", "🧌", "🛡", "🗝"],
     "backupCodes": ["7K2M-9QXD", "P4TV-H8RA", "W3NC-6FJE", "B9GY-2MKS", "D5HX-R7PL", "T8QA-4VNZ", "J2FE-K9WC", "M6RS-3BYD", "X4LP-8HGT", "C7VN-5QJA"],
     "safetyNumber": ["40713", "95518", "02264", "77190", "38452", "61037", "25986", "14703", "80649", "53271", "09935", "66418"],
     "days": ["Thursday 26 November", "Monday 21 December"],

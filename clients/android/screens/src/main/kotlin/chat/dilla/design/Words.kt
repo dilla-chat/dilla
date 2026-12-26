@@ -1273,6 +1273,11 @@ object Words {
     fun d4N(n: Int): String =
         stringResource(R.string.d4_n, n)
 
+    /** {n} more */
+    @Composable
+    fun d4NMore(n: Int): String =
+        stringResource(R.string.d4_n_more, n)
+
     /** Who reacted */
     @Composable
     fun d4WhoReacted(): String =
@@ -3813,6 +3818,11 @@ object Words {
     fun voiceBlockedChanged(name: String): String =
         stringResource(R.string.voice_blockedChanged, name)
 
+    /** camera */
+    @Composable
+    fun voiceCameraOn(): String =
+        stringResource(R.string.voice_cameraOn)
+
     /** Voice connected */
     @Composable
     fun voiceDockConnected(): String =
@@ -3913,7 +3923,7 @@ object Words {
     fun voiceRoomBluetooth(): String =
         stringResource(R.string.voice_room_bluetooth)
 
-    /** CAM */
+    /** cam · only drawn: a screen reader gets voiceCameraOn */
     @Composable
     fun voiceRoomCam(): String =
         stringResource(R.string.voice_room_cam)
@@ -3958,12 +3968,12 @@ object Words {
     fun voiceRoomIdle(): String =
         stringResource(R.string.voice_room_idle)
 
-    /** ✓ in use */
+    /** in use */
     @Composable
     fun voiceRoomInUse(): String =
         stringResource(R.string.voice_room_in_use)
 
-    /** LIVE */
+    /** live */
     @Composable
     fun voiceRoomLive(): String =
         stringResource(R.string.voice_room_live)

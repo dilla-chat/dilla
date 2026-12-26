@@ -86,7 +86,7 @@ test('a token without a unit in px is not a length', () => {
 });
 
 test('our own values say where they were read', () => {
-  for (const [token, { from }] of [sources.values.sizes, sources.values.colors].flatMap(Object.entries)) assert.ok(existsSync(join(CANVAS, `${from}.dc.html`)), `${token}: ${from}`);
+  for (const [token, { from }] of Object.values(sources.values).flatMap(Object.entries)) assert.ok(existsSync(join(CANVAS, `${from}.dc.html`)), `${token}: ${from}`);
   // What the sign-in screens measure, as their artboards draw it.
   for (const [name, length] of Object.entries({ brandTile: 24, startTitleTop: 28, startCaretWidth: 16, startCaretHeight: 32, cardPadding: 16, choiceCardPadding: 14, skeletonRow: 56 })) {
     assert.match(KT.values, new RegExp(`val ${name}: Dp = ${length}\\.dp\n`));
@@ -107,6 +107,15 @@ test('our own values say where they were read', () => {
   // A chip on a picture with more contrast: T-414 gives it in words, and no artboard draws it.
   assert.match(KT.values, /val icChipOnPicture: Color = Color\(0xFF000000\)/);
   assert.match(KT.values, /val icChipOnPictureOutline: Color = Color\(0xFFFFFFFF\)/);
+  // What else T-414 changes is a length. The ring grows, and a dash is as a browser draws `1px dashed`: the design gives no length.
+  for (const [name, length] of Object.entries({ icSpeakingRing: 3, icSelectedEdge: 3, icFieldBorder: 2, icMentionUnderline: 2, dash: 3, dashGap: 2 })) {
+    assert.match(KT.values, new RegExp(`val ${name}: Dp = ${length}\\.dp\n`));
+    assert.match(SWIFT.values, new RegExp(`static let ${name}: CGFloat = ${length}\n`));
+  }
+  // LIVE, CAM and BOT have one style of their own.
+  assert.match(KT.values, /val mark: TypeToken = TypeToken\(size = 10f, line = 14f, weight = 700, tracking = 0\.06f, largestSize = 15f, largestLine = 20f, family = TypeFamily\.Mono, capitals = true\)/);
+  assert.match(SWIFT.values, /static let mark: TypeToken = TypeToken\(size: 10, line: 14, weight: 700, tracking: 0\.06, largestSize: 15, largestLine: 20, family: \.mono, capitals: true\)/);
+  assert.throws(() => buildValues(sources.tokens, { type: { 'some-style': { ...sources.values.type.mark, from: undefined } } }), /some-style: .*from/);
   // A ring is as thick as it is drawn, not as far as its shadow reaches; and a small drawing has a large touch area.
   for (const ring of ['speakingRing', 'serverTileRing']) assert.match(KT.values, new RegExp(`val ${ring}: Dp = 2\\.dp\n`));
   for (const small of ['searchButton', 'callBarDisc', 'stageButton']) assert.match(KT.values, new RegExp(`touch area[^\n]*\\*/\n    val ${small}: Dp = 4[46]\\.dp`));
@@ -148,8 +157,8 @@ test('a word of our own is in both languages, and takes the place of no other', 
   assert.match(KT.words, /fun a1StartYourPeople\(\): String =\n? *stringResource\(R\.string\.a1_start_your_people\)/);
   assert.match(SWIFT.words, /static func a1StartYourPeople\(\) -> String \{ Self\.text\("a1_start\.your_people"\) \}/);
   assert.equal(SWIFT.strings['a1_start.your_people'].localizations.en.stringUnit.value, 'Your people.');
-  // Each is drawn where it says, but for a twin that only Android has, two halves of one sentence, and two words that are only said.
-  const elsewhere = new Set(['a3_step_4.your_fingerprint_your_face_or', 'c2.server_is_set_to_all', 'c2.server_is_set_to_nothing', '4_13.category_expanded', '4_13.category_collapsed']);
+  // Each is drawn where it says, but for a twin that only Android has, two halves of one sentence, and three words that are only said.
+  const elsewhere = new Set(['a3_step_4.your_fingerprint_your_face_or', 'c2.server_is_set_to_all', 'c2.server_is_set_to_nothing', '4_13.category_expanded', '4_13.category_collapsed', 'd4.n_more']);
   const plain = (text) => tidy(text).toLowerCase();
   for (const [key, { text, one, where }] of Object.entries(sources.overlay.own)) {
     const html = readFileSync(join(CANVAS, `${where}.dc.html`), 'utf8');
@@ -319,6 +328,8 @@ test('no word names a fixture', () => {
 
 const list = sources.catalogue;
 const built = ({ kind }) => kind === 'screen' || kind === 'component';
+/** What a stop says on either phone. */
+const forms = (stop) => (typeof stop === 'string' ? [stop] : Object.values(stop).filter((text) => text !== null));
 /** The names a language's Catalogue holds, in order. */
 const listedIn = (end) => [...file(end).matchAll(/CatalogueEntry\((?:id: )?"([^"]+)"/g)].map((m) => m[1]);
 
@@ -338,7 +349,9 @@ test('every artboard and every drawn state of the index is in the list', () => {
   // Two parts of a board that the phone draws are ours.
   for (const part of ['icon', 'launch']) wanted.push([`K-6-system:part=${part}`, 'K-6-system', null]);
   assert.deepEqual([together, values], [177, 92]);
-  assert.deepEqual(list.map(({ id }) => id).sort(), wanted.map(([id]) => id).sort());
+  // And two kinds that the index does not have: the sections of the component sheets, and what no artboard draws. The next tests hold them.
+  const more = list.filter(({ id, ours }) => ours || /^K-[1-5]-\w+:part=/.test(id)).map(({ id }) => id);
+  assert.deepEqual(list.map(({ id }) => id).sort(), [...wanted.map(([id]) => id), ...more].sort());
   const byId = new Map(list.map((entry) => [entry.id, entry]));
   assert.equal(byId.size, list.length);
   for (const [id, artboard, title] of wanted) {
@@ -351,6 +364,65 @@ test('every artboard and every drawn state of the index is in the list', () => {
   assert.throws(() => buildCatalogue([list[0], list[0]]), /twice/);
   assert.throws(() => buildCatalogue([{ ...list[0], family: 'settings' }]), /family.*settings/);
   assert.throws(() => buildCatalogue([{ ...list[0], platforms: [] }]), /platforms/);
+});
+
+test('each section of a component sheet is an entry of its own, and the first is the sheet itself', () => {
+  const parts = {
+    'K-1-navigation': 'headers servers callbar banners', 'K-2-rows': 'categories dms members settings choices fields buttons chips swipes',
+    'K-3-messages': 'cards field actions attach emoji', 'K-4-sheets': 'half full question explainer toasts empty step', 'K-5-calls': 'people stage output picture camera',
+  };
+  for (const [sheet, names] of Object.entries(parts)) {
+    const entries = list.filter(({ id }) => id.startsWith(`${sheet}:part=`));
+    assert.deepEqual(entries.map(({ id }) => id.split('=')[1]), names.split(' '), sheet);
+    // Together the titles are the headings, in their order. The tabs are drawn twice, once for each phone.
+    const headings = [...elements(parse(sheet), 'section')].map((section) => tidy(whole([...elements(section, 'h2')][0]))).slice(sheet === 'K-1-navigation' ? 2 : 1);
+    const titles = entries.map(({ title }) => title.replace(new RegExp(`^Components ${sheet[2]} · `), ''));
+    assert.deepEqual(titles.join(', ').toUpperCase().split(', ').sort(), headings.join(', ').split(', ').sort(), sheet);
+    for (const { id, artboard, kind, spoken } of [list.find(({ id }) => id === sheet), ...entries]) {
+      assert.equal(artboard, sheet, id);
+      // The three sizes of a sheet are drawn empty, with a caption.
+      const empty = ['K-4-sheets', 'K-4-sheets:part=half', 'K-4-sheets:part=full'].includes(id);
+      if (kind === 'component') assert.equal(spoken?.length > 0, !empty, `${id}: reading order`);
+    }
+  }
+  // Your own camera comes later, here too.
+  assert.deepEqual(list.filter(({ id, kind }) => id.includes(':part=') && kind === 'later').map(({ id }) => id), ['K-5-calls:part=camera']);
+});
+
+test('what no artboard draws is marked as ours, and says from what it is made', () => {
+  const ours = list.filter((entry) => 'ours' in entry);
+  assert.deepEqual(ours.map(({ id }) => id), ['SignIn:waiting=provider', 'SignInCode:banner=dropped', 'AddDevice:banner=dropped', 'Added:history=restored', 'Added:history=gaps']);
+  for (const { id, artboard, kind, title, ours: why } of ours) {
+    assert.deepEqual([kind, id.startsWith(`${artboard}:`)], ['screen', true], id);
+    assert.match(title, / · no board$/, id);
+    assert.ok(why.length > 40, id);
+  }
+  assert.throws(() => buildCatalogue([{ ...ours[0], ours: ' ' }]), /ours/);
+});
+
+test('an order that is a choice of ours says so', () => {
+  assert.deepEqual(list.filter((entry) => 'order' in entry).map(({ id }) => id), ['K-2-rows:part=categories', 'K-2-rows:part=dms', 'K-2-rows:part=fields', 'K-3-messages:part=cards', 'K-5-calls']);
+  for (const { id, order } of list) if (order) assert.ok(order.length > 40, id);
+  assert.throws(() => buildCatalogue([{ ...list[0], order: ' ' }]), /order/);
+  assert.throws(() => buildCatalogue([{ ...list[0], spoken: undefined, order: 'as T-413 has it' }]), /order/);
+});
+
+test('the calls sheet says what its boards say', () => {
+  const said = (id) => list.find((entry) => entry.id === id).spoken;
+  // The ring is said, as RoomWatch says it. A button says what it does; “Muted” is what a moderator did.
+  assert.deepEqual(said('K-5-calls:part=people'), ['Ada · you', 'Mira · speaking', 'Sam', 'Björn', 'Lin']);
+  assert.deepEqual(said('K-5-calls').slice(0, 5), ['Mute', 'Unmute', 'Mic off', 'Deafen', 'Undeafen']);
+  // The list is open, and the last picture opens the rest.
+  assert.equal(said('K-1-navigation:part=servers')[0], 'Midgard Crew. Close the server list');
+  assert.ok(said('K-3-messages:part=cards').includes('picture, 4 of 10 · 6 more'));
+});
+
+test('a stop may differ between the phones, or be on one alone', () => {
+  const stops = (spoken) => Object.values(buildCatalogue([{ ...list[0], spoken }])).map((families) => families.get(list[0].family)[0].spoken);
+  assert.deepEqual(stops(['Home', { ios: 'This iPhone', android: 'This phone' }, { ios: 'More', android: null }]), [['Home', 'This iPhone', 'More'], ['Home', 'This phone']]);
+  assert.throws(() => stops([{ ios: 'This iPhone' }]), /android/);
+  assert.match(file('gallery/Catalogue.kt'), /"Speaker · This phone · in use"/);
+  assert.match(file('Generated/Catalogue.swift'), /"Speaker · This iPhone · in use"/);
 });
 
 test('what is not built says why', () => {
@@ -376,7 +448,9 @@ test("an Android artboard is not on the iPhone's list", () => {
   assert.equal(android.length, 7);
   for (const { artboard, id, platforms } of list) if (android.includes(artboard)) assert.deepEqual(platforms, ['android'], id);
   for (const [platform, end] of [['android', 'gallery/Catalogue.kt'], ['ios', 'Generated/Catalogue.swift']]) {
-    assert.deepEqual(listedIn(end).sort(), list.filter((entry) => built(entry) && entry.platforms.includes(platform)).map(({ id }) => id).sort(), platform);
+    // In the order of the list, family by family: part i of n of a sweep is the same ids on every run.
+    const families = Map.groupBy(list.filter((entry) => built(entry) && entry.platforms.includes(platform)), ({ family }) => family);
+    assert.deepEqual(listedIn(end), [...families.values()].flat().map(({ id }) => id), platform);
   }
 });
 
@@ -389,21 +463,28 @@ test('every family has a large-text look, a small one and a reading order', () =
   }
   for (const { id, kind, looks } of list) if (kind === 'screen') for (const look of ['normal', 'large', 'small']) assert.ok(looks.includes(look), `${id}: ${look}`);
   const contrast = list.filter(({ looks }) => looks.includes('contrast')).map(({ id }) => id);
-  assert.deepEqual(contrast, ['K-1-navigation', 'K-2-rows', 'K-3-messages', 'K-4-sheets', 'K-5-calls', 'Channel:call=none', 'Channel:call=voice', 'Channel:messageType=mono', '414-1.2']);
+  const sheets = list.filter((entry) => built(entry) && /^K-[1-5]-\w+(?::part=|$)/.test(entry.id)).map(({ id }) => id);
+  assert.deepEqual(contrast, [...sheets, 'Channel:call=none', 'Channel:call=voice', 'Channel:messageType=mono', '414-1.2']);
   // What is said is a word of the phones or a text of the cast, part by part.
-  const said = (text) => isValue(text) || sourced(text) || [...text.matchAll(/ · /g)].some(({ index }) => said(text.slice(0, index)) && said(text.slice(index + 3)));
-  assert.deepEqual(list.flatMap(({ id, spoken = [] }) => spoken.filter((stop) => !said(stop)).map((stop) => `${id}: ${stop}`)), []);
+  // A caption of a drawing (“half”, “later”) is drawn, but no phone has a word for it.
+  const said = (text) => isValue(text) || (sourced(text) && !listed.has(text)) || [...text.matchAll(/ · /g)].some(({ index }) => said(text.slice(0, index)) && said(text.slice(index + 3)));
+  assert.deepEqual(list.flatMap(({ id, spoken = [] }) => spoken.flatMap(forms).filter((stop) => !said(stop)).map((stop) => `${id}: ${stop}`)), []);
 });
 
-test('a text is stored and said as it is written, and the small label alone draws capitals', () => {
-  // A group of a recovery key is no word. AFK is the name of a room.
+test('a text is stored and said as it is written, and only the small label and the marks draw capitals', () => {
+  // A group of a recovery key is no word. AFK is the name of a room, and HTTPS has no other spelling.
   const groups = new Set(sources.cast.texts.secrets.recoveryKey.match(/.{4}/g));
-  const shouted = (text) => (text.match(/\p{Lu}+/gu) ?? []).some((run) => run.length > 3) && !groups.has(text);
-  assert.deepEqual(list.flatMap(({ id, spoken = [] }) => spoken.filter(shouted).map((stop) => `${id}: ${stop}`)), []);
-  // LIVE and CAM are marks, not drawn in that style: their capitals are their own, as OK's are.
-  const marks = ['voice_room.live', 'voice_room.cam', 'i1.ok'];
+  const shouted = (text) => (text.match(/\p{Lu}+/gu) ?? []).some((run) => run.length > 2 && !['AFK', 'HTTPS'].includes(run)) && !groups.has(text);
+  assert.deepEqual(['APP', 'Mira · LIVE', 'AFK, voice channel', 'GHJK', '25 MB'].filter(shouted), ['APP', 'Mira · LIVE']);
+  assert.deepEqual(list.flatMap(({ id, spoken = [] }) => spoken.flatMap(forms).filter(shouted).map((stop) => `${id}: ${stop}`)), []);
+  assert.deepEqual([...KT.values.matchAll(/^ {4}val `?(\w+)`?: TypeToken = .*capitals = true\)$/gm)].map((m) => m[1]), ['micro', 'mark']);
+  // LIVE, CAM and BOT are the desktop's small words; CAM is said as “camera”.
+  for (const [key, text] of Object.entries({ 'voice_room.live': 'live', 'voice_room.cam': 'cam', 'layout.profile.bot': 'bot', 'voice.cameraOn': 'camera' })) assert.equal(SWIFT.strings[key]?.localizations.en.stringUnit.value, text, key);
+  assert.deepEqual(list.flatMap(({ spoken = [] }) => spoken.flatMap(forms)).filter((stop) => /\bcam\b/i.test(stop)), []);
+  for (const text of [KT.words, SWIFT.words]) assert.match(text, /cam · only drawn: a screen reader gets voiceCameraOn\b/);
+  assert.throws(() => words({ 'voice_room.cam': 'CAM' }, { change: { 'voice_room.cam': { text: 'cam', say: 'voice.nothing', why: 'x' } } }), /voice\.nothing/);
   const inCapitals = buildWords(sources).filter(({ android, ios }) => [android, ios].filter(Boolean).some(({ text }) => { const fixed = text.replace(/\{\w+\}/g, ''); return /\p{Lu}{2}/u.test(fixed) && !/\p{Ll}/u.test(fixed); }));
-  assert.deepEqual(inCapitals.map(({ key }) => key).sort(), marks.sort());
+  assert.deepEqual(inCapitals.map(({ key }) => key), ['i1.ok']);
   assert.deepEqual(Object.values(sources.cast.texts.categories), ['Raids', 'Archive']);
   assert.ok(list.find(({ id }) => id === 'Main').spoken.includes('Raids · expanded'));
 });
@@ -414,6 +495,8 @@ test('the cast is in both languages, and nowhere in the screens', () => {
   assert.match(sw, /static let bjorn: CastPerson = CastPerson\(id: "bjorn", name: "Björn", handle: "bjorn", isBot: false\)/);
   assert.match(kt, /val midgard: CastServer = CastServer\(id = "midgard", name = "Midgard Crew", host = "chat\.midgard\.example", handle = "ada"\)/);
   for (const text of [kt, sw]) assert.match(text, /general(: String)? = "general"/);
+  // The six digits that the board of the sign-in shows.
+  for (const text of [kt, sw]) assert.match(text, /signInCode = "902715"/);
   const hosts = JSON.stringify(sources.cast).match(/[\w-]+(\.[\w-]+)*\.(example|com|net|org|chat|io)\b/g);
   assert.ok(hosts.length > 5);
   for (const host of hosts) assert.match(host, /\.example$/);
@@ -580,7 +663,8 @@ const ofCast = (text) => {
 };
 /** What may stand in a placeholder: a text of the cast, a number, a time or a size, or several of them. */
 const isValue = (text) => VALUE.test(text) || ofCast(text) || (/, | and /.test(text) && text.split(/, | and /).every(isValue));
-const plain = (text) => text.replace(/^[\s·#—›‹→,]+|[\s·→›‹]+$/g, '').replaceAll("'", '’');
+// The tick, like the other signs, is drawn beside the word.
+const plain = (text) => text.replace(/^[\s·#—›‹→,✓]+|[\s·→›‹]+$/g, '').replaceAll("'", '’');
 const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const pattern = (text, flags) => new RegExp(`^${plain(text).replace(/\.$/, '').split(/\{\w+\}/).map(escape).join('(.+?)')}\\.?$`, `u${flags}`);
 
@@ -637,5 +721,7 @@ test('the cast is only what the artboards draw', () => {
   // With and without the markup: a text may stand in an attribute or a script, or be drawn in several colours.
   const drawn = artboards().map((name) => readFileSync(join(CANVAS, `${name}.dc.html`), 'utf8')).map((html) => `${tidy(html)}\n${tidy(html.replace(/<[^>]*>/g, ''))}`).join('\n');
   // A name that is only drawn as a small label stands there in capitals.
-  for (const text of leaves(sources.cast)) assert.ok(drawn.includes(text) || drawn.includes(text.toUpperCase()), `“${text}” is on no artboard`);
+  // The digits of a code stand one by one in the script of their board.
+  const digits = (text) => /^\d{6}$/.test(text) && drawn.includes(`digits: [${[...text].map((digit) => `'${digit}'`).join(', ')}]`);
+  for (const text of leaves(sources.cast)) assert.ok(drawn.includes(text) || drawn.includes(text.toUpperCase()) || digits(text), `“${text}” is on no artboard`);
 });

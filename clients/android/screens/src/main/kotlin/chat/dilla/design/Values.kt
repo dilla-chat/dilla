@@ -142,7 +142,7 @@ object Colors {
     val avatarGrounds: List<Color> = listOf(avatarGround0, avatarGround1, avatarGround2, avatarGround3, avatarGround4, avatarGround5, avatarGround6)
 }
 
-/** Lengths, and plain numbers where the design counts lines, rows, characters or per cent. */
+/** Lengths, and plain numbers where the design counts lines, rows, characters or per cent. The names that start with `ic` are for more contrast. */
 object Sizes {
     val touchTarget: Dp = 48.dp
     val screenWidth: Dp = 412.dp
@@ -699,6 +699,18 @@ object Sizes {
     val choiceCardPadding: Dp = 14.dp
     /** Read from States-C-1. */
     val skeletonRow: Dp = 56.dp
+    /** Read from K-2-rows. As a browser draws `1px dashed`, the design has no length. With more contrast the border of an off button too (T-414). */
+    val dash: Dp = 3.dp
+    /** Read from K-2-rows. */
+    val dashGap: Dp = 2.dp
+    /** Read from T-414. Replaces speaking-ring. */
+    val icSpeakingRing: Dp = 3.dp
+    /** Read from T-414. Of the message field, and of a field with the focus. */
+    val icFieldBorder: Dp = 2.dp
+    /** Read from T-414. In yellow under the tint. */
+    val icMentionUnderline: Dp = 2.dp
+    /** Read from T-414. At the left of a selected row or message, with an outline of 1. */
+    val icSelectedEdge: Dp = 3.dp
 }
 
 /** The text styles at the normal text size, and the largest each grows to. */
@@ -719,6 +731,8 @@ object Type {
     val key: TypeToken = TypeToken(size = 17f, line = 24f, weight = 600, tracking = 0.04f, largestSize = 25f, largestLine = 32f, family = TypeFamily.Mono, capitals = false)
     val tabLabel: TypeToken = TypeToken(size = 11f, line = 14f, weight = 400, tracking = 0f, largestSize = 15f, largestLine = 18f, family = TypeFamily.Mono, capitals = false)
     val dockLabel: TypeToken = TypeToken(size = 12f, line = 16f, weight = 400, tracking = 0f, largestSize = 16f, largestLine = 20f, family = TypeFamily.Mono, capitals = false)
+    /** Read from K-2-rows. LIVE, CAM and BOT. The boards of whole screens draw LIVE in 11. It grows to 150 %, as labels in capitals do (T-410). */
+    val mark: TypeToken = TypeToken(size = 10f, line = 14f, weight = 700, tracking = 0.06f, largestSize = 15f, largestLine = 20f, family = TypeFamily.Mono, capitals = true)
 }
 
 /** Times in milliseconds, the second with reduced motion, and the one curve. */

@@ -33,6 +33,7 @@ object Cast {
     val bridgeWatch: CastServer = CastServer(id = "bridgeWatch", name = "Bridge Watch", host = "dilla.bridgewatch.example", handle = "ada_bw")
     val servers: List<CastServer> = listOf(midgard, vanaheim, bridgeWatch)
 
+    val pickerEmoji: List<String> = listOf("😀", "😂", "🥲", "😎", "🤔", "😴", "🙃", "😡", "👍", "👎", "👏", "🙏", "💪", "👀", "🔥", "✨", "🎉", "❤", "🧌", "🛡", "🗝")
     val backupCodes: List<String> = listOf("7K2M-9QXD", "P4TV-H8RA", "W3NC-6FJE", "B9GY-2MKS", "D5HX-R7PL", "T8QA-4VNZ", "J2FE-K9WC", "M6RS-3BYD", "X4LP-8HGT", "C7VN-5QJA")
     val safetyNumber: List<String> = listOf("40713", "95518", "02264", "77190", "38452", "61037", "25986", "14703", "80649", "53271", "09935", "66418")
     val days: List<String> = listOf("Thursday 26 November", "Monday 21 December")
@@ -137,12 +138,18 @@ object Cast {
         const val foundTheStain = "found it. the stain is the lake"
         const val turnLeft = "so we turn left at the stain"
         const val bridgeAtSunset = "the bridge at sunset"
+        const val raidQuestion = "raid tonight at 20:00?"
+        const val tookEverything = "last time the troll took everything"
+        const val shortList = "packing list: rope, torches"
+        const val whereTheMapIs = "@Ada the map is in #loot, see maps.midgard.example/bridge and ask @Björn"
     }
 
     object Drafts {
         const val shieldsAndRope = "in. I bring the good shields and rope"
         const val shop = "the shop: https://carry-shop.example"
         const val mention = "thanks @mi"
+        const val short = "found it"
+        const val halfTyped = "found it, sen"
         const val nearTheLimit = "…and that is the whole story of the bridge"
         const val overTheLimit = "…and that is the whole story of the bridge, twice"
     }
@@ -194,6 +201,7 @@ object Cast {
 
     object Secrets {
         const val password = "correct-horse-battery"
+        const val signInCode = "902715"
         const val setupKey = "DILL AFIX TURE TOTP KEYF ORDO CSHO TSAA"
         const val recoveryKey = "0123456789ABCDEFGHJKMNPQRSTVWXYZ0123456789ABCDEFGHJK"
         const val contact = "host@midgard.example"

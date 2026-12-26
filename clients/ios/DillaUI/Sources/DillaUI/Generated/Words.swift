@@ -734,6 +734,9 @@ public enum Words {
   /// +{n}
   public static func d4N(n: Int) -> String { Self.text("d4.n", n) }
 
+  /// {n} more
+  public static func d4NMore(n: Int) -> String { Self.text("d4.n_more", n) }
+
   /// Who reacted
   public static func d4WhoReacted() -> String { Self.text("d4.who_reacted") }
 
@@ -2270,6 +2273,9 @@ public enum Words {
   /// {name}’s safety number changed. Compare safety numbers in Privacy before joining.
   public static func voiceBlockedChanged(name: String) -> String { Self.text("voice.blockedChanged", name) }
 
+  /// camera
+  public static func voiceCameraOn() -> String { Self.text("voice.cameraOn") }
+
   /// Voice connected
   public static func voiceDockConnected() -> String { Self.text("voice.dock.connected") }
 
@@ -2330,7 +2336,7 @@ public enum Words {
   /// Bluetooth
   public static func voiceRoomBluetooth() -> String { Self.text("voice_room.bluetooth") }
 
-  /// CAM
+  /// cam · only drawn: a screen reader gets voiceCameraOn
   public static func voiceRoomCam() -> String { Self.text("voice_room.cam") }
 
   /// Chat
@@ -2357,10 +2363,10 @@ public enum Words {
   /// idle
   public static func voiceRoomIdle() -> String { Self.text("voice_room.idle") }
 
-  /// ✓ in use
+  /// in use
   public static func voiceRoomInUse() -> String { Self.text("voice_room.in_use") }
 
-  /// LIVE
+  /// live
   public static func voiceRoomLive() -> String { Self.text("voice_room.live") }
 
   /// Make it small and keep watching
@@ -2368,6 +2374,9 @@ public enum Words {
 
   /// Mic off
   public static func voiceRoomMicOff() -> String { Self.text("voice_room.mic_off") }
+
+  /// More…
+  public static func voiceRoomMore() -> String { Self.text("voice_room.more") }
 
   /// Move it back to this phone
   public static func voiceRoomMoveItBackToThis() -> String { Self.text("voice_room.move_it_back_to_this") }

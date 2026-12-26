@@ -118,6 +118,8 @@ test('a colour that changes with contrast is taken from the look', () => {
   const changing = ['text2', 'textBody', 'controlEdgePhone', 'controlEdgePhoneRaised', 'hairline2', 'hairline', 'scrim', 'chipOnPicture', 'icChipOnPicture', 'icTextQuiet'];
   refused('kt', /contrast/, changing.map((name) => `Box(Modifier.background(Colors.${name}))`));
   refused('swift', /contrast/, changing.map((name) => `.foregroundStyle(Colors.${name})`));
+  refused('kt', /contrast/, ['val a = Colors\n    .text2']);
+  refused('swift', /contrast/, ['.foregroundStyle(Colors\n  .text2)']);
   allowed('kt', ['Dilla.colors.text2', 'Colors.accent', 'Colors.text', 'Colors.scrimless']);
   allowed('swift', ['look.colors.textBody', 'Colors.accent', 'Colors.textStrong']);
   // The palette is built from them. Its files keep every other rule.
@@ -126,6 +128,21 @@ test('a colour that changes with contrast is taken from the look', () => {
   for (const path of ['clients/ios/DillaUI/Sources/DillaUI/Home/Look.swift', 'clients/android/screens/src/main/kotlin/chat/dilla/design/Theme.kt']) assert.ok(!buildsPalette(path), path);
   assert.deepEqual(check('val a = Colors.text2', 'kt', { palette: true }), []);
   assert.equal(check('val a = Color.White', 'kt', { palette: true }).length, 1);
+});
+
+test('a length that changes with contrast is taken from the look', () => {
+  const changing = ['speakingRing', 'icSpeakingRing', 'icFieldBorder', 'icMentionUnderline', 'icSelectedEdge'];
+  refused('kt', /a length that changes with contrast/, [...changing.map((name) => `Box(Modifier.border(Sizes.${name}, edge))`), 'val a = Sizes\n    .speakingRing']);
+  refused('swift', /a length that changes with contrast/, changing.map((name) => `.stroke(edge, lineWidth: Sizes.${name})`));
+  allowed('kt', ['Modifier.padding(Sizes.speakingRingGap)', 'look.sizes.speakingRing', 'Sizes.iconSmall', 'Sizes.dash']);
+  assert.deepEqual(check('val a = if (contrast) Sizes.icSpeakingRing else Sizes.speakingRing', 'kt', { palette: true }), []);
+});
+
+test('the mark of a camera is drawn as “cam” and said as “camera”', () => {
+  refused('kt', /camera/, ['DillaText(Words.voiceRoomCam(), Type.mark)', 'val word = Words.voiceRoomCam()', 'Row(Modifier.a(Words.voiceCameraOn())) { Mark(Words.voiceRoomCam()) }']);
+  refused('swift', /camera/, ['Text(Words.voiceRoomCam())', 'let word = Words.voiceRoomCam()']);
+  allowed('kt', ['Mark(Words.voiceRoomCam(), spoken = Words.voiceCameraOn())', 'Mark(if (live) { Words.voiceRoomLive() } else { Words.voiceRoomCam() }, Words.voiceCameraOn())', 'Mark(Words.voiceRoomLive())']);
+  allowed('swift', ['Mark(Words.voiceRoomCam(), spoken: Words.voiceCameraOn())']);
 });
 
 test('a length other than 0 and 1 is refused', () => {
@@ -154,16 +171,25 @@ test('a tap without a role is refused', () => {
   refused('kt', /role/, [
     'Box(Modifier.clickable { open() })', 'Box(Modifier.clickable(enabled = a) { open() })', 'Box(Modifier.clickable(onClick = open))', 'Box(Modifier.combinedClickable(onLongClick = b) { open() })',
     'Box(Modifier.pointerInput(Unit) { detectTapGestures { open() } })', 'Box(Modifier.pointerInput(Unit) { detectTapGestures(onTap = { open() }) })',
+    'Box(Modifier.clickable(role = null) { open() })', 'Box(Modifier.toggleable(value = on, onValueChange = set))', 'Box(Modifier.toggleable(on) { set(it) })', 'Box(Modifier.selectable(selected = on, onClick = pick))',
+    'fun Modifier.tap() = clickable { open() }', 'Box(Modifier.clickable(role = (null)) { open() })', 'val tap = Modifier::clickable',
   ]);
-  refused('swift', /role/, ['.onTapGesture { open() }', '.onTapGesture(count: 1, perform: open)', '.gesture(TapGesture().onEnded { open() })']);
+  refused('swift', /role/, ['.onTapGesture { open() }', '.onTapGesture(count: 1, perform: open)', '.gesture(TapGesture().onEnded { open() })', '.gesture(SpatialTapGesture().onEnded { open(at: $0.location) })', '.gesture(TapGesture.init().onEnded { open() })', 'let tap: TapGesture = .init()']);
+  // A long press has no role to give: what it does needs a twin that is spoken.
+  refused('swift', /a long press .*T-413/, ['.onLongPressGesture { open() }', '.gesture(LongPressGesture().onEnded { _ in open() })', '.gesture(LongPressGesture.init().onEnded { _ in open() })']);
+  allowed('swift', ['.onLongPressGesture { open() } // no role: “Message actions” is a spoken action of the row']);
   allowed('kt', [
     'import androidx.compose.foundation.clickable\nimport androidx.compose.foundation.gestures.detectTapGestures', 'Box(Modifier.clickable(role = Role.Button) { open() })', 'Box(Modifier.clickable(onClickLabel = Words.open()) { open() })',
     'Box(Modifier.clickable(a, null, true, null, Role.Button) { open() })', 'Box(Modifier.pointerInput(Unit) { detectDragGestures { a() } })', 'val clickable = true',
+    'Box(Modifier.toggleable(value = on, role = Role.Switch, onValueChange = set))', 'Box(Modifier.selectable(on, true, Role.RadioButton) { pick() })', 'Column(Modifier.selectableGroup()) { rows() }', 'if (selectable) { a() }',
+    'fun Modifier.clickable(open: () -> Unit) = then(Tap(open))', 'fun <T : Any> Modifier.selectable(value: T) = then(Pick(value))', 'fun Modifier.Companion.clickable(open: () -> Unit) = then(Tap(open))',
   ]);
   allowed('swift', ['Button(action: open) { row }', '.gesture(DragGesture().onEnded { close() })']);
   // With its reason, on the line or on the one above.
   allowed('kt', ['Box(Modifier.clickable { close() }) // no role: the sheet has its own Close', '// no role: the sheet has its own Close\nBox(Modifier.clickable { close() })']);
   allowed('swift', ['.onTapGesture { close() } // no role: the sheet has its own Close']);
+  // One reason, one line of taps: what stands behind the tap above is that tap's own.
+  assert.deepEqual(check('Box(Modifier.clickable { close() }) // no role: the sheet has its own Close\nBox(Modifier.clickable { open() })', 'kt').map(({ line }) => line), [2]);
   // A comment without the word or without the reason is none.
   refused('kt', /role/, ['Box(Modifier.clickable { close() }) // the sheet has its own Close', 'Box(Modifier.clickable { close() }) // no role:']);
   // And the reason covers this rule alone.

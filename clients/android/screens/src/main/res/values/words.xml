@@ -263,6 +263,7 @@
     <string name="d2_hidden_text_tap_to_show">Hidden text. Tap to show</string>
     <string name="d2_waiting_to_send_no_connection">Waiting to send · no connection</string>
     <string name="d4_n">+%1$,d</string>
+    <string name="d4_n_more">%1$,d more</string>
     <string name="d4_who_reacted">Who reacted</string>
     <string name="d5_n_of_total">%1$,d of %2$,d</string>
     <string name="d5_picture_n_of_total_from">Picture %1$,d of %2$,d, from %3$s</string>
@@ -807,6 +808,7 @@
     <string name="voice_announce_muted">Microphone muted.</string>
     <string name="voice_announce_rejoining">Rejoining %1$s. This can take up to 30 seconds.</string>
     <string name="voice_blockedChanged">%1$s’s safety number changed. Compare safety numbers in Privacy before joining.</string>
+    <string name="voice_cameraOn">camera</string>
     <string name="voice_dock_connected">Voice connected</string>
     <string name="voice_dock_connecting">Connecting…</string>
     <string name="voice_dock_pausedLabel">Call paused</string>
@@ -827,7 +829,7 @@
     <string name="voice_room_back_to_server_the_call_share">Back to %1$s. The call goes on and the share stays, small</string>
     <string name="voice_room_back_to_the_room_upright">Back to the room, upright</string>
     <string name="voice_room_bluetooth">Bluetooth</string>
-    <string name="voice_room_cam">CAM</string>
+    <string name="voice_room_cam">cam</string>
     <string name="voice_room_chat">Chat</string>
     <string name="voice_room_deafened">deafened</string>
     <string name="voice_room_earbuds">Earbuds</string>
@@ -836,8 +838,8 @@
     <string name="voice_room_headset">Headset</string>
     <string name="voice_room_held_to_the_ear">Held to the ear</string>
     <string name="voice_room_idle">idle</string>
-    <string name="voice_room_in_use">✓ in use</string>
-    <string name="voice_room_live">LIVE</string>
+    <string name="voice_room_in_use">in use</string>
+    <string name="voice_room_live">live</string>
     <string name="voice_room_make_it_small_and_keep">Make it small and keep watching</string>
     <string name="voice_room_mic_off">Mic off</string>
     <string name="voice_room_move_it_back_to_this">Move it back to this phone</string>
