@@ -66,6 +66,12 @@
   "longest": "Checking dilla.bridgewatch.example…"
  },
  {
+  "key": "a2_backup_code.that_backup_code_did_not",
+  "where": "A2 backup code, a code that was refused",
+  "text": "That backup code did not work. Try another one.",
+  "longest": "That backup code did not work. Try another one."
+ },
+ {
   "key": "a2_backup_code.backup_code",
   "where": "A2 backup code, field label",
   "text": "Backup code",
@@ -78,16 +84,22 @@
   "longest": "Use your authenticator app instead"
  },
  {
-  "key": "a2_backup_code.eight_characters_the_dash_is",
+  "key": "a2_backup_code.a_backup_code_has_26",
   "where": "A2 backup code, under the field",
-  "text": "Eight characters. The dash is added for you.",
-  "longest": "Eight characters. The dash is added for you."
+  "text": "A backup code has 26 letters and digits. Hyphens and spaces do not matter.",
+  "longest": "A backup code has 26 letters and digits. Hyphens and spaces do not matter."
  },
  {
-  "key": "a2_backup_code.one_of_the_ten_codes",
+  "key": "a2_backup_code.type_one_of_the_backup",
   "where": "A2 backup code, under the title",
-  "text": "One of the ten codes you saved when you created the account. Each works once.",
-  "longest": "One of the ten codes you saved when you created the account. Each works once."
+  "text": "Type one of the backup codes you saved when you added your second factor. Each code works once.",
+  "longest": "Type one of the backup codes you saved when you added your second factor. Each code works once."
+ },
+ {
+  "key": "a2_code_step.that_code_did_not_work",
+  "where": "A2 code step, a wrong code",
+  "text": "That code did not work. Type a fresh one from your authenticator app.",
+  "longest": "That code did not work. Type a fresh one from your authenticator app."
  },
  {
   "key": "a2_code_step.your_digits_are_still_here",

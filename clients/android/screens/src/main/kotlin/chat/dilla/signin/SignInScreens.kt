@@ -296,11 +296,11 @@ private fun ColumnScope.SixDigits(state: CodeState, send: (CodeAction) -> Unit) 
     StepTitle(Words.signinTotpTitle(), Words.signinTotpBody())
     Gap(Sizes.formFieldTop)
     val isWhole = state.code.text.length == DIGITS
-    val wrong = Words.signinErrorTotpFailed().takeIf { state.problem == CodeProblem.Wrong }
+    val wrong = Words.a2CodeStepThatCodeDidNotWork().takeIf { state.problem == CodeProblem.Wrong }
     CodeField(state.code.text, { send(CodeAction.Edit(Secret(it))) }, { if (isWhole) send(CodeAction.Verify) }, busy = state.busy, error = wrong)
     when (state.problem) {
         null -> Hint(Words.a2Step2YourPhoneCanFillThe(), Modifier.padding(top = Sizes.pickRowGap))
-        CodeProblem.Wrong -> FieldError(Words.signinErrorTotpFailed())
+        CodeProblem.Wrong -> FieldError(Words.a2CodeStepThatCodeDidNotWork())
         CodeProblem.ConnectionDropped -> {
             Dropped { send(CodeAction.Verify) }
             Hint(Words.a2CodeStepYourDigitsAreStillHere(), Modifier.padding(top = Sizes.pickRowGap))
@@ -314,17 +314,17 @@ private const val BACKUP_CODE_LENGTH = 26
 
 @Composable
 private fun ColumnScope.BackupCode(state: CodeState, send: (CodeAction) -> Unit) {
-    StepTitle(Words.factorSigninUseBackup(), Words.factorSigninBackupBody())
+    StepTitle(Words.factorSigninUseBackup(), Words.a2BackupCodeTypeOneOfTheBackup())
     Gap(Sizes.formFieldTop)
     // With or without the dashes between its groups, it is the same code.
     val isWhole = state.code.text.count { it.isLetterOrDigit() } == BACKUP_CODE_LENGTH
-    val wrong = Words.factorSigninBackupFailed().takeIf { state.problem == CodeProblem.Wrong }
+    val wrong = Words.a2BackupCodeThatBackupCodeDidNot().takeIf { state.problem == CodeProblem.Wrong }
     LabelledField(
         Words.a2BackupCodeBackupCode(), state.code.text, { send(CodeAction.Edit(Secret(it))) }, FieldKind.BackupCode, busy = state.busy, error = wrong, onDone = { if (isWhole) send(CodeAction.Verify) },
     )
     if (wrong != null) FieldError(wrong)
     if (state.problem == CodeProblem.ConnectionDropped) Dropped { send(CodeAction.Verify) }
-    Hint(Words.factorSigninBackupFormat(), Modifier.padding(top = Sizes.fieldErrorGap))
+    Hint(Words.a2BackupCodeABackupCodeHas26(), Modifier.padding(top = Sizes.fieldErrorGap))
     TextButton(Words.a2BackupCodeUseYourAuthenticatorAppInstead(), { send(CodeAction.UseAuthenticatorApp) }, enabled = !state.busy, align = TextAlign.Start)
     Verify(state, isWhole, send)
 }

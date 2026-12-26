@@ -102,8 +102,12 @@
     <string name="a2_with_your_identity_provider">With your identity provider.</string>
     <string name="a2_you_closed_the_sign_in">You closed the sign-in page. Nothing was changed.</string>
     <string name="a2_youre_signed_in">You’re signed in</string>
+    <string name="a2_backup_code_a_backup_code_has_26">A backup code has 26 letters and digits. Hyphens and spaces do not matter.</string>
     <string name="a2_backup_code_backup_code">Backup code</string>
+    <string name="a2_backup_code_that_backup_code_did_not">That backup code did not work. Try another one.</string>
+    <string name="a2_backup_code_type_one_of_the_backup">Type one of the backup codes you saved when you added your second factor. Each code works once.</string>
     <string name="a2_backup_code_use_your_authenticator_app_instead">Use your authenticator app instead</string>
+    <string name="a2_code_step_that_code_did_not_work">That code did not work. Type a fresh one from your authenticator app.</string>
     <string name="a2_code_step_your_digits_are_still_here">Your digits are still here. If your authenticator shows a new code by now, type that one.</string>
     <string name="a2_step_1_both_open_instance_in_a">Both open %1$s in a sign-in sheet, then bring you back here.</string>
     <string name="a2_step_1_have_an_invite_create_an">Have an invite? Create an account</string>
@@ -369,7 +373,6 @@
     <string name="factorSettings_title">Sign-in</string>
     <string name="factorSettings_totp_add">Add authenticator app</string>
     <string name="factorSignin_backup_body">Type one of the backup codes you saved when you added your second factor. Each code works once.</string>
-    <string name="factorSignin_backup_failed">That backup code did not work. Sign in again and try another one.</string>
     <string name="factorSignin_backup_format">A backup code has 26 letters and digits. Hyphens and spaces do not matter.</string>
     <string name="factorSignin_oidc_submit">Sign in with your identity provider</string>
     <string name="factorSignin_oidc_working">Finish signing in in your browser…</string>

@@ -349,7 +349,7 @@ test('every artboard and every drawn state of the index is in the list', () => {
   }
   // Two parts of a board that the phone draws are ours.
   for (const part of ['icon', 'launch']) wanted.push([`K-6-system:part=${part}`, 'K-6-system', null]);
-  assert.deepEqual([together, values], [190, 92]);
+  assert.deepEqual([together, values], [191, 92]);
   // And two kinds that the index does not have: the sections of the component sheets, and what no artboard draws. The next tests hold them.
   const more = list.filter(({ id, ours }) => ours || /^K-[1-5]-\w+:part=/.test(id)).map(({ id }) => id);
   assert.deepEqual(list.map(({ id }) => id).sort(), [...wanted.map(([id]) => id), ...more].sort());
@@ -422,29 +422,27 @@ test('the rows and the code are said as T-413 has them', () => {
   // One stop for the six digits, with how many there are.
   const code = (id) => said(id).filter((stop) => stop.startsWith('Six-digit code'));
   assert.deepEqual(['SignInCode', 'SI-1.1', 'SI-1.2', 'SI-2.1'].map(code), [['Six-digit code · 902715 · 6 of 6 digits'], ['Six-digit code · 0 of 6 digits'], ['Six-digit code · 4812 · 4 of 6 digits'], ['Six-digit code · 902715 · 6 of 6 digits']]);
+  // The person stays on the page after a wrong code, and the text says so.
+  assert.ok(said('SI-1.1').includes('That code did not work. Type a fresh one from your authenticator app.'));
   // Every state of the last steps of sign-in has its reading order.
-  assert.deepEqual(list.filter(({ id }) => id.startsWith('SI-')).map(({ id, family, spoken }) => [id, family, spoken?.length > 4]), ['1.1', '1.2', '1.3', '2.1', '2.2', '2.3', '3.1', '3.2', '4.1', '4.2', '4.3', '5.1', '5.2'].map((n) => [`SI-${n}`, 'signin', true]));
+  assert.deepEqual(list.filter(({ id }) => id.startsWith('SI-')).map(({ id, family, spoken }) => [id, family, spoken?.length > 4]), ['1.1', '1.2', '1.3', '1.4', '2.1', '2.2', '2.3', '3.1', '3.2', '4.1', '4.2', '4.3', '5.1', '5.2'].map((n) => [`SI-${n}`, 'signin', true]));
 });
 
 /** How the field for the recovery key shows what is typed. */
 const inFours = (code) => code.replaceAll('-', '').match(/.{1,4}/g);
 
-test('a backup code is as the server makes it, and not as the design draws it', () => {
+test('a backup code is as the server makes it', () => {
   // internal/auth/recovery.go: 26 characters of A-Z and 2-7, in groups of five.
-  const { ours, lists: { backupCodes } } = sources.cast;
+  const { lists: { backupCodes }, texts: { secrets: { refusedBackupCode } } } = sources.cast;
   assert.equal(new Set(backupCodes).size, 10);
-  for (const code of backupCodes) assert.match(code, /^([A-Z2-7]{5}-){5}[A-Z2-7]$/);
-  // What the artboards do not have says why.
-  for (const [name, why] of Object.entries(ours)) assert.ok(sources.cast.lists[name] && why.trim(), name);
+  for (const code of [...backupCodes, refusedBackupCode]) assert.match(code, /^([A-Z2-7]{5}-){5}[A-Z2-7]$/);
   const said = (id) => list.find((entry) => entry.id === id).spoken;
   assert.deepEqual(said('SI-1.3').slice(4, 7), ['Type one of the backup codes you saved when you added your second factor. Each code works once.', `Backup code · ${backupCodes[0]}`, 'A backup code has 26 letters and digits. Hyphens and spaces do not matter.']);
   assert.ok(said('SI-4.2').includes('Recovery key · 26 of 52 characters'));
   assert.deepEqual(said('SI-4.2').slice(9, -2), inFours(backupCodes[0]));
-  assert.match(KT.words, /That backup code did not work\. Sign in again and try another one\./);
-  // A later return may still have the old texts: they stay out of the words, the cast and what is said.
-  const held = [KT.words, SWIFT.words, JSON.stringify(sources.cast), ...list.flatMap(({ spoken = [] }) => spoken.flatMap(forms))];
-  assert.ok(DRAWN.replaced.length > 2);
-  for (const old of DRAWN.replaced) for (const text of held) assert.ok(!text.includes(old), old);
+  // A refused code stays in the field, and the person on the page: the phones do not have the desktop's “Sign in again”.
+  assert.deepEqual(said('SI-1.4').slice(5, 8), [`Backup code · ${refusedBackupCode}`, 'That backup code did not work. Try another one.', 'A backup code has 26 letters and digits. Hyphens and spaces do not matter.']);
+  for (const words of [KT.words, SWIFT.words]) assert.doesNotMatch(words, /That backup code did not work\. Sign in again/);
 });
 
 test('the calls sheet says what its boards say', () => {
@@ -514,7 +512,7 @@ test('every family has a large-text look, a small one and a reading order', () =
 
 test('a text is stored and said as it is written, and only the small label and the marks draw capitals', () => {
   // A group of a recovery key or of a backup code is no word. AFK is the name of a room, and HTTPS has no other spelling.
-  const groups = new Set([...sources.cast.texts.secrets.recoveryKey.match(/.{4}/g), ...sources.cast.lists.backupCodes, ...sources.cast.lists.backupCodes.flatMap(inFours)]);
+  const groups = new Set([...sources.cast.texts.secrets.recoveryKey.match(/.{4}/g), sources.cast.texts.secrets.refusedBackupCode, ...sources.cast.lists.backupCodes, ...sources.cast.lists.backupCodes.flatMap(inFours)]);
   const shouted = (stop) => stop.split(' · ').some((text) => (text.match(/\p{Lu}+/gu) ?? []).some((run) => run.length > 2 && !['AFK', 'HTTPS'].includes(run)) && !groups.has(text));
   assert.deepEqual(['APP', 'Mira · LIVE', 'AFK, voice channel', 'GHJK', '25 MB'].filter(shouted), ['APP', 'Mira · LIVE']);
   assert.deepEqual(list.flatMap(({ id, spoken = [] }) => spoken.flatMap(forms).filter(shouted).map((stop) => `${id}: ${stop}`)), []);
@@ -727,7 +725,7 @@ function keyOf(text) {
   }
   return null;
 }
-const listed = new Map(['system', 'label', 'later', 'code', 'missing', 'replaced'].flatMap((kind) => DRAWN[kind].map((text) => [text, kind])));
+const listed = new Map(['system', 'label', 'later', 'code', 'missing'].flatMap((kind) => DRAWN[kind].map((text) => [text, kind])));
 const same = new Map(Object.entries(DRAWN.sameAs));
 /** Whether a text has a source, whole or in parts: beside a ` · `, or sentence by sentence. */
 function sourced(text) {
@@ -765,10 +763,8 @@ test('the list of drawn texts holds nothing the words hold, and nothing that is 
 });
 
 test('the cast is only what the artboards draw', () => {
-  // What is ours says why, and is on none.
-  const ours = Object.entries(sources.cast.ours).flatMap(([name, why]) => [why, ...sources.cast.lists[name]]).join('\n');
   // With and without the markup: a text may stand in an attribute or a script, or be drawn in several colours.
-  const drawn = ours + artboards().map((name) => readFileSync(join(CANVAS, `${name}.dc.html`), 'utf8')).map((html) => `${tidy(html)}\n${tidy(html.replace(/<[^>]*>/g, ''))}`).join('\n');
+  const drawn = artboards().map((name) => readFileSync(join(CANVAS, `${name}.dc.html`), 'utf8')).map((html) => `${tidy(html)}\n${tidy(html.replace(/<[^>]*>/g, ''))}`).join('\n');
   // A name that is only drawn as a small label stands there in capitals.
   // The digits of a code stand one by one in the script of their board.
   const digits = (text) => /^\d{6}$/.test(text) && drawn.includes(`digits: [${[...text].map((digit) => `'${digit}'`).join(', ')}]`);

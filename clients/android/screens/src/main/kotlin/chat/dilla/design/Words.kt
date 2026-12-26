@@ -498,15 +498,35 @@ object Words {
     fun a2YoureSignedIn(): String =
         stringResource(R.string.a2_youre_signed_in)
 
+    /** A backup code has 26 letters and digits. Hyphens and spaces do not matter. */
+    @Composable
+    fun a2BackupCodeABackupCodeHas26(): String =
+        stringResource(R.string.a2_backup_code_a_backup_code_has_26)
+
     /** Backup code */
     @Composable
     fun a2BackupCodeBackupCode(): String =
         stringResource(R.string.a2_backup_code_backup_code)
 
+    /** That backup code did not work. Try another one. */
+    @Composable
+    fun a2BackupCodeThatBackupCodeDidNot(): String =
+        stringResource(R.string.a2_backup_code_that_backup_code_did_not)
+
+    /** Type one of the backup codes you saved when you added your second factor. Each code works once. */
+    @Composable
+    fun a2BackupCodeTypeOneOfTheBackup(): String =
+        stringResource(R.string.a2_backup_code_type_one_of_the_backup)
+
     /** Use your authenticator app instead */
     @Composable
     fun a2BackupCodeUseYourAuthenticatorAppInstead(): String =
         stringResource(R.string.a2_backup_code_use_your_authenticator_app_instead)
+
+    /** That code did not work. Type a fresh one from your authenticator app. */
+    @Composable
+    fun a2CodeStepThatCodeDidNotWork(): String =
+        stringResource(R.string.a2_code_step_that_code_did_not_work)
 
     /** Your digits are still here. If your authenticator shows a new code by now, type that one. */
     @Composable
@@ -1727,11 +1747,6 @@ object Words {
     @Composable
     fun factorSigninBackupBody(): String =
         stringResource(R.string.factorSignin_backup_body)
-
-    /** That backup code did not work. Sign in again and try another one. */
-    @Composable
-    fun factorSigninBackupFailed(): String =
-        stringResource(R.string.factorSignin_backup_failed)
 
     /** A backup code has 26 letters and digits. Hyphens and spaces do not matter. */
     @Composable

@@ -535,7 +535,7 @@ class SignInTest {
             field().performImeAction()
             assertTrue(isOff())
             assertFalse("$sent", CodeAction.Verify in sent)
-            field().performTextInput("m")
+            field().performTextInput("${BACKUP_CODE.last()}")
             assertFalse(isOff())
             field().performImeAction()
             assertEquals(CodeAction.Verify, sent.last())

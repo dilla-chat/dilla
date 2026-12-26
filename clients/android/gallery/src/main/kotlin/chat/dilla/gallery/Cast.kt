@@ -34,7 +34,7 @@ object Cast {
     val servers: List<CastServer> = listOf(midgard, vanaheim, bridgeWatch)
 
     val pickerEmoji: List<String> = listOf("😀", "😂", "🥲", "😎", "🤔", "😴", "🙃", "😡", "👍", "👎", "👏", "🙏", "💪", "👀", "🔥", "✨", "🎉", "❤", "🧌", "🛡", "🗝")
-    val backupCodes: List<String> = listOf("FNBQX-F753F-ESNNX-MGKM3-APWDW-M", "EE3NZ-7PW77-YMEZM-SZC4Z-BMGY7-X", "GRWT3-YX5D2-K56VV-AMV3K-F2W23-4", "7KB5K-QVVMZ-635ZC-RW733-52EYW-7", "D45NF-TT3RM-HCPSE-643B2-QXDH3-P", "JJPXF-4YQN5-A354G-QHMSG-YJ2R2-Y", "WKDDR-2G5PD-JTMDJ-SWHVB-6BEJH-T", "CTJ2W-JY75R-EVZPJ-N46GP-WSVSG-X", "GRPZW-43Y7J-3HPMX-MXSJ2-M2WFP-5", "M6EH2-VPBVJ-KAGRX-CY3QZ-WD44R-6")
+    val backupCodes: List<String> = listOf("MBM77-4G7OW-KL4IQ-VPI7A-WECF4-H", "YCTOH-4ZK7Y-BLRIZ-LXWYW-BOCPG-Y", "XEBFY-FRDBR-KBSKB-TEPXV-ZLBT5-R", "4CDOK-GWHDM-LR6EM-WWCSL-FNA2M-R", "YHO27-GBKHE-B5CNO-KBIUO-MYGKG-P", "UTWJU-SDPBT-4ZJXO-MAV2S-33KVO-2", "ZACX4-2OFZ3-FJVRL-OV4ZU-VH5KF-P", "5YGTJ-E3H5L-OPQUO-FXCUI-HICEQ-S", "66EXN-MSQZL-BVND5-NWSDF-LBVVY-W", "MLM6L-IVKGG-7FYQV-RMBFG-Q4K2W-X")
     val safetyNumber: List<String> = listOf("40713", "95518", "02264", "77190", "38452", "61037", "25986", "14703", "80649", "53271", "09935", "66418")
     val days: List<String> = listOf("Thursday 26 November", "Monday 21 December")
     val times: List<String> = listOf("Tue", "Mon", "12 Dec", "25 November", "21 December", "Mon 18:02", "Mon 21:41", "today 19:41", "today 19:58", "today 20:12", "today 20:21")
@@ -202,6 +202,7 @@ object Cast {
     object Secrets {
         const val password = "correct-horse-battery"
         const val signInCode = "902715"
+        const val refusedBackupCode = "3ORGS-YC5W3-AVG6D-AGHU7-CZ2PE-Q"
         const val setupKey = "DILL AFIX TURE TOTP KEYF ORDO CSHO TSAA"
         const val recoveryKey = "0123456789ABCDEFGHJKMNPQRSTVWXYZ0123456789ABCDEFGHJK"
         const val contact = "host@midgard.example"

@@ -136,6 +136,7 @@ internal val signIn = Built(
         enterCode("SI-1.1", code.copy(code = Secret(""), problem = CodeProblem.Wrong)),
         enterCode("SI-1.2", code.copy(code = Secret("4812"))),
         enterCode("SI-1.3", code.copy(kind = CodeKind.Backup, code = Secret(backupCode))),
+        enterCode("SI-1.4", code.copy(kind = CodeKind.Backup, code = Secret(Cast.Secrets.refusedBackupCode), problem = CodeProblem.Wrong)),
         enterCode("SI-2.1", code.copy(problem = CodeProblem.ConnectionDropped)),
         addDevice("AddDevice", addDevice),
         addDevice("SI-2.2", addDevice.copy(key = Secret(KEY), problem = KeyProblem.ConnectionDropped)),
