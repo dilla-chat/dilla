@@ -79,11 +79,14 @@ fun DillaButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier
         kind == ButtonKind.Join -> Colors.live
         else -> Color.Transparent
     }
-    val edge = if (on && kind == ButtonKind.Secondary || !on && Dilla.look.contrast) Dilla.colors.controlEdge else Color.Transparent
+    // Off, it has a border only with more contrast, and that in dashes: it is no button to press.
+    val dash = Dilla.lengths.offBorder
+    val color = Dilla.colors.controlEdge
+    val edge = if (on && kind == ButtonKind.Secondary) Modifier.border(1.dp, color, RoundedCornerShape(Sizes.radiusButton)) else if (!on && dash != null) Modifier.dashed(dash, color, Sizes.radiusButton) else Modifier
     val shape = RoundedCornerShape(Sizes.radiusButton)
     val type = Type.row.copy(weight = BOLD)
     Row(
-        modifier.fillMaxWidth().heightIn(min = Sizes.button).clip(shape).background(ground).border(1.dp, edge, shape)
+        modifier.fillMaxWidth().heightIn(min = Sizes.button).clip(shape).background(ground).then(edge)
             .clickable(null, if (kind == ButtonKind.Secondary) Touch.raised(Sizes.radiusButton) else Touch.filled(Sizes.radiusButton), enabled = on, role = Role.Button, onClick = onClick)
             .padding(horizontal = Sizes.buttonPaddingHorizontal, vertical = Sizes.buttonPaddingVertical),
         Arrangement.spacedBy(Sizes.buttonGap, Alignment.CenterHorizontally), Alignment.CenterVertically,

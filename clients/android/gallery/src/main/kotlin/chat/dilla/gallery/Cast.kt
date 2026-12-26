@@ -79,7 +79,7 @@ object Cast {
     }
 
     object Devices {
-        const val phone = "Ada’s iPhone"
+        const val phone = "Ada’s phone"
         const val laptop = "Ada’s MacBook"
         const val oldLaptop = "Old laptop"
         const val earbuds = "Ada’s earbuds"

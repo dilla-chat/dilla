@@ -60,7 +60,7 @@
       "snacks": "Snacks"
     },
     "devices": {
-      "phone": "Ada’s iPhone",
+      "phone": { "ios": "Ada’s iPhone", "android": "Ada’s phone", "why": "Android is no iPhone" },
       "laptop": "Ada’s MacBook",
       "oldLaptop": "Old laptop",
       "earbuds": "Ada’s earbuds"

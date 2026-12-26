@@ -44,12 +44,14 @@ interface PictureSource {
 
 private val LocalLook = staticCompositionLocalOf<LookSettings> { error("no DillaTheme around this view") }
 private val LocalPalette = staticCompositionLocalOf<Palette> { error("no DillaTheme around this view") }
+private val LocalLengths = staticCompositionLocalOf<Lengths> { error("no DillaTheme around this view") }
 private val LocalPictures = staticCompositionLocalOf<PictureSource> { error("no DillaTheme around this view") }
 
 /** What the theme gives the views inside it. */
 object Dilla {
     val look: LookSettings @Composable @ReadOnlyComposable get() = LocalLook.current
     val colors: Palette @Composable @ReadOnlyComposable get() = LocalPalette.current
+    val lengths: Lengths @Composable @ReadOnlyComposable get() = LocalLengths.current
     val pictures: PictureSource @Composable @ReadOnlyComposable get() = LocalPictures.current
 
     /** How long a movement takes, in milliseconds: 0 where it only appears. */
@@ -70,6 +72,7 @@ fun DillaTheme(look: LookSettings = systemLook(), pictures: PictureSource, conte
     CompositionLocalProvider(
         LocalLook provides look,
         LocalPalette provides remember(look.contrast) { Palette(look.contrast) },
+        LocalLengths provides remember(look.contrast) { Lengths(look.contrast) },
         LocalPictures provides pictures,
         // The words are English, so their plurals, their numbers and their direction are too, whatever the phone speaks.
         LocalResources provides englishResources(),

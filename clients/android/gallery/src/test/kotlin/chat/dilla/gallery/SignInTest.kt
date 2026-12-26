@@ -63,6 +63,10 @@ import chat.dilla.model.Mark
 import chat.dilla.signin.AddDeviceAction
 import chat.dilla.signin.AddDeviceScreen
 import chat.dilla.signin.AddDeviceState
+import chat.dilla.signin.AddedAction
+import chat.dilla.signin.AddedScreen
+import chat.dilla.signin.AddedState
+import chat.dilla.signin.Progress
 import chat.dilla.signin.CodeAction
 import chat.dilla.signin.CodeScreen
 import chat.dilla.signin.CodeState
@@ -168,12 +172,12 @@ class SignInTest {
         val (password, key) = Cast.Secrets.password to Cast.Secrets.recoveryKey
         show({
             CompositionLocalProvider(LocalSaveableStateRegistry provides registry) {
-                Box { SignInScreen(SIGN_IN.copy(password = password)) {}; AddDeviceScreen(ADD_DEVICE.copy(key = key)) {}; CodeScreen(CodeState(HOST, "ada", "902715", wrong = false, busy = false)) {} }
+                Box { SignInScreen(SIGN_IN.copy(password = password)) {}; AddDeviceScreen(ADD_DEVICE.copy(key = key)) {}; CodeScreen(CodeState(HOST, "ada", Cast.Secrets.signInCode, wrong = false, busy = false)) {} }
             }
         }) {
             compose.waitForIdle()
             val kept = registry.performSave().toString()
-            for (secret in listOf(password, key, "902715")) assertFalse(kept, secret in kept)
+            for (secret in listOf(password, key, Cast.Secrets.signInCode)) assertFalse(kept, secret in kept)
         }
     }
 
@@ -234,6 +238,12 @@ class SignInTest {
                 assertEquals("$problem", problem == KeyProblem.TooManyDevices, isOff())
             }
             compose.onNodeWithText("Try again").performClick()
+            state = state.copy(problem = KeyProblem.ConnectionDropped)
+            assertFalse(isOff())
+            compose.onNodeWithText("Try again").performClick()
+            assertEquals(AddDeviceAction.Add, sent.removeAt(1))
+            assertTyped("dropped", Cast.Secrets.recoveryKey, TextRange(52))
+            state = state.copy(problem = KeyProblem.TooManyDevices)
             compose.onNodeWithText("Back to instances").performClick()
             assertEquals(listOf(AddDeviceAction.Add, AddDeviceAction.BackToInstances), sent)
             // The typed key is dropped, and one way leads on.
@@ -241,6 +251,26 @@ class SignInTest {
             compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().let { assertEquals(0, it.size) }
             compose.onNodeWithText("Sign in again").performClick()
             assertEquals(AddDeviceAction.SignInAgain, sent.last())
+        }
+    }
+
+    @Test fun aDroppedConnectionLeavesTheDigits() {
+        val sent = mutableListOf<CodeAction>()
+        show({ CodeScreen(CodeState(HOST, "ada", Cast.Secrets.signInCode, wrong = false, busy = false, dropped = true)) { sent += it } }) {
+            assertTyped("dropped", Cast.Secrets.signInCode, TextRange(6))
+            assertFalse("the code is not wrong", SemanticsProperties.Error in field().fetchSemanticsNode().config)
+            compose.onNodeWithText("Try again").performClick()
+            assertEquals(listOf<CodeAction>(CodeAction.Verify), sent)
+        }
+    }
+
+    @Test fun gapsInTheHistoryStayUntilTheyAreClosed() {
+        var state by mutableStateOf(AddedState(HOST, "ada", Cast.Devices.phone, restored = Progress(10, 10), hasGaps = true))
+        show({ AddedScreen(state) { if (it == AddedAction.CloseHistory) state = state.copy(restored = null, hasGaps = false) } }) {
+            // Never both: a history with gaps is not restored.
+            assertFalse("${said()}", said().any { "is restored" in it })
+            compose.onNodeWithText("Close").performClick()
+            assertFalse("${said()}", said().any { "history" in it })
         }
     }
 
@@ -258,6 +288,10 @@ class SignInTest {
             state = SIGN_IN.copy(passkey = PasskeyWay.Waiting)
             assertEquals(SignInAction.OpenPageAgain, tap("Open the sign-in page again"))
             assertEquals(SignInAction.CancelPasskey, tap("Cancel"))
+            state = SIGN_IN.copy(atProvider = true)
+            assertEquals(SignInAction.OpenPageAgain, tap("Open the sign-in page again"))
+            assertEquals(SignInAction.CancelProvider, tap("Cancel"))
+            assertFalse("${said()}", said().any { "passkey" in it })
             for (problem in listOf(SignInProblem.PasskeyClosed, SignInProblem.PasskeyUnknown)) {
                 state = SIGN_IN.copy(problem = problem)
                 assertEquals(SignInAction.UsePasskey, tap("Sign in with a passkey"))
@@ -437,7 +471,7 @@ class SignInTest {
         // What was typed is still there.
         compose.onNode(hasSetTextAction() and hasText(Cast.ada.handle)).assertExists()
         tap("Continue")
-        field().performTextInput("902715")
+        field().performTextInput(Cast.Secrets.signInCode)
         tap("Verify")
         isAt("Add this device")
         tap("Paste")

@@ -33,6 +33,7 @@
  *   ours       for a state that no artboard draws: from which parts and words it is made. `artboard` is the nearest one.
  *   order      for a reading order that the design does not settle: what was chosen, and why
  * cast.json:   { people: { id: { name, handle, isBot? } }, servers: { id: { name, host, handle } }, texts: { group: { name: text } }, lists: { name: [text] } }
+ *                A text may be { ios, android, why } where the phones' own names differ.
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
@@ -707,17 +708,20 @@ ${entries.map(({ id, title, looks, spoken }) => `    CatalogueEntry(id: ${swiftT
 `;
 
 const CAST = 'The invented people, servers and texts of the design, for fixtures and tests only.';
-/** cast.json as { people, servers, texts, lists }, with every name checked. */
-function buildCast({ people, servers, texts, lists }) {
+/** cast.json as { people, servers, texts, lists } for each platform, with every name checked. */
+export function buildCast({ people, servers, texts, lists }) {
   oneNameEach([...Object.keys(people), 'people', ...Object.keys(servers), 'servers', ...Object.keys(lists)], 'names of the cast');
   for (const [id, { name, handle }] of Object.entries(people)) if (!name || !handle) throw new Error(`${id}: a person needs a name and a handle`);
   for (const [id, { name, host, handle }] of Object.entries(servers)) if (!name || !host || !handle) throw new Error(`${id}: a server needs a name, a host and Ada's handle there`);
-  return {
+  for (const [group, held] of Object.entries(texts)) for (const [name, text] of Object.entries(held)) {
+    if (typeof text !== 'string' && ![text.ios, text.android, text.why].every((each) => typeof each === 'string' && each.trim())) throw new Error(`${group}.${name}: needs a text for ios, one for android, and why they differ`);
+  }
+  return Object.fromEntries(PLATFORMS.map((platform) => [platform, {
     people: Object.entries(people).map(([id, { name, handle, isBot = false }]) => ({ id, name, handle, isBot })),
     servers: Object.entries(servers).map(([id, { name, host, handle }]) => ({ id, name, host, handle })),
-    texts: Object.entries(texts).map(([group, held]) => [capital(group), Object.entries(held)]),
+    texts: Object.entries(texts).map(([group, held]) => [capital(group), Object.entries(held).map(([name, text]) => [name, typeof text === 'string' ? text : text[platform]])]),
     lists: Object.entries(lists),
-  };
+  }]));
 }
 /** The fields of a person or a server as arguments: `id = "ada", …` or `id: "ada", …`. */
 const fields = (held, is, text) => Object.entries(held).map(([field, value]) => `${field}${is}${typeof value === 'string' ? text(value) : value}`).join(', ');
@@ -779,9 +783,9 @@ export async function generate(sources) {
     [`${IOS_CODE}/Fonts.swift`, swiftFonts],
     [`${IOS_RESOURCES}/Words.xcstrings`, wordsCatalogue(words)],
     [`${ANDROID_GALLERY}/Catalogue.kt`, kotlinCatalogue(screens.android)],
-    [`${ANDROID_GALLERY}/Cast.kt`, kotlinCast(cast)],
+    [`${ANDROID_GALLERY}/Cast.kt`, kotlinCast(cast.android)],
     [`${IOS_FIXTURES}/Catalogue.swift`, swiftCatalogue(screens.ios)],
-    [`${IOS_FIXTURES}/Cast.swift`, swiftCast(cast)],
+    [`${IOS_FIXTURES}/Cast.swift`, swiftCast(cast.ios)],
     [`${assets}/Contents.json`, contents({})],
     ...icons.flatMap((icon) => [
       [`${ANDROID_RES}/drawable/${icon.file}.xml`, vector(icon)],

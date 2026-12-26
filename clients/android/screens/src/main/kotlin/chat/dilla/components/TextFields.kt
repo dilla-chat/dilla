@@ -122,7 +122,7 @@ private val SELECTION = TextSelectionColors(handleColor = Colors.accent, backgro
 @Composable
 private fun Modifier.fieldEdge(isFocused: Boolean, isWrong: Boolean): Modifier {
     val color = if (isWrong) Colors.danger else if (isFocused) Colors.accent else Dilla.colors.controlEdge
-    return border(if (isFocused && Dilla.look.contrast) Sizes.focusRing else 1.dp, color, RoundedCornerShape(Sizes.radiusButton))
+    return border(if (isFocused) Dilla.lengths.fieldBorder else 1.dp, color, RoundedCornerShape(Sizes.radiusButton))
 }
 
 /** What the keyboard is for. The password manager and the keyboard's suggestions go by it. */

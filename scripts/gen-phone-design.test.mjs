@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, matchesGlob, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { ANDROID_RES, FONTS, IOS_RESOURCES, buildCatalogue, buildIcons, buildValues, buildWords, camel, generate, palette, readSources, shapePath, wordsCatalogue, wordsXml } from './gen-phone-design.mjs';
+import { ANDROID_RES, FONTS, IOS_RESOURCES, buildCast, buildCatalogue, buildIcons, buildValues, buildWords, camel, generate, palette, readSources, shapePath, wordsCatalogue, wordsXml } from './gen-phone-design.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const CANVAS = join(ROOT, 'docs', 'design', 'mobile-handoff', 'return-2026-12-25', 'canvas');
@@ -497,6 +497,12 @@ test('the cast is in both languages, and nowhere in the screens', () => {
   for (const text of [kt, sw]) assert.match(text, /general(: String)? = "general"/);
   // The six digits that the board of the sign-in shows.
   for (const text of [kt, sw]) assert.match(text, /signInCode = "902715"/);
+  // A device is called as its phone is called there, on the screen and in what is said.
+  assert.match(kt, /const val phone = "Ada’s phone"/);
+  assert.match(sw, /static let phone = "Ada’s iPhone"/);
+  assert.doesNotMatch(kt + file('gallery/Catalogue.kt'), /Ada’s iPhone/);
+  const odd = (phone) => () => buildCast({ ...sources.cast, texts: { devices: { phone } } });
+  for (const phone of [{ ios: 'a', android: 'b' }, { ios: 'a', why: 'x' }, { ios: 'a', android: ' ', why: 'x' }]) assert.throws(odd(phone), /devices\.phone: needs a text for ios/);
   const hosts = JSON.stringify(sources.cast).match(/[\w-]+(\.[\w-]+)*\.(example|com|net|org|chat|io)\b/g);
   assert.ok(hosts.length > 5);
   for (const host of hosts) assert.match(host, /\.example$/);
@@ -649,7 +655,7 @@ const known = await (async () => {
   return list;
 })();
 /** Every text of the cast. */
-const leaves = (value) => (typeof value === 'object' ? Object.values(value).flatMap(leaves) : typeof value === 'string' ? [value] : []);
+const leaves = (value, platforms = ['ios', 'android']) => (typeof value === 'object' ? ('why' in value ? platforms.map((platform) => value[platform]) : Object.values(value)).flatMap((each) => leaves(each, platforms)) : typeof value === 'string' ? [value] : []);
 const cast = new Set([...leaves(sources.cast), ...DRAWN.pieces]);
 const used = new Set();
 const VALUE = /^(\d[\d.,: ]*( ?(B|KB|MB|GB|s|ms|%))?|[@#+]?\d+|[ap]m)$/;
@@ -723,5 +729,6 @@ test('the cast is only what the artboards draw', () => {
   // A name that is only drawn as a small label stands there in capitals.
   // The digits of a code stand one by one in the script of their board.
   const digits = (text) => /^\d{6}$/.test(text) && drawn.includes(`digits: [${[...text].map((digit) => `'${digit}'`).join(', ')}]`);
-  for (const text of leaves(sources.cast)) assert.ok(drawn.includes(text) || drawn.includes(text.toUpperCase()) || digits(text), `“${text}” is on no artboard`);
+  // Where the phones differ, the boards draw the iPhone's.
+  for (const text of leaves(sources.cast, ['ios'])) assert.ok(drawn.includes(text) || drawn.includes(text.toUpperCase()) || digits(text), `“${text}” is on no artboard`);
 });

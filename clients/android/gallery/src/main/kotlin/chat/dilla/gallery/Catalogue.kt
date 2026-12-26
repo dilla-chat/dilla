@@ -121,7 +121,7 @@ object Catalogue {
             "You’re in",
             "This device is now one of your devices.",
             "Your history is restored.",
-            "Ada’s iPhone · Rename it later in Devices & sync.",
+            "Ada’s phone · Rename it later in Devices & sync.",
             "Open Dilla",
         )),
         CatalogueEntry("Added:history=gaps", "B3 part of the history is missing · no board", Family.Signin, listOf(Look.Normal, Look.Large, Look.Small), listOf(
@@ -131,7 +131,7 @@ object Catalogue {
             "This device is now one of your devices.",
             "Some of your history couldn’t be restored.",
             "Close",
-            "Ada’s iPhone · Rename it later in Devices & sync.",
+            "Ada’s phone · Rename it later in Devices & sync.",
             "Open Dilla",
         )),
         CatalogueEntry("44-5.3", "4.6/B1 one screen for a wrong recovery key and for damaged recovery data · both texts · needs the builders", Family.Signin, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),

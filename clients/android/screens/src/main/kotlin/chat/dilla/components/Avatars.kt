@@ -27,8 +27,9 @@ import chat.dilla.model.Person
 /** Someone's picture, or their initials on the ground that the name chooses. [speaking] draws the ring outside of [size]. The name stands beside it, so it is silent. */
 @Composable
 fun Avatar(person: Person, size: Dp, modifier: Modifier = Modifier, speaking: Boolean = false) {
+    val edge = Dilla.lengths.speakingRing
     val ring = if (speaking) Modifier.drawBehind {
-        val (gap, width) = Sizes.speakingRingGap.toPx() to Sizes.speakingRing.toPx()
+        val (gap, width) = Sizes.speakingRingGap.toPx() to edge.toPx()
         drawCircle(Colors.live, this.size.minDimension / 2 + gap + width / 2, style = Stroke(width))
     } else Modifier
     Box(modifier.then(ring).size(size).clip(CircleShape).background(avatarGround(person.name)), Alignment.Center) {

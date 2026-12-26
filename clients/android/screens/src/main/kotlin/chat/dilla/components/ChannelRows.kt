@@ -132,7 +132,7 @@ fun VoicePersonRow(person: VoicePerson, modifier: Modifier = Modifier) {
     val state = when {
         person.soundOff -> Words.voiceAnnounceDeafened()
         person.microphoneOff -> Words.c1HomeMicrophoneOff()
-        person.live -> Words.voiceRoomLive().lowercase()
+        person.live -> Tag.Live.spoken()
         person.speaking -> Words.voiceRoomSpeaking()
         else -> null
     }
@@ -147,15 +147,11 @@ fun VoicePersonRow(person: VoicePerson, modifier: Modifier = Modifier) {
         when {
             person.soundOff -> Sign(Icons.headsetOff, Sizes.spinner, Colors.danger)
             person.microphoneOff -> Sign(Icons.microphoneOff, Sizes.spinner, Colors.danger)
-            person.live -> LiveTag()
+            person.live -> TagView(Tag.Live, silent = true)
             person.speaking -> DillaText(Words.voiceRoomSpeaking(), Type.extraSmall, Modifier.unspoken(), Colors.liveText)
             you != null -> DillaText(you, Type.extraSmall, Modifier.unspoken(), Dilla.colors.textQuiet)
         }
     }
-}
-@Composable
-private fun LiveTag() = Box(Modifier.background(Colors.danger, RoundedCornerShape(Sizes.radiusTag)).padding(horizontal = Sizes.liveTagPaddingHorizontal, vertical = Sizes.liveTagPaddingVertical)) {
-    DillaText(Words.voiceRoomLive(), Type.micro.copy(weight = BOLD), Modifier.unspoken(), Colors.inkOnAccent)
 }
 
 /** A tap folds a category or opens it. The rows that stay in sight while it is folded are rows of the list like any other. */
@@ -207,7 +203,7 @@ private fun RowBody(
 /** The ground of the row whose conversation is open, and the edge at its left. */
 @Composable
 private fun Modifier.selectedGround(selected: Boolean): Modifier =
-    if (!selected) this else background(Colors.surfaceHigh).drawWithContent { drawContent(); drawRect(Colors.accent, size = Size(Sizes.activeEdge.toPx(), size.height)) }
+    if (!selected) this else selectedEdge(Colors.accent).background(Colors.surfaceHigh)
 
 /** The row follows the finger to the left and snaps back. Let go far enough, it is read. */
 @Composable

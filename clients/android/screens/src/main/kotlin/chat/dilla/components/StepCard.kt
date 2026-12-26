@@ -85,11 +85,10 @@ fun StepLine(step: Int, words: String, steps: Int = 4, modifier: Modifier = Modi
 
 /** What a step is about, and a sentence under it. */
 @Composable
-fun StepTitle(title: String, text: String) {
+fun StepTitle(title: String, text: String?) {
     Gap(Sizes.formTitleTop)
     DillaText(title, Type.heading, Modifier.semantics { heading() }, Colors.text)
-    Gap(Sizes.fieldLabelGap)
-    DillaText(text, Type.body, color = Dilla.colors.textQuiet)
+    if (text != null) DillaText(text, Type.body, Modifier.padding(top = Sizes.fieldLabelGap), Dilla.colors.textQuiet)
 }
 
 /** A quiet label with a line after it, or with [centred] one on each side. */

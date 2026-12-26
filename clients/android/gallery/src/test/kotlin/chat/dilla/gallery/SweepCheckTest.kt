@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredHeight
@@ -156,6 +158,28 @@ class SweepCheckTest {
         val typed = @Composable { modifier: Modifier -> BasicTextField(TextFieldValue("0123 ".repeat(40), TextRange(200)), {}, modifier.width(200.dp), singleLine = true) { inner -> Box { inner() } } }
         passes(nothingLeavesTheSides) { typed(Modifier) }
         finds("\"0123 ", nothingLeavesTheSides) { typed(Modifier.absoluteOffset(x = 350.dp)) }
+    }
+
+    @Test fun placesThatShareNothingStayInTheirOrder() {
+        fun read(vararg places: String, upwards: Boolean = false) = Reading().apply { for (place in places) add(place.map { it.code to "$it" }, upwards) }.said.joinToString("")
+        assertEquals("abcd", read("ab", "bcd"))
+        // A tall part can take the whole step, and then nothing is seen twice.
+        assertEquals("abcd", read("ab", "cd"))
+        assertEquals("cdab", read("ab", "cd", upwards = true))
+        // What comes in front of something known stands there, not in front of everything.
+        assertEquals("axbc", read("ab", "xbc"))
+        // Between bars that stay.
+        assertEquals("(abcd)", read("(ab)", "(cd)"))
+        assertEquals("(cdab)", read("(ab)", "(cd)", upwards = true))
+    }
+
+    /** A page that ends above the bar: Compose still names a button that lies under the bar, and first of all, as its place is empty. Nobody gets there. */
+    @Test fun whatWaitsBelowTheEdgeIsNotReadYet() {
+        screenReaderOn(RuntimeEnvironment.getApplication())
+        for (lies in 0..48 step 4) {
+            val below = Fixture("below by $lies") { BoxWithConstraints(Modifier.padding(bottom = 48.dp)) { val room = maxHeight; Column(Modifier.verticalScroll(rememberScrollState())) { Say("first", Modifier.height(40.dp)); Spacer(Modifier.height(room - 40.dp + lies.dp)); Button("second", 48.dp) } } }
+            assertEquals(emptyList<String>(), readingProblems(below, listOf("first", "second")))
+        }
     }
 
     @Test fun aWrongOrderIsFound() {

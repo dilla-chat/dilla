@@ -24,7 +24,10 @@ sealed interface StartAction {
     data class Open(val instanceId: String) : StartAction
 }
 
-/** [handle]: whose account it is, once the instance has said so. [name] is only what was typed, which with a passkey is nothing. */
+/**
+ * [handle]: whose account it is, once the instance has said so. [name] is only what was typed, which with a passkey is nothing.
+ * [atProvider]: the page of the identity provider is open.
+ */
 data class SignInState(
     val instance: String,
     val name: String,
@@ -33,6 +36,7 @@ data class SignInState(
     val problem: SignInProblem?,
     val busy: Boolean,
     val handle: String? = null,
+    val atProvider: Boolean = false,
 )
 sealed interface SignInProblem {
     data object WrongPassword : SignInProblem
@@ -55,6 +59,7 @@ sealed interface SignInAction {
     data object UseIdentityProvider : SignInAction
     data object OpenPageAgain : SignInAction
     data object CancelPasskey : SignInAction
+    data object CancelProvider : SignInAction
     data object UsePassword : SignInAction
     data class AddSecondFactor(val factor: SecondFactor) : SignInAction
     data object CreateAccount : SignInAction
@@ -63,7 +68,8 @@ sealed interface SignInAction {
     data object Back : SignInAction
 }
 
-data class CodeState(val instance: String, val handle: String, val digits: String, val wrong: Boolean, val busy: Boolean)
+/** [dropped]: the connection was lost while the code was on its way. The digits stay, and [CodeAction.Verify] tries again. */
+data class CodeState(val instance: String, val handle: String, val digits: String, val wrong: Boolean, val busy: Boolean, val dropped: Boolean = false)
 
 sealed interface CodeAction {
     /** Digits only, six at most. */
@@ -83,6 +89,8 @@ sealed interface KeyProblem {
     data object BackupCodeTyped : KeyProblem
     data object TooManyDevices : KeyProblem
     data object SignInRanOut : KeyProblem
+    /** The key stays, and [AddDeviceAction.Add] tries again. */
+    data object ConnectionDropped : KeyProblem
 }
 enum class KeyHelper { Paste, ScanText, Passwords }
 
@@ -97,9 +105,13 @@ sealed interface AddDeviceAction {
 
 data class Progress(val done: Int, val total: Int)
 
-/** [restored]: how much of the history is here. Null where there is none to restore. */
-data class AddedState(val instance: String, val handle: String, val deviceName: String, val restored: Progress?)
+/**
+ * [restored]: how much of the history is here. Null where there is none to restore, or nothing more to say about it: once all of
+ * it is here, the view-model takes it away after five seconds. [hasGaps]: some of it could not be restored, until the person closes that.
+ */
+data class AddedState(val instance: String, val handle: String, val deviceName: String, val restored: Progress?, val hasGaps: Boolean = false)
 
 sealed interface AddedAction {
     data object OpenDilla : AddedAction
+    data object CloseHistory : AddedAction
 }

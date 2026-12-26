@@ -16,6 +16,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 
 /** What a person asked of the look in the phone's settings. [textFactor] is 1 at the normal text size. */
 data class LookSettings(val textFactor: Float, val contrast: Boolean, val reducedMotion: Boolean)
@@ -97,6 +99,24 @@ class Palette(contrast: Boolean) {
     /** The same where the design draws it in Text 4, such as an idle ring. */
     val decorationFaint: Color = if (contrast) Colors.text2 else Colors.text4
 }
+
+/** The lengths that change when the phone asks for more contrast (T-414), by what they are for. A view takes these from here and never from [Sizes]. */
+class Lengths(contrast: Boolean) {
+    /** Around somebody who speaks. */
+    val speakingRing: Dp = if (contrast) Sizes.icSpeakingRing else Sizes.speakingRing
+    /** The border of the message field, and of every field with the focus. */
+    val fieldBorder: Dp = if (contrast) Sizes.icFieldBorder else 1.dp
+    /** Under the tint of a mention of you. Without more contrast there is none. */
+    val mentionUnderline: Dp = if (contrast) Sizes.icMentionUnderline else 0.dp
+    /** At the left of a row or a message that is selected. */
+    val selectedEdge: Dp = if (contrast) Sizes.icSelectedEdge else Sizes.activeEdge
+    /** Around what is selected, beside that edge. */
+    val selectedOutline: Dp = if (contrast) 1.dp else 0.dp
+    /** The border of a button that is off. Without more contrast it has none. */
+    val offBorder: Dash? = if (contrast) Dash(Sizes.dash, Sizes.dashGap) else null
+}
+/** A dashed line: so long, then so far to the next. */
+data class Dash(val length: Dp, val gap: Dp)
 
 /** In milliseconds. */
 fun MotionToken.time(reduced: Boolean): Int = if (reduced) reducedMs else ms

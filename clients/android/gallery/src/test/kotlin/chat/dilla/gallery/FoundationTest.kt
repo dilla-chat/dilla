@@ -9,6 +9,10 @@ import android.graphics.Typeface
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Column
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.unit.Dp
 import androidx.compose.foundation.clickable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -31,6 +35,10 @@ import androidx.compose.ui.text.font.createFontFamilyResolver
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ActivityScenario
+import chat.dilla.components.Tag
+import chat.dilla.components.TagView
+import chat.dilla.design.Dash
+import chat.dilla.design.Lengths
 import chat.dilla.design.Colors
 import chat.dilla.design.Dilla
 import chat.dilla.design.DillaText
@@ -96,6 +104,21 @@ class FoundationTest {
         assertEquals(wanted.mapValues { it.value.first }, colorsOf(Palette(contrast = false)))
         assertEquals(wanted.mapValues { it.value.second }, colorsOf(Palette(contrast = true)))
         assertEquals("a colour of the palette stays as it is", emptySet<String>(), wanted.filterValues { it.first == it.second }.keys)
+    }
+
+    @Test fun contrastChangesTheLengths() {
+        fun of(contrast: Boolean) = Lengths(contrast).run { listOf(speakingRing, fieldBorder, mentionUnderline, selectedEdge, selectedOutline) to offBorder }
+        assertEquals(listOf(2.dp, 1.dp, 0.dp, 2.dp, 0.dp) to null, of(contrast = false))
+        assertEquals(listOf(3.dp, 2.dp, 2.dp, 3.dp, 1.dp) to Dash(3.dp, 2.dp), of(contrast = true))
+        // The theme gives those of its look.
+        val seen = mutableListOf<Dp>()
+        show(LookSettings(1f, contrast = true, reducedMotion = false)) { seen += Dilla.lengths.speakingRing }
+        assertEquals(3.dp, seen.last())
+    }
+
+    @Test fun aCameraIsDrawnShortAndSaidWhole() {
+        show { Column { for (tag in Tag.entries) TagView(tag) } }
+        assertEquals(listOf("live", "camera", "bot"), Tag.entries.indices.map { compose.onAllNodes(hasContentDescription("", substring = true))[it].fetchSemanticsNode().config[SemanticsProperties.ContentDescription].single() })
     }
 
     @Test fun reducedMotionUsesTheReducedTime() {

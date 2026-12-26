@@ -259,6 +259,7 @@ internal fun SemanticsNode.isIn(scroll: SemanticsPropertyKey<*>) = above().any {
 internal fun SemanticsNode.scrolls() = SCROLLS.any { isIn(it) }
 
 private val SCROLLS = listOf(SemanticsProperties.VerticalScrollAxisRange, SemanticsProperties.HorizontalScrollAxisRange)
+private val Shown.growsUpwards: Boolean get() = areas.any { it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange)?.reverseScrolling == true }
 /** What scrolls and can be reached: what lies behind a sheet stays as it is. */
 internal val Shown.areas: List<SemanticsNode>
     get() = parts.filter { area -> SemanticsActions.ScrollBy in area.config && SCROLLS.any { it in area.config } && area.points().any { at -> area.met(Met.Finger, at).any { it.semanticsId == area.id } } }
@@ -342,7 +343,8 @@ internal fun Shown.readAloud(): List<Pair<Int, String>>? = stops.groupBy { it.to
     val first = parts.firstOrNull { provider.neighbour(it.id, PREVIOUS) == null && provider.neighbour(it.id, NEXT) != null }
         ?: if (speaking.size > 1) return null else speaking.firstOrNull()
     generateSequence(first?.id) { provider.neighbour(it, NEXT) }
-        .mapNotNull { id -> byId[id]?.speech()?.takeIf { it.isNotEmpty() }?.let { id to it.joinToString() } }.toList()
+        // Compose names a stop just below the edge as well, and first of all, as it has an empty place at the upper left.
+        .mapNotNull { id -> byId[id]?.takeUnless { it.boundsInRoot.isEmpty }?.speech()?.takeIf { it.isNotEmpty() }?.let { id to it.joinToString() } }.toList()
 }
 /** Compose keeps the order in the extras of each node, for its own tests. */
 private fun AccessibilityNodeProvider.neighbour(id: Int, which: String): Int? {
@@ -367,13 +369,24 @@ class Reading {
     /** The list writes " · " where a reader pauses. */
     val said: List<String> get() = stops.map { it.second.replace(" · ", ", ") }
 
-    fun add(read: List<Pair<Int, String>>) {
-        var at = 0
-        for (stop in read) {
-            val known = stops.indexOfFirst { it.first == stop.first }
-            if (known < 0) stops.add(at, stop)
-            at = (if (known < 0) at else known) + 1
+    /** Where the last reading begins and ends. */
+    private var before = 0
+    private var after = 0
+
+    /**
+     * What is new goes on below what was read before and above the next known stop, such as the bar at the lower edge. [upwards]: the
+     * list is built from its lower end, so the new stands above the old and below the known stop before it, such as a header.
+     */
+    fun add(read: List<Pair<Int, String>>, upwards: Boolean) {
+        fun placeOf(id: Int) = stops.indexOfFirst { it.first == id }.takeIf { it >= 0 }
+        for ((at, stop) in read.withIndex()) if (placeOf(stop.first) == null) {
+            val above = read.getOrNull(at - 1)?.let { placeOf(it.first) }?.plus(1)
+            val below = read.drop(at + 1).firstNotNullOfOrNull { placeOf(it.first) }
+            stops.add(if (upwards) above ?: below ?: before else below ?: above ?: after, stop)
         }
+        if (read.isEmpty()) return
+        before = placeOf(read.first().first) ?: 0
+        after = (placeOf(read.last().first) ?: 0) + 1
     }
 
     /** What is wrong when these stops are wanted in this order. Others may stand between them. */
@@ -397,7 +410,7 @@ fun readInOrder(wanted: (String) -> List<String>?): Check {
         val read = shown.readAloud()
         if (read != null) {
             anyHadOne = true
-            shown.page.reading.add(read)
+            shown.page.reading.add(read, shown.growsUpwards)
             return@Check emptyList()
         }
         without += shown.page.id

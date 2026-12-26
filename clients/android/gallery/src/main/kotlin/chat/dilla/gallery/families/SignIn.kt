@@ -50,12 +50,10 @@ import chat.dilla.signin.StartState
 private const val HOST = Cast.Hosts.midgard
 private val HANDLE = Cast.ada.handle
 private const val KEY = Cast.Secrets.recoveryKey
-/** As drawn on SignInCode: the cast has no sign-in code. */
-private const val CODE = "902715"
 
 private val start = StartState(invite = "", address = HOST, instances = emptyList(), checking = false, problem = null)
 private val signInForm = SignInState(HOST, name = HANDLE, password = Cast.Secrets.password, passkey = PasskeyWay.Offered, problem = null, busy = false)
-private val code = CodeState(HOST, HANDLE, digits = CODE, wrong = false, busy = false)
+private val code = CodeState(HOST, HANDLE, digits = Cast.Secrets.signInCode, wrong = false, busy = false)
 private val addDevice = AddDeviceState(HOST, HANDLE, key = KEY.take(22), helpers = KeyHelper.entries.toSet(), problem = null, adding = false)
 private val added = AddedState(HOST, HANDLE, Cast.Devices.phone, restored = Progress(3, 10))
 
@@ -102,6 +100,8 @@ private fun folded(state: HomeState, action: HomeAction): HomeState {
 
 private fun start(id: String, state: StartState) = fixture(id, state, next = ::typed) { shown, send -> StartScreen(shown, send) }
 private fun signIn(id: String, state: SignInState) = fixture(id, state, next = ::typed) { shown, send -> SignInScreen(shown, send) }
+private fun enterCode(id: String, state: CodeState) = fixture(id, state, next = ::typed) { shown, send -> CodeScreen(shown, send) }
+private fun done(id: String, state: AddedState) = fixture(id, state) { shown, send: (AddedAction) -> Unit -> AddedScreen(shown, send) }
 private fun addDevice(id: String, state: AddDeviceState) = fixture(id, state, next = ::typed) { shown, send -> AddDeviceScreen(shown, send) }
 private fun home(id: String, state: HomeState) = fixture(id, state, next = ::folded) { shown, send -> HomeScreen(shown, send) }
 private fun tabs(active: HomeTab, id: String) = fixture("Tabs:active=$id", TabsState(active, marks), next = { state, action: TabsAction -> if (action is TabsAction.Tab) state.copy(active = action.tab) else state }) { shown, send ->
@@ -122,12 +122,17 @@ internal val signIn = Built(
         signIn("A-3.2", signInForm.copy(name = "", password = "", problem = SignInProblem.PasskeyClosed)),
         signIn("A-3.3", signInForm.copy(handle = HANDLE, problem = SignInProblem.NoSecondFactor)),
         signIn("A-4.1", signInForm.copy(handle = HANDLE, problem = SignInProblem.NoRecoveryData)),
-        fixture("SignInCode", code, next = ::typed) { shown, send -> CodeScreen(shown, send) },
+        signIn("SignIn:waiting=provider", signInForm.copy(name = "", password = "", atProvider = true)),
+        enterCode("SignInCode", code),
+        enterCode("SignInCode:banner=dropped", code.copy(dropped = true)),
         addDevice("AddDevice", addDevice),
+        addDevice("AddDevice:banner=dropped", addDevice.copy(key = KEY, problem = KeyProblem.ConnectionDropped)),
         addDevice("B-1.1", addDevice.copy(key = KEY.replaceRange(23, 24, "O"), problem = KeyProblem.WrongKey(listOf(6)))),
         addDevice("B-1.2", addDevice.copy(key = KEY, adding = true)),
         addDevice("44-5.3", addDevice.copy(key = KEY, problem = KeyProblem.WrongKey(emptyList()))),
-        fixture("Added", added) { shown, send: (AddedAction) -> Unit -> AddedScreen(shown, send) },
+        done("Added", added),
+        done("Added:history=restored", added.copy(restored = Progress(10, 10))),
+        done("Added:history=gaps", added.copy(hasGaps = true)),
         home("Main", main),
         home("C-1.1", main.copy(server = main.server?.copy(online = 0, inVoice = 0, mentionsElsewhere = 0), rows = HomeRows.Loading)),
         home("C-1.2", main.copy(connection = ConnectionLine.Offline, rows = HomeRows.Ready(listOf(lounge, general, raids, loot, longName, harbour)))),
