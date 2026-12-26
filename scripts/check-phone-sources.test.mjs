@@ -97,7 +97,7 @@ test('a resource taken by hand is refused', () => {
 test('a name for the code is no text', () => {
   allowed('kt', [
     'val a by animateFloatAsState(b, label = "x")', 'AnimatedContent(targetState = a, label = "tab") { b() }', 'val t = rememberInfiniteTransition(label = "ring")', 'item(key = "last") { a() }', 'item(contentType = "row") { a() }',
-    'Modifier.layoutId("send")', 'Modifier.testTag(tag = "send")', 'items(list, key = { it.id }, contentType = { "row" }) { a() }',
+    'Modifier.layoutId("send")', 'val A = SemanticsPropertyKey<Boolean>("MayShorten")', 'val B = ContentType("2faAppOTPCode")', 'Modifier.testTag(tag = "send")', 'items(list, key = { it.id }, contentType = { "row" }) { a() }',
   ]);
   allowed('swift', ['.matchedGeometryEffect(id: "bar", in: space)', '.coordinateSpace(name: "list")', '.coordinateSpace(.named("list"))', '.id("end")']);
   // The names do not open the door for a text beside them.

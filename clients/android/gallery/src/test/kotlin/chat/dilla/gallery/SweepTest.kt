@@ -40,7 +40,7 @@ class SweepTest {
         val SHOW_THE_SAME: Map<Pair<String, String>, String> = emptyMap()
 
         /** By id, the texts that keep their size at every text size, such as initials: what a view marks with fixedSize(). */
-        val DO_NOT_GROW: Map<String, Set<String>> = listOf("Start", "A-1.1", "A-1.2", "A-1.3").associateWith { setOf("D") } + listOf("Main", "AN1-1.1", "410-1.1").associateWith { setOf("MI", "SA", "BJ") }
+        val DO_NOT_GROW: Map<String, Set<String>> = listOf("Start", "A-1.1", "A-1.2", "A-1.3").associateWith { setOf("D") } + listOf("Main", "410-1.1").associateWith { setOf("MI", "SA", "BJ") }
 
         val families = familiesToSweep(System.getProperty("dilla.family").orEmpty())
         val likeness = Likeness()

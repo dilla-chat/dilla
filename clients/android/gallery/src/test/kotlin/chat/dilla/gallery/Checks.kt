@@ -15,6 +15,8 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.isSpecified
+import chat.dilla.design.HasFixedSize
+import chat.dilla.design.MayShorten
 import chat.dilla.design.Sizes
 import chat.dilla.design.Type
 import chat.dilla.design.TypeToken
@@ -23,11 +25,6 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
-
-/** The tag that DillaText gives every text it may shorten. */
-const val MAY_SHORTEN = "may-shorten"
-/** The mark of a text whose size is fixed on purpose. [FixedSizes] lists them. */
-const val FIXED_SIZE = "fixed-size"
 
 private val CONTROLS = listOf(SemanticsActions.OnClick, SemanticsActions.OnLongClick, SemanticsActions.SetText, SemanticsActions.SetProgress)
 /** What can be tapped, typed in or moved, also when a screen reader does not find it. A link inside a text is as high as its line: no size is asked of it. */
@@ -46,7 +43,7 @@ private val Shown.texts: List<Text>
     }
 
 /**
- * Text is whole, or ends in an ellipsis where its component says that it may ([MAY_SHORTEN]), after enough to tell what it was. What a
+ * Text is whole, or ends in an ellipsis where its component says that it may ([MayShorten]), after enough to tell what it was. What a
  * field holds scrolls.
  */
 val noTextIsCut = Check { shown ->
@@ -56,7 +53,7 @@ val noTextIsCut = Check { shown ->
         when {
             text.node.isCut(text.node.place, text.node.boundsInRoot) -> "\"${text.words}\" is cut off by what is around it"
             !layout.isTooLong -> null
-            text.node.config.getOrNull(SemanticsProperties.TestTag) != MAY_SHORTEN || layout.layoutInput.overflow != TextOverflow.Ellipsis -> "\"${text.words}\" is cut"
+            MayShorten !in text.node.config || layout.layoutInput.overflow != TextOverflow.Ellipsis -> "\"${text.words}\" is cut"
             layout.lettersShown < LEAST_LETTERS -> "\"${text.words}\" is shortened to ${layout.lettersShown} letters"
             else -> null
         }
@@ -73,11 +70,11 @@ private val TextLayoutResult.isTooLong: Boolean
 
 /**
  * Every text has the size of a style of the design at the phone's text size, and its lines: one that goes round the theme has not.
- * One that is marked with [FIXED_SIZE] is right in any size.
+ * One that is marked with [HasFixedSize] is right in any size.
  */
 val everyTextHasAStyle = Check { shown ->
     val styles = STYLES.map { it.at(shown.page.factor) }
-    shown.texts.filter { it.node.config.getOrNull(SemanticsProperties.TestTag) != FIXED_SIZE }.mapNotNull { text ->
+    shown.texts.filter { HasFixedSize !in it.node.config }.mapNotNull { text ->
         val input = text.layout.layoutInput
         val sizes = listOf(input.style.fontSize) + input.text.spanStyles.map { it.item.fontSize }.filter { it.isSpecified }
         if (sizes.any { !it.isSp }) return@mapNotNull "\"${text.words}\" has no size of its own"
@@ -110,7 +107,8 @@ val everyTextIsSeen = Check { shown ->
         shown.orElsewhere(this, text.node, if (if (EMOJI_ALONE.matches(text.words)) shown.picture.hasSeveralColors(text.node.boundsInRoot) else shown.picture.has(colors, text.node.boundsInRoot)) null else "\"${text.words}\" is not to be seen: something is painted over it")
     }
 }
-private val EMOJI_ALONE = Regex("""[^\p{L}\p{N}]*\p{IsExtended_Pictographic}[^\p{L}\p{N}]*""")
+/** A flag is two letters of its own kind, and a keycap a digit in a box. */
+private val EMOJI_ALONE = Regex("""[^\p{L}\p{N}]*(?:\p{IsExtended_Pictographic}|[\x{1F1E6}-\x{1F1FF}]{2}|[0-9#*]\x{FE0F}?\x{20E3})[^\p{L}\p{N}]*""")
 private fun Bitmap.has(colors: List<Int>, place: Rect) = rows(place).any { row -> row.any { spot -> colors.any { it.isNear(spot) } } }
 private fun Bitmap.hasSeveralColors(place: Rect): Boolean {
     val ground = rows(place).firstOrNull()?.first() ?: return false
@@ -239,11 +237,11 @@ private val TELLING = listOf(
     SemanticsProperties.Selected, SemanticsProperties.Disabled, SemanticsProperties.Error, SemanticsProperties.ProgressBarRangeInfo,
 )
 
-/** The texts of a page that do not grow with the phone's text, by the mark [FIXED_SIZE]: each needs its place on a list, so that the mark hides nothing. */
+/** The texts of a page that do not grow with the phone's text, by the mark [HasFixedSize]: each needs its place on a list, so that the mark hides nothing. */
 class FixedSizes {
     private val marked = mutableMapOf<String, MutableSet<String>>()
     val look = Check { shown ->
-        for (text in shown.texts) if (text.node.config.getOrNull(SemanticsProperties.TestTag) == FIXED_SIZE) marked.getOrPut(shown.page.id) { linkedSetOf() } += text.words
+        for (text in shown.texts) if (HasFixedSize in text.node.config) marked.getOrPut(shown.page.id) { linkedSetOf() } += text.words
         emptyList()
     }
 

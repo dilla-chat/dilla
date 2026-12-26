@@ -4,6 +4,7 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -50,7 +51,9 @@ import chat.dilla.design.Colors
 import chat.dilla.design.Dilla
 import chat.dilla.design.DillaText
 import chat.dilla.design.DillaTheme
+import chat.dilla.design.LocalSecretPages
 import chat.dilla.design.LookSettings
+import chat.dilla.design.SecretPages
 import chat.dilla.design.Sizes
 import chat.dilla.design.Type
 import chat.dilla.design.systemLook
@@ -69,6 +72,7 @@ internal const val FRAME = "frame"
  *   walk      the number of a path, instead of an id
  *   text      the factor of the text size, such as 2.0      contrast  on | off
  *   motion    full | reduced                                frame     a smaller phone inside this one, such as 360x640
+ *   pictures  on: also of a page with a secret, which else keeps itself out of every screenshot as in the app
  * Without text, contrast and motion the phone's settings count.
  * When it stands on the display, the files folder holds `look` (what counts now) and then `drawn` (the id).
  */
@@ -102,6 +106,7 @@ internal class Request(intent: Intent) {
     private val text: Float? = extras.getString("text")?.toFloat()
     private val contrast: Boolean? = extras.getString("contrast")?.let { oneOf("contrast", it, no = "off", yes = "on") }
     private val reducedMotion: Boolean? = extras.getString("motion")?.let { oneOf("motion", it, no = "full", yes = "reduced") }
+    val pictures: Boolean = extras.getString("pictures")?.let { oneOf("pictures", it, no = "off", yes = "on") } ?: false
     val frame: DpSize? = extras.getString("frame")?.split("x")?.let { (width, height) -> DpSize(width.toInt().dp, height.toInt().dp) }
 
     fun look(system: LookSettings) = LookSettings(text ?: system.textFactor, contrast ?: system.contrast, reducedMotion ?: system.reducedMotion)
@@ -122,7 +127,10 @@ internal fun Gallery(request: Request, files: File, models: Models, fixtures: Li
     val activity = LocalActivity.current
     SideEffect { activity?.requestedOrientation = if (sideways) ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
 
-    DillaTheme(look, PlaceholderPictures) {
+    val secrets = remember(activity, request) {
+        SecretPages { secret -> if (secret && !request.pictures) activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE) else activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
+    }
+    DillaTheme(look, PlaceholderPictures) { CompositionLocalProvider(LocalSecretPages provides secrets) {
         Frame(if (sideways) request.frame?.let { DpSize(it.height, it.width) } else request.frame) {
             BackHandler(enabled = models.tapped != null) { models.tapped = null }
             val entry = Catalogue.entries.firstOrNull { it.id == id }
@@ -152,7 +160,7 @@ internal fun Gallery(request: Request, files: File, models: Models, fixtures: Li
                 }
             }
         }
-    }
+    } }
 }
 /** One in which the screen is drawn, one until the display has it, one to spare. */
 private const val FRAMES_TO_DISPLAY = 3

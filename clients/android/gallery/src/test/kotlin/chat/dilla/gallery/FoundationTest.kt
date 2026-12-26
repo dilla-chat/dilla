@@ -9,11 +9,10 @@ import android.graphics.Typeface
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.Column
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.test.hasContentDescription
-import androidx.compose.ui.unit.Dp
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -21,9 +20,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -32,30 +35,33 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.createFontFamilyResolver
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ActivityScenario
 import chat.dilla.components.Tag
 import chat.dilla.components.TagView
-import chat.dilla.design.Dash
-import chat.dilla.design.Lengths
 import chat.dilla.design.Colors
+import chat.dilla.design.Dash
 import chat.dilla.design.Dilla
 import chat.dilla.design.DillaText
 import chat.dilla.design.DillaTheme
 import chat.dilla.design.Fonts
+import chat.dilla.design.Lengths
 import chat.dilla.design.LookSettings
 import chat.dilla.design.Motion
 import chat.dilla.design.MotionToken
 import chat.dilla.design.Palette
 import chat.dilla.design.Shortening
 import chat.dilla.design.Type
+import chat.dilla.design.TypeToken
 import chat.dilla.design.Words
 import chat.dilla.design.at
 import chat.dilla.design.avatarGround
 import chat.dilla.design.initialsOf
 import chat.dilla.design.time
 import java.io.File
+import kotlin.math.abs
 import org.json.JSONArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -214,12 +220,27 @@ class FoundationTest {
         assertEquals("TEXT CHANNELS", layouts.single().layoutInput.text.text)
     }
 
+    /** One line is as high as the design says, and two are twice that, also where the font is higher than the line. */
+    @Test fun everyLineIsAsHighAsItIsDrawn() {
+        val styles = Type.javaClass.methods.filter { it.returnType == TypeToken::class.java && it.parameterCount == 0 }.associate { it.name to it.invoke(Type) as TypeToken }
+        for (factor in listOf(1f, 2f)) {
+            val heights = mutableMapOf<String, Float>()
+            show(LookSettings(factor, contrast = false, reducedMotion = false)) {
+                val pixel = LocalDensity.current.density
+                Column(Modifier.verticalScroll(rememberScrollState())) { for ((name, type) in styles) for (lines in 1..2) DillaText(List(lines) { "Ag" }.joinToString("\n"), type, Modifier.onSizeChanged { heights["$name $lines"] = it.height / pixel }) }
+            }
+            compose.waitForIdle()
+            val wrong = styles.flatMap { (name, type) -> (1..2).mapNotNull { lines -> (type.at(factor).line * lines).let { wanted -> heights.getValue("$name $lines").takeIf { abs(it - wanted) > lines * 0.6f }?.let { "$name $lines: $it, not $wanted" } } } }
+            assertEquals("text $factor", emptyList<String>(), wrong)
+        }
+    }
+
     @Test fun aShortenedTextHasItsLinesWhenItIsLarge() {
         val long = "screenshots and clips from saturday and from every other day of the week and the year"
-        for ((factor, lines) in listOf(1f to 1, 2f to 2)) {
-            show(LookSettings(factor, false, false)) { DillaText("$long $factor", Type.row, shorten = Shortening.Name, maxLines = 1) }
+        for ((factor, reason, lines) in listOf(Triple(1f, Shortening.Name, 1), Triple(2f, Shortening.Name, 3), Triple(2f, Shortening.Preview, 2))) {
+            show(LookSettings(factor, false, false)) { DillaText("$long $factor $reason", Type.row, shorten = reason, maxLines = 1) }
             val layouts = mutableListOf<TextLayoutResult>()
-            compose.onNodeWithText("$long $factor").fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action!!.invoke(layouts)
+            compose.onNodeWithText("$long $factor $reason").fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action!!.invoke(layouts)
             assertEquals(lines, layouts.single().lineCount)
         }
     }

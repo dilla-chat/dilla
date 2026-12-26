@@ -8,7 +8,7 @@
  *   - The mark of a camera gets two words in one call: “cam”, which is drawn, and “camera”, which is said.
  *   - A tap may go without a role where a comment on its line, or alone on the line above, says why: `// no role: …`.
  *   - A preview may hold texts and values, an annotation its arguments; and a name for the code is no text: a test tag, an
- *     id, a key, a content type, an animation's label, Font.custom's font, what error() says to a developer.
+ *     id, a key, a content type, a semantics key, an animation's label, Font.custom's font, what error() says to a developer.
  *   - Every source under clients/android and clients/ios is read, and a new folder counts as views until RULES says otherwise. The
  *     gallery and its fixtures invent their texts and lengths: there those two rules do not hold. Tests, view-models and package
  *     files hold no view, or one that is wrong on purpose: there only the last two rules hold.
@@ -250,7 +250,7 @@ const NETWORK = {
   swift: /\bimport\s+(?:Network|WebKit|CFNetwork)\b|\bURLSession\w*|\bURLRequest\b|\bNWConnection\b|\bAsyncImage\b/g,
 };
 /** Before a string that is a name for the code, not a text. */
-const NAMES = /(?:\b(?:testTag|layoutId)\(\s*(?:\w+\s*=\s*)?|\b(?:key|contentType|layoutId)\s*=\s*(?:\{\s*)?|\.(?:accessibilityIdentifier|id|named)\(\s*|\.(?:matchedGeometryEffect\(\s*id|coordinateSpace\(\s*name):\s*|\b(?:Font\.custom|UIFont)\(\s*(?:name:\s*)?|(?<![\w.])error\(\s*)$/;
+const NAMES = /(?:\b(?:testTag|layoutId|SemanticsPropertyKey(?:<\w+>)?|ContentType)\(\s*(?:\w+\s*=\s*)?|\b(?:key|contentType|layoutId)\s*=\s*(?:\{\s*)?|\.(?:accessibilityIdentifier|id|named)\(\s*|\.(?:matchedGeometryEffect\(\s*id|coordinateSpace\(\s*name):\s*|\b(?:Font\.custom|UIFont)\(\s*(?:name:\s*)?|(?<![\w.])error\(\s*)$/;
 const ANIMATIONS = /^(?:animate\w*|Animated\w*|Crossfade|\w*Transition)$/;
 /** Whether the string at `at` names something for the code. A `label` does so only in an animation; a field's label is a text. */
 function isName(code, at) {

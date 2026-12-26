@@ -42,7 +42,7 @@ open_gallery() {
 
 shoot() {
   local what=$1 look=$2 shots id file drawn missing=0 taken=0
-  local extras=(text 1.0 contrast off motion reduced)
+  local extras=(text 1.0 contrast off motion reduced pictures on)
   case "$look" in
     normal) ;;
     large) extras[1]=2.0 ;;

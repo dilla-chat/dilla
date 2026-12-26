@@ -44,7 +44,6 @@ import chat.dilla.design.DillaText
 import chat.dilla.design.GlowToken
 import chat.dilla.design.Sizes
 import chat.dilla.design.Type
-import chat.dilla.design.Words
 
 /** The light behind the top of a page. */
 internal fun Modifier.glow(glow: GlowToken): Modifier = drawBehind {
@@ -107,12 +106,15 @@ fun Card(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> U
     Column(modifier.fillMaxWidth().background(Colors.surface, shape).border(1.dp, Dilla.colors.cardEdge, shape).padding(Sizes.cardPadding), content = content)
 }
 
+/** Half as strong as the tint of a row: the edge of the card says it already. */
+private val CHOSEN = Colors.tintAccent.run { copy(alpha = alpha / 2) }
+
 /** One of several to pick from. Put them in a `selectableGroup()`. */
 @Composable
 fun ChoiceCard(title: String, text: String, chosen: Boolean, onChoose: () -> Unit, modifier: Modifier = Modifier) {
     val shape = RoundedCornerShape(Sizes.radiusCard)
     Row(
-        modifier.fillMaxWidth().clip(shape).background(Colors.surface).then(if (chosen) Modifier.background(Colors.tintAccent) else Modifier).border(1.dp, if (chosen) Colors.accent else Dilla.colors.cardEdge, shape)
+        modifier.fillMaxWidth().clip(shape).background(Colors.surface).then(if (chosen) Modifier.background(CHOSEN) else Modifier).border(1.dp, if (chosen) Colors.accent else Dilla.colors.cardEdge, shape)
             .selectable(chosen, null, Touch.raised(Sizes.radiusCard), role = Role.RadioButton, onClick = onChoose).padding(Sizes.choiceCardPadding),
         Arrangement.spacedBy(Sizes.pickRowGap),
     ) {

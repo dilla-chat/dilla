@@ -28,8 +28,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -50,6 +48,7 @@ import chat.dilla.design.Shortening
 import chat.dilla.design.Sizes
 import chat.dilla.design.Type
 import chat.dilla.design.Words
+import chat.dilla.design.written
 import chat.dilla.home.HomeRow
 import chat.dilla.home.VoicePerson
 import chat.dilla.model.Mark
@@ -70,6 +69,7 @@ fun ChannelRow(row: HomeRow.Channel, onOpen: () -> Unit, onActions: () -> Unit, 
     val name = listOfNotNull(
         Words.s413NameChannel(row.name), mark.spoken(), Words.chpermPrivateTag().takeIf { row.isPrivate }, word, Words.s41CheckingWithTheServer().takeIf { row.checking },
     ).joinToString(" · ")
+    val preview = row.last?.run { written(author, text) }
     val (openSheet, markRead) = Words.s413ChannelActions() to Words.shellChannelsMarkRead()
     val color = if (row.muted) Dilla.colors.textQuiet else if (isUnread || selected) Colors.text else Colors.textStrong
     SwipeToRead(isUnread, markRead, onRead, modifier) {
@@ -84,7 +84,7 @@ fun ChannelRow(row: HomeRow.Channel, onOpen: () -> Unit, onActions: () -> Unit, 
             sign = { DillaText("#", Type.row, Modifier.unspoken(), Dilla.colors.textQuiet) },
             name = {
                 Row(Modifier.weight(1f), Arrangement.spacedBy(Sizes.chipGap), Alignment.CenterVertically) {
-                    DillaText(row.name, Type.row.copy(weight = if (isUnread || selected) BOLD else Type.row.weight), Modifier.weight(1f, fill = false).unspoken(), color, shorten = if (large) null else Shortening.Name, maxLines = if (large) Int.MAX_VALUE else 1)
+                    DillaText(row.name, Type.row.copy(weight = if (isUnread || selected) BOLD else Type.row.weight), Modifier.weight(1f, fill = false).unspoken(), color, shorten = Shortening.Name, maxLines = 1)
                     if (row.isPrivate) Sign(Icons.lock, Sizes.serverSwitchIcon, Dilla.colors.textQuiet)
                 }
             },
@@ -92,7 +92,7 @@ fun ChannelRow(row: HomeRow.Channel, onOpen: () -> Unit, onActions: () -> Unit, 
                 if (word != null) DillaText(word, Type.`interface`, Modifier.unspoken(), Dilla.colors.textQuiet)
                 if (row.checking) Spinner(color = Colors.text) else MarkChip(mark, large = large)
             }),
-            below = row.preview?.let { preview ->
+            below = preview?.let {
                 {
                     // A stop of its own, so that the row itself is said in few words.
                     DillaText(preview, Type.`interface`, Modifier.semantics(mergeDescendants = true) {}, Dilla.colors.textQuiet, shorten = Shortening.Preview, maxLines = if (large) Shortening.Preview.lines else 1)
@@ -109,7 +109,7 @@ fun ChannelRow(row: HomeRow.Channel, onOpen: () -> Unit, onActions: () -> Unit, 
 @Composable
 fun VoiceRow(row: HomeRow.Voice, current: Boolean, onOpen: () -> Unit, onActions: () -> Unit, modifier: Modifier = Modifier) {
     val people = if (current) row.people else emptyList()
-    val count = row.people.size
+    val count = row.count
     val name = listOf(Words.s413NameVoiceChannelNIn(row.name, count), people.joinToString { it.person.name }).filter { it.isNotEmpty() }.joinToString(" · ")
     val openSheet = Words.s413ChannelActions()
     val color = if (people.isEmpty()) Dilla.colors.textQuiet else Colors.live
@@ -119,38 +119,43 @@ fun VoiceRow(row: HomeRow.Voice, current: Boolean, onOpen: () -> Unit, onActions
             customActions = listOf(CustomAccessibilityAction(openSheet) { onActions(); true })
         },
         sign = { Sign(if (row.isAfk) Icons.moonAfk else Icons.voice, if (Dilla.look.stacks) Sizes.callEndIcon else Sizes.rowIcon, color) },
-        name = { DillaText(row.name, Type.row, Modifier.weight(1f).unspoken(), if (people.isEmpty()) Colors.textStrong else Colors.text, shorten = if (Dilla.look.stacks) null else Shortening.Name, maxLines = if (Dilla.look.stacks) Int.MAX_VALUE else 1) },
+        name = { DillaText(row.name, Type.row, Modifier.weight(1f).unspoken(), if (people.isEmpty()) Colors.textStrong else Colors.text, TextAlign.Left, Shortening.Name, maxLines = 1) },
         beside = if (count == 0) null else ({ DillaText(Words.layoutSidebarInVoice(count), Type.`interface`, Modifier.unspoken(), if (people.isEmpty()) Dilla.colors.textQuiet else Colors.liveText) }),
         below = null,
         under = if (people.isEmpty()) null else ({ for (person in people) VoicePersonRow(person) }),
     )
 }
 
-/** Someone in a voice channel, with the one sign that matters most: who hears nothing is not spoken to, who is muted does not speak. */
+/**
+ * Someone in a voice channel. There is room for one sign, the one that matters most: who hears nothing is not spoken to, who is muted
+ * does not speak. A reader is told all of it; that who hears nothing is muted as well goes without saying.
+ */
 @Composable
 fun VoicePersonRow(person: VoicePerson, modifier: Modifier = Modifier) {
-    val state = when {
-        person.soundOff -> Words.voiceAnnounceDeafened()
-        person.microphoneOff -> Words.c1HomeMicrophoneOff()
-        person.live -> Tag.Live.spoken()
-        person.speaking -> Words.voiceRoomSpeaking()
+    val you = if (person.isYou) Words.workspaceGroupYou() else null
+    val name = listOfNotNull(
+        person.person.name, you, Tag.Live.spoken().takeIf { person.live },
+        if (person.soundOff) Words.voiceAnnounceDeafened() else if (person.microphoneOff) Words.c1HomeMicrophoneOff() else if (person.speaking) Words.voiceRoomSpeaking() else null,
+    ).joinToString()
+    val sign: (@Composable () -> Unit)? = when {
+        person.soundOff -> ({ Sign(Icons.headsetOff, Sizes.spinner, Colors.danger) })
+        person.microphoneOff -> ({ Sign(Icons.microphoneOff, Sizes.spinner, Colors.danger) })
+        person.live -> ({ TagView(Tag.Live, silent = true) })
+        person.speaking -> ({ DillaText(Words.voiceRoomSpeaking(), Type.extraSmall, Modifier.unspoken(), Colors.liveText) })
+        you != null -> ({ DillaText(you, Type.extraSmall, Modifier.unspoken(), Dilla.colors.textQuiet) })
         else -> null
     }
-    val you = if (person.isYou) Words.workspaceGroupYou() else null
-    val name = listOfNotNull(person.person.name, you, state).joinToString()
+    val large = Dilla.look.stacks
     Row(
-        modifier.fillMaxWidth().heightIn(min = Sizes.voicePersonRow).semantics(mergeDescendants = true) { contentDescription = name }.padding(start = Sizes.voicePersonIndent, end = Sizes.rowPaddingHorizontal),
-        Arrangement.spacedBy(Sizes.voicePersonGap), Alignment.CenterVertically,
+        modifier.fillMaxWidth().heightIn(min = Sizes.voicePersonRow).semantics(mergeDescendants = true) { contentDescription = name }.padding(start = Sizes.voicePersonIndent, end = Sizes.rowPaddingHorizontal, bottom = if (large && sign != null) Sizes.rowPreviewGap else 0.dp),
+        Arrangement.spacedBy(Sizes.voicePersonGap), if (large) Alignment.Top else Alignment.CenterVertically,
     ) {
-        Avatar(person.person, Sizes.avatarVoiceRow, speaking = person.speaking)
-        DillaText(person.person.name, Type.body, Modifier.weight(1f).unspoken(), if (person.isYou) Colors.text else Colors.textStrong, shorten = Shortening.Name, maxLines = 1)
-        when {
-            person.soundOff -> Sign(Icons.headsetOff, Sizes.spinner, Colors.danger)
-            person.microphoneOff -> Sign(Icons.microphoneOff, Sizes.spinner, Colors.danger)
-            person.live -> TagView(Tag.Live, silent = true)
-            person.speaking -> DillaText(Words.voiceRoomSpeaking(), Type.extraSmall, Modifier.unspoken(), Colors.liveText)
-            you != null -> DillaText(you, Type.extraSmall, Modifier.unspoken(), Dilla.colors.textQuiet)
+        Box(if (large) Modifier.heightIn(min = Type.body.largestLine.dp) else Modifier, Alignment.Center) { Avatar(person.person, Sizes.avatarVoiceRow, speaking = person.speaking) }
+        Column(Modifier.weight(1f)) {
+            DillaText(person.person.name, Type.body, Modifier.unspoken(), if (person.isYou) Colors.text else Colors.textStrong, TextAlign.Left, Shortening.Name, maxLines = 1)
+            if (large) sign?.invoke()
         }
+        if (!large) sign?.invoke()
     }
 }
 

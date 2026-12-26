@@ -18,7 +18,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalResources
-import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsPropertyKey
+import androidx.compose.ui.semantics.SemanticsPropertyReceiver
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
@@ -28,6 +29,7 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -88,6 +90,13 @@ private fun englishResources(): Resources {
     return remember(context, configuration) { context.createConfigurationContext(Configuration(configuration).apply { setLocale(Locale.ENGLISH) }).resources }
 }
 
+/** How high the fonts are of themselves, in parts of their size. */
+private const val MONO_HEIGHT = 1.32f
+private const val SERIF_HEIGHT = 1.36f
+private val HIGHER_THAN_ITS_FONT = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None)
+/** Without this, Compose gives the first and the last line the height of the font, and only those between them their own. */
+private val LOWER_THAN_ITS_FONT = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.Both, LineHeightStyle.Mode.Tight)
+
 /** The style at the text size of the theme. It is measured in dp and turned into sp, so that the phone's own factor falls out. */
 @Composable
 @ReadOnlyComposable
@@ -101,7 +110,9 @@ fun TypeToken.style(color: Color = Color.Unspecified, align: TextAlign = TextAli
             // In em: Compose turns a line in sp into pixels by the ratio of two sp values, which Android's own curve for large text bends.
             lineHeight = (scaled.line / scaled.size).em,
             // As the design's browser draws it: the text in the middle of its line, the first and the last included.
-            lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),
+            lineHeightStyle = if (scaled.line < scaled.size * (if (serif) SERIF_HEIGHT else MONO_HEIGHT)) LOWER_THAN_ITS_FONT else HIGHER_THAN_ITS_FONT,
+            // The words are English, but what people write runs as its first letter does.
+            textDirection = TextDirection.Content,
             letterSpacing = tracking.em,
             fontWeight = FontWeight(weight),
             fontFamily = if (serif) Fonts.serifItalic else Fonts.mono,
@@ -114,7 +125,7 @@ fun TypeToken.style(color: Color = Color.Unspecified, align: TextAlign = TextAli
 /**
  * A text of the design. It is shown whole, on as many lines as it takes, unless [shorten] names a reason of T-410 to end it in
  * "…": then after [maxLines], and at a larger text not before the lines that T-410 gives it. A style in capitals only draws
- * them: a screen reader gets the text as it is written, and does not spell it. The tag tells the sweep that "…" is right here.
+ * them: a screen reader gets the text as it is written, and does not spell it. Nor does it get the signs of [isolated].
  */
 @Composable
 fun DillaText(
@@ -127,10 +138,10 @@ fun DillaText(
     maxLines: Int = shorten?.lines ?: Int.MAX_VALUE,
     onLayout: ((TextLayoutResult) -> Unit)? = null,
 ) {
-    val capitals = if (type.capitals) Modifier.semantics { this.text = AnnotatedString(text) } else Modifier
+    val written = if (type.capitals || text.any { it in ISOLATES }) Modifier.semantics { this.text = AnnotatedString(text.filterNot { it in ISOLATES }) } else Modifier
     BasicText(
         text = if (type.capitals) text.uppercase(Locale.ROOT) else text,
-        modifier = modifier.then(capitals).then(if (shorten == null) Modifier else Modifier.testTag("may-shorten")),
+        modifier = modifier.then(written).then(if (shorten == null) Modifier else Modifier.semantics { mayShorten = true }),
         style = type.style(color, align),
         overflow = if (shorten == null) TextOverflow.Clip else TextOverflow.Ellipsis,
         maxLines = if (shorten != null && Dilla.look.textFactor > 1f) maxOf(maxLines, shorten.lines) else maxLines,
@@ -139,4 +150,20 @@ fun DillaText(
 }
 
 /** For a text whose size is fixed on purpose: initials in their disc, an emoji in its cell. The sweep lists them by page. */
-fun Modifier.fixedSize(): Modifier = testTag("fixed-size")
+fun Modifier.fixedSize(): Modifier = semantics { hasFixedSize = true }
+
+// What the sweep has to know of a text, and no reader hears: that "…" is right at its end, and that it does not grow.
+val MayShorten = SemanticsPropertyKey<Boolean>("MayShorten")
+val HasFixedSize = SemanticsPropertyKey<Boolean>("HasFixedSize")
+private var SemanticsPropertyReceiver.mayShorten by MayShorten
+private var SemanticsPropertyReceiver.hasFixedSize by HasFixedSize
+
+private const val FIRST_STRONG_ISOLATE = '\u2068'
+private const val POP_ISOLATE = '\u2069'
+private val ISOLATES = charArrayOf(FIRST_STRONG_ISOLATE, POP_ISOLATE)
+
+/** A name or a text of somebody within a line of ours: it runs in its own direction and does not turn what stands around it. */
+fun isolated(text: String): String = "$FIRST_STRONG_ISOLATE$text$POP_ISOLATE"
+
+/** What somebody wrote, with who it was in front. */
+fun written(author: String?, text: String): String = if (author == null) isolated(text) else "${isolated(author)}: ${isolated(text)}"

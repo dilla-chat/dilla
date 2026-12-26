@@ -43,7 +43,9 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import chat.dilla.design.DillaTheme
+import chat.dilla.design.LocalSecretPages
 import chat.dilla.design.LookSettings
+import chat.dilla.design.SecretPages
 import chat.dilla.design.Type
 import chat.dilla.design.at
 import java.lang.reflect.Method
@@ -152,7 +154,7 @@ class Sweep {
     /** With the largest text comes what else a person may ask of the look, in the same opening. */
     @Composable
     private fun Opened(visit: Visit) = DillaTheme(LookSettings(visit.page.factor, contrast = visit.page.factor > 1f, reducedMotion = visit.page.factor > 1f), PlaceholderPictures) {
-        CompositionLocalProvider(LocalModels provides remember { Models().of(visit.fixture.id) }) { Box(Modifier.fillMaxSize()) { visit.fixture.screen() } }
+        CompositionLocalProvider(LocalModels provides remember { Models().of(visit.fixture.id) }, LocalSecretPages provides remember { SecretPages {} }) { Box(Modifier.fillMaxSize()) { visit.fixture.screen() } }
     }
 
     /**

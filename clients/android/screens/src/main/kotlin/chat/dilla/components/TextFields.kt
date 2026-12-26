@@ -19,6 +19,7 @@ import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,7 +57,8 @@ import chat.dilla.design.style
 
 /**
  * The text of a field belongs to the view-model, its cursor to the field. A view-model may answer a moment later: until then the
- * field shows what was typed, knows its own words when they come back, and takes everything else as the new text.
+ * field shows what was typed, knows its own words when they come back, and takes everything else as the new text. What never comes back
+ * was refused: it goes when the person leaves the field.
  */
 private class Typing(text: String, selection: TextRange) {
     var value by mutableStateOf(TextFieldValue(text, TextRange(selection.start.coerceAtMost(text.length), selection.end.coerceAtMost(text.length))))
@@ -83,22 +85,33 @@ private class Typing(text: String, selection: TextRange) {
         send(new.text)
     }
 
+    fun left() {
+        sent.clear()
+        if (value.text != seen) value = TextFieldValue(seen, TextRange(seen.length))
+    }
+
     companion object {
-        /** The cursor alone: the text may be a password or the recovery key, and what is saved is written to the phone's storage. */
+        /** The cursor alone: what is saved is written to the phone's storage, and what was typed may be private. */
         fun saver(text: String) = Saver<Typing, List<Int>>({ listOf(it.value.selection.start, it.value.selection.end) }, { (start, end) -> Typing(text, TextRange(start, end)) })
     }
 }
 
-/** The part that both kinds of field share. [clean] leaves out what the field does not take. */
+/**
+ * The part that both kinds of field share. [clean] leaves out what the field does not take. While it is [busy] it can only be read:
+ * turned off it would lose the focus, and with it the keyboard, for good. [isSecret]: not even the cursor is saved, as its place says how
+ * long the secret is.
+ */
 @Composable
 private fun Field(
-    text: String, onText: (String) -> Unit, modifier: Modifier, enabled: Boolean, type: TypeToken, error: String?, name: String?, content: ContentType?, keyboard: KeyboardOptions, onDone: (() -> Unit)?,
+    text: String, onText: (String) -> Unit, modifier: Modifier, busy: Boolean, isSecret: Boolean, type: TypeToken, error: String?, name: String?, content: ContentType?, keyboard: KeyboardOptions, onDone: (() -> Unit)?,
     shown: VisualTransformation = VisualTransformation.None, clean: (String) -> String = { it }, look: @Composable (isFocused: Boolean, inner: @Composable () -> Unit) -> Unit,
 ) {
-    val typing = rememberSaveable(saver = Typing.saver(text)) { Typing(text, TextRange(text.length)) }
+    val fresh = { Typing(text, TextRange(text.length)) }
+    val typing = if (isSecret) remember(calculation = fresh) else rememberSaveable(saver = Typing.saver(text), init = fresh)
     typing.given(text)
     val touches = remember { MutableInteractionSource() }
     val isFocused by touches.collectIsFocusedAsState()
+    LaunchedEffect(isFocused) { if (!isFocused) typing.left() }
     CompositionLocalProvider(LocalTextSelectionColors provides SELECTION) {
         BasicTextField(
             typing.value,
@@ -109,12 +122,13 @@ private fun Field(
             },
             modifier.semantics {
                 if (name != null) contentDescription = name
-                if (error != null) error(error)
+                // Who is in the field hears it from the line below, which says it as it comes.
+                if (error != null && !isFocused) error(error)
                 if (content != null) contentType = content
             },
-            enabled, textStyle = type.style(if (enabled) Colors.text else Dilla.colors.textQuiet), keyboardOptions = keyboard, keyboardActions = KeyboardActions(onAny = { if (onDone != null) onDone() else defaultKeyboardAction(ImeAction.Next) }),
+            readOnly = busy, textStyle = type.style(if (busy) Dilla.colors.textQuiet else Colors.text), keyboardOptions = keyboard, keyboardActions = KeyboardActions(onAny = { if (onDone != null) onDone() else defaultKeyboardAction(ImeAction.Next) }),
             singleLine = true, visualTransformation = shown, interactionSource = touches, cursorBrush = SolidColor(Colors.accent),
-        ) { inner -> look(isFocused && enabled, inner) }
+        ) { inner -> look(isFocused, inner) }
     }
 }
 private val SELECTION = TextSelectionColors(handleColor = Colors.accent, backgroundColor = Colors.accent.copy(alpha = 0.4f))
@@ -127,32 +141,39 @@ private fun Modifier.fieldEdge(isFocused: Boolean, isWrong: Boolean): Modifier {
 
 /** What the keyboard is for. The password manager and the keyboard's suggestions go by it. */
 enum class FieldKind { Address, Username, Password, Key }
+/** How much of the text is there. [done]: all of it. */
+class FieldCount(val text: String, val done: Boolean)
 
 /**
  * A field with its [label] above. [spoken] replaces what a screen reader says of it, the text included: a recovery key is read in
- * its groups, not here. [count] stands at the right of the label. [hint] shows while it is empty. [onDone]: the way on from the
+ * its groups, not here. [count] stands at the right of the label, and at large text below it. [hint] shows while it is empty. [onDone]: the way on from the
  * keyboard; without it the keyboard leads to the next field.
  */
 @Composable
 fun LabelledField(
-    label: String, text: String, onText: (String) -> Unit, kind: FieldKind, modifier: Modifier = Modifier, enabled: Boolean = true, hint: String = "", error: String? = null,
-    spoken: String? = null, onDone: (() -> Unit)? = null, count: (@Composable () -> Unit)? = null, helper: (@Composable () -> Unit)? = null,
+    label: String, text: String, onText: (String) -> Unit, kind: FieldKind, modifier: Modifier = Modifier, busy: Boolean = false, hint: String = "", error: String? = null,
+    spoken: String? = null, onDone: (() -> Unit)? = null, count: FieldCount? = null, helper: (@Composable () -> Unit)? = null,
 ) {
     val keyboard = KeyboardOptions(
         capitalization = if (kind == FieldKind.Key) KeyboardCapitalization.Characters else KeyboardCapitalization.None,
         autoCorrectEnabled = false,
-        keyboardType = when (kind) { FieldKind.Address -> KeyboardType.Uri; FieldKind.Password -> KeyboardType.Password; else -> KeyboardType.Text },
+        // A key is shown, but the keyboard has to take it for a password: any other text it may suggest again, and learn.
+        keyboardType = when (kind) { FieldKind.Address -> KeyboardType.Uri; FieldKind.Password, FieldKind.Key -> KeyboardType.Password; FieldKind.Username -> KeyboardType.Text },
         imeAction = if (onDone == null) ImeAction.Next else ImeAction.Go,
     )
     val content = when (kind) { FieldKind.Username -> ContentType.Username; FieldKind.Password -> ContentType.Password; else -> null }
     val type = if (kind == FieldKind.Key) Type.field.copy(tracking = Type.key.tracking) else Type.field
-    Field(text, onText, modifier.fillMaxWidth(), enabled, type, error, spoken, content, keyboard, onDone, if (kind == FieldKind.Password) PasswordVisualTransformation() else VisualTransformation.None) { isFocused, inner ->
+    Field(
+        text, onText, modifier.fillMaxWidth(), busy, isSecret = kind == FieldKind.Password || kind == FieldKind.Key, type, error, spoken, content, keyboard, onDone,
+        if (kind == FieldKind.Password) PasswordVisualTransformation() else VisualTransformation.None, clean = { typed -> if (kind == FieldKind.Key) typed.keyLetters() else typed },
+    ) { isFocused, inner ->
         // The label lies inside the field, so that a reader says both at one stop and a tap on it opens the keyboard.
         Column {
             Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(Sizes.fieldGap)) {
                 DillaText(label, Type.`interface`, Modifier.weight(1f).then(if (spoken == null) Modifier else Modifier.unspoken()), Dilla.colors.textQuiet)
-                count?.invoke()
+                if (count != null && !Dilla.look.stacks) Count(count)
             }
+            if (count != null && Dilla.look.stacks) Count(count)
             Row(
                 Modifier.padding(top = Sizes.fieldLabelGap).fillMaxWidth().heightIn(min = Sizes.fieldHeight).background(Colors.surface, RoundedCornerShape(Sizes.radiusButton)).fieldEdge(isFocused, error != null)
                     .padding(start = Sizes.fieldPadding, end = if (helper == null) Sizes.fieldPadding else Sizes.textGapSmall),
@@ -168,19 +189,30 @@ fun LabelledField(
     }
 }
 
-/** What is wrong with the field above it. */
 @Composable
-fun FieldError(text: String, modifier: Modifier = Modifier) = Row(modifier.padding(top = Sizes.fieldErrorGap), Arrangement.spacedBy(Sizes.chipGap)) {
-    DillaText("!", Type.`interface`, Modifier.unspoken(), Colors.danger)
-    DillaText(text, Type.`interface`, Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Assertive }, Colors.danger)
+private fun Count(count: FieldCount) = DillaText(count.text, Type.`interface`, Modifier.unspoken(), if (count.done) Colors.liveText else Dilla.colors.textQuiet)
+
+/** Of a typed or pasted key: its letters and digits, and what people put between its groups. No key holds anything else. */
+private fun String.keyLetters() = map { if (it.isWhitespace()) ' ' else it }.filter { it in '0'..'9' || it in 'A'..'Z' || it in 'a'..'z' || it == ' ' || it == '-' }.joinToString("")
+
+/** What is wrong with the field above it, and in quiet where to look. */
+@Composable
+fun FieldError(text: String, modifier: Modifier = Modifier, look: String? = null) = Column(
+    modifier.padding(top = Sizes.fieldErrorGap).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Assertive }, Arrangement.spacedBy(Sizes.fieldErrorGap),
+) {
+    Row(horizontalArrangement = Arrangement.spacedBy(Sizes.chipGap)) {
+        DillaText("!", Type.`interface`, Modifier.unspoken(), Colors.danger)
+        DillaText(text, Type.`interface`, Modifier.weight(1f), Colors.danger)
+    }
+    if (look != null) DillaText(look, Type.`interface`, color = Colors.textStrong)
 }
 
 /** The six digits, one field in six cells: a pasted code and the one that the phone offers land in it whole, with or without spaces. */
 @Composable
-fun CodeField(digits: String, onDigits: (String) -> Unit, onDone: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, error: String? = null) {
+fun CodeField(digits: String, onDigits: (String) -> Unit, onDone: () -> Unit, modifier: Modifier = Modifier, busy: Boolean = false, error: String? = null) {
     val type = Type.heading.copy(weight = SEMI_BOLD)
     Field(
-        digits, onDigits, modifier.fillMaxWidth(), enabled, type, error, Words.a2Step2SixDigitCode(), ContentType.SmsOtpCode, KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Go), onDone,
+        digits, onDigits, modifier.fillMaxWidth(), busy, isSecret = false, type, error, Words.a2Step2SixDigitCode(), AuthenticatorCode, KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Go), onDone,
         clean = { typed -> typed.filter { it in '0'..'9' }.take(DIGITS) },
     ) { isFocused, inner ->
         Box {
@@ -188,11 +220,13 @@ fun CodeField(digits: String, onDigits: (String) -> Unit, onDone: () -> Unit, mo
                 for (at in 0 until DIGITS) Box(
                     Modifier.weight(1f).heightIn(min = Sizes.codeDigit).background(Colors.surface, RoundedCornerShape(Sizes.radiusButton)).fieldEdge(isFocused && at == digits.length.coerceAtMost(DIGITS - 1), error != null),
                     Alignment.Center,
-                ) { DillaText(digits.getOrNull(at)?.toString().orEmpty(), type, Modifier.unspoken(), if (enabled) Colors.text else Dilla.colors.textQuiet, TextAlign.Center) }
+                ) { DillaText(digits.getOrNull(at)?.toString().orEmpty(), type, Modifier.unspoken(), if (busy) Dilla.colors.textQuiet else Colors.text, TextAlign.Center) }
             }
             // The field itself is there for the cursor and the keyboard; the cells show what it holds.
             Box(Modifier.matchParentSize().alpha(0f)) { inner() }
         }
     }
 }
-private const val DIGITS = 6
+internal const val DIGITS = 6
+/** Android's own name for the code of an authenticator app. Compose only knows the one for a code that comes as a text message. */
+private val AuthenticatorCode = ContentType("2faAppOTPCode")

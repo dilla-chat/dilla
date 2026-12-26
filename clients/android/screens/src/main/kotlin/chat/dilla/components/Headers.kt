@@ -4,6 +4,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -25,6 +26,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.traversalIndex
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import chat.dilla.design.Colors
 import chat.dilla.design.Dilla
@@ -34,6 +36,7 @@ import chat.dilla.design.Shortening
 import chat.dilla.design.Sizes
 import chat.dilla.design.Type
 import chat.dilla.design.Words
+import chat.dilla.design.style
 import chat.dilla.home.ServerHead
 import chat.dilla.model.Mark
 import chat.dilla.model.Person
@@ -71,6 +74,14 @@ fun PhoneHeader(title: String, onBack: () -> Unit, modifier: Modifier = Modifier
     for (action in actions) SignButton(action.name, action.onClick) { Sign(action.icon, Sizes.headerIcon, Colors.textStrong) }
 }
 
+/** One line. A long name is set as small as a heading before it ends in "…". */
+@Composable
+private fun ServerName(name: String, modifier: Modifier) = BoxWithConstraints(modifier) {
+    val fits = rememberTextMeasurer().measure(name, Type.serverName.style(), maxLines = 1, softWrap = false).size.width <= constraints.maxWidth
+    val type = if (fits) Type.serverName else Type.serverName.copy(size = Type.heading.size, line = Type.heading.line, largestSize = Type.heading.largestSize, largestLine = Type.heading.largestLine)
+    DillaText(name, type, Modifier.unspoken(), Colors.text, shorten = Shortening.Header)
+}
+
 /** The name of the server, which opens the others, who is there, and the search. [loading]: its channels are on their way, and nobody has counted yet. */
 @Composable
 fun HomeHeader(server: ServerHead?, loading: Boolean, onServers: () -> Unit, onSearch: () -> Unit, modifier: Modifier = Modifier) {
@@ -85,7 +96,7 @@ fun HomeHeader(server: ServerHead?, loading: Boolean, onServers: () -> Unit, onS
             Column(Modifier.weight(1f).clickable(null, Touch.raised(Sizes.radiusRow), role = Role.Button, onClick = onServers).semantics { contentDescription = name }) {
                 val mark = if (server.mentionsElsewhere == 0) Mark.None else Mark.Mention(server.mentionsElsewhere)
                 Row(horizontalArrangement = Arrangement.spacedBy(Sizes.serverSwitchGap), verticalAlignment = Alignment.CenterVertically) {
-                    DillaText(server.name, Type.serverName, Modifier.weight(1f, fill = false).unspoken(), Colors.text, shorten = Shortening.Header)
+                    ServerName(server.name, Modifier.weight(1f, fill = false))
                     if (!large) {
                         Box(Modifier.size(Sizes.serverSwitchMark).border(1.dp, Dilla.colors.controlEdge, CircleShape), Alignment.Center) { Sign(Icons.chevronDown, Sizes.serverSwitchIcon, Colors.textStrong) }
                         MarkChip(mark)

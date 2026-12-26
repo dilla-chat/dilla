@@ -1,5 +1,6 @@
 package chat.dilla.components
 
+import android.os.SystemClock
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -23,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -36,10 +38,12 @@ import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.node.DelegatableNode
 import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -49,6 +53,7 @@ import chat.dilla.design.DillaText
 import chat.dilla.design.Motion
 import chat.dilla.design.Sizes
 import chat.dilla.design.Type
+import chat.dilla.design.Words
 import kotlinx.coroutines.launch
 
 internal const val BOLD = 700
@@ -57,15 +62,33 @@ internal const val SEMI_BOLD = 600
 /** For a part that its whole already says: TalkBack would otherwise read the name of the whole and then each part of it. */
 internal fun Modifier.unspoken(): Modifier = semantics { hideFromAccessibility() }
 
+/**
+ * Two quick taps are one press: the second comes before the screen can show that the first was taken. It counts again once [state], what
+ * the button shows, has changed, or once it is too late for a double tap; without that, a press that changes nothing would leave a dead button.
+ */
+@Composable
+private fun oncePer(state: Any, onClick: () -> Unit): () -> Unit {
+    val within = LocalViewConfiguration.current.doubleTapTimeoutMillis
+    var last by remember(state) { mutableStateOf<Long?>(null) }
+    return {
+        val now = SystemClock.uptimeMillis()
+        if (last?.let { now - it >= within } != false) {
+            last = now
+            onClick()
+        }
+    }
+}
+
 /** The kind says what a tap means: Danger cannot be undone, Join goes into a voice channel or a call. */
 enum class ButtonKind { Main, Secondary, Danger, Join }
 
 /**
  * The wide button of a form. While it is off it keeps its place, raised and quiet; the reason stands near it. [busy]: it is off
- * because the instance was asked. [arrow]: the "→" of the way on, which nobody hears.
+ * because the instance was asked, which a reader is told unless the words themselves say it ([saysBusy]). [arrow]: the "→" of the way
+ * on, which nobody hears. [light]: a way beside the main one, lower and in regular letters.
  */
 @Composable
-fun DillaButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, kind: ButtonKind = ButtonKind.Main, enabled: Boolean = true, busy: Boolean = false, arrow: Boolean = false) {
+fun DillaButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, kind: ButtonKind = ButtonKind.Main, enabled: Boolean = true, busy: Boolean = false, saysBusy: Boolean = false, arrow: Boolean = false, light: Boolean = false) {
     val on = enabled && !busy
     val ink = when {
         !on -> Dilla.colors.textQuiet
@@ -84,10 +107,12 @@ fun DillaButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier
     val color = Dilla.colors.controlEdge
     val edge = if (on && kind == ButtonKind.Secondary) Modifier.border(1.dp, color, RoundedCornerShape(Sizes.radiusButton)) else if (!on && dash != null) Modifier.dashed(dash, color, Sizes.radiusButton) else Modifier
     val shape = RoundedCornerShape(Sizes.radiusButton)
-    val type = Type.row.copy(weight = BOLD)
+    val type = if (light) Type.body else Type.row.copy(weight = BOLD)
+    val waiting = Words.s41CheckingWithTheServer().takeIf { busy && !saysBusy }
     Row(
-        modifier.fillMaxWidth().heightIn(min = Sizes.button).clip(shape).background(ground).then(edge)
-            .clickable(null, if (kind == ButtonKind.Secondary) Touch.raised(Sizes.radiusButton) else Touch.filled(Sizes.radiusButton), enabled = on, role = Role.Button, onClick = onClick)
+        modifier.fillMaxWidth().heightIn(min = if (light) Sizes.touchTarget else Sizes.button).clip(shape).background(ground).then(edge)
+            .clickable(null, if (kind == ButtonKind.Secondary) Touch.raised(Sizes.radiusButton) else Touch.filled(Sizes.radiusButton), enabled = on, role = Role.Button, onClick = oncePer(Triple(text, enabled, busy), onClick))
+            .semantics { if (waiting != null) stateDescription = waiting }
             .padding(horizontal = Sizes.buttonPaddingHorizontal, vertical = Sizes.buttonPaddingVertical),
         Arrangement.spacedBy(Sizes.buttonGap, Alignment.CenterHorizontally), Alignment.CenterVertically,
     ) {
@@ -103,7 +128,7 @@ fun SmallButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier
     val shape = RoundedCornerShape(if (filled) Sizes.radiusSmall else Sizes.radiusButton)
     val drawn = if (filled) Modifier.padding(Sizes.textGapSmall).background(Colors.surfaceHigh, shape) else Modifier.border(1.dp, Dilla.colors.controlEdge, shape)
     Box(
-        modifier.heightIn(min = Sizes.buttonSmall).clip(shape).clickable(null, Touch.raised(Sizes.radiusButton), enabled = enabled, role = Role.Button, onClick = onClick).then(drawn)
+        modifier.heightIn(min = Sizes.buttonSmall).clip(shape).clickable(null, Touch.raised(Sizes.radiusButton), enabled = enabled, role = Role.Button, onClick = oncePer(text to enabled, onClick)).then(drawn)
             .padding(horizontal = Sizes.bannerButtonPadding, vertical = Sizes.buttonPaddingVertical),
         Alignment.Center,
     ) { DillaText(text, Type.interfaceLarge, color = if (enabled) Colors.text else Dilla.colors.textQuiet, align = TextAlign.Center) }
@@ -112,7 +137,7 @@ fun SmallButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier
 /** A way that is not the main one. [quiet]: it leads back, not on. */
 @Composable
 fun TextButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, quiet: Boolean = false, enabled: Boolean = true) = Box(
-    modifier.heightIn(min = Sizes.touchTarget).clip(RoundedCornerShape(Sizes.radiusButton)).clickable(null, Touch.raised(Sizes.radiusButton), enabled = enabled, role = Role.Button, onClick = onClick),
+    modifier.heightIn(min = Sizes.touchTarget).clip(RoundedCornerShape(Sizes.radiusButton)).clickable(null, Touch.raised(Sizes.radiusButton), enabled = enabled, role = Role.Button, onClick = oncePer(text to enabled, onClick)),
     Alignment.Center,
 ) { DillaText(text, Type.body, color = if (!enabled) Dilla.colors.textQuiet else if (quiet) Colors.textStrong else Dilla.colors.accentSign, align = TextAlign.Center) }
 

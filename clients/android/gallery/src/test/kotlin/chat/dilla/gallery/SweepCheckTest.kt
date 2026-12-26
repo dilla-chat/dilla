@@ -8,12 +8,12 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredHeight
@@ -45,7 +45,6 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -58,12 +57,12 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.traversalIndex
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
@@ -74,6 +73,7 @@ import chat.dilla.design.Dilla
 import chat.dilla.design.DillaText
 import chat.dilla.design.DillaTheme
 import chat.dilla.design.LookSettings
+import chat.dilla.design.MayShorten
 import chat.dilla.design.Shortening
 import chat.dilla.design.Type
 import chat.dilla.design.fixedSize
@@ -102,7 +102,9 @@ class SweepCheckTest {
         finds("\"row 59\" has no room", noTextIsCut) { Column { repeat(60) { Say("row $it") } } }
         // Only the text that carries the tag is excused, not the one beside it or what is cut in another way.
         finds("\"$LONG\" is cut", noTextIsCut) { Column { DillaText(LONG, Type.row, shorten = Shortening.Header); DillaText(LONG, Type.row, maxLines = 1) } }
-        finds("$LONG\" is cut", noTextIsCut) { BasicText("$LONG $LONG $LONG", Modifier.testTag(MAY_SHORTEN), maxLines = 1) }
+        finds("$LONG\" is cut", noTextIsCut) { BasicText("$LONG $LONG $LONG", Modifier.semantics { set(MayShorten, true) }, maxLines = 1) }
+        // Both marks on one text, and neither covers the other.
+        passes(noTextIsCut) { DillaText("$LONG $LONG $LONG", Type.row, Modifier.fixedSize(), shorten = Shortening.Name) }
         passes(noTextIsCut) { DillaText(LONG, Type.row, shorten = Shortening.Name) }
         passes(noTextIsCut) { DillaText(LONG, Type.row, shorten = Shortening.Header) }
         passes(noTextIsCut) { Column(Modifier.verticalScroll(rememberScrollState())) { repeat(60) { Say("row $it") } } }
@@ -252,7 +254,7 @@ class SweepCheckTest {
         finds("\"MI\" is", everyTextHasAStyle) { initials(Modifier) }
         passes(everyTextHasAStyle) { Column { initials(Modifier.fixedSize()); emoji(Modifier.fixedSize()) } }
         // An emoji has its own colours. Under a ground it is not to be seen all the same, and neither are initials.
-        passes(everyTextIsSeen) { Column { emoji(Modifier); DillaText("\uD83D\uDC4D", Type.body) } }
+        passes(everyTextIsSeen) { Column { emoji(Modifier); DillaText("\uD83D\uDC4D", Type.body); DillaText("\uD83C\uDDF8\uD83C\uDDEA", Type.body); DillaText("1\uFE0F\u20E3", Type.body) } }
         finds("\uD83C\uDF89\" is not to be seen", everyTextIsSeen) { Box { emoji(Modifier); Box(Modifier.size(300.dp).background(Colors.surface)) } }
         finds("\"MI\" is not to be seen", everyTextIsSeen) { Box { initials(Modifier.fixedSize()); Box(Modifier.size(300.dp).background(Colors.surface)) } }
         // The mark hides nothing: every page says which texts carry it.

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -26,14 +27,19 @@ import chat.dilla.design.Sizes
 import chat.dilla.design.Type
 import chat.dilla.model.BannerKind
 
-/** One block under the header or in a form, with at most one button. Of several problems a screen shows only the most severe. */
+/**
+ * One block under the header or in a form, with at most one button. Of several problems a screen shows only the most severe. A
+ * reader is told of it as it comes. [counts]: a number in the [text] runs down, and that is not told again each time.
+ */
 @Composable
-fun BannerBlock(kind: BannerKind, text: String, modifier: Modifier = Modifier, second: String? = null, button: String? = null, onButton: () -> Unit = {}) {
+fun BannerBlock(kind: BannerKind, text: String, modifier: Modifier = Modifier, second: String? = null, button: String? = null, counts: Boolean = false, onButton: () -> Unit = {}) {
     val side = when (kind) {
         BannerKind.News -> Dilla.colors.decorationFaint
         BannerKind.Warning -> Colors.warn
         BannerKind.Error -> Colors.danger
     }
+    val first = remember { text }
+    val isNews = !counts || text == first
     val shape = RoundedCornerShape(Sizes.radiusButton)
     val edge = if (Dilla.look.contrast && kind == BannerKind.Warning) Colors.warn else Dilla.colors.cardEdge
     Row(
@@ -43,7 +49,7 @@ fun BannerBlock(kind: BannerKind, text: String, modifier: Modifier = Modifier, s
         Arrangement.spacedBy(Sizes.bannerGap), Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Column(Modifier.semantics(mergeDescendants = true) { liveRegion = if (kind == BannerKind.Error) LiveRegionMode.Assertive else LiveRegionMode.Polite }) {
+            Column(Modifier.semantics(mergeDescendants = true) { if (isNews) liveRegion = if (kind == BannerKind.Error) LiveRegionMode.Assertive else LiveRegionMode.Polite }) {
                 DillaText(text, Type.interfaceLarge, color = Colors.text)
                 if (second != null) DillaText(second, Type.extraSmall, Modifier.padding(top = Sizes.textGapSmall), Dilla.colors.textQuiet)
             }

@@ -15,5 +15,5 @@ fun TypeToken.at(factor: Float): ScaledType {
 }
 private const val SMALL = 12f
 
-/** The texts that may end in "…" by design, and after how many lines at a larger text (T-410). Any other text is shown whole. */
-enum class Shortening(val lines: Int) { Name(lines = 2), Preview(lines = 2), Header(lines = 1) }
+/** The texts that may end in "…" by design, and after how many lines at a larger text: T-410, and for names its board, which draws three. Any other text is shown whole. */
+enum class Shortening(val lines: Int) { Name(lines = 3), Preview(lines = 2), Header(lines = 1) }
