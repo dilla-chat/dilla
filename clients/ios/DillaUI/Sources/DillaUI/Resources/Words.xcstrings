@@ -3884,17 +3884,6 @@
         }
       }
     },
-    "factorSignin.backup.failed": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "That backup code did not work. Sign in again and try another one."
-          }
-        }
-      }
-    },
     "factorSignin.backup.format": {
       "extractionState": "manual",
       "localizations": {

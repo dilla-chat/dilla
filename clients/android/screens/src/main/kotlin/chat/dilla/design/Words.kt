@@ -1748,11 +1748,6 @@ object Words {
     fun factorSigninBackupBody(): String =
         stringResource(R.string.factorSignin_backup_body)
 
-    /** That backup code did not work. Sign in again and try another one. */
-    @Composable
-    fun factorSigninBackupFailed(): String =
-        stringResource(R.string.factorSignin_backup_failed)
-
     /** A backup code has 26 letters and digits. Hyphens and spaces do not matter. */
     @Composable
     fun factorSigninBackupFormat(): String =

@@ -373,7 +373,6 @@
     <string name="factorSettings_title">Sign-in</string>
     <string name="factorSettings_totp_add">Add authenticator app</string>
     <string name="factorSignin_backup_body">Type one of the backup codes you saved when you added your second factor. Each code works once.</string>
-    <string name="factorSignin_backup_failed">That backup code did not work. Sign in again and try another one.</string>
     <string name="factorSignin_backup_format">A backup code has 26 letters and digits. Hyphens and spaces do not matter.</string>
     <string name="factorSignin_oidc_submit">Sign in with your identity provider</string>
     <string name="factorSignin_oidc_working">Finish signing in in your browser…</string>

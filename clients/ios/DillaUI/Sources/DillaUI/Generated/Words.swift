@@ -1022,9 +1022,6 @@ public enum Words {
   /// Type one of the backup codes you saved when you added your second factor. Each code works once.
   public static func factorSigninBackupBody() -> String { Self.text("factorSignin.backup.body") }
 
-  /// That backup code did not work. Sign in again and try another one.
-  public static func factorSigninBackupFailed() -> String { Self.text("factorSignin.backup.failed") }
-
   /// A backup code has 26 letters and digits. Hyphens and spaces do not matter.
   public static func factorSigninBackupFormat() -> String { Self.text("factorSignin.backup.format") }
 

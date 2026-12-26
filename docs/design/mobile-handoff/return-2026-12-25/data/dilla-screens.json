@@ -909,7 +909,7 @@
   "name": "A · what else happens here",
   "page": "iPhone · states A to C",
   "kind": "table",
-  "size": "1040 x 1207",
+  "size": "1040 x 1247",
   "states": []
  },
  {
@@ -1018,14 +1018,15 @@
  {
   "id": "States-SI-1",
   "file": "project/States-SI-1.dc.html",
-  "name": "A2 · SignInCode · a wrong code · the digits are cleared / SignInCode · a code that is too short · no error:…",
+  "name": "A2 · SignInCode · a wrong code · the digits are cleared · as often as the host allows, then the countdown o…",
   "page": "iPhone · states A to C",
   "kind": "states, drawn together",
-  "size": "1250 x 940",
+  "size": "1664 x 940",
   "states": [
-   "A2 SignInCode · a wrong code · the digits are cleared",
+   "A2 SignInCode · a wrong code · the digits are cleared · as often as the host allows, then the countdown of “too many attempts”",
    "A2 SignInCode · a code that is too short · no error: “Verify” stays off until six digits are there",
-   "A2 SignInCode · a backup code is typed, after “Use a backup code”"
+   "A2 SignInCode · a backup code is typed, after “Use a backup code”",
+   "A2 SignInCode · a backup code that was refused · the code stays in the field"
   ]
  },
  {
@@ -1796,7 +1797,7 @@
   "name": "New values 1 · The phone’s type scale",
   "page": "Components · new values",
   "kind": "table",
-  "size": "1040 x 1136",
+  "size": "1040 x 1196",
   "states": []
  },
  {
