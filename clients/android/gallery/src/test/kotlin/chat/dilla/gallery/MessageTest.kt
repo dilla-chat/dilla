@@ -86,7 +86,7 @@ class MessageTest : OnStage() {
         val parts = (1..200).map { "good.example/$it" } + (1..40).map { "Sign $it, 1 reaction" } + "More emoji" + "2 replies · last 20:14"
         assertEquals("and the rest are stops after it, from the top down", parts, said().drop(1))
         val on = read()
-        assertEquals("a reader comes to them in this order", listOf(said().first()) + parts.take(on.size - 1), on)
+        assertEquals("a reader comes to them in this order", listOf(message.speech().joinToString(" · ")) + parts.take(on.size - 1), on)
         stops().first { it.speech() == listOf("good.example/7") }.config[SemanticsActions.OnClick].action?.let { compose.runOnUiThread { it() } }
         assertEquals(listOf<MessageAction>(MessageAction.OpenLink(link(7))), sent)
     }

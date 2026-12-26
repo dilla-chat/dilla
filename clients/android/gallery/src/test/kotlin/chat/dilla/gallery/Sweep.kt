@@ -355,7 +355,7 @@ internal fun Shown.readAloud(): List<Pair<Int, String>>? = stops.groupBy { it.to
         ?: if (speaking.size > 1) return null else speaking.firstOrNull()
     generateSequence(first?.id) { provider.neighbour(it, NEXT) }
         // Compose names a stop just below the edge as well, and first of all, as it has an empty place at the upper left.
-        .mapNotNull { id -> byId[id]?.takeUnless { it.boundsInRoot.isEmpty }?.speech()?.takeIf { it.isNotEmpty() }?.let { id to it.joinToString() } }.toList()
+        .mapNotNull { id -> byId[id]?.takeUnless { it.boundsInRoot.isEmpty }?.speech()?.takeIf { it.isNotEmpty() }?.let { id to it.joinToString(" · ") } }.toList()
 }
 /** Compose keeps the order in the extras of each node, for its own tests. */
 private fun AccessibilityNodeProvider.neighbour(id: Int, which: String): Int? {
@@ -377,8 +377,10 @@ fun screenReaderOn(context: Context) = shadowOf(context.getSystemService(Accessi
 /** The stops of a whole screen, put together from what is read at each place of its lists. */
 class Reading {
     private val stops = mutableListOf<Pair<Int, String>>()
-    /** The list writes " · " where a reader pauses. */
-    val said: List<String> get() = stops.map { it.second.replace(" · ", ", ") }
+    /** By the id of a stop, what can be done there besides a tap, in the order in which it is offered. */
+    private val actions = mutableMapOf<Int, List<String>>()
+    /** The list writes " · " where a reader pauses. A comma is as good. */
+    val said: List<String> get() = stops.map { it.second.spokenAlike() }
 
     /** Where the last reading begins and ends. */
     private var before = 0
@@ -388,7 +390,8 @@ class Reading {
      * What is new goes on below what was read before and above the next known stop, such as the bar at the lower edge. [upwards]: the
      * list is built from its lower end, so the new stands above the old and below the known stop before it, such as a header.
      */
-    fun add(read: List<Pair<Int, String>>, upwards: Boolean) {
+    fun add(read: List<Pair<Int, String>>, upwards: Boolean, offered: Map<Int, List<String>> = emptyMap()) {
+        actions += offered
         fun placeOf(id: Int) = stops.indexOfFirst { it.first == id }.takeIf { it >= 0 }
         for ((at, stop) in read.withIndex()) if (placeOf(stop.first) == null) {
             val above = read.getOrNull(at - 1)?.let { placeOf(it.first) }?.plus(1)
@@ -400,28 +403,36 @@ class Reading {
         after = (placeOf(read.last().first) ?: 0) + 1
     }
 
-    /** What is wrong when these stops are wanted in this order. Others may stand between them. */
-    fun problems(wanted: List<String>): List<String> {
+    /** What is wrong when these stops are wanted in this order, and no others. [offered]: by its text, what can be done at a stop; null asks nothing about that. */
+    fun problems(wanted: List<String>, offered: Map<String, List<String>>? = null): List<String> {
         var from = 0
-        for (stop in wanted.map { it.replace(" · ", ", ") }) {
+        val unknown = said.toMutableList()
+        for (stop in wanted.map { it.spokenAlike() }) {
             val at = said.drop(from).indexOf(stop)
             if (at < 0) return listOf(if (stop in said) "\"$stop\" is read too early" else "\"$stop\" is not read") + "read: ${said.joinToString(" | ")}"
             from += at + 1
+            unknown -= stop
         }
-        return emptyList()
+        val wantedActions = offered?.mapKeys { it.key.spokenAlike() }
+        val otherActions = if (wantedActions == null) emptyList() else stops.mapNotNull { (id, stop) ->
+            val (has, wants) = actions[id].orEmpty() to wantedActions[stop.spokenAlike()].orEmpty()
+            if (has.map { it.spokenAlike() } == wants.map { it.spokenAlike() }) null else "\"$stop\" offers $has, and the list has $wants"
+        }
+        return unknown.map { "\"$it\" is read, and the list does not have it" } + otherActions
     }
 }
+private fun String.spokenAlike() = replace(" · ", ", ")
 
-/** The stops of a page come in the order of [wanted], for the ids that have one. It needs [screenReaderOn]. */
-fun readInOrder(wanted: (String) -> List<String>?): Check {
+/** The stops of a page come in the order of [wanted] and offer what [actions] has, for the ids that have an order. It needs [screenReaderOn]. */
+fun readInOrder(actions: (String) -> Map<String, List<String>>? = { null }, wanted: (Page) -> List<String>?): Check {
     var anyHadOne = false
     val without = mutableSetOf<String>()
-    return Check(atEnd = { shown -> wanted(shown.page.id)?.let(shown.page.reading::problems).orEmpty() }) { shown ->
+    return Check(atEnd = { shown -> wanted(shown.page)?.let { shown.page.reading.problems(it, actions(shown.page.id)) }.orEmpty() }) { shown ->
         if (shown.opening) return@Check emptyList()
         val read = shown.readAloud()
         if (read != null) {
             anyHadOne = true
-            shown.page.reading.add(read, shown.growsUpwards)
+            shown.page.reading.add(read, shown.growsUpwards, shown.stops.associate { stop -> stop.id to stop.config.getOrNull(SemanticsActions.CustomActions).orEmpty().map { it.label } }.filterValues { it.isNotEmpty() })
             return@Check emptyList()
         }
         without += shown.page.id

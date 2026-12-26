@@ -203,7 +203,7 @@ class SweepCheckTest {
             }
         }
         fun problems(vararg wanted: String) = readingProblems(Fixture("bad", screen = rows), wanted.toList())
-        assertEquals(emptyList<String>(), problems("Back", "loot, channel · 1 mention", "Harbour"))
+        assertEquals(emptyList<String>(), problems("Back", "loot, channel · 1 mention", "general, channel · 3 new", "Harbour"))
         assertTrue(problems("loot, channel · 1 mention", "Back").first().endsWith("\"Back\" is read too early"))
         assertTrue(problems("Back", "loot, channel · 2 mentions").first().endsWith("\"loot, channel, 2 mentions\" is not read"))
         // The list writes " · " between the parts of a stop, and some texts have one of their own.
@@ -383,6 +383,15 @@ class SweepCheckTest {
         val screen = Fixture("switch") { Column { Say("Report"); Row(Modifier.toggleable(value = false, role = Role.Switch) {}) { Say("Also block Tor"); Say("Tor is not told.") } } }
         assertEquals(emptyList<String>(), readingProblems(screen, listOf("Report", "Also block Tor · Tor is not told. · Off")))
         assertTrue(readingProblems(screen, listOf("Also block Tor · Tor is not told. · On")).first().endsWith("is not read"))
+    }
+
+    @Test fun whatTheListDoesNotKnowIsFound() {
+        screenReaderOn(RuntimeEnvironment.getApplication())
+        val screen = Fixture("bad") { Column { Say("general"); Say("Mira · agreed", Modifier.semantics(mergeDescendants = true) { customActions = listOf("Reply", "Copy text").map { CustomAccessibilityAction(it) { true } } }) } }
+        assertTrue(readingProblems(screen, listOf("Mira · agreed")).first().endsWith("\"general\" is read, and the list does not have it"))
+        fun offered(vararg names: String) = Sweep().run(listOf(screen), check = readInOrder({ mapOf("Mira · agreed" to names.toList()) }) { listOf("general", "Mira · agreed") })
+        assertEquals(emptyList<String>(), offered("Reply", "Copy text"))
+        for (wrong in listOf(offered(), offered("Reply"), offered("Copy text", "Reply"), offered("Reply", "Copy text", "Edit"))) assertTrue("$wrong", wrong.first().contains("offers [Reply, Copy text]"))
     }
 
     @Test fun aTextThatIsReadTwiceIsWantedTwice() {

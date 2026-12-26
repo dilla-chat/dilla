@@ -24,12 +24,15 @@
  * avatars.json: [{ name, ground, initials }], examples of the desktop's rule for a person without a picture, for the phones' tests:
  *   `ground` is the place in Colors.avatarGrounds, FNV-1a over the code points of `avatar58:<name>`, modulo their number.
  * icons.json:  { name: { view: "24", stroke or fill, shapes: [{ path | circle: [x, y, r] | rect: [x, y, w, h, r], fill?, alpha? }], from } }
- * catalogue.json: [{ id, artboard, title, family, kind, platforms, looks, spoken?, why?, ours?, order? }], one entry for each state:
+ * catalogue.json: [{ id, artboard, title, family, kind, platforms, looks, spoken?, further?, actions?, why?, ours?, order? }], one entry for each state:
  *   id         "Start", "A-1.2" for the second drawing of States-A-1, "VoiceRoom:banner=left" for a value of an artboard's list
  *   kind       screen and component are built; system, web and later say why they are not; a table is only read
  *              "K-2-rows:part=buttons" for a section of a component sheet: the sheet's own id is its first section
  *   spoken     the stops of a screen reader in their order, for the screens whose order is checked: a text, or { ios, android }
  *              where the phones say another one, null for the phone that has no such stop
+ *   further    stops that no board draws, of states that the phones' own page shows as well: [{ after: how many of `spoken` stand
+ *              before them, stops }]. With them a page is read whole, and a phone that says anything else is wrong.
+ *   actions    { stop: [name] }: what a reader is offered at a stop besides a tap, in that order. A name may be { ios, android } too.
  *   ours       for a state that no artboard draws: from which parts and words it is made. `artboard` is the nearest one.
  *   order      for a reading order that the design does not settle: what was chosen, and why
  * cast.json:   { people: { id: { name, handle, isBot? } }, servers: { id: { name, host, handle } }, texts: { group: { name: text } }, lists: { name: [text] } }
@@ -610,11 +613,15 @@ const LOOKS = { normal: 'As designed.', large: 'The largest text.', small: '360 
 const PLATFORMS = ['ios', 'android'];
 const isBuilt = ({ kind }) => kind === 'screen' || kind === 'component';
 
+const textsOn = (platform, stops) => stops.map((stop) => (typeof stop === 'string' ? stop : stop[platform])).filter((stop) => stop !== null);
+/** All that a page says there: what is drawn, with the further stops in their places. */
+const readOn = (platform, { spoken = [], further = [] }) => textsOn(platform, [...spoken, null].flatMap((stop, at) => [...further.filter(({ after }) => after === at).flatMap(({ stops }) => stops), ...(at < spoken.length ? [stop] : [])]));
+
 /** Checks the list and gives what one platform builds: { ios, android }, each a map from the family to its entries. */
 export function buildCatalogue(list) {
   const seen = new Set();
   for (const entry of list) {
-    const { id, title, family, kind, platforms, looks, why, ours, order, spoken = [] } = entry;
+    const { id, title, family, kind, platforms, looks, why, ours, order, spoken = [], further = [], actions = {} } = entry;
     const known = (what, values, all) => {
       const odd = values.filter((value) => !all.includes(value));
       if (odd.length > 0) throw new Error(`${id}: ${what} has no ${odd.join(', ')}`);
@@ -631,9 +638,17 @@ export function buildCatalogue(list) {
     if (['system', 'web', 'later'].includes(kind) && !why?.trim()) throw new Error(`${id}: needs why it is not built`);
     if (ours !== undefined && !ours.trim()) throw new Error(`${id}: ours says from what it is made`);
     if (order !== undefined && (!order.trim() || spoken.length === 0)) throw new Error(`${id}: order says what was chosen for a reading order that is there`);
-    for (const stop of spoken) if (typeof stop !== 'string') for (const platform of PLATFORMS) if (stop[platform] === undefined) throw new Error(`${id}: a stop needs a text for ${platform}, or null`);
+    for (const stop of [...spoken, ...further.flatMap(({ stops }) => stops), ...Object.values(actions).flat()]) if (typeof stop !== 'string') for (const platform of PLATFORMS) if (stop[platform] === undefined) throw new Error(`${id}: a stop needs a text for ${platform}, or null`);
+    further.forEach(({ after, stops }, at) => {
+      if (!(after > (further[at - 1]?.after ?? -1) && after <= spoken.length && stops.length > 0)) throw new Error(`${id}: further stops stand after so many of the drawn ones, in their order`);
+    });
+    for (const stop of Object.keys(actions)) if (!platforms.some((platform) => readOn(platform, entry).includes(stop))) throw new Error(`${id}: actions name no stop that is read: ${stop}`);
   }
-  const on = (platform) => (entry) => ({ ...entry, spoken: (entry.spoken ?? []).map((stop) => (typeof stop === 'string' ? stop : stop[platform])).filter((stop) => stop !== null) });
+  const on = (platform) => (entry) => {
+    const read = readOn(platform, entry);
+    const actions = Object.entries(entry.actions ?? {}).filter(([stop]) => read.includes(stop)).map(([stop, names]) => [stop, textsOn(platform, names)]);
+    return { ...entry, spoken: textsOn(platform, entry.spoken ?? []), read, actions };
+  };
   return Object.fromEntries(PLATFORMS.map((platform) => [platform, new Map(FAMILIES_OF_SCREENS.map((family) => [family, list.filter((entry) => isBuilt(entry) && entry.family === family && entry.platforms.includes(platform)).map(on(platform))]))]));
 }
 /** A text as a literal of the language: both read JSON's escapes, and Kotlin reads `$` too. */
@@ -643,6 +658,10 @@ const capital = (name) => name[0].toUpperCase() + name.slice(1);
 
 const SPOKEN = `What a screen reader says, one text for each stop, in this order. The parts of a stop stand between ` + '` · `' + `.
 What the system adds (button, tab, selected, 1 of 4) is left out.`;
+const READ = 'the same with the stops of the states that no board draws, so all that the page says.';
+const OFFERED = 'by its stop, what a reader is offered there besides a tap, in this order.';
+const kotlinStops = (stops) => `listOf(\n${stops.map((stop) => `            ${kotlinText(stop)},\n`).join('')}        )`;
+const swiftStops = (stops) => (stops.length === 0 ? '[]' : `[\n${stops.map((stop) => `      ${swiftText(stop)},\n`).join('')}    ]`);
 const kotlinCatalogue = (families) => `// ${MADE}
 package chat.dilla.gallery
 
@@ -654,19 +673,25 @@ enum class Look(val id: String) {
 ${Object.entries(LOOKS).map(([look, note]) => `    /** ${note} */\n    ${capital(look)}("${look}"),`).join('\n')}
 }
 
-/** [spoken]: ${SPOKEN.replace('\n', '\n * ')} */
+/**
+ * [spoken]: ${SPOKEN.replace('\n', '\n * ')}
+ * [read]: ${READ}
+ * [actions]: ${OFFERED}
+ */
 data class CatalogueEntry(
     val id: String,
     val title: String,
     val family: Family,
     val looks: List<Look>,
     val spoken: List<String>,
+    val read: List<String> = spoken,
+    val actions: Map<String, List<String>> = emptyMap(),
 )
 
 /** Every screen, state and component of the design that is built on Android. */
 object Catalogue {
 ${[...families].map(([family, entries]) => `    private val ${camel(family)}: List<CatalogueEntry> = listOf(
-${entries.map(({ id, title, looks, spoken }) => `        CatalogueEntry(${kotlinText(id)}, ${kotlinText(title)}, Family.${capital(camel(family))}, listOf(${looks.map((look) => `Look.${capital(look)}`).join(', ')}), ${spoken.length === 0 ? 'emptyList()' : `listOf(\n${spoken.map((stop) => `            ${kotlinText(stop)},\n`).join('')}        )`}),`).join('\n')}
+${entries.map(({ id, title, looks, spoken, read, actions }) => `        CatalogueEntry(${kotlinText(id)}, ${kotlinText(title)}, Family.${capital(camel(family))}, listOf(${looks.map((look) => `Look.${capital(look)}`).join(', ')}), ${spoken.length === 0 ? 'emptyList()' : kotlinStops(spoken)}${read.length === spoken.length ? '' : `,\n            read = ${kotlinStops(read)}`}${actions.length === 0 ? '' : `,\n            actions = mapOf(\n${actions.map(([stop, names]) => `                ${kotlinText(stop)} to listOf(${names.map(kotlinText).join(', ')}),\n`).join('')}            )`}),`).join('\n')}
     )
 `).join('\n')}
     val entries: List<CatalogueEntry> = listOf(${[...families.keys()].map(camel).join(', ')}).flatten()
@@ -692,12 +717,16 @@ public struct CatalogueEntry: Equatable, Identifiable, Sendable {
   public let looks: [Look]
   /// ${SPOKEN.replace('\n', '\n  /// ')}
   public let spoken: [String]
+  /// ${capital(READ)}
+  public let read: [String]
+  /// ${capital(OFFERED)}
+  public let actions: [String: [String]]
 }
 
 /// Every screen, state and component of the design that is built on the iPhone.
 public enum Catalogue {
 ${[...families].map(([family, entries]) => `  private static let ${camel(family)}: [CatalogueEntry] = [
-${entries.map(({ id, title, looks, spoken }) => `    CatalogueEntry(id: ${swiftText(id)}, title: ${swiftText(title)}, family: .${camel(family)}, looks: [${looks.map((look) => `.${look}`).join(', ')}], spoken: [${spoken.length === 0 ? '' : `\n${spoken.map((stop) => `      ${swiftText(stop)},\n`).join('')}    `}]),`).join('\n')}
+${entries.map(({ id, title, looks, spoken, read, actions }) => `    CatalogueEntry(id: ${swiftText(id)}, title: ${swiftText(title)}, family: .${camel(family)}, looks: [${looks.map((look) => `.${look}`).join(', ')}], spoken: ${swiftStops(spoken)}, read: ${swiftStops(read)}, actions: [${actions.length === 0 ? ':' : `\n${actions.map(([stop, names]) => `      ${swiftText(stop)}: [${names.map(swiftText).join(', ')}],\n`).join('')}    `}]),`).join('\n')}
   ]
 `).join('\n')}
   public static let entries: [CatalogueEntry] = [${[...families.keys()].map(camel).join(', ')}].flatMap { $0 }

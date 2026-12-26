@@ -225,7 +225,8 @@ private fun TrayTile(file: FileCard.Upload, onRetry: () -> Unit, onRemove: () ->
             DillaText(isolated(name), Type.extraSmall, color = Colors.textStrong, shorten = Shortening.File, maxLines = 1)
             DillaText(words, Type.extraSmall, color = if (isWrong) Colors.danger else Dilla.colors.textQuiet)
         }
-        if (file.step is UploadStep.Failed) WordButton(Words.shellMessageRetry(), onRetry, Modifier.offset(x = -Sizes.toastButtonPadding), Type.extraSmall)
+        // Read before the cross, as in the rows that large text makes of the tiles.
+        if (file.step is UploadStep.Failed) WordButton(Words.shellMessageRetry(), onRetry, Modifier.offset(x = -Sizes.toastButtonPadding).semantics { traversalIndex = -0.5f }, Type.extraSmall)
     }
 }
 

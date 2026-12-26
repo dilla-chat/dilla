@@ -406,7 +406,7 @@ test('an order that is a choice of ours says so', () => {
   assert.deepEqual(list.filter((entry) => 'order' in entry).map(({ id }) => id), ['Main', 'K-1-navigation:part=servers', 'K-2-rows:part=fields', 'K-3-messages:part=cards', 'K-5-calls']);
   for (const { id, order } of list) if (order) assert.ok(order.length > 40, id);
   assert.throws(() => buildCatalogue([{ ...list[0], order: ' ' }]), /order/);
-  assert.throws(() => buildCatalogue([{ ...list[0], spoken: undefined, order: 'as T-413 has it' }]), /order/);
+  assert.throws(() => buildCatalogue([{ ...list[0], spoken: undefined, further: undefined, actions: undefined, order: 'as T-413 has it' }]), /order/);
 });
 
 test('the rows and the code are said as T-413 has them', () => {
@@ -455,8 +455,27 @@ test('the calls sheet says what its boards say', () => {
   assert.ok(said('K-3-messages:part=cards').includes('picture, 4 of 10 · 6 more'));
 });
 
+test('the states that no board draws stand in a part of their own, and both phones read a page whole', () => {
+  const built = (entry) => Object.values(buildCatalogue([{ ...list[0], further: undefined, actions: undefined, ...entry }])).map((families) => families.get(list[0].family)[0]);
+  const spoken = ['Home', { ios: 'Edit', android: null }, 'You'];
+  const further = [{ after: 0, stops: ['Offline'] }, { after: 2, stops: ['Raids', { ios: null, android: 'Sheet size' }] }, { after: 3, stops: ['Later'] }];
+  const [ios, android] = built({ spoken, further, actions: { Raids: ['Open', { ios: null, android: 'Close' }], Edit: ['Undo'] } });
+  assert.deepEqual([ios.spoken, android.spoken], [['Home', 'Edit', 'You'], ['Home', 'You']], 'what is drawn stays as it is');
+  assert.deepEqual([ios.read, android.read], [['Offline', 'Home', 'Edit', 'Raids', 'You', 'Later'], ['Offline', 'Home', 'Raids', 'Sheet size', 'You', 'Later']]);
+  assert.deepEqual([ios.actions, android.actions], [[['Raids', ['Open']], ['Edit', ['Undo']]], [['Raids', ['Open', 'Close']]]]);
+  assert.deepEqual(built({ spoken })[0].read, ios.spoken);
+  for (const wrong of [[{ after: 4, stops: ['x'] }], [{ after: 1, stops: [] }], [...further].reverse()]) assert.throws(() => built({ spoken, further: wrong }), /further/);
+  assert.throws(() => built({ spoken, further: [{ after: 1, stops: [{ ios: 'x' }] }] }), /android/);
+  assert.throws(() => built({ spoken, actions: { Nobody: ['Open'] } }), /Nobody/);
+  // Every message names its sheet first, on both phones, and nothing goes beyond what Android takes at one stop.
+  const offered = list.flatMap(({ actions = {} }) => Object.entries(actions));
+  assert.ok(offered.length > 40);
+  for (const [stop, names] of offered) assert.ok(names.length <= 32, stop);
+  for (const [stop, names] of offered.filter(([, names]) => names.includes('Copy text'))) assert.equal(names[0], 'Message actions', stop);
+});
+
 test('a stop may differ between the phones, or be on one alone', () => {
-  const stops = (spoken) => Object.values(buildCatalogue([{ ...list[0], spoken }])).map((families) => families.get(list[0].family)[0].spoken);
+  const stops = (spoken) => Object.values(buildCatalogue([{ ...list[0], spoken, further: undefined, actions: undefined }])).map((families) => families.get(list[0].family)[0].spoken);
   assert.deepEqual(stops(['Home', { ios: 'This iPhone', android: 'This phone' }, { ios: 'More', android: null }]), [['Home', 'This iPhone', 'More'], ['Home', 'This phone']]);
   assert.throws(() => stops([{ ios: 'This iPhone' }]), /android/);
   assert.match(file('gallery/Catalogue.kt'), /"Speaker · This phone · in use"/);

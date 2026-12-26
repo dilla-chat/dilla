@@ -60,8 +60,11 @@ class SweepTest {
         val families = familiesToSweep(System.getProperty("dilla.family").orEmpty())
         val likeness = Likeness()
         val fixed = FixedSizes()
-        val spoken = Catalogue.entries.filter { it.spoken.isNotEmpty() }.associate { it.id to it.spoken }
-        val order = readInOrder(spoken::get)
+        val spoken = Catalogue.entries.filter { it.read.isNotEmpty() }.associateBy { it.id }
+        val order = readInOrder({ spoken[it]?.actions }) { page ->
+            // A half sheet is a whole one at the largest text, and has no other size to go to.
+            spoken[page.id]?.read?.filterNot { page.factor > 1f && it.startsWith("Sheet size · ") }
+        }
 
         /** One walk through every page for all the tests: opening a page costs more than looking at it. */
         val found: List<Finding> by lazy {
