@@ -184,8 +184,15 @@ check, so when the job starves in the re-run too, the check stays red until you 
 
 Dependabot (`.github/dependabot.yml`) checks daily and opens at most one grouped pull request per ecosystem: Cargo, Go
 modules, npm (the root's two packages, plus `experiments/gpui-pixel-proof`) and GitHub Actions. Major versions come in
-a separate group per ecosystem, so a breaking major never holds back the minor and patch updates. Actions stay pinned as
-`uses: owner/repo@<sha> # vX`, and Dependabot rewrites both.
+a separate group per ecosystem, so a breaking major never holds back the minor and patch updates.
+
+Every action in `.github` is pinned as `uses: owner/repo@<commit> # vX`: the full 40-digit commit, with its version behind
+it. Dependabot rewrites both. `npm run check:ci` fails on a tag, a short commit or a missing version, and when one action
+has two commits, so an update by hand changes every place at once (`grep -rn 'owner/repo' .github`). No script holds an
+action's commit, so an update changes workflow files only. One exception: a new major of `upload-artifact` or
+`download-artifact` also needs `ARTIFACT_MAJORS` in `scripts/check-ci-workflow.mjs`, after a look at whether the two still
+fit each other. The check cannot tell whether a commit really is the version named behind it. When you review an update,
+compare the two: `gh api repos/<owner>/<repo>/commits/<tag> --jq .sha`.
 
 Dependabot does not touch `rust-toolchain.toml`. `rust-toolchain-bump.yml` reads the latest stable Rust daily and, when it
 is newer than `channel`, opens one pull request, "deps: Rust toolchain <ver>", from `deps/rust-toolchain`. A pull request

@@ -9,6 +9,15 @@ import { createRequire } from 'node:module';
 const yaml = createRequire(import.meta.url)('js-yaml');
 
 /**
+ * A workflow text, or a parsed step as JSON, with the commit of every pinned action (and the version named behind it)
+ * taken out: `uses: actions/checkout@<40 hex> # v7` reads `uses: actions/checkout@<commit>`. No check of this file holds
+ * a commit of an action, or an update would have to change this file too: a check that holds a step writes `@<commit>`
+ * and reads the workflow through this function. A tag, a short commit or other words behind the commit stay as they
+ * are, so such a step matches nothing. The commits themselves are checkActionPins's.
+ */
+export const unpinned = (text) => text.replace(/(\buses(?:: |":"))([\w./-]+)@[0-9a-f]{40}(?![0-9a-f])(?: # v\d+(?:\.\d+)*$)?/gm, '$1$2@<commit>');
+
+/**
  * Every job each CI workflow must carry, and no other (interfaces §5; plan 2026-11-05 Task 6 split ci.yml into these
  * two). Ruling L added the two Go jobs: they landed with Plan B task 8, and leaving them merely "checked if present"
  * meant deleting them was the one way to make the Go half of the tree ungated without this gate saying a word. The
@@ -204,7 +213,7 @@ const REQUIRED_STEPS = {
     'npm run test:install', 'bash deploy/install_bot_test.sh', 'npm run check:desktop-auth', 'npm run test:desktop-auth',
     'npm test -w @dilla/protocol-vectors',
     'name: vectors are up to date\n        run: |\n          npm run vectors\n          git diff --exit-code -- protocol/vectors\n          test -z "$(git status --porcelain -- protocol/vectors)"',
-    "uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n        if: needs.changes.outputs.text != 'false'",
+    "uses: actions/cache@<commit>\n        if: needs.changes.outputs.text != 'false'",
     "name: profile-text tables are current\n        if: needs.changes.outputs.text != 'false'\n        run: node scripts/gen-profile-text-tables.mjs --download --check \"$RUNNER_TEMP/ucd\"",
   ],
   // server-ok has no entry here: its steps are pinned whole (okStepProblems), the needs rule first.
@@ -230,7 +239,7 @@ const REQUIRED_STEPS = {
   // an empty directory — an enforced rule rather than prose.
   'rust-wasi': [
     'cargo build -p dilla-core-wasi --target wasm32-wasip1 --release --locked',
-    'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7',
+    'actions/upload-artifact@<commit>',
     'name: dilla-core-wasi',
     'path: target/wasm32-wasip1/release/dilla_core_wasi.wasm',
     'if-no-files-found: error',
@@ -246,7 +255,7 @@ const REQUIRED_STEPS = {
   // assertGoShards.
   go: [
     'timeout-minutes: 30',
-    'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8',
+    'actions/download-artifact@<commit>',
     'path: internal/mlswasi/testdata',
     'name: dilla-core-wasi',
     goShardCommand('go'),
@@ -257,7 +266,7 @@ const REQUIRED_STEPS = {
   // breaking.
   'go-checks': [
     'timeout-minutes: 20',
-    'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8',
+    'actions/download-artifact@<commit>',
     'path: internal/mlswasi/testdata',
     'name: dilla-core-wasi',
     'go mod verify',
@@ -275,7 +284,7 @@ const REQUIRED_STEPS = {
   // The one package the go job leaves out, with the wasi core it needs and a budget of its own.
   'go-ds': [
     'timeout-minutes: 50',
-    'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8',
+    'actions/download-artifact@<commit>',
     'name: dilla-core-wasi',
     'path: internal/mlswasi/testdata',
     goShardCommand('go-ds'),
@@ -283,7 +292,7 @@ const REQUIRED_STEPS = {
   // The other package the go job leaves out, with the same wasi hand-off and a budget that leaves margin.
   'go-api': [
     'timeout-minutes: 50',
-    'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8',
+    'actions/download-artifact@<commit>',
     'name: dilla-core-wasi',
     'path: internal/mlswasi/testdata',
     goShardCommand('go-api'),
@@ -291,7 +300,7 @@ const REQUIRED_STEPS = {
   // The harness job: both hand-offs, the binary, and a run that FAILS without it.
   'go-harness': [
     'timeout-minutes: 35',
-    'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8',
+    'actions/download-artifact@<commit>',
     'path: internal/mlswasi/testdata',
     'name: dilla-core-wasi',
     'name: dilla-testkit',
@@ -636,13 +645,81 @@ function checkActionReference(line, file, number, problems) {
   const match = /^\s*(?:-\s*)?uses:\s*(\S+)/.exec(line);
   if (!match) return;
   const action = match[1];
-  if (action === SCCACHE_ACTION) {
-    // The one third-party action: the compiler cache of the Rust jobs, pinned to this exact commit (checkSccache keeps it to the CI workflows).
-  } else if (!action.startsWith('actions/')) {
+  // The one third-party action is the compiler cache of the Rust jobs (checkSccache keeps it to the CI workflows).
+  if (!action.startsWith('actions/') && !action.startsWith(`${SCCACHE_ACTION}@`)) {
     problems.push(`${file}:${number}: ${action} is not a GitHub-owned action; use a reviewed local command`);
-  } else if (!/^actions\/[\w-]+(?:\/[\w-]+)?@[0-9a-f]{40}$/.test(action)) {
-    problems.push(`${file}:${number}: ${action} must use a 40-hex commit SHA`);
   }
+}
+
+/**
+ * The majors of the two artifact actions, which hand files from one job to another and so must fit each other. upload v7
+ * with download v8 is the pair that was looked at (gap-31 §4 item 2, NV-14; upload v7 with download v4 is the untested one
+ * it avoids). It is the one place that holds a version of an action: a new major needs both release notes read first.
+ */
+export const ARTIFACT_MAJORS = { 'actions/upload-artifact': '7', 'actions/download-artifact': '8' };
+
+/** Every string under a `uses` key of a parsed workflow or action: a step's action, or a job's reusable workflow. */
+const usesIn = (value) => (Array.isArray(value) ? value.flatMap(usesIn)
+  : value !== null && typeof value === 'object' ? Object.entries(value).flatMap(([key, held]) => (key === 'uses' && typeof held === 'string' ? [held] : usesIn(held))) : []);
+
+/**
+ * How actions are pinned, over every workflow and composite action (each YAML file under .github): a `uses:` names a full
+ * 40-digit commit with its version behind it (`# v7`, `# v7.0.2`), and one action has one commit everywhere, so an
+ * update that misses a place is reported. One repository is one action: actions/cache and actions/cache/restore are the
+ * same code. That the commit is the version's is not checked here (it needs the network): the reader of the update's pull
+ * request looks at it.
+ *
+ * One exemption: a local action or workflow (`./…`) is a file of the same commit, so there is nothing to pin. Keep one
+ * under .github, or this check does not read the actions it uses.
+ */
+export function checkActionPins(root) {
+  const problems = [];
+  const dir = join(root, '.github');
+  let files = [];
+  try { files = readdirSync(dir, { recursive: true }).filter((f) => /\.ya?ml$/.test(f)).sort(); } catch { return ['.github: missing']; }
+  /** repository -> commit -> file -> the first line that pins it there. */
+  const commits = new Map();
+  for (const path of files) {
+    const file = path.replaceAll('\\', '/').replace(/^workflows\//, '');
+    const text = readFileSync(join(dir, path), 'utf8');
+    let doc;
+    try { doc = yaml.load(text); } catch (error) { problems.push(`${file}: invalid YAML (${error.message.split('\n')[0]})`); continue; }
+    const read = [];
+    text.split('\n').forEach((line, i) => {
+      const [, uses, rest] = /^\s*(?:-\s+)?uses:\s+(\S+)(.*)$/.exec(line) ?? [];
+      if (uses === undefined) return;
+      read.push(uses);
+      if (uses.startsWith('./')) return;
+      const at = `${file}:${i + 1}`;
+      const [, action, commit] = /^([\w.-]+\/[\w./-]+)@([0-9a-f]{40})$/.exec(uses) ?? [];
+      if (action === undefined) {
+        problems.push(`${at}: ${uses} must be pinned to a full 40-digit commit, with its version behind it (uses: owner/action@<commit> # v1.2.3): a tag or a branch can move`);
+        return;
+      }
+      const major = /^ # v(\d+)(?:\.\d+)*$/.exec(rest)?.[1];
+      if (major === undefined) problems.push(`${at}: ${action} must name its version behind the commit (uses: ${action}@<commit> # v1.2.3), or nobody can tell what is pinned`);
+      else if (Object.hasOwn(ARTIFACT_MAJORS, action) && major !== ARTIFACT_MAJORS[action]) {
+        problems.push(`${at}: ${action} is at v${major}, but ${Object.entries(ARTIFACT_MAJORS).map(([name, v]) => `${name} v${v}`).join(' with ')} is the pair that was tried: read both actions' release notes, then change ARTIFACT_MAJORS (scripts/check-ci-workflow.mjs)`);
+      }
+      const repository = action.split('/').slice(0, 2).join('/');
+      if (!commits.has(repository)) commits.set(repository, new Map());
+      const places = commits.get(repository);
+      if (!places.has(commit)) places.set(commit, new Map());
+      if (!places.get(commit).has(file)) places.get(commit).set(file, i + 1);
+    });
+    // Flow style, a quoted key or a folded value: the lines above did not see it, so refuse it rather than skip it.
+    for (const uses of usesIn(doc)) {
+      const seen = read.indexOf(uses);
+      if (seen >= 0) read.splice(seen, 1);
+      else problems.push(`${file}: "uses: ${uses}" is written in a way this check cannot read; write it on a line of its own, as uses: owner/action@<commit> # v1.2.3`);
+    }
+  }
+  for (const [repository, places] of commits) {
+    if (places.size < 2) continue;
+    const list = [...places].map(([commit, at]) => `${commit} (${[...at].map(([file, line]) => `${file}:${line}`).join(', ')})`).join(' and ');
+    problems.push(`${repository} is pinned to ${places.size} commits: ${list}; one action has one commit everywhere: write the newer commit and its version in every place, in the same change (grep -rn '${repository}' .github)`);
+  }
+  return problems;
 }
 
 /**
@@ -719,9 +796,9 @@ function checkCiWorkflow(root, workflow) {
       `          CI_COMPLETION_JOBS: ${completionJobs(workflow)}`,
     ];
     const permissions = /^    permissions:\n((?:      [^\n]+\n)+)/m.exec(body)?.[1];
-    const steps = jobSteps(body);
+    const steps = jobSteps(unpinned(body));
     const expectedSteps = [
-      ['uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7', 'with:', 'persist-credentials: false'],
+      ['uses: actions/checkout@<commit>', 'with:', 'persist-credentials: false'],
       ['run: python3 scripts/ci-watchdog.py', 'env:', 'GH_TOKEN: ${{ github.token }}', `CI_COMPLETION_JOBS: ${completionJobs(workflow)}`],
     ];
     if (required.some(value => !body.includes(value)) || /^    (?:needs|name):/m.test(body) || namesSecret(body) ||
@@ -736,7 +813,7 @@ function checkCiWorkflow(root, workflow) {
     }
     for (const step of REQUIRED_STEPS[name] ?? []) {
       // Whole command: `npm run check:docs` is not met by `npm run check:docs-shots`.
-      const found = [...jobs[name].matchAll(new RegExp(step.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + (step.startsWith('npm run ') ? '(?![\\w:-])' : ''), 'g'))].length > 0;
+      const found = [...unpinned(jobs[name]).matchAll(new RegExp(step.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + (step.startsWith('npm run ') ? '(?![\\w:-])' : ''), 'g'))].length > 0;
       if (!found) problems.push(`${file}: job "${name}" is missing: ${step}`);
     }
   }
@@ -810,7 +887,7 @@ function checkCiWorkflow(root, workflow) {
   // Jonas, 2026-10-21: no container image is built or published; deploy/install.sh is the one install.
   if (/docker\/|ghcr\.io|packages: write|build-ci-image|\bimage:\s*\$\{\{/.test(text)) problems.push(`${file}: builds or pushes a container image; the container image was dropped, deploy/install.sh is the one install`);
 
-  // Plan B task 8 owns the `go` job; this plan owns `rust-wasi`. `actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8`
+  // Plan B task 8 owns the `go` job; this plan owns `rust-wasi`. `actions/download-artifact`
   // fetches from the same workflow run, so GitHub schedules `go` after `rust-wasi` only if a `needs:`
   // says so, and whichever plan lands second has to add the edge. Nobody owned that rule, so it lives
   // here. The job is required above; the guard keeps this block from piling a second, confusing
@@ -819,15 +896,6 @@ function checkCiWorkflow(root, workflow) {
     if (!(job in jobs)) continue;
     if (!/^\s*needs:.*rust-wasi/m.test(jobs[job])) {
       problems.push(`${file}: job "${job}" downloads the rust-wasi artifact but has no "needs: rust-wasi"`);
-    }
-    // gap-31 §4 item 2 / NV-14 (resolved): the current majors deliberately pair
-    // `actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7` (this file's `rust-wasi` job) with `actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8`.
-    // A `go` job written from facts/plan-B.md's now-stale deviation B15 text (`download-artifact@v4`) would pair v7
-    // with v4, the untested combination B15 was created to avoid.
-    if (!jobs[job].includes('actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8')) {
-      problems.push(
-        `${file}: job "${job}" must use actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8 to pair with rust-wasi's actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7 (gap-31 §4 item 2)`,
-      );
     }
   }
   // The go job has no testkit binary, so requiring one there fails every run.
@@ -864,8 +932,7 @@ export const checkServerWorkflow = (root) => checkCiWorkflow(root, 'server');
 /**
  * The server release workflow (install-release, 2026-10-14; server-release.yml since the release split): a server tag
  * (server-v from 0.2.0 on, v below it) builds the assets deploy/install.sh downloads and checks. It builds what it ships, so it is held to the CI workflows' rules for the same jobs (fail-closed lines, the
- * clang 23 pin, the size profile), and it uses only actions server.yml uses at
- * the same versions. It
+ * clang 23 pin, the size profile), and it uses only actions server.yml uses (at the same commits: checkActionPins). It
  * builds and pushes no container image: the release is the native install's (Jonas, 2026-10-14).
  */
 export const RELEASE_JOBS = ['tag', 'rust-wasi', 'bot-release', 'go-release', 'release'];
@@ -980,9 +1047,9 @@ export function checkReleaseWorkflow(root) {
     for (const { re, what } of FORBIDDEN) {
       if (re.test(line)) problems.push(`${file}:${i + 1}: forbidden "${what}" — a release is fail-closed (R22)`);
     }
-    const uses = /^\s*(?:- )?uses:\s*(\S+)/.exec(line);
-    if (uses && !new RegExp(`uses:\\s*${uses[1].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:\\s|$)`, 'm').test(ci)) {
-      problems.push(`${file}:${i + 1}: ${uses[1]} is not an action server.yml uses at that version; pin actions as it does`);
+    const uses = /^\s*(?:- )?uses:\s*(\S+)/.exec(unpinned(line));
+    if (uses && !new RegExp(`uses:\\s*${uses[1].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:\\s|$)`, 'm').test(unpinned(ci))) {
+      problems.push(`${file}:${i + 1}: ${uses[1]} is not an action server.yml uses; use its actions, pinned to a commit as they are there`);
     }
   });
   if (!/^ {2}push:\n {4}tags: \['v\*', 'server-v\*'\]$/m.test(text)) problems.push(`${file}: must run on a push of tags 'v*' and 'server-v*'`);
@@ -1008,7 +1075,7 @@ export function checkReleaseWorkflow(root) {
       continue;
     }
     for (const step of RELEASE_STEPS[name] ?? []) {
-      if (!jobSteps(jobs[name]).some((s) => s.some((l) => l.includes(step)))) problems.push(`${file}: job "${name}" is missing: ${step}`);
+      if (!jobSteps(unpinned(jobs[name])).some((s) => s.some((l) => l.includes(step)))) problems.push(`${file}: job "${name}" is missing: ${step}`);
     }
     for (const need of RELEASE_NEEDS[name] ?? []) {
       if (!new RegExp(`^\\s*needs:.*(?<![\\w-])${need}(?![\\w-])`, 'm').test(jobs[name])) {
@@ -1166,6 +1233,8 @@ function runExpansionProblems(doc, file, allowed = /(?!)/) {
 const MATRIX_VALUE = /^\s*matrix\.[a-z_]+\s*$/;
 /** Structural equality of two parsed YAML values. */
 const drSame = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+/** drSame of a job with the one this file holds, whose actions are written `@<commit>` (unpinned). */
+const sameJob = (job, held) => unpinned(JSON.stringify(job) ?? '') === JSON.stringify(held);
 
 /** The desktop strings' and design tokens' node tests (release split, Task 1); the gpui job runs them on every OS. */
 export const DESKTOP_NODE_TESTS = 'node --test clients/desktop/strings/*.test.ts clients/desktop/design/*.test.ts';
@@ -1260,7 +1329,7 @@ export const GPUI_PINNED_STEPS = {
   // Every behaviour-gate test title has a row in clients/desktop/BEHAVIOUR-GATES.md (scripts/behaviour-gates.test.mjs, Task 28).
   behaviourGates: '- run: node --test scripts/behaviour-gates.test.mjs',
   // Node without npm packages (gpuiNoNpmProblems): the scripts these jobs run need none.
-  node: ['- uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7', '  with:', '    node-version-file: .nvmrc'].join('\n'),
+  node: ['- uses: actions/setup-node@<commit>', '  with:', '    node-version-file: .nvmrc'].join('\n'),
   build: gpuiHostBuild(),
   // The same step in the gpui-linux job, but for the one shard that starts no server.
   linuxBuild: gpuiHostBuild("matrix.shard != 'bot-app'"),
@@ -1788,7 +1857,7 @@ const GPUI_CHANGES_JOB = {
     linux_shards: '${{ steps.areas.outputs.linux_shards }}',
   },
   steps: [
-    { uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1', with: { 'fetch-depth': 0, 'persist-credentials': false } },
+    { uses: 'actions/checkout@<commit>', with: { 'fetch-depth': 0, 'persist-credentials': false } },
     // The push base (ruling T4-b): on a push to main only, with the workflow token's actions: read.
     { id: 'base', if: "github.event_name == 'push' && github.ref == 'refs/heads/main'", run: 'node scripts/ci-push-base.mjs', env: { GH_TOKEN: '${{ github.token }}', WORKFLOW_FILE: 'desktop-gpui.yml' } },
     { id: 'areas', run: 'node scripts/ci-areas.mjs', env: { EVENT_NAME: '${{ github.event_name }}', BASE_SHA: '${{ github.event.pull_request.base.sha }}', PUSH_BASE_SHA: '${{ steps.base.outputs.base }}', WITH_BOT: GPUI_WITH_BOT } },
@@ -1887,7 +1956,7 @@ const sameTreeCheckJob = (file) => ({
   permissions: { actions: 'read', contents: 'read' },
   outputs: { skip: "${{ steps.tree.outputs.skip == 'true' && 'true' || 'false' }}" },
   steps: [
-    { if: ON_MAIN_PUSH, uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1', with: { 'persist-credentials': false, 'sparse-checkout': 'scripts/ci-same-tree.mjs\nscripts/server-release-gate.mjs\nscripts/ci-nightly-issue.mjs\nscripts/ci-rerun-starved.mjs\n', 'sparse-checkout-cone-mode': false } },
+    { if: ON_MAIN_PUSH, uses: 'actions/checkout@<commit>', with: { 'persist-credentials': false, 'sparse-checkout': 'scripts/ci-same-tree.mjs\nscripts/server-release-gate.mjs\nscripts/ci-nightly-issue.mjs\nscripts/ci-rerun-starved.mjs\n', 'sparse-checkout-cone-mode': false } },
     { id: 'tree', if: ON_MAIN_PUSH, run: 'node scripts/ci-same-tree.mjs', env: { GH_TOKEN: '${{ github.token }}', WORKFLOW_FILE: file } },
   ],
 });
@@ -1904,7 +1973,7 @@ function sameTreeProblems(text, file) {
   try { doc = yaml.load(text); } catch { return []; } // the caller's other checks report an unparsable file
   const jobs = doc?.jobs ?? {};
   const problems = [];
-  if (!drSame(jobs['check-tree'], sameTreeCheckJob(file))) problems.push(`${file}: check-tree must be exactly the same-tree check: scripts/ci-same-tree.mjs with WORKFLOW_FILE: ${file} on a push to main only, actions: read and contents: read`);
+  if (!sameJob(jobs['check-tree'], sameTreeCheckJob(file))) problems.push(`${file}: check-tree must be exactly the same-tree check: scripts/ci-same-tree.mjs with WORKFLOW_FILE: ${file} on a push to main only, actions: read and contents: read`);
   if (!drSame(jobs['same-tree'], SAME_TREE_JOB)) problems.push(`${file}: same-tree must be named "same-tree: skipped" or "same-tree: ran" by check-tree's output, need only check-tree and pass its skip on`);
   const needsOf = (name) => [jobs[name]?.needs ?? []].flat();
   for (const root of SAME_TREE_ROOTS[file]) {
@@ -1934,7 +2003,7 @@ function gpuiAreaProblems(text, file) {
   const required = REQUIRED_JOBS['desktop-gpui'];
   for (const name of required) if (!(name in jobs)) problems.push(`${file}: missing job "${name}"`);
   for (const name of Object.keys(jobs)) if (!required.includes(name)) problems.push(`${file}: job "${name}" does not belong to the desktop-gpui workflow (REQUIRED_JOBS['desktop-gpui'])`);
-  if (!drSame(jobs.changes, GPUI_CHANGES_JOB)) problems.push(`${file}: the changes job must be exactly scripts/ci-push-base.mjs (push to main) and scripts/ci-areas.mjs on the full history, needing nothing, with actions: read and the outputs desktop, shared, server-contract, code and linux_shards`);
+  if (!sameJob(jobs.changes, GPUI_CHANGES_JOB)) problems.push(`${file}: the changes job must be exactly scripts/ci-push-base.mjs (push to main) and scripts/ci-areas.mjs on the full history, needing nothing, with actions: read and the outputs desktop, shared, server-contract, code and linux_shards`);
   const ok = jobs[GPUI_OK];
   if (ok) {
     const others = Object.keys(jobs).filter((name) => name !== GPUI_OK && name !== 'nightly-report');
@@ -1972,7 +2041,7 @@ export function checkDesktopGpuiWorkflow(root) {
   for (const [name, step] of Object.entries(GPUI_PINNED_STEPS)) {
     for (const job of GPUI_PIN_JOBS[name] ?? ['gpui-linux']) {
       // To the end of its last line, so nothing (`|| echo …`) can be appended to the step's last command.
-      if (!`${unindent(jobText[job])}\n`.includes(`${step}\n`)) problems.push(`${file}: the ${name} step must be exactly (job ${job}):\n${step}`);
+      if (!`${unpinned(unindent(jobText[job]))}\n`.includes(`${step}\n`)) problems.push(`${file}: the ${name} step must be exactly (job ${job}):\n${step}`);
     }
   }
   // Every integration-test file with an ignored test is run by a `cargo test -p <crate> [--test <file>] ... --ignored` line in the Linux
@@ -2772,7 +2841,7 @@ export const GPUI_SIGN_WATCHDOG = {
   'continue-on-error': true,
   permissions: GPUI_SIGN_PERMISSIONS['starved-watchdog'],
   steps: [
-    { uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1', with: { 'persist-credentials': false, 'sparse-checkout': 'scripts/ci-watchdog.py', 'sparse-checkout-cone-mode': false } },
+    { uses: 'actions/checkout@<commit>', with: { 'persist-credentials': false, 'sparse-checkout': 'scripts/ci-watchdog.py', 'sparse-checkout-cone-mode': false } },
     { name: 'Wait until both builds have a runner', id: 'watch', run: 'python3 scripts/ci-watchdog.py sign-watch', env: { GH_TOKEN: '${{ github.token }}' } },
     { name: 'A build job never got a runner', if: "steps.watch.outputs.starved == 'true'", run: 'echo "This run ends here; ci-rerun-starved dispatches a fresh one."' },
     { name: 'Cancel this run', if: "steps.watch.outputs.starved == 'true'", run: 'python3 scripts/ci-watchdog.py sign-cancel', env: { GH_TOKEN: '${{ github.token }}' } },
@@ -3127,7 +3196,7 @@ export function checkDesktopGpuiSignWorkflow(root) {
   for (const [name, id] of [['build-mac', 'attest-mac'], ['build-win', 'attest-win']]) {
     for (const message of attestationProblems(jobs[name]?.steps ?? [], signAttested[name], id, name)) fail(message);
   }
-  if (!drSame(jobs['starved-watchdog'], GPUI_SIGN_WATCHDOG)) fail(`job "starved-watchdog" must be exactly ${JSON.stringify(GPUI_SIGN_WATCHDOG)}`);
+  if (!sameJob(jobs['starved-watchdog'], GPUI_SIGN_WATCHDOG)) fail(`job "starved-watchdog" must be exactly ${JSON.stringify(GPUI_SIGN_WATCHDOG)}`);
   if (!drSame(jobs['ask-releases-feed'], GPUI_SIGN_ASK_FEED)) fail(`job "ask-releases-feed" must be exactly ${JSON.stringify(GPUI_SIGN_ASK_FEED)}`);
   for (const [name, job] of Object.entries(jobs)) {
     if (name !== 'ask-releases-feed' && (job?.steps ?? []).some((step) => STARTS_A_WORKFLOW.test(String(step?.run ?? '')))) fail(`job "${name}" starts a workflow; only ask-releases-feed does, and only releases-feed.yml`);
@@ -3902,7 +3971,7 @@ export function checkLocalMirror(root) {
  * restores what a whole-directory cache never could. The release builds start clean (checkDesktopGpuiReleaseWorkflow,
  * checkDesktopGpuiSignWorkflow, checkReleaseWorkflow): none of them may mention sccache.
  */
-export const SCCACHE_ACTION = 'mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba'; // v0.0.11
+export const SCCACHE_ACTION = 'mozilla-actions/sccache-action';
 /** The job-level env of every Rust job. IGNORE_SERVER_IO_ERROR lets a fork PR or a cold cache (sccache cannot reach the
  *  GitHub cache) compile uncached instead of failing the build. */
 export const SCCACHE_JOB_ENV = {
@@ -3940,7 +4009,7 @@ export function checkSccache(root) {
       for (const [k, v] of Object.entries(SCCACHE_JOB_ENV)) {
         if (String(job.env?.[k]) !== v) problems.push(`${file}: Rust job "${name}" must set env ${k}: '${v}'${k === 'SCCACHE_IGNORE_SERVER_IO_ERROR' ? ' (a fork PR or a cold cache must compile uncached, not fail)' : ''}`);
       }
-      const at = steps.findIndex((step) => step?.uses === SCCACHE_ACTION);
+      const at = steps.findIndex((step) => String(step?.uses ?? '').startsWith(`${SCCACHE_ACTION}@`));
       if (at < 0 || at > first) problems.push(`${file}: Rust job "${name}" must run ${SCCACHE_ACTION} before its first cargo command`);
       // RUSTC_WRAPPER is job-level: a cargo step that still runs after a failure (`!cancelled()`, `always()`) needs the
       // sccache install and server to run then too. Run 48794135767: the apt step failed, both sccache steps were
@@ -3968,7 +4037,7 @@ export function checkSccache(root) {
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const root = process.argv[2] ?? process.cwd();
-  const problems = [...checkServerWorkflow(root), ...checkReleaseWorkflow(root), ...checkRerunStarvedWorkflow(root), ...checkStoreAuthCheckWorkflow(root), ...checkStoreSubmitWorkflow(root), ...checkStoreCredentialsReach(root), ...checkDesktopGpuiWorkflow(root), ...desktopAutomationSuiteProblems(root), ...audioFigureProblems(root), ...checkDesktopGpuiReleaseWorkflow(root), ...checkDesktopGpuiSignWorkflow(root), ...checkReleasesFeedWorkflow(root), ...checkPagesPushes(root), ...checkSecretsReach(root), ...checkSccache(root), ...checkLocalMirror(root)];
+  const problems = [...checkActionPins(root), ...checkServerWorkflow(root), ...checkReleaseWorkflow(root), ...checkRerunStarvedWorkflow(root), ...checkStoreAuthCheckWorkflow(root), ...checkStoreSubmitWorkflow(root), ...checkStoreCredentialsReach(root), ...checkDesktopGpuiWorkflow(root), ...desktopAutomationSuiteProblems(root), ...audioFigureProblems(root), ...checkDesktopGpuiReleaseWorkflow(root), ...checkDesktopGpuiSignWorkflow(root), ...checkReleasesFeedWorkflow(root), ...checkPagesPushes(root), ...checkSecretsReach(root), ...checkSccache(root), ...checkLocalMirror(root)];
   for (const p of problems) console.error(p);
   process.exit(problems.length === 0 ? 0 : 1);
 }
