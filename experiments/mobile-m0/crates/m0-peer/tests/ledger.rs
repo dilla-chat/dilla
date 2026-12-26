@@ -93,3 +93,17 @@ fn the_same_list_is_clean() {
 fn an_empty_ledger_is_not_clean() {
     assert!(!compare(&[], &[]).clean());
 }
+
+/// It may have been away from before the message was sent until after it was deleted.
+#[test]
+fn a_deleted_message_may_be_left_out() {
+    let sent = changed();
+    let (deleted, live): (Vec<Entry>, Vec<Entry>) =
+        sent.iter().partition(|e| e.2 == State::Deleted);
+    let v = compare(&sent, &live);
+    assert_eq!((v.missing, v.gone), (deleted.len(), deleted.len()));
+    assert!(!deleted.is_empty() && v.clean());
+    let v = compare(&sent, &live[1..]);
+    assert_eq!((v.missing, v.gone), (deleted.len() + 1, deleted.len()));
+    assert!(!v.clean());
+}

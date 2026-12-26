@@ -46,6 +46,9 @@ pub fn entry(seq: u64, msg_id: &[u8; 16], body: &str, edited: bool, deleted: boo
 pub struct Verdict {
     /// Sent and not shown.
     pub missing: usize,
+    /// Of the missing, those that were deleted. The author's device has the server throw its copy away at once, so a client that
+    /// was away knows the place and no id.
+    pub gone: usize,
     /// Shown again: every showing after a message's first.
     pub doubled: usize,
     /// Shown messages that come before the one shown ahead of them, or that stand at another seq than they were sent at.
@@ -58,11 +61,11 @@ pub struct Verdict {
 }
 
 impl Verdict {
-    /// The two sides show the same. An empty `sent` proves nothing, so it is never clean.
+    /// The two sides show the same, but for deleted messages the other never had. An empty `sent` proves nothing, so it is never clean.
     pub fn clean(&self) -> bool {
         self.compared > 0
             && [
-                self.missing,
+                self.missing - self.gone,
                 self.doubled,
                 self.out_of_order,
                 self.stale,
@@ -85,6 +88,7 @@ pub fn compare(sent: &[Entry], shown: &[Entry]) -> Verdict {
     let mut found = HashSet::new();
     let mut v = Verdict {
         missing: 0,
+        gone: 0,
         doubled: 0,
         out_of_order: 0,
         stale: 0,
@@ -116,6 +120,8 @@ pub fn compare(sent: &[Entry], shown: &[Entry]) -> Verdict {
         }
     }
     v.missing = sent.len() - found.len();
+    let deleted = |i: &usize| sent[*i].2 == State::Deleted && !found.contains(i);
+    v.gone = (0..sent.len()).filter(deleted).count();
     v
 }
 

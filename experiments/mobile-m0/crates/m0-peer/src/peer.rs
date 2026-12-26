@@ -197,7 +197,7 @@ impl Peer {
                 let sent = set.desk.ledger().await?;
                 let v = ledger::compare(&sent, &shown);
                 Ok(json!({
-                    "sent": sent.len(), "missing": v.missing, "doubled": v.doubled, "out_of_order": v.out_of_order,
+                    "sent": sent.len(), "missing": v.missing, "gone": v.gone, "doubled": v.doubled, "out_of_order": v.out_of_order,
                     "stale": v.stale, "unknown": v.unknown, "clean": v.clean(),
                 }))
             }

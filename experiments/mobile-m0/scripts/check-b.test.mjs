@@ -47,7 +47,7 @@ const caught = {
   withholds: [4, /the server still sees the client connected/],
   late: [5, /missing \d+,/],
   'ignores-edits': [5, /missing 0,.*stale 2,/],
-  'ignores-deletes': [5, /missing 0,.*stale 2,/],
+  'ignores-deletes': [5, /missing 0,.*stale 1,/],
   refetches: [6, /the store holds another ledger/],
   survives: [6, /the server still sees the client connected/],
   'survives-holding': [6, /the server still sees the client connected/],

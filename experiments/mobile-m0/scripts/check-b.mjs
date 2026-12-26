@@ -75,11 +75,12 @@ const FAILED_LOOKS = 1 / 50;
 const GAP_MS = 10_000;
 // The peer's work while the client is offline, in this order, spread over the time. An edited or deleted message keeps its
 // place in a ledger, so the 40 sends are 40 entries. "newest" is a message sent while the client is offline: it meets the
-// message and its change in one catch-up. "oldest" is one it has shown before. A moderator removes one of the client's own, which it
-// has shown too: only the group's feed of removals tells it.
+// message and its change in one catch-up. The one deleted then may be left out: from server 0.6.0 on its author has the server's
+// copy thrown away at once, so the client cannot know more than its place. "oldest" is one it has shown before. A moderator
+// removes one of the client's own, which it has shown too: only the group's feed of removals tells it.
 const send = { op: 'send', n: 1 };
-// It comes first: once every device has acknowledged a message, the server's next sweep (one a minute) deletes it, and then
-// it refuses the removal. A sweep in the second before it ends the run with E_REMOVAL_REJECTED and no number.
+// It comes first: once every device has acknowledged a message, the server's next sweep (one a minute) deletes it, and a server
+// before 0.6.0 then refuses the removal. A sweep in the second before it ended such a run with E_REMOVAL_REJECTED and no number.
 const WORK = [
   { op: 'remove', which: 'oldest' },
   ...Array(15).fill(send), { op: 'edit', which: 'oldest' }, { op: 'add_member' },
@@ -421,7 +422,7 @@ async function peerDoes(peer, request, { ms, clients = {} } = {}) {
   }
 }
 
-const count = v => `sent ${v.sent}, missing ${v.missing}, doubled ${v.doubled}, out of order ${v.out_of_order}, stale ${v.stale}, unknown ${v.unknown}`;
+const count = v => `sent ${v.sent}, missing ${v.missing - v.gone}, doubled ${v.doubled}, out of order ${v.out_of_order}, stale ${v.stale}, unknown ${v.unknown}`;
 
 // When the watch first saw the phone, or null. A fast app hands its ledger over before the next look, so this waits for one: the
 // ledger's own time is written by then.
