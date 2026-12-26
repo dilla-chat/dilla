@@ -88,6 +88,43 @@ the first draft of a page for whoever writes the next client.
 19. **A notice that comes before its message.** The core does not remember a deletion of a message it lacks (`message_deleted`), so a client
     keeps the notice and catches up first. On no page. Found in `client/sync.rs`.
 
+## What the real client must do otherwise
+
+What the two small clients leave out or do too simply, found by building them and by two reviews. The names are the Kotlin client's. Each item needs
+a place in the plan of the first native client. How the two clients do it today is under "Left to the real client's plan".
+
+**Privacy: a text that somebody took back must not come back.**
+
+1. **Never lose a deletion.** The server tells it once. Today it is in memory until the store took it. If the app is killed before that, the text its
+   author deleted is readable again after the next start, and stays so for good. Give it to the store as it arrives, without waiting for the
+   group's turn: for a message the store has, that needs nothing new from the core. For the rest there is item 2.
+2. **Ask the server which messages were deleted** while the phone was away, from a place kept in the store. That needs a new route on the server (planned for
+   0.7.0). Move the stored place on only after the store took the deletions.
+3. **Keep the mark "the removal feed is unread" in the store**, or decide item 4 as the desktop has it. The core has no place for it yet.
+4. **Decide what a start without a network shows.** The desktop shows no channel messages before the first read. This client shows what the store has, and
+   a text a moderator removed meanwhile is among it.
+5. **Tell an open screen when its group closes.** The client refuses the next read until the feed was read again, but nothing tells a screen that is
+   already drawn, and it goes on showing the text.
+6. **Never let one removal close a channel.** The phone cannot check the proof of a moderator who came and went while it was away, since the core has no
+   list of theirs to go on from. The core then hides the message and goes on, and the client must let it. The Kotlin client did not until the test
+   `aModeratorWhoHasLeftIsBelieved` was written: the channel could not be read any more. By its source the Swift client has the same fault
+   (`judgeRemovers`). The test also covers a moderator the phone knows, who signed with a newer device.
+7. **Do not wait forever for the list of a known moderator.** While the server refuses it, the channel stays closed. The desktop waits a while and
+   then has the core hide the message (`ingest_unchecked_removal`), which the binding does not pass on.
+
+**Nothing waits forever, and nothing fails unseen.**
+
+8. **A list of what waits to be sent**, with state and reason, to send again or to discard. Today nobody is told of a message that is refused after
+   a new start. The core has both calls, and the binding does not pass them on.
+9. **Do not refuse a message for a list that could not be read.** When the answer to a device list is 429, 503 or none at all, the second try refuses the
+   message as if the device were bad. Only a verdict of the core on a list it has may do that.
+10. **A lane for each group, and device lists read outside of it.** Today one request that hangs holds up every channel.
+11. **Try again after a `bringUpToDate` that failed or was cancelled**, and after a feed that was refused with a 4xx.
+12. **Do not ask without end about one message the server answers with 500**, and let the next ones past it.
+13. **Allow a second repair of a group** on the same connection after a while.
+14. **A state of the connection that a screen can follow**, also when it ends for good.
+15. **Tell a store key that could not be unsealed from one that is not there.** The first may pass, the second never does.
+
 ## What Foundation on Linux cannot do
 
 Measured in the image (Swift 6.4.4). This is about the bench: a phone has Apple's Foundation, which is another implementation. The tests of
