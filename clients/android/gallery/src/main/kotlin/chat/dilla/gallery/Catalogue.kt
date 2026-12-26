@@ -108,7 +108,7 @@ object Catalogue {
             "Enter your code",
             "Six digits from your authenticator app.",
             "Six-digit code · 0 of 6 digits",
-            "That code did not work. Sign in again with a fresh code.",
+            "That code did not work. Type a fresh one from your authenticator app.",
             "Use a backup code",
             "Verify",
         )),

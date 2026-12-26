@@ -1112,6 +1112,17 @@
         }
       }
     },
+    "a2_backup_code.a_backup_code_has_26": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A backup code has 26 letters and digits. Hyphens and spaces do not matter."
+          }
+        }
+      }
+    },
     "a2_backup_code.backup_code": {
       "extractionState": "manual",
       "localizations": {
@@ -1123,6 +1134,28 @@
         }
       }
     },
+    "a2_backup_code.that_backup_code_did_not": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "That backup code did not work. Try another one."
+          }
+        }
+      }
+    },
+    "a2_backup_code.type_one_of_the_backup": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Type one of the backup codes you saved when you added your second factor. Each code works once."
+          }
+        }
+      }
+    },
     "a2_backup_code.use_your_authenticator_app_instead": {
       "extractionState": "manual",
       "localizations": {
@@ -1130,6 +1163,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Use your authenticator app instead"
+          }
+        }
+      }
+    },
+    "a2_code_step.that_code_did_not_work": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "That code did not work. Type a fresh one from your authenticator app."
           }
         }
       }

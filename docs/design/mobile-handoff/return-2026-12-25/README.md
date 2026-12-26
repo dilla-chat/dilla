@@ -2,15 +2,15 @@
 
 The return for the brief in `docs/design/mobile-handoff/` (on `main` after PR #313): the phone app for iPhone and
 Android, 177 artboards on 10 pages. First read from the Claude Design canvas at version `1798229521-27be` on 2026-12-25,
-and brought up to version `1798247315-f20f` on 2026-12-26 (last section). Nothing here is edited; `SHA256SUMS` lists every
-file as it was read.
+and brought up to version `1798247315-f20f` on 2026-12-26. `States-SI-1` and `dilla-words.json` are from version
+`1798250314-640e` of the same day (last section). Nothing here is edited; `SHA256SUMS` lists every file as it was read.
 
 ## Where the builders read
 
 | What | File |
 |---|---|
 | Values: 43 colors, 17 type styles, 74 sizes, 24 motion values (with reduced-motion versions) | `data/dilla-tokens.json` |
-| Words: 423, each with its key, where it appears, the text and its longest value | `data/dilla-words.json` |
+| Words: 425, each with its key, where it appears, the text and its longest value | `data/dilla-words.json` |
 | Screen index: 172 entries with id, name, page and states | `data/dilla-screens.json` |
 | The artboards themselves, one file each, and the page layout | `canvas/*.dc.html`, `canvas/canvas.json` |
 
@@ -43,10 +43,10 @@ The step-by-step reports and the rulings on them are in the session ledgers, not
 
 ## Where we do not follow it
 
-- **Backup codes.** `Done`, `States-SI-1` and `States-SI-4` draw codes of eight characters, and the step at sign-in says so. A
-  real code has 26 characters of A-Z and 2-7, in groups of five (`internal/auth/recovery.go`). The phones say the desktop's
-  words (`factorSignin.backup.body`, `.format`, and `.failed` for a refused code), and the field takes 26 characters with any
-  dashes and spaces. `clients/phone-core/design/words.json` and `cast.json` mark this as ours.
+- **Backup codes.** `Done` and `States-SI-4` draw codes of eight characters here (the newer version does not). A real
+  code has 26 characters of A-Z and 2-7, in groups of five (`internal/auth/recovery.go`). The phones say the desktop's words
+  (`factorSignin.backup.body`, `.format`, and `.failed` for a refused code), and the field takes 26 characters with any dashes
+  and spaces. `clients/phone-core/design/words.json` and `cast.json` say what is ours.
 
 ## Our answers to `HO-4-builders`
 
@@ -69,3 +69,11 @@ for byte. Nothing that was there before got another value or another text.
   more contrast (`HO-2-type`, `HO-2-sizes`, `V-1-type`, `V-2-space`, `dilla-tokens.json`).
 - Seventeen words (`W-1` to `W-7`, `dilla-words.json`). `HO-4-builders` has three more items.
 - The rest follows from these: `HO-1-screens-1`, `-3` and `-4`, `dilla-screens.json` and `canvas.json`.
+
+## Two files from the version after that
+
+`States-SI-1` and `dilla-words.json` were read again at version `1798250314-640e`: a wrong six-digit code has a text of its own,
+the backup-code step says 26 characters, and a refused backup code is drawn as a fourth state. The other 16 files that differ in
+that version were not taken: `Done`, `HO-1-screens-3`, `HO-4-builders`, `States-SI-2`, `States-SI-4`, `T-A`, `V-1-type`, `W-1` to
+`W-7`, `canvas.json` and `dilla-screens.json`. So the index here still lists three states of `States-SI-1`, and the tables show
+older words.

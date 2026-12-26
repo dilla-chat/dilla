@@ -422,6 +422,8 @@ test('the rows and the code are said as T-413 has them', () => {
   // One stop for the six digits, with how many there are.
   const code = (id) => said(id).filter((stop) => stop.startsWith('Six-digit code'));
   assert.deepEqual(['SignInCode', 'SI-1.1', 'SI-1.2', 'SI-2.1'].map(code), [['Six-digit code · 902715 · 6 of 6 digits'], ['Six-digit code · 0 of 6 digits'], ['Six-digit code · 4812 · 4 of 6 digits'], ['Six-digit code · 902715 · 6 of 6 digits']]);
+  // The person stays on the page after a wrong code, and the text says so.
+  assert.ok(said('SI-1.1').includes('That code did not work. Type a fresh one from your authenticator app.'));
   // Every state of the last steps of sign-in has its reading order.
   assert.deepEqual(list.filter(({ id }) => id.startsWith('SI-')).map(({ id, family, spoken }) => [id, family, spoken?.length > 4]), ['1.1', '1.2', '1.3', '2.1', '2.2', '2.3', '3.1', '3.2', '4.1', '4.2', '4.3', '5.1', '5.2'].map((n) => [`SI-${n}`, 'signin', true]));
 });

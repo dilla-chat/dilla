@@ -308,11 +308,23 @@ public enum Words {
   /// You’re signed in
   public static func a2YoureSignedIn() -> String { Self.text("a2.youre_signed_in") }
 
+  /// A backup code has 26 letters and digits. Hyphens and spaces do not matter.
+  public static func a2BackupCodeABackupCodeHas26() -> String { Self.text("a2_backup_code.a_backup_code_has_26") }
+
   /// Backup code
   public static func a2BackupCodeBackupCode() -> String { Self.text("a2_backup_code.backup_code") }
 
+  /// That backup code did not work. Try another one.
+  public static func a2BackupCodeThatBackupCodeDidNot() -> String { Self.text("a2_backup_code.that_backup_code_did_not") }
+
+  /// Type one of the backup codes you saved when you added your second factor. Each code works once.
+  public static func a2BackupCodeTypeOneOfTheBackup() -> String { Self.text("a2_backup_code.type_one_of_the_backup") }
+
   /// Use your authenticator app instead
   public static func a2BackupCodeUseYourAuthenticatorAppInstead() -> String { Self.text("a2_backup_code.use_your_authenticator_app_instead") }
+
+  /// That code did not work. Type a fresh one from your authenticator app.
+  public static func a2CodeStepThatCodeDidNotWork() -> String { Self.text("a2_code_step.that_code_did_not_work") }
 
   /// Your digits are still here. If your authenticator shows a new code by now, type that one.
   public static func a2CodeStepYourDigitsAreStillHere() -> String { Self.text("a2_code_step.your_digits_are_still_here") }
