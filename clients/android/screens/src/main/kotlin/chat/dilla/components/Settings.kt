@@ -1,7 +1,5 @@
 package chat.dilla.components
 
-import androidx.compose.ui.layout.layout
-import kotlin.math.roundToInt
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
@@ -26,6 +24,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -44,6 +43,7 @@ import chat.dilla.design.Words
 import chat.dilla.design.at
 import chat.dilla.design.style
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /** Over a group of rows. */
 @Composable
@@ -64,12 +64,10 @@ private fun SettingsFrame(title: String, second: String?, modifier: Modifier, co
             if (second != null) DillaText(second, Type.`interface`, color = Dilla.colors.textQuiet)
             if (hint != null && large) DillaText(hint, Type.`interface`, color = Dilla.colors.textQuiet)
         }
-        if (hint != null && !large) DillaText(hint, Type.`interface`, Modifier.atMost(HINT), Dilla.colors.textQuiet, TextAlign.End)
+        if (hint != null && !large) DillaText(hint, Type.`interface`, Modifier.atMost(Sizes.rowValueMax / WHOLE), Dilla.colors.textQuiet, TextAlign.End)
         control?.invoke()
     }
 }
-/** The hint takes 46 of 100 at most, as drawn. */
-private const val HINT = 0.46f
 private fun Modifier.atMost(part: Float) = layout { measurable, room ->
     val inside = measurable.measure(room.copy(minWidth = 0, maxWidth = (room.maxWidth * part).roundToInt()))
     layout(inside.width, inside.height) { inside.place(0, 0) }

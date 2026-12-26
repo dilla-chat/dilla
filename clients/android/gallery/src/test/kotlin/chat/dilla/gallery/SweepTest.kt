@@ -29,6 +29,8 @@ class SweepTest {
 
     @Test fun everyControlHasAName() = none(everyControlIsNamed)
 
+    @Test fun everyStopHasAsManyActionsAsAndroidTakes() = none(noStopHasTooManyActions)
+
     @Test fun nothingLeavesTheSmallPhone() = none(nothingLeavesTheSides, nothingStandsInTheBars)
 
     @Test fun itIsReadInTheOrderOfTheList() = none(order)
@@ -59,7 +61,7 @@ class SweepTest {
         val found: List<Finding> by lazy {
             screenReaderOn(RuntimeEnvironment.getApplication())
             val sweep = Sweep()
-            val checks = listOf(noTextIsCut, everyTextHasAStyle, everyTextIsSeen, everyTargetIsLarge, everyControlIsNamed, nothingLeavesTheSides, nothingStandsInTheBars, order, likeness.look, fixed.look)
+            val checks = listOf(noTextIsCut, everyTextHasAStyle, everyTextIsSeen, everyTargetIsLarge, everyControlIsNamed, noStopHasTooManyActions, nothingLeavesTheSides, nothingStandsInTheBars, order, likeness.look, fixed.look)
             sweep.run(families.flatMap { it.built.fixtures }, checks).also {
                 val times = sweep.times.map { (kind, times) -> "$kind: ${times.size} pages, ${times.sum()} ms, the slowest ${times.max()} ms\n" }
                 File("build/reports").apply { mkdirs() }.resolve("sweep-times.txt").writeText(times.joinToString(""))

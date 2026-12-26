@@ -142,7 +142,7 @@ object Colors {
     val avatarGrounds: List<Color> = listOf(avatarGround0, avatarGround1, avatarGround2, avatarGround3, avatarGround4, avatarGround5, avatarGround6)
 }
 
-/** Lengths, and plain numbers where the design counts lines, rows, characters or per cent. The names that start with `ic` are for more contrast. */
+/** Lengths, and plain numbers where the design counts, as lines or rows, or gives per cent. The names that start with `ic` are for more contrast. */
 object Sizes {
     val touchTarget: Dp = 48.dp
     val screenWidth: Dp = 412.dp
@@ -725,6 +725,34 @@ object Sizes {
     val icMentionUnderline: Dp = 2.dp
     /** Read from T-414. At the left of a selected row or message, with an outline of 1. */
     val icSelectedEdge: Dp = 3.dp
+    /** Read from K-3-messages. */
+    val trayTileWidth: Dp = 104.dp
+    /** Read from K-3-messages. */
+    val trayTileHeight: Dp = 78.dp
+    /** In parts. Read from K-3-messages. What can be pressed in a message is an action of its one stop up to so many; with more of them each is a stop of its own after it. Android takes 32 actions at most, and a list that long is no help. */
+    val messagePartsAsActions: Int = 12
+    /** In chips. Read from K-3-messages. What fits two lines. */
+    val reactionsShown: Int = 8
+    /** In tiles. Read from K-3-messages. */
+    val picturesShown: Int = 4
+    /** In signs. Read from K-3-messages. */
+    val recentEmoji: Int = 5
+    /** In lines. Read from K-3-messages. */
+    val largestMessageFieldMaxLines: Int = 3
+    /** In %. Read from K-3-messages. Of the letters around it. */
+    val emojiInText: Int = 140
+    /** In %. Read from K-3-messages. 84 of 390, of the width. */
+    val swipeToReply: Int = 22
+    /** In %. Read from K-2-rows. 120 of 390, of the width. */
+    val swipeToRead: Int = 31
+    /** In %. Read from K-4-sheets. Of the width. The board has no number. */
+    val toastSwipeAway: Int = 30
+    /** In %. Read from K-2-rows. Of the width of a row with a value at its right. */
+    val rowValueMax: Int = 46
+    /** In %. Read from K-2-rows. 30 of 44, of a group’s two pictures. */
+    val groupFirstAvatar: Int = 68
+    /** In %. Read from K-5-calls. */
+    val leaveSoftEdgeOpacity: Int = 50
 }
 
 /** The text styles at the normal text size, and the largest each grows to. */

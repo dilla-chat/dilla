@@ -761,6 +761,9 @@ public enum Words {
   /// private
   public static func chpermPrivateTag() -> String { Self.text("chperm.privateTag") }
 
+  /// Retry
+  public static func commandsRetry() -> String { Self.text("commands.retry") }
+
   /// Discard
   public static func dDiscard() -> String { Self.text("d.discard") }
 
@@ -779,8 +782,14 @@ public enum Words {
   /// Blocked message
   public static func d2BlockedMessage() -> String { Self.text("d2.blocked_message") }
 
+  /// Hidden text
+  public static func d2HiddenText() -> String { Self.text("d2.hidden_text") }
+
   /// Hidden text. Tap to show
   public static func d2HiddenTextTapToShow() -> String { Self.text("d2.hidden_text_tap_to_show") }
+
+  /// the original message is from someone you blocked
+  public static func d2OriginalFromBlocked() -> String { Self.text("d2.original_from_blocked") }
 
   /// Waiting to send · no connection
   public static func d2WaitingToSendNoConnection() -> String { Self.text("d2.waiting_to_send_no_connection") }
@@ -967,6 +976,12 @@ public enum Words {
 
   /// Send a smaller version · about {size}
   public static func e3SendASmallerVersionAbout(size: String) -> String { Self.text("e3.send_a_smaller_version_about", size) }
+
+  /// No emoji found
+  public static func emojiPickerEmpty() -> String { Self.text("emoji.picker.empty") }
+
+  /// Skin tone
+  public static func emojiPickerTone() -> String { Self.text("emoji.picker.tone") }
 
   /// Adding this device took longer than 5 minutes, so the sign-in ran out. Sign in again.
   public static func enrolExpired() -> String { Self.text("enrol.expired") }
@@ -1309,6 +1324,9 @@ public enum Words {
 
   /// Join voice · leaves {where}
   public static func jJoinVoiceLeavesWhere(where: String) -> String { Self.text("j.join_voice_leaves_where", `where`) }
+
+  /// Later
+  public static func jLater() -> String { Self.text("j.later") }
 
   /// The connection was lost
   public static func jTheConnectionWasLost() -> String { Self.text("j.the_connection_was_lost") }
@@ -1690,6 +1708,9 @@ public enum Words {
 
   /// Dilla cannot play this file.
   public static func mediaError() -> String { Self.text("media.error") }
+
+  /// loading
+  public static func mediaLoading() -> String { Self.text("media.loading") }
 
   /// Copy link
   public static func messagesLinkCopy() -> String { Self.text("messages.link.copy") }
@@ -2195,6 +2216,12 @@ public enum Words {
   /// Files over 25 MB can’t be sent
   public static func shellTrayOverLimitToast() -> String { Self.text("shell.tray.overLimitToast") }
 
+  /// preparing
+  public static func shellTrayPreparing() -> String { Self.text("shell.tray.preparing") }
+
+  /// reading
+  public static func shellTrayReading() -> String { Self.text("shell.tray.reading") }
+
   /// ready
   public static func shellTrayReady() -> String { Self.text("shell.tray.ready") }
 
@@ -2374,6 +2401,9 @@ public enum Words {
 
   /// camera on
   public static func voiceStateVideo() -> String { Self.text("voice.state.video") }
+
+  /// {n} %
+  public static func voiceVolumeValue(n: Int) -> String { Self.text("voice.volumeValue", n) }
 
   /// A moderator disconnected you.
   public static func voiceModDisconnected() -> String { Self.text("voiceMod.disconnected") }

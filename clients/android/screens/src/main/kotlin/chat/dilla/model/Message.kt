@@ -1,11 +1,13 @@
 package chat.dilla.model
 
 
-// A message as a conversation, a thread and a report show it, and the field that it is written in.
+// A message as a conversation, a thread and a report show it, and the field that it is written in. What prints one of these, such as a
+// log line or the report of a crash, prints no text of a person, no draft and no name of a file: only what kind it is and how long.
 
 /**
  * A message. [startsGroup]: its author and [time] are drawn; the ones that follow within a few minutes share them, and a screen reader
- * hears them with each. [actions]: what this person may do with it, in the order in which the sheet lists it.
+ * hears them with each. [actions]: what this person may do with it, in the order in which the sheet lists it. [opened]: what they have
+ * opened in it, which the conversation holds ([OpenedParts]).
  */
 data class MessageRow(
     val id: String,
@@ -21,7 +23,31 @@ data class MessageRow(
     val thread: ThreadChip? = null,
     val marks: Set<MessageMark> = emptySet(),
     val actions: List<MessageActionKind> = emptyList(),
+    val opened: Opened = Opened(),
 )
+
+/** [hidden]: the hidden texts, by their place among the spans. [reactions]: all of them, where not all have room. */
+data class Opened(val hidden: Set<Int> = emptySet(), val blocked: Boolean = false, val reactions: Boolean = false)
+
+/**
+ * What a person has opened in the messages of a conversation, by the id of the message. The conversation holds it and not the row, which goes when it
+ * scrolls away: what was opened stays open under a thread or a sheet and further up, and is hidden again once they have left.
+ */
+data class OpenedParts(private val of: Map<String, Opened> = emptyMap()) {
+    operator fun get(message: String): Opened = of[message] ?: Opened()
+    fun after(message: String, action: MessageAction): OpenedParts {
+        val before = this[message]
+        val now = when (action) {
+            is MessageAction.ShowHidden -> before.copy(hidden = before.hidden + action.at)
+            MessageAction.ShowBlocked -> before.copy(blocked = true)
+            MessageAction.ShowReactions -> before.copy(reactions = true)
+            else -> return this
+        }
+        return OpenedParts(of + (message to now))
+    }
+    /** Another text has other places in it, so what was hidden there is hidden again. */
+    fun edited(message: String): OpenedParts = OpenedParts(of + (message to this[message].copy(hidden = emptySet())))
+}
 
 sealed interface MessageBody {
     data class Text(val spans: List<Span>) : MessageBody
@@ -32,21 +58,48 @@ sealed interface MessageBody {
     data class Blocked(val shown: Text?) : MessageBody
 }
 
-/** A piece of a message's text. */
+/** A piece of a message's text. People and channels lead by their [Mention.id], never by the name: two can be called the same. */
 sealed interface Span {
-    data class Plain(val text: String) : Span
-    data class Mention(val name: String, val you: Boolean) : Span
-    data class ChannelLink(val name: String) : Span
+    data class Plain(val text: String) : Span { override fun toString() = printed(text) }
+    data class Mention(val id: String, val name: String, val you: Boolean) : Span { override fun toString() = printed(name) }
+    data class ChannelLink(val id: String, val name: String) : Span { override fun toString() = printed(name) }
     data class Link(val to: chat.dilla.model.Link) : Span
-    data class Spoiler(val text: String) : Span
-    data class Code(val text: String) : Span
+    data class Spoiler(val text: String) : Span { override fun toString() = printed(text) }
+    data class Code(val text: String) : Span { override fun toString() = printed(text) }
     /** One of the server's own. */
-    data class Emoji(val picture: PictureRef, val name: String) : Span
+    data class Emoji(val picture: PictureRef, val name: String) : Span { override fun toString() = printed(name) }
 }
+
+/**
+ * A line of a message for another place, such as a quote or a row of a list. What is hidden there, or was written by a blocked person, is
+ * not in it: so it can be neither drawn nor said there. It is made with [excerpt] and nothing else.
+ */
+sealed interface Excerpt {
+    data class Text(val text: String) : Excerpt { override fun toString() = printed(text) }
+    /** Something in it is hidden, so nothing of it stands here. */
+    data object Hidden : Excerpt
+    data object Blocked : Excerpt
+}
+/** [opened]: once a person has opened all that is hidden in it, it stands here as well. Null for what has no text. */
+fun MessageBody.excerpt(opened: Opened = Opened()): Excerpt? = when (this) {
+    is MessageBody.Text -> if (spans.withIndex().any { (at, span) -> span is Span.Spoiler && at !in opened.hidden }) Excerpt.Hidden else Excerpt.Text(spans.joinToString("") { it.words })
+    is MessageBody.Blocked -> shown?.excerpt(opened) ?: Excerpt.Blocked
+    MessageBody.Deleted, MessageBody.Unreadable -> null
+}
+private val Span.words: String
+    get() = when (this) {
+        is Span.Plain -> text
+        is Span.Mention -> "@$name"
+        is Span.ChannelLink -> "#$name"
+        is Span.Link -> to.shown
+        is Span.Spoiler -> text
+        is Span.Code -> text
+        is Span.Emoji -> ":$name:"
+    }
 
 /** What a message answers, or what is about to be answered. */
 sealed interface ReplyLine {
-    data class To(val author: String, val text: String) : ReplyLine
+    data class To(val author: String, val excerpt: Excerpt) : ReplyLine { override fun toString() = printed(author, excerpt) }
     data object Deleted : ReplyLine
 }
 
@@ -79,9 +132,9 @@ sealed interface FileCard {
     val id: String
     data class Picture(override val id: String, val picture: PictureRef, val state: PictureState) : FileCard
     /** [about]: its size, or how long it plays and its size. */
-    data class File(override val id: String, val name: String, val about: String, val state: FileState) : FileCard
+    data class File(override val id: String, val name: String, val about: String, val state: FileState) : FileCard { override fun toString() = printed(name) }
     /** On its way out. [picture] is null for what is no picture. */
-    data class Upload(override val id: String, val name: String, val picture: PictureRef?, val step: UploadStep) : FileCard
+    data class Upload(override val id: String, val name: String, val picture: PictureRef?, val step: UploadStep) : FileCard { override fun toString() = printed(name) }
 }
 sealed interface PictureState {
     data object Ready : PictureState
@@ -93,6 +146,9 @@ sealed interface PictureState {
 }
 enum class FileState { Ready, CannotPlay, TooLarge, Gone }
 sealed interface UploadStep {
+    /** From the phone, and then what must not go with it is taken out. */
+    data object Reading : UploadStep
+    data object Preparing : UploadStep
     /** [part] from 0 to 1. */
     data class Uploading(val part: Float) : UploadStep
     data object Paused : UploadStep
@@ -103,7 +159,7 @@ sealed interface UploadStep {
 }
 
 /** What a page tells about itself. Where it is comes from the [link], not from the page. */
-data class LinkPreview(val link: Link, val title: String, val text: String?, val picture: PictureRef?)
+data class LinkPreview(val link: Link, val title: String, val text: String?, val picture: PictureRef?) { override fun toString() = printed(title, text) }
 
 sealed interface MessageAction {
     /** The sheet with everything that can be done with it. */
@@ -112,7 +168,8 @@ sealed interface MessageAction {
     /** Adds this person's reaction or takes it away. */
     data class React(val emoji: Emoji) : MessageAction
     data object MoreEmoji : MessageAction
-    data class WhoReacted(val emoji: Emoji) : MessageAction
+    /** The sheet with everybody, at one [emoji] or at the first. */
+    data class WhoReacted(val emoji: Emoji?) : MessageAction
     data object OpenThread : MessageAction
     /** To the message that this one answers. */
     data object OpenOriginal : MessageAction
@@ -124,9 +181,13 @@ sealed interface MessageAction {
     /** The page that the preview is of. */
     data object OpenPreview : MessageAction
     data class OpenLink(val to: Link) : MessageAction
-    data class OpenChannel(val name: String) : MessageAction
-    data class OpenPerson(val name: String) : MessageAction
+    data class OpenChannel(val id: String) : MessageAction
+    data class OpenPerson(val id: String) : MessageAction
+    /** The hidden text at this place among the spans. */
+    data class ShowHidden(val at: Int) : MessageAction
     data object ShowBlocked : MessageAction
+    /** All of the reactions. */
+    data object ShowReactions : MessageAction
 }
 
 /** Where the field writes to. */
@@ -152,7 +213,11 @@ sealed interface FieldState {
         val left: Int? = null,
         val slowFor: String? = null,
         val fetchesPreview: Boolean = false,
-    ) : FieldState
+    ) : FieldState {
+        /** Whether there is something to send, and nothing in its way. */
+        val canSend: Boolean get() = (text.isNotBlank() || files.isNotEmpty()) && (left ?: 0) >= 0 && files.all { it !is FileCard.Upload || it.step is UploadStep.Ready }
+        override fun toString() = printed(text)
+    }
     data class Closed(val reason: FieldClosed) : FieldState
 }
 sealed interface FieldClosed {
@@ -173,7 +238,8 @@ sealed interface Suggestion {
 }
 
 sealed interface FieldAction {
-    data class Edit(val text: String) : FieldAction
+    data class Edit(val text: String) : FieldAction { override fun toString() = printed(text) }
+    /** Two quick taps give two of them, the second before the field could show that the first was taken: without [FieldState.Open.canSend] nothing is sent. */
     data object Send : FieldAction
     data object Attach : FieldAction
     /** Of the reply or of the edit. */
@@ -194,3 +260,6 @@ sealed interface EmojiPickerAction {
     data class ShowTab(val tab: EmojiTab) : EmojiPickerAction
     data class Pick(val emoji: Emoji) : EmojiPickerAction
 }
+
+/** What is printed of something that holds a text of a person: its kind, and how long each [part] is. */
+internal fun Any.printed(vararg part: Any?): String = part.joinToString(prefix = "${javaClass.simpleName}(", postfix = ")") { if (it is String) "${it.length}" else "$it" }

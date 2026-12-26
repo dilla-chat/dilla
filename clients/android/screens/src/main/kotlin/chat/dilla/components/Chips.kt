@@ -4,6 +4,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.FlowRow
@@ -16,12 +18,12 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
@@ -51,36 +53,46 @@ internal fun EmojiView(emoji: Emoji, type: TypeToken, modifier: Modifier = Modif
 
 /**
  * Under a message: who thinks what of it. A tap adds this person or takes them out, a long press tells who it was. [canReact]: with a "+" at the end.
- * [silent]: under a message, whose one stop says them and has their taps among its actions.
+ * [silent]: under a message, whose one stop says them and has their taps among its actions. [all]: also those that have no room at first.
+ * [onDown]: a finger is on one of them, whose long press is not the message's.
  */
 @Composable
-fun Reactions(reactions: List<Reaction>, canReact: Boolean, onAction: (MessageAction) -> Unit, modifier: Modifier = Modifier, silent: Boolean = false) {
-    var all by remember { mutableStateOf(false) }
-    val shown = if (all) reactions else reactions.take(MOST_CHIPS)
+fun Reactions(reactions: List<Reaction>, canReact: Boolean, onAction: (MessageAction) -> Unit, modifier: Modifier = Modifier, silent: Boolean = false, all: Boolean = false, onDown: () -> Unit = {}) {
+    val shown = reactions.shown(all)
     FlowRow(modifier, Arrangement.spacedBy(Sizes.chipRowGap)) {
-        for (reaction in shown) ReactionChip(reaction, silent, { onAction(reaction.tapped(canReact)) }, { onAction(MessageAction.WhoReacted(reaction.emoji)) })
+        for (reaction in shown) ReactionChip(reaction, silent, { onAction(reaction.tapped(canReact)) }, onDown) { onAction(MessageAction.WhoReacted(reaction.emoji)) }
         val more = reactions.size - shown.size
-        if (more > 0) DashedChip(Words.d4NMore(more), Words.d4N(more), silent) { all = true }
-        if (canReact) DashedChip(if (silent) Words.dEAMoreEmoji() else Words.shellMessageReact(), "+", silent) { onAction(MessageAction.MoreEmoji) }
+        if (more > 0) DashedChip(Words.d4NMore(more), Words.d4N(more), silent) { onAction(MessageAction.ShowReactions) }
+        if (canReact) DashedChip(Words.dEAMoreEmoji(), "+", silent) { onAction(MessageAction.MoreEmoji) }
     }
 }
-/** What fits two lines, as drawn. */
-private const val MOST_CHIPS = 8
-internal fun Reaction.tapped(canReact: Boolean): MessageAction = if (canReact) MessageAction.React(emoji) else MessageAction.WhoReacted(emoji)
+private fun List<Reaction>.shown(all: Boolean) = if (all) this else take(Sizes.reactionsShown)
+/** What a reader hears of them, and what can be pressed there: as many as are drawn. */
 @Composable
-internal fun Reaction.spoken(): String {
+internal fun List<Reaction>.spoken(all: Boolean): List<String> = shown(all).map { it.spoken() } + listOfNotNull((size - shown(all).size).takeIf { it > 0 }?.let { Words.d4NMore(it) })
+@Composable
+internal fun List<Reaction>.parts(canReact: Boolean, all: Boolean): List<Part> = shown(all).map { Part(it.spoken(), it.tapped(canReact)) } +
+    listOfNotNull((size - shown(all).size).takeIf { it > 0 }?.let { Part(Words.d4NMore(it), MessageAction.ShowReactions) }, if (canReact && isNotEmpty()) Part(Words.dEAMoreEmoji(), MessageAction.MoreEmoji) else null)
+private fun Reaction.tapped(canReact: Boolean): MessageAction = if (canReact) MessageAction.React(emoji) else MessageAction.WhoReacted(emoji)
+@Composable
+private fun Reaction.spoken(): String {
     val called = emoji.name.replaceFirstChar { it.uppercase(Locale.ROOT) }
     return if (yours) Words.dAChannelEmojiNReactionsIncludingYours(called, count) else Words.dAChannelEmojiNReactions(called, count)
 }
 @Composable
 internal fun ThreadChip.spoken(): String = "${Words.threadSummaryOther(replies)} · ${Words.threadSummaryLast(last)}"
-private fun Modifier.silentIf(silent: Boolean) = if (silent) unspoken() else this
+/** For a part that is said and done by the one stop of what is around it. */
+internal fun Modifier.silentIf(silent: Boolean) = if (silent) unspoken() else this
 
 @Composable
-private fun ReactionChip(reaction: Reaction, silent: Boolean, onTap: () -> Unit, onHold: () -> Unit) {
+private fun ReactionChip(reaction: Reaction, silent: Boolean, onTap: () -> Unit, onDown: () -> Unit, onHold: () -> Unit) {
+    val down by rememberUpdatedState(onDown)
+    val whoReacted = Words.d4WhoReacted()
     val name = reaction.spoken()
     val shape = RoundedCornerShape(Sizes.chip)
-    Box(Modifier.sizeIn(minWidth = Sizes.touchTarget, minHeight = Sizes.touchTarget).combinedClickable(null, Touch.raised(Sizes.chip / 2), role = Role.Button, onLongClick = onHold, onClick = onTap).semantics { spokenName = name }.silentIf(silent), Alignment.Center) {
+    // no role: it only tells the message whose finger it is.
+    val tells = Modifier.pointerInput(Unit) { awaitEachGesture { awaitFirstDown(requireUnconsumed = false); down() } }
+    Box(Modifier.sizeIn(minWidth = Sizes.touchTarget, minHeight = Sizes.touchTarget).then(tells).combinedClickable(null, Touch.raised(Sizes.chip / 2), role = Role.Button, onLongClickLabel = whoReacted, onLongClick = onHold, onClick = onTap).semantics { spokenName = name }.silentIf(silent), Alignment.Center) {
         Row(
             Modifier.heightIn(min = Sizes.chip).background(if (reaction.yours) Colors.tintAccent else Colors.surface, shape).border(1.dp, if (reaction.yours) Colors.accent else Dilla.colors.cardEdge, shape).padding(horizontal = Sizes.chipPadding),
             Arrangement.spacedBy(Sizes.chipGap), Alignment.CenterVertically,

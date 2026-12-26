@@ -29,8 +29,8 @@ import chat.dilla.design.Sizes
 import chat.dilla.design.Type
 import chat.dilla.design.Words
 import chat.dilla.design.isolated
-import chat.dilla.design.time
 import chat.dilla.design.spokenName
+import chat.dilla.design.time
 import chat.dilla.model.CallBar
 import chat.dilla.model.CallBarAction
 import chat.dilla.model.CallBarState

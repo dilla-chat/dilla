@@ -8,8 +8,10 @@ import chat.dilla.model.BannerKind
 import chat.dilla.model.CallBar
 import chat.dilla.model.CallBarAction
 import chat.dilla.model.ConnectionLine
+import chat.dilla.model.Excerpt
 import chat.dilla.model.Mark
 import chat.dilla.model.Person
+import chat.dilla.model.printed
 
 /** Without a [server] this phone is in none yet, and there are no [rows] to be ready. */
 data class HomeState(
@@ -41,10 +43,10 @@ data class DmRow(
 )
 /** The last message, by who wrote it. */
 sealed interface DmPreview {
-    data class FromThem(val text: String) : DmPreview
-    data class FromYou(val text: String) : DmPreview
+    data class FromThem(val excerpt: Excerpt) : DmPreview
+    data class FromYou(val excerpt: Excerpt) : DmPreview
     /** In a group. */
-    data class FromMember(val name: String, val text: String) : DmPreview
+    data class FromMember(val name: String, val excerpt: Excerpt) : DmPreview { override fun toString() = printed(name, excerpt) }
     data object NoMessages : DmPreview
 }
 
@@ -76,8 +78,8 @@ sealed interface HomeRow {
     data class Category(override val id: String, val name: String, val folded: Boolean, val shown: Int, val total: Int) : HomeRow
 }
 
-/** [author] is null where the text says itself who did what. The screen puts the two together, so that neither turns the other's letters round. */
-data class LastMessage(val author: String?, val text: String)
+/** [author] is null where the text says itself who did what. Of a blocked person the row draws no name either. The screen puts the two together, so that neither turns the other's letters round. */
+data class LastMessage(val author: String?, val excerpt: Excerpt) { override fun toString() = printed(author, excerpt) }
 
 /** Someone in a voice channel. The row has room for one sign; which of them comes first is the view's to know. */
 data class VoicePerson(

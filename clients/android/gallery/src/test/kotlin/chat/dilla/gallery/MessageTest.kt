@@ -1,0 +1,250 @@
+package chat.dilla.gallery
+
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.dp
+import chat.dilla.components.ChannelRow
+import chat.dilla.components.DmRowView
+import chat.dilla.components.MessageField
+import chat.dilla.components.MessageView
+import chat.dilla.design.Sizes
+import chat.dilla.home.DmPreview
+import chat.dilla.home.DmRow
+import chat.dilla.home.HomeRow
+import chat.dilla.home.LastMessage
+import chat.dilla.model.Emoji
+import chat.dilla.model.Excerpt
+import chat.dilla.model.FieldAction
+import chat.dilla.model.FieldPlace
+import chat.dilla.model.FieldState
+import chat.dilla.model.FileCard
+import chat.dilla.model.FileState
+import chat.dilla.model.Link
+import chat.dilla.model.LinkPreview
+import chat.dilla.model.Mark
+import chat.dilla.model.MessageAction
+import chat.dilla.model.MessageActionKind
+import chat.dilla.model.MessageBody
+import chat.dilla.model.Opened
+import chat.dilla.model.OpenedParts
+import chat.dilla.model.PictureRef
+import chat.dilla.model.PictureState
+import chat.dilla.model.Reaction
+import chat.dilla.model.ReplyLine
+import chat.dilla.model.Span
+import chat.dilla.model.ThreadChip
+import chat.dilla.model.UploadStep
+import chat.dilla.model.excerpt
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+/** What a message does with what is in it, whatever somebody has sent. */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(qualifiers = "w412dp-h915dp-xhdpi")
+class MessageTest : OnStage() {
+    @Before fun aReaderRuns() = screenReaderOn(RuntimeEnvironment.getApplication())
+
+    private fun link(at: Int) = checkNotNull(Link.of("good.example/$at"))
+    private fun links(count: Int) = MessageBody.Text((1..count).flatMap { listOf(Span.Link(link(it)), Span.Plain(" ")) })
+    private val everything = packing.copy(actions = MessageActionKind.entries)
+    /** The stops in the order in which a reader comes to them. */
+    private fun read(): List<String> = checkNotNull(Shown(Page("message", 1f, "message"), nodes(), stops(), opening = false, atStart = true).readAloud()).map { it.second }
+
+    @Test fun aMessageWithTwoHundredLinksIsReadLinkByLink() {
+        val sent = mutableListOf<MessageAction>()
+        val reactions = (1..40).map { Reaction(Emoji.Sign("$it", "sign $it"), 1, yours = false) }
+        show { LazyColumn { item { MessageView(everything.copy(body = links(200), reactions = reactions, opened = Opened(reactions = true), thread = ThreadChip(2, "20:14")), { sent += it }) } } }
+        // What is out of sight Android does not ask for.
+        for (stop in stops().filterNot { it.boundsInRoot.isEmpty }) assertNotNull("${stop.speech()}", stop.asAndroidAsks())
+        val message = stops().first()
+        assertEquals("the message keeps what the sheet has", listOf("Message actions") + actionsOf(message).drop(1).take(MessageActionKind.entries.size) + "Who reacted", actionsOf(message))
+        val parts = (1..200).map { "good.example/$it" } + (1..40).map { "Sign $it, 1 reaction" } + "More emoji" + "2 replies · last 20:14"
+        assertEquals("and the rest are stops after it, from the top down", parts, said().drop(1))
+        val on = read()
+        assertEquals("a reader comes to them in this order", listOf(said().first()) + parts.take(on.size - 1), on)
+        stops().first { it.speech() == listOf("good.example/7") }.config[SemanticsActions.OnClick].action?.let { compose.runOnUiThread { it() } }
+        assertEquals(listOf<MessageAction>(MessageAction.OpenLink(link(7))), sent)
+    }
+
+    @Test fun upToTwelvePartsAreActionsOfTheMessage() {
+        assertEquals(12, Sizes.messagePartsAsActions)
+        for (count in listOf(12, 13)) {
+            show { MessageView(everything.copy(body = links(count)), {}, Modifier.testTag("$count")) }
+            val stop = stops().last { "Mira, 20:11" in it.speech() }
+            assertNotNull(stop.asAndroidAsks())
+            assertEquals("$count links", if (count == 12) (1..12).map { "good.example/$it" } else emptyList<String>(), actionsOf(stop).drop(1 + MessageActionKind.entries.size))
+        }
+        assertEquals("the same address twice is one", listOf("good.example/1"), run {
+            show { MessageView(packing.copy(actions = emptyList(), body = MessageBody.Text(List(20) { Span.Link(link(1)) })), {}) }
+            actionsOf(stops().last())
+        })
+    }
+
+    @Test fun holdingAReactionOpensOneThing() {
+        val sent = mutableListOf<MessageAction>()
+        val up = Emoji.Sign("👍", "thumbs up")
+        val message = everything.copy(body = MessageBody.Text(listOf(Span.Link(link(1)))), reactions = listOf(Reaction(up, 1, yours = false)))
+        show { MessageView(message, { sent += it }, Modifier.testTag("message")) }
+        val chip = hasContentDescription("Thumbs up, 1 reaction")
+        compose.onNode(chip, useUnmergedTree = true).performTouchInput { longClick() }
+        assertEquals(listOf<MessageAction>(MessageAction.WhoReacted(up)), sent)
+        sent.clear()
+        compose.onNode(chip, useUnmergedTree = true).performTouchInput { click() }
+        compose.onNodeWithTag("message").performTouchInput { longClick(center) }
+        assertEquals("a tap on it, and then a press beside it", listOf(MessageAction.React(up), MessageAction.OpenActions), sent)
+    }
+
+    @Test fun whatWasShownStaysShownWhileTheConversationIsOpen() {
+        val hidden = packing.copy(id = "hidden", body = MessageBody.Text(listOf(Span.Spoiler("a hat"), Span.Plain(" and "), Span.Spoiler("a horn"))), reactions = (1..10).map { Reaction(Emoji.Sign("$it", "sign $it"), 1, yours = false) })
+        val rows = listOf(hidden) + (1..60).map { packing.copy(id = "$it") }
+        // As a conversation holds it: not in the row, which goes when it scrolls away.
+        var opened by mutableStateOf(OpenedParts())
+        show { LazyColumn(Modifier.fillMaxSize().testTag("list")) { items(rows, { it.id }) { row -> MessageView(row.copy(opened = opened[row.id]), { opened = opened.after(row.id, it) }) } } }
+        fun first() = stops().first().speech().joinToString(" · ")
+        assertEquals("Mira, 20:11 · Hidden text. Tap to show and Hidden text. Tap to show · ${(1..8).joinToString(" · ") { "Sign $it, 1 reaction" }} · 2 more", first())
+        stops().first().does().first { it.label == "Hidden text. Tap to show" }.press()
+        assertEquals("one of the two", listOf("Hidden text. Tap to show"), actionsOf(stops().first()).filter { "Hidden" in it })
+        stops().first().does().first { it.label == "2 more" }.press()
+        val shown = first()
+        assertTrue(shown, shown.startsWith("Mira, 20:11 · a hat and Hidden text. Tap to show"))
+        compose.onNodeWithTag("list").performScrollToIndex(60)
+        assertTrue("it is gone", nodes().none { "a hat" in it.speech().joinToString() })
+        compose.onNodeWithTag("list").performScrollToIndex(0)
+        assertEquals("after going away and coming back", shown, first())
+        assertEquals(10, shown.split(" · ").count { it.startsWith("Sign") })
+        assertEquals("another text in it is hidden again", Opened(reactions = true), opened.edited("hidden")["hidden"])
+        opened = OpenedParts()
+        compose.waitForIdle()
+        assertTrue("and so is all of it once the conversation was left", "a hat" !in first())
+    }
+
+    @Test fun twoPeopleOfOneNameAreTwo() {
+        val sent = mutableListOf<MessageAction>()
+        show { MessageView(packing.copy(actions = emptyList(), body = MessageBody.Text(listOf(Span.Mention("one", "Sam", you = false), Span.Mention("other", "Sam", you = false), Span.ChannelLink("a", "loot"), Span.ChannelLink("b", "loot")))), { sent += it }) }
+        for (action in stops().first().does()) action.press()
+        assertEquals(listOf(MessageAction.OpenPerson("one"), MessageAction.OpenPerson("other"), MessageAction.OpenChannel("a"), MessageAction.OpenChannel("b")), sent)
+    }
+
+    @Test fun filesAreActionsOfTheirMessage() {
+        val sent = mutableListOf<MessageAction>()
+        val files = listOf(
+            FileCard.Picture("one", PictureRef("one"), PictureState.Ready), FileCard.Picture("two", PictureRef("two"), PictureState.Loading), FileCard.Picture("three", PictureRef("three"), PictureState.Waits("14 MB")),
+            FileCard.File("plan", "plan.pdf", "1.2 MB", FileState.Ready), FileCard.File("old", "old.png", "2 MB", FileState.Gone), FileCard.Upload("up", "up.mov", null, UploadStep.Failed("E-502")),
+        )
+        val preview = LinkPreview(link(1), "A bridge", "And its troll.", picture = null)
+        show { MessageView(packing.copy(actions = emptyList(), files = files, preview = preview), { sent += it }) }
+        val parts = listOf("picture, 1 of 3", "picture, 2 of 3 · loading", "picture, 3 of 3 · 14 MB · tap to load", "plan.pdf · Save", "up.mov · Retry", "Remove up.mov", "good.example · A bridge · And its troll.")
+        assertEquals("one stop, which says them", listOf(listOf("Mira, 20:11", Cast.Messages.shortList) + parts.take(3) + listOf("plan.pdf · 1.2 MB", "old.png · This file is no longer available.", "up.mov · failed (E-502)") + parts.last()).map { it.joinToString(" · ") }, stops().map { it.speech().joinToString(" · ") })
+        assertEquals(parts, actionsOf(stops().single()))
+        val drawn = listOf(MessageAction.OpenPicture("one"), MessageAction.OpenPicture("two"), MessageAction.LoadPicture("three"), MessageAction.SaveFile("plan"), MessageAction.RetryFile("up"), MessageAction.RemoveFile("up"), MessageAction.OpenPreview)
+        for (action in stops().single().does()) action.press()
+        assertEquals(drawn, sent)
+        sent.clear()
+        for (name in parts) compose.onNode(hasContentDescription(name), useUnmergedTree = true).performTouchInput { click() }
+        assertEquals("and a finger does the same", drawn, sent)
+    }
+
+    @Test fun aQuoteTellsNothingOfWhatIsHidden() {
+        val spoiler = MessageBody.Text(listOf(Span.Plain("it drops "), Span.Spoiler("a hat")))
+        val blocked = MessageBody.Blocked(shown = null)
+        assertEquals(listOf(Excerpt.Hidden, Excerpt.Text("it drops a hat"), Excerpt.Blocked, Excerpt.Text("gold"), null), listOf(spoiler.excerpt(), spoiler.excerpt(Opened(hidden = setOf(1))), blocked.excerpt(), MessageBody.Blocked(MessageBody.Text(listOf(Span.Plain("gold")))).excerpt(), MessageBody.Deleted.excerpt()))
+        show {
+            Column {
+                for (body in listOf(spoiler, blocked)) {
+                    val line = checkNotNull(body.excerpt())
+                    MessageView(packing.copy(replyTo = ReplyLine.To("vex", line)), {})
+                    ChannelRow(HomeRow.Channel("c", "general", LastMessage("vex", line), Mark.None), {}, {}, {})
+                    DmRowView(DmRow("g", listOf(Cast.sam.person(), Cast.lin.person()), "Sam, Lin", DmPreview.FromMember("vex", line), "", Mark.None, muted = false, callTime = null), {}, {}, {})
+                }
+                MessageView(everything.copy(author = Cast.vex.person(), body = blocked), {}, Modifier.height(80.dp))
+            }
+        }
+        val list = Cast.Messages.shortList
+        assertEquals(
+            listOf(
+                "Mira, 20:11 · $list · reply to vex: Hidden text", "general, channel", "vex: Hidden text", "Sam, Lin · vex: Hidden text",
+                "Mira, 20:11 · $list · the original message is from someone you blocked", "general, channel", "Blocked message", "Sam, Lin · Blocked message", "Blocked message — show",
+            ),
+            stops().map { it.speech().joinToString(" · ") },
+        )
+        val drawn = layouts().map { it.layoutInput.text.text }
+        assertTrue("$drawn", drawn.none { "hat" in it } && drawn.count { "vex" in it } == 3 && "the original message is from someone you blocked" in drawn)
+        assertEquals("to a reader it is a button like any other", emptyList<String>(), actionsOf(hasText("Blocked message — show")))
+    }
+
+    @Test fun whatCannotBeSentIsNotSentByAQuickTapEither() {
+        val sent = mutableListOf<FieldState.Open>()
+        val start = FieldState.Open("agreed", FieldPlace.Thread)
+        var state = start
+        // The screen has not yet shown that the first was taken, so the second comes as well.
+        show { MessageField(start, { action -> if (state.canSend) sent += state; state = fieldAfter(state, action) }) }
+        repeat(2) { compose.onNode(hasContentDescription("Send")).performTouchInput { click() } }
+        assertEquals(listOf(start), sent)
+        val tooLong = start.copy(left = -1)
+        assertEquals(tooLong, fieldAfter(tooLong, FieldAction.Send))
+    }
+
+    @Test fun aNameStandsOutWhereItIsAndNowhereElse() {
+        show { MessageField(FieldState.Open("", FieldPlace.Thread).copy(reply = ReplyLine.To("to", Excerpt.Text("agreed"))), {}) }
+        val strip = layouts().map { it.layoutInput.text }.single { it.text.startsWith("Replying") }
+        assertEquals(listOf("to"), strip.spanStyles.filter { it.item.fontWeight != null }.map { strip.text.substring(it.start, it.end) }.map { it.trim('\u2068', '\u2069') })
+        assertTrue("$strip", strip.spanStyles.single().start > "Replying to".length)
+        assertTrue(compose.onAllNodes(hasText("Replying to to")).fetchSemanticsNodes().isNotEmpty())
+    }
+
+    /** Everything that holds a text of a person, filled with one that no log line and no report of a crash may show. */
+    @Test fun whatIsPrintedHoldsNoTextOfAnybody() {
+        val secret = "the troll is in the lunchbox"
+        val roots = listOf(Span::class, Excerpt::class, ReplyLine::class, DmPreview::class, LastMessage::class, FileCard::class, LinkPreview::class, MessageBody::class, FieldState.Open::class, FieldAction.Edit::class, MessageAction.OpenLink::class).map { it.java }
+        val made = roots.flatMap { filled(it, secret) }
+        assertTrue("${made.size} kinds", made.size >= 24)
+        assertEquals(emptyList<String>(), made.map { "$it" }.filter { "troll" in it || "lunchbox" in it })
+        val message = everything.copy(body = MessageBody.Text(filled(Span::class.java, secret).map { it as Span }), replyTo = ReplyLine.To("Sam", Excerpt.Text(secret)), files = filled(FileCard::class.java, secret).map { it as FileCard }, preview = LinkPreview(link(1), secret, secret, null))
+        assertTrue("$message", "troll" !in "$message" && "Spoiler(${secret.length})" in "$message")
+    }
+    /** One of each kind of [type], with [text] wherever a text goes. An interface has its kinds inside it. */
+    private fun filled(type: Class<*>, text: String): List<Any> = when {
+        type == String::class.java -> listOf(text)
+        type == Int::class.javaPrimitiveType || type == Integer::class.java -> listOf(1)
+        type == Float::class.javaPrimitiveType -> listOf(1f)
+        type == Boolean::class.javaPrimitiveType -> listOf(false)
+        type == List::class.java -> listOf(emptyList<Any>())
+        type.isEnum -> listOf(checkNotNull(type.enumConstants).first())
+        // Its name is no text of a message, and says whom a line of a log is about.
+        type == PictureRef::class.java -> listOf(PictureRef("picture"))
+        type.isInterface -> type.declaredClasses.filter { type.isAssignableFrom(it) }.flatMap { filled(it, text) }
+        else -> type.declaredFields.firstOrNull { it.name == "INSTANCE" }?.let { listOf(it.get(null)) } ?: run {
+            // A link is a text to Java: the way to one that takes it is hidden, and has a mark behind the others.
+            val build = type.declaredConstructors.filterNot { it.parameterTypes.any { each -> each == Int::class.javaPrimitiveType && it.isSynthetic } }.maxBy { it.parameterCount }
+            build.isAccessible = true
+            val names = type.declaredFields.filterNot { java.lang.reflect.Modifier.isStatic(it.modifiers) }.map { it.name }
+            val given = build.parameterTypes.mapIndexed { at, each -> if (each.simpleName == "DefaultConstructorMarker") null else if (names.getOrNull(at) in setOf("to", "link")) "good.example/$text".replace(' ', '-') else if (names.getOrNull(at) == "id") "id" else filled(each, text).first() }
+            listOf(build.newInstance(*given.toTypedArray()))
+        }
+    }
+}

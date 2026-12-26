@@ -1,27 +1,27 @@
 package chat.dilla.components
 
-import androidx.compose.ui.Alignment
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.ui.graphics.Color
-import chat.dilla.design.Colors
-import androidx.compose.runtime.Composable
-import chat.dilla.design.Dilla
-import chat.dilla.design.DillaText
-import androidx.compose.ui.unit.Dp
-import chat.dilla.design.Icons
-import androidx.compose.ui.Modifier
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Row
-import androidx.compose.ui.graphics.Shape
-import chat.dilla.design.Sizes
-import chat.dilla.design.Type
-import chat.dilla.design.Words
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.unit.Dp
+import chat.dilla.design.Colors
+import chat.dilla.design.Dilla
+import chat.dilla.design.DillaText
+import chat.dilla.design.Icons
+import chat.dilla.design.Sizes
+import chat.dilla.design.Type
+import chat.dilla.design.Words
 
 /** The app's mark, the D with its caret, on a tile of this [size]. It is a drawing: who draws it says what it stands for. */
 @Composable

@@ -39,9 +39,9 @@ import chat.dilla.design.Sizes
 import chat.dilla.design.Type
 import chat.dilla.design.Words
 import chat.dilla.design.fixedSize
-import chat.dilla.design.style
-import chat.dilla.design.spokenName
 import chat.dilla.design.isolated
+import chat.dilla.design.spokenName
+import chat.dilla.design.style
 import chat.dilla.home.ServerRow
 import chat.dilla.model.Person
 import chat.dilla.model.Presence

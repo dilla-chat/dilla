@@ -30,6 +30,9 @@ internal fun plainButIsolates(text: String): String {
     return text.filterIndexed { at, _ -> kept[at] }
 }
 
+/** Where the names stand that [isolated] put into a text: found by their place, as a word of ours can be written like a name. */
+internal fun String.isolates(): List<IntRange> = indices.filter { this[it] == FIRST_STRONG_ISOLATE }.mapNotNull { from -> indexOf(POP_ISOLATE, from).takeIf { it >= 0 }?.let { from..it } }
+
 /** A name or a text of somebody within a line of ours: it runs in its own direction and does not turn what stands around it. */
 fun isolated(text: String): String = "$FIRST_STRONG_ISOLATE${plain(text)}$POP_ISOLATE"
 

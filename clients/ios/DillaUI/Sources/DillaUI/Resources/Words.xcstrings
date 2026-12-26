@@ -2817,6 +2817,17 @@
         }
       }
     },
+    "commands.retry": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Retry"
+          }
+        }
+      }
+    },
     "d.discard": {
       "extractionState": "manual",
       "localizations": {
@@ -2883,6 +2894,17 @@
         }
       }
     },
+    "d2.hidden_text": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hidden text"
+          }
+        }
+      }
+    },
     "d2.hidden_text_tap_to_show": {
       "extractionState": "manual",
       "localizations": {
@@ -2890,6 +2912,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Hidden text. Tap to show"
+          }
+        }
+      }
+    },
+    "d2.original_from_blocked": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "the original message is from someone you blocked"
           }
         }
       }
@@ -3682,6 +3715,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "Send a smaller version · about %1$@"
+          }
+        }
+      }
+    },
+    "emoji.picker.empty": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No emoji found"
+          }
+        }
+      }
+    },
+    "emoji.picker.tone": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skin tone"
           }
         }
       }
@@ -4980,6 +5035,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Join voice · leaves %1$@"
+          }
+        }
+      }
+    },
+    "j.later": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Later"
           }
         }
       }
@@ -6421,6 +6487,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Dilla cannot play this file."
+          }
+        }
+      }
+    },
+    "media.loading": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "loading"
           }
         }
       }
@@ -8317,6 +8394,28 @@
         }
       }
     },
+    "shell.tray.preparing": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "preparing"
+          }
+        }
+      }
+    },
+    "shell.tray.reading": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "reading"
+          }
+        }
+      }
+    },
     "shell.tray.ready": {
       "extractionState": "manual",
       "localizations": {
@@ -8995,6 +9094,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "camera on"
+          }
+        }
+      }
+    },
+    "voice.volumeValue": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$lld %%"
           }
         }
       }

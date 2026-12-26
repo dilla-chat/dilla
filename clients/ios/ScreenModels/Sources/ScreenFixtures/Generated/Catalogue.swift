@@ -419,7 +419,7 @@ public enum Catalogue {
     CatalogueEntry(id: "K-2-rows:part=chips", title: "Components 2 · Reaction chip, thread chip, mention, link", family: .components, looks: [.normal, .large, .small, .contrast], spoken: [
       "Thumbs up, 3 reactions, including yours",
       "Party, 1 reaction",
-      "React",
+      "More emoji",
       "2 replies · last 20:14",
       "@Ada the map is in #loot, see maps.midgard.example/bridge and ask @Björn",
     ]),

@@ -1318,6 +1318,11 @@ object Words {
     fun chpermPrivateTag(): String =
         stringResource(R.string.chperm_privateTag)
 
+    /** Retry */
+    @Composable
+    fun commandsRetry(): String =
+        stringResource(R.string.commands_retry)
+
     /** Discard */
     @Composable
     fun dDiscard(): String =
@@ -1348,10 +1353,20 @@ object Words {
     fun d2BlockedMessage(): String =
         stringResource(R.string.d2_blocked_message)
 
+    /** Hidden text */
+    @Composable
+    fun d2HiddenText(): String =
+        stringResource(R.string.d2_hidden_text)
+
     /** Hidden text. Tap to show */
     @Composable
     fun d2HiddenTextTapToShow(): String =
         stringResource(R.string.d2_hidden_text_tap_to_show)
+
+    /** the original message is from someone you blocked */
+    @Composable
+    fun d2OriginalFromBlocked(): String =
+        stringResource(R.string.d2_original_from_blocked)
 
     /** Waiting to send · no connection */
     @Composable
@@ -1657,6 +1672,16 @@ object Words {
     @Composable
     fun e3SendASmallerVersionAbout(size: String): String =
         stringResource(R.string.e3_send_a_smaller_version_about, size)
+
+    /** No emoji found */
+    @Composable
+    fun emojiPickerEmpty(): String =
+        stringResource(R.string.emoji_picker_empty)
+
+    /** Skin tone */
+    @Composable
+    fun emojiPickerTone(): String =
+        stringResource(R.string.emoji_picker_tone)
 
     /** Adding this device took longer than 5 minutes, so the sign-in ran out. Sign in again. */
     @Composable
@@ -2217,6 +2242,11 @@ object Words {
     @Composable
     fun jJoinVoiceLeavesWhere(where: String): String =
         stringResource(R.string.j_join_voice_leaves_where, where)
+
+    /** Later */
+    @Composable
+    fun jLater(): String =
+        stringResource(R.string.j_later)
 
     /** The connection was lost */
     @Composable
@@ -2847,6 +2877,11 @@ object Words {
     @Composable
     fun mediaError(): String =
         stringResource(R.string.media_error)
+
+    /** loading */
+    @Composable
+    fun mediaLoading(): String =
+        stringResource(R.string.media_loading)
 
     /** Copy link */
     @Composable
@@ -3688,6 +3723,16 @@ object Words {
     fun shellTrayOverLimitToast(): String =
         stringResource(R.string.shell_tray_overLimitToast)
 
+    /** preparing */
+    @Composable
+    fun shellTrayPreparing(): String =
+        stringResource(R.string.shell_tray_preparing)
+
+    /** reading */
+    @Composable
+    fun shellTrayReading(): String =
+        stringResource(R.string.shell_tray_reading)
+
     /** ready */
     @Composable
     fun shellTrayReady(): String =
@@ -3987,6 +4032,11 @@ object Words {
     @Composable
     fun voiceStateVideo(): String =
         stringResource(R.string.voice_state_video)
+
+    /** {n} % */
+    @Composable
+    fun voiceVolumeValue(n: Int): String =
+        stringResource(R.string.voice_volumeValue, n)
 
     /** A moderator disconnected you. */
     @Composable

@@ -25,6 +25,7 @@ import chat.dilla.home.TabsAction
 import chat.dilla.home.TabsState
 import chat.dilla.home.VoicePerson
 import chat.dilla.model.ConnectionLine
+import chat.dilla.model.Excerpt
 import chat.dilla.model.Mark
 import chat.dilla.model.Secret
 import chat.dilla.signin.AddDeviceAction
@@ -65,9 +66,9 @@ private val added = AddedState(HOST, HANDLE, Cast.Devices.phone, restored = Prog
 private val lounge = HomeRow.Voice("lounge", Cast.Rooms.lounge, listOf(
     VoicePerson(Cast.mira.person(), speaking = true), VoicePerson(Cast.sam.person(), live = true), VoicePerson(Cast.bjorn.person(), microphoneOff = true),
 ))
-private val general = HomeRow.Channel("general", Cast.Channels.general, LastMessage(Cast.mira.name, Cast.Messages.packingList), Mark.New(3))
+private val general = HomeRow.Channel("general", Cast.Channels.general, LastMessage(Cast.mira.name, Excerpt.Text(Cast.Messages.packingList)), Mark.New(3))
 private val raids = HomeRow.Category("raids", Cast.Categories.raids, folded = false, shown = 2, total = 2)
-private val loot = HomeRow.Channel("loot", Cast.Channels.loot, LastMessage(Cast.lin.name, "@${Cast.ada.name} ${Cast.Messages.whichChest}"), Mark.Mention(1))
+private val loot = HomeRow.Channel("loot", Cast.Channels.loot, LastMessage(Cast.lin.name, Excerpt.Text("@${Cast.ada.name} ${Cast.Messages.whichChest}")), Mark.Mention(1))
 private val longName = HomeRow.Channel("long", Cast.Channels.longName, last = null, mark = Mark.None)
 private val officers = HomeRow.Channel("officers", Cast.Channels.officers, last = null, mark = Mark.None, isPrivate = true)
 private val harbour = HomeRow.Voice("harbour", Cast.Rooms.harbour, emptyList())

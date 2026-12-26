@@ -112,7 +112,7 @@ private fun ToastView(toast: Toast, onGone: (() -> Unit)?) {
     val edge = if (toast.isWarning) Colors.warn else Dilla.colors.controlEdge
     Row(
         Modifier.padding(start = Sizes.marginBanner, end = Sizes.marginBanner, bottom = Sizes.marginBanner).fillMaxWidth().onSizeChanged { width = it.width }
-            .draggable(rememberDraggableState { moved += it }, Orientation.Horizontal, onDragStopped = { if (abs(moved) > width * FAR) leave() else animate(moved, 0f, animationSpec = back) { now, _ -> moved = now } })
+            .draggable(rememberDraggableState { moved += it }, Orientation.Horizontal, onDragStopped = { if (abs(moved) > width * Sizes.toastSwipeAway / WHOLE) leave() else animate(moved, 0f, animationSpec = back) { now, _ -> moved = now } })
             .offset { IntOffset(moved.roundToInt(), 0) }
             .shadowed(shape, Sizes.shadowLowY, Sizes.shadowLowBlur, Sizes.shadowLowOpacity).clip(shape).background(Colors.toast).border(1.dp, Dilla.colors.cardEdge, shape)
             .drawWithContent { drawContent(); drawRect(edge, size = Size(Sizes.bannerEdge.toPx(), size.height)) }
@@ -131,5 +131,3 @@ private fun ToastView(toast: Toast, onGone: (() -> Unit)?) {
         if (!large) toast.button?.let { WordButton(it.text, it.onClick) }
     }
 }
-/** So much of the width moves it out rather than back. */
-private const val FAR = 0.3f

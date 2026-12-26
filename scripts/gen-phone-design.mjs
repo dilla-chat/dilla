@@ -144,7 +144,7 @@ function glow(value) {
 }
 
 const FAMILIES = { mono: ['Mono', false], 'mono, capitals': ['Mono', true], 'serif italic': ['SerifItalic', false] };
-const PLAIN_UNITS = ['% of height', '%', 'lines', 'rows', 'characters'];
+const PLAIN_UNITS = ['% of height', '%', 'lines', 'rows', 'characters', 'parts', 'chips', 'tiles', 'signs'];
 
 /** The four groups of tokens as lines of code: { Colors, Sizes, Type, Motion }, each a list of { name, kotlin, swift }. */
 export function buildValues(tokens, own = {}, grounds = []) {
@@ -205,7 +205,7 @@ export function buildValues(tokens, own = {}, grounds = []) {
 
 const KINDS = {
   Colors: "The design's colours. The names that start with `ic` replace others when the system asks for more contrast.",
-  Sizes: 'Lengths, and plain numbers where the design counts lines, rows, characters or per cent. The names that start with `ic` are for more contrast.',
+  Sizes: 'Lengths, and plain numbers where the design counts, as lines or rows, or gives per cent. The names that start with `ic` are for more contrast.',
   Type: 'The text styles at the normal text size, and the largest each grows to.',
   Motion: 'Times in milliseconds, the second with reduced motion, and the one curve.',
 };

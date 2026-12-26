@@ -41,8 +41,8 @@ import chat.dilla.design.LookSettings
 import chat.dilla.design.Sizes
 import chat.dilla.design.Type
 import chat.dilla.design.Words
-import chat.dilla.design.style
 import chat.dilla.design.spokenName
+import chat.dilla.design.style
 import chat.dilla.model.Mark
 import kotlin.math.min
 

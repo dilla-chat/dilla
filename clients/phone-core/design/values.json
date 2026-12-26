@@ -254,6 +254,20 @@
     "ic-speaking-ring": { "ios": 3, "android": 3, "note": "Replaces speaking-ring.", "from": "T-414" },
     "ic-field-border": { "ios": 2, "android": 2, "note": "Of the message field, and of a field with the focus.", "from": "T-414" },
     "ic-mention-underline": { "ios": 2, "android": 2, "note": "In yellow under the tint.", "from": "T-414" },
-    "ic-selected-edge": { "ios": 3, "android": 3, "note": "At the left of a selected row or message, with an outline of 1.", "from": "T-414" }
+    "ic-selected-edge": { "ios": 3, "android": 3, "note": "At the left of a selected row or message, with an outline of 1.", "from": "T-414" },
+    "tray-tile-width": { "ios": 104, "android": 104, "from": "K-3-messages" },
+    "tray-tile-height": { "ios": 78, "android": 78, "from": "K-3-messages" },
+    "message-parts-as-actions": { "ios": 12, "android": 12, "unit": "parts", "note": "What can be pressed in a message is an action of its one stop up to so many; with more of them each is a stop of its own after it. Android takes 32 actions at most, and a list that long is no help.", "from": "K-3-messages" },
+    "reactions-shown": { "ios": 8, "android": 8, "unit": "chips", "note": "What fits two lines.", "from": "K-3-messages" },
+    "pictures-shown": { "ios": 4, "android": 4, "unit": "tiles", "from": "K-3-messages" },
+    "recent-emoji": { "ios": 5, "android": 5, "unit": "signs", "from": "K-3-messages" },
+    "largest-message-field-max-lines": { "ios": 3, "android": 3, "unit": "lines", "from": "K-3-messages" },
+    "emoji-in-text": { "ios": 140, "android": 140, "unit": "%", "note": "Of the letters around it.", "from": "K-3-messages" },
+    "swipe-to-reply": { "ios": 22, "android": 22, "unit": "%", "note": "84 of 390, of the width.", "from": "K-3-messages" },
+    "swipe-to-read": { "ios": 31, "android": 31, "unit": "%", "note": "120 of 390, of the width.", "from": "K-2-rows" },
+    "toast-swipe-away": { "ios": 30, "android": 30, "unit": "%", "note": "Of the width. The board has no number.", "from": "K-4-sheets" },
+    "row-value-max": { "ios": 46, "android": 46, "unit": "%", "note": "Of the width of a row with a value at its right.", "from": "K-2-rows" },
+    "group-first-avatar": { "ios": 68, "android": 68, "unit": "%", "note": "30 of 44, of a group’s two pictures.", "from": "K-2-rows" },
+    "leave-soft-edge-opacity": { "ios": 50, "android": 50, "unit": "%", "from": "K-5-calls" }
   }
 }

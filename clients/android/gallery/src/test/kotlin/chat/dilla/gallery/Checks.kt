@@ -208,6 +208,12 @@ val everyControlIsNamed = Check { shown ->
 }
 private val NAME = Regex("""[\p{L}\p{N}\p{IsExtended_Pictographic}]""")
 
+/** Android takes [MOST_ACTIONS] actions at one stop. With one more, the page goes down as soon as anything that helps to use the phone asks for the stop. */
+val noStopHasTooManyActions = Check { shown ->
+    shown.parts.mapNotNull { node -> node.config.getOrNull(SemanticsActions.CustomActions)?.size?.takeIf { it > MOST_ACTIONS }?.let { "${node.called} has $it actions, and Android takes $MOST_ACTIONS" } }
+}
+private const val MOST_ACTIONS = 32
+
 /** Nothing stands beyond the side edges, except in a row that scrolls sideways and in a field, which does it with a long line. */
 val nothingLeavesTheSides = Check { shown ->
     shown.parts.filterNot { it.size.width == 0 || it.isIn(SemanticsProperties.HorizontalScrollAxisRange) || it.isIn(SemanticsProperties.EditableText) }.mapNotNull { node ->

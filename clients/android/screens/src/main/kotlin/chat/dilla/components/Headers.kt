@@ -41,8 +41,8 @@ import chat.dilla.design.Shortening
 import chat.dilla.design.Sizes
 import chat.dilla.design.Type
 import chat.dilla.design.Words
-import chat.dilla.design.style
 import chat.dilla.design.spokenName
+import chat.dilla.design.style
 import chat.dilla.home.ServerHead
 import chat.dilla.model.Mark
 import chat.dilla.model.Person

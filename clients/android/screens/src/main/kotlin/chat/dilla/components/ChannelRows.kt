@@ -51,7 +51,6 @@ import chat.dilla.design.Sizes
 import chat.dilla.design.Type
 import chat.dilla.design.Words
 import chat.dilla.design.isolated
-import chat.dilla.design.written
 import chat.dilla.design.spokenName
 import chat.dilla.home.HomeRow
 import chat.dilla.home.VoicePerson
@@ -74,7 +73,7 @@ fun ChannelRow(row: HomeRow.Channel, onOpen: () -> Unit, onActions: () -> Unit, 
     val name = listOfNotNull(
         Words.s413NameChannel(row.name), mark.spoken(), Words.chpermPrivateTag().takeIf { row.isPrivate }, word, Words.s41CheckingWithTheServer().takeIf { row.checking },
     ).joinToString(" · ")
-    val preview = row.last?.run { written(author, text) }
+    val preview = row.last?.run { excerpt.writtenBy(author) }
     val (openSheet, markRead) = Words.s413ChannelActions() to Words.shellChannelsMarkRead()
     val color = if (row.muted) Dilla.colors.textQuiet else if (isUnread || selected) Colors.text else Colors.textStrong
     SwipeToRead(isUnread, markRead, onRead, modifier) {
@@ -226,21 +225,19 @@ internal fun SwipeToRead(enabled: Boolean, words: String, onRead: () -> Unit, mo
     val moved = remember { Animatable(0f) }
     var width by remember { mutableIntStateOf(0) }
     val back = Dilla.tween<Float>(Motion.swipeToReplyBack)
-    val drag = rememberDraggableState { by -> scope.launch { moved.snapTo((moved.value + by).coerceIn(-width * SWIPE, 0f)) } }
+    val drag = rememberDraggableState { by -> scope.launch { moved.snapTo((moved.value + by).coerceIn(-width * Sizes.swipeToRead / WHOLE, 0f)) } }
     Box(
         modifier.onSizeChanged { width = it.width }.draggable(
             drag, Orientation.Horizontal, enabled,
             onDragStopped = {
-                if (moved.value <= -width * SWIPE) onRead()
+                if (moved.value <= -width * Sizes.swipeToRead / WHOLE) onRead()
                 moved.animateTo(0f, back)
             },
         ),
     ) {
         if (moved.value < 0f) Box(Modifier.matchParentSize().background(Colors.accent), Alignment.CenterEnd) {
-            DillaText(words, Type.`interface`.copy(weight = BOLD), Modifier.fillMaxWidth(SWIPE).unspoken(), Colors.inkOnAccent, TextAlign.Center)
+            DillaText(words, Type.`interface`.copy(weight = BOLD), Modifier.fillMaxWidth(Sizes.swipeToRead / WHOLE).unspoken(), Colors.inkOnAccent, TextAlign.Center)
         }
         Box(Modifier.offset { IntOffset(moved.value.roundToInt(), 0) }.background(if (moved.value < 0f) Colors.ground else Color.Transparent)) { content() }
     }
 }
-/** How much of the row makes way for the words: 120 of 390, as drawn. */
-private const val SWIPE = 0.31f

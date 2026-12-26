@@ -146,7 +146,7 @@ public enum Colors {
   public static let avatarGrounds: [Color] = [avatarGround0, avatarGround1, avatarGround2, avatarGround3, avatarGround4, avatarGround5, avatarGround6]
 }
 
-/// Lengths, and plain numbers where the design counts lines, rows, characters or per cent. The names that start with `ic` are for more contrast.
+/// Lengths, and plain numbers where the design counts, as lines or rows, or gives per cent. The names that start with `ic` are for more contrast.
 public enum Sizes {
   public static let touchTarget: CGFloat = 44
   public static let screenWidth: CGFloat = 390
@@ -729,6 +729,34 @@ public enum Sizes {
   public static let icMentionUnderline: CGFloat = 2
   /// Read from T-414. At the left of a selected row or message, with an outline of 1.
   public static let icSelectedEdge: CGFloat = 3
+  /// Read from K-3-messages.
+  public static let trayTileWidth: CGFloat = 104
+  /// Read from K-3-messages.
+  public static let trayTileHeight: CGFloat = 78
+  /// In parts. Read from K-3-messages. What can be pressed in a message is an action of its one stop up to so many; with more of them each is a stop of its own after it. Android takes 32 actions at most, and a list that long is no help.
+  public static let messagePartsAsActions: Int = 12
+  /// In chips. Read from K-3-messages. What fits two lines.
+  public static let reactionsShown: Int = 8
+  /// In tiles. Read from K-3-messages.
+  public static let picturesShown: Int = 4
+  /// In signs. Read from K-3-messages.
+  public static let recentEmoji: Int = 5
+  /// In lines. Read from K-3-messages.
+  public static let largestMessageFieldMaxLines: Int = 3
+  /// In %. Read from K-3-messages. Of the letters around it.
+  public static let emojiInText: Int = 140
+  /// In %. Read from K-3-messages. 84 of 390, of the width.
+  public static let swipeToReply: Int = 22
+  /// In %. Read from K-2-rows. 120 of 390, of the width.
+  public static let swipeToRead: Int = 31
+  /// In %. Read from K-4-sheets. Of the width. The board has no number.
+  public static let toastSwipeAway: Int = 30
+  /// In %. Read from K-2-rows. Of the width of a row with a value at its right.
+  public static let rowValueMax: Int = 46
+  /// In %. Read from K-2-rows. 30 of 44, of a group’s two pictures.
+  public static let groupFirstAvatar: Int = 68
+  /// In %. Read from K-5-calls.
+  public static let leaveSoftEdgeOpacity: Int = 50
 }
 
 /// The text styles at the normal text size, and the largest each grows to.

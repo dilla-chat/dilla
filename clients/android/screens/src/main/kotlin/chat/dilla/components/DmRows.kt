@@ -34,9 +34,8 @@ import chat.dilla.design.Shortening
 import chat.dilla.design.Sizes
 import chat.dilla.design.Type
 import chat.dilla.design.Words
-import chat.dilla.design.time
-import chat.dilla.design.written
 import chat.dilla.design.spokenName
+import chat.dilla.design.time
 import chat.dilla.home.DmPreview
 import chat.dilla.home.DmRow
 import chat.dilla.model.Mark
@@ -55,9 +54,9 @@ fun DmRowView(row: DmRow, onOpen: () -> Unit, onActions: () -> Unit, onRead: () 
     val isUnread = mark != Mark.None
     val call = row.callTime?.let { Words.g1InACallTime(it) }
     val last = when (val preview = row.preview) {
-        is DmPreview.FromThem -> written(null, preview.text)
-        is DmPreview.FromYou -> written(Words.workspaceGroupYou(), preview.text)
-        is DmPreview.FromMember -> written(preview.name, preview.text)
+        is DmPreview.FromThem -> preview.excerpt.writtenBy(null)
+        is DmPreview.FromYou -> preview.excerpt.writtenBy(Words.workspaceGroupYou())
+        is DmPreview.FromMember -> preview.excerpt.writtenBy(preview.name)
         DmPreview.NoMessages -> Words.g1NoMessagesYet()
     }
     val presence = row.people.singleOrNull()?.presence
@@ -123,12 +122,10 @@ private fun Faces(people: List<Person>, inCall: Boolean) {
         Avatar(one, Sizes.avatarDmRow, speaking = inCall)
         if (!inCall) StatusDot(one.presence, Sizes.dmRowStatusDot, Modifier.align(Alignment.BottomEnd).offset(Sizes.statusDotOffset, Sizes.statusDotOffset))
     } else Box(Modifier.size(Sizes.avatarDmRow)) {
-        people.firstOrNull()?.let { Avatar(it, Sizes.avatarDmRow * GROUP_FIRST) }
+        people.firstOrNull()?.let { Avatar(it, Sizes.avatarDmRow * (Sizes.groupFirstAvatar / WHOLE)) }
         people.getOrNull(1)?.let { Box(Modifier.align(Alignment.BottomEnd).background(Colors.ground, CircleShape).padding(Sizes.statusDotEdge)) { Avatar(it, Sizes.avatarDmRow / 2) } }
     }
 }
-/** 30 of 44, as drawn. */
-private const val GROUP_FIRST = 0.68f
 
 /** How somebody is, on their picture: none while they are offline. The words stand beside it or are said. */
 @Composable

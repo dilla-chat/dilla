@@ -23,8 +23,8 @@ import chat.dilla.design.Sizes
 import chat.dilla.design.Type
 import chat.dilla.design.avatarGround
 import chat.dilla.design.fixedSize
-import chat.dilla.design.style
 import chat.dilla.design.plain
+import chat.dilla.design.style
 import chat.dilla.model.Person
 
 /** Someone's picture, or their initials on the ground that the name chooses. [speaking] draws the ring outside of [size]. The name stands beside it, so it is silent. */

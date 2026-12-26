@@ -1,19 +1,12 @@
 package chat.dilla.gallery
 
-import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.width
-import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.getOrNull
-import androidx.compose.ui.test.isRoot
-import androidx.compose.ui.test.junit4.createEmptyComposeRule
-import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.activity.compose.setContent
-import androidx.test.core.app.ActivityScenario
 import chat.dilla.components.Attachments
 import chat.dilla.components.ChannelRow
 import chat.dilla.components.DmRowView
@@ -21,7 +14,6 @@ import chat.dilla.components.MessageField
 import chat.dilla.components.MessageView
 import chat.dilla.components.PreviewCard
 import chat.dilla.components.Reactions
-import chat.dilla.design.DillaTheme
 import chat.dilla.design.LookSettings
 import chat.dilla.design.isolated
 import chat.dilla.design.plain
@@ -31,6 +23,7 @@ import chat.dilla.home.DmRow
 import chat.dilla.home.HomeRow
 import chat.dilla.home.LastMessage
 import chat.dilla.model.Emoji
+import chat.dilla.model.Excerpt
 import chat.dilla.model.FieldPlace
 import chat.dilla.model.FieldState
 import chat.dilla.model.FileCard
@@ -48,20 +41,17 @@ import chat.dilla.model.Span
 import chat.dilla.model.UploadStep
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
-import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 /** Nothing that somebody has written turns or hides what stands around it. The cases are the desktop's own. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(qualifiers = "w412dp-h915dp-xhdpi")
-class OthersWordsTest {
-    @get:Rule val compose = createEmptyComposeRule()
-
+class OthersWordsTest : OnStage() {
     @Test fun theNameOfAFileShowsWhatItIs() {
         val cases = listOf(
             "report.pdf" to "report.pdf", "../etc/passwd" to ".._etc_passwd", "a\\b.txt" to "a_b.txt", "\u202Egnp.exe" to "gnp.exe", "\u2066x\u2069.png" to "x.png",
@@ -108,8 +98,8 @@ class OthersWordsTest {
         val bad = "\u202Egnp\u2069\u2066.exe\u200F\u0007"
         val someone = Cast.mira.person().copy(name = bad, handle = bad)
         val message = packing.copy(
-            author = someone, replyTo = ReplyLine.To(bad, bad), actions = MessageActionKind.entries,
-            body = MessageBody.Text(listOf(Span.Plain(bad), Span.Mention(bad, you = false), Span.Mention(bad, you = true), Span.ChannelLink(bad), Span.Code(bad), Span.Spoiler(bad), Span.Emoji(PictureRef("x"), bad))),
+            author = someone, replyTo = ReplyLine.To(bad, Excerpt.Text(bad)), actions = MessageActionKind.entries,
+            body = MessageBody.Text(listOf(Span.Plain(bad), Span.Mention("m", bad, you = false), Span.Mention("m", bad, you = true), Span.ChannelLink("c", bad), Span.Code(bad), Span.Spoiler(bad), Span.Emoji(PictureRef("x"), bad))),
         )
         val files = listOf(FileCard.File("one", bad, "1 MB", FileState.Ready), FileCard.Upload("two", bad, null, UploadStep.Paused))
         show {
@@ -118,9 +108,9 @@ class OthersWordsTest {
                 Attachments(files, {})
                 PreviewCard(LinkPreview(checkNotNull(Link.of("good.example")), bad, bad, picture = null), {})
                 Reactions(listOf(Reaction(Emoji.Own(PictureRef("x"), bad), 1, yours = false)), true, {})
-                ChannelRow(HomeRow.Channel("c", bad, LastMessage(bad, bad), Mark.None), {}, {}, {})
-                DmRowView(DmRow("d", listOf(someone), bad, DmPreview.FromMember(bad, bad), "", Mark.None, muted = false, callTime = null), {}, {}, {})
-                MessageField(FieldState.Open("", FieldPlace.Channel(bad)).copy(reply = ReplyLine.To(bad, bad), files = files.drop(1)), {})
+                ChannelRow(HomeRow.Channel("c", bad, LastMessage(bad, Excerpt.Text(bad)), Mark.None), {}, {}, {})
+                DmRowView(DmRow("d", listOf(someone), bad, DmPreview.FromMember(bad, Excerpt.Text(bad)), "", Mark.None, muted = false, callTime = null), {}, {}, {})
+                MessageField(FieldState.Open("", FieldPlace.Channel(bad)).copy(reply = ReplyLine.To(bad, Excerpt.Text(bad)), files = files.drop(1)), {})
             }
         }
         val harmful = Regex("[\\u202A-\\u202E\\u2066\\u2067\\u206A-\\u206F\\u200E\\u200F\\u061C\\u0007]")
@@ -143,14 +133,6 @@ class OthersWordsTest {
         assertTrue("whole with large text, on ${large.lineCount} lines", !large.multiParagraph.didExceedMaxLines && large.lineCount > 3)
     }
 
-    private fun show(look: LookSettings = LookSettings(1f, contrast = false, reducedMotion = false), content: @Composable () -> Unit) {
-        ActivityScenario.launch(ComponentActivity::class.java).onActivity { it.setContent { DillaTheme(look, PlaceholderPictures, content) } }
-        compose.waitForIdle()
-    }
-    private fun nodes() = compose.onAllNodes(isRoot(), useUnmergedTree = true).fetchSemanticsNodes().flatMap { it.withAllBelow() }
-    private fun layouts(): List<TextLayoutResult> = nodes().flatMap { node ->
-        mutableListOf<TextLayoutResult>().also { found -> node.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.let { compose.runOnUiThread { it(found) } } }
-    }
     /** Every isolate that begins ends, and none ends that did not begin. */
     private fun String.isBalanced(): Boolean {
         var open = 0

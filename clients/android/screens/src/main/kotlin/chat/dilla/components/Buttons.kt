@@ -62,9 +62,9 @@ import chat.dilla.design.Type
 import chat.dilla.design.TypeToken
 import chat.dilla.design.Words
 import chat.dilla.design.at
+import chat.dilla.design.spokenName
 import chat.dilla.design.style
 import chat.dilla.design.time
-import chat.dilla.design.spokenName
 import kotlin.math.min
 import kotlinx.coroutines.launch
 

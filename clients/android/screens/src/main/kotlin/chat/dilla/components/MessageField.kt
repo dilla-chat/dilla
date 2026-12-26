@@ -45,18 +45,16 @@ import chat.dilla.design.Sizes
 import chat.dilla.design.Type
 import chat.dilla.design.Words
 import chat.dilla.design.isolated
-import chat.dilla.design.spokenName
 import chat.dilla.design.plain
+import chat.dilla.design.spokenName
 import chat.dilla.model.FieldAction
 import chat.dilla.model.FieldClosed
 import chat.dilla.model.FieldPlace
 import chat.dilla.model.FieldState
-import chat.dilla.model.FileCard
 import chat.dilla.model.Person
 import chat.dilla.model.ReplyLine
 import chat.dilla.model.Suggestion
 import chat.dilla.model.TrustStop
-import chat.dilla.model.UploadStep
 import kotlin.math.max
 import kotlin.math.min
 
@@ -93,10 +91,6 @@ private fun FieldNotice(text: String, modifier: Modifier) {
     )
 }
 
-/** Whether there is something to send, and nothing in its way. */
-val FieldState.Open.canSend: Boolean
-    get() = (text.isNotBlank() || files.isNotEmpty()) && (left ?: 0) >= 0 && files.all { it !is FileCard.Upload || it.step is UploadStep.Ready }
-
 @Composable
 private fun OpenField(state: FieldState.Open, onAction: (FieldAction) -> Unit, modifier: Modifier) = Column(modifier.fillMaxWidth().semantics { isTraversalGroup = true }) {
     val side = Modifier.padding(horizontal = Sizes.composerPadding)
@@ -108,7 +102,7 @@ private fun OpenField(state: FieldState.Open, onAction: (FieldAction) -> Unit, m
         state.reply is ReplyLine.To -> Words.shellComposerReplying(isolated(state.reply.author))
         else -> null
     }
-    if (above != null) ReplyStrip(above, (state.reply as? ReplyLine.To)?.author?.takeIf { !state.editing }?.let(::plain), if (state.editing) Words.adminCancel() else Words.shellComposerReplyCancel(), side.padding(bottom = Sizes.composerGap)) { onAction(FieldAction.Cancel) }
+    if (above != null) ReplyStrip(above, if (state.editing) Words.adminCancel() else Words.shellComposerReplyCancel(), side.padding(bottom = Sizes.composerGap)) { onAction(FieldAction.Cancel) }
     val left = state.left
     if (left != null) DillaText(
         if (left < 0) Words.e1NCharactersTooMany(-left) else Words.e1NCharactersLeft(left), Type.extraSmall, Modifier.fillMaxWidth().padding(start = Sizes.marginRow, end = Sizes.marginRow, bottom = Sizes.rowPreviewGap),
@@ -136,7 +130,7 @@ private fun FieldRow(state: FieldState.Open, onAction: (FieldAction) -> Unit) {
         val keyboard = KeyboardOptions(KeyboardCapitalization.Sentences, autoCorrectEnabled = true, KeyboardType.Text, ImeAction.Default)
         Field(
             state.text, { onAction(FieldAction.Edit(it)) }, Modifier.weight(1f), busy = false, isSecret = false, Type.field, tooLong, name = null, state = null, content = null, keyboard, onDone = null,
-            lines = if (large) MOST_LINES_LARGE else Sizes.messageFieldMaxLines,
+            lines = if (large) Sizes.largestMessageFieldMaxLines else Sizes.messageFieldMaxLines,
         ) { isFocused, inner ->
             Box {
                 // The label of the field, also once something stands in it.
@@ -163,17 +157,16 @@ private fun FieldRow(state: FieldState.Open, onAction: (FieldAction) -> Unit) {
         ) { Sign(Icons.send, if (large) Sizes.largestRowSign else Sizes.rowSign, if (state.canSend) Colors.inkOnAccent else Dilla.colors.textQuiet) }
     }
 }
-private const val MOST_LINES_LARGE = 3
 
 /** What the message answers, or that it changes one. */
 @Composable
-private fun ReplyStrip(text: String, author: String?, cancel: String, modifier: Modifier, onCancel: () -> Unit) {
+private fun ReplyStrip(text: String, cancel: String, modifier: Modifier, onCancel: () -> Unit) {
     val shape = RoundedCornerShape(topEnd = Sizes.radiusButton, bottomEnd = Sizes.radiusButton)
     Row(
         modifier.fillMaxWidth().background(Colors.surface, shape).drawBehind { drawRect(Colors.accent, size = Size(Sizes.previewEdge.toPx(), size.height)) }.padding(start = Sizes.previewEdge + Sizes.fieldPadding),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        DillaText(text, Type.`interface`, Modifier.weight(1f).padding(vertical = Sizes.rowPreviewGap), Colors.textStrong, shorten = Shortening.Preview, maxLines = 1, strong = author)
+        DillaText(text, Type.`interface`, Modifier.weight(1f).padding(vertical = Sizes.rowPreviewGap), Colors.textStrong, shorten = Shortening.Preview, maxLines = 1, strong = true)
         SignButton(cancel, onCancel) { Sign(Icons.close, Sizes.rowIcon, Colors.textStrong) }
     }
 }

@@ -73,6 +73,7 @@ import chat.dilla.home.ServerHead
 import chat.dilla.home.TabMarks
 import chat.dilla.home.VoicePerson
 import chat.dilla.model.ConnectionLine
+import chat.dilla.model.Excerpt
 import chat.dilla.model.Mark
 import chat.dilla.model.Secret
 import chat.dilla.signin.AddDeviceAction
@@ -661,7 +662,7 @@ class SignInTest {
     /** What people wrote runs in its own direction, and two of them in one line do not turn each other round. */
     @Test fun aNameFromRightToLeftKeepsItsPlace() {
         val (dana, question) = "דנה" to "מי בא?"
-        val rows = listOf(HomeRow.Channel("a", "שאלות?", LastMessage(dana, question), Mark.None), HomeRow.Channel("b", "b", LastMessage(dana, "who?"), Mark.None), HomeRow.Voice("c", "קפה", listOf(VoicePerson(Cast.mira.person()))), HomeRow.Category("d", "פשיטות", folded = true, shown = 1, total = 5))
+        val rows = listOf(HomeRow.Channel("a", "שאלות?", LastMessage(dana, Excerpt.Text(question)), Mark.None), HomeRow.Channel("b", "b", LastMessage(dana, Excerpt.Text("who?")), Mark.None), HomeRow.Voice("c", "קפה", listOf(VoicePerson(Cast.mira.person()))), HomeRow.Category("d", "פשיטות", folded = true, shown = 1, total = 5))
         show({ HomeScreen(HOME.copy(rows = HomeRows.Ready(rows))) {} }) {
             fun SemanticsNode.at(text: String) = layout().run { layoutInput.text.text.indexOf(text).let { getBoundingBox(it) } }
             // The question mark of a Hebrew name stands at its left, where its line ends.

@@ -2,13 +2,10 @@ package chat.dilla.gallery
 
 import android.content.Context
 import android.graphics.drawable.AdaptiveIconDrawable
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -22,7 +19,6 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -35,7 +31,6 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isRoot
-import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -46,7 +41,6 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.unit.dp
-import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import chat.dilla.components.BottomSheet
@@ -65,7 +59,6 @@ import chat.dilla.components.Toast
 import chat.dilla.components.ToastHost
 import chat.dilla.design.Colors
 import chat.dilla.design.DillaText
-import chat.dilla.design.DillaTheme
 import chat.dilla.design.LookSettings
 import chat.dilla.design.Sizes
 import chat.dilla.design.Type
@@ -73,6 +66,7 @@ import chat.dilla.home.DmPreview
 import chat.dilla.home.DmRow
 import chat.dilla.home.HomeRow
 import chat.dilla.model.DockState
+import chat.dilla.model.Excerpt
 import chat.dilla.model.FieldAction
 import chat.dilla.model.FieldPlace
 import chat.dilla.model.FieldState
@@ -89,7 +83,6 @@ import java.io.File
 import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
-import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -101,28 +94,12 @@ import org.robolectric.annotation.GraphicsMode
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(qualifiers = "w412dp-h915dp-xhdpi")
-class ComponentTest {
-    @get:Rule val compose = createEmptyComposeRule()
-    private lateinit var activity: ActivityScenario<ComponentActivity>
-
-    private fun show(look: LookSettings = LookSettings(1f, contrast = false, reducedMotion = false), content: @Composable () -> Unit) {
-        activity = ActivityScenario.launch(ComponentActivity::class.java)
-        activity.onActivity { it.setContent { DillaTheme(look, PlaceholderPictures, content) } }
-        compose.waitForIdle()
-    }
+class ComponentTest : OnStage() {
     private fun back() {
         activity.onActivity { it.onBackPressedDispatcher.onBackPressed() }
         compose.waitForIdle()
     }
 
-    /** What a screen reader stops at, in the order of the tree. */
-    private fun said(): List<String> {
-        fun nodes(whole: Boolean) = compose.onAllNodes(isRoot(), useUnmergedTree = whole).fetchSemanticsNodes().flatMap { it.withAllBelow() }
-        val stops = nodes(whole = false).map { it.id }.toSet()
-        return nodes(whole = true).filter { it.id in stops && !it.isHidden && !it.isCleared }.map { it.speech().joinToString() }.filter { it.isNotEmpty() }
-    }
-    private fun actionsOf(node: SemanticsNode): List<String> = node.config.getOrNull(SemanticsActions.CustomActions).orEmpty().map { it.label }
-    private fun actionsOf(matcher: SemanticsMatcher): List<String> = actionsOf(compose.onNode(matcher).fetchSemanticsNode())
     private fun topOf(tag: String): Int = with(compose.onNodeWithTag(tag, useUnmergedTree = true).fetchSemanticsNode()) { (positionInRoot.y / inDp).roundToInt() }
 
     @Test fun behindASheetNothingIsReachable() {
@@ -271,18 +248,17 @@ class ComponentTest {
         show { CompositionLocalProvider(LocalModels provides remember { Models().of(page.id) }) { page.screen() } }
         val theirs = listOf("Message actions", "React", "Reply", "Reply in thread", "Copy text", "Mark unread", "Report this message")
         val yours = listOf("Message actions", "React", "Reply", "Reply in thread", "Copy text", "Mark unread", "Edit", "Delete")
-        val unsent = listOf("Message actions", "Copy text", "retry", "Discard")
+        val unsent = listOf("Message actions", "Copy text", "Retry", "Discard")
         fun of(name: String, vararg parts: String) = theirs + "Block $name" + parts
         val reactions = arrayOf("Thumbs up, 3 reactions, including yours", "Party, 1 reaction", "2 replies · last 20:14")
         val wanted = listOf(
             "Björn, 19:52 · raid tonight at 20:00?" to of("Björn"), "Björn, 19:52 · last time the troll took everything" to of("Björn"),
-            "Björn, 19:52 · raid tonight at 20:00? last time the bridge troll took everything we had · ${reactions.joinToString(" · ")}" to of("Björn", reactions[0], reactions[1], "More emoji", reactions[2]),
+            "Björn, 19:52 · raid tonight at 20:00? last time the bridge troll took everything we had · ${reactions.joinToString(" · ")}" to of("Björn", reactions[0], reactions[1], "More emoji", "Who reacted", reactions[2]),
             "Björn, 19:53 · hello??" to of("Björn"), "Mira, 19:53 · @Ada the map from saturday is in #loot · pinned" to of("Mira", "#loot"), "Ada, 19:54 · you · in. I bring the good shields · edited" to yours,
             "Sam, 19:58 · then thursday it is · reply to Mira: thursday works" to of("Sam", "Go to the original message"), "Rota Bot, 20:00 · rota for the week is up · the original message was deleted" to of("Rota Bot"),
             "Lin, 20:02 · Hidden text. Tap to show loot gg" to of("Lin", "Hidden text. Tap to show"), "Kari, Mon 18:02 · found it, sending the map in a minute · Shared by Mira" to of("Kari"),
             "Ada, 20:14 · you · agreed · sending…" to unsent, "Ada, 20:15 · you · see you at the bridge · Waiting to send · no connection" to unsent, "Ada, 20:16 · you · and bring the rope · not sent" to unsent,
-            "message deleted" to emptyList(), "This message could not be read on this device." to emptyList(), "vex_44, 20:19 · Blocked message" to listOf("Blocked message"),
-            "vex_44, 20:20 · Blocked message · selling raid carries and gold, cheap. message me, or see carry-shop.example" to of("vex_44"),
+            "message deleted" to emptyList(), "This message could not be read on this device." to emptyList(),             "vex_44, 20:20 · Blocked message · selling raid carries and gold, cheap. message me, or see carry-shop.example" to of("vex_44"),
         )
         fun messages() = compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.CustomActions), useUnmergedTree = true).fetchSemanticsNodes().filterNot { it.isHidden }
         assertEquals(wanted.joinToString("\n"), messages().joinToString("\n") { node -> "${node.speech().joinToString(" · ") to actionsOf(node)}" })
@@ -292,17 +268,17 @@ class ComponentTest {
         assertTrue(messages()[8].speech().joinToString(), Cast.Messages.bossDrops in messages()[8].speech().joinToString())
 
         val sent = mutableListOf<MessageAction>()
-        val whole = packing.copy(actions = listOf(MessageActionKind.React), reactions = listOf(Reaction(recent.first(), 1, yours = false)), thread = ThreadChip(2, "20:14"), replyTo = ReplyLine.To("Sam", "agreed"))
+        val whole = packing.copy(actions = listOf(MessageActionKind.React), reactions = listOf(Reaction(recent.first(), 1, yours = false)), thread = ThreadChip(2, "20:14"), replyTo = ReplyLine.To("Sam", Excerpt.Text("agreed")))
         show { MessageView(whole, { sent += it }, Modifier.testTag("whole")) }
-        val parts = listOf("Go to the original message", "Thumbs up, 1 reaction", "More emoji", "2 replies · last 20:14")
+        val parts = listOf("Go to the original message", "Thumbs up, 1 reaction", "More emoji", "Who reacted", "2 replies · last 20:14")
         val actions = compose.onNode(hasText("Mira, 20:11", substring = true)).fetchSemanticsNode().config[SemanticsActions.CustomActions].drop(2)
         assertEquals(parts, actions.map { it.label })
         for (action in actions) compose.runOnUiThread { action.action() }
-        val drawn = listOf(MessageAction.OpenOriginal, MessageAction.React(recent.first()), MessageAction.MoreEmoji, MessageAction.OpenThread)
+        val drawn = listOf(MessageAction.OpenOriginal, MessageAction.React(recent.first()), MessageAction.MoreEmoji, MessageAction.WhoReacted(null), MessageAction.OpenThread)
         assertEquals(drawn, sent)
         sent.clear()
-        for (name in parts) compose.onNode(hasContentDescription(name) and hasAnyAncestor(hasTestTag("whole")), useUnmergedTree = true).performTouchInput { click() }
-        assertEquals("and a finger does the same", drawn, sent)
+        for (name in parts - "Who reacted") compose.onNode(hasContentDescription(name) and hasAnyAncestor(hasTestTag("whole")), useUnmergedTree = true).performTouchInput { click() }
+        assertEquals("and a finger does the same", drawn - MessageAction.WhoReacted(null), sent)
     }
 
     @Test fun backClosesOneThingAtATime() {

@@ -272,13 +272,16 @@
     <string name="chperm_cannotSend">You cannot send messages in #%1$s.</string>
     <string name="chperm_create_private">Private channel</string>
     <string name="chperm_privateTag">private</string>
+    <string name="commands_retry">Retry</string>
     <string name="d_discard">Discard</string>
     <string name="d1_day_today">Today</string>
     <string name="d1_day_yesterday">Yesterday</string>
     <string name="d1_messages_show_as_soon_as">Messages show as soon as Dilla has checked them with the server. You can write now; it is sent later.</string>
     <string name="d1_this_is_where_the_channel">This is where the channel begins.</string>
     <string name="d2_blocked_message">Blocked message</string>
+    <string name="d2_hidden_text">Hidden text</string>
     <string name="d2_hidden_text_tap_to_show">Hidden text. Tap to show</string>
+    <string name="d2_original_from_blocked">the original message is from someone you blocked</string>
     <string name="d2_waiting_to_send_no_connection">Waiting to send · no connection</string>
     <string name="d4_n">+%1$,d</string>
     <string name="d4_n_more">%1$,d more</string>
@@ -355,6 +358,8 @@
     <string name="e3_dont_send_it">Don’t send it</string>
     <string name="e3_name_is_size">%1$s is %2$s</string>
     <string name="e3_send_a_smaller_version_about">Send a smaller version · about %1$s</string>
+    <string name="emoji_picker_empty">No emoji found</string>
+    <string name="emoji_picker_tone">Skin tone</string>
     <string name="enrol_expired">Adding this device took longer than 5 minutes, so the sign-in ran out. Sign in again.</string>
     <string name="factor_back">Back</string>
     <string name="factor_choose_app">Authenticator app</string>
@@ -473,6 +478,7 @@
     <string name="j_deafened">Deafened</string>
     <string name="j_join_room">Join %1$s?</string>
     <string name="j_join_voice_leaves_where">Join voice · leaves %1$s</string>
+    <string name="j_later">Later</string>
     <string name="j_the_connection_was_lost">The connection was lost</string>
     <string name="j1_calls_cant_get_through_on">Calls can’t get through on this network</string>
     <string name="j1_contact_the_host">Contact the host</string>
@@ -605,6 +611,7 @@
     <string name="m_you_status_status_change_status">Status: %1$s. Change status</string>
     <string name="m_you_storage">Storage</string>
     <string name="media_error">Dilla cannot play this file.</string>
+    <string name="media_loading">loading</string>
     <string name="messages_link_copy">Copy link</string>
     <string name="messages_menu_copyText">Copy text</string>
     <string name="messages_newDivider">New messages</string>
@@ -779,6 +786,8 @@
     <string name="shell_tray_notReady">Waiting for uploads to finish</string>
     <string name="shell_tray_overLimit">Over 25 MB</string>
     <string name="shell_tray_overLimitToast">Files over 25 MB can’t be sent</string>
+    <string name="shell_tray_preparing">preparing</string>
+    <string name="shell_tray_reading">reading</string>
     <string name="shell_tray_ready">ready</string>
     <string name="shell_tray_remove">Remove %1$s</string>
     <string name="shell_tray_uploading">uploading</string>
@@ -842,6 +851,7 @@
     <string name="voice_paused">%1$s’s safety number changed, so this call is paused for you: nothing you say is sent and nothing is played. Compare safety numbers in Privacy to continue, or wait until %1$s leaves.</string>
     <string name="voice_state_muted">Muted</string>
     <string name="voice_state_video">camera on</string>
+    <string name="voice_volumeValue">%1$,d %%</string>
     <string name="voiceMod_disconnected">A moderator disconnected you.</string>
     <string name="voiceMod_moved">A moderator moved you to %1$s.</string>
     <string name="voiceMod_mutedMarker">Muted by a moderator</string>

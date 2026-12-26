@@ -132,6 +132,7 @@ import chat.dilla.model.EmojiGroup
 import chat.dilla.model.EmojiPickerAction
 import chat.dilla.model.EmojiPickerState
 import chat.dilla.model.EmojiTab
+import chat.dilla.model.Excerpt
 import chat.dilla.model.FieldAction
 import chat.dilla.model.FieldClosed
 import chat.dilla.model.FieldPlace
@@ -141,11 +142,13 @@ import chat.dilla.model.FileState
 import chat.dilla.model.Link
 import chat.dilla.model.LinkPreview
 import chat.dilla.model.Mark
+import chat.dilla.model.MessageAction
 import chat.dilla.model.MessageActionKind
 import chat.dilla.model.MessageBody
 import chat.dilla.model.MessageMark
 import chat.dilla.model.MessageRow
 import chat.dilla.model.Mic
+import chat.dilla.model.OpenedParts
 import chat.dilla.model.Output
 import chat.dilla.model.OutputKind
 import chat.dilla.model.Person
@@ -214,8 +217,8 @@ private val own = listOf(Cast.Emoji.gg, Cast.Emoji.rip, Cast.Emoji.loot, Cast.Em
 private fun channel(id: String, name: String, mark: Mark = Mark.None, last: LastMessage? = null, isPrivate: Boolean = false, muted: Boolean = false, checking: Boolean = false) =
     HomeRow.Channel(id, name, last, mark, isPrivate, muted = muted, checking = checking)
 private val general = channel("general", Cast.Channels.general)
-private val unread = channel("unread", Cast.Channels.general, Mark.New(3), LastMessage(Cast.mira.name, Cast.Messages.shortList))
-private val loot = channel("loot", Cast.Channels.loot, Mark.Mention(1), LastMessage(Cast.lin.name, "@${Cast.ada.name} ${Cast.Messages.whichChest}"))
+private val unread = channel("unread", Cast.Channels.general, Mark.New(3), LastMessage(Cast.mira.name, Excerpt.Text(Cast.Messages.shortList)))
+private val loot = channel("loot", Cast.Channels.loot, Mark.Mention(1), LastMessage(Cast.lin.name, Excerpt.Text("@${Cast.ada.name} ${Cast.Messages.whichChest}")))
 private val lounge = HomeRow.Voice("lounge", Cast.Rooms.lounge, listOf(VoicePerson(mira, speaking = true), VoicePerson(sam, live = true), VoicePerson(bjorn, microphoneOff = true)))
 
 private fun link(address: String) = checkNotNull(Link.of(address))
@@ -229,7 +232,7 @@ private fun message(id: String, author: Person, time: String, body: MessageBody,
     MessageRow(id, author, own = author == ada, time, startsGroup, body, replyTo, marks = marks, actions = actions)
 
 private val map = text(
-    Span.Mention(Cast.ada.name, you = true), Span.Plain(" the map is in "), Span.ChannelLink(Cast.Channels.loot), Span.Plain(", see "), Span.Link(link("${Cast.Hosts.maps}/bridge")), Span.Plain(" and ask "), Span.Mention(Cast.bjorn.name, you = false),
+    Span.Mention(Cast.ada.id, Cast.ada.name, you = true), Span.Plain(" the map is in "), Span.ChannelLink("loot", Cast.Channels.loot), Span.Plain(", see "), Span.Link(link("${Cast.Hosts.maps}/bridge")), Span.Plain(" and ask "), Span.Mention(Cast.bjorn.id, Cast.bjorn.name, you = false),
 )
 internal val packing = message("packing", mira, "20:11", text(Cast.Messages.shortList))
 
@@ -239,9 +242,9 @@ private val messages = listOf(
     message("troll", bjorn, "19:52", text(Cast.Messages.tookEverything), startsGroup = false),
     message("reactions", bjorn, "19:52", text(Cast.Messages.raidTonight)).copy(reactions = listOf(Reaction(thumbsUp, 3, yours = true), Reaction(party, 1, yours = false)), thread = ThreadChip(2, "20:14")),
     message("hello", bjorn, "19:53", text(Cast.Messages.hello), startsGroup = false),
-    message("mention", mira, "19:53", text(Span.Mention(Cast.ada.name, you = true), Span.Plain(" the map from saturday is in "), Span.ChannelLink(Cast.Channels.loot)), marks = setOf(MessageMark.Pinned)),
+    message("mention", mira, "19:53", text(Span.Mention(Cast.ada.id, Cast.ada.name, you = true), Span.Plain(" the map from saturday is in "), Span.ChannelLink("loot", Cast.Channels.loot)), marks = setOf(MessageMark.Pinned)),
     message("shields", ada, "19:54", text(Cast.Messages.shields), marks = setOf(MessageMark.Edited)),
-    message("reply", sam, "19:58", text(Cast.Messages.thursdayItIs), replyTo = ReplyLine.To(Cast.mira.name, Cast.Messages.thursdayWorks)),
+    message("reply", sam, "19:58", text(Cast.Messages.thursdayItIs), replyTo = ReplyLine.To(Cast.mira.name, Excerpt.Text(Cast.Messages.thursdayWorks))),
     message("lost", rota, "20:00", text(Cast.Messages.rotaIsUp), replyTo = ReplyLine.Deleted),
     message("spoiler", lin, "20:02", text(Span.Spoiler(Cast.Messages.bossDrops), Span.Plain(" "), Span.Emoji(PictureRef(Cast.Emoji.loot), Cast.Emoji.loot), Span.Plain(" "), Span.Emoji(PictureRef(Cast.Emoji.gg), Cast.Emoji.gg))),
     message("shared", Cast.kari.person(), "Mon 18:02", text(Cast.Messages.foundIt), marks = setOf(MessageMark.SharedBy(Cast.mira.name))),
@@ -259,20 +262,20 @@ private val plan = FileCard.File("plan", Cast.Files.plan, "1.2 MB", FileState.Re
 private val bridgeMap = LinkPreview(link(Cast.Hosts.maps), Cast.Links.mapTitle, Cast.Links.mapTextCut, PictureRef(Cast.Files.map))
 
 private fun open(text: String = "", place: FieldPlace = FieldPlace.Channel(Cast.Channels.general)) = FieldState.Open(text, place)
+/** What a field shows after an [action], as the client does it. */
+internal fun fieldAfter(state: FieldState.Open, action: FieldAction): FieldState.Open = when (action) {
+    is FieldAction.Edit -> state.copy(text = action.text)
+    FieldAction.Send -> if (!state.canSend) state else state.copy(text = "", reply = null, editing = false, files = emptyList())
+    FieldAction.Cancel -> state.copy(reply = null, editing = false)
+    is FieldAction.Pick -> state.copy(suggestions = emptyList())
+    is FieldAction.RemoveFile -> state.copy(files = state.files.filter { it.id != action.file })
+    FieldAction.RemovePreview -> state.copy(fetchesPreview = false)
+    FieldAction.Attach, is FieldAction.RetryFile -> state
+}
 /** A field that takes what is typed. */
 @Composable
 private fun TypedField(name: String, start: FieldState.Open) {
-    val model = keptModel<FieldState.Open, FieldAction>(start, name) { state, action ->
-        when (action) {
-            is FieldAction.Edit -> state.copy(text = action.text)
-            FieldAction.Send -> state.copy(text = "", reply = null, editing = false, files = emptyList())
-            FieldAction.Cancel -> state.copy(reply = null, editing = false)
-            is FieldAction.Pick -> state.copy(suggestions = emptyList())
-            is FieldAction.RemoveFile -> state.copy(files = state.files.filter { it.id != action.file })
-            FieldAction.RemovePreview -> state.copy(fetchesPreview = false)
-            FieldAction.Attach, is FieldAction.RetryFile -> state
-        }
-    }
+    val model = keptModel<FieldState.Open, FieldAction>(start, name) { state, action -> fieldAfter(state, action) }
     val state by model.state.collectAsState()
     MessageField(state, model::send)
 }
@@ -356,11 +359,11 @@ internal val components = Built(
             Board {
                 fun row(id: String, person: Person, preview: DmPreview, time: String, mark: Mark = Mark.None, muted: Boolean = false, callTime: String? = null) = DmRow(id, listOf(person), person.name, preview, time, mark, muted, callTime)
                 for (row in listOf(
-                    row("mira", mira, DmPreview.FromThem(Cast.Messages.sendTheMap), "20:14", Mark.New(2)),
-                    row("bjorn", bjorn, DmPreview.FromYou(Cast.Messages.atTheBridge), "18:02"),
-                    row("kari", Cast.kari.person(Presence.Offline), DmPreview.FromThem(Cast.Messages.patchNotes), Cast.times[2], muted = true),
-                    DmRow("group", listOf(sam, lin, bjorn), "${Cast.sam.name}, ${Cast.lin.name}, ${Cast.bjorn.name}", DmPreview.FromMember(Cast.lin.name, Cast.Messages.whoBringsSnacks), Cast.times[0], Mark.Mention(1), muted = false, callTime = null),
-                    row("call", mira, DmPreview.FromThem(Cast.Messages.sendTheMap), "now", callTime = "02:14"),
+                    row("mira", mira, DmPreview.FromThem(Excerpt.Text(Cast.Messages.sendTheMap)), "20:14", Mark.New(2)),
+                    row("bjorn", bjorn, DmPreview.FromYou(Excerpt.Text(Cast.Messages.atTheBridge)), "18:02"),
+                    row("kari", Cast.kari.person(Presence.Offline), DmPreview.FromThem(Excerpt.Text(Cast.Messages.patchNotes)), Cast.times[2], muted = true),
+                    DmRow("group", listOf(sam, lin, bjorn), "${Cast.sam.name}, ${Cast.lin.name}, ${Cast.bjorn.name}", DmPreview.FromMember(Cast.lin.name, Excerpt.Text(Cast.Messages.whoBringsSnacks)), Cast.times[0], Mark.Mention(1), muted = false, callTime = null),
+                    row("call", mira, DmPreview.FromThem(Excerpt.Text(Cast.Messages.sendTheMap)), "now", callTime = "02:14"),
                     row("long", long, DmPreview.NoMessages, ""),
                 )) DmRowView(row, none, none, none)
             }
@@ -433,7 +436,8 @@ internal val components = Built(
                 // Inside of a message its texts are one stop; alone it has to be made one.
                 MessageText(map.spans, {}, Modifier.semantics(mergeDescendants = true) {})
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { for (tag in Tag.entries) TagView(tag) }
-                Reactions((recent + own).mapIndexed { at, emoji -> Reaction(emoji, at + 1, yours = at == 6) }, canReact = false, {})
+                val (all, showAll) = kept("all", false)
+                Reactions((recent + own).mapIndexed { at, emoji -> Reaction(emoji, at + 1, yours = at == 6) }, canReact = false, { if (it == MessageAction.ShowReactions) showAll(true) }, all = all)
             }
         },
         Fixture("K-2-rows:part=swipes") {
@@ -442,7 +446,11 @@ internal val components = Built(
                 Box(Modifier.padding(horizontal = 8.dp)) { ChannelRow(unread, none, none, none) }
             }
         },
-        Fixture("K-3-messages") { Board { for (message in messages) MessageView(message, {}) } },
+        Fixture("K-3-messages") {
+            val model = keptModel<OpenedParts, Pair<String, MessageAction>>(OpenedParts(), "opened") { opened, (message, action) -> opened.after(message, action) }
+            val opened by model.state.collectAsState()
+            Board { for (message in messages) MessageView(message.copy(opened = opened[message.id]), { model.send(message.id to it) }) }
+        },
         Fixture("K-3-messages:part=cards") {
             Board(8.dp, side = 16.dp) {
                 Attachments(pictures + plan, {})
@@ -464,7 +472,7 @@ internal val components = Built(
             Board(8.dp) {
                 TypedField("empty", open())
                 TypedField("typed", open(Cast.Drafts.halfTyped))
-                TypedField("reply", open(Cast.Drafts.short).copy(reply = ReplyLine.To(Cast.mira.name, Cast.Messages.sendTheMap)))
+                TypedField("reply", open(Cast.Drafts.short).copy(reply = ReplyLine.To(Cast.mira.name, Excerpt.Text(Cast.Messages.sendTheMap))))
                 MessageField(open().copy(slowFor = "0:42"), {})
                 MessageField(FieldState.Closed(FieldClosed.Paused(TrustStop.PersonChanged(Cast.mira.name))), {})
                 TypedField("editing", open(Cast.Messages.shields).copy(editing = true))

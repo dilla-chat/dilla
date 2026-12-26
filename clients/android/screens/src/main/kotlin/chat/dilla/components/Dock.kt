@@ -57,7 +57,7 @@ internal fun Disc(icon: Int, look: DiscLook, size: Dp, sign: Dp) {
     val (ground, edge, ink) = when (look) {
         DiscLook.Rest -> Triple(Colors.surfaceHigh, Dilla.colors.controlEdgeRaised, Colors.text)
         DiscLook.Off -> Triple(Colors.tintDanger, Colors.danger, Colors.danger)
-        DiscLook.LeaveSoft -> Triple(Colors.tintDanger, if (Dilla.look.contrast) Colors.danger else Colors.danger.copy(alpha = 0.5f), Colors.danger)
+        DiscLook.LeaveSoft -> Triple(Colors.tintDanger, if (Dilla.look.contrast) Colors.danger else Colors.danger.copy(alpha = Sizes.leaveSoftEdgeOpacity / WHOLE), Colors.danger)
         DiscLook.Leave -> Triple(Colors.danger, Colors.danger, Colors.inkOnAccent)
     }
     Box(Modifier.size(size).background(ground, CircleShape).border(1.dp, edge, CircleShape), Alignment.Center) { Sign(icon, sign, ink) }

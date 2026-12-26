@@ -154,6 +154,12 @@ class SweepCheckTest {
         passes(everyControlIsNamed) { BasicTextField("0123", {}, Modifier.size(100.dp).semantics { contentDescription = "Recovery key" }) }
     }
 
+    @Test fun aStopWithTooManyActionsIsFound() {
+        fun page(count: Int): @Composable () -> Unit = { Say("a message", Modifier.semantics(mergeDescendants = true) { customActions = List(count) { CustomAccessibilityAction("link $it") { true } } }) }
+        finds("has 33 actions", noStopHasTooManyActions, page(33))
+        passes(noStopHasTooManyActions, page(32))
+    }
+
     @Test fun aNodeBeyondTheEdgeIsFound() {
         finds("\"general\" goes from 350 to", nothingLeavesTheSides) { Box(Modifier.absoluteOffset(x = 350.dp)) { Say("general") } }
         finds("\"general\" goes from -10 to", nothingLeavesTheSides) { Box(Modifier.absoluteOffset(x = (-10).dp)) { Say("general") } }

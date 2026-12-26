@@ -1,25 +1,24 @@
 package chat.dilla.design
 
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
-import androidx.compose.foundation.layout.size
-import androidx.compose.ui.input.key.type
 import android.content.Context
 import android.content.res.Configuration
 import android.content.res.Resources
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.TweenSpec
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -31,6 +30,7 @@ import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
@@ -134,7 +134,7 @@ fun TypeToken.style(color: Color = Color.Unspecified, align: TextAlign = TextAli
  * A text of the design. It is shown whole, on as many lines as it takes, unless [shorten] names a reason of T-410 to end it in
  * "…": then after [maxLines], and at a larger text not before the lines that T-410 gives it. A style in capitals only draws
  * them: a screen reader gets the text as it is written, and does not spell it. Nor does it get the signs of [isolated]. Signs that
- * turn letters round are never drawn, whoever wrote them.
+ * turn letters round are never drawn, whoever wrote them. [strong]: a name that was put in with [isolated] stands out.
  */
 @Composable
 fun DillaText(
@@ -145,15 +145,14 @@ fun DillaText(
     align: TextAlign = TextAlign.Unspecified,
     shorten: Shortening? = null,
     maxLines: Int = shorten?.lines ?: Int.MAX_VALUE,
-    strong: String? = null,
+    strong: Boolean = false,
     onLayout: ((TextLayoutResult) -> Unit)? = null,
 ) {
     val shown = plainButIsolates(text)
     val said = plain(shown)
     val written = if (type.capitals || said != shown) Modifier.semantics { this.text = AnnotatedString(said) } else Modifier
     val isName = shorten == Shortening.File && Dilla.look.textFactor <= 1f
-    val at = if (strong == null) -1 else shown.indexOf(strong)
-    val standsOut = if (strong == null || at < 0) emptyList() else listOf(AnnotatedString.Range(SpanStyle(Colors.text, fontWeight = FontWeight.Bold), at, at + strong.length))
+    val standsOut = if (strong) shown.isolates().map { AnnotatedString.Range(SpanStyle(Colors.text, fontWeight = FontWeight.Bold), it.first, it.last + 1) } else emptyList()
     BasicText(
         text = AnnotatedString(if (type.capitals) shown.uppercase(Locale.ROOT) else shown, standsOut),
         modifier = modifier.then(written).then(if (shorten == null) Modifier else Modifier.semantics { mayShorten = true }),
