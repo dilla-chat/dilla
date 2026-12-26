@@ -107,7 +107,7 @@ internal class Script {
 
     /** A request the client knows nothing of. It passes over the answer. */
     suspend fun ask(method: String, route: String) =
-        checkNotNull(current).real.send(Frame(Frame.REQUEST, null, listOf(Cbor.Uint(1uL shl 40), Cbor.Text(method), Cbor.Text(route), Cbor.Bytes(ByteArray(0)), Cbor.Null)).encoded)
+        checkNotNull(current).real.send(Frame(Frame.REQUEST, null, listOf(OWN, Cbor.Text(method), Cbor.Text(route), Cbor.Bytes(ByteArray(0)), Cbor.Null)).encoded)
 
     /** The server says something, and in the order of what it said before. */
     fun say(frame: Frame) = checkNotNull(current).said.add(frame)
@@ -115,6 +115,11 @@ internal class Script {
     /** `frame` with another answer in it. */
     fun answer(frame: Frame, status: Int, body: Cbor) = Frame(frame.op, null, listOf(frame.payload[0], Cbor.Uint(status.toULong()), Cbor.Bytes(body.encoded)))
     fun refusal(frame: Frame, status: Int, code: String = "E_TEST") = answer(frame, status, Cbor.of(Cbor.Text(code), Cbor.Text(""), Cbor.Null))
+
+    companion object {
+        /** The id of the test's own requests. */
+        val OWN = Cbor.Uint(1uL shl 40)
+    }
 
     private inner class Cut(val real: GatewaySocket) : GatewaySocket {
         private val routes = ConcurrentHashMap<ULong, String>()

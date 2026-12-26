@@ -33,11 +33,10 @@ internal class Unread {
     fun all() = asked.keys.forEach(::mark)
     operator fun contains(group: Id) = asked[group] != done[group]
 
-    /** Runs `read`, and what was asked for while it ran is still to be read. */
-    suspend fun reading(group: Id, read: suspend () -> Unit) {
+    /** Runs `read`, which answers whether it got to the end. What was asked for while it ran is still to be read. */
+    suspend fun reading(group: Id, read: suspend () -> Boolean) {
         val reason = asked[group]
-        read()
-        if (reason != null) done[group] = reason
+        if (read() && reason != null) done[group] = reason
     }
 
     /** There is nothing of it to be shown, or no feed. */

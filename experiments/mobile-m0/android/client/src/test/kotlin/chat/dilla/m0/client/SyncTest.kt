@@ -5,6 +5,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -50,6 +51,7 @@ class SyncTest {
         script.incoming = { frame, _ -> listOf(frame) }
         script.outgoing = { true }
         script.unreachable = 0
+        phone.wire.faults.clear()
         script.patience = Patience(first = 50)
         phone.restart()
         script.asked.clear()
@@ -367,8 +369,9 @@ class SyncTest {
 
     /** The phone went back into the group and lost the thread again at once. */
     @Test fun aGroupThatCouldNotBeRepairedIsNotShown(): Unit = runBlocking {
-        desktopSends()
+        phone.client.send("soon gone", channel)
         agreesSoon()
+        val place = shown().last().seq
         script.asked.clear()
         script.incoming = { frame, route ->
             listOf(if (route?.contains("/handshakes?") != true) frame else {
@@ -381,12 +384,19 @@ class SyncTest {
         assertEquals(1, askedFor("/resync"))
         assertEquals(NEEDS_RESYNC, phone.core { it.groups() }.first { it.communityId != null }.state)
         assertEquals(unread, failure { phone.client.timeline(group) })
+        // The server deletes a message while the group is like that. It says so once.
+        val told = CompletableDeferred<Unit>()
+        val broken = script.incoming
+        script.incoming = { frame, route -> if (frame.op == Frame.DELETED) told.complete(Unit); broken(frame, route) }
+        script.ask("DELETE", "/v1/groups/${group.hex()}/messages/$place")
+        withTimeout(10_000) { told.await() }
+        phone.client.servers() // Asked and answered after it.
         phone.client.disconnect()
         assertEquals(unread, failure { phone.client.timeline(group) })
         // Another connection, and it is well again.
         script.incoming = { frame, _ -> listOf(frame) }
         phone.client.connect()
-        assertTrue(phone.client.timeline(group).isNotEmpty())
+        assertEquals(2uL, phone.client.timeline(group).first { it.seq == place }.status)
     }
 
     /** The phone was told that something is deleted. The connection ends as it asks what, and before it could ask. */
@@ -449,15 +459,103 @@ class SyncTest {
         assertTrue(phone.client.timeline(group).isNotEmpty())
     }
 
-    /** It has no moderators and no feed. */
-    @Test fun aDirectMessageWaitsForNoFeed(): Unit = runBlocking {
-        val direct = ByteArray(16) { 5 }
+    /** A direct message that only the phone knows. Its id is above a channel's, so it is caught up last. */
+    private suspend fun direct(): ByteArray {
+        val direct = ByteArray(16) { -1 }
+        if (direct.hex() in script.ownGroups) return direct
         script.ownGroups.add(direct.hex())
         val signer = SignIn(phone.http) { 0 }.instance()
         phone.core {
             it.groupCreate(direct, null, ByteArray(16) { 6 }, signer.policy, signer.signer)
             it.groupRegistered(direct, 1u)
         }
+        return direct
+    }
+
+    /**
+     * The phone connects and has caught up its channel. The next group's page never comes, and nobody takes a frame before it
+     * does. Meanwhile the server deletes `n` messages of the phone's, and `body` gets their places once the phone was told.
+     */
+    private suspend fun deletedWhileThePhoneIsBusy(n: Int, body: suspend (List<ULong>) -> Unit): Unit = coroutineScope {
+        repeat(n) { phone.client.send("soon gone", channel) }
+        val places = shown().takeLast(n).map { it.seq }
+        val next = direct().hex()
+        phone.restart()
+        val waits = CompletableDeferred<Unit>()
+        val told = CompletableDeferred<Unit>()
+        val later = CompletableDeferred<Unit>()
+        var left = n
+        script.incoming = { frame, route ->
+            if (frame.op == Frame.DELETED && --left == 0) told.complete(Unit)
+            if (told.isCompleted && frame.op == Frame.RESPONSE && frame.payload[0] == Script.OWN) later.complete(Unit)
+            if (route?.contains("$next/messages?") == true) { waits.complete(Unit); emptyList() } else listOf(frame)
+        }
+        val connecting = async { failure { phone.client.connect() } }
+        waits.await()
+        assertEquals(null, failure { phone.client.timeline(group) })
+        places.forEach { script.ask("DELETE", "/v1/groups/${group.hex()}/messages/$it") }
+        withTimeout(10_000) { told.await() }
+        // An answer that comes after the notices says that they are there.
+        script.ask("GET", "/v1/communities")
+        withTimeout(10_000) { later.await() }
+        body(places)
+        phone.client.disconnect()
+        connecting.await()
+        script.incoming = { frame, _ -> listOf(frame) }
+    }
+
+    /** Not when its turn comes: that may be a long time after. */
+    @Test fun aNoticeCountsWhenItArrives(): Unit = runBlocking {
+        deletedWhileThePhoneIsBusy(1) { eventually(5) { failure { phone.client.timeline(group) } == unread } }
+    }
+
+    /** What the server deleted for its author is in no feed, and nothing says it twice. */
+    @Test fun aNoticeNobodyGotToIsNotForgotten(): Unit = runBlocking {
+        lateinit var places: List<ULong>
+        deletedWhileThePhoneIsBusy(2) { places = it }
+        phone.client.connect()
+        assertEquals(listOf(2uL, 2uL), shown().filter { it.seq in places }.map { it.status })
+        agreesSoon()
+    }
+
+    /** Asking each person's list in vain takes as long as there are people. One failure says enough about the network. */
+    @Test fun withoutANetworkNotEveryListIsAskedFor(): Unit = runBlocking {
+        script.patience = Patience(first = 20_000)
+        phone.restart()
+        phone.wire.seen.clear()
+        phone.wire.faults.addAll(List(20) { "GET /v1/users/" to Wire.Fault.AnswerLost })
+        phone.client.connect()
+        // Each group has its turn, and each turn ends at the first.
+        assertEquals(phone.client.groups().size, phone.wire.seen.count { it.contains("/device-list") })
+    }
+
+    /** The group is tried again for another reason, and the message waits for as long as it would have. */
+    @Test fun nothingShortensTheWaitForAnEcho(): Unit = runBlocking {
+        script.patience = Patience(echo = 2_000, first = 50)
+        phone.restart()
+        phone.client.connect()
+        script.outgoing = { route -> !route.endsWith("/message") }
+        val sending = async { phone.client.send("waits", channel) }
+        eventually { posts() == 1 }
+        var looked = 0L
+        var posted = 0L
+        phone.wire.faults.add("GET /v1/users/" to Wire.Fault.AnswerLost)
+        script.outgoing = { route ->
+            if (route.contains("/messages?") && looked == 0L) looked = System.nanoTime()
+            if (route.endsWith("/message")) posted = System.nanoTime()
+            true
+        }
+        script.cut()
+        sending.await()
+        assertTrue(phone.wire.faults.isEmpty())
+        val waited = (posted - looked) / 1_000_000
+        assertTrue("sent again after $waited ms", waited >= 2_000)
+        agreesSoon()
+    }
+
+    /** It has no moderators and no feed. */
+    @Test fun aDirectMessageWaitsForNoFeed(): Unit = runBlocking {
+        val direct = direct()
         phone.restart()
         script.incoming = { frame, route -> listOf(if (route?.contains(feed) == true) script.refusal(frame, 503) else frame) }
         phone.client.connect()

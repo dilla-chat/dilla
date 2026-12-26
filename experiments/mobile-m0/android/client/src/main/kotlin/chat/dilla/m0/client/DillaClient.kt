@@ -226,8 +226,10 @@ class DillaClient internal constructor(
         try {
             engine.run({ this.engine = engine }, online)
         } finally {
-            withContext(NonCancellable) { connection.shut() }
-            engine.leave()
+            withContext(NonCancellable) {
+                connection.shut()
+                engine.leave()
+            }
             this.engine = null
         }
     }
@@ -235,7 +237,7 @@ class DillaClient internal constructor(
     private suspend fun open(instance: SignIn.Instance, token: String): Connection {
         val me = core.run { it.identity() }.instanceId ?: throw DillaError("E_NOT_SIGNED_IN")
         if (!instance.id.contentEquals(me)) throw DillaError("E_OTHER_INSTANCE")
-        return Connection.open(socket(http.gateway), me, token, patience)
+        return Connection.open(socket(http.gateway), me, token, patience, unread)
     }
 
     /**

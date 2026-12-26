@@ -9,10 +9,12 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
@@ -45,14 +47,19 @@ internal class Frame(val op: Int, val group: Id?, val payload: List<Cbor>, val n
     }
 }
 
+/** The server deleted a message. */
+internal class Deleted(val group: Id, val seq: ULong)
+
 /**
  * A connection the gateway accepted. It ends once, for one reason, and every request without an answer ends with it. It is never
- * resumed: whoever connects again catches up, which finds the same and needs nothing kept from before.
+ * resumed: whoever connects again catches up, which finds the same and needs nothing kept from before. Only what was `deleted`
+ * is found by nobody.
  */
 internal class Connection private constructor(
     private val socket: GatewaySocket,
     private val patience: Patience,
     private val hello: List<Cbor>,
+    private val unread: Unread,
 ) {
     private val scope = CoroutineScope(Dispatchers.Default)
     private val over = CompletableDeferred<DillaError>()
@@ -63,6 +70,9 @@ internal class Connection private constructor(
 
     /** What the server says unasked. Closed with the reason when the connection ends. */
     val frames = Channel<Frame>(256)
+
+    /** What the server deleted and the store does not know yet. The server says it once, and no catch-up says it again. */
+    val deleted = LinkedBlockingQueue<Deleted>(MOST_DELETED)
 
     /** More came than anybody took, and some is gone. Catching up finds it. */
     val missed = AtomicBoolean()
@@ -109,10 +119,21 @@ internal class Connection private constructor(
             }
             Frame.HANDSHAKE, Frame.COMMIT_NEEDED, Frame.MESSAGE, Frame.DELETED, Frame.COMMUNITY_CHANGED -> {
                 if (bytes.size > LARGEST_EVENT) throw DillaError("E_TOO_LARGE")
-                if (frames.trySend(frame).isFailure) missed.set(true)
+                if (frame.op == Frame.DELETED) noted(frame)
+                if (frames.trySend(frame).isFailure) {
+                    unread.all()
+                    missed.set(true)
+                }
             }
             else -> refusal(frame)?.let { throw it }
         }
+    }
+
+    /** The group is not shown from here on: it may be long before the frame has its turn. */
+    private fun noted(frame: Frame) {
+        val group = frame.group ?: throw DillaError("E_DECODE")
+        if (!deleted.offer(Deleted(group, frame.payload.firstOrNull()?.uint() ?: throw DillaError("E_DECODE")))) throw DillaError("E_TOO_LARGE")
+        unread.again(group)
     }
 
     suspend fun say(op: Int, group: Id?, vararg payload: Cbor) = socket.send(Frame(op, group, payload.asList()).encoded)
@@ -140,17 +161,19 @@ internal class Connection private constructor(
         end(DillaError("E_CLOSED"))
         scope.cancel()
         socket.shut()
+        scope.coroutineContext.job.join() // Nothing is `deleted` after this.
     }
 
     companion object {
         /** A message is far smaller. Up to 256 of them wait here. */
         private const val LARGEST_EVENT = 256 shl 10
+        private const val MOST_DELETED = 4096
 
         /** Wire, encryption and media: the pages allow one of each. */
         private val VERSIONS = listOf(10uL, 1uL, 1uL)
 
         /** The token goes to the server this phone signed in to, and to no other that took its address. */
-        suspend fun open(socket: GatewaySocket, instance: ByteArray, token: String, patience: Patience): Connection {
+        suspend fun open(socket: GatewaySocket, instance: ByteArray, token: String, patience: Patience, unread: Unread = Unread()): Connection {
             suspend fun next(op: Int): List<Cbor> {
                 while (true) {
                     val frame = Frame.decode(socket.receive())
@@ -168,7 +191,7 @@ internal class Connection private constructor(
                     socket.send(Frame(Frame.IDENTIFY, null, identify).encoded)
                     val ready = next(Frame.READY)
                     if (ready.size < 9 || ready.subList(4, 7) != VERSIONS.map(Cbor::Uint)) throw DillaError("E_VERSION")
-                    Connection(socket, patience, hello).also { it.start() }
+                    Connection(socket, patience, hello, unread).also { it.start() }
                 } ?: throw DillaError("E_TIMEOUT")
             } catch (e: Exception) {
                 withContext(NonCancellable) { socket.shut() }
