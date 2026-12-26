@@ -1033,8 +1033,8 @@ again** on **Server settings → Bot**, and **Add the Bot again** fixes it.
   The Bot decides this itself and never logs the duration.
 - `bot stored text not cleared` with `code` `E_STORED_TEXT_KEPT` means the Bot could not clear the message text that an
   older version stored, most often because the disk is full. The Bot works and stores no new text. `dillad doctor` says it
-  too, on its `bot_health` line. Free disk space (see [What the Bot's files
-  hold](#what-the-bots-files-hold)) and restart `dilla`: the Bot tries again each time it starts.
+  too, on its `bot_health` line. Free disk space, or add memory if the disk has room (see [What the Bot's files
+  hold](#what-the-bots-files-hold)), and restart `dilla`: the Bot tries again each time it starts.
 - Every id in the Bot's journal is its first eight characters, as in dillad's (see [What the journals
   hold](#what-the-journals-hold)). `bot music operation refused` and `bot automatic music playback failed` name a
   failure by its kind (`error`) and the failed process's `exit_status`; they do not carry yt-dlp's own output.

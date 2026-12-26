@@ -230,7 +230,7 @@ func doctorBotHealthLeg(cfg *config.Config) ops.Leg {
 		fixes = append(fixes, "read the Bot's lines in the service journal (journalctl -u dilla); stage and error_class name the failing step")
 	}
 	if len(textKept) > 0 {
-		fixes = append(fixes, "free disk space for the Bot's state directory, then restart dilla: the Bot clears the text when it starts")
+		fixes = append(fixes, "free disk space for the Bot's state directory, or add memory if the disk has room, then restart dilla: the Bot clears the text when it starts")
 	}
 	for _, community := range slices.SortedFunc(maps.Keys(failing), inOrder) {
 		line := fmt.Sprintf("commands failing since %s (community %s)", failing[community].Since.UTC().Format(time.RFC3339), community.String())
