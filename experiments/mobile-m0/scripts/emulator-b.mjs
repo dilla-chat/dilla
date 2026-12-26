@@ -33,10 +33,14 @@ export const killApp = () => adb('stop the app', 'shell', `am force-stop ${APP}`
 export const appLives = async () => (await adb('look for the app', 'shell', `pidof ${APP} || echo none`)) !== 'none';
 export async function aboutEmulator() {
   const of = name => adb('getprop', 'shell', `getprop ${name}`);
+  // What is installed says itself which commit it was built from, and as what. `measure` is release code that is debuggable.
+  const installed = /versionName=([0-9a-f]+\+?)-(\w+)/.exec(await adb('look at the app', 'shell', `dumpsys package ${APP}`));
+  if (!installed) throw new Error('the app names no build');
+  const [, commit, type] = installed;
   return {
     model: `${await of('ro.product.manufacturer')} ${await of('ro.product.model')}`,
     system: `Android ${await of('ro.build.version.release')} (API ${await of('ro.build.version.sdk')}), ${await of('ro.product.cpu.abi')}`,
-    simulator: true, build: 'release', app_build: await run('git', 'git', ['-C', fileURLToPath(new URL('..', import.meta.url)), 'rev-parse', '--short', 'HEAD']),
+    simulator: true, build: type === 'measure' ? 'release' : 'debug', app_build: `${commit}, type ${type}`,
   };
 }
 

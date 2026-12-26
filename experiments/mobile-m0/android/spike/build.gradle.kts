@@ -13,13 +13,13 @@ android {
         minSdk = 28
         targetSdk = 35
         versionCode = 1
-        versionName = "m0"
         // The commit the numbers belong to; with "+" when what the app is made of differs from it.
         fun git(vararg args: String) = providers.exec { commandLine("git", "-C", rootDir.path, *args) }
             .standardOutput.asText.get().trim()
         val changed = git("status", "--porcelain", "--", ".", "../crates/m0-core-ffi", "../Cargo.lock", "../../../core")
         val commit = git("rev-parse", "--short", "HEAD") + if (changed.isEmpty()) "" else "+"
         buildConfigField("String", "COMMIT", "\"$commit\"")
+        versionName = commit // Android tells it of the installed app: scripts/emulator-b.mjs.
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
     buildFeatures { buildConfig = true }
@@ -28,6 +28,7 @@ android {
         create("measure") {
             initWith(getByName("release"))
             isDebuggable = true
+            versionNameSuffix = "-measure"
             signingConfig = signingConfigs.getByName("debug")
         }
     }

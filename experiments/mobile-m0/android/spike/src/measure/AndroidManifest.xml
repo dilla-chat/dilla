@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   Each of these does what an extra says. They are exported, or adb could not start them, and only who holds DUMP may: adb's
-  shell has it, and no app that a person installs can get it. A launcher has it neither, so there is no icon.
+  shell has it. An installed app gets it only from a person who grants it over adb, as some battery tools ask for. A launcher
+  does not have it either, so there is no icon.
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application>
