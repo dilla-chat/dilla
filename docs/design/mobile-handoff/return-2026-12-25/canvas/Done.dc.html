@@ -23,7 +23,7 @@ button{font:inherit;color:inherit;background:none;border:0;padding:0}
 <h1 style="margin: 16px 0 0; font-size: 24px; line-height: 30px; color: #E4E8EE">You’re in</h1>
 <p style="margin: 8px 0 0; line-height: 22px; color: #8C939E">Your account is ready.</p>
 <p style="margin: 20px 0 0; font-size: 14px; line-height: 20px; color: #B9BFC8">Each backup code signs you in once if you lose your second factor. Keep them with your recovery key.</p>
-<div aria-label="Ten backup codes" style="margin-top: 12px; border: 1px solid #232831; border-radius: 8px; background: #0D1014; padding: 14px 16px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 16px; font-size: 16px; font-weight: 600; letter-spacing: 0.04em; color: #E4E8EE">
+<div aria-label="Ten backup codes" style="margin-top: 12px; border: 1px solid #232831; border-radius: 8px; background: #0D1014; padding: 12px 16px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; font-size: 15px; line-height: 24px; font-weight: 600; letter-spacing: 0.02em; color: #E4E8EE">
 <sc-for list="{{ codes }}" as="c" hint-placeholder-count="10"><span>{{ c }}</span></sc-for>
 </div>
 <div style="margin-top: 12px; display: flex; gap: 8px">
@@ -47,7 +47,7 @@ const ok = !!(this.state && this.state.ok);
 return {
 ok, notOk: !ok,
 toggle: () => this.setState({ ok: !ok }),
-codes: ['7K2M-9QXD', 'P4TV-H8RA', 'W3NC-6FJE', 'B9GY-2MKS', 'D5HX-R7PL', 'T8QA-4VNZ', 'J2FE-K9WC', 'M6RS-3BYD', 'X4LP-8HGT', 'C7VN-5QJA']
+codes: ['MBM77-4G7OW-KL4IQ-VPI7A-WECF4-H', 'YCTOH-4ZK7Y-BLRIZ-LXWYW-BOCPG-Y', 'XEBFY-FRDBR-KBSKB-TEPXV-ZLBT5-R', '4CDOK-GWHDM-LR6EM-WWCSL-FNA2M-R', 'YHO27-GBKHE-B5CNO-KBIUO-MYGKG-P', 'UTWJU-SDPBT-4ZJXO-MAV2S-33KVO-2', 'ZACX4-2OFZ3-FJVRL-OV4ZU-VH5KF-P', '5YGTJ-E3H5L-OPQUO-FXCUI-HICEQ-S', '66EXN-MSQZL-BVND5-NWSDF-LBVVY-W', 'MLM6L-IVKGG-7FYQV-RMBFG-Q4K2W-X']
 };
 }
 }

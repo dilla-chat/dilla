@@ -1,0 +1,80 @@
+package chat.dilla.gallery
+
+import chat.dilla.design.initialsOf
+import java.io.File
+import org.junit.Assert.assertEquals
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.GraphicsMode
+
+/**
+ * Every family with fixtures passes this without a new test. SweepCheckTest shows that each check can fail.
+ * `sgradle :gallery:testDebugUnitTest --tests '*SweepTest' -Pfamily=join` sweeps one family alone.
+ */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class SweepTest {
+    @Test fun everyIdOfTheFamilyOpens() {
+        for (family in families) assertEquals(family.id, Catalogue.of(family).map { it.id }.sorted(), family.built.fixtures.map { it.id }.sorted())
+        none(found.filter { it.check == null }.map { it.text } + families.flatMap { family -> likeness.problems(family.built.fixtures.map { it.id }, SHOW_THE_SAME) })
+    }
+
+    @Test fun whatDoesNotGrowIsOnTheList() = none(families.flatMap { family -> fixed.problems(family.built.fixtures.map { it.id }, DO_NOT_GROW) })
+
+    @Test fun noTextIsCutAtTheLargestSize() = none(noTextIsCut, everyTextHasAStyle, everyTextIsSeen)
+
+    @Test fun everyTargetIsLargeEnough() = none(everyTargetIsLarge)
+
+    @Test fun everyControlHasAName() = none(everyControlIsNamed)
+
+    @Test fun everyStopHasAsManyActionsAsAndroidTakes() = none(noStopHasTooManyActions)
+
+    @Test fun nothingLeavesTheSmallPhone() = none(nothingLeavesTheSides, nothingStandsInTheBars)
+
+    @Test fun itIsReadInTheOrderOfTheList() = none(order)
+
+    @Test fun whatIsHeldAsideIsAside() = assertEquals(HELD_ASIDE, HELD_ASIDE.filter { page -> found.any { it.check == nothingLeavesTheSides && it.text.startsWith("$page,") } }.toSet())
+
+    private fun none(vararg checks: Check) = none(found.filterNot { found -> found.check in BY_PLACE && HELD_ASIDE.any { found.text.startsWith("$it,") } }.filter { it.check in checks }.map { it.text })
+    private fun none(found: List<String>) = assertEquals("${found.size} findings", "", found.joinToString("\n"))
+
+    private companion object {
+        /** Ids of a family that show the same on purpose, the first of them first, each with the reason. */
+        val SHOW_THE_SAME: Map<Pair<String, String>, String> = emptyMap()
+
+        /** Pages with rows as a finger holds them, partly beyond the edge. The same rows stand in their place on other pages, where these checks see them. */
+        val HELD_ASIDE = setOf("K-2-rows:part=swipes")
+        val BY_PLACE = setOf(nothingLeavesTheSides, noTextIsCut, everyTextIsSeen)
+
+        /** By id, the texts that keep their size at every text size, such as initials: what a view marks with fixedSize(). */
+        val DO_NOT_GROW: Map<String, Set<String>> = listOf("Start", "A-1.1", "A-1.2", "A-1.3").associateWith { setOf("D") } + listOf("Main", "410-1.1").associateWith { setOf("MI", "SA", "BJ") } + mapOf(
+            "K-1-navigation:part=headers" to setOf("MI"), "K-1-navigation:part=servers" to setOf("MC", "VA", "BW"),
+            "K-2-rows:part=categories" to setOf("MI", "SA", "BJ", "LI", "AD"), "K-2-rows:part=dms" to setOf("MI", "BJ", "KA", "SA", "LI", "MV"),
+            "K-2-rows:part=members" to setOf("SA", "RB", "MI", "BJ", "AD", "LI"), "K-2-rows:part=swipes" to setOf("MI"),
+            "K-3-messages" to setOf("BJ", "AD", "MI", "LI", "RB", "VE", "SA", "KA"), "K-3-messages:part=cards" to setOf("MI", "RB"), "K-3-messages:part=field" to setOf("MI"), "K-3-messages:part=actions" to setOf("MI"),
+            "K-5-calls:part=people" to setOf("AD", "MI", "SA", "BJ", "LI", "KA", "TO", "ED", "FI"),
+        ) + listOf("K-4-sheets:part=half", "K-4-sheets:part=full").associateWith { Cast.people.map { initialsOf(it.name) }.toSet() }
+
+        val families = familiesToSweep(System.getProperty("dilla.family").orEmpty())
+        val likeness = Likeness()
+        val fixed = FixedSizes()
+        val spoken = Catalogue.entries.filter { it.read.isNotEmpty() }.associateBy { it.id }
+        val order = readInOrder({ spoken[it]?.actions }) { page ->
+            // A half sheet is a whole one at the largest text, and has no other size to go to.
+            spoken[page.id]?.read?.filterNot { page.factor > 1f && it.startsWith("Sheet size · ") }
+        }
+
+        /** One walk through every page for all the tests: opening a page costs more than looking at it. */
+        val found: List<Finding> by lazy {
+            screenReaderOn(RuntimeEnvironment.getApplication())
+            val sweep = Sweep()
+            val checks = listOf(noTextIsCut, everyTextHasAStyle, everyTextIsSeen, everyTargetIsLarge, everyControlIsNamed, noStopHasTooManyActions, nothingLeavesTheSides, nothingStandsInTheBars, order, likeness.look, fixed.look)
+            sweep.run(families.flatMap { it.built.fixtures }, checks).also {
+                val times = sweep.times.map { (kind, times) -> "$kind: ${times.size} pages, ${times.sum()} ms, the slowest ${times.max()} ms\n" }
+                File("build/reports").apply { mkdirs() }.resolve("sweep-times.txt").writeText(times.joinToString(""))
+            }
+        }
+    }
+}

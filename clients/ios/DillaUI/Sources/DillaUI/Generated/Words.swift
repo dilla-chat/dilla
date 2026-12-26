@@ -29,20 +29,41 @@ public enum Words {
   /// Channel actions
   public static func s413ChannelActions() -> String { Self.text("4_13.channel_actions") }
 
+  /// Collapse
+  public static func s413Collapse() -> String { Self.text("4_13.collapse") }
+
   /// Connected.
   public static func s413Connected() -> String { Self.text("4_13.connected") }
+
+  /// Conversation actions
+  public static func s413ConversationActions() -> String { Self.text("4_13.conversation_actions") }
+
+  /// Expand
+  public static func s413Expand() -> String { Self.text("4_13.expand") }
 
   /// Fit
   public static func s413Fit() -> String { Self.text("4_13.fit") }
 
+  /// Full
+  public static func s413Full() -> String { Self.text("4_13.full") }
+
   /// Full screen
   public static func s413FullScreen() -> String { Self.text("4_13.full_screen") }
+
+  /// Half
+  public static func s413Half() -> String { Self.text("4_13.half") }
+
+  /// Member actions
+  public static func s413MemberActions() -> String { Self.text("4_13.member_actions") }
 
   /// Message actions
   public static func s413MessageActions() -> String { Self.text("4_13.message_actions") }
 
   /// Microphone on.
   public static func s413MicrophoneOn() -> String { Self.text("4_13.microphone_on") }
+
+  /// {n} of 6 digits
+  public static func s413NOf6Digits(n: Int) -> String { Self.text("4_13.n_of_6_digits", n) }
 
   /// {name}, channel
   public static func s413NameChannel(name: String) -> String { Self.text("4_13.name_channel", name) }
@@ -73,6 +94,12 @@ public enum Words {
 
   /// reply to {name}: {text}
   public static func s413ReplyToNameText(name: String, text: String) -> String { Self.text("4_13.reply_to_name_text", name, text) }
+
+  /// Sheet size
+  public static func s413SheetSize() -> String { Self.text("4_13.sheet_size") }
+
+  /// Six-digit code
+  public static func s413SixDigitCode() -> String { Self.text("4_13.six_digit_code") }
 
   /// The call ended.
   public static func s413TheCallEnded() -> String { Self.text("4_13.the_call_ended") }
@@ -275,11 +302,35 @@ public enum Words {
   /// With a passkey.
   public static func a2WithAPasskey() -> String { Self.text("a2.with_a_passkey") }
 
+  /// With your identity provider.
+  public static func a2WithYourIdentityProvider() -> String { Self.text("a2.with_your_identity_provider") }
+
   /// You closed the sign-in page. Nothing was changed.
   public static func a2YouClosedTheSignIn() -> String { Self.text("a2.you_closed_the_sign_in") }
 
   /// You’re signed in
   public static func a2YoureSignedIn() -> String { Self.text("a2.youre_signed_in") }
+
+  /// A backup code has 26 letters and digits. Hyphens and spaces do not matter.
+  public static func a2BackupCodeABackupCodeHas26() -> String { Self.text("a2_backup_code.a_backup_code_has_26") }
+
+  /// Backup code
+  public static func a2BackupCodeBackupCode() -> String { Self.text("a2_backup_code.backup_code") }
+
+  /// That backup code did not work. Try another one.
+  public static func a2BackupCodeThatBackupCodeDidNot() -> String { Self.text("a2_backup_code.that_backup_code_did_not") }
+
+  /// Type one of the backup codes you saved when you added your second factor. Each code works once.
+  public static func a2BackupCodeTypeOneOfTheBackup() -> String { Self.text("a2_backup_code.type_one_of_the_backup") }
+
+  /// Use your authenticator app instead
+  public static func a2BackupCodeUseYourAuthenticatorAppInstead() -> String { Self.text("a2_backup_code.use_your_authenticator_app_instead") }
+
+  /// That code did not work. Type a fresh one from your authenticator app.
+  public static func a2CodeStepThatCodeDidNotWork() -> String { Self.text("a2_code_step.that_code_did_not_work") }
+
+  /// Your digits are still here. If your authenticator shows a new code by now, type that one.
+  public static func a2CodeStepYourDigitsAreStillHere() -> String { Self.text("a2_code_step.your_digits_are_still_here") }
 
   /// Both open {instance} in a sign-in sheet, then bring you back here.
   public static func a2Step1BothOpenInstanceInA(instance: String) -> String { Self.text("a2_step_1.both_open_instance_in_a", instance) }
@@ -491,6 +542,9 @@ public enum Words {
   /// The key in 13 groups of four
   public static func b1TheKeyIn13Groups() -> String { Self.text("b1.the_key_in_13_groups") }
 
+  /// The key you typed was not kept. You type it again after signing in.
+  public static func b1TheKeyYouTypedWas() -> String { Self.text("b1.the_key_you_typed_was") }
+
   /// This phone is new. Enter your recovery key to read your conversations here.
   public static func b1ThisPhoneIsNewEnter() -> String { Self.text("b1.this_phone_is_new_enter") }
 
@@ -508,6 +562,9 @@ public enum Words {
 
   /// You can start now. Older messages keep arriving while you use the app, also on mobile data.
   public static func b3YouCanStartNowOlder() -> String { Self.text("b3.you_can_start_now_older") }
+
+  /// You can use Dilla as usual. Where older messages are missing, the conversation says so.
+  public static func b3YouCanUseDillaAs() -> String { Self.text("b3.you_can_use_dilla_as") }
 
   /// Block
   public static func blockBlock() -> String { Self.text("block.block") }
@@ -707,6 +764,12 @@ public enum Words {
   /// private
   public static func chpermPrivateTag() -> String { Self.text("chperm.privateTag") }
 
+  /// Retry
+  public static func commandsRetry() -> String { Self.text("commands.retry") }
+
+  /// Server actions
+  public static func createActions() -> String { Self.text("create.actions") }
+
   /// Discard
   public static func dDiscard() -> String { Self.text("d.discard") }
 
@@ -725,14 +788,23 @@ public enum Words {
   /// Blocked message
   public static func d2BlockedMessage() -> String { Self.text("d2.blocked_message") }
 
+  /// Hidden text
+  public static func d2HiddenText() -> String { Self.text("d2.hidden_text") }
+
   /// Hidden text. Tap to show
   public static func d2HiddenTextTapToShow() -> String { Self.text("d2.hidden_text_tap_to_show") }
+
+  /// the original message is from someone you blocked
+  public static func d2OriginalFromBlocked() -> String { Self.text("d2.original_from_blocked") }
 
   /// Waiting to send · no connection
   public static func d2WaitingToSendNoConnection() -> String { Self.text("d2.waiting_to_send_no_connection") }
 
   /// +{n}
   public static func d4N(n: Int) -> String { Self.text("d4.n", n) }
+
+  /// {n} more
+  public static func d4NMore(n: Int) -> String { Self.text("d4.n_more", n) }
 
   /// Who reacted
   public static func d4WhoReacted() -> String { Self.text("d4.who_reacted") }
@@ -911,6 +983,12 @@ public enum Words {
   /// Send a smaller version · about {size}
   public static func e3SendASmallerVersionAbout(size: String) -> String { Self.text("e3.send_a_smaller_version_about", size) }
 
+  /// No emoji found
+  public static func emojiPickerEmpty() -> String { Self.text("emoji.picker.empty") }
+
+  /// Skin tone
+  public static func emojiPickerTone() -> String { Self.text("emoji.picker.tone") }
+
   /// Adding this device took longer than 5 minutes, so the sign-in ran out. Sign in again.
   public static func enrolExpired() -> String { Self.text("enrol.expired") }
 
@@ -961,6 +1039,12 @@ public enum Words {
 
   /// Add authenticator app
   public static func factorSettingsTotpAdd() -> String { Self.text("factorSettings.totp.add") }
+
+  /// Type one of the backup codes you saved when you added your second factor. Each code works once.
+  public static func factorSigninBackupBody() -> String { Self.text("factorSignin.backup.body") }
+
+  /// A backup code has 26 letters and digits. Hyphens and spaces do not matter.
+  public static func factorSigninBackupFormat() -> String { Self.text("factorSignin.backup.format") }
 
   /// Sign in with your identity provider
   public static func factorSigninOidcSubmit() -> String { Self.text("factorSignin.oidc.submit") }
@@ -1247,6 +1331,9 @@ public enum Words {
   /// Join voice · leaves {where}
   public static func jJoinVoiceLeavesWhere(where: String) -> String { Self.text("j.join_voice_leaves_where", `where`) }
 
+  /// Later
+  public static func jLater() -> String { Self.text("j.later") }
+
   /// The connection was lost
   public static func jTheConnectionWasLost() -> String { Self.text("j.the_connection_was_lost") }
 
@@ -1306,6 +1393,9 @@ public enum Words {
 
   /// {n} in voice · you
   public static func j3HomeDuringNInVoiceYou(n: Int) -> String { Self.text("j3_home_during.n_in_voice_you", n) }
+
+  /// {name}’s camera, live. Back to the room
+  public static func j3HomeDuringNameSCameraLiveRoom(name: String) -> String { Self.text("j3_home_during.name_s_camera_live_room", name) }
 
   /// {name}’s screen, live. Back to Dilla
   public static func j3HomeDuringNameSScreenLiveDilla(name: String) -> String { Self.text("j3_home_during.name_s_screen_live_dilla", name) }
@@ -1627,6 +1717,9 @@ public enum Words {
 
   /// Dilla cannot play this file.
   public static func mediaError() -> String { Self.text("media.error") }
+
+  /// loading
+  public static func mediaLoading() -> String { Self.text("media.loading") }
 
   /// Copy link
   public static func messagesLinkCopy() -> String { Self.text("messages.link.copy") }
@@ -1970,6 +2063,9 @@ public enum Words {
   /// too large to open here
   public static func shellAttachmentTooLarge() -> String { Self.text("shell.attachment.tooLarge") }
 
+  /// file
+  public static func shellAttachmentUnnamed() -> String { Self.text("shell.attachment.unnamed") }
+
   /// This server needs a newer client. Update the app.
   public static func shellBannerClientTooOld() -> String { Self.text("shell.banner.clientTooOld") }
 
@@ -2096,6 +2192,9 @@ public enum Words {
   /// the original message was deleted
   public static func shellMessageReplyDeleted() -> String { Self.text("shell.message.replyDeleted") }
 
+  /// Go to the original message
+  public static func shellMessageReplyJump() -> String { Self.text("shell.message.replyJump") }
+
   /// retry
   public static func shellMessageRetry() -> String { Self.text("shell.message.retry") }
 
@@ -2125,6 +2224,12 @@ public enum Words {
 
   /// Files over 25 MB can’t be sent
   public static func shellTrayOverLimitToast() -> String { Self.text("shell.tray.overLimitToast") }
+
+  /// preparing
+  public static func shellTrayPreparing() -> String { Self.text("shell.tray.preparing") }
+
+  /// reading
+  public static func shellTrayReading() -> String { Self.text("shell.tray.reading") }
 
   /// ready
   public static func shellTrayReady() -> String { Self.text("shell.tray.ready") }
@@ -2270,6 +2375,9 @@ public enum Words {
   /// {name}’s safety number changed. Compare safety numbers in Privacy before joining.
   public static func voiceBlockedChanged(name: String) -> String { Self.text("voice.blockedChanged", name) }
 
+  /// camera
+  public static func voiceCameraOn() -> String { Self.text("voice.cameraOn") }
+
   /// Voice connected
   public static func voiceDockConnected() -> String { Self.text("voice.dock.connected") }
 
@@ -2303,6 +2411,9 @@ public enum Words {
   /// camera on
   public static func voiceStateVideo() -> String { Self.text("voice.state.video") }
 
+  /// {n} %
+  public static func voiceVolumeValue(n: Int) -> String { Self.text("voice.volumeValue", n) }
+
   /// A moderator disconnected you.
   public static func voiceModDisconnected() -> String { Self.text("voiceMod.disconnected") }
 
@@ -2330,7 +2441,7 @@ public enum Words {
   /// Bluetooth
   public static func voiceRoomBluetooth() -> String { Self.text("voice_room.bluetooth") }
 
-  /// CAM
+  /// cam · only drawn: a screen reader gets voiceCameraOn
   public static func voiceRoomCam() -> String { Self.text("voice_room.cam") }
 
   /// Chat
@@ -2357,10 +2468,10 @@ public enum Words {
   /// idle
   public static func voiceRoomIdle() -> String { Self.text("voice_room.idle") }
 
-  /// ✓ in use
+  /// in use
   public static func voiceRoomInUse() -> String { Self.text("voice_room.in_use") }
 
-  /// LIVE
+  /// live
   public static func voiceRoomLive() -> String { Self.text("voice_room.live") }
 
   /// Make it small and keep watching
@@ -2368,6 +2479,9 @@ public enum Words {
 
   /// Mic off
   public static func voiceRoomMicOff() -> String { Self.text("voice_room.mic_off") }
+
+  /// More…
+  public static func voiceRoomMore() -> String { Self.text("voice_room.more") }
 
   /// Move it back to this phone
   public static func voiceRoomMoveItBackToThis() -> String { Self.text("voice_room.move_it_back_to_this") }

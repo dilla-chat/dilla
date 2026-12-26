@@ -53,5 +53,7 @@
   "you": {"view": "24", "stroke": 1.75, "cap": "butt", "join": "miter", "shapes": [{"circle": [12,8,4]}, {"path": "M4 21c1-4 4-6 8-6s7 2 8 6"}], "from": "Tabs"},
   "headset-off": {"view": "24", "stroke": 2, "shapes": [{"path": "M4 14v-2a8 8 0 0 1 16 0v2"}, {"rect": [3,14,4,6,1.5]}, {"rect": [17,14,4,6,1.5]}, {"path": "M4 4l16 16"}], "from": "VoiceRoom"},
   "sounds": {"view": "24", "stroke": 1.75, "shapes": [{"path": "M9 18V6l10-2v12"}, {"circle": [6.5,18,2.5]}, {"circle": [16.5,16,2.5]}], "from": "VoiceRoom"},
-  "share-screen": {"view": "24", "stroke": 1.75, "shapes": [{"rect": [3,5,18,12,2]}, {"path": "M12 14V9M9.5 11 12 8.5 14.5 11M8 21h8"}], "from": "VoiceRoom"}
+  "share-screen": {"view": "24", "stroke": 1.75, "shapes": [{"rect": [3,5,18,12,2]}, {"path": "M12 14V9M9.5 11 12 8.5 14.5 11M8 21h8"}], "from": "VoiceRoom"},
+  "brand-letter": {"view": "72", "fill": true, "shapes": [{"path": "M14.5 19.8H27.75A16.19 16.19 0 0 1 27.75 52.18H14.5zM23.33 28.63V43.35H27.75A7.36 7.36 0 0 0 27.75 28.63z"}], "from": "K-6-system"},
+  "brand-caret": {"view": "72", "fill": true, "shapes": [{"rect": [47.18,47.76,10.3,4.42,0.6]}], "from": "K-6-system"}
 }

@@ -188,7 +188,7 @@ export function goShardMatrix(set) {
 const REQUIRED_STEPS = {
   // mobile.yml: the phones' generated values, words and icons, and the check of their sources.
   design: [
-    '- run: node --test scripts/gen-phone-design.test.mjs scripts/check-phone-sources.test.mjs',
+    '- run: node --test scripts/gen-phone-design.test.mjs scripts/phone-shots-list.test.mjs scripts/check-phone-sources.test.mjs',
     '- run: npm run check:phone-design',
     '- run: node scripts/check-phone-sources.mjs',
   ],

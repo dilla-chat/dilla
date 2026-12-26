@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The phone cuts its own shape out of it, or draws the letter and the caret in one colour of its own. -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@drawable/launcher_ground" />
+    <foreground android:drawable="@drawable/launcher_mark" />
+    <monochrome android:drawable="@drawable/launcher_mark" />
+</adaptive-icon>

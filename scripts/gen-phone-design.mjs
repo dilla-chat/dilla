@@ -11,7 +11,7 @@
  * `node scripts/gen-phone-design.mjs` writes; `--check` writes nothing and exits 1 when a file is stale, missing or left over.
  * A folder after it is the root to write to or to check, instead of the repository.
  *
- * words.json:  { desktop: [key], own: { key: { text, one?, where, platforms? } }, change: { key: { text?, one?, android?, ios?, split?, drop?, why } }, neverOne: { key: why } }
+ * words.json:  { desktop: [key], own: { key: { text, one?, where, platforms? } }, change: { key: { text?, one?, android?, ios?, split?, drop?, say?, why } }, neverOne: { key: why } }
  *   desktop    keys of the desktop's strings the phone uses. Their texts are never copied here.
  *   own        texts the artboards draw and neither the return nor the desktop holds: `where` is an artboard with the text
  *              (or with what it follows from), `platforms` the only ones that have it: ["android"] or ["ios"]
@@ -24,11 +24,19 @@
  * avatars.json: [{ name, ground, initials }], examples of the desktop's rule for a person without a picture, for the phones' tests:
  *   `ground` is the place in Colors.avatarGrounds, FNV-1a over the code points of `avatar58:<name>`, modulo their number.
  * icons.json:  { name: { view: "24", stroke or fill, shapes: [{ path | circle: [x, y, r] | rect: [x, y, w, h, r], fill?, alpha? }], from } }
- * catalogue.json: [{ id, artboard, title, family, kind, platforms, looks, spoken?, why? }], one entry for each state:
+ * catalogue.json: [{ id, artboard, title, family, kind, platforms, looks, spoken?, further?, actions?, why?, ours?, order? }], one entry for each state:
  *   id         "Start", "A-1.2" for the second drawing of States-A-1, "VoiceRoom:banner=left" for a value of an artboard's list
  *   kind       screen and component are built; system, web and later say why they are not; a table is only read
- *   spoken     the stops of a screen reader in their order, for the screens whose order is checked
+ *              "K-2-rows:part=buttons" for a section of a component sheet: the sheet's own id is its first section
+ *   spoken     the stops of a screen reader in their order, for the screens whose order is checked: a text, or { ios, android }
+ *              where the phones say another one, null for the phone that has no such stop
+ *   further    stops that no board draws, of states that the phones' own page shows as well: [{ after: how many of `spoken` stand
+ *              before them, stops }]. With them a page is read whole, and a phone that says anything else is wrong.
+ *   actions    { stop: [name] }: what a reader is offered at a stop besides a tap, in that order. A name may be { ios, android } too.
+ *   ours       for a state that no artboard draws: from which parts and words it is made. `artboard` is the nearest one.
+ *   order      for a reading order that the design does not settle: what was chosen, and why
  * cast.json:   { people: { id: { name, handle, isBot? } }, servers: { id: { name, host, handle } }, texts: { group: { name: text } }, lists: { name: [text] } }
+ *                A text may be { ios, android, why } where the phones' own names differ.
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
@@ -139,7 +147,7 @@ function glow(value) {
 }
 
 const FAMILIES = { mono: ['Mono', false], 'mono, capitals': ['Mono', true], 'serif italic': ['SerifItalic', false] };
-const PLAIN_UNITS = ['% of height', '%', 'lines', 'rows', 'characters'];
+const PLAIN_UNITS = ['% of height', '%', 'lines', 'rows', 'characters', 'parts', 'chips', 'tiles', 'signs'];
 
 /** The four groups of tokens as lines of code: { Colors, Sizes, Type, Motion }, each a list of { name, kotlin, swift }. */
 export function buildValues(tokens, own = {}, grounds = []) {
@@ -166,9 +174,10 @@ export function buildValues(tokens, own = {}, grounds = []) {
     ...tokens.sizes.map(({ iphone, ...size }) => ({ ...size, ios: iphone })),
     ...Object.entries(own.sizes ?? {}).map(([token, size]) => ({ token, unit: 'px', ...size, from: read(token, size.from) })),
   ].map(({ token, ios, android, unit, note: more, from }) => {
-    const length = unit === 'px';
+    // “px, square ends”: a length, and something to know about it.
+    const [length, beside] = [/^px(?:, |$)/.test(unit), unit.replace(/^px,? ?/, '')];
     if (!length && !PLAIN_UNITS.includes(unit)) throw new Error(`${token}: a size in the unknown unit ${unit}`);
-    const note = [!length && `In ${unit}.`, from, more].filter(Boolean).join(' ');
+    const note = [length ? beside && `${beside[0].toUpperCase()}${beside.slice(1)}.` : `In ${unit}.`, from, more].filter(Boolean).join(' ');
     const dp = android < 0 ? `(${android}).dp` : `${android}.dp`;
     return { token, note, kotlin: length ? ['Dp', dp] : ['Int', `${android}`], swift: [length ? 'CGFloat' : 'Int', `${ios}`] };
   });
@@ -199,7 +208,7 @@ export function buildValues(tokens, own = {}, grounds = []) {
 
 const KINDS = {
   Colors: "The design's colours. The names that start with `ic` replace others when the system asks for more contrast.",
-  Sizes: 'Lengths, and plain numbers where the design counts lines, rows, characters or per cent.',
+  Sizes: 'Lengths, and plain numbers where the design counts, as lines or rows, or gives per cent. The names that start with `ic` are for more contrast.',
   Type: 'The text styles at the normal text size, and the largest each grows to.',
   Motion: 'Times in milliseconds, the second with reduced motion, and the one curve.',
 };
@@ -297,7 +306,7 @@ const holes = (text) => [...new Set([...text.matchAll(HOLE)].map((m) => m[1]))];
 /** The placeholders that are whole numbers; every other one is a finished text. */
 const NUMBERS = new Set(['n', 'count', 'online', 'conversations', 'shown', 'total', 'max', 'seconds']);
 const OWN_FIELDS = ['text', 'one', 'where', 'platforms'];
-const FIELDS = ['text', 'one', 'android', 'ios', 'split', 'drop', 'why'];
+const FIELDS = ['text', 'one', 'android', 'ios', 'split', 'drop', 'say', 'why'];
 
 /** The desktop's text for one, beside the key of its plural: `x.other` or `x.n` and `x.one`, `x` and `xOne`. */
 const desktopOne = (desktop, key) => {
@@ -357,9 +366,10 @@ export function buildWords({ returned, desktop, overlay }) {
     if (change.drop) texts.delete(key);
     else {
       const word = texts.get(key);
-      texts.set(key, { ...word, text: change.text ?? word.text, one: change.one ?? (change.text ? undefined : word.one), android: change.android, ios: change.ios });
+      texts.set(key, { ...word, text: change.text ?? word.text, one: change.one ?? (change.text ? undefined : word.one), android: change.android, ios: change.ios, say: change.say });
     }
   }
+  for (const [key, { say }] of texts) if (say !== undefined && !texts.has(say)) throw new Error(`${key}: no such key to say: ${say}`);
   oneNameEach(texts.keys(), 'keys');
   for (const [key, why] of Object.entries(overlay.neverOne)) {
     if (!texts.has(key)) throw new Error(`neverOne: ${key}: no such key`);
@@ -381,7 +391,7 @@ export function buildWords({ returned, desktop, overlay }) {
       if (one !== undefined) throw new Error(`${key}: a counted text cannot differ by platform`);
       return { text: own };
     };
-    const made = { key, name: camel(key), params: names.map((name) => ({ name, type: NUMBERS.has(name) ? 'number' : 'text' })), count, android: platform(word.android), ios: platform(word.ios) };
+    const made = { key, name: camel(key), params: names.map((name) => ({ name, type: NUMBERS.has(name) ? 'number' : 'text' })), count, ...(word.say && { say: camel(word.say) }), android: platform(word.android), ios: platform(word.ios) };
     if (made.android === null && made.ios === null) throw new Error(`${key}: a word for no platform; drop it`);
     return made;
   });
@@ -410,7 +420,7 @@ export function wordsXml(words) {
   return `<?xml version="1.0" encoding="utf-8"?>\n<!-- ${MADE} -->\n<resources>\n${rows.join('\n')}\n</resources>\n`;
 }
 
-const comment = (word) => remark(word.one === undefined ? word.text : `${word.text} · for one: ${word.one}`);
+const comment = (word, say) => remark([word.text, word.one && `for one: ${word.one}`, say && `only drawn: a screen reader gets ${say}`].filter(Boolean).join(' · '));
 const kotlinWords = (words) => `// ${MADE}
 package chat.dilla.design
 
@@ -421,11 +431,11 @@ import chat.dilla.screens.R
 
 /** Every word the app says, by the key it has in the design or in the desktop's strings. */
 object Words {
-${words.filter(({ android }) => android !== null).map(({ key, name, params, count, android }) => {
+${words.filter(({ android }) => android !== null).map(({ key, name, params, count, say, android }) => {
     const args = params.map((param) => `, ${quoted(param.name, KOTLIN_WORDS)}`).join('');
     const call = android.one === undefined ? `stringResource(R.string.${resource(key)}${args})` : `pluralStringResource(R.plurals.${resource(key)}, ${quoted(count, KOTLIN_WORDS)}${args})`;
     const list = params.map((param) => `${quoted(param.name, KOTLIN_WORDS)}: ${param.type === 'number' ? 'Int' : 'String'}`).join(', ');
-    return `    /** ${comment(android)} */\n    @Composable\n    fun ${name}(${list}): String =\n        ${call}\n`;
+    return `    /** ${comment(android, say)} */\n    @Composable\n    fun ${name}(${list}): String =\n        ${call}\n`;
   }).join('\n')}}
 `;
 
@@ -442,10 +452,10 @@ public enum Words {
     return values.isEmpty ? format : String(format: format, locale: english, arguments: values)
   }
 
-${words.filter(({ ios }) => ios !== null).map(({ key, name, params, ios }) => {
+${words.filter(({ ios }) => ios !== null).map(({ key, name, params, say, ios }) => {
     const list = params.map((param) => `${param.name}: ${param.type === 'number' ? 'Int' : 'String'}`).join(', ');
     const args = params.map((param) => `, ${quoted(param.name, SWIFT_WORDS)}`).join('');
-    return `  /// ${comment(ios)}\n  public static func ${name}(${list}) -> String { Self.text("${key}"${args}) }\n`;
+    return `  /// ${comment(ios, say)}\n  public static func ${name}(${list}) -> String { Self.text("${key}"${args}) }\n`;
   }).join('\n')}}
 `;
 
@@ -603,11 +613,15 @@ const LOOKS = { normal: 'As designed.', large: 'The largest text.', small: '360 
 const PLATFORMS = ['ios', 'android'];
 const isBuilt = ({ kind }) => kind === 'screen' || kind === 'component';
 
+const textsOn = (platform, stops) => stops.map((stop) => (typeof stop === 'string' ? stop : stop[platform])).filter((stop) => stop !== null);
+/** All that a page says there: what is drawn, with the further stops in their places. */
+const readOn = (platform, { spoken = [], further = [] }) => textsOn(platform, [...spoken, null].flatMap((stop, at) => [...further.filter(({ after }) => after === at).flatMap(({ stops }) => stops), ...(at < spoken.length ? [stop] : [])]));
+
 /** Checks the list and gives what one platform builds: { ios, android }, each a map from the family to its entries. */
 export function buildCatalogue(list) {
   const seen = new Set();
   for (const entry of list) {
-    const { id, title, family, kind, platforms, looks, why } = entry;
+    const { id, title, family, kind, platforms, looks, why, ours, order, spoken = [], further = [], actions = {} } = entry;
     const known = (what, values, all) => {
       const odd = values.filter((value) => !all.includes(value));
       if (odd.length > 0) throw new Error(`${id}: ${what} has no ${odd.join(', ')}`);
@@ -622,8 +636,20 @@ export function buildCatalogue(list) {
     if (platforms.length === 0) throw new Error(`${id}: platforms is empty`);
     if (isBuilt(entry) !== looks.includes('normal')) throw new Error(`${id}: looks belong to what is built, and to nothing else`);
     if (['system', 'web', 'later'].includes(kind) && !why?.trim()) throw new Error(`${id}: needs why it is not built`);
+    if (ours !== undefined && !ours.trim()) throw new Error(`${id}: ours says from what it is made`);
+    if (order !== undefined && (!order.trim() || spoken.length === 0)) throw new Error(`${id}: order says what was chosen for a reading order that is there`);
+    for (const stop of [...spoken, ...further.flatMap(({ stops }) => stops), ...Object.values(actions).flat()]) if (typeof stop !== 'string') for (const platform of PLATFORMS) if (stop[platform] === undefined) throw new Error(`${id}: a stop needs a text for ${platform}, or null`);
+    further.forEach(({ after, stops }, at) => {
+      if (!(after > (further[at - 1]?.after ?? -1) && after <= spoken.length && stops.length > 0)) throw new Error(`${id}: further stops stand after so many of the drawn ones, in their order`);
+    });
+    for (const stop of Object.keys(actions)) if (!platforms.some((platform) => readOn(platform, entry).includes(stop))) throw new Error(`${id}: actions name no stop that is read: ${stop}`);
   }
-  return Object.fromEntries(PLATFORMS.map((platform) => [platform, new Map(FAMILIES_OF_SCREENS.map((family) => [family, list.filter((entry) => isBuilt(entry) && entry.family === family && entry.platforms.includes(platform))]))]));
+  const on = (platform) => (entry) => {
+    const read = readOn(platform, entry);
+    const actions = Object.entries(entry.actions ?? {}).filter(([stop]) => read.includes(stop)).map(([stop, names]) => [stop, textsOn(platform, names)]);
+    return { ...entry, spoken: textsOn(platform, entry.spoken ?? []), read, actions };
+  };
+  return Object.fromEntries(PLATFORMS.map((platform) => [platform, new Map(FAMILIES_OF_SCREENS.map((family) => [family, list.filter((entry) => isBuilt(entry) && entry.family === family && entry.platforms.includes(platform)).map(on(platform))]))]));
 }
 /** A text as a literal of the language: both read JSON's escapes, and Kotlin reads `$` too. */
 const kotlinText = (text) => JSON.stringify(text).replaceAll('$', '\\$');
@@ -632,6 +658,10 @@ const capital = (name) => name[0].toUpperCase() + name.slice(1);
 
 const SPOKEN = `What a screen reader says, one text for each stop, in this order. The parts of a stop stand between ` + '` · `' + `.
 What the system adds (button, tab, selected, 1 of 4) is left out.`;
+const READ = 'the same with the stops of the states that no board draws, so all that the page says.';
+const OFFERED = 'by its stop, what a reader is offered there besides a tap, in this order.';
+const kotlinStops = (stops) => `listOf(\n${stops.map((stop) => `            ${kotlinText(stop)},\n`).join('')}        )`;
+const swiftStops = (stops) => (stops.length === 0 ? '[]' : `[\n${stops.map((stop) => `      ${swiftText(stop)},\n`).join('')}    ]`);
 const kotlinCatalogue = (families) => `// ${MADE}
 package chat.dilla.gallery
 
@@ -643,23 +673,30 @@ enum class Look(val id: String) {
 ${Object.entries(LOOKS).map(([look, note]) => `    /** ${note} */\n    ${capital(look)}("${look}"),`).join('\n')}
 }
 
-/** [spoken]: ${SPOKEN.replace('\n', '\n * ')} */
+/**
+ * [spoken]: ${SPOKEN.replace('\n', '\n * ')}
+ * [read]: ${READ}
+ * [actions]: ${OFFERED}
+ */
 data class CatalogueEntry(
     val id: String,
     val title: String,
     val family: Family,
     val looks: List<Look>,
     val spoken: List<String>,
+    val read: List<String> = spoken,
+    val actions: Map<String, List<String>> = emptyMap(),
 )
 
 /** Every screen, state and component of the design that is built on Android. */
 object Catalogue {
 ${[...families].map(([family, entries]) => `    private val ${camel(family)}: List<CatalogueEntry> = listOf(
-${entries.map(({ id, title, looks, spoken = [] }) => `        CatalogueEntry(${kotlinText(id)}, ${kotlinText(title)}, Family.${capital(camel(family))}, listOf(${looks.map((look) => `Look.${capital(look)}`).join(', ')}), ${spoken.length === 0 ? 'emptyList()' : `listOf(\n${spoken.map((stop) => `            ${kotlinText(stop)},\n`).join('')}        )`}),`).join('\n')}
+${entries.map(({ id, title, looks, spoken, read, actions }) => `        CatalogueEntry(${kotlinText(id)}, ${kotlinText(title)}, Family.${capital(camel(family))}, listOf(${looks.map((look) => `Look.${capital(look)}`).join(', ')}), ${spoken.length === 0 ? 'emptyList()' : kotlinStops(spoken)}${read.length === spoken.length ? '' : `,\n            read = ${kotlinStops(read)}`}${actions.length === 0 ? '' : `,\n            actions = mapOf(\n${actions.map(([stop, names]) => `                ${kotlinText(stop)} to listOf(${names.map(kotlinText).join(', ')}),\n`).join('')}            )`}),`).join('\n')}
     )
 `).join('\n')}
     val entries: List<CatalogueEntry> = listOf(${[...families.keys()].map(camel).join(', ')}).flatten()
 
+    /** Always in the same order, so part i of n of a sweep is every n-th entry from i on. */
     fun of(family: Family): List<CatalogueEntry> = entries.filter { it.family == family }
 }
 `;
@@ -680,32 +717,40 @@ public struct CatalogueEntry: Equatable, Identifiable, Sendable {
   public let looks: [Look]
   /// ${SPOKEN.replace('\n', '\n  /// ')}
   public let spoken: [String]
+  /// ${capital(READ)}
+  public let read: [String]
+  /// ${capital(OFFERED)}
+  public let actions: [String: [String]]
 }
 
 /// Every screen, state and component of the design that is built on the iPhone.
 public enum Catalogue {
 ${[...families].map(([family, entries]) => `  private static let ${camel(family)}: [CatalogueEntry] = [
-${entries.map(({ id, title, looks, spoken = [] }) => `    CatalogueEntry(id: ${swiftText(id)}, title: ${swiftText(title)}, family: .${camel(family)}, looks: [${looks.map((look) => `.${look}`).join(', ')}], spoken: [${spoken.length === 0 ? '' : `\n${spoken.map((stop) => `      ${swiftText(stop)},\n`).join('')}    `}]),`).join('\n')}
+${entries.map(({ id, title, looks, spoken, read, actions }) => `    CatalogueEntry(id: ${swiftText(id)}, title: ${swiftText(title)}, family: .${camel(family)}, looks: [${looks.map((look) => `.${look}`).join(', ')}], spoken: ${swiftStops(spoken)}, read: ${swiftStops(read)}, actions: [${actions.length === 0 ? ':' : `\n${actions.map(([stop, names]) => `      ${swiftText(stop)}: [${names.map(swiftText).join(', ')}],\n`).join('')}    `}]),`).join('\n')}
   ]
 `).join('\n')}
   public static let entries: [CatalogueEntry] = [${[...families.keys()].map(camel).join(', ')}].flatMap { $0 }
 
+  /// Always in the same order, so part i of n of a sweep is every n-th entry from i on.
   public static func of(_ family: Family) -> [CatalogueEntry] { entries.filter { $0.family == family } }
 }
 `;
 
 const CAST = 'The invented people, servers and texts of the design, for fixtures and tests only.';
-/** cast.json as { people, servers, texts, lists }, with every name checked. */
-function buildCast({ people, servers, texts, lists }) {
+/** cast.json as { people, servers, texts, lists } for each platform, with every name checked. */
+export function buildCast({ people, servers, texts, lists }) {
   oneNameEach([...Object.keys(people), 'people', ...Object.keys(servers), 'servers', ...Object.keys(lists)], 'names of the cast');
   for (const [id, { name, handle }] of Object.entries(people)) if (!name || !handle) throw new Error(`${id}: a person needs a name and a handle`);
   for (const [id, { name, host, handle }] of Object.entries(servers)) if (!name || !host || !handle) throw new Error(`${id}: a server needs a name, a host and Ada's handle there`);
-  return {
+  for (const [group, held] of Object.entries(texts)) for (const [name, text] of Object.entries(held)) {
+    if (typeof text !== 'string' && ![text.ios, text.android, text.why].every((each) => typeof each === 'string' && each.trim())) throw new Error(`${group}.${name}: needs a text for ios, one for android, and why they differ`);
+  }
+  return Object.fromEntries(PLATFORMS.map((platform) => [platform, {
     people: Object.entries(people).map(([id, { name, handle, isBot = false }]) => ({ id, name, handle, isBot })),
     servers: Object.entries(servers).map(([id, { name, host, handle }]) => ({ id, name, host, handle })),
-    texts: Object.entries(texts).map(([group, held]) => [capital(group), Object.entries(held)]),
+    texts: Object.entries(texts).map(([group, held]) => [capital(group), Object.entries(held).map(([name, text]) => [name, typeof text === 'string' ? text : text[platform]])]),
     lists: Object.entries(lists),
-  };
+  }]));
 }
 /** The fields of a person or a server as arguments: `id = "ada", …` or `id: "ada", …`. */
 const fields = (held, is, text) => Object.entries(held).map(([field, value]) => `${field}${is}${typeof value === 'string' ? text(value) : value}`).join(', ');
@@ -767,9 +812,9 @@ export async function generate(sources) {
     [`${IOS_CODE}/Fonts.swift`, swiftFonts],
     [`${IOS_RESOURCES}/Words.xcstrings`, wordsCatalogue(words)],
     [`${ANDROID_GALLERY}/Catalogue.kt`, kotlinCatalogue(screens.android)],
-    [`${ANDROID_GALLERY}/Cast.kt`, kotlinCast(cast)],
+    [`${ANDROID_GALLERY}/Cast.kt`, kotlinCast(cast.android)],
     [`${IOS_FIXTURES}/Catalogue.swift`, swiftCatalogue(screens.ios)],
-    [`${IOS_FIXTURES}/Cast.swift`, swiftCast(cast)],
+    [`${IOS_FIXTURES}/Cast.swift`, swiftCast(cast.ios)],
     [`${assets}/Contents.json`, contents({})],
     ...icons.flatMap((icon) => [
       [`${ANDROID_RES}/drawable/${icon.file}.xml`, vector(icon)],

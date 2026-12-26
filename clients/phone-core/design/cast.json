@@ -60,7 +60,7 @@
       "snacks": "Snacks"
     },
     "devices": {
-      "phone": "Ada’s iPhone",
+      "phone": { "ios": "Ada’s iPhone", "android": "Ada’s phone", "why": "Android is no iPhone" },
       "laptop": "Ada’s MacBook",
       "oldLaptop": "Old laptop",
       "earbuds": "Ada’s earbuds"
@@ -116,12 +116,18 @@
       "hereTheyAre": "here they are",
       "foundTheStain": "found it. the stain is the lake",
       "turnLeft": "so we turn left at the stain",
-      "bridgeAtSunset": "the bridge at sunset"
+      "bridgeAtSunset": "the bridge at sunset",
+      "raidQuestion": "raid tonight at 20:00?",
+      "tookEverything": "last time the troll took everything",
+      "shortList": "packing list: rope, torches",
+      "whereTheMapIs": "@Ada the map is in #loot, see maps.midgard.example/bridge and ask @Björn"
     },
     "drafts": {
       "shieldsAndRope": "in. I bring the good shields and rope",
       "shop": "the shop: https://carry-shop.example",
       "mention": "thanks @mi",
+      "short": "found it",
+      "halfTyped": "found it, sen",
       "nearTheLimit": "…and that is the whole story of the bridge",
       "overTheLimit": "…and that is the whole story of the bridge, twice"
     },
@@ -167,6 +173,8 @@
     },
     "secrets": {
       "password": "correct-horse-battery",
+      "signInCode": "902715",
+      "refusedBackupCode": "3ORGS-YC5W3-AVG6D-AGHU7-CZ2PE-Q",
       "setupKey": "DILL AFIX TURE TOTP KEYF ORDO CSHO TSAA",
       "recoveryKey": "0123456789ABCDEFGHJKMNPQRSTVWXYZ0123456789ABCDEFGHJK",
       "contact": "host@midgard.example"
@@ -182,7 +190,19 @@
     }
   },
   "lists": {
-    "backupCodes": ["7K2M-9QXD", "P4TV-H8RA", "W3NC-6FJE", "B9GY-2MKS", "D5HX-R7PL", "T8QA-4VNZ", "J2FE-K9WC", "M6RS-3BYD", "X4LP-8HGT", "C7VN-5QJA"],
+    "pickerEmoji": ["😀", "😂", "🥲", "😎", "🤔", "😴", "🙃", "😡", "👍", "👎", "👏", "🙏", "💪", "👀", "🔥", "✨", "🎉", "❤", "🧌", "🛡", "🗝"],
+    "backupCodes": [
+      "MBM77-4G7OW-KL4IQ-VPI7A-WECF4-H",
+      "YCTOH-4ZK7Y-BLRIZ-LXWYW-BOCPG-Y",
+      "XEBFY-FRDBR-KBSKB-TEPXV-ZLBT5-R",
+      "4CDOK-GWHDM-LR6EM-WWCSL-FNA2M-R",
+      "YHO27-GBKHE-B5CNO-KBIUO-MYGKG-P",
+      "UTWJU-SDPBT-4ZJXO-MAV2S-33KVO-2",
+      "ZACX4-2OFZ3-FJVRL-OV4ZU-VH5KF-P",
+      "5YGTJ-E3H5L-OPQUO-FXCUI-HICEQ-S",
+      "66EXN-MSQZL-BVND5-NWSDF-LBVVY-W",
+      "MLM6L-IVKGG-7FYQV-RMBFG-Q4K2W-X"
+    ],
     "safetyNumber": ["40713", "95518", "02264", "77190", "38452", "61037", "25986", "14703", "80649", "53271", "09935", "66418"],
     "days": ["Thursday 26 November", "Monday 21 December"],
     "times": ["Tue", "Mon", "12 Dec", "25 November", "21 December", "Mon 18:02", "Mon 21:41", "today 19:41", "today 19:58", "today 20:12", "today 20:21"]

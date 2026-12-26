@@ -67,6 +67,17 @@
         }
       }
     },
+    "4_13.collapse": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Collapse"
+          }
+        }
+      }
+    },
     "4_13.connected": {
       "extractionState": "manual",
       "localizations": {
@@ -74,6 +85,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "Connected."
+          }
+        }
+      }
+    },
+    "4_13.conversation_actions": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conversation actions"
+          }
+        }
+      }
+    },
+    "4_13.expand": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Expand"
           }
         }
       }
@@ -89,6 +122,17 @@
         }
       }
     },
+    "4_13.full": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Full"
+          }
+        }
+      }
+    },
     "4_13.full_screen": {
       "extractionState": "manual",
       "localizations": {
@@ -96,6 +140,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "Full screen"
+          }
+        }
+      }
+    },
+    "4_13.half": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Half"
+          }
+        }
+      }
+    },
+    "4_13.member_actions": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Member actions"
           }
         }
       }
@@ -118,6 +184,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Microphone on."
+          }
+        }
+      }
+    },
+    "4_13.n_of_6_digits": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$lld of 6 digits"
           }
         }
       }
@@ -228,6 +305,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "reply to %1$@: %2$@"
+          }
+        }
+      }
+    },
+    "4_13.sheet_size": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sheet size"
+          }
+        }
+      }
+    },
+    "4_13.six_digit_code": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Six-digit code"
           }
         }
       }
@@ -991,6 +1090,17 @@
         }
       }
     },
+    "a2.with_your_identity_provider": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "With your identity provider."
+          }
+        }
+      }
+    },
     "a2.you_closed_the_sign_in": {
       "extractionState": "manual",
       "localizations": {
@@ -1009,6 +1119,83 @@
           "stringUnit": {
             "state": "translated",
             "value": "You’re signed in"
+          }
+        }
+      }
+    },
+    "a2_backup_code.a_backup_code_has_26": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A backup code has 26 letters and digits. Hyphens and spaces do not matter."
+          }
+        }
+      }
+    },
+    "a2_backup_code.backup_code": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Backup code"
+          }
+        }
+      }
+    },
+    "a2_backup_code.that_backup_code_did_not": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "That backup code did not work. Try another one."
+          }
+        }
+      }
+    },
+    "a2_backup_code.type_one_of_the_backup": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Type one of the backup codes you saved when you added your second factor. Each code works once."
+          }
+        }
+      }
+    },
+    "a2_backup_code.use_your_authenticator_app_instead": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use your authenticator app instead"
+          }
+        }
+      }
+    },
+    "a2_code_step.that_code_did_not_work": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "That code did not work. Type a fresh one from your authenticator app."
+          }
+        }
+      }
+    },
+    "a2_code_step.your_digits_are_still_here": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your digits are still here. If your authenticator shows a new code by now, type that one."
           }
         }
       }
@@ -1783,6 +1970,17 @@
         }
       }
     },
+    "b1.the_key_you_typed_was": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The key you typed was not kept. You type it again after signing in."
+          }
+        }
+      }
+    },
     "b1.this_phone_is_new_enter": {
       "extractionState": "manual",
       "localizations": {
@@ -1845,6 +2043,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "You can start now. Older messages keep arriving while you use the app, also on mobile data."
+          }
+        }
+      }
+    },
+    "b3.you_can_use_dilla_as": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You can use Dilla as usual. Where older messages are missing, the conversation says so."
           }
         }
       }
@@ -2619,6 +2828,28 @@
         }
       }
     },
+    "commands.retry": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Retry"
+          }
+        }
+      }
+    },
+    "create.actions": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Server actions"
+          }
+        }
+      }
+    },
     "d.discard": {
       "extractionState": "manual",
       "localizations": {
@@ -2685,6 +2916,17 @@
         }
       }
     },
+    "d2.hidden_text": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hidden text"
+          }
+        }
+      }
+    },
     "d2.hidden_text_tap_to_show": {
       "extractionState": "manual",
       "localizations": {
@@ -2692,6 +2934,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Hidden text. Tap to show"
+          }
+        }
+      }
+    },
+    "d2.original_from_blocked": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "the original message is from someone you blocked"
           }
         }
       }
@@ -2714,6 +2967,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "+%1$lld"
+          }
+        }
+      }
+    },
+    "d4.n_more": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$lld more"
           }
         }
       }
@@ -3477,6 +3741,28 @@
         }
       }
     },
+    "emoji.picker.empty": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No emoji found"
+          }
+        }
+      }
+    },
+    "emoji.picker.tone": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skin tone"
+          }
+        }
+      }
+    },
     "enrol.expired": {
       "extractionState": "manual",
       "localizations": {
@@ -3660,6 +3946,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "Add authenticator app"
+          }
+        }
+      }
+    },
+    "factorSignin.backup.body": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Type one of the backup codes you saved when you added your second factor. Each code works once."
+          }
+        }
+      }
+    },
+    "factorSignin.backup.format": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A backup code has 26 letters and digits. Hyphens and spaces do not matter."
           }
         }
       }
@@ -4753,6 +5061,17 @@
         }
       }
     },
+    "j.later": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Later"
+          }
+        }
+      }
+    },
     "j.the_connection_was_lost": {
       "extractionState": "manual",
       "localizations": {
@@ -4991,6 +5310,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "%1$lld in voice · you"
+          }
+        }
+      }
+    },
+    "j3_home_during.name_s_camera_live_room": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@’s camera, live. Back to the room"
           }
         }
       }
@@ -6190,6 +6520,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Dilla cannot play this file."
+          }
+        }
+      }
+    },
+    "media.loading": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "loading"
           }
         }
       }
@@ -7470,6 +7811,17 @@
         }
       }
     },
+    "shell.attachment.unnamed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "file"
+          }
+        }
+      }
+    },
     "shell.banner.clientTooOld": {
       "extractionState": "manual",
       "localizations": {
@@ -7954,6 +8306,17 @@
         }
       }
     },
+    "shell.message.replyJump": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Go to the original message"
+          }
+        }
+      }
+    },
     "shell.message.retry": {
       "extractionState": "manual",
       "localizations": {
@@ -8060,6 +8423,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "Files over 25 MB can’t be sent"
+          }
+        }
+      }
+    },
+    "shell.tray.preparing": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "preparing"
+          }
+        }
+      }
+    },
+    "shell.tray.reading": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "reading"
           }
         }
       }
@@ -8614,6 +8999,17 @@
         }
       }
     },
+    "voice.cameraOn": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "camera"
+          }
+        }
+      }
+    },
     "voice.dock.connected": {
       "extractionState": "manual",
       "localizations": {
@@ -8735,6 +9131,17 @@
         }
       }
     },
+    "voice.volumeValue": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$lld %%"
+          }
+        }
+      }
+    },
     "voiceMod.disconnected": {
       "extractionState": "manual",
       "localizations": {
@@ -8840,7 +9247,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "CAM"
+            "value": "cam"
           }
         }
       }
@@ -8939,7 +9346,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "✓ in use"
+            "value": "in use"
           }
         }
       }
@@ -8950,7 +9357,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "LIVE"
+            "value": "live"
           }
         }
       }
@@ -8973,6 +9380,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Mic off"
+          }
+        }
+      }
+    },
+    "voice_room.more": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "More…"
           }
         }
       }

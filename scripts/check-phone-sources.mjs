@@ -4,13 +4,17 @@
  * Refuses in .kt and .swift files a text, a colour, a length other than 0 and 1, a text style of the system's, a resource
  * taken by hand (R.string, stringResource), a tap without a role, a log call, and the network.
  *   - Signs without a letter or a digit (‹ · +) are no text: the design draws them, and its data has no word for them.
- *   - A colour that changes when the phone asks for more contrast comes from the look's palette, not from Colors.
- *   - A tap may go without a role where a comment on its line or the line above says why: `// no role: …`.
+ *   - A colour or a length that changes when the phone asks for more contrast comes from the look, not from Colors or Sizes.
+ *   - The mark of a camera gets two words in one call: “cam”, which is drawn, and “camera”, which is said.
+ *   - A tap may go without a role where a comment on its line, or alone on the line above, says why: `// no role: …`.
  *   - A preview may hold texts and values, an annotation its arguments; and a name for the code is no text: a test tag, an
- *     id, a key, a content type, an animation's label, Font.custom's font, what error() says to a developer.
- *   - What the generator wrote is left out, file by file. View-models (ScreenModels) hold no view: there only the last two rules apply.
+ *     id, a key, a content type, a semantics key, an animation's label, Font.custom's font, what error() says to a developer.
+ *   - Every source under clients/android and clients/ios is read, and a new folder counts as views until RULES says otherwise. The
+ *     gallery and its fixtures invent their texts and lengths: there those two rules do not hold. Tests, models and package
+ *     files hold no view, or one that is wrong on purpose: there only the last two rules hold.
+ *   - What the generator wrote for the views is left out, file by file.
  * It reads the code as text, so it finds what is written plainly, not a value that hides behind a calculation.
- * `node scripts/check-phone-sources.mjs [folder…]`; without a folder, the sources of components and screens. Exit 1 on a finding.
+ * `node scripts/check-phone-sources.mjs [folder…]`: all rules for these folders; without one, all of the above. Exit 1 on a finding.
  */
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
@@ -18,11 +22,22 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const SOURCES = ['clients/android/screens/src/main/kotlin', 'clients/ios/DillaUI/Sources/DillaUI'];
-const MODELS = ['clients/ios/ScreenModels/Sources/ScreenModels'];
+/** Which rules hold below a path, by the first that fits: `gallery` and `code` as above, everything else is `views`. */
+const RULES = [
+  ['clients/android/gallery/src/test/', 'code'],
+  ['clients/android/gallery/src/main/', 'gallery'],
+  [`${SOURCES[0]}/chat/dilla/model/`, 'code'],
+  ['clients/ios/Gallery/App/', 'gallery'],
+  ['clients/ios/Gallery/', 'code'],
+  ['clients/ios/ScreenModels/Sources/ScreenFixtures/', 'gallery'],
+  ['clients/ios/ScreenModels/', 'code'],
+  ['clients/ios/DillaUI/Package.swift', 'code'],
+];
+export const rulesOf = (path) => RULES.find(([start]) => path.startsWith(start))?.[1] ?? 'views';
 const GENERATED = new Set(['Values', 'Words', 'Icons', 'Fonts'].flatMap((name) => [`${SOURCES[0]}/chat/dilla/design/${name}.kt`, `${SOURCES[1]}/Generated/${name}.swift`]));
 
-/** The files that build the palette: they alone take the colours that change with contrast from Colors. */
-const PALETTES = new Set([`${SOURCES[0]}/chat/dilla/design/Look.kt`, `${SOURCES[0]}/chat/dilla/design/Theme.kt`, `${SOURCES[1]}/Design/Look.swift`]);
+/** The files that build the palette: they alone take the colours and lengths that change with contrast from Colors and Sizes. */
+const PALETTES = new Set([`${SOURCES[0]}/chat/dilla/design/Look.kt`, `${SOURCES[1]}/Design/Look.swift`]);
 export const buildsPalette = (path) => PALETTES.has(path);
 
 /** The code with every comment and every string's text blanked at the same place, and the strings: { at, text } without what they interpolate. */
@@ -189,16 +204,30 @@ const COLOURS = {
 const STYLE_CALLS = /\.(?:foregroundStyle|foregroundColor|tint|fill|stroke|strokeBorder|border|background|backgroundStyle|listItemTint)(?=\()|:\s*Color\??\s*=(?=\s*\.)/g;
 const SHADES = /(?<![\w)\]])\.(?:primary|secondary|tertiary|quaternary|quinary|accentColor|bar)\b/g;
 /** The colours of Colors that have a twin for more contrast (T-414), and the twins. The accent has one too, but only as a sign: as a ground it stays. */
-const CHANGING = /\bColors\.(?:text2|textBody|controlEdgePhone|controlEdgePhoneRaised|hairline2|hairline|scrim|chipOnPicture|ic[A-Z]\w*)\b/g;
-/** The taps that a screen reader hears as no button. */
+const CHANGING = /\bColors\s*\.\s*(?:text2|textBody|controlEdgePhone|controlEdgePhoneRaised|hairline2|hairline|scrim|chipOnPicture|ic[A-Z]\w*)\b/g;
+/** The lengths of Sizes that have a twin for more contrast, and the twins; some twins stand for no usual length at all. */
+const CHANGING_LENGTHS = /\bSizes\s*\.\s*(?:speakingRing|ic[A-Z]\w*)\b/g;
+/** Where the drawn word of the camera's mark is not in one call with the spoken one. */
+function* unspokenMarks(code) {
+  for (const { index } of code.matchAll(/\bvoiceRoomCam\b/g)) {
+    let open = index - 1;
+    for (let depth = 0; open >= 0 && !(code[open] === '(' && depth === 0); open -= 1) {
+      if (code[open] === ')') depth += 1;
+      if (code[open] === '(') depth -= 1;
+    }
+    if (open < 0 || !/\bvoiceCameraOn\b/.test(code.slice(open, closing(code, open)))) yield index;
+  }
+}
+const TAPS = 'clickable|combinedClickable|toggleable|triStateToggleable|selectable';
+/** The taps that a screen reader hears as no button. One that comes through another name, or a role in a variable, is not understood. */
 function* tapsWithoutRole(code, language) {
-  const plain = language === 'swift' ? /\.onTapGesture\b|\bTapGesture\s*\(/g : /\bdetectTapGestures\s*[({]/g;
+  const plain = language === 'swift' ? /\.on(?:Tap|LongPress)Gesture\b|\b(?:(?:Spatial)?Tap|LongPress)Gesture\s*(?:\.\s*init\s*)?(?:\(|=)/g : new RegExp(`\\bdetectTapGestures\\s*[({]|::\\s*(?:${TAPS})\\b`, 'g');
   for (const m of code.matchAll(plain)) yield m.index;
   if (language !== 'kt') return;
-  for (const m of code.matchAll(/\.(?:clickable|combinedClickable)\s*(?=[({])/g)) {
+  for (const m of code.matchAll(new RegExp(`(?<!\\bfun\\s+(?:<[^>]*>\\s*)?(?:\\w+\\.)*)\\b(?:${TAPS})\\s*(?=[({])`, 'g'))) {
     const at = m.index + m[0].length;
     const given = code[at] === '(' ? [...argumentsOf(code, at)] : [];
-    if (!given.some(({ label, from, to }) => ['role', 'onClickLabel'].includes(label) || /^\s*Role\./.test(code.slice(from, to)))) yield m.index;
+    if (!given.some(({ label, from, to }) => (['role', 'onClickLabel'].includes(label) && code.slice(from, to).replace(/[\s()]/g, '') !== 'null') || /^\s*Role\./.test(code.slice(from, to)))) yield m.index;
   }
 }
 const NO_ROLE = /\/\/\s*no role:\s*\S/;
@@ -222,7 +251,7 @@ const NETWORK = {
   swift: /\bimport\s+(?:Network|WebKit|CFNetwork)\b|\bURLSession\w*|\bURLRequest\b|\bNWConnection\b|\bAsyncImage\b/g,
 };
 /** Before a string that is a name for the code, not a text. */
-const NAMES = /(?:\b(?:testTag|layoutId)\(\s*(?:\w+\s*=\s*)?|\b(?:key|contentType|layoutId)\s*=\s*(?:\{\s*)?|\.(?:accessibilityIdentifier|id|named)\(\s*|\.(?:matchedGeometryEffect\(\s*id|coordinateSpace\(\s*name):\s*|\b(?:Font\.custom|UIFont)\(\s*(?:name:\s*)?|(?<![\w.])error\(\s*)$/;
+const NAMES = /(?:\b(?:testTag|layoutId|SemanticsPropertyKey(?:<\w+>)?|ContentType)\(\s*(?:\w+\s*=\s*)?|\b(?:key|contentType|layoutId)\s*=\s*(?:\{\s*)?|\.(?:accessibilityIdentifier|id|named)\(\s*|\.(?:matchedGeometryEffect\(\s*id|coordinateSpace\(\s*name):\s*|\b(?:Font\.custom|UIFont)\(\s*(?:name:\s*)?|(?<![\w.])error\(\s*)$/;
 const ANIMATIONS = /^(?:animate\w*|Animated\w*|Crossfade|\w*Transition)$/;
 /** Whether the string at `at` names something for the code. A `label` does so only in an animation; a field's label is a text. */
 function isName(code, at) {
@@ -237,50 +266,56 @@ function isName(code, at) {
 const unescaped = (text) => text.replace(/\\u\{?([0-9A-Fa-f]{1,8})\}?/g, (whole, code) => (parseInt(code, 16) <= 0x10FFFF ? String.fromCodePoint(parseInt(code, 16)) : whole)).replace(/\\[nrt]/g, '');
 
 /** What a source holds that it may not: [{ line, what }]. */
-export function check(source, language, { views = true, palette = false } = {}) {
+export function check(source, language, { rules = 'views', palette = false } = {}) {
   const { code, texts } = read(source, language);
   const found = new Map();
   const line = (at) => source.slice(0, at).split('\n').length;
   const lines = source.split('\n');
   const add = (at, what) => found.set(`${line(at)} ${what}`, { line: line(at), what });
-  if (views) {
+  const views = rules === 'views';
+  if (rules !== 'code') {
     const free = previews(code, language);
     for (const m of code.matchAll(/@\w+(?:[.:]\w+)*\(/g)) free.push([m.index, closing(code, m.index + m[0].length - 1)]);
     const inView = (at) => !free.some(([from, to]) => at >= from && at < to);
-    for (const { at, text } of texts) if (/[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(unescaped(text)) && inView(at) && !isName(code, at)) add(at, 'a text: words come from Words, icons from Icons, fonts from Fonts');
+    if (views) for (const { at, text } of texts) if (/[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(unescaped(text)) && inView(at) && !isName(code, at)) add(at, 'a text: words come from Words, icons from Icons, fonts from Fonts');
     for (const at of colours(code, language)) if (inView(at)) add(at, 'a colour: colours come from Colors');
     if (!palette) for (const m of code.matchAll(CHANGING)) if (inView(m.index)) add(m.index, "a colour that changes with contrast: it comes from the look's palette");
+    if (!palette) for (const m of code.matchAll(CHANGING_LENGTHS)) if (inView(m.index)) add(m.index, 'a length that changes with contrast: it comes from the look');
+    for (const at of unspokenMarks(code)) if (inView(at)) add(at, 'the mark of a camera: give it voiceCameraOn in the same call, for the screen reader');
     for (const at of tapsWithoutRole(code, language)) {
-      const reasoned = [line(at) - 1, line(at) - 2].some((i) => NO_ROLE.test(lines[i] ?? ''));
-      if (inView(at) && !reasoned) add(at, 'a tap without a role: make it a button, or say why not in a comment, `// no role: …`');
+      const [own, above] = [lines[line(at) - 1], lines[line(at) - 2] ?? ''];
+      const reasoned = NO_ROLE.test(own) || (NO_ROLE.test(above) && above.trimStart().startsWith('//'));
+      if (inView(at) && !reasoned) add(at, /^\W*\w*LongPress/.test(code.slice(at)) ? 'a long press that a screen reader does not find: offer the same as a spoken action (T-413), and name it in a comment, `// no role: …`' : 'a tap without a role: make it a button, or say why not in a comment, `// no role: …`');
     }
     if (language === 'swift') for (const m of code.matchAll(SYSTEM_STYLES)) if (inView(m.index)) add(m.index, "a text style of the system's: styles come from Type");
     if (language === 'kt') for (const m of code.matchAll(RESOURCES)) add(m.index, 'a resource taken by hand: Words and the values have them all');
-    for (const at of language === 'kt' ? kotlinLengths(code) : swiftLengths(code)) if (inView(at)) add(at, 'a length: lengths come from Sizes and Type');
+    if (views) for (const at of language === 'kt' ? kotlinLengths(code) : swiftLengths(code)) if (inView(at)) add(at, 'a length: lengths come from Sizes and Type');
   }
   for (const m of code.matchAll(LOGS[language])) add(m.index, 'a log call: the shell logs nothing');
   for (const m of code.matchAll(NETWORK[language])) add(m.index, 'the network: the shell calls nothing');
   return [...found.values()].sort((a, b) => a.line - b.line);
 }
 
-const sourcesOf = (folder) => readdirSync(folder, { recursive: true, withFileTypes: true })
-  .filter((entry) => entry.isFile() && /\.(kt|swift)$/.test(entry.name)).map((entry) => join(entry.parentPath, entry.name));
+/** The sources below a folder, without what a build leaves there (build, .build, .gradle). */
+const sourcesOf = (folder) => readdirSync(folder, { withFileTypes: true }).flatMap((entry) => {
+  const path = join(folder, entry.name);
+  if (entry.isDirectory()) return entry.name === 'build' || entry.name.startsWith('.') ? [] : sourcesOf(path);
+  return entry.isFile() && /\.(kt|swift)$/.test(entry.name) ? [path] : [];
+}).sort();
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const given = process.argv.slice(2).map((folder) => ({ folder: resolve(folder), views: true }));
-  const usual = [...SOURCES.map((folder) => ({ folder, views: true })), ...MODELS.map((folder) => ({ folder, views: false }))]
-    .map(({ folder, views }) => ({ folder: join(ROOT, folder), views }));
+  const given = process.argv.slice(2).map((folder) => resolve(folder));
   let files = 0, wrong = 0;
-  for (const { folder, views } of given.length > 0 ? given : usual) {
+  for (const folder of given.length > 0 ? given : ['clients/android', 'clients/ios'].map((each) => join(ROOT, each))) {
     const paths = existsSync(folder) && statSync(folder).isDirectory() ? sourcesOf(folder) : [];
     if (paths.length === 0) {
       console.error(`no Kotlin or Swift source in ${relative(ROOT, folder) || folder}`);
-      if (given.length > 0) process.exit(2);
+      process.exit(2);
     }
     const named = (path) => relative(ROOT, path).replaceAll('\\', '/');
     for (const path of paths.filter((each) => !GENERATED.has(named(each)))) {
       files += 1;
-      for (const { line, what } of check(readFileSync(path, 'utf8'), path.endsWith('.kt') ? 'kt' : 'swift', { views, palette: buildsPalette(named(path)) })) {
+      for (const { line, what } of check(readFileSync(path, 'utf8'), path.endsWith('.kt') ? 'kt' : 'swift', { rules: given.length > 0 ? 'views' : rulesOf(named(path)), palette: buildsPalette(named(path)) })) {
         wrong += 1;
         console.error(`${relative(process.cwd(), path)}:${line}: ${what}`);
       }

@@ -142,7 +142,7 @@ object Colors {
     val avatarGrounds: List<Color> = listOf(avatarGround0, avatarGround1, avatarGround2, avatarGround3, avatarGround4, avatarGround5, avatarGround6)
 }
 
-/** Lengths, and plain numbers where the design counts lines, rows, characters or per cent. */
+/** Lengths, and plain numbers where the design counts, as lines or rows, or gives per cent. The names that start with `ic` are for more contrast. */
 object Sizes {
     val touchTarget: Dp = 48.dp
     val screenWidth: Dp = 412.dp
@@ -219,6 +219,14 @@ object Sizes {
     val largestTextSmall: Int = 175
     /** In %. */
     val largestTextTitle: Int = 150
+    val markTagHeight: Dp = 16.dp
+    val markTagHeightLargestText: Dp = 22.dp
+    val markTagPaddingSide: Dp = 5.dp
+    val markTagPaddingSideWithBorder: Dp = 4.dp
+    val icOffButtonLine: Dp = 1.dp
+    /** Square (butt) ends. */
+    val icOffButtonDash: Dp = 4.dp
+    val icOffButtonGap: Dp = 3.dp
     /** Read from K-1-navigation. */
     val tabIcon: Dp = 24.dp
     /** Read from K-1-navigation. */
@@ -687,6 +695,12 @@ object Sizes {
     val headerChannel: Dp = 48.dp
     /** Read from Start. */
     val brandTile: Dp = 24.dp
+    /** Read from K-6-system. */
+    val launchTile: Dp = 40.dp
+    /** Read from K-6-system. */
+    val launchTileRadius: Dp = 10.dp
+    /** Read from K-6-system. */
+    val launchGap: Dp = 14.dp
     /** Read from Start. */
     val startTitleTop: Dp = 28.dp
     /** Read from Start. */
@@ -699,6 +713,48 @@ object Sizes {
     val choiceCardPadding: Dp = 14.dp
     /** Read from States-C-1. */
     val skeletonRow: Dp = 56.dp
+    /** Read from K-2-rows. Of the chip that adds a reaction: as a browser draws `1px dashed`, the design has no length. An off button has its own. */
+    val dash: Dp = 3.dp
+    /** Read from K-2-rows. */
+    val dashGap: Dp = 2.dp
+    /** Read from T-414. Replaces speaking-ring. */
+    val icSpeakingRing: Dp = 3.dp
+    /** Read from T-414. Of the message field, and of a field with the focus. */
+    val icFieldBorder: Dp = 2.dp
+    /** Read from T-414. In yellow under the tint. */
+    val icMentionUnderline: Dp = 2.dp
+    /** Read from T-414. At the left of a selected row or message, with an outline of 1. */
+    val icSelectedEdge: Dp = 3.dp
+    /** Read from K-3-messages. */
+    val trayTileWidth: Dp = 104.dp
+    /** Read from K-3-messages. */
+    val trayTileHeight: Dp = 78.dp
+    /** In parts. Read from K-3-messages. What can be pressed in a message is an action of its one stop up to so many; with more of them each is a stop of its own after it. Android takes 32 actions at most, and a list that long is no help. */
+    val messagePartsAsActions: Int = 12
+    /** In chips. Read from K-3-messages. What fits two lines. */
+    val reactionsShown: Int = 8
+    /** In tiles. Read from K-3-messages. */
+    val picturesShown: Int = 4
+    /** In signs. Read from K-3-messages. */
+    val recentEmoji: Int = 5
+    /** In lines. Read from K-3-messages. */
+    val largestMessageFieldMaxLines: Int = 3
+    /** In %. Read from K-3-messages. Of the letters around it. */
+    val emojiInText: Int = 140
+    /** In %. Read from K-3-messages. 84 of 390, of the width. */
+    val swipeToReply: Int = 22
+    /** In %. Read from K-2-rows. 120 of 390, of the width. */
+    val swipeToRead: Int = 31
+    /** In %. Read from K-4-sheets. Of the width. The board has no number. */
+    val toastSwipeAway: Int = 30
+    /** In %. Read from K-2-rows. Of the width of a row with a value at its right. */
+    val rowValueMax: Int = 46
+    /** In %. Read from K-2-rows. 30 of 44, of a group’s two pictures. */
+    val groupFirstAvatar: Int = 68
+    /** In %. Read from K-5-calls. */
+    val leaveSoftEdgeOpacity: Int = 50
+    /** Read from K-4-sheets. On a lower one a small sheet may be as high as a full one, so that its last answers are in sight. */
+    val lowPhone: Dp = 700.dp
 }
 
 /** The text styles at the normal text size, and the largest each grows to. */
@@ -719,6 +775,7 @@ object Type {
     val key: TypeToken = TypeToken(size = 17f, line = 24f, weight = 600, tracking = 0.04f, largestSize = 25f, largestLine = 32f, family = TypeFamily.Mono, capitals = false)
     val tabLabel: TypeToken = TypeToken(size = 11f, line = 14f, weight = 400, tracking = 0f, largestSize = 15f, largestLine = 18f, family = TypeFamily.Mono, capitals = false)
     val dockLabel: TypeToken = TypeToken(size = 12f, line = 16f, weight = 400, tracking = 0f, largestSize = 16f, largestLine = 20f, family = TypeFamily.Mono, capitals = false)
+    val mark: TypeToken = TypeToken(size = 11f, line = 14f, weight = 700, tracking = 0.06f, largestSize = 16f, largestLine = 20f, family = TypeFamily.Mono, capitals = true)
 }
 
 /** Times in milliseconds, the second with reduced motion, and the one curve. */

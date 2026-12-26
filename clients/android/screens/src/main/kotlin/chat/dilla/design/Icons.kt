@@ -60,4 +60,6 @@ object Icons {
     val headsetOff: Int = R.drawable.ic_headset_off
     val sounds: Int = R.drawable.ic_sounds
     val shareScreen: Int = R.drawable.ic_share_screen
+    val brandLetter: Int = R.drawable.ic_brand_letter
+    val brandCaret: Int = R.drawable.ic_brand_caret
 }

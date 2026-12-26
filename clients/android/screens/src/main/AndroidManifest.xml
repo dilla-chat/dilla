@@ -1,0 +1,3 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- No permission: the screens ask the app for things, and call nothing themselves. -->
+<manifest />

@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { buildsPalette, check } from './check-phone-sources.mjs';
+import { buildsPalette, check, rulesOf } from './check-phone-sources.mjs';
 
 const refused = (language, what, sources) => {
   for (const source of sources) {
@@ -54,6 +54,37 @@ test('a text in a view is refused', () => {
   assert.equal(spawnSync(process.execPath, [fileURLToPath(new URL('./check-phone-sources.mjs', import.meta.url))], { encoding: 'utf8' }).status, 0);
 });
 
+test('every phone source is read, by the rules of its place, and a new folder by all of them', () => {
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  const all = ['clients/android', 'clients/ios'].flatMap((folder) => readdirSync(join(root, folder), { recursive: true }))
+    .filter((path) => /\.(kt|swift)$/.test(path) && !/(?:^|[\\/])(?:\.|build[\\/])/.test(path));
+  const { stdout } = spawnSync(process.execPath, [fileURLToPath(new URL('./check-phone-sources.mjs', import.meta.url))], { encoding: 'utf8' });
+  assert.equal(stdout, `checked ${all.length - 8} phone sources, 0 findings\n`, 'all but the four files that the generator writes for the views of each phone');
+
+  const android = 'clients/android/gallery/src/', ios = 'clients/ios/';
+  for (const path of [`${android}main/kotlin/chat/dilla/gallery/families/Call.kt`, `${ios}Gallery/App/Probe.swift`, `${ios}ScreenModels/Sources/ScreenFixtures/Families/Call.swift`]) assert.equal(rulesOf(path), 'gallery', path);
+  for (const path of [`${android}test/kotlin/chat/dilla/gallery/Sweep.kt`, 'clients/android/screens/src/main/kotlin/chat/dilla/model/Link.kt', `${ios}Gallery/SweepUITests/Page.swift`, `${ios}ScreenModels/Sources/ScreenModels/Shared.swift`]) assert.equal(rulesOf(path), 'code', path);
+  for (const path of ['clients/android/app/src/main/kotlin/Main.kt', `${ios}App/Main.swift`, `${ios}DillaUI/Sources/DillaUI/Home/Home.swift`]) assert.equal(rulesOf(path), 'views', path);
+});
+
+test('the gallery may invent texts and lengths, and nothing else', () => {
+  assert.deepEqual(check('Text("Save", Modifier.padding(8.dp))', 'kt', { rules: 'gallery' }), []);
+  assert.deepEqual(check('Text("Save").padding(8)', 'swift', { rules: 'gallery' }), []);
+  for (const source of ['val a = Color.White', 'val a = Colors.text2', 'Modifier.clickable { open() }', 'println(name)', 'import java.net.URL']) assert.equal(check(source, 'kt', { rules: 'gallery' }).length, 1, source);
+  for (const source of ['Text(name).font(.body)', 'let a = Colors.scrim', 'Row().onTapGesture { open() }', 'print(name)']) assert.equal(check(source, 'swift', { rules: 'gallery' }).length, 1, source);
+});
+
+test('both phones change the same colours for more contrast, under the same names', () => {
+  const read = (path) => readFileSync(new URL(`../clients/${path}`, import.meta.url), 'utf8');
+  const palette = (path, line) => Object.fromEntries([...read(path).matchAll(line)].map(([, name, more, usual]) => [name, `${more} else ${usual.replace(/^(?:Color)?\.(?:Transparent|clear)$/, 'nothing')}`]));
+  const android = palette('android/screens/src/main/kotlin/chat/dilla/design/Look.kt', /val (\w+): Color = if \(contrast\) ([\w.]+) else ([\w.]+)/g);
+  const ios = palette('ios/DillaUI/Sources/DillaUI/Design/Look.swift', /(\w+) = contrast \? ([\w.]+) : ([\w.]+)/g);
+  assert.ok(Object.keys(ios).length >= 10, JSON.stringify(ios));
+  for (const [name, value] of Object.entries(ios)) assert.equal(android[name], value, name);
+  // What has no place in the iPhone's palette yet. Empty when it has caught up.
+  assert.deepEqual(Object.keys(android).filter((name) => !(name in ios)), ['decoration', 'decorationFaint']);
+});
+
 test('a resource taken by hand is refused', () => {
   refused('kt', /resource/, [
     'Text(stringResource(id))', 'pluralStringResource(id, n)', 'colorResource(id)', 'dimensionResource(id)', 'val a = R.string.a5_continue', 'context.getString(R.plurals.n_files)', 'val c = R.color.ground', 'val d = chat.dilla.screens.R.dimen.gap',
@@ -66,7 +97,7 @@ test('a resource taken by hand is refused', () => {
 test('a name for the code is no text', () => {
   allowed('kt', [
     'val a by animateFloatAsState(b, label = "x")', 'AnimatedContent(targetState = a, label = "tab") { b() }', 'val t = rememberInfiniteTransition(label = "ring")', 'item(key = "last") { a() }', 'item(contentType = "row") { a() }',
-    'Modifier.layoutId("send")', 'Modifier.testTag(tag = "send")', 'items(list, key = { it.id }, contentType = { "row" }) { a() }',
+    'Modifier.layoutId("send")', 'val A = SemanticsPropertyKey<Boolean>("MayShorten")', 'val B = ContentType("2faAppOTPCode")', 'Modifier.testTag(tag = "send")', 'items(list, key = { it.id }, contentType = { "row" }) { a() }',
   ]);
   allowed('swift', ['.matchedGeometryEffect(id: "bar", in: space)', '.coordinateSpace(name: "list")', '.coordinateSpace(.named("list"))', '.id("end")']);
   // The names do not open the door for a text beside them.
@@ -87,14 +118,31 @@ test('a colour that changes with contrast is taken from the look', () => {
   const changing = ['text2', 'textBody', 'controlEdgePhone', 'controlEdgePhoneRaised', 'hairline2', 'hairline', 'scrim', 'chipOnPicture', 'icChipOnPicture', 'icTextQuiet'];
   refused('kt', /contrast/, changing.map((name) => `Box(Modifier.background(Colors.${name}))`));
   refused('swift', /contrast/, changing.map((name) => `.foregroundStyle(Colors.${name})`));
+  refused('kt', /contrast/, ['val a = Colors\n    .text2']);
+  refused('swift', /contrast/, ['.foregroundStyle(Colors\n  .text2)']);
   allowed('kt', ['Dilla.colors.text2', 'Colors.accent', 'Colors.text', 'Colors.scrimless']);
   allowed('swift', ['look.colors.textBody', 'Colors.accent', 'Colors.textStrong']);
   // The palette is built from them. Its files keep every other rule.
-  const palette = ['clients/ios/DillaUI/Sources/DillaUI/Design/Look.swift', 'clients/android/screens/src/main/kotlin/chat/dilla/design/Look.kt', 'clients/android/screens/src/main/kotlin/chat/dilla/design/Theme.kt'];
+  const palette = ['clients/ios/DillaUI/Sources/DillaUI/Design/Look.swift', 'clients/android/screens/src/main/kotlin/chat/dilla/design/Look.kt'];
   for (const path of palette) assert.ok(buildsPalette(path), path);
-  for (const path of ['clients/ios/DillaUI/Sources/DillaUI/Home/Look.swift', 'clients/android/screens/src/main/kotlin/chat/dilla/home/Theme.kt']) assert.ok(!buildsPalette(path), path);
+  for (const path of ['clients/ios/DillaUI/Sources/DillaUI/Home/Look.swift', 'clients/android/screens/src/main/kotlin/chat/dilla/design/Theme.kt']) assert.ok(!buildsPalette(path), path);
   assert.deepEqual(check('val a = Colors.text2', 'kt', { palette: true }), []);
   assert.equal(check('val a = Color.White', 'kt', { palette: true }).length, 1);
+});
+
+test('a length that changes with contrast is taken from the look', () => {
+  const changing = ['speakingRing', 'icSpeakingRing', 'icFieldBorder', 'icMentionUnderline', 'icSelectedEdge'];
+  refused('kt', /a length that changes with contrast/, [...changing.map((name) => `Box(Modifier.border(Sizes.${name}, edge))`), 'val a = Sizes\n    .speakingRing']);
+  refused('swift', /a length that changes with contrast/, changing.map((name) => `.stroke(edge, lineWidth: Sizes.${name})`));
+  allowed('kt', ['Modifier.padding(Sizes.speakingRingGap)', 'look.sizes.speakingRing', 'Sizes.iconSmall', 'Sizes.dash']);
+  assert.deepEqual(check('val a = if (contrast) Sizes.icSpeakingRing else Sizes.speakingRing', 'kt', { palette: true }), []);
+});
+
+test('the mark of a camera is drawn as “cam” and said as “camera”', () => {
+  refused('kt', /camera/, ['DillaText(Words.voiceRoomCam(), Type.mark)', 'val word = Words.voiceRoomCam()', 'Row(Modifier.a(Words.voiceCameraOn())) { Mark(Words.voiceRoomCam()) }']);
+  refused('swift', /camera/, ['Text(Words.voiceRoomCam())', 'let word = Words.voiceRoomCam()']);
+  allowed('kt', ['Mark(Words.voiceRoomCam(), spoken = Words.voiceCameraOn())', 'Mark(if (live) { Words.voiceRoomLive() } else { Words.voiceRoomCam() }, Words.voiceCameraOn())', 'Mark(Words.voiceRoomLive())']);
+  allowed('swift', ['Mark(Words.voiceRoomCam(), spoken: Words.voiceCameraOn())']);
 });
 
 test('a length other than 0 and 1 is refused', () => {
@@ -123,16 +171,25 @@ test('a tap without a role is refused', () => {
   refused('kt', /role/, [
     'Box(Modifier.clickable { open() })', 'Box(Modifier.clickable(enabled = a) { open() })', 'Box(Modifier.clickable(onClick = open))', 'Box(Modifier.combinedClickable(onLongClick = b) { open() })',
     'Box(Modifier.pointerInput(Unit) { detectTapGestures { open() } })', 'Box(Modifier.pointerInput(Unit) { detectTapGestures(onTap = { open() }) })',
+    'Box(Modifier.clickable(role = null) { open() })', 'Box(Modifier.toggleable(value = on, onValueChange = set))', 'Box(Modifier.toggleable(on) { set(it) })', 'Box(Modifier.selectable(selected = on, onClick = pick))',
+    'fun Modifier.tap() = clickable { open() }', 'Box(Modifier.clickable(role = (null)) { open() })', 'val tap = Modifier::clickable',
   ]);
-  refused('swift', /role/, ['.onTapGesture { open() }', '.onTapGesture(count: 1, perform: open)', '.gesture(TapGesture().onEnded { open() })']);
+  refused('swift', /role/, ['.onTapGesture { open() }', '.onTapGesture(count: 1, perform: open)', '.gesture(TapGesture().onEnded { open() })', '.gesture(SpatialTapGesture().onEnded { open(at: $0.location) })', '.gesture(TapGesture.init().onEnded { open() })', 'let tap: TapGesture = .init()']);
+  // A long press has no role to give: what it does needs a twin that is spoken.
+  refused('swift', /a long press .*T-413/, ['.onLongPressGesture { open() }', '.gesture(LongPressGesture().onEnded { _ in open() })', '.gesture(LongPressGesture.init().onEnded { _ in open() })']);
+  allowed('swift', ['.onLongPressGesture { open() } // no role: “Message actions” is a spoken action of the row']);
   allowed('kt', [
     'import androidx.compose.foundation.clickable\nimport androidx.compose.foundation.gestures.detectTapGestures', 'Box(Modifier.clickable(role = Role.Button) { open() })', 'Box(Modifier.clickable(onClickLabel = Words.open()) { open() })',
     'Box(Modifier.clickable(a, null, true, null, Role.Button) { open() })', 'Box(Modifier.pointerInput(Unit) { detectDragGestures { a() } })', 'val clickable = true',
+    'Box(Modifier.toggleable(value = on, role = Role.Switch, onValueChange = set))', 'Box(Modifier.selectable(on, true, Role.RadioButton) { pick() })', 'Column(Modifier.selectableGroup()) { rows() }', 'if (selectable) { a() }',
+    'fun Modifier.clickable(open: () -> Unit) = then(Tap(open))', 'fun <T : Any> Modifier.selectable(value: T) = then(Pick(value))', 'fun Modifier.Companion.clickable(open: () -> Unit) = then(Tap(open))',
   ]);
   allowed('swift', ['Button(action: open) { row }', '.gesture(DragGesture().onEnded { close() })']);
   // With its reason, on the line or on the one above.
   allowed('kt', ['Box(Modifier.clickable { close() }) // no role: the sheet has its own Close', '// no role: the sheet has its own Close\nBox(Modifier.clickable { close() })']);
   allowed('swift', ['.onTapGesture { close() } // no role: the sheet has its own Close']);
+  // One reason, one line of taps: what stands behind the tap above is that tap's own.
+  assert.deepEqual(check('Box(Modifier.clickable { close() }) // no role: the sheet has its own Close\nBox(Modifier.clickable { open() })', 'kt').map(({ line }) => line), [2]);
   // A comment without the word or without the reason is none.
   refused('kt', /role/, ['Box(Modifier.clickable { close() }) // the sheet has its own Close', 'Box(Modifier.clickable { close() }) // no role:']);
   // And the reason covers this rule alone.
@@ -145,8 +202,8 @@ test('a log call is refused', () => {
   allowed('kt', ['Dialog.show()', 'blueprint(name)', 'val login = Login.start(name)', 'Words.printStatus()']);
   allowed('swift', ['fingerprint(of: a)', 'Catalog.first', 'model.print']);
   // Where only this rule and the next hold, a text is no matter.
-  assert.deepEqual(check('enum A: String { case a = "one" }', 'swift', { views: false }), []);
-  assert.equal(check('print("one")', 'swift', { views: false }).length, 1);
+  assert.deepEqual(check('enum A: String { case a = "one" }', 'swift', { rules: 'code' }), []);
+  assert.equal(check('print("one")', 'swift', { rules: 'code' }).length, 1);
 });
 
 test('a network import is refused', () => {

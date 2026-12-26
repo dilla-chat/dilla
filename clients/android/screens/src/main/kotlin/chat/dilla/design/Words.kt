@@ -38,20 +38,50 @@ object Words {
     fun s413ChannelActions(): String =
         stringResource(R.string.s4_13_channel_actions)
 
+    /** Collapse */
+    @Composable
+    fun s413Collapse(): String =
+        stringResource(R.string.s4_13_collapse)
+
     /** Connected. */
     @Composable
     fun s413Connected(): String =
         stringResource(R.string.s4_13_connected)
+
+    /** Conversation actions */
+    @Composable
+    fun s413ConversationActions(): String =
+        stringResource(R.string.s4_13_conversation_actions)
+
+    /** Expand */
+    @Composable
+    fun s413Expand(): String =
+        stringResource(R.string.s4_13_expand)
 
     /** Fit */
     @Composable
     fun s413Fit(): String =
         stringResource(R.string.s4_13_fit)
 
+    /** Full */
+    @Composable
+    fun s413Full(): String =
+        stringResource(R.string.s4_13_full)
+
     /** Full screen */
     @Composable
     fun s413FullScreen(): String =
         stringResource(R.string.s4_13_full_screen)
+
+    /** Half */
+    @Composable
+    fun s413Half(): String =
+        stringResource(R.string.s4_13_half)
+
+    /** Member actions */
+    @Composable
+    fun s413MemberActions(): String =
+        stringResource(R.string.s4_13_member_actions)
 
     /** Message actions */
     @Composable
@@ -62,6 +92,11 @@ object Words {
     @Composable
     fun s413MicrophoneOn(): String =
         stringResource(R.string.s4_13_microphone_on)
+
+    /** {n} of 6 digits */
+    @Composable
+    fun s413NOf6Digits(n: Int): String =
+        stringResource(R.string.s4_13_n_of_6_digits, n)
 
     /** {name}, channel */
     @Composable
@@ -112,6 +147,16 @@ object Words {
     @Composable
     fun s413ReplyToNameText(name: String, text: String): String =
         stringResource(R.string.s4_13_reply_to_name_text, name, text)
+
+    /** Sheet size */
+    @Composable
+    fun s413SheetSize(): String =
+        stringResource(R.string.s4_13_sheet_size)
+
+    /** Six-digit code */
+    @Composable
+    fun s413SixDigitCode(): String =
+        stringResource(R.string.s4_13_six_digit_code)
 
     /** The call ended. */
     @Composable
@@ -443,6 +488,11 @@ object Words {
     fun a2WithAPasskey(): String =
         stringResource(R.string.a2_with_a_passkey)
 
+    /** With your identity provider. */
+    @Composable
+    fun a2WithYourIdentityProvider(): String =
+        stringResource(R.string.a2_with_your_identity_provider)
+
     /** You closed the sign-in page. Nothing was changed. */
     @Composable
     fun a2YouClosedTheSignIn(): String =
@@ -452,6 +502,41 @@ object Words {
     @Composable
     fun a2YoureSignedIn(): String =
         stringResource(R.string.a2_youre_signed_in)
+
+    /** A backup code has 26 letters and digits. Hyphens and spaces do not matter. */
+    @Composable
+    fun a2BackupCodeABackupCodeHas26(): String =
+        stringResource(R.string.a2_backup_code_a_backup_code_has_26)
+
+    /** Backup code */
+    @Composable
+    fun a2BackupCodeBackupCode(): String =
+        stringResource(R.string.a2_backup_code_backup_code)
+
+    /** That backup code did not work. Try another one. */
+    @Composable
+    fun a2BackupCodeThatBackupCodeDidNot(): String =
+        stringResource(R.string.a2_backup_code_that_backup_code_did_not)
+
+    /** Type one of the backup codes you saved when you added your second factor. Each code works once. */
+    @Composable
+    fun a2BackupCodeTypeOneOfTheBackup(): String =
+        stringResource(R.string.a2_backup_code_type_one_of_the_backup)
+
+    /** Use your authenticator app instead */
+    @Composable
+    fun a2BackupCodeUseYourAuthenticatorAppInstead(): String =
+        stringResource(R.string.a2_backup_code_use_your_authenticator_app_instead)
+
+    /** That code did not work. Type a fresh one from your authenticator app. */
+    @Composable
+    fun a2CodeStepThatCodeDidNotWork(): String =
+        stringResource(R.string.a2_code_step_that_code_did_not_work)
+
+    /** Your digits are still here. If your authenticator shows a new code by now, type that one. */
+    @Composable
+    fun a2CodeStepYourDigitsAreStillHere(): String =
+        stringResource(R.string.a2_code_step_your_digits_are_still_here)
 
     /** Both open {instance} in a sign-in sheet, then bring you back here. */
     @Composable
@@ -873,6 +958,11 @@ object Words {
     fun b1TheKeyIn13Groups(): String =
         stringResource(R.string.b1_the_key_in_13_groups)
 
+    /** The key you typed was not kept. You type it again after signing in. */
+    @Composable
+    fun b1TheKeyYouTypedWas(): String =
+        stringResource(R.string.b1_the_key_you_typed_was)
+
     /** This phone is new. Enter your recovery key to read your conversations here. */
     @Composable
     fun b1ThisPhoneIsNewEnter(): String =
@@ -902,6 +992,11 @@ object Words {
     @Composable
     fun b3YouCanStartNowOlder(): String =
         stringResource(R.string.b3_you_can_start_now_older)
+
+    /** You can use Dilla as usual. Where older messages are missing, the conversation says so. */
+    @Composable
+    fun b3YouCanUseDillaAs(): String =
+        stringResource(R.string.b3_you_can_use_dilla_as)
 
     /** Block */
     @Composable
@@ -1228,6 +1323,16 @@ object Words {
     fun chpermPrivateTag(): String =
         stringResource(R.string.chperm_privateTag)
 
+    /** Retry */
+    @Composable
+    fun commandsRetry(): String =
+        stringResource(R.string.commands_retry)
+
+    /** Server actions */
+    @Composable
+    fun createActions(): String =
+        stringResource(R.string.create_actions)
+
     /** Discard */
     @Composable
     fun dDiscard(): String =
@@ -1258,10 +1363,20 @@ object Words {
     fun d2BlockedMessage(): String =
         stringResource(R.string.d2_blocked_message)
 
+    /** Hidden text */
+    @Composable
+    fun d2HiddenText(): String =
+        stringResource(R.string.d2_hidden_text)
+
     /** Hidden text. Tap to show */
     @Composable
     fun d2HiddenTextTapToShow(): String =
         stringResource(R.string.d2_hidden_text_tap_to_show)
+
+    /** the original message is from someone you blocked */
+    @Composable
+    fun d2OriginalFromBlocked(): String =
+        stringResource(R.string.d2_original_from_blocked)
 
     /** Waiting to send · no connection */
     @Composable
@@ -1272,6 +1387,11 @@ object Words {
     @Composable
     fun d4N(n: Int): String =
         stringResource(R.string.d4_n, n)
+
+    /** {n} more */
+    @Composable
+    fun d4NMore(n: Int): String =
+        stringResource(R.string.d4_n_more, n)
 
     /** Who reacted */
     @Composable
@@ -1563,6 +1683,16 @@ object Words {
     fun e3SendASmallerVersionAbout(size: String): String =
         stringResource(R.string.e3_send_a_smaller_version_about, size)
 
+    /** No emoji found */
+    @Composable
+    fun emojiPickerEmpty(): String =
+        stringResource(R.string.emoji_picker_empty)
+
+    /** Skin tone */
+    @Composable
+    fun emojiPickerTone(): String =
+        stringResource(R.string.emoji_picker_tone)
+
     /** Adding this device took longer than 5 minutes, so the sign-in ran out. Sign in again. */
     @Composable
     fun enrolExpired(): String =
@@ -1647,6 +1777,16 @@ object Words {
     @Composable
     fun factorSettingsTotpAdd(): String =
         stringResource(R.string.factorSettings_totp_add)
+
+    /** Type one of the backup codes you saved when you added your second factor. Each code works once. */
+    @Composable
+    fun factorSigninBackupBody(): String =
+        stringResource(R.string.factorSignin_backup_body)
+
+    /** A backup code has 26 letters and digits. Hyphens and spaces do not matter. */
+    @Composable
+    fun factorSigninBackupFormat(): String =
+        stringResource(R.string.factorSignin_backup_format)
 
     /** Sign in with your identity provider */
     @Composable
@@ -2113,6 +2253,11 @@ object Words {
     fun jJoinVoiceLeavesWhere(where: String): String =
         stringResource(R.string.j_join_voice_leaves_where, where)
 
+    /** Later */
+    @Composable
+    fun jLater(): String =
+        stringResource(R.string.j_later)
+
     /** The connection was lost */
     @Composable
     fun jTheConnectionWasLost(): String =
@@ -2212,6 +2357,11 @@ object Words {
     @Composable
     fun j3HomeDuringNInVoiceYou(n: Int): String =
         stringResource(R.string.j3_home_during_n_in_voice_you, n)
+
+    /** {name}’s camera, live. Back to the room */
+    @Composable
+    fun j3HomeDuringNameSCameraLiveRoom(name: String): String =
+        stringResource(R.string.j3_home_during_name_s_camera_live_room, name)
 
     /** {name}’s screen, live. Back to Dilla */
     @Composable
@@ -2742,6 +2892,11 @@ object Words {
     @Composable
     fun mediaError(): String =
         stringResource(R.string.media_error)
+
+    /** loading */
+    @Composable
+    fun mediaLoading(): String =
+        stringResource(R.string.media_loading)
 
     /** Copy link */
     @Composable
@@ -3313,6 +3468,11 @@ object Words {
     fun shellAttachmentTooLarge(): String =
         stringResource(R.string.shell_attachment_tooLarge)
 
+    /** file */
+    @Composable
+    fun shellAttachmentUnnamed(): String =
+        stringResource(R.string.shell_attachment_unnamed)
+
     /** This server needs a newer client. Update the app. */
     @Composable
     fun shellBannerClientTooOld(): String =
@@ -3523,6 +3683,11 @@ object Words {
     fun shellMessageReplyDeleted(): String =
         stringResource(R.string.shell_message_replyDeleted)
 
+    /** Go to the original message */
+    @Composable
+    fun shellMessageReplyJump(): String =
+        stringResource(R.string.shell_message_replyJump)
+
     /** retry */
     @Composable
     fun shellMessageRetry(): String =
@@ -3572,6 +3737,16 @@ object Words {
     @Composable
     fun shellTrayOverLimitToast(): String =
         stringResource(R.string.shell_tray_overLimitToast)
+
+    /** preparing */
+    @Composable
+    fun shellTrayPreparing(): String =
+        stringResource(R.string.shell_tray_preparing)
+
+    /** reading */
+    @Composable
+    fun shellTrayReading(): String =
+        stringResource(R.string.shell_tray_reading)
 
     /** ready */
     @Composable
@@ -3813,6 +3988,11 @@ object Words {
     fun voiceBlockedChanged(name: String): String =
         stringResource(R.string.voice_blockedChanged, name)
 
+    /** camera */
+    @Composable
+    fun voiceCameraOn(): String =
+        stringResource(R.string.voice_cameraOn)
+
     /** Voice connected */
     @Composable
     fun voiceDockConnected(): String =
@@ -3868,6 +4048,11 @@ object Words {
     fun voiceStateVideo(): String =
         stringResource(R.string.voice_state_video)
 
+    /** {n} % */
+    @Composable
+    fun voiceVolumeValue(n: Int): String =
+        stringResource(R.string.voice_volumeValue, n)
+
     /** A moderator disconnected you. */
     @Composable
     fun voiceModDisconnected(): String =
@@ -3913,7 +4098,7 @@ object Words {
     fun voiceRoomBluetooth(): String =
         stringResource(R.string.voice_room_bluetooth)
 
-    /** CAM */
+    /** cam · only drawn: a screen reader gets voiceCameraOn */
     @Composable
     fun voiceRoomCam(): String =
         stringResource(R.string.voice_room_cam)
@@ -3958,12 +4143,12 @@ object Words {
     fun voiceRoomIdle(): String =
         stringResource(R.string.voice_room_idle)
 
-    /** ✓ in use */
+    /** in use */
     @Composable
     fun voiceRoomInUse(): String =
         stringResource(R.string.voice_room_in_use)
 
-    /** LIVE */
+    /** live */
     @Composable
     fun voiceRoomLive(): String =
         stringResource(R.string.voice_room_live)

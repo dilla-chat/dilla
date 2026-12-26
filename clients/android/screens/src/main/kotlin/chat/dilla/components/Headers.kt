@@ -1,0 +1,127 @@
+package chat.dilla.components
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.semantics.traversalIndex
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.dp
+import chat.dilla.design.Colors
+import chat.dilla.design.Dilla
+import chat.dilla.design.DillaText
+import chat.dilla.design.Icons
+import chat.dilla.design.Shortening
+import chat.dilla.design.Sizes
+import chat.dilla.design.Type
+import chat.dilla.design.Words
+import chat.dilla.design.spokenName
+import chat.dilla.design.style
+import chat.dilla.home.ServerHead
+import chat.dilla.model.Mark
+import chat.dilla.model.Person
+import kotlin.math.min
+
+/** The line under a bar, a header or a row, inside of its height. */
+internal fun Modifier.lineBelow(color: Color): Modifier = drawBehind { drawRect(color, Offset(0f, size.height - 1.dp.toPx()), Size(size.width, 1.dp.toPx())) }
+
+@Composable
+fun BackButton(onClick: () -> Unit, modifier: Modifier = Modifier) =
+    SignButton(Words.factorBack(), onClick, modifier) { DillaText("←", Type.heading.copy(weight = Type.body.weight), Modifier.unspoken(), Dilla.colors.accentSign) }
+
+/** An action at the right of a header. A header has room for two. */
+class HeaderAction(val name: String, val icon: Int, val onClick: () -> Unit)
+
+/** The header of every screen but Home. [sign]: the "#" of a channel. [person]: whose conversation it is, with how they are. */
+@Composable
+fun PhoneHeader(title: String, onBack: () -> Unit, modifier: Modifier = Modifier, sub: String? = null, sign: String = "", person: Person? = null, actions: List<HeaderAction> = emptyList()) = Row(
+    modifier.fillMaxWidth().heightIn(min = if (Dilla.look.stacks) Sizes.largestHeader else Sizes.header).lineBelow(Dilla.colors.hairline).padding(horizontal = Sizes.headerPadding).semantics { isTraversalGroup = true },
+    verticalAlignment = Alignment.CenterVertically,
+) {
+    BackButton(onBack)
+    if (person != null) Box(Modifier.padding(end = Sizes.avatarNameGap)) {
+        Avatar(person, Sizes.avatarHeader)
+        StatusDot(person.presence, Sizes.headerStatusDot + Sizes.statusDotEdge * 2, Modifier.align(Alignment.BottomEnd).offset(Sizes.statusDotEdge, Sizes.statusDotEdge))
+    }
+    Column(Modifier.weight(1f).semantics(mergeDescendants = true) { heading() }) {
+        Row {
+            if (sign.isNotEmpty()) DillaText(sign, Type.row, Modifier.unspoken(), Dilla.colors.textQuiet)
+            DillaText(title, Type.row.copy(weight = BOLD), Modifier.weight(1f, fill = false), Colors.text, shorten = Shortening.Header)
+        }
+        if (sub != null) DillaText(sub, Type.extraSmall, color = Dilla.colors.textQuiet, shorten = Shortening.Header)
+    }
+    for (action in actions) SignButton(action.name, action.onClick) { Sign(action.icon, Sizes.headerIcon, Colors.textStrong) }
+}
+
+/** One line. A long name is set as small as a heading before it ends in "…". */
+@Composable
+private fun ServerName(name: String, modifier: Modifier) = BoxWithConstraints(modifier) {
+    val fits = rememberTextMeasurer().measure(name, Type.serverName.style(), maxLines = 1, softWrap = false).size.width <= constraints.maxWidth
+    val type = if (fits) Type.serverName else Type.serverName.copy(size = Type.heading.size, line = Type.heading.line, largestSize = Type.heading.largestSize, largestLine = Type.heading.largestLine)
+    DillaText(name, type, Modifier.unspoken(), Colors.text, shorten = Shortening.Header)
+}
+
+/** The name of the server, which opens the others, who is there, and the search. [isOpen]: the list of the others is there, and the name closes it. [loading]: its channels are on their way, and nobody has counted yet. */
+@Composable
+fun HomeHeader(server: ServerHead?, loading: Boolean, onServers: () -> Unit, onSearch: () -> Unit, modifier: Modifier = Modifier, isOpen: Boolean = false) {
+    val large = Dilla.look.stacks
+    Row(
+        modifier.fillMaxWidth().lineBelow(Dilla.colors.hairline).semantics { isTraversalGroup = true }
+            .padding(start = Sizes.headerHomePaddingStart, top = if (large) Sizes.listPadding else Sizes.headerHomePaddingTop, end = Sizes.headerHomePaddingEnd, bottom = if (large) Sizes.largestRowPadding else Sizes.headerHomePaddingBottom),
+        Arrangement.spacedBy(Sizes.serverSwitchGap, Alignment.End), if (large) Alignment.Top else Alignment.CenterVertically,
+    ) {
+        if (server != null) {
+            val name = if (isOpen) Words.c1C3ServerServerCloseTheServerList(server.name) else if (server.mentionsElsewhere == 0) Words.c1HomeServerSwitchServer(server.name) else Words.c1HomeServerSwitchServerNMentions(server.name, server.mentionsElsewhere)
+            Column(Modifier.weight(1f).clickable(null, Touch.raised(Sizes.radiusRow), role = Role.Button, onClick = onServers).semantics { spokenName = name }) {
+                val mark = if (server.mentionsElsewhere == 0) Mark.None else Mark.Mention(server.mentionsElsewhere)
+                Row(horizontalArrangement = Arrangement.spacedBy(Sizes.serverSwitchGap), verticalAlignment = Alignment.CenterVertically) {
+                    ServerName(server.name, Modifier.weight(1f, fill = false))
+                    if (!large) {
+                        val open = if (isOpen) Modifier.background(Colors.tintAccent, CircleShape) else Modifier
+                        Box(Modifier.size(Sizes.serverSwitchMark).then(open).border(1.dp, if (isOpen) Colors.accent else Dilla.colors.controlEdge, CircleShape), Alignment.Center) {
+                            Sign(if (isOpen) Icons.chevronUp else Icons.chevronDown, Sizes.serverSwitchIcon, if (isOpen) Dilla.colors.accentSign else Colors.textStrong)
+                        }
+                        MarkChip(mark)
+                    }
+                }
+                // A stop of its own: the name of the button says where it leads, not who is there.
+                Row(Modifier.padding(top = Sizes.rowPreviewGap).semantics(mergeDescendants = true) {}, Arrangement.spacedBy(Sizes.connectionGap), Alignment.CenterVertically) {
+                    Dot(if (loading) Dilla.colors.textQuiet else Colors.live, Sizes.onlineDot)
+                    DillaText(if (loading) Words.c1LoadingChannels() else "${Words.layoutSidebarOnline(server.online)} · ${Words.layoutSidebarInVoice(server.inVoice)}", Type.`interface`, color = Dilla.colors.textQuiet)
+                }
+                if (large) MarkChip(mark, Modifier.padding(top = Sizes.rowPreviewGap), large = true)
+            }
+        }
+        // After the name also where both begin at the same height.
+        SignButton(Words.signalSettingsKeyboardSearch(), onSearch, Modifier.semantics { traversalIndex = 1f }) {
+            val drawn = if (large) Sizes.touchTarget else Sizes.searchButton
+            Box(Modifier.size(drawn).border(1.dp, Dilla.colors.controlEdge, RoundedCornerShape(Sizes.radiusButton)), Alignment.Center) { Sign(Icons.search, if (large) Sizes.tabIcon else Sizes.searchIcon, Colors.text) }
+        }
+    }
+}

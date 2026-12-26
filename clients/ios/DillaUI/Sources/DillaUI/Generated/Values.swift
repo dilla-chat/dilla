@@ -146,7 +146,7 @@ public enum Colors {
   public static let avatarGrounds: [Color] = [avatarGround0, avatarGround1, avatarGround2, avatarGround3, avatarGround4, avatarGround5, avatarGround6]
 }
 
-/// Lengths, and plain numbers where the design counts lines, rows, characters or per cent.
+/// Lengths, and plain numbers where the design counts, as lines or rows, or gives per cent. The names that start with `ic` are for more contrast.
 public enum Sizes {
   public static let touchTarget: CGFloat = 44
   public static let screenWidth: CGFloat = 390
@@ -223,6 +223,14 @@ public enum Sizes {
   public static let largestTextSmall: Int = 175
   /// In %.
   public static let largestTextTitle: Int = 150
+  public static let markTagHeight: CGFloat = 16
+  public static let markTagHeightLargestText: CGFloat = 22
+  public static let markTagPaddingSide: CGFloat = 5
+  public static let markTagPaddingSideWithBorder: CGFloat = 4
+  public static let icOffButtonLine: CGFloat = 1
+  /// Square (butt) ends.
+  public static let icOffButtonDash: CGFloat = 4
+  public static let icOffButtonGap: CGFloat = 3
   /// Read from K-1-navigation.
   public static let tabIcon: CGFloat = 24
   /// Read from K-1-navigation.
@@ -691,6 +699,12 @@ public enum Sizes {
   public static let headerChannel: CGFloat = 48
   /// Read from Start.
   public static let brandTile: CGFloat = 24
+  /// Read from K-6-system.
+  public static let launchTile: CGFloat = 40
+  /// Read from K-6-system.
+  public static let launchTileRadius: CGFloat = 10
+  /// Read from K-6-system.
+  public static let launchGap: CGFloat = 14
   /// Read from Start.
   public static let startTitleTop: CGFloat = 28
   /// Read from Start.
@@ -703,6 +717,48 @@ public enum Sizes {
   public static let choiceCardPadding: CGFloat = 14
   /// Read from States-C-1.
   public static let skeletonRow: CGFloat = 56
+  /// Read from K-2-rows. Of the chip that adds a reaction: as a browser draws `1px dashed`, the design has no length. An off button has its own.
+  public static let dash: CGFloat = 3
+  /// Read from K-2-rows.
+  public static let dashGap: CGFloat = 2
+  /// Read from T-414. Replaces speaking-ring.
+  public static let icSpeakingRing: CGFloat = 3
+  /// Read from T-414. Of the message field, and of a field with the focus.
+  public static let icFieldBorder: CGFloat = 2
+  /// Read from T-414. In yellow under the tint.
+  public static let icMentionUnderline: CGFloat = 2
+  /// Read from T-414. At the left of a selected row or message, with an outline of 1.
+  public static let icSelectedEdge: CGFloat = 3
+  /// Read from K-3-messages.
+  public static let trayTileWidth: CGFloat = 104
+  /// Read from K-3-messages.
+  public static let trayTileHeight: CGFloat = 78
+  /// In parts. Read from K-3-messages. What can be pressed in a message is an action of its one stop up to so many; with more of them each is a stop of its own after it. Android takes 32 actions at most, and a list that long is no help.
+  public static let messagePartsAsActions: Int = 12
+  /// In chips. Read from K-3-messages. What fits two lines.
+  public static let reactionsShown: Int = 8
+  /// In tiles. Read from K-3-messages.
+  public static let picturesShown: Int = 4
+  /// In signs. Read from K-3-messages.
+  public static let recentEmoji: Int = 5
+  /// In lines. Read from K-3-messages.
+  public static let largestMessageFieldMaxLines: Int = 3
+  /// In %. Read from K-3-messages. Of the letters around it.
+  public static let emojiInText: Int = 140
+  /// In %. Read from K-3-messages. 84 of 390, of the width.
+  public static let swipeToReply: Int = 22
+  /// In %. Read from K-2-rows. 120 of 390, of the width.
+  public static let swipeToRead: Int = 31
+  /// In %. Read from K-4-sheets. Of the width. The board has no number.
+  public static let toastSwipeAway: Int = 30
+  /// In %. Read from K-2-rows. Of the width of a row with a value at its right.
+  public static let rowValueMax: Int = 46
+  /// In %. Read from K-2-rows. 30 of 44, of a group’s two pictures.
+  public static let groupFirstAvatar: Int = 68
+  /// In %. Read from K-5-calls.
+  public static let leaveSoftEdgeOpacity: Int = 50
+  /// Read from K-4-sheets. On a lower one a small sheet may be as high as a full one, so that its last answers are in sight.
+  public static let lowPhone: CGFloat = 700
 }
 
 /// The text styles at the normal text size, and the largest each grows to.
@@ -723,6 +779,7 @@ public enum Type {
   public static let key: TypeToken = TypeToken(size: 17, line: 24, weight: 600, tracking: 0.04, largestSize: 25, largestLine: 32, family: .mono, capitals: false)
   public static let tabLabel: TypeToken = TypeToken(size: 11, line: 14, weight: 400, tracking: 0, largestSize: 15, largestLine: 18, family: .mono, capitals: false)
   public static let dockLabel: TypeToken = TypeToken(size: 12, line: 16, weight: 400, tracking: 0, largestSize: 16, largestLine: 20, family: .mono, capitals: false)
+  public static let mark: TypeToken = TypeToken(size: 11, line: 14, weight: 700, tracking: 0.06, largestSize: 16, largestLine: 20, family: .mono, capitals: true)
 }
 
 /// Times in milliseconds, the second with reduced motion, and the one curve.

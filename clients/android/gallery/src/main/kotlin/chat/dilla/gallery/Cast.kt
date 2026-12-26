@@ -33,7 +33,8 @@ object Cast {
     val bridgeWatch: CastServer = CastServer(id = "bridgeWatch", name = "Bridge Watch", host = "dilla.bridgewatch.example", handle = "ada_bw")
     val servers: List<CastServer> = listOf(midgard, vanaheim, bridgeWatch)
 
-    val backupCodes: List<String> = listOf("7K2M-9QXD", "P4TV-H8RA", "W3NC-6FJE", "B9GY-2MKS", "D5HX-R7PL", "T8QA-4VNZ", "J2FE-K9WC", "M6RS-3BYD", "X4LP-8HGT", "C7VN-5QJA")
+    val pickerEmoji: List<String> = listOf("😀", "😂", "🥲", "😎", "🤔", "😴", "🙃", "😡", "👍", "👎", "👏", "🙏", "💪", "👀", "🔥", "✨", "🎉", "❤", "🧌", "🛡", "🗝")
+    val backupCodes: List<String> = listOf("MBM77-4G7OW-KL4IQ-VPI7A-WECF4-H", "YCTOH-4ZK7Y-BLRIZ-LXWYW-BOCPG-Y", "XEBFY-FRDBR-KBSKB-TEPXV-ZLBT5-R", "4CDOK-GWHDM-LR6EM-WWCSL-FNA2M-R", "YHO27-GBKHE-B5CNO-KBIUO-MYGKG-P", "UTWJU-SDPBT-4ZJXO-MAV2S-33KVO-2", "ZACX4-2OFZ3-FJVRL-OV4ZU-VH5KF-P", "5YGTJ-E3H5L-OPQUO-FXCUI-HICEQ-S", "66EXN-MSQZL-BVND5-NWSDF-LBVVY-W", "MLM6L-IVKGG-7FYQV-RMBFG-Q4K2W-X")
     val safetyNumber: List<String> = listOf("40713", "95518", "02264", "77190", "38452", "61037", "25986", "14703", "80649", "53271", "09935", "66418")
     val days: List<String> = listOf("Thursday 26 November", "Monday 21 December")
     val times: List<String> = listOf("Tue", "Mon", "12 Dec", "25 November", "21 December", "Mon 18:02", "Mon 21:41", "today 19:41", "today 19:58", "today 20:12", "today 20:21")
@@ -78,7 +79,7 @@ object Cast {
     }
 
     object Devices {
-        const val phone = "Ada’s iPhone"
+        const val phone = "Ada’s phone"
         const val laptop = "Ada’s MacBook"
         const val oldLaptop = "Old laptop"
         const val earbuds = "Ada’s earbuds"
@@ -137,12 +138,18 @@ object Cast {
         const val foundTheStain = "found it. the stain is the lake"
         const val turnLeft = "so we turn left at the stain"
         const val bridgeAtSunset = "the bridge at sunset"
+        const val raidQuestion = "raid tonight at 20:00?"
+        const val tookEverything = "last time the troll took everything"
+        const val shortList = "packing list: rope, torches"
+        const val whereTheMapIs = "@Ada the map is in #loot, see maps.midgard.example/bridge and ask @Björn"
     }
 
     object Drafts {
         const val shieldsAndRope = "in. I bring the good shields and rope"
         const val shop = "the shop: https://carry-shop.example"
         const val mention = "thanks @mi"
+        const val short = "found it"
+        const val halfTyped = "found it, sen"
         const val nearTheLimit = "…and that is the whole story of the bridge"
         const val overTheLimit = "…and that is the whole story of the bridge, twice"
     }
@@ -194,6 +201,8 @@ object Cast {
 
     object Secrets {
         const val password = "correct-horse-battery"
+        const val signInCode = "902715"
+        const val refusedBackupCode = "3ORGS-YC5W3-AVG6D-AGHU7-CZ2PE-Q"
         const val setupKey = "DILL AFIX TURE TOTP KEYF ORDO CSHO TSAA"
         const val recoveryKey = "0123456789ABCDEFGHJKMNPQRSTVWXYZ0123456789ABCDEFGHJK"
         const val contact = "host@midgard.example"
