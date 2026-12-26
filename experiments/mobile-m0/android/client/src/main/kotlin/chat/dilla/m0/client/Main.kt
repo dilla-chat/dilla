@@ -19,13 +19,14 @@ fun main(args: Array<String>) {
     runBlocking {
         for (line in generateSequence(::readLine)) {
             val asked = Operations.flat(line)
+            val op = Operations.ALL.firstOrNull { it == asked["op"] } ?: "none"
             val answer = try {
-                val fields = operations.run(asked["op"].orEmpty(), asked["n"]?.toInt() ?: 1)
+                val fields = operations.run(op, asked["n"]?.toInt() ?: 1)
                 "\"ok\":true" + if (fields.isEmpty()) "" else ",$fields"
             } catch (e: Exception) {
                 "\"ok\":false,\"code\":\"${Operations.code(e)}\""
             }
-            println("""{"id":${asked["id"]},"op":"${asked["op"]}",$answer}""")
+            println("""{"id":${asked["id"]},"op":"$op",$answer}""")
         }
         operations.run("offline")
     }

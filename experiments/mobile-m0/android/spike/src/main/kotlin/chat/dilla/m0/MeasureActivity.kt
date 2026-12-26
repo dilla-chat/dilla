@@ -42,7 +42,7 @@ class MeasureActivity : Activity() {
             fitsSystemWindows = true // Else the text is behind the title bar.
         }
         setContentView(screen)
-        val run = intent.getStringExtra("run")
+        val run = intent.getStringExtra("run")?.let { asked -> listOf("open", "pages", "selftest").firstOrNull { it == asked } }
         if (run == null || state != null) return
         screen.text = "$run …"
         thread {

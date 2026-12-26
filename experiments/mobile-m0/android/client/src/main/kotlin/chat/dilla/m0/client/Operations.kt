@@ -74,6 +74,7 @@ class Operations(secrets: String, data: File, keys: KeyStore, clock: Clock = Clo
     private fun secret(name: String) = secrets[name] ?: throw DillaError("E_BAD_SECRETS")
 
     companion object {
+        val ALL = listOf("sign_in", "servers", "send", "offline", "online", "ledger")
         private val FIELD = Regex(""""(\w+)"\s*:\s*(?:"([^"\\]*)"|(\d+))""")
 
         /** An object of texts and numbers: all this program is ever given, and no reason for a library. */

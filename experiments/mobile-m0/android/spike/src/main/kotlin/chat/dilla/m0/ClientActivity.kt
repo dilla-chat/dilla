@@ -105,30 +105,35 @@ open class ClientActivity : Activity() {
     }
 
     private fun take(intent: Intent) {
-        val op = intent.getStringExtra("op") ?: return
-        screen.text = "$op …"
-        thread { answer(op) }
+        val op = intent.getStringExtra("op")?.let { asked -> Operations.ALL.firstOrNull { it == asked } }
+        screen.text = if (op == null) "not an operation" else "$op …"
+        thread { if (op == null) write("\"ok\":false,\"code\":\"E_BAD_OP\"") else answer(op) }
     }
 
     private fun answer(op: String) {
-        val asked = Operations.flat(File(filesDir, "asked.json").readText())
         var fields = "\"ok\":true"
         var lines = listOf<String>()
         try {
             val client = client(this)
             runBlocking {
-                client.run(op, asked["n"]?.toInt() ?: 1).let { if (it.isNotEmpty()) fields += ",$it" }
+                client.run(op, asked()["n"]?.toInt() ?: 1).let { if (it.isNotEmpty()) fields += ",$it" }
                 if (op == "ledger") lines = client.shown().map { if (it.status == 2uL) "(deleted)" else it.body }
             }
         } catch (e: Throwable) {
             fields = "\"ok\":false,\"code\":\"${Operations.code(e)}\""
         }
         runOnUiThread { screen.text = (listOf("$op: ${if ("true" in fields.take(9)) "done" else fields.substringAfterLast(':')}") + lines).joinToString("\n") }
-        // Whole or not at all: the driver reads it while the app runs.
+        write("\"op\":\"$op\",$fields")
+    }
+
+    /** Whole or not at all: the driver reads it while the app runs. */
+    private fun write(fields: String) {
         val part = File(filesDir, "answer.json.part")
-        part.writeText("""{"id":${asked["id"]},"op":"$op",$fields}""")
+        part.writeText("""{"id":${asked()["id"]},$fields}""")
         part.renameTo(File(filesDir, "answer.json"))
     }
+
+    private fun asked() = Operations.flat(File(filesDir, "asked.json").readText())
 
     private companion object {
         private var running: Operations? = null
