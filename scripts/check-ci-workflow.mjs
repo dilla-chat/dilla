@@ -663,6 +663,28 @@ const usesIn = (value) => (Array.isArray(value) ? value.flatMap(usesIn)
   : value !== null && typeof value === 'object' ? Object.entries(value).flatMap(([key, held]) => (key === 'uses' && typeof held === 'string' ? [held] : usesIn(held))) : []);
 
 /**
+ * Every `uses:` of a workflow or action where the YAML has one, so a `run: |` text with such a line is a text: its value
+ * (undefined for anything but a plain or quoted word) and the number of the line the value is on.
+ */
+function usesPlaces(text) {
+  const places = [];
+  // The open collections: a mapping's events are key, value, key, value, and `key` is the one whose value comes next.
+  const open = [];
+  for (const event of yaml.parseEvents(text, {})) {
+    if (event.type === yaml.EVENT_POP) { open.pop(); continue; }
+    const scalar = event.type === yaml.EVENT_SCALAR ? yaml.getScalarValue(text, event) : undefined;
+    const parent = open.at(-1);
+    if (parent?.mapping && !Object.hasOwn(parent, 'key')) parent.key = scalar;
+    else if (parent?.mapping) {
+      if (parent.key === 'uses') places.push({ uses: scalar, line: text.slice(0, event.valueStart ?? event.start ?? event.anchorStart).split('\n').length });
+      delete parent.key;
+    }
+    if ([yaml.EVENT_DOCUMENT, yaml.EVENT_SEQUENCE, yaml.EVENT_MAPPING].includes(event.type)) open.push({ mapping: event.type === yaml.EVENT_MAPPING });
+  }
+  return places;
+}
+
+/**
  * How actions are pinned, over every workflow and composite action (each YAML file under .github): a `uses:` names a full
  * 40-digit commit with its version behind it (`# v7`, `# v7.0.2`), and one action has one commit everywhere, so an
  * update that misses a place is reported. One repository is one action: actions/cache and actions/cache/restore are the
@@ -682,19 +704,22 @@ export function checkActionPins(root) {
   for (const path of files) {
     const file = path.replaceAll('\\', '/').replace(/^workflows\//, '');
     const text = readFileSync(join(dir, path), 'utf8');
-    let doc;
-    try { doc = yaml.load(text); } catch (error) { problems.push(`${file}: invalid YAML (${error.message.split('\n')[0]})`); continue; }
-    const read = [];
-    text.split('\n').forEach((line, i) => {
-      const [, uses, rest] = /^\s*(?:-\s+)?uses:\s+(\S+)(.*)$/.exec(line) ?? [];
-      if (uses === undefined) return;
-      read.push(uses);
-      if (uses.startsWith('./')) return;
-      const at = `${file}:${i + 1}`;
+    let doc, places;
+    try { doc = yaml.load(text); places = usesPlaces(text); } catch (error) { problems.push(`${file}: invalid YAML (${error.message.split('\n')[0]})`); continue; }
+    const lines = text.split('\n');
+    for (const { uses, line } of places) {
+      const at = `${file}:${line}`;
+      // The version is a comment, which only the line has. Flow style, a quoted key and a folded value are refused, not guessed at.
+      const [, written, rest] = /^\s*(?:-\s+)?uses:\s+(\S+)(.*)$/.exec(lines[line - 1]) ?? [];
+      if (uses === undefined || written !== uses) {
+        problems.push(`${at}: "uses: ${uses ?? '…'}" is written in a way this check cannot read; write it on a line of its own, as uses: owner/action@<commit> # v1.2.3`);
+        continue;
+      }
+      if (uses.startsWith('./')) continue;
       const [, action, commit] = /^([\w.-]+\/[\w./-]+)@([0-9a-f]{40})$/.exec(uses) ?? [];
       if (action === undefined) {
         problems.push(`${at}: ${uses} must be pinned to a full 40-digit commit, with its version behind it (uses: owner/action@<commit> # v1.2.3): a tag or a branch can move`);
-        return;
+        continue;
       }
       const major = /^ # v(\d+)(?:\.\d+)*$/.exec(rest)?.[1];
       if (major === undefined) problems.push(`${at}: ${action} must name its version behind the commit (uses: ${action}@<commit> # v1.2.3), or nobody can tell what is pinned`);
@@ -703,21 +728,16 @@ export function checkActionPins(root) {
       }
       const repository = action.split('/').slice(0, 2).join('/');
       if (!commits.has(repository)) commits.set(repository, new Map());
-      const places = commits.get(repository);
-      if (!places.has(commit)) places.set(commit, new Map());
-      if (!places.get(commit).has(file)) places.get(commit).set(file, i + 1);
-    });
-    // Flow style, a quoted key or a folded value: the lines above did not see it, so refuse it rather than skip it.
-    for (const uses of usesIn(doc)) {
-      const seen = read.indexOf(uses);
-      if (seen >= 0) read.splice(seen, 1);
-      else problems.push(`${file}: "uses: ${uses}" is written in a way this check cannot read; write it on a line of its own, as uses: owner/action@<commit> # v1.2.3`);
+      const pinned = commits.get(repository);
+      if (!pinned.has(commit)) pinned.set(commit, new Map());
+      if (!pinned.get(commit).has(file)) pinned.get(commit).set(file, line);
     }
+    if (usesIn(doc).length > places.length) problems.push(`${file}: a "uses:" is repeated by a YAML alias; write each step out, so its line says what it runs`);
   }
-  for (const [repository, places] of commits) {
-    if (places.size < 2) continue;
-    const list = [...places].map(([commit, at]) => `${commit} (${[...at].map(([file, line]) => `${file}:${line}`).join(', ')})`).join(' and ');
-    problems.push(`${repository} is pinned to ${places.size} commits: ${list}; one action has one commit everywhere: write the newer commit and its version in every place, in the same change (grep -rn '${repository}' .github)`);
+  for (const [repository, pinned] of commits) {
+    if (pinned.size < 2) continue;
+    const list = [...pinned].map(([commit, at]) => `${commit} (${[...at].map(([file, line]) => `${file}:${line}`).join(', ')})`).join(' and ');
+    problems.push(`${repository} is pinned to ${pinned.size} commits: ${list}; one action has one commit everywhere: write the newer commit and its version in every place, in the same change (grep -rn '${repository}' .github)`);
   }
   return problems;
 }
