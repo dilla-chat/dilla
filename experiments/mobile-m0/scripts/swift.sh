@@ -63,7 +63,8 @@ if [ "$(uname)" = Darwin ]; then
   export M0_BINDING=$package
   exec swift "$command" --scratch-path "$out/build" -Xlinker "-L$lib" "$@"
 fi
+# Line by line: of a run that hangs one wants to see where.
 exec nice -n 19 podman run --rm --init --name "m0-swift-$command-$$" --network host --security-opt label=disable \
   -v "$ROOT:$ROOT:ro" -v "$M0_OUT:$M0_OUT" -w "$M0/ios/DillaClient" -e "HOME=$out/home" -e "ROOT=$ROOT" -e "M0_BINDING=$package" \
   -e M0_SECRETS -e M0_UNFINISHED_SECRETS -e M0_SYNC_SECRETS -e M0_SYNC_PEER -e M0_OUT "$image" \
-  swift "$command" --scratch-path "$out/build" -Xlinker "-L$lib" -Xlinker -rpath -Xlinker "$lib" "$@"
+  stdbuf -oL swift "$command" --scratch-path "$out/build" -Xlinker "-L$lib" -Xlinker -rpath -Xlinker "$lib" "$@"

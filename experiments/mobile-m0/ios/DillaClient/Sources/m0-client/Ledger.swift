@@ -19,6 +19,18 @@ struct LedgerEntry: Equatable {
   }
 }
 
+/// `E_REMOVALS_UNREAD` lasts for as long as the client asks the server what was removed, so this waits for a while.
+func shownLedger(_ client: DillaClient, _ channel: Data) async throws -> [LedgerEntry] {
+  let end = ContinuousClock.now + .seconds(20)
+  while true {
+    do {
+      return try await ledger(client, channel)
+    } catch let error as DillaError where error == DillaError(code: "E_REMOVALS_UNREAD") && ContinuousClock.now < end {
+      try await Task.sleep(for: .milliseconds(50))
+    }
+  }
+}
+
 func ledger(_ client: DillaClient, _ channel: Data) async throws -> [LedgerEntry] {
   var (all, before) = ([LedgerEntry](), UInt64(0))
   while true {

@@ -47,6 +47,8 @@ actor Gateway {
   /// A frame before the server named its own bound, and the most it may name.
   private static let first = 131_584, mostNamed = 4 << 20
   private static let wire: UInt64 = 10
+  /// So many frames wait for the sync engine. It does without the next ones, and catches up.
+  static let queued = 256
 
   /// What came for the sync engine, in order. It ends with the connection.
   nonisolated let frames: AsyncStream<Frame>
@@ -56,16 +58,20 @@ actor Gateway {
   private let socket: GatewaySocket
   private let bound: Int
   private let beat: Duration
+  private let unread: Unread
   private var waiting: [UInt64: (changes: Bool, done: CheckedContinuation<(status: Int, body: Data), any Error>)] = [:]
   private var asked: UInt64 = 0
   private var newest: UInt64
   private var unanswered = false
+  private var missed = false
   /// Why the connection ended.
   private(set) var ended: DillaError?
 
   /// Says who this is with `token`, and answers when the server is ready. A server that ends the connection between the two
   /// did not take the session: `E_SESSION_REFUSED`.
-  static func open(_ socket: GatewaySocket, token: String, within limit: Duration = .seconds(15)) async throws -> Gateway {
+  static func open(
+    _ socket: GatewaySocket, token: String, unread: Unread = Unread(), within limit: Duration = .seconds(15)
+  ) async throws -> Gateway {
     let late = Task {
       try await Task.sleep(for: limit)
       await socket.shut()
@@ -91,7 +97,7 @@ actor Gateway {
         guard ready.op == Frame.Op.ready else { throw DillaError(.sessionRefused) }
         let gateway = Gateway(
           socket, backoff: (min(backoff.0, 60_000), min(backoff.1, 60_000)), bound: Int(min(bound, UInt64(mostNamed))),
-          beat: .milliseconds(max(1_000, min(beat / 2, 15_000))), newest: ready.n)
+          beat: .milliseconds(max(1_000, min(beat / 2, 15_000))), newest: ready.n, unread: unread)
         await gateway.start()
         return gateway
       } catch let error as DillaError where error == DillaError(.network) {
@@ -109,10 +115,10 @@ actor Gateway {
     return try Frame(decoding: data)
   }
 
-  private init(_ socket: GatewaySocket, backoff: (UInt64, UInt64), bound: Int, beat: Duration, newest: UInt64) {
+  private init(_ socket: GatewaySocket, backoff: (UInt64, UInt64), bound: Int, beat: Duration, newest: UInt64, unread: Unread) {
     (self.socket, self.backoff, self.bound, self.beat, self.newest) = (socket, backoff, bound, beat, newest)
-    // Whoever does not come after within so many loses the connection, and catches up on the next one.
-    (frames, feed) = AsyncStream.makeStream(bufferingPolicy: .bufferingOldest(4096))
+    self.unread = unread
+    (frames, feed) = AsyncStream.makeStream(bufferingPolicy: .bufferingOldest(Gateway.queued))
   }
 
   private func start() {
@@ -148,9 +154,23 @@ actor Gateway {
     case Frame.Op.invalidSession: throw DillaError(.sessionRefused)
     case Frame.Op.reconnect: throw DillaError(.network)
     case let op where Frame.Op.synced.contains(op):
-      if case .dropped = feed.yield(frame) { throw DillaError(.tooLarge) }
+      if op == Frame.Op.deleted {
+        // From here on the group is not shown: its turn may come long after. It is kept before the queue can be full.
+        guard let group = frame.group else { throw DillaError.decode }
+        guard try unread.delete(group, frame[0].uint()) else { throw DillaError(.tooLarge) }
+      }
+      if case .dropped = feed.yield(frame) {
+        missed = true
+        unread.markAll()
+      }
     default: break
     }
+  }
+
+  /// Whether `frames` left something out since the last time somebody asked.
+  func hasMissed() -> Bool {
+    defer { missed = false }
+    return missed
   }
 
   func close() { end(DillaError(.network)) }

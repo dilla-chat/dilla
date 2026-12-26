@@ -61,6 +61,8 @@ public struct DillaError: Error, Equatable, CustomStringConvertible {
     /// No recovery key at all. The core's own `E_RECOVERY_KEY` is about a well-formed one that does not open this account.
     case recoveryKeyForm = "E_RECOVERY_KEY_FORM"
     case redirect = "E_REDIRECT"
+    /// A group is not to be shown: something may have been removed, and this phone does not know yet what.
+    case removalsUnread = "E_REMOVALS_UNREAD"
     case revoked = "E_REVOKED"
     case sendFailed = "E_SEND_FAILED"
     case sessionRefused = "E_SESSION_REFUSED"

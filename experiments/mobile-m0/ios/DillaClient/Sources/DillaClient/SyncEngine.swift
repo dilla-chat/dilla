@@ -29,8 +29,7 @@ actor SyncEngine {
   private(set) var servers: [ServerRow] = []
   /// By group.
   private(set) var channels: [Data: Channel] = [:]
-  /// The first seq of a group that is not to be shown: its removals were not read yet.
-  private var hidden: [Data: UInt64] = [:]
+  private let unread: Unread
   /// How often in a row a group could not be brought up to date.
   private var failures: [Data: Int] = [:]
   /// How often in a row somebody's list could not be read or did not vouch for them.
@@ -48,9 +47,9 @@ actor SyncEngine {
   /// Nothing more is begun.
   private var resting = false
 
-  init(core: CoreActor, http: Http, hidden: [Data: UInt64], rows: Int) {
+  init(core: CoreActor, http: Http, unread: Unread, rows: Int) {
     self.rows = rows
-    self.hidden = hidden
+    self.unread = unread
     self.core = core
     self.trust = Trust(core: core, http: http)
     (changes, changed) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(256))
@@ -70,11 +69,7 @@ actor SyncEngine {
       await gateway.close()  // Nobody will follow it.
       throw error
     }
-    for group in channels.keys {
-      await tend(group)
-      // What the last connection left behind.
-      try? await lane(group) { try await self.drain(group) }
-    }
+    for group in channels.keys { await tend(group) }
     if let ended = await gateway.ended { throw ended }
     isLive = true
   }
@@ -100,8 +95,13 @@ actor SyncEngine {
         later("servers", .milliseconds(200)) { await self.serversChanged() }
       } else if frame.op == Frame.Op.accountChanged {
         later("account", .zero) { try? await self.checkOwnList() }
-      } else if let group = frame.group, channels[group] != nil {
+      } else if let group = frame.group, channels[group] != nil || frame.op == Frame.Op.deleted {
         do { try await took(frame, group) } catch { await tend(group) }
+      }
+      if await gateway.hasMissed() {
+        try? await checkOwnList()
+        await serversChanged()
+        for group in channels.keys { await tend(group) }
       }
     }
     if self.gateway === gateway { (self.gateway, isLive) = (nil, false) }
@@ -116,8 +116,7 @@ actor SyncEngine {
   }
 
   /// Says how far this phone is and lets the connection go. What is on its way ends with an error, and the core keeps what it has.
-  /// Answers what stays hidden.
-  func rest() async -> [Data: UInt64] {
+  func rest() async {
     (resting, isLive) = (true, false)
     for timer in timers.values { timer.cancel() }
     timers = [:]
@@ -135,7 +134,11 @@ actor SyncEngine {
       }
     }
     changed.finish()
-    return hidden
+  }
+
+  /// After a connection: the deletions nobody got to. What the store does not take now is kept, and its group is not shown.
+  func leave() async {
+    for group in unread.deletedIn() { try? await delete(group) }
   }
 
   private func checkOwnList() async throws {
@@ -204,20 +207,21 @@ actor SyncEngine {
   /// Whether this phone is in every channel's group and nothing is waiting to be tried again.
   func isUpToDate() async throws -> Bool {
     let active = try await core.run { try Set($0.groups().filter { $0.state == 2 }.map(\.groupId)) }
-    return failures.isEmpty && hidden.isEmpty && channels.keys.allSatisfy(active.contains)
+    return failures.isEmpty && channels.keys.allSatisfy { active.contains($0) && !unread.contains($0) }
   }
 
-  /// Rows of a group from the store, the newest `limit` before `seq` (0: of all), as far as they may be shown.
+  /// Rows of a group from the store, the newest `limit` before `seq` (0: of all), if it may be shown.
   func timeline(_ group: Data, before seq: UInt64, limit: UInt32) async throws -> [TimelineRow] {
-    // What becomes hidden meanwhile was not in the store before.
-    let before = min(seq == 0 ? .max : seq, hidden[group] ?? .max)
-    return try await core.run { try $0.timeline(group: group, beforeSeq: before == .max ? 0 : before, limit: limit) }
+    try await unread.show(group) { try await core.run { try $0.timeline(group: group, beforeSeq: seq, limit: limit) } }
   }
 
-  /// Brings a group up to date, now and if need be again and again, more and more seldom.
+  /// Brings a group up to date and sends what waits, now and if need be again and again, more and more seldom.
   func tend(_ group: Data) async {
     do {
-      try await lane(group) { try await self.upToDate(group) }
+      try await lane(group) {
+        try await self.upToDate(group)
+        try await self.drain(group)
+      }
       failures[group] = nil
     } catch {
       // The next connection begins with this.
@@ -255,6 +259,8 @@ actor SyncEngine {
   /// Messages and handshakes share one count and come over two routes, so each page says only how far the other may be applied: a
   /// message is never applied before the handshake that made its epoch.
   private func catchUp(_ group: Data) async throws {
+    unread.mark([group])  // What was missed may have been a removal.
+    let told = unread.deleted(group)
     var (seen, idle) = (UInt64(0), 0)
     while let row = try await row(group), row.state == 2 {
       let from = row.nextSeq
@@ -267,7 +273,10 @@ actor SyncEngine {
         try await apply(group, from, handshakes.raw, messages.raw, through)
       }
       seen = handshakes.last
-      if !messages.full, !handshakes.full, handshakes.last <= through { return }
+      if !messages.full, !handshakes.full, handshakes.last <= through {
+        // The pages were asked for after the server told of these: they say it too, or there is no such message.
+        return try await delete(group, lacking: told)
+      }
       // Twice nothing new, and the server still says there is more.
       idle = through >= from ? 0 : idle + 1
       guard idle < 3 else { throw DillaError.decode }
@@ -275,12 +284,27 @@ actor SyncEngine {
   }
 
   private func apply(_ group: Data, _ from: UInt64, _ handshakes: Data, _ messages: Data, _ through: UInt64) async throws {
-    // Before the store has them: a screen may look at any moment.
-    hidden[group] = min(hidden[group] ?? .max, from)
     let result = try await Cbor(decoding: core.run {
       try $0.groupApply(group: group, handshakes: handshakes, messages: messages, through: through)
     }).array(6)
     guard try result[2].uint() > from || result[0].uint() != 2 else { throw DillaError.decode }
+  }
+
+  /// Has the store delete what the server deleted of the group. Of a message this phone lacks it would not remember that, so such a
+  /// one is kept until a catch-up brought it, but for those in `lacking`.
+  private func delete(_ group: Data, lacking: Set<UInt64> = []) async throws {
+    let row = try await row(group)
+    for seq in unread.deleted(group) {
+      // The core has no group, or one it left for good, and changes nothing there.
+      if let row, row.state < 4 {
+        if seq < row.nextSeq {
+          _ = try await core.run { try $0.messageDeleted(group: group, seq: seq) }
+        } else if !lacking.contains(seq) {
+          continue
+        }
+      }
+      unread.taken(group, seq)
+    }
   }
 
   /// After new rows: the people of the epoch, the removals, and only then the screens. Then what the group asks of its members.
@@ -291,22 +315,25 @@ actor SyncEngine {
       judged.formUnion(new)
       if left {
         doubts[group, default: 0] += 1
-        later("trust " + group.hex, .seconds(min(300, 5 << min(doubts[group] ?? 1, 7) / 2))) { await self.tend(group) }
+        later("trust " + group.hex, .seconds(min(300, 5 << min(doubts[group] ?? 1, 7) / 2))) { await self.settleAgain(group) }
       } else {
         doubts[group] = nil
         peopled[group] = row.epoch
       }
     }
-    if hidden[group] != nil {
-      try await readRemovals(group)
-      hidden[group] = nil
-    }
+    try await delete(group)
+    try await unread.reading(group) { try await readRemovals(group) }
     changed.yield(group)
     if row.proposalsPending > 0, let gateway {
       let wait = gateway.backoff.ms + .random(in: 0...gateway.backoff.jitter)
       later("commit " + group.hex, .milliseconds(wait)) { await self.commitDue(group) }
     }
     later("cursor " + group.hex, .seconds(30)) { try? await self.lane(group) { try await self.tellCursor(group) } }
+  }
+
+  /// Nothing new came, so nothing has to be hidden for it.
+  private func settleAgain(_ group: Data) async {
+    do { try await lane(group) { try await self.settle(group) } } catch { await tend(group) }
   }
 
   /// Tells the server how far this phone is, so that it can forget the rest one day.
@@ -333,12 +360,7 @@ actor SyncEngine {
       let row = Cbor.array(parts[0..<4] + [.null] + parts[4..<6] + [.uint(0)] + parts.dropFirst(6).prefix(1))
       try await lane(group) { try await self.arrived(group, frame[0].uint(), message: row) }
     case Frame.Op.deleted:
-      try await lane(group) {
-        let seq = try frame[0].uint()
-        _ = try await self.core.run { try $0.messageDeleted(group: group, seq: seq) }
-        try await self.readRemovals(group)
-        self.changed.yield(group)
-      }
+      try await lane(group) { try await self.deletedSome(group) }
     case Frame.Op.commitNeeded:
       try await gateway?.post(Frame(Frame.Op.commitAck, group: group, [frame[3]]))
       // Asked for: not after the wait of one that was not.
@@ -346,6 +368,13 @@ actor SyncEngine {
       later("commit " + group.hex, .zero) { await self.commitDue(group) }
     default: break
     }
+  }
+
+  /// The gateway has noted what. If it is about a message this phone lacks, that is fetched first.
+  private func deletedSome(_ group: Data) async throws {
+    try await delete(group)
+    guard channels[group] != nil else { return }
+    if try await row(group)?.state == 2, unread.deleted(group).isEmpty { try await settle(group) } else { try await upToDate(group) }
   }
 
   private func arrived(_ group: Data, _ seq: UInt64, handshake: Cbor? = nil, message: Cbor? = nil) async throws {
@@ -443,7 +472,8 @@ actor SyncEngine {
       if row.pendingCommit != 0 {
         // One whose answer never came. Had the server taken it, it would be among the handshakes.
         try await catchUp(group)
-        guard let now = try await self.row(group), now.state == 2 else { return }
+        try await settle(group)
+        guard let now = try await self.row(group) else { throw DillaError(.outOfGroup) }
         if now.pendingCommit != 0 { try await core.run { try $0.commitAbort(group: group) } }
         row = now
       }

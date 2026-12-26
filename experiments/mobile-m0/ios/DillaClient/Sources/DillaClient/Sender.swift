@@ -60,6 +60,8 @@ extension SyncEngine {
     var judgedAgain = false
     while let next = try await outbox(group).first(where: { $0.state != 2 }) {
       let id = next.id
+      // Out of the group nothing can be sent. That is no fault of the message's: it waits until the phone is back in.
+      if try await row(group)?.state != 2 { try await upToDate(group) }
       tries[id, default: 0] += 1
       if next.state == 1 {
         // Its answer was lost, so nobody knows whether the server has it. The group says it: catching up takes this phone's own

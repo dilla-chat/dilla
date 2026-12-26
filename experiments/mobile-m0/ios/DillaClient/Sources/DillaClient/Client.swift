@@ -18,9 +18,9 @@ public actor DillaClient {
   private let role: CoreActor.Role
   private let rows: Int
   /// Works on the store that is open. Both go together.
-  private var engine: SyncEngine?
-  /// What must not be shown yet, from one store's closing to its next opening.
-  private var hidden: [Data: UInt64] = [:]
+  private(set) var engine: SyncEngine?
+  /// What must not be shown yet, across connections and closings of the store.
+  private let unread = Unread()
   private var link: Link?
   /// A socket on which nobody was greeted yet.
   private var dialing: GatewaySocket?
@@ -149,9 +149,7 @@ public actor DillaClient {
   private func firstConnection(_ engine: SyncEngine) async throws -> Gateway {
     for attempt in 1... {
       do {
-        let gateway = try await dial(engine.core)
-        try await engine.begin(gateway)
-        return gateway
+        return try await begun(engine)
       } catch let error as DillaError where error == DillaError(.network) && attempt < 3 {
         // It may have been cut in the middle of catching up. What was applied is kept.
         try await Task.sleep(for: .milliseconds(200))
@@ -160,16 +158,31 @@ public actor DillaClient {
     throw DillaError(.network)
   }
 
+  private func begun(_ engine: SyncEngine) async throws -> Gateway {
+    // Now there is somebody to ask, so nothing is shown before the answer.
+    let groups = try await engine.core.run { try $0.groups().filter { $0.kind == 0 }.map(\.groupId) }
+    let gateway = try await dial(engine.core)
+    unread.mark(groups)
+    do {
+      try await engine.begin(gateway)
+      return gateway
+    } catch {
+      await engine.leave()
+      throw error
+    }
+  }
+
   private func stay(_ first: Gateway, _ engine: SyncEngine) async {
     await engine.follow(first)
+    await engine.leave()
     var wait = 0.25
     while !Task.isCancelled, await !engine.revoked {
       do {
         try await Task.sleep(for: .seconds(wait * .random(in: 0.5...1)))
-        let gateway = try await dial(engine.core)
-        try await engine.begin(gateway)
+        let gateway = try await begun(engine)
         wait = 0.25
         await engine.follow(gateway)
+        await engine.leave()
       } catch let error as DillaError where error == DillaError(.revoked) {
         return
       } catch {
@@ -189,7 +202,7 @@ public actor DillaClient {
         defer { dialing = nil }
         do {
           try Task.checkCancellation()
-          let gateway = try await Gateway.open(socket, token: token)
+          let gateway = try await Gateway.open(socket, token: token, unread: unread)
           if Task.isCancelled {
             await gateway.close()
             throw CancellationError()
@@ -224,10 +237,11 @@ public actor DillaClient {
       (core, engine) = (nil, nil)
       closing = Task {
         // Before the task that follows the connection is let go: whoever stops following forgets the connection.
-        if let working { self.hidden = await working.rest() }
+        await working?.rest()
         link?.stay.cancel()
         _ = try? await link?.first.value
         await link?.stay.value
+        await working?.leave()  // The last thing: whoever was at work has the pages from before.
         await open.shut()
       }
     }
@@ -245,7 +259,7 @@ public actor DillaClient {
     guard create || FileManager.default.fileExists(atPath: path) else { throw DillaError(.notSignedIn) }
     let opened = try CoreActor(path: path, keys: keys, role: role)
     core = opened
-    engine = SyncEngine(core: opened, http: http, hidden: hidden, rows: rows)
+    engine = SyncEngine(core: opened, http: http, unread: unread, rows: rows)
     return opened
   }
 
@@ -275,7 +289,10 @@ public actor DillaClient {
   /// The groups that have something new to show, for as long as the store stays open.
   public func changes() async throws -> AsyncStream<Data> { try await enrolled().changes }
 
-  /// A channel's rows from the store, oldest first: the newest `limit` before `seq`, or of all.
+  /// A channel's rows from the store, oldest first: the newest `limit` before `seq`, or of all. `E_REMOVALS_UNREAD`: something may
+  /// have been removed, and the phone has not read yet what. That is so from the moment a connection stands until the server was
+  /// asked, and stays so when the connection ends before that. After a new start nobody could be asked until the first connection
+  /// stands, so this answers what the store has, a message that was removed meanwhile too.
   public func timeline(of channel: Data, before seq: UInt64 = 0, limit: UInt32 = 100) async throws -> [TimelineRow] {
     let engine = try await enrolled()
     guard let group = try await engine.core.run({ try $0.groups().first { $0.kind == 0 && $0.targetId == channel } }) else { return [] }
@@ -302,7 +319,9 @@ public actor DillaClient {
       return try await engine.timeline(group, before: 0, limit: 50)
     }
     do {
-      try await engine.bringUpToDate(group, dial(engine.core))
+      let gateway = try await dial(engine.core)
+      unread.mark([group])
+      try await engine.bringUpToDate(group, gateway)
       let rows = try await engine.timeline(group, before: 0, limit: 50)
       await disconnect()
       return rows
@@ -326,7 +345,7 @@ public actor DillaClient {
     erasing = true
     defer { erasing = false }
     await disconnect()
-    hidden = [:]
+    unread.clear()
     try CoreActor.erase(path: path, keys: keys)
   }
 }

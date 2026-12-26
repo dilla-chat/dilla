@@ -100,7 +100,8 @@ struct Trust: Sendable {
   }
 
   /// Reads the list of every account the core asks about in `group`, but for the devices in `known`, and lets go the messages
-  /// that waited for one. Answers what was judged, and whether anything is left to try again.
+  /// that waited for one. Answers what was judged, and whether anything is left to try again. What is wrong with one account's list
+  /// costs that account only. When the network gives no answer to one, the others are not asked for: the group waits for this.
   func settle(_ group: Data, known: Set<Leaf>) async throws -> (judged: Set<Leaf>, left: Bool) {
     let rows = try await Cbor(decoding: core.run { try $0.pendingLeaves() }).array(0)
     let leaves = try rows.compactMap { row -> Leaf? in
@@ -134,6 +135,7 @@ struct Trust: Sendable {
         }
       } catch let error as DillaError where error != DillaError(.core, "E_CORE_SHUT") {
         left = true
+        if error == DillaError(.network) || error == DillaError(.timeout) { break }
       }
     }
     return (judged, left)

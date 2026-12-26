@@ -74,7 +74,7 @@ private actor Program {
       return [:]
     case "ledger":
       guard let channel = try await client.storedChannels().first else { return ["entries": []] }
-      return ["entries": try await ledger(client, channel).map { [$0.seq, $0.hash, $0.state] as [Any] }]
+      return ["entries": try await shownLedger(client, channel).map { [$0.seq, $0.hash, $0.state] as [Any] }]
     default: throw Failure(code: "E_BAD_LINE")
     }
   }
