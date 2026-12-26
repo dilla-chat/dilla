@@ -89,6 +89,7 @@ impl Default for Lying {
     }
 }
 
+/// (How faint the ledge is drawn is not part of its place: a ledge that fades in keeps what lies on it.)
 fn same_place(a: &Spot, b: &Spot) -> bool {
     (a.x - b.x).abs() <= SAME_PX
         && (a.top - b.top).abs() <= SAME_PX
@@ -224,7 +225,10 @@ impl Lying {
     ) {
         for e in &mut self.entries {
             let now = spots.iter().find(|s| s.key == e.spot.key);
-            if now.is_some_and(|s| same_place(&e.spot, s)) {
+            if let Some(s) = now
+                && same_place(&e.spot, s)
+            {
+                e.spot.opacity = s.opacity;
                 continue;
             }
             if hold {

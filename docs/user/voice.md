@@ -190,8 +190,8 @@ press while the call is still starting takes effect at the press: nothing of you
 
 Outside a call the two buttons set how your next call starts, and this device keeps them: press **mute** and you join
 muted (pressed again, you do not); press **deafen** and you join deafened. If you were muted when you left a call, you
-join muted. If you join deafened, pressing **deafen** again turns your sound back on but leaves you muted; press
-**mute** to talk.
+join muted. If you join deafened, pressing **deafen** again turns your sound back on and brings back the mute there was
+before: if you were not muted, the others hear you.
 
 Closing the app leaves the call; the others see you leave. Join again to come back.
 

@@ -38,6 +38,14 @@ const BOT_SEND_PENDING: u64 = 1;
 const BOT_SEND_ACCEPTED: u64 = 2;
 const BOT_SEND_CLOSED: u64 = 3;
 const BOT_SEND_UNKNOWN: u64 = 4;
+/// Stands where the hash of a request was, once its attempt is settled. The hash compares a retry with what was sealed;
+/// it would also let whoever holds the store find a short post by trying texts, so it goes when it is not needed.
+const BOT_SEND_NO_HASH: [u8; 32] = [0; 32];
+
+/// Whether a request may be a retry of one kept with this hash. One that is settled is known by its operation alone.
+fn bot_send_same_request(kept: &[u8; 32], asked: &[u8; 32]) -> bool {
+    *kept == BOT_SEND_NO_HASH || kept == asked
+}
 
 #[derive(Clone)]
 struct BotSendAttempt {
@@ -270,6 +278,9 @@ pub(super) type FoldShape = (Option<i64>, Option<[u8; 16]>, Option<[u8; 16]>);
 /// provenance (rulings R50, security review #4). A deletion or removal marker (status 2) always
 /// wins: it only lowers trust, so it blanks the copy in place (ruling R54) and un-archives it, so the deletion travels in the next chunk (R55). A replaced or blanked
 /// copy's fold target is refolded. Answers whether the live row was stored.
+///
+/// A Bot's store keeps no text of a message: its row has an empty body and no envelope, whoever sent it. The rule is here,
+/// where every opened message comes in, so that no caller can forget it.
 pub(super) fn insert_message(
     c: &rusqlite::Connection,
     m: &StoredMessage<'_>,
@@ -300,6 +311,11 @@ pub(super) fn insert_message(
         }
         c.execute("DELETE FROM app_messages WHERE group_id=?1 AND seq=?2", key)?;
     }
+    let (body, envelope, mention) = match (m.body, m.envelope, m.mention) {
+        ("", None, false) => ("", None, false),
+        _ if super::bot_identity::is_bot_store(c)? => ("", None, false),
+        text => text,
+    };
     c.execute(
         "INSERT INTO app_messages \
          (group_id,seq,epoch,recv_ts,status,reason,sender_user,sender_device, \
@@ -321,10 +337,10 @@ pub(super) fn insert_message(
             m.sender_tier,
             m.msg_id.map(|v| v.as_slice()),
             m.ty,
-            m.body,
-            m.envelope,
+            body,
+            envelope,
             m.franking_tag.as_slice(),
-            i64::from(m.mention),
+            i64::from(mention),
             m.reply_to.map(|v| v.as_slice()),
             // web3.7: a thread is a property of a message (type 0); a fold names its target only.
             // Wave C: in every text group, DMs and group DMs included.
@@ -446,6 +462,18 @@ fn bot_send_op_key(operation: &[u8; 16]) -> String {
 
 fn bot_send_attempt_key(operation: &[u8; 16], attempt: &[u8; 16]) -> String {
     format!("bot_send_try_{}_{}", id_hex(operation), id_hex(attempt))
+}
+
+/// The operation and the attempt that `bot_send_attempt_key` made `key` of.
+fn send_attempt_ids(key: &str) -> Option<([u8; 16], [u8; 16])> {
+    let (operation, attempt) = key.strip_prefix("bot_send_try_")?.split_once('_')?;
+    let id = |hex: &str| -> Option<[u8; 16]> {
+        (hex.len() == 32)
+            .then(|| u128::from_str_radix(hex, 16).ok())
+            .flatten()
+            .map(u128::to_be_bytes)
+    };
+    Some((id(operation)?, id(attempt)?))
 }
 
 fn encode_bot_send_row(row: &BotSendRow) -> Vec<u8> {
@@ -645,6 +673,166 @@ fn bot_send_upload_fields(upload: &[u8]) -> Result<(u64, [u8; 32], u64), ClientE
         ));
     }
     Ok((epoch, Sha256::digest(&ciphertext).into(), class))
+}
+
+/// The start of an attempt in the send journal. A Bot keeps every attempt it made, each with its ciphertext, so a search
+/// through them reads no more than this.
+struct AttemptHead {
+    state: u64,
+    request_hash: [u8; 32],
+    message: [u8; 16],
+}
+
+impl AttemptHead {
+    /// Whether the server has answered, or the group's feed has brought the post, which takes it out of the outbox.
+    fn is_settled(&self, c: &rusqlite::Connection) -> Result<bool, StorageError> {
+        Ok(match self.state {
+            BOT_SEND_PREPARING => false,
+            BOT_SEND_PENDING => outbox_row(c, &self.message)?.is_none(),
+            _ => true,
+        })
+    }
+}
+
+/// The keys of all attempts with enough of each for `attempt_head`.
+const SEND_ATTEMPT_HEADS: &str =
+    "SELECT k,substr(v,1,96) FROM app_meta WHERE k>='bot_send_try_' AND k<'bot_send_try`'";
+
+fn attempt_head(head: &[u8]) -> Option<AttemptHead> {
+    let mut d = crate::cbor::Decoder::new(head);
+    d.array(12).ok()?;
+    d.uint().ok()?;
+    let state = d.uint().ok()?;
+    d.opt_bytes_exact::<16>().ok()?;
+    let request_hash = d.bytes_exact().ok()?;
+    d.uint().ok()?;
+    d.uint().ok()?;
+    Some(AttemptHead {
+        state,
+        request_hash,
+        message: d.bytes_exact().ok()?,
+    })
+}
+
+/// Whether an attempt was never sealed; `drop` takes it out of the send journal, and its post out of the outbox. The
+/// operation goes back to the attempt before it, which is closed, or goes too. A row that does not decode is left to its
+/// reader, which refuses it.
+fn forget_unsealed_send(
+    c: &rusqlite::Connection,
+    op_key: &str,
+    attempt_key: &str,
+    drop: bool,
+) -> Result<bool, StorageError> {
+    let attempt = super::schema::meta_get(c, attempt_key)?;
+    let operation = super::schema::meta_get(c, op_key)?.map(|raw| decode_bot_send_operation(&raw));
+    let (Some(Ok(attempt)), Ok(operation)) = (
+        attempt.map(|raw| decode_bot_send_row(&raw)),
+        operation.transpose(),
+    ) else {
+        return Ok(false);
+    };
+    if attempt.state != BOT_SEND_PREPARING {
+        return Ok(false);
+    }
+    if !drop {
+        return Ok(true);
+    }
+    c.execute(
+        "DELETE FROM app_outbox WHERE msg_id=?1 AND state=?2",
+        params![attempt.message.as_slice(), OUTBOX_QUEUED],
+    )?;
+    super::schema::meta_del(c, attempt_key)?;
+    match (attempt.predecessor, operation) {
+        (Some(before), Some((installation, user, device, community, group, _, _))) => {
+            let row = encode_bot_send_operation(
+                &installation,
+                &user,
+                &device,
+                &community,
+                &group,
+                &BOT_SEND_NO_HASH,
+                &before,
+            );
+            super::schema::meta_put(c, op_key, &row)?;
+        }
+        _ => super::schema::meta_del(c, op_key)?,
+    }
+    Ok(true)
+}
+
+/// How many rows of the send journal hold the hash of a request that is settled, or was never sealed, where Bots before
+/// this rule left them; `drop` takes them out. A row that does not decode is left to its reader, which refuses it.
+pub(super) fn left_request_hashes(
+    c: &rusqlite::Connection,
+    drop: bool,
+) -> Result<usize, StorageError> {
+    let read = |sql: &str| -> Result<Vec<(String, Vec<u8>)>, StorageError> {
+        let mut statement = c.prepare(sql)?;
+        let rows = statement.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<Result<_, _>>().map_err(Into::into)
+    };
+    let mut found = 0;
+    for (key, head) in read(SEND_ATTEMPT_HEADS)? {
+        match attempt_head(&head) {
+            Some(AttemptHead {
+                state: BOT_SEND_PREPARING,
+                ..
+            }) => {
+                if let Some(operation) = key.get(13..45)
+                    && forget_unsealed_send(c, &format!("bot_send_op_{operation}"), &key, drop)?
+                {
+                    found += 1;
+                }
+                continue;
+            }
+            Some(head) if head.request_hash != BOT_SEND_NO_HASH && head.is_settled(c)? => {}
+            _ => continue,
+        }
+        let raw = super::schema::meta_get(c, &key)?.unwrap_or_default();
+        if let Ok(mut row) = decode_bot_send_row(&raw) {
+            found += 1;
+            if drop {
+                row.request_hash = BOT_SEND_NO_HASH;
+                super::schema::meta_put(c, &key, &encode_bot_send_row(&row))?;
+            }
+        }
+    }
+    for (key, raw) in read("SELECT k,v FROM app_meta WHERE k>='bot_send_op_' AND k<'bot_send_op`'")?
+    {
+        let Ok((installation, user, device, community, group, hash, current)) =
+            decode_bot_send_operation(&raw)
+        else {
+            continue;
+        };
+        if hash == BOT_SEND_NO_HASH {
+            continue;
+        }
+        let attempt = format!(
+            "bot_send_try_{}_{}",
+            key.trim_start_matches("bot_send_op_"),
+            id_hex(&current)
+        );
+        let head = super::schema::meta_get(c, &attempt)?.and_then(|raw| attempt_head(&raw));
+        if let Some(head) = head
+            && head.is_settled(c)?
+        {
+            found += 1;
+            if !drop {
+                continue;
+            }
+            let row = encode_bot_send_operation(
+                &installation,
+                &user,
+                &device,
+                &community,
+                &group,
+                &BOT_SEND_NO_HASH,
+                &current,
+            );
+            super::schema::meta_put(c, &key, &row)?;
+        }
+    }
+    Ok(found)
 }
 
 impl ClientCore {
@@ -1554,7 +1742,7 @@ impl ClientCore {
                 || device != own.device_id
                 || community != binding.community_id
                 || group != *group_id
-                || old_request_hash != request_hash
+                || !bot_send_same_request(&old_request_hash, &request_hash)
             {
                 return Err(bot_send_conflict());
             }
@@ -1567,7 +1755,7 @@ impl ClientCore {
                 })?;
             let current_row = decode_bot_send_row(&current_raw)?;
             if current == *attempt_id {
-                if current_row.request_hash != request_hash
+                if !bot_send_same_request(&current_row.request_hash, &request_hash)
                     || current_row.original_now != original_now
                     || current_row.generation != expected_generation
                 {
@@ -1677,7 +1865,9 @@ impl ClientCore {
                 if let Some(raw) = op_raw {
                     let (_, _, _, _, _, old_hash, current) = decode_bot_send_operation(&raw)
                         .map_err(|e| StorageError::Codec(e.detail))?;
-                    if old_hash != request_hash || attempt.predecessor != Some(current) {
+                    if !bot_send_same_request(&old_hash, &request_hash)
+                        || attempt.predecessor != Some(current)
+                    {
                         return Err(StorageError::Codec("bot send operation changed".into()));
                     }
                 } else if attempt.predecessor.is_some() {
@@ -1704,27 +1894,21 @@ impl ClientCore {
             Ok(())
         })?;
 
-        let queued = self.read(|c| outbox_row(c, &attempt.message))?;
-        if queued.is_none() {
-            self.send_prepare_with_id(group_id, request_body, original_now, Some(attempt.message))?;
-        } else if queued
-            .as_ref()
-            .is_some_and(|o| o.group_id != *group_id || o.state != OUTBOX_QUEUED)
-        {
-            return Err(ClientError::new(
-                E_CORE_STORAGE,
-                "bot send outbox conflicts with its journal",
-            ));
-        }
-        let encrypted = self.send_encrypt_inner(
-            &attempt.message,
-            Some(BotSendEncryptIntent {
-                operation: *operation_id,
-                attempt: *attempt_id,
-                generation: expected_generation,
-                message: attempt.message,
-            }),
-        )?;
+        let intent = BotSendEncryptIntent {
+            operation: *operation_id,
+            attempt: *attempt_id,
+            generation: expected_generation,
+            message: attempt.message,
+        };
+        let encrypted = self
+            .queue_and_seal(group_id, request_body, original_now, intent)
+            .inspect_err(|_| {
+                // Refused before it was sealed, so nobody can have it: what the caller asked for goes. The caller asks
+                // again with the same ids, or never does. On failure the next open finds it.
+                let _ = self.write(|_, u| {
+                    Ok(u.with_conn(|c| forget_unsealed_send(c, &op_key, &attempt_key, true))?)
+                });
+            })?;
         let (encrypted_group, upload) = decode_strict(&encrypted, |d| {
             d.array(2)?;
             Ok((d.bytes_exact::<16>()?, d.bytes()?.to_vec()))
@@ -1737,6 +1921,97 @@ impl ClientCore {
             ));
         }
         Ok(encode_bot_send_output(&attempt.message, &upload))
+    }
+
+    /// The posts of `group_id`, or of every group, that were sealed and have no answer from the server yet: at most one
+    /// of each group, since the next is refused meanwhile. Each as `[group, operation, attempt, predecessor|null,
+    /// generation, epoch, class, ciphertext_sha256]`, which is what the server is asked about one with. A row that does
+    /// not decode does not hide the others.
+    pub fn bot_sends_waiting(&self, group_id: Option<&[u8; 16]>) -> Result<Vec<u8>, ClientError> {
+        let mut waiting = Vec::new();
+        self.read(|c| {
+            let sent: std::collections::BTreeMap<[u8; 16], [u8; 16]> = c
+                .prepare(
+                    "SELECT msg_id,group_id FROM app_outbox WHERE state=1 AND group_id=COALESCE(?1,group_id)",
+                )?
+                .query_map([group_id.map(|g| g.as_slice())], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })?
+                .collect::<Result<_, _>>()?;
+            if sent.is_empty() {
+                return Ok(());
+            }
+            let mut heads = c.prepare(SEND_ATTEMPT_HEADS)?;
+            let mut heads = heads.query([])?;
+            while let Some(row) = heads.next()? {
+                let head: Vec<u8> = row.get(1)?;
+                let Some(group) = attempt_head(&head)
+                    .filter(|h| h.state == BOT_SEND_PENDING)
+                    .and_then(|h| sent.get(&h.message))
+                else {
+                    continue;
+                };
+                let key: String = row.get(0)?;
+                let raw = super::schema::meta_get(c, &key)?.unwrap_or_default();
+                let Ok(attempt) = decode_bot_send_row(&raw) else {
+                    continue;
+                };
+                if let (Some(ids), Some(epoch), Some(class), Some(hash)) = (
+                    send_attempt_ids(&key),
+                    attempt.epoch,
+                    attempt.class,
+                    attempt.ciphertext_hash,
+                ) {
+                    waiting.push((
+                        *group,
+                        ids,
+                        attempt.predecessor,
+                        attempt.generation,
+                        epoch,
+                        class,
+                        hash,
+                    ));
+                }
+            }
+            Ok(())
+        })?;
+        let mut e = Encoder::new();
+        e.array(waiting.len());
+        for (group, (operation, attempt), predecessor, generation, epoch, class, hash) in waiting {
+            e.array(8)
+                .bytes(&group)
+                .bytes(&operation)
+                .bytes(&attempt)
+                .opt_bytes(predecessor.as_ref().map(|v| v.as_slice()))
+                .uint(generation)
+                .uint(epoch)
+                .uint(class)
+                .bytes(&hash);
+        }
+        Ok(e.into_vec())
+    }
+
+    fn queue_and_seal(
+        &mut self,
+        group_id: &[u8; 16],
+        request_body: &[u8],
+        original_now: u64,
+        intent: BotSendEncryptIntent,
+    ) -> Result<Vec<u8>, ClientError> {
+        let message = intent.message;
+        let queued = self.read(|c| outbox_row(c, &message))?;
+        if queued.is_none() {
+            self.send_prepare_with_id(group_id, request_body, original_now, Some(message))?;
+        } else if queued
+            .as_ref()
+            .is_some_and(|o| o.group_id != *group_id || o.state != OUTBOX_QUEUED)
+        {
+            return Err(ClientError::new(
+                E_CORE_STORAGE,
+                "bot send outbox conflicts with its journal",
+            ));
+        }
+        self.send_encrypt_inner(&message, Some(intent))
     }
 
     /// Resolve a native Bot send attempt with the exact canonical receipt returned by the server.
@@ -1821,9 +2096,10 @@ impl ClientCore {
                 {
                     return Err(bot_send_conflict());
                 }
-            } else {
+            } else if self.read(|c| outbox_row(c, &message))?.is_some() {
                 self.send_confirm(&message, response)?;
             }
+            // Else the Bot forgot the group in between, and the post's row with it.
             row.state = BOT_SEND_ACCEPTED;
         } else {
             let exists: bool = self.read(|c| {
@@ -1842,24 +2118,34 @@ impl ClientCore {
             };
         }
         row.receipt = Some(receipt_body.to_vec());
-        if receipt.outcome == 1 {
-            self.write(|_, u| {
-                u.with_conn(|c| super::schema::meta_put(c, &key, &encode_bot_send_row(&row)))?;
-                Ok(())
-            })?;
-        } else {
-            self.write(|_, u| {
-                u.with_conn(|c| {
+        row.request_hash = BOT_SEND_NO_HASH;
+        let settled_op = (receipt.attempt == current).then(|| {
+            encode_bot_send_operation(
+                &installation,
+                &user,
+                &device,
+                &community,
+                &group,
+                &BOT_SEND_NO_HASH,
+                &current,
+            )
+        });
+        self.write(|_, u| {
+            u.with_conn(|c| {
+                if receipt.outcome != 1 {
                     c.execute(
                         "DELETE FROM app_outbox WHERE msg_id=?1",
                         [message.as_slice()],
                     )?;
-                    super::schema::meta_put(c, &key, &encode_bot_send_row(&row))?;
-                    Ok(())
-                })?;
+                }
+                super::schema::meta_put(c, &key, &encode_bot_send_row(&row))?;
+                if let Some(op) = &settled_op {
+                    super::schema::meta_put(c, &op_key, op)?;
+                }
                 Ok(())
             })?;
-        }
+            Ok(())
+        })?;
         Ok(())
     }
 
@@ -2250,6 +2536,8 @@ impl ClientCore {
                 return Err(outbox_state(o.state));
             }
             let id = o.group_id;
+            let env = Envelope::decode(&o.envelope)
+                .map_err(|_| ClientError::new(E_CORE_STORAGE, "outbox envelope does not decode"))?;
             let occupant: Option<(i64, Vec<u8>, Option<Vec<u8>>)> = self.read(|c| {
                 c.query_row(
                     "SELECT status,sender_device,msg_id FROM app_messages \
@@ -2278,6 +2566,7 @@ impl ClientCore {
                                 "DELETE FROM app_outbox WHERE msg_id=?1",
                                 [msg_id.as_slice()],
                             )?;
+                            fold::record_sent_purge(c, &id, response.seq, &own.user_id, &env)?;
                         } else {
                             // Another row holds the seq the server names for this upload: the
                             // answer contradicts what is stored. The row leaves flight as failed,
@@ -2305,8 +2594,6 @@ impl ClientCore {
                 other => other?,
             };
             let leaf = group.as_ref().map(|g| g.own_leaf_index().u32());
-            let env = Envelope::decode(&o.envelope)
-                .map_err(|_| ClientError::new(E_CORE_STORAGE, "outbox envelope does not decode"))?;
             let result = self.write(|_, u| {
                 u.with_conn(|c| {
                     insert_message(
@@ -3106,13 +3393,137 @@ mod bot_send_intent_tests {
     }
 
     fn request() -> Vec<u8> {
+        request_of("persist exactly once")
+    }
+
+    fn request_of(body: &str) -> Vec<u8> {
         let mut e = Encoder::new();
-        e.array(4)
-            .uint(0)
-            .null()
-            .text("persist exactly once")
-            .array(0);
+        e.array(4).uint(0).null().text(body).array(0);
         e.into_vec()
+    }
+
+    /// The code in `Your code is NNNNNN` that a hash in the store's own records gives away, by trying codes.
+    fn guessed_code(core: &ClientCore) -> Option<u32> {
+        let kept = send_metadata(core);
+        (483_000..484_000).find(|code| {
+            let request = request_of(&format!("Your code is {code}\n[webhook:CI]"));
+            let hash: [u8; 32] = Sha256::digest(&request).into();
+            kept.iter()
+                .any(|(_, value)| value.windows(32).any(|w| w == hash))
+        })
+    }
+
+    fn response() -> Vec<u8> {
+        let mut e = Encoder::new();
+        e.array(3).uint(1).bytes(&[0x5a; 32]).uint(1_800_000_003);
+        e.into_vec()
+    }
+
+    /// The hash of a request is kept while a retry may have to match it, and no longer: a short text can be found from
+    /// its hash by trying.
+    #[test]
+    fn a_settled_post_leaves_no_hash_to_guess_it_by() {
+        let request = request_of("Your code is 483920\n[webhook:CI]");
+        for outcome in [0, 1, 2] {
+            let mut core = bot(connection());
+            let first = core
+                .bot_send_prepare(&OPERATION, &ATTEMPT, &GROUP, &request, 1_800_000_001, 7)
+                .expect("prepare");
+            assert_eq!(guessed_code(&core), Some(483_920), "until it is settled");
+            let (_, upload) = upload_from_output(&first);
+            let answer = response();
+            let settled = receipt(ATTEMPT, &upload, outcome, (outcome == 1).then_some(&answer));
+            core.bot_send_receipt(&OPERATION, &settled).expect("settle");
+            assert_eq!(guessed_code(&core), None, "outcome {outcome}");
+            core.bot_send_receipt(&OPERATION, &settled)
+                .expect("the same receipt again");
+
+            let retry =
+                core.bot_send_prepare(&OPERATION, &ATTEMPT, &GROUP, &request, 1_800_000_001, 7);
+            assert_eq!(retry.ok(), (outcome == 1).then_some(first));
+            let successor = [0xaa; 16];
+            let next =
+                core.bot_send_prepare(&OPERATION, &successor, &GROUP, &request, 1_800_000_002, 8);
+            assert_eq!(next.is_ok(), outcome == 0, "outcome {outcome}");
+            assert_eq!(
+                guessed_code(&core),
+                (outcome == 0).then_some(483_920),
+                "a new attempt keeps it again until it is settled"
+            );
+        }
+    }
+
+    /// An older Bot left the hash of every post it made. The next open takes those of the settled ones, and leaves the
+    /// rest of each record, and the record of a post that is still open, as they were.
+    #[test]
+    fn hashes_an_older_bot_left_are_cleared_at_open() {
+        let request = request_of("Your code is 483920\n[webhook:CI]");
+        let hash: [u8; 32] = Sha256::digest(&request).into();
+        for settled in [false, true] {
+            let conn = connection();
+            let mut core = bot(conn.clone());
+            let first = core
+                .bot_send_prepare(&OPERATION, &ATTEMPT, &GROUP, &request, 1_800_000_001, 7)
+                .expect("prepare");
+            if settled {
+                let (_, upload) = upload_from_output(&first);
+                core.bot_send_receipt(&OPERATION, &receipt(ATTEMPT, &upload, 1, Some(&response())))
+                    .expect("settle");
+            }
+            let today = send_metadata(&core);
+            for (key, value) in &today {
+                let older = if key.starts_with("bot_send_try_") {
+                    let mut row = decode_bot_send_row(value).expect("attempt");
+                    row.request_hash = hash;
+                    encode_bot_send_row(&row)
+                } else if key.starts_with("bot_send_op_") {
+                    let (a, b, c, d, e, _, current) =
+                        decode_bot_send_operation(value).expect("operation");
+                    encode_bot_send_operation(&a, &b, &c, &d, &e, &hash, &current)
+                } else {
+                    continue;
+                };
+                core.write(|_, u| {
+                    u.with_conn(|c| super::super::schema::meta_put(c, key, &older))?;
+                    Ok(())
+                })
+                .expect("an older Bot's record");
+            }
+            assert_eq!(guessed_code(&core), Some(483_920));
+            drop(core);
+            let mut core = ClientCore::open(conn).expect("open");
+            assert_eq!(guessed_code(&core), (!settled).then_some(483_920));
+            assert_eq!(send_metadata(&core), today);
+            assert_eq!(
+                core.bot_send_prepare(&OPERATION, &ATTEMPT, &GROUP, &request, 1_800_000_001, 7)
+                    .expect("a retry"),
+                first
+            );
+        }
+    }
+
+    /// The channel's feed may bring the Bot its own post before, or instead of, the server's answer. The post leaves the
+    /// outbox then, and its hash goes with the next open.
+    #[test]
+    fn the_hash_of_a_post_that_the_feed_settled_goes_at_open() {
+        let conn = connection();
+        let mut core = bot(conn.clone());
+        let request = request_of("Your code is 483920\n[webhook:CI]");
+        let first = core
+            .bot_send_prepare(&OPERATION, &ATTEMPT, &GROUP, &request, 1_800_000_001, 7)
+            .expect("prepare");
+        conn.lock()
+            .expect("connection")
+            .execute("DELETE FROM app_outbox", [])
+            .expect("the feed brought it");
+        drop(core);
+        let mut core = ClientCore::open(conn).expect("open");
+        assert_eq!(guessed_code(&core), None);
+        assert_eq!(
+            core.bot_send_prepare(&OPERATION, &ATTEMPT, &GROUP, &request, 1_800_000_001, 7)
+                .expect("a retry"),
+            first
+        );
     }
 
     #[test]
@@ -3258,6 +3669,11 @@ mod bot_send_intent_tests {
                     let accepted_receipt = receipt(ATTEMPT, &upload, 1, Some(&response.into_vec()));
                     core.bot_send_receipt(&OPERATION, &accepted_receipt)
                         .expect("accept original send");
+                } else {
+                    // While a post waits in a group the Bot is in, its operation takes no other text.
+                    let other = request_of("changed body");
+                    core.bot_send_prepare(&OPERATION, &ATTEMPT, &GROUP, &other, 1_800_000_001, 7)
+                        .expect_err("another text");
                 }
                 drop(core);
                 remove_send_group(&conn, deleted);
@@ -3273,16 +3689,15 @@ mod bot_send_intent_tests {
                     "replay rewrote native metadata"
                 );
 
-                let mut changed = Encoder::new();
-                changed
-                    .array(4)
-                    .uint(0)
-                    .null()
-                    .text("changed body")
-                    .array(0);
-                let changed = changed.into_vec();
+                // A settled send, and one whose group is gone, keep nothing of their request: the operation alone
+                // names them.
+                let changed = request_of("changed body");
+                assert_eq!(
+                    core.bot_send_prepare(&OPERATION, &ATTEMPT, &GROUP, &changed, 1_800_000_001, 7)
+                        .ok(),
+                    Some(first.clone())
+                );
                 for (operation, attempt, body, now, generation) in [
-                    (OPERATION, ATTEMPT, changed.as_slice(), 1_800_000_001, 7),
                     (OPERATION, ATTEMPT, request.as_slice(), 1_800_000_002, 7),
                     (OPERATION, ATTEMPT, request.as_slice(), 1_800_000_001, 8),
                     ([0xab; 16], ATTEMPT, request.as_slice(), 1_800_000_001, 7),
@@ -3332,6 +3747,286 @@ mod bot_send_intent_tests {
         let refused = core.send_encrypt(&message).expect_err("send refused");
         assert_eq!(refused.code, E_CORE_STATE);
         assert_eq!(refused.detail, "proposals are pending");
+    }
+
+    /// Nothing was sealed, so nothing can have been sent: the store is as it was, without the text or its hash. The
+    /// caller asks again with the same ids, or never does.
+    #[test]
+    fn a_bot_send_refused_before_it_was_sealed_leaves_nothing_of_itself() {
+        let conn = connection();
+        let mut core = bot(conn.clone());
+        let request = request();
+        let sql = |sql: &str| {
+            conn.lock()
+                .expect("connection")
+                .execute_batch(sql)
+                .expect("sql");
+        };
+        let store = |core: &ClientCore| {
+            let waiting: i64 = core
+                .read(|c| Ok(c.query_row("SELECT count(*) FROM app_outbox", [], |r| r.get(0))?))
+                .expect("outbox");
+            (send_metadata(core), waiting)
+        };
+        let block = "INSERT INTO app_proposals(group_id,ref,epoch) SELECT group_id,zeroblob(32),0 FROM app_groups";
+        let successor = [0xaa; 16];
+        let mut upload = Vec::new();
+        for attempt in [ATTEMPT, successor] {
+            sql(block);
+            let before = store(&core);
+            let refused = core
+                .bot_send_prepare(&OPERATION, &attempt, &GROUP, &request, 1_800_000_001, 7)
+                .expect_err("the group is busy");
+            assert_eq!(refused.code, E_CORE_PENDING);
+            assert_eq!(store(&core), before);
+            sql("DELETE FROM app_proposals");
+            let sent = core
+                .bot_send_prepare(&OPERATION, &attempt, &GROUP, &request, 1_800_000_001, 7)
+                .expect("the same send later");
+            // Another one meanwhile is refused too, and touches neither.
+            let before = store(&core);
+            let refused = core
+                .bot_send_prepare(&[0xb1; 16], &ATTEMPT, &GROUP, &request, 1_800_000_002, 7)
+                .expect_err("a message is in flight");
+            assert_eq!(refused.code, E_CORE_PENDING);
+            assert_eq!(store(&core), before);
+            upload = upload_from_output(&sent).1;
+            if attempt == ATTEMPT {
+                core.bot_send_receipt(&OPERATION, &receipt(ATTEMPT, &upload, 0, None))
+                    .expect("closed");
+            }
+        }
+        assert!(!upload.is_empty());
+    }
+
+    /// What the caller asks the server about a post with that nobody asks about any more.
+    #[test]
+    fn a_post_without_an_answer_is_listed_until_it_has_one() {
+        let mut core = bot(connection());
+        let request = request();
+        let none = vec![0x80];
+        assert_eq!(core.bot_sends_waiting(Some(&GROUP)).expect("list"), none);
+        let first = core
+            .bot_send_prepare(&OPERATION, &ATTEMPT, &GROUP, &request, 1_800_000_001, 7)
+            .expect("prepare");
+        core.bot_send_receipt(
+            &OPERATION,
+            &receipt(ATTEMPT, &upload_from_output(&first).1, 0, None),
+        )
+        .expect("closed");
+        assert_eq!(core.bot_sends_waiting(Some(&GROUP)).expect("list"), none);
+        let successor = [0xaa; 16];
+        let second = core
+            .bot_send_prepare(&OPERATION, &successor, &GROUP, &request, 1_800_000_002, 8)
+            .expect("successor");
+        let upload = upload_from_output(&second).1;
+        let (epoch, hash, class) = bot_send_upload_fields(&upload).expect("upload");
+        let mut expected = Encoder::new();
+        expected
+            .array(1)
+            .array(8)
+            .bytes(&GROUP)
+            .bytes(&OPERATION)
+            .bytes(&successor)
+            .bytes(&ATTEMPT)
+            .uint(8)
+            .uint(epoch)
+            .uint(class)
+            .bytes(&hash);
+        let expected = expected.into_vec();
+        for group in [Some(&GROUP), None] {
+            assert_eq!(core.bot_sends_waiting(group).expect("list"), expected);
+        }
+        assert_eq!(
+            core.bot_sends_waiting(Some(&[0xee; 16])).expect("list"),
+            none
+        );
+    }
+
+    /// Bots before this rule left such posts behind, waiting for a call that never came. The open clears them.
+    #[test]
+    fn a_post_that_an_older_bot_never_sealed_is_cleared_at_open() {
+        let conn = connection();
+        let mut core = bot(conn.clone());
+        let request = request();
+        core.bot_send_prepare(&OPERATION, &ATTEMPT, &GROUP, &request, 1_800_000_001, 7)
+            .expect("a post that waits for its answer");
+        let before = send_metadata(&core);
+        let queued = core
+            .send_prepare(&GROUP, &request, 1_800_000_002)
+            .expect("queued");
+        let message = decode_strict(&queued, |d| {
+            d.array(1)?;
+            d.bytes_exact::<16>()
+        })
+        .expect("message id");
+        let own = core.own().expect("own identity");
+        let request_hash: [u8; 32] = Sha256::digest(&request).into();
+        let operation = [0xb1; 16];
+        let attempt = BotSendRow {
+            state: BOT_SEND_PREPARING,
+            predecessor: None,
+            request_hash,
+            original_now: 1_800_000_002,
+            generation: 7,
+            message,
+            epoch: None,
+            class: None,
+            ciphertext_hash: None,
+            upload: None,
+            receipt: None,
+        };
+        for (key, value) in [
+            (
+                bot_send_op_key(&operation),
+                encode_bot_send_operation(
+                    &INSTALLATION,
+                    &own.user_id,
+                    &own.device_id,
+                    &COMMUNITY,
+                    &GROUP,
+                    &request_hash,
+                    &ATTEMPT,
+                ),
+            ),
+            (
+                bot_send_attempt_key(&operation, &ATTEMPT),
+                encode_bot_send_row(&attempt),
+            ),
+        ] {
+            conn.lock()
+                .expect("connection")
+                .execute(
+                    "INSERT INTO app_meta(k,v) VALUES(?1,?2)",
+                    params![key, value],
+                )
+                .expect("the older Bot's journal");
+        }
+        drop(core);
+        let core = ClientCore::open(conn.clone()).expect("open");
+        assert!(!core.bot_stored_text_kept());
+        assert_eq!(send_metadata(&core), before);
+        let states: Vec<i64> = core
+            .read(|c| {
+                let mut read = c.prepare("SELECT state FROM app_outbox")?;
+                let rows = read.query_map([], |r| r.get(0))?;
+                rows.collect::<Result<_, _>>().map_err(Into::into)
+            })
+            .expect("outbox");
+        assert_eq!(states, [1], "the one that waits for its answer stays");
+    }
+
+    /// The server answers nobody about a group that the Bot was taken out of. So its post waits no more when the Bot
+    /// forgets the group, and an open clears those of a group that was forgotten before this rule. Whether the server
+    /// has the post stays open: a receipt that comes after all, once the Bot is back, still settles it.
+    #[test]
+    fn a_post_left_in_a_forgotten_group_waits_no_more_and_its_text_goes() {
+        for (gone, forgotten_before) in [(false, false), (true, false), (true, true)] {
+            for outcome in [0, 1] {
+                let conn = connection();
+                let mut core = bot(conn.clone());
+                let sent = core
+                    .bot_send_prepare(&OPERATION, &ATTEMPT, &GROUP, &request(), 1_800_000_001, 7)
+                    .expect("prepare");
+                let upload = upload_from_output(&sent).1;
+                if gone {
+                    conn.lock()
+                        .expect("connection")
+                        .execute("UPDATE app_groups SET state=4", [])
+                        .expect("a group an earlier Bot lost");
+                }
+                if forgotten_before {
+                    drop(core);
+                    core = ClientCore::open(conn.clone()).expect("open");
+                } else {
+                    core.bot_group_forget(&GROUP).expect("forget");
+                }
+                assert_eq!(core.bot_sends_waiting(None).expect("list"), [0x80]);
+                let rows: i64 = core
+                    .read(|c| Ok(c.query_row("SELECT count(*) FROM app_outbox", [], |r| r.get(0))?))
+                    .expect("outbox");
+                assert_eq!(rows, 0, "its text is gone");
+                let response = response();
+                let late = receipt(
+                    ATTEMPT,
+                    &upload,
+                    outcome,
+                    (outcome == 1).then_some(response.as_slice()),
+                );
+                for _ in 0..2 {
+                    core.bot_send_receipt(&OPERATION, &late)
+                        .expect("a late receipt");
+                }
+            }
+        }
+    }
+
+    /// A damaged row stops neither the clearing of the others nor is it something to clear at every open. A post that
+    /// failed, which nobody sends again, goes.
+    #[test]
+    fn a_damaged_attempt_does_not_stop_the_clearing_and_a_failed_post_goes() {
+        let conn = connection();
+        let core = bot(conn.clone());
+        let mut head = Encoder::new();
+        head.array(12)
+            .uint(1)
+            .uint(BOT_SEND_PREPARING)
+            .null()
+            .bytes(&[0x51; 32])
+            .uint(1)
+            .uint(7)
+            .bytes(&[0x52; 16])
+            .text("damaged");
+        let put = |key: String, value: Vec<u8>| {
+            conn.lock()
+                .expect("connection")
+                .execute(
+                    "INSERT INTO app_meta(k,v) VALUES(?1,?2)",
+                    params![key, value],
+                )
+                .expect("a row");
+        };
+        // One attempt is damaged, one has lost its operation.
+        put(bot_send_op_key(&[0xb1; 16]), vec![0x80]);
+        put(bot_send_attempt_key(&[0xb1; 16], &ATTEMPT), head.into_vec());
+        let alone = BotSendRow {
+            state: BOT_SEND_PREPARING,
+            predecessor: None,
+            request_hash: [0x53; 32],
+            original_now: 1,
+            generation: 7,
+            message: [0x54; 16],
+            epoch: None,
+            class: None,
+            ciphertext_hash: None,
+            upload: None,
+            receipt: None,
+        };
+        put(
+            bot_send_attempt_key(&[0xb2; 16], &ATTEMPT),
+            encode_bot_send_row(&alone),
+        );
+        conn.lock()
+            .expect("connection")
+            .execute_batch(
+                "INSERT INTO app_outbox(msg_id,group_id,envelope,created,state)
+                   VALUES(x'55555555555555555555555555555555',zeroblob(16),x'01',1,2);",
+            )
+            .expect("a post that failed");
+        let mut journal = send_metadata(&core);
+        journal.retain(|(key, _)| *key != bot_send_attempt_key(&[0xb2; 16], &ATTEMPT));
+        drop(core);
+        let core = ClientCore::open(conn.clone()).expect("open");
+        assert!(!core.bot_stored_text_kept());
+        let failed: i64 = core
+            .read(|c| Ok(c.query_row("SELECT count(*) FROM app_outbox", [], |r| r.get(0))?))
+            .expect("outbox");
+        assert_eq!(failed, 0);
+        // The damaged one is left to its reader, which refuses it.
+        assert_eq!(send_metadata(&core), journal);
+        drop(core);
+        let core = ClientCore::open_with_room(conn, &|| 0, &|_, _| Ok(false)).expect("open");
+        assert!(!core.bot_stored_text_kept(), "nothing is left to clear");
     }
 
     #[test]

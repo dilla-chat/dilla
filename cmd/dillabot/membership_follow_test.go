@@ -3,7 +3,7 @@
 package main
 
 // Winter follow-ups, Task 14: what a membership pass leaves to do is followed (More, RetryAfter), groups that failed
-// alone do not fail the installation's readiness, and a skipped poll says nothing about the journal.
+// alone do not fail the installation's readiness, and a skipped poll says nothing.
 
 import (
 	"bytes"
@@ -123,14 +123,14 @@ func TestEachClassOfGroupFailureIsLoggedOnItsOwnLine(t *testing.T) {
 	forbidden := &client.APIError{Status: 403, Code: "E_FORBIDDEN", Outcome: client.OutcomeDefinitive}
 	var out bytes.Buffer
 	installation := id.New()
-	drained := false
+	subscribed := false
 	poll := newTextPoller(passMembership{err: groupFailedIn(service.MembershipPhaseTextSourceSync, pruned, forbidden, pruned)}, nil,
-		func(context.Context) error { return nil }, drainEvents{&drained}, nil)
+		func(context.Context) error { subscribed = true; return nil }, nil)
 	r := &botGatewayRuntime{log: slog.New(slog.NewTextHandler(&out, nil)), pollers: map[id.ID]func(context.Context) error{installation: poll}}
 	r.PollText(context.Background())
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	if len(lines) != 2 || !drained {
-		t.Fatalf("drained %v, log %q; want the journal drained and one line for each class", drained, out.String())
+	if len(lines) != 2 || !subscribed {
+		t.Fatalf("subscribed %v, log %q; want the poll run to its end and one line for each class", subscribed, out.String())
 	}
 	for i, class := range []string{"E_PRUNED", "E_FORBIDDEN"} {
 		for _, want := range []string{"level=WARN", "stage=membership", "membership_phase=text_source_sync", "code=" + class} {
@@ -144,10 +144,9 @@ func TestEachClassOfGroupFailureIsLoggedOnItsOwnLine(t *testing.T) {
 	}
 }
 
-// Behaviour 5, the skipped poll. A poll that did not run, because its helper is no longer the installation's or is
-// not usable, says nothing about the journal: it is not a clean poll. Before, it read as one, cleared a degraded mark
-// and ended the failure run although no drain had run (PR #310 review M-6).
-func TestASkippedPollSaysNothingAboutTheJournal(t *testing.T) {
+// A poll that did not run, because its helper is no longer the installation's or is not usable, says nothing: it is
+// skipped in silence, and the next one runs when the helper is usable again.
+func TestASkippedPollSaysNothing(t *testing.T) {
 	installation, community := id.New(), id.New()
 	registry := newMusicQueueRegistry()
 	t.Cleanup(func() { _ = registry.Close() })
@@ -155,38 +154,23 @@ func TestASkippedPollSaysNothingAboutTheJournal(t *testing.T) {
 	if err := registry.RetainInteractions(installation, community, n); err != nil {
 		t.Fatal(err)
 	}
-	h := newStagedPolls()
+	var out bytes.Buffer
 	polls := 0
-	drainFails := func(context.Context) error {
+	fails := func(context.Context) error {
 		polls++
-		return &textPollError{stage: textPollEvents, err: errors.New("events failed")}
+		return &textPollError{stage: textPollSubscribe, err: errors.New("subscribe failed")}
 	}
-	h.r.sealed.entries = map[id.ID]*sealedEntry{installation: {installation: installation, monitor: h.monitor}}
-	h.r.pollers = map[id.ID]func(context.Context) error{installation: helperBoundPoller(registry, installation, community, n, drainFails)}
-	poll := func(times int) {
-		for range times {
-			h.r.PollText(context.Background())
-		}
-	}
-
-	// Two failed drains, two skipped polls, a third failed drain: three in a row.
-	poll(2)
+	r := &botGatewayRuntime{log: slog.New(slog.NewTextHandler(&out, nil)),
+		pollers: map[id.ID]func(context.Context) error{installation: helperBoundPoller(registry, installation, community, n, fails)}}
 	n.dead.Store(true)
-	logged := h.out.Len()
-	poll(2)
-	if polls != 2 || h.out.Len() != logged {
-		t.Fatalf("polls run %d, logged %q; want the poll skipped in silence", polls, h.out.String()[logged:])
+	r.PollText(context.Background())
+	if polls != 0 || out.Len() != 0 {
+		t.Fatalf("polls run %d, logged %q; want the poll skipped in silence", polls, out.String())
 	}
 	n.dead.Store(false)
-	poll(1)
-	if !h.degraded() {
-		t.Fatal("a skipped poll broke the events-failure run")
-	}
-	// A skipped poll does not clear the mark either.
-	n.dead.Store(true)
-	poll(3)
-	if !h.degraded() || h.logged("bot installation poll recovered") != 0 {
-		t.Fatalf("a skipped poll cleared the degraded mark:\n%s", h.out.String())
+	r.PollText(context.Background())
+	if polls != 1 || strings.Count(out.String(), "stage=subscribe") != 1 {
+		t.Fatalf("polls run %d, logged %q; want one poll and its failure", polls, out.String())
 	}
 }
 
@@ -231,8 +215,7 @@ func TestMoreRequestsAnotherPass(t *testing.T) {
 			r := newBotGatewayRuntime(t.Context(), nil, true, slog.New(slog.DiscardHandler))
 			defer r.Close()
 			installation := id.New()
-			drained := false
-			r.SetTextPoller(installation, newTextPoller(tc.pass, nil, func(context.Context) error { return nil }, drainEvents{&drained}, r.followMembership(installation)))
+			r.SetTextPoller(installation, newTextPoller(tc.pass, nil, func(context.Context) error { return nil }, r.followMembership(installation)))
 			r.PollText(context.Background())
 			if got := requested(r, installation); got != tc.asks {
 				t.Fatalf("pass requested: %v, want %v", got, tc.asks)
@@ -357,13 +340,13 @@ func TestAPollAndAMainPassBothScheduleTheBackOffsEnd(t *testing.T) {
 		r := newBotGatewayRuntime(t.Context(), nil, true, slog.New(slog.DiscardHandler))
 		defer r.Close()
 		installation := id.New()
-		drained := false
-		r.SetTextPoller(installation, newTextPoller(waiting, nil, func(context.Context) error { return nil }, drainEvents{&drained}, r.followMembership(installation)))
+		subscribed := false
+		r.SetTextPoller(installation, newTextPoller(waiting, nil, func(context.Context) error { subscribed = true; return nil }, r.followMembership(installation)))
 		for range 3 {
 			r.PollText(context.Background())
 		}
-		if got := wakes.live(); !slices.Equal(got, []time.Duration{30 * time.Second}) || !drained {
-			t.Fatalf("scheduled %v, drained %v; want one request and the poll run on", got, drained)
+		if got := wakes.live(); !slices.Equal(got, []time.Duration{30 * time.Second}) || !subscribed {
+			t.Fatalf("scheduled %v, subscribed %v; want one request and the poll run on", got, subscribed)
 		}
 	})
 	t.Run("the main pass", func(t *testing.T) {
@@ -444,7 +427,7 @@ func TestAWaitingGroupsFailureIsLoggedWhenItAppearsOrChanges(t *testing.T) {
 	installation := id.New()
 	poll := func(pass error) string {
 		out.Reset()
-		r.SetTextPoller(installation, newTextPoller(passMembership{err: pass}, nil, func(context.Context) error { return nil }, drainEvents{new(bool)}, nil))
+		r.SetTextPoller(installation, newTextPoller(passMembership{err: pass}, nil, func(context.Context) error { return nil }, nil))
 		r.PollText(context.Background())
 		return out.String()
 	}
@@ -494,7 +477,7 @@ func TestTooManyGroupsHasAnErrorClassOfItsOwn(t *testing.T) {
 	var out bytes.Buffer
 	r := newBotGatewayRuntime(t.Context(), nil, true, slog.New(slog.NewTextHandler(&out, nil)))
 	defer r.Close()
-	r.SetTextPoller(id.New(), newTextPoller(passMembership{err: service.ErrTooManyGroups}, nil, func(context.Context) error { return nil }, drainEvents{new(bool)}, nil))
+	r.SetTextPoller(id.New(), newTextPoller(passMembership{err: service.ErrTooManyGroups}, nil, func(context.Context) error { return nil }, nil))
 	r.PollText(context.Background())
 	if !strings.Contains(out.String(), "error_class=too_many_groups") {
 		t.Fatalf("logged %q", out.String())

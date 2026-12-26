@@ -5,7 +5,6 @@ import (
 	"errors"
 
 	"github.com/dilla-chat/dilla/internal/bot/client"
-	"github.com/dilla-chat/dilla/internal/bot/native"
 	"github.com/dilla-chat/dilla/internal/id"
 )
 
@@ -41,16 +40,6 @@ func (a *CommunityActorAuthority) lookup(ctx context.Context, community, actor i
 	return a.session.BotActorAuthority(ctx, community, actor)
 }
 
-// ModerationActorRoles derives exemptions solely from the event's authenticated
-// sender identity and a current server lookup.
-func (a *CommunityActorAuthority) ModerationActorRoles(ctx context.Context, event native.GroupEvent) (owner, admin bool, err error) {
-	resolved, present, err := a.lookup(ctx, event.Community, event.SenderUser)
-	if err != nil || !present {
-		return false, false, err
-	}
-	return resolved.Owner, resolved.Administrator, nil
-}
-
 // CurrentRevision delegates to the durable schedule store; actor authority
 // responses deliberately contain no schedule revision.
 func (a *CommunityActorAuthority) CurrentRevision(ctx context.Context, community id.ID) (uint64, error) {
@@ -70,5 +59,4 @@ func (a *CommunityActorAuthority) CanManageCommunity(ctx context.Context, actor,
 	return resolved.Owner || resolved.Administrator || resolved.EffectiveBits&manageCommunityBit != 0, nil
 }
 
-var _ ModerationActorAuthority = (*CommunityActorAuthority)(nil)
 var _ AnnouncementInteractionAuthority = (*CommunityActorAuthority)(nil)

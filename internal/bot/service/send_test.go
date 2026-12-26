@@ -29,6 +29,8 @@ type sendNativeFake struct {
 	prepared                   native.PreparedSend
 	prepareCalls, confirmCalls int
 	confirmed                  [][]byte
+	waiting                    []native.WaitingSend
+	waitingErr                 error
 }
 
 func (f *sendNativeFake) Binding() native.Binding { return f.binding }
@@ -46,6 +48,16 @@ func (f *sendNativeFake) ConfirmSendReceipt(_ context.Context, _ id.ID, b []byte
 	f.confirmCalls++
 	f.confirmed = append(f.confirmed, append([]byte(nil), b...))
 	return nil
+}
+
+func (f *sendNativeFake) WaitingSends(_ context.Context, group *id.ID) ([]native.WaitingSend, error) {
+	var waiting []native.WaitingSend
+	for _, w := range f.waiting {
+		if group == nil || *group == w.Group {
+			waiting = append(waiting, w)
+		}
+	}
+	return waiting, f.waitingErr
 }
 
 type sendAuthorityFake struct{ discovery client.Discovery }

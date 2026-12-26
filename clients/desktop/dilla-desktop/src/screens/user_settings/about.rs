@@ -25,6 +25,7 @@ use dilla_desktop_ui::components::toggle::{Fit, Toggle};
 
 use crate::native::autostart;
 use crate::router::UserSection;
+use crate::screens::diagnostics::banner;
 use crate::slots::{SectionId, SlotCx};
 use crate::strings::{t, tf};
 use crate::updater::{self, Installed, Phase};
@@ -166,6 +167,18 @@ pub fn updates_sentence(installed: &Installed, phase: &Phase, checked_ms: Option
     }
 }
 
+/// [`updates_sentence`] of this app now. Where a server refuses this version, finding nothing newer does not mean that the
+/// app is up to date.
+pub fn updates_now(cx: &App) -> String {
+    let (installed, phase) = (updater::installed_now(cx), updater::phase(cx));
+    let checked = updater::last_checked_ms(cx);
+    let nothing_newer = phase == Phase::Idle && checked.is_some();
+    if nothing_newer && updater::checks_feed(&installed) && banner::refused(cx) {
+        return t("update.requiredUnavailable").to_owned();
+    }
+    updates_sentence(&installed, &phase, checked)
+}
+
 /// The Version row (you-10-about.png): the line is the hint under "Version", Copy the row's control.
 fn version_row(window: &mut Window, cx: &mut App) -> AnyElement {
     let flag = copied_flag("about-copied", window, cx);
@@ -203,7 +216,7 @@ fn updates_row(window: &mut Window, cx: &mut App) -> AnyElement {
     let _ = watch;
     let installed = updater::installed_now(cx);
     let phase = updater::phase(cx);
-    let sentence = updates_sentence(&installed, &phase, updater::last_checked_ms(cx));
+    let sentence = updates_now(cx);
     let busy = matches!(phase, Phase::Checking | Phase::Downloading);
     let mut buttons = div().flex().items_center().gap_2();
     match installed {

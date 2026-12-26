@@ -422,8 +422,8 @@ answers 503.
 root, with no Docker: it runs the static `dillad` binary as the two systemd services above. Every
 release attaches it beside `dillad-linux-amd64`, `dillad-linux-arm64`,
 `dilla_core_wasi.wasm` and `SHA256SUMS`, with the release's own tag stamped into it.
-So the `install.sh` of a release installs that release, and there is no "latest". Download it from the release you want, read it, then run it
-in one of two modes. The examples use the tag `v0.1.0-web3`; take yours from the
+So the `install.sh` of a release installs that release, and there is no "latest". Download it from the release you want, read it
+([and check where it was built](#check-where-a-download-was-built)), then run it in one of two modes. The examples use the tag `v0.1.0-web3`; take yours from the
 [releases page](https://github.com/dilla-chat/dilla/releases).
 
 Behind a reverse proxy that terminates TLS (Pangolin, Traefik, Caddy, nginx):
@@ -553,6 +553,30 @@ A `dillad` refuses to start on a database newer than its own migrations. So if t
 fails, if `dilla` cannot be stopped before a down migration, or if the down migration fails, it
 does not start the previous binary. It leaves the new binary in place, says whether `dilla` is
 stopped, and prints the ways out, which are the manual rollback below.
+
+#### Check where a download was built
+
+From `server-v0.6.1` on, every file of a server release carries a signed statement of the GitHub workflow and the commit
+that built it. To check a download before you run it, you need the [GitHub CLI](https://cli.github.com), signed in to any
+GitHub account:
+
+```sh
+gh attestation verify install.sh --repo dilla-chat/dilla
+```
+
+It ends with an error when the file was changed after the build or was built anywhere else. To check that the file is
+from the release you meant, too, add `--source-ref refs/tags/server-v0.6.1`, with your tag.
+
+`install.sh` and `install-bot.sh` check what they download against the release's `SHA256SUMS`; they do not check the
+statements. The binaries are installed unchanged, so you can check them where they are, on the server or in a copy
+elsewhere:
+
+```sh
+gh attestation verify /usr/local/bin/dillad --repo dilla-chat/dilla
+```
+
+The same works for `/usr/local/bin/dillabot`, `/usr/local/lib/dilla/dilla-bot-core` and the `dilla_core_wasi.wasm` beside
+`dillad`. A release before `server-v0.6.1`, and a binary you built yourself, has no statement, and the command says so.
 
 #### The backup an upgrade takes
 
@@ -897,6 +921,29 @@ state, so a server restore alone is not a complete Bot restore. Keep the archive
 credential and the database key. A restore of a backup taken before Bot v2 on Postgres is refused by the new
 `dillad` (the dump names tables migration 00058 dropped); restore it with the binary that took it, then upgrade.
 
+### What the Bot's files hold
+
+The Bot stores no text of what people write in its channels. It stores what they give it to keep, for example polls,
+reminders, announcements, welcome texts, the music queue and the moderation log. The moderation log keeps who did what,
+when, and the reason, not the words of the message.
+
+Before server-v0.6.1 it did store the text of messages from Bot channels, also after a message was removed. The first
+start of the new version clears it and writes the database file anew. For that it needs free space in
+`/var/lib/dillabot`, as much as `state.db` is large and 20 to 40 MB more, and memory, about as much as the file is large
+afterwards. With less space it leaves the file as it is, starts all the same and tries again at its next start. The
+clearing can take a few minutes on a large file, and the Bot answers commands when it is done. After three clearings in
+a row that were cut short, by too little memory for example, one start goes without.
+
+Until server-v0.6.1 the moderation log also kept the first words of a removed message. The same clearing takes them out.
+
+Only a start clears. A Bot that is turned off, or whose instance does not answer, keeps the old text in its folder under
+`/var/lib/dillabot` until it runs again. If it will never run again, delete its folder. That also deletes its identity,
+so do not do it to a Bot that you will use again.
+
+Backups of the Bot's state made before this version hold the text of messages from Bot channels. Delete them when you no
+longer need them: the archives you made as above, and copies of `/var/lib/dillabot` in snapshots or backups of the whole
+machine. A Bot restored from one clears its own files when it starts, but not the archive.
+
 ### `dillad doctor` and the Bot
 
 `dillad doctor` has two Bot legs. `bot` checks that `[bot] user` exists and is neither root nor the user `dillad` runs as, that the Bot
@@ -904,9 +951,10 @@ binary, helper and core are root's and not writable by group or others (and sit 
 `state_dir` exists. A problem is red. `dev_same_user = true` is a warning. With `[bot] enabled = false` the leg says
 `disabled`. `bot_health` reads the file `dillad` keeps in its data directory and prints
 `commands failing since <time> (community <id>)` (a warning, not a failure) for each community whose Bot is judged
-degraded; otherwise `no Bot's commands are failing`. It answers whether the files are right and whether the
-command path is working. It does not look at the running Bot's capabilities: `install.sh` and `install-bot.sh` check
-that once, after they restart `dilla`.
+degraded, and `message text that an older Bot stored is not cleared (community <id>)` for a Bot that needs more disk
+space (see [What the Bot's files hold](#what-the-bots-files-hold)); otherwise `no Bot's commands are failing`. It
+answers whether the files are right and whether the command path is working. It does not look at the running Bot's
+capabilities: `install.sh` and `install-bot.sh` check that once, after they restart `dilla`.
 
 `release_posts` counts the release posts the Bot gave up: posts it could never send to a releases channel, after
 8 refused attempts or when it could not tell, after a restore, whether a post went out. That release is then missing
@@ -983,11 +1031,10 @@ again** on **Server settings → Bot**, and **Add the Bot again** fixes it.
 - `bot music playback ended` carries a fixed `detail`: `eof` (the track played to its end), `invalid`, `cancelled`,
   `connection` or `helper`. A stream that stops within 3 seconds of the track's known duration counts as `eof`.
   The Bot decides this itself and never logs the duration.
-- `bot installation poll degraded` is logged once when three polls in a row fail at `stage=events`. The Bot then
-  counts one failed command, so dillad marks that Bot degraded (the catalog status and `dillad doctor`'s
-  `commands failing since <time>`), the same way as any failed command. While the polls keep failing it counts one more per report period, so the mark holds. A poll that fails at another
-  stage, or the next clean poll, ends the run. `bot installation poll recovered` is logged once, on the next clean poll; dillad clears
-  the degraded mark on the Bot's next report that has no failed commands and a newer passing probe, up to a minute later.
+- `bot stored text not cleared` with `code` `E_STORED_TEXT_KEPT` means the Bot could not clear the message text that an
+  older version stored, most often because the disk is full. The Bot works and stores no new text. `dillad doctor` says it
+  too, on its `bot_health` line. Free disk space (see [What the Bot's files
+  hold](#what-the-bots-files-hold)) and restart `dilla`: the Bot tries again each time it starts.
 - Every id in the Bot's journal is its first eight characters, as in dillad's (see [What the journals
   hold](#what-the-journals-hold)). `bot music operation refused` and `bot automatic music playback failed` name a
   failure by its kind (`error`) and the failed process's `exit_status`; they do not carry yt-dlp's own output.
@@ -1058,6 +1105,14 @@ with a missing blob file is refused unless `--allow-gaps` names the gaps in its 
 Run `restore --dry-run` first, then without it. The dry run verifies the archive end to end and
 prints what the restore would do, writing nothing. The real restore keeps the entries it replaces
 in `<data_dir>/.old-<hex>` unless you pass `--remove-old`.
+
+Going back to a snapshot of the whole machine (a VM or a container) also puts an older database in place, but nothing
+tells the clients. Devices added since the snapshot are not known any more and have to sign in again, and the app cannot
+tell them from devices that were removed. After `dillad restore` it can, and it says that the server was restored.
+
+**Remove removed devices again.** After going back to a backup or a machine snapshot, a device that was removed since then
+is known again and can sign in: a lost or stolen one too. Everybody who removed a device in that time has to remove it once
+more.
 
 ### The 24-hour heal window
 

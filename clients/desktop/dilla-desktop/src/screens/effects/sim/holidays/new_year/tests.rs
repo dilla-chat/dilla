@@ -299,6 +299,7 @@ fn a_shake_throws_lying_confetti_back_up() {
         outline: Outline::Rounded(8.0),
         role: Role::Other,
         layer: 0,
+        opacity: 1.0,
     };
     let spots = [spot];
     let mut rng = EffectsRng::new(5);

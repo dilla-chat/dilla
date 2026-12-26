@@ -93,7 +93,7 @@ pub enum Outcome {
     /// at the join epoch (an existing member, or a join from before this device recorded leaves): the joiner stayed
     /// among the members whose opt-in is needed.
     JoinerNotNew,
-    /// Check 6: this device holds no row inside the depth.
+    /// Check 6: this device holds no row inside the depth that may go (an edit goes only with its message).
     NoRows,
     /// The claim was refused: another device holds it, or the request is done or expired.
     ClaimConflict,
@@ -730,8 +730,8 @@ async fn share(inner: &Arc<Inner>, sharer: &Sharer, w: &Wanted) -> Outcome {
         Err(no) => return no,
     };
 
-    // Check 6: the rows inside the depth (a build that finds none is E_CORE_NOT_FOUND). Its bundle is dropped: the one
-    // sent is built after the claim (claim, then build).
+    // Check 6: the rows inside the depth that may go (a build that finds none is E_CORE_NOT_FOUND). Its bundle is
+    // dropped: the one sent is built after the claim (claim, then build).
     let Some(max_part) = max_part(inner).await else {
         return Outcome::BuildFailed;
     };

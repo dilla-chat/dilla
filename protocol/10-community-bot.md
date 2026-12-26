@@ -178,8 +178,8 @@ They use catalog entries of `handler_kind` 1, which the picker never shows:
 - the admin settings pages: Welcome settings `101` read `[5]` and `102` save `[revision, 5, document]`
   (feature Welcome, `manage_community`, which the handler checks again), and moderation evidence `161`
   `[0, receipt_id, reason, excerpt]` (any moderation feature). The Bot admits evidence from any current member, whatever
-  permissions they hold, because the instance already decided the action the evidence is about. It stores the evidence
-  only when the instance's receipt for `receipt_id` (an accepted removal or warning) names this community and exactly the
+  permissions they hold, because the instance already decided the action the evidence is about. It stores the reason,
+  never the excerpt, and only when the instance's receipt for `receipt_id` (an accepted removal or warning) names this community and exactly the
   sending user and device as the actor. A request with no such receipt is refused
   `503 E_UNAVAILABLE`, the same answer whoever sends it and whether or not a receipt exists for somebody else. The app's
   device sends it itself when it resumes evidence after a reload, under the request id its protected outbox reserved;
@@ -713,7 +713,10 @@ Bot talk over a Unix socket and nothing else, so there is no URL to set and no n
 
 The Bot reports its health every 15 s, `PUT /v1/bot-runtime/health`, socket only, from the community's ready Bot
 (metered in the `bot_runtime` bucket): `[probe_ok, probe_at, queue_depth, oldest_wait_ms, music_start_p95_ms,
-failing_since|null]`, all uints (`probe_ok` is 0 or 1; times are Unix seconds). `204`.
+failing_since|null]`, all uints (`probe_ok` is 0 or 1; times are Unix seconds). `204`. Two more elements may follow:
+`failed_commands`, the commands that failed since the last report, sent when it is not 0; and `stored_text_kept`, 1
+when text that an older Bot stored could not all be cleared (§ What the Bot keeps of its channels), sent only then and
+always after `failed_commands`.
 
 - **The probe.** Every 60 s the Bot sends itself a sealed `OpProbe` (90) along the whole command path and counts it
   answered only when the answer `[200, "", 1]` comes back within 5 s. Its helper seals the probe to the community's
@@ -740,9 +743,11 @@ failing_since|null]`, all uints (`probe_ok` is 0 or 1; times are Unix seconds). 
   Bot stays degraded the catalog status's `since` is that time, and dillad keeps it in a `0600` file, `bot-health` in
   its data directory (one `<community hex> <unix seconds>` line per degraded community), written whole on each change.
   A restarted dillad reads it back: a Bot judged degraded again keeps its time, and only a passing probe drops it.
-- `dillad doctor` prints `commands failing since <time> (community <id>)` from that file (a warning, not a failure),
-  and `dillabot doctor` prints `commands failing since <time>` from the last report the running Bot left in its state
-  directory.
+- **Old text.** `stored_text_kept` changes no judgement, since the Bot's commands work. dillad keeps the community in the
+  same file, as a line `<community hex> stored_text_kept`, until a report without it.
+- `dillad doctor` prints `commands failing since <time> (community <id>)` from that file, and names the communities
+  whose Bot has old text left. Both are warnings, not failures. `dillabot doctor` prints `commands failing since <time>`
+  from the last report the running Bot left in its state directory.
 
 ## Operations
 
@@ -782,7 +787,7 @@ Operation, arguments, channel requirement, mutation:
 - 51 announcements.put: [schedule_id|null, document bstr(1..2200)], no channel, mutation; request revision is the expected scheduler document revision, while the document carries its own per-schedule revision
 - 52 announcements.delete: [schedule_id, expected_schedule_revision], no channel, mutation; request revision is the expected scheduler document revision and the argument's positive revision must match the stored schedule
 - 60 moderation.cases: [cursor bstr(1..256)|null], no channel, read; null requests the first page
-- 61 moderation.evidence: `[action_request_id, reason tstr(1..1024 UTF8 bytes), excerpt tstr(0..512 UTF8 bytes)]`, for a removal and for a manual warning (whose excerpt is empty); no channel, mutation. The tuple names no action: the one accepted human receipt with that request ID, a removal's or a warning's, says which it is, and without exactly one the write is refused.
+- 61 moderation.evidence: `[action_request_id, reason tstr(1..1024 UTF8 bytes), excerpt tstr(0..512 UTF8 bytes)]`, for a removal and for a manual warning (whose excerpt is empty); no channel, mutation. The excerpt is what an older app sends of the removed message: the Bot bounds it, stores none of it, and a retry that differs only in it is the same request. An app sends it empty. The tuple names no action: the one accepted human receipt with that request ID, a removal's or a warning's, says which it is, and without exactly one the write is refused.
 - 62, 63: retired (AutoModeration, § Retired v1 surfaces)
 - 64 moderation.evidence.list: [cursor bstr(1..256)|null], no channel, read; null requests the first page
 - 3: retired (the capabilities report, § Retired v1 surfaces)
@@ -838,10 +843,13 @@ prefix. Leases expire when their read context is forgotten. A stale or mismatche
 lease is rejected. Reads keep their normal live authorization checks; a cached
 response is not new evidence of current permissions or provider state.
 
-Operation 61 uses revision `0` and the standard mutation expiry (at most 30 seconds). For a removal it resolves `action_request_id` against an accepted, signed human message-removal receipt, checks its community and authenticated actor/device, and stores the reason and excerpt in the Bot's encrypted state. For a warning (an empty excerpt) it resolves the request against the persisted human warning receipt and checks its community, target user, and authenticated actor/device before saving a manual warning case. A missing or conflicting receipt refuses the write. Both use the immutable action request ID as the evidence key; the revision is checked by this handler rather than against a shared settings revision. Evidence is encrypted in Bot state and retained for 90 days. The intake's `E_FORBIDDEN` (a sender who is timed out) says nothing about the evidence and passes: a client keeps a warning's reason and sends it again later. Only `E_INVALID` is final.
+Operation 61 uses revision `0` and the standard mutation expiry (at most 30 seconds). For a removal it resolves `action_request_id` against an accepted, signed human message-removal receipt, checks its community and authenticated actor/device, and stores the reason, and no message text, in the Bot's encrypted state. For a warning (an empty excerpt) it resolves the request against the persisted human warning receipt and checks its community, target user, and authenticated actor/device before saving a manual warning case. A missing or conflicting receipt refuses the write. Both use the immutable action request ID as the evidence key; the revision is checked by this handler rather than against a shared settings revision. Evidence is encrypted in Bot state and retained for 90 days. The intake's `E_FORBIDDEN` (a sender who is timed out) says nothing about the evidence and passes: a client keeps a warning's reason and sends it again later. Only `E_INVALID` is final.
 
 Operation 64 returns `[version=1, rows, cursor|null]`, where each row is
-`[evidence_id, action, reason, excerpt, accepted_at_unix]`. The server checks
+`[evidence_id, action, reason, excerpt, accepted_at_unix]`; `excerpt` is always
+empty, also for a case stored with one, which the helper clears at its next open
+(§ What the Bot keeps of its channels).
+The server checks
 the requesting actor's current `view_audit_log` permission before every page,
 scans no more than 100 encrypted state entries per page, and returns at most
 one manual case so the deterministic CBOR response remains below 2400 bytes.
@@ -895,11 +903,12 @@ the authenticated actor's current `manage_community` authority before each
 mutation; that permission decision is the action's acceptance boundary.
 For `moderation.cases`, data is `[1, rows, next_cursor|null]`; each row is
 `[source_community, group_id, channel_id, actor_id, message_id, source_revision,
-reason, action, excerpt, received_at_unix]`. The cursor is opaque deterministic
+reason, action, excerpt, received_at_unix]`; `excerpt` is always empty, as in
+operation 64. The cursor is opaque deterministic
 CBOR bound to the installation community. Clients MUST pass it unchanged to the
 next request and MUST stop when it is null. Each page rechecks current
 `view_audit_log` permission before scanning encrypted case state. A human client may receive a
-delayed encrypted page after that check; before rendering its reason or excerpt, the UI/server MUST
+delayed encrypted page after that check; before rendering its reason, the UI/server MUST
 recheck the current human moderator's `view_audit_log` authority through the authoritative human
 API. MLS sender authentication and request correlation do not establish the receiving human's
 current permission.
@@ -1129,8 +1138,8 @@ Payload is encoded strict deterministic CBOR array (possibly empty array), maxim
 1048480 bytes and total encoded body<=1048576. No empty raw bstr. Request operations:
 1open,2bootstrap,3enroll_complete,4session,5key_packages,6group_apply,7prepare_send,
 8send_receipt,9call_epoch,10sign_removal,11state_get,12state_transaction,
-13cursor_ack,14key_packages_uploaded,15shutdown,16group_transfer,
-17ingest_removals,18refresh_removal_actor_history. No generic SQL or identity-key
+13cursor_ack,14key_packages_uploaded,15shutdown,16group_transfer.
+17 and 18 are reserved; they answer status 1. No generic SQL or identity-key
 export. The open key arrives only in this private channel or a protected
 descriptor. Truncated, mismatched and oversized lengths close the connection
 without allocating the announced body. Request and response decoders are distinct.
@@ -1172,8 +1181,7 @@ never contain database, provider or decrypted-message error text.
 | 14 key_packages_uploaded | `[operation_id, package_refs, outcome, now, current_generation]`, outcome0 accepted /1 obsolete | `[]` |
 | 15 shutdown | `[]` | `[]`, then close |
 | 16 group_transfer | `[suboperation, ...arguments]`, below | transfer result |
-| 17 ingest_removals | `[group_id, entries]`, entries are 0..256 ordered `[revision, proof_bstr, signature64, accepted_at]` rows | `[persisted_cursor]` |
-| 18 refresh_removal_actor_history | `[group_id, [proof_bstr, signature64, accepted_at], history_bstr\|null, head_list_bstr\|null]` | `[trusted_list_version]` |
+| 17, 18 | reserved | status 1 |
 
 Bootstrap is repeatable across restarts and returns the same pending identity.
 It fixes Bot/Native/Native together and cannot adopt a human identity or overwrite
@@ -1184,31 +1192,13 @@ before any KeyPackage or group operation. Signing removal derives actor/account,
 device and community from this identity and the bound group, never caller fields.
 It signs the exact removal preimage above after validating the 30-second window.
 
-Op17 accepts only a text group bound to the installation's community. Empty
-entries query its durable cursor. Nonempty entries must have contiguous revisions
-after that cursor; an exact replay is allowed, while a conflicting replay, a gap, a
-proof that does not decode or a number out of range fails without a partial write.
-The core checks each proof's group and community, server acceptance window, signed
-device-list chain anchored to the pinned user key, device validity at acceptance
-and detached signature. An entry that fails one of these checks, or whose actor has
-no authenticated signing history here, is applied as an unverified removal
-(§ Role delegation and human moderation API) and does not fail the page: a queued
-event of its target is not delivered. Each successful page atomically stores
-tombstones and its cursor, and suppresses late message content.
-
-Op18 requires an active text group in the installation's community and an
-existing pinned, signed device-list cache for the proof actor. With both history
-and head null, it returns the cached version as a fetch hint without accepting
-the proof. With both byte strings present, it validates the complete forward
-history chain from that anchor under the pinned signing key and updates the
-cache, also when the newest list speaks against the proof: Op17 judges the entry,
-by that list. Mixed null/bytes arguments fail. Combined history and head bytes are
-bounded below the 1 MiB helper frame. An unknown actor cannot be bootstrapped by
-this operation and must fail closed.
-
 Session suboperations are: 0 identity `[]`; 1 sign `[nonce32,purpose0..1]`;
 2 store `[token,expires,idle_expires]`; 3 read `[]`; 4 clear `[]`;
-5 device_list `[]`; 6 device_list_published `[]`. Token text is bounded to256
+5 device_list `[]`; 6 device_list_published `[]`; 7 stored_text_kept `[]`, whose
+body is the uint 1 when the open could not clear all the text that an older Bot
+stored (§ What the Bot keeps of its channels), else 0; 8 waiting_sends `[group_id|null]`, whose
+body is `[[group_id, operation, attempt, predecessor|null, generation, epoch, class, ciphertext_sha256], ...]`, the
+Bot's posts to that group, or with null to every group, that are sealed and have no answer from the server yet. Token text is bounded to256
 bytes and exists only within protected IPC and the encrypted store. Session
 responses never include an identity signing key or recovery key.
 
@@ -1264,8 +1254,8 @@ Group suboperations are: 0 list `[]`; 1 inspect `[group_id]`;
 14 trust_sender `[group_id,leaf_index,requested_user,history_body,head_list,now]`;
 15 proposed_adds `[group_id,proposals_body]`;
 16 trust_add `[group_id,proposals_body,index,requested_user,history_body,head_list,now]`;
-17 pending_leaves `[]`; 18 events_read `[after_delivery_id,limit]`;
-19 events_ack `[through_delivery_id]`; 20 intent_result `[operation_id]`.
+17 pending_leaves `[]`; 20 intent_result `[operation_id]`. 18 and 19 are reserved;
+they answer status 1.
 Here argument arrays expand after the suboperation number rather than adding a
 nested array. Kind is the existing text or call group kind. Text and
 The Bot helper admits only text (0) and call (1) group creation, external join and
@@ -1296,8 +1286,7 @@ The Go client persists its operation id before requesting an intent and queries
 it after restart. It resolves an intent only after determining the authoritative
 server outcome from a matching binding, handshake and epoch or a conclusive
 refusal. A missing response is not refusal. Group application and Welcome retries
-instead recover through persisted source progress and group membership; successful
-late sender revalidation recovers through the event journal.
+instead recover through persisted source progress and group membership.
 
 For first registration, the Go service also obtains the current server generation
 and durably commits `(operation_id, expected_generation)` before it asks the native
@@ -1309,50 +1298,38 @@ same bytes to the scoped HTTP route and retains them until a receipt resolves th
 intent. The generation fence therefore covers the native MLS mutation that
 produced the body, even though the generation is carried outside that body.
 
-### Authenticated event journal
+### What the Bot keeps of its channels
 
-Only a validated native Bot identity can populate or read the journal. Accepted
-non-own text-group applications enter it in the same core unit as their verified
-message insertion, before folding changes their body. Successful pending-sender
-revalidation does the same, even for an older source sequence. No event is created
-from an undecryptable, pending, mismatched, deleted or pruned row, a call-group
-application, or an own upload echo. Group scope comes from the verified stored
-binding. The initial feed admits only text groups in the installation community;
-interaction admission and its event context require the later typed installation
-binding and are refused until that contract is implemented.
+The Bot is a member of its channels' groups, so it receives and opens their messages, and its keys move on with them. It
+acts on none of them and stores none of their text: a row keeps its place, sender, kind and id (with it the epoch and
+time, the message a reply, edit or reaction names, and the franking tag, which is made with a random key the Bot does
+not keep). So a removal or a deletion leaves nothing to clear in the Bot, and the Bot does not read the removal feed. A
+message whose sender the Bot cannot judge yet is stored refused, without its text; the Bot's membership does not depend
+on it.
 
-Each event has an independent, monotonically increasing delivery id. The unique
-source key is `(group_id,source_sequence)`, which remains after acknowledgement.
-A newly authenticated old message receives a new delivery id. The event shape is:
+What the Bot posts itself waits in its outbox, with a hash of the request, until the server has answered whether it took
+the post. Then both go. A post that the helper refused before it was sealed (its channel is busy, for example) leaves
+nothing: nobody can have it, and the same call may be made again with the same ids. A post that waits in a text group
+goes with the commit that removes the Bot from the group, or when the Bot forgets the group. After each of these the
+helper empties the database's log, which keeps pages as they were. It does not wait for another process that reads the
+database, such as a backup; the next operation tries again. A retry of a post that is settled is known by its operation
+id alone.
 
-`[delivery_id,group_id,community_id,channel_id,source_sequence,epoch,recv_ts,
- sender_user,sender_device,sender_kind,sender_tier,sender_leaf,message_id,
- envelope_type,original_body,reply_to|null,thread_id|null]`.
+At every open the helper clears what Bots before this rule stored: text, search words, the queue of messages for a
+reader (suboperations 18 and 19 of operation 6), posts that were never sealed, and the hashes of settled posts (also
+those of a post that the channel's feed settled before the server's answer came). The words of removed messages in the
+moderation log's rows (state areas 4 and 9) go too, and with each the receipt of the write that stored it, whose digest
+would confirm a guessed message; a row that does not decode is left and stops none of the others. The
+tables are cleared in one transaction. Then the database file is written anew and its log emptied, since unused space in
+the file keeps pieces of old rows. A clearing that was cut short is finished by the next open.
 
-The original body is the authenticated envelope body, bounded by the existing
-envelope limit. Sender fields derive from MLS credential, uploader agreement and
-device-list validation. Internal provenance retains the signature-key information
-needed for current trust checks; no private key, franking key or raw envelope is
-exported to Go.
-
-events_read has limit1..100 and returns `[events,next_delivery_id,high_water]`.
-Its exclusive cursor is the greater of after_delivery_id and the durable ack.
-Pages obey the full encoded response limit. next_delivery_id is the last examined
-id, including retracted rows; a live row excluded for size stays unexamined. An
-oversized first live row fails, never silently skips. high_water is the maximum
-created delivery id. events_ack persists its id and clears acknowledged plaintext;
-an equal ack is an idempotent retry, while lower or future ids fail. Compact
-source/delivery/disposition metadata remains until a proven non-replay floor
-permits removal. This acknowledgement is distinct from server cursor_ack op13.
-
-Tombstones, author deletions and trust retraction suppress queued plaintext in
-the same unit that withdraws their source. This includes late tombstones,
-message_deleted, fold-driven target deletion and trust quarantine. An authenticated
-author-delete event may itself be delivered while its target is suppressed.
-Drain rechecks source status and current group binding/state/trust; a journal row
-alone is not authority. Go persists feature progress before acknowledging, uses
-stable effect ids on redelivery, and checks current permission before acting.
-There is no atomic transaction spanning an external effect and the local journal.
+The clearing writes about as much as the database to its log, on a disk that the instance may share. So it begins only
+with room for the size of the database, a 64th of it and 16 MiB more, and one that fails gives its room back. Without
+the room, or after a failure, the Bot starts all the same: it stores no new text, says in its log (`code` `E_STORED_TEXT_KEPT`) and in
+its health report that old text is left, and tries again at the next open. After three clearings in a row that were cut
+short (killed, or out of memory or time) one open goes without, and the next tries again. Only an open clears: a Bot that
+is stopped or turned off, or whose instance never answers, keeps the old text until it runs again, and so does every
+backup of its state.
 
 ### Bounded group transfer
 
@@ -1841,6 +1818,23 @@ requires current send policy. Revoked or disabled identities, removed membership
 and lost group access refuse. Receipt recovery does not reapply mutable epoch,
 slowmode or send permission to a historical result.
 
+The helper refuses a group's next post as busy while one before it has no outcome. A caller that ran out of time and
+makes the same post no more, as a webhook delivery does, or a Bot that stopped, leaves such a post. So when a post is
+refused as busy, the Bot asks the helper which post waits (operation 4, suboperation 8), and the server, with resolve,
+what became of it, and confirms that receipt. It uploads nothing, so the post is shown once or never. It leaves a post
+alone that it is still making, and for 30 seconds one that the server put off.
+
+In a channel where the Bot posts nothing more, no post is refused. So the Bot also asks about the waiting posts of every
+group, ten minutes after its start and then every ten minutes; not at the start, since its features take up their own
+posts again then. It asks about one post at each maintenance tick and waits 5 seconds at most for the answer, since the
+tick holds up the Bot's other work. When the server refuses to settle a post, a busy group waits 10 seconds before it asks
+again, then twice as long each time, up to ten minutes. The Bot logs the refusal's code, and no id, once a day for each
+post.
+
+The server answers nothing about a group that the Bot is not in. So when the Bot forgets a group (operation 27), the
+helper deletes the text of a post that waits there and lists it no more. Whether the server took it stays open, so the
+attempt is not closed and gets no successor. A receipt that comes after all, once the Bot is back, settles it.
+
 ### Atomic acceptance
 
 Both databases persist a logical operation row keyed by installation/operation,
@@ -1893,7 +1887,7 @@ meanings. Owners and administrators are exempt from automatic moderation.
 | `POST /v1/communities/{community}/members/{member}/warning` | E, moderate_members and actor outranks target | `[request_id]` | `[request_id, action_id, community_revision, accepted_at]` |
 | `POST /v1/groups/{group}/moderation/removals` | E (a Bot session is refused 403) | `[proof_bstr, signature64]` | `[action_id, removal_revision]` |
 | `GET /v1/bot-runtime/installations/{installation}/moderation/removals/{request}` | B, ready installation with removal capability | — | `[action_id,community_id,group_id,actor_user_id,actor_device_id,target_seq,removal_revision,accepted_at]`; authoritative accepted-action lookup for encrypted case attachment |
-| `GET /v1/groups/{group}/moderation/removals?after=N&limit=L` | E or B, group access | — | `[removal_rows, next_revision]` |
+| `GET /v1/groups/{group}/moderation/removals?after=N&limit=L` | E, group access (a Bot session is refused 403) | — | `[removal_rows, next_revision]` |
 
 A removal acts in the channel the group is the text group of. The session's user
 must be able to view that channel, with its overwrites applied (`09` § Permissions;
@@ -1970,16 +1964,26 @@ the client then wipes the text it set aside of the message and of its edits. A d
 that does not count, for example one the instance dropped, ends nothing. The instance's
 own `message.deleted`, or its deleted row in catch-up, wipes a hidden message like any
 other; who removed it is still unknown. The client does not go back to an unverified
-entry by itself.
+entry by itself. When it starts, it does apply the author's own delete that an older client
+stored for the hidden message without applying it.
 
-Some text can outlast a deletion in the device's encrypted store. None of it is shown, but for the known gap named last.
+Some text can outlast a deletion in the device's encrypted store. None of it is shown, but for
+the known gaps named last.
 
 - An edit names its message by the message's id, so an edit whose message was deleted
   before its id was stored here keeps its text. That is so when the instance deleted the
-  message before the device had it, when the message was still waiting for its sender's
-  device list as the deletion applied, and when the archive brings its copy of a message
-  that is already removed, since that copy is skipped whole. Like any stored envelope, such
-  an edit goes into the account's archive and into history that a member shares.
+  message before the device had it, and when the archive brings its copy of a message
+  that is already removed, since that copy is skipped whole. Such an edit never leaves the
+  device: neither the archive nor shared history takes an edit whose message is not shown. A
+  copy of one that came from the archive or from another member is removed once no restore is
+  under way. One that came live stays, because the device cannot tell a removed message from
+  one that is still to come.
+- The local search index can keep single words of a deleted message until it is next filled
+  anew. The app does that at each start and, while it runs, within about two hours, later while
+  old messages are taken in. Hours in which the device slept count, so it is then done soon after
+  the device wakes. The Bot stores no words (§ What the Bot keeps of its channels). A search does not find the
+  message. The database's log can keep the message's text as it was; it is emptied each time the
+  index has been filled.
 - An edit that is itself waiting for its sender's device list keeps its text until the list
   comes, for good if it never does.
 - A long post from the archive or from shared history, over 4,000 bytes, waits for the
@@ -1991,9 +1995,11 @@ Some text can outlast a deletion in the device's encrypted store. None of it is 
   (a verified removal, the instance's, or the archive's deletion entry) takes the waiting
   post at once.
 
-Known gap: when the post comes from the archive and its author's delete only from shared
-history, the delete is less trusted than the post and does not count (`06` § Archive,
-"Merging"). The deleted post is then stored and shown.
+Known gaps, both for a long post that waits. When the post comes from the archive and its author's
+delete only from shared history, the delete is less trusted than the post and does not count (`06` § Archive,
+"Merging"). The deleted post is then stored and shown. And when `message.deleted` names a post from
+the archive while it waits, the device drops the waiting post and remembers the deletion, but does
+not archive it, so the account's next device can store and show the post.
 
 What waits, as in the last two points of the list, stays on the device: neither the archive nor shared
 history reads it.
@@ -2100,7 +2106,7 @@ music interactions are allowed when DJ authorization holds.
 Evidence is an encrypted bot outbox item keyed by action request id. Attach details
 only after matching a successful authoritative action record; forged/failed
 requests cannot create completed cases. Default encrypted evidence retention90d,
-excerpt<=512 UTF8 bytes. Structural rows never carry reason/excerpt. The bot checks
+no message excerpt. Structural rows never carry reason/excerpt. The bot checks
 fresh view_audit_log authority before serving details. Destructive actions remain
 available while the bot is offline.
 

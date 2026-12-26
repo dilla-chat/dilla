@@ -9,6 +9,7 @@ use dilla_core::{
     cbor::{Encoder, decode_strict},
     ids::MsgId,
 };
+use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::{Read, Write},
@@ -790,6 +791,51 @@ fn truncated_frame_and_unsupported_envelopes_close_cleanly() {
     let _ = fs::remove_dir_all(path);
 }
 
+/// The words that an older version left in the search index are gone after a start and a few requests.
+#[test]
+fn a_store_of_an_older_version_is_cleaned_between_requests() {
+    let path = temp_dir();
+    let ids = ([1; 16], [2; 16], [3; 16]);
+    let key = [0x42; 32];
+    let run = |requests: u8| {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let mut child = spawn(&path, &server);
+        drop(server);
+        write_request(&mut client, [9; 16], 1, open_payload(ids, key));
+        assert_eq!(read_response(&mut client, &mut child).status, 0);
+        for n in 0..requests {
+            // Any request will do, one that is refused too.
+            write_request(&mut client, [n + 10; 16], 11, vec![0x80]);
+            assert_eq!(read_response(&mut client, &mut child).status, 1);
+        }
+        write_request(&mut client, [200; 16], 15, vec![0x80]);
+        assert_eq!(read_response(&mut client, &mut child).status, 0);
+        assert!(child.wait().unwrap().success());
+    };
+    let blocks_with_the_word = || -> i64 {
+        test_cipher_conn(&path.join("state.db"), &key)
+            .query_row(
+                "SELECT count(*) FROM app_search_data WHERE instr(block,CAST('lantern' AS BLOB))",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    run(0);
+    test_cipher_conn(&path.join("state.db"), &key)
+        .execute_batch(
+            "INSERT INTO app_search(app_search,rank) VALUES('secure-delete',0);
+             DELETE FROM app_meta WHERE k='search_owed';
+             INSERT INTO app_search_rows(group_id,seq,user_id,device_id,body,terms) VALUES(zeroblob(16),1,zeroblob(16),zeroblob(16),'lantern',' lantern'),(zeroblob(16),2,zeroblob(16),zeroblob(16),'comet',' comet');
+             DELETE FROM app_search_rows WHERE seq=1;",
+        )
+        .unwrap();
+    assert!(blocks_with_the_word() > 0, "the older version left it");
+    run(5);
+    assert_eq!(blocks_with_the_word(), 0);
+    let _ = fs::remove_dir_all(path);
+}
+
 #[test]
 fn invalid_socket_fd_is_rejected() {
     use std::os::fd::AsRawFd;
@@ -936,6 +982,129 @@ fn bot_identity_and_key_packages_reopen_across_processes() {
         assert_eq!(read_response(&mut client, &mut child).status, 0);
         assert!(child.wait().unwrap().success());
     }
+    let _ = fs::remove_dir_all(path);
+}
+
+/// Set where a test runs on a disk of 8 MB, less than what a clearing of old text leaves free.
+const SMALL_DISK: &str = "DILLA_TEST_SMALL_DISK";
+
+/// The test below on a small disk of its own, which Linux gives without any rights: the helper asks how much room there
+/// is, and clears nothing. Where Linux does not (some build machines), this says so and checks nothing.
+#[test]
+fn helper_keeps_old_text_on_a_disk_without_room() {
+    let disk = temp_dir();
+    let inside = Command::new("unshare")
+        .args(["-Urm", "sh", "-c"])
+        .arg(
+            "mount -t tmpfs -o size=8m disk \"$TMPDIR\" || exit 77
+             exec \"$1\" --exact \"$2\" --nocapture",
+        )
+        .arg("sh")
+        .arg(std::env::current_exe().unwrap())
+        .arg("a_store_that_cannot_be_cleared_opens_and_the_helper_says_so")
+        .env("TMPDIR", &disk)
+        .env(SMALL_DISK, "1")
+        .status();
+    // 1: no `unshare` for this user; 77: no disk. A failed test ends with 101.
+    match inside.map(|status| status.code()) {
+        Ok(Some(0)) => {}
+        Err(_) | Ok(Some(1 | 77)) => eprintln!("no small disk here: nothing was checked"),
+        Ok(code) => panic!("on the small disk: {code:?}"),
+    }
+    let _ = fs::remove_dir_all(disk);
+}
+
+/// Old text that a start could not clear does not keep the helper from opening. It says so when it is asked, until a
+/// start that clears it.
+#[test]
+fn a_store_that_cannot_be_cleared_opens_and_the_helper_says_so() {
+    let path = temp_dir();
+    let ids = ([11; 16], [12; 16], [13; 16]);
+    let key = [0x73; 32];
+    // One run of the helper: open, what it says of old text, and `more`.
+    let run = |more: Vec<(u64, Vec<u8>)>| -> Vec<u8> {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let mut child = spawn(&path, &server);
+        drop(server);
+        let mut ask = |id: u8, op: u64, payload: Vec<u8>| {
+            write_request(&mut client, [id; 16], op, payload);
+            let answer = read_response(&mut client, &mut child);
+            assert_eq!(answer.status, 0, "operation {op}");
+            answer.payload
+        };
+        ask(1, 1, open_payload(ids, key));
+        for (at, (op, payload)) in more.into_iter().enumerate() {
+            ask(2 + at as u8, op, payload);
+        }
+        let mut old_text = Encoder::new();
+        old_text.array(1).uint(7);
+        let answer = ask(20, 4, old_text.into_vec());
+        let mut shutdown = Encoder::new();
+        shutdown.array(0);
+        ask(21, 15, shutdown.into_vec());
+        assert!(child.wait().unwrap().success());
+        answer
+    };
+    let answer = |left: u8| {
+        let mut e = Encoder::new();
+        e.array(1).bytes(&[left]);
+        e.into_vec()
+    };
+    let mut bootstrap = Encoder::new();
+    bootstrap
+        .array(4)
+        .bytes(&ids.0)
+        .bytes(&ids.1)
+        .bytes(&ids.2)
+        .bytes(&[0x77; 32]);
+    let mut complete = Encoder::new();
+    complete
+        .array(3)
+        .bytes(&[14; 16])
+        .text("native-bot")
+        .uint(100);
+    let enrolled = run(vec![(2, bootstrap.into_vec()), (3, complete.into_vec())]);
+    assert_eq!(enrolled, answer(0));
+
+    let sql = |sql: &str| {
+        test_cipher_conn(&path.join("state.db"), &key)
+            .execute_batch(sql)
+            .expect("beside the helper");
+    };
+    let left = || -> i64 {
+        test_cipher_conn(&path.join("state.db"), &key)
+            .query_row(
+                "SELECT count(*) FROM app_messages WHERE body<>''",
+                [],
+                |r| r.get(0),
+            )
+            .expect("rows")
+    };
+    sql(
+        "INSERT INTO app_messages(group_id,seq,epoch,recv_ts,status,sender_device,body,franking_tag)
+           VALUES(zeroblob(16),1,0,0,0,zeroblob(16),'an old zebra',zeroblob(32));
+         CREATE TRIGGER cut BEFORE UPDATE ON app_messages BEGIN SELECT RAISE(ABORT,'cut'); END;",
+    );
+    assert_eq!(run(vec![]), answer(1));
+    assert_eq!(left(), 1);
+    sql("DROP TRIGGER cut;");
+    let small = std::env::var_os(SMALL_DISK).is_some();
+    assert_eq!(run(vec![]), answer(u8::from(small)));
+    assert_eq!(left(), i64::from(small));
+
+    // The helper's own table holds the words of a removed message in the evidence of the removal: here `yes`.
+    sql("DELETE FROM app_messages;
+         INSERT INTO bot_state(area,key,revision,value)
+           VALUES(9,CAST('ev2-1' AS BLOB),1,x'8b0000000000000000000063796573');");
+    assert_eq!(run(vec![]), answer(u8::from(small)));
+    let excerpts: i64 = test_cipher_conn(&path.join("state.db"), &key)
+        .query_row(
+            "SELECT count(*) FROM bot_state WHERE value=x'8b0000000000000000000063796573'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("evidence");
+    assert_eq!(excerpts, i64::from(small));
     let _ = fs::remove_dir_all(path);
 }
 
@@ -1095,7 +1264,7 @@ fn helper_group_create_intent_recovers_identical_upload_after_process_restart() 
         assert_eq!(stored.1.as_deref(), Some(original_body.as_slice()));
 
         // Registration resolves the original native intent, and the server cursor ack uses its
-        // own operation and range checks, separate from journal delivery acknowledgements.
+        // own operation and range checks.
         let mut registered = Encoder::new();
         registered
             .array(4)
@@ -1120,9 +1289,10 @@ fn helper_group_create_intent_recovers_identical_upload_after_process_restart() 
         write_request(&mut client, [14; 16], 13, cursor_ack.into_vec());
         assert_eq!(read_response(&mut client, &mut child).status, 0);
 
-        let mut future_event_ack = Encoder::new();
-        future_event_ack.array(2).uint(19).uint(1);
-        write_request(&mut client, [15; 16], 6, future_event_ack.into_vec());
+        // Suboperations 18 and 19 are gone: the helper refuses them and goes on.
+        let mut gone = Encoder::new();
+        gone.array(2).uint(19).uint(1);
+        write_request(&mut client, [15; 16], 6, gone.into_vec());
         assert_eq!(read_response(&mut client, &mut child).status, 1);
 
         let mut list = Encoder::new();
@@ -1834,7 +2004,7 @@ fn helper_accepts_only_expected_call_welcome_binding_and_kind() {
 }
 
 #[test]
-fn helper_applies_real_text_message_and_acknowledges_authenticated_journal_after_reopen() {
+fn helper_applies_real_text_messages_and_stores_none_of_their_text() {
     use client_support::{
         Instance, RawPeer, Relay, encode_handshakes, encode_messages, sec_entry, sec_next,
         text_binding,
@@ -1892,7 +2062,7 @@ fn helper_applies_real_text_message_and_acknowledges_authenticated_journal_after
         complete
             .array(3)
             .bytes(&[0x24; 16])
-            .text("journal-bot")
+            .text("channel-bot")
             .uint(100);
         write_request(&mut client, [3; 16], 3, complete.into_vec());
         assert_eq!(read_response(&mut client, &mut child).status, 0);
@@ -1912,8 +2082,19 @@ fn helper_applies_real_text_message_and_acknowledges_authenticated_journal_after
         assert_eq!(read_response(&mut client, &mut child).status, 0);
         (client, child)
     };
+    // `(status, whether any text is stored)` of the row at `seq`, read beside the helper.
+    let stored = |seq: u64| -> (i64, bool) {
+        test_cipher_conn(&path.join("state.db"), &key)
+            .query_row(
+                "SELECT status, body<>'' OR envelope IS NOT NULL FROM app_messages WHERE group_id=?1 AND seq=?2",
+                rusqlite::params![group.as_slice(), seq as i64],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .expect("the row at that seq")
+    };
+    let log = || fs::metadata(path.join("state.db-wal")).map_or(0, |file| file.len());
     let group_join_operation = [0x5c; 16];
-    let delivery_id;
+    let authentic_seq;
     {
         let (mut client, mut child) = open();
         let mut join = Encoder::new();
@@ -1964,7 +2145,7 @@ fn helper_applies_real_text_message_and_acknowledges_authenticated_journal_after
         assert_eq!(read_response(&mut client, &mut child).status, 0);
         peer.apply_commit(&relay, next_sequence);
 
-        // Signed current device-list evidence is the only route from pending sender to journal.
+        // Signed current device-list evidence is the only route to an accepted message.
         let signed_list = peer.device_list_body();
         let (peer_version, peer_list, peer_signature, peer_previous) =
             decode_strict(&signed_list, |d| {
@@ -2120,7 +2301,7 @@ fn helper_applies_real_text_message_and_acknowledges_authenticated_journal_after
             "the repeated signed Add is an unchanged native trust outcome"
         );
 
-        // A server-provided uploader spoof cannot mint an event; the authentic next message can.
+        // A message with a server-provided uploader spoof is refused; the authentic next one is accepted.
         peer.send(&mut relay, "spoof rejected");
         let forged = relay.messages.last().unwrap().clone();
         let mut forged = forged;
@@ -2136,8 +2317,9 @@ fn helper_applies_real_text_message_and_acknowledges_authenticated_journal_after
             .uint(forged.seq);
         write_request(&mut client, [9; 16], 6, apply_forged.into_vec());
         assert_eq!(read_response(&mut client, &mut child).status, 0);
+        assert_eq!(stored(forged.seq), (1, false));
 
-        peer.send(&mut relay, "authenticated event");
+        peer.send(&mut relay, "authentic");
         let authentic = relay.messages.last().unwrap().clone();
         let authentic_rows = encode_messages(&[&authentic]);
         let mut apply_authentic = Encoder::new();
@@ -2151,38 +2333,135 @@ fn helper_applies_real_text_message_and_acknowledges_authenticated_journal_after
         write_request(&mut client, [10; 16], 6, apply_authentic.into_vec());
         assert_eq!(read_response(&mut client, &mut child).status, 0);
 
-        let mut read = Encoder::new();
-        read.array(3).uint(18).uint(0).uint(10);
-        write_request(&mut client, [11; 16], 6, read.into_vec());
-        let page = read_response(&mut client, &mut child);
-        assert_eq!(page.status, 0);
-        let rows = decode_strict(&page.payload, |d| {
-            d.array(1)?;
-            let body = d.bytes()?;
-            decode_strict(body, |r| {
-                r.array(3)?;
-                let n = r.array_len()?;
-                let mut rows = Vec::with_capacity(n);
-                for _ in 0..n {
-                    r.array(17)?;
-                    let id = r.uint()?;
-                    for _ in 0..13 {
-                        r.skip()?;
-                    }
-                    let text = r.text()?.to_owned();
-                    r.skip()?;
-                    r.skip()?;
-                    rows.push((id, text));
-                }
-                r.uint()?;
-                r.uint()?;
-                Ok(rows)
+        authentic_seq = authentic.seq;
+        assert_eq!(stored(authentic_seq), (0, false));
+
+        let identity: Vec<u8> = test_cipher_conn(&path.join("state.db"), &key)
+            .query_row("SELECT v FROM app_meta WHERE k='identity'", [], |r| {
+                r.get(0)
             })
+            .unwrap();
+        let bot_device = decode_strict(&identity, |d| {
+            d.array(13)?;
+            d.uint()?;
+            d.bytes_exact::<16>()?;
+            d.bytes_exact::<16>()?;
+            let device = d.bytes_exact::<16>()?;
+            for _ in 0..9 {
+                d.skip()?;
+            }
+            Ok(device)
         })
         .unwrap();
-        assert_eq!(rows.len(), 1);
-        delivery_id = rows[0].0;
-        assert_eq!(rows[0].1, "authenticated event");
+        // What the Bot posts waits in its outbox until the server has answered. Then the log, which holds the pages as
+        // they were, is emptied too, also while a post to another channel waits.
+        let waiting = |change: &str| -> i64 {
+            let db = test_cipher_conn(&path.join("state.db"), &key);
+            db.execute_batch(change).expect("beside the helper");
+            db.query_row("SELECT count(*) FROM app_outbox", [], |r| r.get(0))
+                .expect("posts that wait")
+        };
+        for (at, accepted, elsewhere) in [
+            (0x31, true, 0),
+            (0x33, false, 0),
+            (0x35, true, 1),
+            (0x37, false, 1),
+        ] {
+            if elsewhere == 1 {
+                waiting(
+                    "INSERT OR IGNORE INTO app_outbox(msg_id,group_id,envelope,created,state,queue_seq)
+                     VALUES(zeroblob(16),zeroblob(16),x'00',0,1,0)",
+                );
+            }
+            let mut request = Encoder::new();
+            request
+                .array(4)
+                .uint(0)
+                .null()
+                .text("what the Bot posts")
+                .array(0);
+            let request = request.into_vec();
+            let mut prepare = Encoder::new();
+            prepare
+                .array(6)
+                .bytes(&[at; 16])
+                .bytes(&[at + 0x10; 16])
+                .bytes(&group)
+                .bytes(&request)
+                .uint(client_support::NOW + 3)
+                .uint(7);
+            write_request(&mut client, [at; 16], 7, prepare.into_vec());
+            let prepared = read_response(&mut client, &mut child);
+            assert_eq!(prepared.status, 0);
+            assert!(log() > 0, "the post waits");
+            // One more to the same channel is refused as busy, and nothing of it stays.
+            let mut another = Encoder::new();
+            another
+                .array(6)
+                .bytes(&[at + 1; 16])
+                .bytes(&[at + 0x11; 16])
+                .bytes(&group)
+                .bytes(&request)
+                .uint(client_support::NOW + 3)
+                .uint(7);
+            write_request(&mut client, [at + 1; 16], 7, another.into_vec());
+            assert_eq!(read_response(&mut client, &mut child).status, 6);
+            assert_eq!(log(), 0, "the refused post is in the log");
+            assert_eq!(waiting(""), 1 + elsewhere);
+            let upload = decode_strict(&prepared.payload, |d| {
+                d.array(2)?;
+                d.bytes_exact::<16>()?;
+                Ok(d.bytes()?.to_vec())
+            })
+            .unwrap();
+            let (epoch, blob, class) = decode_strict(&upload, |d| {
+                d.array(3)?;
+                Ok((d.uint()?, d.bytes()?.to_vec(), d.uint()?))
+            })
+            .unwrap();
+            let answer = accepted.then(|| {
+                relay
+                    .post_message(bot_device, &upload)
+                    .expect("the Bot's post")
+            });
+            let mut receipt = Encoder::new();
+            receipt
+                .array(12)
+                .uint(1)
+                .bytes(&[at; 16])
+                .bytes(&[at + 0x10; 16])
+                .null()
+                .bytes(&ids.1)
+                .bytes(&group)
+                .uint(7)
+                .bytes(&Sha256::digest(&blob))
+                .uint(class)
+                .uint(if accepted { 1 } else { 2 })
+                .uint(epoch)
+                .opt_bytes(answer.as_deref());
+            let mut settle = Encoder::new();
+            settle.array(2).bytes(&[at; 16]).bytes(&receipt.into_vec());
+            // A backup that reads the store meanwhile holds the log. The Bot does not wait for it.
+            let backup = test_cipher_conn(&path.join("state.db"), &key);
+            backup
+                .execute_batch("BEGIN; SELECT count(*) FROM app_meta;")
+                .expect("a backup reads");
+            let since = std::time::Instant::now();
+            write_request(&mut client, [at + 0x20; 16], 8, settle.into_vec());
+            assert_eq!(read_response(&mut client, &mut child).status, 0);
+            let took = since.elapsed();
+            assert!(took < std::time::Duration::from_secs(3), "{took:?}");
+            assert!(log() > 0, "the backup holds the log");
+            drop(backup);
+            // The next operation finds it free.
+            let mut old_text = Encoder::new();
+            old_text.array(1).uint(7);
+            write_request(&mut client, [at + 0x30; 16], 4, old_text.into_vec());
+            assert_eq!(read_response(&mut client, &mut child).status, 0);
+            assert_eq!(log(), 0, "accepted: {accepted}, elsewhere: {elsewhere}");
+            assert_eq!(waiting(""), elsewhere);
+        }
+        assert_eq!(waiting("DELETE FROM app_outbox"), 0);
 
         let mut revoked_entry = sec_entry(&peer);
         revoked_entry.revoked_at = Some(client_support::NOW + 5);
@@ -2221,66 +2500,84 @@ fn helper_applies_real_text_message_and_acknowledges_authenticated_journal_after
             revoked_result.status, 0,
             "the still-current second device can authenticate revocation of the first sender"
         );
-        let mut reread = Encoder::new();
-        reread.array(3).uint(18).uint(0).uint(10);
-        write_request(&mut client, [17; 16], 6, reread.into_vec());
-        let suppressed = read_response(&mut client, &mut child);
-        assert_eq!(suppressed.status, 0);
         assert_eq!(
-            decode_strict(&suppressed.payload, |d| {
-                d.array(1)?;
-                let body = d.bytes()?;
-                decode_strict(body, |r| {
-                    r.array(3)?;
-                    let count = r.array_len()?;
-                    for _ in 0..count {
-                        r.skip()?;
-                    }
-                    r.uint()?;
-                    r.uint()?;
-                    Ok(count)
-                })
-            })
-            .unwrap(),
-            0,
-            "revoking the sender suppresses its unacknowledged journal event"
+            stored(authentic_seq),
+            (1, false),
+            "revoking the sender retracts its message"
         );
 
-        let mut ack = Encoder::new();
-        ack.array(2).uint(19).uint(delivery_id);
-        write_request(&mut client, [12; 16], 6, ack.into_vec());
-        assert_eq!(read_response(&mut client, &mut child).status, 0);
+        // A commit that removes the Bot takes the post that waits there, and the log that held it is emptied, though a
+        // post to another channel waits on. The same when the Bot forgets a group that an earlier Bot lost.
+        let left = "INSERT INTO app_outbox(msg_id,group_id,envelope,created,state,queue_seq)
+             SELECT group_id,group_id,x'00',0,1,0 FROM app_groups WHERE hex(group_id) LIKE '4B4B%'";
+        let from: i64 = test_cipher_conn(&path.join("state.db"), &key)
+            .query_row(
+                "SELECT next_seq FROM app_groups WHERE group_id=?1",
+                [group.as_slice()],
+                |r| r.get(0),
+            )
+            .expect("the group");
+        waiting(
+            "INSERT INTO app_outbox(msg_id,group_id,envelope,created,state,queue_seq)
+             VALUES(zeroblob(16),zeroblob(16),x'00',0,1,0)",
+        );
+        peer.remove(&mut relay, &instance, bot_device);
+        let mut removed = Encoder::new();
+        removed
+            .array(5)
+            .uint(8)
+            .bytes(&group)
+            .bytes(&relay.handshakes_from(from as u64))
+            .bytes(&relay.messages_from(from as u64))
+            .uint(relay.through());
+        let mut forget = Encoder::new();
+        forget.array(1).bytes(&group);
+        for (operation, body) in [(6, removed.into_vec()), (27, forget.into_vec())] {
+            assert_eq!(waiting(left), 2);
+            // The helper counts the posts that wait when it seals one, also one that it refuses.
+            let mut post = Encoder::new();
+            post.array(4).uint(0).null().text("refused").array(0);
+            let mut prepare = Encoder::new();
+            prepare
+                .array(6)
+                .bytes(&[0x81; 16])
+                .bytes(&[0x82; 16])
+                .bytes(&group)
+                .bytes(&post.into_vec())
+                .uint(client_support::NOW + 7)
+                .uint(7);
+            write_request(&mut client, [0x82; 16], 7, prepare.into_vec());
+            assert_ne!(read_response(&mut client, &mut child).status, 0);
+            write_request(&mut client, [0x83; 16], operation, body);
+            assert_eq!(read_response(&mut client, &mut child).status, 0);
+            assert_eq!((waiting(""), log()), (1, 0), "operation {operation}");
+        }
+        assert_eq!(waiting("DELETE FROM app_outbox"), 0);
+
         let mut shutdown = Encoder::new();
         shutdown.array(0);
         write_request(&mut client, [13; 16], 15, shutdown.into_vec());
         assert_eq!(read_response(&mut client, &mut child).status, 0);
         assert!(child.wait().unwrap().success());
     }
+    // A helper that is killed leaves its log. The next one empties it as it opens.
     {
         let (mut client, mut child) = open();
-        let mut read = Encoder::new();
-        read.array(3).uint(18).uint(0).uint(10);
-        write_request(&mut client, [14; 16], 6, read.into_vec());
-        let page = read_response(&mut client, &mut child);
-        assert_eq!(page.status, 0);
-        assert_eq!(
-            decode_strict(&page.payload, |d| {
-                d.array(1)?;
-                let body = d.bytes()?;
-                decode_strict(body, |r| {
-                    r.array(3)?;
-                    let count = r.array_len()?;
-                    for _ in 0..count {
-                        r.skip()?;
-                    }
-                    r.uint()?;
-                    r.uint()?;
-                    Ok(count)
-                })
-            })
-            .unwrap(),
-            0
-        );
+        let mut session = Encoder::new();
+        session.array(4).uint(2).text("token").uint(200).uint(200);
+        write_request(&mut client, [14; 16], 4, session.into_vec());
+        assert_eq!(read_response(&mut client, &mut child).status, 0);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(log() > 0);
+        let (client, mut child) = open();
+        assert_eq!(log(), 0);
+        drop(client);
+        child.wait().unwrap();
+    }
+    {
+        let (mut client, mut child) = open();
+        assert_eq!(stored(authentic_seq), (1, false));
         let mut shutdown = Encoder::new();
         shutdown.array(0);
         write_request(&mut client, [15; 16], 15, shutdown.into_vec());
@@ -2288,7 +2585,6 @@ fn helper_applies_real_text_message_and_acknowledges_authenticated_journal_after
         assert!(child.wait().unwrap().success());
     }
     let _ = fs::remove_dir_all(path);
-    assert!(delivery_id > 0);
 }
 
 #[test]

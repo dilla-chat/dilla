@@ -521,6 +521,11 @@ fn checked_key(typed: Zeroizing<String>) -> Result<Zeroizing<String>, ClientErro
 }
 
 impl Devices {
+    #[cfg(test)]
+    pub(crate) fn of(inner: Arc<Inner>) -> Self {
+        Self { inner }
+    }
+
     /// Reads the device list (this device's own list first) into the slice. [`ClientError::Revoked`] when this device is no
     /// longer listed.
     pub fn refresh(&self) -> oneshot::Receiver<Result<(), ClientError>> {
@@ -621,14 +626,18 @@ impl Devices {
     ///
     /// A wrong key is `E_RECOVERY_KEY` with nothing changed; a refused publication drops the candidate list and puts the
     /// instance's state object back, so no later ready publishes a self-revocation the person did not finish.
+    ///
+    /// The slice says [`crate::state::profile::ProfileState::signing_out`] before the first request, since the instance's
+    /// refusal of the removed device can overtake its answer here; a sign-out that fails takes it back.
     pub fn sign_out_and_remove(
         &self,
         key: Zeroizing<String>,
     ) -> oneshot::Receiver<Result<(), ClientError>> {
         let inner = self.inner.clone();
-        self.inner.spawn(async move {
+        let work = async move {
             let (user, me) = inner.own_ids()?;
             let key = checked_key(key)?;
+            let mut mark = SigningOut::set(&inner).await?;
             let signed = inner.revoke_lists(vec![me], &key).await?;
             drop(key);
             inner.publish_interrupted(&signed).await?;
@@ -646,11 +655,28 @@ impl Devices {
                     // The engine ran beside these requests and its own publish may have won: when the list now served
                     // no longer names this device, the sign-out is done.
                     if revoked_by_race(&inner.own_listing().await) {
+                        mark.done = true;
                         inner.engine().stop();
                         inner.publish(|s| s.profile.signed_out = true);
                         return Ok(());
                     }
                     return Err(inner.list_race().await);
+                }
+                // No answer, or this device is refused already: the list may have landed.
+                if matches!(e.status, 0 | 401 | 500..) {
+                    match inner.own_listing().await {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            mark.done = true;
+                            inner.engine().stop();
+                            inner.publish(|s| s.profile.signed_out = true);
+                            return Ok(());
+                        }
+                        Err(_) => {
+                            mark.done = true;
+                            inner.publish(sign_out_unanswered);
+                        }
+                    }
                 }
                 inner.core_drop().await;
                 let previous = match signed.served.clone() {
@@ -662,10 +688,54 @@ impl Devices {
                 }
                 return Err(refusal(e));
             }
+            mark.done = true;
             inner.engine().stop();
             inner.publish(|s| s.profile.signed_out = true);
             Ok(())
-        })
+        };
+        self.inner
+            .spawn(self.inner.upkeep().clone().signing_out(work))
+    }
+}
+
+/// [`ProfileState::signing_out`](crate::state::profile::ProfileState::signing_out) while a sign-out runs: published when
+/// this is made, taken back when it drops, on whichever way the sign-out ended without being `done` (or left to the
+/// instance's next word, [`sign_out_unanswered`]).
+struct SigningOut {
+    inner: Arc<Inner>,
+    done: bool,
+}
+
+/// Nothing says whether the instance took the list that removes this device
+/// ([`ProfileState::sign_out_unanswered`](crate::state::profile::ProfileState::sign_out_unanswered)). It may have refused
+/// the device for good already: then it did.
+pub(crate) fn sign_out_unanswered(s: &mut crate::state::AppState) {
+    s.profile.sign_out_unanswered = true;
+    s.profile.signed_out |= s.account.phase == crate::state::AccountPhase::Revoked;
+}
+
+impl SigningOut {
+    async fn set(inner: &Arc<Inner>) -> Result<Self, ClientError> {
+        let mark = Self {
+            inner: inner.clone(),
+            done: false,
+        };
+        // Settled: the state holds it before anything is sent.
+        inner
+            .publish_settled(|s| {
+                s.profile.signing_out = true;
+                s.profile.sign_out_unanswered = false;
+            })
+            .await?;
+        Ok(mark)
+    }
+}
+
+impl Drop for SigningOut {
+    fn drop(&mut self) {
+        if !self.done {
+            self.inner.publish(|s| s.profile.signing_out = false);
+        }
     }
 }
 

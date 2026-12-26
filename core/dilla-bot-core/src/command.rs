@@ -109,11 +109,26 @@ fn purge_retired(conn: &Connection, now: i64) -> Result<(), DispatchError> {
     Ok(())
 }
 
+/// Empties the log after a key was deleted, and waits for another process that reads the store: nothing asks again. A log
+/// that stays in use leaves its frames to the next one, and the committed deletion stands either way.
 fn truncate_wal(conn: &Connection) -> Result<(), DispatchError> {
-    // `busy` is 0 on the helper's single connection; a busy checkpoint leaves the frames to the
-    // next one, and the committed deletion stands either way.
-    let _busy: i64 = db(conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0)))?;
-    Ok(())
+    dilla_core::mls::empty_log_waiting(conn)
+        .map(drop)
+        .map_err(|_| DispatchError::Internal)
+}
+
+/// How many posts of the Bot's own wait for the server's answer; none when the store does not say.
+pub(crate) fn posts_waiting(store: &Store) -> Option<i64> {
+    lock(store)
+        .and_then(|conn| db(conn.query_row("SELECT count(*) FROM app_outbox", [], |r| r.get(0))))
+        .ok()
+}
+
+/// Empties the log, which keeps the pages as they were, with the text of posts and the hashes of their requests. Answers
+/// whether it did. A failure refuses nothing. This runs after every post, so it waits for no other process that reads the
+/// store (a backup); the next operation tries again.
+pub(crate) fn empty_log_of_posts(store: &Store) -> bool {
+    lock(store).is_ok_and(|conn| dilla_core::mls::empty_log(&conn).unwrap_or(false))
 }
 
 type CurrentKey = ([u8; 16], i64, Vec<u8>);

@@ -1,6 +1,6 @@
 //! The user panel at the bottom left of the sidebar (packages/ui UserPanel, Signal §5.4): the avatar with its status dot,
 //! the name over the status line, and the mute and deafen buttons (30px, a 16px glyph; on, the danger glyph on the danger tint).
-//! The buttons call the voice area's handle (`Client::voice().set_muted`, `set_deafened`: Task 17 implements them).
+//! The buttons call the voice area's handle (`Client::voice().toggle_mute`, `toggle_deafen`).
 //!
 //! The avatar and name block is the status menu's trigger (UserPanel.tsx `status`, Discord-style; the prototype's
 //! `toggleStatusMenu`): online, idle, do not disturb, invisible, the chosen one ticked, each with its dot. Choosing one sends
@@ -214,6 +214,7 @@ fn toggle(
     };
     div()
         .id(id)
+        .debug_selector(move || id.to_owned())
         .a11y(Role::Button, t(label))
         .toggled(pressed)
         .tab_index(0)

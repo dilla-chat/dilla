@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -214,28 +215,34 @@ func doctorBotHealthLeg(cfg *config.Config) ops.Leg {
 	if !cfg.Bot.Enabled {
 		return ops.Leg{Name: name, Status: ops.Green, Detail: "disabled ([bot] enabled = false)"}
 	}
-	failing, err := api.ReadBotHealthStates(filepath.Join(cfg.Instance.DataDir, api.BotHealthFile))
-	if err != nil {
+	path := filepath.Join(cfg.Instance.DataDir, api.BotHealthFile)
+	failing, err := api.ReadBotHealthStates(path)
+	textKept, keptErr := api.ReadBotTextKept(path)
+	if err = errors.Join(err, keptErr); err != nil {
 		return ops.Leg{Name: name, Status: ops.Yellow, Detail: err.Error(), Fix: "dillad rewrites the file on its next judgement"}
 	}
-	if len(failing) == 0 {
+	if len(failing) == 0 && len(textKept) == 0 {
 		return ops.Leg{Name: name, Status: ops.Green, Detail: "no Bot's commands are failing"}
 	}
-	communities := make([]id.ID, 0, len(failing))
-	for community := range failing {
-		communities = append(communities, community)
+	inOrder := func(a, b id.ID) int { return bytes.Compare(a[:], b[:]) }
+	var lines, fixes []string
+	if len(failing) > 0 {
+		fixes = append(fixes, "read the Bot's lines in the service journal (journalctl -u dilla); stage and error_class name the failing step")
 	}
-	slices.SortFunc(communities, func(a, b id.ID) int { return bytes.Compare(a[:], b[:]) })
-	lines := make([]string, 0, len(communities))
-	for _, community := range communities {
+	if len(textKept) > 0 {
+		fixes = append(fixes, "free disk space for the Bot's state directory, then restart dilla: the Bot clears the text when it starts")
+	}
+	for _, community := range slices.SortedFunc(maps.Keys(failing), inOrder) {
 		line := fmt.Sprintf("commands failing since %s (community %s)", failing[community].Since.UTC().Format(time.RFC3339), community.String())
 		if n := failing[community].FailedCommands; n > 0 {
 			line += fmt.Sprintf(": %d failed commands", n)
 		}
 		lines = append(lines, line)
 	}
-	return ops.Leg{Name: name, Status: ops.Yellow, Detail: strings.Join(lines, "; "),
-		Fix: "read the Bot's lines in the service journal (journalctl -u dilla); stage and error_class name the failing step"}
+	for _, community := range slices.SortedFunc(maps.Keys(textKept), inOrder) {
+		lines = append(lines, fmt.Sprintf("message text that an older Bot stored is not cleared (community %s)", community.String()))
+	}
+	return ops.Leg{Name: name, Status: ops.Yellow, Detail: strings.Join(lines, "; "), Fix: strings.Join(fixes, "; ")}
 }
 
 // givenUpReleasePosts is the count doctorReleasesLeg reads (store.Releases).

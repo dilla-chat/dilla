@@ -103,8 +103,6 @@ const NAMED_LINES: &[&str] = &[
     "bot installation identity and membership reconciled",
     "bot identity reconciliation healthy",
     "bot moderation evidence retention maintenance complete",
-    "bot installation poll degraded",
-    "bot installation poll recovered",
     "bot scheduled work deferred",
     "bot limiter cache admission deferred",
     "bot runtime status report deferred",

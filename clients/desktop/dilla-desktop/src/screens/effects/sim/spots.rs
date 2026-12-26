@@ -35,6 +35,8 @@ pub struct Spot {
     pub outline: Outline,
     pub role: Role,
     pub layer: usize,
+    /// How strongly its host is drawn, 0 to 1 (1 at rest): what sits on it is as faint.
+    pub opacity: f32,
 }
 
 impl Spot {

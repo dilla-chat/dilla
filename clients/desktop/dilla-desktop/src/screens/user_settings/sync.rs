@@ -425,7 +425,7 @@ mod tests {
             assert_eq!(v.key_entry.field_error, Some("devices.error.wrongKey"));
             assert_eq!(
                 t(v.key_entry.field_error.unwrap()),
-                "This is not the recovery key of this account."
+                "This key does not open this account’s recovery data. Check every character."
             );
         });
         view.update_in(vcx, |v, window, cx| {

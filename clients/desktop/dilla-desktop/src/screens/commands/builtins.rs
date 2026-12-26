@@ -26,6 +26,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use dilla_client::calls::CallPhase;
@@ -33,6 +34,7 @@ use dilla_client::features::bot::memory::{Publications, TimeoutAttempt};
 use dilla_client::features::bot::{self, Ask, Attempt, Builtin, GateAction, Outcome, RemovalStep};
 use dilla_client::features::moderation::{self, Evidence, Moderation, Removal, RemovalOutcome};
 use dilla_client::features::server_admin::{Parent, hex_id};
+use dilla_client::features::voice::MicAsk;
 use dilla_client::state::bot::{Conversation, ResultStatus};
 use dilla_client::state::roles::SelfRole;
 use dilla_client::state::{AppState, ChannelId, CommunityId, MessageId, UserId};
@@ -484,8 +486,12 @@ pub fn run(
             finish(done("Left voice."));
         }
         Builtin::Voice { muted, deafened } => {
-            finish(set_voice(&client, muted, deafened));
+            finish(set_voice(&client, |call| {
+                voice_steps(call, (muted, deafened))
+            }));
         }
+        // Muting a deafened device keeps its deafen (`Voice::set_muted`).
+        Builtin::MuteUnderDeafen => finish(set_voice(&client, |_| (None, Some(true)))),
     }
 }
 
@@ -763,24 +769,24 @@ fn join(
     .detach();
 }
 
-/// builtin.ts `setVoice` (:442-450): the call ends muted and deafened as asked. The deafen is set first, as the web
-/// toggles it first, and the mute only where it then differs (a deafened device is muted too, and unmuting one undeafens
-/// it: `Voice::set_muted`).
-fn set_voice(client: &Rc<Client>, muted: bool, deafened: bool) -> Outcome {
-    let (in_call, self_mute, self_deaf) = {
-        let state = client.state();
-        let state = state.borrow();
-        (
-            state.voice.phase() == CallPhase::In,
-            state.voice.self_mute,
-            state.voice.self_deaf,
-        )
-    };
+/// builtin.ts `setVoice` (:442-450): makes the `(deafen, mute)` calls that `steps` answers for the call's
+/// `(self_mute, self_deaf)` ([`voice_steps`]). The deafen is set first, as the web toggles it first, and the mute only
+/// where it then differs (a deafened device is muted too, and unmuting one undeafens it: `Voice::set_muted`).
+///
+/// What differs is told from what was last asked, not from the published state: a `/mute` typed right after an unmute
+/// that is not published yet still mutes.
+fn set_voice(
+    client: &Rc<Client>,
+    steps: impl FnOnce((bool, bool)) -> (Option<bool>, Option<bool>),
+) -> Outcome {
+    let in_call = client.state().borrow().voice.phase() == CallPhase::In;
     if !in_call {
         return failed("Join a voice call first.");
     }
     let voice = client.voice();
-    let (deafen, mute) = voice_steps((self_mute, self_deaf), (muted, deafened));
+    // In a statement of its own: the calls below wait for this borrow to end (`Voice::mic_ask`).
+    let ask = *voice.mic_ask().borrow();
+    let (deafen, mute) = steps((ask.muted, ask.deafened));
     if let Some(deafened) = deafen {
         voice.set_deafened(deafened);
     }
@@ -790,8 +796,21 @@ fn set_voice(client: &Rc<Client>, muted: bool, deafened: bool) -> Outcome {
     done("Voice settings updated.")
 }
 
+/// `state` with the mute and the deafen last asked (`ask`) in place of the published ones, which may be behind: what a
+/// voice command is read against, so `/undeafen` right after a mute keeps that mute.
+pub(super) fn as_asked(state: &Arc<AppState>, ask: MicAsk) -> Arc<AppState> {
+    let v = &state.voice;
+    if (v.self_mute, v.self_deaf) == (ask.muted, ask.deafened) {
+        return state.clone();
+    }
+    let mut asked = AppState::clone(state);
+    asked.voice.self_mute = ask.muted;
+    asked.voice.self_deaf = ask.deafened;
+    Arc::new(asked)
+}
+
 /// The calls `/mute`, `/unmute`, `/deafen` and `/undeafen` make to end as `(muted, deafened)` from the call's
-/// `(self_mute, self_deaf)` (builtin.ts:446-448): the deafen first and only if it differs, then the mute only where the
+/// `(self_mute, self_deaf)` as last asked (builtin.ts:446-448): the deafen first and only if it differs, then the mute only where the
 /// device, now deafened or not, still differs. A deafened device is muted too, so deafening needs no mute call, and
 /// unmuting one is the call that undeafens it (`Voice::set_muted`).
 fn voice_steps(
@@ -1219,6 +1238,50 @@ pub(super) mod tests {
         for (call, want, calls) in cases {
             assert_eq!(voice_steps(call, want), calls, "{call:?} to {want:?}");
         }
+    }
+
+    /// The setting a voice command does not name is the one last asked: a mute or a deafen that is not published yet is not
+    /// undone by `/undeafen` or `/mute`.
+    #[test]
+    fn a_voice_command_keeps_what_was_asked_and_is_not_published_yet() {
+        let mut s = AppState::default();
+        s.voice.call.phase = CallPhase::In;
+        let state = Arc::new(s);
+        let plan = |ask: MicAsk, draft: &str| {
+            let bot::Plan::Builtin {
+                run: Builtin::Voice { muted, deafened },
+                ..
+            } = bot::plan_in(&as_asked(&state, ask), None, None, draft)
+            else {
+                panic!("{draft} sets the voice");
+            };
+            voice_steps((ask.muted, ask.deafened), (muted, deafened))
+        };
+        let muted = MicAsk {
+            muted: true,
+            ..MicAsk::default()
+        };
+        let deafened = MicAsk {
+            deafened: true,
+            ..MicAsk::default()
+        };
+        assert_eq!(plan(muted, "/undeafen"), (None, None), "the mute is kept");
+        assert!(
+            matches!(
+                bot::plan_in(&as_asked(&state, deafened), None, None, "/mute"),
+                bot::Plan::Builtin {
+                    run: Builtin::MuteUnderDeafen,
+                    ..
+                }
+            ),
+            "the deafen is kept, and the mute is recorded under it"
+        );
+        assert_eq!(plan(muted, "/unmute"), (None, Some(false)));
+        assert_eq!(plan(deafened, "/undeafen"), (Some(false), None));
+        assert!(
+            Arc::ptr_eq(&state, &as_asked(&state, MicAsk::default())),
+            "nothing is copied while the state is up to date"
+        );
     }
 
     /// builtin.ts:296-300: a changed conversation ends the wait before a joined call does; neither leaves it running.

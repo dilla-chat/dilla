@@ -20,7 +20,7 @@
 //! the microphone switches the device under the same track ([`Call::set_mic`]), and muting disables
 //! the track ([`Call::set_muted`]); neither touches the sender.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -56,6 +56,7 @@ use crate::devices::{self, AudioHost, DeviceId};
 use crate::gate::{InputConfig, InputStage};
 use crate::noise::{FRAME_SAMPLES, NoiseMode, NoiseProcessor, RATE, embedded_model};
 use crate::playout::{PlayoutSink, Speaker};
+use crate::stop::StopTicket;
 use crate::transform::{CallMedia, Router, Stats, hex};
 use crate::voice::{MicFrame, Voice, VoiceDetector};
 use crate::{EpochKeys, MediaError, MediaEvent, ffi};
@@ -116,9 +117,10 @@ pub struct CallOptions {
     /// The microphone's input stage: the input volume and the voice-activity gate (the person's voice settings; push to
     /// talk turns the gate off). [`Call::set_input`] changes it during the call. The default passes every frame.
     pub input: InputConfig,
-    /// Join muted: the microphone track is muted before it is published, so no frame of the person's voice is ever
-    /// encoded before the mute (a muted or push-to-talk join).
-    pub muted: bool,
+    /// The call's mute and deafen, which the caller may keep a clone of: it works while the call joins too. Muted, the
+    /// microphone track is muted before it is published, so no frame of the person's voice is ever encoded before the
+    /// mute (a muted or push-to-talk join). Each call has a switch of its own.
+    pub switch: MuteSwitch,
     /// Join with the microphone prepared but not published: a server-muted member's token carries no microphone grant, so
     /// a publish would be refused and fail the join. [`Call::republish_microphone`] publishes it once the mute is lifted.
     pub mic_withheld: bool,
@@ -176,7 +178,7 @@ impl Default for CallOptions {
             key_timeout: Duration::from_secs(10),
             apm_flags: ApmFlags::default(),
             input: InputConfig::OPEN,
-            muted: false,
+            switch: MuteSwitch::new(false, false),
             mic_withheld: false,
             room_closes: RoomCloses::default(),
             share_cap_bps: None,
@@ -524,6 +526,18 @@ type ScreenSound = Arc<Mutex<BTreeSet<String>>>;
 const REPUBLISH_WAIT: Duration = Duration::from_secs(5);
 const REPUBLISH_STEP: Duration = Duration::from_millis(100);
 
+/// Waits until `granted` no longer holds, for at most [`REPUBLISH_WAIT`]; whether it ended.
+async fn ends(granted: impl Fn() -> bool) -> bool {
+    let deadline = tokio::time::Instant::now() + REPUBLISH_WAIT;
+    while granted() {
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(REPUBLISH_STEP).await;
+    }
+    true
+}
+
 /// Why a call's room ended on its own (session.ts `endCodeOf`): the caller ends the call ("lost", session.ts
 /// `onRoomEnd` → `leave('lost')`), so the signalling never stays in a room this device is no longer in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -751,6 +765,19 @@ type LoggedPaths = Mutex<[Option<LinkPath>; 2]>;
 /// A share's source, kept apart from its feeder so a new stream quality republishes the same source.
 type SharedSource = Arc<Mutex<Option<Box<dyn CaptureSource>>>>;
 
+/// Lets a share's source go now. A camera's close waits for its device, so not under the lock.
+fn let_go(source: &SharedSource) {
+    let source = source.lock().unwrap_or_else(|p| p.into_inner()).take();
+    drop(source);
+}
+
+/// The ticket of the start `source` is of; one that nothing stops when it has none.
+fn ticket_of(source: &SharedSource) -> StopTicket {
+    let source = source.lock().unwrap_or_else(|p| p.into_inner());
+    let ticket = source.as_ref().and_then(|s| s.ticket());
+    ticket.unwrap_or_else(StopTicket::never)
+}
+
 /// What this device sends, for its own tile's self-view (session.ts `localCamera` / `localScreen`): each running share's
 /// newest frame as sent (after the share's scaling), as BGRA rows. Its `frames` is the count the share has sent, so a
 /// view's rate reads the sent rate. Never a received stream.
@@ -914,7 +941,7 @@ impl Drop for Preview {
         if let Some((source, tap, task)) = self.inner.take() {
             task.abort();
             tap.stop();
-            drop(source.lock().unwrap_or_else(|p| p.into_inner()).take());
+            let_go(&source);
         }
     }
 }
@@ -946,12 +973,50 @@ async fn preview(source: SharedSource, bound: Option<(u32, u32)>, mut view: Self
 /// The call's local shares, by kind: shared with their feeders, so a source that ends takes its own share away.
 type Shares = Arc<Mutex<HashMap<ShareKind, LocalShare>>>;
 
-/// What a feeder does when its source ends: unpublishes its track (a viewer's tile goes), takes its share out of the
-/// call (unless a newer share of the kind replaced it) and tells the call's owner.
-struct EndOfShare {
+/// Takes this device's camera, screen share and application sound out of the room. After a full reconnect the SDK
+/// publishes each of them again under a new id, so the id is asked of the track when it goes, never kept.
+#[derive(Clone)]
+struct TakeOut {
     participant: LocalParticipant,
+    taken: Taken,
+}
+
+/// The tracks that were taken out for good, by their id in this process, which a republish keeps.
+type Taken = Arc<Mutex<HashSet<String>>>;
+
+impl TakeOut {
+    /// For good: when the SDK is just publishing `track` again, it goes as soon as that is done ([`republished`]).
+    async fn take_out(&self, track: LocalTrack) {
+        let taken = &self.taken;
+        taken
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(track.rtc_track().id());
+        if let Err(e) = self.participant.unpublish_track(&track.sid()).await {
+            log::warn!("dilla-media: unpublish ({})", room_code(&e));
+        }
+    }
+}
+
+/// The SDK published `track` again: one that was taken out meanwhile goes again.
+async fn republished(taken: &Taken, participant: &LocalParticipant, track: &LocalTrack) {
+    let gone = taken
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .contains(&track.rtc_track().id());
+    if gone && let Err(e) = participant.unpublish_track(&track.sid()).await {
+        log::warn!("dilla-media: unpublish again ({})", room_code(&e));
+    }
+}
+
+/// What a feeder does when its source ends or its share is stopped: unpublishes its track (a viewer's tile goes), takes
+/// its share out of the call (unless a newer share of the kind replaced it) and tells the call's owner of an end
+/// ([`report_end`]).
+struct EndOfShare {
+    room: TakeOut,
     shares: Shares,
-    sid: TrackSid,
+    track: LocalTrack,
+    ticket: StopTicket,
     ended: mpsc::UnboundedSender<ShareKind>,
 }
 
@@ -959,20 +1024,60 @@ impl EndOfShare {
     async fn end(self, kind: ShareKind) {
         {
             let mut shares = self.shares.lock().unwrap_or_else(|p| p.into_inner());
-            if shares.get(&kind).is_some_and(|s| s.sid == self.sid) {
+            let sid = self.track.sid();
+            if shares.get(&kind).is_some_and(|s| s.track.sid() == sid) {
                 shares.remove(&kind);
             }
         }
-        if let Err(e) = self.participant.unpublish_track(&self.sid).await {
-            log::warn!("dilla-media: unpublish an ended share ({})", room_code(&e));
-        }
-        let _ = self.ended.send(kind);
+        self.room.take_out(self.track).await;
+        report_end(&self.ended, &self.ticket, kind);
     }
+}
+
+/// Tells the call's owner that a stream ended by itself. A stopped one is not told: the stop that was pressed is on its way
+/// to the owner, and a report beside it could be taken for the end of the next start.
+fn report_end<T>(ended: &mpsc::UnboundedSender<T>, ticket: &StopTicket, what: T) {
+    if !ticket.stopped() {
+        let _ = ended.send(what);
+    }
+}
+
+/// Takes a share whose track is up into the call and starts its feeder (`start`), unless it was stopped while it was
+/// published: then false, and nothing started. Both under the shares' lock, so a feeder that ends at once finds its share.
+fn start_share(
+    shares: &Shares,
+    kind: ShareKind,
+    ticket: &StopTicket,
+    start: impl FnOnce() -> LocalShare,
+) -> bool {
+    let mut shares = shares.lock().unwrap_or_else(|p| p.into_inner());
+    if ticket.stopped() {
+        return false;
+    }
+    let replaced = shares.insert(kind, start());
+    drop(shares);
+    drop(replaced);
+    true
+}
+
+/// `publishing` to its end. From a stop's press on the share's picture is off the own tile, however long that takes.
+async fn shown_until_stopped<F: Future>(
+    publishing: F,
+    tap: &SelfViewTap,
+    ticket: &StopTicket,
+) -> F::Output {
+    let mut publishing = std::pin::pin!(publishing);
+    tokio::select! {
+        biased;
+        published = &mut publishing => return published,
+        () = ticket.pressed() => tap.stop(),
+    }
+    publishing.await
 }
 
 /// The application sound being published (the screen-audio slot).
 struct LocalAppAudio {
-    sid: TrackSid,
+    track: LocalTrack,
     feeder: JoinHandle<()>,
     /// Dropping it stops the capture.
     _capture: crate::app_audio::AppCapture,
@@ -1072,7 +1177,7 @@ impl LinkRead {
 
 /// A local share being published.
 struct LocalShare {
-    sid: TrackSid,
+    track: LocalTrack,
     feeder: JoinHandle<()>,
     sent: Arc<std::sync::atomic::AtomicU64>,
     source: SharedSource,
@@ -1323,27 +1428,26 @@ fn first_picture(
     true
 }
 
-/// A share's feeder: hands the encoder each of the source's frames as it arrives, at most `fps` a second, sized under
-/// `bound` (a window that changes its size goes on at its new size). The source's end ends the track: the source is let
-/// go at once and `ended` is told.
+/// A share's feeder: hands the encoder the source's frames ([`send_frames`]). The end of the source, or of the share by its
+/// stop, ends the track: the source is let go at once and `end` does the rest.
 async fn feed(
     source: SharedSource,
     rtc: NativeVideoSource,
-    bound: Option<(u32, u32)>,
-    fps: u32,
+    pace: (Option<(u32, u32)>, u32),
     sent: Arc<std::sync::atomic::AtomicU64>,
     end: EndOfShare,
-    (mut self_view, resend): (SelfView, SharedResend),
+    (self_view, resend): (SelfView, SharedResend),
 ) {
-    let Some((kind, repeats)) = source
+    let Some(kind) = source
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .as_ref()
-        .map(|s| (s.kind(), s.repeats_when_idle()))
+        .map(|s| s.kind())
     else {
         return;
     };
-    let send = |buffer: &I420Buffer| {
+    let tap = self_view.tap.clone();
+    let hand = move |buffer: &I420Buffer| {
         rtc.capture_frame(&VideoFrame {
             rotation: VideoRotation::VideoRotation0,
             timestamp_us: 0,
@@ -1352,19 +1456,50 @@ async fn feed(
         });
         sent.fetch_add(1, Ordering::Relaxed) + 1
     };
+    let stop = send_frames(&source, pace, &end.ticket, hand, (self_view, resend)).await;
+    if stop == crate::pacing::Stop::Ended {
+        // The screen, window or camera is let go at once, then the track ends.
+        let_go(&source);
+        tap.stop();
+        end.end(kind).await;
+    }
+}
+
+/// Hands `hand` (it answers how many it has had) each of the source's frames as it arrives, at most `fps` a second, sized
+/// under `bound` (a window that changes its size goes on at its new size), until the source ends or `ticket` is stopped.
+/// `hand` is not called after the stop's press: not with a new frame, nor the one in hand, nor the last one again.
+async fn send_frames(
+    source: &SharedSource,
+    (bound, fps): (Option<(u32, u32)>, u32),
+    ticket: &StopTicket,
+    hand: impl Fn(&I420Buffer) -> u64,
+    (mut self_view, resend): (SelfView, SharedResend),
+) -> crate::pacing::Stop {
+    let Some((kind, repeats)) = source
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .as_ref()
+        .map(|s| (s.kind(), s.repeats_when_idle()))
+    else {
+        return crate::pacing::Stop::Gone;
+    };
+    // Every picture goes this way, and the stop is looked at last.
+    let send = |buffer: &I420Buffer| (!ticket.stopped()).then(|| hand(buffer));
     // After a quality change: the last picture at once, so a still share is not blank on its new track.
     first_picture(&resend, bound, repeats, |last| {
         send(last);
     });
     // Each frame as it arrives, at most `fps` a second (`crate::pacing`): the source's clock is the share's only one.
-    let stop = crate::pacing::paced(&source, fps, |out| match out {
+    let sending = crate::pacing::paced(source, fps, |out| match out {
         crate::pacing::Out::Frame(frame) => {
             let size = fit(frame.width, frame.height, bound);
             let Some(i420) = to_i420(&frame, size) else {
                 log::warn!("dilla-media: a malformed {kind:?} frame dropped");
                 return;
             };
-            let frames = send(&i420);
+            let Some(frames) = send(&i420) else {
+                return;
+            };
             self_view.offer(&i420, frames, std::time::Instant::now());
             resend
                 .lock()
@@ -1379,13 +1514,11 @@ async fn feed(
                 send(last);
             }
         }
-    })
-    .await;
-    if stop == crate::pacing::Stop::Ended {
-        // The screen, window or camera is let go at once, then the track ends.
-        source.lock().unwrap_or_else(|p| p.into_inner()).take();
-        self_view.tap.stop();
-        end.end(kind).await;
+    });
+    tokio::select! {
+        biased;
+        () = ticket.pressed() => crate::pacing::Stop::Ended,
+        stop = sending => stop,
     }
 }
 
@@ -1400,9 +1533,9 @@ pub struct Call {
     room_closes: RoomCloses,
     router: Arc<Router>,
     media: Arc<CallMedia>,
-    /// The published microphone track and the source its feeder writes to: a revoked and regranted microphone is
-    /// published again as a new track on the same source ([`Call::republish_microphone`]).
-    local: Mutex<Option<(LocalAudioTrack, NativeAudioSource)>>,
+    /// The source the microphone's feeder writes to: a revoked and regranted microphone is published again as a new
+    /// track on the same source ([`Call::republish_microphone`]). The track itself is with the `switch`.
+    local: Option<NativeAudioSource>,
     capture: Option<Arc<capture::Mic>>,
     /// The audio processing the device microphone and the speaker share ([`Call::set_apm_flags`]).
     apm: Apm,
@@ -1420,7 +1553,7 @@ pub struct Call {
     remotes: watch::Receiver<Vec<String>>,
     tails: Tails,
     screen_sound: ScreenSound,
-    muted: Arc<Mute>,
+    switch: MuteSwitch,
     videos: watch::Receiver<RemoteVideos>,
     /// What this device sends, for its own tile ([`Call::local_videos`]).
     local_videos: watch::Sender<LocalVideos>,
@@ -1429,6 +1562,7 @@ pub struct Call {
     /// This device's own speaking ring ([`Call::local_speaking`]).
     local_speaking: watch::Sender<bool>,
     shares: Shares,
+    taken: Taken,
     app_audio: Arc<Mutex<Option<LocalAppAudio>>>,
     app_audio_ended: mpsc::UnboundedSender<()>,
     app_audio_ended_rx: Mutex<Option<mpsc::UnboundedReceiver<()>>>,
@@ -1462,6 +1596,7 @@ enum PreparedMic {
 struct EndOnDrop {
     router: Arc<Router>,
     media: Arc<CallMedia>,
+    switch: MuteSwitch,
     armed: bool,
 }
 
@@ -1469,6 +1604,7 @@ impl Drop for EndOnDrop {
     fn drop(&mut self) {
         if self.armed {
             self.router.end(&self.media);
+            self.switch.detach();
         }
     }
 }
@@ -1526,10 +1662,11 @@ impl Call {
         let media = CallMedia::new();
         router.begin(media.clone())?;
         // Ends the call's media on every way out but success, a dropped (cancelled) join future
-        // included: the router is free again and the keys are dropped.
+        // included: the router is free again, the keys are dropped and the switch lets go of the speaker.
         let mut guard = EndOnDrop {
             router: router.clone(),
             media: media.clone(),
+            switch: options.switch.clone(),
             armed: true,
         };
         let call = Self::connect(token, keys, options, host, router, media).await?;
@@ -1605,6 +1742,9 @@ impl Call {
         } else {
             None
         };
+        if let Some(speaker) = &speaker {
+            options.switch.attach_speaker(speaker.sink());
+        }
 
         // A device microphone opens before the room is entered: one that is not there (or refused) fails the join
         // before this device was ever in the room, so a listen-only join that follows is its only presence there (a
@@ -1649,9 +1789,9 @@ impl Call {
         let (app_audio_ended, app_audio_ended_rx) = mpsc::unbounded_channel();
         let tails: Tails = Arc::default();
         let screen_sound: ScreenSound = Arc::default();
-        let muted = Arc::new(Mute::new(options.muted));
         let (ended_tx, ended) = watch::channel(None);
         let (speaking_tx, speaking) = watch::channel(BTreeSet::new());
+        let taken = Taken::default();
         let mut tasks = Vec::new();
         // The rings follow what the speaker plays: without playout nothing plays, and nothing lights.
         if let Some(speaker) = &speaker {
@@ -1661,9 +1801,9 @@ impl Call {
             events,
             media.clone(),
             (levels_tx, videos_tx),
-            remotes_tx,
+            (remotes_tx, taken.clone()),
             (tails.clone(), screen_sound.clone()),
-            speaker.as_ref().map(|s| s.sink()),
+            (speaker.as_ref().map(|s| s.sink()), options.switch.clone()),
             (ended_tx, events_tx.clone()),
         )));
 
@@ -1673,7 +1813,7 @@ impl Call {
             room_closes: options.room_closes,
             router,
             media,
-            local: Mutex::new(None),
+            local: None,
             capture: None,
             apm,
             input: watch::Sender::new(options.input),
@@ -1686,12 +1826,13 @@ impl Call {
             remotes,
             tails,
             screen_sound,
-            muted,
+            switch: options.switch,
             videos,
             local_videos: watch::Sender::new(LocalVideos::new()),
             local_level: watch::Sender::new(0.0),
             local_speaking: watch::Sender::new(false),
             shares: Shares::default(),
+            taken,
             app_audio: Arc::default(),
             app_audio_ended,
             app_audio_ended_rx: Mutex::new(Some(app_audio_ended_rx)),
@@ -1713,6 +1854,7 @@ impl Call {
             Err(e) => {
                 call.tasks = tasks;
                 let e = retry_safe(e, call.media.has_sealed());
+                call.switch.let_go();
                 call.leave().await;
                 Err(e)
             }
@@ -1720,12 +1862,13 @@ impl Call {
     }
 
     /// Publishes `track` as the microphone: its sender transformer is bound to the slot, and a muted call starts the
-    /// track muted (silence: DTX, nothing with content).
+    /// track muted (silence: DTX, nothing with content). A mute or unmute made while it is published is on it when this
+    /// returns ([`MuteSwitch`]).
     async fn publish_mic_track(&self, track: &LocalAudioTrack) -> Result<(), MediaError> {
         let track_id = track.rtc_track().id();
         self.media.expect_local(&track_id, Slot::Microphone);
         // A muted call: the track is muted (silence: DTX, nothing with content) before it is published.
-        if self.muted.is_muted() {
+        if self.switch.is_muted() {
             track.mute();
         }
         if let Err(e) = self
@@ -1768,6 +1911,7 @@ impl Call {
                 ));
             }
         }
+        self.switch.attach_track(track.clone());
         Ok(())
     }
 
@@ -1828,7 +1972,10 @@ impl Call {
             }
         };
         let source = feeder.as_ref().map(|(_, _, _, s)| s.clone());
-        if !withheld {
+        if withheld {
+            // Not published, but known: the statistics take no other sound for the microphone's.
+            self.switch.attach_track(track);
+        } else {
             self.publish_mic_track(&track).await?;
         }
         if let Some((frames, processor, detector, source)) = feeder {
@@ -1839,7 +1986,7 @@ impl Call {
                 self.restart.clone(),
             );
             let tap = (
-                self.muted.clone(),
+                self.switch.feeder(),
                 self.local_level.clone(),
                 self.local_speaking.clone(),
             );
@@ -1855,9 +2002,7 @@ impl Call {
                 }
             });
         }
-        if let Some(source) = source {
-            *self.local.lock().unwrap_or_else(|p| p.into_inner()) = Some((track, source));
-        }
+        self.local = source;
         Ok(())
     }
 
@@ -1867,13 +2012,7 @@ impl Call {
     /// microphone; call it when the grant is back, so any publication left is the stale one. The grant may reach the SFU a moment after the caller learns
     /// of it, so a refused publish is tried again for up to [`REPUBLISH_WAIT`].
     pub async fn republish_microphone(&self) -> Result<(), MediaError> {
-        let Some(source) = self
-            .local
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-            .map(|(_, source)| source.clone())
-        else {
+        let Some(source) = &self.local else {
             return Ok(());
         };
         let deadline = tokio::time::Instant::now() + REPUBLISH_WAIT;
@@ -1896,10 +2035,7 @@ impl Call {
                 RtcAudioSource::Native(source.clone()),
             );
             match self.publish_mic_track(&track).await {
-                Ok(()) => {
-                    *self.local.lock().unwrap_or_else(|p| p.into_inner()) = Some((track, source));
-                    return Ok(());
-                }
+                Ok(()) => return Ok(()),
                 Err(e) if tokio::time::Instant::now() >= deadline => return Err(e),
                 Err(_) => tokio::time::sleep(REPUBLISH_STEP).await,
             }
@@ -2007,21 +2143,13 @@ impl Call {
     /// Mutes or unmutes the microphone: the track is disabled (libwebrtc encodes silence, which
     /// DTX sends as no packet) and the SFU is told; a PCM microphone also stops forwarding its samples. Push to talk, a
     /// deafen and a moderator's mute come through here too. What a device microphone captured before an unmute is never
-    /// sent after it, however late it arrives (`Mute`).
+    /// sent after it, however late it arrives (`Mute`). The same as [`MuteSwitch::set_muted`] on the call's switch.
     pub fn set_muted(&self, muted: bool) {
-        // Before the track opens: the moment that decides what of the microphone may be sent.
-        self.muted.set(muted, Instant::now());
-        if let Some((track, _)) = &*self.local.lock().unwrap_or_else(|p| p.into_inner()) {
-            if muted {
-                track.mute();
-            } else {
-                track.unmute();
-            }
-        }
+        self.switch.set_muted(muted);
     }
 
     pub fn is_muted(&self) -> bool {
-        self.muted.is_muted()
+        self.switch.is_muted()
     }
 
     /// The identities of the room's remote participants, whether their frames verified or not: the web's SFU remotes,
@@ -2104,8 +2232,6 @@ impl Call {
         self.media.undecrypted()
     }
 
-    /// Deafens or undeafens: every remote source plays silence (the echo reference with it), and
-    /// nothing queues up meanwhile.
     /// WB security I1: the core's gate refused the call group's newest epoch, so every media key is dropped and
     /// nothing is sealed or opened until a newer epoch is installed ([`CallMedia::drop_keys`]).
     pub fn drop_keys(&self) {
@@ -2123,10 +2249,10 @@ impl Call {
         self.media.sending_epoch()
     }
 
+    /// Deafens or undeafens: every remote source plays silence (the echo reference with it), and
+    /// nothing queues up meanwhile.
     pub fn set_deafened(&self, on: bool) {
-        if let Some(speaker) = &self.speaker {
-            speaker.sink().set_deafened(on);
-        }
+        self.switch.set_deafened(on);
     }
 
     /// The devices (hex) whose screen share carries sound (a verified screen-audio stream is subscribed).
@@ -2149,7 +2275,7 @@ impl Call {
         self.local_videos.subscribe()
     }
 
-    /// The shares that ended on their own (the source stopped), once.
+    /// The shares that ended on their own (the source stopped), once. One whose [`StopTicket`] was stopped is not told.
     pub fn shares_ended(&self) -> Option<mpsc::UnboundedReceiver<ShareKind>> {
         self.shares_ended_rx
             .lock()
@@ -2183,24 +2309,9 @@ impl Call {
 
     /// The local track ids of the microphone and of the running camera and screen shares.
     fn local_sources(&self) -> crate::LocalSources {
-        let mic = self
-            .local
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-            .map(|(track, _)| track.rtc_track().id());
-        let sids: Vec<(ShareKind, TrackSid)> = self
-            .shares
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .iter()
-            .map(|(kind, share)| (*kind, share.sid.clone()))
-            .collect();
-        let publications = self.room().local_participant().track_publications();
-        let track_of = |kind: ShareKind| {
-            let sid = &sids.iter().find(|(k, _)| *k == kind)?.1;
-            Some(publications.get(sid)?.track()?.rtc_track().id())
-        };
+        let mic = self.switch.track_id();
+        let shares = self.shares.lock().unwrap_or_else(|p| p.into_inner());
+        let track_of = |kind: ShareKind| Some(shares.get(&kind)?.track.rtc_track().id());
         crate::LocalSources {
             mic,
             camera: track_of(ShareKind::Camera),
@@ -2321,9 +2432,36 @@ impl Call {
             .map(|s| s.sent.load(Ordering::Relaxed))
     }
 
+    /// Whether a camera or a screen share of this device is up and was not stopped.
+    pub fn sharing(&self) -> bool {
+        let shares = self.shares.lock().unwrap_or_else(|p| p.into_inner());
+        shares.values().any(|s| !ticket_of(&s.source).stopped())
+    }
+
+    /// Waits until this device may publish neither a camera nor a screen share. The instance takes that grant back once the
+    /// last of them stopped, a moment later, and a publish that meets it is lost. For at most [`REPUBLISH_WAIT`].
+    pub async fn share_withdrawn(&self) {
+        let video = |s: TrackSource| matches!(s, TrackSource::Camera | TrackSource::Screenshare);
+        let granted = || {
+            let grant = self.room().local_participant().permission();
+            // No sources named: every one.
+            grant.is_some_and(|g| {
+                g.can_publish
+                    && (g.can_publish_sources.is_empty()
+                        || g.can_publish_sources().any(|s| video(s.into())))
+            })
+        };
+        if !ends(granted).await {
+            log::warn!("dilla-media: the grant of a stopped share did not end in time");
+        }
+    }
+
     /// Publishes `source` as the camera or the screen share: a VP8 video track whose sender
     /// transformer is bound to the camera or screen slot before its first frame (fail closed: a
     /// sender without one is unpublished and refused). A share of the same kind is replaced.
+    ///
+    /// A source with a ticket ([`crate::stop::Stoppable`]) stops itself at the press of its stop, its track with it. One
+    /// that is stopped before its track is up is [`MediaError::Closed`]: nothing of it was sent.
     pub async fn publish_video(&self, source: Box<dyn CaptureSource>) -> Result<(), MediaError> {
         self.publish_video_with(source, ShareOptions::default())
             .await
@@ -2393,14 +2531,7 @@ impl Call {
             return Ok(());
         };
         share.feeder.abort();
-        if let Err(e) = self
-            .room()
-            .local_participant()
-            .unpublish_track(&share.sid)
-            .await
-        {
-            log::warn!("dilla-media: unpublish ({})", room_code(&e));
-        }
+        self.outgoing().take_out(share.track).await;
         // The same source goes on: its self-view stays, so the own tile does not blink, and its last picture goes on to
         // the new track (a still KDE share sends nothing new).
         self.publish_shared(share.source, quality, (share.self_view, share.resend))
@@ -2414,9 +2545,10 @@ impl Call {
         quality: ShareOptions,
         (tap, resend): (SelfViewTap, SharedResend),
     ) -> Result<(), MediaError> {
-        let published = self
-            .publish_shared_tapped(source, quality, (tap.clone(), resend))
-            .await;
+        let ticket = ticket_of(&source);
+        let publishing =
+            self.publish_shared_tapped(source, quality, &ticket, (tap.clone(), resend));
+        let published = shown_until_stopped(publishing, &tap, &ticket).await;
         if published.is_err() {
             tap.stop();
         }
@@ -2427,8 +2559,12 @@ impl Call {
         &self,
         source: SharedSource,
         quality: ShareOptions,
+        ticket: &StopTicket,
         (tap, resend): (SelfViewTap, SharedResend),
     ) -> Result<(), MediaError> {
+        if ticket.stopped() {
+            return Err(MediaError::Closed);
+        }
         let (kind, (width, height)) = {
             let guard = source.lock().unwrap_or_else(|p| p.into_inner());
             let Some(s) = guard.as_ref() else {
@@ -2447,16 +2583,15 @@ impl Call {
         let track = LocalVideoTrack::create_video_track(name, RtcVideoSource::Native(rtc.clone()));
         let track_id = track.rtc_track().id();
         self.media.expect_local(&track_id, slot);
-        let publication = self
-            .room()
+        let local = LocalTrack::Video(track.clone());
+        self.room()
             .local_participant()
             .publish_track(
-                LocalTrack::Video(track.clone()),
+                local.clone(),
                 share_publish_options(kind, quality, (width, height), self.share_cap_bps),
             )
             .await
             .map_err(|e| MediaError::Room(e.to_string()))?;
-        let sid = publication.sid();
         let bound_sender = match ffi::sender_handle_video(&track.rtc_track()) {
             Some(handle) => match self.media.bind_local(handle, slot) {
                 Ok(()) | Err(MediaError::AlreadyBound(_)) => Ok(()),
@@ -2467,7 +2602,7 @@ impl Call {
             ))),
         };
         if let Err(e) = bound_sender {
-            let _ = self.room().local_participant().unpublish_track(&sid).await;
+            self.outgoing().take_out(local).await;
             return Err(e);
         }
         let fps = {
@@ -2482,35 +2617,35 @@ impl Call {
                 None => quality.fps,
             }
         };
-        let sent = Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let feeder = tokio::spawn(feed(
-            source.clone(),
-            rtc,
-            bound,
-            fps,
-            sent.clone(),
-            EndOfShare {
-                participant: self.room().local_participant(),
-                shares: self.shares.clone(),
-                sid: sid.clone(),
-                ended: self.shares_ended.clone(),
-            },
-            (SelfView::new(tap.clone()), resend.clone()),
-        ));
-        self.shares
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(
-                kind,
-                LocalShare {
-                    sid,
-                    feeder,
-                    sent,
-                    source,
-                    self_view: tap,
-                    resend,
+        let started = start_share(&self.shares, kind, ticket, || {
+            let sent = Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let feeder = tokio::spawn(feed(
+                source.clone(),
+                rtc,
+                (bound, fps),
+                sent.clone(),
+                EndOfShare {
+                    room: self.outgoing(),
+                    shares: self.shares.clone(),
+                    track: local.clone(),
+                    ticket: ticket.clone(),
+                    ended: self.shares_ended.clone(),
                 },
-            );
+                (SelfView::new(tap.clone()), resend.clone()),
+            ));
+            LocalShare {
+                track: local.clone(),
+                feeder,
+                sent,
+                source,
+                self_view: tap,
+                resend,
+            }
+        });
+        if !started {
+            self.outgoing().take_out(local).await;
+            return Err(MediaError::Closed);
+        }
         Ok(())
     }
 
@@ -2525,21 +2660,8 @@ impl Call {
             share.feeder.abort();
             share.self_view.stop();
             // The screen, window or camera is let go now, not when the aborted feeder is next polled.
-            drop(
-                share
-                    .source
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .take(),
-            );
-            if let Err(e) = self
-                .room()
-                .local_participant()
-                .unpublish_track(&share.sid)
-                .await
-            {
-                log::warn!("dilla-media: unpublish ({})", room_code(&e));
-            }
+            let_go(&share.source);
+            self.outgoing().take_out(share.track).await;
         }
     }
 
@@ -2547,11 +2669,18 @@ impl Call {
     /// 48 kHz stereo Opus track whose sender transformer is bound to the screen-audio slot before its first frame. Fail
     /// closed: a sender that cannot be bound is unpublished and nothing is captured; a capture that does not start
     /// unpublishes the track. A running application sound is replaced. Answers the application's name.
+    ///
+    /// The sound stops itself once `ticket` is stopped, its track with it. Stopped before it is up, it is
+    /// [`MediaError::Closed`]: nothing of it was sent.
     pub async fn publish_app_audio(
         &self,
         source: &crate::app_audio::AppSource,
+        ticket: StopTicket,
     ) -> Result<String, MediaError> {
         self.unpublish_app_audio().await;
+        if ticket.stopped() {
+            return Err(MediaError::Closed);
+        }
         let rtc = NativeAudioSource::new(
             AudioSourceOptions {
                 echo_cancellation: false,
@@ -2568,11 +2697,11 @@ impl Call {
         );
         let track_id = track.rtc_track().id();
         self.media.expect_local(&track_id, Slot::ScreenAudio);
-        let publication = self
-            .room()
+        let local = LocalTrack::Audio(track.clone());
+        self.room()
             .local_participant()
             .publish_track(
-                LocalTrack::Audio(track.clone()),
+                local.clone(),
                 TrackPublishOptions {
                     source: TrackSource::ScreenshareAudio,
                     // protocol/05 "No plaintext path", as the microphone. DTX off: an application's silence is part of
@@ -2585,7 +2714,6 @@ impl Call {
             )
             .await
             .map_err(|e| MediaError::Room(e.to_string()))?;
-        let sid = publication.sid();
         let bound = match ffi::sender_handle_audio(&track.rtc_track()) {
             Some(handle) => match self.media.bind_local(handle, Slot::ScreenAudio) {
                 Ok(()) | Err(MediaError::AlreadyBound(_)) => Ok(()),
@@ -2596,8 +2724,12 @@ impl Call {
             )),
         };
         if let Err(e) = bound {
-            let _ = self.room().local_participant().unpublish_track(&sid).await;
+            self.outgoing().take_out(local).await;
             return Err(e);
+        }
+        if ticket.stopped() {
+            self.outgoing().take_out(local).await;
+            return Err(MediaError::Closed);
         }
         let (tx, rx) = mpsc::channel::<Vec<f32>>(50);
         let capture = crate::app_audio::start(
@@ -2611,23 +2743,32 @@ impl Call {
         let capture = match capture {
             Ok(c) => c,
             Err(e) => {
-                let _ = self.room().local_participant().unpublish_track(&sid).await;
+                self.outgoing().take_out(local).await;
                 return Err(MediaError::Audio(e.to_string()));
             }
         };
+        if ticket.stopped() {
+            // Its frames went no further than `rx`.
+            drop(capture);
+            self.outgoing().take_out(local).await;
+            return Err(MediaError::Closed);
+        }
         let label = capture.label().to_owned();
+        // Under the lock from before the feeder runs: one that is stopped at once finds its slot.
+        let mut slot = self.app_audio.lock().unwrap_or_else(|p| p.into_inner());
         let feeder = tokio::spawn(feed_app_audio(
             rx,
             rtc,
+            ticket,
             (
-                self.room().local_participant(),
-                sid.clone(),
+                self.outgoing(),
+                local.clone(),
                 self.app_audio.clone(),
                 self.app_audio_ended.clone(),
             ),
         ));
-        *self.app_audio.lock().unwrap_or_else(|p| p.into_inner()) = Some(LocalAppAudio {
-            sid,
+        *slot = Some(LocalAppAudio {
+            track: local,
             feeder,
             _capture: capture,
         });
@@ -2643,14 +2784,9 @@ impl Call {
             .take();
         if let Some(a) = current {
             a.feeder.abort();
-            let sid = a.sid.clone();
+            let track = a.track.clone();
             drop(a);
-            if let Err(e) = self.room().local_participant().unpublish_track(&sid).await {
-                log::warn!(
-                    "dilla-media: unpublish the application sound ({})",
-                    room_code(&e)
-                );
-            }
+            self.outgoing().take_out(track).await;
         }
     }
 
@@ -2663,7 +2799,7 @@ impl Call {
     }
 
     /// Told once each time the application sound ends on its own (the application quit or closed its stream, the audio
-    /// server ended the capture). Taken once.
+    /// server ended the capture), not when its [`StopTicket`] was stopped. Taken once.
     pub fn app_audio_ended(&self) -> Option<mpsc::UnboundedReceiver<()>> {
         self.app_audio_ended_rx
             .lock()
@@ -2683,13 +2819,7 @@ impl Call {
         for share in shares {
             share.feeder.abort();
             share.self_view.stop();
-            drop(
-                share
-                    .source
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .take(),
-            );
+            let_go(&share.source);
         }
         if let Some(a) = self
             .app_audio
@@ -2699,6 +2829,50 @@ impl Call {
         {
             a.feeder.abort();
         }
+    }
+
+    fn outgoing(&self) -> TakeOut {
+        TakeOut {
+            participant: self.room().local_participant(),
+            taken: self.taken.clone(),
+        }
+    }
+
+    /// A test's: reconnects to the room from nothing, as after a lost connection that could not be resumed, until every
+    /// stream is published again. `meanwhile` is done as soon as the first camera or screen share is on its way again.
+    #[doc(hidden)]
+    pub async fn reconnect_fully(
+        &self,
+        meanwhile: impl Future<Output = ()>,
+    ) -> Result<(), MediaError> {
+        let mut events = self.room().subscribe();
+        let mut meanwhile = Some(meanwhile);
+        let full = livekit::SimulateScenario::FullReconnect;
+        let asked = self.room().simulate_scenario(full).await;
+        asked.map_err(|e| MediaError::Room(e.to_string()))?;
+        while let Some(event) = events.recv().await {
+            match event {
+                // The SDK takes each one out before it publishes it again.
+                RoomEvent::LocalTrackUnpublished { publication, .. }
+                    if publication.kind() == TrackKind::Video =>
+                {
+                    if let Some(meanwhile) = meanwhile.take() {
+                        meanwhile.await;
+                    }
+                }
+                RoomEvent::Reconnected => return Ok(()),
+                _ => {}
+            }
+        }
+        Err(MediaError::Closed)
+    }
+
+    /// A test's: how many cameras and screen shares of this device the room lists.
+    #[doc(hidden)]
+    pub fn published_videos(&self) -> usize {
+        let published = self.room().local_participant().track_publications();
+        let video = |p: &&LocalTrackPublication| p.kind() == TrackKind::Video;
+        published.values().filter(video).count()
     }
 
     /// The open room. Only `leave` and `Drop` take it, and both consume the call.
@@ -2717,7 +2891,16 @@ impl Call {
             .to_owned()
     }
 
-    /// Ends the call's media now, without waiting for its room: the shares stop (their sources are
+    /// Mutes the microphone for good and tells its device to close. Its worker is not waited for: that is for the drop of
+    /// the microphone, after the room was left.
+    fn stop_microphone(&self) {
+        self.switch.close();
+        if let Some(mic) = &self.capture {
+            mic.stop();
+        }
+    }
+
+    /// Ends the call's media now, without waiting for its room: the microphone closes, the shares stop (their sources are
     /// let go), the keys are dropped and the process's media router is free for the next call. The
     /// room is still to be left ([`leave`](Call::leave), which does this first, or the drop).
     ///
@@ -2726,6 +2909,7 @@ impl Call {
     /// still arrives is dropped. A receive frame that reaches the new call's transformers before the
     /// old ones detach is counted as a failure in the new call's stats.
     pub fn end_media(&self) {
+        self.stop_microphone();
         self.stop_shares();
         self.router.end(&self.media);
     }
@@ -2733,11 +2917,13 @@ impl Call {
     /// Leaves the room and ends the call's media: its keys are dropped and every later frame of
     /// this process is dropped until the next call.
     pub async fn leave(mut self) {
+        self.stop_microphone();
         self.stop_shares();
         self.media.close();
         for t in self.tasks.drain(..) {
             t.abort();
         }
+        self.switch.detach();
         if let Some(room) = self.room.take()
             && let Err(e) = room.close().await
         {
@@ -2753,12 +2939,14 @@ impl Drop for Call {
     fn drop(&mut self) {
         // A call dropped without `leave` still ends its media at once, and its room is closed on the call's runtime
         // (drop cannot wait for it): the close leaves the room and releases the PeerConnection.
+        self.stop_microphone();
         self.stop_shares();
         self.router.end(&self.media);
         for t in self.tasks.drain(..) {
             t.abort();
         }
         if let Some(room) = self.room.take() {
+            self.switch.detach();
             let close = self.runtime.spawn(async move {
                 if let Err(e) = room.close().await {
                     log::warn!("dilla-media: room close ({})", room_code(&e));
@@ -2998,24 +3186,39 @@ struct MuteState {
     muted: bool,
     /// When the last mute ended (`None`: there was none).
     ended: Option<Instant>,
+    /// Muted for good ([`MuteSwitch::close`]).
+    closed: bool,
 }
 
 impl Mute {
     fn new(muted: bool) -> Self {
-        Self(Mutex::new(MuteState { muted, ended: None }))
+        Self(Mutex::new(MuteState {
+            muted,
+            ended: None,
+            closed: false,
+        }))
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, MuteState> {
         self.0.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Mutes or unmutes at `now`. Asking for what already is changes nothing.
+    /// Mutes or unmutes at `now`. Asking for what already is changes nothing, and nothing unmutes a closed one.
     fn set(&self, muted: bool, now: Instant) {
         let mut state = self.state();
+        if state.closed {
+            return;
+        }
         if state.muted && !muted {
             state.ended = Some(now);
         }
         state.muted = muted;
+    }
+
+    fn close(&self) {
+        let mut state = self.state();
+        state.muted = true;
+        state.closed = true;
     }
 
     fn is_muted(&self) -> bool {
@@ -3027,6 +3230,159 @@ impl Mute {
     fn covers(&self, captured: Option<Instant>) -> bool {
         let state = *self.state();
         state.muted || matches!((captured, state.ended), (Some(at), Some(ended)) if at < ended)
+    }
+}
+
+/// The call's mute and deafen, held outside the call so that nothing the call awaits can hold them back: a clone works
+/// while the call joins, while a microphone track is published and after either failed. Every track the call publishes
+/// follows it ([`Call::republish_microphone`] makes new ones), and so does the speaker once it is open.
+///
+/// One switch per call, shared only across a join and its retries: a call that ends takes the track and the speaker off
+/// its switch. For a second call on the same switch the feeder would still be muted, but the SFU no longer told, and a
+/// later deafen or undeafen would no longer reach its speaker.
+#[derive(Clone)]
+pub struct MuteSwitch(Arc<SwitchInner>);
+
+struct SwitchInner {
+    /// What the microphone's feeder obeys. The attached track follows it.
+    mute: Arc<Mute>,
+    /// Held over synchronous calls only.
+    state: Mutex<SwitchState>,
+}
+
+struct SwitchState {
+    deafened: bool,
+    track: Option<LocalAudioTrack>,
+    speaker: Option<PlayoutSink>,
+}
+
+impl MuteSwitch {
+    pub fn new(muted: bool, deafened: bool) -> Self {
+        Self(Arc::new(SwitchInner {
+            mute: Arc::new(Mute::new(muted)),
+            state: Mutex::new(SwitchState {
+                deafened,
+                track: None,
+                speaker: None,
+            }),
+        }))
+    }
+
+    /// Mutes or unmutes the microphone, with or without a track ([`Call::set_muted`]).
+    ///
+    /// Call it only inside the call's runtime: the SDK tells the SFU in a task it spawns. Called off the runtime with a
+    /// published track, it mutes (or opens) the audio and then panics before the SFU is told.
+    pub fn set_muted(&self, muted: bool) {
+        // Before the track, and before the lock: this moment decides what of the microphone may be sent, and it waits
+        // for nothing.
+        self.0.mute.set(muted, Instant::now());
+        self.follow(&self.state());
+    }
+
+    /// Mutes for good, for a call that is over: no press and no publish that comes later opens the microphone. It waits for
+    /// nothing and needs no runtime: the SFU is not told, for the room is left next.
+    pub fn close(&self) {
+        // Before the track, as in `set_muted`.
+        self.0.mute.close();
+        if let Some(track) = &self.state().track {
+            track.disable();
+        }
+    }
+
+    /// Deafens or undeafens the speaker, now or once it is open ([`Call::set_deafened`]). The microphone's mute is the
+    /// caller's to ask for.
+    pub fn set_deafened(&self, deafened: bool) {
+        let mut state = self.state();
+        state.deafened = deafened;
+        if let Some(speaker) = &state.speaker {
+            speaker.set_deafened(deafened);
+        }
+    }
+
+    /// Whether the microphone is muted: what the feeder obeys.
+    pub fn is_muted(&self) -> bool {
+        self.0.mute.is_muted()
+    }
+
+    /// Whether the speaker is deafened, or will be once it is open.
+    pub fn is_deafened(&self) -> bool {
+        self.state().deafened
+    }
+
+    /// `track` follows the switch from here on, in place of the one before it, and is brought to the state as it is now:
+    /// a mute or an unmute may have come while it was published.
+    fn attach_track(&self, track: LocalAudioTrack) {
+        let mut state = self.state();
+        state.track = Some(track);
+        self.follow(&state);
+    }
+
+    fn attach_speaker(&self, sink: PlayoutSink) {
+        let mut state = self.state();
+        sink.set_deafened(state.deafened);
+        state.speaker = Some(sink);
+    }
+
+    /// The SDK has published `track`, a microphone track of the call, again by itself (after a full reconnect). It ended by
+    /// enabling the audio, and a press made meanwhile reached the track but not the SFU: the track is brought to the
+    /// switch as it is now, and `tell` tells the SFU that state (`true`: muted) in any case.
+    fn republished(&self, track: &LocalAudioTrack, tell: impl FnOnce(bool)) {
+        // A press meanwhile waits here, and is then told as any other.
+        let _state = self.state();
+        let muted = self.is_muted();
+        bring_to(track, muted);
+        tell(muted);
+    }
+
+    /// The call has ended: its track (which holds its sender) and its speaker's mix are let go of, however long the
+    /// switch is kept.
+    fn detach(&self) {
+        let mut state = self.state();
+        state.track = None;
+        state.speaker = None;
+    }
+
+    /// For a join that failed: a retry of it is given the same switch, so this attempt lets go of that and ends with a
+    /// closed one of its own.
+    fn let_go(&mut self) {
+        self.detach();
+        *self = Self::new(true, true);
+        self.close();
+    }
+
+    /// The mute as the microphone's feeder reads it.
+    fn feeder(&self) -> Arc<Mute> {
+        self.0.mute.clone()
+    }
+
+    /// The attached track's local id.
+    fn track_id(&self) -> Option<String> {
+        self.state().track.as_ref().map(|t| t.rtc_track().id())
+    }
+
+    /// Brings the attached track to the mute as it is now. The mute is read under the lock, so of two presses at once
+    /// the track ends where the feeder did.
+    fn follow(&self, state: &SwitchState) {
+        if let Some(track) = &state.track {
+            bring_to(track, self.is_muted());
+        }
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, SwitchState> {
+        self.0.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+/// Mutes or unmutes `track` whole, whatever state it is in. Its audio is switched apart from its mute, for the SDK keeps
+/// the two apart: its publish ends by enabling the audio of a muted track too, and its `mute` and `unmute` do nothing for
+/// a track already so.
+fn bring_to(track: &LocalAudioTrack, muted: bool) {
+    if muted {
+        track.disable();
+        track.mute();
+    } else {
+        track.unmute();
+        track.enable();
     }
 }
 
@@ -3103,35 +3459,27 @@ async fn feed_pcm<F: Into<MicFrame>>(
 }
 
 /// The application sound's feeder: each 10 ms stereo frame to the encoder. When the capture ends (its frames stop: the
-/// application went away), the track is unpublished, the call's slot freed (unless a newer one replaced it) and the end
-/// told.
+/// application went away) or `ticket` is stopped, the capture is let go, the track is unpublished, the call's slot freed
+/// (unless a newer one replaced it) and an end told ([`report_end`]).
 async fn feed_app_audio(
     mut frames: mpsc::Receiver<Vec<f32>>,
     source: NativeAudioSource,
-    (participant, sid, slot, ended): (
-        LocalParticipant,
-        TrackSid,
+    ticket: StopTicket,
+    (room, track, slot, ended): (
+        TakeOut,
+        LocalTrack,
         Arc<Mutex<Option<LocalAppAudio>>>,
         mpsc::UnboundedSender<()>,
     ),
 ) {
-    while let Some(samples) = frames.recv().await {
-        if samples.len() != crate::app_audio::FRAME_SAMPLES {
-            continue;
-        }
-        let frame = AudioFrame {
-            data: crate::app_audio::to_i16(&samples).into(),
-            sample_rate: crate::app_audio::RATE,
-            num_channels: crate::app_audio::CHANNELS,
-            samples_per_channel: (crate::app_audio::FRAME_SAMPLES / 2) as u32,
-        };
-        if source.capture_frame(&frame).await.is_err() {
-            break;
-        }
-    }
+    let hand = |frame: AudioFrame<'static>| {
+        let source = source.clone();
+        async move { source.capture_frame(&frame).await.is_ok() }
+    };
+    send_app_audio(&mut frames, &ticket, hand, || source.clear_buffer()).await;
     let mine = {
         let mut slot = slot.lock().unwrap_or_else(|p| p.into_inner());
-        if slot.as_ref().is_some_and(|a| a.sid == sid) {
+        if slot.as_ref().is_some_and(|a| a.track.sid() == track.sid()) {
             slot.take()
         } else {
             None
@@ -3139,13 +3487,44 @@ async fn feed_app_audio(
     };
     if let Some(a) = mine {
         drop(a);
-        if let Err(e) = participant.unpublish_track(&sid).await {
-            log::warn!(
-                "dilla-media: unpublish an ended application sound ({})",
-                room_code(&e)
-            );
+        room.take_out(track).await;
+        report_end(&ended, &ticket, ());
+    }
+}
+
+/// Hands `hand` each of the application's frames (it answers false when the encoder takes no more) until they end or
+/// `ticket` is stopped. After the stop's press nothing is handed over, and `clear` drops what the encoder's source still
+/// holds.
+async fn send_app_audio<F: Future<Output = bool>>(
+    frames: &mut mpsc::Receiver<Vec<f32>>,
+    ticket: &StopTicket,
+    hand: impl Fn(AudioFrame<'static>) -> F,
+    clear: impl FnOnce(),
+) {
+    let sending = async {
+        while let Some(samples) = frames.recv().await {
+            if samples.len() != crate::app_audio::FRAME_SAMPLES {
+                continue;
+            }
+            let frame = AudioFrame {
+                data: crate::app_audio::to_i16(&samples).into(),
+                sample_rate: crate::app_audio::RATE,
+                num_channels: crate::app_audio::CHANNELS,
+                samples_per_channel: (crate::app_audio::FRAME_SAMPLES / 2) as u32,
+            };
+            // The one in hand stays here too.
+            if ticket.stopped() || !hand(frame).await {
+                break;
+            }
         }
-        let _ = ended.send(());
+    };
+    tokio::select! {
+        biased;
+        () = ticket.pressed() => {}
+        () = sending => {}
+    }
+    if ticket.stopped() {
+        clear();
     }
 }
 
@@ -3179,9 +3558,9 @@ async fn remote_tracks(
     mut events: mpsc::UnboundedReceiver<RoomEvent>,
     media: Arc<CallMedia>,
     (levels, videos): (watch::Sender<RemoteLevels>, watch::Sender<RemoteVideos>),
-    remotes: watch::Sender<Vec<String>>,
+    (remotes, taken): (watch::Sender<Vec<String>>, Taken),
     (tails, screen_sound): (Tails, ScreenSound),
-    playout: Option<PlayoutSink>,
+    (playout, switch): (Option<PlayoutSink>, MuteSwitch),
     (ended, media_events): (
         watch::Sender<Option<RoomEnd>>,
         mpsc::UnboundedSender<MediaEvent>,
@@ -3319,6 +3698,24 @@ async fn remote_tracks(
                 let identity = participant.identity().as_str().to_owned();
                 remotes.send_if_modified(|list| join_remote(list, &identity));
             }
+            // A full reconnect: the SDK published what this device sends again. A camera or a screen has no mute.
+            RoomEvent::LocalTrackRepublished {
+                publication,
+                track: LocalTrack::Audio(track),
+                ..
+            } if publication.source() == TrackSource::Microphone => {
+                // The publication's own mute tells the SFU also when the track did not change.
+                switch.republished(&track, |muted| {
+                    if muted {
+                        publication.mute();
+                    } else {
+                        publication.unmute();
+                    }
+                });
+            }
+            RoomEvent::LocalTrackRepublished {
+                track, participant, ..
+            } => republished(&taken, &participant, &track).await,
             RoomEvent::Reconnecting | RoomEvent::Reconnected => {
                 if let Some(e) = reconnect_event(&event) {
                     let _ = media_events.send(e);
@@ -5381,3 +5778,9 @@ mod strict_gate_tests;
 
 #[cfg(test)]
 mod late_tests;
+
+#[cfg(test)]
+mod switch_tests;
+
+#[cfg(test)]
+mod stop_tests;

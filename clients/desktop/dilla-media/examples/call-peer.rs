@@ -47,7 +47,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dilla_media::noise::{FRAME_SAMPLES, NoiseMode, RATE};
-use dilla_media::{Call, CallOptions, EpochFeed, LiveKitToken, MediaEpoch, Mic};
+use dilla_media::{Call, CallOptions, EpochFeed, LiveKitToken, MediaEpoch, Mic, MuteSwitch};
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::mpsc;
@@ -408,7 +408,7 @@ async fn main() {
             mic,
             playout: false,
             key_timeout: Duration::from_secs(30),
-            muted,
+            switch: MuteSwitch::new(muted, false),
             ..CallOptions::default()
         },
     )
@@ -537,7 +537,7 @@ async fn main() {
                     });
                 let answer = match found {
                     Ok(source) => call
-                        .publish_app_audio(&source)
+                        .publish_app_audio(&source, dilla_media::stop::StopTicket::never())
                         .await
                         .map_err(|e| e.to_string()),
                     Err(e) => Err(e),

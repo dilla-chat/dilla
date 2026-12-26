@@ -75,8 +75,9 @@ impl Members {
     /// Tells the instance the person is here (op 57 `presence.activity`, gateway.ts `sendPresenceActivity`): the
     /// instance shows an account idle once none of its devices reported input for 10 minutes (gateway presence.go), so
     /// a client that never reports shows its own person idle while they use it. Sent only while connected; the caller
-    /// throttles ([`ActivityThrottle`]). Whether the frame went out.
+    /// throttles ([`ActivityThrottle`]). The upkeep of the store hears it too. Whether the frame went out.
     pub fn presence_activity(&self) -> bool {
+        self.inner.upkeep().in_use();
         if self.inner.snapshot().connection.status != crate::state::ConnectionStatus::Online {
             return false;
         }

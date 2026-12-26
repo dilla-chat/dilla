@@ -11,8 +11,9 @@ use crate::identity::{
     Tier, UmkSigner,
 };
 use crate::ids::{DeviceId, UserId};
-use crate::mls::CIPHERSUITE;
+use crate::mls::{CIPHERSUITE, DillaProvider, StorageError};
 use openmls_basic_credential::SignatureKeyPair;
+use rusqlite::OptionalExtension;
 use zeroize::Zeroizing;
 
 #[derive(Clone, Copy)]
@@ -151,7 +152,7 @@ pub(super) fn nonzero_ids(binding: &BotBinding) -> bool {
 }
 
 pub(super) fn validate_open(
-    provider: &crate::mls::DillaProvider,
+    provider: &DillaProvider,
     phase: &Phase,
 ) -> Result<Option<[u8; 32]>, ClientError> {
     let (pending, binding) = provider
@@ -203,6 +204,166 @@ pub(super) fn validate_open(
             }
         }
     }
+}
+
+/// Old text in the tables of the Bot's helper: whether there is any, and when the second argument is true, takes it out.
+pub(super) type HelpersText<'a> = &'a dyn Fn(&rusqlite::Connection, bool) -> rusqlite::Result<bool>;
+
+/// Whether this store is a Bot's: it holds a Bot binding. Cached, since every message that a device stores asks.
+pub(super) fn is_bot_store(c: &rusqlite::Connection) -> Result<bool, StorageError> {
+    Ok(c.prepare_cached("SELECT 1 FROM app_meta WHERE k=?1")?
+        .query_row([schema::BOT_BINDING], |_| Ok(()))
+        .optional()?
+        .is_some())
+}
+
+/// Clears the text that Bots before this rule stored of the messages they opened: bodies, envelopes, edits, reactions,
+/// whether a message mentioned the Bot, search rows, what an unverified removal set aside, the queue for their reader,
+/// the messages that waited for their sender's device list, which stay refused, the Bot's own posts that were never
+/// sealed, and the hashes of those that are settled. A row keeps its place, sender, kind and id. With them goes the
+/// `text` in the tables of the Bot's helper. For a Bot's store at each open, so an older Bot that ran in between is
+/// covered too; one that holds no text is only read.
+///
+/// Answers whether text may be left. A clearing that cannot be written (a full disk) does not keep the Bot from
+/// starting: the next open tries again, and no new text is stored meanwhile. `free` answers how many bytes the disk has
+/// left; too few, and nothing is cleared.
+pub(super) fn drop_stored_text(
+    provider: &DillaProvider,
+    free: &dyn Fn() -> u64,
+    text: HelpersText,
+) -> Result<bool, ClientError> {
+    let storage = provider.storage();
+    if !storage.read(is_bot_store)? {
+        return Ok(false);
+    }
+    // Asked first, so that an open with nothing to clear writes nothing.
+    if storage
+        .read(|c| Ok(!schema::meta_has(c, schema::BOT_TEXT_IN_FILE)? && !holds_text(c, text)?))?
+    {
+        return Ok(false);
+    }
+    Ok(clear_when_possible(storage, free, text).unwrap_or(true))
+}
+
+/// How many clearings in a row may be cut short (killed, out of memory, out of time) before a start goes without one.
+const TRIES_CUT_SHORT: u8 = 3;
+
+/// The clearing with its guards. It writes most of the store to the log, which is as much as the store itself, on a
+/// disk that the instance shares: it begins only with that much room, and an error gives the room back.
+///
+/// The mark's value counts the tries that began and did not end. After three of them this start goes without one and
+/// the next tries again, so a Bot whose store is too large for its limits starts every second time at the latest.
+fn clear_when_possible(
+    storage: &crate::mls::DillaStorage,
+    free: &dyn Fn() -> u64,
+    text: HelpersText,
+) -> Result<bool, ClientError> {
+    let count =
+        |tries: u8| storage.read(|c| schema::meta_put(c, schema::BOT_TEXT_IN_FILE, &[tries]));
+    // A clearing that was killed left a log as large as itself. On failure the room below decides.
+    let _ = storage.read(empty_log);
+    let size = storage.read(|c| {
+        let pages: i64 = c.query_row("PRAGMA page_count", [], |r| r.get(0))?;
+        let page: i64 = c.query_row("PRAGMA page_size", [], |r| r.get(0))?;
+        Ok(pages.saturating_mul(page).unsigned_abs())
+    })?;
+    // The log has 24 bytes more for each page, and 16 MiB stay for everybody else on the disk.
+    if free() < size.saturating_add(size / 64).saturating_add(16 << 20) {
+        return Ok(true);
+    }
+    let cut_short = storage
+        .read(|c| schema::meta_get(c, schema::BOT_TEXT_IN_FILE))?
+        .and_then(|v| v.first().copied())
+        .unwrap_or(0);
+    if cut_short >= TRIES_CUT_SHORT {
+        count(TRIES_CUT_SHORT - 1)?;
+        return Ok(true);
+    }
+    count(cut_short + 1)?;
+    let cleared = clear_stored_text(storage, text);
+    if cleared.is_err() {
+        let _ = storage.read(empty_log);
+        // This try ended.
+        count(cut_short)?;
+    }
+    cleared.map(|()| false)
+}
+
+/// Writes the log into the file and gives its room back.
+fn empty_log(c: &rusqlite::Connection) -> Result<(), StorageError> {
+    if !crate::mls::empty_log_waiting(c)? {
+        return Err(StorageError::Sqlite("the log is in use".into()));
+    }
+    Ok(())
+}
+
+/// What to clear, as (table, which rows, how). An edited message stays one: its `edit_body` is empty, not gone, as the
+/// fold leaves it.
+const STORED_TEXT: [(&str, &str, &str); 8] = [
+    ("app_messages", "mention<>0", "mention=0"),
+    ("app_messages", HAS_TEXT, NO_TEXT),
+    ("app_removal_held", HAS_TEXT, NO_TEXT),
+    ("app_reactions", "emoji<>''", ""),
+    ("app_search_rows", "true", ""),
+    ("app_bot_events", "true", ""),
+    ("app_pending_history", "true", ""),
+    // Posts of its own that a call queued and never sealed, and those that failed. A sealed one (1) waits for the
+    // server's answer, which never comes for a group that the Bot has forgotten.
+    (
+        "app_outbox",
+        "state<>1 OR group_id NOT IN (SELECT group_id FROM app_groups WHERE state<>4)",
+        "",
+    ),
+];
+const HAS_TEXT: &str = "body<>'' OR envelope IS NOT NULL OR edit_body<>''";
+const NO_TEXT: &str =
+    "body='',envelope=NULL,edit_body=CASE WHEN edit_body IS NULL THEN NULL ELSE '' END";
+
+fn holds_text(c: &rusqlite::Connection, text: HelpersText) -> Result<bool, StorageError> {
+    for (table, rows, _) in STORED_TEXT {
+        if c.query_row(
+            &format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE {rows})"),
+            [],
+            |r| r.get(0),
+        )? {
+            return Ok(true);
+        }
+    }
+    Ok(super::search::holds_words(c)?
+        || super::messages::left_request_hashes(c, false)? > 0
+        || text(c, false)?)
+}
+
+/// The clearing itself. The tables are cleared in one unit. Then the file is written anew, since the unused space of a
+/// page keeps pieces of rows that were there before, and the log is emptied. The mark goes last, so that an open
+/// finishes what an earlier one began, wherever that one ended.
+fn clear_stored_text(
+    storage: &crate::mls::DillaStorage,
+    text: HelpersText,
+) -> Result<(), ClientError> {
+    storage.unit(|u| -> Result<(), ClientError> {
+        Ok(u.with_conn(|c| {
+            for (table, rows, change) in STORED_TEXT {
+                let clear = if change.is_empty() {
+                    format!("DELETE FROM {table} WHERE {rows}")
+                } else {
+                    format!("UPDATE {table} SET {change} WHERE {rows}")
+                };
+                c.execute(&clear, [])?;
+            }
+            super::search::drop_words(c)?;
+            super::messages::left_request_hashes(c, true)?;
+            text(c, true)?;
+            Ok(())
+        })?)
+    })?;
+    Ok(storage.read(|c| {
+        // Between the two, so that the log never holds both.
+        empty_log(c)?;
+        c.execute_batch("VACUUM")?;
+        empty_log(c)?;
+        schema::meta_del(c, schema::BOT_TEXT_IN_FILE)
+    })?)
 }
 
 pub(super) fn decode_binding(bytes: &[u8]) -> Result<BotBinding, ClientError> {

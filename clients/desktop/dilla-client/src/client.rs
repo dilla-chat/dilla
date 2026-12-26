@@ -34,13 +34,13 @@ use crate::state::messages::{build_timeline, decode_outbox, decode_timeline};
 use crate::state::removed::{REMOVALS_MAX, SelfRemoved, notices};
 use crate::state::unread::{build_badges, decode_activity};
 use crate::state::{
-    AccountPhase, AppState, Channel, ChannelId, CommunityId, ConnectionStatus, DeviceId,
-    DividerKey, GroupId, MessageId, TIMELINE_PAGE, UserId,
+    AccountFailure, AccountPhase, AppState, Channel, ChannelId, CommunityId, ConnectionStatus,
+    DeviceId, DividerKey, GroupId, MessageId, TIMELINE_PAGE, UserId,
 };
 use crate::store::{StoreError, open_store};
-use crate::sync::api::{Api, CoreHandle, Identity, SessionError, try_core, with_core};
+use crate::sync::api::{Api, CoreHandle, Identity, SHORT_WAIT, SessionError, try_core, with_core};
 use crate::sync::removals::FeedFailure;
-use crate::sync::requests::SocketRequests;
+use crate::sync::requests::{SocketRequests, spread};
 use crate::sync::{
     ConnectionEvent, Engine, ExpectedGroup, GroupRow, Membership, RemovalsOwed, SyncHooks,
 };
@@ -56,6 +56,9 @@ pub enum ClientError {
     /// The instance no longer accepts this device: sign in again.
     #[error("the session was revoked")]
     Revoked,
+    /// The instance was restored from a backup and does not know this device ([`AccountFailure::ServerRestored`]).
+    #[error("the server was restored from a backup and does not know this device")]
+    ServerRestored,
     /// The account owes a second factor.
     #[error("the account owes a second factor")]
     FactorRequired,
@@ -84,6 +87,7 @@ impl ClientError {
             Self::Sync(_) => "sync",
             Self::Network(_) => "network",
             Self::Revoked => "revoked",
+            Self::ServerRestored => "server_restored",
             Self::Stopped => "stopped",
             Self::Store(_) => "store",
             Self::NoIdentity => "no_identity",
@@ -713,9 +717,10 @@ impl Client {
     /// `spawn_blocking` caller).
     ///
     /// It fails with [`ClientError::Store`] (the store did not open), [`ClientError::NoIdentity`] (no finished
-    /// sign-up or sign-in), [`ClientError::Revoked`] (the instance refused the device's challenge),
-    /// [`ClientError::Network`] (the instance could not be reached), [`ClientError::Sync`] (any other refusal, with
-    /// its code) or [`ClientError::Runtime`] (the runtime or its thread failed). A start that fails shuts the runtime
+    /// sign-up or sign-in), [`ClientError::Revoked`] (the instance refused the device's key twice, [`REVOKE_CONFIRM`]
+    /// apart, or its verified list leaves the device out), [`ClientError::Network`] (the instance could not be
+    /// reached), [`ClientError::Sync`] (any other refusal, with its code; a 401 or a fault of the host was asked again
+    /// first) or [`ClientError::Runtime`] (the runtime or its thread failed). A start that fails shuts the runtime
     /// it built down in the background, so failing does not panic there either. What happens after a successful start
     /// is reported in [`Client::state`], never as an error here: the gateway connecting, an owed second factor
     /// ([`AccountPhase::FactorSetup`]), a refused version, a revocation.
@@ -807,39 +812,7 @@ impl Client {
         // On a thread of its own, outside any runtime context the caller may be in (see `start`).
         let instance = std::thread::scope(|s| {
             s.spawn(|| {
-                runtime.block_on(async {
-                    api.ensure_session(now_s()).await.map_err(|e| match e {
-                        SessionError::NoIdentity => ClientError::NoIdentity,
-                        SessionError::Revoked | SessionError::Scope => ClientError::Revoked,
-                        SessionError::Api(a) if a.status == 0 => ClientError::Network(a.detail),
-                        SessionError::Api(a) => ClientError::Sync(a.code),
-                        SessionError::Core(c) => ClientError::Sync(c),
-                    })?;
-                    let instance = api
-                        .get_instance()
-                        .await
-                        .map_err(|e| ClientError::Network(e.to_string()))?;
-                    // controller.ts `enterReady` (b) and (c), (d): the instance's signer key against the pin, then a
-                    // list this device has not published yet (a sign-in whose publish failed after the core wrote the
-                    // enrolment), then an enrolled session in place of the pending one it may still hold.
-                    check_instance_signer_pin(&core, &instance).await?;
-                    if !identity.list_published {
-                        publish_own_list(&api, &core, &user_id, &device_id).await?;
-                    }
-                    // controller.ts `enterReady`'s factor gate: an account that owes a second factor stops at
-                    // factor setup, with no gateway (the instance refuses it until a factor is added).
-                    let owed = factors_owed(&api).await.map_err(|e| match e.status {
-                        0 => ClientError::Network(e.detail),
-                        _ => ClientError::Sync(e.code),
-                    })?;
-                    // controller.ts `keyPackagesOwed`: a device's first batch goes up before it is ready (before any
-                    // join), past the factor gate (an owed factor refuses it). The instance's own count decides, so a
-                    // device that already has its batch publishes nothing; a refusal is left to the ready's refill.
-                    if !owed {
-                        let _ = crate::account::top_up_key_packages(&core, &api).await;
-                    }
-                    Ok::<_, ClientError>((instance, owed))
-                })
+                runtime.block_on(async { start_session(&api, &core, &user_id, &device_id).await })
             })
             .join()
         })
@@ -872,6 +845,7 @@ impl Client {
                 device_id: Some(DeviceId(device_id)),
                 username: identity.username.clone(),
                 sync: crate::state::account::SyncState::default(),
+                failure: None,
             },
             blocked,
             blocked_unreadable,
@@ -1109,6 +1083,12 @@ impl Client {
     #[cfg(feature = "testing")]
     pub fn fold_refusals(&self) -> u64 {
         self.inner.engine.fold_refusals()
+    }
+
+    /// Feature `testing`: the client fails as after a job that panicked ([`AccountPhase::Failed`]).
+    #[cfg(feature = "testing")]
+    pub fn fail_for_test(&self) {
+        let _ = self.inner.updates.send(Update::Panicked);
     }
 
     /// Feature `testing`: replaces who is told each answered socket request's route pattern (the diagnostics' recorder
@@ -2321,8 +2301,9 @@ pub(crate) async fn check_instance_signer_pin(
 /// controller.ts `mintTicket`: before every gateway connection attempt (the reconnects included) the instance's signer
 /// key is read over the session again and held to the pin, as at the start ([`check_instance_signer_pin`]). An instance
 /// that cannot be read now (unreachable, a 5xx) is tried again after the backoff; a read refused 401 (the device revoked)
-/// ends the gateway as revoked, so the renewal and sign-out path runs; a document that does not decode, a
-/// changed key or another instance stops the gateway, closed (`failInstanceSignerPin`).
+/// ends the gateway as revoked, so the renewal and sign-out path runs; a changed key or another instance stops the
+/// gateway, closed (`failInstanceSignerPin`). A document that does not decode (a login page in front of the instance) names
+/// no other instance: it is tried again too, and no socket is opened until the check has passed.
 fn pin_check(api: Arc<Api>, core: CoreHandle) -> crate::gateway::PreConnect {
     Arc::new(move || {
         let (api, core) = (api.clone(), core.clone());
@@ -2332,7 +2313,12 @@ fn pin_check(api: Arc<Api>, core: CoreHandle) -> crate::gateway::PreConnect {
                 Ok(instance) => Some(check_instance_signer_pin(&core, instance).await),
                 Err(_) => None,
             };
-            pin_verdict(read.as_ref().map(|_| ()), pinned)
+            let verdict = pin_verdict(read.as_ref().map(|_| ()), pinned);
+            if verdict == crate::gateway::PreConnectVerdict::Refuse {
+                // At once: the publisher hears of it later, and requests are on their way meanwhile.
+                api.close();
+            }
+            verdict
         })
     })
 }
@@ -2344,9 +2330,8 @@ pub(crate) fn pin_verdict(
 ) -> crate::gateway::PreConnectVerdict {
     use crate::gateway::PreConnectVerdict as V;
     match (read, pinned) {
-        (Err(e), _) if e.code == "E_DECODE" => V::Refuse,
-        // An authenticated read refused 401 after `http_call`'s own re-establish: the device is revoked
-        // (controller.ts: a refused `establish` enters Revoked).
+        // An authenticated read refused 401 after `http_call`'s own re-establish: the renewal finds out whether the
+        // device is revoked (controller.ts: a refused `establish` enters Revoked).
         (Err(e), _) if e.status == 401 => V::Revoked,
         (Err(_), _) => V::Retry,
         (Ok(()), Some(Ok(()))) => V::Go,
@@ -2386,16 +2371,145 @@ fn list_body_version(body: &[u8]) -> Option<u64> {
     crate::sync::value::uint(&crate::sync::value::arr(&v, 4).ok()?[0]).ok()
 }
 
+/// Why a step of a start ended.
+enum StepFailed {
+    /// 401 with this code, though the device holds a session. The device's own key decides what that means: the start asks
+    /// for a session again ([`settle_session`]).
+    Unauthenticated(String),
+    Error(ClientError),
+}
+
+impl From<ClientError> for StepFailed {
+    fn from(e: ClientError) -> Self {
+        Self::Error(e)
+    }
+}
+
+impl From<SessionError> for StepFailed {
+    fn from(e: SessionError) -> Self {
+        Self::Error(match e {
+            SessionError::NoIdentity => ClientError::NoIdentity,
+            SessionError::Revoked | SessionError::Scope => ClientError::Revoked,
+            SessionError::Api(a) if a.status == 0 => ClientError::Network(a.detail),
+            SessionError::Api(a) => ClientError::Sync(a.code),
+            // The code the start's own pin check answers ([`check_instance_signer_pin`]).
+            SessionError::OtherHost => ClientError::Sync(AccountFailure::OtherHost.code().into()),
+            SessionError::Restored => ClientError::ServerRestored,
+            SessionError::Core(c) => ClientError::Sync(c),
+        })
+    }
+}
+
+impl From<crate::sync::api::ApiError> for StepFailed {
+    fn from(e: crate::sync::api::ApiError) -> Self {
+        match e.status {
+            401 => Self::Unauthenticated(e.code),
+            0 => Self::Error(ClientError::Network(e.detail)),
+            _ => Self::Error(ClientError::Sync(e.code)),
+        }
+    }
+}
+
+/// How often a start asks again after an answer that is no verdict: its caller waits for it.
+const START_RETRIES: u32 = 2;
+
+/// [`settle_session`]'s waits for a start: a 401 that says nothing about the device, a 429 and a fault of the host are
+/// asked again [`START_RETRIES`] times. Everything else ends the start at once: an instance that cannot be reached, and one
+/// that asks for more time than [`SHORT_WAIT`], since its caller waits with it.
+fn start_retry(n: u32, e: &SessionError) -> Option<Duration> {
+    let passing =
+        matches!(e, SessionError::Api(a) if matches!(a.status, 401 | 429) || a.status >= 500);
+    (passing && n <= START_RETRIES && asked_wait(e) <= SHORT_WAIT).then(|| renewal_backoff(n))
+}
+
+/// What [`Client::start`] asks the instance before the client runs: a session, then [`start_steps`]. A step refused 401
+/// starts over with a new session, which finds out whether the device was removed. If it was not, the refusal is a fault,
+/// and one that stays ends the start with its code.
+async fn start_session(
+    api: &Api,
+    core: &CoreHandle,
+    user: &[u8; 16],
+    device: &[u8; 16],
+) -> Result<(crate::sync::api::InstanceInfo, bool), ClientError> {
+    let mut refused = 0u32;
+    loop {
+        let steps = async {
+            let session = || async {
+                match refused {
+                    0 => api.ensure_session(now_s()).await,
+                    // The stored session is the one that was refused.
+                    _ => api.establish().await,
+                }
+            };
+            settle_session(session, || api.removal_stands(), start_retry).await?;
+            start_steps(api, core, user, device).await
+        };
+        match steps.await {
+            Ok(started) => return Ok(started),
+            Err(StepFailed::Error(e)) => return Err(e),
+            Err(StepFailed::Unauthenticated(code)) if refused == START_RETRIES => {
+                return Err(ClientError::Sync(code));
+            }
+            Err(StepFailed::Unauthenticated(_)) => {
+                // The first time at once: a removed device waits for its confirmation already.
+                if refused > 0 {
+                    tokio::time::sleep(spread(renewal_backoff(refused))).await;
+                }
+                refused += 1;
+            }
+        }
+    }
+}
+
+/// What a start asks over its session: the instance document, and whether the account owes a second factor.
+async fn start_steps(
+    api: &Api,
+    core: &CoreHandle,
+    user: &[u8; 16],
+    device: &[u8; 16],
+) -> Result<(crate::sync::api::InstanceInfo, bool), StepFailed> {
+    let instance = api.get_instance().await.map_err(|e| match e.status {
+        401 => StepFailed::from(e),
+        _ => StepFailed::Error(ClientError::Network(e.to_string())),
+    })?;
+    // controller.ts `enterReady` (b) and (c), (d): the instance's signer key against the pin, then a list this device has
+    // not published yet (a sign-in whose publish failed after the core wrote the enrolment), then an enrolled session in
+    // place of the pending one it may still hold.
+    check_instance_signer_pin(core, &instance).await?;
+    if !list_published(core).await {
+        publish_own_list(api, core, user, device).await?;
+    }
+    // controller.ts `enterReady`'s factor gate: an account that owes a second factor stops at factor setup, with no
+    // gateway (the instance refuses it until a factor is added).
+    let owed = factors_owed(api).await?;
+    // controller.ts `keyPackagesOwed`: a device's first batch goes up before it is ready (before any join), past the
+    // factor gate (an owed factor refuses it). The instance's own count decides, so a device that already has its batch
+    // publishes nothing; a refusal is left to the ready's refill.
+    if !owed {
+        let _ = crate::account::top_up_key_packages(core, api).await;
+    }
+    Ok((instance, owed))
+}
+
+/// Whether the store marks this device's list as published.
+async fn list_published(core: &CoreHandle) -> bool {
+    with_core(core, |c| c.identity())
+        .await
+        .ok()
+        .and_then(|raw| Identity::decode(&raw))
+        .is_some_and(|i| i.list_published)
+}
+
 /// signup.ts `publishDeviceList` for a store whose own list is not published yet, then session.ts `establish` for the
 /// enrolled session the list makes possible. A 409 whose served list is at least the candidate's version is adopted
 /// (verified by the core, a page at a time); one that leaves this device out (`E_DEVICE_UNLISTED`) is a revocation, as
-/// at the web's ready. An older or missing one is a list race. A 401 is a revoked row.
+/// at the web's ready. An older or missing one is a list race. A 401 is no verdict here ([`StepFailed::Unauthenticated`]).
 async fn publish_own_list(
     api: &Api,
     core: &CoreHandle,
     user: &[u8; 16],
     device: &[u8; 16],
-) -> Result<(), ClientError> {
+) -> Result<(), StepFailed> {
     let body = with_core(core, |c| c.device_list_body())
         .await
         .map_err(|e| ClientError::Sync(e.code.to_string()))?;
@@ -2403,40 +2517,24 @@ async fn publish_own_list(
     match api.put_device_list(user, body).await {
         Ok(()) => {}
         Err(e) if e.status == 409 => {
-            let served = api
-                .get_device_list(user)
-                .await
-                .map_err(crate::features::profile::refusal)?;
+            let served = api.get_device_list(user).await?;
             if list_conflict(served.map(|s| s.version), candidate) == ListConflict::Race {
-                return Err(ClientError::Sync("E_LIST_RACE".into()));
+                return Err(ClientError::Sync("E_LIST_RACE".into()).into());
             }
             // controller.ts `enterReady`: a served list that leaves this enrolled device out (`E_DEVICE_UNLISTED` at
             // phase 2) is a revocation, as a refused session is.
             if !crate::features::devices::adopt_served_list(api, core, user, device).await? {
-                return Err(ClientError::Revoked);
+                return Err(ClientError::Revoked.into());
             }
         }
-        Err(e) if e.status == 401 => return Err(ClientError::Revoked),
-        Err(e) if e.status == 0 => return Err(ClientError::Network(e.detail)),
-        Err(e) => return Err(ClientError::Sync(e.code)),
+        Err(e) => return Err(e.into()),
     }
-    let published = with_core(core, |c| c.identity())
-        .await
-        .ok()
-        .and_then(|raw| Identity::decode(&raw))
-        .is_some_and(|i| i.list_published);
-    if !published {
+    if !list_published(core).await {
         with_core(core, |c| c.device_list_published())
             .await
             .map_err(|e| ClientError::Sync(e.code.to_string()))?;
     }
-    api.establish().await.map_err(|e| match e {
-        SessionError::NoIdentity => ClientError::NoIdentity,
-        SessionError::Revoked | SessionError::Scope => ClientError::Revoked,
-        SessionError::Api(a) if a.status == 0 => ClientError::Network(a.detail),
-        SessionError::Api(a) => ClientError::Sync(a.code),
-        SessionError::Core(c) => ClientError::Sync(c),
-    })
+    Ok(settle_session(|| api.establish(), || api.removal_stands(), start_retry).await?)
 }
 
 /// routes.ts `getFactors`' `owed` (`GET /v1/auth/factors`, element 0): whether the account owes a second factor.
@@ -2453,12 +2551,10 @@ async fn factors_owed(api: &Api) -> Result<bool, crate::sync::api::ApiError> {
 /// What a refused session (gateway 4004, 4003, upgrade 401) leads to.
 #[derive(Debug, PartialEq, Eq)]
 enum OnRefused {
-    /// Start a renewal.
-    Renew,
+    /// Start a renewal after this wait.
+    Renew(Duration),
     /// A renewal is already out: its verdict decides (a gateway the app reconnected on the old token was refused).
     Wait,
-    /// This ready's one renewal was spent and the new session was refused too.
-    SignOut,
 }
 
 /// What a finished renewal leads to.
@@ -2469,16 +2565,27 @@ enum AfterRenewal {
     /// The app took the connection down meanwhile: its own reconnect uses the new session.
     Stay,
     SignOut,
+    /// The store has no identity: the client fails ([`AccountFailure::Broken`]).
+    Fail,
+    /// The client fails closed ([`AccountFailure::OtherHost`]).
+    OtherHost,
+    /// The client ends as for a removal, with its own cause ([`AccountFailure::ServerRestored`]).
+    Restored,
     /// The account owes a second factor: factor setup, with no gateway.
     FactorSetup,
 }
 
-/// The renewals of refused sessions: one per ready, one at a time.
+/// The renewals of refused sessions, one at a time. A session the instance issues and then refuses again is no verdict
+/// about the device (its own answer to the device key is, [`settle_session`]): it is renewed again, after a longer wait each time.
 #[derive(Debug, Default)]
 struct RenewGate {
     in_flight: bool,
-    /// A renewal ran since the last ready.
-    spent: bool,
+    /// The renewals since a ready that lasted.
+    count: u32,
+    /// When the last renewal asked, or is going to.
+    started: Option<tokio::time::Instant>,
+    /// A ready came since then.
+    ready: bool,
     /// A gateway reached ready while the renewal was out (the app reconnected meanwhile, on a session the HTTP
     /// layer's own re-authentication had already renewed): that gateway is working, and the renewal must not restart it.
     ready_meanwhile: bool,
@@ -2487,15 +2594,25 @@ struct RenewGate {
 impl RenewGate {
     fn refused(&mut self) -> OnRefused {
         if self.in_flight {
-            OnRefused::Wait
-        } else if self.spent {
-            OnRefused::SignOut
-        } else {
-            self.in_flight = true;
-            self.spent = true;
-            self.ready_meanwhile = false;
-            OnRefused::Renew
+            return OnRefused::Wait;
         }
+        // Not at the ready itself: an instance that ends every connection right after its ready would then be asked for a
+        // session again and again without a wait.
+        if self.ready && self.started.is_none_or(|at| at.elapsed() >= RENEWAL_PACE) {
+            self.count = 0;
+        }
+        let wait = match self.count {
+            0 => Duration::ZERO,
+            n => spread(renewal_backoff(n)),
+        };
+        *self = Self {
+            in_flight: true,
+            count: self.count.saturating_add(1),
+            started: Some(tokio::time::Instant::now() + wait),
+            ready: false,
+            ready_meanwhile: false,
+        };
+        OnRefused::Renew(wait)
     }
 
     fn done(&mut self, outcome: Renewal, app_offline: bool) -> AfterRenewal {
@@ -2503,6 +2620,9 @@ impl RenewGate {
         let ready_meanwhile = std::mem::take(&mut self.ready_meanwhile);
         match outcome {
             Renewal::SignedOut => AfterRenewal::SignOut,
+            Renewal::NoIdentity => AfterRenewal::Fail,
+            Renewal::OtherHost => AfterRenewal::OtherHost,
+            Renewal::Restored => AfterRenewal::Restored,
             Renewal::FactorOwed => AfterRenewal::FactorSetup,
             Renewal::Renewed if app_offline || ready_meanwhile => AfterRenewal::Stay,
             Renewal::Renewed => AfterRenewal::Restart,
@@ -2510,7 +2630,7 @@ impl RenewGate {
     }
 
     fn ready(&mut self) {
-        self.spent = false;
+        self.ready = true;
         if self.in_flight {
             self.ready_meanwhile = true;
         }
@@ -2530,7 +2650,14 @@ fn phase_on_ready(current: AccountPhase) -> AccountPhase {
 #[derive(Debug, PartialEq, Eq)]
 enum Renewal {
     Renewed,
+    /// The instance refused this device twice, [`REVOKE_CONFIRM`] apart, and it was a removal ([`Api::removal_stands`]).
     SignedOut,
+    /// The store holds no identity to establish a session with.
+    NoIdentity,
+    /// The host is not the pinned instance.
+    OtherHost,
+    /// The instance was restored from a backup and does not know this device.
+    Restored,
     /// Renewed, and the account owes a second factor (the factor read after the renewal).
     FactorOwed,
 }
@@ -2572,30 +2699,130 @@ async fn find_loaded(
     }
 }
 
+/// How far apart the instance must refuse this device's session twice before the device counts as removed ([`settle_session`]).
+pub const REVOKE_CONFIRM: Duration = Duration::from_secs(3);
+
+/// How long after a renewal a ready counts as one that lasts, and starts the waits between renewals over ([`RenewGate`]).
+const RENEWAL_PACE: Duration = Duration::from_secs(30);
+
+/// How long a refusal waits for the second one that makes it a removal: two that lie further apart are two faults.
+const REFUSAL_COUNTS: Duration = Duration::from_secs(60);
+
+/// When the instance first refused this device. By two clocks: the runtime's stands still while the computer sleeps, and
+/// the computer's can be set.
+#[derive(Clone, Copy)]
+struct RefusedAt {
+    ran: tokio::time::Instant,
+    clock: std::time::SystemTime,
+}
+
+impl RefusedAt {
+    fn now() -> Self {
+        Self {
+            ran: tokio::time::Instant::now(),
+            clock: std::time::SystemTime::now(),
+        }
+    }
+
+    fn counts(self) -> bool {
+        still_counts(self.ran.elapsed(), self.clock.elapsed().unwrap_or_default())
+    }
+}
+
+/// Whether a refusal so long ago, by each clock, still waits for its second one.
+fn still_counts(ran: Duration, clock: Duration) -> bool {
+    ran.max(clock) <= REFUSAL_COUNTS
+}
+
+/// The longest an instance's own "ask again in" (a 429's, a 503's) is followed.
+const LONGEST_ASKED: Duration = Duration::from_secs(300);
+
+/// How long the instance asked to be left alone, at most [`LONGEST_ASKED`].
+fn asked_wait(e: &SessionError) -> Duration {
+    match e {
+        SessionError::Api(answer) => answer.asked_wait().min(LONGEST_ASKED),
+        _ => Duration::ZERO,
+    }
+}
+
 /// The wait before the `n`th retry of a re-establishment that did not reach a verdict: 1 s doubling to 30 s.
 fn renewal_backoff(n: u32) -> Duration {
     Duration::from_secs((1u64 << n.saturating_sub(1).min(5)).min(30))
 }
 
-/// Establishes a session until the instance gives a verdict: success renews, a refusal of the device (revoked, wrong
-/// scope, no identity) signs out, and anything else (the instance unreachable, a 5xx, a store hiccup) is retried after
-/// `backoff(n)`.
-async fn renew<F, Fut>(mut establish: F, backoff: impl Fn(u32) -> Duration) -> Renewal
+/// Asks for a session until there is a verdict about this device. The one rule for a removal, at a start ([`start_session`])
+/// and in a running client ([`renew`]): the instance refuses the device's key (or issues a session of a scope it cannot
+/// use) and refuses it again [`REVOKE_CONFIRM`] to [`REFUSAL_COUNTS`] later, and `stands` finds that it is a removal ([`Api::removal_stands`]).
+/// Only then is the answer [`SessionError::Revoked`] or [`SessionError::Scope`]: a host that has just started, or an old
+/// one whose database is busy, can refuse a device once that was never removed.
+///
+/// Anything else (the instance unreachable, a 5xx, a proxy's answer, a store hiccup) is asked again after `retry` of how
+/// many there were, no sooner than the instance asked for, and is the answer when `retry` gives no wait. An answer of
+/// another kind to the device's key starts the confirmation over. No answer at all does not, nor does a 429, or a bad
+/// network and whoever else uses up the instance's allowance for this device would put a removal off. No identity in the
+/// store, another host and a restored one end it at once.
+async fn settle_session<F, Fut, S, Stands>(
+    mut establish: F,
+    mut stands: S,
+    retry: impl Fn(u32, &SessionError) -> Option<Duration>,
+) -> Result<(), SessionError>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<(), SessionError>>,
+    S: FnMut() -> Stands,
+    Stands: std::future::Future<Output = Result<(), SessionError>>,
 {
     let mut retries = 0u32;
+    let mut refused: Option<RefusedAt> = None;
     loop {
-        match establish().await {
+        let Err(mut e) = establish().await else {
+            return Ok(());
+        };
+        if matches!(e, SessionError::Revoked | SessionError::Scope) {
+            if !refused.is_some_and(RefusedAt::counts) {
+                refused = Some(RefusedAt::now());
+                tokio::time::sleep(spread(REVOKE_CONFIRM)).await;
+                continue;
+            }
+            match stands().await {
+                Ok(()) => return Err(e),
+                Err(unsure) => e = unsure,
+            }
+        } else if matches!(&e, SessionError::Api(answer) if !matches!(answer.status, 0 | 429)) {
+            refused = None;
+        }
+        if !matches!(e, SessionError::Api(_) | SessionError::Core(_)) {
+            return Err(e);
+        }
+        retries += 1;
+        match retry(retries, &e) {
+            Some(wait) => tokio::time::sleep(spread(wait.max(asked_wait(&e)))).await,
+            None => return Err(e),
+        }
+    }
+}
+
+/// [`settle_session`] for a running client, which asks for as long as it takes, `backoff(n)` apart.
+async fn renew<F, Fut, S, Stands>(
+    mut establish: F,
+    mut stands: S,
+    backoff: impl Fn(u32) -> Duration,
+) -> Renewal
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<(), SessionError>>,
+    S: FnMut() -> Stands,
+    Stands: std::future::Future<Output = Result<(), SessionError>>,
+{
+    loop {
+        match settle_session(&mut establish, &mut stands, |n, _| Some(backoff(n))).await {
             Ok(()) => return Renewal::Renewed,
-            Err(SessionError::Revoked | SessionError::Scope | SessionError::NoIdentity) => {
-                return Renewal::SignedOut;
-            }
-            Err(SessionError::Api(_) | SessionError::Core(_)) => {
-                retries += 1;
-                tokio::time::sleep(backoff(retries)).await;
-            }
+            Err(SessionError::NoIdentity) => return Renewal::NoIdentity,
+            Err(SessionError::OtherHost) => return Renewal::OtherHost,
+            Err(SessionError::Restored) => return Renewal::Restored,
+            Err(SessionError::Revoked | SessionError::Scope) => return Renewal::SignedOut,
+            // Never the answer while every retry has a wait, and no verdict if it were.
+            Err(SessionError::Api(_) | SessionError::Core(_)) => {}
         }
     }
 }
@@ -2656,7 +2883,7 @@ struct Publisher {
     self_removed: Arc<Mutex<SelfRemoved>>,
     /// The last removal notice's id.
     removal_seq: u64,
-    /// The renewals of refused sessions (one per ready, one at a time).
+    /// The renewals of refused sessions (one at a time).
     renew: RenewGate,
     /// The account's upkeep, started on every ready.
     upkeep: Arc<Upkeep>,
@@ -3075,9 +3302,18 @@ impl Publisher {
                     Update::Renewed(outcome) => {
                         let offline = self.link.app_offline.load(Ordering::Acquire);
                         match self.renew.done(outcome, offline) {
+                            // The account ended while the renewal was out: nothing connects it again.
+                            _ if self.ended() => {}
                             AfterRenewal::Restart => self.link.restart(),
                             AfterRenewal::Stay => {}
                             AfterRenewal::SignOut => self.sign_out(),
+                            AfterRenewal::Fail => panicked = true,
+                            AfterRenewal::OtherHost => self.signer_pin_refused(),
+                            // The join kept from a sign-up stays: nobody removed this device.
+                            AfterRenewal::Restored => {
+                                self.end_session();
+                                self.fail_closed(AccountFailure::ServerRestored);
+                            }
                             AfterRenewal::FactorSetup => self.factor_required(),
                         }
                     }
@@ -3298,6 +3534,23 @@ impl Publisher {
         self.tx.send_replace(snapshot);
     }
 
+    /// Whether the account ended for good in this client: the device was removed, or the client failed.
+    fn ended(&self) -> bool {
+        matches!(
+            self.state.account.phase,
+            AccountPhase::Revoked | AccountPhase::Failed
+        )
+    }
+
+    /// The instance takes this device no more: nothing asks it anything, and what only this session could use goes.
+    fn end_session(&mut self) {
+        self.upkeep.stop();
+        // Task 20: a revoked device forgets every Bot reply secret and held run (TS `enterRevoked`).
+        crate::features::bot::revoked(&self.engine);
+        self.api.forget_session();
+        self.link.disconnect();
+    }
+
     /// The device is revoked: final for this client (a later ready never says otherwise, see [`phase_on_ready`]).
     fn sign_out(&mut self) {
         // A sign-up's kept join (Task 25, `signup.pendingJoin`) goes with the session (the web clears it on sign-out).
@@ -3308,12 +3561,12 @@ impl Publisher {
             })
             .await;
         });
-        self.upkeep.stop();
-        // Task 20: a revoked device forgets every Bot reply secret and held run (TS `enterRevoked`).
-        crate::features::bot::revoked(&self.engine);
-        self.link.disconnect();
+        self.end_session();
         self.state.connection.status = ConnectionStatus::Offline;
         self.state.account.phase = AccountPhase::Revoked;
+        self.state.account.failure = None;
+        // The person signed this device out here, and only the answer to it was lost.
+        self.state.profile.signed_out |= self.state.profile.sign_out_unanswered;
         // controller.ts 4343: the notices go with the session.
         self.state.removal_notices.clear();
     }
@@ -3323,8 +3576,16 @@ impl Publisher {
         match event {
             ConnectionEvent::Ready(info) => {
                 self.renew.ready();
+                if self.state.profile.sign_out_unanswered {
+                    self.sign_out_failed();
+                }
                 self.state.connection.status = ConnectionStatus::Online;
                 self.state.connection.generation = Some(info.generation);
+                // Kept past this run: a refusal under another generation is no removal ([`Api::removal_stands`]).
+                let (core, generation) = (self.core.clone(), info.generation);
+                tokio::spawn(async move {
+                    let _ = try_core(&core, move |c| c.instance_generation_put(generation)).await;
+                });
                 self.state.connection.wire_version = Some(info.wire);
                 self.state.connection.readies += 1;
                 self.state.account.phase = phase_on_ready(self.state.account.phase);
@@ -3354,8 +3615,8 @@ impl Publisher {
                 true
             }
             ConnectionEvent::Down => {
-                // A failed account's gateway was stopped for good (the late Down of that stop): it stays offline.
-                self.state.connection.status = if self.state.account.phase == AccountPhase::Failed {
+                // An ended account's gateway was stopped for good (the late Down of that stop): it stays offline.
+                self.state.connection.status = if self.ended() {
                     ConnectionStatus::Offline
                 } else {
                     ConnectionStatus::Connecting
@@ -3365,17 +3626,29 @@ impl Publisher {
             }
             // controller.ts `onRevokedSocket`: every refused session (4004 from the session sweep, which also closes a
             // session past its expiry; 4003; an upgrade 401) is established again from the device key, and the gateway
-            // started on the new session. Only an establishment the instance refuses (the device's challenge is not
-            // answered, or the scope is wrong) signs out; a network failure or a 5xx is tried again after a backoff,
-            // connecting meanwhile. One renewal per ready: a second refusal before the next ready signs out. While a
-            // renewal is out, a refusal (a gateway the app reconnected on the old token) waits for its verdict.
+            // started on the new session. Only an establishment the instance refuses (the device's proof is not accepted,
+            // or the scope is wrong), and refuses again a moment later, signs out ([`settle_session`]); a network failure or a 5xx
+            // is tried again after a backoff. It says "connecting" meanwhile. A refusal of the new session renews again
+            // ([`RenewGate`]). While a renewal is out, a refusal (a gateway the app reconnected on the old token) waits for
+            // its verdict.
             ConnectionEvent::Refused(Refusal::Revoked, _) => {
+                // A late refusal of a gateway that is already gone.
+                if self.ended() {
+                    return false;
+                }
                 match self.renew.refused() {
-                    OnRefused::Renew => {
+                    OnRefused::Renew(wait) => {
                         self.state.connection.status = ConnectionStatus::Connecting;
                         let (api, updates) = (self.api.clone(), self.updates.clone());
                         tokio::spawn(async move {
-                            let outcome = match renew(|| api.establish(), renewal_backoff).await {
+                            tokio::time::sleep(wait).await;
+                            let outcome = match renew(
+                                || api.establish(),
+                                || api.removal_stands(),
+                                renewal_backoff,
+                            )
+                            .await
+                            {
                                 // The new session is fine, but the account owes a factor: the gateway would refuse it.
                                 Renewal::Renewed if factors_owed(&api).await.unwrap_or(false) => {
                                     Renewal::FactorOwed
@@ -3388,15 +3661,13 @@ impl Publisher {
                     OnRefused::Wait => {
                         self.state.connection.status = ConnectionStatus::Connecting;
                     }
-                    OnRefused::SignOut => self.sign_out(),
                 }
                 false
             }
             // controller.ts `failInstanceSignerPin`: the instance's signer key is no longer the pinned one (or another
-            // instance answers). The gateway stopped; the client fails closed, and a restart's start refuses it too.
+            // instance answers). The client fails closed, and a restart's start refuses it too.
             ConnectionEvent::Refused(Refusal::InstanceSignerChanged, _) => {
-                self.state.connection.status = ConnectionStatus::Offline;
-                self.state.account.phase = AccountPhase::Failed;
+                self.signer_pin_refused();
                 false
             }
             ConnectionEvent::Refused(Refusal::SecondFactorRequired, _) => {
@@ -3471,17 +3742,30 @@ impl Publisher {
         }));
     }
 
-    /// controller.ts `failInstanceSignerPin` on the HTTP path (final review I1): a session established again over HTTP met
-    /// an instance whose signer key is no longer the pinned one (or another instance). As for the gateway's own
-    /// pre-connect refusal: the gateway stops, the upkeep with it, and the account fails closed (a revoked one stays
-    /// revoked).
+    /// controller.ts `failInstanceSignerPin`: a session established again over HTTP (final review I1), or the gateway's
+    /// own check before it connects, met an instance whose signer key is no longer the pinned one (or another instance).
+    /// The gateway stops, the upkeep with it, and the account fails closed (a revoked one stays revoked).
     fn signer_pin_refused(&mut self) {
-        self.upkeep.stop();
-        self.link.disconnect();
+        self.api.close();
+        self.end_session();
+        self.fail_closed(AccountFailure::OtherHost);
+    }
+
+    /// The host is not the one this device pinned, or does not know the device any more: the account fails closed (an
+    /// ended one keeps its first cause).
+    fn fail_closed(&mut self, cause: AccountFailure) {
         self.state.connection.status = ConnectionStatus::Offline;
-        if self.state.account.phase != AccountPhase::Revoked {
+        if !self.ended() {
             self.state.account.phase = AccountPhase::Failed;
+            self.state.account.failure = Some(cause);
+            self.sign_out_failed();
         }
+    }
+
+    /// The sign-out under way here, if there is one, did not remove this device.
+    fn sign_out_failed(&mut self) {
+        self.state.profile.signing_out = false;
+        self.state.profile.sign_out_unanswered = false;
     }
 
     /// controller.ts `onFactorRequired`: the account owes a second factor (a refusal named `E_FACTOR_REQUIRED`, the
@@ -3489,10 +3773,7 @@ impl Publisher {
     /// gateway stopped, since the instance refuses it until a factor is added (a refused gateway left running would be
     /// taken for a revoked session and sign the device out).
     fn factor_required(&mut self) {
-        if matches!(
-            self.state.account.phase,
-            AccountPhase::Revoked | AccountPhase::Failed
-        ) {
+        if self.ended() {
             return;
         }
         self.state.account.phase = AccountPhase::FactorSetup;
@@ -4286,8 +4567,8 @@ impl Publisher {
             .map_err(|e| ClientError::Sync(e.code.to_owned()))
     }
 
-    /// The core is poisoned, or a job panicked: stop syncing for good (no job uses it again), drop the gateway, and say
-    /// so.
+    /// The core is poisoned, a job panicked, or the store lost its identity: stop syncing for good (no job uses it again),
+    /// drop the gateway, and say so.
     fn fail(&mut self) {
         self.upkeep.stop();
         self.engine.stop();
@@ -4295,6 +4576,9 @@ impl Publisher {
         self.link.socket.close();
         self.state.connection.status = ConnectionStatus::Offline;
         self.state.account.phase = AccountPhase::Failed;
+        self.state.account.failure = Some(AccountFailure::Broken);
+        // A sign-out under way ends with the client, and nothing is left to take its mark back.
+        self.sign_out_failed();
     }
 }
 
@@ -4335,6 +4619,7 @@ mod error_code_tests {
             ClientError::Store(_) => "store",
             ClientError::NoIdentity => "no_identity",
             ClientError::Revoked => "revoked",
+            ClientError::ServerRestored => "server_restored",
             ClientError::FactorRequired => "factor_required",
             ClientError::Network(_) => "network",
             ClientError::Sync(_) => "sync",
@@ -4351,6 +4636,7 @@ mod error_code_tests {
             ClientError::Store(secret.into()),
             ClientError::NoIdentity,
             ClientError::Revoked,
+            ClientError::ServerRestored,
             ClientError::FactorRequired,
             ClientError::Network(secret.into()),
             ClientError::Sync(secret.into()),

@@ -485,6 +485,76 @@ fn signing_out_this_device_wipes_its_store_after_the_shell(cx: &mut gpui::TestAp
     assert!(ada.kc.get(&account).unwrap().is_none(), "its key is gone");
 }
 
+/// The instance refuses a device that signs itself out as it refuses a removed one. The person did it here, so the window
+/// goes to the sign-in, and never shows the signed-out screen on its way.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_sign_out_made_here_never_shows_the_removed_screen(cx: &mut gpui::TestAppContext) {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let tag = "qf-sign-out";
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let host = world::start_host(tag, "127.0.0.1:0", None);
+    let invite = host.invites.last().unwrap().clone();
+    let ada = rt.block_on(world::sign_up(&host, &invite, "ada", "Ada", tag));
+    world::community(&host, &ada, "Sign out", &[]);
+    world::clear_session(&ada);
+    let root = ada.cfg.data_dir.ancestors().nth(2).unwrap().to_path_buf();
+    cx.executor().allow_parking();
+    cx.update(dilla_desktop::install);
+    let mut launch = dilla_desktop::app::Launch::live(Some(root), ada.kc.clone());
+    launch.shipping = false;
+    let (app, vcx) =
+        cx.add_window_view(move |window, cx| dilla_desktop::app::AppView::new(launch, window, cx));
+    let shown = Rc::new(RefCell::new(Vec::new()));
+    let seen = shown.clone();
+    vcx.update(|_, cx| {
+        let note = move |app: gpui::Entity<dilla_desktop::app::AppView>, cx: &mut gpui::App| {
+            seen.borrow_mut().push(app.read(cx).screen_name());
+        };
+        cx.observe(&app, note).detach();
+    });
+    let until = |vcx: &mut gpui::VisualTestContext,
+                 what: &str,
+                 done: &mut dyn FnMut(&mut gpui::VisualTestContext) -> bool| {
+        let deadline = std::time::Instant::now() + WAIT;
+        while !done(vcx) {
+            assert!(std::time::Instant::now() < deadline, "timed out: {what}");
+            vcx.run_until_parked();
+            vcx.executor().advance_clock(Duration::from_millis(20));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let mut devices = None;
+    until(vcx, "the shell, online", &mut |vcx| {
+        let shell = app.read_with(vcx, |a, _| a.shell());
+        let client = shell.and_then(|s| s.read_with(vcx, |s, _| s.client().cloned()));
+        devices = client.and_then(|c| {
+            let online = c.state().borrow().connection.status
+                == dilla_client::state::ConnectionStatus::Online;
+            online.then(|| c.devices())
+        });
+        devices.is_some() && app.read_with(vcx, |a, _| a.screen_name()) == "shell"
+    });
+    let key = Zeroizing::new(ada.recovery_key.clone());
+    let answer = devices.take().unwrap().sign_out_and_remove(key);
+    until(vcx, "the sign-in", &mut |vcx| {
+        app.read_with(vcx, |a, _| a.shows_sign_in()) && !ada.cfg.data_dir.exists()
+    });
+    rt.block_on(answer).unwrap().expect("signed out");
+    // Longer than a refusal takes to be confirmed.
+    let settled = std::time::Instant::now() + Duration::from_secs(5);
+    until(vcx, "nothing more", &mut |_| {
+        std::time::Instant::now() > settled
+    });
+    assert!(!shown.borrow().contains(&"fatal"), "{:?}", shown.borrow());
+    assert!(app.read_with(vcx, |a, _| a.shows_sign_in()));
+}
+
 /// Re-review round 2, C: a Sign out whose old client a leftover holder keeps waits for it; the window closes and the
 /// instance opens again from the manager. The reopened window does not start the instance on the old store (its
 /// auto-start is refused, saying why), and nothing of the store goes while the old client lives. Once the holder lets

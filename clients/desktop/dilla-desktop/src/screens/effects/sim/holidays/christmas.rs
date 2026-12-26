@@ -304,6 +304,7 @@ impl State {
                 key: 0,
                 at: (b.x, b.y + BULB_HIT_DY),
                 on: b.lit,
+                opacity: 1.0,
             });
         }
     }

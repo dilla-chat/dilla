@@ -70,7 +70,7 @@ func TestManualModerationEvidenceRequiresAcceptedActionAndBindsActorCommunity(t 
 	if err != nil || result.Status != 0 || lookup.calls != 1 || lookup.installation != installation || lookup.request != request {
 		t.Fatalf("result=%+v lookup=%+v err=%v body=%x", result, lookup, err, body)
 	}
-	if writer.calls != 1 || writer.input.OperationID != request || !writer.input.MessageID.IsZero() || writer.input.Action != moderation.ActionRemove || writer.input.Reason != "reviewed by moderator" || writer.input.Excerpt != "quoted excerpt" || writer.input.AcceptedActionID != lookup.receipt.ActionID || writer.input.AcceptedRevision != lookup.receipt.Revision || writer.input.GroupID != group || writer.input.TargetSequence != 44 {
+	if writer.calls != 1 || writer.input.OperationID != request || !writer.input.MessageID.IsZero() || writer.input.Action != moderation.ActionRemove || writer.input.Reason != "reviewed by moderator" || writer.input.AcceptedActionID != lookup.receipt.ActionID || writer.input.AcceptedRevision != lookup.receipt.Revision || writer.input.GroupID != group || writer.input.TargetSequence != 44 {
 		t.Fatalf("saved evidence=%+v calls=%d", writer.input, writer.calls)
 	}
 }

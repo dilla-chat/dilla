@@ -7,14 +7,16 @@ use dilla_core::{
     bot::{HELPER_MAX, HELPER_PAYLOAD_MAX, HelperRequest, HelperResponse},
     cbor::{Encoder, decode_strict},
     client::ClientCore,
-    client::RemovalFeedEntry,
     ids::MsgId,
 };
 use std::{
     path::{Path, PathBuf},
-    time::Instant,
+    time::{Duration, Instant},
 };
 use zeroize::{Zeroize, Zeroizing};
+
+/// The time from one refill of the search index to the next.
+const SEARCH_REFILL: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Debug, thiserror::Error)]
 pub enum HelperError {
@@ -33,6 +35,12 @@ pub struct Helper {
     transfer: Option<Transfer>,
     /// The health probe's reply secrets (ops 25 and 26), in memory only and bounded.
     probe_replies: dilla_core::bot::command::ReplyTable,
+    /// How many posts of the Bot's own waited in the store's outbox after the last operation.
+    posts_waiting: i64,
+    /// Whether the store's log may hold a post, or its hash, that the tables no longer hold: it is to be emptied.
+    log_holds_posts: bool,
+    /// When the search index is filled anew next; `None`: as soon as the store is open.
+    search_refill: Option<Instant>,
 }
 
 impl Helper {
@@ -43,6 +51,9 @@ impl Helper {
             core: None,
             transfer: None,
             probe_replies: Default::default(),
+            posts_waiting: 0,
+            log_holds_posts: false,
+            search_refill: None,
         }
     }
 
@@ -54,6 +65,20 @@ impl Helper {
         let result = self.dispatch_operation(operation, &payload, *id.as_bytes());
         if operation == 16 && matches!(result, Err(DispatchError::Invalid)) {
             self.transfer = None;
+        }
+        // An open may find the log of a helper that was killed; a settled or refused post has just left the tables.
+        self.log_holds_posts |= matches!(operation, 1 | 8) || operation == 7 && result.is_err();
+        if let Some(store) = &self.store {
+            // Any other operation can take one too: the group's own feed settles it, or the Bot is out of the group.
+            if (self.posts_waiting > 0 || matches!(operation, 1 | 7))
+                && let Some(waiting) = crate::command::posts_waiting(store)
+            {
+                self.log_holds_posts |= waiting < self.posts_waiting;
+                self.posts_waiting = waiting;
+            }
+            if self.log_holds_posts {
+                self.log_holds_posts = !crate::command::empty_log_of_posts(store);
+            }
         }
         let (mut status, payload, shutdown) = match result {
             Ok((body, stop)) => (0, body, stop),
@@ -122,12 +147,6 @@ impl Helper {
         if self.core.is_none() {
             return Err(DispatchError::Invalid);
         }
-        if op == 17 {
-            return self.ingest_removals(payload);
-        }
-        if op == 18 {
-            return self.refresh_removal_actor_history(payload);
-        }
         match op {
             2 => self.bootstrap(payload),
             3 => self.complete(payload),
@@ -189,84 +208,9 @@ impl Helper {
                 crate::command::op_probe_open(&mut self.probe_replies, payload).map(|v| (v, false))
             }
             27 => self.group_forget(payload),
+            // 17 and 18 were the removal feed's; their numbers are not given out again.
             _ => Err(DispatchError::Invalid),
         }
-    }
-
-    fn ingest_removals(
-        &mut self,
-        payload: &[u8],
-    ) -> Result<(Zeroizing<Vec<u8>>, bool), DispatchError> {
-        let (group, entries) = decode_strict(payload, |d| {
-            d.array(2)?;
-            let group = d.bytes_exact::<16>()?;
-            let n = d.array_len()?;
-            if n > 256 {
-                return Err(dilla_core::cbor::CborError::WrongArrayLen {
-                    expected: 256,
-                    actual: n,
-                });
-            }
-            let mut entries = Vec::with_capacity(n);
-            for _ in 0..n {
-                d.array(4)?;
-                entries.push(RemovalFeedEntry {
-                    revision: d.uint()?,
-                    proof: d.bytes()?.to_vec(),
-                    signature: d.bytes_exact::<64>()?,
-                    accepted_at: d.uint()?,
-                });
-            }
-            Ok((group, entries))
-        })
-        .map_err(|_| DispatchError::Invalid)?;
-        let cursor = self
-            .core
-            .as_mut()
-            .expect("opened")
-            .ingest_removals(&group, &entries)
-            .map_err(map_client)?;
-        let mut e = Encoder::new();
-        e.array(1).uint(cursor);
-        Ok((Zeroizing::new(e.into_vec()), false))
-    }
-
-    fn refresh_removal_actor_history(
-        &mut self,
-        payload: &[u8],
-    ) -> Result<(Zeroizing<Vec<u8>>, bool), DispatchError> {
-        let (group, entry, history, head) = decode_strict(payload, |d| {
-            d.array(4)?;
-            let group = d.bytes_exact::<16>()?;
-            d.array(3)?;
-            let entry = RemovalFeedEntry {
-                revision: 1,
-                proof: d.bytes()?.to_vec(),
-                signature: d.bytes_exact::<64>()?,
-                accepted_at: d.uint()?,
-            };
-            let history = d.opt_bytes()?.map(ToOwned::to_owned);
-            let head = d.opt_bytes()?.map(ToOwned::to_owned);
-            Ok((group, entry, history, head))
-        })
-        .map_err(|_| DispatchError::Invalid)?;
-        let version = match (history, head) {
-            (None, None) => self
-                .core
-                .as_ref()
-                .expect("opened")
-                .removal_actor_history_version(&group, &entry),
-            (Some(history), Some(head)) => self
-                .core
-                .as_mut()
-                .expect("opened")
-                .refresh_removal_actor_history(&group, &entry, &history, &head),
-            _ => return Err(DispatchError::Invalid),
-        }
-        .map_err(map_client)?;
-        let mut e = Encoder::new();
-        e.array(1).uint(version);
-        Ok((Zeroizing::new(e.into_vec()), false))
     }
 
     fn group_transfer(
@@ -326,6 +270,28 @@ impl Helper {
         }
     }
 
+    /// One step of filling the search index anew, which takes the words of deleted messages out of it: at the start, and
+    /// once a day. Answers whether there is more to do. One that fails is done again after the next request.
+    ///
+    /// Not while the open could not clear what an older Bot stored: that is for want of room as a rule, and a refill writes
+    /// the whole index of the old text again. The clearing empties the index itself.
+    pub(crate) fn refill_search_step(&mut self, now: Instant) -> bool {
+        if self.search_refill.is_some_and(|next| now < next) {
+            return false;
+        }
+        let Some(core) = self.core.as_mut() else {
+            return false;
+        };
+        if core.bot_stored_text_kept() {
+            return false;
+        }
+        let step = core.refill_search_step();
+        if let Ok(false) = step {
+            self.search_refill = Some(now + SEARCH_REFILL);
+        }
+        step.unwrap_or(false)
+    }
+
     pub(crate) fn expire_transfer(&mut self) {
         if self
             .transfer
@@ -340,6 +306,11 @@ impl Helper {
         self.transfer
             .as_ref()
             .and_then(|t| t.time_left(Instant::now()))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_core(&mut self, core: ClientCore) {
+        self.core = Some(core);
     }
 
     #[cfg(test)]
@@ -388,7 +359,12 @@ impl Helper {
         let store = Store::open(&self.state_dir, instance, community, installation, &key)
             .map_err(map_store)?;
         key.zeroize();
-        let core = ClientCore::open(store.conn.clone()).map_err(map_client)?;
+        let core = ClientCore::open_with_room(
+            store.conn.clone(),
+            &|| store.free_space(),
+            &state::stored_excerpts,
+        )
+        .map_err(map_client)?;
         // Bot v2 Task 23: the v1 interaction groups (removed by the core as it opened) and the v1 state that went with
         // them, once.
         let mut store = store;
@@ -470,6 +446,17 @@ impl Helper {
                 (4, 1) => core.session_clear().map(|_| None),
                 (5, 1) => core.device_list_body().map(Some),
                 (6, 1) => core.device_list_published().map(|_| None),
+                // Whether text that an older Bot stored may be left in the store.
+                (7, 1) => Ok(Some(
+                    Encoder::new()
+                        .uint(u64::from(core.bot_stored_text_kept()))
+                        .as_slice()
+                        .to_vec(),
+                )),
+                // The Bot's posts to a group, or to any, that have no answer from the server yet.
+                (8, 2) => core
+                    .bot_sends_waiting(d.opt_bytes_exact::<16>()?.as_ref())
+                    .map(Some),
                 _ => return Err(crate::store::cbor_shape()),
             };
             v.map_err(|_| crate::store::cbor_shape())
@@ -836,6 +823,80 @@ mod send_abi_tests {
         ));
     }
 
+    /// The numbers of the removal feed's two operations stay taken and answer as any number the helper never had, with the
+    /// payloads they took; the helper goes on.
+    #[test]
+    fn operations_17_and_18_are_unknown() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("dilla-helper-ops-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut helper = Helper::new(&dir);
+        let mut ask = |operation: u64, payload: Encoder| {
+            let mut request = Encoder::new();
+            request
+                .array(4)
+                .uint(1)
+                .bytes(&[operation as u8; 16])
+                .uint(operation)
+                .bytes(&payload.into_vec());
+            let (status, answer, shutdown) = helper.dispatch(&request.into_vec()).unwrap();
+            assert!(!shutdown);
+            let answer = HelperResponse::decode(&answer).unwrap();
+            assert_eq!(answer.status, status);
+            (status, answer.payload)
+        };
+        let new = Encoder::new;
+        let (instance, community, bot) = ([1; 16], [2; 16], [3; 16]);
+        let group = [4; 16];
+
+        let mut open = new();
+        open.array(4).bytes(&instance).bytes(&community);
+        open.bytes(&bot).bytes(&[5; 32]);
+        assert_eq!(ask(1, open).0, 0);
+        let mut begin = new();
+        begin.array(4).bytes(&instance).bytes(&community);
+        begin.bytes(&bot).bytes(&[6; 32]);
+        assert_eq!(ask(2, begin).0, 0);
+        let mut complete = new();
+        complete.array(3).bytes(&[7; 16]).text("bot").uint(1);
+        assert_eq!(ask(3, complete).0, 0);
+
+        let proof = dilla_core::bot::RemovalProof {
+            request_id: MsgId::from_bytes([8; 16]),
+            actor_user: dilla_core::ids::UserId::from_bytes([9; 16]),
+            actor_device: dilla_core::ids::DeviceId::from_bytes([10; 16]),
+            community_id: dilla_core::ids::CommunityId::from_bytes(community),
+            group_id: MsgId::from_bytes(group),
+            target_seq: 1,
+            expires: 1_800_000_030,
+        }
+        .encode()
+        .unwrap();
+        let mut feed_page = new();
+        feed_page.array(2).bytes(&group).array(1).array(4);
+        feed_page.uint(1).bytes(&proof).bytes(&[11; 64]);
+        feed_page.uint(1_800_000_000);
+        let mut empty_page = new();
+        empty_page.array(2).bytes(&group).array(0);
+        let mut actor = new();
+        actor.array(4).bytes(&group).array(3).bytes(&proof);
+        actor.bytes(&[11; 64]).uint(1_800_000_000).null().null();
+        let mut unknown = new();
+        unknown.array(0);
+        let never_had = ask(1_000, unknown);
+        assert_eq!(never_had.0, 1);
+        for (operation, payload) in [(17, feed_page), (17, empty_page), (18, actor)] {
+            assert_eq!(ask(operation, payload), never_had, "operation {operation}");
+        }
+
+        let mut identity = new();
+        identity.array(1).uint(0);
+        assert_eq!(ask(4, identity).0, 0, "the helper goes on");
+        drop(helper);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn call_epoch_requires_exact_nonzero_call_id() {
         let mut valid = Encoder::new();
@@ -864,5 +925,82 @@ mod send_abi_tests {
                 Err(DispatchError::Invalid)
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    /// The search index is filled anew at the start, and again a day later when a message went meanwhile.
+    #[test]
+    fn deleted_words_leave_the_index_at_the_start_and_once_a_day() {
+        let conn = Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
+        let mut helper = Helper::new(std::env::temp_dir());
+        let start = Instant::now();
+        helper.refill_search_step(start);
+        helper.test_core(ClientCore::open(conn.clone()).unwrap());
+        let delete = || {
+            conn.lock()
+                .unwrap()
+                .execute_batch(
+                    "INSERT INTO app_search_rows(group_id,seq,user_id,device_id,body,terms)
+                       VALUES(zeroblob(16),1,zeroblob(16),zeroblob(16),'lantern',' lantern');
+                     DELETE FROM app_search_rows;",
+                )
+                .unwrap();
+        };
+        let owed = || -> bool {
+            conn.lock()
+                .unwrap()
+                .query_row(
+                    "SELECT v<>x'00' FROM app_meta WHERE k='search_owed'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        delete();
+        assert!(owed());
+        helper.refill_search_step(start);
+        assert!(!owed(), "at the start");
+        delete();
+        helper.refill_search_step(start + SEARCH_REFILL - Duration::from_secs(1));
+        assert!(owed(), "once a day");
+        helper.refill_search_step(start + SEARCH_REFILL);
+        assert!(!owed());
+    }
+
+    /// A disk without room for the clearing of old text has none for a second index of it either.
+    #[test]
+    fn a_store_whose_old_text_is_kept_is_not_indexed_anew() {
+        let conn = Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
+        let mut core = ClientCore::open(conn.clone()).unwrap();
+        core.bot_bootstrap_begin(&[1; 16], &[2; 16], &[3; 16], &[0x77; 32])
+            .unwrap();
+        core.bot_bootstrap_complete(&[4; 16], "store-bot", 1_800_000_000)
+            .unwrap();
+        drop(core);
+        conn.lock()
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO app_search_rows(group_id,seq,user_id,device_id,body,terms)
+                   VALUES(zeroblob(16),1,zeroblob(16),zeroblob(16),'lantern',' lantern'),
+                         (zeroblob(16),2,zeroblob(16),zeroblob(16),'comet',' comet');
+                 DELETE FROM app_search_rows WHERE seq=1;",
+            )
+            .unwrap();
+        let start = |free: u64| {
+            let mut helper = Helper::new(std::env::temp_dir());
+            helper.test_core(
+                ClientCore::open_with_room(conn.clone(), &|| free, &|_, _| Ok(false)).unwrap(),
+            );
+            let before = conn.lock().unwrap().total_changes();
+            assert!(!helper.refill_search_step(Instant::now()));
+            conn.lock().unwrap().total_changes() - before
+        };
+        assert_eq!(start(0), 0, "nothing is written");
+        assert!(start(u64::MAX) > 0, "the clearing owes a refill");
     }
 }

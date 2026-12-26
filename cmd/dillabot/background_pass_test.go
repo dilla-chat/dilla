@@ -20,6 +20,7 @@ import (
 	"github.com/dilla-chat/dilla/internal/bot/client"
 	"github.com/dilla-chat/dilla/internal/bot/helper"
 	"github.com/dilla-chat/dilla/internal/bot/native"
+	"github.com/dilla-chat/dilla/internal/bot/service"
 	"github.com/dilla-chat/dilla/internal/cborx"
 	"github.com/dilla-chat/dilla/internal/clock"
 	"github.com/dilla-chat/dilla/internal/id"
@@ -536,5 +537,27 @@ func TestBackoffNotResetByShortLivedReplacement(t *testing.T) {
 	tick()
 	if !asked() || len(delays()) != 2 {
 		t.Fatalf("a replacement usable for %v did not reset the backoff (delays %v)", helperServedFor, delays())
+	}
+}
+
+type settleRecorder struct{ calls int }
+
+func (s *settleRecorder) SettleLeftDue(context.Context, service.SendSession, time.Time) error {
+	s.calls++
+	return nil
+}
+
+// Nothing else settles the posts left without an outcome in a channel where the Bot posts nothing more.
+func TestTheMaintenanceTickSettlesLeftPosts(t *testing.T) {
+	refused := errors.New("refused")
+	for name, task := range map[string]func(context.Context) error{
+		"alone":             nil,
+		"beside a failure":  func(context.Context) error { return refused },
+		"beside other work": func(context.Context) error { return nil },
+	} {
+		var left settleRecorder
+		if err := installationMaintenance(task, task, &left, nil)(t.Context()); left.calls != 1 || err != nil && !errors.Is(err, refused) {
+			t.Fatalf("%s: settled %d times, want 1: %v", name, left.calls, err)
+		}
 	}
 }

@@ -4646,9 +4646,8 @@ impl Window {
             .unwrap_or_default()
     }
 
-    /// DILLA PATCH: the opacity the element being painted draws with (0 hides it), for a test build's text probe.
-    /// Call it while painting.
-    #[cfg(any(test, feature = "test-support"))]
+    /// DILLA PATCH: the opacity the element being drawn is drawn at: its own times its ancestors' (0 hides it). Call it
+    /// in prepaint or paint. A test build's text probe and the desktop client's ledges read it.
     pub fn painting_opacity(&self) -> f32 {
         self.element_opacity()
     }

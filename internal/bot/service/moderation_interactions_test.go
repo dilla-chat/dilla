@@ -33,7 +33,7 @@ func TestModerationInteractionsListsBoundedCasesForAuthenticatedActor(t *testing
 	reader := &moderationInteractionReaderFake{rows: []ModerationCase{{
 		Community: interactionID(2).String(), Group: interactionID(4).String(), Channel: interactionID(5).String(),
 		Actor: interactionID(6).String(), Message: interactionID(7).String(), SourceRevision: 42,
-		Rules: []moderation.Rule{moderation.RuleDuplicate}, Action: moderation.ActionRemove, Excerpt: "bounded preview", ReceivedAt: time.Unix(1_800_000_000, 0),
+		Rules: []moderation.Rule{moderation.RuleDuplicate}, Action: moderation.ActionRemove, ReceivedAt: time.Unix(1_800_000_000, 0),
 	}}}
 	h := ModerationInteractions{Reader: reader, CommunityID: interactionID(2)}
 	handler := h.Handlers()[protocol.OpModerationCases]
@@ -120,10 +120,9 @@ func TestModerationInteractionsRejectsCrossCommunityCursorWithoutReading(t *test
 }
 
 func TestModerationInteractionsReturnsOpaqueCursorAndServesSecondPage(t *testing.T) {
-	first := ModerationCase{Community: interactionID(2).String(), Group: interactionID(4).String(), Channel: interactionID(5).String(), Actor: interactionID(6).String(), Message: interactionID(7).String(), SourceRevision: 1, Action: moderation.ActionLog, Excerpt: "first", ReceivedAt: time.Unix(1_800_000_000, 0)}
+	first := ModerationCase{Community: interactionID(2).String(), Group: interactionID(4).String(), Channel: interactionID(5).String(), Actor: interactionID(6).String(), Message: interactionID(7).String(), SourceRevision: 1, Action: moderation.ActionLog, ReceivedAt: time.Unix(1_800_000_000, 0)}
 	second := first
 	second.SourceRevision = 2
-	second.Excerpt = "second"
 	reader := &moderationInteractionReaderFake{rows: []ModerationCase{first}, next: []byte("next-key")}
 	handler := (ModerationInteractions{Reader: reader, CommunityID: interactionID(2)}).Handlers()[protocol.OpModerationCases]
 	page1, err := handler.Handle(context.Background(), InteractionActor{User: interactionID(6)}, protocol.Request{CommunityID: interactionID(2), Args: []any{nil}})
@@ -176,9 +175,9 @@ func TestModerationInteractionsTruncatesAtEncodedLimitWithoutSkippingRows(t *tes
 	reader := &moderationInteractionReaderFake{next: []byte("last-scanned-key")}
 	for i := byte(1); i <= moderationInteractionPageSize; i++ {
 		reader.rows = append(reader.rows, ModerationCase{
-			Community: interactionID(2).String(), Group: interactionID(4).String(), Channel: interactionID(5).String(),
+			Community: interactionID(2).String(), Group: strings.Repeat("g", 128), Channel: strings.Repeat("c", 128),
 			Actor: interactionID(6).String(), Message: interactionID(i + 10).String(), SourceRevision: uint64(i),
-			Action: moderation.ActionLog, Excerpt: strings.Repeat("x", moderation.ExcerptMaxBytes), ReceivedAt: time.Unix(1_800_000_000, 0),
+			Action: moderation.ActionLog, ReceivedAt: time.Unix(1_800_000_000, 0),
 		})
 	}
 	handler := (ModerationInteractions{Reader: reader, CommunityID: interactionID(2)}).Handlers()[protocol.OpModerationCases]

@@ -99,10 +99,11 @@ func (h ModerationInteractions) listManualEvidence(ctx context.Context, actor In
 	for _, row := range rows {
 		createdAt := row.CreatedAt.Unix()
 		if row.Rule != moderation.RuleManual || row.ID.IsZero() || !moderationActionAllowed(row.Action) || createdAt <= 0 ||
-			len(row.Reason) == 0 || len(row.Reason) > moderation.MaxEvidenceReasonBytes || len(row.Excerpt) > moderation.ExcerptMaxBytes {
+			len(row.Reason) == 0 || len(row.Reason) > moderation.MaxEvidenceReasonBytes {
 			return InteractionResult{Status: interactionStatusUnavailable}, nil
 		}
-		page = append(page, []any{row.ID, string(row.Action), row.Reason, row.Excerpt, uint64(createdAt)})
+		// The row keeps its excerpt element, empty: the shape every app decodes.
+		page = append(page, []any{row.ID, string(row.Action), row.Reason, "", uint64(createdAt)})
 	}
 	var cursor []byte
 	if len(next) > 0 {
@@ -150,7 +151,8 @@ func decodeEvidenceInteractionCursor(value any, community, installation id.ID) (
 	return append([]byte(nil), after...), true
 }
 
-// saveManualEvidence stores the reason and excerpt of a removal or warning. Any current member's request reaches it: the
+// saveManualEvidence stores the reason of a removal or warning. An older app also sends an excerpt of the removed
+// message: it is bounded as before and not stored. Any current member's request reaches it: the
 // instance's receipt is the only authorization. It must name this community and exactly this user and device as the actor;
 // without one nothing is stored, and the answer is the same whether or not a receipt names another actor.
 //
@@ -202,7 +204,7 @@ func (h ModerationInteractions) saveManualEvidence(ctx context.Context, actor In
 	if removalValid {
 		err := h.EvidenceWriter.Save(ctx, moderation.EvidenceInput{
 			OperationID: requestID, Action: moderation.ActionRemove, Rule: moderation.RuleManual,
-			Reason: reason, Excerpt: excerpt, CreatedAt: time.Unix(removalReceipt.AcceptedAt, 0).UTC(),
+			Reason: reason, CreatedAt: time.Unix(removalReceipt.AcceptedAt, 0).UTC(),
 			AcceptedActionID: removalReceipt.ActionID, AcceptedRevision: removalReceipt.Revision,
 			ActorUserID: removalReceipt.ActorUserID, ActorDeviceID: removalReceipt.ActorDeviceID,
 			GroupID: removalReceipt.GroupID, TargetSequence: removalReceipt.TargetSequence,
@@ -246,11 +248,11 @@ func (h ModerationInteractions) listCases(ctx context.Context, actor Interaction
 	var data []byte
 	for i, row := range rows {
 		receivedAt := row.ReceivedAt.Unix()
-		if row.SourceRevision > math.MaxInt64 || receivedAt <= 0 || !moderationActionAllowed(row.Action) || len(row.Excerpt) > moderation.ExcerptMaxBytes {
+		if row.SourceRevision > math.MaxInt64 || receivedAt <= 0 || !moderationActionAllowed(row.Action) {
 			return InteractionResult{}, ErrModerationCaseState
 		}
 		candidate := append(page, []any{row.Community, row.Group, row.Channel, row.Actor, row.Message,
-			row.SourceRevision, row.Reason(), string(row.Action), row.Excerpt, uint64(receivedAt)})
+			row.SourceRevision, row.Reason(), string(row.Action), "", uint64(receivedAt)})
 		cursorAfter := next
 		if i < len(rows)-1 {
 			cursorAfter = moderationCaseKey(row.Message, row.SourceRevision)

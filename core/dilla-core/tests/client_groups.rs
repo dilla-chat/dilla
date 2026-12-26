@@ -199,6 +199,69 @@ fn a_discarded_group_leaves_no_waiting_posts() {
     assert_eq!(waiting(&a, &OTHER_GROUP), 1, "another group's entry stays");
 }
 
+/// What the feed said is read again after the next join. The instance names a deletion only once, so that one stays known.
+#[test]
+fn a_discarded_group_keeps_the_instances_deletions() {
+    let instance = Instance::generate();
+    let mut a = ready_core(0xa1, "alice");
+    a.core
+        .group_create(
+            &GROUP,
+            Some(&COMMUNITY),
+            &CHANNEL,
+            POLICY,
+            &instance.public(),
+        )
+        .expect("create");
+    a.core.message_deleted(&GROUP, 7).expect("message.deleted");
+    {
+        let db = a.probe.lock().expect("lock");
+        db.execute(
+            "INSERT INTO app_removal_tombstones(group_id,seq,revision) VALUES(?1,8,1)",
+            [GROUP.as_slice()],
+        )
+        .expect("a removal from the feed");
+    }
+    a.core.group_discard(&GROUP).expect("discard");
+    let db = a.probe.lock().expect("lock");
+    let known: Vec<i64> = db
+        .prepare("SELECT seq FROM app_removal_tombstones")
+        .and_then(|mut q| q.query_map([], |r| r.get(0))?.collect())
+        .expect("known");
+    assert_eq!(known, [7]);
+}
+
+/// The text of a message that was restored before the join is in the search rows too.
+#[test]
+fn a_discarded_group_leaves_no_search_rows() {
+    let instance = Instance::generate();
+    let mut a = ready_core(0xa1, "alice");
+    a.core
+        .group_create(
+            &GROUP,
+            Some(&COMMUNITY),
+            &CHANNEL,
+            POLICY,
+            &instance.public(),
+        )
+        .expect("create");
+    let rows = |a: &Core| -> i64 {
+        let db = a.probe.lock().expect("lock");
+        db.query_row("SELECT count(*) FROM app_search_rows", [], |r| r.get(0))
+            .expect("count")
+    };
+    for group in [GROUP, OTHER_GROUP] {
+        let db = a.probe.lock().expect("lock");
+        db.execute(
+            "INSERT INTO app_search_rows (group_id, seq, user_id, device_id, body, terms) VALUES (?1, 7, ?1, ?1, 'comet', ' comet')",
+            [group.as_slice()],
+        )
+        .expect("a search row");
+    }
+    a.core.group_discard(&GROUP).expect("discard");
+    assert_eq!(rows(&a), 1, "another group's row stays");
+}
+
 /// web3.5 R1: a discarded group takes its role view with it, so a later group with the same id
 /// starts under the former rule until the view is pushed again.
 #[test]

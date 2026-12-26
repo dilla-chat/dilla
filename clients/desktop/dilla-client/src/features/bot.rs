@@ -620,6 +620,8 @@ pub enum Builtin {
     /// One variant for the four, as the interface fixes; its row's pending text names none of them, and never shows (the
     /// run answers in the frame that adds it).
     Voice { muted: bool, deafened: bool },
+    /// `/mute` while only deafened: the device is muted by the deafen already, and stays muted once it is undeafened.
+    MuteUnderDeafen,
 }
 
 impl std::fmt::Debug for Builtin {
@@ -660,6 +662,7 @@ impl std::fmt::Debug for Builtin {
             Self::Join { channel } => write!(f, "Join({channel:?})"),
             Self::Leave => write!(f, "Leave"),
             Self::Voice { muted, deafened } => write!(f, "Voice({muted}, {deafened})"),
+            Self::MuteUnderDeafen => write!(f, "MuteUnderDeafen"),
         }
     }
 }
@@ -691,7 +694,7 @@ impl Builtin {
             Self::Modlog { .. } => "modlog",
             Self::Join { .. } => "join",
             Self::Leave => "leave",
-            Self::Voice { .. } => "voice",
+            Self::Voice { .. } | Self::MuteUnderDeafen => "voice",
         }
     }
 
@@ -725,7 +728,8 @@ impl Builtin {
             | Self::Modlog { .. }
             | Self::Join { .. }
             | Self::Leave
-            | Self::Voice { .. } => true,
+            | Self::Voice { .. }
+            | Self::MuteUnderDeafen => true,
         }
     }
 }
@@ -1507,6 +1511,7 @@ fn navigation_plan(
         }
         // mute, unmute, deafen, undeafen: the setting each leaves alone keeps what this device has now.
         "mute" | "unmute" | "deafen" | "undeafen" if !in_call => failed("Join a voice call first."),
+        "mute" if call.self_deaf && !call.self_mute => run(Builtin::MuteUnderDeafen),
         "mute" => run(Builtin::Voice {
             muted: true,
             deafened: call.self_deaf,
@@ -4173,6 +4178,13 @@ mod tests {
         );
         assert_eq!(plan(&s, "/mute"), voice_of(true, true), "a deafen is kept");
         assert_eq!(plan(&s, "/unmute"), voice_of(false, true));
+        s.voice.self_mute = false;
+        assert_eq!(
+            plan(&s, "/mute"),
+            run(Builtin::MuteUnderDeafen),
+            "only deafened: told apart from /deafen, which changes nothing here"
+        );
+        assert_eq!(plan(&s, "/deafen"), voice_of(true, true));
     }
 
     /// A search or GIF query is what the person looks for, and a `/dm` names a member: the commands' Debug shows
@@ -4204,6 +4216,7 @@ mod tests {
                 },
                 "Voice(true, false)",
             ),
+            (Builtin::MuteUnderDeafen, "MuteUnderDeafen"),
         ] {
             for text in [format!("{shown:?}"), format!("{shown:#?}")] {
                 assert_eq!(text, want);

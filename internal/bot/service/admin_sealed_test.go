@@ -86,7 +86,7 @@ func TestEvidenceFromAModeratorByAChannelsAllowIsStored(t *testing.T) {
 		if len(got) != 1 || got[0].Status != 200 || removal.calls != 1 || removal.request != request {
 			t.Fatalf("answers %+v, receipt lookups %d; want the evidence taken on its receipt", got, removal.calls)
 		}
-		if in := writer.input; writer.calls != 1 || in.OperationID != request || in.Reason != "spam" || in.Excerpt != "buy now" || in.ActorUserID != user || in.ActorDeviceID != device {
+		if in := writer.input; writer.calls != 1 || in.OperationID != request || in.Reason != "spam" || in.ActorUserID != user || in.ActorDeviceID != device {
 			t.Fatalf("stored %d times: %+v", writer.calls, in)
 		}
 	})

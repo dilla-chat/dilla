@@ -1187,6 +1187,7 @@ fn stage_text_resync(
 ///   3. it stages again on the NEEDS_RESYNC row, and the relay accepts;
 ///   4. the member applies that external commit: the same device, one leaf, the same credential;
 ///   5. the Bot reads a post sealed at the new epoch, and the member reads the Bot's;
+///      (A Bot stores no text; the message id, which only the opened envelope holds, shows that it read the post.)
 ///   6. the Bot reads nothing sealed before its resync: not at the epoch it held, and not at the one it skipped. A copy
 ///      of its store taken before the resync is the control: with the old state both posts are readable.
 #[test]
@@ -1223,7 +1224,7 @@ fn a_bot_resyncs_its_own_leaf_in_a_text_group_and_members_accept_it() {
         .expect("the Bot applies its Welcome");
     assert_eq!(support::decode_outcomes(&welcomed)[0].outcome, 0);
     support::ingest_core_list(&mut bot, &relay, &member);
-    let (_, first) = member.send(
+    let (first_id, first) = member.send(
         &mut relay,
         &GROUP,
         "before the Bot fell behind",
@@ -1232,8 +1233,8 @@ fn a_bot_resyncs_its_own_leaf_in_a_text_group_and_members_accept_it() {
     bot.sync(&relay);
     let row = bot.row_at(&GROUP, first);
     assert_eq!(
-        (row.status, row.body.as_str()),
-        (0, "before the Bot fell behind"),
+        (row.status, row.msg_id),
+        (0, Some(first_id)),
         "the Bot is a reading member before it falls behind"
     );
     let held_epoch = relay.epoch();
@@ -1253,9 +1254,9 @@ fn a_bot_resyncs_its_own_leaf_in_a_text_group_and_members_accept_it() {
     );
 
     // The Bot falls behind: a post at the epoch it holds, a commit, and a post at the next epoch, none of them read.
-    let (_, held_seq) = member.send(&mut relay, &GROUP, HELD, 1_800_000_002);
+    let (held_id, held_seq) = member.send(&mut relay, &GROUP, HELD, 1_800_000_002);
     member.commit(&mut relay);
-    let (_, skipped_seq) = member.send(&mut relay, &GROUP, SKIPPED, 1_800_000_003);
+    let (skipped_id, skipped_seq) = member.send(&mut relay, &GROUP, SKIPPED, 1_800_000_003);
     assert_eq!(relay.epoch(), held_epoch + 1);
     // The control for step 6: the Bot's store as it is now, before any resync, reads both posts from the log.
     let twin_path = path.with_extension("twin.db");
@@ -1275,11 +1276,11 @@ fn a_bot_resyncs_its_own_leaf_in_a_text_group_and_members_accept_it() {
         device: bot.device,
     };
     twin.sync(&relay);
-    for (seq, text) in [(held_seq, HELD), (skipped_seq, SKIPPED)] {
+    for (seq, id) in [(held_seq, held_id), (skipped_seq, skipped_id)] {
         let row = twin.row_at(&GROUP, seq);
         assert_eq!(
-            (row.status, row.body.as_str()),
-            (0, text),
+            (row.status, row.msg_id),
+            (0, Some(id)),
             "the Bot's state before the resync reads it"
         );
     }
@@ -1351,12 +1352,12 @@ fn a_bot_resyncs_its_own_leaf_in_a_text_group_and_members_accept_it() {
     );
 
     // 5. Both directions work at the new epoch.
-    let (_, after) = member.send(&mut relay, &GROUP, "after the resync", 1_800_000_004);
+    let (after_id, after) = member.send(&mut relay, &GROUP, "after the resync", 1_800_000_004);
     bot.sync(&relay);
     let row = bot.row_at(&GROUP, after);
     assert_eq!(
-        (row.status, row.body.as_str(), row.epoch),
-        (0, "after the resync", resync_epoch),
+        (row.status, row.msg_id, row.epoch),
+        (0, Some(after_id), resync_epoch),
         "the Bot reads a post sealed at the new epoch; reason {:?}",
         row.reason
     );
@@ -1393,8 +1394,8 @@ fn a_bot_resyncs_its_own_leaf_in_a_text_group_and_members_accept_it() {
         bot.sync(&relay);
         let row = bot.row_at(&GROUP, replayed);
         assert_eq!(
-            (row.status, row.reason.as_str(), row.body.as_str()),
-            (1, "E_CORE_MLS", ""),
+            (row.status, row.reason.as_str(), row.msg_id),
+            (1, "E_CORE_MLS", None),
             "unreadable to the Bot after its resync: {text}"
         );
     }

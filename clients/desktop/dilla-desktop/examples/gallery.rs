@@ -658,7 +658,7 @@ impl Render for Gallery {
                         SettingsRow::new("fr-1", "Display name").child(Icon::new(IconName::Check)),
                     ),
             )
-            .child(ToastHost::new("gallery-toasts"))
+            .child(ToastHost::new("gallery-toasts", "Message from Dilla"))
     }
 }
 

@@ -171,7 +171,16 @@ pub const READ_ONCE_MS: u64 = 1500;
 /// in the tree otherwise, and for a warning or a refusal, which a reader's cursor finds where it is shown and not here
 /// too. The timer drops the line itself, so no frame drawn after it holds the line, whenever that frame comes.
 pub fn announce_once(text: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
-    let seq = announce_with(text, Live::Assertive, window, cx);
+    once(text.into(), Live::Assertive, window, cx);
+}
+
+/// [`announce_once`] that waits its turn (`aria-live="polite"`): a notice.
+pub fn announce_once_polite(text: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
+    once(text.into(), Live::Polite, window, cx);
+}
+
+fn once(text: SharedString, live: Live, window: &mut Window, cx: &mut App) {
+    let seq = announce_with(text, live, window, cx);
     let id = window.window_handle().window_id();
     let handle = window.window_handle();
     cx.spawn(async move |cx| {

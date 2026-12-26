@@ -2774,7 +2774,7 @@ mod removal {
     /// e2e/web/moderation-removal-recovery.spec.ts with e2e/web/moderation-evidence.spec.ts's read-back: Cato's message is
     /// removed by Bea (manage_messages by a role) with a reason; Dara (no right) is not offered it and is refused before
     /// any request; Ada, Cato and Dara see the tombstone with no plaintext left; the Bot stored the evidence, which the
-    /// owner (view_audit_log) reads back with its reason and excerpt, and which Bea, Cato and Dara may not read.
+    /// owner (view_audit_log) reads back with its reason and no text of the message, and which Bea, Cato and Dara may not read.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     #[ignore = "needs dillad with its Bot: target/dilla-testhost, target/dillabot, dilla-bot-core and the wasi core"]
     async fn a_moderator_removes_a_message_with_evidence_the_owner_reads() {
@@ -2872,7 +2872,7 @@ mod removal {
                 rows[0].reason.as_str(),
                 rows[0].excerpt.as_str()
             ),
-            ("remove", REASON, BODY)
+            ("remove", REASON, "")
         );
         for (client, who) in [(&bea, "bea"), (&cato, "cato"), (&dara, "dara")] {
             assert!(
@@ -2948,7 +2948,7 @@ mod removal {
                 rows[0].reason.as_str(),
                 rows[0].excerpt.as_str()
             ),
-            ("remove", REASON, BODY)
+            ("remove", REASON, "")
         );
         // And the person who checks now hears that it is done.
         wait_settled(&bea, outcome.proof_request_id).await;

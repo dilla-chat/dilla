@@ -4,7 +4,7 @@
 
 use gpui::{
     AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    SharedString, Styled, Window, div, px,
+    SharedString, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 
 use crate::a11y::{Accessible, Live, Role, heading};
@@ -178,6 +178,10 @@ pub struct Banner {
     tone: BannerTone,
     text: SharedString,
     action: Option<AnyElement>,
+    /// Without the room a section leaves above its banner.
+    flush: bool,
+    /// Read out by nobody here.
+    silent: bool,
 }
 
 impl Banner {
@@ -187,7 +191,21 @@ impl Banner {
             tone,
             text: text.into(),
             action: None,
+            flush: false,
+            silent: false,
         }
+    }
+
+    /// In a box with its own padding (a dialog's body): no room above.
+    pub fn flush(mut self) -> Self {
+        self.flush = true;
+        self
+    }
+
+    /// A plain paragraph, not a live region: the caller reads it out through the window's announcer.
+    pub fn silent(mut self) -> Self {
+        self.silent = true;
+        self
     }
 
     /// A button at the banner's right, centred on its first line ("Open Bot").
@@ -222,6 +240,7 @@ impl RenderOnce for Banner {
                 Role::Alert,
             ),
         };
+        let role = if self.silent { Role::Paragraph } else { role };
         let banner = div()
             .id(self.id.clone())
             .debug_selector({
@@ -233,7 +252,7 @@ impl RenderOnce for Banner {
             .items_start()
             .gap(px(10.0))
             .w_full()
-            .mt(settings::BANNER_ABOVE)
+            .when(!self.flush, |b| b.mt(settings::BANNER_ABOVE))
             .px(px(12.0))
             .py(px(10.0))
             .rounded(radius::LG)

@@ -39,6 +39,55 @@ func (c *Client) PrepareSend(ctx context.Context, operation, attempt, group id.I
 	return resultAs[PreparedSend](v)
 }
 
+// WaitingSend is a post that the helper sealed and that has no answer from the server yet: what the server is asked about
+// it with.
+type WaitingSend struct {
+	Group, Operation, Attempt id.ID
+	Predecessor               *id.ID
+	Generation, Epoch         uint64
+	Class                     uint64
+	CiphertextSHA256          [32]byte
+}
+
+// WaitingSends lists the Bot's posts to group, or to every group when it is nil, that wait for the server's answer. The
+// helper refuses the group's next post as busy meanwhile.
+func (c *Client) WaitingSends(ctx context.Context, group *id.ID) ([]WaitingSend, error) {
+	if group != nil && group.IsZero() {
+		return nil, errors.New("invalid native waiting send input")
+	}
+	var of any
+	if group != nil {
+		of = *group
+	}
+	v, err := c.call(ctx, protocol.HelperSession, []any{uint64(8), of}, false, wrappedBody(decodeWaitingSends))
+	if err != nil {
+		return nil, err
+	}
+	return resultAs[[]WaitingSend](v)
+}
+
+func decodeWaitingSends(body []byte) (any, error) {
+	var rows []struct {
+		_                         struct{} `cbor:",toarray"`
+		Group, Operation, Attempt id.ID
+		Predecessor               *id.ID
+		Generation, Epoch         uint64
+		Class                     uint64
+		CiphertextSHA256          []byte
+	}
+	if err := cborx.Unmarshal(body, &rows); err != nil {
+		return nil, errors.New("invalid native waiting sends")
+	}
+	out := make([]WaitingSend, 0, len(rows))
+	for _, r := range rows {
+		if r.Group.IsZero() || r.Operation.IsZero() || r.Attempt.IsZero() || r.Predecessor != nil && r.Predecessor.IsZero() || r.Generation > math.MaxInt64 || r.Epoch > math.MaxInt64 || r.Class > 1 || len(r.CiphertextSHA256) != 32 {
+			return nil, errors.New("invalid native waiting sends")
+		}
+		out = append(out, WaitingSend{Group: r.Group, Operation: r.Operation, Attempt: r.Attempt, Predecessor: r.Predecessor, Generation: r.Generation, Epoch: r.Epoch, Class: r.Class, CiphertextSHA256: [32]byte(r.CiphertextSHA256)})
+	}
+	return out, nil
+}
+
 func validSendRequest(body []byte) bool {
 	if cborx.CheckDeterministic(body) != nil {
 		return false

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -300,5 +301,51 @@ func TestBackoffKeptWhenReplacementServes50s(t *testing.T) {
 func TestHelperParkLimitIsUnderTheClientFirstAnswerWindow(t *testing.T) {
 	if helperParkLimit != 4*time.Second {
 		t.Fatalf("helperParkLimit = %v, want 4s (the client's BOT_FIRST_ANSWER_MS is 5 s)", helperParkLimit)
+	}
+}
+
+// keptTextHelper is a helper whose open could not clear all the text an older Bot stored.
+type keptTextHelper struct{ sealedHelper }
+
+func (keptTextHelper) StoredTextKept() bool { return true }
+
+type reportSession struct {
+	sealedSession
+	got client.HealthReport
+}
+
+func (s *reportSession) ReportHealth(_ context.Context, r client.HealthReport) error {
+	s.got = r
+	return nil
+}
+
+// Old text that could not be cleared is in the health report and once in the log, with a fixed code and nothing of it.
+func TestOldTextLeftIsReportedAndLogged(t *testing.T) {
+	w := newLoadWorld(t, 3, true)
+	session := &reportSession{sealedSession: w.session}
+	report := func(h sealedHelper) client.HealthReport {
+		w.entry.mu.Lock()
+		w.entry.cfg.session, w.entry.cfg.helper, w.entry.cfg.resolve = session, h, nil
+		w.entry.mu.Unlock()
+		w.entry.newHealthMonitor(nil, clock.NewFake(time.Unix(1_800_000_000, 0))).Tick(t.Context())
+		return session.got
+	}
+	cfg, _ := w.entry.current()
+	if report(cfg.helper).StoredTextKept {
+		t.Fatal("a helper that cleared its store reports old text")
+	}
+	if !report(keptTextHelper{cfg.helper}).StoredTextKept {
+		t.Fatal("old text that is left is not in the report")
+	}
+
+	out := &lockedLog{}
+	log := slog.New(slog.NewTextHandler(out, nil))
+	logStoredText(log, w.entry.installation, (*native.Client)(nil))
+	if out.String() != "" {
+		t.Fatalf("logged %q with nothing left", out.String())
+	}
+	logStoredText(log, w.entry.installation, keptTextHelper{})
+	if got := out.String(); !strings.Contains(got, "code=E_STORED_TEXT_KEPT") || strings.Count(got, "\n") != 1 {
+		t.Fatalf("logged %q, want one line with the code", got)
 	}
 }
