@@ -7,6 +7,8 @@
 //! | `wait` `n` | waits until n more messages of other people are shown than earlier waits counted |
 //! | `edit` `which`, `delete` `which` | changes its own `oldest` or `newest` message that nothing has changed yet |
 //! | `remove` `which` | as a moderator, removes the `oldest` or `newest` message of somebody else that is not deleted yet |
+//! | `moderator` `name` | somebody new joins with that name and gets the right to remove |
+//! | `remove` `by` | that moderator removes a new message of an ordinary member's and is put out; with `device`: `new` from a second device |
 //! | `add_member`, `remove_member` | one joins, another is removed; answers when the group's epoch has moved |
 //! | `ledger` | `entries`: what it shows |
 //! | `compare` `shown` | its ledger against the client's: the verdict |
@@ -20,12 +22,14 @@
 //! The phone's account has one running device, the client under test, so the account's presence is that device's. It is
 //! the presence of a gateway connection: who only fetches over HTTP, or has set the account invisible, reads as absent.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use dilla_client::features::moderation::Removal;
+use dilla_client::features::moderation::{Refusal, Removal};
+use dilla_client::features::roles::perm::MANAGE_MESSAGES;
+use dilla_client::features::roles::viewer_channel_bits;
 use dilla_client::features::signup::NewChannelKind;
 use dilla_client::seams::Keychain;
 use dilla_client::state::members::Presence;
@@ -35,7 +39,7 @@ use serde_json::{Value, json};
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 
-use crate::device::{Device, WAIT, called, start, until};
+use crate::device::{Device, WAIT, called, second_device, start, until};
 use crate::{Answer, code, ledger, read_json, write_private};
 
 pub struct Peer {
@@ -59,6 +63,8 @@ struct Set {
     /// Has an account only, until `add_member`.
     joiner: Option<Person>,
     joined: Option<Device>,
+    /// By name, until they have removed something.
+    moderators: HashMap<String, (Person, Device)>,
     /// The desktop's own messages that nothing has changed yet, oldest first.
     own: VecDeque<MessageId>,
     /// The messages of others that earlier waits counted.
@@ -122,12 +128,16 @@ impl Peer {
                 set.calls.run(op, line, place).await
             }
             "send" if line["other"] == true => {
-                let other = set.joined.as_ref();
-                let other = other.or(set.leaver.as_ref().map(|(device, _)| device));
-                let sent = other.ok_or("E_NOBODY")?.send(n()?).await?;
+                let sent = set.other()?.send(n()?).await?;
                 set.desk
                     .item(*sent.last().ok_or("E_BAD_LINE")?, |i| i.seq.is_some())
                     .await?;
+                Ok(json!({}))
+            }
+            // One that names everybody.
+            "send" if line["mention"] == true => {
+                set.own
+                    .push_back(set.desk.say("<@everyone> it is done").await?);
                 Ok(json!({}))
             }
             "send" => {
@@ -144,8 +154,21 @@ impl Peer {
                 set.change(id.ok_or("E_NOTHING_TO_CHANGE")?, op == "edit")
                     .await
             }
+            "moderator" => {
+                let name = line["name"].as_str().ok_or("E_BAD_LINE")?;
+                let person = person(&self.world, &self.dir, name).await?;
+                set.moderator(name, person).await
+            }
+            "remove" if line["by"].is_string() => {
+                let name = line["by"].as_str().ok_or("E_BAD_LINE")?;
+                let root = self.dir.join("peer").join(format!("{name}-2"));
+                let new = (line["device"] == "new").then_some(root.as_path());
+                set.remove_by(name, new).await
+            }
             "remove" => match line["which"].as_str() {
-                Some(which @ ("oldest" | "newest")) => set.remove(which == "oldest").await,
+                Some(which @ ("oldest" | "newest")) => {
+                    set.remove(&set.desk, which == "oldest").await
+                }
                 _ => Err("E_BAD_LINE".to_owned()),
             },
             "present" => set.until_presence(true).await,
@@ -185,14 +208,9 @@ impl Peer {
     async fn setup(&self) -> Result<Set, String> {
         let text = |v: &Value| v.as_str().map(str::to_owned).ok_or("E_BAD_WORLD");
         let public = text(&self.world["public"])?;
-        let control = text(&self.world["control"])?;
-        // The host's last invite is the one for many accounts (testing/host.rs uses the same).
-        let invites = self.world["invites"].as_array().ok_or("E_BAD_WORLD")?;
-        let invite = text(invites.last().ok_or("E_BAD_WORLD")?)?;
         let mut people = Vec::new();
         for name in ["desktop", "phone", "leaver", "joiner"] {
-            let root = self.dir.join("peer").join(name);
-            people.push(sign_up_at(&public, &control, &root, &invite, name, name).await);
+            people.push(person(&self.world, &self.dir, name).await?);
         }
         let [desktop, phone, leaver, joiner] =
             <[Person; 4]>::try_from(people).map_err(|_| "E_OTHER")?;
@@ -235,6 +253,7 @@ impl Peer {
             leaver: Some((left, UserId(leaver.user_id))),
             joiner: Some(joiner),
             joined: None,
+            moderators: HashMap::new(),
             own: VecDeque::new(),
             waited: 0,
             #[cfg(feature = "calls")]
@@ -319,6 +338,12 @@ impl Set {
         (self.desk.client.members(), self.desk.client.state())
     }
 
+    /// A member who is neither the owner nor the phone.
+    fn other(&self) -> Result<&Device, String> {
+        let leaver = self.leaver.as_ref().map(|(device, _)| device);
+        Ok(self.joined.as_ref().or(leaver).ok_or("E_NOBODY")?)
+    }
+
     async fn until_presence(&self, present: bool) -> Answer {
         let desk = self.members();
         let end = tokio::time::Instant::now() + NOTICE;
@@ -399,36 +424,76 @@ impl Set {
         Ok(json!({}))
     }
 
-    /// Removes somebody else's message with a signed proof, which every device reads from the group's feed of removals.
-    async fn remove(&self, oldest: bool) -> Answer {
-        self.desk.ledger().await?; // Every page is loaded.
+    /// `by` removes somebody else's message with a signed proof, which every device reads from the group's feed of removals.
+    async fn remove(&self, by: &Device, oldest: bool) -> Answer {
+        by.ledger().await?; // Every page is loaded.
         let (id, seq, body) = {
-            let state = self.desk.client.state();
+            let state = by.client.state();
             let state = state.borrow();
-            let mut others = self.desk.items(&state).iter().filter_map(|i| {
+            let mut others = by.items(&state).iter().filter_map(|i| {
                 let there = !i.own && i.state == TimelineItemState::Ok;
                 Some((i.msg_id?, i.seq?, i.body.to_string())).filter(|_| there)
             });
             let found = if oldest { others.next() } else { others.last() };
             found.ok_or("E_NOTHING_TO_REMOVE")?
         };
-        let done = self
-            .desk
-            .client
-            .moderation()
-            .remove_message(self.desk.channel, id, seq, "test", &body)
-            .await
-            .map_err(|e| code(&e.code))?;
-        match done.removal {
-            Removal::Accepted => {}
-            // Often the server has no such message any more: its sweep deletes what every device has acknowledged.
-            Removal::Rejected(_) => return Err("E_REMOVAL_REJECTED".to_owned()),
-            Removal::Unknown => return Err("E_REMOVAL_UNKNOWN".to_owned()),
+        let end = tokio::time::Instant::now() + WAIT;
+        loop {
+            let moderation = by.client.moderation();
+            let done = moderation.remove_message(by.channel, id, seq, "test", &body);
+            match done.await.map_err(|e| code(&e.code))?.removal {
+                Removal::Accepted => break,
+                // A device signs none in the first seconds after it was added.
+                Removal::Rejected(Refusal::Clock) if tokio::time::Instant::now() < end => {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+                Removal::Rejected(_) => return Err("E_REMOVAL_REJECTED".to_owned()),
+                Removal::Unknown => return Err("E_REMOVAL_UNKNOWN".to_owned()),
+            }
         }
         self.desk
             .item(id, |i| i.state == TimelineItemState::Deleted)
             .await?;
         Ok(json!({}))
+    }
+
+    /// Somebody new joins and gets the right to remove.
+    async fn moderator(&mut self, name: &str, person: Person) -> Answer {
+        let device = Device::open(join_server(&person, &self.invite).await?).await?;
+        let roles = self.desk.client.roles();
+        let role = roles
+            .create_role(self.community, name, 0, false, false, MANAGE_MESSAGES)
+            .await
+            .map_err(|e| code(&e.code))?;
+        let user = UserId(person.user_id);
+        let granted = roles.grant_role(self.community, user, role).await;
+        granted.map_err(|e| code(&e.code))?;
+        self.moderators.insert(name.to_owned(), (person, device));
+        Ok(json!({}))
+    }
+
+    /// The moderator removes a new message, on a device made for it when `new` has a folder, and is put out of the server.
+    async fn remove_by(&mut self, name: &str, new: Option<&Path>) -> Answer {
+        let (mut person, mut device) = self.moderators.remove(name).ok_or("E_NOBODY")?;
+        if let Some(root) = new {
+            let second = Device::open(second_device(&mut person, root).await?).await?;
+            std::mem::replace(&mut device, second).client.stop();
+        }
+        let read = device.client.roles().load_access(self.community).await;
+        read.map_err(|e| code(&e.code))?;
+        until(&device.client, |s| {
+            let bits = viewer_channel_bits(s, device.channel);
+            bits.is_some_and(|b| b & u64::from(MANAGE_MESSAGES) != 0)
+        })
+        .await?;
+        // Not the desktop's: nobody removes what the owner wrote.
+        for id in self.other()?.send(1).await? {
+            device
+                .item(id, |i| i.state == TimelineItemState::Ok)
+                .await?;
+        }
+        self.remove(&device, false).await?;
+        self.put_out(device, UserId(person.user_id)).await
     }
 
     async fn add_member(&mut self) -> Answer {
@@ -440,6 +505,10 @@ impl Set {
 
     async fn remove_member(&mut self) -> Answer {
         let (device, user) = self.leaver.take().ok_or("E_REMOVED_ALREADY")?;
+        self.put_out(device, user).await
+    }
+
+    async fn put_out(&self, device: Device, user: UserId) -> Answer {
         let before = self.desk.epoch().await?;
         self.desk
             .client
@@ -465,12 +534,26 @@ impl Set {
     }
 }
 
+/// A new account on the test host, in a folder of its name.
+pub(crate) async fn person(world: &Value, dir: &Path, name: &str) -> Result<Person, String> {
+    let text = |v: &Value| v.as_str().map(str::to_owned).ok_or("E_BAD_WORLD");
+    let (public, control) = (text(&world["public"])?, text(&world["control"])?);
+    // The host's last invite is the one for many accounts (testing/host.rs uses the same).
+    let invites = world["invites"].as_array().ok_or("E_BAD_WORLD")?;
+    let invite = text(invites.last().ok_or("E_BAD_WORLD")?)?;
+    let root = dir.join("peer").join(name);
+    Ok(sign_up_at(&public, &control, &root, &invite, name, name).await)
+}
+
 fn keys(person: &Person) -> Arc<dyn Keychain> {
     person.kc.clone()
 }
 
 /// The person's client, online and in the server of the invite.
-pub(crate) async fn join_server(person: &Person, invite: &str) -> Result<dilla_client::Client, String> {
+pub(crate) async fn join_server(
+    person: &Person,
+    invite: &str,
+) -> Result<dilla_client::Client, String> {
     let client = start(person.cfg.clone(), keys(person)).await?;
     client
         .onboarding()

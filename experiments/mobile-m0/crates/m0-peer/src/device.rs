@@ -7,13 +7,16 @@ use std::time::Duration;
 use dilla_client::Client;
 use dilla_client::gateway::frames::Value;
 use dilla_client::instances::Instances;
+use dilla_client::keychain::MemoryKeychain;
 use dilla_client::seams::{InstanceConfig, Keychain};
+use dilla_client::signin::{Owed, SignIn, SignInError};
 use dilla_client::state::{
     AccountPhase, AppState, ChannelId, ConnectionStatus, MessageId, TimelineItem, TimelineItemState,
 };
 use dilla_client::store::open_store;
 use dilla_client::sync::GroupRow;
 use dilla_client::sync::api::try_core;
+use dilla_client::testing::host::{PASSWORD, Person, totp_code};
 
 use crate::code;
 use crate::ledger::{Entry, entry};
@@ -81,6 +84,25 @@ pub async fn until(
     }
 }
 
+/// A new device of the account, signed in as the app does it, with its data under `root`.
+pub async fn second_device(person: &mut Person, root: &Path) -> Result<Client, String> {
+    let failed = |e: SignInError| code(&e.code());
+    let kc = Arc::new(MemoryKeychain::new());
+    let cfg = instance(root, &person.cfg.server.to_string())?;
+    let mut sign_in = SignIn::new(cfg.clone(), kc.clone()).map_err(failed)?;
+    let owed = sign_in.login(&person.username, PASSWORD).await;
+    if owed.map_err(failed)? != Owed::Code {
+        return Err("E_NO_CODE_ASKED".to_owned());
+    }
+    person.totp_last += 1; // The server takes none twice, and the next one early.
+    let totp = totp_code(&person.totp_secret, person.totp_last);
+    sign_in.code(&totp).await.map_err(failed)?;
+    let added = sign_in.add_device(&person.recovery_key).await;
+    added.map_err(failed)?;
+    drop(sign_in);
+    start(cfg, kc).await
+}
+
 impl Device {
     /// The client with the server's one text channel open: the device is in the channel's group when this answers.
     pub async fn open(client: Client) -> Result<Self, String> {
@@ -104,6 +126,13 @@ impl Device {
             self.item(*id, |i| i.seq.is_some()).await?;
         }
         Ok(ids)
+    }
+
+    /// Sends one text, and waits until the server has it.
+    pub async fn say(&self, text: &str) -> Result<MessageId, String> {
+        let id = called!(self.client.send_text(self.channel, text.to_owned()))?;
+        self.item(id, |i| i.seq.is_some()).await?;
+        Ok(id)
     }
 
     /// Waits until this device shows the message `id` with `pred`.

@@ -99,10 +99,7 @@ internal class Removals(private val core: CoreDispatcher, private val connection
             // The proof is signed by a device, and the core believes the moderator's lists only.
             for (entry in entries) {
                 val moderator = Id(Cbor.decode(entry.proof).items(8)[2].bytes(16))
-                if (!moderators.add(moderator)) continue
-                val version = core.run { it.removalActorHistoryVersion(group.bytes, entry) }
-                val lists = trust.lists(moderator, version)
-                core.run { it.refreshRemovalActorHistory(group.bytes, entry, lists.since(version), lists.newest) }
+                if (moderators.add(moderator)) look(group, entry, moderator)
             }
             if (entries.isNotEmpty()) cursor = core.run { it.ingestRemovals(group.bytes, entries) }
             if (entries.size < PAGE) return
@@ -110,7 +107,24 @@ internal class Removals(private val core: CoreDispatcher, private val connection
         throw DillaError("E_REMOVALS_UNREAD")
     }
 
+    /**
+     * Has the core know the moderator's newest list. It has none to go on from of somebody who came and went while the phone was
+     * away. Then it cannot check the proof, and only hides the message.
+     */
+    private suspend fun look(group: Id, entry: RemovalEntry, moderator: Id) {
+        val version = try {
+            core.run { it.removalActorHistoryVersion(group.bytes, entry) }
+        } catch (e: DillaError) {
+            if (e != UNKNOWN) throw e
+            trust.trouble?.let { throw it } // It may be a member whose list could not be read yet.
+            return
+        }
+        val lists = trust.lists(moderator, version)
+        core.run { it.refreshRemovalActorHistory(group.bytes, entry, lists.since(version), lists.newest) }
+    }
+
     private companion object {
+        val UNKNOWN = DillaError(Origin.CORE, "E_CORE_INPUT")
         const val PAGE = 250
         const val MOST_PAGES = 8
     }

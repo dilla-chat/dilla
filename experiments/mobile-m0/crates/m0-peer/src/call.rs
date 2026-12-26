@@ -13,7 +13,8 @@
 //! "refused", "longest_gap_ms"}`.
 //! - `t`: Unix milliseconds.
 //! - `level_from_phone_dbfs`: the RMS of the last second decoded from the phone, -120 when nothing of it was opened.
-//! - `opened`, `refused`: frames of everybody since the join. Refused are all but those LiveKit itself puts in (`sif`).
+//! - `opened`, `refused`: frames of everybody since the join. Refused are all but those LiveKit itself puts in (`sif`). A few
+//!   of the desktop's own first frames may count, so judge by what is added while the phone is in.
 //! - `longest_gap_ms`: the longest time without an opened frame of the phone, once there was one and while the phone is in
 //!   the call's group. One that lasts counts.
 //!
@@ -32,7 +33,6 @@ use dilla_client::calls::{CallTarget, Calls};
 use dilla_client::http::routes::{Raw, SendAfkActivity, ShareCall};
 use dilla_client::seams::Http;
 use dilla_client::state::{CommunityId, UserId};
-use dilla_client::testing::host::sign_up_at;
 use dilla_media::noise::{FRAME_SAMPLES, NoiseMode, RATE};
 use dilla_media::{Call, CallOptions, EpochFeed, EpochKeys, LiveKitToken, MediaEpoch, Mic};
 use dilla_media::{ShareKind, TestPattern};
@@ -41,7 +41,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use crate::device::{WAIT, called};
-use crate::peer::join_server;
+use crate::peer::{join_server, person};
 use crate::{Answer, code};
 
 /// What `peer` hands on to [`CallOps::run`].
@@ -495,14 +495,9 @@ impl ThirdPerson {
 
 /// A new account, in the server.
 async fn enter(line: &Value) -> Result<Client, String> {
-    let text = |v: &Value| v.as_str().map(str::to_owned).ok_or("E_BAD_LINE");
-    let world = &line["world"];
-    let (public, control) = (text(&world["public"])?, text(&world["control"])?);
-    let invites = world["invites"].as_array().and_then(|all| all.last());
-    let account = text(invites.ok_or("E_BAD_LINE")?)?;
-    let root = Path::new(&text(&line["dir"])?).join("peer/third");
-    let person = sign_up_at(&public, &control, &root, &account, "third", "third").await;
-    join_server(&person, &text(&line["invite"])?).await
+    let text = |name: &str| line[name].as_str().ok_or("E_BAD_LINE");
+    let person = person(&line["world"], Path::new(text("dir")?), "third").await?;
+    join_server(&person, text("invite")?).await
 }
 
 fn hex(id: &[u8; 16]) -> String {

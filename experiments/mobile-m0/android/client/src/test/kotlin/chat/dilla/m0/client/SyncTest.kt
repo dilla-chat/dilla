@@ -19,8 +19,10 @@ import org.junit.ClassRule
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.Timeout
+import uniffi.m0_core_ffi.RemovalEntry
 import uniffi.m0_core_ffi.TimelineRow
 import uniffi.m0_core_ffi.shortHash
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 
 /**
@@ -312,6 +314,43 @@ class SyncTest {
         removed()
         agreesSoon()
         assertEquals(2uL, shown().last().status)
+    }
+
+    /**
+     * Two moderators whose removal the phone reads when they have left. One it had seen, and that one signs with a device made
+     * since, so the phone has to ask for the newer list. The other came and went meanwhile: nothing can be checked then, and the
+     * message is hidden all the same.
+     */
+    @Test fun aModeratorWhoHasLeftIsBelieved(): Unit = runBlocking {
+        val entries = CopyOnWriteArrayList<RemovalEntry>()
+        script.incoming = { frame, route ->
+            if (route?.contains(feed) == true) Cbor.decode(frame.payload[2].bytes()).items(2)[0].items().forEach {
+                val (revision, proof, signature, accepted) = it.items(4)
+                entries.add(RemovalEntry(revision.uint(), proof.bytes(), signature.bytes(64), accepted.uint()))
+            }
+            listOf(frame)
+        }
+        for (seen in listOf(true, false)) {
+            val name = "moderator$seen"
+            if (!seen) phone.client.disconnect()
+            world.desktop("""{"op":"moderator","name":"$name"}""")
+            if (seen) {
+                desktopSends()
+                agreesSoon()
+                phone.client.disconnect()
+            }
+            val before = shown().last().seq
+            world.desktop("""{"op":"remove","by":"$name","device":"${if (seen) "new" else "same"}"}""")
+            entries.clear()
+            phone.client.connect()
+            val removed = phone.client.timeline(group).last()
+            assertTrue(removed.seq > before)
+            assertEquals(2uL, removed.status)
+            agreesSoon()
+            // The list the core has of who signed. The new device came with the second.
+            val version = suspend { phone.core { it.removalActorHistoryVersion(group, entries.last()) } }
+            if (seen) assertEquals(2uL, version()) else assertEquals(DillaError(Origin.CORE, "E_CORE_INPUT"), failure { version() })
+        }
     }
 
     /** The message itself got lost on the way, so there is nothing to delete yet. */
