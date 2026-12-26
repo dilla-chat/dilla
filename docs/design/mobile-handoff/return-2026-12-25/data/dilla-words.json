@@ -66,6 +66,36 @@
   "longest": "Checking dilla.bridgewatch.example…"
  },
  {
+  "key": "a2_backup_code.backup_code",
+  "where": "A2 backup code, field label",
+  "text": "Backup code",
+  "longest": "Backup code"
+ },
+ {
+  "key": "a2_backup_code.use_your_authenticator_app_instead",
+  "where": "A2 backup code, the way back",
+  "text": "Use your authenticator app instead",
+  "longest": "Use your authenticator app instead"
+ },
+ {
+  "key": "a2_backup_code.eight_characters_the_dash_is",
+  "where": "A2 backup code, under the field",
+  "text": "Eight characters. The dash is added for you.",
+  "longest": "Eight characters. The dash is added for you."
+ },
+ {
+  "key": "a2_backup_code.one_of_the_ten_codes",
+  "where": "A2 backup code, under the title",
+  "text": "One of the ten codes you saved when you created the account. Each works once.",
+  "longest": "One of the ten codes you saved when you created the account. Each works once."
+ },
+ {
+  "key": "a2_code_step.your_digits_are_still_here",
+  "where": "A2 code step, after a dropped connection",
+  "text": "Your digits are still here. If your authenticator shows a new code by now, type that one.",
+  "longest": "Your digits are still here. If your authenticator shows a new code by now, type that one."
+ },
+ {
   "key": "a2_step_1.instances",
   "where": "A2 step 1",
   "text": "Instances",
@@ -160,6 +190,18 @@
   "where": "A2, the instance’s page, under the button",
   "text": "Tap the button if nothing happens.",
   "longest": "Tap the button if nothing happens."
+ },
+ {
+  "key": "a2.with_a_passkey",
+  "where": "A2, under the title while a passkey is used",
+  "text": "With a passkey.",
+  "longest": "With a passkey."
+ },
+ {
+  "key": "a2.with_your_identity_provider",
+  "where": "A2, under the title while an identity provider is used",
+  "text": "With your identity provider.",
+  "longest": "With your identity provider."
  },
  {
   "key": "a2.the_sign_in_page_of",
@@ -438,6 +480,12 @@
   "longest": "The key in 13 groups of four"
  },
  {
+  "key": "b1.the_key_you_typed_was",
+  "where": "B1, after the sign-in ran out",
+  "text": "The key you typed was not kept. You type it again after signing in.",
+  "longest": "The key you typed was not kept. You type it again after signing in."
+ },
+ {
   "key": "b1.look_at_group_n",
   "where": "B1, which group is wrong",
   "text": "Look at group {n}.",
@@ -472,6 +520,12 @@
   "where": "B3",
   "text": "Rename it later in Devices & sync.",
   "longest": "Rename it later in Devices & sync."
+ },
+ {
+  "key": "b3.you_can_use_dilla_as",
+  "where": "B3, under “Some of your history couldn’t be restored.”",
+  "text": "You can use Dilla as usual. Where older messages are missing, the conversation says so.",
+  "longest": "You can use Dilla as usual. Where older messages are missing, the conversation says so."
  },
  {
   "key": "c.you_can_no_longer_see",
@@ -2254,6 +2308,54 @@
   "where": "4.13, spoken or offered to a screen reader",
   "text": "Channel actions",
   "longest": "Channel actions"
+ },
+ {
+  "key": "4_13.conversation_actions",
+  "where": "4.13, spoken or offered to a screen reader",
+  "text": "Conversation actions",
+  "longest": "Conversation actions"
+ },
+ {
+  "key": "4_13.six_digit_code",
+  "where": "4.13, spoken or offered to a screen reader",
+  "text": "Six-digit code",
+  "longest": "Six-digit code"
+ },
+ {
+  "key": "4_13.n_of_6_digits",
+  "where": "4.13, spoken or offered to a screen reader",
+  "text": "{n} of 6 digits",
+  "longest": "6 of 6 digits"
+ },
+ {
+  "key": "4_13.sheet_size",
+  "where": "4.13, spoken or offered to a screen reader",
+  "text": "Sheet size",
+  "longest": "Sheet size"
+ },
+ {
+  "key": "4_13.half",
+  "where": "4.13, spoken or offered to a screen reader",
+  "text": "Half",
+  "longest": "Half"
+ },
+ {
+  "key": "4_13.full",
+  "where": "4.13, spoken or offered to a screen reader",
+  "text": "Full",
+  "longest": "Full"
+ },
+ {
+  "key": "4_13.expand",
+  "where": "4.13, spoken or offered to a screen reader",
+  "text": "Expand",
+  "longest": "Expand"
+ },
+ {
+  "key": "4_13.collapse",
+  "where": "4.13, spoken or offered to a screen reader",
+  "text": "Collapse",
+  "longest": "Collapse"
  },
  {
   "key": "4_13.who_is_here",

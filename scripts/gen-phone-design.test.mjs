@@ -39,7 +39,7 @@ const words = (returned, overlay = {}, desktop = {}) => buildWords({
 
 test('every token of the return is in both languages', () => {
   const { colors, type, sizes, motion } = sources.tokens;
-  assert.deepEqual([colors.length, type.length, sizes.length, motion.length], [43, 16, 67, 24]);
+  assert.deepEqual([colors.length, type.length, sizes.length, motion.length], [43, 17, 74, 24]);
   for (const [object, tokens] of Object.entries({ Colors: colors, Type: type, Sizes: sizes, Motion: motion })) {
     const wanted = tokens.map(({ token }) => camel(token));
     assert.deepEqual(kotlin(object).slice(0, wanted.length), wanted, `${object} in Kotlin`);
@@ -73,7 +73,7 @@ test('a token without a unit in px is not a length', () => {
   // The two platforms differ in the finger's size.
   assert.match(KT.values, /val touchTarget: Dp = 48\.dp/);
   assert.match(SWIFT.values, /static let touchTarget: CGFloat = 44/);
-  const plain = sources.tokens.sizes.filter(({ unit }) => unit !== 'px');
+  const plain = sources.tokens.sizes.filter(({ unit }) => !unit.startsWith('px'));
   assert.equal(plain.length, 8);
   for (const { token, android, iphone } of plain) {
     assert.match(KT.values, new RegExp(`val ${camel(token)}: Int = ${android}\\n`));
@@ -107,15 +107,16 @@ test('our own values say where they were read', () => {
   // A chip on a picture with more contrast: T-414 gives it in words, and no artboard draws it.
   assert.match(KT.values, /val icChipOnPicture: Color = Color\(0xFF000000\)/);
   assert.match(KT.values, /val icChipOnPictureOutline: Color = Color\(0xFFFFFFFF\)/);
-  // What else T-414 changes is a length. The ring grows, and a dash is as a browser draws `1px dashed`: the design gives no length.
-  for (const [name, length] of Object.entries({ icSpeakingRing: 3, icSelectedEdge: 3, icFieldBorder: 2, icMentionUnderline: 2, dash: 3, dashGap: 2 })) {
+  // What else T-414 changes is a length. The ring grows, and an off button has a dashed line. The chip's dash is another: as a browser draws `1px dashed`, the design has no length.
+  for (const [name, length] of Object.entries({ icSpeakingRing: 3, icSelectedEdge: 3, icFieldBorder: 2, icMentionUnderline: 2, icOffButtonLine: 1, icOffButtonDash: 4, icOffButtonGap: 3, dash: 3, dashGap: 2 })) {
     assert.match(KT.values, new RegExp(`val ${name}: Dp = ${length}\\.dp\n`));
     assert.match(SWIFT.values, new RegExp(`static let ${name}: CGFloat = ${length}\n`));
   }
   // LIVE, CAM and BOT have one style of their own.
-  assert.match(KT.values, /val mark: TypeToken = TypeToken\(size = 10f, line = 14f, weight = 700, tracking = 0\.06f, largestSize = 15f, largestLine = 20f, family = TypeFamily\.Mono, capitals = true\)/);
-  assert.match(SWIFT.values, /static let mark: TypeToken = TypeToken\(size: 10, line: 14, weight: 700, tracking: 0\.06, largestSize: 15, largestLine: 20, family: \.mono, capitals: true\)/);
-  assert.throws(() => buildValues(sources.tokens, { type: { 'some-style': { ...sources.values.type.mark, from: undefined } } }), /some-style: .*from/);
+  assert.match(KT.values, /val mark: TypeToken = TypeToken\(size = 11f, line = 14f, weight = 700, tracking = 0\.06f, largestSize = 16f, largestLine = 20f, family = TypeFamily\.Mono, capitals = true\)/);
+  assert.match(SWIFT.values, /static let mark: TypeToken = TypeToken\(size: 11, line: 14, weight: 700, tracking: 0\.06, largestSize: 16, largestLine: 20, family: \.mono, capitals: true\)/);
+  // What a unit says beside px is kept.
+  assert.match(KT.values, /\/\*\* Square \(butt\) ends\. \*\/\n {4}val icOffButtonDash/);
   // A ring is as thick as it is drawn, not as far as its shadow reaches; and a small drawing has a large touch area.
   for (const ring of ['speakingRing', 'serverTileRing']) assert.match(KT.values, new RegExp(`val ${ring}: Dp = 2\\.dp\n`));
   for (const small of ['searchButton', 'callBarDisc', 'stageButton']) assert.match(KT.values, new RegExp(`touch area[^\n]*\\*/\n    val ${small}: Dp = 4[46]\\.dp`));
@@ -335,7 +336,7 @@ const listedIn = (end) => [...file(end).matchAll(/CatalogueEntry\((?:id: )?"([^"
 
 test('every artboard and every drawn state of the index is in the list', () => {
   const index = sources.screens;
-  assert.equal(index.length, 167);
+  assert.equal(index.length, 172);
   const wanted = [];
   let together = 0, values = 0;
   for (const { id, name, kind, states } of index) {
@@ -348,7 +349,7 @@ test('every artboard and every drawn state of the index is in the list', () => {
   }
   // Two parts of a board that the phone draws are ours.
   for (const part of ['icon', 'launch']) wanted.push([`K-6-system:part=${part}`, 'K-6-system', null]);
-  assert.deepEqual([together, values], [177, 92]);
+  assert.deepEqual([together, values], [190, 92]);
   // And two kinds that the index does not have: the sections of the component sheets, and what no artboard draws. The next tests hold them.
   const more = list.filter(({ id, ours }) => ours || /^K-[1-5]-\w+:part=/.test(id)).map(({ id }) => id);
   assert.deepEqual(list.map(({ id }) => id).sort(), [...wanted.map(([id]) => id), ...more].sort());
@@ -391,20 +392,59 @@ test('each section of a component sheet is an entry of its own, and the first is
 
 test('what no artboard draws is marked as ours, and says from what it is made', () => {
   const ours = list.filter((entry) => 'ours' in entry);
-  assert.deepEqual(ours.map(({ id }) => id), ['SignIn:waiting=provider', 'SignInCode:banner=dropped', 'AddDevice:banner=dropped', 'Added:history=restored', 'Added:history=gaps']);
+  // None today: the boards States-SI-1 to 5 drew the five that there were.
+  assert.deepEqual(ours.map(({ id }) => id), []);
   for (const { id, artboard, kind, title, ours: why } of ours) {
     assert.deepEqual([kind, id.startsWith(`${artboard}:`)], ['screen', true], id);
     assert.match(title, / · no board$/, id);
     assert.ok(why.length > 40, id);
   }
-  assert.throws(() => buildCatalogue([{ ...ours[0], ours: ' ' }]), /ours/);
+  assert.throws(() => buildCatalogue([{ ...list[0], ours: ' ' }]), /ours/);
 });
 
 test('an order that is a choice of ours says so', () => {
-  assert.deepEqual(list.filter((entry) => 'order' in entry).map(({ id }) => id), ['K-2-rows:part=categories', 'K-2-rows:part=dms', 'K-2-rows:part=fields', 'K-3-messages:part=cards', 'K-5-calls']);
+  assert.deepEqual(list.filter((entry) => 'order' in entry).map(({ id }) => id), ['Main', 'K-1-navigation:part=servers', 'K-2-rows:part=fields', 'K-3-messages:part=cards', 'K-5-calls']);
   for (const { id, order } of list) if (order) assert.ok(order.length > 40, id);
   assert.throws(() => buildCatalogue([{ ...list[0], order: ' ' }]), /order/);
   assert.throws(() => buildCatalogue([{ ...list[0], spoken: undefined, order: 'as T-413 has it' }]), /order/);
+});
+
+test('the rows and the code are said as T-413 has them', () => {
+  const said = (id) => list.find((entry) => entry.id === id).spoken;
+  // Name, unread, last line, time, state, muted.
+  assert.deepEqual(said('K-2-rows:part=dms'), ['Mira · 2 new · send me the map when you’re home? · 20:14 · online', 'Björn · You: see you at the bridge · 18:02 · idle', 'Kari · patch notes are up · 12 Dec · muted']);
+  // The people under a voice channel with the marks that stay. Who speaks changes all the time, and is not said.
+  assert.ok(said('Main').includes('Lounge, voice channel, 3 in voice · Mira · Sam, sharing a screen · Björn, muted'));
+  assert.ok(said('K-2-rows:part=categories').includes('Lounge, voice channel, 4 in voice · Mira · Sam, sharing a screen · Björn, muted · Lin, deafened'));
+  for (const { id, spoken = [] } of list) for (const stop of spoken.flatMap(forms)) if (stop.includes(', voice channel,')) assert.doesNotMatch(stop, /speaking/, id);
+  // Ours: who is there, between the server's name and Search.
+  assert.deepEqual(said('Main').slice(0, 3), ['Midgard Crew. Switch server. 2 mentions in other servers', '4 online · 3 in voice', 'Search']);
+  // One stop for the six digits, with how many there are.
+  const code = (id) => said(id).filter((stop) => stop.startsWith('Six-digit code'));
+  assert.deepEqual(['SignInCode', 'SI-1.1', 'SI-1.2', 'SI-2.1'].map(code), [['Six-digit code · 902715 · 6 of 6 digits'], ['Six-digit code · 0 of 6 digits'], ['Six-digit code · 4812 · 4 of 6 digits'], ['Six-digit code · 902715 · 6 of 6 digits']]);
+  // Every state of the last steps of sign-in has its reading order.
+  assert.deepEqual(list.filter(({ id }) => id.startsWith('SI-')).map(({ id, family, spoken }) => [id, family, spoken?.length > 4]), ['1.1', '1.2', '1.3', '2.1', '2.2', '2.3', '3.1', '3.2', '4.1', '4.2', '4.3', '5.1', '5.2'].map((n) => [`SI-${n}`, 'signin', true]));
+});
+
+/** How the field for the recovery key shows what is typed. */
+const inFours = (code) => code.replaceAll('-', '').match(/.{1,4}/g);
+
+test('a backup code is as the server makes it, and not as the design draws it', () => {
+  // internal/auth/recovery.go: 26 characters of A-Z and 2-7, in groups of five.
+  const { ours, lists: { backupCodes } } = sources.cast;
+  assert.equal(new Set(backupCodes).size, 10);
+  for (const code of backupCodes) assert.match(code, /^([A-Z2-7]{5}-){5}[A-Z2-7]$/);
+  // What the artboards do not have says why.
+  for (const [name, why] of Object.entries(ours)) assert.ok(sources.cast.lists[name] && why.trim(), name);
+  const said = (id) => list.find((entry) => entry.id === id).spoken;
+  assert.deepEqual(said('SI-1.3').slice(4, 7), ['Type one of the backup codes you saved when you added your second factor. Each code works once.', `Backup code · ${backupCodes[0]}`, 'A backup code has 26 letters and digits. Hyphens and spaces do not matter.']);
+  assert.ok(said('SI-4.2').includes('Recovery key · 26 of 52 characters'));
+  assert.deepEqual(said('SI-4.2').slice(9, -2), inFours(backupCodes[0]));
+  assert.match(KT.words, /That backup code did not work\. Sign in again and try another one\./);
+  // A later return may still have the old texts: they stay out of the words, the cast and what is said.
+  const held = [KT.words, SWIFT.words, JSON.stringify(sources.cast), ...list.flatMap(({ spoken = [] }) => spoken.flatMap(forms))];
+  assert.ok(DRAWN.replaced.length > 2);
+  for (const old of DRAWN.replaced) for (const text of held) assert.ok(!text.includes(old), old);
 });
 
 test('the calls sheet says what its boards say', () => {
@@ -467,14 +507,15 @@ test('every family has a large-text look, a small one and a reading order', () =
   assert.deepEqual(contrast, [...sheets, 'Channel:call=none', 'Channel:call=voice', 'Channel:messageType=mono', '414-1.2']);
   // What is said is a word of the phones or a text of the cast, part by part.
   // A caption of a drawing (“half”, “later”) is drawn, but no phone has a word for it.
-  const said = (text) => isValue(text) || (sourced(text) && !listed.has(text)) || [...text.matchAll(/ · /g)].some(({ index }) => said(text.slice(0, index)) && said(text.slice(index + 3)));
+  const typed = new Set(sources.cast.lists.backupCodes.flatMap(inFours));
+  const said = (text) => isValue(text) || typed.has(text) || (sourced(text) && !listed.has(text)) || [...text.matchAll(/ · |, /g)].some(({ 0: between, index }) => said(text.slice(0, index)) && said(text.slice(index + between.length)));
   assert.deepEqual(list.flatMap(({ id, spoken = [] }) => spoken.flatMap(forms).filter((stop) => !said(stop)).map((stop) => `${id}: ${stop}`)), []);
 });
 
 test('a text is stored and said as it is written, and only the small label and the marks draw capitals', () => {
-  // A group of a recovery key is no word. AFK is the name of a room, and HTTPS has no other spelling.
-  const groups = new Set(sources.cast.texts.secrets.recoveryKey.match(/.{4}/g));
-  const shouted = (text) => (text.match(/\p{Lu}+/gu) ?? []).some((run) => run.length > 2 && !['AFK', 'HTTPS'].includes(run)) && !groups.has(text);
+  // A group of a recovery key or of a backup code is no word. AFK is the name of a room, and HTTPS has no other spelling.
+  const groups = new Set([...sources.cast.texts.secrets.recoveryKey.match(/.{4}/g), ...sources.cast.lists.backupCodes, ...sources.cast.lists.backupCodes.flatMap(inFours)]);
+  const shouted = (stop) => stop.split(' · ').some((text) => (text.match(/\p{Lu}+/gu) ?? []).some((run) => run.length > 2 && !['AFK', 'HTTPS'].includes(run)) && !groups.has(text));
   assert.deepEqual(['APP', 'Mira · LIVE', 'AFK, voice channel', 'GHJK', '25 MB'].filter(shouted), ['APP', 'Mira · LIVE']);
   assert.deepEqual(list.flatMap(({ id, spoken = [] }) => spoken.flatMap(forms).filter(shouted).map((stop) => `${id}: ${stop}`)), []);
   assert.deepEqual([...KT.values.matchAll(/^ {4}val `?(\w+)`?: TypeToken = .*capitals = true\)$/gm)].map((m) => m[1]), ['micro', 'mark']);
@@ -686,7 +727,7 @@ function keyOf(text) {
   }
   return null;
 }
-const listed = new Map(['system', 'label', 'later', 'code', 'missing'].flatMap((kind) => DRAWN[kind].map((text) => [text, kind])));
+const listed = new Map(['system', 'label', 'later', 'code', 'missing', 'replaced'].flatMap((kind) => DRAWN[kind].map((text) => [text, kind])));
 const same = new Map(Object.entries(DRAWN.sameAs));
 /** Whether a text has a source, whole or in parts: beside a ` · `, or sentence by sentence. */
 function sourced(text) {
@@ -724,8 +765,10 @@ test('the list of drawn texts holds nothing the words hold, and nothing that is 
 });
 
 test('the cast is only what the artboards draw', () => {
+  // What is ours says why, and is on none.
+  const ours = Object.entries(sources.cast.ours).flatMap(([name, why]) => [why, ...sources.cast.lists[name]]).join('\n');
   // With and without the markup: a text may stand in an attribute or a script, or be drawn in several colours.
-  const drawn = artboards().map((name) => readFileSync(join(CANVAS, `${name}.dc.html`), 'utf8')).map((html) => `${tidy(html)}\n${tidy(html.replace(/<[^>]*>/g, ''))}`).join('\n');
+  const drawn = ours + artboards().map((name) => readFileSync(join(CANVAS, `${name}.dc.html`), 'utf8')).map((html) => `${tidy(html)}\n${tidy(html.replace(/<[^>]*>/g, ''))}`).join('\n');
   // A name that is only drawn as a small label stands there in capitals.
   // The digits of a code stand one by one in the script of their board.
   const digits = (text) => /^\d{6}$/.test(text) && drawn.includes(`digits: [${[...text].map((digit) => `'${digit}'`).join(', ')}]`);

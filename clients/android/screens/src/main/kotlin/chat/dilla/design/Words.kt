@@ -38,20 +38,45 @@ object Words {
     fun s413ChannelActions(): String =
         stringResource(R.string.s4_13_channel_actions)
 
+    /** Collapse */
+    @Composable
+    fun s413Collapse(): String =
+        stringResource(R.string.s4_13_collapse)
+
     /** Connected. */
     @Composable
     fun s413Connected(): String =
         stringResource(R.string.s4_13_connected)
+
+    /** Conversation actions */
+    @Composable
+    fun s413ConversationActions(): String =
+        stringResource(R.string.s4_13_conversation_actions)
+
+    /** Expand */
+    @Composable
+    fun s413Expand(): String =
+        stringResource(R.string.s4_13_expand)
 
     /** Fit */
     @Composable
     fun s413Fit(): String =
         stringResource(R.string.s4_13_fit)
 
+    /** Full */
+    @Composable
+    fun s413Full(): String =
+        stringResource(R.string.s4_13_full)
+
     /** Full screen */
     @Composable
     fun s413FullScreen(): String =
         stringResource(R.string.s4_13_full_screen)
+
+    /** Half */
+    @Composable
+    fun s413Half(): String =
+        stringResource(R.string.s4_13_half)
 
     /** Message actions */
     @Composable
@@ -62,6 +87,11 @@ object Words {
     @Composable
     fun s413MicrophoneOn(): String =
         stringResource(R.string.s4_13_microphone_on)
+
+    /** {n} of 6 digits */
+    @Composable
+    fun s413NOf6Digits(n: Int): String =
+        stringResource(R.string.s4_13_n_of_6_digits, n)
 
     /** {name}, channel */
     @Composable
@@ -112,6 +142,16 @@ object Words {
     @Composable
     fun s413ReplyToNameText(name: String, text: String): String =
         stringResource(R.string.s4_13_reply_to_name_text, name, text)
+
+    /** Sheet size */
+    @Composable
+    fun s413SheetSize(): String =
+        stringResource(R.string.s4_13_sheet_size)
+
+    /** Six-digit code */
+    @Composable
+    fun s413SixDigitCode(): String =
+        stringResource(R.string.s4_13_six_digit_code)
 
     /** The call ended. */
     @Composable
@@ -443,6 +483,11 @@ object Words {
     fun a2WithAPasskey(): String =
         stringResource(R.string.a2_with_a_passkey)
 
+    /** With your identity provider. */
+    @Composable
+    fun a2WithYourIdentityProvider(): String =
+        stringResource(R.string.a2_with_your_identity_provider)
+
     /** You closed the sign-in page. Nothing was changed. */
     @Composable
     fun a2YouClosedTheSignIn(): String =
@@ -452,6 +497,21 @@ object Words {
     @Composable
     fun a2YoureSignedIn(): String =
         stringResource(R.string.a2_youre_signed_in)
+
+    /** Backup code */
+    @Composable
+    fun a2BackupCodeBackupCode(): String =
+        stringResource(R.string.a2_backup_code_backup_code)
+
+    /** Use your authenticator app instead */
+    @Composable
+    fun a2BackupCodeUseYourAuthenticatorAppInstead(): String =
+        stringResource(R.string.a2_backup_code_use_your_authenticator_app_instead)
+
+    /** Your digits are still here. If your authenticator shows a new code by now, type that one. */
+    @Composable
+    fun a2CodeStepYourDigitsAreStillHere(): String =
+        stringResource(R.string.a2_code_step_your_digits_are_still_here)
 
     /** Both open {instance} in a sign-in sheet, then bring you back here. */
     @Composable
@@ -873,6 +933,11 @@ object Words {
     fun b1TheKeyIn13Groups(): String =
         stringResource(R.string.b1_the_key_in_13_groups)
 
+    /** The key you typed was not kept. You type it again after signing in. */
+    @Composable
+    fun b1TheKeyYouTypedWas(): String =
+        stringResource(R.string.b1_the_key_you_typed_was)
+
     /** This phone is new. Enter your recovery key to read your conversations here. */
     @Composable
     fun b1ThisPhoneIsNewEnter(): String =
@@ -902,6 +967,11 @@ object Words {
     @Composable
     fun b3YouCanStartNowOlder(): String =
         stringResource(R.string.b3_you_can_start_now_older)
+
+    /** You can use Dilla as usual. Where older messages are missing, the conversation says so. */
+    @Composable
+    fun b3YouCanUseDillaAs(): String =
+        stringResource(R.string.b3_you_can_use_dilla_as)
 
     /** Block */
     @Composable
@@ -1652,6 +1722,21 @@ object Words {
     @Composable
     fun factorSettingsTotpAdd(): String =
         stringResource(R.string.factorSettings_totp_add)
+
+    /** Type one of the backup codes you saved when you added your second factor. Each code works once. */
+    @Composable
+    fun factorSigninBackupBody(): String =
+        stringResource(R.string.factorSignin_backup_body)
+
+    /** That backup code did not work. Sign in again and try another one. */
+    @Composable
+    fun factorSigninBackupFailed(): String =
+        stringResource(R.string.factorSignin_backup_failed)
+
+    /** A backup code has 26 letters and digits. Hyphens and spaces do not matter. */
+    @Composable
+    fun factorSigninBackupFormat(): String =
+        stringResource(R.string.factorSignin_backup_format)
 
     /** Sign in with your identity provider */
     @Composable

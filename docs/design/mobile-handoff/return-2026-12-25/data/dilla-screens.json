@@ -788,7 +788,7 @@
   "name": "4.13 · reading order and what is spoken",
   "page": "iPhone · states, part 4 · sizes · contrast",
   "kind": "table",
-  "size": "1040 x 1093",
+  "size": "1040 x 1543",
   "states": []
  },
  {
@@ -1014,6 +1014,69 @@
   "kind": "table",
   "size": "1040 x 1281",
   "states": []
+ },
+ {
+  "id": "States-SI-1",
+  "file": "project/States-SI-1.dc.html",
+  "name": "A2 · SignInCode · a wrong code · the digits are cleared / SignInCode · a code that is too short · no error:…",
+  "page": "iPhone · states A to C",
+  "kind": "states, drawn together",
+  "size": "1250 x 940",
+  "states": [
+   "A2 SignInCode · a wrong code · the digits are cleared",
+   "A2 SignInCode · a code that is too short · no error: “Verify” stays off until six digits are there",
+   "A2 SignInCode · a backup code is typed, after “Use a backup code”"
+  ]
+ },
+ {
+  "id": "States-SI-2",
+  "file": "project/States-SI-2.dc.html",
+  "name": "A2, B1 · SignInCode · the connection is lost · the digits stay / AddDevice · the connection is lost while t…",
+  "page": "iPhone · states A to C",
+  "kind": "states, drawn together",
+  "size": "1250 x 940",
+  "states": [
+   "A2 SignInCode · the connection is lost · the digits stay",
+   "B1 AddDevice · the connection is lost while the phone is added · the typed key stays in the field, and is not saved",
+   "B1 AddDevice · the sign-in ran out of time · the typed key is dropped"
+  ]
+ },
+ {
+  "id": "States-SI-3",
+  "file": "project/States-SI-3.dc.html",
+  "name": "A2 · SignIn · waiting for the outside sign-in provider / SignIn · the passkey belongs to another account",
+  "page": "iPhone · states A to C",
+  "kind": "states, drawn together",
+  "size": "836 x 940",
+  "states": [
+   "A2 SignIn · waiting for the outside sign-in provider",
+   "A2 SignIn · the passkey belongs to another account"
+  ]
+ },
+ {
+  "id": "States-SI-4",
+  "file": "project/States-SI-4.dc.html",
+  "name": "B1 · AddDevice · the recovery key is too short / AddDevice · a backup code is typed into the key field · th…",
+  "page": "iPhone · states A to C",
+  "kind": "states, drawn together",
+  "size": "1250 x 940",
+  "states": [
+   "B1 AddDevice · the recovery key is too short",
+   "B1 AddDevice · a backup code is typed into the key field · the field keeps it",
+   "B1 AddDevice · the account has too many devices · the key stays for “Try again”"
+  ]
+ },
+ {
+  "id": "States-SI-5",
+  "file": "project/States-SI-5.dc.html",
+  "name": "B3 · Added · history restored · the card stays on this step (on Home it goes after five seconds) / Added · …",
+  "page": "iPhone · states A to C",
+  "kind": "states, drawn together",
+  "size": "836 x 940",
+  "states": [
+   "B3 Added · history restored · the card stays on this step (on Home it goes after five seconds)",
+   "B3 Added · history restored with parts missing · stays until closed"
+  ]
  },
  {
   "id": "States-D-1",
@@ -1733,7 +1796,7 @@
   "name": "New values 1 · The phone’s type scale",
   "page": "Components · new values",
   "kind": "table",
-  "size": "1040 x 941",
+  "size": "1040 x 1136",
   "states": []
  },
  {
@@ -1742,7 +1805,7 @@
   "name": "New values 2 · Sizes, spacing, shape, sheets",
   "page": "Components · new values",
   "kind": "table",
-  "size": "1040 x 1932",
+  "size": "1040 x 2182",
   "states": []
  },
  {

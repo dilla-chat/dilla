@@ -67,6 +67,17 @@
         }
       }
     },
+    "4_13.collapse": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Collapse"
+          }
+        }
+      }
+    },
     "4_13.connected": {
       "extractionState": "manual",
       "localizations": {
@@ -74,6 +85,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "Connected."
+          }
+        }
+      }
+    },
+    "4_13.conversation_actions": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conversation actions"
+          }
+        }
+      }
+    },
+    "4_13.expand": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Expand"
           }
         }
       }
@@ -89,6 +122,17 @@
         }
       }
     },
+    "4_13.full": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Full"
+          }
+        }
+      }
+    },
     "4_13.full_screen": {
       "extractionState": "manual",
       "localizations": {
@@ -96,6 +140,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Full screen"
+          }
+        }
+      }
+    },
+    "4_13.half": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Half"
           }
         }
       }
@@ -118,6 +173,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Microphone on."
+          }
+        }
+      }
+    },
+    "4_13.n_of_6_digits": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$lld of 6 digits"
           }
         }
       }
@@ -228,6 +294,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "reply to %1$@: %2$@"
+          }
+        }
+      }
+    },
+    "4_13.sheet_size": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sheet size"
+          }
+        }
+      }
+    },
+    "4_13.six_digit_code": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Six-digit code"
           }
         }
       }
@@ -991,6 +1079,17 @@
         }
       }
     },
+    "a2.with_your_identity_provider": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "With your identity provider."
+          }
+        }
+      }
+    },
     "a2.you_closed_the_sign_in": {
       "extractionState": "manual",
       "localizations": {
@@ -1009,6 +1108,39 @@
           "stringUnit": {
             "state": "translated",
             "value": "You’re signed in"
+          }
+        }
+      }
+    },
+    "a2_backup_code.backup_code": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Backup code"
+          }
+        }
+      }
+    },
+    "a2_backup_code.use_your_authenticator_app_instead": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use your authenticator app instead"
+          }
+        }
+      }
+    },
+    "a2_code_step.your_digits_are_still_here": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your digits are still here. If your authenticator shows a new code by now, type that one."
           }
         }
       }
@@ -1783,6 +1915,17 @@
         }
       }
     },
+    "b1.the_key_you_typed_was": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The key you typed was not kept. You type it again after signing in."
+          }
+        }
+      }
+    },
     "b1.this_phone_is_new_enter": {
       "extractionState": "manual",
       "localizations": {
@@ -1845,6 +1988,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "You can start now. Older messages keep arriving while you use the app, also on mobile data."
+          }
+        }
+      }
+    },
+    "b3.you_can_use_dilla_as": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You can use Dilla as usual. Where older messages are missing, the conversation says so."
           }
         }
       }
@@ -3671,6 +3825,39 @@
           "stringUnit": {
             "state": "translated",
             "value": "Add authenticator app"
+          }
+        }
+      }
+    },
+    "factorSignin.backup.body": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Type one of the backup codes you saved when you added your second factor. Each code works once."
+          }
+        }
+      }
+    },
+    "factorSignin.backup.failed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "That backup code did not work. Sign in again and try another one."
+          }
+        }
+      }
+    },
+    "factorSignin.backup.format": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A backup code has 26 letters and digits. Hyphens and spaces do not matter."
           }
         }
       }

@@ -223,6 +223,14 @@ public enum Sizes {
   public static let largestTextSmall: Int = 175
   /// In %.
   public static let largestTextTitle: Int = 150
+  public static let markTagHeight: CGFloat = 16
+  public static let markTagHeightLargestText: CGFloat = 22
+  public static let markTagPaddingSide: CGFloat = 5
+  public static let markTagPaddingSideWithBorder: CGFloat = 4
+  public static let icOffButtonLine: CGFloat = 1
+  /// Square (butt) ends.
+  public static let icOffButtonDash: CGFloat = 4
+  public static let icOffButtonGap: CGFloat = 3
   /// Read from K-1-navigation.
   public static let tabIcon: CGFloat = 24
   /// Read from K-1-navigation.
@@ -703,7 +711,7 @@ public enum Sizes {
   public static let choiceCardPadding: CGFloat = 14
   /// Read from States-C-1.
   public static let skeletonRow: CGFloat = 56
-  /// Read from K-2-rows. As a browser draws `1px dashed`, the design has no length. With more contrast the border of an off button too (T-414).
+  /// Read from K-2-rows. Of the chip that adds a reaction: as a browser draws `1px dashed`, the design has no length. An off button has its own.
   public static let dash: CGFloat = 3
   /// Read from K-2-rows.
   public static let dashGap: CGFloat = 2
@@ -735,8 +743,7 @@ public enum Type {
   public static let key: TypeToken = TypeToken(size: 17, line: 24, weight: 600, tracking: 0.04, largestSize: 25, largestLine: 32, family: .mono, capitals: false)
   public static let tabLabel: TypeToken = TypeToken(size: 11, line: 14, weight: 400, tracking: 0, largestSize: 15, largestLine: 18, family: .mono, capitals: false)
   public static let dockLabel: TypeToken = TypeToken(size: 12, line: 16, weight: 400, tracking: 0, largestSize: 16, largestLine: 20, family: .mono, capitals: false)
-  /// Read from K-2-rows. LIVE, CAM and BOT. The boards of whole screens draw LIVE in 11. It grows to 150 %, as labels in capitals do (T-410).
-  public static let mark: TypeToken = TypeToken(size: 10, line: 14, weight: 700, tracking: 0.06, largestSize: 15, largestLine: 20, family: .mono, capitals: true)
+  public static let mark: TypeToken = TypeToken(size: 11, line: 14, weight: 700, tracking: 0.06, largestSize: 16, largestLine: 20, family: .mono, capitals: true)
 }
 
 /// Times in milliseconds, the second with reduced motion, and the one curve.
