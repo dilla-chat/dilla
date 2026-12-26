@@ -76,7 +76,7 @@ jobs:
             cat out/${{ matrix.label }}/results.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: pixel-proof-${{ matrix.label }}
@@ -140,7 +140,7 @@ jobs:
           swift "$check" look "$out/window.png" | tee "$out/window-ocr.txt"
           kill "$pid"
           { echo '### mac render spike'; echo '```'; cat "$out/windows.txt" "$out/window-ocr.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
           name: mac-render-spike
@@ -196,7 +196,7 @@ jobs:
           grep -E '^MEASURE |^test .*(FAILED|ok)$' "$RUNNER_TEMP/measure.txt" > target/screen-parity/measure.txt || true
           grep -E '^video player |^test ' "$RUNNER_TEMP/video.txt" >> target/screen-parity/measure.txt || true
           { echo '### mac parity measure'; echo '```'; cat target/screen-parity/measure.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
           name: mac-parity-measure
