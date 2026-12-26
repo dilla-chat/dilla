@@ -92,32 +92,38 @@ const SENT = SENT_BEFORE + 40;
 const m0 = fileURLToPath(new URL('..', import.meta.url));
 const peerBinary = () => join(process.env.CARGO_TARGET_DIR, 'release', 'm0-peer');
 
-const container = dir => `m0-swift-${basename(dir)}`;
+// Each start has a container of its own: podman may still be deleting the last one.
+let containers = 0;
+const container = dir => `m0-swift-${basename(dir)}-${containers}`;
 const podman = (...args) => new Promise(done => {
-  execFile('podman', args, error => done({ code: error ? error.code ?? 1 : 0 }));
+  execFile('podman', args, (error, stdout) => done({ code: error ? error.code ?? 1 : 0, stdout }));
 });
-// 0 it does, 1 it does not; anything else is podman's own trouble.
-async function exists(name) {
-  const { code } = await podman('container', 'exists', name);
-  if (code > 1) throw new HarnessError('podman does not answer');
-  return code === 0;
+// Whether the container runs. One that ended may exist for long after: podman takes its time to delete it.
+export async function runs(name) {
+  const { code, stdout } = await podman('ps', '--quiet', '--filter', `name=^${name}$`, '--filter', 'status=running');
+  if (code) throw new HarnessError('podman does not answer');
+  return stdout.trim() !== '';
 }
 
-// The clients that exist. `command(dir)` is the program and its first arguments; `dir` is the client's folder, where it may
-// keep a container's id. `kill(dir)` ends the client itself and `alive(dir)` tells whether it still runs, both async; left
-// out, with `local: true`, they mean the program's process group, which behind podman or adb is not the client. `measures` is what
-// record.mjs needs: the criterion, the device, and `about()` for the rest. Task 8 adds its own.
+// The clients that exist. `command(dir)`, asked for at each start, is the program and its first arguments; `dir` is the
+// client's folder, where it may keep a container's id. `kill(dir)` ends the client itself and `alive(dir)` tells whether it
+// still runs, both async; left out, with `local: true`, they mean the program's process group, which behind podman or adb is
+// not the client. `measures` is what record.mjs needs: the criterion, the device, and `about(computer)` for the rest, from
+// what thisComputer said at the start of the run: somebody may commit during it.
 const programs = {
   peer: { command: () => [peerBinary(), 'client'], local: true },
   // Built before: swift.sh build -c release --product m0-client.
   'swift-linux': {
-    command: dir => ['nice', '-n', '19', join(m0, 'scripts/swift.sh'), 'client', container(dir)],
+    command: dir => {
+      containers += 1;
+      return ['nice', '-n', '19', join(m0, 'scripts/swift.sh'), 'client', container(dir)];
+    },
     kill: async dir => {
       const { code } = await podman('kill', container(dir));
-      if (code && await exists(container(dir))) throw new Error('podman kill');
+      if (code && await runs(container(dir))) throw new Error('podman kill');
     },
-    alive: dir => exists(container(dir)),
-    measures: { id: 'b3', device: 'linux', about: () => thisComputer('release') },
+    alive: dir => runs(container(dir)),
+    measures: { id: 'b3', device: 'linux', about: computer => computer },
   },
   // Built before: m0gradle :client:installDist. No criterion asks for its number.
   'kotlin-jvm': { command: () => ['nice', '-n', '19', join(process.env.M0_OUT, 'gradle/client/install/client/bin/client')], local: true },
@@ -146,6 +152,11 @@ export const thisComputer = build => ({
   model: `${type()} ${process.arch}`, system: `${type()} ${release()}`, simulator: false, build,
   app_build: execFileSync('git', ['-C', m0, 'rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).trim(),
 });
+
+// Until `performance.now()` is `at`. A timer may fire a little early, and 599.9996 s are not 600.
+export async function sleepUntil(at) {
+  for (let left; (left = at - performance.now()) > 0;) await sleep(Math.ceil(left));
+}
 
 // The client did wrong: a step fails.
 export class Failed extends Error {}
@@ -257,14 +268,14 @@ class ProgramClient {
   constructor(program, dir) {
     this.program = program;
     this.dir = dir;
-    this.command = [...program.command(dir), '--secrets', join(dir, 'phone.json'), '--data', join(dir, 'data')];
     this.errors = join(dir, 'client.stderr');
     this.about = program.measures?.about;
     this.start();
   }
 
   start() {
-    this.lines = new Lines(this.command, this.errors);
+    const { program, dir } = this;
+    this.lines = new Lines([...program.command(dir), '--secrets', join(dir, 'phone.json'), '--data', join(dir, 'data')], this.errors);
   }
 
   ask(request, ms) {
@@ -487,7 +498,7 @@ function steps(peer, client, { offlineSeconds, killAtRandom }, run) {
       await client.ask({ op: 'offline' });
       await watch();
       const began = performance.now();
-      const until = seconds => sleep(Math.max(0, began + seconds * 1000 - performance.now()));
+      const until = seconds => sleepUntil(began + seconds * 1000);
       for (const [i, work] of WORK.entries()) {
         await until((i / WORK.length) * offlineSeconds);
         await peerDoes(peer, work);
@@ -575,6 +586,7 @@ async function main(given) {
   let host;
   let peer;
   let client;
+  const computer = thisComputer('release');
   let passed = 0;
   let status = 0;
   const run = { offlineSeconds: 0 };
@@ -624,7 +636,7 @@ async function main(given) {
     const measures = given.name === 'manual' ? { id: 'b1', device: 'iphone' } : programOf(given.name).measures ?? {};
     const file = `${dir}.measurement.json`;
     writeFileSync(file, `${JSON.stringify({
-      id: measures.id ?? null, device: measures.device ?? null, ...await client.about?.(), measured: STEPS - passed, unit: 'count', n: 1,
+      id: measures.id ?? null, device: measures.device ?? null, ...await client.about?.(computer), measured: STEPS - passed, unit: 'count', n: 1,
       offline_seconds: run.offlineSeconds, planned_offline_seconds: given.offlineSeconds, client: given.name, kill_at_random: given.killAtRandom,
     })}\n`, { mode: 0o600 });
     say(`for record.mjs: $M0_OUT/state/${basename(file)}`);

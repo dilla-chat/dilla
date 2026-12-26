@@ -2,11 +2,12 @@
 // They need the test host and a release m0-peer (source env.sh; m0cargo build -p m0-peer --release), and take about six minutes.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { ways } from './check-b.cheat.mjs';
 import * as checkB from './check-b.mjs';
 import { record } from './record.mjs';
@@ -46,7 +47,7 @@ const caught = {
   withholds: [4, /the server still sees the client connected/],
   late: [5, /missing \d+,/],
   'ignores-edits': [5, /missing 0,.*stale 2,/],
-  'ignores-deletes': [5, /missing 0,.*stale 1,/],
+  'ignores-deletes': [5, /missing 0,.*stale 2,/],
   refetches: [6, /the store holds another ledger/],
   survives: [6, /the server still sees the client connected/],
   'survives-holding': [6, /the server still sees the client connected/],
@@ -111,6 +112,29 @@ test('a_client_elsewhere_without_its_own_kill_is_refused_at_start', live, async 
     assert.doesNotMatch(out, /passed/, way);
     assert.match(out, /needs both `kill` and `alive`/);
     assert.equal(code, 2);
+  }
+});
+
+test('a_wait_never_ends_early', async () => {
+  const early = await Promise.all(Array.from({ length: 2_000 }, async (_, i) => {
+    const at = performance.now() + 1 + i / 97;
+    await checkB.sleepUntil(at);
+    return performance.now() < at;
+  }));
+  assert.equal(early.filter(Boolean).length, 0);
+});
+
+// Podman may take long to delete a container whose client is gone.
+test('a_container_that_does_not_run_is_no_client', live, async () => {
+  const name = `m0-check-b-${process.pid}`;
+  const podman = (...args) => promisify(execFile)('podman', args);
+  const root = mkdtempSync(join(M0_OUT, 'state', 'rootfs-'));
+  try {
+    await podman('create', '--name', name, '--rootfs', root, 'true');
+    assert.equal(await checkB.runs(name), false);
+  } finally {
+    await podman('rm', name);
+    rmSync(root, { recursive: true });
   }
 });
 
