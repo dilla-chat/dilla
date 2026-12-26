@@ -42,6 +42,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.VerbatimTtsAnnotation
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withAnnotation
 import androidx.compose.ui.unit.dp
 import chat.dilla.components.BannerBlock
@@ -105,7 +106,7 @@ fun StartScreen(state: StartState, send: (StartAction) -> Unit) = OnboardingPage
     Gap(Sizes.formFieldTop)
     val inviteProblem = Words.a1CouldNotJoinPasteA().takeIf { state.problem == StartProblem.BadInvite }
     LabelledField(
-        Words.onboardingConnectInvite(), state.invite, { send(StartAction.EditInvite(it)) }, FieldKind.Address, busy = state.checking, hint = Words.a1StartHttps(), error = inviteProblem,
+        Words.onboardingConnectInvite(), state.invite.text, { send(StartAction.EditInvite(Secret(it))) }, FieldKind.Invite, busy = state.checking, hint = Words.a1StartHttps(), error = inviteProblem,
         helper = { SmallButton(Words.a1StartPaste(), { send(StartAction.PasteInvite) }, enabled = !state.checking, filled = true) },
     )
     if (inviteProblem != null) FieldError(inviteProblem)
@@ -305,7 +306,7 @@ private fun ColumnScope.SixDigits(state: CodeState, send: (CodeAction) -> Unit) 
             Hint(Words.a2CodeStepYourDigitsAreStillHere(), Modifier.padding(top = Sizes.pickRowGap))
         }
     }
-    TextButton(Words.factorSigninUseBackup(), { send(CodeAction.UseBackupCode) }, enabled = !state.busy)
+    TextButton(Words.factorSigninUseBackup(), { send(CodeAction.UseBackupCode) }, enabled = !state.busy, align = TextAlign.Start)
     Verify(state, isWhole, send)
 }
 
@@ -324,7 +325,7 @@ private fun ColumnScope.BackupCode(state: CodeState, send: (CodeAction) -> Unit)
     if (wrong != null) FieldError(wrong)
     if (state.problem == CodeProblem.ConnectionDropped) Dropped { send(CodeAction.Verify) }
     Hint(Words.factorSigninBackupFormat(), Modifier.padding(top = Sizes.fieldErrorGap))
-    TextButton(Words.a2BackupCodeUseYourAuthenticatorAppInstead(), { send(CodeAction.UseAuthenticatorApp) }, enabled = !state.busy)
+    TextButton(Words.a2BackupCodeUseYourAuthenticatorAppInstead(), { send(CodeAction.UseAuthenticatorApp) }, enabled = !state.busy, align = TextAlign.Start)
     Verify(state, isWhole, send)
 }
 
@@ -389,7 +390,7 @@ private fun ColumnScope.KeyForm(state: AddDeviceState.EnterKey, send: (AddDevice
     val count = Words.signinKeyHint(key.length)
     LabelledField(
         Words.onboardingKeysLabel(), state.key.text, { send(AddDeviceAction.Edit(Secret(it))) }, FieldKind.Key, busy = state.adding, error = wrong,
-        spoken = "${Words.onboardingKeysLabel()} · $count", onDone = { if (canAdd) send(AddDeviceAction.Add) },
+        spoken = "${Words.onboardingKeysLabel()} · $count", onDone = { if (canAdd) send(AddDeviceAction.Add) }, onLeft = { send(AddDeviceAction.KeyLeft) },
         count = FieldCount(count, done = isWhole),
     )
     // The key is right, and there is nothing to fill in.

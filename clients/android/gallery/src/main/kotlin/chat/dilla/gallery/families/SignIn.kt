@@ -56,7 +56,7 @@ private val HANDLE = Cast.ada.handle
 private const val KEY = Cast.Secrets.recoveryKey
 private val backupCode = Cast.backupCodes.first()
 
-private val start = StartState(invite = "", address = HOST, instances = emptyList(), checking = false, problem = null)
+private val start = StartState(invite = Secret(""), address = HOST, instances = emptyList(), checking = false, problem = null)
 private val signInForm = SignInState(HOST, name = HANDLE, password = Secret(Cast.Secrets.password), passkey = PasskeyWay.Offered, problem = null, busy = false)
 private val code = CodeState(HOST, HANDLE, CodeKind.Authenticator, Secret(Cast.Secrets.signInCode), problem = null, busy = false)
 private val addDevice = AddDeviceState.EnterKey(HOST, HANDLE, key = Secret(KEY.take(22)), helpers = KeyHelper.entries.toSet(), problem = null, adding = false)
@@ -81,9 +81,9 @@ private val main = HomeState(
 
 /** What is typed stays; everything else stands still, as on the board. */
 private fun typed(state: StartState, action: StartAction) = when (action) {
-    is StartAction.EditInvite -> state.copy(invite = action.text)
-    is StartAction.EditAddress -> state.copy(address = action.text)
-    StartAction.PasteInvite -> state.copy(invite = Cast.Invites.raid)
+    is StartAction.EditInvite -> state.copy(invite = action.invite, problem = null)
+    is StartAction.EditAddress -> state.copy(address = action.text, problem = null)
+    StartAction.PasteInvite -> state.copy(invite = Secret(Cast.Invites.raid), problem = null)
     else -> state
 }
 private fun typed(state: SignInState, action: SignInAction) = when (action) {
@@ -122,7 +122,7 @@ internal val signIn = Built(
         start("Start", start),
         start("A-1.1", start.copy(checking = true, checkedHost = HOST)),
         start("A-1.2", start.copy(address = Cast.Invites.badAddress, problem = StartProblem.CouldNotConnect, checkedHost = Cast.Invites.badAddress)),
-        start("A-1.3", start.copy(invite = Cast.Invites.bad, address = "", problem = StartProblem.BadInvite)),
+        start("A-1.3", start.copy(invite = Secret(Cast.Invites.bad), address = "", problem = StartProblem.BadInvite)),
         signIn("SignIn", signInForm),
         signIn("A-2.1", signInForm.copy(problem = SignInProblem.WrongPassword)),
         signIn("A-2.2", signInForm.copy(problem = SignInProblem.TooManyTries(42))),

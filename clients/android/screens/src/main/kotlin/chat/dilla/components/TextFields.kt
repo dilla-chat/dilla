@@ -30,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
@@ -105,28 +106,38 @@ private class Typing(text: String, selection: TextRange) {
 }
 
 /**
- * The part that both kinds of field share. [clean] leaves out what the field does not take. While it is [busy] it can only be read:
- * turned off it would lose the focus, and with it the keyboard, for good. [isSecret]: not even the cursor is saved, as its place says how
+ * The part that both kinds of field share. [clean] leaves out what the field does not take. While it is [busy] it can only be read, but
+ * whoever is in it stays there with the keyboard, for the next try: turned off or made to be read only, it would lose them. [onLeft]:
+ * the person was in there and has gone. [staysAtEnd]: the cursor goes nowhere else. [isSecret]: not even the cursor is saved, as its place says how
  * long the secret is.
  */
 @Composable
 private fun Field(
     text: String, onText: (String) -> Unit, modifier: Modifier, busy: Boolean, isSecret: Boolean, type: TypeToken, error: String?, name: String?, state: String?, content: ContentType?, keyboard: KeyboardOptions, onDone: (() -> Unit)?,
-    shown: VisualTransformation = VisualTransformation.None, clean: (String) -> String = { it }, look: @Composable (isFocused: Boolean, inner: @Composable () -> Unit) -> Unit,
+    shown: VisualTransformation = VisualTransformation.None, onLeft: () -> Unit = {}, staysAtEnd: Boolean = false, clean: (String) -> String = { it }, look: @Composable (isFocused: Boolean, inner: @Composable () -> Unit) -> Unit,
 ) {
     val fresh = { Typing(text, TextRange(text.length)) }
     val typing = if (isSecret) remember(calculation = fresh) else rememberSaveable(saver = Typing.saver(text), init = fresh)
     typing.given(text)
     val touches = remember { MutableInteractionSource() }
     val isFocused by touches.collectIsFocusedAsState()
-    LaunchedEffect(isFocused) { if (!isFocused) typing.left() }
-    CompositionLocalProvider(LocalTextSelectionColors provides SELECTION) {
+    var wasFocused by remember { mutableStateOf(false) }
+    LaunchedEffect(isFocused) {
+        if (wasFocused && !isFocused) {
+            typing.left()
+            onLeft()
+        }
+        wasFocused = isFocused
+    }
+    val stays = remember(busy) { isFocused }
+    CompositionLocalProvider(LocalTextSelectionColors provides if (staysAtEnd) NONE else SELECTION) {
         BasicTextField(
             typing.value,
             onValueChange = { new ->
+                if (busy) return@BasicTextField
                 val kept = clean(new.text)
                 val taken = if (kept == new.text) new else TextFieldValue(kept, TextRange(clean(new.text.take(new.selection.end)).length))
-                typing.typed(taken, onText)
+                typing.typed(if (staysAtEnd) TextFieldValue(kept, TextRange(kept.length)) else taken, onText)
             },
             modifier.semantics {
                 if (name != null) contentDescription = name
@@ -135,11 +146,13 @@ private fun Field(
                 if (error != null && !isFocused) error(error)
                 if (content != null) contentType = content
             },
-            readOnly = busy, textStyle = type.style(if (busy) Dilla.colors.textQuiet else Colors.text), keyboardOptions = keyboard, keyboardActions = KeyboardActions(onAny = { if (onDone != null) onDone() else defaultKeyboardAction(ImeAction.Next) }),
+            readOnly = busy && !stays, textStyle = type.style(if (busy) Dilla.colors.textQuiet else Colors.text), keyboardOptions = keyboard, keyboardActions = KeyboardActions(onAny = { if (busy) Unit else if (onDone != null) onDone() else defaultKeyboardAction(ImeAction.Next) }),
             singleLine = true, visualTransformation = shown, interactionSource = touches, cursorBrush = SolidColor(Colors.accent),
         ) { inner -> look(isFocused, inner) }
     }
 }
+/** For cells that show the text in the place of the field: its handle would lie across them. */
+private val NONE = TextSelectionColors(Color.Transparent, Color.Transparent)
 private val SELECTION = TextSelectionColors(handleColor = Colors.accent, backgroundColor = Colors.accent.copy(alpha = 0.4f))
 
 @Composable
@@ -149,34 +162,35 @@ private fun Modifier.fieldEdge(isFocused: Boolean, isWrong: Boolean): Modifier {
 }
 
 /** What the keyboard is for. The password manager and the keyboard's suggestions go by it. */
-enum class FieldKind { Address, Username, Password, Key, BackupCode }
-/** What is read from paper: in capitals, in groups, and to be seen. */
+enum class FieldKind { Address, Invite, Username, Password, Key, BackupCode }
+/** What is read from paper: in capitals, and in groups. */
 private val FieldKind.isKey get() = this == FieldKind.Key || this == FieldKind.BackupCode
+private val FieldKind.isSecret get() = this == FieldKind.Password || this == FieldKind.Invite || isKey
 /** How much of the text is there. [done]: all of it. */
 class FieldCount(val text: String, val done: Boolean)
 
 /**
  * A field with its [label] above. [spoken] replaces what a screen reader says of it, the text included: a recovery key is read in
  * its groups, not here. [count] stands at the right of the label, and at large text below it. [hint] shows while it is empty. [onDone]: the way on from the
- * keyboard; without it the keyboard leads to the next field.
+ * keyboard; without it the keyboard leads to the next field. [onLeft]: the person was in the field and has gone.
  */
 @Composable
 fun LabelledField(
     label: String, text: String, onText: (String) -> Unit, kind: FieldKind, modifier: Modifier = Modifier, busy: Boolean = false, hint: String = "", error: String? = null,
-    spoken: String? = null, onDone: (() -> Unit)? = null, count: FieldCount? = null, helper: (@Composable () -> Unit)? = null,
+    spoken: String? = null, onDone: (() -> Unit)? = null, onLeft: () -> Unit = {}, count: FieldCount? = null, helper: (@Composable () -> Unit)? = null,
 ) {
     val keyboard = KeyboardOptions(
         capitalization = if (kind.isKey) KeyboardCapitalization.Characters else KeyboardCapitalization.None,
         autoCorrectEnabled = false,
-        // A key is shown, but the keyboard has to take it for a password: any other text it may suggest again, and learn.
-        keyboardType = when (kind) { FieldKind.Address -> KeyboardType.Uri; FieldKind.Password, FieldKind.Key, FieldKind.BackupCode -> KeyboardType.Password; FieldKind.Username -> KeyboardType.Text },
+        // All but the password are shown, but the keyboard has to take each for one: any other text it may suggest again, and learn.
+        keyboardType = if (kind.isSecret) KeyboardType.Password else if (kind == FieldKind.Address) KeyboardType.Uri else KeyboardType.Text,
         imeAction = if (onDone == null) ImeAction.Next else ImeAction.Go,
     )
     val content = when (kind) { FieldKind.Username -> ContentType.Username; FieldKind.Password -> ContentType.Password; else -> null }
     val type = if (kind == FieldKind.Key) Type.field.copy(tracking = Type.key.tracking) else Type.field
     Field(
-        text, onText, modifier.fillMaxWidth(), busy, isSecret = kind == FieldKind.Password || kind.isKey, type, error, spoken, state = null, content, keyboard, onDone,
-        if (kind == FieldKind.Password) PasswordVisualTransformation() else VisualTransformation.None, clean = { typed -> if (kind.isKey) typed.keyLetters() else typed },
+        text, onText, modifier.fillMaxWidth(), busy, kind.isSecret, type, error, spoken, state = null, content, keyboard, onDone,
+        if (kind == FieldKind.Password) PasswordVisualTransformation() else VisualTransformation.None, onLeft, clean = { typed -> if (kind.isKey) typed.keyLetters() else typed },
     ) { isFocused, inner ->
         // The label lies inside the field, so that a reader says both at one stop and a tap on it opens the keyboard.
         Column {
@@ -227,7 +241,7 @@ fun CodeField(digits: String, onDigits: (String) -> Unit, onDone: () -> Unit, mo
     val type = Type.heading.copy(weight = SEMI_BOLD)
     val name = Words.s413SixDigitCode()
     Field(
-        digits, onDigits, modifier.fillMaxWidth(), busy, isSecret = false, type, error, name = null, state = Words.s413NOf6Digits(digits.length), AuthenticatorCode, KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Go), onDone, DigitByDigit,
+        digits, onDigits, modifier.fillMaxWidth(), busy, isSecret = false, type, error, name = null, state = Words.s413NOf6Digits(digits.length), AuthenticatorCode, KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Go), onDone, DigitByDigit, staysAtEnd = true,
         clean = { typed -> typed.filter { it in '0'..'9' }.take(DIGITS) },
     ) { isFocused, inner ->
         Box {

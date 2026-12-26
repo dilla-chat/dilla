@@ -160,10 +160,12 @@ private var SemanticsPropertyReceiver.hasFixedSize by HasFixedSize
 
 private const val FIRST_STRONG_ISOLATE = '\u2068'
 private const val POP_ISOLATE = '\u2069'
+/** All signs that turn letters round. In a text of a person they would end its place in the line, and turn what stands after it. */
+private val TURNS = ('\u202A'..'\u202E') + ('\u2066'..'\u2069') + listOf('\u200E', '\u200F', '\u061C')
 private val ISOLATES = charArrayOf(FIRST_STRONG_ISOLATE, POP_ISOLATE)
 
 /** A name or a text of somebody within a line of ours: it runs in its own direction and does not turn what stands around it. */
-fun isolated(text: String): String = "$FIRST_STRONG_ISOLATE$text$POP_ISOLATE"
+fun isolated(text: String): String = "$FIRST_STRONG_ISOLATE${text.filterNot { it in TURNS }}$POP_ISOLATE"
 
 /** What somebody wrote, with who it was in front. */
 fun written(author: String?, text: String): String = if (author == null) isolated(text) else "${isolated(author)}: ${isolated(text)}"

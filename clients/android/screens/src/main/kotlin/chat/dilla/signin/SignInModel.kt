@@ -4,22 +4,26 @@ import chat.dilla.model.Secret
 
 // What the screens of signing in show, and what a person can do there. Every failure is a case by name; the screen has the words.
 //
-// Pressed twice: a button takes one press until the screen answers, but the keyboard's own key and a second button for the same thing
-// do not wait for each other. So while a state is busy, and from the moment that an action which asks the instance was sent, the
-// view-model ignores the next one of these: Connect, SignIn, Verify, Add. A code counts once, and a second try with it is a wrong one.
+// All of this holds for both systems. Where they differ, it says so.
+//
+// Pressed twice: a button leaves out the second tap of a double tap and no more, and the keyboard's own key ("Go") does not even do that.
+// So from the moment that an action which asks the instance was sent, until its answer is there, the view-model ignores the next one of
+// these: Connect, SignIn, UsePasskey, UseIdentityProvider, AddSecondFactor, Verify, Add. A code counts once: a second try with it is a
+// wrong one.
+//
+// What is typed: an edit is answered at once, with a state that holds the text. A new value of a field clears the problem with the old
+// one, whether it was typed or came from a helper (PasteInvite, Use).
 //
 // The way back: `Back` is the arrow of the page and the phone's own way back, and the host sends it for both. Where a page draws no
-// arrow (Start, a second factor to add, "You're in") nothing leads back: there the phone's own way back leaves the app, as from any
-// first page, and sends nothing.
-//
-// The first edit after a problem clears it: what was wrong is not in the field any more.
+// arrow (Start, a second factor to add, "You're in", a sign-in that ran out) nothing leads back. There Android's own way back leaves the
+// app, as from any first page, and sends nothing; on the iPhone there is no gesture.
 
 /** An instance that this phone knows. [handle] is without the @, and null where nobody is signed in. */
 data class InstanceRow(val id: String, val host: String, val handle: String?)
 
-/** [checkedHost]: what is being checked, or was: with an invite nobody typed an address. */
+/** Who has an [invite] can join with it. [checkedHost]: what is being checked, or was: with an invite nobody typed an address. */
 data class StartState(
-    val invite: String,
+    val invite: Secret,
     val address: String,
     val instances: List<InstanceRow>,
     val checking: Boolean,
@@ -29,7 +33,7 @@ data class StartState(
 enum class StartProblem { CouldNotConnect, BadInvite }
 
 sealed interface StartAction {
-    data class EditInvite(val text: String) : StartAction
+    data class EditInvite(val invite: Secret) : StartAction
     data object PasteInvite : StartAction
     data class EditAddress(val text: String) : StartAction
     data object Connect : StartAction
@@ -125,6 +129,7 @@ sealed interface KeyProblem {
     data class WrongKey(val wrongGroups: List<Int>) : KeyProblem
     data object DamagedData : KeyProblem
     data object TooShort : KeyProblem
+    /** Half of a key is as long as a backup code, so this may not come while a person types: only after [AddDeviceAction.Use], many letters at once, or [AddDeviceAction.KeyLeft]. */
     data object BackupCodeTyped : KeyProblem
     data object TooManyDevices : KeyProblem
     /** The key stays, and [AddDeviceAction.Add] tries again. */
@@ -134,6 +139,8 @@ enum class KeyHelper { Paste, ScanText, Passwords }
 
 sealed interface AddDeviceAction {
     data class Edit(val key: Secret) : AddDeviceAction
+    /** The person has left the field: what is in there is what they mean. */
+    data object KeyLeft : AddDeviceAction
     data class Use(val helper: KeyHelper) : AddDeviceAction
     data object Add : AddDeviceAction
     data object SignInAgain : AddDeviceAction

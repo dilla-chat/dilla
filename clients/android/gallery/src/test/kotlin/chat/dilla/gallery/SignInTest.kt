@@ -6,6 +6,7 @@ import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
@@ -94,6 +95,9 @@ import chat.dilla.signin.SignInAction
 import chat.dilla.signin.SignInProblem
 import chat.dilla.signin.SignInScreen
 import chat.dilla.signin.SignInState
+import chat.dilla.signin.StartAction
+import chat.dilla.signin.StartScreen
+import chat.dilla.signin.StartState
 import java.time.Duration
 import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
@@ -105,6 +109,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowSystemClock
 
@@ -206,10 +211,10 @@ class SignInTest {
 
     /** A line of the log and the report of a crash print states and actions as they are. */
     @Test fun noSecretIsPrinted() {
-        val secrets = listOf(Cast.Secrets.password, Cast.Secrets.signInCode, Cast.Secrets.recoveryKey, BACKUP_CODE)
-        val (password, digits, key, backup) = secrets.map { Secret(it) }
+        val secrets = listOf(Cast.Secrets.password, Cast.Secrets.signInCode, Cast.Secrets.recoveryKey, BACKUP_CODE, Cast.Invites.raid)
+        val (password, digits, key, backup, invite) = secrets.map { Secret(it) }
         for (shown in listOf(
-            SIGN_IN.copy(password = password), SignInAction.EditPassword(password), CODE.copy(code = digits), CodeAction.Edit(digits), CODE.copy(kind = CodeKind.Backup, code = backup), ADD_DEVICE.copy(key = key), AddDeviceAction.Edit(key),
+            START.copy(invite = invite), StartAction.EditInvite(invite), SIGN_IN.copy(password = password), SignInAction.EditPassword(password), CODE.copy(code = digits), CodeAction.Edit(digits), CODE.copy(kind = CodeKind.Backup, code = backup), ADD_DEVICE.copy(key = key), AddDeviceAction.Edit(key),
         )) {
             assertTrue("$shown", "•••" in "$shown")
             for (secret in secrets) assertFalse("$shown", secret in "$shown")
@@ -218,10 +223,10 @@ class SignInTest {
 
     /** The keyboard suggests and learns nothing where it takes a field for a password. */
     @Test fun theKeyboardLearnsNoKey() {
-        fun kindOf(screen: @Composable () -> Unit): Int {
+        fun kindOf(which: Int? = null, screen: @Composable () -> Unit): Int {
             var kind = 0
             show(screen) {
-                compose.onAllNodes(hasSetTextAction()).run { get(fetchSemanticsNodes().lastIndex) }.performScrollTo().performClick()
+                compose.onAllNodes(hasSetTextAction()).run { get(which ?: fetchSemanticsNodes().lastIndex) }.performScrollTo().performClick()
                 compose.runOnUiThread { kind = EditorInfo().also { (compose.onAllNodes(isRoot())[0].fetchSemanticsNode().root as ViewRootForTest).view.onCreateInputConnection(it) }.inputType }
             }
             return kind and (InputType.TYPE_MASK_CLASS or InputType.TYPE_MASK_VARIATION)
@@ -229,6 +234,8 @@ class SignInTest {
         val secret = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
         assertEquals("the password", secret, kindOf { SignInScreen(SIGN_IN) {} })
         assertEquals("the key", secret, kindOf { AddDeviceScreen(ADD_DEVICE) {} })
+        assertEquals("an invite", secret, kindOf(which = 0) { StartScreen(START) {} })
+        assertEquals("an address", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI, kindOf { StartScreen(START) {} })
         assertEquals("a backup code", secret, kindOf { CodeScreen(CODE.copy(kind = CodeKind.Backup)) {} })
         // It is still to be seen, for who types it from paper.
         show({ AddDeviceScreen(WHOLE_KEY) {} }) { assertFalse(SemanticsProperties.Password in field().fetchSemanticsNode().config) }
@@ -257,14 +264,32 @@ class SignInTest {
     /** While the instance is asked, nothing can be typed, but the person is still in the field: a wrong code is typed anew at once. */
     @Test fun theFieldKeepsTheFocusWhileTheInstanceIsAsked() {
         var code by mutableStateOf(CODE)
-        show({ CodeScreen(code) {} }) {
+        val sent = mutableListOf<CodeAction>()
+        show({ CodeScreen(code) { sent += it } }) {
             field().performClick()
+            assertTrue(isKeyboardUp())
             code = code.copy(busy = true)
-            compose.onNode(hasSetTextAction()).assertDoesNotExist()
             compose.onNode(isFocused()).assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.EditableText))
+            // A keyboard that goes and comes again would move the page twice.
+            assertTrue(isKeyboardUp())
+            field().performTextReplacement("1")
+            field().performImeAction()
+            assertEquals(emptyList<CodeAction>(), sent)
+            assertTyped("busy", Cast.Secrets.signInCode, TextRange(6))
             code = code.copy(code = Secret(""), busy = false, problem = CodeProblem.Wrong)
             compose.onNode(isFocused()).assert(hasSetTextAction())
+            assertTrue(isKeyboardUp())
+            // Who is not in the field has no keyboard to lose.
+            code = code.copy(code = Secret("123456"), problem = null)
+            compose.runOnUiThread { content.findFocus()?.clearFocus() }
+            compose.waitForIdle()
+            code = code.copy(busy = true)
+            compose.onNode(hasSetTextAction()).assertDoesNotExist()
         }
+    }
+    private fun isKeyboardUp(): Boolean {
+        compose.waitForIdle()
+        return shadowOf(content.context.getSystemService(InputMethodManager::class.java)).isSoftInputVisible
     }
 
     /** What is refused cannot come back later: once the person has left the field, it shows what the view-model has. */
@@ -316,6 +341,29 @@ class SignInTest {
             later()
             verify.performClick()
             assertEquals(3, sent.size)
+        }
+    }
+
+    /** Paste, scanned text and the password manager fill the field without an edit, and what they put there is new as well. */
+    @Test fun aKeyFromAHelperIsANewKey() = open("B-1.1") {
+        fun isOff() = SemanticsProperties.Disabled in compose.onNode(hasText("Add device") and hasClickAction()).fetchSemanticsNode().config
+        assertTrue(isOff())
+        compose.onNodeWithText("Paste").performClick()
+        assertFalse(isOff())
+        assertFalse("${said()}", said().any { "wrong" in it })
+    }
+
+    /** Half a key is as long as a backup code. So whether it is one is only asked once the person has stopped typing. */
+    @Test fun theKeyIsLookedAtOnceTheFieldIsLeft() {
+        val sent = mutableListOf<AddDeviceAction>()
+        show({ AddDeviceScreen(ADD_DEVICE) { sent += it } }) {
+            assertEquals(emptyList<AddDeviceAction>(), sent)
+            field().requestFocus()
+            field().performTextInput("0")
+            assertFalse("$sent", AddDeviceAction.KeyLeft in sent)
+            compose.runOnUiThread { content.findFocus()?.clearFocus() }
+            compose.waitForIdle()
+            assertEquals(1, sent.count { it == AddDeviceAction.KeyLeft })
         }
     }
 
@@ -411,6 +459,18 @@ class SignInTest {
             field().performTextInput("7a")
             assertEquals(1, sent.size)
             assertTyped("full", "123456", TextRange(6))
+        }
+    }
+
+    /** The lit cell is where the next digit goes, wherever the finger went. */
+    @Test fun aDigitGoesIntoTheLitCell() {
+        var state by mutableStateOf(CODE.copy(code = Secret("4812")))
+        show({ CodeScreen(state) { if (it is CodeAction.Edit) state = state.copy(code = it.code) } }) {
+            field().performClick()
+            field().performTextInputSelection(TextRange(1))
+            assertTyped("touched", "4812", TextRange(4))
+            field().performTextInput("9")
+            assertTyped("typed", "48129", TextRange(5))
         }
     }
 
@@ -586,7 +646,7 @@ class SignInTest {
     /** What people wrote runs in its own direction, and two of them in one line do not turn each other round. */
     @Test fun aNameFromRightToLeftKeepsItsPlace() {
         val (dana, question) = "דנה" to "מי בא?"
-        val rows = listOf(HomeRow.Channel("a", "שאלות?", LastMessage(dana, question), Mark.None), HomeRow.Channel("b", "b", LastMessage(dana, "who?"), Mark.None), HomeRow.Voice("c", "קפה", listOf(VoicePerson(Cast.mira.person()))))
+        val rows = listOf(HomeRow.Channel("a", "שאלות?", LastMessage(dana, question), Mark.None), HomeRow.Channel("b", "b", LastMessage(dana, "who?"), Mark.None), HomeRow.Voice("c", "קפה", listOf(VoicePerson(Cast.mira.person()))), HomeRow.Category("d", "פשיטות", folded = true, shown = 1, total = 5))
         show({ HomeScreen(HOME.copy(rows = HomeRows.Ready(rows))) {} }) {
             fun SemanticsNode.at(text: String) = layout().run { layoutInput.text.text.indexOf(text).let { getBoundingBox(it) } }
             // The question mark of a Hebrew name stands at its left, where its line ends.
@@ -598,6 +658,9 @@ class SignInTest {
             assertTrue(mixed.at("ד").left < mixed.at("w").left && mixed.at("?").left >= mixed.at("o").right)
             // A reader gets no sign that nobody typed.
             assertTrue("${said()}", said().none { said -> said.any { it in '\u2066'..'\u2069' } })
+            // A folded category says what of it is shown after its name, also after a name from right to left.
+            val folded = parts().first { node -> node.config.getOrNull(SemanticsProperties.Text)?.any { "1 of 5" in it.text } == true }
+            assertTrue(folded.at("פ").left < folded.at("1 OF 5").left)
             // A name begins where the others begin.
             val coffee = part("קפה")
             assertTrue(coffee.layout().getLineLeft(0) < 1f)
@@ -848,6 +911,7 @@ class SignInTest {
         /** In dp, as the brief asks: what a keyboard leaves of a small phone. */
         const val KEYBOARD = 236
         const val HOST = Cast.Hosts.midgard
+        val START = StartState(invite = Secret(""), address = "", instances = emptyList(), checking = false, problem = null)
         val SIGN_IN = SignInState(HOST, name = "", password = Secret(""), passkey = PasskeyWay.Offered, problem = null, busy = false)
         val ADD_DEVICE = AddDeviceState.EnterKey(HOST, "ada", key = Secret(""), helpers = KeyHelper.entries.toSet(), problem = null, adding = false)
         val WHOLE_KEY = ADD_DEVICE.copy(key = Secret(Cast.Secrets.recoveryKey))

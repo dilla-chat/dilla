@@ -60,7 +60,9 @@ import chat.dilla.design.Words
 import chat.dilla.design.at
 import chat.dilla.design.avatarGround
 import chat.dilla.design.initialsOf
+import chat.dilla.design.isolated
 import chat.dilla.design.time
+import chat.dilla.design.written
 import java.io.File
 import kotlin.math.abs
 import org.json.JSONArray
@@ -226,6 +228,14 @@ class FoundationTest {
         val node = compose.onNodeWithText("Text channels").fetchSemanticsNode()
         val layouts = mutableListOf<TextLayoutResult>().also { node.config[SemanticsActions.GetTextLayoutResult].action!!.invoke(it) }
         assertEquals("TEXT CHANNELS", layouts.single().layoutInput.text.text)
+    }
+
+    /** A message that holds the sign which ends its place would turn the rest of the line. */
+    @Test fun nothingBreaksOutOfItsPlaceInALine() {
+        assertEquals("\u2068abc\u2069", isolated("a\u2069\u202Eb\u200F\u061C\u2066\u202Ac"))
+        // Letters from right to left, vowel signs and an emoji of several parts stay as they are.
+        for (text in listOf("שָׁלוֹם מי בא?", "مرحبا", "👩‍👩‍👧 ok")) assertEquals("\u2068$text\u2069", isolated(text))
+        assertEquals("\u2068Dana\u2069: \u2068who?\u2069", written("Dana\u2069", "\u202Ewho?"))
     }
 
     /** One line is as high as the design says, and two are twice that, also where the font is higher than the line. */

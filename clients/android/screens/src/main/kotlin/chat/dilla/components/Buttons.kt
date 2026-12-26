@@ -134,12 +134,12 @@ fun SmallButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier
     ) { DillaText(text, Type.interfaceLarge, color = if (enabled) Colors.text else Dilla.colors.textQuiet, align = TextAlign.Center) }
 }
 
-/** A way that is not the main one. [quiet]: it leads back, not on. */
+/** A way that is not the main one. [quiet]: it leads back, not on. [align]: how it stands on two lines, at the start where it belongs to a field. */
 @Composable
-fun TextButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, quiet: Boolean = false, enabled: Boolean = true) = Box(
+fun TextButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, quiet: Boolean = false, enabled: Boolean = true, align: TextAlign = TextAlign.Center) = Box(
     modifier.heightIn(min = Sizes.touchTarget).clip(RoundedCornerShape(Sizes.radiusButton)).clickable(null, Touch.raised(Sizes.radiusButton), enabled = enabled, role = Role.Button, onClick = oncePer(text to enabled, onClick)),
     Alignment.Center,
-) { DillaText(text, Type.body, color = if (!enabled) Dilla.colors.textQuiet else if (quiet) Colors.textStrong else Dilla.colors.accentSign, align = TextAlign.Center) }
+) { DillaText(text, Type.body, color = if (!enabled) Dilla.colors.textQuiet else if (quiet) Colors.textStrong else Dilla.colors.accentSign, align = align) }
 
 /** A drawn sign that is a button: [name] is what it is called. The finger gets 48, whatever [content] draws. */
 @Composable

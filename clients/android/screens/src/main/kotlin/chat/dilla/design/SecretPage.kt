@@ -7,6 +7,8 @@ import androidx.compose.runtime.staticCompositionLocalOf
 /**
  * Who shows the screens gives one of these in [LocalSecretPages]. [cover] is told true as the first page with a secret opens and
  * false once the last is gone. The app then keeps its window out of screenshots, recordings and the picture among the recent apps.
+ *
+ * iOS cannot keep a page out of a screenshot. There it is covered in the app switcher, and while the screen is recorded or mirrored.
  */
 class SecretPages(private val cover: (Boolean) -> Unit) {
     private var open = 0

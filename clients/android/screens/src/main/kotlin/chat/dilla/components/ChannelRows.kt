@@ -48,6 +48,7 @@ import chat.dilla.design.Shortening
 import chat.dilla.design.Sizes
 import chat.dilla.design.Type
 import chat.dilla.design.Words
+import chat.dilla.design.isolated
 import chat.dilla.design.written
 import chat.dilla.home.HomeRow
 import chat.dilla.home.VoicePerson
@@ -167,7 +168,7 @@ private fun VoicePersonRow(person: VoicePerson) {
 @Composable
 fun CategoryRow(row: HomeRow.Category, onToggle: () -> Unit, modifier: Modifier = Modifier) {
     val state = if (row.folded) Words.s413CategoryCollapsed() else Words.s413CategoryExpanded()
-    val name = if (row.folded && row.shown in 1 until row.total) Words.c1NameShownOfTotalShown(row.name, row.shown, row.total) else row.name
+    val name = if (row.folded && row.shown in 1 until row.total) Words.c1NameShownOfTotalShown(isolated(row.name), row.shown, row.total) else row.name
     Row(
         modifier.fillMaxWidth().heightIn(min = Sizes.touchTarget).clickable(null, Touch.raised(Sizes.radiusRow), role = Role.Button, onClick = onToggle).semantics { stateDescription = state }
             .padding(horizontal = if (Dilla.look.stacks) Sizes.marginRow else Sizes.rowPaddingHorizontal),
