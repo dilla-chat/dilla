@@ -7,6 +7,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -145,6 +146,45 @@ class SyncTest {
             assertEquals("posted, cut $cut", 1, posts())
             agreesSoon()
             assertEquals(before + 1, shown().size)
+        }
+    }
+
+    /** The server has the first text and the phone does not know it. While the look for it fails, what is typed next waits too. */
+    @Test fun aTextIsStoredOnceThoughTheLookForItFails(): Unit = runBlocking {
+        for ((answers, killed) in listOf(listOf(503) to false, listOf(503) to true, listOf(403) to false, listOf(503, 403) to false)) {
+            val left = ArrayDeque(answers)
+            script.patience = Patience(echo = 100, first = 50)
+            phone.restart()
+            phone.client.connect()
+            script.asked.clear()
+            var lost = false
+            var fails = true
+            script.incoming = { frame, route ->
+                when {
+                    route?.endsWith("/message") == true && !lost -> { lost = true; script.cut(); emptyList() }
+                    route?.contains("/messages?") == true && lost && fails ->
+                        listOf(script.refusal(frame, if (left.size > 1) left.removeFirst() else left.first()))
+                    else -> listOf(frame)
+                }
+            }
+            val typed = List(4) { "$answers $killed $it" }
+            val sending = ArrayList<Job>()
+            fun type(n: Int) { sending += launch(Dispatchers.Default) { failure { phone.client.send(typed[n], channel) } } }
+
+            type(0)
+            eventually { lost && askedFor("/messages?") > 0 }
+            if (killed) { phone.restart(); phone.client.connect() }
+            for (n in 1..2) {
+                val looks = askedFor("/messages?")
+                type(n)
+                eventually { askedFor("/messages?") > looks + if (left.first() == 503) 1 else 0 }
+            }
+            fails = false
+            type(3)
+            eventually { failure { shown() } == null && shown().takeLast(4).map { it.body } == typed }
+            assertEquals("posts, $answers, killed $killed", 4, posts())
+            agreesSoon()
+            sending.joinAll()
         }
     }
 

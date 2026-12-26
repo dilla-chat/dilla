@@ -40,6 +40,7 @@ internal class SyncEngine(
     private val sender: Sender = Sender(core, connection, trust, membership, outcomes, patience, ::later, ::reread)
     private val calls = Calls(core, connection, trust, instance, seats, { voice[it] }, ::catchUp, secure)
     private val failures = HashMap<Id, Int>()
+    private val refused = HashSet<Id>()
 
     /** The voice channels, and the server each is in. */
     @Volatile private var voice = mapOf<Id, ByteArray>()
@@ -108,9 +109,13 @@ internal class SyncEngine(
     /** Lets a leaf that blocked a send be looked at again. */
     suspend fun judge() = lane.withLock { trust.judge(again = true) }
 
-    /** Sends what waits. A failure is not the message's: it stays in the store for the next try. */
+    /**
+     * Sends what waits, in a group that is caught up. Without that nobody knows whether the server has the message whose answer was
+     * lost, and it would be sent twice. A group that is tried again sends then. Nobody tries one again that the server refused, so
+     * this does. A failure is not the message's: it stays in the store for the next try.
+     */
     suspend fun push(group: Id) = try {
-        lane.withLock { attempt(group) { sender.drain(group) } }
+        lane.withLock { if (group !in failures) attempt(group) { if (group in refused) refresh(group) else sender.drain(group) } }
     } catch (_: DillaError) {
     }
 
@@ -139,9 +144,14 @@ internal class SyncEngine(
         try {
             body()
             failures.remove(group)
+            refused.remove(group)
         } catch (e: DillaError) {
             if (connection.isOver || e == CoreDispatcher.SHUT) throw e
-            if (e.status in 400..499 && e.status !in setOf(401, 425, 429)) return
+            if (e.status in 400..499 && e.status !in setOf(401, 425, 429)) {
+                failures.remove(group)
+                refused.add(group)
+                return
+            }
             if (e == Membership.OUT && group in seats) return // Nobody goes back into a call by itself.
             val count = failures.merge(group, 1, Int::plus) ?: 1
             after(maxOf(patience.again(count), Patience.asked(e.retryAfterMs))) {
