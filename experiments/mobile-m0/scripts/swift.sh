@@ -3,7 +3,8 @@
 # Xcode's own, for macOS. The package for the iPhone is build-ios.sh's.
 # Usage: swift.sh <swift arguments>      swift.sh build -c release · swift.sh test --filter CborTests
 # `swift.sh test` starts three test hosts with an account each first (swift-world.mjs), and stops them at the end.
-# `swift.sh client <name> <arguments>` runs the m0-client of a release build in a container of that name (check-b.mjs).
+# `swift.sh client <name> <arguments>` runs the m0-client of a release build in a container of that name (check-b.mjs), and
+# `swift.sh wake <arguments>` the m0-wake (m0-peer rounds).
 # M0_BINDING names the binding's package for Package.swift. What Swift writes goes to $M0_OUT/swift.
 # Source env.sh first, and build the library: m0cargo build -p m0-core-ffi -p uniffi-bindgen --release.
 # Exit: swift's, or 2 when something is missing.
@@ -17,15 +18,17 @@ lib=$CARGO_TARGET_DIR/release gen=$M0_OUT/gen/swift/m0_core_ffi out=$M0_OUT/swif
 if [ "$(uname)" = Darwin ]; then gen=$out/gen so=libm0_core_ffi.dylib; fi
 [ -f "$lib/$so" ] || { echo "swift.sh: no $so: m0cargo build -p m0-core-ffi --release" >&2; exit 2; }
 
-if [ "$1" = client ]; then
-  name=${2:?a name for the container}; shift 2
+if [ "$1" = client ] || [ "$1" = wake ]; then
+  program=m0-$1
+  if [ "$1" = client ]; then name=${2:?a name for the container}; shift; else name=m0-wake-$$; fi
+  shift
   # With the storage driver vfs every container is a copy of the image, 4 GB. On a busy computer deleting that takes longer than
   # check-b.mjs waits for a client it killed. There the image is a plain folder, which can lie under an overlay instead.
   of=("$image")
   root=$(podman unshare sh -c 'podman image mount "$1" && podman image unmount "$1" >&2' - "$image" 2>/dev/null || true)
   if [ -d "$root/usr/lib/swift" ]; then of=(--rootfs "$root:O"); fi
   exec podman run --rm --init --interactive --name "$name" --network host --security-opt label=disable \
-    -v "$M0_OUT:$M0_OUT" "${of[@]}" "$out/build/release/m0-client" "$@"
+    -v "$M0_OUT:$M0_OUT" "${of[@]}" "$out/build/release/$program" "$@"
 fi
 
 # Everything: the floods of HttpTests come after the rest. Beside them, on a busy computer, sign-ins missed their deadlines.

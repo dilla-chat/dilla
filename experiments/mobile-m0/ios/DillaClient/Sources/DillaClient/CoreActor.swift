@@ -8,6 +8,8 @@ public actor CoreActor {
   public enum Role: Sendable { case app, notification }
 
   private let core: M0Core
+  /// From then on no call is begun. One that runs finishes: the core has no half ones.
+  private var end: ContinuousClock.Instant?
 
   /// Opens the store at `path`; the app makes an empty one, with a new key in `keys`, when there is none. The lock is taken
   /// before the store opens and freed after it closes, so a second program gets `E_STORE_LOCKED`. An erase that was cut
@@ -49,8 +51,12 @@ public actor CoreActor {
 
   /// Runs `body` on the core. What it throws comes out as a code.
   public func run<T: Sendable>(_ body: @Sendable (M0Core) throws -> T) throws -> T {
-    try DillaError.wrap(.core) { try body(core) }
+    if let end, ContinuousClock.now >= end { throw DillaError(.deadline) }
+    return try DillaError.wrap(.core) { try body(core) }
   }
+
+  /// Every call after `end` answers `E_DEADLINE`.
+  func stop(at end: ContinuousClock.Instant) { self.end = end }
 
   /// Closes the store and frees its lock. Every later call answers `E_CORE_SHUT`.
   public func shut() {

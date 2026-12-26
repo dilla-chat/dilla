@@ -63,7 +63,8 @@ actor Gateway {
   private let beat: Duration
   private let unread: Unread
   private var waiting: [UInt64: (changes: Bool, done: CheckedContinuation<(status: Int, body: Data), any Error>)] = [:]
-  private var asked: UInt64 = 0
+  /// How many requests there were.
+  private(set) var asked: UInt64 = 0
   private var newest: UInt64
   private var unanswered = false
   private var missed = false

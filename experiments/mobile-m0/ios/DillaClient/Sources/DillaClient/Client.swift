@@ -1,5 +1,6 @@
 // area: the running client: the store and its key, the state the screens read
 import Foundation
+import Synchronization
 import m0_core_ffi
 
 /// One account on one server, on this phone.
@@ -24,6 +25,15 @@ public actor DillaClient {
   private var link: Link?
   /// A socket on which nobody was greeted yet.
   private var dialing: GatewaySocket?
+  /// For the report of a wake: the time a refused session and its renewal took, and the requests over HTTP.
+  private var sessionTime = Duration.zero
+  private let overHttp: Counter
+
+  private final class Counter: Sendable {
+    private let count = Mutex(0)
+    func add() { count.withLock { $0 += 1 } }
+    func get() -> Int { count.withLock { $0 } }
+  }
 
   /// `first` ends with the first connection that caught up, `stay` when there will be none any more.
   private struct Link {
@@ -54,7 +64,12 @@ public actor DillaClient {
     self.keys = keys
     self.role = role
     self.rows = rows
-    self.http = Http(server: server, allowLoopback: allowLoopback, exchange: exchange)
+    let overHttp = Counter()
+    self.overHttp = overHttp
+    self.http = Http(server: server, allowLoopback: allowLoopback) {
+      overHttp.add()
+      return try await exchange($0, $1)
+    }
     self.socket = socket
   }
 
@@ -194,6 +209,7 @@ public actor DillaClient {
   /// One connection. A session the server does not take is renewed with the device's key, once. Whoever closes the store waits for
   /// this, so nothing here may ask for the store by `opened`.
   private func dial(_ core: CoreActor) async throws -> Gateway {
+    let began = ContinuousClock.now
     for last in [false, true] {
       let token = try await core.run { try $0.session()?.token.reveal() }
       if let token {
@@ -214,6 +230,7 @@ public actor DillaClient {
           throw error
         }
       }
+      defer { sessionTime = ContinuousClock.now - began }
       try await renew(core, refused: token)
     }
     throw DillaError(.sessionRefused)
@@ -335,6 +352,25 @@ public actor DillaClient {
       await disconnect()
       throw error
     }
+  }
+
+  // MARK: a notification
+
+  /// One group's messages, lists and removals, on a store that was just opened. The caller ends the connection.
+  func read(_ group: Data, _ core: CoreActor) async throws {
+    guard link == nil, let engine else { throw DillaError(.notConnected) }
+    let gateway = try await dial(core)
+    unread.mark([group])
+    try await engine.bringUpToDate(group, gateway)
+  }
+
+  func halt() async {
+    await dialing?.shut()
+    await engine?.halt()
+  }
+
+  func spent() async -> (session: Duration, feed: Duration, requests: Int) {
+    await (sessionTime, engine?.feedTime ?? .zero, overHttp.get() + Int(engine?.asked() ?? 0))
   }
 
   // MARK: the store

@@ -42,6 +42,8 @@ public struct DillaError: Error, Equatable, CustomStringConvertible {
     case address = "E_ADDRESS"
     case alreadySignedIn = "E_ALREADY_SIGNED_IN"
     case codeFailed = "E_CODE_FAILED"
+    /// A notification's time is over.
+    case deadline = "E_DEADLINE"
     case decode = "E_DECODE"
     case deviceCap = "E_DEVICE_CAP"
     case insecure = "E_INSECURE"

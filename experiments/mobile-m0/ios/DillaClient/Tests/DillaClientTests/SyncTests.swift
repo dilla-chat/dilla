@@ -10,6 +10,9 @@ import m0_core_ffi
 @testable import DillaClient
 @testable import m0_client
 
+private typealias Phone = SyncPhone
+private typealias Wire = SyncWire
+
 /// Against the second test host and the desktop beside it, over a socket that can be told what to do with each frame. One after
 /// another: they share a phone, signed in once.
 @Suite(.serialized, .timeLimit(.minutes(2))) struct SyncTests {
@@ -625,9 +628,10 @@ import m0_core_ffi
 }
 
 /// A phone of the second account.
-private struct Phone {
+/// `WakeTests` uses it too. In both files it is `Phone`; another one is in `SignInTests`.
+struct SyncPhone {
   let keys = MemoryKeys()
-  let wire = Wire()
+  let wire = SyncWire()
   let web = Web()
   let client: DillaClient
   let store: String
@@ -645,7 +649,7 @@ private struct Phone {
   private static let shared = Mutex<Phone?>(nil)
 
   /// The suite's phone, signed in, connected and with everything the desktop has. Its frames pass untouched.
-  static func online() async throws -> Phone {
+  static func online() async throws -> SyncPhone {
     let phone = try shared.withLock { shared in
       let phone = try shared ?? Phone()
       shared = phone
@@ -834,7 +838,7 @@ private struct Busy {
 }
 
 /// A `Mutex` that can be kept in more than one place.
-private final class Shared<T: Sendable>: Sendable {
+final class Shared<T: Sendable>: Sendable {
   private let value: Mutex<T>
   init(_ value: T) { self.value = Mutex(value) }
   func get() -> T { value.withLock { $0 } }
@@ -842,7 +846,7 @@ private final class Shared<T: Sendable>: Sendable {
 }
 
 /// The phone's requests over HTTP. Of those for a device list it knows whose, and may let them fail.
-private final class Web: Sendable {
+final class Web: Sendable {
   /// The fault of a server that takes a request and says nothing, for as long as a client waits.
   static let never = "E_NEVER"
   private let state = Mutex<(asked: [String], fault: @Sendable (String) -> DillaError?)>(([], { _ in nil }))
@@ -876,7 +880,7 @@ private final class Gate: Sendable {
 }
 
 /// The connections of a phone, and what is to happen on them.
-private final class Wire: Sendable {
+final class SyncWire: Sendable {
   enum Passing {
     /// A request on its way out, as "METHOD /route".
     case asks(String, Frame)

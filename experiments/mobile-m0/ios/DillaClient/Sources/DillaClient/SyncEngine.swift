@@ -51,6 +51,11 @@ actor SyncEngine {
   private(set) var secondLook = Duration.seconds(5)
   func look(after wait: Duration) { secondLook = wait }
 
+  /// For the report of a wake: what reading the removals took, and the requests of connections that were let go.
+  private(set) var feedTime = Duration.zero
+  private var askedBefore: UInt64 = 0
+  func asked() async -> UInt64 { await askedBefore + (gateway?.asked ?? 0) }
+
   init(core: CoreActor, http: Http, unread: Unread, rows: Int) {
     self.rows = rows
     self.unread = unread
@@ -150,6 +155,17 @@ actor SyncEngine {
     // Whoever is still at work, also for a caller nobody can stop, gets no more answers over HTTP either.
     trust.requests.end()
     changed.finish()
+  }
+
+  /// Ends the connection at once and tells the server nothing: a notification has no time for more.
+  func halt() async {
+    (resting, isLive) = (true, false)
+    for timer in timers.values { timer.cancel() }
+    timers = [:]
+    askedBefore = await asked()
+    await gateway?.close()
+    gateway = nil
+    trust.requests.end()
   }
 
   /// After a connection: the deletions nobody got to. What the store does not take now is kept, and its group is not shown.
@@ -424,6 +440,8 @@ actor SyncEngine {
 
   /// The removals moderators signed (protocol/09, `…/moderation/removals`), from the last one this phone has.
   private func readRemovals(_ group: Data) async throws {
+    let began = ContinuousClock.now
+    defer { feedTime += ContinuousClock.now - began }
     var after = try await core.run { try $0.ingestRemovals(group: group, entries: []) }
     for _ in 0..<8 {
       let raw = try await ask("GET", "/v1/groups/\(group.hex)/moderation/removals?after=\(after)&limit=\(SyncEngine.mostRemovals)")
