@@ -57,7 +57,7 @@ extension Fixtures {
 
   // MARK: The code
 
-  private static let code: [Fixture] = [Fixture("SignInCode", CodeState(instance: instance, handle: handle)) { (state: CodeState, action: CodeAction) in
+  private static let code: [Fixture] = [Fixture("SignInCode", CodeState(instance: instance, handle: handle, digits: Cast.Secrets.signInCode)) { (state: CodeState, action: CodeAction) in
     var next = state
     if case .edit(let digits) = action { next.digits = digits }
     return next
@@ -117,9 +117,9 @@ extension Fixtures {
   private static let lounge = HomeRow.voice(VoiceRow(id: "lounge", name: Cast.Rooms.lounge, people: [
     VoicePerson(person: Person(Cast.mira), speaking: true), VoicePerson(person: Person(Cast.sam), sharing: true), VoicePerson(person: Person(Cast.bjorn), voice: .muted),
   ]))
-  private static let general = HomeRow.channel(ChannelRow(id: "general", name: Cast.Channels.general, preview: "\(Cast.mira.name): \(Cast.Messages.packingList)", mark: .new(3)))
+  private static let general = HomeRow.channel(ChannelRow(id: "general", name: Cast.Channels.general, last: LastMessage(author: Cast.mira.name, quote(Cast.Messages.packingList)), mark: .new(3)))
   private static let raids = HomeRow.category(CategoryRow(id: "raids", name: Cast.Categories.raids, shown: 3, total: 3))
-  private static let loot = HomeRow.channel(ChannelRow(id: "loot", name: Cast.Channels.loot, preview: "\(Cast.lin.name): @\(Cast.ada.name) \(Cast.Messages.whichChest)", mark: .mention(1)))
+  private static let loot = HomeRow.channel(ChannelRow(id: "loot", name: Cast.Channels.loot, last: LastMessage(author: Cast.lin.name, quote("@\(Cast.ada.name) \(Cast.Messages.whichChest)")), mark: .mention(1)))
   private static let long = HomeRow.channel(ChannelRow(id: "long", name: Cast.Channels.longName))
 
   private static let fewer: [HomeRow] = [lounge, general, raids, loot, long]

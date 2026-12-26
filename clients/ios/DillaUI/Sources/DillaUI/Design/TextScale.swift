@@ -1,4 +1,5 @@
 import CoreText
+import ScreenModels
 import SwiftUI
 import UIKit
 
@@ -92,6 +93,9 @@ extension View {
   /// what is read, and still looks at its size and its place.
   public func unheard() -> some View { accessibilityHidden(true).accessibilityIdentifier(Unheard.identifier) }
 
+  /// The same for a part that is a stop of its own elsewhere.
+  @ViewBuilder func unheard(if isPart: Bool) -> some View { if isPart { unheard() } else { self } }
+
   /// For a button with a label of its own: one stop for the reader, whose texts the system's audit still sees. Under a label alone
   /// it would not look at them, and with its children left out the button could not be pressed without a finger.
   func isOneButton() -> some View { accessibilityElement(children: .combine) }
@@ -149,4 +153,30 @@ private struct LineBox: ViewModifier {
       content.lineSpacing(max(more, 0)).padding(.vertical, more / 2)
     }
   }
+}
+
+extension Text {
+  /// A line of ours with something in it that somebody has written, each such piece `isolated`. A reader hears it without those signs.
+  init(ours line: String) { self = Text(verbatim: line).accessibilityLabel(Text(verbatim: line.plain)) }
+}
+
+/// What somebody wrote, with who it was in front: each runs in its own direction.
+func written(by author: String?, _ text: String) -> String { author.map { "\($0.isolated): \(text.isolated)" } ?? text.isolated }
+
+extension Excerpt {
+  /// What is hidden or from a blocked person is said to be so, and nothing else of it.
+  var words: String {
+    switch kind {
+    case .text(let text): text
+    case .hidden: Words.d2HiddenText()
+    case .blocked: Words.d2BlockedMessage()
+    }
+  }
+  /// With who wrote it in front, but for a blocked person, who is not named.
+  func written(by author: String?) -> String { DillaUI.written(by: kind == .blocked ? nil : author, words) }
+}
+
+extension String {
+  /// The name of a file as it may be shown.
+  var fileName: String { safeName(unnamed: Words.shellAttachmentUnnamed()) }
 }

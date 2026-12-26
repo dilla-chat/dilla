@@ -27,18 +27,21 @@ struct CallBarView: View {
       .accessibilityLabel(Text(verbatim: spoken)).accessibilityValue(Text(verbatim: bar.state == .rejoining ? Words.j3ThisCanTakeUpTo() : ""))
       let isMuted = bar.state == .muted
       disc(isMuted ? Icons.microphoneOff : Icons.microphone, isMuted ? Words.voiceRoomUnmute() : Words.androidMute(), isRed: isMuted, action: mute)
-      disc(Icons.callEnd, Words.androidLeave(), isRed: true, action: leave)
+      disc(Icons.callEnd, leaves, isRed: true, isSoft: true, action: leave)
     }
     .padding(.leading, Sizes.callBarPaddingStart).padding(.trailing, Sizes.callBarPaddingEnd)
     .background(Colors.surface)
     .overlay(alignment: .top) { look.colors.cardEdge.frame(height: 1) }
   }
 
-  private func disc(_ icon: Image, _ name: String, isRed: Bool, action: @escaping () -> Void) -> some View {
+  private var leaves: String { if case .dm = bar.place { Words.callsystemEndTheCall() } else { Words.j3HomeDuringLeaveVoice() } }
+
+  /// `isSoft`: the way out, whose edge is quieter than that of something that is off.
+  private func disc(_ icon: Image, _ name: String, isRed: Bool, isSoft: Bool = false, action: @escaping () -> Void) -> some View {
     Button(action: action) {
       icon.resizable().frame(width: Sizes.callBarIcon, height: Sizes.callBarIcon).foregroundStyle(isRed ? Colors.danger : Colors.text)
         .frame(width: Sizes.callBarDisc, height: Sizes.callBarDisc)
-        .background(isRed ? Colors.tintDanger : Colors.surfaceHigh, in: Circle()).overlay { Circle().strokeBorder(isRed ? Colors.danger : look.colors.controlEdgeRaised) }
+        .background(isRed ? Colors.tintDanger : Colors.surfaceHigh, in: Circle()).overlay { Circle().strokeBorder(isRed ? Colors.danger.opacity(isSoft && !look.contrast ? Double(Sizes.leaveSoftEdgeOpacity) / 100 : 1) : look.colors.controlEdgeRaised) }
         .contentShape(Circle())
     }
     .buttonStyle(.plain).accessibilityLabel(Text(verbatim: name))

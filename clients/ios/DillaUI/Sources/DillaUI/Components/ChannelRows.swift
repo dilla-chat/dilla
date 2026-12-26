@@ -62,27 +62,30 @@ struct ChannelRowView: View {
   let markRead: () -> Void
 
   var body: some View {
-    // A muted channel shows no count, and one that is being checked claims nothing.
-    let mark = row.muted || row.checking ? Mark.none : row.mark
+    // A muted channel counts nothing but mentions, and one that is being checked claims nothing.
+    let mark = row.checking ? Mark.none : row.mark.of(muted: row.muted)
+    let last = row.last.map { $0.excerpt.written(by: $0.author) }
     Button(action: open) {
-      ListRow(name: row.name, strong: mark != .none || isSelected, quiet: row.muted, preview: mark == .none ? nil : row.preview, lock: row.isPrivate) {
+      ListRow(name: row.name, strong: mark != .none || isSelected, quiet: row.muted, preview: last, lock: row.isPrivate) {
         Text(verbatim: "#").type(Type.row)
       } side: {
-        if mark != .none { MarkTag(mark: mark) } else if let note { Text(verbatim: note).type(Type.interface).foregroundStyle(look.colors.textQuiet) }
+        if let note { Text(verbatim: note).type(Type.interface).foregroundStyle(look.colors.textQuiet) }
+        if row.checking { Spinner(ink: Colors.text) } else if mark != .none { MarkTag(mark: mark) }
       }
     }
     .buttonStyle(RowStyle())
-    .selectedRow(isSelected, edge: Sizes.activeEdge)
+    .selectedRow(isSelected, edge: look.lengths.selectedEdge)
+    // no role: "Channel actions" in the list of the row.
     .highPriorityGesture(LongPressGesture().onEnded { _ in actions() })
     .isOneButton()
     .accessibilityLabel(Text(verbatim: Words.s413NameChannel(name: row.name))).accessibilityAddTraits(isSelected ? .isSelected : [])
-    .accessibilityValue(Text(verbatim: [mark.spoken, row.isPrivate ? Words.chpermPrivateTag() : "", note ?? ""].filter { !$0.isEmpty }.joined(separator: ", ")))
-    .accessibilityHint(Text(verbatim: mark == .none ? "" : row.preview ?? ""))
+    .accessibilityValue(Text(verbatim: [mark.spoken, row.isPrivate ? Words.chpermPrivateTag() : "", note ?? "", row.checking ? Words.s41CheckingWithTheServer() : ""].filter { !$0.isEmpty }.joined(separator: " · ")))
+    .accessibilityHint(Text(verbatim: last?.plain ?? ""))
     .offers([ReaderAction(Words.s413ChannelActions(), actions)] + (mark == .none ? [] : [ReaderAction(Words.shellChannelsMarkRead(), markRead)]))
     .swipe(Swipe(toTheRight: false), title: Words.shellChannelsMarkRead(), held: swiped, action: mark == .none ? nil : markRead)
   }
 
-  private var note: String? { row.checking ? Words.s42CatchingUp() : row.muted ? Words.cMuted() : row.isSlow ? Words.c1Slow() : nil }
+  private var note: String? { row.muted ? Words.cMuted() : row.isSlow ? Words.c1Slow() : nil }
 }
 
 /// A voice channel with the people in it. All of it opens the channel, so it is one stop.
@@ -92,6 +95,7 @@ struct VoiceRowView: View {
   /// Not live: the count is what was last known, and nobody is said to speak or share now.
   let isLive: Bool
   let open: () -> Void
+  let actions: () -> Void
 
   var body: some View {
     let people = isLive ? row.people : []
@@ -101,7 +105,7 @@ struct VoiceRowView: View {
           let side = look.isLarge ? Sizes.largestRowSign : Sizes.rowIcon
           (row.isAfk ? Icons.moonAfk : Icons.voice).resizable().frame(width: side, height: side)
         } side: {
-          if !row.people.isEmpty { Text(verbatim: Words.layoutSidebarInVoice(n: row.people.count)).type(Type.interface).foregroundStyle(isLive ? Colors.liveText : look.colors.textQuiet) }
+          if row.count > 0 { Text(verbatim: Words.layoutSidebarInVoice(n: row.count)).type(Type.interface).foregroundStyle(isLive ? Colors.liveText : look.colors.textQuiet) }
         }
         ForEach(people) { VoicePersonRow(person: $0) }
       }
@@ -109,10 +113,12 @@ struct VoiceRowView: View {
       .overlay(alignment: .bottom) { if look.isLarge && !people.isEmpty { look.colors.hairline.frame(height: 1) } }
     }
     .buttonStyle(RowStyle())
+    // no role: "Channel actions" in the list of the row.
+    .highPriorityGesture(LongPressGesture().onEnded { _ in actions() })
     .isOneButton()
-    .accessibilityLabel(Text(verbatim: Words.s413NameVoiceChannelNIn(name: row.name, n: row.people.count)))
-    .accessibilityValue(Text(verbatim: people.map(\.person.name).joined(separator: ", ")))
-    .accessibilityHint(Text(verbatim: people.compactMap(\.spokenSign).joined(separator: ". ")))
+    .accessibilityLabel(Text(verbatim: Words.s413NameVoiceChannelNIn(name: row.name, n: row.count)))
+    .accessibilityValue(Text(verbatim: people.map(\.spoken).joined(separator: " · ")))
+    .offers([ReaderAction(Words.s413ChannelActions(), actions)])
   }
 }
 
@@ -136,10 +142,11 @@ struct VoicePersonRow: View {
   }
 
   @ViewBuilder private var sign: some View {
-    if person.sharing {
-      LiveTag()
-    } else if let icon = person.voice.icon {
+    // There is room for one, the one that matters most: who hears nothing is not spoken to, who is muted does not speak.
+    if let icon = person.voice.icon, person.voice != .idle || !person.sharing {
       icon.resizable().frame(width: Sizes.spinner, height: Sizes.spinner).foregroundStyle(person.voice == .idle ? look.colors.textQuiet : Colors.danger)
+    } else if person.sharing {
+      TagView(tag: .live)
     } else if person.speaking {
       Text(verbatim: Words.voiceRoomSpeaking()).type(Type.extraSmall).foregroundStyle(Colors.liveText)
     } else if person.you {
@@ -160,19 +167,9 @@ extension VoiceMark {
 }
 
 extension VoicePerson {
-  /// The sign beside the name, in words: "Mira speaking", "Björn, muted".
-  fileprivate var spokenSign: String? {
-    if sharing { return Words.s413NameSScreenLive(name: person.name) }
-    let word: String? = switch voice {
-    case .none: nil
-    case .muted: Words.voiceRoomMuted()
-    case .mutedByModerator: Words.voiceRoomMutedByAModerator()
-    case .deafened: Words.voiceRoomDeafened()
-    case .idle: Words.voiceRoomIdle()
-    }
-    if let word { return "\(person.name), \(word)" }
-    if speaking { return Words.j3MiraSpeaking(name: person.name) }
-    return you ? "\(person.name), \(Words.voiceRoomYou())" : nil
+  /// Who it is, with what lasts: "Sam, sharing a screen", "Björn, muted". Who speaks changes too fast to be told in a row.
+  fileprivate var spoken: String {
+    [person.name, you ? Words.voiceRoomYou() : nil, sharing ? Words.j1BeforeJoiningSharingAScreen() : nil, voice.word].compactMap(\.self).joined(separator: ", ")
   }
 }
 
@@ -183,7 +180,7 @@ struct CategoryRowView: View {
   let toggle: () -> Void
 
   var body: some View {
-    let text = row.folded ? Words.c1NameShownOfTotalShown(name: row.name, shown: row.shown, total: row.total) : row.name
+    let text = row.folded && row.shown > 0 && row.shown < row.total ? Words.c1NameShownOfTotalShown(name: row.name.isolated, shown: row.shown, total: row.total) : row.name
     Button(action: toggle) {
       HStack(spacing: Sizes.categoryGap) {
         (row.folded ? Icons.chevronRight : Icons.chevronDown).resizable().frame(width: Sizes.categoryIcon, height: Sizes.categoryIcon)
@@ -197,7 +194,7 @@ struct CategoryRowView: View {
     .buttonStyle(RowStyle())
     .isOneButton()
     .accessibilityAddTraits(.isHeader)
-    .accessibilityLabel(Text(verbatim: text))
+    .accessibilityLabel(Text(verbatim: text.plain))
     .accessibilityValue(Text(verbatim: row.folded ? Words.s413CategoryCollapsed() : Words.s413CategoryExpanded()))
   }
 }

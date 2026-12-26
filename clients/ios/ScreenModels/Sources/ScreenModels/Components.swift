@@ -16,46 +16,48 @@ public enum SampleBanner: Banner, CaseIterable {
   }
 }
 
-public enum ComponentPage: Equatable, Sendable {
+public enum ComponentPage: Equatable, Sendable, Discreet {
   // Components 1
   case tabs([TabsState])
+  /// The third is the header of a page of our own, which has no name in the data.
   case headers([HeaderState])
-  case home(ServerHead, open: ServersState, more: ServersState)
+  case home(ServerHead, ServersState, isOpen: Bool)
   case callBars([CallBar])
+  /// The first line, the banners, then the other lines.
   case lines([ConnectionLine], [SampleBanner], name: String, instance: String, code: String)
   // Components 2
-  /// The voice channel shows its number alone, without the people.
   case channels([HomeRow], selected: String)
   case categories([HomeRow], [HomeRow])
   case dms([DmRow])
   case members([MemberRow])
   case settings(codes: Progress, sync: Bool, previews: Bool)
   case choices(chosen: Int, ticked: [Bool], volume: Int)
-  case fields(name: String, password: String, address: String)
-  case buttons
-  case chips([Reaction], ThreadChip, MessageRow)
+  case fields(name: String, password: String, address: String, busyAddress: String, placeholder: String)
+  case buttons(host: String)
+  case chips([Reaction], ThreadChip, [Span], many: [Reaction], all: Bool)
   case swipes(MessageRow, ChannelRow)
   // Components 3
-  case messages([MessageRow])
-  case attachments([MessageRow])
+  case messages([MessageRow], OpenedParts)
+  /// Outside of a message each card says and does its own.
+  case cards([[FileCard]], [LinkPreview], [MessageRow])
   case composer([FieldState])
-  case messageSheet(MessageRow, recent: [EmojiSign])
+  case messageSheet(MessageRow, recent: [Emoji])
   case attach
   case emoji(EmojiState)
   // Components 4
   case sheet(SheetHeight)
   case question
   case explainer(room: String)
-  case toasts([Toast], [NewsLine], [Person])
+  case toasts([Toast])
   case empty
   case step(Progress)
   // Components 5
   case dock
   case people([VoicePerson])
-  case stage([StageTileState], volume: Int)
+  case stage([StageTileState], volume: Int, controls: Bool)
   case outputs(OutputState)
-  case floating(StageTileState)
-  case camera(PictureRef)
+  /// The second one is as small as it may be made.
+  case floating([StageTileState])
   // Components 6
   case icon
   case launch
@@ -66,7 +68,7 @@ public struct ComponentsState: Equatable, Sendable {
   public init(_ page: ComponentPage) { self.page = page }
 }
 
-public enum ComponentsAction: Equatable, Sendable {
+public enum ComponentsAction: Equatable, Sendable, Discreet {
   /// Anything that only a screen could answer.
   case pressed
   case choose(Int)
@@ -76,5 +78,8 @@ public enum ComponentsAction: Equatable, Sendable {
   case previews(Bool)
   case field(at: Int, FieldAction)
   case emoji(EmojiAction)
-  case message(MessageAction)
+  case message(id: String, MessageAction)
+  case output(id: String)
+  case toggleControls
+  case servers(isOpen: Bool)
 }

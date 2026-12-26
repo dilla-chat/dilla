@@ -36,10 +36,22 @@ import XCTest
     XCTAssertTrue(app.staticTexts["openActions"].waitForExistence(timeout: 5))
   }
 
+  /// Held, a reaction tells who it was, and the message's sheet does not open as well.
+  func testHoldingAReactionTellsWhoReacted() {
+    open("probe-swiped")
+    let chip = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Thumbs up, 3 reactions, including yours")).firstMatch
+    XCTAssertTrue(chip.waitForExistence(timeout: 5))
+    let at = CGPoint(x: chip.frame.midX, y: chip.frame.midY)
+    point(x: at.x, y: at.y).press(forDuration: 1)
+    XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'whoReacted'")).firstMatch.waitForExistence(timeout: 5))
+    point(x: at.x, y: at.y).tap()
+    XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'react('")).firstMatch.waitForExistence(timeout: 5), "a tap is a reaction")
+  }
+
   /// The line is lower than a finger needs, so what is just under it belongs to it too.
   func testATapOnTheLineAboveAnAnswerGoesToTheOriginal() {
     open("probe-swiped")
-    let line = app.staticTexts["thursday works"].firstMatch
+    let line = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "thursday works")).firstMatch
     for below in [0.0, 18.0] {
       let at = line.frame
       point(x: at.midX, y: at.midY + below).tap()

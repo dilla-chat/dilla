@@ -2,7 +2,7 @@
 
 // MARK: Which instance?
 
-public struct InstanceRow: Equatable, Identifiable, Sendable {
+public struct InstanceRow: Equatable, Identifiable, Sendable, Discreet {
   public let id: String
   public let host: String
   public let handle: String
@@ -16,7 +16,7 @@ public struct InstanceRow: Equatable, Identifiable, Sendable {
 
 public enum StartProblem: Equatable, Sendable, CaseIterable { case couldNotConnect, badInvite }
 
-public struct StartState: Equatable, Sendable {
+public struct StartState: Equatable, Sendable, Discreet {
   public var invite: String
   public var address: String
   public var instances: [InstanceRow]
@@ -35,7 +35,7 @@ public struct StartState: Equatable, Sendable {
   }
 }
 
-public enum StartAction: Equatable, Sendable {
+public enum StartAction: Equatable, Sendable, Discreet {
   case editInvite(String)
   case pasteInvite
   case editAddress(String)
@@ -65,7 +65,7 @@ public enum SignInProblem: Equatable, Sendable {
   case connectionDropped
 }
 
-public struct SignInState: Equatable, Sendable {
+public struct SignInState: Equatable, Sendable, Discreet {
   public var instance: String
   public var name: String
   /// The account, once the instance has said which: a passkey needs no name typed.
@@ -88,7 +88,7 @@ public struct SignInState: Equatable, Sendable {
 
 public enum SecondFactor: Equatable, Sendable, CaseIterable { case authenticatorApp, passkey }
 
-public enum SignInAction: Equatable, Sendable {
+public enum SignInAction: Equatable, Sendable, Discreet {
   case editName(String)
   case editPassword(String)
   case signIn
@@ -106,7 +106,7 @@ public enum SignInAction: Equatable, Sendable {
 
 // MARK: The code
 
-public struct CodeState: Equatable, Sendable {
+public struct CodeState: Equatable, Sendable, Discreet {
   public static let length = 6
 
   public var instance: String
@@ -129,7 +129,7 @@ public struct CodeState: Equatable, Sendable {
   }
 }
 
-public enum CodeAction: Equatable, Sendable {
+public enum CodeAction: Equatable, Sendable, Discreet {
   case edit(String)
   case verify
   case useBackupCode
@@ -150,7 +150,7 @@ public enum KeyProblem: Equatable, Sendable {
   case signInRanOut
 }
 
-public struct AddDeviceState: Equatable, Sendable {
+public struct AddDeviceState: Equatable, Sendable, Discreet {
   public static let length = 52
   public static let groupLength = 4
 
@@ -184,7 +184,7 @@ public struct AddDeviceState: Equatable, Sendable {
   }
 }
 
-public enum AddDeviceAction: Equatable, Sendable {
+public enum AddDeviceAction: Equatable, Sendable, Discreet {
   case edit(String)
   case use(KeyHelper)
   case add
@@ -195,7 +195,7 @@ public enum AddDeviceAction: Equatable, Sendable {
 
 // MARK: Done
 
-public struct AddedState: Equatable, Sendable {
+public struct AddedState: Equatable, Sendable, Discreet {
   public var instance: String
   public var handle: String
   public var deviceName: String

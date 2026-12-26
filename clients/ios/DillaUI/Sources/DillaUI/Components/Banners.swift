@@ -19,7 +19,7 @@ struct BannerView: View {
         if let detail { Text(verbatim: detail).type(Type.extraSmall).foregroundStyle(look.colors.textQuiet) }
       }
       .frame(maxWidth: .infinity, alignment: .leading)
-      .accessibilityElement(children: .combine)
+      .accessibilityElement(children: .ignore).accessibilityLabel(Text(verbatim: text)).accessibilityValue(Text(verbatim: detail ?? ""))
       if let button { SmallButton(title: button.title, action: button.action).disabled(isBusy) }
     }
     .padding(EdgeInsets(top: Sizes.bannerPadding, leading: Sizes.bannerPaddingStart, bottom: Sizes.bannerPadding, trailing: Sizes.bannerPadding))

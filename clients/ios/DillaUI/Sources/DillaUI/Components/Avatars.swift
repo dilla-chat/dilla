@@ -3,6 +3,7 @@ import SwiftUI
 
 /// A person is a circle, a bot a rounded square. Without a picture: two letters on the ground that belongs to the name.
 struct Avatar: View {
+  @Environment(\.look) private var look
   @Environment(\.pictures) private var pictures
   let person: Person
   let size: CGFloat
@@ -20,7 +21,7 @@ struct Avatar: View {
     }
     .frame(width: size, height: size).clipShape(shape)
     .overlay {
-      if speaking { shape.stroke(Colors.live, lineWidth: Sizes.speakingRing).padding(-(Sizes.speakingRingGap + Sizes.speakingRing / 2)) }
+      if speaking { shape.stroke(Colors.live, lineWidth: look.lengths.speakingRing).padding(-(Sizes.speakingRingGap + look.lengths.speakingRing / 2)) }
     }
     .accessibilityHidden(true)
   }

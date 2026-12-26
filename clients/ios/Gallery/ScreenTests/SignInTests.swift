@@ -305,7 +305,7 @@ private let largest = 3.1
     let offline = try await Hosted.open("C-1.2").stop("Lounge, voice channel, 3 in voice")
     #expect(offline.value.isEmpty && (offline.element.accessibilityHint ?? "").isEmpty)
     let live = try await Hosted.open("Main").stop("Lounge, voice channel, 3 in voice")
-    #expect(live.value == "Mira, Sam, Björn" && live.element.accessibilityHint?.contains("Mira speaking") == true, "\(live.element.accessibilityHint ?? "")")
+    #expect(live.value == "Mira · Sam, sharing a screen · Björn, muted", "what lasts, and not who speaks")
   }
 
   @Test func theTabsStopGrowing() async throws {

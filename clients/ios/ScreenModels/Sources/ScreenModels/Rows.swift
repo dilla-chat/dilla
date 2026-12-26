@@ -1,17 +1,16 @@
 // Rows that more than one list has: conversations, people, servers.
 
-public enum DmPreview: Equatable, Sendable {
-  /// The last message; `by` is nil for the other person of two.
-  case message(by: DmAuthor?, text: String)
-  case nothingYet
+/// The last message, by who wrote it.
+public enum DmPreview: Equatable, Sendable, Discreet {
+  /// From the other person of two.
+  case fromThem(Excerpt)
+  case fromYou(Excerpt)
+  /// In a group.
+  case fromMember(name: String, Excerpt)
+  case noMessages
 }
 
-public enum DmAuthor: Equatable, Sendable {
-  case you
-  case person(String)
-}
-
-public struct DmRow: Equatable, Identifiable, Sendable {
+public struct DmRow: Equatable, Identifiable, Sendable, Discreet {
   public let id: String
   /// Without this person; more than one is a group.
   public let people: [Person]
@@ -26,7 +25,7 @@ public struct DmRow: Equatable, Identifiable, Sendable {
   public init(id: String, people: [Person], title: String, preview: DmPreview, time: String, mark: Mark = .none, muted: Bool = false, callTime: String? = nil) {
     self.id = id
     self.people = people
-    self.title = title
+    self.title = title.plain
     self.preview = preview
     self.time = time
     self.mark = mark
@@ -48,26 +47,39 @@ public struct MemberRow: Equatable, Identifiable, Sendable {
   }
 }
 
-public struct ServerRow: Equatable, Identifiable, Sendable {
+/// Who is there, once it is known.
+public struct ServerCount: Equatable, Sendable {
+  public let online: Int
+  public let inVoice: Int
+
+  public init(online: Int, inVoice: Int) {
+    self.online = online
+    self.inVoice = inVoice
+  }
+}
+
+public struct ServerRow: Equatable, Identifiable, Sendable, Discreet {
   public let id: String
   public let name: String
   public let initials: String
   public let picture: PictureRef?
+  public let count: ServerCount?
   public let mark: Mark
   public let isOpen: Bool
 
-  public init(id: String, name: String, initials: String, picture: PictureRef? = nil, mark: Mark = .none, isOpen: Bool = false) {
+  public init(id: String, name: String, initials: String, picture: PictureRef? = nil, count: ServerCount? = nil, mark: Mark = .none, isOpen: Bool = false) {
     self.id = id
-    self.name = name
-    self.initials = initials
+    self.name = name.plain
+    self.initials = initials.plain
     self.picture = picture
+    self.count = count
     self.mark = mark
     self.isOpen = isOpen
   }
 }
 
 /// The servers of one account.
-public struct InstanceGroup: Equatable, Identifiable, Sendable {
+public struct InstanceGroup: Equatable, Identifiable, Sendable, Discreet {
   public let host: String
   public let handle: String
   public let reachable: Bool

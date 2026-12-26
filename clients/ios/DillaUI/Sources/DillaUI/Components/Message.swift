@@ -1,87 +1,90 @@
 import ScreenModels
 import SwiftUI
 
-/// One message with everything that hangs on it. For a screen reader the message is one stop, and all that can be done with it is
-/// in that stop's list; files, a preview and what a message not sent offers follow as stops of their own.
+/// Something in a message that can be pressed: what it is called, and what a tap on it does.
+struct MessagePart {
+  let title: String
+  let does: MessageAction
+}
+
+/// One message with everything that hangs on it. For a screen reader it is one stop, and all that can be done with it is in that
+/// stop's list: its sheet's, then its parts. Where there are too many of those (`Sizes.messagePartsAsActions`), each part is a stop
+/// of its own after the message's instead, in the order in which it is drawn.
 struct MessageView: View {
   @Environment(\.look) private var look
-  /// The hidden texts that were touched, by their place in the text.
-  @State private var shown: Set<Int> = []
   let message: MessageRow
   var swiped = false
   let onAction: (MessageAction) -> Void
 
   var body: some View {
-    let canReply = message.actions.contains(.reply)
-    VStack(alignment: .leading, spacing: 0) {
-      if let quiet {
-        Text(verbatim: quiet).italic().type(Type.interface).foregroundStyle(look.colors.textQuiet).frame(maxWidth: .infinity, alignment: .leading)
-          .asOneStop(message, shown: $shown, onAction)
-      } else {
-        told
-      }
+    if case .blocked(.none) = message.body {
+      showBlocked.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, Sizes.marginRow).padding(.vertical, Sizes.rowPreviewGap)
+    } else {
+      whole
     }
-    .padding(.horizontal, Sizes.marginRow).padding(.top, message.startsGroup && quiet == nil ? Sizes.messagePaddingTop : Sizes.messagePaddingBottom).padding(.bottom, Sizes.messagePaddingBottom)
-    .background { if mentionsYou { Colors.tintWarn } }
-    .overlay(alignment: .leading) { if mentionsYou && look.contrast { Colors.warn.frame(width: Sizes.mentionEdge) } }
+  }
+
+  private var whole: some View {
+    let parts = message.parts, isOne = parts.count <= Sizes.messagePartsAsActions
+    return VStack(alignment: .leading, spacing: 0) {
+      told.asOneStop(message, parts: isOne ? parts : nil, onAction)
+        .overlayPreferenceValue(Text.LayoutKey.self) { layouts in
+          if !isOne { PieceStops(pieces: message.pieces, layouts: layouts, onAction: onAction) }
+        }
+      if message.marks.contains(.notSent) { notSent }
+      if !message.files.isEmpty { FileCards(files: message.files, silent: isOne, onAction: onAction).padding(.top, Sizes.attachmentGap) }
+      if let preview = message.preview { LinkPreviewView(preview: preview) { onAction(.openPreview) }.unheard(if: isOne).padding(.top, Sizes.attachmentGap) }
+      if !message.reactions.isEmpty { ReactionChips(reactions: message.reactions, canReact: message.canReact, all: message.opened.reactions, silent: isOne, onAction: onAction) }
+      if let thread = message.thread { ThreadChipView(thread: thread) { onAction(.openThread) }.unheard(if: isOne) }
+    }
+    .accessibilityElement(children: .contain)
+    .padding(.horizontal, Sizes.marginRow).padding(.top, message.startsGroup && message.quiet == nil ? Sizes.messagePaddingTop : Sizes.messagePaddingBottom).padding(.bottom, Sizes.messagePaddingBottom)
+    .background { if message.mentionsYou { Colors.tintWarn } }
+    .overlay(alignment: .leading) { if message.mentionsYou && look.contrast { Colors.warn.frame(width: Sizes.mentionEdge) } }
     .contentShape(Rectangle())
+    // no role: a reader has "Message actions" in the message's list.
     .onLongPressGesture { if !message.actions.isEmpty { onAction(.openActions) } }
-    .swipe(Swipe(toTheRight: true), title: Words.shellMessageReply(), held: swiped, action: canReply ? { onAction(.act(.reply)) } : nil)
+    .swipe(Swipe(toTheRight: true), title: Words.shellMessageReply(), held: swiped, action: message.actions.contains(.reply) ? { onAction(.act(.reply)) } : nil)
   }
-
-  /// What is said in place of a text that is not there.
-  private var quiet: String? {
-    switch message.body {
-    case .deleted: Words.shellMessageDeleted()
-    case .unreadable: Words.shellMessageCannotRead()
-    case .text, .blocked: nil
-    }
-  }
-
-  private var spans: [Span]? {
-    switch message.body {
-    case .text(let spans), .blocked(.some(let spans)): spans
-    case .deleted, .unreadable, .blocked(.none): nil
-    }
-  }
-
-  private var mentionsYou: Bool { spans?.contains { if case .mention(_, true) = $0 { true } else { false } } ?? false }
 
   @ViewBuilder private var told: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      if let reply = message.replyTo {
-        ReplyLineView(reply: reply)
-          .contentShape(Rectangle().inset(by: min(0, (Type.interface.at(look.textFactor).line - Sizes.touchTarget) / 2))) // the line is lower than a finger needs
-          // no role: the reader has it in the message's list.
-          .onTapGesture { if message.original != nil { onAction(.openOriginal) } }
-          .padding(.bottom, Sizes.messagePaddingBottom)
-      }
-      if message.startsGroup { MessageHead(message: message).padding(.bottom, Sizes.messagePaddingBottom) }
-      if let spans {
-        if !spans.isEmpty { MessageText(shown: $shown, spans: spans, onAction: onAction).frame(maxWidth: .infinity, alignment: .leading) }
-      } else {
-        Button { onAction(.showBlocked) } label: {
-          Text(verbatim: Words.h2H3ReportBlockedMessageShow()).type(Type.interface).foregroundStyle(look.colors.textQuiet).frame(maxWidth: .infinity, minHeight: Sizes.touchTarget, alignment: .leading).contentShape(Rectangle())
+    if let quiet = message.quiet {
+      Text(verbatim: quiet).italic().type(Type.interface).foregroundStyle(look.colors.textQuiet).frame(maxWidth: .infinity, alignment: .leading)
+    } else {
+      VStack(alignment: .leading, spacing: 0) {
+        if let reply = message.replyTo {
+          ReplyLineView(reply: reply)
+            .contentShape(Rectangle().inset(by: min(0, (Type.interface.at(look.textFactor).line - Sizes.touchTarget) / 2))) // the line is lower than a finger needs
+            // no role: the reader has it in the message's list, or as a stop after it.
+            .onTapGesture { if case .to = reply { onAction(.openOriginal) } }
+            .padding(.bottom, Sizes.messagePaddingBottom)
         }
-        .buttonStyle(.plain)
+        if message.startsGroup { MessageHead(message: message).padding(.bottom, Sizes.messagePaddingBottom) }
+        if let spans = message.body.spans, !spans.isEmpty {
+          MessageText(spans: spans, opened: message.opened.hidden, ink: message.isOnItsWay ? look.colors.textQuiet : nil, onAction: onAction).frame(maxWidth: .infinity, alignment: .leading)
+        }
+        if let state = message.state { Text(verbatim: state).type(Type.extraSmall).foregroundStyle(look.colors.textQuiet).padding(.top, Sizes.messageStateGap) }
       }
-      if let state = message.state, !message.marks.contains(.notSent) { Text(verbatim: state).type(Type.extraSmall).foregroundStyle(look.colors.textQuiet).padding(.top, Sizes.messageStateGap) }
     }
-    .asOneStop(message, shown: $shown, onAction)
-    if message.marks.contains(.notSent) { notSent }
-    if !message.files.isEmpty { FileCards(files: message.files) { onAction(.openFile(id: $0)) } save: { onAction(.saveFile(id: $0)) }.padding(.top, Sizes.attachmentGap) }
-    if let preview = message.preview { LinkPreviewView(preview: preview) { onAction(.openLink($0)) }.padding(.top, Sizes.attachmentGap) }
-    // The message's stop says them and offers them.
-    if !message.reactions.isEmpty { ReactionChips(reactions: message.reactions) { onAction(.react(id: $0)) } more: { onAction(.moreReactions) }.unheard() }
-    if let thread = message.thread { ThreadChipView(thread: thread) { onAction(.openThread) }.unheard() }
+  }
+
+  /// Nothing of it is drawn or said, nor who wrote it, before a tap.
+  private var showBlocked: some View {
+    Button { onAction(.showBlocked) } label: {
+      Text(verbatim: Words.h2H3ReportBlockedMessageShow()).type(Type.interfaceLarge).foregroundStyle(look.colors.textQuiet).multilineTextAlignment(.leading)
+        .padding(.horizontal, Sizes.fieldPadding).padding(.vertical, Sizes.rowPreviewGap).frame(minHeight: Sizes.touchTarget)
+        .overlay { RoundedRectangle(cornerRadius: Sizes.radiusButton).strokeBorder(look.colors.controlEdge, style: .dashes) }
+        .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
   }
 
   /// "not sent · retry · discard"
   private var notSent: some View {
     Flow(gap: Sizes.connectionGap) {
       Text(verbatim: "\(Words.shellMessageFailed()) ·").foregroundStyle(Colors.danger).frame(minHeight: Sizes.touchTarget).unheard()
-      word(Words.shellMessageRetry(), .retry)
-      word(Words.shellMessageDiscard(), .discard)
+      if message.actions.contains(.retry) { word(Words.shellMessageRetry(), .retry) }
+      if message.actions.contains(.discard) { word(Words.shellMessageDiscard(), .discard) }
     }
     .type(Type.extraSmall)
   }
@@ -92,6 +95,11 @@ struct MessageView: View {
     }
     .buttonStyle(.plain)
   }
+}
+
+extension StrokeStyle {
+  /// The border of what can be added or shown.
+  static var dashes: StrokeStyle { StrokeStyle(lineWidth: 1, dash: [Sizes.dash, Sizes.dashGap]) }
 }
 
 /// Who and when. At a large text the time goes under the name, and the face grows with it.
@@ -105,14 +113,14 @@ private struct MessageHead: View {
       Avatar(person: message.author, size: look.isLarge ? Sizes.avatarDmRow : Sizes.avatarMessage)
       layout {
         Text(verbatim: message.author.name).type(Type.interfaceLarge.bold).foregroundStyle(Colors.text).lineLimit(look.isLarge ? 2 : 1).mayShorten()
-        if message.author.isBot { BotTag() }
+        if message.author.isBot { TagView(tag: .bot) }
         Text(verbatim: ([message.time] + message.notes).joined(separator: " · ")).type(Type.extraSmall).foregroundStyle(look.colors.textQuiet).fixedSize(horizontal: !look.isLarge, vertical: false)
       }
     }
   }
 }
 
-/// The message that is answered, above the answer.
+/// The message that is answered, above the answer. A blocked person is not named.
 private struct ReplyLineView: View {
   @Environment(\.look) private var look
   let reply: ReplyLine
@@ -121,9 +129,10 @@ private struct ReplyLineView: View {
     HStack(spacing: Sizes.fieldErrorGap) {
       Text(verbatim: "↳").foregroundStyle(look.colors.faintSign)
       switch reply {
-      case .to(let name, let text):
-        Text(verbatim: name).type(Type.interface.semibold).foregroundStyle(Colors.textStrong).lineLimit(1).mayShorten().layoutPriority(1)
-        Text(verbatim: text).lineLimit(1).mayShorten()
+      case .to(let name, let excerpt) where excerpt.kind != .blocked:
+        Text(verbatim: name.isolated).type(Type.interface.semibold).foregroundStyle(Colors.textStrong).lineLimit(1).mayShorten().layoutPriority(1)
+        Text(verbatim: excerpt.words.isolated).lineLimit(1).mayShorten()
+      case .to: Text(verbatim: Words.d2OriginalFromBlocked()).lineLimit(look.isLarge ? 2 : 1).mayShorten()
       case .deleted: Text(verbatim: Words.shellMessageReplyDeleted()).lineLimit(look.isLarge ? 2 : 1).mayShorten()
       }
     }
@@ -131,112 +140,147 @@ private struct ReplyLineView: View {
   }
 }
 
-extension MessageRow {
-  /// Beside the time.
-  fileprivate var notes: [String] {
-    var notes: [String] = own ? [Words.voiceRoomYou()] : []
-    if marks.contains(.edited) { notes.append(Words.shellMessageEdited()) }
-    if marks.contains(.pinned) { notes.append(Words.shellMessagePinned()) }
-    for case .shared(let by) in marks { notes.append(Words.historySharedBy(name: by)) }
-    return notes
+/// Where a reader stops at the pieces of a text, each over the place where it is drawn. A finger goes through them to the text.
+private struct PieceStops: View {
+  let pieces: [(at: Int?, part: MessagePart)]
+  let layouts: Text.LayoutKey.Value
+  let onAction: (MessageAction) -> Void
+
+  var body: some View {
+    GeometryReader { space in
+      ZStack(alignment: .topLeading) {
+        ForEach(pieces.indices, id: \.self) { index in
+          // The line above an answer is no piece of the text: it stands at the top.
+          let piece = pieces[index], place = piece.at.flatMap { self.place(of: $0, in: space) } ?? CGRect(x: 0, y: 0, width: space.size.width, height: Type.interface.line)
+          Color.clear.frame(width: place.width, height: place.height)
+            .accessibilityElement().accessibilityLabel(Text(verbatim: piece.part.title.plain)).accessibilityAddTraits(piece.part.does.isLink ? .isLink : .isButton)
+            .accessibilityAction { onAction(piece.part.does) }
+            .offset(x: place.minX, y: place.minY)
+        }
+      }
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+    .allowsHitTesting(false)
   }
+
+  private func place(of at: Int, in space: GeometryProxy) -> CGRect? {
+    var whole: CGRect?
+    for each in layouts {
+      let start = space[each.origin]
+      for line in each.layout { for run in line where run[PieceMark.self]?.at == at { whole = whole.map { $0.union(run.typographicBounds.rect.offsetBy(dx: start.x, dy: start.y)) } ?? run.typographicBounds.rect.offsetBy(dx: start.x, dy: start.y) } }
+    }
+    return whole
+  }
+}
+
+extension MessageAction {
+  fileprivate var isLink: Bool { if case .openLink = self { true } else { false } }
+}
+
+// MARK: What it says
+
+extension MessageRow {
+  /// What is said in place of a text that is not there.
+  fileprivate var quiet: String? {
+    switch body {
+    case .deleted: Words.shellMessageDeleted()
+    case .unreadable: Words.shellMessageCannotRead()
+    case .text, .blocked: nil
+    }
+  }
+
+  fileprivate var mentionsYou: Bool { !own && body.spans?.contains { if case .mention(_, _, true) = $0 { true } else { false } } == true }
+  fileprivate var isBlocked: Bool { if case .blocked = body { true } else { false } }
+  fileprivate var isOnItsWay: Bool { state != nil || marks.contains(.notSent) }
+  var canReact: Bool { actions.contains(.react) }
+
+  private var sharedBy: String? {
+    for case .shared(let by) in marks { return Words.historySharedBy(name: by.isolated) }
+    return nil
+  }
+  private var changes: [String] { (marks.contains(.edited) ? [Words.shellMessageEdited()] : []) + (marks.contains(.pinned) ? [Words.shellMessagePinned()] : []) }
+
+  /// Beside the time.
+  fileprivate var notes: [String] { (own ? [Words.voiceRoomYou()] : []) + (isBlocked ? [Words.d2BlockedMessage()] : []) + changes + [sharedBy].compactMap(\.self) }
 
   /// Where it is on its way.
   fileprivate var state: String? {
-    if marks.contains(.notSent) { return Words.shellMessageFailed() }
     if marks.contains(.waitingForConnection) { return Words.d2WaitingToSendNoConnection() }
     return marks.contains(.sending) ? Words.shellMessagePending() : nil
   }
 
-  fileprivate func spoken(shown: Set<Int>) -> (label: String, value: String) {
-    let text: String
-    switch body {
-    case .deleted: return (Words.shellMessageDeleted(), "")
-    case .unreadable: return (Words.shellMessageCannotRead(), "")
-    case .text(let spans), .blocked(.some(let spans)): text = spans.spoken(shown: shown)
-    case .blocked(.none): text = Words.d2BlockedMessage()
-    }
-    var parts = own ? [Words.voiceRoomYou(), text] : [text]
-    parts += notes.dropFirst(own ? 1 : 0)
+  private var answers: String? {
     switch replyTo {
-    case .to: if let original { parts.append(original) }
-    case .deleted: parts.append(Words.shellMessageReplyDeleted())
-    case nil: break
+    case nil: nil
+    case .to(let author, let excerpt): excerpt.kind == .blocked ? Words.d2OriginalFromBlocked() : Words.s413ReplyToNameText(name: author, text: excerpt.words)
+    case .deleted: Words.shellMessageReplyDeleted()
     }
-    parts += reactions.map(\.spoken)
-    if let thread { parts += [Words.threadSummaryOther(count: thread.replies), Words.threadSummaryLast(time: thread.last)] }
-    if let state { parts.append(state) }
-    return ("\(author.name), \(time)", parts.filter { !$0.isEmpty }.joined(separator: " · "))
   }
-}
 
-extension Reaction {
-  /// "Thumbs up, 3 reactions, including yours"
-  var spoken: String {
-    let name = name.prefix(1).uppercased() + name.dropFirst()
-    return yours ? Words.dAChannelEmojiNReactionsIncludingYours(emoji: name, n: count) : Words.dAChannelEmojiNReactions(emoji: name, n: count)
+  /// `whole`: with what hangs on it, whose stops are silent then.
+  fileprivate func spoken(whole: Bool) -> (label: String, value: String) {
+    var parts: [String] = (own ? [Words.voiceRoomYou()] : []) + (isBlocked ? [Words.d2BlockedMessage()] : [])
+    if let spans = body.spans { parts.append(spans.spoken(opened: opened.hidden)) }
+    parts += changes + [sharedBy, answers, state].compactMap(\.self) + (marks.contains(.notSent) ? [Words.shellMessageFailed()] : [])
+    if quiet != nil { parts = [] }
+    if whole { parts += files.spoken + [preview?.spoken].compactMap(\.self) + reactions.spoken(all: opened.reactions) + [thread?.spoken].compactMap(\.self) }
+    return ((quiet ?? "\(author.name), \(time)").plain, parts.filter { !$0.isEmpty }.joined(separator: " · ").plain)
+  }
+
+  // MARK: What can be pressed in it
+
+  /// In its text and in the line above that, from the top down. `at`: the place among the spans.
+  fileprivate var pieces: [(at: Int?, part: MessagePart)] {
+    guard let spans = body.spans else { return [] }
+    var pieces: [(at: Int?, part: MessagePart)] = []
+    if case .to = replyTo { pieces.append((nil, MessagePart(title: Words.shellMessageReplyJump(), does: .openOriginal))) }
+    for (at, span) in spans.enumerated() {
+      guard let does = span.action(at: at, opened: opened.hidden), !pieces.contains(where: { $0.part.does == does }) else { continue }
+      pieces.append((at, MessagePart(title: span.spoken(at: at, opened: opened.hidden), does: does)))
+    }
+    return pieces
+  }
+
+  /// All of them. What leads to the same is one.
+  fileprivate var parts: [MessagePart] {
+    var seen: Set<MessageAction> = []
+    let below = files.parts + [preview.map { MessagePart(title: $0.spoken, does: .openPreview) }].compactMap(\.self) + reactions.parts(canReact: canReact, all: opened.reactions)
+    return (pieces.map(\.part) + below + [thread.map { MessagePart(title: $0.spoken, does: .openThread) }].compactMap(\.self)).filter { seen.insert($0.does).inserted }
   }
 }
 
 extension View {
   /// The message as one stop: who, when and what; and in its list what a long press, a swipe or a tap on a part of it does.
-  fileprivate func asOneStop(_ message: MessageRow, shown: Binding<Set<Int>>, _ onAction: @escaping (MessageAction) -> Void) -> some View {
-    let spoken = message.spoken(shown: shown.wrappedValue)
+  /// `parts` is nil where each of them is a stop of its own.
+  fileprivate func asOneStop(_ message: MessageRow, parts: [MessagePart]?, _ onAction: @escaping (MessageAction) -> Void) -> some View {
+    let spoken = message.spoken(whole: parts != nil)
+    var offers = message.actions.isEmpty ? [] : [MessagePart(title: Words.s413MessageActions(), does: .openActions)]
+    offers += message.actions.map { MessagePart(title: $0.title(for: message.author), does: .act($0)) }
+    offers += (parts ?? []).filter { $0.does != .openThread }
+    if !message.reactions.isEmpty { offers.append(MessagePart(title: Words.d4WhoReacted(), does: .whoReacted(nil))) }
+    offers += (parts ?? []).filter { $0.does == .openThread } // it stands below the reactions
     return accessibilityElement(children: .ignore)
-      .accessibilityLabel(Text(verbatim: spoken.label)).accessibilityValue(Text(verbatim: spoken.value))
-      .offers(message.offered(shown: shown, onAction))
-  }
-}
-
-extension MessageRow {
-  /// All that a finger can do with the message: its own list, then what can be pressed in it, as it is drawn from the top down.
-  /// A part is called what it says.
-  fileprivate func offered(shown: Binding<Set<Int>>, _ onAction: @escaping (MessageAction) -> Void) -> [ReaderAction] {
-    var offers: [ReaderAction] = []
-    func offer(_ title: String, _ does: MessageAction) { offers.append(ReaderAction(title) { onAction(does) }) }
-
-    if !actions.isEmpty { offer(Words.s413MessageActions(), .openActions) }
-    for kind in MessageActionKind.allCases where actions.contains(kind) { offer(kind.title(for: author), .act(kind)) }
-    if let original { offer(original, .openOriginal) }
-    switch body {
-    case .blocked(.none): offer(Words.h2H3ReportBlockedMessageShow(), .showBlocked)
-    case .text(let spans), .blocked(.some(let spans)):
-      for (at, span) in spans.enumerated() {
-        switch span {
-        case .link(let link): offer(link, .openLink(link))
-        case .channelLink(let name): offer("#\(name)", .openChannel(name))
-        case .spoiler where !shown.wrappedValue.contains(at): offers.append(ReaderAction(Words.d2HiddenTextTapToShow()) { shown.wrappedValue.insert(at) })
-        default: break
-        }
-      }
-    case .deleted, .unreadable: break
-    }
-    for reaction in reactions { offer(reaction.spoken, .react(id: reaction.id)) }
-    if !reactions.isEmpty { offer(Words.dEAMoreEmoji(), .moreReactions) }
-    if let thread { offer(thread.spoken, .openThread) }
-    return offers
-  }
-
-  /// The line above an answer, if there is still a message to go to.
-  fileprivate var original: String? {
-    if case .to(let name, let text) = replyTo { Words.s413ReplyToNameText(name: name, text: text) } else { nil }
+      .accessibilityLabel(Text(verbatim: spoken.label)).accessibilityValue(Text(verbatim: spoken.value)).accessibilitySortPriority(1)
+      .accessibilityAddTraits(message.quiet == nil ? [] : .isStaticText) // one low line, with nothing in it to press
+      .offers(offers.map { part in ReaderAction(part.title.plain) { onAction(part.does) } })
   }
 }
 
 extension MessageActionKind {
   func title(for author: Person) -> String {
     switch self {
+    case .react: Words.shellMessageReact()
     case .reply: Words.shellMessageReply()
     case .replyInThread: Words.threadComposer()
     case .copyText: Words.messagesMenuCopyText()
     case .markUnread: Words.shellMessageMarkUnread()
-    case .retry: Words.shellMessageRetry()
     case .pin: Words.shellMessagePin()
     case .edit: Words.shellMessageEdit()
+    case .retry: Words.commandsRetry()
     case .discard: Words.dDiscard()
     case .delete: Words.shellDeleteConfirm()
     case .report: Words.dEAReportThisMessage()
-    case .block: Words.dEABlockName(name: author.name)
+    case .block: Words.dEABlockName(name: author.name.isolated)
     }
   }
 
@@ -247,21 +291,19 @@ extension MessageActionKind {
 struct MessageActions: View {
   let message: MessageRow
   /// Those used last.
-  var recent: [EmojiSign] = []
+  var recent: [Emoji] = []
   let onAction: (MessageAction) -> Void
   let onClose: () -> Void
 
   var body: some View {
-    let rows = MessageActionKind.allCases.filter(message.actions.contains).map { kind in
-      SheetAction(title: kind.title(for: message.author), isDanger: kind.isDanger) { onAction(.act(kind)) }
-    }
+    let rows = message.actions.filter { $0 != .react }.map { kind in SheetAction(title: kind.title(for: message.author), isDanger: kind.isDanger) { onAction(.act(kind)) } }
     ActionSheet(title: Words.s413MessageActions(), actions: rows, onClose: onClose) {
-      if !recent.isEmpty {
+      if message.canReact {
         Flow(gap: Sizes.chipRowGap) {
-          ForEach(recent) { emoji in
-            Button { onAction(.react(id: emoji.id)) } label: { SignView(sign: emoji.sign, size: Sizes.emojiSize).disc() }.buttonStyle(.plain).accessibilityLabel(Text(verbatim: Words.dEAReactWithEmoji(emoji: emoji.name)))
+          ForEach(recent.prefix(Sizes.recentEmoji), id: \.self) { emoji in
+            Button { onAction(.react(emoji)) } label: { SignView(emoji: emoji, size: Sizes.emojiSize).disc() }.buttonStyle(.plain).accessibilityLabel(Text(verbatim: Words.dEAReactWithEmoji(emoji: emoji.name)))
           }
-          Button { onAction(.moreReactions) } label: { Text(verbatim: "+").type(Type.medium.regular).foregroundStyle(Colors.textStrong).disc() }.buttonStyle(.plain).accessibilityLabel(Text(verbatim: Words.dEAMoreEmoji()))
+          Button { onAction(.moreEmoji) } label: { Text(verbatim: "+").type(Type.medium.regular).foregroundStyle(Colors.textStrong).disc() }.buttonStyle(.plain).accessibilityLabel(Text(verbatim: Words.dEAMoreEmoji()))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(EdgeInsets(top: 0, leading: Sizes.sheetRowPadding, bottom: Sizes.fieldPadding, trailing: Sizes.sheetRowPadding))

@@ -73,7 +73,7 @@ private struct FieldBox: ViewModifier {
     case .wrong: Colors.danger
     case .empty: look.colors.hairline
     }
-    content.background(Colors.surface, in: shape).overlay { shape.strokeBorder(line, lineWidth: look.contrast && isInUse ? Sizes.focusRing : 1).allowsHitTesting(false) }
+    content.background(Colors.surface, in: shape).overlay { shape.strokeBorder(line, lineWidth: isInUse ? look.lengths.fieldBorder : 1).allowsHitTesting(false) }
   }
 }
 
@@ -117,7 +117,7 @@ struct CodeField: View {
     }
     .accessibilityHidden(true)
     .overlay {
-      TextInput(text: digits, label: label, value: nil, placeholder: "", kind: .code, token: Type.heading, isDrawn: false, isOff: isOff, clean: clean, submit: submit, focus: { focused = $0 }, edit: edit)
+      TextInput(text: digits, label: label, value: [digits, Words.s413NOf6Digits(n: digits.count)].filter { !$0.isEmpty }.joined(separator: " · "), placeholder: "", kind: .code, token: Type.heading, isDrawn: false, isOff: isOff, clean: clean, submit: submit, focus: { focused = $0 }, edit: edit)
     }
   }
 
@@ -263,7 +263,8 @@ final class InsetField: UITextField {
   override func placeholderRect(forBounds bounds: CGRect) -> CGRect { textRect(forBounds: bounds) }
 
   override var accessibilityValue: String? {
-    get { spokenValue ?? super.accessibilityValue }
+    // Of a password not even how long it is. Told nothing, the system would count its letters.
+    get { isSecureTextEntry ? "" : spokenValue ?? super.accessibilityValue }
     set { super.accessibilityValue = newValue }
   }
 

@@ -11,6 +11,7 @@ struct DockButton: View {
   var kind = Kind.rest
   /// What a screen reader hears, where the word alone is not enough.
   var spoken: String?
+  var isOff = false
   let action: () -> Void
 
   var body: some View {
@@ -25,7 +26,7 @@ struct DockButton: View {
       }
       .frame(minWidth: Sizes.dockDiscWidth).contentShape(Rectangle())
     }
-    .buttonStyle(.plain)
+    .buttonStyle(.plain).disabled(isOff)
     .accessibilityLabel(Text(verbatim: spoken ?? title))
     .accessibilityShowsLargeContentViewer { Label { Text(verbatim: title) } icon: { icon } }
   }
@@ -71,8 +72,10 @@ struct MicButton: View {
   var body: some View {
     switch mic {
     case .on: DockButton(icon: Icons.microphone, title: Words.androidMute(), action: action)
-    case .muted: DockButton(icon: Icons.microphoneOff, title: Words.voiceStateMuted(), kind: .off, action: action)
+    case .muted: DockButton(icon: Icons.microphoneOff, title: Words.voiceRoomUnmute(), kind: .off, action: action)
     case .off: DockButton(icon: Icons.microphoneOff, title: Words.voiceRoomMicOff(), kind: .off, action: action)
+    // Only a moderator can undo it, so it says how things are.
+    case .mutedByModerator: DockButton(icon: Icons.microphoneOff, title: Words.voiceStateMuted(), kind: .off, spoken: Words.voiceModMutedMarker(), isOff: true, action: action)
     }
   }
 }
@@ -82,7 +85,7 @@ struct DeafenButton: View {
   let action: () -> Void
 
   var body: some View {
-    DockButton(icon: isDeafened ? Icons.headsetOff : Icons.headset, title: isDeafened ? Words.jDeafened() : Words.callStageBarDeafen(), kind: isDeafened ? .off : .rest, action: action)
+    DockButton(icon: isDeafened ? Icons.headsetOff : Icons.headset, title: isDeafened ? Words.voiceRoomUndeafen() : Words.callStageBarDeafen(), kind: isDeafened ? .off : .rest, action: action)
   }
 }
 
@@ -126,7 +129,7 @@ struct OutputSheet: View {
   var body: some View {
     BottomSheet(size: .small, title: Words.voiceRoomSoundOutput(), mayGrow: true, onClose: onClose) {
       ForEach(state.outputs, content: row)
-      if state.more { SheetRow(row: SheetAction(title: "…", side: "›", action: more)).accessibilityLabel(Text(verbatim: Words.voiceRoomSoundOutput())) }
+      if state.more { SheetRow(row: SheetAction(title: Words.voiceRoomMore(), side: "›", action: more)) }
     }
   }
 
@@ -146,7 +149,7 @@ struct OutputSheet: View {
     }
     .buttonStyle(RowStyle())
     .isOneButton()
-    .accessibilityLabel(Text(verbatim: name)).accessibilityValue(Text(verbatim: detail)).accessibilityAddTraits(output.inUse ? .isSelected : [])
+    .accessibilityLabel(Text(verbatim: name.plain)).accessibilityValue(Text(verbatim: output.inUse ? "\(detail) · \(Words.voiceRoomInUse())" : detail)).accessibilityAddTraits(output.inUse ? .isSelected : [])
     .overlay(alignment: .top) { look.colors.hairline.frame(height: 1) }
   }
 }

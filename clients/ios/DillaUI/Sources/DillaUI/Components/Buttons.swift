@@ -23,12 +23,12 @@ struct WideButton: View {
       .padding(.vertical, Sizes.buttonPaddingVertical).padding(.horizontal, Sizes.buttonPaddingHorizontal)
       .frame(maxWidth: .infinity, minHeight: Sizes.button)
       .background(ground, in: shape)
-      .overlay { if kind == .secondary && !isOff { shape.strokeBorder(look.colors.controlEdge) } }
+      .overlay { if isOff { if let border = look.lengths.offBorder { shape.strokeBorder(look.colors.controlEdge, style: border) } } else if kind == .secondary { shape.strokeBorder(look.colors.controlEdge) } }
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
     .disabled(isOff)
-    .accessibilityLabel(Text(verbatim: title.replacing(" →", with: "")))
+    .accessibilityLabel(Text(verbatim: title.replacing(" →", with: "").plain))
   }
 
   private var isOff: Bool { off || busy }

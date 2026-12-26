@@ -12,7 +12,7 @@ import XCTest
   /// The issues of the system's audit that are meant, by id and kind. Each has its reason. A text that the design lets end in
   /// "…" is not listed here: its component says so with `mayShorten()`.
   private let excused: [(id: String, kind: XCUIAccessibilityAuditType, text: String?, why: String)] = [
-    ("K-3-messages:part=attachments", .sufficientElementDescription, nil, "a file is called by its name, as somebody gave it"),
+    ("K-3-messages:part=cards", .sufficientElementDescription, nil, "a file is called by its name, as somebody gave it"),
     ("K-3-messages:part=field", .textClipped, "Over 25 MB", "it is drawn whole, and goes on in a second line at a larger text"),
     ("K-3-messages:part=field", .sufficientElementDescription, nil, "a file is called by its name, as somebody gave it"),
   ]
@@ -20,17 +20,16 @@ import XCTest
   /// Cut texts that the audit reports without saying which element it means: how many it finds on a page, in one look. Each was
   /// looked at. One more, or one less, fails: then somebody has to look again.
   private let nameless = ["Main", "C-1.2", "410-1.1"].map { Nameless(id: $0, look: "small", count: 2, why: "the preview of general and the long channel name, each on one line") } + [
-    Nameless(id: "K-1-navigation:part=header", look: "small", count: 1, why: "the long channel name"),
+    Nameless(id: "K-1-navigation:part=headers", look: "small", count: 2, why: "the long channel name, and a line that is whole in the picture"),
     Nameless(id: "K-2-rows", look: "small", count: 2, why: "the preview of general and the long channel name"),
-    Nameless(id: "K-2-rows:part=dms", look: "small", count: 3, why: "two previews and the long name"),
-    Nameless(id: "K-2-rows:part=swipe", look: "small", count: 1, why: "the preview of general"),
+    Nameless(id: "K-2-rows:part=dms", look: "small", count: 2, why: "a preview and the long name"),
+    Nameless(id: "K-2-rows:part=swipes", look: "small", count: 1, why: "the preview of general"),
     Nameless(id: "K-3-messages", look: "small", count: 1, why: "the line about the deleted message: whole here, on one line"),
-    Nameless(id: "K-3-messages:part=attachments", look: "small", count: 1, why: "the long name of a file"),
   ]
   private struct Nameless { let id: String, look: String, count: Int, why: String }
 
   /// Pages on which something passes the sides, and why.
-  private let passing = ["K-2-rows:part=swipe": "two rows as a finger holds them, in the middle of a swipe"]
+  private let passing = ["K-2-rows:part=swipes": "two rows as a finger holds them, in the middle of a swipe"]
 
   private var families: [Family] {
     let only = ProcessInfo.processInfo.environment["FAMILY"]
@@ -56,7 +55,7 @@ import XCTest
 
   /// What is on the design's list, and the pages that are built but not on it yet: these in every look.
   private func entries(of family: Family) -> [Entry] {
-    let listed = Catalogue.of(family).map { Entry(id: $0.id, looks: $0.looks, spoken: $0.spoken) }
+    let listed = Catalogue.of(family).map { Entry(id: $0.id, looks: $0.looks, spoken: $0.heard) }
     return listed + Fixtures.of(family).map(\.id).filter { id in !listed.contains { $0.id == id } }.map { Entry(id: $0, looks: Look.allCases, spoken: []) }
   }
 

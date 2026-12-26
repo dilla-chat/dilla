@@ -42,7 +42,9 @@ import XCTest
 
   /// A test sees a switch as 1 or 0; a person hears a word.
   private static func spokenValue(of node: XCUIElementSnapshot) -> String {
-    let value = (node.value as? String) ?? ""
+    var value = (node.value as? String) ?? ""
+    // An empty field says what it is for, and the test has that by itself.
+    if value.isEmpty, node.elementType == .textField { value = node.placeholderValue ?? "" }
     return [.switch, .toggle].contains(node.elementType) ? ["1": "On", "0": "Off"][value] ?? value : value
   }
 

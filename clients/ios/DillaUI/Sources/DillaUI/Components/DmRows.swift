@@ -58,7 +58,7 @@ struct DmRowView: View {
   let markRead: () -> Void
 
   var body: some View {
-    let mark = row.muted ? Mark.none : row.mark, isNew = mark != .none
+    let mark = row.mark.of(muted: row.muted), isNew = mark != .none
     Button(action: open) {
       HStack(alignment: look.isLarge ? .top : .center, spacing: Sizes.dmRowGap) {
         face
@@ -78,10 +78,11 @@ struct DmRowView: View {
       .padding(.horizontal, Sizes.marginRow).padding(.vertical, look.isLarge ? Sizes.largestRowPadding : 0).frame(minHeight: Sizes.dmRow)
     }
     .buttonStyle(RowStyle())
+    // no role: "Conversation actions" in the list of the row.
     .highPriorityGesture(LongPressGesture().onEnded { _ in actions() })
     .isOneButton()
     .accessibilityLabel(Text(verbatim: row.title)).accessibilityValue(Text(verbatim: spoken(mark)))
-    .offers([ReaderAction(Words.dEAConversationInfo(), actions)] + (isNew ? [ReaderAction(Words.shellChannelsMarkRead(), markRead)] : []))
+    .offers([ReaderAction(Words.s413ConversationActions(), actions)] + (isNew ? [ReaderAction(Words.shellChannelsMarkRead(), markRead)] : []))
     .swipe(Swipe(toTheRight: false), title: Words.shellChannelsMarkRead(), held: swiped, action: isNew ? markRead : nil)
   }
 
@@ -108,32 +109,35 @@ struct DmRowView: View {
   }
 
   @ViewBuilder private func side(_ mark: Mark) -> some View {
+    if row.muted { SmallTag(text: Words.cMuted()) }
     switch mark {
     case .new(let count):
       Text(verbatim: "\(count)").type(Type.extraSmall.bold).foregroundStyle(Colors.inkOnAccent)
         .padding(.horizontal, Sizes.unreadCountPadding).frame(minWidth: Sizes.unreadCount, minHeight: Sizes.unreadCount).background(Colors.accent, in: Capsule()).fixedSize()
     case .mention: MarkTag(mark: mark)
-    case .none: if row.muted { SmallTag(text: Words.cMuted()) }
+    case .none: EmptyView()
     }
   }
 
-  private var preview: String {
-    if let time = row.callTime { return Words.g1InACallTime(time: time) }
+  private var preview: String { row.callTime.map { Words.g1InACallTime(time: $0) } ?? lastWords }
+  private var lastWords: String {
     switch row.preview {
-    case .nothingYet: return Words.g1NoMessagesYet()
-    case .message(nil, let text): return text
-    case .message(.you, let text): return "\(Words.workspaceGroupYou()): \(text)"
-    case .message(.person(let name), let text): return "\(name): \(text)"
+    case .fromThem(let excerpt): excerpt.written(by: nil)
+    case .fromYou(let excerpt): excerpt.written(by: Words.workspaceGroupYou())
+    case .fromMember(let name, let excerpt): excerpt.written(by: name)
+    case .noMessages: Words.g1NoMessagesYet()
     }
   }
 
   private func spoken(_ mark: Mark) -> String {
-    let presence = row.people.count == 1 ? row.people[0].presence.word : ""
-    return [presence, mark.spoken, row.muted ? Words.cMuted() : "", preview, row.time].filter { !$0.isEmpty }.joined(separator: " · ")
+    // Offline is not worth a word: it is how a dot that is not there looks.
+    let presence = row.people.count == 1 && row.people[0].presence != .offline ? row.people[0].presence.word : ""
+    let last = row.callTime == nil ? lastWords : Words.k3DmDuringInACallWithYou()
+    return [mark.spoken, last, row.time, presence, row.muted ? Words.cMuted() : ""].filter { !$0.isEmpty }.joined(separator: " · ").plain
   }
 }
 
-/// A small word in a box: "muted", "BOT".
+/// A small word in a box: "muted".
 struct SmallTag: View {
   @Environment(\.look) private var look
   let text: String
@@ -143,8 +147,4 @@ struct SmallTag: View {
     Text(verbatim: text).type(token).foregroundStyle(look.colors.textQuiet)
       .padding(.horizontal, Sizes.tagPaddingHorizontal).overlay { RoundedRectangle(cornerRadius: Sizes.radiusTag).strokeBorder(look.colors.controlEdge) }.fixedSize()
   }
-}
-
-struct BotTag: View {
-  var body: some View { SmallTag(text: Words.layoutProfileBot(), token: Type.micro.bold) }
 }

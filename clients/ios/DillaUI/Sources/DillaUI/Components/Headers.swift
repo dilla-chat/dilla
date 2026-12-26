@@ -84,7 +84,11 @@ struct PhoneHeader: View {
     .overlay(alignment: .bottom) { look.colors.hairline.frame(height: 1) }
   }
 
-  private var line: String? { state.person.map { "@\($0.handle) · \($0.presence.word)" } ?? state.line }
+  private var line: String? { state.person.map { "@\($0.handle) · \($0.presence.word)" } ?? [state.line, state.members.map { Words.settingsRedesignMembersCountOther(n: $0) }].compactMap(\.self).joined(separator: " · ").nonEmpty }
+}
+
+extension String {
+  fileprivate var nonEmpty: String? { isEmpty ? nil : self }
 }
 
 /// Dilla's sign and name on the first screen.
@@ -143,6 +147,8 @@ struct HomeHeader: View {
   /// "4 online · 3 in voice", or what goes on instead.
   let line: String?
   let isLive: Bool
+  /// The list of the others is there, and the name closes it.
+  var isOpen = false
   let openServers: () -> Void
   let search: () -> Void
 
@@ -153,23 +159,34 @@ struct HomeHeader: View {
           HStack(spacing: Sizes.serverSwitchGap) {
             ServerName(name: name)
             if !look.isLarge {
-              Icons.chevronDown.resizable().frame(width: Sizes.serverSwitchIcon, height: Sizes.serverSwitchIcon).foregroundStyle(Colors.textStrong)
-                .frame(width: Sizes.serverSwitchMark, height: Sizes.serverSwitchMark).overlay { Circle().strokeBorder(look.colors.controlEdge) }
+              (isOpen ? Icons.chevronUp : Icons.chevronDown).resizable().frame(width: Sizes.serverSwitchIcon, height: Sizes.serverSwitchIcon).foregroundStyle(isOpen ? look.colors.accentSign : Colors.textStrong)
+                .frame(width: Sizes.serverSwitchMark, height: Sizes.serverSwitchMark).background(isOpen ? Colors.tintAccent : .clear, in: Circle()).overlay { Circle().strokeBorder(isOpen ? look.colors.accentSign : look.colors.controlEdge) }
             }
             if mentionsElsewhere > 0 { MarkTag(mark: .mention(mentionsElsewhere)) }
           }
           if let line { HStack(spacing: Sizes.connectionGap) {
             Circle().fill(isLive ? Colors.live : look.colors.textQuiet).frame(width: Sizes.onlineDot, height: Sizes.onlineDot)
-            Text(verbatim: line).type(Type.interface).foregroundStyle(look.colors.textQuiet).multilineTextAlignment(.leading)
+            Text(ours: line).type(Type.interface).foregroundStyle(look.colors.textQuiet).multilineTextAlignment(.leading).anchorPreference(key: LinePlace.self, value: .bounds) { $0 }
           } }
         }
         .frame(maxWidth: .infinity, minHeight: Sizes.touchTarget, alignment: .leading).contentShape(Rectangle())
       }
       .buttonStyle(.plain)
       .isOneButton()
-      .accessibilityLabel(Text(verbatim: mentionsElsewhere > 0 ? Words.c1HomeServerSwitchServerNMentions(server: name, n: mentionsElsewhere) : Words.c1HomeServerSwitchServer(server: name)))
-      .accessibilityHint(Text(verbatim: line ?? ""))
-      .accessibilityAddTraits(.isHeader)
+      .accessibilityLabel(Text(verbatim: spoken)).accessibilityAddTraits(.isHeader)
+      // A stop of its own: the name says where it leads, not who is there. A finger goes through it.
+      .overlayPreferenceValue(LinePlace.self) { place in
+        if let place, let line {
+          GeometryReader { space in
+            // The middle of the button is the name's, also where a large line reaches over it.
+            let top = max(space[place].minY, space.size.height / 2 + 1)
+            Color.clear.accessibilityElement().accessibilityLabel(Text(verbatim: line.plain)).accessibilityAddTraits(.isStaticText)
+              .frame(width: space[place].width, height: max(space[place].maxY - top, 1)).offset(x: space[place].minX, y: top)
+          }
+          .allowsHitTesting(false)
+        }
+      }
+      .accessibilityElement(children: .contain) // both of them before what stands beside them
       Button(action: search) {
         Icons.searchHeader.resizable().frame(width: Sizes.searchIcon, height: Sizes.searchIcon).foregroundStyle(Colors.text)
           .frame(width: Sizes.searchButton, height: Sizes.searchButton)
@@ -181,6 +198,18 @@ struct HomeHeader: View {
     .padding(EdgeInsets(top: Sizes.headerHomePaddingTop, leading: Sizes.headerHomePaddingStart, bottom: Sizes.headerHomePaddingBottom, trailing: Sizes.headerHomePaddingEnd))
     .overlay(alignment: .bottom) { look.colors.hairline.frame(height: 1) }
   }
+}
+
+extension HomeHeader {
+  fileprivate var spoken: String {
+    if isOpen { return Words.c1C3ServerServerCloseTheServerList(server: name) }
+    return mentionsElsewhere > 0 ? Words.c1HomeServerSwitchServerNMentions(server: name, n: mentionsElsewhere) : Words.c1HomeServerSwitchServer(server: name)
+  }
+}
+
+private struct LinePlace: PreferenceKey {
+  static let defaultValue: Anchor<CGRect>? = nil
+  static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) { value = value ?? nextValue() }
 }
 
 /// A long name first becomes smaller, and only then ends in "…". (SwiftUI's own way to do this cuts letters off when the lines

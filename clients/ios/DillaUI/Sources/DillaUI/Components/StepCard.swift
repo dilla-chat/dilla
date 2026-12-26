@@ -123,7 +123,7 @@ struct ChoiceCard: View {
     }
     .buttonStyle(.plain)
     .isOneButton()
-    .accessibilityLabel(Text(verbatim: title)).accessibilityHint(Text(verbatim: text))
+    .accessibilityLabel(Text(verbatim: title)).accessibilityValue(Text(verbatim: text))
     .accessibilityAddTraits(isChosen ? .isSelected : [])
   }
 }

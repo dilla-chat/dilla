@@ -33,7 +33,8 @@ struct EmptyNote: View {
 
 /// Grey bars in the shape of the rows that come, with a circle where each has a face.
 struct RowSkeleton: View {
-  let label: String
+  /// Said while it stands alone; nil where something else says that more comes.
+  var label: String?
   var count = 3
 
   var body: some View {
@@ -54,7 +55,7 @@ struct RowSkeleton: View {
     }
     .loadingPulse()
     .accessibilityElement(children: .ignore)
-    .accessibilityLabel(Text(verbatim: label))
+    .accessibilityLabel(Text(verbatim: label ?? "")).accessibilityHidden(label == nil)
   }
 }
 

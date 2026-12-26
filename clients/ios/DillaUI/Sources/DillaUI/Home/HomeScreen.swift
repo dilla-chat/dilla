@@ -25,7 +25,7 @@ struct HomeScreen: View {
   }
 
   private func line(of server: ServerHead) -> String? {
-    if case .signedInAs(let handle) = state.notice { return Words.cAsName(name: handle) }
+    if case .signedInAs(let handle) = state.notice { return Words.cAsName(name: handle.isolated) }
     if state.rows == .loading { return Words.c1LoadingChannels() }
     if state.rows == .failed { return nil }
     return "\(Words.layoutSidebarOnline(n: server.online)) · \(Words.layoutSidebarInVoice(n: server.inVoice))"
@@ -53,7 +53,7 @@ struct HomeScreen: View {
     switch row {
     case .channel(let channel):
       ChannelRowView(row: channel) { send(.openChannel(id: channel.id)) } actions: { send(.channelActions(id: channel.id)) } markRead: { send(.markRead(id: channel.id)) }
-    case .voice(let voice): VoiceRowView(row: voice, isLive: state.connection == nil) { send(.openVoice(id: voice.id)) }
+    case .voice(let voice): VoiceRowView(row: voice, isLive: state.connection == nil) { send(.openVoice(id: voice.id)) } actions: { send(.channelActions(id: voice.id)) }
     case .category(let category): CategoryRowView(row: category) { send(.toggleCategory(id: category.id)) }
     }
   }

@@ -22,7 +22,8 @@ struct BottomSheet<Content: View>: View {
   @ViewBuilder let content: Content
 
   var body: some View {
-    let most = size == .full || mayGrow ? room.full : min(room.half, room.full)
+    // On a low phone half of the screen is too little for anything.
+    let most = size == .full || mayGrow || size == .small && room.isLow ? room.full : min(room.half, room.full)
     sheet(isHigh: size != .small, most: most)
       .offset(y: pulled)
       .gesture(DragGesture().onChanged { pull in
@@ -56,7 +57,8 @@ struct BottomSheet<Content: View>: View {
     }
   }
 
-  /// The handle, and the title under it if it is drawn. The first stop of the sheet, from which it can be closed.
+  /// The handle, and the title under it if it is drawn. The first stop of the sheet. Someone who hears it closes it as any other thing
+  /// of the system's, with the escape gesture.
   private var head: some View {
     VStack(spacing: 0) {
       Capsule().fill(Colors.controlEdge).frame(width: Sizes.sheetHandleWidth, height: Sizes.sheetHandleHeight)
@@ -71,7 +73,6 @@ struct BottomSheet<Content: View>: View {
     .contentShape(Rectangle())
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(Text(verbatim: title)).accessibilityAddTraits(.isHeader)
-    .accessibilityAction(named: Text(verbatim: Words.shellLightboxClose()), onClose)
     .padding(.top, titled == .spoken ? Sizes.sheetHandleHeight + Sizes.sheetTitleGap - Sizes.touchTarget : 0)
   }
 }
@@ -105,6 +106,7 @@ private struct AtMost: Layout {
 private struct SheetRoom: Equatable {
   var half: CGFloat = .infinity
   var full: CGFloat = .infinity
+  var isLow = false
 }
 
 extension EnvironmentValues {
@@ -135,11 +137,11 @@ private struct WithSheet<Sheet: View>: ViewModifier {
             Color.clear
             if isOpen {
               look.colors.scrim.ignoresSafeArea()
-                // no role: the way out for a finger beside the sheet. A reader has "Close" on the title, and does not see this.
+                // no role: the way out for a finger beside the sheet. A reader has the escape gesture, and does not see this.
                 .onTapGesture(perform: onClose)
                 .accessibilityHidden(true)
                 .transition(.opacity)
-              sheet.environment(\.sheetRoom, SheetRoom(half: half, full: full))
+              sheet.environment(\.sheetRoom, SheetRoom(half: half, full: full, isLow: whole < Sizes.lowPhone))
                 .transition(look.reducedMotion ? .opacity : .move(edge: .bottom).combined(with: .offset(y: edges.bottom)))
             }
           }
@@ -186,7 +188,7 @@ struct SheetRow: View {
     }
     .buttonStyle(RowStyle())
     .isOneButton()
-    .accessibilityLabel(Text(verbatim: row.title)).accessibilityHint(Text(verbatim: row.detail ?? ""))
+    .accessibilityLabel(Text(verbatim: row.title.plain)).accessibilityValue(Text(verbatim: row.detail ?? ""))
     .overlay(alignment: .top) { look.colors.hairline.frame(height: 1) }
   }
 }

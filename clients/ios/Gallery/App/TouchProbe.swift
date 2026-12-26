@@ -12,7 +12,7 @@ struct SwipedMessage: View {
   var body: some View {
     NavigationStack(path: $path) {
       Text(verbatim: said.isEmpty ? "Gone back" : "Gone back after \(said)").navigationDestination(for: Int.self) { _ in
-        ComponentsState.screen(page.on { if case .message(let action) = $0 { said = "\(action)" } })
+        ComponentsState.screen(page.on { if case .message(_, let action) = $0 { said = "\(action)" } })
           .safeAreaInset(edge: .bottom) { Text(verbatim: said.isEmpty ? "Nothing sent" : said) }
       }
     }

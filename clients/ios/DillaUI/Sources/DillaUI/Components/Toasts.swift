@@ -1,26 +1,56 @@
 import ScreenModels
 import SwiftUI
 
-/// Shows a short message over the page for six seconds, with at most one thing to do about it.
+/// Shows a short message over the page for six seconds, with at most one thing to do about it. A swipe to a side takes it away.
+/// Each showing has a life of its own: the same message again, even in the moment in which it went, is said again and has its whole time.
+/// `onGone` is called once for each, and the model has taken the message away when that returns.
 struct ToastHost: View {
   @Environment(\.look) private var look
   @Environment(\.announce) private var announce
   @Environment(\.pause) private var pause
+  @State private var number = 0
+  @State private var moved: CGFloat = 0
+  @State private var width: CGFloat = 0
   let toast: Toast?
   let onAction: () -> Void
   let onGone: () -> Void
 
+  private struct Showing: Hashable {
+    let id: String
+    let number: Int
+  }
+  private var showing: Showing? { toast.map { Showing(id: $0.id, number: number) } }
+
   var body: some View {
     ZStack(alignment: .bottom) {
-      if let toast { ToastView(says: toast.says, onAction: onAction).id(toast.id).transition(look.reducedMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity)) }
+      if let toast {
+        ToastView(says: toast.says, onAction: onAction)
+          .offset(x: moved).opacity(width > 0 ? 1 - Double(abs(moved) / width) : 1)
+          .gesture(SidewaysPan(begins: { x, moving in abs(moving.width) > abs(moving.height) && (moving.width < 0 || x >= Sizes.backSwipeEdge) }, moved: { _, way in moved = way }, ended: { way in
+            if Self.goes(at: way, of: width) { gone() } else { withAnimation(Motion.swipeToReplyBack.animation(look)) { moved = 0 } }
+          }))
+          .id(showing).transition(look.reducedMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+      }
     }
-    .animation(Motion.toast.animation(look), value: toast?.id)
-    .onChange(of: toast?.id, initial: true) { if let toast { announce(toast.says.text) } }
-    .task(id: toast?.id) {
+    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+    .animation(Motion.toast.animation(look), value: showing)
+    .onChange(of: showing, initial: true) {
+      moved = 0
+      if let toast { announce(toast.says.text.plain) }
+    }
+    .task(id: showing) {
       guard toast != nil else { return }
       await pause(Motion.toastStay.seconds(look))
-      if !Task.isCancelled { onGone() } // another one took its place
+      if !Task.isCancelled { gone() } // else another one took its place
     }
+  }
+
+  /// Far enough to a side that it is meant.
+  static func goes(at way: CGFloat, of width: CGFloat) -> Bool { width > 0 && abs(way) >= width * CGFloat(Sizes.toastSwipeAway) / 100 }
+
+  private func gone() {
+    onGone()
+    number += 1 // what is there now came after it
   }
 }
 
@@ -33,7 +63,7 @@ struct ToastView: View {
     let shape = RoundedRectangle(cornerRadius: Sizes.radiusButton)
     let layout = look.isLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: Sizes.toastGap))
     layout {
-      Text(verbatim: says.text).type(Type.interfaceLarge).foregroundStyle(Colors.text).frame(maxWidth: .infinity, alignment: .leading)
+      Text(ours: says.text).type(Type.interfaceLarge).foregroundStyle(Colors.text).frame(maxWidth: .infinity, alignment: .leading)
       if let button = says.button {
         Button(action: onAction) {
           Text(verbatim: button).type(Type.interfaceLarge.semibold).foregroundStyle(look.colors.accentSign)
@@ -57,8 +87,8 @@ extension Toast.Says {
   var text: String {
     switch self {
     case .didNotWork(let code): Words.factorErrorOther(code: code)
-    case .blocked(let name): Words.blockBlocked(name: name)
-    case .noLongerInRoom(let room): Words.j3YouAreNoLongerIn(room: room)
+    case .blocked(let name): Words.blockBlocked(name: name.isolated)
+    case .noLongerInRoom(let room): Words.j3YouAreNoLongerIn(room: room.isolated)
     case .filesTooLarge: Words.shellTrayOverLimitToast()
     }
   }

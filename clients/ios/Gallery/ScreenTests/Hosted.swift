@@ -81,6 +81,17 @@ import UIKit
     }
   }
 
+  /// The system's gesture of someone who hears the screen, on whatever takes it.
+  func escape() -> Bool {
+    func ask(_ node: NSObject) -> Bool {
+      if node.accessibilityPerformEscape() { return true }
+      let count = node.accessibilityElementCount()
+      let below = count != NSNotFound && count > 0 ? (0..<count).compactMap { node.accessibilityElement(at: $0) as? NSObject } : (node as? UIView)?.subviews ?? []
+      return below.contains(where: ask)
+    }
+    return ask(host.view)
+  }
+
   func views<View: UIView>(_ kind: View.Type) -> [View] {
     func all(_ view: UIView) -> [View] { (view as? View).map { [$0] } ?? view.subviews.flatMap(all) }
     return all(host.view)

@@ -22,7 +22,7 @@ struct PickRow: View {
     }
     .buttonStyle(RowStyle())
     .isOneButton()
-    .accessibilityLabel(Text(verbatim: title)).accessibilityHint(Text(verbatim: detail ?? "")).accessibilityAddTraits(isChosen ? .isSelected : [])
+    .accessibilityLabel(Text(verbatim: title)).accessibilityValue(Text(verbatim: detail ?? "")).accessibilityAddTraits(isChosen ? .isSelected : [])
     .overlay(alignment: .bottom) { look.colors.hairline.frame(height: 1) }
   }
 }
@@ -72,7 +72,7 @@ struct ValueSlider: View {
       let layout = look.isLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: Sizes.fieldGap))
       layout {
         Text(verbatim: title).frame(maxWidth: .infinity, alignment: .leading)
-        Text(verbatim: "\(value) %")
+        Text(verbatim: Words.voiceVolumeValue(n: value))
       }
       .type(quiet ? Type.extraSmall : Type.row).foregroundStyle(quiet ? look.colors.textQuiet : Colors.text)
       GeometryReader { space in
@@ -90,7 +90,7 @@ struct ValueSlider: View {
       .frame(height: Sizes.touchTarget)
     }
     .accessibilityElement(children: .ignore)
-    .accessibilityLabel(Text(verbatim: title)).accessibilityValue(Text(verbatim: "\(value) %"))
+    .accessibilityLabel(Text(verbatim: title)).accessibilityValue(Text(verbatim: Words.voiceVolumeValue(n: value)))
     .accessibilityAdjustableAction { direction in
       let step = max((range.count - 1) / 20, 1)
       switch direction {

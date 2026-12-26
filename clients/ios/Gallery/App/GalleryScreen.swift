@@ -23,8 +23,9 @@ struct GalleryScreen: View {
     .environment(\.hasLooseLines, request.looseLines == true)
     .task(id: Shown(request: request, look: look)) { [asked = request] in // the binding may hold the next request already
       await Frames.wait(3)
+      let goesOn = await LongPage.show(asked.part ?? 1)
       guard !Task.isCancelled else { return }
-      desk.write(asked, look)
+      desk.write(asked, look, more: asked.isBuilt ? goesOn ? "yes" : "no" : "not built")
     }
     .onReceive(NotificationCenter.default.publisher(for: .shaken)) { _ in request = OpenRequest() }
   }
@@ -158,5 +159,13 @@ struct DrawnPictures: PictureSource {
   func picture(_ ref: PictureRef) -> AnyView {
     let shade = Colors.avatarGrounds[AvatarRule.ground(of: ref.id, among: Colors.avatarGrounds.count)]
     return AnyView(Rectangle().fill(shade.gradient))
+  }
+}
+
+extension OpenRequest {
+  /// There is a page for the id, or none is asked for. (The sweep has the request too, and not the pages.)
+  @MainActor fileprivate var isBuilt: Bool {
+    guard let id else { return true }
+    return id == FoundationPage.id || Probe(rawValue: id) != nil || Fixtures.named(id) != nil
   }
 }

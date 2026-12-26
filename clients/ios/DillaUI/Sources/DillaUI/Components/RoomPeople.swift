@@ -45,16 +45,27 @@ struct RoomPersonRow: View {
   }
 }
 
-extension VoicePerson {
-  /// How this person is, in a word or two.
+extension VoiceMark {
   var word: String? {
-    if sharing { return Words.j1BeforeJoiningSharingAScreen() }
-    switch voice {
-    case .muted: return Words.voiceRoomMuted()
-    case .mutedByModerator: return Words.voiceRoomMutedByAModerator()
-    case .deafened: return Words.voiceRoomDeafened()
-    case .idle: return Words.voiceRoomIdle()
-    case .none: return speaking ? Words.voiceRoomSpeaking() : you ? Words.voiceRoomYou() : nil
+    switch self {
+    case .none: nil
+    case .muted: Words.voiceRoomMuted()
+    case .mutedByModerator: Words.voiceRoomMutedByAModerator()
+    case .deafened: Words.voiceRoomDeafened()
+    case .idle: Words.voiceRoomIdle()
     }
+  }
+}
+
+extension VoicePerson {
+  /// How this person is: all that lasts, and only without that, that they speak.
+  var word: String? {
+    let own: String? = switch voice {
+    case .muted where you: Words.voiceRoomYouMuted()
+    case .deafened where you: Words.voiceRoomYouDeafened()
+    default: voice.word ?? (you ? Words.voiceRoomYou() : nil)
+    }
+    let lasting = [own, sharing ? Words.j1BeforeJoiningSharingAScreen() : nil].compactMap(\.self).joined(separator: " · ")
+    return lasting.isEmpty ? (speaking ? Words.voiceRoomSpeaking() : nil) : lasting
   }
 }

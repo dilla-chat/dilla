@@ -1,34 +1,75 @@
 // A message, what hangs on it, and the field in which the next one is written.
 
-/// A piece of a message's text.
-public enum Span: Equatable, Sendable {
+/// A piece of a message's text. People and channels lead by their id, never by the name: two can be called the same.
+public enum Span: Equatable, Sendable, Discreet {
   case plain(String)
-  case mention(name: String, you: Bool)
-  case channelLink(String)
-  case link(String)
+  case mention(id: String, name: String, you: Bool)
+  case channelLink(id: String, name: String)
+  case link(Link)
   /// Hidden until it is touched.
   case spoiler(String)
   case code(String)
   /// One of the server's own.
   case emoji(PictureRef, name: String)
+
+  fileprivate var words: String {
+    switch self {
+    case .plain(let text), .spoiler(let text), .code(let text): text
+    case .mention(_, let name, _): "@\(name)"
+    case .channelLink(_, let name): "#\(name)"
+    case .link(let link): link.shown
+    case .emoji(_, let name): ":\(name):"
+    }
+  }
 }
 
 public enum MessageBody: Equatable, Sendable {
   case text([Span])
   case deleted
+  /// This device has no key for it.
   case unreadable
   /// From somebody who is blocked. The text is there once a person asked to see it.
   case blocked(shown: [Span]?)
+
+  public var spans: [Span]? {
+    switch self {
+    case .text(let spans), .blocked(.some(let spans)): spans
+    case .deleted, .unreadable, .blocked(.none): nil
+    }
+  }
+
+  /// `opened`: once a person has opened all that is hidden in it, it stands in the excerpt as well. Nil for what has no text.
+  public func excerpt(opened: Opened = Opened()) -> Excerpt? {
+    guard let spans else { return if case .blocked = self { Excerpt(.blocked) } else { nil } }
+    let isHidden = spans.enumerated().contains { at, span in if case .spoiler = span { !opened.hidden.contains(at) } else { false } }
+    return Excerpt(isHidden ? .hidden : .text(spans.map(\.words).joined().plain))
+  }
 }
 
-/// What a message answers.
-public enum ReplyLine: Equatable, Sendable {
-  case to(name: String, text: String)
+/// A line of a message for another place, such as a quote or a row of a list. What is hidden there, or was written by a blocked
+/// person, is not in it: so it can be neither drawn nor said there. Only `MessageBody.excerpt` makes one.
+public struct Excerpt: Equatable, Sendable {
+  public enum Kind: Equatable, Sendable, Discreet {
+    case text(String)
+    /// Something in it is hidden, so nothing of it stands here.
+    case hidden
+    case blocked
+  }
+
+  public let kind: Kind
+
+  init(_ kind: Kind) { self.kind = kind }
+}
+
+/// What a message answers, or what is about to be answered.
+public enum ReplyLine: Equatable, Sendable, Discreet {
+  case to(author: String, Excerpt)
   case deleted
 }
 
-public enum MessageMark: Equatable, Hashable, Sendable {
+public enum MessageMark: Equatable, Hashable, Sendable, Discreet {
   case sending
+  /// Written without a connection. It goes out by itself.
   case waitingForConnection
   case notSent
   case edited
@@ -37,60 +78,87 @@ public enum MessageMark: Equatable, Hashable, Sendable {
   case shared(by: String)
 }
 
-/// A picture or another file: in a message, or in the field before it is sent.
-public struct FileCard: Equatable, Identifiable, Sendable {
-  public enum State: Equatable, Sendable {
-    case ready
-    /// A large picture on mobile data.
-    case waitsForTap
-    case notSaved
-    case tooLargeToOpen
-    case gone
-    case cannotPlay
-    // Before it is sent:
-    case uploading(Progress)
-    case failed(code: String)
-    case tooLargeToSend
-  }
+/// What hangs on a message, or in the tray above the field. A size is finished short text.
+public enum FileCard: Equatable, Identifiable, Sendable, Discreet {
+  case picture(id: String, PictureRef, PictureState)
+  /// `about`: its size, or how long it plays and its size.
+  case file(id: String, name: String, about: String, FileState)
+  /// On its way out. `picture` is nil for what is no picture.
+  case upload(id: String, name: String, picture: PictureRef?, UploadStep)
 
-  public let id: String
-  public let name: String
-  /// "1.2 MB", or with a length: "0:42 · 310 KB".
-  public let size: String
+  public var id: String {
+    switch self {
+    case .picture(let id, _, _), .file(let id, _, _, _), .upload(let id, _, _, _): id
+    }
+  }
+}
+
+public enum PictureState: Equatable, Sendable {
+  case ready
+  case loading
+  /// Large, and on mobile data: it comes when it is asked for.
+  case waits(size: String)
+  /// The phone had no room to keep it.
+  case notSaved
+}
+
+public enum FileState: Equatable, Sendable, CaseIterable { case ready, cannotPlay, tooLarge, gone }
+
+public enum UploadStep: Equatable, Sendable {
+  /// From the phone, and then what must not go with it is taken out.
+  case reading
+  case preparing
+  case uploading(Progress)
+  case paused
+  case waiting
+  case failed(code: String)
+  case tooLarge
+  case ready(size: String)
+
+  /// Whether it only needs time.
+  public var isOnItsWay: Bool {
+    switch self {
+    case .reading, .preparing, .uploading, .paused, .waiting: true
+    case .failed, .tooLarge, .ready: false
+    }
+  }
+}
+
+/// What a page tells about itself. Where it is comes from the link, not from the page.
+public struct LinkPreview: Equatable, Sendable, Discreet {
+  public let link: Link
+  public let title: String
+  public let text: String?
   public let picture: PictureRef?
-  public let state: State
 
-  public init(id: String, name: String, size: String, picture: PictureRef? = nil, state: State = .ready) {
-    self.id = id
-    self.name = name
-    self.size = size
+  public init(link: Link, title: String, text: String? = nil, picture: PictureRef? = nil) {
+    self.link = link
+    self.title = title.plain
+    self.text = text?.plain
     self.picture = picture
-    self.state = state
   }
 }
 
-public enum LinkPreview: Equatable, Sendable {
-  case fetching
-  case ready(site: String, title: String, text: String?, picture: PictureRef?, link: String)
+/// `name` is what a screen reader says, in small letters.
+public enum Emoji: Equatable, Hashable, Sendable, Discreet {
+  case sign(String, name: String)
+  /// One of the server's own.
+  case own(PictureRef, name: String)
+
+  public var name: String {
+    switch self {
+    case .sign(_, let name), .own(_, let name): name.plain
+    }
+  }
 }
 
-public struct Reaction: Equatable, Identifiable, Sendable {
-  public enum Sign: Equatable, Sendable {
-    case text(String)
-    case picture(PictureRef)
-  }
-
-  public let id: String
-  public let sign: Sign
-  /// "thumbs up"
-  public let name: String
+public struct Reaction: Equatable, Sendable {
+  public let emoji: Emoji
   public let count: Int
   public let yours: Bool
 
-  public init(id: String, sign: Sign, name: String, count: Int = 0, yours: Bool = false) {
-    self.id = id
-    self.sign = sign
-    self.name = name
+  public init(_ emoji: Emoji, count: Int, yours: Bool = false) {
+    self.emoji = emoji
     self.count = count
     self.yours = yours
   }
@@ -106,9 +174,47 @@ public struct ThreadChip: Equatable, Sendable {
   }
 }
 
-/// What a person may do with a message, in the order in which it is offered.
+/// What a person may do with a message. `react` is there where reactions are allowed: then a chip can be tapped, and the sheet begins
+/// with a row of emoji.
 public enum MessageActionKind: Equatable, Hashable, Sendable, CaseIterable {
-  case reply, replyInThread, copyText, markUnread, retry, pin, edit, discard, delete, report, block
+  case react, reply, replyInThread, copyText, markUnread, pin, edit, retry, discard, delete, report, block
+}
+
+/// What a person has opened in a message. `hidden`: the hidden texts, by their place among the spans. `reactions`: all of them, where
+/// not all have room.
+public struct Opened: Equatable, Sendable {
+  public var hidden: Set<Int>
+  public var blocked: Bool
+  public var reactions: Bool
+
+  public init(hidden: Set<Int> = [], blocked: Bool = false, reactions: Bool = false) {
+    self.hidden = hidden
+    self.blocked = blocked
+    self.reactions = reactions
+  }
+}
+
+/// What a person has opened in the messages of a conversation, by the id of the message. The conversation holds it and not the row,
+/// which goes when it scrolls away: what was opened stays open under a thread or a sheet and further up, and is hidden again once
+/// they have left.
+public struct OpenedParts: Equatable, Sendable {
+  private var parts: [String: Opened] = [:]
+
+  public init() {}
+
+  public subscript(message: String) -> Opened { parts[message] ?? Opened() }
+
+  public mutating func take(_ action: MessageAction, of message: String) {
+    switch action {
+    case .showHidden(let at): parts[message, default: Opened()].hidden.insert(at)
+    case .showBlocked: parts[message, default: Opened()].blocked = true
+    case .showReactions: parts[message, default: Opened()].reactions = true
+    default: break
+    }
+  }
+
+  /// Another text has other places in it, so what was hidden there is hidden again.
+  public mutating func edited(_ message: String) { parts[message]?.hidden = [] }
 }
 
 public struct MessageRow: Equatable, Identifiable, Sendable {
@@ -116,7 +222,7 @@ public struct MessageRow: Equatable, Identifiable, Sendable {
   public let author: Person
   public let own: Bool
   public let time: String
-  /// The next ones of the same person follow without a name and a time.
+  /// The next ones of the same person follow without a name and a time. A screen reader hears these with each.
   public let startsGroup: Bool
   public let body: MessageBody
   public let replyTo: ReplyLine?
@@ -125,11 +231,14 @@ public struct MessageRow: Equatable, Identifiable, Sendable {
   public let reactions: [Reaction]
   public let thread: ThreadChip?
   public let marks: Set<MessageMark>
+  /// What this person may do with it, in the order in which the sheet lists it.
   public let actions: [MessageActionKind]
+  /// The conversation holds it: see `OpenedParts`.
+  public var opened: Opened
 
   public init(
     id: String, author: Person, own: Bool = false, time: String, startsGroup: Bool = true, body: MessageBody, replyTo: ReplyLine? = nil, files: [FileCard] = [],
-    preview: LinkPreview? = nil, reactions: [Reaction] = [], thread: ThreadChip? = nil, marks: Set<MessageMark> = [], actions: [MessageActionKind] = []
+    preview: LinkPreview? = nil, reactions: [Reaction] = [], thread: ThreadChip? = nil, marks: Set<MessageMark> = [], actions: [MessageActionKind] = [], opened: Opened = Opened()
   ) {
     self.id = id
     self.author = author
@@ -144,54 +253,60 @@ public struct MessageRow: Equatable, Identifiable, Sendable {
     self.thread = thread
     self.marks = marks
     self.actions = actions
+    self.opened = opened
   }
 }
 
-public enum MessageAction: Equatable, Sendable {
+public enum MessageAction: Equatable, Hashable, Sendable {
   /// One of the message's own list, from its sheet, a swipe or a screen reader.
   case act(MessageActionKind)
   /// The sheet with that list.
   case openActions
-  case react(id: String)
-  case moreReactions
+  /// Adds this person's reaction or takes it away.
+  case react(Emoji)
+  case moreEmoji
+  /// The sheet with everybody, at one emoji or at the first.
+  case whoReacted(Emoji?)
   case openThread
-  case openFile(id: String)
-  case saveFile(id: String)
-  case openLink(String)
-  case openChannel(String)
   /// The message that this one answers.
   case openOriginal
+  case openPicture(file: String)
+  case loadPicture(file: String)
+  case saveFile(id: String)
+  case retryFile(id: String)
+  case removeFile(id: String)
+  /// The page that the preview is of.
+  case openPreview
+  case openLink(Link)
+  case openChannel(id: String)
+  case openPerson(id: String)
+  /// The hidden text at this place among the spans.
+  case showHidden(at: Int)
   case showBlocked
+  /// All of the reactions.
+  case showReactions
 }
 
 // MARK: The field
 
-public enum FieldPlace: Equatable, Sendable {
+/// Where the field writes to.
+public enum FieldPlace: Equatable, Sendable, Discreet {
   case channel(String)
   /// A person or a group, by its title.
   case dm(String)
+  case room(String)
   case thread
 }
 
-/// What the field offers while a name, a channel or an emoji is being typed.
-public struct Suggestion: Equatable, Identifiable, Sendable {
-  public enum What: Equatable, Sendable {
-    case person(Person)
-    case everyone
-    case channel(String)
-    case emoji(PictureRef, name: String)
-  }
-
-  public let id: String
-  public let what: What
-
-  public init(id: String, what: What) {
-    self.id = id
-    self.what = what
-  }
+/// What a typed @, # or : may mean.
+public enum Suggestion: Equatable, Sendable, Discreet {
+  case someone(Person)
+  case everyone
+  case channel(String)
+  case emoji(Emoji)
 }
 
-public struct OpenField: Equatable, Sendable {
+public struct OpenField: Equatable, Sendable, Discreet {
   public var text: String
   public var place: FieldPlace
   public var reply: ReplyLine?
@@ -200,10 +315,15 @@ public struct OpenField: Equatable, Sendable {
   public var suggestions: [Suggestion]
   /// How many letters are left, once it is worth saying. Under zero: that many too many.
   public var left: Int?
-  /// Slow mode: until when this person waits. The text stays.
+  /// Slow mode: how long until the next message may go. One may write on meanwhile.
   public var slowFor: String?
+  /// The page of a link is on its way.
+  public var fetchesPreview: Bool
 
-  public init(text: String = "", place: FieldPlace, reply: ReplyLine? = nil, editing: Bool = false, files: [FileCard] = [], suggestions: [Suggestion] = [], left: Int? = nil, slowFor: String? = nil) {
+  public init(
+    text: String = "", place: FieldPlace, reply: ReplyLine? = nil, editing: Bool = false, files: [FileCard] = [], suggestions: [Suggestion] = [], left: Int? = nil, slowFor: String? = nil,
+    fetchesPreview: Bool = false
+  ) {
     self.text = text
     self.place = place
     self.reply = reply
@@ -212,22 +332,27 @@ public struct OpenField: Equatable, Sendable {
     self.suggestions = suggestions
     self.left = left
     self.slowFor = slowFor
+    self.fetchesPreview = fetchesPreview
   }
 
-  /// Whether there is something to send, and nothing in its way.
+  /// What is said of slow mode: a change of an old message does not wait.
+  public var waitsFor: String? { editing ? nil : slowFor }
+
+  /// Whether there is something to send, and nothing in its way. Two quick taps on "Send" give two of them, the second before the
+  /// field could show that the first was taken: a view-model sends nothing while this is false.
   public var canSend: Bool {
-    let isReady = files.allSatisfy { $0.state == .ready }
-    return isReady && (left ?? 0) >= 0 && slowFor == nil && !(files.isEmpty && text.allSatisfy(\.isWhitespace))
+    let isReady = files.allSatisfy { if case .upload(_, _, _, let step) = $0, case .ready = step { true } else if case .upload = $0 { false } else { true } }
+    return isReady && (left ?? 0) >= 0 && waitsFor == nil && !(files.isEmpty && text.allSatisfy(\.isWhitespace))
   }
 }
 
 /// Why nothing can be written here now.
-public enum FieldClosed: Equatable, Sendable {
+public enum FieldClosed: Equatable, Sendable, Discreet {
   case onlySomeMayPost(channel: String)
   case mayNotWrite(channel: String)
   case timedOut(until: String)
   case safety(TrustStop)
-  case needsUpdate
+  case waitsForUpdate
 }
 
 public enum FieldState: Equatable, Sendable {
@@ -235,52 +360,52 @@ public enum FieldState: Equatable, Sendable {
   case closed(FieldClosed)
 }
 
-public enum FieldAction: Equatable, Sendable {
+public enum FieldAction: Equatable, Sendable, Discreet {
   case edit(String)
+  /// Without `OpenField.canSend` nothing is sent.
   case send
   case attach
   /// Away with the reply or the edit above the field.
   case cancel
-  case choose(suggestion: String)
+  case choose(Suggestion)
   case removeFile(id: String)
   case retryFile(id: String)
-  case compareSafetyNumbers
-  case update
+  case removePreview
 }
 
 // MARK: Emoji
 
-public struct EmojiSign: Equatable, Identifiable, Sendable {
-  public let id: String
-  public let sign: Reaction.Sign
-  public let name: String
-
-  public init(id: String, sign: Reaction.Sign, name: String) {
-    self.id = id
-    self.sign = sign
-    self.name = name
-  }
-}
-
 public enum EmojiTab: Equatable, Hashable, Sendable, CaseIterable { case recent, server, all }
 
-public struct EmojiState: Equatable, Sendable {
-  public var query: String
-  public var tab: EmojiTab
-  public var server: String
-  /// What is shown: of the tab, or found by the query.
-  public var signs: [EmojiSign]
+/// `title` is nil where the tab says it already.
+public struct EmojiGroup: Equatable, Sendable {
+  public var title: EmojiTab?
+  public var emoji: [Emoji]
 
-  public init(query: String = "", tab: EmojiTab, server: String, signs: [EmojiSign]) {
-    self.query = query
-    self.tab = tab
-    self.server = server
-    self.signs = signs
+  public init(title: EmojiTab? = nil, emoji: [Emoji]) {
+    self.title = title
+    self.emoji = emoji
   }
 }
 
-public enum EmojiAction: Equatable, Sendable {
+public struct EmojiState: Equatable, Sendable, Discreet {
+  public var query: String
+  public var tab: EmojiTab
+  /// Without one there is no tab for its own.
+  public var server: String?
+  /// What is shown: of the tab, or found by the query.
+  public var groups: [EmojiGroup]
+
+  public init(query: String = "", tab: EmojiTab, server: String?, groups: [EmojiGroup]) {
+    self.query = query
+    self.tab = tab
+    self.server = server?.plain
+    self.groups = groups
+  }
+}
+
+public enum EmojiAction: Equatable, Sendable, Discreet {
   case search(String)
   case tab(EmojiTab)
-  case choose(id: String)
+  case choose(Emoji)
 }

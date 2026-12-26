@@ -8,18 +8,23 @@ struct MessageField: View {
 
   var body: some View {
     switch state {
-    case .open(let field):
-      if let time = field.slowFor { FieldNotice(text: Words.slowWait(time: time)) } else { OpenFieldView(field: field, onAction: onAction) }
-    case .closed(.onlySomeMayPost(let channel)): FieldNotice(text: Words.announceReadOnly(name: channel))
-    case .closed(.mayNotWrite(let channel)): FieldNotice(text: Words.chpermCannotSend(name: channel))
-    case .closed(.timedOut(let time)): FieldNotice(text: Words.shellComposerTimedOut(time: time))
-    case .closed(.needsUpdate): FieldNotice(text: Words.updateRequired(), button: (Words.updateRequiredAction(), { onAction(.update) }))
-    case .closed(.safety(let stop)):
-      if case .personChanged(let name) = stop {
-        FieldNotice(text: Words.s46SendingIsPausedUntilYou(name: name), button: (Words.settingsRedesignSafetyCompare(), { onAction(.compareSafetyNumbers) }))
-      } else {
-        FieldNotice(text: Words.s46SendingIsPausedHereThere())
-      }
+    case .open(let field): OpenFieldView(field: field, onAction: onAction)
+    case .closed(let reason): FieldNotice(text: reason.words).padding(.horizontal, Sizes.marginBanner).padding(.bottom, Sizes.composerPadding)
+    }
+  }
+}
+
+extension FieldClosed {
+  fileprivate var words: String {
+    switch self {
+    case .onlySomeMayPost(let channel): Words.announceReadOnly(name: channel.isolated)
+    case .mayNotWrite(let channel): Words.chpermCannotSend(name: channel.isolated)
+    case .timedOut(let time): Words.shellComposerTimedOut(time: time)
+    case .waitsForUpdate: Words.s43WaitingForAnUpdate()
+    case .safety(.personChanged(let name)): Words.s46SendingIsPausedUntilYou(name: name.isolated)
+    case .safety(.unknownDevice): Words.privacyOwnUnlisted()
+    case .safety(.otherIdentity): Words.privacyOwnChanged()
+    case .safety(.nothingToCompare): Words.s46SendingIsPausedHereThere()
     }
   }
 }
@@ -27,18 +32,12 @@ struct MessageField: View {
 private struct FieldNotice: View {
   @Environment(\.look) private var look
   let text: String
-  var button: (title: String, action: () -> Void)?
 
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: Sizes.radiusButton)
-    let layout = look.isLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: Sizes.bannerGap)) : AnyLayout(HStackLayout(spacing: Sizes.bannerGap))
-    layout {
-      Text(verbatim: text).type(Type.interfaceLarge).foregroundStyle(Colors.textStrong).frame(maxWidth: .infinity, alignment: .leading)
-      if let button { SmallButton(title: button.title, action: button.action) }
-    }
-    .padding(Sizes.composerNoticePadding)
-    .background(Colors.ground2, in: shape).overlay { shape.strokeBorder(look.colors.cardEdge) }
-    .padding(.horizontal, Sizes.marginBanner).padding(.bottom, Sizes.composerPadding)
+    Text(ours: text).type(Type.interfaceLarge).foregroundStyle(Colors.textStrong).frame(maxWidth: .infinity, alignment: .leading)
+      .padding(Sizes.composerNoticePadding)
+      .background(Colors.ground2, in: shape).overlay { shape.strokeBorder(look.colors.cardEdge) }
   }
 }
 
@@ -51,9 +50,12 @@ private struct OpenFieldView: View {
   var body: some View {
     let height = look.isLarge ? Sizes.largestField : Sizes.messageField
     VStack(spacing: Sizes.composerGap) {
-      if !field.suggestions.isEmpty { SuggestionList(suggestions: field.suggestions) { onAction(.choose(suggestion: $0)) } }
+      // It says another time every second, so it is not said by itself. One may write on meanwhile.
+      if let time = field.waitsFor { FieldNotice(text: Words.slowWait(time: time)) }
+      if !field.suggestions.isEmpty { SuggestionList(suggestions: field.suggestions) { onAction(.choose($0)) } }
+      if !field.files.isEmpty { FileTray(files: field.files) { onAction(.retryFile(id: $0)) } remove: { onAction(.removeFile(id: $0)) } }
+      if field.fetchesPreview { FetchingPreview { onAction(.removePreview) } }
       if let strip { strip }
-      if !field.files.isEmpty { FileTray(files: field.files) { onAction(.removeFile(id: $0)) } retry: { onAction(.retryFile(id: $0)) } }
       if let left = field.left {
         Text(verbatim: left < 0 ? Words.e1NCharactersTooMany(n: -left) : Words.e1NCharactersLeft(n: left)).type(Type.extraSmall).foregroundStyle(left < 0 ? Colors.danger : look.colors.textQuiet)
           .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, Sizes.fieldPadding)
@@ -65,9 +67,10 @@ private struct OpenFieldView: View {
         .buttonStyle(.plain).accessibilityLabel(Text(verbatim: Words.dAChannelAttachAPhotoOrFile()))
         HStack(alignment: .top, spacing: Sizes.fieldGap) {
           Text(verbatim: "›").type(Type.field.bold).foregroundStyle(look.colors.accentSign).accessibilityHidden(true)
-          TextField(text: Binding(get: { field.text }, set: { if $0 != field.text { onAction(.edit($0)) } }), prompt: Text(verbatim: look.isLarge ? Words.dmCallMessage() : name).foregroundStyle(look.colors.textQuiet), axis: .vertical) { Text(verbatim: name) }
-            .lineLimit(1...(look.isLarge ? 3 : Sizes.messageFieldMaxLines)).type(Type.field).foregroundStyle(look.colors.textBody).focused($isInUse)
-            .accessibilityLabel(Text(verbatim: name)).accessibilityIdentifier(BoxedField.identifier)
+          TextField(text: Binding(get: { field.text }, set: { if $0 != field.text { onAction(.edit($0)) } }), axis: .vertical) { EmptyView() }
+            .lineLimit(1...(look.isLarge ? Sizes.largestMessageFieldMaxLines : Sizes.messageFieldMaxLines)).type(Type.field).foregroundStyle(look.colors.textBody).focused($isInUse)
+            .accessibilityLabel(Text(verbatim: name.plain)).accessibilityIdentifier(BoxedField.identifier)
+            .hint(look.isLarge ? Words.dmCallMessage() : name, isShown: field.text.isEmpty, Type.field)
         }
         .padding(.horizontal, Sizes.fieldPadding).padding(.vertical, Sizes.composerPaddingVertical - 1).frame(minHeight: height)
         .contentShape(Rectangle())
@@ -82,20 +85,36 @@ private struct OpenFieldView: View {
 
   private var name: String {
     switch field.place {
-    case .channel(let name): Words.shellComposerLabel(channel: name)
-    case .dm(let title): Words.shellDmPlaceholder(name: title)
+    case .channel(let name): Words.shellComposerLabel(channel: name.isolated)
+    case .dm(let title): Words.shellDmPlaceholder(name: title.isolated)
+    case .room(let name): Words.roomChatAfterMessageRoom(room: name.isolated)
     case .thread: Words.threadComposer()
     }
   }
 
   private var strip: FieldStrip? {
-    if field.editing { return FieldStrip(text: Words.e1EditingYourMessage(), name: nil) { onAction(.cancel) } }
+    if field.editing { return FieldStrip(text: Words.e1EditingYourMessage(), cancelTitle: Words.adminCancel()) { onAction(.cancel) } }
     switch field.reply {
-    case .to(let name, _): return FieldStrip(text: Words.shellComposerReplying(name: name), name: name) { onAction(.cancel) }
-    case .deleted: return FieldStrip(text: Words.shellMessageReplyDeleted(), name: nil) { onAction(.cancel) }
+    case .to(let name, _): return FieldStrip(text: Words.shellComposerReplying(name: name.isolated), cancelTitle: Words.shellComposerReplyCancel()) { onAction(.cancel) }
+    case .deleted: return FieldStrip(text: Words.shellMessageReplyDeleted(), cancelTitle: Words.shellComposerReplyCancel()) { onAction(.cancel) }
     case nil: return nil
     }
   }
+}
+
+extension View {
+  /// What an empty field is for. The system's own would be said a second time, after the name of the field.
+  func hint(_ text: String, isShown: Bool, _ type: TypeToken) -> some View {
+    background(alignment: .topLeading) { if isShown { HintText(text: text, type: type) } }
+  }
+}
+
+private struct HintText: View {
+  @Environment(\.look) private var look
+  let text: String
+  let type: TypeToken
+
+  var body: some View { Text(verbatim: text).type(type).foregroundStyle(look.colors.textQuiet).lineLimit(1).mayShorten().accessibilityHidden(true) }
 }
 
 private struct SendButton: View {
@@ -107,7 +126,8 @@ private struct SendButton: View {
   var body: some View {
     Button(action: send) {
       Icons.send.resizable().frame(width: Sizes.headerIcon, height: Sizes.headerIcon).foregroundStyle(isOff ? look.colors.textQuiet : Colors.inkOnAccent)
-        .frame(width: size, height: size).background(isOff ? Colors.surfaceHigh : Colors.accent, in: RoundedRectangle(cornerRadius: Sizes.radiusButton)).contentShape(Rectangle())
+        .frame(width: size, height: size).background(isOff ? Colors.surfaceHigh : Colors.accent, in: RoundedRectangle(cornerRadius: Sizes.radiusButton))
+        .overlay { if isOff, let border = look.lengths.offBorder { RoundedRectangle(cornerRadius: Sizes.radiusButton).strokeBorder(look.colors.controlEdge, style: border) } }.contentShape(Rectangle())
     }
     .buttonStyle(.plain).disabled(isOff).accessibilityLabel(Text(verbatim: Words.shellComposerSend()))
   }
@@ -117,17 +137,13 @@ private struct SendButton: View {
 private struct FieldStrip: View {
   @Environment(\.look) private var look
   let text: String
-  let name: String?
+  let cancelTitle: String
   let cancel: () -> Void
 
   var body: some View {
     HStack(spacing: Sizes.fieldGap) {
-      Text(marked).type(Type.interface).foregroundStyle(look.colors.textQuiet).frame(maxWidth: .infinity, alignment: .leading)
-      Button(action: cancel) {
-        Icons.close.resizable().frame(width: Sizes.serverSwitchIcon, height: Sizes.serverSwitchIcon).foregroundStyle(look.colors.textQuiet).frame(width: Sizes.touchTarget, height: Sizes.touchTarget).contentShape(Rectangle())
-      }
-      .buttonStyle(.plain).accessibilityLabel(Text(verbatim: name == nil ? Words.adminCancel() : Words.shellComposerReplyCancel()))
-      .padding(.vertical, (Sizes.replyStrip - Sizes.touchTarget) / 2)
+      Text(marked).type(Type.interface).foregroundStyle(look.colors.textQuiet).frame(maxWidth: .infinity, alignment: .leading).accessibilityLabel(Text(verbatim: text.plain))
+      StripCross(title: cancelTitle, action: cancel).padding(.vertical, (Sizes.replyStrip - Sizes.touchTarget) / 2)
     }
     .padding(.leading, Sizes.fieldPadding).frame(minHeight: Sizes.replyStrip)
     .background(Colors.surface)
@@ -135,51 +151,95 @@ private struct FieldStrip: View {
     .clipShape(UnevenRoundedRectangle(bottomTrailingRadius: Sizes.radiusButton, topTrailingRadius: Sizes.radiusButton))
   }
 
-  /// The name stands out of the sentence.
+  /// The name stands out of the sentence. It is the part that stands in an isolate: the same letters may be in the sentence too.
   private var marked: AttributedString {
-    var whole = AttributedString(text)
-    if let name, let range = whole.range(of: name) { whole[range].foregroundColor = Colors.text }
-    return whole
+    guard let from = text.firstIndex(of: "\u{2068}"), let to = text.lastIndex(of: "\u{2069}"), from < to else { return AttributedString(text) }
+    var name = AttributedString(text[from...to])
+    name.foregroundColor = Colors.text
+    return AttributedString(text[..<from]) + name + AttributedString(text[text.index(after: to)...])
   }
 }
 
+private struct StripCross: View {
+  @Environment(\.look) private var look
+  let title: String
+  let action: () -> Void
+
+  var body: some View {
+    Button(action: action) {
+      Icons.close.resizable().frame(width: Sizes.serverSwitchIcon, height: Sizes.serverSwitchIcon).foregroundStyle(look.colors.textQuiet).frame(width: Sizes.touchTarget, height: Sizes.touchTarget).contentShape(Rectangle())
+    }
+    .buttonStyle(.plain).accessibilityLabel(Text(verbatim: title))
+  }
+}
+
+/// While the page of a link is on its way: the message can go without it.
+private struct FetchingPreview: View {
+  @Environment(\.look) private var look
+  let remove: () -> Void
+
+  var body: some View {
+    let shape = RoundedRectangle(cornerRadius: Sizes.radiusButton)
+    HStack(spacing: Sizes.fieldGap) {
+      Spinner()
+      Text(verbatim: Words.d6GettingAPreview()).type(Type.interface).foregroundStyle(look.colors.textQuiet).frame(maxWidth: .infinity, alignment: .leading).announced(Words.d6GettingAPreview())
+      StripCross(title: Words.previewsDismiss(), action: remove)
+    }
+    .padding(.leading, Sizes.fieldPadding).background(Colors.surface, in: shape).overlay { shape.strokeBorder(look.colors.cardEdge) }
+  }
+}
+
+/// What a typed sign may mean. More than fit are reached by scrolling.
 private struct SuggestionList: View {
   @Environment(\.look) private var look
   let suggestions: [Suggestion]
-  let choose: (String) -> Void
+  let choose: (Suggestion) -> Void
 
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: Sizes.radiusCard)
+    ViewThatFits(in: .vertical) {
+      rows
+      ScrollView { rows }
+    }
+    .frame(maxHeight: Sizes.touchTarget * CGFloat(look.isLarge ? Sizes.mentionListMaxRows * 2 : Sizes.mentionListMaxRows)).fixedSize(horizontal: false, vertical: true)
+    .background(Colors.surface2, in: shape).clipShape(shape).overlay { shape.strokeBorder(look.colors.cardEdge) }
+  }
+
+  private var rows: some View {
     VStack(spacing: 0) {
-      ForEach(suggestions.prefix(Sizes.mentionListMaxRows)) { suggestion in
-        Button { choose(suggestion.id) } label: {
-          HStack(spacing: Sizes.rowGap) {
-            sign(suggestion.what)
-            Text(verbatim: name(suggestion.what)).type(Type.body).foregroundStyle(Colors.text).multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
-          }
-          .padding(.horizontal, Sizes.fieldPadding).frame(minHeight: Sizes.touchTarget)
+      ForEach(suggestions.indices, id: \.self) { at in
+        Button { choose(suggestions[at]) } label: {
+          HStack(spacing: Sizes.rowGap) { row(suggestions[at]) }
+            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, Sizes.fieldPadding).padding(.vertical, look.isLarge ? Sizes.rowPreviewGap : 0).frame(minHeight: Sizes.touchTarget)
         }
-        .buttonStyle(RowStyle())
+        .buttonStyle(RowStyle()).isOneButton().accessibilityLabel(Text(verbatim: spoken(suggestions[at]).plain))
       }
     }
-    .background(Colors.surface2, in: shape).overlay { shape.strokeBorder(look.colors.cardEdge) }
   }
 
-  @ViewBuilder private func sign(_ what: Suggestion.What) -> some View {
-    switch what {
-    case .person(let person): Avatar(person: person, size: Sizes.avatarVoiceRow)
-    case .everyone: Text(verbatim: "@").type(Type.body).foregroundStyle(look.colors.textQuiet).accessibilityHidden(true)
-    case .channel: Text(verbatim: "#").type(Type.body).foregroundStyle(look.colors.textQuiet).accessibilityHidden(true)
-    case .emoji(let ref, _): SignView(sign: .picture(ref), size: Sizes.avatarVoiceRow).accessibilityHidden(true)
+  @ViewBuilder private func row(_ suggestion: Suggestion) -> some View {
+    switch suggestion {
+    case .someone(let person):
+      Avatar(person: person, size: Sizes.avatarMessage)
+      Flow(gap: Sizes.chipGap) {
+        name(person.name.isolated)
+        Text(verbatim: "@\(person.handle)".isolated).type(Type.interface).foregroundStyle(look.colors.textQuiet)
+      }
+    case .everyone, .channel: name(spoken(suggestion))
+    case .emoji(let emoji):
+      SignView(emoji: emoji, size: Sizes.avatarVoiceRow)
+      name(spoken(suggestion))
     }
   }
 
-  private func name(_ what: Suggestion.What) -> String {
-    switch what {
-    case .person(let person): person.name
+  private func name(_ text: String) -> some View { Text(verbatim: text).type(Type.body).foregroundStyle(Colors.text).multilineTextAlignment(.leading) }
+
+  private func spoken(_ suggestion: Suggestion) -> String {
+    switch suggestion {
+    case .someone(let person): "\(person.name) · @\(person.handle)"
     case .everyone: Words.shellComposerMentionEveryone()
-    case .channel(let name): name
-    case .emoji(_, let name): ":\(name):"
+    case .channel(let name): "#\(name)".isolated
+    case .emoji(let emoji): ":\(emoji.name):".isolated
     }
   }
 }

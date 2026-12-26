@@ -10,8 +10,9 @@ struct Swipe: Equatable {
     return !toTheRight || x >= Sizes.backSwipeEdge
   }
 
-  func isDone(at moved: CGFloat) -> Bool { (toTheRight ? moved : -moved) >= Sizes.touchTarget * 3 / 2 }
-  /// How far the row goes along, and no further.
+  /// How far the row goes along with the finger. Let go there, it is done.
+  func most(of width: CGFloat) -> CGFloat { width * CGFloat(toTheRight ? Sizes.swipeToReply : Sizes.swipeToRead) / 100 }
+  func isDone(at moved: CGFloat, most: CGFloat) -> Bool { most > 0 && (toTheRight ? moved : -moved) >= most }
   func offset(for moved: CGFloat, most: CGFloat) -> CGFloat { toTheRight ? min(max(moved, 0), most) : max(min(moved, 0), -most) }
 }
 
@@ -23,6 +24,7 @@ extension View {
 private struct Swiped: ViewModifier {
   @Environment(\.look) private var look
   @State private var moved: CGFloat = 0
+  @State private var width: CGFloat = 0
   let swipe: Swipe
   let title: String
   /// Drawn as if a finger held it open, for the page that shows it.
@@ -30,16 +32,17 @@ private struct Swiped: ViewModifier {
   let action: (() -> Void)?
 
   func body(content: Content) -> some View {
-    let most = swipe.toTheRight && !look.isLarge ? Sizes.touchTarget * 2 : Sizes.touchTarget * 3
+    let most = swipe.most(of: width)
     let offset = held ? (swipe.toTheRight ? most : -most) : look.reducedMotion ? 0 : swipe.offset(for: moved, most: most)
     content
       .background { if offset != 0 { Colors.ground } }
       .offset(x: offset)
       .background(alignment: swipe.toTheRight ? .leading : .trailing) { if offset != 0 { behind(most).accessibilityHidden(true) } }
       .clipped()
+      .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
       .gesture(SidewaysPan(begins: swipe.begins, isOn: action != nil, moved: { moved = $1 }, ended: { at in
         withAnimation(Motion.swipeToReplyBack.animation(look)) { moved = 0 }
-        if swipe.isDone(at: at) { action?() }
+        if swipe.isDone(at: at, most: most) { action?() }
       }))
   }
 

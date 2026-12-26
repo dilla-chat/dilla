@@ -4,31 +4,63 @@ import SwiftUI
 /// An emoji of the phone's, or one of the server's own.
 struct SignView: View {
   @Environment(\.pictures) private var pictures
-  let sign: Reaction.Sign
+  let emoji: Emoji
   let size: CGFloat
 
   var body: some View {
-    switch sign {
-    case .text(let text): // drawn: a sign is a picture, and who shows it says its name
+    switch emoji {
+    case .sign(let text, _): // drawn: a sign is a picture, and who shows it says its name
       Image(size: CGSize(width: size * 1.3, height: size * 1.3)) { room in room.draw(Text(verbatim: text).font(.system(size: size)), at: CGPoint(x: size * 0.65, y: size * 0.65)) }
-    case .picture(let ref): pictures.picture(ref).frame(width: size, height: size).clipShape(RoundedRectangle(cornerRadius: Sizes.radiusTag))
+    case .own(let ref, _): pictures.picture(ref).frame(width: size, height: size).clipShape(RoundedRectangle(cornerRadius: Sizes.radiusTag))
     }
   }
 }
 
-/// The reactions under a message, and "+" for another one.
+/// The reactions under a message. A tap adds this person or takes them out, a long press tells who it was. `canReact`: with a "+" at
+/// the end. `all`: also those that have no room at first. `silent`: the message's stop says them and offers them.
 struct ReactionChips: View {
   let reactions: [Reaction]
-  let react: (String) -> Void
-  let more: () -> Void
+  var canReact = true
+  var all = false
+  var silent = false
+  let onAction: (MessageAction) -> Void
 
   var body: some View {
+    let shown = reactions.shown(all: all), more = reactions.count - shown.count
     Flow(gap: Sizes.chipRowGap) {
-      ForEach(reactions) { reaction in
-        Button { react(reaction.id) } label: { ReactionChip(reaction: reaction) }.buttonStyle(.plain).accessibilityLabel(Text(verbatim: reaction.spoken))
+      ForEach(shown, id: \.emoji) { reaction in
+        Button { onAction(reaction.tapped(canReact: canReact)) } label: { ReactionChip(reaction: reaction) }.buttonStyle(.plain)
+          // no role: a reader has "Who reacted" in the message's list. It takes the finger before the message's own long press.
+          .highPriorityGesture(LongPressGesture().onEnded { _ in onAction(.whoReacted(reaction.emoji)) })
+          .accessibilityLabel(Text(verbatim: reaction.spoken))
       }
-      Button(action: more) { AddChip() }.buttonStyle(.plain).accessibilityLabel(Text(verbatim: Words.dEAMoreEmoji()))
+      if more > 0 { Button { onAction(.showReactions) } label: { DashedChip(sign: Words.d4N(n: more)) }.buttonStyle(.plain).accessibilityLabel(Text(verbatim: Words.d4NMore(n: more))) }
+      if canReact { Button { onAction(.moreEmoji) } label: { DashedChip(sign: "+") }.buttonStyle(.plain).accessibilityLabel(Text(verbatim: Words.dEAMoreEmoji())) }
     }
+    .unheard(if: silent)
+  }
+}
+
+extension [Reaction] {
+  fileprivate func shown(all: Bool) -> [Reaction] { all ? self : Array(prefix(Sizes.reactionsShown)) }
+  private func more(all: Bool) -> String? { count > shown(all: all).count ? Words.d4NMore(n: count - shown(all: all).count) : nil }
+
+  /// What a reader hears of them: as many as are drawn.
+  func spoken(all: Bool) -> [String] { shown(all: all).map(\.spoken) + [more(all: all)].compactMap(\.self) }
+
+  func parts(canReact: Bool, all: Bool) -> [MessagePart] {
+    shown(all: all).map { MessagePart(title: $0.spoken, does: $0.tapped(canReact: canReact)) }
+      + [more(all: all).map { MessagePart(title: $0, does: .showReactions) }, canReact && !isEmpty ? MessagePart(title: Words.dEAMoreEmoji(), does: .moreEmoji) : nil].compactMap(\.self)
+  }
+}
+
+extension Reaction {
+  fileprivate func tapped(canReact: Bool) -> MessageAction { canReact ? .react(emoji) : .whoReacted(emoji) }
+
+  /// "Thumbs up, 3 reactions, including yours"
+  var spoken: String {
+    let name = emoji.name.prefix(1).uppercased() + emoji.name.dropFirst()
+    return yours ? Words.dAChannelEmojiNReactionsIncludingYours(emoji: name, n: count) : Words.dAChannelEmojiNReactions(emoji: name, n: count)
   }
 }
 
@@ -38,7 +70,7 @@ struct ReactionChip: View {
 
   var body: some View {
     HStack(spacing: Sizes.chipGap) {
-      SignView(sign: reaction.sign, size: Type.interface.at(look.textFactor).size)
+      SignView(emoji: reaction.emoji, size: Type.interface.at(look.textFactor).size)
       Text(verbatim: "\(reaction.count)").type(reaction.yours ? Type.interface.bold : Type.interface).foregroundStyle(Colors.text)
     }
     .padding(.horizontal, Sizes.chipPadding).frame(minHeight: Sizes.chip)
@@ -48,12 +80,14 @@ struct ReactionChip: View {
   }
 }
 
-private struct AddChip: View {
+/// Something that can be added or shown: "+", "+2".
+private struct DashedChip: View {
   @Environment(\.look) private var look
+  let sign: String
 
   var body: some View {
-    Text(verbatim: "+").type(Type.body).foregroundStyle(Colors.textStrong).frame(minWidth: Sizes.chip, minHeight: Sizes.chip)
-      .overlay { Capsule().strokeBorder(look.colors.controlEdge, style: StrokeStyle(lineWidth: 1, dash: [Sizes.previewEdge])) }
+    Text(verbatim: sign).type(Type.interface).foregroundStyle(Colors.textStrong).padding(.horizontal, sign.count > 1 ? Sizes.chipPadding : 0).frame(minWidth: Sizes.chip, minHeight: Sizes.chip)
+      .overlay { Capsule().strokeBorder(look.colors.controlEdge, style: .dashes) }
       .chipTarget()
   }
 }

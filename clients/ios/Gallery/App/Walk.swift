@@ -12,7 +12,7 @@ struct Walk: View {
   @State private var place = Place.start
   @State private var start = Relay<StartState, StartAction>("Start")
   @State private var signIn = Relay<SignInState, SignInAction>("SignIn")
-  @State private var code = Relay<CodeState, CodeAction>("SignInCode")
+  @State private var code = Relay<CodeState, CodeAction>("SignInCode", first: .edit(""))
   @State private var addDevice = Relay<AddDeviceState, AddDeviceAction>("AddDevice")
   @State private var added = Relay<AddedState, AddedAction>("Added")
   @State private var main = Relay<HomeState, HomeAction>("Main")
@@ -55,11 +55,13 @@ struct Walk: View {
   @ObservationIgnored private let fixture: FixtureModel<State, Action>
   @ObservationIgnored private var tell: (Action) -> Void = { _ in }
 
-  init(_ id: String) {
+  /// `first`: sent before anything is shown, where the fixture is further than the walk.
+  init(_ id: String, first: Action? = nil) {
     guard let found = Fixtures.named(id)?.model() as? FixtureModel<State, Action> else {
       fatalError("the walk needs the fixture \(id)")
     }
     fixture = found
+    if let first { found.send(first) }
   }
 
   var state: State { fixture.state }

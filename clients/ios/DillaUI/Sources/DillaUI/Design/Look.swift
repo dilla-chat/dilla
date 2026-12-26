@@ -26,6 +26,29 @@ public struct LookSettings: Equatable, Sendable {
   }
 
   public var colors: Palette { Palette(contrast: contrast) }
+  var lengths: Lengths { Lengths(contrast: contrast) }
+}
+
+/// The lengths that change when the phone asks for more contrast. A view takes these from here, and all others from Sizes.
+struct Lengths: Equatable, Sendable {
+  /// Around somebody who speaks.
+  let speakingRing: CGFloat
+  /// The border of a field that is in use, and of the message field in any case.
+  let fieldBorder: CGFloat
+  /// Under a name in a text. Without more contrast there is none.
+  let mentionUnderline: CGFloat
+  /// At the left of a row that is selected.
+  let selectedEdge: CGFloat
+  /// Around a button that is off. Without more contrast it has no border.
+  let offBorder: StrokeStyle?
+
+  init(contrast: Bool) {
+    speakingRing = contrast ? Sizes.icSpeakingRing : Sizes.speakingRing
+    fieldBorder = contrast ? Sizes.icFieldBorder : 1
+    mentionUnderline = contrast ? Sizes.icMentionUnderline : 0
+    selectedEdge = contrast ? Sizes.icSelectedEdge : Sizes.activeEdge
+    offBorder = contrast ? StrokeStyle(lineWidth: Sizes.icOffButtonLine, dash: [Sizes.icOffButtonDash, Sizes.icOffButtonGap]) : nil
+  }
 }
 
 /// The colours that change when the phone asks for more contrast. A view takes these from here, and all others from Colors.

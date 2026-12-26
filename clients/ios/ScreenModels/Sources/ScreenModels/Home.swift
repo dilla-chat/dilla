@@ -25,25 +25,36 @@ public struct TabsState: Equatable, Sendable {
   }
 }
 
-public struct ServerHead: Equatable, Sendable {
+public struct ServerHead: Equatable, Sendable, Discreet {
   public let name: String
   public let online: Int
   public let inVoice: Int
   public let mentionsElsewhere: Int
 
   public init(name: String, online: Int, inVoice: Int, mentionsElsewhere: Int = 0) {
-    self.name = name
+    self.name = name.plain
     self.online = online
     self.inVoice = inVoice
     self.mentionsElsewhere = mentionsElsewhere
   }
 }
 
-public struct ChannelRow: Equatable, Identifiable, Sendable {
+/// `author` is nil where the text says itself who did what.
+public struct LastMessage: Equatable, Sendable, Discreet {
+  public let author: String?
+  public let excerpt: Excerpt
+
+  public init(author: String?, _ excerpt: Excerpt) {
+    self.author = author?.plain
+    self.excerpt = excerpt
+  }
+}
+
+public struct ChannelRow: Equatable, Identifiable, Sendable, Discreet {
   public let id: String
   public let name: String
-  /// "Mira: packing list…", for a channel with something new.
-  public let preview: String?
+  /// For the line below the name, where something is new.
+  public let last: LastMessage?
   public let mark: Mark
   public let isPrivate: Bool
   public let isSlow: Bool
@@ -51,10 +62,10 @@ public struct ChannelRow: Equatable, Identifiable, Sendable {
   /// The server has not said yet what is new here, so nothing is claimed.
   public let checking: Bool
 
-  public init(id: String, name: String, preview: String? = nil, mark: Mark = .none, isPrivate: Bool = false, isSlow: Bool = false, muted: Bool = false, checking: Bool = false) {
+  public init(id: String, name: String, last: LastMessage? = nil, mark: Mark = .none, isPrivate: Bool = false, isSlow: Bool = false, muted: Bool = false, checking: Bool = false) {
     self.id = id
-    self.name = name
-    self.preview = preview
+    self.name = name.plain
+    self.last = last
     self.mark = mark
     self.isPrivate = isPrivate
     self.isSlow = isSlow
@@ -63,22 +74,25 @@ public struct ChannelRow: Equatable, Identifiable, Sendable {
   }
 }
 
-public struct VoiceRow: Equatable, Identifiable, Sendable {
+public struct VoiceRow: Equatable, Identifiable, Sendable, Discreet {
   public let id: String
   public let name: String
   public let people: [VoicePerson]
+  /// How many are there. It can be known before the people are, who then are none.
+  public let count: Int
   /// Where people go who have been still for a while.
   public let isAfk: Bool
 
-  public init(id: String, name: String, people: [VoicePerson] = [], isAfk: Bool = false) {
+  public init(id: String, name: String, people: [VoicePerson] = [], count: Int? = nil, isAfk: Bool = false) {
     self.id = id
-    self.name = name
+    self.name = name.plain
     self.people = people
+    self.count = count ?? people.count
     self.isAfk = isAfk
   }
 }
 
-public struct CategoryRow: Equatable, Identifiable, Sendable {
+public struct CategoryRow: Equatable, Identifiable, Sendable, Discreet {
   public let id: String
   public let name: String
   public let folded: Bool
@@ -87,7 +101,7 @@ public struct CategoryRow: Equatable, Identifiable, Sendable {
 
   public init(id: String, name: String, folded: Bool = false, shown: Int, total: Int) {
     self.id = id
-    self.name = name
+    self.name = name.plain
     self.folded = folded
     self.shown = shown
     self.total = total
@@ -115,7 +129,7 @@ public enum HomeRows: Equatable, Sendable {
   case ready([HomeRow])
 }
 
-public enum HomeNotice: Equatable, Sendable {
+public enum HomeNotice: Equatable, Sendable, Discreet {
   /// A link led to a channel that this person may not see any more.
   case channelGone(String)
   /// For a moment after switching to a server of another account.

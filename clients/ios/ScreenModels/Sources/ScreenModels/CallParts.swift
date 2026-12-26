@@ -1,7 +1,7 @@
 // What the voice room and the call with one person are made of.
 
 /// Off: the phone may not use the microphone at all.
-public enum Mic: Equatable, Sendable, CaseIterable { case on, muted, off }
+public enum Mic: Equatable, Sendable, CaseIterable { case on, muted, off, mutedByModerator }
 
 public enum OutputKind: Equatable, Sendable, CaseIterable { case speaker, earpiece, headset }
 
@@ -19,7 +19,7 @@ public struct DockState: Equatable, Sendable {
 
 /// Where the sound can come out.
 public struct Output: Equatable, Identifiable, Sendable {
-  public enum Way: Equatable, Sendable {
+  public enum Way: Equatable, Sendable, Discreet {
     case speaker, earpiece
     case bluetooth(name: String)
     case wired
@@ -50,7 +50,7 @@ public struct OutputState: Equatable, Sendable {
 public enum TilePhase: Equatable, Sendable, CaseIterable { case starting, live, paused }
 
 /// A shared screen or a camera, large on the stage or small above the app.
-public struct StageTileState: Equatable, Identifiable, Sendable {
+public struct StageTileState: Equatable, Identifiable, Sendable, Discreet {
   public let id: String
   public let by: String
   public let picture: PictureRef
@@ -61,11 +61,10 @@ public struct StageTileState: Equatable, Identifiable, Sendable {
   public let watchers: Int
   public let phase: TilePhase
   public let hasSound: Bool
-  public let onStage: Bool
 
-  public init(id: String, by: String, picture: PictureRef, isCamera: Bool = false, quality: String, lowered: Bool = false, watchers: Int = 0, phase: TilePhase = .live, hasSound: Bool = true, onStage: Bool = true) {
+  public init(id: String, by: String, picture: PictureRef, isCamera: Bool = false, quality: String, lowered: Bool = false, watchers: Int = 0, phase: TilePhase = .live, hasSound: Bool = true) {
     self.id = id
-    self.by = by
+    self.by = by.plain
     self.picture = picture
     self.isCamera = isCamera
     self.quality = quality
@@ -73,6 +72,5 @@ public struct StageTileState: Equatable, Identifiable, Sendable {
     self.watchers = watchers
     self.phase = phase
     self.hasSound = hasSound
-    self.onStage = onStage
   }
 }

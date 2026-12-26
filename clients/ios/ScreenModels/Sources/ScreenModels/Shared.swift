@@ -8,7 +8,7 @@ public struct PictureRef: Equatable, Hashable, Sendable {
 
 public enum Presence: Equatable, Sendable, CaseIterable { case online, idle, doNotDisturb, offline }
 
-public struct Person: Equatable, Identifiable, Sendable {
+public struct Person: Equatable, Identifiable, Sendable, Discreet {
   public let id: String
   public let name: String
   public let handle: String
@@ -19,9 +19,9 @@ public struct Person: Equatable, Identifiable, Sendable {
 
   public init(id: String, name: String, handle: String, initials: String, picture: PictureRef? = nil, isBot: Bool = false, presence: Presence = .offline) {
     self.id = id
-    self.name = name
-    self.handle = handle
-    self.initials = initials
+    self.name = name.plain
+    self.handle = handle.plain
+    self.initials = initials.plain
     self.picture = picture
     self.isBot = isBot
     self.presence = presence
@@ -31,18 +31,21 @@ public struct Person: Equatable, Identifiable, Sendable {
 /// What a header leads to, beside the way back.
 public enum HeaderButton: Equatable, Hashable, Sendable, CaseIterable { case threads, info, call, conversationInfo }
 
-public struct HeaderState: Equatable, Sendable {
+public struct HeaderState: Equatable, Sendable, Discreet {
   public let title: String
   public let isChannel: Bool
   /// Under the title. With a person it is their handle and how they are.
   public let line: String?
+  /// How many are in the channel.
+  public let members: Int?
   public let person: Person?
   public let buttons: [HeaderButton]
 
-  public init(title: String, isChannel: Bool = false, line: String? = nil, person: Person? = nil, buttons: [HeaderButton] = []) {
-    self.title = title
+  public init(title: String, isChannel: Bool = false, line: String? = nil, members: Int? = nil, person: Person? = nil, buttons: [HeaderButton] = []) {
+    self.title = title.plain
     self.isChannel = isChannel
-    self.line = line
+    self.line = line?.plain
+    self.members = members
     self.person = person
     self.buttons = buttons
   }
@@ -71,7 +74,7 @@ public enum Mark: Equatable, Sendable {
 }
 
 /// Where a call is.
-public enum CallPlace: Equatable, Sendable {
+public enum CallPlace: Equatable, Sendable, Discreet {
   case room(name: String, server: String)
   /// With one person or a group, by its title.
   case dm(title: String)
@@ -104,7 +107,7 @@ public enum NotifyChoice: Equatable, Sendable, CaseIterable { case all, mentions
 public enum Trust: Equatable, Sendable, CaseIterable { case firstSeen, notCompared, verified, changed }
 
 /// Why something waits until a person has looked at a safety number.
-public enum TrustStop: Equatable, Sendable {
+public enum TrustStop: Equatable, Sendable, Discreet {
   case personChanged(name: String)
   case unknownDevice
   case otherIdentity
