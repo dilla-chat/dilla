@@ -118,12 +118,14 @@ test('a colour that changes with contrast is taken from the look', () => {
   const changing = ['text2', 'textBody', 'controlEdgePhone', 'controlEdgePhoneRaised', 'hairline2', 'hairline', 'scrim', 'chipOnPicture', 'icChipOnPicture', 'icTextQuiet'];
   refused('kt', /contrast/, changing.map((name) => `Box(Modifier.background(Colors.${name}))`));
   refused('swift', /contrast/, changing.map((name) => `.foregroundStyle(Colors.${name})`));
+  refused('kt', /contrast/, ['val a = Colors\n    .text2']);
+  refused('swift', /contrast/, ['.foregroundStyle(Colors\n  .text2)']);
   allowed('kt', ['Dilla.colors.text2', 'Colors.accent', 'Colors.text', 'Colors.scrimless']);
   allowed('swift', ['look.colors.textBody', 'Colors.accent', 'Colors.textStrong']);
   // The palette is built from them. Its files keep every other rule.
-  const palette = ['clients/ios/DillaUI/Sources/DillaUI/Design/Look.swift', 'clients/android/screens/src/main/kotlin/chat/dilla/design/Look.kt', 'clients/android/screens/src/main/kotlin/chat/dilla/design/Theme.kt'];
+  const palette = ['clients/ios/DillaUI/Sources/DillaUI/Design/Look.swift', 'clients/android/screens/src/main/kotlin/chat/dilla/design/Look.kt'];
   for (const path of palette) assert.ok(buildsPalette(path), path);
-  for (const path of ['clients/ios/DillaUI/Sources/DillaUI/Home/Look.swift', 'clients/android/screens/src/main/kotlin/chat/dilla/home/Theme.kt']) assert.ok(!buildsPalette(path), path);
+  for (const path of ['clients/ios/DillaUI/Sources/DillaUI/Home/Look.swift', 'clients/android/screens/src/main/kotlin/chat/dilla/design/Theme.kt']) assert.ok(!buildsPalette(path), path);
   assert.deepEqual(check('val a = Colors.text2', 'kt', { palette: true }), []);
   assert.equal(check('val a = Color.White', 'kt', { palette: true }).length, 1);
 });
@@ -154,16 +156,22 @@ test('a tap without a role is refused', () => {
   refused('kt', /role/, [
     'Box(Modifier.clickable { open() })', 'Box(Modifier.clickable(enabled = a) { open() })', 'Box(Modifier.clickable(onClick = open))', 'Box(Modifier.combinedClickable(onLongClick = b) { open() })',
     'Box(Modifier.pointerInput(Unit) { detectTapGestures { open() } })', 'Box(Modifier.pointerInput(Unit) { detectTapGestures(onTap = { open() }) })',
+    'Box(Modifier.clickable(role = null) { open() })', 'Box(Modifier.toggleable(value = on, onValueChange = set))', 'Box(Modifier.toggleable(on) { set(it) })', 'Box(Modifier.selectable(selected = on, onClick = pick))',
+    'fun Modifier.tap() = clickable { open() }',
   ]);
-  refused('swift', /role/, ['.onTapGesture { open() }', '.onTapGesture(count: 1, perform: open)', '.gesture(TapGesture().onEnded { open() })']);
+  refused('swift', /role/, ['.onTapGesture { open() }', '.onTapGesture(count: 1, perform: open)', '.gesture(TapGesture().onEnded { open() })', '.gesture(SpatialTapGesture().onEnded { open(at: $0.location) })', '.onLongPressGesture { open() }', '.gesture(LongPressGesture().onEnded { _ in open() })']);
   allowed('kt', [
     'import androidx.compose.foundation.clickable\nimport androidx.compose.foundation.gestures.detectTapGestures', 'Box(Modifier.clickable(role = Role.Button) { open() })', 'Box(Modifier.clickable(onClickLabel = Words.open()) { open() })',
     'Box(Modifier.clickable(a, null, true, null, Role.Button) { open() })', 'Box(Modifier.pointerInput(Unit) { detectDragGestures { a() } })', 'val clickable = true',
+    'Box(Modifier.toggleable(value = on, role = Role.Switch, onValueChange = set))', 'Box(Modifier.selectable(on, true, Role.RadioButton) { pick() })', 'Column(Modifier.selectableGroup()) { rows() }', 'if (selectable) { a() }',
+    'fun Modifier.clickable(open: () -> Unit) = then(Tap(open))',
   ]);
   allowed('swift', ['Button(action: open) { row }', '.gesture(DragGesture().onEnded { close() })']);
   // With its reason, on the line or on the one above.
   allowed('kt', ['Box(Modifier.clickable { close() }) // no role: the sheet has its own Close', '// no role: the sheet has its own Close\nBox(Modifier.clickable { close() })']);
   allowed('swift', ['.onTapGesture { close() } // no role: the sheet has its own Close']);
+  // One reason, one line of taps: what stands behind the tap above is that tap's own.
+  assert.deepEqual(check('Box(Modifier.clickable { close() }) // no role: the sheet has its own Close\nBox(Modifier.clickable { open() })', 'kt').map(({ line }) => line), [2]);
   // A comment without the word or without the reason is none.
   refused('kt', /role/, ['Box(Modifier.clickable { close() }) // the sheet has its own Close', 'Box(Modifier.clickable { close() }) // no role:']);
   // And the reason covers this rule alone.
