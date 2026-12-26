@@ -384,8 +384,11 @@ impl Set {
             .remove_message(self.desk.channel, id, seq, "test", &body)
             .await
             .map_err(|e| code(&e.code))?;
-        if done.removal != Removal::Accepted {
-            return Err("E_NOT_REMOVED".to_owned());
+        match done.removal {
+            Removal::Accepted => {}
+            // Perhaps the server's clock is not this one: it takes a proof whose end is at most 30 s away.
+            Removal::Rejected => return Err("E_REMOVAL_REJECTED".to_owned()),
+            Removal::Unknown => return Err("E_REMOVAL_UNKNOWN".to_owned()),
         }
         self.desk
             .item(id, |i| i.state == TimelineItemState::Deleted)

@@ -78,10 +78,13 @@ const GAP_MS = 10_000;
 // message and its change in one catch-up. "oldest" is one it has shown before. A moderator removes one of the client's own, which it
 // has shown too: only the group's feed of removals tells it.
 const send = { op: 'send', n: 1 };
+// It comes first: once every device has acknowledged a message, the server's next sweep (one a minute) deletes it, and then
+// it refuses the removal. A sweep in the second before it ends the run with E_REMOVAL_REJECTED and no number.
 const WORK = [
+  { op: 'remove', which: 'oldest' },
   ...Array(15).fill(send), { op: 'edit', which: 'oldest' }, { op: 'add_member' },
   ...Array(15).fill(send), { op: 'edit', which: 'newest' }, { op: 'remove_member' },
-  ...Array(9).fill(send), { op: 'delete', which: 'newest' }, { op: 'remove', which: 'oldest' }, send,
+  ...Array(9).fill(send), { op: 'delete', which: 'newest' }, send,
 ];
 const SENT_BEFORE = 6;
 const SENT = SENT_BEFORE + 40;
