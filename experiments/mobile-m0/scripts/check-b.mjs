@@ -75,12 +75,13 @@ const FAILED_LOOKS = 1 / 50;
 const GAP_MS = 10_000;
 // The peer's work while the client is offline, in this order, spread over the time. An edited or deleted message keeps its
 // place in a ledger, so the 40 sends are 40 entries. "newest" is a message sent while the client is offline: it meets the
-// message and its change in one catch-up. "oldest" is one it has shown before.
+// message and its change in one catch-up. "oldest" is one it has shown before. A moderator removes one of the client's own, which it
+// has shown too: only the group's feed of removals tells it.
 const send = { op: 'send', n: 1 };
 const WORK = [
   ...Array(15).fill(send), { op: 'edit', which: 'oldest' }, { op: 'add_member' },
   ...Array(15).fill(send), { op: 'edit', which: 'newest' }, { op: 'remove_member' },
-  ...Array(9).fill(send), { op: 'delete', which: 'newest' }, send,
+  ...Array(9).fill(send), { op: 'delete', which: 'newest' }, { op: 'remove', which: 'oldest' }, send,
 ];
 const SENT_BEFORE = 6;
 const SENT = SENT_BEFORE + 40;
