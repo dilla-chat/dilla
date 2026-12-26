@@ -1,7 +1,63 @@
 // area: catching up, joining, repair and sending text
 package chat.dilla.m0.client
 
+import uniffi.m0_core_ffi.GroupRow
 import uniffi.m0_core_ffi.RemovalEntry
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+
+/** Only a community has moderators. A direct message has no feed, and waits for none. */
+internal val GroupRow.hasFeed get() = kind == 0uL && communityId != null
+
+/**
+ * The groups that may hold what a moderator removed since. They are not shown, with a connection or without one, until the feed
+ * was read to its end. It is kept for as long as the client is, and not in the store: after a new start and before the first
+ * connection the phone shows what the store has, a text that was removed meanwhile too.
+ */
+internal class Unread {
+    private val count = AtomicLong()
+
+    /** For each group the last reason to read its feed, and the last one that was followed. */
+    private val asked = ConcurrentHashMap<Id, Long>()
+    private val done = ConcurrentHashMap<Id, Long>()
+
+    fun mark(group: Id) {
+        asked[group] = count.incrementAndGet()
+    }
+
+    /** Something was said about a group. One without a feed was never marked. */
+    fun again(group: Id) {
+        if (asked.containsKey(group)) mark(group)
+    }
+
+    fun all() = asked.keys.forEach(::mark)
+    operator fun contains(group: Id) = asked[group] != done[group]
+
+    /** Runs `read`, and what was asked for while it ran is still to be read. */
+    suspend fun reading(group: Id, read: suspend () -> Unit) {
+        val reason = asked[group]
+        read()
+        if (reason != null) done[group] = reason
+    }
+
+    /** There is nothing of it to be shown, or no feed. */
+    fun forget(group: Id) {
+        asked.remove(group)
+        done.remove(group)
+    }
+
+    fun clear() {
+        asked.clear()
+        done.clear()
+    }
+
+    /** What `rows` finds in the store, unless there was a reason to read the feed before or while it looked. */
+    suspend fun <T> show(group: Id, rows: suspend () -> T): T {
+        val before = asked[group]
+        if (group in this) throw DillaError("E_REMOVALS_UNREAD")
+        return rows().also { if (asked[group] != before) throw DillaError("E_REMOVALS_UNREAD") }
+    }
+}
 
 /**
  * What moderators removed from a group (protocol/09 § Community bot runtime, the feed under `/moderation/removals`). A phone that

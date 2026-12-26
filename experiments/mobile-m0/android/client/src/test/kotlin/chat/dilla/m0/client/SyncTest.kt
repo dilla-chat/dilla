@@ -1,6 +1,8 @@
 package chat.dilla.m0.client
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -17,6 +19,7 @@ import org.junit.Test
 import org.junit.rules.Timeout
 import uniffi.m0_core_ffi.TimelineRow
 import uniffi.m0_core_ffi.shortHash
+import java.util.concurrent.CountDownLatch
 
 /**
  * One phone and a desktop in one channel. The server and the messages are real, and a script stands between the phone and the
@@ -46,6 +49,7 @@ class SyncTest {
     @After fun left(): Unit = runBlocking {
         script.incoming = { frame, _ -> listOf(frame) }
         script.outgoing = { true }
+        script.unreachable = 0
         script.patience = Patience(first = 50)
         phone.restart()
         script.asked.clear()
@@ -183,10 +187,8 @@ class SyncTest {
 
     /** A phone that was away does not know what was removed, so it says nothing before it does. */
     @Test fun aRemovalFeedIsReadBeforeAGroupIsShown(): Unit = runBlocking {
-        val feed = "/moderation/removals"
         phone.client.disconnect()
         desktopSends()
-        val unread = DillaError("E_REMOVALS_UNREAD")
         val reached = CompletableDeferred<Unit>()
         val go = CompletableDeferred<Unit>()
         script.incoming = { frame, route -> if (route?.contains(feed) == true) { reached.complete(Unit); go.await() }; listOf(frame) }
@@ -246,7 +248,7 @@ class SyncTest {
             val before = shown().size
             script.outgoing = { route -> !route.endsWith("/message") }
             val sending = async { failure { phone.client.send("queued", channel) } }
-            eventually { if (looking) askedFor("/messages?") > 0 else posts() > 0 }
+            eventually { if (looking) askedFor("/messages?") > 0 && failure { phone.client.timeline(group) } == null else posts() > 0 }
             phone.client.disconnect()
             assertEquals(DillaError("E_QUEUED"), withTimeout(5_000) { sending.await() })
             assertEquals(DillaError("E_OFFLINE"), failure { phone.client.send("offline", channel) })
@@ -298,7 +300,7 @@ class SyncTest {
                 listOf(frame, Frame(Frame.COMMIT_NEEDED, group, listOf(frame.payload[1], Cbor.of(), Cbor.Uint(2000u), Cbor.Uint(1u))))
             } else listOf(frame)
         }
-        val epoch = phone.core { it.groups() }.single().epoch
+        val epoch = phone.core { it.groups() }.first { it.communityId != null }.epoch
         script.asked.clear()
         // The newcomer's lists cannot be read at first, and nothing else happens in the group that would make the phone look again.
         phone.wire.faults.addAll(List(3) { "GET /v1/users/" to Wire.refused(503) })
@@ -309,7 +311,7 @@ class SyncTest {
         agreesSoon()
         phone.client.send("after it", channel)
         agreesSoon()
-        assertTrue(phone.core { it.groups() }.single().epoch >= epoch + 2u)
+        assertTrue(phone.core { it.groups() }.first { it.communityId != null }.epoch >= epoch + 2u)
         println("the phone sent ${askedFor("/commit")} commits")
         assertTrue(askedFor("/commit") > 0)
     }
@@ -353,5 +355,110 @@ class SyncTest {
         assertTrue(System.nanoTime() - began >= 600_000_000)
         assertEquals(null to 2, refused(1, 429, "E_RATE_LIMITED"))
         agreesSoon()
+    }
+
+    private val unread = DillaError("E_REMOVALS_UNREAD")
+    private val feed = "/moderation/removals"
+
+    /** The phone went back into the group and lost the thread again at once. */
+    @Test fun aGroupThatCouldNotBeRepairedIsNotShown(): Unit = runBlocking {
+        desktopSends()
+        agreesSoon()
+        script.asked.clear()
+        script.incoming = { frame, route ->
+            listOf(if (route?.contains("/handshakes?") != true) frame else {
+                val from = route.substringAfter("from=").substringBefore('&').toULong()
+                val epoch = phone.core { it.groups() }.first { it.communityId != null }.epoch
+                script.answer(frame, 200, Cbor.of(Cbor.of(Cbor.Uint(from), Cbor.Uint(epoch), Cbor.Uint(1u), Cbor.Null, Cbor.Bytes(ByteArray(40)))))
+            })
+        }
+        assertEquals(DillaError("E_OUT_OF_GROUP"), failure { phone.client.bringUpToDate(group) })
+        assertEquals(1, askedFor("/resync"))
+        assertEquals(NEEDS_RESYNC, phone.core { it.groups() }.first { it.communityId != null }.state)
+        assertEquals(unread, failure { phone.client.timeline(group) })
+        phone.client.disconnect()
+        assertEquals(unread, failure { phone.client.timeline(group) })
+        // Another connection, and it is well again.
+        script.incoming = { frame, _ -> listOf(frame) }
+        phone.client.connect()
+        assertTrue(phone.client.timeline(group).isNotEmpty())
+    }
+
+    /** The phone was told that something is deleted. The connection ends as it asks what, and before it could ask. */
+    @Test fun aNoticeOutlivesItsConnection(): Unit = runBlocking {
+        for (busy in listOf(false, true)) {
+            phone.client.send("soon gone", channel)
+            val seq = shown().last().seq
+            val told = CompletableDeferred<Unit>()
+            script.outgoing = { route -> !(busy && route.endsWith("/message")) }
+            script.incoming = { frame, route ->
+                if (frame.op == Frame.DELETED) told.complete(Unit)
+                if (route?.contains(feed) == true) { script.unreachable = Int.MAX_VALUE; script.cut(); emptyList() } else listOf(frame)
+            }
+            script.asked.clear()
+            // One thing at a time: this waits for its answer, and the notice waits for this.
+            val sending = async { if (busy) failure { phone.client.send("text", channel) } }
+            if (busy) eventually { posts() == 1 }
+            script.ask("DELETE", "/v1/groups/${group.hex()}/messages/$seq")
+            withTimeout(10_000) { told.await() }
+            if (busy) { script.unreachable = Int.MAX_VALUE; script.cut() }
+            eventually { failure { phone.client.servers() } == DillaError("E_OFFLINE") }
+            assertEquals("busy $busy", unread, failure { phone.client.timeline(group) })
+            phone.client.disconnect()
+            assertEquals("busy $busy", unread, failure { phone.client.timeline(group) })
+            sending.await()
+            script.unreachable = 0
+            script.outgoing = { true }
+            script.incoming = { frame, _ -> listOf(frame) }
+            phone.client.connect()
+            agreesSoon()
+        }
+    }
+
+    /** As soon as there is a connection there is somebody to ask, so nothing is shown before the answer. */
+    @Test fun nothingIsShownWhileThePhoneConnects(): Unit = runBlocking {
+        desktopSends()
+        agreesSoon()
+        phone.restart()
+        assertTrue(phone.client.timeline(group).isNotEmpty()) // Nobody could tell it otherwise.
+        val held = CountDownLatch(1)
+        val asked = CompletableDeferred<Unit>()
+        script.incoming = { frame, route ->
+            // The store is at work on something else for a while.
+            if (frame.op == Frame.READY) {
+                val busy = CompletableDeferred<Unit>()
+                launch(Dispatchers.IO) { phone.client.core.run { busy.complete(Unit); held.await() } }
+                busy.await()
+            }
+            if (route?.contains(feed) == true) asked.await()
+            listOf(frame)
+        }
+        val connecting = async { phone.client.connect() }
+        eventually { failure { phone.client.servers() } == null }
+        val shown = async(start = CoroutineStart.UNDISPATCHED) { failure { phone.client.timeline(group) } }
+        held.countDown()
+        assertEquals(unread, shown.await())
+        assertEquals(unread, failure { phone.client.timeline(group) })
+        asked.complete(Unit)
+        connecting.await()
+        assertTrue(phone.client.timeline(group).isNotEmpty())
+    }
+
+    /** It has no moderators and no feed. */
+    @Test fun aDirectMessageWaitsForNoFeed(): Unit = runBlocking {
+        val direct = ByteArray(16) { 5 }
+        script.ownGroups.add(direct.hex())
+        val signer = SignIn(phone.http) { 0 }.instance()
+        phone.core {
+            it.groupCreate(direct, null, ByteArray(16) { 6 }, signer.policy, signer.signer)
+            it.groupRegistered(direct, 1u)
+        }
+        phone.restart()
+        script.incoming = { frame, route -> listOf(if (route?.contains(feed) == true) script.refusal(frame, 503) else frame) }
+        phone.client.connect()
+        assertEquals(unread, failure { phone.client.timeline(group) })
+        assertEquals(0, phone.client.timeline(direct).size)
+        assertEquals(0, phone.client.bringUpToDate(direct).size)
+        assertEquals(0, askedFor(direct.hex() + feed))
     }
 }

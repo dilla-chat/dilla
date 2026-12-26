@@ -22,8 +22,7 @@ internal class SyncEngine(
     private val connection: Connection,
     private val trust: Trust,
     policy: ULong,
-    /** Groups whose removals were not read since something may have been missed. They are not to be shown. */
-    private val unread: MutableSet<Id>,
+    private val unread: Unread,
     outcomes: Outcomes,
     private val patience: Patience,
 ) {
@@ -40,19 +39,36 @@ internal class SyncEngine(
     private val saving = HashSet<Id>()
     private val volunteering = HashSet<Id>()
 
-    /** Until the connection ends, and then throws why. `online` runs once every group has had its turn. */
-    suspend fun run(online: () -> Unit): Unit = coroutineScope {
+    /** Until the connection ends, and then throws why. `ready`: it can be asked. `online`: every group has had its turn. */
+    suspend fun run(ready: () -> Unit, online: () -> Unit): Unit = coroutineScope {
         scope = this
+        ready()
         lane.withLock {
-            unread.addAll(groups())
             enter()
             groups().forEach { attempt(it) { refresh(it) } }
         }
         online()
-        for (frame in connection.frames) lane.withLock {
-            take(frame)
-            if (connection.missed.getAndSet(false)) groups().forEach { attempt(it) { refresh(it) } }
+        for (frame in connection.frames) {
+            notice(frame)
+            lane.withLock {
+                take(frame)
+                if (connection.missed.getAndSet(false)) {
+                    unread.all()
+                    groups().forEach { attempt(it) { refresh(it) } }
+                }
+            }
         }
+    }
+
+    /** Something was removed. The group is not shown from here on, whatever becomes of the connection. */
+    private fun notice(frame: Frame) {
+        if (frame.op == Frame.DELETED) frame.group?.let(unread::again)
+    }
+
+    /** After the end of the connection: what it still had to say, and nobody got to. */
+    fun leave() {
+        while (true) notice(connection.frames.tryReceive().getOrNull() ?: break)
+        if (connection.missed.get()) unread.all()
     }
 
     suspend fun servers() = connection.servers()
@@ -76,16 +92,17 @@ internal class SyncEngine(
         val held = groups()
         for (server in connection.servers()) for (channel in server.channels) {
             val group = channel.group?.let(::Id)?.takeIf { it !in held } ?: continue
-            unread.add(group)
-            attempt(group) {
-                membership.join(group, server.id, channel.id)
-                refresh(group)
-            }
+            into(group, server.id, channel.id)
         }
     }
 
+    private suspend fun into(group: Id, community: ByteArray, channel: ByteArray): Unit = attempt(group, { into(group, community, channel) }) {
+        if (group !in groups()) membership.join(group, community, channel)
+        refresh(group)
+    }
+
     /** One group in trouble holds up no other. It is tried again, later each time, unless the server refused it. */
-    private suspend fun attempt(group: Id, body: suspend () -> Unit) {
+    private suspend fun attempt(group: Id, again: suspend () -> Unit = { attempt(group) { refresh(group) } }, body: suspend () -> Unit) {
         try {
             body()
             failures.remove(group)
@@ -93,7 +110,10 @@ internal class SyncEngine(
             if (connection.isOver || e == CoreDispatcher.SHUT) throw e
             if (e.status in 400..499 && e.status !in setOf(401, 425, 429)) return
             val count = failures.merge(group, 1, Int::plus) ?: 1
-            later(group, maxOf(patience.again(count), Patience.asked(e.retryAfterMs)))
+            after(maxOf(patience.again(count), Patience.asked(e.retryAfterMs))) {
+                sender.resume(group)
+                again()
+            }
         }
     }
 
@@ -124,7 +144,7 @@ internal class SyncEngine(
     }
 
     private suspend fun catchUp(group: Id) {
-        unread.add(group) // What was missed may have been a removal.
+        if (membership.row(group)?.hasFeed == true) unread.mark(group) // What was missed may have been a removal.
         var before = 0uL
         var idle = 0
         while (true) {
@@ -160,9 +180,10 @@ internal class SyncEngine(
             catchUp(group)
         }
         trust.judge()
-        val row = membership.row(group) ?: return
-        if (group in unread && row.state == ACTIVE && row.communityId != null) removals.read(group)
-        unread.remove(group)
+        val row = membership.row(group)
+        if (row?.hasFeed != true) unread.forget(group)
+        if (row?.state != ACTIVE) throw DillaError("E_OUT_OF_GROUP")
+        if (group in unread) unread.reading(group) { removals.read(group) }
     }
 
     private suspend fun reread(group: Id) {
@@ -203,7 +224,6 @@ internal class SyncEngine(
                 }
                 Frame.DELETED -> {
                     core.run { it.messageDeleted(group.bytes, frame.payload.firstOrNull()?.uint() ?: 0u) }
-                    unread.add(group)
                     settle(group)
                 }
                 Frame.HANDSHAKE, Frame.MESSAGE -> {

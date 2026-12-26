@@ -19,7 +19,6 @@ import uniffi.m0_core_ffi.IdentityState
 import uniffi.m0_core_ffi.M0Core
 import uniffi.m0_core_ffi.TimelineRow
 import java.io.File
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * One account on one server, on this phone. `data` is this client's own folder. Nothing is opened or checked yet: a server
@@ -63,7 +62,7 @@ class DillaClient internal constructor(
 
     /** There while a connection is. */
     @Volatile private var engine: SyncEngine? = null
-    private val unread: MutableSet<Id> = ConcurrentHashMap.newKeySet()
+    private val unread = Unread()
     private val outcomes = Outcomes()
 
     /** How often `disconnect` was called. */
@@ -136,6 +135,7 @@ class DillaClient internal constructor(
         withContext(NonCancellable) {
             door.withLock { hangUp() }
             core.erase()
+            unread.clear()
         }
     }
 
@@ -212,6 +212,7 @@ class DillaClient internal constructor(
         val instance = signIn.instance()
         val stored = core.run { it.session()?.run { token.reveal().also { destroy() } } }
         var token = stored ?: signIn.session(core)
+        val feeds = core.run { it.groups() }.filter { it.hasFeed }.map { Id(it.groupId) }
         val connection = try {
             open(instance, token)
         } catch (e: DillaError) {
@@ -220,11 +221,14 @@ class DillaClient internal constructor(
             token = signIn.session(core)
             try { open(instance, token) } catch (e: DillaError) { throw if (e in REFUSED) DillaError("E_SESSION_REFUSED") else e }
         }
+        feeds.forEach(unread::mark) // Now there is somebody to ask.
+        val engine = SyncEngine(core, connection, Trust(core, http, token), instance.policy, unread, outcomes, patience)
         try {
-            SyncEngine(core, connection, Trust(core, http, token), instance.policy, unread, outcomes, patience).also { engine = it }.run(online)
+            engine.run({ this.engine = engine }, online)
         } finally {
-            engine = null
             withContext(NonCancellable) { connection.shut() }
+            engine.leave()
+            this.engine = null
         }
     }
 
@@ -293,13 +297,16 @@ class DillaClient internal constructor(
     }
 
     /**
-     * Up to 200 messages before `before`, the oldest first, from the store: also without a connection. With one, E_REMOVALS_UNREAD
-     * says that the group is not to be shown yet.
+     * Up to 200 messages before `before`, the oldest first, from the store: also without a connection. E_REMOVALS_UNREAD: the
+     * group is not to be shown, since a moderator may have removed something and the phone has not read what. That is so from the
+     * moment a connection stands until the feed was read, and stays so when the connection ends before that.
+     *
+     * After a new start, nobody could be asked until the first connection stands. Then this answers what the store has, and a
+     * message that was removed meanwhile is among it. The desktop is stricter: it shows nothing of a community until it has
+     * read every feed once.
      */
-    suspend fun timeline(group: ByteArray, before: ULong = 0u): List<TimelineRow> {
-        if (engine != null && Id(group) in unread) throw DillaError("E_REMOVALS_UNREAD")
-        return stored { it.timeline(group, before, 200u) }
-    }
+    suspend fun timeline(group: ByteArray, before: ULong = 0u): List<TimelineRow> =
+        unread.show(Id(group)) { stored { it.timeline(group, before, 200u) } }
 
     /** The groups of the channels this phone is in, from the store. */
     suspend fun groups(): List<ByteArray> = stored { it.groups() }.filter { it.kind == 0uL }.map { it.groupId }

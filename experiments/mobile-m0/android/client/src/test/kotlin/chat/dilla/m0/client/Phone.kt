@@ -83,6 +83,9 @@ internal class Script {
     /** Status and code for the next messages, which never get to the server. */
     val refusals = ConcurrentLinkedQueue<Pair<Int, String>>()
 
+    /** Groups that are in the phone's store only. The server is made to say that there is nothing new in them. */
+    val ownGroups = CopyOnWriteArrayList<String>()
+
     /** The socket in use. */
     @Volatile private var current: Cut? = null
 
@@ -102,8 +105,16 @@ internal class Script {
     suspend fun cut() = end(DillaError("E_NETWORK"))
     suspend fun end(why: DillaError) = checkNotNull(current).run { gone = why; real.shut() }
 
+    /** A request the client knows nothing of. It passes over the answer. */
+    suspend fun ask(method: String, route: String) =
+        checkNotNull(current).real.send(Frame(Frame.REQUEST, null, listOf(Cbor.Uint(1uL shl 40), Cbor.Text(method), Cbor.Text(route), Cbor.Bytes(ByteArray(0)), Cbor.Null)).encoded)
+
     /** The server says something, and in the order of what it said before. */
     fun say(frame: Frame) = checkNotNull(current).said.add(frame)
+
+    /** `frame` with another answer in it. */
+    fun answer(frame: Frame, status: Int, body: Cbor) = Frame(frame.op, null, listOf(frame.payload[0], Cbor.Uint(status.toULong()), Cbor.Bytes(body.encoded)))
+    fun refusal(frame: Frame, status: Int, code: String = "E_TEST") = answer(frame, status, Cbor.of(Cbor.Text(code), Cbor.Text(""), Cbor.Null))
 
     private inner class Cut(val real: GatewaySocket) : GatewaySocket {
         private val routes = ConcurrentHashMap<ULong, String>()
@@ -135,7 +146,9 @@ internal class Script {
                 ready.removeFirstOrNull()?.let { return it.encoded }
                 var frame = Frame.decode(try { real.receive() } catch (e: DillaError) { throw gone ?: e })
                 if (frame.op == Frame.RESPONSE) refused.remove(frame.payload[0].uint())?.let { frame = Frame(frame.op, null, listOf(frame.payload[0]) + it) }
-                ready.addAll(incoming(frame, if (frame.op == Frame.RESPONSE) routes[frame.payload[0].uint()] else null))
+                val route = if (frame.op == Frame.RESPONSE) routes[frame.payload[0].uint()] else null
+                if (route != null && ownGroups.any(route::contains)) frame = answer(frame, 200, Cbor.of())
+                ready.addAll(incoming(frame, route))
                 while (said.isNotEmpty()) ready.add(said.removeAt(0))
             }
         }

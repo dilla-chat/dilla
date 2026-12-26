@@ -53,7 +53,7 @@ internal class Membership(
     /** Back into a group this phone lost the thread of. The messages it has stay. */
     suspend fun repair(group: Id) {
         val row = row(group) ?: return
-        if (!repaired.add(group)) throw DillaError("E_GROUP_LOST")
+        if (!repaired.add(group)) throw DillaError("E_OUT_OF_GROUP")
         join(group, row.communityId, row.targetId)
     }
 
