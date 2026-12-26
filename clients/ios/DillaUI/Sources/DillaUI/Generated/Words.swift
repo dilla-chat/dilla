@@ -29,20 +29,38 @@ public enum Words {
   /// Channel actions
   public static func s413ChannelActions() -> String { Self.text("4_13.channel_actions") }
 
+  /// Collapse
+  public static func s413Collapse() -> String { Self.text("4_13.collapse") }
+
   /// Connected.
   public static func s413Connected() -> String { Self.text("4_13.connected") }
+
+  /// Conversation actions
+  public static func s413ConversationActions() -> String { Self.text("4_13.conversation_actions") }
+
+  /// Expand
+  public static func s413Expand() -> String { Self.text("4_13.expand") }
 
   /// Fit
   public static func s413Fit() -> String { Self.text("4_13.fit") }
 
+  /// Full
+  public static func s413Full() -> String { Self.text("4_13.full") }
+
   /// Full screen
   public static func s413FullScreen() -> String { Self.text("4_13.full_screen") }
+
+  /// Half
+  public static func s413Half() -> String { Self.text("4_13.half") }
 
   /// Message actions
   public static func s413MessageActions() -> String { Self.text("4_13.message_actions") }
 
   /// Microphone on.
   public static func s413MicrophoneOn() -> String { Self.text("4_13.microphone_on") }
+
+  /// {n} of 6 digits
+  public static func s413NOf6Digits(n: Int) -> String { Self.text("4_13.n_of_6_digits", n) }
 
   /// {name}, channel
   public static func s413NameChannel(name: String) -> String { Self.text("4_13.name_channel", name) }
@@ -73,6 +91,12 @@ public enum Words {
 
   /// reply to {name}: {text}
   public static func s413ReplyToNameText(name: String, text: String) -> String { Self.text("4_13.reply_to_name_text", name, text) }
+
+  /// Sheet size
+  public static func s413SheetSize() -> String { Self.text("4_13.sheet_size") }
+
+  /// Six-digit code
+  public static func s413SixDigitCode() -> String { Self.text("4_13.six_digit_code") }
 
   /// The call ended.
   public static func s413TheCallEnded() -> String { Self.text("4_13.the_call_ended") }
@@ -275,11 +299,29 @@ public enum Words {
   /// With a passkey.
   public static func a2WithAPasskey() -> String { Self.text("a2.with_a_passkey") }
 
+  /// With your identity provider.
+  public static func a2WithYourIdentityProvider() -> String { Self.text("a2.with_your_identity_provider") }
+
   /// You closed the sign-in page. Nothing was changed.
   public static func a2YouClosedTheSignIn() -> String { Self.text("a2.you_closed_the_sign_in") }
 
   /// You’re signed in
   public static func a2YoureSignedIn() -> String { Self.text("a2.youre_signed_in") }
+
+  /// Backup code
+  public static func a2BackupCodeBackupCode() -> String { Self.text("a2_backup_code.backup_code") }
+
+  /// Eight characters. The dash is added for you.
+  public static func a2BackupCodeEightCharactersTheDashIs() -> String { Self.text("a2_backup_code.eight_characters_the_dash_is") }
+
+  /// One of the ten codes you saved when you created the account. Each works once.
+  public static func a2BackupCodeOneOfTheTenCodes() -> String { Self.text("a2_backup_code.one_of_the_ten_codes") }
+
+  /// Use your authenticator app instead
+  public static func a2BackupCodeUseYourAuthenticatorAppInstead() -> String { Self.text("a2_backup_code.use_your_authenticator_app_instead") }
+
+  /// Your digits are still here. If your authenticator shows a new code by now, type that one.
+  public static func a2CodeStepYourDigitsAreStillHere() -> String { Self.text("a2_code_step.your_digits_are_still_here") }
 
   /// Both open {instance} in a sign-in sheet, then bring you back here.
   public static func a2Step1BothOpenInstanceInA(instance: String) -> String { Self.text("a2_step_1.both_open_instance_in_a", instance) }
@@ -491,6 +533,9 @@ public enum Words {
   /// The key in 13 groups of four
   public static func b1TheKeyIn13Groups() -> String { Self.text("b1.the_key_in_13_groups") }
 
+  /// The key you typed was not kept. You type it again after signing in.
+  public static func b1TheKeyYouTypedWas() -> String { Self.text("b1.the_key_you_typed_was") }
+
   /// This phone is new. Enter your recovery key to read your conversations here.
   public static func b1ThisPhoneIsNewEnter() -> String { Self.text("b1.this_phone_is_new_enter") }
 
@@ -508,6 +553,9 @@ public enum Words {
 
   /// You can start now. Older messages keep arriving while you use the app, also on mobile data.
   public static func b3YouCanStartNowOlder() -> String { Self.text("b3.you_can_start_now_older") }
+
+  /// You can use Dilla as usual. Where older messages are missing, the conversation says so.
+  public static func b3YouCanUseDillaAs() -> String { Self.text("b3.you_can_use_dilla_as") }
 
   /// Block
   public static func blockBlock() -> String { Self.text("block.block") }

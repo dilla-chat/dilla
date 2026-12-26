@@ -219,6 +219,14 @@ object Sizes {
     val largestTextSmall: Int = 175
     /** In %. */
     val largestTextTitle: Int = 150
+    val markTagHeight: Dp = 16.dp
+    val markTagHeightLargestText: Dp = 22.dp
+    val markTagPaddingSide: Dp = 5.dp
+    val markTagPaddingSideWithBorder: Dp = 4.dp
+    val icOffButtonLine: Dp = 1.dp
+    /** Square (butt) ends. */
+    val icOffButtonDash: Dp = 4.dp
+    val icOffButtonGap: Dp = 3.dp
     /** Read from K-1-navigation. */
     val tabIcon: Dp = 24.dp
     /** Read from K-1-navigation. */
@@ -699,7 +707,7 @@ object Sizes {
     val choiceCardPadding: Dp = 14.dp
     /** Read from States-C-1. */
     val skeletonRow: Dp = 56.dp
-    /** Read from K-2-rows. As a browser draws `1px dashed`, the design has no length. With more contrast the border of an off button too (T-414). */
+    /** Read from K-2-rows. Of the chip that adds a reaction: as a browser draws `1px dashed`, the design has no length. An off button has its own. */
     val dash: Dp = 3.dp
     /** Read from K-2-rows. */
     val dashGap: Dp = 2.dp
@@ -731,8 +739,7 @@ object Type {
     val key: TypeToken = TypeToken(size = 17f, line = 24f, weight = 600, tracking = 0.04f, largestSize = 25f, largestLine = 32f, family = TypeFamily.Mono, capitals = false)
     val tabLabel: TypeToken = TypeToken(size = 11f, line = 14f, weight = 400, tracking = 0f, largestSize = 15f, largestLine = 18f, family = TypeFamily.Mono, capitals = false)
     val dockLabel: TypeToken = TypeToken(size = 12f, line = 16f, weight = 400, tracking = 0f, largestSize = 16f, largestLine = 20f, family = TypeFamily.Mono, capitals = false)
-    /** Read from K-2-rows. LIVE, CAM and BOT. The boards of whole screens draw LIVE in 11. It grows to 150 %, as labels in capitals do (T-410). */
-    val mark: TypeToken = TypeToken(size = 10f, line = 14f, weight = 700, tracking = 0.06f, largestSize = 15f, largestLine = 20f, family = TypeFamily.Mono, capitals = true)
+    val mark: TypeToken = TypeToken(size = 11f, line = 14f, weight = 700, tracking = 0.06f, largestSize = 16f, largestLine = 20f, family = TypeFamily.Mono, capitals = true)
 }
 
 /** Times in milliseconds, the second with reduced motion, and the one curve. */

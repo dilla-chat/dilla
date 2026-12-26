@@ -316,7 +316,6 @@
     "workspace.signOut"
   ],
   "own": {
-    "a2.with_a_passkey": { "text": "With a passkey.", "where": "States-A-2" },
     "a1_start.your_people": { "text": "Your people.", "where": "Start" },
     "a1_start.your_instance": { "text": "Your instance.", "where": "Start" },
     "a1_start.connect_to_the_dilla_address": { "text": "Connect to the Dilla address your community uses. Your account and conversations stay with that instance.", "where": "Start" },
@@ -529,6 +528,7 @@
     "a2_step_1.sign_in_step_n_of": "the number of a step",
     "d4.n": "a number alone",
     "d4.n_more": "“1 more” reads the same",
+    "4_13.n_of_6_digits": "it counts to six digits",
     "d5.picture_n_of_total_from": "the place in a row of pictures",
     "m_delete.delete_account_step_n_of": "the number of a step",
     "m_you.n_blocked": "reads the same for one",

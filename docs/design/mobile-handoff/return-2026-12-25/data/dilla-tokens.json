@@ -436,6 +436,17 @@
    "largest_line": 20,
    "family": "mono",
    "status": "added"
+  },
+  {
+   "token": "mark",
+   "size": 11,
+   "line": 14,
+   "weight": 700,
+   "tracking_em": 0.06,
+   "largest_size": 16,
+   "largest_line": 20,
+   "family": "mono, capitals",
+   "status": "added"
   }
  ],
  "families": {
@@ -912,6 +923,55 @@
    "android": 150,
    "unit": "%",
    "status": "added"
+  },
+  {
+   "token": "mark-tag-height",
+   "iphone": 16,
+   "android": 16,
+   "unit": "px",
+   "status": "added"
+  },
+  {
+   "token": "mark-tag-height-largest-text",
+   "iphone": 22,
+   "android": 22,
+   "unit": "px",
+   "status": "added"
+  },
+  {
+   "token": "mark-tag-padding-side",
+   "iphone": 5,
+   "android": 5,
+   "unit": "px",
+   "status": "added"
+  },
+  {
+   "token": "mark-tag-padding-side-with-border",
+   "iphone": 4,
+   "android": 4,
+   "unit": "px",
+   "status": "added"
+  },
+  {
+   "token": "ic-off-button-line",
+   "iphone": 1,
+   "android": 1,
+   "unit": "px",
+   "status": "added, increased contrast"
+  },
+  {
+   "token": "ic-off-button-dash",
+   "iphone": 4,
+   "android": 4,
+   "unit": "px, square (butt) ends",
+   "status": "added, increased contrast"
+  },
+  {
+   "token": "ic-off-button-gap",
+   "iphone": 3,
+   "android": 3,
+   "unit": "px",
+   "status": "added, increased contrast"
   }
  ],
  "motion": [

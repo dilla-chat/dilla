@@ -19,7 +19,7 @@
  *   one        the text for exactly one. A desktop key takes it by itself from its neighbour (`x.other` and `x.one`).
  *   split      several texts in one entry: { new key: text }. A new key can be changed like any other.
  *   neverOne   texts with {n} or {count} that read the same for one
- * values.json: { colors: { token: { value, from } }, sizes: { token: { ios, android, unit?, note?, from } }, type: { token: { …as in the return, note?, from } } }: what the return
+ * values.json: { colors: { token: { value, from } }, sizes: { token: { ios, android, unit?, note?, from } } }: what the return
  *   leaves out, with the artboard it was read from. A size with a unit is a plain number, as in the return.
  * avatars.json: [{ name, ground, initials }], examples of the desktop's rule for a person without a picture, for the phones' tests:
  *   `ground` is the place in Colors.avatarGrounds, FNV-1a over the code points of `avatar58:<name>`, modulo their number.
@@ -170,20 +170,20 @@ export function buildValues(tokens, own = {}, grounds = []) {
     ...tokens.sizes.map(({ iphone, ...size }) => ({ ...size, ios: iphone })),
     ...Object.entries(own.sizes ?? {}).map(([token, size]) => ({ token, unit: 'px', ...size, from: read(token, size.from) })),
   ].map(({ token, ios, android, unit, note: more, from }) => {
-    const length = unit === 'px';
+    // “px, square ends”: a length, and something to know about it.
+    const [length, beside] = [/^px(?:, |$)/.test(unit), unit.replace(/^px,? ?/, '')];
     if (!length && !PLAIN_UNITS.includes(unit)) throw new Error(`${token}: a size in the unknown unit ${unit}`);
-    const note = [!length && `In ${unit}.`, from, more].filter(Boolean).join(' ');
+    const note = [length ? beside && `${beside[0].toUpperCase()}${beside.slice(1)}.` : `In ${unit}.`, from, more].filter(Boolean).join(' ');
     const dp = android < 0 ? `(${android}).dp` : `${android}.dp`;
     return { token, note, kotlin: length ? ['Dp', dp] : ['Int', `${android}`], swift: [length ? 'CGFloat' : 'Int', `${ios}`] };
   });
-  const styles = [...tokens.type, ...Object.entries(own.type ?? {}).map(([token, style]) => ({ token, ...style, note: [read(token, style.from), style.note].filter(Boolean).join(' ') }))];
-  const type = styles.map((t) => {
+  const type = tokens.type.map((t) => {
     const [family, capitals] = FAMILIES[t.family] ?? [];
     if (family === undefined) throw new Error(`${t.token}: a style of the unknown family ${t.family}`);
     const list = [['size', t.size], ['line', t.line], ['weight', t.weight, 'Int'], ['tracking', t.tracking_em], ['largestSize', t.largest_size], ['largestLine', t.largest_line]];
     const kotlin = [...list.map(([k, v, int]) => `${k} = ${int ? v : f(v)}`), `family = TypeFamily.${family}`, `capitals = ${capitals}`];
     const swift = [...list.map(([k, v]) => `${k}: ${v}`), `family: .${camel(family)}`, `capitals: ${capitals}`];
-    return { token: t.token, note: t.note ?? '', kotlin: ['TypeToken', `TypeToken(${kotlin.join(', ')})`], swift: ['TypeToken', `TypeToken(${swift.join(', ')})`] };
+    return { token: t.token, note: '', kotlin: ['TypeToken', `TypeToken(${kotlin.join(', ')})`], swift: ['TypeToken', `TypeToken(${swift.join(', ')})`] };
   });
   const motion = tokens.motion.map(({ token, ms, reduced_ms: reducedMs, reduced }) => {
     const curve = /^cubic-bezier\((.*)\)$/.exec(ms)?.[1].split(',').map(Number);
