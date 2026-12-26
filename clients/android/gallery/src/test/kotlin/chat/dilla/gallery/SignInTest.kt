@@ -551,6 +551,21 @@ class SignInTest {
         }
     }
 
+    /** The page stays after a wrong code, so this is where the instance has enough of them. */
+    @Test fun afterTooManyCodesThePageWaits() {
+        for (kind in CodeKind.entries) {
+            val code = if (kind == CodeKind.Backup) BACKUP_CODE else Cast.Secrets.signInCode
+            val sent = mutableListOf<CodeAction>()
+            show({ CodeScreen(CODE.copy(kind = kind, code = Secret(code), problem = CodeProblem.TooManyTries(42))) { sent += it } }) {
+                assertTrue("${said()}", said().any { "Try again in 42 s." in it })
+                assertTrue(SemanticsProperties.Disabled in compose.onNode(hasText("Verify") and hasClickAction()).fetchSemanticsNode().config)
+                field().requestFocus()
+                field().performImeAction()
+                assertEquals(emptyList<CodeAction>(), sent)
+            }
+        }
+    }
+
     /** One stop: its name, digit by digit what is there, and how much that is. */
     @Test fun theSixDigitsAreOneStop() {
         var state by mutableStateOf(CODE.copy(code = Secret("4812")))

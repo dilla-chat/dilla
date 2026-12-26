@@ -199,8 +199,7 @@ private fun ColumnScope.NameAndPassword(state: SignInState, send: (SignInAction)
     Gap(Sizes.fieldBelow)
     LabelledField(Words.onboardingIdentityPassword(), state.password.text, { send(SignInAction.EditPassword(Secret(it))) }, FieldKind.Password, busy = state.busy, error = wrong, onDone = { if (wait == null) signIn() })
     if (wrong != null) FieldError(wrong)
-    val banner = Modifier.padding(top = Sizes.formTitleTop)
-    if (wait != null) BannerBlock(BannerKind.Warning, Words.signinErrorTooMany(wait), banner, counts = true)
+    if (wait != null) TooMany(wait)
     if (state.problem == SignInProblem.ConnectionDropped) Dropped(signIn)
     Gap(Sizes.formButtonTop)
     DillaButton(if (wait == null) Words.a5Continue() else Words.a2ContinueInSecondsS(wait), signIn, enabled = wait == null, busy = state.busy, arrow = wait == null)
@@ -219,6 +218,9 @@ private fun ColumnScope.NameAndPassword(state: SignInState, send: (SignInAction)
     Push()
     if (state.problem == null) TextButton(Words.a2Step1HaveAnInviteCreateAn(), { send(SignInAction.CreateAccount) }, Modifier.fillMaxWidth(), enabled = !state.busy)
 }
+
+@Composable
+private fun TooMany(seconds: Int) = BannerBlock(BannerKind.Warning, Words.signinErrorTooMany(seconds), Modifier.padding(top = Sizes.formTitleTop), counts = true)
 
 /** The connection was lost on the way. What was typed is still there. */
 @Composable
@@ -295,9 +297,9 @@ fun CodeScreen(state: CodeState, send: (CodeAction) -> Unit) = OnboardingPage(at
 private fun ColumnScope.SixDigits(state: CodeState, send: (CodeAction) -> Unit) {
     StepTitle(Words.signinTotpTitle(), Words.signinTotpBody())
     Gap(Sizes.formFieldTop)
-    val isWhole = state.code.text.length == DIGITS
+    val canSend = state.code.text.length == DIGITS && state.problem !is CodeProblem.TooManyTries
     val wrong = Words.a2CodeStepThatCodeDidNotWork().takeIf { state.problem == CodeProblem.Wrong }
-    CodeField(state.code.text, { send(CodeAction.Edit(Secret(it))) }, { if (isWhole) send(CodeAction.Verify) }, busy = state.busy, error = wrong)
+    CodeField(state.code.text, { send(CodeAction.Edit(Secret(it))) }, { if (canSend) send(CodeAction.Verify) }, busy = state.busy, error = wrong)
     when (state.problem) {
         null -> Hint(Words.a2Step2YourPhoneCanFillThe(), Modifier.padding(top = Sizes.pickRowGap))
         CodeProblem.Wrong -> FieldError(Words.a2CodeStepThatCodeDidNotWork())
@@ -305,9 +307,10 @@ private fun ColumnScope.SixDigits(state: CodeState, send: (CodeAction) -> Unit) 
             Dropped { send(CodeAction.Verify) }
             Hint(Words.a2CodeStepYourDigitsAreStillHere(), Modifier.padding(top = Sizes.pickRowGap))
         }
+        is CodeProblem.TooManyTries -> TooMany(state.problem.seconds)
     }
     TextButton(Words.factorSigninUseBackup(), { send(CodeAction.UseBackupCode) }, enabled = !state.busy, align = TextAlign.Start)
-    Verify(state, isWhole, send)
+    Verify(state, canSend, send)
 }
 
 private const val BACKUP_CODE_LENGTH = 26
@@ -317,24 +320,24 @@ private fun ColumnScope.BackupCode(state: CodeState, send: (CodeAction) -> Unit)
     StepTitle(Words.factorSigninUseBackup(), Words.a2BackupCodeTypeOneOfTheBackup())
     Gap(Sizes.formFieldTop)
     // With or without the dashes between its groups, it is the same code.
-    val isWhole = state.code.text.count { it.isLetterOrDigit() } == BACKUP_CODE_LENGTH
+    val canSend = state.code.text.count { it.isLetterOrDigit() } == BACKUP_CODE_LENGTH && state.problem !is CodeProblem.TooManyTries
     val wrong = Words.a2BackupCodeThatBackupCodeDidNot().takeIf { state.problem == CodeProblem.Wrong }
     LabelledField(
-        Words.a2BackupCodeBackupCode(), state.code.text, { send(CodeAction.Edit(Secret(it))) }, FieldKind.BackupCode, busy = state.busy, error = wrong, onDone = { if (isWhole) send(CodeAction.Verify) },
+        Words.a2BackupCodeBackupCode(), state.code.text, { send(CodeAction.Edit(Secret(it))) }, FieldKind.BackupCode, busy = state.busy, error = wrong, onDone = { if (canSend) send(CodeAction.Verify) },
     )
     if (wrong != null) FieldError(wrong)
-    if (state.problem == CodeProblem.ConnectionDropped) Dropped { send(CodeAction.Verify) }
+    if (state.problem == CodeProblem.ConnectionDropped) Dropped { send(CodeAction.Verify) } else if (state.problem is CodeProblem.TooManyTries) TooMany(state.problem.seconds)
     Hint(Words.a2BackupCodeABackupCodeHas26(), Modifier.padding(top = Sizes.fieldErrorGap))
     TextButton(Words.a2BackupCodeUseYourAuthenticatorAppInstead(), { send(CodeAction.UseAuthenticatorApp) }, enabled = !state.busy, align = TextAlign.Start)
-    Verify(state, isWhole, send)
+    Verify(state, canSend, send)
 }
 
 /** While "Try again" stands in the banner, that is the way on. */
 @Composable
-private fun ColumnScope.Verify(state: CodeState, isWhole: Boolean, send: (CodeAction) -> Unit) {
+private fun ColumnScope.Verify(state: CodeState, canSend: Boolean, send: (CodeAction) -> Unit) {
     Push()
     Gap(Sizes.formButtonTop)
-    DillaButton(Words.signinTotpSubmit(), { send(CodeAction.Verify) }, enabled = isWhole && state.problem != CodeProblem.ConnectionDropped, busy = state.busy, arrow = true)
+    DillaButton(Words.signinTotpSubmit(), { send(CodeAction.Verify) }, enabled = canSend && state.problem != CodeProblem.ConnectionDropped, busy = state.busy, arrow = true)
 }
 
 // B1

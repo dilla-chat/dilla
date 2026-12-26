@@ -90,14 +90,16 @@ sealed interface SignInAction {
 data class CodeState(val instance: String, val handle: String, val kind: CodeKind, val code: Secret, val problem: CodeProblem?, val busy: Boolean)
 /** A code of the authenticator app has six digits, a backup code 26 letters and digits. */
 enum class CodeKind { Authenticator, Backup }
-enum class CodeProblem {
+sealed interface CodeProblem {
     /**
      * The page stays: the view-model signs in again by itself, with the password that it still has. It takes a wrong code of the
      * authenticator app away, as that one is over. A backup code stays, as a letter of it may be misread.
      */
-    Wrong,
+    data object Wrong : CodeProblem
     /** Lost while the code was on its way. The code stays, and [CodeAction.Verify] tries again. */
-    ConnectionDropped,
+    data object ConnectionDropped : CodeProblem
+    /** So many wrong ones that the instance takes none for a while. */
+    data class TooManyTries(val seconds: Int) : CodeProblem
 }
 
 sealed interface CodeAction {
