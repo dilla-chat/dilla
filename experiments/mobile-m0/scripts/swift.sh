@@ -28,6 +28,14 @@ if [ "$1" = client ]; then
     -v "$M0_OUT:$M0_OUT" "${of[@]}" "$out/build/release/m0-client" "$@"
 fi
 
+# Everything: the floods of HttpTests come after the rest. Beside them, on a busy computer, sign-ins missed their deadlines.
+if [ "$*" = test ] && [ -z "${M0_SECRETS:-}" ]; then
+  code=0
+  "$0" test --skip HttpTests || code=$?
+  "$0" test --filter HttpTests || code=$?
+  exit "$code"
+fi
+
 if [ "$1" = test ] && [ -z "${M0_SECRETS:-}" ]; then
   exec node "$M0/scripts/swift-world.mjs" "$0" "$@"
 fi
