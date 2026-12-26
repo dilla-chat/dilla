@@ -37,7 +37,8 @@ actor SyncEngine {
   private var judged: Set<Trust.Leaf> = []
   /// The epoch whose people were judged.
   private var peopled: [Data: UInt64] = [:]
-  private var lanes: [Data: [CheckedContinuation<Void, Never>]] = [:]
+  private var lanes: [Data: [(turn: UInt64, begin: CheckedContinuation<Void, any Error>)]] = [:]
+  private var turns: UInt64 = 0
   private var timers: [String: Task<Void, Never>] = [:]
   /// A connection stands and everything was asked for once.
   private var isLive = false
@@ -46,6 +47,9 @@ actor SyncEngine {
 
   /// Nothing more is begun.
   private var resting = false
+  /// How long after a lost answer the server may still be at work on a message.
+  private(set) var secondLook = Duration.seconds(5)
+  func look(after wait: Duration) { secondLook = wait }
 
   init(core: CoreActor, http: Http, unread: Unread, rows: Int) {
     self.rows = rows
@@ -78,12 +82,22 @@ actor SyncEngine {
     if resting { await gateway.close() }
     guard !resting else { throw DillaError(.notConnected) }
     (self.gateway, isLive) = (gateway, false)
+    Task { for await _ in gateway.deletions { await self.deletedAtOnce() } }
+  }
+
+  /// The store can take a deletion of what it has at any time, and once it has it no end of the program can undo that. The group stays
+  /// closed until its turn, and a screen that shows it is told.
+  private func deletedAtOnce() async {
+    for group in unread.deletedIn() {
+      changed.yield(group)
+      try? await delete(group)
+    }
   }
 
   /// Waits until a connection has caught up. Throws when none will come.
   func connected() async throws {
     while !isLive {
-      guard !resting, !revoked else { throw DillaError(.notConnected) }
+      guard !resting, !revoked else { throw DillaError(revoked ? .revoked : .notConnected) }
       try await Task.sleep(for: .milliseconds(50))
     }
   }
@@ -116,23 +130,25 @@ actor SyncEngine {
   }
 
   /// Says how far this phone is and lets the connection go. What is on its way ends with an error, and the core keeps what it has.
+  /// It takes three seconds at the most, whatever a server does: iOS ends an app that is suspended with an open store.
   func rest() async {
     (resting, isLive) = (true, false)
     for timer in timers.values { timer.cancel() }
     timers = [:]
-    if gateway != nil {
-      await withTaskGroup(of: Void.self) { all in
-        // A server that does not answer keeps nobody from leaving.
-        all.addTask { try? await Task.sleep(for: .seconds(3)) }
-        all.addTask {
-          for group in await self.channels.keys { try? await self.lane(group) { try await self.tellCursor(group) } }
-        }
-        await all.next()
-        await gateway?.close()
-        gateway = nil
-        all.cancelAll()
+    if let gateway {
+      let telling = Task { for group in channels.keys { try? await lane(group) { try await self.tellCursor(group) } } }
+      let late = Task {
+        do { try await Task.sleep(for: .seconds(3)) } catch { return }
+        telling.cancel()  // It may wait for a turn that does not come,
+        await gateway.close()  // or for an answer.
       }
+      await telling.value
+      late.cancel()
+      await gateway.close()
+      self.gateway = nil
     }
+    // Whoever is still at work, also for a caller nobody can stop, gets no more answers over HTTP either.
+    trust.requests.end()
     changed.finish()
   }
 
@@ -166,17 +182,31 @@ actor SyncEngine {
     }
   }
 
-  /// One at a time in a group, in the order they came. `body` must not ask for the same lane.
+  /// One at a time in a group, in the order they came. `body` must not ask for the same lane. Who is cancelled waits no longer.
   func lane<T: Sendable>(_ group: Data, _ body: @Sendable () async throws -> T) async throws -> T {
     if lanes[group] == nil {
       lanes[group] = []
     } else {
-      await withCheckedContinuation { lanes[group]?.append($0) }
+      turns += 1
+      let turn = turns
+      try await withTaskCancellationHandler {
+        try await withCheckedThrowingContinuation { (begin: CheckedContinuation<Void, any Error>) in
+          guard !Task.isCancelled else { return begin.resume(throwing: CancellationError()) }
+          lanes[group]?.append((turn, begin))
+        }
+      } onCancel: {
+        Task { await self.stopWaiting(turn, in: group) }
+      }
     }
     defer {
-      if lanes[group]?.isEmpty == false { lanes[group]?.removeFirst().resume() } else { lanes[group] = nil }
+      if lanes[group]?.isEmpty == false { lanes[group]?.removeFirst().begin.resume() } else { lanes[group] = nil }
     }
     return try await body()
+  }
+
+  private func stopWaiting(_ turn: UInt64, in group: Data) {
+    guard let place = lanes[group]?.firstIndex(where: { $0.turn == turn }) else { return }  // It has its turn already.
+    lanes[group]?.remove(at: place).begin.resume(throwing: CancellationError())
   }
 
   func ask(_ method: String, _ route: String, _ body: Data = Data(), key: Data? = nil, patient: Bool = true) async throws -> Data {
@@ -187,7 +217,8 @@ actor SyncEngine {
   // MARK: servers and channels
 
   private func loadServers() async throws {
-    let (servers, channels) = try await ServerRow.load { try await self.ask("GET", $0) }
+    let stored = { @Sendable [core] in try await core.run { try $0.groups() } }
+    let (servers, channels) = try await ServerRow.load({ try await self.ask("GET", $0) }, stored: stored)
     (self.servers, self.channels) = (servers, channels)
   }
 

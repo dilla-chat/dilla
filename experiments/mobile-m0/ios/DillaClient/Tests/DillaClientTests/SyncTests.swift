@@ -74,7 +74,7 @@ import m0_core_ffi
   @Test func aMessageTheServerNeverGotIsSentAgain() async throws {
     let phone = try await Phone.online()
     phone.wire.once {
-      if case .asks(let line) = $0, line.hasPrefix("POST"), line.hasSuffix("/message") { return .cut }
+      if case .asks(let line, _) = $0, line.hasPrefix("POST"), line.hasSuffix("/message") { return .cut }
       return .pass
     }
     phone.wire.forget()
@@ -101,6 +101,94 @@ import m0_core_ffi
     #expect(try await phone.agrees() == sent + 15)
   }
 
+  /// The server's list says that another channel has this channel's group. Who writes in the one must not be read in the other. The core
+  /// refuses to join such a group; here the phone is in it already.
+  @Test(arguments: [false, true]) func aListCannotGiveAChannelAnothersGroup(alone: Bool) async throws {
+    let phone = try await Phone.online()
+    let (channel, sent) = try await (phone.channel(), phone.sent())
+    let other = Data((0..<16).map { _ in UInt8.random(in: .min ... .max) })
+    phone.wire.rule {
+      guard case .answer(let line, let frame) = $0, line.hasSuffix("/channels"),
+        let rows = try? Cbor(decoding: frame[2].bytes()).array(0), let row = try? rows.first(where: { try $0.array(11)[0] == .bytes(channel) })
+      else { return .pass }
+      guard var parts = try? row.array(11) else { return .pass }
+      parts[0] = .bytes(other)
+      let list = Cbor.array((alone ? [] : rows) + [.array(parts)]).encoded
+      return .instead([Frame(Frame.Op.response, Array(frame.payload.prefix(2)) + [.bytes(list)])])
+    }
+    await phone.client.disconnect()
+    phone.wire.forget()
+    try await phone.client.connect()
+    let listed = try await phone.client.servers().flatMap(\.channels)
+    #expect(listed.count == (alone ? 1 : 2) && listed.contains { $0.id == other && $0.group == nil })
+    await #expect(throws: DillaError(code: "E_UNKNOWN_CHANNEL")) { try await phone.client.send("for the other", to: other) }
+    #expect(phone.wire.count("POST", "/message") == 0)
+    #expect(try await phone.client.timeline(of: other).isEmpty)
+    if !alone { #expect(try await phone.agrees() == sent) }
+
+    phone.wire.rule { _ in .pass }
+    await phone.client.disconnect()
+    try await phone.client.connect()
+    #expect(try await phone.agrees() == sent)
+  }
+
+  /// A server with a full disk answers so for hours. That is no reason to give a text up.
+  @Test func aServerThatCannotStoreLosesNothing() async throws {
+    let phone = try await Phone.online()
+    let (group, channel, sent) = try await (phone.group(), phone.channel(), phone.sent())
+    let engine = try #require(await phone.client.engine)
+    await engine.look(after: .milliseconds(50))
+    let refused = phone.refusesMessages(500, "E_INTERNAL")
+    let sending = Task { try await phone.client.send("patient", to: channel) }
+    // Its own tries come more and more seldom.
+    let end = ContinuousClock.now + .seconds(30)
+    while refused.get() < 9, ContinuousClock.now < end {
+      _ = try? await engine.lane(group) { try await engine.drain(group) }
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    #expect(refused.get() >= 9)
+    #expect(try await phone.outbox(group).count { $0 != 2 } == 1)
+    phone.wire.rule { _ in .pass }
+    try await sending.value
+    #expect(try await phone.agrees() == sent + 1)
+    await engine.look(after: .seconds(5))
+  }
+
+  /// The person who wrote it learns why. A place in the group is made anew once and not for every answer.
+  @Test func whatIsRefusedForGoodSaysWhy() async throws {
+    let phone = try await Phone.online()
+    let (channel, sent) = try await (phone.channel(), phone.sent())
+    for (status, code, posts, joins) in [(403, "E_FORBIDDEN", 1, 0), (403, "E_LEAF_NOT_CURRENT", 2, 1)] {
+      let refused = phone.refusesMessages(status, code)
+      phone.wire.forget()
+      await #expect(throws: DillaError(code: "E_NOT_SENT_" + code.dropFirst(2))) { try await phone.client.send("refused", to: channel) }
+      #expect(refused.get() == posts)
+      #expect(phone.wire.count("POST", "/resync") == joins)
+    }
+    phone.wire.rule { _ in .pass }
+    #expect(try await phone.agrees() == sent)
+  }
+
+  /// Whoever would type it again would send it twice.
+  @Test func aMessageThatWaitsIsNotCalledUnsent() async throws {
+    let phone = try await Phone.online()
+    let (channel, sent) = try await (phone.channel(), phone.sent())
+    let asked = Shared(false)
+    phone.wire.rule {
+      guard case .answer(let line, _) = $0, line.hasPrefix("POST"), line.hasSuffix("/message") else { return .pass }
+      asked.set(true)
+      return .instead([])
+    }
+    let sending = Task { try await phone.client.send("later", to: channel) }
+    try await eventually(within: .seconds(20)) { asked.get() ? true : nil }
+    await phone.client.disconnect()
+    await #expect(throws: DillaError(code: "E_QUEUED")) { try await sending.value }
+    await #expect(throws: DillaError(code: "E_NOT_CONNECTED")) { try await phone.client.send("never", to: channel) }
+    phone.wire.rule { _ in .pass }
+    try await phone.client.connect()
+    #expect(try await phone.agrees() == sent + 1)
+  }
+
   /// The server gives the phone a change nobody can apply, whenever it is back in the group. What waits is not given up for that, and
   /// goes out as soon as the group is well, without anybody sending anything.
   @Test func aMessageWaitsUntilThePhoneIsBackInTheGroup() async throws {
@@ -122,9 +210,8 @@ import m0_core_ffi
     try await client.connect()
     #expect(phone.wire.count("POST", "/resync") >= 1)
     try await phone.showsNothing()
-    func states() async throws -> [UInt64] {
-      try await Cbor(decoding: client.opened().run { try $0.outbox(group: group) }).array(0).map { try $0.array(2)[1].uint() }
-    }
+    // Without what other tests had refused.
+    func states() async throws -> [UInt64] { try await phone.outbox(group).filter { $0 != 2 } }
     #expect(try await states() == [0])
     // As a `send` that is still at work does.
     let engine = try #require(await client.engine)
@@ -172,6 +259,29 @@ import m0_core_ffi
     #expect(pages.withLock { $0 } >= 4)
   }
 
+  /// Somebody's list hangs, and with it everything in the group. Whoever waits for it is a caller the client cannot stop, as one who
+  /// sends is. The phone closes its store all the same: iOS ends an app that is suspended with an open one.
+  @Test func leavingWaitsForNoList() async throws {
+    let phone = try await Phone.online()
+    let (group, engine) = try await (phone.group(), #require(phone.client.engine))
+    phone.web.begin { _ in DillaError(code: Web.never) }
+    let judging = Task { try await engine.lane(group) { try await engine.judgeAgain(group) } }
+    try await eventually(within: .seconds(20)) { phone.web.users().isEmpty ? nil : true }
+    // And this waits for its turn behind it.
+    try await World.peer("send", ["n": 1])
+    try await Task.sleep(for: .milliseconds(200))
+    let began = ContinuousClock.now
+    await phone.client.disconnect()
+    #expect(ContinuousClock.now - began < .seconds(5))
+    #expect(phone.web.users().count == 1)
+    // It may end well: what is left to do after the lists needs only the store. The list itself would hang for 30 s.
+    _ = await judging.result
+    #expect(ContinuousClock.now - began < .seconds(10))
+    phone.web.begin { _ in nil }
+    try await phone.client.connect()
+    try await phone.agrees()
+  }
+
   @Test func changesWhileAwayAreCaughtUp() async throws {
     let phone = try await Phone.online()
     try await World.peer("send", ["n": 3])
@@ -186,10 +296,12 @@ import m0_core_ffi
     try await World.peer("send", ["n": 1])
     try await World.peer("delete", ["which": "newest"])
     try await phone.client.connect()
-    #expect(try await phone.agrees() == sent + 23)
+    let caughtUp = try await phone.agrees()
+    #expect(caughtUp == sent + 23)
     // And the epochs after them are this phone's too.
     try await phone.client.send("after", to: phone.channel())
-    #expect(try await phone.agrees() == sent + 24)
+    let after = try await phone.agrees()
+    #expect(after == sent + 24)
   }
 
   @Test func aMemberIsPutOutWhileThePhoneIsThere() async throws {
@@ -286,7 +398,8 @@ import m0_core_ffi
     try await World.peer("send", ["n": 1, "other": true])
     try await World.peer("remove", ["which": "newest"])
     try await phone.client.connect()
-    #expect(try await phone.agrees() == sent)
+    let after = try await phone.agrees()
+    #expect(after == sent + 1)
     let never = try #require(await phone.client.timeline(of: phone.channel(), limit: 1).last)
     let isEmptyToo = never.seq > place && never.status == 2 && never.msgId == nil
     #expect(isEmptyToo)
@@ -319,15 +432,48 @@ import m0_core_ffi
     #expect(try await phone.status(place) == 2)
   }
 
+  /// Its turn may come a minute later, and an app may be ended before that. A screen that shows the message is told at once too.
+  @Test func aDeletionIsStoredBeforeItsTurn() async throws {
+    let phone = try await Phone.online()
+    let group = try await phone.group()
+    let (changes, told) = (try await phone.client.changes(), Shared(0))
+    let screen = Task { for await one in changes where one == group { told.set(told.get() + 1) } }
+    let busy = try await Busy(phone)
+    let before = told.get()
+    try await busy.delete()
+    let (core, place) = (try await phone.client.opened(), busy.place)
+    func stored() async throws -> UInt64? {
+      try await core.run { try $0.timeline(group: group, beforeSeq: place + 1, limit: 1).last.map { UInt64($0.status) } }
+    }
+    let end = ContinuousClock.now + .seconds(5)
+    while try await stored() != 2, ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(try await stored() == 2)
+    try await phone.showsNothing()
+    #expect(told.get() > before)
+    try await busy.answered()
+    try await phone.agrees()
+    screen.cancel()
+    await phone.client.disconnect()  // The next one has a stream of its own.
+  }
+
   /// What its author deleted through the server is in no feed, and the server says it once. The phone is waiting for an answer then:
   /// the notice counts as it arrives and not when its turn comes, and it outlives the connection.
   @Test(arguments: [false, true]) func aNoticeNobodyGotToIsNotForgotten(storeIsShut: Bool) async throws {
     let phone = try await Phone.online()
-    let busy = try await Busy(phone)
+    let arrived = Shared(false)
+    let busy = try await Busy(phone) {
+      arrived.set(true)
+      return [$0]
+    }
     let place = busy.place
-    try await busy.delete()
-    try await phone.soonShowsNothing()
-    if storeIsShut { try await phone.client.opened().shut() }
+    if storeIsShut {
+      try await phone.client.opened().shut()  // It takes nothing now.
+      try await busy.delete()
+      try await eventually(within: .seconds(5)) { arrived.get() ? true : nil }
+    } else {
+      try await busy.delete()
+      try await phone.soonShowsNothing()
+    }
     await phone.client.disconnect()
     try await busy.ends()
     try await phone.showsNothing()
@@ -376,7 +522,8 @@ import m0_core_ffi
   @Test(arguments: ["E_DECODE", "E_TOO_LARGE", "E_REDIRECT"]) func oneBrokenListCostsItsOwnerOnly(code: String) async throws {
     let phone = try await Phone.online()
     let everybody = try await phone.listsAskedFor { _ in nil }
-    #expect(Set(everybody).count > 2)
+    let people = Set(everybody).count  // No ids in a report.
+    #expect(people > 2)
     let victim = Mutex<String?>(nil)
     // Whoever's turn comes first. The very first list is the account's own, read by itself.
     let asked = try await phone.listsAskedFor { user in
@@ -385,7 +532,7 @@ import m0_core_ffi
         return victim == user ? DillaError(code: code) : nil
       }
     }
-    let same = Set(asked) == Set(everybody)  // No ids in a report.
+    let same = Set(asked) == Set(everybody)
     #expect(same && victim.withLock { $0 } != nil)
     _ = try await phone.listsAskedFor { _ in nil }
     try await phone.agrees()
@@ -396,7 +543,8 @@ import m0_core_ffi
     let phone = try await Phone.online()
     let asked = try await phone.listsAskedFor { _ in DillaError(code: code) }
     // The account's own, and the first of the only group.
-    #expect(asked.count == 2)
+    let count = asked.count
+    #expect(count == 2)
     _ = try await phone.listsAskedFor { _ in nil }
     try await phone.agrees()
   }
@@ -571,7 +719,36 @@ private struct Phone {
     return web.users()
   }
 
-  func sent() async throws -> Int { try await entries().count }
+  /// How many messages this phone knows of, those among them that it never saw the content of.
+  func sent() async throws -> Int { try await entries().count + empty() }
+
+  /// Deleted by the server before this phone read them.
+  private func empty() async throws -> Int {
+    guard let channel = try await client.storedChannels().first else { return 0 }
+    return try await client.timeline(of: channel, limit: 200).count { $0.status == 2 && $0.msgId == nil }
+  }
+
+  /// The states of the phone's own messages that did not go out: 0 to be sent, 1 on its way, 2 given up.
+  func outbox(_ group: Data) async throws -> [UInt64] {
+    try await Cbor(decoding: client.opened().run { try $0.outbox(group: group) }).array(0).map { try $0.array(2)[1].uint() }
+  }
+
+  /// The server takes no message from here on: it never sees one, and is asked for something else in its place. Counts how many.
+  func refusesMessages(_ status: Int, _ code: String) -> Shared<Int> {
+    let refused = Shared(0)
+    let refusal = Cbor.bytes(Cbor.array([.text(code), .text(""), .null]).encoded)
+    wire.rule {
+      switch $0 {
+      case .asks(let line, let frame) where line.hasPrefix("POST") && line.hasSuffix("/message"):
+        refused.set(refused.get() + 1)
+        return .instead([Frame(Frame.Op.request, [frame.payload[0], .text("GET"), .text("/v1/communities"), .bytes(Data()), .null])])
+      case .answer(let line, let frame) where line.hasPrefix("POST") && line.hasSuffix("/message"):
+        return .instead([Frame(Frame.Op.response, [frame.payload[0], .uint(UInt64(status)), refusal])])
+      default: return .pass
+      }
+    }
+    return refused
+  }
 
   /// Whether this phone shows what the desktop shows, neither more nor less.
   func compare() async throws -> Bool {
@@ -586,10 +763,7 @@ private struct Phone {
   /// phone knows its place and not its id, and the desktop, which has both, misses it.
   private func counts() async throws -> [String: Int] {
     let shown = try await entries()
-    var empty = 0
-    if let channel = try await client.storedChannels().first {
-      empty = try await client.timeline(of: channel, limit: 200).count { $0.status == 2 && $0.msgId == nil }
-    }
+    let empty = try await empty()
     let answer = try await World.peer("compare", ["shown": shown.map { [$0.seq, $0.hash, $0.state] as [Any] }])
     var counts: [String: Int] = [:]
     for what in ["missing", "doubled", "out_of_order", "stale", "unknown"] { counts[what] = try #require(answer[what] as? NSNumber).intValue }
@@ -669,6 +843,8 @@ private final class Shared<T: Sendable>: Sendable {
 
 /// The phone's requests over HTTP. Of those for a device list it knows whose, and may let them fail.
 private final class Web: Sendable {
+  /// The fault of a server that takes a request and says nothing, for as long as a client waits.
+  static let never = "E_NEVER"
   private let state = Mutex<(asked: [String], fault: @Sendable (String) -> DillaError?)>(([], { _ in nil }))
 
   func begin(_ fault: @escaping @Sendable (String) -> DillaError?) { state.withLock { $0 = ([], fault) } }
@@ -683,7 +859,10 @@ private final class Web: Sendable {
         $0.asked.append(parts[2])
         return $0.fault
       }
-      if let error = fault(parts[2]) { throw error }
+      if let error = fault(parts[2]) {
+        if error.code == Web.never { try await Task.sleep(for: .seconds(30)) }
+        throw error
+      }
     }
     return try await Http.live(request, limits)
   }
@@ -700,7 +879,7 @@ private final class Gate: Sendable {
 private final class Wire: Sendable {
   enum Passing {
     /// A request on its way out, as "METHOD /route".
-    case asks(String)
+    case asks(String, Frame)
     /// Its answer, on its way in.
     case answer(String, Frame)
     /// Anything the server says unasked.
@@ -709,7 +888,7 @@ private final class Wire: Sendable {
 
   enum Act {
     case pass
-    /// Only inwards.
+    /// These pass and it does not.
     case instead([Frame])
     /// The connection breaks before it passes.
     case cut
@@ -736,7 +915,7 @@ private final class Wire: Sendable {
   }
 
   func act(on passing: Passing) async -> Act {
-    if case .asks(let line) = passing { asked.withLock { $0.append(line) } }
+    if case .asks(let line, _) = passing { asked.withLock { $0.append(line) } }
     return await now.withLock { $0 }(passing)
   }
 
@@ -766,7 +945,13 @@ private final class Wire: Sendable {
       if frame.op == Frame.Op.request {
         let line = try frame[1].text() + " " + frame[2].text()
         requests.withLock { $0[frame.payload[0].encoded] = line }
-        if case .cut = await wire.act(on: .asks(line)) { return await live.shut() }
+        switch await wire.act(on: .asks(line, frame)) {
+        case .pass: break
+        case .instead(let frames):
+          for frame in frames { try await live.send(frame.encoded) }
+          return
+        case .cut: return await live.shut()
+        }
       }
       try await live.send(data)
     }

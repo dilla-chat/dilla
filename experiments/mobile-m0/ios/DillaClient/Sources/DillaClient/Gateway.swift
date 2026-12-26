@@ -52,9 +52,12 @@ actor Gateway {
 
   /// What came for the sync engine, in order. It ends with the connection.
   nonisolated let frames: AsyncStream<Frame>
+  /// Says that `unread` has a new deletion. One is kept for all that came since the last look.
+  nonisolated let deletions: AsyncStream<Void>
   /// How long to wait before a commit nobody asked this phone for: this, and up to `jitter` more.
   nonisolated let backoff: (ms: UInt64, jitter: UInt64)
   private let feed: AsyncStream<Frame>.Continuation
+  private let deleted: AsyncStream<Void>.Continuation
   private let socket: GatewaySocket
   private let bound: Int
   private let beat: Duration
@@ -119,6 +122,7 @@ actor Gateway {
     (self.socket, self.backoff, self.bound, self.beat, self.newest) = (socket, backoff, bound, beat, newest)
     self.unread = unread
     (frames, feed) = AsyncStream.makeStream(bufferingPolicy: .bufferingOldest(Gateway.queued))
+    (deletions, deleted) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
   }
 
   private func start() {
@@ -141,11 +145,19 @@ actor Gateway {
   }
 
   private func took(_ data: Data) throws {
-    guard ended == nil else { return }
     // The head of a frame of op 60, the one kind that may be large.
     guard data.count <= (data.starts(with: [0x84, 0x18, 0x3c]) ? Gateway.largest : bound) else { throw DillaError(.tooLarge) }
     let frame = try Frame(decoding: data)
     newest = max(newest, frame.n)
+    if frame.op == Frame.Op.deleted {
+      // From here on the group is not shown: its turn may come long after. The server says it once, so it is kept before the queue
+      // can be full, and also when the phone has just left.
+      guard let group = frame.group else { throw DillaError.decode }
+      let fits = try unread.delete(group, frame[0].uint())
+      deleted.yield()
+      guard fits else { throw DillaError(.tooLarge) }
+    }
+    guard ended == nil else { return }
     switch frame.op {
     case Frame.Op.response:
       let (id, status, body) = try (frame[0].uint(), frame[1].uint(), frame[2].bytes())
@@ -154,11 +166,6 @@ actor Gateway {
     case Frame.Op.invalidSession: throw DillaError(.sessionRefused)
     case Frame.Op.reconnect: throw DillaError(.network)
     case let op where Frame.Op.synced.contains(op):
-      if op == Frame.Op.deleted {
-        // From here on the group is not shown: its turn may come long after. It is kept before the queue can be full.
-        guard let group = frame.group else { throw DillaError.decode }
-        guard try unread.delete(group, frame[0].uint()) else { throw DillaError(.tooLarge) }
-      }
       if case .dropped = feed.yield(frame) {
         missed = true
         unread.markAll()
@@ -179,6 +186,7 @@ actor Gateway {
     guard ended == nil else { return }
     ended = error
     feed.finish()
+    deleted.finish()
     // A change may have been made, and nobody will ever say.
     for (_, request) in waiting { request.done.resume(throwing: DillaError(request.changes ? .outcomeUnknown : .network)) }
     waiting = [:]

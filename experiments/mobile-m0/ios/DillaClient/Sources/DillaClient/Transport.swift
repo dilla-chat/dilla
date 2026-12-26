@@ -58,13 +58,14 @@ public struct DillaError: Error, Equatable, CustomStringConvertible {
     /// A change was asked for, and the connection ended before the answer.
     case outcomeUnknown = "E_OUTCOME_UNKNOWN"
     case passkeyRequired = "E_PASSKEY_REQUIRED"
+    /// The phone left before the server had the message. The store keeps it, and it goes out with the next connection.
+    case queued = "E_QUEUED"
     /// No recovery key at all. The core's own `E_RECOVERY_KEY` is about a well-formed one that does not open this account.
     case recoveryKeyForm = "E_RECOVERY_KEY_FORM"
     case redirect = "E_REDIRECT"
     /// A group is not to be shown: something may have been removed, and this phone does not know yet what.
     case removalsUnread = "E_REMOVALS_UNREAD"
     case revoked = "E_REVOKED"
-    case sendFailed = "E_SEND_FAILED"
     case sessionRefused = "E_SESSION_REFUSED"
     case sessionScope = "E_SESSION_SCOPE"
     case signInEvicted = "E_SIGNIN_EVICTED"

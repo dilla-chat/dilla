@@ -151,6 +151,9 @@ import Testing
     let error = await #expect(throws: DillaError.self) { try await server.http(seconds: 1).call("GET", "/v1/x") }
     #expect(ContinuousClock.now - start < .seconds(3))
     let sent = server.taken
+    #if canImport(FoundationNetworking)
+      #expect(error == DillaError(code: "E_TIMEOUT"))  // The one that is known. Another would be the client's own fault.
+    #endif
     withKnownIssue {
       #expect(error == DillaError(code: "E_REDIRECT"))
       #expect(sent < 16 << 20)

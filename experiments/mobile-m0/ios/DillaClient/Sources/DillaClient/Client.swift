@@ -295,7 +295,7 @@ public actor DillaClient {
   /// stands, so this answers what the store has, a message that was removed meanwhile too.
   public func timeline(of channel: Data, before seq: UInt64 = 0, limit: UInt32 = 100) async throws -> [TimelineRow] {
     let engine = try await enrolled()
-    guard let group = try await engine.core.run({ try $0.groups().first { $0.kind == 0 && $0.targetId == channel } }) else { return [] }
+    guard let group = try await engine.core.run({ try $0.groups().group(of: channel) }) else { return [] }
     return try await engine.timeline(group.groupId, before: seq, limit: limit)
   }
 
@@ -304,11 +304,17 @@ public actor DillaClient {
     return try await enrolled().core.run { try $0.groups().filter { $0.kind == 0 }.map(\.targetId) }
   }
 
-  /// Answers when the server has the message. Until then the store keeps it, and sends it with the next connection.
+  /// Answers when the server has the message, however long that takes. The error says what became of it:
+  /// - `E_QUEUED`: the phone left first. The store keeps the message, and sends it with the next connection.
+  /// - `E_NOT_SENT_…` and why: it was refused for good.
+  /// - Any other: nothing was stored, so nothing will be sent.
   public func send(_ text: String, to channel: Data) async throws {
     guard link != nil, let engine else { throw DillaError(.notConnected) }
-    guard let group = await engine.channels.values.first(where: { $0.id == channel })?.group else { throw DillaError(.unknownChannel) }
-    try await engine.send(text, to: group)
+    // The server says which channels there are, and never for whom a text is sealed: that is in the store.
+    guard await engine.servers.contains(where: { $0.channels.contains { $0.id == channel } }),
+      let group = try await engine.core.run({ try $0.groups().group(of: channel) }), group.state != 4
+    else { throw DillaError(.unknownChannel) }
+    try await engine.send(text, to: group.groupId)
   }
 
   /// One group and nothing else, then the connection ends: what a notification has time for. Answers the newest rows.

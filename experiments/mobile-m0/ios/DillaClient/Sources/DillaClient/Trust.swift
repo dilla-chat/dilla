@@ -1,5 +1,6 @@
 // area: trust: device lists and blocked sends
 import Foundation
+import Synchronization
 import m0_core_ffi
 
 /// Whose devices are in a group, and whether their accounts vouch for them (protocol/03 § Device lists). The server only
@@ -7,6 +8,7 @@ import m0_core_ffi
 struct Trust: Sendable {
   let core: CoreActor
   let http: Http
+  let requests = Requests()
 
   /// What a server may make a client read for one account.
   private enum Most {
@@ -19,6 +21,10 @@ struct Trust: Sendable {
   static let verdicts: Set<String> = ["E_DEVICE_UNLISTED", "E_DEVICE_REVOKED", "E_CREDENTIAL", "E_TIER_MISMATCH"]
 
   private static let stale = DillaError(.listStale)
+
+  private func get(_ path: String, _ token: String, ok: Set<Int> = [200]) async throws -> (status: Int, body: Data) {
+    try await requests.run { try await http.call("GET", path, token: token, ok: ok) }
+  }
 
   // MARK: this account's own list
 
@@ -35,7 +41,7 @@ struct Trust: Sendable {
     }
     guard let head = try await head(user, token) else { return listed }
     while try version < head[0].uint() {
-      let page = try await http.call("GET", "/v1/users/\(user.hex)/device-list?after=\(version)", token: token).body
+      let page = try await get("/v1/users/\(user.hex)/device-list?after=\(version)", token).body
       let status = try await Cbor(decoding: core.run { try $0.ownDeviceListUpdate(historyBody: page) }).array(2)
       let now = try status[0].uint()
       guard now > version else { throw Trust.stale }
@@ -49,7 +55,7 @@ struct Trust: Sendable {
 
   /// The newest list the server has of an account: `[version, list, signature, hash of the one before, attestation?, keys?]`.
   private func head(_ user: Data, _ token: String) async throws -> [Cbor]? {
-    let answer = try await http.call("GET", "/v1/users/\(user.hex)/device-list", token: token, ok: [200, 404])
+    let answer = try await get("/v1/users/\(user.hex)/device-list", token, ok: [200, 404])
     guard answer.status == 200 else { return nil }
     let head = try Cbor(decoding: answer.body).array(4)
     _ = try (head[0].uint(), head[1].bytes(), head[2].bytes(64), head[3].bytes(32))
@@ -70,7 +76,7 @@ struct Trust: Sendable {
         (rows, after) = ([last], newest)
       }
       while after < newest {
-        let page = try await http.call("GET", "/v1/users/\(user.hex)/device-list?after=\(after)", token: token).body
+        let page = try await get("/v1/users/\(user.hex)/device-list?after=\(after)", token).body
         let got = try Cbor(decoding: page).array(1)
         bytes += page.count
         guard got.count <= Most.page, bytes <= Most.bytes else { throw Trust.stale }
@@ -191,4 +197,35 @@ struct Trust: Sendable {
   }
 
   private var now: UInt64 { UInt64(Date().timeIntervalSince1970) }
+}
+
+/// The requests over HTTP that belong to a connection, whoever asked for them. They end with it: the task of a caller who sends is not
+/// the client's to cancel, and what it waits for would keep the store open.
+final class Requests: Sendable {
+  typealias Answer = (status: Int, body: Data)
+  private let state = Mutex<(isOver: Bool, count: UInt64, running: [UInt64: Task<Answer, any Error>])>((false, 0, [:]))
+
+  func run(_ request: @escaping @Sendable () async throws -> Answer) async throws -> Answer {
+    let (number, task) = try state.withLock { state in
+      guard !state.isOver else { throw DillaError(.network) }
+      state.count += 1
+      let task = Task { try await request() }
+      state.running[state.count] = task
+      return (state.count, task)
+    }
+    defer { state.withLock { $0.running[number] = nil } }
+    do {
+      return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+    } catch is CancellationError where !Task.isCancelled {
+      throw DillaError(.network)
+    }
+  }
+
+  /// `E_NETWORK` for whoever waits, and for whoever asks after this.
+  func end() {
+    state.withLock { state in
+      state.isOver = true
+      state.running.values.forEach { $0.cancel() }
+    }
+  }
 }
