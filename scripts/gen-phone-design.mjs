@@ -31,6 +31,7 @@
  *   spoken     the stops of a screen reader in their order, for the screens whose order is checked: a text, or { ios, android }
  *              where the phones say another one, null for the phone that has no such stop
  *   ours       for a state that no artboard draws: from which parts and words it is made. `artboard` is the nearest one.
+ *              In cast.json it names each list that is not as the artboards draw it, and why
  *   order      for a reading order that the design does not settle: what was chosen, and why
  * cast.json:   { people: { id: { name, handle, isBot? } }, servers: { id: { name, host, handle } }, texts: { group: { name: text } }, lists: { name: [text] } }
  */

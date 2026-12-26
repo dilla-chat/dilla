@@ -41,6 +41,22 @@ The artboard files load fonts from Google Fonts when opened in a browser; they a
 
 The step-by-step reports and the rulings on them are in the session ledgers, not here.
 
+## Where we do not follow it
+
+- **Backup codes.** `Done`, `States-SI-1` and `States-SI-4` draw codes of eight characters, and the step at sign-in says so. A
+  real code has 26 characters of A-Z and 2-7, in groups of five (`internal/auth/recovery.go`). The phones say the desktop's
+  words (`factorSignin.backup.body`, `.format`, and `.failed` for a refused code), and the field takes 26 characters with any
+  dashes and spaces. `clients/phone-core/design/words.json` and `cast.json` mark this as ours.
+
+## Our answers to `HO-4-builders`
+
+- **How many wrong codes send the person back to step 1: none, after a sign-in with a password.** The page of `SI-1.1` stays,
+  with the digits cleared. The server spends the proof of the first step on every code, on purpose (`verifySecondFactor` in
+  `internal/api/auth.go`). So the client signs in again with the password that it still holds in memory, before it sends the
+  next code. Someone who came through an outside provider goes back to step 1.
+- **The words of the backup-code step:** the desktop's, see above.
+- **A second try must not add the phone twice:** open, it needs a look in the core.
+
 ## What the version of 2026-12-26 changed
 
 Compared file by file with the first one: 5 files are new, 20 changed, none went away, and the other 170 are the same byte

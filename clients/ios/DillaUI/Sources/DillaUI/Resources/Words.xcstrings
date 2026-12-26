@@ -1123,28 +1123,6 @@
         }
       }
     },
-    "a2_backup_code.eight_characters_the_dash_is": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Eight characters. The dash is added for you."
-          }
-        }
-      }
-    },
-    "a2_backup_code.one_of_the_ten_codes": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "One of the ten codes you saved when you created the account. Each works once."
-          }
-        }
-      }
-    },
     "a2_backup_code.use_your_authenticator_app_instead": {
       "extractionState": "manual",
       "localizations": {
@@ -3847,6 +3825,39 @@
           "stringUnit": {
             "state": "translated",
             "value": "Add authenticator app"
+          }
+        }
+      }
+    },
+    "factorSignin.backup.body": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Type one of the backup codes you saved when you added your second factor. Each code works once."
+          }
+        }
+      }
+    },
+    "factorSignin.backup.failed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "That backup code did not work. Sign in again and try another one."
+          }
+        }
+      }
+    },
+    "factorSignin.backup.format": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A backup code has 26 letters and digits. Hyphens and spaces do not matter."
           }
         }
       }

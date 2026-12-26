@@ -34,7 +34,7 @@ object Cast {
     val servers: List<CastServer> = listOf(midgard, vanaheim, bridgeWatch)
 
     val pickerEmoji: List<String> = listOf("😀", "😂", "🥲", "😎", "🤔", "😴", "🙃", "😡", "👍", "👎", "👏", "🙏", "💪", "👀", "🔥", "✨", "🎉", "❤", "🧌", "🛡", "🗝")
-    val backupCodes: List<String> = listOf("7K2M-9QXD", "P4TV-H8RA", "W3NC-6FJE", "B9GY-2MKS", "D5HX-R7PL", "T8QA-4VNZ", "J2FE-K9WC", "M6RS-3BYD", "X4LP-8HGT", "C7VN-5QJA")
+    val backupCodes: List<String> = listOf("FNBQX-F753F-ESNNX-MGKM3-APWDW-M", "EE3NZ-7PW77-YMEZM-SZC4Z-BMGY7-X", "GRWT3-YX5D2-K56VV-AMV3K-F2W23-4", "7KB5K-QVVMZ-635ZC-RW733-52EYW-7", "D45NF-TT3RM-HCPSE-643B2-QXDH3-P", "JJPXF-4YQN5-A354G-QHMSG-YJ2R2-Y", "WKDDR-2G5PD-JTMDJ-SWHVB-6BEJH-T", "CTJ2W-JY75R-EVZPJ-N46GP-WSVSG-X", "GRPZW-43Y7J-3HPMX-MXSJ2-M2WFP-5", "M6EH2-VPBVJ-KAGRX-CY3QZ-WD44R-6")
     val safetyNumber: List<String> = listOf("40713", "95518", "02264", "77190", "38452", "61037", "25986", "14703", "80649", "53271", "09935", "66418")
     val days: List<String> = listOf("Thursday 26 November", "Monday 21 December")
     val times: List<String> = listOf("Tue", "Mon", "12 Dec", "25 November", "21 December", "Mon 18:02", "Mon 21:41", "today 19:41", "today 19:58", "today 20:12", "today 20:21")

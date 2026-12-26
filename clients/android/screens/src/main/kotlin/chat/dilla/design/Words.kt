@@ -503,16 +503,6 @@ object Words {
     fun a2BackupCodeBackupCode(): String =
         stringResource(R.string.a2_backup_code_backup_code)
 
-    /** Eight characters. The dash is added for you. */
-    @Composable
-    fun a2BackupCodeEightCharactersTheDashIs(): String =
-        stringResource(R.string.a2_backup_code_eight_characters_the_dash_is)
-
-    /** One of the ten codes you saved when you created the account. Each works once. */
-    @Composable
-    fun a2BackupCodeOneOfTheTenCodes(): String =
-        stringResource(R.string.a2_backup_code_one_of_the_ten_codes)
-
     /** Use your authenticator app instead */
     @Composable
     fun a2BackupCodeUseYourAuthenticatorAppInstead(): String =
@@ -1732,6 +1722,21 @@ object Words {
     @Composable
     fun factorSettingsTotpAdd(): String =
         stringResource(R.string.factorSettings_totp_add)
+
+    /** Type one of the backup codes you saved when you added your second factor. Each code works once. */
+    @Composable
+    fun factorSigninBackupBody(): String =
+        stringResource(R.string.factorSignin_backup_body)
+
+    /** That backup code did not work. Sign in again and try another one. */
+    @Composable
+    fun factorSigninBackupFailed(): String =
+        stringResource(R.string.factorSignin_backup_failed)
+
+    /** A backup code has 26 letters and digits. Hyphens and spaces do not matter. */
+    @Composable
+    fun factorSigninBackupFormat(): String =
+        stringResource(R.string.factorSignin_backup_format)
 
     /** Sign in with your identity provider */
     @Composable

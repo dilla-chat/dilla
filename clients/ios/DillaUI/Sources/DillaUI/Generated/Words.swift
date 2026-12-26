@@ -311,12 +311,6 @@ public enum Words {
   /// Backup code
   public static func a2BackupCodeBackupCode() -> String { Self.text("a2_backup_code.backup_code") }
 
-  /// Eight characters. The dash is added for you.
-  public static func a2BackupCodeEightCharactersTheDashIs() -> String { Self.text("a2_backup_code.eight_characters_the_dash_is") }
-
-  /// One of the ten codes you saved when you created the account. Each works once.
-  public static func a2BackupCodeOneOfTheTenCodes() -> String { Self.text("a2_backup_code.one_of_the_ten_codes") }
-
   /// Use your authenticator app instead
   public static func a2BackupCodeUseYourAuthenticatorAppInstead() -> String { Self.text("a2_backup_code.use_your_authenticator_app_instead") }
 
@@ -1012,6 +1006,15 @@ public enum Words {
 
   /// Add authenticator app
   public static func factorSettingsTotpAdd() -> String { Self.text("factorSettings.totp.add") }
+
+  /// Type one of the backup codes you saved when you added your second factor. Each code works once.
+  public static func factorSigninBackupBody() -> String { Self.text("factorSignin.backup.body") }
+
+  /// That backup code did not work. Sign in again and try another one.
+  public static func factorSigninBackupFailed() -> String { Self.text("factorSignin.backup.failed") }
+
+  /// A backup code has 26 letters and digits. Hyphens and spaces do not matter.
+  public static func factorSigninBackupFormat() -> String { Self.text("factorSignin.backup.format") }
 
   /// Sign in with your identity provider
   public static func factorSigninOidcSubmit() -> String { Self.text("factorSignin.oidc.submit") }
