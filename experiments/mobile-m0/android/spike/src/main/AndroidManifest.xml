@@ -1,12 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
     <!-- No backup: the app's folder holds a store and its key. -->
-    <application android:allowBackup="false" android:label="m0">
+    <application android:allowBackup="false" android:label="m0" android:networkSecurityConfig="@xml/network">
         <activity android:name=".MeasureActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- Exported, or adb could not start them. -->
+        <activity android:name=".ClientActivity" android:exported="true" android:launchMode="singleTask" />
+        <activity android:name=".SecondProcessActivity" android:exported="true" android:launchMode="singleTask" android:process=":second" android:taskAffinity="" />
     </application>
 </manifest>

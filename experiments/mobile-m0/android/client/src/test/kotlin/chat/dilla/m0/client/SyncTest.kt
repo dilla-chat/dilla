@@ -302,10 +302,15 @@ class SyncTest {
         }
         val epoch = phone.core { it.groups() }.first { it.communityId != null }.epoch
         script.asked.clear()
+        val own = phone.me().userId!!.hex()
+        fun readOwn() = phone.wire.seen.count { it.contains("$own/device-list") }
+        val before = readOwn()
         // The newcomer's lists cannot be read at first, and nothing else happens in the group that would make the phone look again.
         phone.wire.faults.addAll(List(3) { "GET /v1/users/" to Wire.refused(503) })
         world.desktop("""{"op":"add_member"}""")
         eventually(20) { phone.wire.faults.isEmpty() && Cbor.decode(phone.core { it.pendingLeaves() }).items().all { it.items(5)[3].uint() > 0u } }
+        // Another device of anybody's may be in an old one's place now, so all are looked at again.
+        eventually { readOwn() > before }
         world.desktop("""{"op":"remove_member"}""")
         desktopSends()
         agreesSoon()

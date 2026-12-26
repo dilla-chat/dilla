@@ -38,11 +38,15 @@ android {
     kotlinOptions { jvmTarget = "17" }
     // Made by scripts/build-android.sh, stripped already.
     sourceSets.getByName("main").jniLibs.srcDir(project(":core").layout.buildDirectory.dir("jniLibs/$m0Lib"))
+    // Trust in the certificate that scripts/tls-front.mjs made, and in no other.
+    if (providers.gradleProperty("m0.tls").isPresent) sourceSets.getByName("measure").res.srcDir("${System.getenv("M0_OUT")}/state/tls/res")
     packaging { jniLibs.keepDebugSymbols += "**/*.so" }
 }
 
 dependencies {
     // On Android the jar has no library JNA could load; the aar has one for each processor.
     implementation(project(":core")) { exclude(group = "net.java.dev.jna") }
+    implementation(project(":client")) { exclude(group = "net.java.dev.jna") }
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.9.0")
     implementation("net.java.dev.jna:jna:5.19.1@aar")
 }

@@ -1,6 +1,7 @@
 // The Kotlin client of spike b: plain JVM and no class of Android's, so its tests run on this computer.
 plugins {
     id("org.jetbrains.kotlin.jvm")
+    application
 }
 
 kotlin { compilerOptions { jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17 } }
@@ -20,6 +21,14 @@ val peerForTest by tasks.registering(Exec::class) {
     commandLine("bash", "-euc", ". \"$0\"\nm0cargo build --release -p m0-peer", "$rootDir/../scripts/env.sh")
 }
 val hostLibrary = project(":core").layout.buildDirectory.dir("host")
+
+// The program check-b.mjs talks to: m0gradle :client:installDist
+application {
+    mainClass = "chat.dilla.m0.client.MainKt"
+    applicationDefaultJvmArgs = listOf("-Xmx256m", "-Djna.library.path=${hostLibrary.get().asFile.path}")
+}
+tasks.installDist { dependsOn(":core:buildForTest") }
+
 tasks.test {
     dependsOn(":core:buildForTest", peerForTest)
     outputs.upToDateWhen { false } // The host and the library are no inputs Gradle knows.
