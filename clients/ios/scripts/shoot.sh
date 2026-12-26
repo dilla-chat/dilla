@@ -1,6 +1,7 @@
 #!/bin/sh
 # Pictures of the gallery on the simulator `dilla-shell`, which is made if there is none.
 #   shoot.sh <family|id|all> [--look normal|large|small|contrast|every]   $SHELL_OUT/shots/ios/<family>/<id>[@<look>].png
+#   shoot.sh <family>/<id>,<id>,… [--look …]   pages that are on no list yet
 #   shoot.sh --check-system    the gallery follows the phone's text size and contrast, also while it runs
 #   shoot.sh --prepare         only the simulator
 # In a file's name `_` stands for the `:` and `=` of an id. Needs SHELL_OUT, Node, and a project from generate.sh.
@@ -78,7 +79,7 @@ check_system() {
   echo "systemSettingsAreFollowed: passed ($(cat "$desk/look"))"
 }
 
-[ $# -gt 0 ] || { sed -n '2,6s/^# *//p' "$0" >&2; exit 2; }
+[ $# -gt 0 ] || { sed -n '2,7s/^# *//p' "$0" >&2; exit 2; }
 mkdir -p "$SHELL_OUT/ios"
 prepare
 case $1 in
@@ -91,10 +92,13 @@ what=$1 look=normal
 case $look in normal | large | small | contrast | every) ;; *) fail "no look $look" ;; esac
 list=$(node -e '
   const [file, what, asked] = process.argv.slice(1);
+  const looksAsked = (all) => all.filter((look) => asked === "every" || asked === look);
+  const [unlisted, ids] = what.split("/");
+  if (ids) for (const id of ids.split(",")) for (const look of looksAsked(["normal", "large", "small", "contrast"])) console.log(unlisted, id, look);
   if (what === "foundation") for (const look of asked === "every" ? ["normal", "large", "contrast"] : [asked]) console.log("foundation", what, look);
   for (const { id, family, kind, platforms, looks } of JSON.parse(require("fs").readFileSync(file, "utf8")))
     if (["screen", "component"].includes(kind) && platforms.includes("ios") && ["all", family, id].includes(what))
-      for (const look of looks) if (asked === "every" || asked === look) console.log(family, id, look);
+      for (const look of looksAsked(looks)) console.log(family, id, look);
 ' "$here/../phone-core/design/catalogue.json" "$what" "$look")
 [ -n "$list" ] || fail "nothing on the list is called $what and has the look $look"
 install

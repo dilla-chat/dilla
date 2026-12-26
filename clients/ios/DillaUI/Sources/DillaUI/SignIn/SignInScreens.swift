@@ -298,7 +298,7 @@ private struct KeyGrid: View {
       }
     }
     .accessibilityElement(children: .contain)
-    .accessibilityLabel(Text(verbatim: Words.b1TheKeyIn13Groups()))
+    .accessibilityLabel(Text(verbatim: Words.b1TheKeyIn13Groups())).accessibilityIdentifier(NamedGroup.identifier)
     .accessibilityHidden(typed == 0)
   }
 

@@ -6,6 +6,7 @@ enum Probe: String, View {
   case cut = "probe-cut", small = "probe-small", unnamed = "probe-unnamed", wide = "probe-wide", order = "probe-order", right = "probe-right"
   case untouchable = "probe-untouchable", under = "probe-under", end = "probe-end", shortens = "probe-shortens", fixed = "probe-fixed", field = "probe-field"
   case onTop = "probe-on-top", last = "probe-last", sheet = "probe-sheet", stuck = "probe-stuck", inside = "probe-inside", header = "probe-header", away = "probe-away"
+  case swiped = "probe-swiped", pulled = "probe-pulled", onlyList = "probe-only-list"
 
   var body: some View {
     switch self {
@@ -38,6 +39,13 @@ enum Probe: String, View {
         }
       }
       .defaultScrollAnchor(.bottom)
+    case .onlyList:
+      ScrollView {
+        VStack(spacing: 0) {
+          ForEach(1...30, id: \.self) { Text(verbatim: "Line \($0)").type(DillaUI.`Type`.row).foregroundStyle(Colors.text).frame(height: 60) }
+          Button {} label: { Text(verbatim: "Tiny").type(DillaUI.`Type`.tabLabel).fixedSize().frame(width: 30, height: 30).contentShape(Rectangle()) }.buttonStyle(.plain)
+        }
+      }
     case .shortens:
       Text(verbatim: "A sentence that is far too long to stand on one single line of a phone").type(DillaUI.`Type`.body).lineLimit(1).mayShorten()
     case .fixed: // cut by its height, without a sign that it goes on
@@ -55,6 +63,8 @@ enum Probe: String, View {
         button("Bar", width: 300, height: 60)
       }
     case .sheet: PulledSheet()
+    case .swiped: SwipedMessage()
+    case .pulled: PulledAway()
     case .away:
       VStack {
         Text(verbatim: "Nothing here scrolls").type(DillaUI.`Type`.row).foregroundStyle(Colors.text)

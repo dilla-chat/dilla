@@ -149,6 +149,9 @@ public enum HomeAction: Equatable, Sendable {
   case openServers
   case search
   case tryAgain
+  case openCall
+  case toggleMute
+  case leaveCall
   case tab(HomeTab)
 }
 

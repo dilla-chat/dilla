@@ -17,6 +17,7 @@ struct HomeScreen: View {
         BannerView(kind: .news, text: Words.cYouCanNoLongerSee(channel: channel)).padding(.top, Sizes.bannerMarginTop).padding(.horizontal, Sizes.marginBanner)
       }
       list.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+      if let bar = state.callBar { CallBarView(bar: bar) { send(.openCall) } mute: { send(.toggleMute) } leave: { send(.leaveCall) }.transition(look.reducedMotion ? .identity : .move(edge: .bottom)) }
       TabsBar(active: .home, marks: state.tabs) { send(.tab($0)) }
     }
     .background { Colors.ground.ignoresSafeArea() }

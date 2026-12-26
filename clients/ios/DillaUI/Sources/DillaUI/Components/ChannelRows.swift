@@ -54,6 +54,9 @@ private struct ListRow<Sign: View, Side: View>: View {
 struct ChannelRowView: View {
   @Environment(\.look) private var look
   let row: ChannelRow
+  /// Open beside the list, on a phone held sideways.
+  var isSelected = false
+  var swiped = false
   let open: () -> Void
   let actions: () -> Void
   let markRead: () -> Void
@@ -62,20 +65,21 @@ struct ChannelRowView: View {
     // A muted channel shows no count, and one that is being checked claims nothing.
     let mark = row.muted || row.checking ? Mark.none : row.mark
     Button(action: open) {
-      ListRow(name: row.name, strong: mark != .none, quiet: row.muted, preview: mark == .none ? nil : row.preview, lock: row.isPrivate) {
+      ListRow(name: row.name, strong: mark != .none || isSelected, quiet: row.muted, preview: mark == .none ? nil : row.preview, lock: row.isPrivate) {
         Text(verbatim: "#").type(Type.row)
       } side: {
         if mark != .none { MarkTag(mark: mark) } else if let note { Text(verbatim: note).type(Type.interface).foregroundStyle(look.colors.textQuiet) }
       }
     }
     .buttonStyle(RowStyle())
+    .selectedRow(isSelected, edge: Sizes.activeEdge)
     .highPriorityGesture(LongPressGesture().onEnded { _ in actions() })
     .isOneButton()
-    .accessibilityLabel(Text(verbatim: Words.s413NameChannel(name: row.name)))
+    .accessibilityLabel(Text(verbatim: Words.s413NameChannel(name: row.name))).accessibilityAddTraits(isSelected ? .isSelected : [])
     .accessibilityValue(Text(verbatim: [mark.spoken, row.isPrivate ? Words.chpermPrivateTag() : "", note ?? ""].filter { !$0.isEmpty }.joined(separator: ", ")))
     .accessibilityHint(Text(verbatim: mark == .none ? "" : row.preview ?? ""))
-    .accessibilityAction(named: Text(verbatim: Words.s413ChannelActions()), actions)
-    .accessibilityActions { if mark != .none { Button(action: markRead) { Text(verbatim: Words.shellChannelsMarkRead()) } } }
+    .offers([ReaderAction(Words.s413ChannelActions(), actions)] + (mark == .none ? [] : [ReaderAction(Words.shellChannelsMarkRead(), markRead)]))
+    .swipe(Swipe(toTheRight: false), title: Words.shellChannelsMarkRead(), held: swiped, action: mark == .none ? nil : markRead)
   }
 
   private var note: String? { row.checking ? Words.s42CatchingUp() : row.muted ? Words.cMuted() : row.isSlow ? Words.c1Slow() : nil }
@@ -200,8 +204,6 @@ struct CategoryRowView: View {
 
 /// Grey bars in the shape of the list that comes.
 struct ChannelSkeleton: View {
-  @Environment(\.look) private var look
-  @State private var faded = false
   /// How far the two bars of a row reach, as a share of the row.
   private let rows: [(name: Double, text: Double)] = [(0.62, 0.52), (0.44, 0.70), (0.78, 0.38), (0.52, 0.58), (0.70, 0.48), (0.38, 0.62), (0.58, 0.44), (0.48, 0.78)]
 
@@ -218,11 +220,7 @@ struct ChannelSkeleton: View {
         .frame(height: Sizes.skeletonRow).padding(.horizontal, Sizes.marginRow)
       }
     }
-    .opacity(faded ? 0.5 : 1)
-    .onChange(of: look.reducedMotion, initial: true) {
-      let seconds = Motion.loadingSweep.seconds(look)
-      withAnimation(seconds > 0 ? .easeInOut(duration: seconds).repeatForever() : .linear(duration: 0)) { faded = seconds > 0 }
-    }
+    .loadingPulse()
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(Text(verbatim: Words.c1LoadingChannels()))
   }

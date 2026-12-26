@@ -5,18 +5,32 @@ import XCTest
 /// Runs over every id of every family that has fixtures, so a new family is swept without a line here. Each id is opened once in
 /// each look, moved from its top to its end, and everything that is wrong with it is reported together.
 /// TEST_RUNNER_FAMILY=home,voice (raw values of Family) sweeps these alone. TEST_RUNNER_PART=2/5 takes the second fifth of what is
-/// left, for machines that share the work.
+/// left, for machines that share the work. TEST_RUNNER_STOPS=<folder> writes there what a reader reads on each page, in order.
 @MainActor final class SweepUITests: XCTestCase {
   private let app = XCUIApplication()
 
   /// The issues of the system's audit that are meant, by id and kind. Each has its reason. A text that the design lets end in
   /// "…" is not listed here: its component says so with `mayShorten()`.
-  private let excused: [(id: String, kind: XCUIAccessibilityAuditType, why: String)] = []
+  private let excused: [(id: String, kind: XCUIAccessibilityAuditType, text: String?, why: String)] = [
+    ("K-3-messages:part=attachments", .sufficientElementDescription, nil, "a file is called by its name, as somebody gave it"),
+    ("K-3-messages:part=field", .textClipped, "Over 25 MB", "it is drawn whole, and goes on in a second line at a larger text"),
+    ("K-3-messages:part=field", .sufficientElementDescription, nil, "a file is called by its name, as somebody gave it"),
+  ]
 
   /// Cut texts that the audit reports without saying which element it means: how many it finds on a page, in one look. Each was
   /// looked at. One more, or one less, fails: then somebody has to look again.
-  private let nameless = ["Main", "C-1.2", "410-1.1"].map { Nameless(id: $0, look: "small", count: 2, why: "the preview of general and the long channel name, each on one line") }
+  private let nameless = ["Main", "C-1.2", "410-1.1"].map { Nameless(id: $0, look: "small", count: 2, why: "the preview of general and the long channel name, each on one line") } + [
+    Nameless(id: "K-1-navigation:part=header", look: "small", count: 1, why: "the long channel name"),
+    Nameless(id: "K-2-rows", look: "small", count: 2, why: "the preview of general and the long channel name"),
+    Nameless(id: "K-2-rows:part=dms", look: "small", count: 3, why: "two previews and the long name"),
+    Nameless(id: "K-2-rows:part=swipe", look: "small", count: 1, why: "the preview of general"),
+    Nameless(id: "K-3-messages", look: "small", count: 1, why: "the line about the deleted message: whole here, on one line"),
+    Nameless(id: "K-3-messages:part=attachments", look: "small", count: 1, why: "the long name of a file"),
+  ]
   private struct Nameless { let id: String, look: String, count: Int, why: String }
+
+  /// Pages on which something passes the sides, and why.
+  private let passing = ["K-2-rows:part=swipe": "two rows as a finger holds them, in the middle of a swipe"]
 
   private var families: [Family] {
     let only = ProcessInfo.processInfo.environment["FAMILY"]
@@ -38,6 +52,20 @@ import XCTest
     return all.enumerated().filter { $0.offset % numbers[1] == numbers[0] - 1 }.map(\.element)
   }
 
+  private struct Entry { let id: String, looks: [Look], spoken: [String] }
+
+  /// What is on the design's list, and the pages that are built but not on it yet: these in every look.
+  private func entries(of family: Family) -> [Entry] {
+    let listed = Catalogue.of(family).map { Entry(id: $0.id, looks: $0.looks, spoken: $0.spoken) }
+    return listed + Fixtures.of(family).map(\.id).filter { id in !listed.contains { $0.id == id } }.map { Entry(id: $0, looks: Look.allCases, spoken: []) }
+  }
+
+  private func write(_ spoken: [String], of id: String) {
+    guard let folder = ProcessInfo.processInfo.environment["STOPS"] else { return }
+    let name = id.replacingOccurrences(of: ":", with: "_").replacingOccurrences(of: "=", with: "_")
+    XCTAssertNoThrow(try Data(spoken.joined(separator: "\n").utf8).write(to: URL(fileURLWithPath: folder).appending(path: "\(name).txt")))
+  }
+
   override func setUp() async throws { continueAfterFailure = true }
   override func tearDown() async throws { try? FileManager.default.removeItem(at: desk) }
 
@@ -47,6 +75,7 @@ import XCTest
   func testEveryScreenAsItIs() {
     sweep(.normal, OpenRequest(), [.sufficientElementDescription, .trait, .hitRegion]) { entry, found in
       if !entry.spoken.isEmpty { XCTAssertEqual(found.order.spoken, entry.spoken, entry.id) }
+      write(found.order.spoken, of: entry.id)
     }
   }
 
@@ -77,6 +106,7 @@ import XCTest
     XCTAssertFalse(try look("probe-fixed", .textClipped, OpenRequest(text: 3.1, looseLines: true)).issues.isEmpty, "a text cut by its height at the largest size")
     XCTAssertEqual(try look("probe-field").unnamed.count, 1, "an empty field with a placeholder and no label: the system's audit lets it pass")
     XCTAssertThrowsError(try look("probe-nothing"))
+    XCTAssertEqual(try look("probe-only-list").tooSmall, ["Tiny: 30 x 30"], "a page that is a list and nothing else, wrong at its end")
   }
 
   func testTheSweepPassesWhatIsRight() throws {
@@ -122,10 +152,10 @@ import XCTest
     }
   }
 
-  private func sweep(_ kind: Look, _ request: OpenRequest, _ audits: XCUIAccessibilityAuditType, _ more: (CatalogueEntry, Findings) -> Void = { _, _ in }) {
+  private func sweep(_ kind: Look, _ request: OpenRequest, _ audits: XCUIAccessibilityAuditType, _ more: (Entry, Findings) -> Void = { _, _ in }) {
     start()
     let size = "\(kind.rawValue)\(request.frame != nil && request.text != nil ? "+large" : "")"
-    for entry in part(of: families.flatMap(Catalogue.of).filter { $0.looks.contains(kind) }) {
+    for entry in part(of: families.flatMap(entries).filter { $0.looks.contains(kind) }) {
       do {
         let found = try look(entry.id, audits, request)
         XCTAssertEqual(found.all, [], entry.id)
@@ -173,7 +203,7 @@ import XCTest
       guard !page.stops.isEmpty else { throw Failure.empty }
       add(page.tooSmall, to: &found.tooSmall)
       add(page.unnamed, to: &found.unnamed)
-      add(page.beyondTheSides, to: &found.beyondTheSides)
+      if passing[id] == nil { add(page.beyondTheSides, to: &found.beyondTheSides) }
       guard !audits.isEmpty else { return }
       let (named, nameless) = try issues(id, audits)
       add(named, to: &found.issues)
@@ -193,7 +223,8 @@ import XCTest
     // Once before the first touch: a pull may close what is on the screen.
     let first = Page(try screen.snapshot(), in: bounds)
     try check(first)
-    let all = screen.scrollViews.allElementsBoundByIndex + screen.collectionViews.allElementsBoundByIndex, lists = all.filter { $0.isHittable && first.isFree($0.frame) }
+    // The page may be a list itself.
+    let all = ([.scrollView, .collectionView].contains(screen.elementType) ? [screen] : []) + screen.scrollViews.allElementsBoundByIndex + screen.collectionViews.allElementsBoundByIndex, lists = all.filter { $0.isHittable && first.isFree($0.frame) }
     // One that only comes onto the screen when another is moved is looked at with that one. And one in which nothing is found is
     // hidden from the reader, as the page behind a sheet is.
     let left = all.filter { !lists.contains($0) }.map(\.frame)
@@ -219,23 +250,43 @@ import XCTest
   }
 
   private func move(_ list: XCUIElement, on screen: XCUIElement, in bounds: CGRect, from: Double, to: Double, _ look: (Page) throws -> Void) throws {
-    var before = Page(try screen.snapshot(), in: bounds).stops
+    var before = Page(try screen.snapshot(), in: bounds).stops, x = 0.5
     for _ in 0..<40 {
       // Held at the end, so that it stops there: a fling would pass rows that are never looked at.
-      list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: from))
-        .press(forDuration: 0, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: to)), withVelocity: .fast, thenHoldForDuration: 0.1)
+      list.coordinate(withNormalizedOffset: CGVector(dx: x, dy: from))
+        .press(forDuration: 0, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: x, dy: to)), withVelocity: .fast, thenHoldForDuration: 0.1)
       let now = Page(try screen.snapshot(), in: bounds)
-      if now.stops == before { return }
+      if now.stops == before {
+        // A field with more lines than it shows moves these. Beside it the list itself moves, or is at its end.
+        if x < 0.5 { return }
+        x = 0.02
+        continue
+      }
+      x = 0.5
       try look(now)
       before = now.stops
     }
     throw Failure.endless
   }
 
+  /// The first look at a long page takes the system's audit long, and it gives up after a while. So each kind has its own time,
+  /// and is asked once more. What it finds is never left out.
   private func issues(_ id: String, _ kinds: XCUIAccessibilityAuditType) throws -> (named: [String], nameless: Int) {
+    var all: (named: [String], nameless: Int) = ([], 0)
+    for kind in [XCUIAccessibilityAuditType.sufficientElementDescription, .trait, .hitRegion, .textClipped] where kinds.contains(kind) {
+      var found: (named: [String], nameless: Int)
+      do { found = try audit(id, kind) } catch let error as NSError where error.domain == "com.apple.xcode.xctest.accessibilityAudit" && error.code == -56 {
+        found = try audit(id, kind)
+      }
+      all = (all.named + found.named, all.nameless + found.nameless)
+    }
+    return all
+  }
+
+  private func audit(_ id: String, _ kinds: XCUIAccessibilityAuditType) throws -> (named: [String], nameless: Int) {
     var issues: [String] = [], nameless = 0
     try app.performAccessibilityAudit(for: kinds) { issue in
-      let isExcused = self.excused.contains { $0.id == id && $0.kind == issue.auditType }
+      let isExcused = self.excused.contains { $0.id == id && $0.kind == issue.auditType && ($0.text == nil || $0.text == issue.element?.label) }
         || (issue.auditType == .textClipped && issue.element?.identifier == Shortening.identifier)
       if issue.auditType == .textClipped, issue.element == nil {
         nameless += 1

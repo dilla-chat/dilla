@@ -1,0 +1,259 @@
+import SwiftUI
+import UIKit
+
+/// How high a sheet is: as its content, half of the screen at most; half of it; or up to just under the status bar.
+enum SheetSize: Equatable, Sendable, CaseIterable { case small, half, full }
+
+/// How a sheet says what it is. A screen reader hears it in any case, and first.
+enum SheetTitle { case heading, label, spoken }
+
+/// A sheet from the bottom, over a page that `withSheet` holds back. Its height, its edge and what lies behind it are the design's,
+/// so it is not the system's.
+struct BottomSheet<Content: View>: View {
+  @Environment(\.look) private var look
+  @Environment(\.sheetRoom) private var room
+  @State private var pulled: CGFloat = 0
+  let size: SheetSize
+  let title: String
+  var titled = SheetTitle.heading
+  /// A list of actions is never cut at half of the screen: it may be as high as the full sheet.
+  var mayGrow = false
+  let onClose: () -> Void
+  @ViewBuilder let content: Content
+
+  var body: some View {
+    let most = size == .full || mayGrow ? room.full : min(room.half, room.full)
+    sheet(isHigh: size != .small, most: most)
+      .offset(y: pulled)
+      .gesture(DragGesture().onChanged { pull in
+        if !look.reducedMotion { pulled = SheetPull(height: most).offset(for: pull.translation.height) }
+      }.onEnded { pull in
+        if SheetPull(height: most).closes(at: pull.translation.height, heading: pull.predictedEndTranslation.height) { onClose() }
+        withAnimation(Motion.sheetDown.animation(look)) { pulled = 0 }
+      })
+      .accessibilityElement(children: .contain)
+      .accessibilityAddTraits(.isModal)
+      .accessibilityAction(.escape, onClose)
+  }
+
+  private func sheet(isHigh: Bool, most: CGFloat) -> some View {
+    let shape = UnevenRoundedRectangle(topLeadingRadius: Sizes.radiusSheetTop, topTrailingRadius: Sizes.radiusSheetTop)
+    return AtMost(height: most, fills: isHigh) {
+      VStack(spacing: 0) {
+        head
+        AtMost(height: .infinity, fills: isHigh) {
+          ScrollView { VStack(alignment: .leading, spacing: 0) { content }.frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, Sizes.sheetPaddingBottom) }.scrollBounceBehavior(.basedOnSize)
+        }
+      }
+      .padding(.top, Sizes.sheetPaddingTop).padding(.horizontal, Sizes.sheetPaddingHorizontal)
+    }
+    .background {
+      shape.fill(Colors.surface2)
+        .overlay { shape.strokeBorder(look.colors.cardEdge).padding(.horizontal, -1).padding(.bottom, -Sizes.radiusSheetTop) }
+        .compositingGroup()
+        .shadow(color: Colors.inkOnAccent.opacity(Double(Sizes.shadowSheetOpacity) / 100), radius: Sizes.shadowSheetBlur / 2, y: Sizes.shadowSheetY)
+        .ignoresSafeArea(edges: .bottom)
+    }
+  }
+
+  /// The handle, and the title under it if it is drawn. The first stop of the sheet, from which it can be closed.
+  private var head: some View {
+    VStack(spacing: 0) {
+      Capsule().fill(Colors.controlEdge).frame(width: Sizes.sheetHandleWidth, height: Sizes.sheetHandleHeight)
+      switch titled {
+      case .heading: Text(verbatim: title).type(Type.large).foregroundStyle(Colors.text).padding(EdgeInsets(top: Sizes.sheetTitleGap, leading: Sizes.sheetRowPadding, bottom: Sizes.sheetTitleGap, trailing: Sizes.sheetRowPadding)).frame(maxWidth: .infinity, alignment: .leading)
+      case .label: Text(verbatim: title).type(Type.micro).foregroundStyle(look.colors.textQuiet).padding(EdgeInsets(top: Sizes.sheetTitleGap, leading: Sizes.sheetRowPadding, bottom: Sizes.sheetTitleGap, trailing: Sizes.sheetRowPadding)).frame(maxWidth: .infinity, alignment: .leading)
+      case .spoken: Color.clear.frame(height: Sizes.sheetTitleGap)
+      }
+    }
+    // A handle alone is lower than a finger needs, so it can be taken from over the sheet's edge too.
+    .frame(minHeight: titled == .spoken ? Sizes.touchTarget : nil, alignment: .bottom)
+    .contentShape(Rectangle())
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel(Text(verbatim: title)).accessibilityAddTraits(.isHeader)
+    .accessibilityAction(named: Text(verbatim: Words.shellLightboxClose()), onClose)
+    .padding(.top, titled == .spoken ? Sizes.sheetHandleHeight + Sizes.sheetTitleGap - Sizes.touchTarget : 0)
+  }
+}
+
+/// What a finger that pulls a sheet does.
+struct SheetPull {
+  let height: CGFloat
+
+  func offset(for pull: CGFloat) -> CGFloat { max(pull, 0) }
+  /// Closed when it is pulled or thrown more than a third of its height; a throw back up keeps it.
+  func closes(at pull: CGFloat, heading: CGFloat) -> Bool { pull > 0 && heading > height / 3 }
+}
+
+/// As high as what is in it wants to be, up to a height; or always that high.
+private struct AtMost: Layout {
+  let height: CGFloat
+  let fills: Bool
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Void) -> CGSize {
+    let width = proposal.width, room = min(height, proposal.height ?? .infinity)
+    let wanted = subviews.first?.sizeThatFits(ProposedViewSize(width: width, height: nil)) ?? .zero
+    return CGSize(width: width ?? wanted.width, height: fills && room.isFinite ? room : min(wanted.height, room))
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Void) {
+    subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+  }
+}
+
+/// How high a sheet may be on this screen.
+private struct SheetRoom: Equatable {
+  var half: CGFloat = .infinity
+  var full: CGFloat = .infinity
+}
+
+extension EnvironmentValues {
+  @Entry fileprivate var sheetRoom = SheetRoom()
+}
+
+extension View {
+  /// Lays a sheet over the page. While it is open, a screen reader reaches nothing behind it; closed, it goes on where it was.
+  /// `onClose` is for a finger beside the sheet.
+  func withSheet(isOpen: Bool, onClose: @escaping () -> Void, @ViewBuilder sheet: () -> some View) -> some View { modifier(WithSheet(isOpen: isOpen, onClose: onClose, sheet: sheet())) }
+}
+
+private struct WithSheet<Sheet: View>: ViewModifier {
+  @Environment(\.look) private var look
+  @Environment(\.readerFocus) private var reader
+  @State private var opener: NSObject?
+  let isOpen: Bool
+  let onClose: () -> Void
+  let sheet: Sheet
+
+  func body(content: Content) -> some View {
+    content.accessibilityElement(children: .contain).accessibilityHidden(isOpen)
+      .overlay {
+        GeometryReader { space in
+          let edges = space.safeAreaInsets, whole = space.size.height + edges.top + edges.bottom
+          let half = whole - whole * CGFloat(Sizes.sheetHalfTop) / 100 - edges.bottom, full = space.size.height - Sizes.sheetFullTopBelowStatus
+          ZStack(alignment: .bottom) {
+            Color.clear
+            if isOpen {
+              look.colors.scrim.ignoresSafeArea()
+                // no role: the way out for a finger beside the sheet. A reader has "Close" on the title, and does not see this.
+                .onTapGesture(perform: onClose)
+                .accessibilityHidden(true)
+                .transition(.opacity)
+              sheet.environment(\.sheetRoom, SheetRoom(half: half, full: full))
+                .transition(look.reducedMotion ? .opacity : .move(edge: .bottom).combined(with: .offset(y: edges.bottom)))
+            }
+          }
+          .animation((isOpen ? Motion.sheetUp : Motion.sheetDown).animation(look), value: isOpen)
+        }
+        .allowsHitTesting(isOpen)
+      }
+      .onChange(of: isOpen) {
+        if isOpen { opener = reader.current() }
+        let next = isOpen ? nil : opener
+        // The tree for the reader follows with the next turn: what was behind the sheet is not there yet.
+        Task { reader.move(next) }
+      }
+  }
+}
+
+// MARK: What stands in a sheet
+
+/// A row of a sheet: something to do, in a word or two, and what it means in a second line.
+struct SheetAction {
+  let title: String
+  var detail: String?
+  /// Written after the title and as quietly as the detail: a state, or a "›" where something else opens.
+  var side: String?
+  var isDanger = false
+  let action: () -> Void
+}
+
+struct SheetRow: View {
+  @Environment(\.look) private var look
+  let row: SheetAction
+
+  var body: some View {
+    Button(action: row.action) {
+      HStack(spacing: Sizes.settingsRowGap) {
+        VStack(alignment: .leading, spacing: Sizes.textGapSmall) {
+          Text(verbatim: row.title).type(Type.row).foregroundStyle(row.isDanger ? Colors.danger : Colors.text)
+          if let detail = row.detail { Text(verbatim: detail).type(Type.interface).foregroundStyle(look.colors.textQuiet) }
+        }
+        .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+        if let side = row.side { Text(verbatim: side).type(Type.interface).foregroundStyle(look.colors.textQuiet).accessibilityHidden(true) }
+      }
+      .padding(.horizontal, Sizes.sheetRowPadding).padding(.vertical, Sizes.dropdownPadding).frame(minHeight: Sizes.sheetAction)
+    }
+    .buttonStyle(RowStyle())
+    .isOneButton()
+    .accessibilityLabel(Text(verbatim: row.title)).accessibilityHint(Text(verbatim: row.detail ?? ""))
+    .overlay(alignment: .top) { look.colors.hairline.frame(height: 1) }
+  }
+}
+
+/// The sheet of a long press, and any other that is a list of things to do. What is dangerous stands last, and in red.
+struct ActionSheet<Top: View>: View {
+  let title: String
+  var titled = SheetTitle.spoken
+  let actions: [SheetAction]
+  let onClose: () -> Void
+  /// Above the rows, such as the reactions of a message.
+  @ViewBuilder let top: Top
+
+  var body: some View {
+    BottomSheet(size: .small, title: title, titled: titled, mayGrow: true, onClose: onClose) {
+      top
+      ForEach(actions.indices, id: \.self) { SheetRow(row: actions[$0]) }
+    }
+  }
+}
+
+extension ActionSheet where Top == EmptyView {
+  init(title: String, titled: SheetTitle = .spoken, actions: [SheetAction], onClose: @escaping () -> Void) {
+    self.init(title: title, titled: titled, actions: actions, onClose: onClose) { EmptyView() }
+  }
+}
+
+/// Asks before something that cannot be taken back. What it does stands first, the way out last.
+struct Question: View {
+  @Environment(\.look) private var look
+  let title: String
+  let text: String
+  let main: SheetAction
+  let onCancel: () -> Void
+
+  var body: some View {
+    BottomSheet(size: .small, title: title, mayGrow: true, onClose: onCancel) {
+      VStack(spacing: Sizes.composerGap) {
+        Text(verbatim: text).type(Type.interfaceLarge).foregroundStyle(look.colors.textQuiet).frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, Sizes.sheetPaddingBottom)
+        WideButton(title: main.title, kind: main.isDanger ? .danger : .main, action: main.action)
+        TextButton(title: Words.adminCancel(), quiet: true, action: onCancel)
+      }
+      .padding(.horizontal, Sizes.sheetRowPadding)
+    }
+  }
+}
+
+/// Says what a permission is for, before the system asks for it.
+struct Explainer: View {
+  @Environment(\.look) private var look
+  let icon: Image
+  let title: String
+  let text: String
+  let main: SheetAction
+  let other: SheetAction
+  let onClose: () -> Void
+
+  var body: some View {
+    BottomSheet(size: .small, title: title, titled: .spoken, mayGrow: true, onClose: onClose) {
+      VStack(spacing: 0) {
+        RoundMark(icon: icon, ink: look.colors.accentSign).padding(.bottom, Sizes.formTitleTop)
+        Text(verbatim: title).type(Type.large).foregroundStyle(Colors.text).accessibilityHidden(true) // the sheet has said it
+        Text(verbatim: text).type(Type.interfaceLarge).foregroundStyle(Colors.textStrong).padding(.top, Sizes.sheetTitleGap).padding(.bottom, Sizes.formTitleTop)
+        WideButton(title: main.title, action: main.action)
+        TextButton(title: other.title, quiet: true, action: other.action).padding(.top, Sizes.composerGap)
+      }
+      .multilineTextAlignment(.center).padding(.horizontal, Sizes.sheetPaddingHorizontal)
+    }
+  }
+}

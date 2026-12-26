@@ -51,7 +51,7 @@ struct Walk: View {
 }
 
 /// A fixture's model that also tells the walk what it was sent.
-@MainActor @Observable private final class Relay<State: Equatable & Sendable, Action: Equatable & Sendable>: ScreenModel {
+@MainActor @Observable final class Relay<State: Equatable & Sendable, Action: Equatable & Sendable>: ScreenModel {
   @ObservationIgnored private let fixture: FixtureModel<State, Action>
   @ObservationIgnored private var tell: (Action) -> Void = { _ in }
 

@@ -1,3 +1,4 @@
+import ScreenModels
 import SwiftUI
 
 /// The first line of a form: the way back, and where one is.
@@ -18,6 +19,7 @@ struct FormHeader: View {
 
 struct BackButton: View {
   @Environment(\.look) private var look
+  var name: String?
   let action: () -> Void
 
   var body: some View {
@@ -25,8 +27,64 @@ struct BackButton: View {
       Text(verbatim: "‹").type(Type.heading.regular).foregroundStyle(look.colors.accentSign)
         .frame(minWidth: Sizes.touchTarget, minHeight: Sizes.touchTarget).contentShape(Rectangle())
     }
-    .buttonStyle(.plain).accessibilityLabel(Text(verbatim: Words.factorBack()))
+    .buttonStyle(.plain).accessibilityLabel(Text(verbatim: name ?? Words.factorBack()))
   }
+}
+
+extension HeaderButton {
+  fileprivate var icon: Image {
+    switch self {
+    case .threads: Icons.threads
+    case .info: Icons.info
+    case .call: Icons.call
+    case .conversationInfo: Icons.info
+    }
+  }
+  fileprivate var name: String {
+    switch self {
+    case .threads: Words.layoutHeaderThreads()
+    case .info: Words.dAChannelChannelInfoAndMembers()
+    case .call: Words.callStart()
+    case .conversationInfo: Words.dEAConversationInfo()
+    }
+  }
+}
+
+/// The header of every screen that one can leave: the way back, where one is, and at most two things to do.
+struct PhoneHeader: View {
+  @Environment(\.look) private var look
+  let state: HeaderState
+  /// Said in place of "Back" where the way back says more.
+  var backName: String?
+  let back: () -> Void
+  let press: (HeaderButton) -> Void
+
+  var body: some View {
+    HStack(spacing: 0) {
+      BackButton(name: backName, action: back)
+      if let person = state.person { PresenceAvatar(person: person, size: Sizes.avatarHeader, dot: Sizes.headerStatusDot).padding(.trailing, Sizes.avatarNameGap) }
+      VStack(alignment: .leading, spacing: 0) {
+        HStack(spacing: 0) {
+          if state.isChannel { Text(verbatim: "# ").type(Type.row).foregroundStyle(look.colors.textQuiet) }
+          Text(verbatim: state.title).type(Type.row.bold).foregroundStyle(Colors.text).lineLimit(1).mayShorten()
+        }
+        if let line, !look.isLarge { Text(verbatim: line).type(Type.extraSmall).foregroundStyle(look.colors.textQuiet).lineLimit(1).mayShorten() }
+      }
+      .frame(maxWidth: .infinity, minHeight: Sizes.touchTarget, alignment: .leading)
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel(Text(verbatim: state.title)).accessibilityValue(Text(verbatim: line ?? "")).accessibilityAddTraits(.isHeader)
+      ForEach(state.buttons, id: \.self) { button in
+        Button { press(button) } label: {
+          button.icon.resizable().frame(width: Sizes.headerIcon, height: Sizes.headerIcon).foregroundStyle(Colors.textStrong).frame(width: Sizes.touchTarget, height: Sizes.touchTarget).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).accessibilityLabel(Text(verbatim: button.name))
+      }
+    }
+    .padding(.horizontal, Sizes.headerPadding).frame(height: look.isLarge ? Sizes.largestHeader : Sizes.header)
+    .overlay(alignment: .bottom) { look.colors.hairline.frame(height: 1) }
+  }
+
+  private var line: String? { state.person.map { "@\($0.handle) · \($0.presence.word)" } ?? state.line }
 }
 
 /// Dilla's sign and name on the first screen.
@@ -59,6 +117,22 @@ struct GroupLabel: View {
   }
 
   private var line: some View { look.colors.hairline.frame(height: 1) }
+}
+
+/// Between two days of a conversation, or before the first message that was not read.
+struct ListLine: View {
+  @Environment(\.look) private var look
+  let text: String
+  var isNew = false
+
+  var body: some View {
+    HStack(spacing: Sizes.stepGap) {
+      Capitals(text: text, isBold: isNew).foregroundStyle(isNew ? look.colors.accentSign : look.colors.textQuiet).layoutPriority(1)
+      (isNew ? look.colors.accentSign : look.colors.hairline).frame(height: 1)
+    }
+    .padding(.horizontal, Sizes.marginRow).padding(.vertical, Sizes.dayLinePaddingVertical)
+    .accessibilityAddTraits(.isHeader)
+  }
 }
 
 /// The head of a server's channels: its name opens the list of servers.

@@ -1,0 +1,75 @@
+import XCTest
+
+/// What only a real finger shows: which of two gestures takes a drag.
+@MainActor final class TouchUITests: XCTestCase {
+  private let app = XCUIApplication()
+
+  override func setUp() async throws { continueAfterFailure = false }
+
+  /// From the edge of the screen a drag goes back and sends nothing. Further in, over a message, it replies and stays.
+  func testASwipeFromTheEdgeNeverReplies() {
+    open("probe-swiped")
+    drag(fromX: 80, by: 200)
+    XCTAssertTrue(app.staticTexts["act(ScreenModels.MessageActionKind.reply)"].waitForExistence(timeout: 5), "a swipe over the message replies")
+
+    app.terminate()
+    open("probe-swiped")
+    drag(fromX: 2, by: 300)
+    XCTAssertTrue(app.staticTexts["Gone back"].waitForExistence(timeout: 5), "the edge goes back, and nothing was sent")
+  }
+
+  /// A drag up or down over a message moves the list.
+  func testAScrollOverAMessageSendsNothing() {
+    open("probe-swiped")
+    let first = message, before = first.frame.minY
+    point(x: 200, y: first.frame.midY + 300).press(forDuration: 0, thenDragTo: point(x: 215, y: first.frame.midY + 50))
+    XCTAssertTrue(app.staticTexts["Nothing sent"].exists)
+    XCTAssertTrue(!first.exists || first.frame.minY < before - 50, "the list moved")
+  }
+
+  func testALongPressOpensTheActionsAndATapDoesNot() {
+    open("probe-swiped")
+    let at = message.frame
+    point(x: 200, y: at.midY).tap()
+    XCTAssertTrue(app.staticTexts["Nothing sent"].exists)
+    point(x: 200, y: at.midY).press(forDuration: 1)
+    XCTAssertTrue(app.staticTexts["openActions"].waitForExistence(timeout: 5))
+  }
+
+  func testAFingerPullsASheetAway() {
+    open("probe-pulled")
+    let title = app.staticTexts["Compare"].firstMatch
+    XCTAssertTrue(title.waitForExistence(timeout: 5))
+    let at = title.frame
+    point(x: at.midX, y: at.midY).press(forDuration: 0, thenDragTo: point(x: at.midX, y: at.midY + 30), withVelocity: .slow, thenHoldForDuration: 0.3)
+    XCTAssertTrue(title.exists, "a short pull leaves it")
+    point(x: at.midX, y: at.midY).press(forDuration: 0, thenDragTo: point(x: at.midX, y: at.midY + 300))
+    XCTAssertTrue(app.staticTexts["Closed"].waitForExistence(timeout: 5))
+  }
+
+  /// The text of a field is lower than a finger needs: its whole box takes the tap.
+  func testATapBesideTheTextOfAFieldIsForTheField() {
+    for (id, name, x, y) in [("K-3-messages:part=field", "Message #general", 8.0, -7.0), ("K-3-messages:part=emoji", "Search emoji", 8.0, 4.0)] {
+      open(id)
+      let field = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", name)).firstMatch
+      XCTAssertTrue(field.waitForExistence(timeout: 5), name)
+      point(x: field.frame.minX + x, y: field.frame.minY + y).tap()
+      field.typeText("a") // fails where the field is not in use
+    }
+  }
+
+  private var message: XCUIElement { app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Björn, 19:52")).firstMatch }
+
+  private func open(_ id: String) {
+    app.launchArguments = ["-id", id]
+    app.launch()
+    if id == "probe-swiped" { XCTAssertTrue(message.waitForExistence(timeout: 5)) }
+  }
+
+  private func drag(fromX x: CGFloat, by way: CGFloat) {
+    let y = message.frame.midY
+    point(x: x, y: y).press(forDuration: 0, thenDragTo: point(x: x + way, y: y))
+  }
+
+  private func point(x: CGFloat, y: CGFloat) -> XCUICoordinate { app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y)) }
+}

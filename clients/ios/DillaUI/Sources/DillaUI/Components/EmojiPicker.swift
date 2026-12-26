@@ -1,0 +1,63 @@
+import ScreenModels
+import SwiftUI
+
+/// Every emoji for a reaction: those used last, the server's own, and all of them.
+struct EmojiPicker: View {
+  @Environment(\.look) private var look
+  @FocusState private var isInUse: Bool
+  let state: EmojiState
+  let onAction: (EmojiAction) -> Void
+  let onClose: () -> Void
+
+  var body: some View {
+    BottomSheet(size: .half, title: Words.shellComposerEmoji(), titled: .spoken, onClose: onClose) {
+      VStack(alignment: .leading, spacing: 0) {
+        HStack(spacing: Sizes.fieldGap) {
+          Icons.search.resizable().frame(width: Sizes.rowIcon, height: Sizes.rowIcon).foregroundStyle(look.colors.textQuiet)
+          TextField(text: Binding(get: { state.query }, set: { if $0 != state.query { onAction(.search($0)) } }), prompt: Text(verbatim: Words.e2SearchEmoji()).foregroundStyle(look.colors.textQuiet)) { Text(verbatim: Words.e2SearchEmoji()) }
+            .type(Type.body).foregroundStyle(Colors.text).focused($isInUse).autocorrectionDisabled().textInputAutocapitalization(.never)
+            .frame(minHeight: Sizes.touchTarget).accessibilityLabel(Text(verbatim: Words.e2SearchEmoji()))
+        }
+        .padding(.horizontal, Sizes.fieldPadding).contentShape(Rectangle())
+        // no role: the space around the text belongs to the field, which has the role.
+        .onTapGesture { isInUse = true }
+        .fieldBox(isInUse ? .inUse : .atRest).padding(.horizontal, Sizes.sheetRowPadding)
+        if state.query.isEmpty { tabs }
+        // At 390 wide these are the seven columns of the design; a narrower phone gets six rather than cells that are too small.
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: Sizes.emojiButton), spacing: Sizes.emojiGridGap)], spacing: Sizes.emojiGridGap) {
+          ForEach(state.signs) { emoji in
+            Button { onAction(.choose(id: emoji.id)) } label: {
+              SignView(sign: emoji.sign, size: Sizes.emojiGridSize).frame(maxWidth: .infinity, minHeight: Sizes.emojiButton).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).accessibilityLabel(Text(verbatim: emoji.name))
+          }
+        }
+        .padding(.top, state.query.isEmpty ? 0 : Sizes.fieldPadding).padding(.horizontal, Sizes.dropdownPadding)
+      }
+    }
+  }
+
+  private var tabs: some View {
+    Flow(gap: Sizes.emojiTabGap) {
+      ForEach(EmojiTab.allCases, id: \.self) { tab in
+        let isChosen = tab == state.tab
+        Button { onAction(.tab(tab)) } label: {
+          Text(verbatim: name(tab)).type(isChosen ? Type.interface.bold : Type.interface).foregroundStyle(isChosen ? Colors.text : look.colors.textQuiet)
+            .padding(.vertical, Sizes.composerGap)
+            .overlay(alignment: .bottom) { if isChosen { look.colors.accentSign.frame(height: Sizes.tabActiveLine) } }
+            .frame(minWidth: Sizes.touchTarget, minHeight: Sizes.touchTarget).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).accessibilityAddTraits(isChosen ? .isSelected : [])
+      }
+    }
+    .padding(.horizontal, Sizes.chipPadding)
+  }
+
+  private func name(_ tab: EmojiTab) -> String {
+    switch tab {
+    case .recent: Words.e2Recent()
+    case .server: state.server
+    case .all: Words.e2All()
+    }
+  }
+}

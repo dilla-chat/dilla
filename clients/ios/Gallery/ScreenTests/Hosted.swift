@@ -22,10 +22,13 @@ import UIKit
   let host: UIHostingController<AnyView>
 
   /// `keyboard` is the height that it takes away from the bottom.
-  init(_ screen: some View, text: Double = 1, size: CGSize = CGSize(width: 390, height: 844), keyboard: CGFloat = 0, heard: Heard? = nil) async {
+  init(_ screen: some View, text: Double = 1, size: CGSize = CGSize(width: 390, height: 844), keyboard: CGFloat = 0, reducedMotion: Bool = true, heard: Heard? = nil, reader: Reader? = nil) async {
     Self.listen
-    let look = LookSettings(textFactor: text, contrast: false, reducedMotion: true)
-    host = UIHostingController(rootView: AnyView(DillaTheme(look: look, pictures: DrawnPictures()) { screen }.environment(\.announce) { heard?.said.append($0) }))
+    let look = LookSettings(textFactor: text, contrast: false, reducedMotion: reducedMotion)
+    let shown = DillaTheme(look: look, pictures: DrawnPictures()) { screen }
+      .environment(\.announce) { heard?.said.append($0) }
+      .environment(\.readerFocus, ReaderFocus(current: { reader?.at }, move: { reader?.moves.append($0) }))
+    host = UIHostingController(rootView: AnyView(shown))
     window = UIWindow(frame: CGRect(origin: .zero, size: size))
     window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
     window.frame = CGRect(origin: .zero, size: size)
@@ -49,9 +52,9 @@ import UIKit
     unsafeBitCast(turn, to: Turn.self)(1)
   }()
 
-  func settle() async {
+  func settle(frames: Int = 4) async {
     host.view.layoutIfNeeded()
-    await Frames.wait(4)
+    await Frames.wait(frames)
   }
 
   var stops: [Stop] {

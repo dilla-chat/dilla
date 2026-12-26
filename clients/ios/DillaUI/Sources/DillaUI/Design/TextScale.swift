@@ -52,9 +52,10 @@ extension View {
 /// A text that the design draws in capitals. A screen reader gets it as it is written: it may spell out capitals.
 struct Capitals: View {
   let text: String
+  var isBold = false
 
   /// A label on the text would become capitals along with it, so a plain text stands in for it.
-  var body: some View { Text(verbatim: text).type(Type.micro).accessibilityRepresentation { Text(verbatim: text).type(Type.micro.asWritten) } }
+  var body: some View { Text(verbatim: text).type(isBold ? Type.micro.bold : Type.micro).accessibilityRepresentation { Text(verbatim: text).type(Type.micro.asWritten) } }
 }
 
 extension TypeToken {
@@ -92,6 +93,12 @@ extension View {
   func isOneButton() -> some View { accessibilityElement(children: .combine) }
 }
 public enum Shortening { public static let identifier = String(describing: Shortening.self) }
+
+/// The mark of a field that takes a tap anywhere in the box around its text.
+public enum BoxedField { public static let identifier = String(describing: BoxedField.self) }
+
+/// The mark of a group with a name: what is in it are the stops, and the group itself is none.
+public enum NamedGroup { public static let identifier = String(describing: NamedGroup.self) }
 
 private struct TypeStyle: ViewModifier {
   @Environment(\.look) private var look

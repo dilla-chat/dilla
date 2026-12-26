@@ -115,7 +115,7 @@ extension Fixtures {
   }
 
   private static let lounge = HomeRow.voice(VoiceRow(id: "lounge", name: Cast.Rooms.lounge, people: [
-    VoicePerson(person: person(Cast.mira), speaking: true), VoicePerson(person: person(Cast.sam), sharing: true), VoicePerson(person: person(Cast.bjorn), voice: .muted),
+    VoicePerson(person: Person(Cast.mira), speaking: true), VoicePerson(person: Person(Cast.sam), sharing: true), VoicePerson(person: Person(Cast.bjorn), voice: .muted),
   ]))
   private static let general = HomeRow.channel(ChannelRow(id: "general", name: Cast.Channels.general, preview: "\(Cast.mira.name): \(Cast.Messages.packingList)", mark: .new(3)))
   private static let raids = HomeRow.category(CategoryRow(id: "raids", name: Cast.Categories.raids, shown: 3, total: 3))
@@ -128,10 +128,6 @@ extension Fixtures {
     .channel(ChannelRow(id: "officers", name: Cast.Channels.officers, isPrivate: true)),
     .voice(VoiceRow(id: "harbour", name: Cast.Rooms.harbour)), .voice(VoiceRow(id: "afk", name: Cast.Rooms.afk, isAfk: true)),
   ]
-
-  static func person(_ cast: CastPerson, presence: Presence = .online) -> Person {
-    Person(id: cast.id, name: cast.name, handle: cast.handle, initials: AvatarRule.initials(of: cast.name), isBot: cast.isBot, presence: presence)
-  }
 
   /// Folds a category and opens it again. Folded, it keeps its channels with something new.
   private static func folding(_ whole: [HomeRow]) -> @Sendable (HomeState, HomeAction) -> HomeState {

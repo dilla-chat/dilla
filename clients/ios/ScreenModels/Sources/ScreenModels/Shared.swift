@@ -28,6 +28,26 @@ public struct Person: Equatable, Identifiable, Sendable {
   }
 }
 
+/// What a header leads to, beside the way back.
+public enum HeaderButton: Equatable, Hashable, Sendable, CaseIterable { case threads, info, call, conversationInfo }
+
+public struct HeaderState: Equatable, Sendable {
+  public let title: String
+  public let isChannel: Bool
+  /// Under the title. With a person it is their handle and how they are.
+  public let line: String?
+  public let person: Person?
+  public let buttons: [HeaderButton]
+
+  public init(title: String, isChannel: Bool = false, line: String? = nil, person: Person? = nil, buttons: [HeaderButton] = []) {
+    self.title = title
+    self.isChannel = isChannel
+    self.line = line
+    self.person = person
+    self.buttons = buttons
+  }
+}
+
 /// The thin line under the status bar. No line: connected.
 public enum ConnectionLine: Equatable, Sendable {
   case offline

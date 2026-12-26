@@ -12,6 +12,7 @@ import XCTest
     let type: XCUIElement.ElementType
     /// Moves with a list. What does not is on every part of the screen.
     let isInList: Bool
+    var isBoxed = false
   }
 
   /// Where the screen lies: the whole phone, or the small one drawn inside it.
@@ -24,7 +25,10 @@ import XCTest
   init(_ screen: XCUIElementSnapshot, in bounds: CGRect) {
     self.bounds = bounds
     var stops: [Stop] = [], filled: [CGRect] = []
-    Page.collect(screen.children, inList: false, into: &stops, &filled)
+    // A page may be a list and nothing else: then all of it moves.
+    let isList = Page.lists.contains(screen.elementType)
+    Page.collect(screen.children, inList: isList, into: &stops, &filled)
+    if isList && !stops.isEmpty { filled.append(screen.frame) }
     (self.stops, self.filled) = (stops, filled)
   }
 
@@ -40,14 +44,16 @@ import XCTest
     return [.switch, .toggle].contains(node.elementType) ? ["1": "On", "0": "Off"][value] ?? value : value
   }
 
-  /// A control is one stop, whatever is inside it. Anything else is one when it says something itself.
+  /// A control is one stop, whatever is inside it, and so is anything that says something itself: the test also sees the parts of
+  /// a text that a screen reader hears as one. A `NamedGroup` is none.
   private static func collect(_ nodes: [XCUIElementSnapshot], inList: Bool, into found: inout [Stop], _ filled: inout [CGRect]) {
     for node in nodes {
       let isControl = controls.contains(node.elementType)
+      if node.label.hasPrefix("Vertical scroll bar") || node.label.hasPrefix("Horizontal scroll bar") { continue }
       let value = spokenValue(of: node)
       let parts = [node.label, value].filter { !$0.isEmpty }
-      if isControl || (node.children.isEmpty && !parts.isEmpty) {
-        found.append(Stop(spoken: parts.joined(separator: " · "), isControl: isControl, name: node.label, frame: node.frame, type: node.elementType, isInList: inList))
+      if isControl || (!lists.contains(node.elementType) && node.identifier != NamedGroup.identifier && !parts.isEmpty) {
+        found.append(Stop(spoken: parts.joined(separator: " · "), isControl: isControl, name: node.label, frame: node.frame, type: node.elementType, isInList: inList, isBoxed: node.identifier == BoxedField.identifier))
       } else {
         let isList = lists.contains(node.elementType), before = found.count
         collect(node.children, inList: inList || isList, into: &found, &filled)
@@ -59,9 +65,11 @@ import XCTest
 
 /// What is wrong with a page. Each check says it in words that find the place; no word: nothing is wrong.
 @MainActor extension Page {
+  /// A field that says it is `BoxedField` takes a tap anywhere in its box. The system tells only the size of its text;
+  /// `TouchUITests` taps beside the text.
   var tooSmall: [String] {
     let least = Sizes.touchTarget - 0.5 // half a pixel of rounding
-    return stops.filter { $0.isControl && ($0.frame.width < least || $0.frame.height < least) }
+    return stops.filter { $0.isControl && !$0.isBoxed && ($0.frame.width < least || $0.frame.height < least) }
       .map { "\($0.name): \(Int($0.frame.width.rounded())) x \(Int($0.frame.height.rounded()))" }
   }
 
@@ -81,7 +89,7 @@ import XCTest
       let stop = stops[at], middle = CGPoint(x: stop.frame.midX, y: stop.frame.midY)
       guard bounds.contains(middle) else { return (at, .away) }
       let cover = stops.indices.first { other in
-        other != at && stops[other].frame.contains(middle) && (stop.isInList && !stops[other].isInList || !stops[other].frame.contains(stop.frame))
+        other != at && stops[other].frame.contains(middle) && (stop.isInList && !stops[other].isInList || !stops[other].frame.insetBy(dx: -0.5, dy: -0.5).contains(stop.frame))
       }
       return (at, cover.map { .under(stops[$0].name) } ?? .free)
     }
@@ -98,8 +106,9 @@ import XCTest
   /// What stays when a list is moved.
   var fixed: Set<String> { Set(stops.filter { !$0.isInList }.map(\.name)) }
 
+  /// A field that has left the screen in a list has no place and no size: it is not beyond anything.
   var beyondTheSides: [String] {
-    stops.filter { $0.frame.minX < bounds.minX - 0.5 || $0.frame.maxX > bounds.maxX + 0.5 }
+    stops.filter { !$0.frame.isEmpty && ($0.frame.minX < bounds.minX - 0.5 || $0.frame.maxX > bounds.maxX + 0.5) }
       .map { "\($0.spoken): \(Int($0.frame.minX - bounds.minX)) to \(Int($0.frame.maxX - bounds.minX)) of \(Int(bounds.width))" }
   }
 }

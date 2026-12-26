@@ -1,0 +1,150 @@
+import ScreenModels
+import SwiftUI
+
+/// A person with a dot for how they are. The row says it in a word: a dot alone would say it by its colour.
+struct PresenceAvatar: View {
+  @Environment(\.look) private var look
+  let person: Person
+  let size: CGFloat
+  let dot: CGFloat
+  var speaking = false
+
+  var body: some View {
+    Avatar(person: person, size: size, speaking: speaking)
+      .overlay(alignment: .bottomTrailing) {
+        PresenceDot(presence: person.presence, size: dot)
+          .padding(Sizes.statusDotEdge).background(Colors.ground, in: Circle()).offset(x: Sizes.statusDotOffset + Sizes.statusDotEdge, y: Sizes.statusDotOffset + Sizes.statusDotEdge)
+          .opacity(person.presence == .offline ? 0 : 1)
+      }
+  }
+}
+
+/// Each state has a shape of its own: a full circle, a ring, a bar.
+struct PresenceDot: View {
+  let presence: Presence
+  let size: CGFloat
+
+  var body: some View {
+    Group {
+      switch presence {
+      case .online: Circle().fill(Colors.live)
+      case .idle: Circle().strokeBorder(Colors.warn, lineWidth: size / 4)
+      case .doNotDisturb: Circle().fill(Colors.danger).overlay { Capsule().fill(Colors.ground).frame(width: size / 2, height: size / 6) }
+      case .offline: Color.clear
+      }
+    }
+    .frame(width: size, height: size)
+  }
+}
+
+extension Presence {
+  var word: String {
+    switch self {
+    case .online: Words.presenceOnline()
+    case .idle: Words.presenceIdle()
+    case .doNotDisturb: Words.presenceDnd()
+    case .offline: Words.presenceOffline()
+    }
+  }
+}
+
+/// A conversation with a person or a group.
+struct DmRowView: View {
+  @Environment(\.look) private var look
+  let row: DmRow
+  var swiped = false
+  let open: () -> Void
+  let actions: () -> Void
+  let markRead: () -> Void
+
+  var body: some View {
+    let mark = row.muted ? Mark.none : row.mark, isNew = mark != .none
+    Button(action: open) {
+      HStack(alignment: look.isLarge ? .top : .center, spacing: Sizes.dmRowGap) {
+        face
+        VStack(alignment: .leading, spacing: Sizes.dmRowLineGap) {
+          if look.isLarge {
+            title.lineLimit(2).mayShorten()
+            time
+            last(isNew).lineLimit(2).mayShorten()
+            side(mark)
+          } else {
+            HStack(alignment: .firstTextBaseline, spacing: Sizes.fieldGap) { title.lineLimit(1).mayShorten().frame(maxWidth: .infinity, alignment: .leading); time }
+            HStack(spacing: Sizes.fieldGap) { last(isNew).lineLimit(1).mayShorten().frame(maxWidth: .infinity, alignment: .leading); side(mark) }
+          }
+        }
+        .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+      }
+      .padding(.horizontal, Sizes.marginRow).padding(.vertical, look.isLarge ? Sizes.largestRowPadding : 0).frame(minHeight: Sizes.dmRow)
+    }
+    .buttonStyle(RowStyle())
+    .highPriorityGesture(LongPressGesture().onEnded { _ in actions() })
+    .isOneButton()
+    .accessibilityLabel(Text(verbatim: row.title)).accessibilityValue(Text(verbatim: spoken(mark)))
+    .offers([ReaderAction(Words.dEAConversationInfo(), actions)] + (isNew ? [ReaderAction(Words.shellChannelsMarkRead(), markRead)] : []))
+    .swipe(Swipe(toTheRight: false), title: Words.shellChannelsMarkRead(), held: swiped, action: isNew ? markRead : nil)
+  }
+
+  /// Two of a group, one behind the other.
+  @ViewBuilder private var face: some View {
+    if row.people.count > 1 {
+      let small = Sizes.avatarDmRow * 2 / 3
+      ZStack {
+        Avatar(person: row.people[0], size: small).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        Avatar(person: row.people[1], size: small).padding(Sizes.statusDotEdge).background(Colors.ground, in: Circle()).padding(-Sizes.statusDotEdge)
+          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+      }
+      .frame(width: Sizes.avatarDmRow, height: Sizes.avatarDmRow)
+    } else if let person = row.people.first {
+      if row.callTime == nil { PresenceAvatar(person: person, size: Sizes.avatarDmRow, dot: Sizes.dmRowStatusDot) } else { Avatar(person: person, size: Sizes.avatarDmRow, speaking: true) }
+    }
+  }
+
+  private var title: some View { Text(verbatim: row.title).type(Type.row.bold).foregroundStyle(Colors.text) }
+  private var time: some View { Text(verbatim: row.time).type(Type.extraSmall).foregroundStyle(look.colors.textQuiet) }
+
+  private func last(_ isNew: Bool) -> some View {
+    Text(verbatim: preview).type(Type.interfaceLarge).foregroundStyle(row.callTime != nil ? Colors.liveText : isNew ? Colors.text : look.colors.textQuiet)
+  }
+
+  @ViewBuilder private func side(_ mark: Mark) -> some View {
+    switch mark {
+    case .new(let count):
+      Text(verbatim: "\(count)").type(Type.extraSmall.bold).foregroundStyle(Colors.inkOnAccent)
+        .padding(.horizontal, Sizes.unreadCountPadding).frame(minWidth: Sizes.unreadCount, minHeight: Sizes.unreadCount).background(Colors.accent, in: Capsule()).fixedSize()
+    case .mention: MarkTag(mark: mark)
+    case .none: if row.muted { SmallTag(text: Words.cMuted()) }
+    }
+  }
+
+  private var preview: String {
+    if let time = row.callTime { return Words.g1InACallTime(time: time) }
+    switch row.preview {
+    case .nothingYet: return Words.g1NoMessagesYet()
+    case .message(nil, let text): return text
+    case .message(.you, let text): return "\(Words.workspaceGroupYou()): \(text)"
+    case .message(.person(let name), let text): return "\(name): \(text)"
+    }
+  }
+
+  private func spoken(_ mark: Mark) -> String {
+    let presence = row.people.count == 1 ? row.people[0].presence.word : ""
+    return [presence, mark.spoken, row.muted ? Words.cMuted() : "", preview, row.time].filter { !$0.isEmpty }.joined(separator: " · ")
+  }
+}
+
+/// A small word in a box: "muted", "BOT".
+struct SmallTag: View {
+  @Environment(\.look) private var look
+  let text: String
+  var token = Type.tabLabel
+
+  var body: some View {
+    Text(verbatim: text).type(token).foregroundStyle(look.colors.textQuiet)
+      .padding(.horizontal, Sizes.tagPaddingHorizontal).overlay { RoundedRectangle(cornerRadius: Sizes.radiusTag).strokeBorder(look.colors.controlEdge) }.fixedSize()
+  }
+}
+
+struct BotTag: View {
+  var body: some View { SmallTag(text: Words.layoutProfileBot(), token: Type.micro.bold) }
+}

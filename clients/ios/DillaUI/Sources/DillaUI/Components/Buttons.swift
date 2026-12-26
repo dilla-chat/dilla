@@ -90,10 +90,11 @@ struct TextButton: View {
 struct Spinner: View {
   @Environment(\.look) private var look
   @State private var turning = false
+  var ink = Colors.accent2
 
   var body: some View {
     Circle().stroke(look.colors.controlEdge, lineWidth: Sizes.spinnerEdge)
-      .overlay { Circle().trim(from: 0, to: 0.25).stroke(Colors.accent2, lineWidth: Sizes.spinnerEdge) }
+      .overlay { Circle().trim(from: 0, to: 0.25).stroke(ink, lineWidth: Sizes.spinnerEdge) }
       .padding(Sizes.spinnerEdge / 2)
       .frame(width: Sizes.spinner, height: Sizes.spinner)
       .rotationEffect(.degrees(turning ? 360 : 0))

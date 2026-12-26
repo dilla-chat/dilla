@@ -1,0 +1,69 @@
+import ScreenModels
+import SwiftUI
+
+/// The call that goes on, above the tabs. It leads back to it, and has the two things one must reach at once.
+struct CallBarView: View {
+  @Environment(\.look) private var look
+  let bar: CallBar
+  let open: () -> Void
+  let mute: () -> Void
+  let leave: () -> Void
+
+  var body: some View {
+    HStack(spacing: Sizes.callBarGap) {
+      Button(action: open) {
+        HStack(spacing: Sizes.callBarGap) {
+          if bar.state == .rejoining { Spinner(ink: Colors.warn) } else { Icons.signalBars.resizable().frame(width: Sizes.callBarIcon, height: Sizes.callBarIcon).foregroundStyle(Colors.live) }
+          VStack(alignment: .leading, spacing: Sizes.textGapSmall) {
+            Text(verbatim: title).type(Type.interfaceLarge.bold).foregroundStyle(bar.state == .rejoining ? Colors.warn : Colors.liveText)
+            Text(verbatim: detail).type(Type.extraSmall).foregroundStyle(look.colors.textQuiet).lineLimit(look.isLarge ? 2 : 1).mayShorten()
+          }
+          .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(minHeight: Sizes.callBar).contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .isOneButton()
+      .accessibilityLabel(Text(verbatim: spoken)).accessibilityValue(Text(verbatim: bar.state == .rejoining ? Words.j3ThisCanTakeUpTo() : ""))
+      let isMuted = bar.state == .muted
+      disc(isMuted ? Icons.microphoneOff : Icons.microphone, isMuted ? Words.voiceRoomUnmute() : Words.androidMute(), isRed: isMuted, action: mute)
+      disc(Icons.callEnd, Words.androidLeave(), isRed: true, action: leave)
+    }
+    .padding(.leading, Sizes.callBarPaddingStart).padding(.trailing, Sizes.callBarPaddingEnd)
+    .background(Colors.surface)
+    .overlay(alignment: .top) { look.colors.cardEdge.frame(height: 1) }
+  }
+
+  private func disc(_ icon: Image, _ name: String, isRed: Bool, action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+      icon.resizable().frame(width: Sizes.callBarIcon, height: Sizes.callBarIcon).foregroundStyle(isRed ? Colors.danger : Colors.text)
+        .frame(width: Sizes.callBarDisc, height: Sizes.callBarDisc)
+        .background(isRed ? Colors.tintDanger : Colors.surfaceHigh, in: Circle()).overlay { Circle().strokeBorder(isRed ? Colors.danger : look.colors.controlEdgeRaised) }
+        .contentShape(Circle())
+    }
+    .buttonStyle(.plain).accessibilityLabel(Text(verbatim: name))
+  }
+
+  private var title: String {
+    guard bar.state == .rejoining else { return Words.voiceDockConnected() }
+    switch bar.place {
+    case .room(let name, _), .dm(let name): return Words.j3RejoiningRoom(room: name)
+    }
+  }
+
+  private var detail: String {
+    if bar.state == .rejoining { return Words.j3ThisCanTakeUpTo() }
+    switch bar.place {
+    case .room(let name, let server): return Words.j3RoomServer(room: name, server: server)
+    case .dm(let title): return Words.k3DmDuringCallWithNameTime(name: title, time: bar.time ?? "")
+    }
+  }
+
+  private var spoken: String {
+    if bar.state == .rejoining { return title }
+    switch bar.place {
+    case .room(let name, _): return Words.j3HomeDuringVoiceConnectedInRoomReturn(room: name)
+    case .dm(let title): return Words.k3DmDuringVoiceConnectedCallWithName(name: title)
+    }
+  }
+}
