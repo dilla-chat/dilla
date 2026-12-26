@@ -663,8 +663,9 @@ mod tests {
         cx.update(|cx| updater::install_for_test(self_updating(), Phase::Idle, cx));
         let (_, vcx) = window_in(TOO_OLD, cx);
         move_to(vcx, available(false));
-        for width in [900.0, 360.0] {
-            vcx.simulate_resize(gpui::size(gpui::px(width), gpui::px(600.0)));
+        let window = vcx.update(|window, _| window.viewport_size());
+        let heights = [900.0, 360.0].map(|width| {
+            vcx.simulate_resize(gpui::size(gpui::px(width), window.height));
             vcx.run_until_parked();
             let text = vcx
                 .debug_bounds("banner-client-too-old-line-text")
@@ -677,9 +678,9 @@ mod tests {
                 button.right() <= gpui::px(width),
                 "{width}: inside the window"
             );
-            let tall = text.size.height > gpui::px(30.0);
-            assert!(tall || width > 800.0, "{width}: on more than one line");
-        }
+            text.size.height
+        });
+        assert!(heights[1] > heights[0], "the narrow one has more lines");
     }
 
     #[gpui::test]
