@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
@@ -26,12 +27,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
@@ -41,6 +44,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
 import androidx.compose.ui.semantics.traversalIndex
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -53,6 +57,7 @@ import chat.dilla.design.Sizes
 import chat.dilla.design.Type
 import chat.dilla.design.Words
 import chat.dilla.design.at
+import kotlin.math.min
 
 /** The light behind the top of a page. */
 internal fun Modifier.glow(glow: GlowToken): Modifier = drawBehind {
@@ -99,15 +104,16 @@ fun StepTitle(title: String, text: String?) {
     if (text != null) DillaText(text, Type.body, Modifier.padding(top = Sizes.fieldLabelGap), Dilla.colors.textQuiet)
 }
 
-/** A quiet label with a line after it, or with [centred] one on each side. */
+/** A quiet label with a line after it, or with [centred] one on each side. [accent]: it is one to look for. */
 @Composable
-fun SectionLine(text: String, modifier: Modifier = Modifier, centred: Boolean = false) = Row(modifier.fillMaxWidth(), Arrangement.spacedBy(Sizes.rowGap), Alignment.CenterVertically) {
-    if (centred) HairlineAcross()
-    DillaText(text, Type.micro.copy(weight = Type.body.weight), color = Dilla.colors.textQuiet)
-    HairlineAcross()
+fun SectionLine(text: String, modifier: Modifier = Modifier, centred: Boolean = false, accent: Boolean = false) = Row(modifier.fillMaxWidth(), Arrangement.spacedBy(Sizes.rowGap), Alignment.CenterVertically) {
+    val line = if (accent) Colors.accent else Dilla.colors.hairline
+    if (centred) LineAcross(line)
+    DillaText(text, if (accent) Type.micro.copy(weight = BOLD) else Type.micro.copy(weight = Type.body.weight), color = if (accent) Dilla.colors.accentSign else Dilla.colors.textQuiet)
+    LineAcross(line)
 }
 @Composable
-private fun RowScope.HairlineAcross() = Box(Modifier.weight(1f).height(1.dp).background(Dilla.colors.hairline))
+private fun RowScope.LineAcross(color: Color) = Box(Modifier.weight(1f).height(1.dp).background(color))
 
 @Composable
 fun Card(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {

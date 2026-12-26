@@ -283,6 +283,12 @@ internal fun SemanticsNode.isCut(whole: Rect, seen: Rect): Boolean {
 /** Whether it lies in a part that a screen reader does not enter, such as the page behind a sheet. */
 internal val SemanticsNode.isCleared: Boolean get() = above().any { it.config.isClearingSemantics }
 internal val SemanticsNode.isHidden: Boolean get() = SemanticsProperties.HideFromAccessibility in config
+/** Whether what is hidden here can be done at the stop it belongs to, as an action of the same name: a chip under a message. */
+internal fun SemanticsNode.hasTwin(): Boolean {
+    val name = (config.getOrNull(SemanticsProperties.ContentDescription) ?: return false).joinToString()
+    fun SemanticsNode.actions() = config.getOrNull(SemanticsActions.CustomActions).orEmpty().map { it.label }
+    return isHidden && above().map { whole -> whole.withAllBelow().flatMap { it.actions() } }.firstOrNull { it.isNotEmpty() }.orEmpty().contains(name)
+}
 
 /** What a screen reader says at a stop, part by part, without what the system adds ("button"). [alone]: only what names it, not what stands in a field nor how a switch stands. */
 internal fun SemanticsNode.speech(alone: Boolean = false, whole: Boolean = config.isMergingSemanticsOfDescendants): List<String> {
@@ -290,7 +296,8 @@ internal fun SemanticsNode.speech(alone: Boolean = false, whole: Boolean = confi
     val name = config.getOrNull(SemanticsProperties.ContentDescription)
     val own = name ?: config.getOrNull(SemanticsProperties.Text)?.map { it.text }.orEmpty()
     // What stands in a field, after its label. Given a name, a field says that alone.
-    val typed = config.getOrNull(SemanticsProperties.EditableText)?.text?.takeIf { !alone && name == null }
+    // What a hidden one says is the phone's own, "bullet" or how many they are: it is not on the list.
+    val typed = config.getOrNull(SemanticsProperties.EditableText)?.text?.takeIf { !alone && name == null && SemanticsProperties.Password !in config }
     // A name given to the whole replaces what its parts would say. A control inside is a stop of its own.
     val below = if (whole && name == null) children.filterNot { it.config.isMergingSemanticsOfDescendants }.flatMap { it.speech(alone, whole = true) } else emptyList()
     // The state of a switch is the one that the list of the design writes down.

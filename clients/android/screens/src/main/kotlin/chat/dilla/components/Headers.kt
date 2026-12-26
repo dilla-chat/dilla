@@ -1,5 +1,6 @@
 package chat.dilla.components
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -8,9 +9,12 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -20,11 +24,13 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
 import androidx.compose.ui.semantics.traversalIndex
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
@@ -40,7 +46,7 @@ import chat.dilla.design.style
 import chat.dilla.home.ServerHead
 import chat.dilla.model.Mark
 import chat.dilla.model.Person
-import chat.dilla.model.Presence
+import kotlin.math.min
 
 /** The line under a bar, a header or a row, inside of its height. */
 internal fun Modifier.lineBelow(color: Color): Modifier = drawBehind { drawRect(color, Offset(0f, size.height - 1.dp.toPx()), Size(size.width, 1.dp.toPx())) }
@@ -61,13 +67,12 @@ fun PhoneHeader(title: String, onBack: () -> Unit, modifier: Modifier = Modifier
     BackButton(onBack)
     if (person != null) Box(Modifier.padding(end = Sizes.avatarNameGap)) {
         Avatar(person, Sizes.avatarHeader)
-        val presence = when (person.presence) { Presence.Online -> Colors.live; Presence.Idle -> Colors.warn; Presence.DoNotDisturb -> Colors.danger; Presence.Offline -> null }
-        if (presence != null) Box(Modifier.align(Alignment.BottomEnd).drawBehind { drawCircle(Colors.ground, size.minDimension / 2 + Sizes.statusDotEdge.toPx()) }) { Dot(presence, Sizes.headerStatusDot) }
+        StatusDot(person.presence, Sizes.headerStatusDot + Sizes.statusDotEdge * 2, Modifier.align(Alignment.BottomEnd).offset(Sizes.statusDotEdge, Sizes.statusDotEdge))
     }
-    Column(Modifier.weight(1f)) {
+    Column(Modifier.weight(1f).semantics(mergeDescendants = true) { heading() }) {
         Row {
             if (sign.isNotEmpty()) DillaText(sign, Type.row, Modifier.unspoken(), Dilla.colors.textQuiet)
-            DillaText(title, Type.row.copy(weight = BOLD), Modifier.weight(1f, fill = false).semantics { heading() }, Colors.text, shorten = Shortening.Header)
+            DillaText(title, Type.row.copy(weight = BOLD), Modifier.weight(1f, fill = false), Colors.text, shorten = Shortening.Header)
         }
         if (sub != null) DillaText(sub, Type.extraSmall, color = Dilla.colors.textQuiet, shorten = Shortening.Header)
     }
@@ -82,9 +87,9 @@ private fun ServerName(name: String, modifier: Modifier) = BoxWithConstraints(mo
     DillaText(name, type, Modifier.unspoken(), Colors.text, shorten = Shortening.Header)
 }
 
-/** The name of the server, which opens the others, who is there, and the search. [loading]: its channels are on their way, and nobody has counted yet. */
+/** The name of the server, which opens the others, who is there, and the search. [isOpen]: the list of the others is there, and the name closes it. [loading]: its channels are on their way, and nobody has counted yet. */
 @Composable
-fun HomeHeader(server: ServerHead?, loading: Boolean, onServers: () -> Unit, onSearch: () -> Unit, modifier: Modifier = Modifier) {
+fun HomeHeader(server: ServerHead?, loading: Boolean, onServers: () -> Unit, onSearch: () -> Unit, modifier: Modifier = Modifier, isOpen: Boolean = false) {
     val large = Dilla.look.stacks
     Row(
         modifier.fillMaxWidth().lineBelow(Dilla.colors.hairline).semantics { isTraversalGroup = true }
@@ -92,13 +97,16 @@ fun HomeHeader(server: ServerHead?, loading: Boolean, onServers: () -> Unit, onS
         Arrangement.spacedBy(Sizes.serverSwitchGap, Alignment.End), if (large) Alignment.Top else Alignment.CenterVertically,
     ) {
         if (server != null) {
-            val name = if (server.mentionsElsewhere == 0) Words.c1HomeServerSwitchServer(server.name) else Words.c1HomeServerSwitchServerNMentions(server.name, server.mentionsElsewhere)
+            val name = if (isOpen) Words.c1C3ServerServerCloseTheServerList(server.name) else if (server.mentionsElsewhere == 0) Words.c1HomeServerSwitchServer(server.name) else Words.c1HomeServerSwitchServerNMentions(server.name, server.mentionsElsewhere)
             Column(Modifier.weight(1f).clickable(null, Touch.raised(Sizes.radiusRow), role = Role.Button, onClick = onServers).semantics { contentDescription = name }) {
                 val mark = if (server.mentionsElsewhere == 0) Mark.None else Mark.Mention(server.mentionsElsewhere)
                 Row(horizontalArrangement = Arrangement.spacedBy(Sizes.serverSwitchGap), verticalAlignment = Alignment.CenterVertically) {
                     ServerName(server.name, Modifier.weight(1f, fill = false))
                     if (!large) {
-                        Box(Modifier.size(Sizes.serverSwitchMark).border(1.dp, Dilla.colors.controlEdge, CircleShape), Alignment.Center) { Sign(Icons.chevronDown, Sizes.serverSwitchIcon, Colors.textStrong) }
+                        val open = if (isOpen) Modifier.background(Colors.tintAccent, CircleShape) else Modifier
+                        Box(Modifier.size(Sizes.serverSwitchMark).then(open).border(1.dp, if (isOpen) Colors.accent else Dilla.colors.controlEdge, CircleShape), Alignment.Center) {
+                            Sign(if (isOpen) Icons.chevronUp else Icons.chevronDown, Sizes.serverSwitchIcon, if (isOpen) Dilla.colors.accentSign else Colors.textStrong)
+                        }
                         MarkChip(mark)
                     }
                 }

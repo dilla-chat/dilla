@@ -7,12 +7,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
@@ -38,6 +41,7 @@ import chat.dilla.design.Words
 import chat.dilla.home.HomeTab
 import chat.dilla.home.TabsState
 import chat.dilla.model.Mark
+import kotlin.math.min
 
 /** The four tabs, with the area for gestures under them. They go while the keyboard is open. */
 @Composable
@@ -84,7 +88,7 @@ private fun TabItem(tab: HomeTab, active: Boolean, mark: Mark, modifier: Modifie
     }
 }
 
-private fun Modifier.atLeastAsWideAsHigh(): Modifier = layout { measurable, constraints ->
+internal fun Modifier.atLeastAsWideAsHigh(): Modifier = layout { measurable, constraints ->
     val high = measurable.minIntrinsicHeight(constraints.maxWidth).coerceAtLeast(constraints.minHeight)
     val inside = measurable.measure(constraints.copy(minWidth = high.coerceIn(constraints.minWidth, constraints.maxWidth)))
     layout(inside.width, inside.height) { inside.place(0, 0) }

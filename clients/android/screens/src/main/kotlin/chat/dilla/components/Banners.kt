@@ -6,8 +6,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -19,6 +21,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
 import androidx.compose.ui.unit.dp
 import chat.dilla.design.Colors
 import chat.dilla.design.Dilla
@@ -26,6 +29,7 @@ import chat.dilla.design.DillaText
 import chat.dilla.design.Sizes
 import chat.dilla.design.Type
 import chat.dilla.model.BannerKind
+import kotlin.math.min
 
 /**
  * One block under the header or in a form, with at most one button. Of several problems a screen shows only the most severe. A

@@ -554,7 +554,9 @@ test('every drawing of the artboards is an icon, and an icon is paths only', () 
   for (const name of artboards()) for (const svg of elements(parse(name), 'svg')) drawn.set(svg.kids.filter((kid) => typeof kid !== 'string').map((kid) => shapePath(shapeOf(kid))).join(' '), name);
   assert.equal(drawn.size, 55);
   for (const [path, name] of drawn) assert.ok(known.has(path), `${name}: a drawing without a name: ${path}`);
-  assert.equal(known.size, 55);
+  // The board of the app icon has the mark as text. Ours is the desktop's: its letter and its caret, of one colour each.
+  assert.deepEqual([...known.values()].filter((name) => !new Set([...drawn.keys()].map((path) => known.get(path))).has(name)), ['brand-letter', 'brand-caret']);
+  assert.equal(known.size, 57);
   for (const [path, content] of files) {
     if (path.includes('/drawable/')) assert.match(content, /^<\?xml[^]*<vector [^]*<path\s[^]*<\/vector>\n$/, path);
     if (path.endsWith('.svg')) assert.doesNotMatch(content, /<(circle|rect)/, path);

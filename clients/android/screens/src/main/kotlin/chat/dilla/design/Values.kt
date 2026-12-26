@@ -695,6 +695,12 @@ object Sizes {
     val headerChannel: Dp = 48.dp
     /** Read from Start. */
     val brandTile: Dp = 24.dp
+    /** Read from K-6-system. */
+    val launchTile: Dp = 40.dp
+    /** Read from K-6-system. */
+    val launchTileRadius: Dp = 10.dp
+    /** Read from K-6-system. */
+    val launchGap: Dp = 14.dp
     /** Read from Start. */
     val startTitleTop: Dp = 28.dp
     /** Read from Start. */

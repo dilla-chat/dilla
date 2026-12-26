@@ -1,0 +1,86 @@
+package chat.dilla.components
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import chat.dilla.design.Colors
+import chat.dilla.design.Dilla
+import chat.dilla.design.DillaText
+import chat.dilla.design.Icons
+import chat.dilla.design.Shortening
+import chat.dilla.design.Sizes
+import chat.dilla.design.Type
+import chat.dilla.design.Words
+import chat.dilla.design.isolated
+import chat.dilla.design.time
+import chat.dilla.design.withoutIsolates
+import chat.dilla.model.CallBar
+import chat.dilla.model.CallBarAction
+import chat.dilla.model.CallBarState
+import chat.dilla.model.CallPlace
+import kotlin.math.min
+
+/** The call that goes on behind another page, above the tabs or the field. Its left part leads back to it. */
+@Composable
+fun CallBarView(bar: CallBar, onAction: (CallBarAction) -> Unit, modifier: Modifier = Modifier) {
+    val place = bar.place
+    val where = when (place) { is CallPlace.Room -> place.name; is CallPlace.Dm -> place.title }
+    val rejoining = bar.state == CallBarState.Rejoining
+    val name = when {
+        rejoining -> null
+        place is CallPlace.Room -> Words.j3HomeDuringVoiceConnectedInRoomReturn(isolated(where))
+        else -> Words.k3DmDuringVoiceConnectedCallWithName(isolated(where))
+    }
+    val time = bar.time
+    val second = when {
+        rejoining -> Words.j3ThisCanTakeUpTo()
+        place is CallPlace.Room -> "${isolated(where)} · ${isolated(place.server)}"
+        time != null -> Words.k3DmDuringCallWithNameTime(isolated(where), time)
+        else -> null
+    }
+    val line = Dilla.colors.cardEdge
+    Row(
+        modifier.fillMaxWidth().heightIn(min = Sizes.callBar).background(Colors.surface).drawBehind { drawRect(line, size = Size(size.width, 1.dp.toPx())) }.semantics { isTraversalGroup = true }
+            .padding(end = Sizes.callBarPaddingEnd - (Sizes.touchTarget - Sizes.callBarDisc) / 2),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            Modifier.weight(1f).heightIn(min = Sizes.callBar).clickable(null, Touch.raised(Sizes.radiusButton), role = Role.Button) { onAction(CallBarAction.Open) }.semantics { if (name != null) contentDescription = name.withoutIsolates() }
+                .padding(start = Sizes.callBarPaddingStart, top = Sizes.rowPreviewGap, end = Sizes.callBarGap, bottom = Sizes.rowPreviewGap),
+            Arrangement.spacedBy(Sizes.callBarGap), Alignment.CenterVertically,
+        ) {
+            if (rejoining) Spinner(Modifier.size(Sizes.serverSwitchIcon), Colors.warn) else Sign(Icons.signalBars, Sizes.serverSwitchIcon, Colors.live)
+            Column(Modifier.weight(1f), Arrangement.spacedBy(Sizes.textGapSmall)) {
+                val silent = if (name == null) Modifier else Modifier.unspoken()
+                DillaText(if (rejoining) Words.j3RejoiningRoom(isolated(where)) else Words.voiceDockConnected(), Type.interfaceLarge.copy(weight = BOLD), silent, if (rejoining) Colors.warn else Colors.liveText)
+                if (second != null) DillaText(second, Type.extraSmall, silent, Dilla.colors.textQuiet, shorten = Shortening.Preview, maxLines = 1)
+            }
+        }
+        val muted = bar.state == CallBarState.Muted
+        SignButton(if (muted) Words.voiceRoomUnmute() else Words.androidMute(), { onAction(if (muted) CallBarAction.Unmute else CallBarAction.Mute) }) {
+            Disc(if (muted) Icons.microphoneOff else Icons.microphone, if (muted) DiscLook.Off else DiscLook.Rest, Sizes.callBarDisc, Sizes.callBarIcon)
+        }
+        Spacer(Modifier.width(Sizes.rowPreviewGap))
+        SignButton(if (place is CallPlace.Room) Words.j3HomeDuringLeaveVoice() else Words.callsystemEndTheCall(), { onAction(CallBarAction.Leave) }) {
+            Disc(Icons.callEnd, DiscLook.LeaveSoft, Sizes.callBarDisc, Sizes.callBarIcon)
+        }
+    }
+}

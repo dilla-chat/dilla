@@ -1,0 +1,374 @@
+package chat.dilla.components
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusTarget
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.error
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.semantics.traversalIndex
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Velocity
+import androidx.compose.ui.unit.dp
+import chat.dilla.design.Colors
+import chat.dilla.design.Dilla
+import chat.dilla.design.DillaText
+import chat.dilla.design.Motion
+import chat.dilla.design.Sizes
+import chat.dilla.design.Type
+import chat.dilla.design.Words
+import chat.dilla.design.at
+import chat.dilla.design.time
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.launch
+
+/** Whether a sheet is wanted, and whom it tells that it has gone. */
+private class SheetTurn(val isOpen: Boolean, val focus: FocusRequester, val onGone: () -> Unit)
+private val LocalSheetTurn = staticCompositionLocalOf<SheetTurn> { error("no SheetOver around this sheet") }
+
+/**
+ * A [page], and over it the [sheet] while there is one. Meanwhile neither a finger, a keyboard nor a screen reader gets to the page; when
+ * the sheet goes, the focus is where it was. The sheet that goes is drawn on its way out as it was last.
+ */
+@Composable
+fun SheetOver(sheet: (@Composable () -> Unit)?, modifier: Modifier = Modifier, page: @Composable () -> Unit) {
+    val isOpen by rememberUpdatedState(sheet != null)
+    val (behind, over) = remember { FocusRequester() to FocusRequester() }
+    val kept = remember { Kept() }
+    var isThere by remember { mutableStateOf(false) }
+    if (sheet != null) {
+        kept.sheet = sheet
+        if (!isThere) isThere = true
+    }
+    LaunchedEffect(sheet != null) {
+        if (sheet != null) {
+            behind.saveFocusedChild()
+            over.requestFocus()
+        } else if (isThere) behind.restoreFocusedChild()
+    }
+    Box(modifier.fillMaxSize()) {
+        Box(
+            Modifier.fillMaxSize().focusRequester(behind).focusProperties { onEnter = { if (isOpen) cancelFocusChange() } }.focusGroup()
+                .then(if (sheet == null) Modifier else Modifier.clearAndSetSemantics {}),
+        ) { page() }
+        if (isThere) CompositionLocalProvider(LocalSheetTurn provides SheetTurn(sheet != null, over) { isThere = false }) { kept.sheet?.invoke() }
+    }
+}
+private class Kept(var sheet: (@Composable () -> Unit)? = null)
+
+/** Small is as high as what it holds. Half can be pulled up to full, and is for a list that scrolls by itself. */
+enum class SheetSize { Small, Half, Full }
+
+/** How a sheet shows its title. A reader hears it first in any case. */
+enum class SheetTitle { Large, Label, Unseen, /** The content begins with it. */ Within }
+
+/** Where a sheet stands: 0 is out of sight, 1 where it opened, and 2, if it has as much, pulled up. */
+private class SheetPlace(private val top: Int) {
+    var at by mutableFloatStateOf(0f)
+        private set
+    /** Under 1 only while it fades, which is how it comes and goes with reduced motion. */
+    var light by mutableFloatStateOf(1f)
+        private set
+    /** In pixels, from 0 to 1 and from there to 2. */
+    var first = 1f
+    var second = 1f
+    var isTouched = false
+    private var moving: Job? = null
+    val isBetween get() = at != floor(at)
+    val isUp get() = at > 1f
+    val canRise get() = at < top
+
+    /** Follows a finger, [down] in pixels, and gives how much of the way it used. */
+    fun follow(down: Float): Float {
+        moving?.cancel()
+        val step = if (at > 1f || at == 1f && down < 0) second else first
+        val before = at
+        at = (at - down / step).coerceIn(0f, top.toFloat())
+        return (before - at) * step
+    }
+
+    /** Where it comes to rest once the finger lets go at this [speed], in pixels a second. */
+    fun rest(speed: Float, fast: Float): Float = when {
+        speed > fast -> ceil(at) - 1
+        speed < -fast -> floor(at) + 1
+        else -> at.roundToInt().toFloat()
+    }.coerceIn(0f, top.toFloat())
+
+    suspend fun move(to: Float, time: suspend (from: Float, to: Float, draw: (Float) -> Unit) -> Unit) {
+        val job = currentCoroutineContext()[Job]
+        if (moving !== job) moving?.cancel()
+        // Once it is on its way out nothing stops it.
+        moving = job.takeIf { to > 0f }
+        time(at, to) { at = it }
+        at = to
+    }
+
+    suspend fun fade(to: Float, time: suspend (from: Float, to: Float, draw: (Float) -> Unit) -> Unit) = time(light, to) { light = it }
+    fun hide() { light = FAINT }
+}
+
+/**
+ * A sheet from the lower edge, inside a [SheetOver]. Pulling it down, a tap beside it and the way back of the phone all ask for [onClose].
+ * A keyboard stays in it: beyond its last button there is nothing. It is no window of its own: its height, what lies behind it and how it moves are the design's.
+ */
+@Composable
+fun BottomSheet(size: SheetSize, title: String, onClose: () -> Unit, modifier: Modifier = Modifier, look: SheetTitle = SheetTitle.Large, content: @Composable () -> Unit) {
+    val turn = LocalSheetTurn.current
+    val place = remember(size) { SheetPlace(top = if (size == SheetSize.Half) 2 else 1) }
+    val close by rememberUpdatedState(onClose)
+    val isOpen by rememberUpdatedState(turn.isOpen)
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val still = Dilla.look.reducedMotion
+    val (up, down) = Dilla.tween<Float>(Motion.sheetUp) to Dilla.tween<Float>(Motion.sheetDown)
+    BackHandler(turn.isOpen) { close() }
+
+    suspend fun move(to: Float) = place.move(to) { from, end, draw -> if (!still) animate(from, end, animationSpec = if (end < from) down else up) { now, _ -> draw(now) } }
+    LaunchedEffect(turn.isOpen) {
+        if (turn.isOpen) {
+            if (still && place.at == 0f) place.hide()
+            move(if (size == SheetSize.Half && place.isUp) 2f else 1f)
+            if (place.light < 1f) place.fade(1f) { from, to, draw -> animate(from, to, animationSpec = up) { now, _ -> draw(now) } }
+        } else {
+            if (still) place.fade(0f) { from, to, draw -> animate(from, to, animationSpec = down) { now, _ -> draw(now) } } else move(0f)
+            turn.onGone()
+        }
+    }
+    fun letGo(speed: Float) {
+        val to = place.rest(speed, with(density) { FAST * this.density })
+        scope.launch {
+            if (to == 0f) {
+                close()
+                // Whoever keeps it open gets it back.
+                withFrameNanos {}
+                if (isOpen) move(1f)
+            } else move(to)
+        }
+    }
+    // A list inside moves the sheet with what it has no use for, but only by a finger: a screen reader scrolls the list alone.
+    val withLists = remember(place) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset =
+                if (isOpen && place.isTouched && available.y < 0 && place.canRise) Offset(0f, place.follow(available.y)) else Offset.Zero
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset =
+                if (isOpen && place.isTouched && available.y > 0) Offset(0f, place.follow(available.y)) else Offset.Zero
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (!isOpen || !place.isBetween) return Velocity.Zero
+                letGo(available.y)
+                return available
+            }
+        }
+    }
+
+    val shape = RoundedCornerShape(topStart = Sizes.radiusSheetTop, topEnd = Sizes.radiusSheetTop)
+    val (edge, scrim) = Dilla.colors.cardEdge to Dilla.colors.scrim
+    val aboveFull = with(density) { WindowInsets.statusBars.getTop(this) + Sizes.sheetFullTopBelowStatus.roundToPx() }
+    // With large text half of the screen holds too little of a question or its answers.
+    val most = if (Dilla.look.stacks) 1f else Sizes.sheetSmallMax / WHOLE
+    val gone = if (turn.isOpen) Modifier else Modifier.clearAndSetSemantics {}
+    // The finger is followed here and not on the sheet: Compose leaves out a move after which the finger is where it was on what moved with it.
+    val pulled = Modifier.draggable(rememberDraggableState { place.follow(it) }, Orientation.Vertical, turn.isOpen, onDragStopped = { letGo(it) })
+    Box(modifier.fillMaxSize().then(gone).graphicsLayer { alpha = place.light }.then(pulled)) {
+        // no role: it says nothing to a reader, who closes the sheet by the way back or the action of its title.
+        Box(Modifier.matchParentSize().drawBehind { drawRect(scrim, alpha = place.at.coerceAtMost(1f)) }.clearAndSetSemantics {}.clickable(null, null, onClick = close))
+        Column(
+            Modifier.layout { measurable, room ->
+                val full = max(0, room.maxHeight - aboveFull)
+                val half = room.maxHeight - room.maxHeight * Sizes.sheetHalfTop / WHOLE.toInt()
+                val sheet = when (size) {
+                    SheetSize.Small -> measurable.measure(room.copy(minHeight = 0, maxHeight = minOf(full, (room.maxHeight * most).roundToInt())))
+                    SheetSize.Full -> measurable.measure(room.copy(minHeight = full, maxHeight = full))
+                    SheetSize.Half -> (half + (full - half) * (place.at - 1).coerceAtLeast(0f)).roundToInt().let { measurable.measure(room.copy(minHeight = it, maxHeight = it)) }
+                }
+                place.first = if (size == SheetSize.Half) half.toFloat() else sheet.height.toFloat()
+                place.second = (full - half).toFloat().coerceAtLeast(1f)
+                layout(room.maxWidth, room.maxHeight) { sheet.place(0, room.maxHeight - (sheet.height * place.at.coerceAtMost(1f)).roundToInt()) }
+            }
+                .pointerInput(place) { awaitPointerEventScope { while (true) place.isTouched = awaitPointerEvent(PointerEventPass.Initial).changes.any { it.pressed } } }
+                .nestedScroll(withLists)
+                .shadowed(shape, Sizes.shadowSheetY, Sizes.shadowSheetBlur, Sizes.shadowSheetOpacity)
+                .background(edge, shape).padding(top = 1.dp).clip(shape).background(Colors.surface2)
+                .focusRequester(turn.focus).focusProperties { onExit = { if (isOpen) cancelFocusChange() } }.focusTarget().semantics { paneTitle = title; isTraversalGroup = true }
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)).padding(horizontal = Sizes.sheetPaddingHorizontal),
+        ) {
+            SheetHead(title, look, onClose = { close() }) {
+                if (size == SheetSize.Half) SheetHandle(place.isUp) { to -> scope.launch { move(to) } }
+            }
+            if (size == SheetSize.Small) Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(bottom = Sizes.sheetPaddingBottom)) { content() }
+            else Box(Modifier.weight(1f)) { content() }
+        }
+    }
+}
+/** Where a fade begins. What is drawn with nothing at all does not exist for a screen reader, and Compose does not tell it when that changes. */
+internal const val FAINT = 0.01f
+/** In dp a second: from here on a finger throws the sheet rather than lays it down. */
+private const val FAST = 600f
+
+/** The short line to pull at, and the title. The title is read first, then what the line can do. */
+@Composable
+private fun SheetHead(title: String, look: SheetTitle, onClose: () -> Unit, handle: @Composable BoxScope.() -> Unit) = Column(Modifier.fillMaxWidth().semantics { isTraversalGroup = true }) {
+    val closing = Words.shellLightboxClose()
+    val leaves = listOf(CustomAccessibilityAction(closing) { onClose(); true })
+    Box(Modifier.fillMaxWidth().semantics { traversalIndex = if (look == SheetTitle.Unseen) 0f else 1f }, Alignment.TopCenter) {
+        // A reader only stops at a description that has nothing drawn inside of it.
+        if (look == SheetTitle.Unseen) Box(Modifier.matchParentSize().semantics { contentDescription = title; heading(); customActions = leaves })
+        Box(Modifier.padding(top = Sizes.sheetPaddingTop, bottom = Sizes.sheetTitleGap).size(Sizes.sheetHandleWidth, Sizes.sheetHandleHeight).background(Colors.controlEdge, CircleShape))
+        handle()
+    }
+    val said = Modifier.semantics { heading(); customActions = leaves }
+    when (look) {
+        SheetTitle.Large -> DillaText(title, Type.large, Modifier.padding(start = Sizes.sheetRowPadding, top = Sizes.chipGap, end = Sizes.sheetRowPadding, bottom = Sizes.rowPreviewGap).then(said), Colors.text)
+        SheetTitle.Label -> DillaText(title, Type.micro.copy(weight = Type.body.weight), Modifier.padding(start = Sizes.sheetRowPadding, end = Sizes.sheetRowPadding, bottom = Sizes.sheetRowPadding).then(said), Dilla.colors.textQuiet)
+        SheetTitle.Unseen, SheetTitle.Within -> Unit
+    }
+}
+
+/** What a reader has in the place of pulling: how large the sheet is, and the other size. */
+@Composable
+private fun BoxScope.SheetHandle(isUp: Boolean, onMove: (Float) -> Unit) {
+    val (name, now) = Words.s413SheetSize() to if (isUp) Words.s413Full() else Words.s413Half()
+    val other = if (isUp) Words.s413Collapse() else Words.s413Expand()
+    Box(
+        Modifier.matchParentSize().padding(horizontal = Sizes.touchTarget).semantics {
+            contentDescription = name
+            stateDescription = now
+            traversalIndex = 1f
+            customActions = listOf(CustomAccessibilityAction(other) { onMove(if (isUp) 1f else 2f); true })
+        },
+    )
+}
+
+/**
+ * Something that can be done, in a sheet. [hint] stands at its right, [second] below it. [danger]: it cannot be undone, or it is about somebody.
+ * [leadsOn]: another page or the phone's own comes next.
+ */
+class SheetAction(val text: String, val hint: String? = null, val second: String? = null, val danger: Boolean = false, val leadsOn: Boolean = false, val onClick: () -> Unit)
+
+/** The one list of what can be done with something. [look]: the title of most says only to a reader what the list is about. */
+@Composable
+fun ActionSheet(title: String, actions: List<SheetAction>, onClose: () -> Unit, look: SheetTitle = SheetTitle.Unseen, above: (@Composable () -> Unit)? = null) = BottomSheet(SheetSize.Small, title, onClose, look = look) {
+    above?.invoke()
+    for (action in actions) SheetRow(action)
+}
+
+@Composable
+private fun SheetRow(action: SheetAction) {
+    val large = Dilla.look.stacks
+    val line = Dilla.colors.hairline
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = Sizes.sheetAction).drawBehind { drawRect(line, size = size.copy(height = 1.dp.toPx())) }
+            .clickable(null, Touch.raised(Sizes.radiusCard), role = Role.Button, onClick = action.onClick).padding(horizontal = Sizes.sheetRowPadding, vertical = if (large) Sizes.largestRowPadding else Sizes.chipGap),
+        Arrangement.spacedBy(Sizes.settingsRowGap), Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f), Arrangement.spacedBy(Sizes.textGapSmall)) {
+            DillaText(action.text, Type.row, color = if (action.danger) Colors.danger else Colors.text)
+            if (action.second != null) DillaText(action.second, Type.`interface`, color = Dilla.colors.textQuiet)
+            if (action.hint != null && large) DillaText(action.hint, Type.`interface`, color = Dilla.colors.textQuiet)
+        }
+        if (action.hint != null && !large) DillaText(action.hint, Type.`interface`, color = Dilla.colors.textQuiet, align = TextAlign.End)
+        if (action.leadsOn) DillaText("›", Type.`interface`, Modifier.unspoken(), Dilla.colors.decoration)
+    }
+}
+
+/** What the desktop asks in a dialog. The [main] answer comes first, and the way out last. */
+@Composable
+fun Question(title: String, text: String, main: SheetAction, onCancel: () -> Unit) = BottomSheet(SheetSize.Small, title, onCancel) {
+    Column(Modifier.padding(horizontal = Sizes.sheetRowPadding)) {
+        DillaText(text, Type.interfaceLarge, Modifier.padding(bottom = Sizes.sheetPaddingHorizontal), Dilla.colors.textQuiet)
+        DillaButton(main.text, main.onClick, kind = if (main.danger) ButtonKind.Danger else ButtonKind.Main)
+        TextButton(Words.adminCancel(), onCancel, Modifier.padding(top = Sizes.rowPreviewGap).fillMaxWidth(), quiet = true)
+    }
+}
+
+/** What a permission is for, before the phone itself asks. [other] goes on without it. */
+@Composable
+fun Explainer(icon: Int, title: String, text: String, main: SheetAction, other: SheetAction, onClose: () -> Unit) = BottomSheet(SheetSize.Small, title, onClose, look = SheetTitle.Within) {
+    Column(Modifier.padding(horizontal = Sizes.sheetPaddingHorizontal, vertical = Sizes.sheetRowPadding).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        Ring(icon, Dilla.colors.accentSign)
+        DillaText(title, Type.large, Modifier.padding(top = Sizes.cardPadding).semantics { heading() }, Colors.text, TextAlign.Center)
+        DillaText(text, Type.interfaceLarge, Modifier.padding(top = Sizes.fieldGap), Colors.textStrong, TextAlign.Center)
+    }
+    Column(Modifier.padding(start = Sizes.sheetRowPadding, top = Sizes.sheetRowPadding, end = Sizes.sheetRowPadding)) {
+        DillaButton(main.text, main.onClick)
+        TextButton(other.text, other.onClick, Modifier.padding(top = Sizes.rowPreviewGap).fillMaxWidth(), quiet = true)
+    }
+}
+
+/** A sign in a ring, over a few words. */
+@Composable
+internal fun Ring(icon: Int, color: Color, modifier: Modifier = Modifier) =
+    Box(modifier.size(Sizes.emptyMark).border(1.dp, Dilla.colors.controlEdge, CircleShape), Alignment.Center) { Sign(icon, Sizes.emptyIcon, color) }

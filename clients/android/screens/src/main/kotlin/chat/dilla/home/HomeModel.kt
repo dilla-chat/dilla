@@ -1,8 +1,12 @@
 package chat.dilla.home
 
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.semantics.text
+import chat.dilla.design.time
 import chat.dilla.model.Banner
 import chat.dilla.model.BannerKind
 import chat.dilla.model.CallBar
+import chat.dilla.model.CallBarAction
 import chat.dilla.model.ConnectionLine
 import chat.dilla.model.Mark
 import chat.dilla.model.Person
@@ -19,6 +23,30 @@ data class HomeState(
 
 /** [mentionsElsewhere]: in the other servers of this phone. */
 data class ServerHead(val name: String, val online: Int, val inVoice: Int, val mentionsElsewhere: Int)
+
+/** A server in the list that the header opens. [initials] stand in its tile. [count]: who is there, once it is known. */
+data class ServerRow(val id: String, val name: String, val initials: String, val count: ServerCount?, val mark: Mark, val isOpen: Boolean)
+data class ServerCount(val online: Int, val inVoice: Int)
+
+/** A conversation with one person or a group. [callTime]: this phone is in a call there, for so long. */
+data class DmRow(
+    val id: String,
+    val people: List<Person>,
+    val title: String,
+    val preview: DmPreview,
+    val time: String,
+    val mark: Mark,
+    val muted: Boolean,
+    val callTime: String?,
+)
+/** The last message, by who wrote it. */
+sealed interface DmPreview {
+    data class FromThem(val text: String) : DmPreview
+    data class FromYou(val text: String) : DmPreview
+    /** In a group. */
+    data class FromMember(val name: String, val text: String) : DmPreview
+    data object NoMessages : DmPreview
+}
 
 sealed interface HomeRows {
     data object Loading : HomeRows
@@ -88,4 +116,5 @@ sealed interface HomeAction {
     data object Search : HomeAction
     data class Tab(val tab: HomeTab) : HomeAction
     data object TryAgain : HomeAction
+    data class OnCall(val action: CallBarAction) : HomeAction
 }

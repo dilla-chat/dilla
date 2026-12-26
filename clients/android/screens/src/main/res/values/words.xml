@@ -767,6 +767,7 @@
     <string name="shell_message_reactedWith">%1$s reacted with %2$s</string>
     <string name="shell_message_reply">Reply</string>
     <string name="shell_message_replyDeleted">the original message was deleted</string>
+    <string name="shell_message_replyJump">Go to the original message</string>
     <string name="shell_message_retry">retry</string>
     <string name="shell_moderation_done">Done</string>
     <string name="shell_noServer_title">You are not in a server yet</string>

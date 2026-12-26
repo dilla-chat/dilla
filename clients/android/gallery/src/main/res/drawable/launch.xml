@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Before the app draws anything: the ground, its glow and the mark, as LaunchPage has them. From Android 12 the phone draws the icon instead, on the ground alone. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape>
+            <solid android:color="#FF08090B" />
+        </shape>
+    </item>
+    <item>
+        <shape>
+            <gradient
+                android:type="radial"
+                android:centerX="0.5"
+                android:centerY="0"
+                android:gradientRadius="70%"
+                android:startColor="#FF071B2E"
+                android:endColor="#FF08090B" />
+        </shape>
+    </item>
+    <item
+        android:width="40dp"
+        android:height="40dp"
+        android:gravity="center">
+        <shape>
+            <solid android:color="#FF0B67B2" />
+            <corners android:radius="10dp" />
+        </shape>
+    </item>
+    <item
+        android:width="60dp"
+        android:height="60dp"
+        android:gravity="center"
+        android:drawable="@drawable/launcher_mark" />
+</layer-list>

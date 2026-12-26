@@ -1,10 +1,17 @@
 package chat.dilla.design
 
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.input.key.type
 import android.content.Context
 import android.content.res.Configuration
 import android.content.res.Resources
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.TweenSpec
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -20,6 +27,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.semantics.SemanticsPropertyKey
 import androidx.compose.ui.semantics.SemanticsPropertyReceiver
+import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
@@ -136,11 +144,14 @@ fun DillaText(
     align: TextAlign = TextAlign.Unspecified,
     shorten: Shortening? = null,
     maxLines: Int = shorten?.lines ?: Int.MAX_VALUE,
+    strong: String? = null,
     onLayout: ((TextLayoutResult) -> Unit)? = null,
 ) {
-    val written = if (type.capitals || text.any { it in ISOLATES }) Modifier.semantics { this.text = AnnotatedString(text.filterNot { it in ISOLATES }) } else Modifier
+    val written = if (type.capitals || text.any { it in ISOLATES }) Modifier.semantics { this.text = AnnotatedString(text.withoutIsolates()) } else Modifier
+    val at = if (strong == null) -1 else text.indexOf(strong)
+    val standsOut = if (strong == null || at < 0) emptyList() else listOf(AnnotatedString.Range(SpanStyle(Colors.text, fontWeight = FontWeight.Bold), at, at + strong.length))
     BasicText(
-        text = if (type.capitals) text.uppercase(Locale.ROOT) else text,
+        text = AnnotatedString(if (type.capitals) text.uppercase(Locale.ROOT) else text, standsOut),
         modifier = modifier.then(written).then(if (shorten == null) Modifier else Modifier.semantics { mayShorten = true }),
         style = type.style(color, align),
         overflow = if (shorten == null) TextOverflow.Clip else TextOverflow.Ellipsis,
@@ -169,3 +180,6 @@ fun isolated(text: String): String = "$FIRST_STRONG_ISOLATE${text.filterNot { it
 
 /** What somebody wrote, with who it was in front. */
 fun written(author: String?, text: String): String = if (author == null) isolated(text) else "${isolated(author)}: ${isolated(text)}"
+
+/** For what is said and not drawn: a reader has no use for the signs of [isolated]. */
+fun String.withoutIsolates(): String = filterNot { it in ISOLATES }

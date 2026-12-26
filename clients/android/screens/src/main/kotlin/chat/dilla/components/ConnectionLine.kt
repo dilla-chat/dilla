@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.style.TextAlign
 import chat.dilla.design.Colors
 import chat.dilla.design.Dilla
@@ -20,6 +21,7 @@ import chat.dilla.design.Sizes
 import chat.dilla.design.Type
 import chat.dilla.design.Words
 import chat.dilla.model.ConnectionLine
+import kotlin.math.min
 
 /** The line under the status bar. A screen reader says it when it comes or changes. */
 @Composable

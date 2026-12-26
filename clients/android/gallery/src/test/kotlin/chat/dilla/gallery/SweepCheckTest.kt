@@ -45,10 +45,12 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.isTraversalGroup
@@ -270,6 +272,13 @@ class SweepCheckTest {
         finds("a finger finds \"a control without a name\", a screen reader does not", everyTargetIsLarge) {
             Column { Say("Lounge"); Box(Modifier.size(10.dp).clickable {}.semantics { hideFromAccessibility() }) }
         }
+        // Hidden on purpose: the stop it stands under has the same among its actions. That of another row does not count.
+        @Composable fun row(text: String, chip: String, action: String) = Column {
+            Say(text, Modifier.semantics { customActions = listOf(CustomAccessibilityAction(action) { true }) })
+            Box(Modifier.size(48.dp).clickable {}.semantics { contentDescription = chip; hideFromAccessibility() })
+        }
+        passes(everyTargetIsLarge) { row("agreed", chip = "Heart, 1 reaction", action = "Heart, 1 reaction") }
+        finds("a finger finds", everyTargetIsLarge) { Column { row("agreed", chip = "Heart, 1 reaction", action = "Reply"); row("in", chip = "Party, 1 reaction", action = "Heart, 1 reaction") } }
         // "Off" says how it stands, not what it is.
         finds("a control has no name", everyControlIsNamed) { Row { Say("Also block Tor"); Box(Modifier.size(48.dp).toggleable(value = false, role = Role.Switch) {}) } }
         passes(everyControlIsNamed) { Row(Modifier.toggleable(value = false, role = Role.Switch) {}) { Say("Also block Tor"); Box(Modifier.size(48.dp)) } }

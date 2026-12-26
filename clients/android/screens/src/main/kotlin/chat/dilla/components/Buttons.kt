@@ -17,9 +17,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -28,6 +31,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
@@ -36,6 +40,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.node.DelegatableNode
 import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.platform.LocalViewConfiguration
@@ -44,6 +50,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -53,7 +60,12 @@ import chat.dilla.design.DillaText
 import chat.dilla.design.Motion
 import chat.dilla.design.Sizes
 import chat.dilla.design.Type
+import chat.dilla.design.TypeToken
 import chat.dilla.design.Words
+import chat.dilla.design.at
+import chat.dilla.design.style
+import chat.dilla.design.time
+import kotlin.math.min
 import kotlinx.coroutines.launch
 
 internal const val BOLD = 700
@@ -140,6 +152,19 @@ fun TextButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier,
     modifier.heightIn(min = Sizes.touchTarget).clip(RoundedCornerShape(Sizes.radiusButton)).clickable(null, Touch.raised(Sizes.radiusButton), enabled = enabled, role = Role.Button, onClick = oncePer(text to enabled, onClick)),
     Alignment.Center,
 ) { DillaText(text, Type.body, color = if (!enabled) Dilla.colors.textQuiet else if (quiet) Colors.textStrong else Dilla.colors.accentSign, align = align) }
+
+/** One word that is a button, inside of a card or a line. */
+@Composable
+internal fun WordButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, type: TypeToken = Type.interfaceLarge, color: Color = Dilla.colors.accentSign) = Box(
+    modifier.sizeIn(minWidth = Sizes.touchTarget, minHeight = Sizes.touchTarget).clip(RoundedCornerShape(Sizes.radiusButton)).clickable(null, Touch.raised(Sizes.radiusButton), role = Role.Button, onClick = oncePer(text, onClick)).padding(horizontal = Sizes.toastButtonPadding),
+    Alignment.Center,
+) { DillaText(text, type.copy(weight = SEMI_BOLD), color = color) }
+
+/** It is higher than the line it stands in: [by] of it lies over what is above, and as much over what is below. */
+internal fun Modifier.overlapping(by: Dp): Modifier = layout { measurable, constraints ->
+    val inside = measurable.measure(constraints)
+    layout(inside.width, (inside.height - 2 * by.roundToPx()).coerceAtLeast(0)) { inside.place(0, -by.roundToPx()) }
+}
 
 /** A drawn sign that is a button: [name] is what it is called. The finger gets 48, whatever [content] draws. */
 @Composable

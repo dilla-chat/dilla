@@ -2159,6 +2159,9 @@ public enum Words {
   /// the original message was deleted
   public static func shellMessageReplyDeleted() -> String { Self.text("shell.message.replyDeleted") }
 
+  /// Go to the original message
+  public static func shellMessageReplyJump() -> String { Self.text("shell.message.replyJump") }
+
   /// retry
   public static func shellMessageRetry() -> String { Self.text("shell.message.retry") }
 

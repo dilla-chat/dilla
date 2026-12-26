@@ -1,6 +1,7 @@
 package chat.dilla.components
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -34,8 +35,10 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -53,6 +56,7 @@ import chat.dilla.design.written
 import chat.dilla.home.HomeRow
 import chat.dilla.home.VoicePerson
 import chat.dilla.model.Mark
+import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
@@ -217,7 +221,7 @@ private fun Modifier.selectedGround(selected: Boolean): Modifier =
 
 /** The row follows the finger to the left and snaps back. Let go far enough, it is read. */
 @Composable
-private fun SwipeToRead(enabled: Boolean, words: String, onRead: () -> Unit, modifier: Modifier, content: @Composable () -> Unit) {
+internal fun SwipeToRead(enabled: Boolean, words: String, onRead: () -> Unit, modifier: Modifier, content: @Composable () -> Unit) {
     val scope = rememberCoroutineScope()
     val moved = remember { Animatable(0f) }
     var width by remember { mutableIntStateOf(0) }

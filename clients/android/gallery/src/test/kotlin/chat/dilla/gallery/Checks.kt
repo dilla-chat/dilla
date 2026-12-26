@@ -172,7 +172,7 @@ val everyTargetIsLarge = Check { shown ->
         }
         val least = Sizes.touchTarget.value - 1
         val reached = node.points().asSequence().filter { tapped(it) == node.id }
-        if (node.id !in stops) return@mapNotNull if (reached.none()) null else "a finger finds ${node.called}, a screen reader does not"
+        if (node.id !in stops) return@mapNotNull if (reached.none() || node.hasTwin()) null else "a finger finds ${node.called}, a screen reader does not"
         val tries = reached.map { reach(it, 1f, 0f) to reach(it, 0f, 1f) }
         var best: Pair<Pair<Float, Int?>, Pair<Float, Int?>>? = null
         for (now in tries) {

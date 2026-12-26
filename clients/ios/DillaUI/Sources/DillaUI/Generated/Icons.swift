@@ -58,4 +58,6 @@ public enum Icons {
   public static var headsetOff: Image { Image(decorative: "ic_headset_off", bundle: .module) }
   public static var sounds: Image { Image(decorative: "ic_sounds", bundle: .module) }
   public static var shareScreen: Image { Image(decorative: "ic_share_screen", bundle: .module) }
+  public static var brandLetter: Image { Image(decorative: "ic_brand_letter", bundle: .module) }
+  public static var brandCaret: Image { Image(decorative: "ic_brand_caret", bundle: .module) }
 }

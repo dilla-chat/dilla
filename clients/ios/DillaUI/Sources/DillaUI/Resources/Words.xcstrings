@@ -8185,6 +8185,17 @@
         }
       }
     },
+    "shell.message.replyJump": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Go to the original message"
+          }
+        }
+      }
+    },
     "shell.message.retry": {
       "extractionState": "manual",
       "localizations": {

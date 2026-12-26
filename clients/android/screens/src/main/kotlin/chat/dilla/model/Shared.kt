@@ -1,5 +1,6 @@
 package chat.dilla.model
 
+
 // What several screens show. An id is an opaque string, a time finished short text.
 
 /** A picture that the app's PictureSource paints. */
@@ -43,6 +44,8 @@ sealed interface Mark {
 /** The call that goes on while another screen is open. [time] is there in a DM call only. */
 data class CallBar(val place: CallPlace, val time: String?, val state: CallBarState)
 enum class CallBarState { Connected, Muted, Rejoining }
+/** Open leads back to the call. */
+enum class CallBarAction { Open, Mute, Unmute, Leave }
 sealed interface CallPlace {
     data class Room(val name: String, val server: String) : CallPlace
     data class Dm(val title: String) : CallPlace

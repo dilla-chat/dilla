@@ -1,0 +1,36 @@
+package chat.dilla.model
+
+
+// The parts that a voice channel and a call share.
+
+/** Off: the phone has no microphone, or Dilla may not use it. */
+enum class Mic { On, Muted, Off, MutedByModerator }
+/** Where the sound goes. A cable and Bluetooth are both a headset to the dock. */
+enum class OutputKind { Speaker, Earpiece, Bluetooth, Wired }
+/** [name] is what a Bluetooth device calls itself. The others have a word of ours. */
+data class Output(val id: String, val kind: OutputKind, val name: String?, val inUse: Boolean)
+data class DockState(val mic: Mic, val deafened: Boolean, val output: OutputKind)
+
+enum class DockAction { Mute, Unmute, WhyMicOff, Deafen, Undeafen, ChooseOutput, Leave }
+
+/** A shared screen or a camera on the stage. */
+data class StageTileState(
+    val id: String,
+    val by: String,
+    val picture: PictureRef,
+    val isCamera: Boolean,
+    val quality: String,
+    val lowered: Boolean,
+    val watchers: Int,
+    val phase: TilePhase,
+    val hasSound: Boolean,
+    val onStage: Boolean,
+)
+enum class TilePhase { Starting, Live, Paused }
+sealed interface StageAction {
+    data object ToggleControls : StageAction
+    data object MakeSmall : StageAction
+    data object FullScreen : StageAction
+    data class Volume(val percent: Int) : StageAction
+    data object Stop : StageAction
+}

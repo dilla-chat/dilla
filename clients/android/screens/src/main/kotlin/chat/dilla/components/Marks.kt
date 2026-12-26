@@ -3,15 +3,20 @@ package chat.dilla.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.draw.paint
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -19,11 +24,15 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import chat.dilla.design.Colors
 import chat.dilla.design.Dash
@@ -33,7 +42,9 @@ import chat.dilla.design.LookSettings
 import chat.dilla.design.Sizes
 import chat.dilla.design.Type
 import chat.dilla.design.Words
+import chat.dilla.design.style
 import chat.dilla.model.Mark
+import kotlin.math.min
 
 /** From here on what stands at the right of a name goes to a line of its own under it (T-410). */
 internal val LookSettings.stacks: Boolean get() = textFactor >= 1.5f
@@ -97,12 +108,20 @@ internal fun Modifier.selectedEdge(color: Color): Modifier {
     }
 }
 
+/** The dashes around what can be added or shown. */
+internal val DASH = Dash(Sizes.dash, Sizes.dashGap)
+
 /** A border of dashes. */
 internal fun Modifier.dashed(dash: Dash, color: Color, radius: Dp): Modifier = drawWithContent {
     drawContent()
     val width = 1.dp.toPx()
     drawRoundRect(color, Offset(width / 2, width / 2), Size(size.width - width, size.height - width), CornerRadius(radius.toPx()), Stroke(width, pathEffect = PathEffect.dashPathEffect(floatArrayOf(dash.length.toPx(), dash.gap.toPx()))))
 }
+
+/** The shadow under what floats over the page. [opacity] in %. */
+internal fun Modifier.shadowed(shape: Shape, y: Dp, blur: Dp, opacity: Int): Modifier = dropShadow(shape, Shadow(blur, offset = DpOffset(0.dp, y), alpha = opacity / WHOLE))
+/** All of it, in %. */
+internal const val WHOLE = 100f
 
 /** A round spot of colour beside the words that say what it means. */
 @Composable

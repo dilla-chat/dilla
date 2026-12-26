@@ -3628,6 +3628,11 @@ object Words {
     fun shellMessageReplyDeleted(): String =
         stringResource(R.string.shell_message_replyDeleted)
 
+    /** Go to the original message */
+    @Composable
+    fun shellMessageReplyJump(): String =
+        stringResource(R.string.shell_message_replyJump)
+
     /** retry */
     @Composable
     fun shellMessageRetry(): String =

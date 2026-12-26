@@ -32,10 +32,15 @@ import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.error
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -62,7 +67,9 @@ import chat.dilla.design.Sizes
 import chat.dilla.design.Type
 import chat.dilla.design.TypeToken
 import chat.dilla.design.Words
+import chat.dilla.design.at
 import chat.dilla.design.style
+import kotlin.math.min
 
 /**
  * The text of a field belongs to the view-model, its cursor to the field. A view-model may answer a moment later: until then the
@@ -109,12 +116,12 @@ private class Typing(text: String, selection: TextRange) {
  * The part that both kinds of field share. [clean] leaves out what the field does not take. While it is [busy] it can only be read, but
  * whoever is in it stays there with the keyboard, for the next try: turned off or made to be read only, it would lose them. [onLeft]:
  * the person was in there and has gone. [staysAtEnd]: the cursor goes nowhere else. [isSecret]: not even the cursor is saved, as its place says how
- * long the secret is.
+ * long the secret is. [lines]: so many at most, then it scrolls.
  */
 @Composable
-private fun Field(
+internal fun Field(
     text: String, onText: (String) -> Unit, modifier: Modifier, busy: Boolean, isSecret: Boolean, type: TypeToken, error: String?, name: String?, state: String?, content: ContentType?, keyboard: KeyboardOptions, onDone: (() -> Unit)?,
-    shown: VisualTransformation = VisualTransformation.None, onLeft: () -> Unit = {}, staysAtEnd: Boolean = false, clean: (String) -> String = { it }, look: @Composable (isFocused: Boolean, inner: @Composable () -> Unit) -> Unit,
+    shown: VisualTransformation = VisualTransformation.None, onLeft: () -> Unit = {}, staysAtEnd: Boolean = false, lines: Int = 1, clean: (String) -> String = { it }, look: @Composable (isFocused: Boolean, inner: @Composable () -> Unit) -> Unit,
 ) {
     val fresh = { Typing(text, TextRange(text.length)) }
     val typing = if (isSecret) remember(calculation = fresh) else rememberSaveable(saver = Typing.saver(text), init = fresh)
@@ -147,7 +154,7 @@ private fun Field(
                 if (content != null) contentType = content
             },
             readOnly = busy && !stays, textStyle = type.style(if (busy) Dilla.colors.textQuiet else Colors.text), keyboardOptions = keyboard, keyboardActions = KeyboardActions(onAny = { if (busy) Unit else if (onDone != null) onDone() else defaultKeyboardAction(ImeAction.Next) }),
-            singleLine = true, visualTransformation = shown, interactionSource = touches, cursorBrush = SolidColor(Colors.accent),
+            singleLine = lines == 1, maxLines = lines, visualTransformation = shown, interactionSource = touches, cursorBrush = SolidColor(Colors.accent),
         ) { inner -> look(isFocused, inner) }
     }
 }
@@ -156,7 +163,7 @@ private val NONE = TextSelectionColors(Color.Transparent, Color.Transparent)
 private val SELECTION = TextSelectionColors(handleColor = Colors.accent, backgroundColor = Colors.accent.copy(alpha = 0.4f))
 
 @Composable
-private fun Modifier.fieldEdge(isFocused: Boolean, isWrong: Boolean): Modifier {
+internal fun Modifier.fieldEdge(isFocused: Boolean, isWrong: Boolean): Modifier {
     val color = if (isWrong) Colors.danger else if (isFocused) Colors.accent else Dilla.colors.controlEdge
     return border(if (isFocused) Dilla.lengths.fieldBorder else 1.dp, color, RoundedCornerShape(Sizes.radiusButton))
 }

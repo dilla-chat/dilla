@@ -699,6 +699,12 @@ public enum Sizes {
   public static let headerChannel: CGFloat = 48
   /// Read from Start.
   public static let brandTile: CGFloat = 24
+  /// Read from K-6-system.
+  public static let launchTile: CGFloat = 40
+  /// Read from K-6-system.
+  public static let launchTileRadius: CGFloat = 10
+  /// Read from K-6-system.
+  public static let launchGap: CGFloat = 14
   /// Read from Start.
   public static let startTitleTop: CGFloat = 28
   /// Read from Start.

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    brand-letter and brand-caret of icons.json in one drawing, as a launcher needs it: 72 of its 108 are seen. A test compares the paths and
+    the colours, which are avatarInitials and accent2.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:translateX="18"
+        android:translateY="18">
+        <path
+            android:pathData="M14.5 19.8 H27.75 A16.19 16.19 0 0 1 27.75 52.18 H14.5 Z M23.33 28.63 V43.35 H27.75 A7.36 7.36 0 0 0 27.75 28.63 Z"
+            android:fillColor="#FFFFFFFF" />
+        <path
+            android:pathData="M47.78 47.76 h9.1 a0.6 0.6 0 0 1 0.6 0.6 v3.22 a0.6 0.6 0 0 1 -0.6 0.6 h-9.1 a0.6 0.6 0 0 1 -0.6 -0.6 v-3.22 a0.6 0.6 0 0 1 0.6 -0.6 Z"
+            android:fillColor="#FF8CC4F0" />
+    </group>
+</vector>
