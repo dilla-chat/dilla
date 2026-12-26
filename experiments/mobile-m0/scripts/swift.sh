@@ -19,8 +19,13 @@ if [ "$(uname)" = Darwin ]; then gen=$out/gen so=libm0_core_ffi.dylib; fi
 
 if [ "$1" = client ]; then
   name=${2:?a name for the container}; shift 2
+  # With the storage driver vfs every container is a copy of the image, 4 GB. On a busy computer deleting that takes longer than
+  # check-b.mjs waits for a client it killed. There the image is a plain folder, which can lie under an overlay instead.
+  of=("$image")
+  root=$(podman unshare sh -c 'podman image mount "$1" && podman image unmount "$1" >&2' - "$image" 2>/dev/null || true)
+  if [ -d "$root/usr/lib/swift" ]; then of=(--rootfs "$root:O"); fi
   exec podman run --rm --init --interactive --name "$name" --network host --security-opt label=disable \
-    -v "$M0_OUT:$M0_OUT" "$image" "$out/build/release/m0-client" "$@"
+    -v "$M0_OUT:$M0_OUT" "${of[@]}" "$out/build/release/m0-client" "$@"
 fi
 
 if [ "$1" = test ] && [ -z "${M0_SECRETS:-}" ]; then
