@@ -1806,6 +1806,8 @@ fn sorted_roles(state: &AppState, community: CommunityId) -> Vec<RoleSummary> {
 
 /// BansSection.tsx `SOON_S`: a ban that ends within this many seconds says the time as well as the date.
 const BAN_SOON_S: u64 = 2 * 86_400;
+/// The longest excerpt operation 61 allows, in UTF-8 bytes.
+const EXCERPT_MAX_BYTES: usize = 512;
 
 /// A ban row's detail lines (BansSection.tsx `rows[].detail`), each drawn as its own line: who banned and when (only once
 /// `members` is read; a banner who is no longer a member is `admin.member.former`), how long the ban lasts (`lastsLine`:
@@ -2030,12 +2032,12 @@ pub(crate) fn moderation_log_section(
         root = root.child(div().flex().flex_col().child(note(meta)).child(note(
             crate::screens::messages::mentions::hide_spoilers_plain(
                 &row.excerpt,
-                // Cut to 120 characters, then to 512 bytes at a character boundary.
+                // A Bot up to 0.6.0 may hold one an older app sent, cut to 120 characters, then to 512 bytes at a
+                // character boundary.
                 dilla_client::features::notify::was_cut(
                     &row.excerpt,
                     dilla_client::features::notify::CORE_EXCERPT_CHARS,
-                ) || row.excerpt.len()
-                    >= dilla_client::features::moderation::REMOVAL_EXCERPT_MAX_BYTES - 3,
+                ) || row.excerpt.len() >= EXCERPT_MAX_BYTES - 3,
             ),
         )));
     }

@@ -526,8 +526,7 @@ impl std::fmt::Debug for Ask {
 
 /// A built-in command that acts on another area, with what it needs from the draft. The commands move here from the
 /// "unavailable" catch-all of [`plan_in`] as their areas land (Tasks 10, 11, 24, 25). The text a command carries is the
-/// composer's encoded text once `on_send` has prepared it (`Reply`, `Edit`), and `RemoveOther`'s excerpt is filled there
-/// too; its `Debug` never prints any of it (E2EE content stays out of logs).
+/// composer's encoded text once `on_send` has prepared it (`Reply`, `Edit`); its `Debug` never prints any of it (E2EE content stays out of logs).
 #[derive(Clone, PartialEq, Eq)]
 pub enum Builtin {
     /// `/reply`: posts `text` in the conversation as a reply to `to` (builtin.ts `publish`).
@@ -536,13 +535,12 @@ pub enum Builtin {
     Edit { msg: MessageId, text: String },
     /// `/delete` of this account's own message.
     DeleteOwn { msg: MessageId },
-    /// `/delete` of another person's message (builtin.ts `removeOtherMessage`): removed for everyone with `reason`, the
-    /// message's `excerpt` kept as moderation evidence ([`removal_step`]).
+    /// `/delete` of another person's message (builtin.ts `removeOtherMessage`): removed for everyone with `reason`,
+    /// which is its moderation evidence ([`removal_step`]).
     RemoveOther {
         msg: MessageId,
         seq: u64,
         reason: String,
-        excerpt: String,
     },
     /// `/pin` (`on`) and `/unpin`.
     Pin { msg: MessageId, on: bool },
@@ -626,7 +624,7 @@ pub enum Builtin {
 
 impl std::fmt::Debug for Builtin {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // Only the ids and the lengths: the texts are message bodies, reasons and excerpts. A moderation command names no
+        // Only the ids and the lengths: the texts are message bodies and reasons. A moderation command names no
         // member (neither id nor name): who it acts on is moderation content.
         match self {
             Self::Reply { to, text } => write!(f, "Reply({to:?}, {} bytes)", text.len()),
@@ -1227,7 +1225,6 @@ fn message_plan(
                     msg,
                     seq,
                     reason: reason.to_owned(),
-                    excerpt: String::new(),
                 },
                 Some(Ask {
                     verb: Some("Delete".to_owned()),
@@ -2608,7 +2605,6 @@ mod tests {
                     msg: MessageId([0xb; 16]),
                     seq: 2,
                     reason: "spam".into(),
-                    excerpt: String::new(),
                 },
                 confirm: Some(Ask {
                     verb: Some("Delete".into()),
@@ -2849,15 +2845,13 @@ mod tests {
         assert_eq!(removal_error(&api(409, "E_CONFLICT")), unsure);
     }
 
-    /// builtin.ts:337-376 carries the message's text as its evidence: a [`Builtin`] never prints a body, a reason or an
-    /// excerpt (E2EE content stays out of logs and test output).
+    /// A [`Builtin`] never prints a body or a reason (E2EE content stays out of logs and test output).
     #[test]
     fn a_builtin_never_prints_its_text() {
         let remove = Builtin::RemoveOther {
             msg: MessageId([1; 16]),
             seq: 3,
             reason: "secret reason".into(),
-            excerpt: "secret excerpt".into(),
         };
         let reply = Builtin::Reply {
             to: MessageId([1; 16]),

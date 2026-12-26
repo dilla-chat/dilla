@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use dilla_client::Client;
 use dilla_client::features::moderation::{
-    Evidence, REMOVAL_EXCERPT_CHARS, Refusal, Removal, RemovalOutcome, removal_reason_ok,
+    Evidence, Refusal, Removal, RemovalOutcome, removal_reason_ok,
 };
 use dilla_client::state::{ChannelId, CommunityId, Member, MessageId, TimelineItem, UserId};
 use gpui::{
@@ -140,6 +140,7 @@ pub struct Moderating {
     pub community: CommunityId,
     pub msg: MessageId,
     pub seq: u64,
+    /// What the dialog shows of the message, on this screen only: it is never sent.
     pub excerpt: Zeroizing<String>,
     /// The reason as sent (kept for "Retry evidence"); empty until the removal is sent.
     pub sent_reason: Zeroizing<String>,
@@ -1035,10 +1036,9 @@ impl MessageUi {
             community,
             msg,
             seq,
-            // A spoiler stays hidden in the evidence (privacy over evidence): it reads as one word.
-            excerpt: Zeroizing::new(super::mentions::excerpt(
+            // A spoiler stays hidden: it reads as one word.
+            excerpt: Zeroizing::new(crate::screens::threads::excerpt(
                 &super::mentions::hide_spoilers_plain(plain, false),
-                REMOVAL_EXCERPT_CHARS,
             )),
             sent_reason: Zeroizing::new(String::new()),
             reason,
@@ -1084,7 +1084,6 @@ impl MessageUi {
         m.refused = None;
         m.sent_reason = reason.clone();
         let (channel, msg, seq) = (m.channel, m.msg, m.seq);
-        let excerpt = m.excerpt.clone();
         let Some(client) = m.client.clone() else {
             // A fixture: nothing is sent.
             m.phase = ModPhase::Confirm;
@@ -1093,10 +1092,9 @@ impl MessageUi {
         };
         // The removal opts in to the unsent deadline: a socket that cannot take it fails it `E_NETWORK` after 15 s.
         let job = dilla_client::waited(|| {
-            client.moderation().run(move |mo| async move {
-                mo.remove_message(channel, msg, seq, &reason, &excerpt)
-                    .await
-            })
+            client
+                .moderation()
+                .run(move |mo| async move { mo.remove_message(channel, msg, seq, &reason).await })
         });
         let shown_in = Some(window.window_handle().window_id());
         cx.spawn(async move |this, cx| {
@@ -1139,7 +1137,7 @@ impl MessageUi {
         m.phase = ModPhase::Sending;
         let msg = m.msg;
         let unknown = m.removal == Some(Removal::Unknown);
-        let (community, reason, excerpt) = (m.community, m.sent_reason.clone(), m.excerpt.clone());
+        let (community, reason) = (m.community, m.sent_reason.clone());
         // The retry (and its evidence, the dialog's own sealed request) opts in to the unsent deadline too.
         let job = dilla_client::waited(|| {
             client.moderation().run(move |mo| async move {
@@ -1152,9 +1150,8 @@ impl MessageUi {
                         evidence: Evidence::Unknown,
                     }))
                 } else {
-                    let (request, evidence) = mo
-                        .send_removal_evidence(community, proof, &reason, &excerpt)
-                        .await;
+                    let (request, evidence) =
+                        mo.send_removal_evidence(community, proof, &reason).await;
                     Ok(RemovalOutcome {
                         removal: Removal::Accepted,
                         proof_request_id: proof,

@@ -104,7 +104,6 @@ fn moderator_removal_feed_is_contiguous_replay_safe_persistent_and_applies_befor
             &msg_id,
             seq,
             "manual reason",
-            "bounded excerpt",
             NOW + 5,
             NOW + 30,
             NOW + 5,

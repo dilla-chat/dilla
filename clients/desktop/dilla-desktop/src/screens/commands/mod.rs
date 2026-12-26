@@ -965,7 +965,7 @@ pub fn on_send_in(
                     .as_ref()
                     .is_some_and(|c| builtins::timeout_was_sent(c, &run, attempt.request))
             });
-            let run = builtins::prepared_in(run, &ctx.state, at, encode);
+            let run = builtins::prepared(run, encode);
             let text = copy::pending(run.id());
             let row = match client {
                 Some(c) => c.bot().add_result(

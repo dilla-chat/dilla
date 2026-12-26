@@ -55,9 +55,6 @@ const JOIN_POLL: Duration = Duration::from_millis(50);
 /// The row's answer once the join is neither done nor failed (builtin.ts:304; also a join cancelled without a notice).
 const JOIN_PENDING: &str = "Voice join is still pending. Check the call before trying again.";
 
-/// The moderation excerpt's budget in UTF-8 bytes (builtin.test.ts:204, the worker's limit).
-const EXCERPT_MAX_BYTES: usize = 512;
-
 /// builtin.ts `publish`: the codes for which the post was definitely not sent.
 const NOT_SENT: [&str; 7] = [
     "E_BAD_INPUT",
@@ -75,33 +72,8 @@ const NO_MESSAGE_ID: &str = "This send attempt has no returned message ID. Check
 /// builtin.ts:227: a sent `/timeout` whose expiry is no longer the one it asked for.
 const TIMEOUT_DIFFERS: &str = "The current timeout differs from this attempt. It may have expired or another moderator may have changed it. Review the current timeout before starting a new command.";
 
-/// What `on_send` hands on: `run` with the composer's encoding of its text (`Reply`, `Edit`), and for the removal of
-/// another person's message its excerpt (shell-model.ts `excerpt` of the body, at most 512 UTF-8 bytes), read from
-/// `state`, the conversation the draft was typed in.
-pub fn prepared(
-    run: Builtin,
-    state: &AppState,
-    channel: ChannelId,
-    encode: &dyn Fn(&str) -> String,
-) -> Builtin {
-    prepared_in(
-        run,
-        state,
-        Conversation {
-            channel,
-            thread: None,
-        },
-        encode,
-    )
-}
-
-/// [`prepared`] for a draft typed in `conversation`: in a thread the excerpt is read from the thread's replies.
-pub fn prepared_in(
-    run: Builtin,
-    state: &AppState,
-    conversation: Conversation,
-    encode: &dyn Fn(&str) -> String,
-) -> Builtin {
+/// What `on_send` hands on: `run` with the composer's encoding of its text (`Reply`, `Edit`).
+pub fn prepared(run: Builtin, encode: &dyn Fn(&str) -> String) -> Builtin {
     match run {
         Builtin::Reply { to, text } => Builtin::Reply {
             to,
@@ -111,26 +83,6 @@ pub fn prepared_in(
             msg,
             text: encode(&text),
         },
-        Builtin::RemoveOther {
-            msg, seq, reason, ..
-        } => {
-            let body =
-                bot::exact_message_in(state, conversation, &msg.hex()).map_or("", |i| &i.body);
-            let mut excerpt = crate::screens::threads::excerpt(
-                &crate::screens::messages::mentions::hide_spoilers_plain(body, false),
-            );
-            let mut cut = excerpt.len().min(EXCERPT_MAX_BYTES);
-            while !excerpt.is_char_boundary(cut) {
-                cut -= 1;
-            }
-            excerpt.truncate(cut);
-            Builtin::RemoveOther {
-                msg,
-                seq,
-                reason,
-                excerpt,
-            }
-        }
         other => other,
     }
 }
@@ -222,20 +174,9 @@ pub fn run(
             let done = client.messages().delete(channel, msg);
             settle(done, "Message deleted.", finish, cx);
         }
-        Builtin::RemoveOther {
-            msg,
-            seq,
-            reason,
-            excerpt,
-        } => remove_other(
-            &client,
-            conversation,
-            (msg, seq),
-            reason,
-            excerpt,
-            finish,
-            cx,
-        ),
+        Builtin::RemoveOther { msg, seq, reason } => {
+            remove_other(&client, conversation, (msg, seq), reason, finish, cx)
+        }
         Builtin::Pin { msg, on } => {
             let done = client.messages().pin(channel, msg, on);
             let text = if on {
@@ -980,11 +921,10 @@ fn remove_other(
     conversation: Conversation,
     (msg, seq): (MessageId, u64),
     reason: String,
-    excerpt: String,
     finish: impl FnOnce(Outcome) + Send + 'static,
     cx: &mut App,
 ) {
-    let (reason, excerpt) = (Zeroizing::new(reason), Zeroizing::new(excerpt));
+    let reason = Zeroizing::new(reason);
     let channel = conversation.channel;
     let state = client.state().borrow().clone();
     let item = bot::exact_message_in(&state, conversation, &msg.hex());
@@ -997,7 +937,7 @@ fn remove_other(
         ));
     };
     let job = client.moderation().run(move |mo| async move {
-        Ok(removal(&mo, community, channel, msg, seq, &reason, &excerpt).await)
+        Ok(removal(&mo, community, channel, msg, seq, &reason).await)
     });
     // A client that stopped refuses the job (E_STOPPED): the row still ends, as one whose outcome is unknown.
     cx.background_executor()
@@ -1021,9 +961,8 @@ async fn removal(
     msg: MessageId,
     seq: u64,
     reason: &str,
-    excerpt: &str,
 ) -> Outcome {
-    let mut o = match mo.remove_message(channel, msg, seq, reason, excerpt).await {
+    let mut o = match mo.remove_message(channel, msg, seq, reason).await {
         Ok(o) => o,
         Err(e) => return not_removed(&e),
     };
@@ -1046,10 +985,7 @@ async fn removal(
                 resolved = true;
             }
             RemovalStep::SendEvidence(proof) => {
-                o.evidence = mo
-                    .send_removal_evidence(community, proof, reason, excerpt)
-                    .await
-                    .1;
+                o.evidence = mo.send_removal_evidence(community, proof, reason).await.1;
                 evidence_sent = true;
             }
             RemovalStep::Done {
@@ -1140,67 +1076,27 @@ pub(super) mod tests {
         (s, dm, msg)
     }
 
-    /// builtin.ts `publish` and `edit` send `context.encodeMessage(text)`; `removeOtherMessage` sends `excerpt(item.body)`
-    /// (line breaks as spaces, 120 characters) within the worker's 512 bytes.
+    /// builtin.ts `publish` and `edit` send `context.encodeMessage(text)`; a removal's reason is not encoded.
     #[test]
-    fn a_command_carries_the_encoded_text_and_the_excerpt() {
+    fn a_command_carries_the_encoded_text() {
         let encode = |t: &str| format!("<{t}>");
-        let (s, dm, msg) = dm_with("first line\nsecond line");
-        assert_eq!(
-            prepared(
-                Builtin::Reply {
-                    to: msg,
-                    text: "hi".into()
-                },
-                &s,
-                dm,
-                &encode
-            ),
-            Builtin::Reply {
-                to: msg,
-                text: "<hi>".into()
-            }
-        );
-        assert_eq!(
-            prepared(
-                Builtin::Edit {
-                    msg,
-                    text: "fixed".into()
-                },
-                &s,
-                dm,
-                &encode
-            ),
-            Builtin::Edit {
-                msg,
-                text: "<fixed>".into()
-            }
-        );
-        let remove = |s: &AppState| match prepared(
-            Builtin::RemoveOther {
-                msg,
-                seq: 1,
-                reason: "spam".into(),
-                excerpt: String::new(),
-            },
-            s,
-            dm,
-            &encode,
-        ) {
-            Builtin::RemoveOther {
-                reason, excerpt, ..
-            } => (reason, excerpt),
-            other => panic!("{other:?}"),
+        let msg = MessageId([1; 16]);
+        let reply = |text: &str| Builtin::Reply {
+            to: msg,
+            text: text.into(),
         };
-        assert_eq!(
-            remove(&s),
-            ("spam".to_owned(), "first line second line".to_owned()),
-            "the reason is not encoded"
-        );
-        let (long, ..) = dm_with(&"🦀".repeat(300));
-        let (_, excerpt) = remove(&long);
-        assert_eq!(excerpt.chars().count(), 120);
-        assert!(excerpt.len() <= EXCERPT_MAX_BYTES);
+        assert_eq!(prepared(reply("hi"), &encode), reply("<hi>"));
+        let edit = |text: &str| Builtin::Edit {
+            msg,
+            text: text.into(),
+        };
+        assert_eq!(prepared(edit("fixed"), &encode), edit("<fixed>"));
+        let removal = Builtin::RemoveOther {
+            msg,
+            seq: 1,
+            reason: "spam".into(),
+        };
+        assert_eq!(prepared(removal.clone(), &encode), removal);
     }
 
     /// CommandHost.tsx:186: `/giphy` is no command where GIFs are off, so a typed one answers as an unknown command does.
