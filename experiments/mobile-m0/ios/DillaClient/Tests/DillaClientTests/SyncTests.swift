@@ -376,6 +376,45 @@ private typealias Wire = SyncWire
     #expect(try await phone.agrees() == sent + 1)
   }
 
+  /// Two moderators who have left when the phone reads what they removed. One it had seen, and that one signs with a device made since,
+  /// so the newer list has to be asked for. The other came and went meanwhile: nothing can be checked, and the message is hidden anyway.
+  @Test(arguments: [true, false]) func aModeratorWhoHasLeftIsBelieved(isKnown: Bool) async throws {
+    let phone = try await Phone.online()
+    let name = "moderator\(isKnown)"
+    if !isKnown { await phone.client.disconnect() }
+    try await World.peer("moderator", ["name": name])
+    if isKnown {
+      try await World.peer("send", ["n": 1])
+      try await phone.agrees()
+      await phone.client.disconnect()
+    }
+    let last = try #require(await phone.client.timeline(of: phone.client.storedChannels()[0], limit: 1).last).seq
+    try await World.peer("remove", ["by": name, "device": isKnown ? "new" : "same"])
+    let entries = Shared([RemovalEntry]())
+    phone.wire.rule {
+      guard case .answer(let line, let frame) = $0, line.contains("/moderation/removals") else { return .pass }
+      let rows = try? Cbor(decoding: frame.payload[2].bytes()).array(2)[0].array(0).map {
+        let row = try $0.array(4)
+        return try RemovalEntry(revision: row[0].uint(), proof: row[1].bytes(), signature: row[2].bytes(64), acceptedAt: row[3].uint())
+      }
+      entries.set(entries.get() + (rows ?? []))
+      return .pass
+    }
+    try await phone.client.connect()
+    let row = try #require(await phone.client.timeline(of: phone.channel(), limit: 1).last)
+    let isHidden = row.seq > last && row.status == 2 && row.body.isEmpty
+    #expect(isHidden)
+    try await phone.agrees()
+    // What the core has of who signed. The new device came with the second list.
+    let (group, entry) = (try await phone.group(), try #require(entries.get().last))
+    let version = { try await phone.client.opened().run { try $0.removalActorHistoryVersion(group: group, entry: entry) } }
+    if isKnown {
+      #expect(try await version() == 2)
+    } else {
+      await #expect(throws: DillaError(.core, "E_CORE_INPUT")) { try await version() }
+    }
+  }
+
   /// A moderator removes a message that the phone showed before it went away, and nothing new follows. The feed alone says so, with
   /// a proof by a device the phone has to look up. Then one it never had, and one while it is there.
   @Test func whatAModeratorRemovedIsRemoved() async throws {
@@ -577,53 +616,6 @@ private typealias Wire = SyncWire
     await #expect(throws: DillaError(code: "E_NOT_SIGNED_IN")) { try await phone.client.connect() }
     await #expect(throws: DillaError(code: "E_NOT_CONNECTED")) { try await phone.client.send("no", to: Data(count: 16)) }
     #expect(!FileManager.default.fileExists(atPath: phone.store))
-  }
-
-  /// The last one here: the next phone is a new one, and its first join goes wrong.
-  @Test func connectingAndSendingAreStoppedBeforeAnErase() async throws {
-    let phone = try await Phone.online()
-    let channel = try await phone.channel()
-    let gate = Gate()
-    let sending = Mutex(false)
-    phone.wire.rule {
-      guard case .answer(let line, _) = $0, line.hasPrefix("POST"), line.hasSuffix("/message") else { return .pass }
-      sending.withLock { $0 = true }
-      await gate.wait()
-      return .pass
-    }
-    let send = Task { try await phone.client.send("too late", to: channel) }
-    try await eventually(within: .seconds(20)) { sending.withLock { $0 } ? true : nil }
-    // A screen reads meanwhile. That must not open the store again.
-    let screen = Task { while !Task.isCancelled { _ = try? await phone.client.storedChannels() } }
-    try await phone.client.startOver()
-    screen.cancel()
-    gate.open()
-    await #expect(throws: DillaError.self) { try await send.value }
-    #expect(phone.keys.isEmpty)
-    #expect(!FileManager.default.fileExists(atPath: phone.store))
-    let connections = phone.wire.connections
-    try await Task.sleep(for: .seconds(1))
-    #expect(phone.wire.connections == connections)
-    #expect(!FileManager.default.fileExists(atPath: phone.store))
-
-    // The server takes the join, and the phone does not hear of it.
-    phone.wire.once {
-      if case .answer(let line, _) = $0, line.hasSuffix("/resync") { return .cut }
-      return .pass
-    }
-    phone.wire.forget()
-    try await phone.signIn()
-    try await phone.client.connect()
-    #expect(phone.wire.count("POST", "/resync") == 2)
-    // It reads what comes after its join, and not what was before.
-    let before = try await phone.entries().count
-    try await World.peer("send", ["n": 2])
-    try await phone.client.send("here", to: channel)
-    let after = ContinuousClock.now + .seconds(20)
-    while try await phone.entries().count < before + 3, ContinuousClock.now < after { try await Task.sleep(for: .milliseconds(50)) }
-    let entries = try await phone.entries()
-    #expect(entries.count == before + 3 && Set(entries.map(\.hash)).count == entries.count)
-    await phone.client.disconnect()
   }
 }
 
@@ -873,7 +865,7 @@ final class Web: Sendable {
 }
 
 /// Opens once, for whoever waits.
-private final class Gate: Sendable {
+final class Gate: Sendable {
   private let isOpen = Mutex(false)
   func open() { isOpen.withLock { $0 = true } }
   func wait() async { while !isOpen.withLock({ $0 }) { try? await Task.sleep(for: .milliseconds(10)) } }

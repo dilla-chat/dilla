@@ -6,6 +6,7 @@
 //                                           how much longer it would have had to wait
 //   m0-wake --data <dir> --kill-session     puts a token there that the server never gave
 //   m0-wake --data <dir> --app <ms>         the app: connects, stays so long, and closes. Prints `open`, and then how long both took
+//   m0-wake --data <dir> --memory           what is in memory after each step, without a server
 import DillaClient
 import Foundation
 import m0_core_ffi
@@ -29,6 +30,16 @@ private func say(_ line: [String: Any]) throws {
 
 private func ms(since began: ContinuousClock.Instant) -> Int { Int((ContinuousClock.now - began) / .milliseconds(1)) }
 
+/// In bytes. `own` is what the program wrote itself, `all` has the pages of files too, which the system can drop and iOS does not count.
+private func memory() throws -> [String: Int] {
+  let status = try String(contentsOfFile: "/proc/self/status", encoding: .utf8).split(separator: "\n")
+  func of(_ name: String) -> Int {
+    let line = status.first { $0.hasPrefix(name + ":") }
+    return (line?.split(whereSeparator: \.isWhitespace).dropFirst().first.flatMap { Int($0) } ?? 0) * 1024
+  }
+  return ["own": of("RssAnon"), "all": of("VmRSS"), "most": of("VmHWM")]
+}
+
 private func run(_ folder: URL, _ rest: [String]) async throws {
   let keys = FileKeys(folder: folder)
   let store = folder.appendingPathComponent("store.db").path
@@ -42,6 +53,20 @@ private func run(_ folder: URL, _ rest: [String]) async throws {
     let core = try CoreActor(path: store, keys: keys, role: .notification)
     let token = String((0..<43).map { _ in "0123456789abcdefghijklmnopqrstuvwxyz".randomElement() ?? "0" })
     try await core.run { try $0.sessionStore(token: token, expires: 4_000_000_000, idleExpires: 4_000_000_000) }
+    await core.shut()
+  case "--memory":
+    var steps: [String: Any] = ["1 started": try memory()]
+    let core = try CoreActor(path: store, keys: keys, role: .notification)
+    steps["2 store open"] = try memory()
+    let groups = try await core.run { try $0.groups() }
+    guard let large = groups.max(by: { $0.nextSeq < $1.nextSeq }) else { throw DillaError(code: "E_NO_GROUP") }
+    let began = ContinuousClock.now
+    let page = try await core.run { try $0.timeline(group: large.groupId, beforeSeq: 0, limit: 50) }
+    steps["3 a page of \(page.count)"] = try memory()
+    let reading = ms(since: began)
+    let leaves = try await core.run { try $0.pendingLeaves() }
+    steps["4 every group's people"] = try memory()
+    try say(["steps": steps, "pageMs": reading, "peopleMs": ms(since: began) - reading, "groups": groups.count, "answerBytes": leaves.count])
     await core.shut()
   case "--app":
     let app = client(.app)
@@ -84,7 +109,7 @@ private func run(_ folder: URL, _ rest: [String]) async throws {
 
 let arguments = CommandLine.arguments
 guard arguments.count >= 3, arguments[1] == "--data" else {
-  FileHandle.standardError.write(Data("usage: m0-wake --data <dir> [--deadline <s> | --kill-session | --app <ms>]\n".utf8))
+  FileHandle.standardError.write(Data("usage: m0-wake --data <dir> [--deadline <s> | --kill-session | --app <ms> | --memory]\n".utf8))
   exit(2)
 }
 do {

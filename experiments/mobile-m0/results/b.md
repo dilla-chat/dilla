@@ -113,39 +113,16 @@ the first draft of a page for whoever writes the next client.
 22. **Only a server's channels have a removal feed.** Direct messages have none, so a client that waits for the feed before it shows a group never
     shows them. No page says it. Kotlin exempts them; the Swift client has no direct messages yet.
 
-## Left to the real client's plan
-
-Found in the reviews of the two clients, and left out here because this experiment measures and ships nothing. None of it changes b2 or b3. Where only
-one client is named, the other does better.
-
-1. **Nobody can see what waits or was refused** (I5 of the Kotlin review; both clients). `send` tells only the caller who still waits. A message that goes out
-   by itself after a connection and is refused then is lost without a word. Needed: a list of these messages with state and reason, to try again or to discard.
-   The core has `send_retry` and `send_discard`; the binding does not pass them on.
-2. **The groups have a lane each, and the work does not** (both). One frame after another is taken, and each is waited for, so a request that hangs, up to
-   75 s, or the 5 s after a lost answer hold up every channel. In Kotlin one lock covers all groups, and the device lists are read under it.
-3. **A `bringUpToDate` that failed or was cancelled is not tried again** (M2; Kotlin), nor is a feed refused with a 4xx. Nothing wrong is shown, and a screen
-   stays empty until the next frame.
-4. **A server that answers 500 for one message is asked without end, and what is behind it in the channel waits too** (M3; Kotlin every 5 s, Swift more and
-   more seldom, up to every 30 s to 60 s).
-5. **A connection that ends for good tells nobody** (M4; both). After `E_REVOKED` the next call says that there is no connection. A screen needs a state to follow.
-6. **A second repair of a group on the same connection is refused** (M5; Kotlin). The channel stays closed until the connection ends.
-7. **A key that could not be unsealed is reported as none** (M8; Kotlin). The store stays; only the word is wrong.
-8. **What an author deleted while the phone was away is never learnt** (both), unless new rows follow: entry 18. The server has to help.
-9. **A notice of a deletion is in memory only until the store took it** (both). Swift hands over at once what the store can take; a notice before its
-   message, or a program that ends in between, is lost.
-10. **The queue of frames is bounded in frames, 256, and not in bytes** (Swift).
-11. **Whether it is still the same instance is not asked at a connection** (Swift). Kotlin compares the id in `hello` (`E_OTHER_INSTANCE`). No page asks for it.
-
 ## What the real client must do otherwise
 
-What the two small clients leave out or do too simply, found by building them and by two reviews. The names are the Kotlin client's. Each item needs
-a place in the plan of the first native client. How the two clients do it today is under "Left to the real client's plan".
+What the two small clients leave out or do too simply, found by building them and by the reviews. None of it changes b2 or b3. The names are the Kotlin
+client's. Each item needs a place in the plan of the first native client. Where only one client is named, the other does better.
 
 **Privacy: a text that somebody took back must not come back.**
 
 1. **Never lose a deletion.** The server tells it once. Today it is in memory until the store took it. If the app is killed before that, the text its
    author deleted is readable again after the next start, and stays so for good. Give it to the store as it arrives, without waiting for the
-   group's turn: for a message the store has, that needs nothing new from the core. For the rest there is item 2.
+   group's turn: for a message the store has, that needs nothing new from the core. Swift does that much. For the rest there is item 2.
 2. **Ask the server which messages were deleted** while the phone was away, from a place kept in the store. That needs a new route on the server (planned for
    0.7.0). Move the stored place on only after the store took the deletions.
 3. **Keep the mark "the removal feed is unread" in the store**, or decide item 4 as the desktop has it. The core has no place for it yet.
@@ -154,24 +131,29 @@ a place in the plan of the first native client. How the two clients do it today 
 5. **Tell an open screen when its group closes.** The client refuses the next read until the feed was read again, but nothing tells a screen that is
    already drawn, and it goes on showing the text.
 6. **Never let one removal close a channel.** The phone cannot check the proof of a moderator who came and went while it was away, since the core has no
-   list of theirs to go on from. The core then hides the message and goes on, and the client must let it. The Kotlin client did not until the test
-   `aModeratorWhoHasLeftIsBelieved` was written: the channel could not be read any more. By its source the Swift client has the same fault
-   (`judgeRemovers`). The test also covers a moderator the phone knows, who signed with a newer device.
+   list of theirs to go on from. The core then hides the message and goes on, and the client must let it. Neither client did until the test
+   `aModeratorWhoHasLeftIsBelieved` was written: the channel could not be read any more. The test also covers a moderator the phone knows, who
+   signed with a newer device.
 7. **Do not wait forever for the list of a known moderator.** While the server refuses it, the channel stays closed. The desktop waits a while and
    then has the core hide the message (`ingest_unchecked_removal`), which the binding does not pass on.
 
 **Nothing waits forever, and nothing fails unseen.**
 
 8. **A list of what waits to be sent**, with state and reason, to send again or to discard. Today nobody is told of a message that is refused after
-   a new start. The core has both calls, and the binding does not pass them on.
+   a new start. The core has both calls (`send_retry`, `send_discard`), and the binding does not pass them on.
 9. **Do not refuse a message for a list that could not be read.** When the answer to a device list is 429, 503 or none at all, the second try refuses the
    message as if the device were bad. Only a verdict of the core on a list it has may do that.
-10. **A lane for each group, and device lists read outside of it.** Today one request that hangs holds up every channel.
-11. **Try again after a `bringUpToDate` that failed or was cancelled**, and after a feed that was refused with a 4xx.
-12. **Do not ask without end about one message the server answers with 500**, and let the next ones past it.
-13. **Allow a second repair of a group** on the same connection after a while.
-14. **A state of the connection that a screen can follow**, also when it ends for good.
-15. **Tell a store key that could not be unsealed from one that is not there.** The first may pass, the second never does.
+10. **A lane for each group, and device lists read outside of it.** Today one request that hangs, up to 75 s, or the 5 s after a lost answer hold up
+    every channel. Swift has the lanes, and still takes one frame after another.
+11. **Try again after a `bringUpToDate` that failed or was cancelled** (Kotlin), and after a feed that was refused with a 4xx.
+12. **Do not ask without end about one message the server answers with 500**, and let the next ones past it. Kotlin asks every 5 s, Swift less and less
+    often, up to every 30 s to 60 s.
+13. **Allow a second repair of a group** on the same connection after a while (Kotlin).
+14. **A state of the connection that a screen can follow**, also when it ends for good (`E_REVOKED`).
+15. **Tell a store key that could not be unsealed from one that is not there** (Kotlin). The first may pass, the second never does.
+16. **Bound the queue of frames in bytes too** (Swift). It holds 256 frames, of any size.
+17. **Ask at a connection whether it is still the same instance** (Swift). Kotlin compares the id in `hello` (`E_OTHER_INSTANCE`). No page of the protocol
+    asks for it.
 
 ## What Foundation on Linux cannot do
 

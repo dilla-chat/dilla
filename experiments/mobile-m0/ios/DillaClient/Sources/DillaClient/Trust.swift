@@ -105,18 +105,21 @@ struct Trust: Sendable {
     let reason: String
   }
 
+  /// Every device the core asks a list for, in all groups.
+  private func pending() async throws -> [Leaf] {
+    try await Cbor(decoding: core.run { try $0.pendingLeaves() }).array(0).map {
+      let parts = try $0.array(5)
+      return try Leaf(
+        group: parts[0].bytes(16), index: UInt32(clamping: parts[1].uint()), user: parts[2].bytes(16), cached: parts[3].uint(),
+        reason: parts[4].text())
+    }
+  }
+
   /// Reads the list of every account the core asks about in `group`, but for the devices in `known`, and lets go the messages
   /// that waited for one. Answers what was judged, and whether anything is left to try again. What is wrong with one account's list
   /// costs that account only. When the network gives no answer to one, the others are not asked for: the group waits for this.
   func settle(_ group: Data, known: Set<Leaf>) async throws -> (judged: Set<Leaf>, left: Bool) {
-    let rows = try await Cbor(decoding: core.run { try $0.pendingLeaves() }).array(0)
-    let leaves = try rows.compactMap { row -> Leaf? in
-      let parts = try row.array(5)
-      let leaf = try Leaf(
-        group: parts[0].bytes(16), index: UInt32(clamping: parts[1].uint()), user: parts[2].bytes(16), cached: parts[3].uint(),
-        reason: parts[4].text())
-      return leaf.group == group && !known.contains(leaf) ? leaf : nil
-    }
+    let leaves = try await pending().filter { $0.group == group && !known.contains($0) }
     var (judged, left) = (Set<Leaf>(), false)
     for (user, leaves) in Dictionary(grouping: leaves, by: \.user) {
       do {
@@ -172,7 +175,9 @@ struct Trust: Sendable {
     }
   }
 
-  /// Before a page of the removal feed: the lists of those who removed something. They may have left the group since.
+  /// Before a page of the removal feed: the lists of those who removed something. They may have left the group since. The core has no
+  /// list to go on from of somebody who came and went while the phone was away. It cannot check that proof, and hides the message; no
+  /// removal may close a channel for good.
   func judgeRemovers(_ group: Data, _ entries: [RemovalEntry]) async throws {
     var seen = Set<Data>()
     for entry in entries {
@@ -180,7 +185,15 @@ struct Trust: Sendable {
       let actor = try proof[2].bytes(16)
       guard try proof[5].bytes(16) == group else { throw DillaError.decode }
       guard seen.insert(actor).inserted else { continue }
-      let cached = try await core.run { try $0.removalActorHistoryVersion(group: group, entry: entry) }
+      let cached: UInt64
+      do {
+        cached = try await core.run { try $0.removalActorHistoryVersion(group: group, entry: entry) }
+      } catch let error as DillaError where error == DillaError(.core, "E_CORE_INPUT") {
+        // Of somebody who is still in the group the list can be had, and was not read yet.
+        let isMember = try await pending().contains { $0.group == group && $0.user == actor }
+        guard !isMember else { throw Trust.stale }
+        continue
+      }
       let (head, rows) = try await history(actor, from: cached)
       await attested(actor, head)
       let (list, signed) = try (head[1].bytes(), Cbor.array(rows).encoded)

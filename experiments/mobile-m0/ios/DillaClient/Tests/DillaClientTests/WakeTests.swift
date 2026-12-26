@@ -1,7 +1,9 @@
 import Foundation
+import Synchronization
 import Testing
 
 @testable import DillaClient
+@testable import m0_client
 
 private typealias Phone = SyncPhone
 
@@ -118,6 +120,56 @@ extension SyncTests {
       await phone.client.disconnect()
       try await phone.client.connect()
       try await phone.agrees()
+    }
+  }
+
+  /// After `WakeTests`, since a suite of the same parent comes in the order of the files: from here on the phone is a new one that has
+  /// nothing of what was before, and its first join goes wrong.
+  @Suite struct Erased {
+    @Test func connectingAndSendingAreStoppedBeforeAnErase() async throws {
+      let phone = try await Phone.online()
+      let channel = try await phone.channel()
+      let gate = Gate()
+      let sending = Mutex(false)
+      phone.wire.rule {
+        guard case .answer(let line, _) = $0, line.hasPrefix("POST"), line.hasSuffix("/message") else { return .pass }
+        sending.withLock { $0 = true }
+        await gate.wait()
+        return .pass
+      }
+      let send = Task { try await phone.client.send("too late", to: channel) }
+      try await eventually(within: .seconds(20)) { sending.withLock { $0 } ? true : nil }
+      // A screen reads meanwhile. That must not open the store again.
+      let screen = Task { while !Task.isCancelled { _ = try? await phone.client.storedChannels() } }
+      try await phone.client.startOver()
+      screen.cancel()
+      gate.open()
+      await #expect(throws: DillaError.self) { try await send.value }
+      #expect(phone.keys.isEmpty)
+      #expect(!FileManager.default.fileExists(atPath: phone.store))
+      let connections = phone.wire.connections
+      try await Task.sleep(for: .seconds(1))
+      #expect(phone.wire.connections == connections)
+      #expect(!FileManager.default.fileExists(atPath: phone.store))
+
+      // The server takes the join, and the phone does not hear of it.
+      phone.wire.once {
+        if case .answer(let line, _) = $0, line.hasSuffix("/resync") { return .cut }
+        return .pass
+      }
+      phone.wire.forget()
+      try await phone.signIn()
+      try await phone.client.connect()
+      #expect(phone.wire.count("POST", "/resync") == 2)
+      // It reads what comes after its join, and not what was before.
+      let before = try await phone.entries().count
+      try await World.peer("send", ["n": 2])
+      try await phone.client.send("here", to: channel)
+      let after = ContinuousClock.now + .seconds(20)
+      while try await phone.entries().count < before + 3, ContinuousClock.now < after { try await Task.sleep(for: .milliseconds(50)) }
+      let entries = try await phone.entries()
+      #expect(entries.count == before + 3 && Set(entries.map(\.hash)).count == entries.count)
+      await phone.client.disconnect()
     }
   }
 }
