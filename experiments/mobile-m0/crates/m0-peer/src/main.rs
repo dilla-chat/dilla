@@ -3,6 +3,7 @@
 //!
 //! - `m0-peer --world <file>`: the desktop. The file holds the line `run-host.mjs` printed, in a folder of its own under
 //!   `$M0_OUT/state` (`m0_peer::peer`).
+//!   Built with the feature `calls` it can call (`m0_peer::call`), and `--clock wall` is for a server that is no test host.
 //! - `m0-peer client --secrets <file> --data <dir>`: the client under test, for the check's own proof (`m0_peer::phone`).
 
 use std::path::Path;
@@ -16,6 +17,8 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 enum Program {
     Peer(Box<Peer>),
     Phone(Box<Phone>),
+    #[cfg(feature = "calls")]
+    Third(Box<m0_peer::call::ThirdPerson>),
 }
 
 #[tokio::main]
@@ -31,6 +34,13 @@ async fn main() -> ExitCode {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let program = match args.as_slice() {
         ["--world", file] => Peer::new(Path::new(file)).map(|p| Program::Peer(Box::new(p))),
+        #[cfg(feature = "calls")]
+        ["--world", file, "--clock", "wall"] => {
+            let peer = Peer::new(Path::new(file)).and_then(Peer::on_wall_clock);
+            peer.map(|p| Program::Peer(Box::new(p)))
+        }
+        #[cfg(feature = "calls")]
+        ["third"] => Ok(Program::Third(Box::default())),
         ["client", "--secrets", secrets, "--data", data] => {
             Phone::new(Path::new(secrets), Path::new(data)).map(|p| Program::Phone(Box::new(p)))
         }
@@ -59,6 +69,8 @@ async fn main() -> ExitCode {
             let answer = match &mut program {
                 Program::Peer(p) => p.run(&name, &line).await,
                 Program::Phone(p) => p.run(&name, &line).await,
+                #[cfg(feature = "calls")]
+                Program::Third(p) => p.run(&name, &line).await,
             };
             (program, answer)
         })

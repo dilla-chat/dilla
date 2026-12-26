@@ -15,6 +15,8 @@
 //! | `sighted` | `at`: when the watch first saw the phone connected, in Unix milliseconds, or null |
 //! | `watched` | ends it: `samples` answers of the server, how often the phone was `seen` in them, `failed` looks, and `gap_ms`, the longest time without an answer |
 //!
+//! Built with the feature `calls`, the server has a voice channel too, and `m0_peer::call` has the operations of a call.
+//!
 //! The phone's account has one running device, the client under test, so the account's presence is that device's. It is
 //! the presence of a gateway connection: who only fetches over HTTP, or has set the account invisible, reads as absent.
 
@@ -61,6 +63,10 @@ struct Set {
     own: VecDeque<MessageId>,
     /// The messages of others that earlier waits counted.
     waited: usize,
+    #[cfg(feature = "calls")]
+    voice: dilla_client::state::ChannelId,
+    #[cfg(feature = "calls")]
+    calls: crate::call::CallOps,
 }
 
 impl Peer {
@@ -79,6 +85,13 @@ impl Peer {
         })
     }
 
+    /// For a real server, which has no `/debug/clock` for the sign-ups to ask.
+    #[cfg(feature = "calls")]
+    pub fn on_wall_clock(mut self) -> Result<Self, String> {
+        self.world["control"] = crate::call::wall_clock().map_err(|_| "E_CLOCK")?.into();
+        Ok(self)
+    }
+
     pub async fn run(&mut self, op: &str, line: &Value) -> Answer {
         if op == "setup" {
             if self.set.is_some() {
@@ -95,6 +108,19 @@ impl Peer {
                 .ok_or_else(|| "E_BAD_LINE".to_owned())
         };
         match op {
+            #[cfg(feature = "calls")]
+            op if crate::call::OPS.contains(&op) => {
+                let place = crate::call::Place {
+                    desk: &set.desk.client,
+                    community: set.community,
+                    voice: set.voice.0,
+                    phone: set.phone,
+                    invite: &set.invite,
+                    world: &self.world,
+                    dir: &self.dir,
+                };
+                set.calls.run(op, line, place).await
+            }
             "send" if line["other"] == true => {
                 let other = set.joined.as_ref();
                 let other = other.or(set.leaver.as_ref().map(|(device, _)| device));
@@ -183,6 +209,11 @@ impl Peer {
             .create_channel(community, NewChannelKind::Text, "general", None, &[])
             .await
             .map_err(|e| code(&e.code))?;
+        #[cfg(feature = "calls")]
+        let voice = onboarding
+            .create_channel(community, NewChannelKind::Voice, "voice", None, &[])
+            .await
+            .map_err(|e| code(&e.code))?;
         client.refresh();
         let desk = Device::open(client).await?;
         let invite = onboarding
@@ -192,8 +223,8 @@ impl Peer {
             .code;
 
         // The phone's account joins on its first device, which then stops: the client under test is its second device.
-        join(&phone, &invite).await?.stop();
-        let left = Device::open(join(&leaver, &invite).await?).await?;
+        join_server(&phone, &invite).await?.stop();
+        let left = Device::open(join_server(&leaver, &invite).await?).await?;
         let set = Set {
             desk,
             community,
@@ -206,6 +237,10 @@ impl Peer {
             joined: None,
             own: VecDeque::new(),
             waited: 0,
+            #[cfg(feature = "calls")]
+            voice,
+            #[cfg(feature = "calls")]
+            calls: crate::call::CallOps::default(),
         };
         // `totp_last` is the last 30-second counter the server took a code for: it takes no code twice.
         let secrets = json!({
@@ -387,7 +422,7 @@ impl Set {
         match done.removal {
             Removal::Accepted => {}
             // Often the server has no such message any more: its sweep deletes what every device has acknowledged.
-            Removal::Rejected => return Err("E_REMOVAL_REJECTED".to_owned()),
+            Removal::Rejected(_) => return Err("E_REMOVAL_REJECTED".to_owned()),
             Removal::Unknown => return Err("E_REMOVAL_UNKNOWN".to_owned()),
         }
         self.desk
@@ -399,7 +434,7 @@ impl Set {
     async fn add_member(&mut self) -> Answer {
         let person = self.joiner.take().ok_or("E_JOINED_ALREADY")?;
         let before = self.desk.epoch().await?;
-        self.joined = Some(Device::open(join(&person, &self.invite).await?).await?);
+        self.joined = Some(Device::open(join_server(&person, &self.invite).await?).await?);
         self.epoch_moved(before).await
     }
 
@@ -434,7 +469,8 @@ fn keys(person: &Person) -> Arc<dyn Keychain> {
     person.kc.clone()
 }
 
-async fn join(person: &Person, invite: &str) -> Result<dilla_client::Client, String> {
+/// The person's client, online and in the server of the invite.
+pub(crate) async fn join_server(person: &Person, invite: &str) -> Result<dilla_client::Client, String> {
     let client = start(person.cfg.clone(), keys(person)).await?;
     client
         .onboarding()

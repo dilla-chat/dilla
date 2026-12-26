@@ -15,10 +15,16 @@ dependencies {
     testImplementation("com.google.code.gson:gson:2.13.2")
 }
 
-// A suite that signs in starts its own test host and account (World.kt), which needs the release m0-peer.
+// A suite that signs in starts its own test host and account (World.kt), which needs the release m0-peer. CallsTest needs one
+// with calls, under a name of its own: a build without them, by another program, puts its m0-peer in the place of this one.
 val peerForTest by tasks.registering(Exec::class) {
     outputs.upToDateWhen { false } // cargo knows
-    commandLine("bash", "-euc", ". \"$0\"\nm0cargo build --release -p m0-peer", "$rootDir/../scripts/env.sh")
+    commandLine("bash", "-euc", """
+        . "${'$'}0"
+        m0calls build --release -p m0-peer --features calls
+        cp "${'$'}CARGO_TARGET_DIR/release/m0-peer" "${'$'}M0_OUT/bin/m0-peer-calls.new"
+        mv "${'$'}M0_OUT/bin/m0-peer-calls.new" "${'$'}M0_OUT/bin/m0-peer-calls"
+    """.trimIndent(), "$rootDir/../scripts/env.sh")
 }
 val hostLibrary = project(":core").layout.buildDirectory.dir("host")
 

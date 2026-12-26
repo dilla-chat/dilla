@@ -1,6 +1,8 @@
 //! The desktop side of spike (b): the desktop's own client library as a phone's peer, and the ledger both sides keep.
 //! Failures are codes only: no message text, name, id, path or address leaves either program.
 
+#[cfg(feature = "calls")]
+pub mod call;
 pub mod device;
 pub mod ledger;
 pub mod peer;

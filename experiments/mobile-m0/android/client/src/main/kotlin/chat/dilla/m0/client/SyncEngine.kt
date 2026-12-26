@@ -21,21 +21,28 @@ internal class SyncEngine(
     private val core: CoreDispatcher,
     private val connection: Connection,
     private val trust: Trust,
-    policy: ULong,
+    instance: SignIn.Instance,
     private val unread: Unread,
     outcomes: Outcomes,
+    private val seats: Seats,
     private val patience: Patience,
     /** How many messages to ask for at a time. The server gives 256 at the most. */
     private val rows: Int,
+    /** The server is asked over TLS. */
+    secure: Boolean,
 ) {
     private lateinit var scope: CoroutineScope
 
     /** Whoever holds it works on groups. */
     private val lane = Mutex()
-    private val membership = Membership(core, connection, trust, policy, patience)
+    private val membership = Membership(core, connection, trust, instance.policy, patience)
     private val removals = Removals(core, connection, trust)
     private val sender: Sender = Sender(core, connection, trust, membership, outcomes, patience, ::later, ::reread)
+    private val calls = Calls(core, connection, trust, instance, seats, { voice[it] }, ::catchUp, secure)
     private val failures = HashMap<Id, Int>()
+
+    /** The voice channels, and the server each is in. */
+    @Volatile private var voice = mapOf<Id, ByteArray>()
 
     /** Groups with a cursor to be saved, and groups this phone will commit for if nobody else does. */
     private val saving = HashSet<Id>()
@@ -48,11 +55,13 @@ internal class SyncEngine(
         lane.withLock {
             enter()
             groups().forEach { attempt(it) { refresh(it) } }
+            tellOfCalls()
         }
         online()
         for (frame in connection.frames) lane.withLock {
             take(frame)
             if (connection.missed.getAndSet(false)) groups().forEach { attempt(it) { refresh(it) } }
+            tellOfCalls()
         }
     }
 
@@ -85,6 +94,14 @@ internal class SyncEngine(
 
     suspend fun servers() = connection.servers()
 
+    /** Joining a call or leaving one. Nothing else is done with groups meanwhile. */
+    suspend fun <T> inCalls(body: suspend (Calls) -> T): T = lane.withLock { body(calls) }
+    suspend fun ringStands(channel: Id) = calls.ringStands(channel)
+
+    private suspend fun tellOfCalls() {
+        if (!seats.isEmpty) seats.tell(core.run { it.groups() }, trust.trouble == null)
+    }
+
     /** Fetches what `group` lacks. When this returns, it may be shown. */
     suspend fun bringUpToDate(group: Id) = lane.withLock { refresh(group) }
 
@@ -97,12 +114,16 @@ internal class SyncEngine(
     } catch (_: DillaError) {
     }
 
-    private suspend fun groups() = core.run { it.groups() }.filter { it.kind == 0uL && it.state in ACTIVE..NEEDS_RESYNC }.map { Id(it.groupId) }
+    /** The channels' groups, and those of the calls this phone is in. One of a call it was killed in is of no use any more. */
+    private suspend fun groups() = core.run { it.groups() }.filter { it.state in ACTIVE..NEEDS_RESYNC }.associate { Id(it.groupId) to it.kind }
+        .filter { (group, kind) -> kind == 0uL || group in seats }.keys
 
     /** Into every channel's group this phone is not in yet. */
     private suspend fun enter() {
         val held = groups()
-        for (server in connection.servers()) for (channel in server.channels) {
+        val servers = connection.servers()
+        voice = servers.flatMap { server -> server.voice.map { Id(it.id) to server.id } }.toMap()
+        for (server in servers) for (channel in server.channels) {
             val group = channel.group?.let(::Id)?.takeIf { it !in held } ?: continue
             into(group, server.id, channel.id)
         }
@@ -121,6 +142,7 @@ internal class SyncEngine(
         } catch (e: DillaError) {
             if (connection.isOver || e == CoreDispatcher.SHUT) throw e
             if (e.status in 400..499 && e.status !in setOf(401, 425, 429)) return
+            if (e == Membership.OUT && group in seats) return // Nobody goes back into a call by itself.
             val count = failures.merge(group, 1, Int::plus) ?: 1
             after(maxOf(patience.again(count), Patience.asked(e.retryAfterMs))) {
                 sender.resume(group)
@@ -137,7 +159,7 @@ internal class SyncEngine(
     private fun after(ms: Long, body: suspend () -> Unit) {
         scope.launch {
             delay(ms)
-            lane.withLock { body() }
+            lane.withLock { body(); tellOfCalls() }
         }
     }
 
@@ -194,7 +216,7 @@ internal class SyncEngine(
         trust.judge()
         val row = membership.row(group)
         if (row?.hasFeed != true) unread.forget(group)
-        if (row?.state != ACTIVE) throw DillaError("E_OUT_OF_GROUP")
+        if (row?.state != ACTIVE) throw Membership.OUT
         delete(group)
         // The feed has what moderators removed. What else was deleted while the phone was away it cannot learn yet: from server
         // 0.7.0 on, it asks for that here too.

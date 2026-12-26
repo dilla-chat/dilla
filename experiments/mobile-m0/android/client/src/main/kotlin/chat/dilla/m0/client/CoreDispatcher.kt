@@ -40,6 +40,12 @@ internal class CoreDispatcher(folder: File, keys: KeyStore) {
     /** Runs `body` on the core. A closed store answers E_CORE_SHUT and is not opened: somebody closed it on purpose. */
     suspend fun <T> run(body: (M0Core) -> T): T = onLane("E_CORE") { body(core ?: throw SHUT) }
 
+    /**
+     * The core itself, for a call: its keys go from it to the sound inside Rust. Once the store is closed it answers
+     * E_CORE_SHUT, or no more at all, so whoever holds it ends first.
+     */
+    suspend fun handle(): M0Core = run { it }
+
     /** Whether there is a store to open. An erase that was cut short is finished first. */
     suspend fun exists(): Boolean = onLane("E_STORE_ERASE") {
         if (core == null && files.isErasing) files.eraseAll()

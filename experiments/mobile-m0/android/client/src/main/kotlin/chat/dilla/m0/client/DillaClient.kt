@@ -65,6 +65,7 @@ class DillaClient internal constructor(
     @Volatile private var engine: SyncEngine? = null
     private val unread = Unread()
     private val outcomes = Outcomes()
+    internal val seats = Seats()
 
     /** How often `disconnect` was called. */
     @Volatile private var ends = 0
@@ -137,6 +138,7 @@ class DillaClient internal constructor(
             door.withLock { hangUp() }
             core.erase()
             unread.clear()
+            seats.clear()
         }
     }
 
@@ -223,7 +225,7 @@ class DillaClient internal constructor(
             try { open(instance, token) } catch (e: DillaError) { throw if (e in REFUSED) DillaError("E_SESSION_REFUSED") else e }
         }
         feeds.forEach(unread::mark) // Now there is somebody to ask.
-        val engine = SyncEngine(core, connection, Trust(core, http, token), instance.policy, unread, outcomes, patience, rows)
+        val engine = SyncEngine(core, connection, Trust(core, http, token), instance, unread, outcomes, seats, patience, rows, http.address.isHttps)
         try {
             engine.run({ this.engine = engine }, online)
         } finally {
@@ -261,6 +263,9 @@ class DillaClient internal constructor(
     }
 
     // What there is to see
+
+    /** For the calls (Calls.kt). */
+    internal fun online(): SyncEngine = engine ?: throw OFFLINE
 
     /** The servers of the account, and their text channels. */
     suspend fun servers(): List<ServerRow> = (engine ?: throw OFFLINE).servers()

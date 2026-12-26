@@ -53,7 +53,7 @@ internal class Membership(
     /** Back into a group this phone lost the thread of. The messages it has stay. */
     suspend fun repair(group: Id) {
         val row = row(group) ?: return
-        if (!repaired.add(group)) throw DillaError("E_OUT_OF_GROUP")
+        if (row.kind == CALL || !repaired.add(group)) throw OUT
         join(group, row.communityId, row.targetId)
     }
 
@@ -86,8 +86,9 @@ internal class Membership(
         if (row(group)?.pendingCommit?.let { it != 0uL } == true) core.run { it.commitAbort(group.bytes) }
     }
 
-    private companion object {
-        const val TRIES = 5
-        const val JITTER = 400L
+    companion object {
+        private const val TRIES = 5
+        private const val JITTER = 400L
+        val OUT get() = DillaError("E_OUT_OF_GROUP")
     }
 }
