@@ -42,6 +42,11 @@ export async function aliveElsewhere(dir) {
     return false;
   }
 }
+// Commands of the check's own that do not work: they say nothing about the client.
+export const brokenKills = {
+  'kill-hangs': () => new Promise(() => {}),
+  'kill-fails': async () => { throw new Error('no such command'); },
+};
 
 const [way, ...rest] = process.argv.slice(2);
 const data = rest[3];

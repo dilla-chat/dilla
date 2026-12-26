@@ -3,9 +3,10 @@
 //! | Operation | What it does |
 //! |---|---|
 //! | `setup` | the accounts, a server with one channel, and the phone's secrets file |
-//! | `send` `n` | sends n messages; answers when the server has them |
+//! | `send` `n` | sends n messages; answers when the server has them. `other`: true lets another member send them |
 //! | `wait` `n` | waits until n more messages of other people are shown than earlier waits counted |
 //! | `edit` `which`, `delete` `which` | changes its own `oldest` or `newest` message that nothing has changed yet |
+//! | `remove` `which` | as a moderator, removes the `oldest` or `newest` message of somebody else that is not deleted yet |
 //! | `add_member`, `remove_member` | one joins, another is removed; answers when the group's epoch has moved |
 //! | `ledger` | `entries`: what it shows |
 //! | `compare` `shown` | its ledger against the client's: the verdict |
@@ -22,6 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use dilla_client::features::moderation::Removal;
 use dilla_client::features::signup::NewChannelKind;
 use dilla_client::seams::Keychain;
 use dilla_client::state::members::Presence;
@@ -93,6 +95,15 @@ impl Peer {
                 .ok_or_else(|| "E_BAD_LINE".to_owned())
         };
         match op {
+            "send" if line["other"] == true => {
+                let other = set.joined.as_ref();
+                let other = other.or(set.leaver.as_ref().map(|(device, _)| device));
+                let sent = other.ok_or("E_NOBODY")?.send(n()?).await?;
+                set.desk
+                    .item(*sent.last().ok_or("E_BAD_LINE")?, |i| i.seq.is_some())
+                    .await?;
+                Ok(json!({}))
+            }
             "send" => {
                 set.own.extend(set.desk.send(n()?).await?);
                 Ok(json!({}))
@@ -107,6 +118,10 @@ impl Peer {
                 set.change(id.ok_or("E_NOTHING_TO_CHANGE")?, op == "edit")
                     .await
             }
+            "remove" => match line["which"].as_str() {
+                Some(which @ ("oldest" | "newest")) => set.remove(which == "oldest").await,
+                _ => Err("E_BAD_LINE".to_owned()),
+            },
             "present" => set.until_presence(true).await,
             "absent" => set.until_presence(false).await,
             "watch" => set.start_watch().await,
@@ -345,6 +360,35 @@ impl Set {
                         i.state == TimelineItemState::Deleted
                     }
             })
+            .await?;
+        Ok(json!({}))
+    }
+
+    /// Removes somebody else's message with a signed proof, which every device reads from the group's feed of removals.
+    async fn remove(&self, oldest: bool) -> Answer {
+        self.desk.ledger().await?; // Every page is loaded.
+        let (id, seq, body) = {
+            let state = self.desk.client.state();
+            let state = state.borrow();
+            let mut others = self.desk.items(&state).iter().filter_map(|i| {
+                let there = !i.own && i.state == TimelineItemState::Ok;
+                Some((i.msg_id?, i.seq?, i.body.to_string())).filter(|_| there)
+            });
+            let found = if oldest { others.next() } else { others.last() };
+            found.ok_or("E_NOTHING_TO_REMOVE")?
+        };
+        let done = self
+            .desk
+            .client
+            .moderation()
+            .remove_message(self.desk.channel, id, seq, "test", &body)
+            .await
+            .map_err(|e| code(&e.code))?;
+        if done.removal != Removal::Accepted {
+            return Err("E_NOT_REMOVED".to_owned());
+        }
+        self.desk
+            .item(id, |i| i.state == TimelineItemState::Deleted)
             .await?;
         Ok(json!({}))
     }

@@ -87,6 +87,16 @@ test('a_client_elsewhere_is_ended_by_its_own_kill', live, async () => {
   assert.match((await run('--client', 'cheat:elsewhere')).out, /6 of 6 steps passed/);
 });
 
+test('a_kill_that_does_not_work_says_nothing_about_the_client', live, async t => {
+  await Promise.all(['kill-hangs', 'kill-fails'].map(way => t.test(way, async () => {
+    const { out, code, measurement } = await run('--client', `cheat:${way}`);
+    assert.doesNotMatch(out, /FAILED/);
+    assert.match(out, /no number: the client's kill command/);
+    assert.equal(measurement, undefined);
+    assert.equal(code, 4);
+  })));
+});
+
 test('a_failure_after_the_offline_time_carries_its_seconds', live, async () => {
   const { measurement } = await run('--client', 'cheat:forgets');
   assert.ok(measurement.offline_seconds >= 1, `offline_seconds is ${measurement.offline_seconds}`);

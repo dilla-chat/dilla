@@ -46,7 +46,7 @@
 // press of online or sign in since the last offline, sign-in or start; a press while already online leaves it. It is kept in
 // the store, because it is asked for after a kill too) and "ledger_at", and "app": {"model",
 // "system", "build": "debug"|"release", "app_build", "simulator"}.
-import { execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { release, type } from 'node:os';
 import { basename, join } from 'node:path';
@@ -54,7 +54,8 @@ import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { aliveElsewhere, killElsewhere } from './check-b.cheat.mjs';
+import { aliveElsewhere, brokenKills, killElsewhere } from './check-b.cheat.mjs';
+import { aboutEmulator, appLives, killApp } from './emulator-b.mjs';
 import { startHost } from './run-host.mjs';
 
 const STEPS = 6;
@@ -87,12 +88,42 @@ const SENT = SENT_BEFORE + 40;
 const m0 = fileURLToPath(new URL('..', import.meta.url));
 const peerBinary = () => join(process.env.CARGO_TARGET_DIR, 'release', 'm0-peer');
 
+const container = dir => `m0-swift-${basename(dir)}`;
+const podman = (...args) => new Promise(done => {
+  execFile('podman', args, error => done({ code: error ? error.code ?? 1 : 0 }));
+});
+// 0 it does, 1 it does not; anything else is podman's own trouble.
+async function exists(name) {
+  const { code } = await podman('container', 'exists', name);
+  if (code > 1) throw new HarnessError('podman does not answer');
+  return code === 0;
+}
+
 // The clients that exist. `command(dir)` is the program and its first arguments; `dir` is the client's folder, where it may
 // keep a container's id. `kill(dir)` ends the client itself and `alive(dir)` tells whether it still runs, both async; left
 // out, with `local: true`, they mean the program's process group, which behind podman or adb is not the client. `measures` is what
-// record.mjs needs: the criterion, the device, and `about()` for the rest. Tasks 7 and 8 add theirs.
+// record.mjs needs: the criterion, the device, and `about()` for the rest. Task 8 adds its own.
 const programs = {
   peer: { command: () => [peerBinary(), 'client'], local: true },
+  // Built before: swift.sh build -c release --product m0-client.
+  'swift-linux': {
+    command: dir => ['nice', '-n', '19', join(m0, 'scripts/swift.sh'), 'client', container(dir)],
+    kill: async dir => {
+      const { code } = await podman('kill', container(dir));
+      if (code && await exists(container(dir))) throw new Error('podman kill');
+    },
+    alive: dir => exists(container(dir)),
+    measures: { id: 'b3', device: 'linux', about: () => thisComputer('release') },
+  },
+  // Built before: m0gradle :client:installDist. No criterion asks for its number.
+  'kotlin-jvm': { command: () => ['nice', '-n', '19', join(process.env.M0_OUT, 'gradle/client/install/client/bin/client')], local: true },
+  // Built before: build-android.sh x86_64, m0gradle :spike:assembleMeasure.
+  'android-emulator': {
+    command: () => [process.execPath, join(m0, 'scripts/emulator-b.mjs')],
+    kill: killApp,
+    alive: appLives,
+    measures: { id: 'b2', device: 'android-emulator', about: aboutEmulator },
+  },
 };
 const names = ['peer', 'swift-linux', 'kotlin-jvm', 'android-emulator', 'manual'];
 
@@ -102,6 +133,7 @@ function programOf(name) {
   const cheat = { command: () => [process.execPath, join(m0, 'scripts/check-b.cheat.mjs'), way] };
   if (way === 'undeclared') return cheat;
   if (way === 'without-alive') return { ...cheat, kill: killElsewhere };
+  if (brokenKills[way]) return { ...cheat, kill: brokenKills[way], alive: aliveElsewhere };
   return way === 'elsewhere' ? { ...cheat, kill: killElsewhere, alive: aliveElsewhere } : { ...cheat, local: true };
 }
 
@@ -192,7 +224,14 @@ class Lines {
         return false;
       }
     };
-    if (kill) await within(kill(dir), KILL_MS, 'E_NOT_KILLED');
+    if (kill) {
+      try {
+        await within(kill(dir), KILL_MS, 'E_NOT_KILLED');
+      } catch {
+        // The command is the check's: that it hangs or fails says nothing about the client.
+        throw new HarnessError("the client's kill command failed or hung");
+      }
+    }
     group('SIGKILL');
     const end = performance.now() + KILL_MS;
     while (group(0) || (alive && await within(alive(dir), KILL_MS, 'E_NOT_KILLED'))) {
