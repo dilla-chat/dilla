@@ -4,14 +4,17 @@
 # Usage: shoot.sh <all|family|id> [--look normal|large|small|contrast]   the names: scripts/phone-shots-list.mjs
 #        shoot.sh list [--look …]     the list of all ids, as gallery/list.png
 #        shoot.sh --check-system      whether the gallery follows the phone's text size, contrast and animations
-# A picture is taken once the gallery says that the screen stands on the display, and with reduced motion, so that nothing is
-# caught half way. An id without a screen is named and gets no picture.
-# Exit: 0 every picture is there, 1 some are not, 2 usage.
+# A picture is taken once the display has the screen, and with reduced motion, so that nothing is caught half way. A page that is
+# longer than the display comes in parts: <name>.png, <name>_2.png and so on. The phone's clock stands still meanwhile, so two
+# pages that show the same are the same byte for byte, and that is an error.
+# An id without a screen is named and gets no picture.
+# Exit: 0 every picture is there and shows a page of its own, 1 not so, 2 usage.
 set -euo pipefail
 : "${SHELL_OUT:?}" "${ANDROID_HOME:?}"
 android=$(cd "$(dirname "$0")/.." && pwd)
 adb=("$ANDROID_HOME/platform-tools/adb" -s emulator-5590)
 app=chat.dilla.gallery
+list="$android/../../scripts/phone-shots-list.mjs"
 usage() { echo "usage: shoot.sh <all|family|id|list> [--look normal|large|small|contrast] | shoot.sh --check-system" >&2; exit 2; }
 
 install() {
@@ -40,8 +43,11 @@ open_gallery() {
   return 1
 }
 
+# The bar at the top for the pictures: always the same time, and nothing that comes and goes.
+status_bar() { "${adb[@]}" shell "settings put global sysui_demo_allowed 1; $(printf 'am broadcast -a com.android.systemui.demo %s; ' "$@")" >/dev/null; }
+
 shoot() {
-  local what=$1 look=$2 shots id file drawn missing=0 taken=0
+  local what=$1 look=$2 shots id file drawn part more picture missing=0 pictures=()
   local extras=(text 1.0 contrast off motion reduced pictures on)
   case "$look" in
     normal) ;;
@@ -53,22 +59,34 @@ shoot() {
   if [ "$what" = list ]; then
     shots="list"$'\t'"gallery/list$([ "$look" = normal ] || echo "@$look").png"
   else
-    shots=$(node "$android/../../scripts/phone-shots-list.mjs" android "$what" "$look") || exit 2
+    shots=$(node "$list" android "$what" "$look") || exit 2
   fi
   install
+  trap 'status_bar "-e command exit"' EXIT
+  status_bar "-e command enter" "-e command clock -e hhmm 2014" "-e command notifications -e visible false" "-e command battery -e level 100 -e plugged false"
   while IFS=$'\t' read -r id file <&3; do
-    if [ "$id" = list ]; then drawn=$(open_gallery "${extras[@]}") || true; else drawn=$(open_gallery id "$id" "${extras[@]}") || true; fi
-    # One that crashes is one picture less, not the end.
-    [ -n "$drawn" ] || drawn="crashed: $id"
-    if [ "$drawn" != "$id" ]; then echo "$drawn" >&2; missing=$((missing + 1)); continue; fi
     file="$SHELL_OUT/shots/android/$file"
     mkdir -p "$(dirname "$file")"
-    "${adb[@]}" exec-out screencap -p >"$file.part"
-    mv "$file.part" "$file"
-    echo "$file"
-    taken=$((taken + 1))
+    rm -f "$file" "${file%.png}"_[0-9]*.png
+    part=1 more=yes
+    while [ "$more" = yes ] && [ $part -le 20 ]; do
+      if [ "$id" = list ]; then drawn=$(open_gallery "${extras[@]}") || true; else drawn=$(open_gallery id "$id" part $part "${extras[@]}") || true; fi
+      # One that crashes is one picture less, not the end.
+      [ -n "$drawn" ] || drawn="crashed: $id"
+      if [ "$drawn" != "$id" ]; then echo "$drawn" >&2; missing=$((missing + 1)); break; fi
+      picture="$file"
+      [ $part = 1 ] || picture="${file%.png}_$part.png"
+      "${adb[@]}" exec-out screencap -p >"$picture.part"
+      mv "$picture.part" "$picture"
+      echo "$picture"
+      pictures+=("$picture")
+      # Of the list the first page is enough.
+      if [ "$id" = list ]; then more=no; else more=$("${adb[@]}" shell run-as "$app" cat files/more); fi
+      part=$((part + 1))
+    done
   done 3<<<"$shots"
-  echo "$taken taken, $missing missing"
+  echo "${#pictures[@]} taken, $missing missing"
+  [ ${#pictures[@]} = 0 ] || node "$list" --same "${pictures[@]}" >&2 || missing=$((missing + 1))
   [ "$missing" = 0 ]
 }
 

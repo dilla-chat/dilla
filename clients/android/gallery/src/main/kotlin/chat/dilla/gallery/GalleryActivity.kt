@@ -3,7 +3,10 @@ package chat.dilla.gallery
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.os.Build
 import android.os.Bundle
+import android.view.SurfaceControl
+import android.view.View
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -40,11 +43,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import chat.dilla.design.Colors
@@ -58,6 +68,8 @@ import chat.dilla.design.Sizes
 import chat.dilla.design.Type
 import chat.dilla.design.systemLook
 import java.io.File
+import kotlin.coroutines.resume
+import kotlinx.coroutines.suspendCancellableCoroutine
 
 /** What stands in the file `drawn` before an id that has no screen yet, or that the catalogue does not know. */
 internal const val NOT_BUILT = "not built: "
@@ -72,9 +84,12 @@ internal const val FRAME = "frame"
  *   walk      the number of a path, instead of an id
  *   text      the factor of the text size, such as 2.0      contrast  on | off
  *   motion    full | reduced                                frame     a smaller phone inside this one, such as 360x640
- *   pictures  on: also of a page with a secret, which else keeps itself out of every screenshot as in the app
+ *   pictures  on: somebody takes pictures, also of a page with a secret, which else keeps itself out of every screenshot as in the app.
+ *             `drawn` then waits for the display itself, which only a phone from Android 13 on tells
+ *   part      2, 3 …: a page that is longer than the display, so many times moved on from where it opens
  * Without text, contrast and motion the phone's settings count.
- * When it stands on the display, the files folder holds `look` (what counts now) and then `drawn` (the id).
+ * When it stands on the display, the files folder holds `look` (what counts now), `more` (yes | no: whether there is another part) and
+ * then `drawn` (the id).
  */
 class GalleryActivity : ComponentActivity() {
     private var asked by mutableStateOf<Request?>(null)
@@ -103,6 +118,7 @@ internal class Request(intent: Intent) {
     private val extras = intent.extras ?: Bundle.EMPTY
     val id: String? = extras.getString("id")
     val walk: Int? = extras.getString("walk")?.toInt()
+    val part: Int = extras.getString("part")?.toInt() ?: 1
     private val text: Float? = extras.getString("text")?.toFloat()
     private val contrast: Boolean? = extras.getString("contrast")?.let { oneOf("contrast", it, no = "off", yes = "on") }
     private val reducedMotion: Boolean? = extras.getString("motion")?.let { oneOf("motion", it, no = "full", yes = "reduced") }
@@ -153,17 +169,50 @@ internal fun Gallery(request: Request, files: File, models: Models, fixtures: Li
                 }
                 // A phone that is still turning is not there yet.
                 val turned = (LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE) == sideways
+                val view = LocalView.current
                 if (turned) LaunchedEffect(look) {
-                    repeat(FRAMES_TO_DISPLAY) { withFrameNanos {} }
+                    repeat(FRAMES_TO_SETTLE) { withFrameNanos {} }
+                    val more = (view as RootForTest).moveOn(request.part - 1)
+                    if (request.pictures) view.waitForDisplay() else repeat(FRAMES_TO_SETTLE) { withFrameNanos {} }
                     files.put("look", "text=${look.textFactor} contrast=${if (look.contrast) "on" else "off"} motion=${if (look.reducedMotion) "reduced" else "full"}")
+                    files.put("more", if (more) "yes" else "no")
                     files.put("drawn", shows)
                 }
             }
         }
     } }
 }
-/** One in which the screen is drawn, one until the display has it, one to spare. */
-private const val FRAMES_TO_DISPLAY = 3
+/** One in which the page is laid out, and one for what it does only once it knows how large it is. */
+private const val FRAMES_TO_SETTLE = 2
+
+/** Goes on [times] through what scrolls up and down here, most of the display each time, and tells whether there is more. A conversation opens at its end, and goes back from there. */
+private suspend fun RootForTest.moveOn(times: Int): Boolean {
+    fun scroller(): SemanticsNode? = generateSequence(listOf(semanticsOwner.rootSemanticsNode)) { nodes -> nodes.flatMap { it.children }.ifEmpty { null } }.flatten()
+        .filter { SemanticsActions.ScrollByOffset in it.config && (it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange)?.maxValue?.invoke() ?: 0f) > 0f }.maxByOrNull { it.size.height }
+    val opened = scroller() ?: return false
+    val back = with(opened.config[SemanticsProperties.VerticalScrollAxisRange]) { value() >= maxValue() }
+    suspend fun move(node: SemanticsNode, part: Float) = node.config[SemanticsActions.ScrollByOffset](Offset(0f, node.size.height * part * if (back) -1 else 1))
+    repeat(times) {
+        scroller()?.let { move(it, STEP) }
+        repeat(FRAMES_TO_SETTLE) { withFrameNanos {} }
+    }
+    return scroller()?.config?.get(SemanticsProperties.VerticalScrollAxisRange)?.let { if (back) it.value() > 0f else it.value() < it.maxValue() } == true
+}
+/** Of the display, so that what is cut at the edge of one part is whole in the next. */
+private const val STEP = 0.8f
+
+/**
+ * Until the display has what is drawn now. That a frame was drawn says little: on a busy phone the display shows the page before for a
+ * while longer.
+ */
+private suspend fun View.waitForDisplay() {
+    check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) { "pictures need Android 13" }
+    val surface = checkNotNull(rootSurfaceControl) { "the page is in no window" }
+    suspendCancellableCoroutine { waits ->
+        surface.applyTransactionOnDraw(SurfaceControl.Transaction().addTransactionCommittedListener(context.mainExecutor) { waits.resume(Unit) })
+        invalidate()
+    }
+}
 
 /** Whoever polls the file sees the old text or the new one, never a half. */
 private fun File.put(name: String, text: String) {

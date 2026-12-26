@@ -29,6 +29,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.text.TextLayoutResult
@@ -189,6 +190,15 @@ class FoundationTest {
             compose.onNodeWithText("Start", substring = true).performClick()
             assertEquals("Start", written("drawn").removePrefix(NOT_BUILT))
         }
+        // A page that is longer than the display comes in parts. Each opens it anew, and the last one says so.
+        val ends = mutableListOf<String>()
+        while (ends.lastOrNull() != "no" && ends.size < 20) open("id" to "K-3-messages", "part" to "${ends.size + 1}").use {
+            assertEquals("K-3-messages", written("drawn"))
+            ends += written("more")
+            val last = compose.onAllNodesWithText("carry-shop.example", substring = true).fetchSemanticsNodes().any { !it.boundsInRoot.isEmpty }
+            assertEquals("part ${ends.size}", ends.last() == "no", last)
+        }
+        assertTrue("$ends", ends.size > 1)
         // A phone that is turned makes the activity again: what was tapped stays open.
         open().use { scenario ->
             assertEquals("list", written("drawn"))

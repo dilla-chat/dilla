@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 
-import { LOOKS, shotFile, shotsFor } from './phone-shots-list.mjs';
+import { LOOKS, partFile, shotFile, shotsFor } from './phone-shots-list.mjs';
 
 const catalogue = JSON.parse(readFileSync(new URL('../clients/phone-core/design/catalogue.json', import.meta.url), 'utf8'));
 const run = (...args) => spawnSync(process.execPath, ['scripts/phone-shots-list.mjs', ...args], { encoding: 'utf8', cwd: new URL('..', import.meta.url) });
@@ -33,4 +35,26 @@ test('the command prints an id and a file on each line, and refuses what nobody 
     assert.deepEqual([status, stdout], [2, ''], args.join(' '));
     assert.notEqual(stderr, '');
   }
+});
+
+test('two pages with the same picture are named, and that is an error', () => {
+  const folder = mkdtempSync(join(tmpdir(), 'shots-'));
+  try {
+    const [one, two, three] = ['K-1_part-callbar.png', 'K-1_part-banners.png', 'K-2.png'].map((name) => join(folder, name));
+    for (const [file, bytes] of [[one, 'a'], [two, 'a'], [three, 'b']]) writeFileSync(file, bytes);
+    const same = run('--same', one, two, three);
+    assert.deepEqual([same.status, same.stdout], [1, `the same picture: ${one} ${two}\n`]);
+    const good = run('--same', one, three);
+    assert.deepEqual([good.status, good.stdout], [0, '']);
+    assert.equal(run('--same', join(folder, 'nowhere.png')).status, 1, 'one that is not there');
+  } finally {
+    rmSync(folder, { recursive: true });
+  }
+});
+
+test('the further parts of a page have names that no other picture has', () => {
+  assert.equal(partFile('components/K-2-rows@large.png', 1), 'components/K-2-rows@large.png');
+  assert.equal(partFile('components/K-2-rows@large.png', 3), 'components/K-2-rows@large_3.png');
+  const files = new Set(LOOKS.flatMap((look) => shotsFor('android', 'all', look).map(({ file }) => file)));
+  for (const file of files) for (let part = 2; part < 10; part++) assert.ok(!files.has(partFile(file, part)), file);
 });
