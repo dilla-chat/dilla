@@ -23,7 +23,7 @@ public struct BrandMark: View {
       .overlay { Text(verbatim: String(Words.settingsRedesignAboutGroupDilla().prefix(1))).font(.custom(Type.heading.typeface, fixedSize: part * 50)).foregroundStyle(ink).padding(.trailing, part * 12) }
       .overlay(alignment: .bottomTrailing) { RoundedRectangle(cornerRadius: part * 2).fill(caret).frame(width: part * 15, height: part * 6).padding(.trailing, part * 15).padding(.bottom, part * 23) }
       .frame(width: size, height: size).clipShape(RoundedRectangle(cornerRadius: isRounded ? size * 22 / 100 : 0))
-      .accessibilityHidden(true)
+      .unheard()
   }
 
   private var ground: Color {

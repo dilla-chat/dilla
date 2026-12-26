@@ -95,6 +95,9 @@ import XCTest
     XCTAssertEqual(try look("probe-unnamed").unnamed.count, 1)
     XCTAssertEqual(try look("probe-wide", [], OpenRequest(frame: smallPhone)).beyondTheSides.count, 1)
     XCTAssertEqual(try look("probe-order").order.spoken, ["Second", "First"])
+    let unheard = try look("probe-unheard")
+    XCTAssertEqual(unheard.order.spoken, ["Heard"])
+    XCTAssertEqual(unheard.tooSmall, ["Tiny: 30 x 30"], "a finger finds what a reader does not hear")
     XCTAssertFalse(try look("probe-untouchable", .hitRegion).issues.isEmpty, "a frame that does not take a tap")
     XCTAssertEqual(try look("probe-under").covered, ["Below under Above"])
     XCTAssertEqual(try look("probe-last").covered, ["Row 30 under Bar"], "a list whose last row stays under a bar")
@@ -210,7 +213,7 @@ import XCTest
       found.nameless = max(found.nameless, nameless)
     }
     func place(_ page: Page) {
-      let numbers = found.order.add(page.stops.map(\.spoken))
+      let numbers = found.order.add(page.stops.map { ($0.isHeard ? "" : ReadingOrder.unheard) + $0.spoken })
       for (at, reach) in page.reach {
         switch reach {
         case .free: free.insert(numbers[at])

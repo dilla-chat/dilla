@@ -13,6 +13,8 @@ import XCTest
     /// Moves with a list. What does not is on every part of the screen.
     let isInList: Bool
     var isBoxed = false
+    /// Not `unheard()`.
+    var isHeard = true
   }
 
   /// Where the screen lies: the whole phone, or the small one drawn inside it.
@@ -53,7 +55,7 @@ import XCTest
       let value = spokenValue(of: node)
       let parts = [node.label, value].filter { !$0.isEmpty }
       if isControl || (!lists.contains(node.elementType) && node.identifier != NamedGroup.identifier && !parts.isEmpty) {
-        found.append(Stop(spoken: parts.joined(separator: " · "), isControl: isControl, name: node.label, frame: node.frame, type: node.elementType, isInList: inList, isBoxed: node.identifier == BoxedField.identifier))
+        found.append(Stop(spoken: parts.joined(separator: " · "), isControl: isControl, name: node.label, frame: node.frame, type: node.elementType, isInList: inList, isBoxed: node.identifier == BoxedField.identifier, isHeard: node.identifier != Unheard.identifier))
       } else {
         let isList = lists.contains(node.elementType), before = found.count
         collect(node.children, inList: inList || isList, into: &found, &filled)
@@ -120,7 +122,10 @@ struct ReadingOrder {
   private var known: [(number: Int, text: String)] = []
   private var next = 0
 
-  var spoken: [String] { known.map(\.text) }
+  /// Put before a text that only the test sees: it keeps its place among the others and is left out of what is spoken.
+  static let unheard = "\u{0}"
+
+  var spoken: [String] { known.map(\.text).filter { !$0.hasPrefix(ReadingOrder.unheard) } }
 
   /// Lays the part over what is known where most of it fits; of equal fits the lowest one counts. Returns the number of each stop.
   @discardableResult mutating func add(_ page: [String]) -> [Int] {

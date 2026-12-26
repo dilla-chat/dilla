@@ -198,7 +198,7 @@ struct FileTray: View {
         }
         .buttonStyle(.plain)
       } else {
-        Text(verbatim: note(file)).type(Type.extraSmall).foregroundStyle(file.state == .tooLargeToSend ? Colors.danger : look.colors.textQuiet).padding(.top, Sizes.composerGap).accessibilityHidden(true)
+        Text(verbatim: note(file)).type(Type.extraSmall).foregroundStyle(file.state == .tooLargeToSend ? Colors.danger : look.colors.textQuiet).padding(.top, Sizes.composerGap).unheard()
       }
     }
     .accessibilityElement(children: .contain)

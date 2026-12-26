@@ -6,7 +6,7 @@ enum Probe: String, View {
   case cut = "probe-cut", small = "probe-small", unnamed = "probe-unnamed", wide = "probe-wide", order = "probe-order", right = "probe-right"
   case untouchable = "probe-untouchable", under = "probe-under", end = "probe-end", shortens = "probe-shortens", fixed = "probe-fixed", field = "probe-field"
   case onTop = "probe-on-top", last = "probe-last", sheet = "probe-sheet", stuck = "probe-stuck", inside = "probe-inside", header = "probe-header", away = "probe-away"
-  case swiped = "probe-swiped", pulled = "probe-pulled", onlyList = "probe-only-list"
+  case swiped = "probe-swiped", pulled = "probe-pulled", onlyList = "probe-only-list", unheard = "probe-unheard"
 
   var body: some View {
     switch self {
@@ -39,6 +39,11 @@ enum Probe: String, View {
         }
       }
       .defaultScrollAnchor(.bottom)
+    case .unheard:
+      VStack {
+        Text(verbatim: "Heard").type(DillaUI.`Type`.row).foregroundStyle(Colors.text)
+        Button {} label: { Text(verbatim: "Tiny").type(DillaUI.`Type`.tabLabel).fixedSize().frame(width: 30, height: 30).contentShape(Rectangle()) }.buttonStyle(.plain).unheard()
+      }
     case .onlyList:
       ScrollView {
         VStack(spacing: 0) {

@@ -88,6 +88,10 @@ extension View {
   /// A mark on what holds the text does not excuse it.
   public func mayShorten() -> some View { accessibilityIdentifier(Shortening.identifier) }
 
+  /// Hidden from the reader, because another stop says or offers it. A test sees it all the same; by this the sweep leaves it out of
+  /// what is read, and still looks at its size and its place.
+  public func unheard() -> some View { accessibilityHidden(true).accessibilityIdentifier(Unheard.identifier) }
+
   /// For a button with a label of its own: one stop for the reader, whose texts the system's audit still sees. Under a label alone
   /// it would not look at them, and with its children left out the button could not be pressed without a finger.
   func isOneButton() -> some View { accessibilityElement(children: .combine) }
@@ -96,6 +100,9 @@ public enum Shortening { public static let identifier = String(describing: Short
 
 /// The mark of a field that takes a tap anywhere in the box around its text.
 public enum BoxedField { public static let identifier = String(describing: BoxedField.self) }
+
+/// The mark of what a test sees and a reader does not hear: see `unheard()`.
+public enum Unheard { public static let identifier = String(describing: Unheard.self) }
 
 /// The mark of a group with a name: what is in it are the stops, and the group itself is none.
 public enum NamedGroup { public static let identifier = String(describing: NamedGroup.self) }

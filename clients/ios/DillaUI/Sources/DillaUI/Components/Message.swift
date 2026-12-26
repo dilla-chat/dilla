@@ -64,14 +64,14 @@ struct MessageView: View {
     if !message.files.isEmpty { FileCards(files: message.files) { onAction(.openFile(id: $0)) } save: { onAction(.saveFile(id: $0)) }.padding(.top, Sizes.attachmentGap) }
     if let preview = message.preview { LinkPreviewView(preview: preview) { onAction(.openLink($0)) }.padding(.top, Sizes.attachmentGap) }
     // The message's stop says them and offers them.
-    if !message.reactions.isEmpty { ReactionChips(reactions: message.reactions) { onAction(.react(id: $0)) } more: { onAction(.moreReactions) }.accessibilityHidden(true) }
-    if let thread = message.thread { ThreadChipView(thread: thread) { onAction(.openThread) }.accessibilityHidden(true) }
+    if !message.reactions.isEmpty { ReactionChips(reactions: message.reactions) { onAction(.react(id: $0)) } more: { onAction(.moreReactions) }.unheard() }
+    if let thread = message.thread { ThreadChipView(thread: thread) { onAction(.openThread) }.unheard() }
   }
 
   /// "not sent · retry · discard"
   private var notSent: some View {
     Flow(gap: Sizes.connectionGap) {
-      Text(verbatim: "\(Words.shellMessageFailed()) ·").foregroundStyle(Colors.danger).frame(minHeight: Sizes.touchTarget).accessibilityHidden(true)
+      Text(verbatim: "\(Words.shellMessageFailed()) ·").foregroundStyle(Colors.danger).frame(minHeight: Sizes.touchTarget).unheard()
       word(Words.shellMessageRetry(), .retry)
       word(Words.shellMessageDiscard(), .discard)
     }
