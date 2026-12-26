@@ -7701,6 +7701,17 @@
         }
       }
     },
+    "shell.attachment.unnamed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "file"
+          }
+        }
+      }
+    },
     "shell.banner.clientTooOld": {
       "extractionState": "manual",
       "localizations": {

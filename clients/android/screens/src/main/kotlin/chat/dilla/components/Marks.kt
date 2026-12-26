@@ -28,7 +28,6 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.unit.Dp
@@ -43,6 +42,7 @@ import chat.dilla.design.Sizes
 import chat.dilla.design.Type
 import chat.dilla.design.Words
 import chat.dilla.design.style
+import chat.dilla.design.spokenName
 import chat.dilla.model.Mark
 import kotlin.math.min
 
@@ -92,7 +92,7 @@ fun TagView(tag: Tag, modifier: Modifier = Modifier, silent: Boolean = false) {
     val look = if (tag == Tag.Live) Modifier.background(Colors.danger, shape).padding(horizontal = Sizes.markTagPaddingSide)
     else Modifier.border(1.dp, Dilla.colors.controlEdge, shape).padding(horizontal = Sizes.markTagPaddingSideWithBorder)
     Box(modifier.heightIn(min = if (Dilla.look.stacks) Sizes.markTagHeightLargestText else Sizes.markTagHeight).then(look), Alignment.Center) {
-        DillaText(drawn, Type.mark, if (silent) Modifier.unspoken() else Modifier.semantics { contentDescription = spoken }, if (tag == Tag.Live) Colors.inkOnAccent else Colors.textStrong)
+        DillaText(drawn, Type.mark, if (silent) Modifier.unspoken() else Modifier.semantics { spokenName = spoken }, if (tag == Tag.Live) Colors.inkOnAccent else Colors.textStrong)
     }
 }
 

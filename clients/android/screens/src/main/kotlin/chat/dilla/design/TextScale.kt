@@ -16,4 +16,8 @@ fun TypeToken.at(factor: Float): ScaledType {
 private const val SMALL = 12f
 
 /** The texts that may end in "…" by design, and after how many lines at a larger text: T-410, and for names its board, which draws three. Any other text is shown whole. */
-enum class Shortening(val lines: Int) { Name(lines = 3), Preview(lines = 2), Header(lines = 1) }
+enum class Shortening(val lines: Int) {
+    Name(lines = 3), Preview(lines = 2), Header(lines = 1),
+    /** The name of a file ends in what it really is: one line loses its middle, and a larger text shows the whole. */
+    File(lines = Int.MAX_VALUE),
+}

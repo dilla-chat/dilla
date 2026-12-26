@@ -26,7 +26,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.semantics
@@ -43,6 +42,7 @@ import chat.dilla.design.Sizes
 import chat.dilla.design.Type
 import chat.dilla.design.Words
 import chat.dilla.design.style
+import chat.dilla.design.spokenName
 import chat.dilla.home.ServerHead
 import chat.dilla.model.Mark
 import chat.dilla.model.Person
@@ -98,7 +98,7 @@ fun HomeHeader(server: ServerHead?, loading: Boolean, onServers: () -> Unit, onS
     ) {
         if (server != null) {
             val name = if (isOpen) Words.c1C3ServerServerCloseTheServerList(server.name) else if (server.mentionsElsewhere == 0) Words.c1HomeServerSwitchServer(server.name) else Words.c1HomeServerSwitchServerNMentions(server.name, server.mentionsElsewhere)
-            Column(Modifier.weight(1f).clickable(null, Touch.raised(Sizes.radiusRow), role = Role.Button, onClick = onServers).semantics { contentDescription = name }) {
+            Column(Modifier.weight(1f).clickable(null, Touch.raised(Sizes.radiusRow), role = Role.Button, onClick = onServers).semantics { spokenName = name }) {
                 val mark = if (server.mentionsElsewhere == 0) Mark.None else Mark.Mention(server.mentionsElsewhere)
                 Row(horizontalArrangement = Arrangement.spacedBy(Sizes.serverSwitchGap), verticalAlignment = Alignment.CenterVertically) {
                     ServerName(server.name, Modifier.weight(1f, fill = false))

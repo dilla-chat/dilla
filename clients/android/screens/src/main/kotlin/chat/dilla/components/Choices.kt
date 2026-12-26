@@ -46,7 +46,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
@@ -62,6 +61,7 @@ import chat.dilla.design.Sizes
 import chat.dilla.design.Type
 import chat.dilla.design.TypeToken
 import chat.dilla.design.at
+import chat.dilla.design.spokenName
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -107,7 +107,7 @@ internal fun Slider(label: String, percent: Int, onChange: (Int) -> Unit, modifi
     fun set(to: Float) = to.roundToInt().coerceIn(range).let { if (it != now) change(it) }
     Column(
         modifier.fillMaxWidth().semantics(mergeDescendants = true) {
-            contentDescription = label
+            spokenName = label
             stateDescription = value
             progressBarRangeInfo = ProgressBarRangeInfo(percent.toFloat(), range.first.toFloat()..range.last.toFloat())
             setProgress { set(it); true }

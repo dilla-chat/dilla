@@ -65,7 +65,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.heading
@@ -87,6 +86,7 @@ import chat.dilla.design.Type
 import chat.dilla.design.Words
 import chat.dilla.design.at
 import chat.dilla.design.time
+import chat.dilla.design.spokenName
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
@@ -285,7 +285,7 @@ private fun SheetHead(title: String, look: SheetTitle, onClose: () -> Unit, hand
     val leaves = listOf(CustomAccessibilityAction(closing) { onClose(); true })
     Box(Modifier.fillMaxWidth().semantics { traversalIndex = if (look == SheetTitle.Unseen) 0f else 1f }, Alignment.TopCenter) {
         // A reader only stops at a description that has nothing drawn inside of it.
-        if (look == SheetTitle.Unseen) Box(Modifier.matchParentSize().semantics { contentDescription = title; heading(); customActions = leaves })
+        if (look == SheetTitle.Unseen) Box(Modifier.matchParentSize().semantics { spokenName = title; heading(); customActions = leaves })
         Box(Modifier.padding(top = Sizes.sheetPaddingTop, bottom = Sizes.sheetTitleGap).size(Sizes.sheetHandleWidth, Sizes.sheetHandleHeight).background(Colors.controlEdge, CircleShape))
         handle()
     }
@@ -304,7 +304,7 @@ private fun BoxScope.SheetHandle(isUp: Boolean, onMove: (Float) -> Unit) {
     val other = if (isUp) Words.s413Collapse() else Words.s413Expand()
     Box(
         Modifier.matchParentSize().padding(horizontal = Sizes.touchTarget).semantics {
-            contentDescription = name
+            spokenName = name
             stateDescription = now
             traversalIndex = 1f
             customActions = listOf(CustomAccessibilityAction(other) { onMove(if (isUp) 1f else 2f); true })

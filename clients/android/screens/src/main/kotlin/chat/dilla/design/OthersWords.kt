@@ -1,0 +1,60 @@
+package chat.dilla.design
+
+import androidx.compose.ui.semantics.SemanticsPropertyReceiver
+import androidx.compose.ui.semantics.contentDescription
+
+// What other people have written: names, texts, addresses and the names of their files. Each rule stands here once, for all components.
+
+private const val FIRST_STRONG_ISOLATE = '\u2068'
+private const val POP_ISOLATE = '\u2069'
+/** All signs that turn letters round. In a text of a person they would end its place in the line, and turn what stands after it. */
+private val TURNS = (('\u202A'..'\u202E') + ('\u2066'..'\u206F') + listOf('\u200E', '\u200F', '\u061C')).toSet()
+
+private fun Char.isHarmful() = this in TURNS || (isISOControl() && this != '\n' && this != '\t')
+
+/** Without the signs that turn letters and without controls. Letters that run from right to left and emoji of several parts stay whole. */
+fun plain(text: String): String = if (text.none { it.isHarmful() }) text else text.filterNot { it.isHarmful() }
+
+/** As [plain], for a text that is drawn and may hold what [isolated] gives: an isolate that nobody opened or closed is not from there. */
+internal fun plainButIsolates(text: String): String {
+    if (text.none { it.isHarmful() }) return text
+    val open = mutableListOf<Int>()
+    val kept = BooleanArray(text.length) { !text[it].isHarmful() }
+    for ((at, sign) in text.withIndex()) when (sign) {
+        FIRST_STRONG_ISOLATE -> open += at
+        POP_ISOLATE -> open.removeLastOrNull()?.let { from ->
+            kept[from] = true
+            kept[at] = true
+        }
+    }
+    return text.filterIndexed { at, _ -> kept[at] }
+}
+
+/** A name or a text of somebody within a line of ours: it runs in its own direction and does not turn what stands around it. */
+fun isolated(text: String): String = "$FIRST_STRONG_ISOLATE${plain(text)}$POP_ISOLATE"
+
+/** What somebody wrote, with who it was in front. */
+fun written(author: String?, text: String): String = if (author == null) isolated(text) else "${isolated(author)}: ${isolated(text)}"
+
+/** What a screen reader says of something: [plain], also where a name is in it. */
+internal var SemanticsPropertyReceiver.spokenName: String
+    get() = error("only to be set")
+    set(value) { contentDescription = plain(value) }
+
+/**
+ * The name of a file, as the desktop's `safe_name` has it: no signs that turn it, no controls, `_` for what divides a path, and
+ * at most 255 bytes. [unnamed] when nothing is left. "\u202Egnp.exe" would read as a picture otherwise.
+ */
+fun safeName(name: String, unnamed: String): String {
+    val clean = name.filterNot { it in TURNS || it.isISOControl() }.map { if (it == '/' || it == '\\') '_' else it }.joinToString("").trim { it.isWhitespace() }
+    var bytes = 0
+    var end = 0
+    while (end < clean.length) {
+        val sign = clean.codePointAt(end)
+        bytes += when { sign < 0x80 -> 1; sign < 0x800 -> 2; sign < 0x10000 -> 3; else -> 4 }
+        if (bytes > MOST_BYTES) break
+        end += Character.charCount(sign)
+    }
+    return clean.substring(0, end).ifEmpty { unnamed }
+}
+private const val MOST_BYTES = 255

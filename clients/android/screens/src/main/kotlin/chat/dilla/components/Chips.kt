@@ -23,7 +23,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.unit.dp
@@ -35,6 +34,7 @@ import chat.dilla.design.Type
 import chat.dilla.design.TypeToken
 import chat.dilla.design.Words
 import chat.dilla.design.at
+import chat.dilla.design.spokenName
 import chat.dilla.model.Emoji
 import chat.dilla.model.MessageAction
 import chat.dilla.model.Reaction
@@ -80,7 +80,7 @@ private fun Modifier.silentIf(silent: Boolean) = if (silent) unspoken() else thi
 private fun ReactionChip(reaction: Reaction, silent: Boolean, onTap: () -> Unit, onHold: () -> Unit) {
     val name = reaction.spoken()
     val shape = RoundedCornerShape(Sizes.chip)
-    Box(Modifier.sizeIn(minWidth = Sizes.touchTarget, minHeight = Sizes.touchTarget).combinedClickable(null, Touch.raised(Sizes.chip / 2), role = Role.Button, onLongClick = onHold, onClick = onTap).semantics { contentDescription = name }.silentIf(silent), Alignment.Center) {
+    Box(Modifier.sizeIn(minWidth = Sizes.touchTarget, minHeight = Sizes.touchTarget).combinedClickable(null, Touch.raised(Sizes.chip / 2), role = Role.Button, onLongClick = onHold, onClick = onTap).semantics { spokenName = name }.silentIf(silent), Alignment.Center) {
         Row(
             Modifier.heightIn(min = Sizes.chip).background(if (reaction.yours) Colors.tintAccent else Colors.surface, shape).border(1.dp, if (reaction.yours) Colors.accent else Dilla.colors.cardEdge, shape).padding(horizontal = Sizes.chipPadding),
             Arrangement.spacedBy(Sizes.chipGap), Alignment.CenterVertically,
@@ -93,7 +93,7 @@ private fun ReactionChip(reaction: Reaction, silent: Boolean, onTap: () -> Unit,
 
 @Composable
 private fun DashedChip(name: String, sign: String, silent: Boolean, onClick: () -> Unit) =
-    Box(Modifier.sizeIn(minWidth = Sizes.touchTarget, minHeight = Sizes.touchTarget).clickable(null, Touch.raised(Sizes.chip / 2), role = Role.Button, onClick = onClick).semantics { contentDescription = name }.silentIf(silent), Alignment.CenterStart) {
+    Box(Modifier.sizeIn(minWidth = Sizes.touchTarget, minHeight = Sizes.touchTarget).clickable(null, Touch.raised(Sizes.chip / 2), role = Role.Button, onClick = onClick).semantics { spokenName = name }.silentIf(silent), Alignment.CenterStart) {
         Box(Modifier.sizeIn(minWidth = Sizes.chip, minHeight = Sizes.chip).dashed(DASH, Dilla.colors.controlEdge, Sizes.chip / 2).padding(horizontal = if (sign.length > 1) Sizes.chipPadding else 0.dp), Alignment.Center) {
             DillaText(sign, Type.`interface`, Modifier.unspoken(), Colors.textStrong)
         }
@@ -103,7 +103,7 @@ private fun DashedChip(name: String, sign: String, silent: Boolean, onClick: () 
 @Composable
 fun ThreadChipView(thread: ThreadChip, onOpen: () -> Unit, modifier: Modifier = Modifier, silent: Boolean = false) {
     val name = thread.spoken()
-    Box(modifier.heightIn(min = Sizes.touchTarget).clickable(null, Touch.raised(Sizes.radiusRow), role = Role.Button, onClick = onOpen).semantics { contentDescription = name }.silentIf(silent), Alignment.CenterStart) {
+    Box(modifier.heightIn(min = Sizes.touchTarget).clickable(null, Touch.raised(Sizes.radiusRow), role = Role.Button, onClick = onOpen).semantics { spokenName = name }.silentIf(silent), Alignment.CenterStart) {
         FlowRow(
             Modifier.heightIn(min = Sizes.threadChip).border(1.dp, Dilla.colors.controlEdge, RoundedCornerShape(Sizes.radiusRow)).padding(horizontal = Sizes.threadChipPadding, vertical = Sizes.fieldGap),
             Arrangement.spacedBy(Sizes.chipGap), itemVerticalAlignment = Alignment.CenterVertically,

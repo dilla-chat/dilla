@@ -722,6 +722,7 @@
     <string name="settingsRedesign_signin_group_factors">Second factors</string>
     <string name="settingsRedesign_sync_label">Sync</string>
     <string name="shell_attachment_tooLarge">too large to open here</string>
+    <string name="shell_attachment_unnamed">file</string>
     <string name="shell_banner_clientTooOld">This server needs a newer client. Update the app.</string>
     <string name="shell_banner_dismiss">Dismiss</string>
     <string name="shell_banner_instanceTooOld">This server needs an update before this app can connect. Ask its admin.</string>

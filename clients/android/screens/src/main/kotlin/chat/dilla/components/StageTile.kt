@@ -19,7 +19,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
@@ -35,6 +34,7 @@ import chat.dilla.design.Sizes
 import chat.dilla.design.Type
 import chat.dilla.design.Words
 import chat.dilla.design.isolated
+import chat.dilla.design.spokenName
 import chat.dilla.model.StageAction
 import chat.dilla.model.StageTileState
 import chat.dilla.model.TilePhase
@@ -65,9 +65,9 @@ fun StageTile(state: StageTileState, controls: Boolean, onAction: (StageAction) 
     val toggle = Words.voiceRoomShowOrHideTheControls()
     Box(modifier.fillMaxWidth().aspectRatio(Sizes.stageWidth / Sizes.stageHeight).background(Colors.stageTile).semantics { isTraversalGroup = true }) {
         if (state.phase != TilePhase.Starting) Dilla.pictures.Picture(state.picture, Modifier.matchParentSize())
-        Box(Modifier.matchParentSize().clickable(null, null, role = Role.Button) { onAction(StageAction.ToggleControls) }.semantics { contentDescription = toggle })
+        Box(Modifier.matchParentSize().clickable(null, null, role = Role.Button) { onAction(StageAction.ToggleControls) }.semantics { spokenName = toggle })
         // Read first, and found by a finger where the name is drawn. A tap there goes through it.
-        Box(Modifier.fillMaxWidth().height(Sizes.touchTarget).semantics { contentDescription = name; traversalIndex = -1f })
+        Box(Modifier.fillMaxWidth().height(Sizes.touchTarget).semantics { spokenName = name; traversalIndex = -1f })
         if (phase != null) PictureChip(Modifier.align(Alignment.Center)) {
             if (state.phase == TilePhase.Starting) Spinner()
             DillaText(phase, Type.extraSmall, Modifier.unspoken(), Colors.text)

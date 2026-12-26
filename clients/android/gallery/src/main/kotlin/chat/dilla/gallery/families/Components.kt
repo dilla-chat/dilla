@@ -138,6 +138,7 @@ import chat.dilla.model.FieldPlace
 import chat.dilla.model.FieldState
 import chat.dilla.model.FileCard
 import chat.dilla.model.FileState
+import chat.dilla.model.Link
 import chat.dilla.model.LinkPreview
 import chat.dilla.model.Mark
 import chat.dilla.model.MessageActionKind
@@ -217,6 +218,7 @@ private val unread = channel("unread", Cast.Channels.general, Mark.New(3), LastM
 private val loot = channel("loot", Cast.Channels.loot, Mark.Mention(1), LastMessage(Cast.lin.name, "@${Cast.ada.name} ${Cast.Messages.whichChest}"))
 private val lounge = HomeRow.Voice("lounge", Cast.Rooms.lounge, listOf(VoicePerson(mira, speaking = true), VoicePerson(sam, live = true), VoicePerson(bjorn, microphoneOff = true)))
 
+private fun link(address: String) = checkNotNull(Link.of(address))
 private fun text(vararg spans: Span) = MessageBody.Text(spans.toList())
 private fun text(words: String) = text(Span.Plain(words))
 private val theirs = listOf(MessageActionKind.React, MessageActionKind.Reply, MessageActionKind.ReplyInThread, MessageActionKind.CopyText, MessageActionKind.MarkUnread, MessageActionKind.Report, MessageActionKind.Block)
@@ -227,7 +229,7 @@ private fun message(id: String, author: Person, time: String, body: MessageBody,
     MessageRow(id, author, own = author == ada, time, startsGroup, body, replyTo, marks = marks, actions = actions)
 
 private val map = text(
-    Span.Mention(Cast.ada.name, you = true), Span.Plain(" the map is in "), Span.ChannelLink(Cast.Channels.loot), Span.Plain(", see "), Span.Link("${Cast.Hosts.maps}/bridge"), Span.Plain(" and ask "), Span.Mention(Cast.bjorn.name, you = false),
+    Span.Mention(Cast.ada.name, you = true), Span.Plain(" the map is in "), Span.ChannelLink(Cast.Channels.loot), Span.Plain(", see "), Span.Link(link("${Cast.Hosts.maps}/bridge")), Span.Plain(" and ask "), Span.Mention(Cast.bjorn.name, you = false),
 )
 internal val packing = message("packing", mira, "20:11", text(Cast.Messages.shortList))
 
@@ -254,7 +256,7 @@ private val messages = listOf(
 
 private val pictures = (1..10).map { FileCard.Picture("picture$it", PictureRef("picture$it"), if (it == 3) PictureState.Waits("14 MB") else PictureState.Ready) }
 private val plan = FileCard.File("plan", Cast.Files.plan, "1.2 MB", FileState.Ready)
-private val bridgeMap = LinkPreview(Cast.Hosts.maps, Cast.Links.mapTitle, Cast.Links.mapTextCut, PictureRef(Cast.Files.map))
+private val bridgeMap = LinkPreview(link(Cast.Hosts.maps), Cast.Links.mapTitle, Cast.Links.mapTextCut, PictureRef(Cast.Files.map))
 
 private fun open(text: String = "", place: FieldPlace = FieldPlace.Channel(Cast.Channels.general)) = FieldState.Open(text, place)
 /** A field that takes what is typed. */
@@ -453,7 +455,7 @@ internal val components = Built(
                     ),
                     {},
                 )
-                PreviewCard(LinkPreview(Cast.Hosts.wiki, Cast.Links.guideTitle, Cast.Links.guideText, picture = null), none)
+                PreviewCard(LinkPreview(link(Cast.Hosts.wiki), Cast.Links.guideTitle, Cast.Links.guideText, picture = null), none)
                 MessageView(message("links", mira, "20:21", map), {})
                 MessageView(message("code", rota, "20:22", text(Span.Plain("${Cast.Messages.sealedCommand} "), Span.Code("/rota"))), {})
             }

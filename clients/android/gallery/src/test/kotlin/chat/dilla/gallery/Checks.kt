@@ -53,7 +53,7 @@ val noTextIsCut = Check { shown ->
         when {
             text.node.isCut(text.node.place, text.node.boundsInRoot) -> "\"${text.words}\" is cut off by what is around it"
             !layout.isTooLong -> null
-            MayShorten !in text.node.config || layout.layoutInput.overflow != TextOverflow.Ellipsis -> "\"${text.words}\" is cut"
+            MayShorten !in text.node.config || layout.layoutInput.overflow !in listOf(TextOverflow.Ellipsis, TextOverflow.MiddleEllipsis) -> "\"${text.words}\" is cut"
             layout.lettersShown < LEAST_LETTERS -> "\"${text.words}\" is shortened to ${layout.lettersShown} letters"
             else -> null
         }

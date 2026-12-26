@@ -24,6 +24,7 @@ import chat.dilla.design.Type
 import chat.dilla.design.avatarGround
 import chat.dilla.design.fixedSize
 import chat.dilla.design.style
+import chat.dilla.design.plain
 import chat.dilla.model.Person
 
 /** Someone's picture, or their initials on the ground that the name chooses. [speaking] draws the ring outside of [size]. The name stands beside it, so it is silent. */
@@ -42,7 +43,7 @@ fun Avatar(person: Person, size: Dp, modifier: Modifier = Modifier, speaking: Bo
         else {
             // The letters belong to the disc and grow with it, not with the text of the phone.
             val letters = if (size > Sizes.avatarDmRow) size.value / LARGE_INITIALS else INITIALS_BASE + size.value * INITIALS_SHARE
-            BasicText(person.initials, Modifier.fixedSize().unspoken(), Type.micro.copy(weight = BOLD, tracking = 0f).style(Colors.avatarInitials).copy(fontSize = with(LocalDensity.current) { letters.dp.toSp() }), maxLines = 1)
+            BasicText(plain(person.initials), Modifier.fixedSize().unspoken(), Type.micro.copy(weight = BOLD, tracking = 0f).style(Colors.avatarInitials).copy(fontSize = with(LocalDensity.current) { letters.dp.toSp() }), maxLines = 1)
         }
     }
 }

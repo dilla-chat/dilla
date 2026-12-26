@@ -17,7 +17,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -31,7 +30,7 @@ import chat.dilla.design.Type
 import chat.dilla.design.Words
 import chat.dilla.design.isolated
 import chat.dilla.design.time
-import chat.dilla.design.withoutIsolates
+import chat.dilla.design.spokenName
 import chat.dilla.model.CallBar
 import chat.dilla.model.CallBarAction
 import chat.dilla.model.CallBarState
@@ -63,7 +62,7 @@ fun CallBarView(bar: CallBar, onAction: (CallBarAction) -> Unit, modifier: Modif
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
-            Modifier.weight(1f).heightIn(min = Sizes.callBar).clickable(null, Touch.raised(Sizes.radiusButton), role = Role.Button) { onAction(CallBarAction.Open) }.semantics { if (name != null) contentDescription = name.withoutIsolates() }
+            Modifier.weight(1f).heightIn(min = Sizes.callBar).clickable(null, Touch.raised(Sizes.radiusButton), role = Role.Button) { onAction(CallBarAction.Open) }.semantics { if (name != null) spokenName = name }
                 .padding(start = Sizes.callBarPaddingStart, top = Sizes.rowPreviewGap, end = Sizes.callBarGap, bottom = Sizes.rowPreviewGap),
             Arrangement.spacedBy(Sizes.callBarGap), Alignment.CenterVertically,
         ) {

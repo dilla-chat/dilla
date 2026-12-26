@@ -33,7 +33,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -53,6 +52,7 @@ import chat.dilla.design.Type
 import chat.dilla.design.Words
 import chat.dilla.design.isolated
 import chat.dilla.design.written
+import chat.dilla.design.spokenName
 import chat.dilla.home.HomeRow
 import chat.dilla.home.VoicePerson
 import chat.dilla.model.Mark
@@ -80,7 +80,7 @@ fun ChannelRow(row: HomeRow.Channel, onOpen: () -> Unit, onActions: () -> Unit, 
     SwipeToRead(isUnread, markRead, onRead, modifier) {
         RowBody(
             Modifier.selectedGround(selected).combinedClickable(null, Touch.raised(Sizes.radiusRow), role = Role.Button, onLongClickLabel = openSheet, onLongClick = onActions, onClick = onOpen).semantics {
-                contentDescription = name
+                spokenName = name
                 customActions = listOfNotNull(
                     CustomAccessibilityAction(openSheet) { onActions(); true },
                     CustomAccessibilityAction(markRead) { onRead(); true }.takeIf { isUnread },
@@ -121,7 +121,7 @@ fun VoiceRow(row: HomeRow.Voice, current: Boolean, onOpen: () -> Unit, onActions
     val color = if (people.isEmpty()) Dilla.colors.textQuiet else Colors.live
     RowBody(
         modifier.combinedClickable(null, Touch.raised(Sizes.radiusRow), role = Role.Button, onLongClickLabel = openSheet, onLongClick = onActions, onClick = onOpen).semantics {
-            contentDescription = name
+            spokenName = name
             customActions = listOf(CustomAccessibilityAction(openSheet) { onActions(); true })
         },
         sign = { Sign(if (row.isAfk) Icons.moonAfk else Icons.voice, if (Dilla.look.stacks) Sizes.callEndIcon else Sizes.rowIcon, color) },

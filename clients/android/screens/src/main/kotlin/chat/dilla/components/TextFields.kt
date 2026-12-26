@@ -36,7 +36,6 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.getOrNull
@@ -69,6 +68,7 @@ import chat.dilla.design.TypeToken
 import chat.dilla.design.Words
 import chat.dilla.design.at
 import chat.dilla.design.style
+import chat.dilla.design.spokenName
 import kotlin.math.min
 
 /**
@@ -147,7 +147,7 @@ internal fun Field(
                 typing.typed(if (staysAtEnd) TextFieldValue(kept, TextRange(kept.length)) else taken, onText)
             },
             modifier.semantics {
-                if (name != null) contentDescription = name
+                if (name != null) spokenName = name
                 if (state != null) stateDescription = state
                 // Who is in the field hears it from the line below, which says it as it comes.
                 if (error != null && !isFocused) error(error)

@@ -27,7 +27,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -38,6 +37,7 @@ import chat.dilla.design.Icons
 import chat.dilla.design.Sizes
 import chat.dilla.design.Type
 import chat.dilla.design.Words
+import chat.dilla.design.spokenName
 import chat.dilla.home.HomeTab
 import chat.dilla.home.TabsState
 import chat.dilla.model.Mark
@@ -71,7 +71,7 @@ private fun TabItem(tab: HomeTab, active: Boolean, mark: Mark, modifier: Modifie
     val color = if (active) Dilla.colors.accentSign else Dilla.colors.textQuiet
     Box(
         modifier.heightIn(min = Sizes.tabs).then(if (active) Modifier.drawBehind { drawRect(Colors.accent, size = Size(size.width, Sizes.tabActiveLine.toPx())) } else Modifier)
-            .selectable(active, null, Touch.raised(Sizes.radiusButton), role = Role.Tab, onClick = onClick).semantics { contentDescription = name },
+            .selectable(active, null, Touch.raised(Sizes.radiusButton), role = Role.Tab, onClick = onClick).semantics { spokenName = name },
         Alignment.Center,
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(Sizes.tabIconGap)) {

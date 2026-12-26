@@ -20,7 +20,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.semantics.semantics
@@ -36,8 +35,8 @@ import chat.dilla.design.Sizes
 import chat.dilla.design.Type
 import chat.dilla.design.Words
 import chat.dilla.design.time
-import chat.dilla.design.withoutIsolates
 import chat.dilla.design.written
+import chat.dilla.design.spokenName
 import chat.dilla.home.DmPreview
 import chat.dilla.home.DmRow
 import chat.dilla.model.Mark
@@ -63,7 +62,7 @@ fun DmRowView(row: DmRow, onOpen: () -> Unit, onActions: () -> Unit, onRead: () 
     }
     val presence = row.people.singleOrNull()?.presence
     val said = listOfNotNull(
-        row.title, mark.spoken(), if (call == null) last.withoutIsolates() else Words.k3DmDuringInACallWithYou(), row.time.ifEmpty { null },
+        row.title, mark.spoken(), if (call == null) last else Words.k3DmDuringInACallWithYou(), row.time.ifEmpty { null },
         presence?.takeIf { it != Presence.Offline }?.word(), Words.cMuted().takeIf { row.muted },
     ).joinToString(" · ")
     val (openSheet, markRead) = Words.s413ConversationActions() to Words.shellChannelsMarkRead()
@@ -71,7 +70,7 @@ fun DmRowView(row: DmRow, onOpen: () -> Unit, onActions: () -> Unit, onRead: () 
         Row(
             Modifier.fillMaxWidth().heightIn(min = Sizes.dmRow).then(if (large) Modifier.lineBelow(Dilla.colors.hairline) else Modifier)
                 .combinedClickable(null, Touch.raised(Sizes.radiusRow), role = Role.Button, onLongClickLabel = openSheet, onLongClick = onActions, onClick = onOpen).semantics {
-                    contentDescription = said
+                    spokenName = said
                     customActions = listOfNotNull(
                         CustomAccessibilityAction(openSheet) { onActions(); true },
                         CustomAccessibilityAction(markRead) { onRead(); true }.takeIf { isUnread },

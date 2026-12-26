@@ -63,7 +63,6 @@ import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -96,6 +95,8 @@ import chat.dilla.design.at
 import chat.dilla.design.isolated
 import chat.dilla.design.style
 import chat.dilla.design.time
+import chat.dilla.design.spokenName
+import chat.dilla.design.plain
 import chat.dilla.model.Emoji
 import chat.dilla.model.MessageAction
 import chat.dilla.model.MessageActionKind
@@ -172,7 +173,7 @@ private fun Written(message: MessageRow, spans: List<Span>?, onAction: (MessageA
     Column(
         asButton.fillMaxWidth().semantics(mergeDescendants = true) {
             val opens = if (canAct) listOf(CustomAccessibilityAction(openSheet) { act(MessageAction.OpenActions); true }) else emptyList()
-            customActions = opens + twins.map { (words, action) -> CustomAccessibilityAction(words) { act(action); true } } + inside.map { (words, tap) -> CustomAccessibilityAction(words) { tap(); true } }
+            customActions = opens + twins.map { (words, action) -> CustomAccessibilityAction(plain(words)) { act(action); true } } + inside.map { (words, tap) -> CustomAccessibilityAction(plain(words)) { tap(); true } }
         },
     ) {
         if (spans == null) {
@@ -204,7 +205,7 @@ private fun Written(message: MessageRow, spans: List<Span>?, onAction: (MessageA
 /** What a reader hears at this place of the text, and nobody sees: it is drawn elsewhere, or not at all. */
 @Composable
 private fun BoxScope.Said(parts: List<String>) {
-    if (parts.isNotEmpty()) Box(Modifier.matchParentSize().semantics { text = AnnotatedString(parts.joinToString(" · ")) })
+    if (parts.isNotEmpty()) Box(Modifier.matchParentSize().semantics { text = AnnotatedString(plain(parts.joinToString(" · "))) })
 }
 
 @Composable
@@ -226,7 +227,7 @@ private fun Head(message: MessageRow) {
 /** What it answers, above it. */
 @Composable
 private fun ReplyLineView(reply: ReplyLine, name: String, onOpen: () -> Unit) = Row(
-    Modifier.then(if (reply is ReplyLine.To) Modifier.clickable(null, Touch.raised(Sizes.radiusRow), role = Role.Button, onClick = onOpen).semantics { contentDescription = name }.unspoken() else Modifier).padding(start = Sizes.textGapSmall, bottom = Sizes.messagePaddingBottom), Arrangement.spacedBy(Sizes.chipGap),
+    Modifier.then(if (reply is ReplyLine.To) Modifier.clickable(null, Touch.raised(Sizes.radiusRow), role = Role.Button, onClick = onOpen).semantics { spokenName = name }.unspoken() else Modifier).padding(start = Sizes.textGapSmall, bottom = Sizes.messagePaddingBottom), Arrangement.spacedBy(Sizes.chipGap),
 ) {
     DillaText("↳", Type.`interface`, Modifier.unspoken(), Dilla.colors.decoration)
     when (reply) {
@@ -261,7 +262,7 @@ private fun NotSent(message: MessageRow, onAction: (MessageAction) -> Unit) = Fl
 private fun ShowBlocked(name: String, onShow: () -> Unit) {
     val blocked = Words.d2BlockedMessage()
     Box(
-        Modifier.semantics(mergeDescendants = true) { contentDescription = name; customActions = listOf(CustomAccessibilityAction(blocked) { onShow(); true }) }.heightIn(min = Sizes.touchTarget).dashed(DASH, Dilla.colors.controlEdge, Sizes.radiusButton).clickable(null, Touch.raised(Sizes.radiusButton), role = Role.Button, onClick = onShow)
+        Modifier.semantics(mergeDescendants = true) { spokenName = name; customActions = listOf(CustomAccessibilityAction(blocked) { onShow(); true }) }.heightIn(min = Sizes.touchTarget).dashed(DASH, Dilla.colors.controlEdge, Sizes.radiusButton).clickable(null, Touch.raised(Sizes.radiusButton), role = Role.Button, onClick = onShow)
             .padding(horizontal = Sizes.fieldPadding, vertical = Sizes.rowPreviewGap),
         Alignment.CenterStart,
     ) { DillaText(Words.h2H3ReportBlockedMessageShow(), Type.interfaceLarge, Modifier.unspoken(), Dilla.colors.textQuiet) }
@@ -282,31 +283,32 @@ fun MessageText(spans: List<Span>, onAction: (MessageAction) -> Unit, modifier: 
     val hidden = Words.d2HiddenTextTapToShow()
     val (accent, contrast) = Dilla.colors.accentSign to Dilla.look.contrast
     val line = Dilla.lengths.mentionUnderline
-    val text = remember(spans, shown, accent, contrast, hidden) {
-        buildAnnotatedString {
-            fun leads(to: Lead, words: String, ink: Color, underlined: Boolean, ground: Ground?, tapped: () -> Unit) {
-                val look = TextLinkStyles(SpanStyle(ink, textDecoration = if (underlined && contrast) TextDecoration.Underline else null), focusedStyle = SpanStyle(background = Colors.tintAccent))
-                val at = pushLink(LinkAnnotation.Clickable(to.name, look) { tapped() })
-                if (ground != null) withAnnotation(ground.name, ground.name) { append(words) } else append(words)
-                pop(at)
-            }
-            for ((at, span) in spans.withIndex()) when (span) {
-                is Span.Plain -> append(span.text)
-                // Your own name leads nowhere: you know who you are.
-                is Span.Mention -> if (span.you) withAnnotation(Ground.You.name, Ground.You.name) { withStyle(SpanStyle(Colors.warn)) { append("@${span.name}") } } else leads(Lead.Person, "@${span.name}", accent, false, Ground.Someone) { act(MessageAction.OpenPerson(span.name)) }
-                is Span.ChannelLink -> leads(Lead.Channel, "#${span.name}", accent, false, null) { act(MessageAction.OpenChannel(span.name)) }
-                is Span.Link -> leads(Lead.Link, span.text, accent, true, null) { act(MessageAction.OpenLink(span.text)) }
-                is Span.Spoiler -> if (at in shown) withAnnotation(Ground.Shown.name, Ground.Shown.name) { append(span.text) } else leads(Lead.Hidden, hidden, Colors.controlEdge, false, Ground.Hidden) { shown += at }
-                is Span.Code -> withAnnotation(Ground.Shown.name, Ground.Shown.name) { withStyle(SpanStyle(Colors.text)) { append(span.text) } }
-                is Span.Emoji -> appendInlineContent("$at", span.name)
-            }
+    // To draw, each piece of somebody stands in an isolate, so that none turns what is beside it. A reader gets the same without the signs.
+    fun written(piece: (String) -> String) = buildAnnotatedString {
+        fun leads(to: Lead, words: String, ink: Color, underlined: Boolean, ground: Ground?, tapped: () -> Unit) {
+            val look = TextLinkStyles(SpanStyle(ink, textDecoration = if (underlined && contrast) TextDecoration.Underline else null), focusedStyle = SpanStyle(background = Colors.tintAccent))
+            val at = pushLink(LinkAnnotation.Clickable(to.name, look) { tapped() })
+            if (ground != null) withAnnotation(ground.name, ground.name) { append(piece(words)) } else append(piece(words))
+            pop(at)
+        }
+        for ((at, span) in spans.withIndex()) when (span) {
+            is Span.Plain -> append(plain(span.text))
+            // Your own name leads nowhere: you know who you are.
+            is Span.Mention -> if (span.you) withAnnotation(Ground.You.name, Ground.You.name) { withStyle(SpanStyle(Colors.warn)) { append(piece("@${span.name}")) } } else leads(Lead.Person, "@${span.name}", accent, false, Ground.Someone) { act(MessageAction.OpenPerson(span.name)) }
+            is Span.ChannelLink -> leads(Lead.Channel, "#${span.name}", accent, false, null) { act(MessageAction.OpenChannel(span.name)) }
+            is Span.Link -> leads(Lead.Link, span.to.shown, accent, true, null) { act(MessageAction.OpenLink(span.to)) }
+            is Span.Spoiler -> if (at in shown) withAnnotation(Ground.Shown.name, Ground.Shown.name) { append(piece(span.text)) } else leads(Lead.Hidden, hidden, Colors.controlEdge, false, Ground.Hidden) { shown += at }
+            is Span.Code -> withAnnotation(Ground.Shown.name, Ground.Shown.name) { withStyle(SpanStyle(Colors.text)) { append(piece(span.text)) } }
+            is Span.Emoji -> appendInlineContent("$at", plain(span.name).ifEmpty { " " })
         }
     }
+    val text = remember(spans, shown, accent, contrast, hidden) { written(::isolated) }
+    val said = remember(spans, shown, accent, contrast, hidden) { written(::plain) }
     val emoji = spans.withIndex().filter { it.value is Span.Emoji }.associate { (at, span) ->
         "$at" to InlineTextContent(Placeholder(EMOJI.em, EMOJI.em, PlaceholderVerticalAlign.Center)) { Dilla.pictures.Picture((span as Span.Emoji).picture, Modifier.fillMaxSize()) }
     }
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
-    BasicText(text, modifier.drawBehind { layout?.let { drawGrounds(it, line.toPx()) } }, Type.body.style(color), onTextLayout = { layout = it }, inlineContent = emoji)
+    BasicText(text, modifier.semantics { this.text = said }.drawBehind { layout?.let { drawGrounds(it, line.toPx()) } }, Type.body.style(color), onTextLayout = { layout = it }, inlineContent = emoji)
 }
 /** One of the server's own is a little higher than the letters around it. */
 private const val EMOJI = 1.4f
@@ -315,7 +317,7 @@ private const val EMOJI = 1.4f
 private fun Span.leadsTo(): Pair<String, MessageAction>? = when (this) {
     is Span.Mention -> if (you) null else "@$name" to MessageAction.OpenPerson(name)
     is Span.ChannelLink -> "#$name" to MessageAction.OpenChannel(name)
-    is Span.Link -> text to MessageAction.OpenLink(text)
+    is Span.Link -> to.shown to MessageAction.OpenLink(to)
     is Span.Plain, is Span.Spoiler, is Span.Code, is Span.Emoji -> null
 }
 /** What a tap in a text leads to. */
@@ -423,7 +425,7 @@ private val DANGEROUS = setOf(MessageActionKind.Discard, MessageActionKind.Delet
 @Composable
 fun MessageSheet(message: MessageRow, recent: List<Emoji>, onAction: (MessageAction) -> Unit, onClose: () -> Unit) = ActionSheet(
     Words.s413MessageActions(),
-    message.actions.filter { it != MessageActionKind.React }.map { kind -> SheetAction(kind.words(message.author.name), danger = kind in DANGEROUS) { onAction(MessageAction.Do(kind)) } },
+    message.actions.filter { it != MessageActionKind.React }.map { kind -> SheetAction(kind.words(isolated(message.author.name)), danger = kind in DANGEROUS) { onAction(MessageAction.Do(kind)) } },
     onClose,
     above = if (MessageActionKind.React !in message.actions) null else ({
         Row(Modifier.fillMaxWidth().padding(start = Sizes.sheetRowPadding, end = Sizes.sheetRowPadding, bottom = Sizes.messagePaddingTop), Arrangement.SpaceBetween) {

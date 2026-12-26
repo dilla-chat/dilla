@@ -3418,6 +3418,11 @@ object Words {
     fun shellAttachmentTooLarge(): String =
         stringResource(R.string.shell_attachment_tooLarge)
 
+    /** file */
+    @Composable
+    fun shellAttachmentUnnamed(): String =
+        stringResource(R.string.shell_attachment_unnamed)
+
     /** This server needs a newer client. Update the app. */
     @Composable
     fun shellBannerClientTooOld(): String =

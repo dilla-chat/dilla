@@ -2033,6 +2033,9 @@ public enum Words {
   /// too large to open here
   public static func shellAttachmentTooLarge() -> String { Self.text("shell.attachment.tooLarge") }
 
+  /// file
+  public static func shellAttachmentUnnamed() -> String { Self.text("shell.attachment.unnamed") }
+
   /// This server needs a newer client. Update the app.
   public static func shellBannerClientTooOld() -> String { Self.text("shell.banner.clientTooOld") }
 

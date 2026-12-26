@@ -26,7 +26,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.style.TextAlign
@@ -41,6 +40,8 @@ import chat.dilla.design.Type
 import chat.dilla.design.Words
 import chat.dilla.design.fixedSize
 import chat.dilla.design.style
+import chat.dilla.design.spokenName
+import chat.dilla.design.isolated
 import chat.dilla.home.ServerRow
 import chat.dilla.model.Person
 import chat.dilla.model.Presence
@@ -50,11 +51,11 @@ import kotlin.math.min
 @Composable
 fun MemberRow(person: Person, onOpen: () -> Unit, onActions: () -> Unit, modifier: Modifier = Modifier, isOwner: Boolean = false, isYou: Boolean = false) {
     val (state, you) = person.presence.word() to Words.voiceRoomYou().takeIf { isYou }
-    val handle = "@${person.handle}"
+    val handle = "@${isolated(person.handle)}"
     val said = (if (person.isBot) listOf(person.name, Tag.Bot.spoken()) else listOfNotNull(person.name, Words.layoutProfileOwner().takeIf { isOwner }, state, handle, you)).joinToString(" · ")
     val isOffline = person.presence == Presence.Offline && !person.isBot
     Row(
-        modifier.fillMaxWidth().heightIn(min = Sizes.memberRow).combinedClickable(null, Touch.raised(Sizes.radiusRow), role = Role.Button, onLongClick = onActions, onClick = onOpen).semantics { contentDescription = said }
+        modifier.fillMaxWidth().heightIn(min = Sizes.memberRow).combinedClickable(null, Touch.raised(Sizes.radiusRow), role = Role.Button, onLongClick = onActions, onClick = onOpen).semantics { spokenName = said }
             .padding(horizontal = Sizes.marginRow, vertical = Sizes.chipGap),
         Arrangement.spacedBy(Sizes.memberRowGap), Alignment.CenterVertically,
     ) {
@@ -105,7 +106,7 @@ private fun ServerItem(server: ServerRow, onOpen: () -> Unit, onActions: () -> U
     val row = RoundedCornerShape(Sizes.radiusCard)
     Row(
         Modifier.fillMaxWidth().heightIn(min = Sizes.dropdownRow).clip(row).then(if (server.isOpen) Modifier.selectedEdge(Colors.accent).background(Colors.surfaceHigh) else Modifier)
-            .combinedClickable(null, Touch.raised(Sizes.radiusCard), role = Role.Button, onLongClick = onActions, onClick = onOpen).semantics { contentDescription = said }.padding(Sizes.dropdownRowPadding),
+            .combinedClickable(null, Touch.raised(Sizes.radiusCard), role = Role.Button, onLongClick = onActions, onClick = onOpen).semantics { spokenName = said }.padding(Sizes.dropdownRowPadding),
         Arrangement.spacedBy(Sizes.dropdownRowGap), Alignment.CenterVertically,
     ) {
         val open = server.isOpen

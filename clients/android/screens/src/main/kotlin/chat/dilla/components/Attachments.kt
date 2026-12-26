@@ -32,7 +32,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -49,6 +48,9 @@ import chat.dilla.design.Sizes
 import chat.dilla.design.Type
 import chat.dilla.design.Words
 import chat.dilla.design.at
+import chat.dilla.design.spokenName
+import chat.dilla.design.isolated
+import chat.dilla.design.safeName
 import chat.dilla.model.FileCard
 import chat.dilla.model.FileState
 import chat.dilla.model.LinkPreview
@@ -90,7 +92,7 @@ private fun PictureTile(tile: FileCard.Picture, called: String, more: Int, modif
     val name = listOfNotNull(called, asks, Words.d4NMore(more).takeIf { more > 0 }).joinToString(" · ")
     Box(
         modifier.heightIn(min = Sizes.pictureTile).clip(RoundedCornerShape(Sizes.radiusButton)).background(Colors.surfaceHigh)
-            .clickable(null, Touch.raised(Sizes.radiusButton), role = Role.Button) { onAction(if (asks == null) MessageAction.OpenPicture(tile.id) else MessageAction.LoadPicture(tile.id)) }.semantics { contentDescription = name },
+            .clickable(null, Touch.raised(Sizes.radiusButton), role = Role.Button) { onAction(if (asks == null) MessageAction.OpenPicture(tile.id) else MessageAction.LoadPicture(tile.id)) }.semantics { spokenName = name },
         Alignment.Center,
     ) {
         if (state == PictureState.Ready) Dilla.pictures.Picture(tile.picture, Modifier.matchParentSize())
@@ -102,9 +104,12 @@ private fun PictureTile(tile: FileCard.Picture, called: String, more: Int, modif
     }
 }
 
+@Composable
+private fun safeName(name: String) = safeName(name, Words.shellAttachmentUnnamed())
+
 /** A sign, two lines, and what can be done with it at the right, or with large text below. */
 @Composable
-private fun CardRow(modifier: Modifier, name: String, about: String, aboutColor: Color, buttons: (@Composable () -> Unit)?) {
+private fun CardRow(modifier: Modifier, file: String, about: String, aboutColor: Color, buttons: (@Composable () -> Unit)?) {
     val large = Dilla.look.stacks
     val shape = RoundedCornerShape(Sizes.radiusCard)
     Column(modifier.fillMaxWidth().background(Colors.surface, shape).border(1.dp, Dilla.colors.cardEdge, shape).padding(start = Sizes.fileCardGap, end = Sizes.fileCardGap - Sizes.chipGap)) {
@@ -112,7 +117,7 @@ private fun CardRow(modifier: Modifier, name: String, about: String, aboutColor:
             Row(Modifier.weight(1f).padding(vertical = Sizes.chipGap).semantics(mergeDescendants = true) {}, Arrangement.spacedBy(Sizes.fileCardGap), Alignment.CenterVertically) {
                 Sign(Icons.file, Sizes.headerIcon, Colors.textStrong)
                 Column(Modifier.weight(1f), Arrangement.spacedBy(Sizes.textGapSmall)) {
-                    DillaText(name, Type.interfaceLarge, color = Colors.text, shorten = Shortening.Name, maxLines = 1)
+                    DillaText(isolated(file), Type.interfaceLarge, color = Colors.text, shorten = Shortening.File, maxLines = 1)
                     DillaText(about, Type.extraSmall, color = aboutColor)
                 }
             }
@@ -130,7 +135,7 @@ private fun FileRow(file: FileCard.File, onSave: () -> Unit) {
         FileState.TooLarge -> "${file.about} · ${Words.shellAttachmentTooLarge()}"
         FileState.Gone -> Words.historyAttachmentExpired()
     }
-    CardRow(Modifier, file.name, about, Dilla.colors.textQuiet, if (file.state == FileState.Gone) null else ({ WordButton(Words.settingsEditingSave(), onSave) }))
+    CardRow(Modifier, safeName(file.name), about, Dilla.colors.textQuiet, if (file.state == FileState.Gone) null else ({ WordButton(Words.settingsEditingSave(), onSave) }))
 }
 
 /** What the state of a file on its way out is called, and whether it is a fault. */
@@ -154,9 +159,10 @@ private fun Modifier.progress(step: UploadStep): Modifier = drawWithContent {
 @Composable
 private fun UploadRow(file: FileCard.Upload, onRetry: () -> Unit, onRemove: () -> Unit) {
     val (words, isWrong) = file.step.words()
-    CardRow(Modifier.clip(RoundedCornerShape(Sizes.radiusCard)).progress(file.step), file.name, words, if (isWrong) Colors.danger else Dilla.colors.textQuiet) {
+    val name = safeName(file.name)
+    CardRow(Modifier.clip(RoundedCornerShape(Sizes.radiusCard)).progress(file.step), name, words, if (isWrong) Colors.danger else Dilla.colors.textQuiet) {
         if (file.step is UploadStep.Failed) WordButton(Words.shellMessageRetry(), onRetry)
-        SignButton(Words.shellTrayRemove(file.name), onRemove) { Sign(Icons.close, Sizes.rowIcon, Colors.textStrong) }
+        SignButton(Words.shellTrayRemove(name), onRemove) { Sign(Icons.close, Sizes.rowIcon, Colors.textStrong) }
     }
 }
 
@@ -179,15 +185,16 @@ internal fun Tray(files: List<FileCard>, onRetry: (String) -> Unit, onRemove: (S
 @Composable
 private fun TrayTile(file: FileCard.Upload, onRetry: () -> Unit, onRemove: () -> Unit) {
     val (words, isWrong) = file.step.words()
+    val name = safeName(file.name)
     Column(Modifier.width(Sizes.pictureTile).semantics { isTraversalGroup = true }) {
         Box(Modifier.fillMaxWidth().height(Sizes.pictureTile * TILE).clip(RoundedCornerShape(Sizes.radiusButton)).background(Colors.surfaceHigh).progress(file.step), Alignment.Center) {
             if (file.picture != null) Dilla.pictures.Picture(file.picture, Modifier.matchParentSize()) else Sign(Icons.file, Sizes.headerIcon, Colors.textStrong)
-            SignButton(Words.shellTrayRemove(file.name), onRemove, Modifier.align(Alignment.TopEnd)) {
+            SignButton(Words.shellTrayRemove(name), onRemove, Modifier.align(Alignment.TopEnd)) {
                 Box(Modifier.size(Sizes.floatingPictureClose).background(Dilla.colors.chipOnPicture, CircleShape), Alignment.Center) { Sign(Icons.close, Sizes.categoryIcon, Colors.text) }
             }
         }
         Column(Modifier.padding(top = Sizes.rowPreviewGap).semantics(mergeDescendants = true) { traversalIndex = -1f }) {
-            DillaText(file.name, Type.extraSmall, color = Colors.textStrong, shorten = Shortening.Name, maxLines = 1)
+            DillaText(isolated(name), Type.extraSmall, color = Colors.textStrong, shorten = Shortening.File, maxLines = 1)
             DillaText(words, Type.extraSmall, color = if (isWrong) Colors.danger else Dilla.colors.textQuiet)
         }
         if (file.step is UploadStep.Failed) WordButton(Words.shellMessageRetry(), onRetry, Modifier.offset(x = -Sizes.toastButtonPadding), Type.extraSmall)
@@ -207,7 +214,7 @@ fun PreviewCard(preview: LinkPreview, onOpen: () -> Unit, modifier: Modifier = M
         Arrangement.spacedBy(Sizes.fileCardGap),
     ) {
         Column(Modifier.weight(1f), Arrangement.spacedBy(Sizes.textGapSmall)) {
-            DillaText(preview.site, Type.extraSmall, color = Dilla.colors.textQuiet)
+            DillaText(preview.link.host, Type.extraSmall, color = Dilla.colors.textQuiet)
             DillaText(preview.title, Type.body.copy(weight = SEMI_BOLD), color = Dilla.colors.accentSign, shorten = Shortening.Preview)
             if (preview.text != null) DillaText(preview.text, Type.`interface`, color = Colors.textStrong, shorten = Shortening.Preview, maxLines = 1)
         }

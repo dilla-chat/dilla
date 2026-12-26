@@ -32,7 +32,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -50,6 +49,7 @@ import chat.dilla.design.Shortening
 import chat.dilla.design.Sizes
 import chat.dilla.design.Type
 import chat.dilla.design.Words
+import chat.dilla.design.spokenName
 import chat.dilla.model.Emoji
 import chat.dilla.model.EmojiPickerAction
 import chat.dilla.model.EmojiPickerState
@@ -80,7 +80,7 @@ fun EmojiPicker(state: EmojiPickerState, onAction: (EmojiPickerAction) -> Unit, 
                     // The phone knows what the sign is called in its own language.
                     val name = when (emoji) { is Emoji.Sign -> emoji.text; is Emoji.Own -> emoji.name }
                     Box(
-                        Modifier.sizeIn(minWidth = Sizes.emojiButton, minHeight = Sizes.emojiButton).clickable(null, Touch.raised(Sizes.radiusCard), role = Role.Button) { onAction(EmojiPickerAction.Pick(emoji)) }.semantics { contentDescription = name },
+                        Modifier.sizeIn(minWidth = Sizes.emojiButton, minHeight = Sizes.emojiButton).clickable(null, Touch.raised(Sizes.radiusCard), role = Role.Button) { onAction(EmojiPickerAction.Pick(emoji)) }.semantics { spokenName = name },
                         Alignment.Center,
                     ) { EmojiView(emoji, Type.heading) }
                 }

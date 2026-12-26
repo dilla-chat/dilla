@@ -46,7 +46,6 @@ import androidx.compose.ui.node.DelegatableNode
 import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -65,6 +64,7 @@ import chat.dilla.design.Words
 import chat.dilla.design.at
 import chat.dilla.design.style
 import chat.dilla.design.time
+import chat.dilla.design.spokenName
 import kotlin.math.min
 import kotlinx.coroutines.launch
 
@@ -169,7 +169,7 @@ internal fun Modifier.overlapping(by: Dp): Modifier = layout { measurable, const
 /** A drawn sign that is a button: [name] is what it is called. The finger gets 48, whatever [content] draws. */
 @Composable
 internal fun SignButton(name: String, onClick: () -> Unit, modifier: Modifier = Modifier, content: @Composable () -> Unit) = Box(
-    modifier.size(Sizes.touchTarget).clickable(null, Touch.raised(Sizes.radiusButton), role = Role.Button, onClick = onClick).semantics { contentDescription = name },
+    modifier.size(Sizes.touchTarget).clickable(null, Touch.raised(Sizes.radiusButton), role = Role.Button, onClick = onClick).semantics { spokenName = name },
     Alignment.Center,
 ) { content() }
 

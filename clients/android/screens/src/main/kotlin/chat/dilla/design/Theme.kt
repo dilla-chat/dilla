@@ -133,7 +133,8 @@ fun TypeToken.style(color: Color = Color.Unspecified, align: TextAlign = TextAli
 /**
  * A text of the design. It is shown whole, on as many lines as it takes, unless [shorten] names a reason of T-410 to end it in
  * "…": then after [maxLines], and at a larger text not before the lines that T-410 gives it. A style in capitals only draws
- * them: a screen reader gets the text as it is written, and does not spell it. Nor does it get the signs of [isolated].
+ * them: a screen reader gets the text as it is written, and does not spell it. Nor does it get the signs of [isolated]. Signs that
+ * turn letters round are never drawn, whoever wrote them.
  */
 @Composable
 fun DillaText(
@@ -147,14 +148,18 @@ fun DillaText(
     strong: String? = null,
     onLayout: ((TextLayoutResult) -> Unit)? = null,
 ) {
-    val written = if (type.capitals || text.any { it in ISOLATES }) Modifier.semantics { this.text = AnnotatedString(text.withoutIsolates()) } else Modifier
-    val at = if (strong == null) -1 else text.indexOf(strong)
+    val shown = plainButIsolates(text)
+    val said = plain(shown)
+    val written = if (type.capitals || said != shown) Modifier.semantics { this.text = AnnotatedString(said) } else Modifier
+    val isName = shorten == Shortening.File && Dilla.look.textFactor <= 1f
+    val at = if (strong == null) -1 else shown.indexOf(strong)
     val standsOut = if (strong == null || at < 0) emptyList() else listOf(AnnotatedString.Range(SpanStyle(Colors.text, fontWeight = FontWeight.Bold), at, at + strong.length))
     BasicText(
-        text = AnnotatedString(if (type.capitals) text.uppercase(Locale.ROOT) else text, standsOut),
+        text = AnnotatedString(if (type.capitals) shown.uppercase(Locale.ROOT) else shown, standsOut),
         modifier = modifier.then(written).then(if (shorten == null) Modifier else Modifier.semantics { mayShorten = true }),
         style = type.style(color, align),
-        overflow = if (shorten == null) TextOverflow.Clip else TextOverflow.Ellipsis,
+        overflow = if (isName) TextOverflow.MiddleEllipsis else if (shorten == null || shorten == Shortening.File) TextOverflow.Clip else TextOverflow.Ellipsis,
+        softWrap = !isName,
         maxLines = if (shorten != null && Dilla.look.textFactor > 1f) maxOf(maxLines, shorten.lines) else maxLines,
         onTextLayout = onLayout,
     )
@@ -168,18 +173,3 @@ val MayShorten = SemanticsPropertyKey<Boolean>("MayShorten")
 val HasFixedSize = SemanticsPropertyKey<Boolean>("HasFixedSize")
 private var SemanticsPropertyReceiver.mayShorten by MayShorten
 private var SemanticsPropertyReceiver.hasFixedSize by HasFixedSize
-
-private const val FIRST_STRONG_ISOLATE = '\u2068'
-private const val POP_ISOLATE = '\u2069'
-/** All signs that turn letters round. In a text of a person they would end its place in the line, and turn what stands after it. */
-private val TURNS = ('\u202A'..'\u202E') + ('\u2066'..'\u2069') + listOf('\u200E', '\u200F', '\u061C')
-private val ISOLATES = charArrayOf(FIRST_STRONG_ISOLATE, POP_ISOLATE)
-
-/** A name or a text of somebody within a line of ours: it runs in its own direction and does not turn what stands around it. */
-fun isolated(text: String): String = "$FIRST_STRONG_ISOLATE${text.filterNot { it in TURNS }}$POP_ISOLATE"
-
-/** What somebody wrote, with who it was in front. */
-fun written(author: String?, text: String): String = if (author == null) isolated(text) else "${isolated(author)}: ${isolated(text)}"
-
-/** For what is said and not drawn: a reader has no use for the signs of [isolated]. */
-fun String.withoutIsolates(): String = filterNot { it in ISOLATES }

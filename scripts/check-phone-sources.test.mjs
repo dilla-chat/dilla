@@ -63,7 +63,7 @@ test('every phone source is read, by the rules of its place, and a new folder by
 
   const android = 'clients/android/gallery/src/', ios = 'clients/ios/';
   for (const path of [`${android}main/kotlin/chat/dilla/gallery/families/Call.kt`, `${ios}Gallery/App/Probe.swift`, `${ios}ScreenModels/Sources/ScreenFixtures/Families/Call.swift`]) assert.equal(rulesOf(path), 'gallery', path);
-  for (const path of [`${android}test/kotlin/chat/dilla/gallery/Sweep.kt`, `${ios}Gallery/SweepUITests/Page.swift`, `${ios}ScreenModels/Sources/ScreenModels/Shared.swift`]) assert.equal(rulesOf(path), 'code', path);
+  for (const path of [`${android}test/kotlin/chat/dilla/gallery/Sweep.kt`, 'clients/android/screens/src/main/kotlin/chat/dilla/model/Link.kt', `${ios}Gallery/SweepUITests/Page.swift`, `${ios}ScreenModels/Sources/ScreenModels/Shared.swift`]) assert.equal(rulesOf(path), 'code', path);
   for (const path of ['clients/android/app/src/main/kotlin/Main.kt', `${ios}App/Main.swift`, `${ios}DillaUI/Sources/DillaUI/Home/Home.swift`]) assert.equal(rulesOf(path), 'views', path);
 });
 

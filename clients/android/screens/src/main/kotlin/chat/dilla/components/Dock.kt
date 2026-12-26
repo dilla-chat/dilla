@@ -25,7 +25,6 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
@@ -40,6 +39,7 @@ import chat.dilla.design.Shortening
 import chat.dilla.design.Sizes
 import chat.dilla.design.Type
 import chat.dilla.design.Words
+import chat.dilla.design.spokenName
 import chat.dilla.home.VoicePerson
 import chat.dilla.model.DockAction
 import chat.dilla.model.DockState
@@ -68,7 +68,7 @@ internal fun Disc(icon: Int, look: DiscLook, size: Dp, sign: Dp) {
 fun DockButton(icon: Int, word: String, onClick: () -> Unit, modifier: Modifier = Modifier, look: DiscLook = DiscLook.Rest, name: String = word, enabled: Boolean = true, disc: Dp = Sizes.dockDisc) {
     val large = Dilla.look.stacks
     Column(
-        modifier.widthIn(min = Sizes.dockDiscWidth).clickable(null, Touch.raised(Sizes.radiusCard), enabled = enabled, role = Role.Button, onClick = onClick).semantics { contentDescription = name },
+        modifier.widthIn(min = Sizes.dockDiscWidth).clickable(null, Touch.raised(Sizes.radiusCard), enabled = enabled, role = Role.Button, onClick = onClick).semantics { spokenName = name },
         Arrangement.spacedBy(Sizes.dockDiscGap), Alignment.CenterHorizontally,
     ) {
         Disc(icon, look, if (large) Sizes.largestDockDisc else disc, if (large) Sizes.largestRowSign else Sizes.dockIcon)
@@ -181,7 +181,7 @@ fun RoomPerson(person: VoicePerson, size: Dp, onOpen: () -> Unit, modifier: Modi
     val name = listOfNotNull(person.person.name, how).joinToString(" · ")
     val color = if (person.speaking && !person.microphoneOff && !person.isYou) Colors.liveText else Dilla.colors.textQuiet
     val large = Dilla.look.stacks
-    val whole = modifier.clickable(null, Touch.raised(Sizes.radiusCard), role = Role.Button, onClick = onOpen).semantics { contentDescription = name }
+    val whole = modifier.clickable(null, Touch.raised(Sizes.radiusCard), role = Role.Button, onClick = onOpen).semantics { spokenName = name }
     val disc: @Composable (Dp) -> Unit = { across ->
         Box {
             Avatar(person.person, across, speaking = person.speaking)

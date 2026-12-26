@@ -10,7 +10,7 @@
  *   - A preview may hold texts and values, an annotation its arguments; and a name for the code is no text: a test tag, an
  *     id, a key, a content type, a semantics key, an animation's label, Font.custom's font, what error() says to a developer.
  *   - Every source under clients/android and clients/ios is read, and a new folder counts as views until RULES says otherwise. The
- *     gallery and its fixtures invent their texts and lengths: there those two rules do not hold. Tests, view-models and package
+ *     gallery and its fixtures invent their texts and lengths: there those two rules do not hold. Tests, models and package
  *     files hold no view, or one that is wrong on purpose: there only the last two rules hold.
  *   - What the generator wrote for the views is left out, file by file.
  * It reads the code as text, so it finds what is written plainly, not a value that hides behind a calculation.
@@ -26,6 +26,7 @@ const SOURCES = ['clients/android/screens/src/main/kotlin', 'clients/ios/DillaUI
 const RULES = [
   ['clients/android/gallery/src/test/', 'code'],
   ['clients/android/gallery/src/main/', 'gallery'],
+  [`${SOURCES[0]}/chat/dilla/model/`, 'code'],
   ['clients/ios/Gallery/App/', 'gallery'],
   ['clients/ios/Gallery/', 'code'],
   ['clients/ios/ScreenModels/Sources/ScreenFixtures/', 'gallery'],

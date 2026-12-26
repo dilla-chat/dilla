@@ -25,7 +25,6 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.liveRegion
@@ -46,6 +45,8 @@ import chat.dilla.design.Sizes
 import chat.dilla.design.Type
 import chat.dilla.design.Words
 import chat.dilla.design.isolated
+import chat.dilla.design.spokenName
+import chat.dilla.design.plain
 import chat.dilla.model.FieldAction
 import chat.dilla.model.FieldClosed
 import chat.dilla.model.FieldPlace
@@ -107,7 +108,7 @@ private fun OpenField(state: FieldState.Open, onAction: (FieldAction) -> Unit, m
         state.reply is ReplyLine.To -> Words.shellComposerReplying(isolated(state.reply.author))
         else -> null
     }
-    if (above != null) ReplyStrip(above, (state.reply as? ReplyLine.To)?.author?.takeIf { !state.editing }, if (state.editing) Words.adminCancel() else Words.shellComposerReplyCancel(), side.padding(bottom = Sizes.composerGap)) { onAction(FieldAction.Cancel) }
+    if (above != null) ReplyStrip(above, (state.reply as? ReplyLine.To)?.author?.takeIf { !state.editing }?.let(::plain), if (state.editing) Words.adminCancel() else Words.shellComposerReplyCancel(), side.padding(bottom = Sizes.composerGap)) { onAction(FieldAction.Cancel) }
     val left = state.left
     if (left != null) DillaText(
         if (left < 0) Words.e1NCharactersTooMany(-left) else Words.e1NCharactersLeft(left), Type.extraSmall, Modifier.fillMaxWidth().padding(start = Sizes.marginRow, end = Sizes.marginRow, bottom = Sizes.rowPreviewGap),
@@ -126,9 +127,9 @@ private fun FieldRow(state: FieldState.Open, onAction: (FieldAction) -> Unit) {
             DillaText("+", Type.heading.copy(weight = Type.body.weight), Modifier.padding(start = Sizes.composerGap).unspoken(), Colors.textStrong)
         }
         val label = when (val place = state.place) {
-            is FieldPlace.Channel -> Words.shellComposerLabel(place.name)
-            is FieldPlace.Person -> Words.shellDmPlaceholder(place.name)
-            is FieldPlace.Room -> Words.roomChatAfterMessageRoom(place.name)
+            is FieldPlace.Channel -> Words.shellComposerLabel(isolated(place.name))
+            is FieldPlace.Person -> Words.shellDmPlaceholder(isolated(place.name))
+            is FieldPlace.Room -> Words.roomChatAfterMessageRoom(isolated(place.name))
             FieldPlace.Thread -> Words.threadComposer()
         }
         val tooLong = state.left?.takeIf { it < 0 }?.let { Words.e1NCharactersTooMany(-it) }
@@ -139,7 +140,7 @@ private fun FieldRow(state: FieldState.Open, onAction: (FieldAction) -> Unit) {
         ) { isFocused, inner ->
             Box {
                 // The label of the field, also once something stands in it.
-                Box(Modifier.matchParentSize().semantics { text = AnnotatedString(label) })
+                Box(Modifier.matchParentSize().semantics { text = AnnotatedString(plain(label)) })
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = high).background(Colors.surface, RoundedCornerShape(Sizes.radiusButton)).fieldEdge(isFocused, tooLong != null).padding(horizontal = Sizes.fieldPadding),
                     Arrangement.spacedBy(Sizes.fieldGap), Alignment.CenterVertically,
@@ -157,7 +158,7 @@ private fun FieldRow(state: FieldState.Open, onAction: (FieldAction) -> Unit) {
         val name = Words.shellComposerSend()
         Box(
             Modifier.size(send).background(if (state.canSend) Colors.accent else Colors.surfaceHigh, RoundedCornerShape(Sizes.radiusButton))
-                .clickable(null, Touch.filled(Sizes.radiusButton), enabled = state.canSend, role = Role.Button) { onAction(FieldAction.Send) }.semantics { contentDescription = name },
+                .clickable(null, Touch.filled(Sizes.radiusButton), enabled = state.canSend, role = Role.Button) { onAction(FieldAction.Send) }.semantics { spokenName = name },
             Alignment.Center,
         ) { Sign(Icons.send, if (large) Sizes.largestRowSign else Sizes.rowSign, if (state.canSend) Colors.inkOnAccent else Dilla.colors.textQuiet) }
     }
@@ -203,14 +204,14 @@ private fun Suggestions(suggestions: List<Suggestion>, modifier: Modifier, onPic
                         Avatar(suggestion.person, Sizes.avatarMessage)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(Sizes.chipGap)) {
                             DillaText(suggestion.person.name, Type.body, color = Colors.text, shorten = Shortening.Name)
-                            DillaText("@${suggestion.person.handle}", Type.`interface`, color = Dilla.colors.textQuiet)
+                            DillaText("@${isolated(suggestion.person.handle)}", Type.`interface`, color = Dilla.colors.textQuiet)
                         }
                     }
                     Suggestion.Everyone -> DillaText(Words.shellComposerMentionEveryone(), Type.body, color = Colors.text)
-                    is Suggestion.Channel -> DillaText("#${suggestion.name}", Type.body, color = Colors.text, shorten = Shortening.Name)
+                    is Suggestion.Channel -> DillaText("#${isolated(suggestion.name)}", Type.body, color = Colors.text, shorten = Shortening.Name)
                     is Suggestion.OfEmoji -> {
                         EmojiView(suggestion.emoji, Type.large)
-                        DillaText(":${suggestion.emoji.name}:", Type.body, color = Colors.text)
+                        DillaText(":${isolated(suggestion.emoji.name)}:", Type.body, color = Colors.text)
                     }
                 }
             }

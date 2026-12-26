@@ -37,7 +37,7 @@ sealed interface Span {
     data class Plain(val text: String) : Span
     data class Mention(val name: String, val you: Boolean) : Span
     data class ChannelLink(val name: String) : Span
-    data class Link(val text: String) : Span
+    data class Link(val to: chat.dilla.model.Link) : Span
     data class Spoiler(val text: String) : Span
     data class Code(val text: String) : Span
     /** One of the server's own. */
@@ -102,7 +102,8 @@ sealed interface UploadStep {
     data class Ready(val size: String) : UploadStep
 }
 
-data class LinkPreview(val site: String, val title: String, val text: String?, val picture: PictureRef?)
+/** What a page tells about itself. Where it is comes from the [link], not from the page. */
+data class LinkPreview(val link: Link, val title: String, val text: String?, val picture: PictureRef?)
 
 sealed interface MessageAction {
     /** The sheet with everything that can be done with it. */
@@ -120,8 +121,9 @@ sealed interface MessageAction {
     data class SaveFile(val file: String) : MessageAction
     data class RetryFile(val file: String) : MessageAction
     data class RemoveFile(val file: String) : MessageAction
+    /** The page that the preview is of. */
     data object OpenPreview : MessageAction
-    data class OpenLink(val text: String) : MessageAction
+    data class OpenLink(val to: Link) : MessageAction
     data class OpenChannel(val name: String) : MessageAction
     data class OpenPerson(val name: String) : MessageAction
     data object ShowBlocked : MessageAction
