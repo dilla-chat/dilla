@@ -37,7 +37,7 @@ struct BrandHeader: View {
       Text(verbatim: String(name.prefix(1))).type(Type.interfaceLarge.bold).foregroundStyle(Colors.avatarInitials)
         .frame(minWidth: Sizes.brandTile, minHeight: Sizes.brandTile)
         .background(Colors.brand, in: RoundedRectangle(cornerRadius: Sizes.radiusRow))
-      Text(verbatim: name).textCase(.uppercase).type(Type.interface.bold).tracking(Type.micro.tracking * Type.interface.size).foregroundStyle(Colors.text)
+      Text(verbatim: name).type(Type.interface.bold.inCapitals).foregroundStyle(Colors.text)
     }
     .frame(minHeight: Sizes.touchTarget)
     .accessibilityElement(children: .ignore).accessibilityLabel(Text(verbatim: name))
@@ -67,7 +67,7 @@ struct HomeHeader: View {
   let name: String
   let mentionsElsewhere: Int
   /// "4 online · 3 in voice", or what goes on instead.
-  let line: String
+  let line: String?
   let isLive: Bool
   let openServers: () -> Void
   let search: () -> Void
@@ -84,17 +84,17 @@ struct HomeHeader: View {
             }
             if mentionsElsewhere > 0 { MarkTag(mark: .mention(mentionsElsewhere)) }
           }
-          HStack(spacing: Sizes.connectionGap) {
+          if let line { HStack(spacing: Sizes.connectionGap) {
             Circle().fill(isLive ? Colors.live : look.colors.textQuiet).frame(width: Sizes.onlineDot, height: Sizes.onlineDot)
             Text(verbatim: line).type(Type.interface).foregroundStyle(look.colors.textQuiet).multilineTextAlignment(.leading)
-          }
+          } }
         }
         .frame(maxWidth: .infinity, minHeight: Sizes.touchTarget, alignment: .leading).contentShape(Rectangle())
       }
       .buttonStyle(.plain)
-      .shortensInside()
+      .isOneButton()
       .accessibilityLabel(Text(verbatim: mentionsElsewhere > 0 ? Words.c1HomeServerSwitchServerNMentions(server: name, n: mentionsElsewhere) : Words.c1HomeServerSwitchServer(server: name)))
-      .accessibilityHint(Text(verbatim: line))
+      .accessibilityHint(Text(verbatim: line ?? ""))
       .accessibilityAddTraits(.isHeader)
       Button(action: search) {
         Icons.searchHeader.resizable().frame(width: Sizes.searchIcon, height: Sizes.searchIcon).foregroundStyle(Colors.text)

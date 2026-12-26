@@ -11,7 +11,7 @@ struct HomeScreen: View {
     VStack(spacing: 0) {
       if let line = state.connection { ConnectionLineView(line: line) }
       if let server = state.server {
-        HomeHeader(name: server.name, mentionsElsewhere: server.mentionsElsewhere, line: line(of: server), isLive: state.rows != .loading && state.connection == nil, openServers: { send(.openServers) }, search: { send(.search) })
+        HomeHeader(name: server.name, mentionsElsewhere: server.mentionsElsewhere, line: line(of: server), isLive: state.rows != .loading, openServers: { send(.openServers) }, search: { send(.search) })
       }
       if case .channelGone(let channel) = state.notice {
         BannerView(kind: .news, text: Words.cYouCanNoLongerSee(channel: channel)).padding(.top, Sizes.bannerMarginTop).padding(.horizontal, Sizes.marginBanner)
@@ -20,11 +20,13 @@ struct HomeScreen: View {
       TabsBar(active: .home, marks: state.tabs) { send(.tab($0)) }
     }
     .background { Colors.ground.ignoresSafeArea() }
+    .announced(state.connection)
   }
 
-  private func line(of server: ServerHead) -> String {
+  private func line(of server: ServerHead) -> String? {
     if case .signedInAs(let handle) = state.notice { return Words.cAsName(name: handle) }
     if state.rows == .loading { return Words.c1LoadingChannels() }
+    if state.rows == .failed { return nil }
     return "\(Words.layoutSidebarOnline(n: server.online)) · \(Words.layoutSidebarInVoice(n: server.inVoice))"
   }
 

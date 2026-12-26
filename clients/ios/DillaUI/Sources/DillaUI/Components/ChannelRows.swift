@@ -70,7 +70,7 @@ struct ChannelRowView: View {
     }
     .buttonStyle(RowStyle())
     .highPriorityGesture(LongPressGesture().onEnded { _ in actions() })
-    .shortensInside()
+    .isOneButton()
     .accessibilityLabel(Text(verbatim: Words.s413NameChannel(name: row.name)))
     .accessibilityValue(Text(verbatim: [mark.spoken, row.isPrivate ? Words.chpermPrivateTag() : "", note ?? ""].filter { !$0.isEmpty }.joined(separator: ", ")))
     .accessibilityHint(Text(verbatim: mark == .none ? "" : row.preview ?? ""))
@@ -105,7 +105,7 @@ struct VoiceRowView: View {
       .overlay(alignment: .bottom) { if look.isLarge && !people.isEmpty { look.colors.hairline.frame(height: 1) } }
     }
     .buttonStyle(RowStyle())
-    .shortensInside()
+    .isOneButton()
     .accessibilityLabel(Text(verbatim: Words.s413NameVoiceChannelNIn(name: row.name, n: row.people.count)))
     .accessibilityValue(Text(verbatim: people.map(\.person.name).joined(separator: ", ")))
     .accessibilityHint(Text(verbatim: people.compactMap(\.spokenSign).joined(separator: ". ")))
@@ -167,7 +167,8 @@ extension VoicePerson {
     case .idle: Words.voiceRoomIdle()
     }
     if let word { return "\(person.name), \(word)" }
-    return speaking ? Words.j3MiraSpeaking(name: person.name) : nil
+    if speaking { return Words.j3MiraSpeaking(name: person.name) }
+    return you ? "\(person.name), \(Words.voiceRoomYou())" : nil
   }
 }
 
@@ -178,10 +179,11 @@ struct CategoryRowView: View {
   let toggle: () -> Void
 
   var body: some View {
+    let text = row.folded ? Words.c1NameShownOfTotalShown(name: row.name, shown: row.shown, total: row.total) : row.name
     Button(action: toggle) {
       HStack(spacing: Sizes.categoryGap) {
         (row.folded ? Icons.chevronRight : Icons.chevronDown).resizable().frame(width: Sizes.categoryIcon, height: Sizes.categoryIcon)
-        Capitals(text: row.folded ? Words.c1NameShownOfTotalShown(name: row.name, shown: row.shown, total: row.total) : row.name)
+        Capitals(text: text)
         look.colors.hairline.frame(height: 1).frame(minWidth: 0)
       }
       .foregroundStyle(look.colors.textQuiet).multilineTextAlignment(.leading)
@@ -189,10 +191,9 @@ struct CategoryRowView: View {
       .frame(maxWidth: .infinity, minHeight: max(Sizes.category, Sizes.touchTarget))
     }
     .buttonStyle(RowStyle())
-    .accessibilityElement(children: .ignore) // see shortensInside
-    .accessibilityAddTraits(.isButton)
+    .isOneButton()
     .accessibilityAddTraits(.isHeader)
-    .accessibilityLabel(Text(verbatim: row.folded ? Words.c1NameShownOfTotalShown(name: row.name, shown: row.shown, total: row.total) : row.name))
+    .accessibilityLabel(Text(verbatim: text))
     .accessibilityValue(Text(verbatim: row.folded ? Words.s413CategoryCollapsed() : Words.s413CategoryExpanded()))
   }
 }
@@ -218,9 +219,9 @@ struct ChannelSkeleton: View {
       }
     }
     .opacity(faded ? 0.5 : 1)
-    .onAppear {
+    .onChange(of: look.reducedMotion, initial: true) {
       let seconds = Motion.loadingSweep.seconds(look)
-      if seconds > 0 { withAnimation(.easeInOut(duration: seconds).repeatForever()) { faded = true } }
+      withAnimation(seconds > 0 ? .easeInOut(duration: seconds).repeatForever() : .linear(duration: 0)) { faded = seconds > 0 }
     }
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(Text(verbatim: Words.c1LoadingChannels()))

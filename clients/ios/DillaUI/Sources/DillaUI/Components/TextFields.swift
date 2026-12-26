@@ -43,11 +43,11 @@ struct LabelledField: View {
               .background(Colors.surfaceHigh, in: RoundedRectangle(cornerRadius: Sizes.radiusSmall))
               .contentShape(Rectangle())
           }
-          .buttonStyle(.plain).padding(.trailing, (Sizes.fieldHeight - Sizes.buttonSmall) / 2)
+          .buttonStyle(.plain).disabled(isOff).padding(.trailing, (Sizes.fieldHeight - Sizes.buttonSmall) / 2)
         }
       }
       .frame(height: look.isLarge ? Sizes.largestField : Sizes.fieldHeight)
-      .fieldBox(isWrong || problem != nil ? .wrong : focused ? .inUse : .atRest)
+      .fieldBox(isWrong || problem != nil ? .wrong : focused ? .inUse : .atRest, isInUse: focused)
       if let problem { ProblemLine(text: problem).padding(.top, Sizes.fieldErrorGap) }
     }
   }
@@ -57,12 +57,13 @@ enum FieldEdge { case atRest, inUse, wrong, empty }
 
 extension View {
   /// The ground and the border of what can be typed into.
-  func fieldBox(_ edge: FieldEdge) -> some View { modifier(FieldBox(edge: edge)) }
+  func fieldBox(_ edge: FieldEdge, isInUse: Bool = false) -> some View { modifier(FieldBox(edge: edge, isInUse: isInUse || edge == .inUse)) }
 }
 
 private struct FieldBox: ViewModifier {
   @Environment(\.look) private var look
   let edge: FieldEdge
+  let isInUse: Bool
 
   func body(content: Content) -> some View {
     let shape = RoundedRectangle(cornerRadius: Sizes.radiusButton)
@@ -72,7 +73,7 @@ private struct FieldBox: ViewModifier {
     case .wrong: Colors.danger
     case .empty: look.colors.hairline
     }
-    content.background(Colors.surface, in: shape).overlay { shape.strokeBorder(line, lineWidth: look.contrast && edge == .inUse ? Sizes.focusRing : 1).allowsHitTesting(false) }
+    content.background(Colors.surface, in: shape).overlay { shape.strokeBorder(line, lineWidth: look.contrast && isInUse ? Sizes.focusRing : 1).allowsHitTesting(false) }
   }
 }
 
@@ -88,7 +89,7 @@ struct ProblemLine: View {
     .type(Type.interface).foregroundStyle(Colors.danger)
     .fixedSize(horizontal: false, vertical: true)
     .frame(maxWidth: .infinity, alignment: .leading)
-    .onAppear { AccessibilityNotification.Announcement(text).post() }
+    .announced(text)
   }
 }
 
@@ -106,22 +107,24 @@ struct CodeField: View {
   let edit: (String) -> Void
 
   var body: some View {
-    let digits = Array(digits)
+    let each = Array(digits)
     HStack(spacing: Sizes.codeDigitGap) {
       ForEach(0..<length, id: \.self) { at in
-        Text(verbatim: at < digits.count ? String(digits[at]) : " ").type(Type.heading.semibold).foregroundStyle(Colors.text)
+        Text(verbatim: at < each.count ? String(each[at]) : " ").type(Type.heading.semibold).foregroundStyle(Colors.text)
           .frame(maxWidth: .infinity, minHeight: Sizes.codeDigit)
-          .fieldBox(isWrong ? .wrong : focused && at == min(digits.count, length - 1) ? .inUse : .atRest)
+          .fieldBox(isWrong ? .wrong : isNext(at) ? .inUse : .atRest, isInUse: isNext(at))
       }
     }
     .accessibilityHidden(true)
     .overlay {
-      TextInput(text: String(digits), label: label, value: nil, placeholder: "", kind: .code, token: Type.heading, isDrawn: false, isOff: isOff, clean: clean, submit: submit, focus: { focused = $0 }, edit: edit)
+      TextInput(text: digits, label: label, value: nil, placeholder: "", kind: .code, token: Type.heading, isDrawn: false, isOff: isOff, clean: clean, submit: submit, focus: { focused = $0 }, edit: edit)
     }
   }
+
+  private func isNext(_ at: Int) -> Bool { focused && at == min(digits.count, length - 1) }
 }
 
-/// The system's own field. SwiftUI's would put the cursor at the end whenever a typed letter is changed, as those of a key are.
+/// The system's own field. The text is the model's, so a model must have taken an edit when `send` returns. SwiftUI's would put the cursor at the end whenever a typed letter is changed, as those of a key are.
 private struct TextInput: UIViewRepresentable {
   @Environment(\.look) private var look
   let text: String
@@ -143,6 +146,7 @@ private struct TextInput: UIViewRepresentable {
     let field = InsetField()
     field.accessibilityIdentifier = Shortening.identifier // one line: a longer text ends in "…" until it is typed in
     field.inset = Sizes.fieldPadding
+    field.staysAtEnd = kind == .code
     field.delegate = context.coordinator
     field.addTarget(context.coordinator, action: #selector(Coordinator.changed), for: .editingChanged)
     field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -178,8 +182,8 @@ private struct TextInput: UIViewRepresentable {
     if field.isEnabled == isOff { field.isEnabled = !isOff }
     field.accessibilityLabel = label
     field.spokenValue = value
-    // Letters on their way through an input method are not in the state yet.
-    if field.text != text, field.markedTextRange == nil { field.write(text, cursor: text.count) }
+    if field.text != text, field.markedTextRange == nil { field.write(text, cursor: text.utf16.count) } // letters that are being composed stay
+    context.coordinator.held = text
   }
 
   func sizeThatFits(_ proposal: ProposedViewSize, uiView: InsetField, context: Context) -> CGSize? {
@@ -189,27 +193,53 @@ private struct TextInput: UIViewRepresentable {
   @MainActor final class Coordinator: NSObject, UITextFieldDelegate {
     var input: TextInput
     var drawn: LookSettings?
+    /// What the model has, or was last told: the next update of the view may be a few changes behind.
+    var held: String
 
-    init(_ input: TextInput) { self.input = input }
+    init(_ input: TextInput) {
+      self.input = input
+      held = input.text
+    }
 
     @objc func changed(_ field: InsetField) {
-      guard field.markedTextRange == nil else { return }
       let typed = field.text ?? "", kept = input.clean(typed)
+      if field.markedTextRange != nil {
+        if kept == typed { tell(kept) }
+        return
+      }
       if kept != typed {
         let cursor = field.selectedTextRange.map { field.offset(from: field.beginningOfDocument, to: $0.start) } ?? typed.utf16.count
-        field.write(kept, cursor: input.clean(String(decoding: typed.utf16.prefix(cursor), as: UTF16.self)).count)
+        guard kept.hasSuffix(String(decoding: typed.utf16.dropFirst(cursor), as: UTF16.self)) else {
+          // There is no room for it, and what stands behind it would fall off the end.
+          return field.write(held, cursor: cursor - (typed.utf16.count - held.utf16.count))
+        }
+        field.write(kept, cursor: input.clean(String(decoding: typed.utf16.prefix(cursor), as: UTF16.self)).utf16.count)
       }
-      if kept != input.text { input.edit(kept) }
+      tell(kept)
+    }
+
+    private func tell(_ text: String) {
+      guard text != held else { return }
+      held = text
+      input.edit(text)
     }
 
     func textFieldDidBeginEditing(_ field: UITextField) {
       input.focus(true)
       (field as? InsetField)?.comeIntoView()
     }
-    func textFieldDidEndEditing(_ field: UITextField) { input.focus(false) }
+    func textFieldDidEndEditing(_ field: UITextField) {
+      if let field = field as? InsetField { changed(field) } // what was being composed is a text now
+      input.focus(false)
+    }
+
+    func textFieldDidChangeSelection(_ field: UITextField) {
+      guard let field = field as? InsetField, field.staysAtEnd, let chosen = field.selectedTextRange, chosen.isEmpty, chosen.end != field.endOfDocument else { return }
+      field.selectedTextRange = field.textRange(from: field.endOfDocument, to: field.endOfDocument)
+    }
 
     func textFieldShouldReturn(_ field: UITextField) -> Bool {
-      input.submit()
+      if field.returnKeyType == .next { (field as? InsetField)?.following?.becomeFirstResponder() } else { input.submit() }
       return false
     }
   }
@@ -217,6 +247,8 @@ private struct TextInput: UIViewRepresentable {
 
 final class InsetField: UITextField {
   var inset: CGFloat = 0
+  /// Its cursor is not drawn, so it may not be anywhere else.
+  var staysAtEnd = false
   /// Said in place of the text, such as how much of a key is there.
   var spokenValue: String?
 
@@ -237,16 +269,27 @@ final class InsetField: UITextField {
 
   func write(_ new: String, cursor: Int) {
     text = new
-    guard let place = position(from: beginningOfDocument, offset: min(cursor, new.count)) else { return }
+    guard let place = position(from: beginningOfDocument, offset: min(max(cursor, 0), new.utf16.count)) else { return }
     selectedTextRange = textRange(from: place, to: place)
+  }
+
+  private var form: UIScrollView? {
+    var above = superview
+    while let view = above, !(view is UIScrollView) { above = view.superview }
+    return above as? UIScrollView
+  }
+
+  /// The next field further down in the form.
+  var following: InsetField? {
+    guard let form else { return nil }
+    func fields(_ view: UIView) -> [InsetField] { (view as? InsetField).map { [$0] } ?? view.subviews.flatMap(fields) }
+    func top(_ field: InsetField) -> CGFloat { form.convert(field.bounds, from: field).minY }
+    return fields(form).filter { top($0) > top(self) }.min { top($0) < top($1) }
   }
 
   /// Moves the form so that the field in use is above the keyboard.
   @objc func comeIntoView() {
-    guard isFirstResponder else { return }
-    var above = superview
-    while let view = above, !(view is UIScrollView) { above = view.superview }
-    guard let form = above as? UIScrollView else { return }
+    guard isFirstResponder, let form else { return }
     form.scrollRectToVisible(form.convert(bounds.insetBy(dx: 0, dy: -Sizes.fieldBelow), from: self), animated: false)
   }
 }

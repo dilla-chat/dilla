@@ -4,7 +4,8 @@ import XCTest
 
 /// Runs over every id of every family that has fixtures, so a new family is swept without a line here. Each id is opened once in
 /// each look, moved from its top to its end, and everything that is wrong with it is reported together.
-/// TEST_RUNNER_FAMILY=home (a raw value of Family) sweeps one family alone.
+/// TEST_RUNNER_FAMILY=home,voice (raw values of Family) sweeps these alone. TEST_RUNNER_PART=2/5 takes the second fifth of what is
+/// left, for machines that share the work.
 @MainActor final class SweepUITests: XCTestCase {
   private let app = XCUIApplication()
 
@@ -12,11 +13,29 @@ import XCTest
   /// "…" is not listed here: its component says so with `mayShorten()`.
   private let excused: [(id: String, kind: XCUIAccessibilityAuditType, why: String)] = []
 
+  /// Cut texts that the audit reports without saying which element it means: how many it finds on a page, in one look. Each was
+  /// looked at. One more, or one less, fails: then somebody has to look again.
+  private let nameless = ["Main", "C-1.2", "410-1.1"].map { Nameless(id: $0, look: "small", count: 2, why: "the preview of general and the long channel name, each on one line") }
+  private struct Nameless { let id: String, look: String, count: Int, why: String }
+
   private var families: [Family] {
     let only = ProcessInfo.processInfo.environment["FAMILY"]
-    let found = Family.allCases.filter { !Fixtures.of($0).isEmpty && (only == nil || only == $0.rawValue) }
-    if let only, found.isEmpty { XCTFail("no family with fixtures is called \(only)") }
-    return found
+    let built = Family.allCases.filter { !Fixtures.of($0).isEmpty }
+    guard let only else { return built }
+    let names = only.split(separator: ",").map(String.init), unknown = names.filter { name in !built.contains { $0.rawValue == name } }
+    if names.isEmpty || !unknown.isEmpty { XCTFail("no family with fixtures is called \(unknown.joined(separator: " or "))") }
+    return built.filter { names.contains($0.rawValue) }
+  }
+
+  /// Every n-th page, so that each part has its share of the slow ones.
+  private func part<Item>(of all: [Item]) -> [Item] {
+    guard let part = ProcessInfo.processInfo.environment["PART"] else { return all }
+    let numbers = part.split(separator: "/").compactMap { Int($0) }
+    guard numbers.count == 2, numbers[0] >= 1, numbers[0] <= numbers[1] else {
+      XCTFail("a part is written like 2/5, not \(part)")
+      return []
+    }
+    return all.enumerated().filter { $0.offset % numbers[1] == numbers[0] - 1 }.map(\.element)
   }
 
   override func setUp() async throws { continueAfterFailure = true }
@@ -50,6 +69,7 @@ import XCTest
     XCTAssertFalse(try look("probe-untouchable", .hitRegion).issues.isEmpty, "a frame that does not take a tap")
     XCTAssertEqual(try look("probe-under").covered, ["Below under Above"])
     XCTAssertEqual(try look("probe-last").covered, ["Row 30 under Bar"], "a list whose last row stays under a bar")
+    XCTAssertEqual(try look("probe-away").covered, ["Below the edge off the screen"], "a button that nothing brings onto the screen")
     XCTAssertEqual(try look("probe-sheet").gone, ["Sheet"], "a sheet that a pull closes: the rest would be looked at on the page behind it")
     XCTAssertThrowsError(try look("probe-stuck"), "a list that no finger reaches")
     XCTAssertEqual(try look("probe-end").tooSmall, ["Tiny: 30 x 30"], "a page that opens at its end")
@@ -92,6 +112,8 @@ import XCTest
   /// What was found on all parts of one id, each thing once.
   private struct Findings {
     var tooSmall: [String] = [], unnamed: [String] = [], beyondTheSides: [String] = [], covered: [String] = [], gone: [String] = [], issues: [String] = []
+    /// The most on one part of the page: the same one is found again on the next part.
+    var nameless = 0
     var order = ReadingOrder()
 
     var all: [String] {
@@ -101,17 +123,18 @@ import XCTest
   }
 
   private func sweep(_ kind: Look, _ request: OpenRequest, _ audits: XCUIAccessibilityAuditType, _ more: (CatalogueEntry, Findings) -> Void = { _, _ in }) {
-    for family in families {
-      start()
-      for entry in Catalogue.of(family) where entry.looks.contains(kind) {
-        do {
-          let found = try look(entry.id, audits, request)
-          XCTAssertEqual(found.all, [], entry.id)
-          more(entry, found)
-        } catch {
-          XCTFail("\(entry.id): \(error)")
-          start() // the others are looked at all the same
-        }
+    start()
+    let size = "\(kind.rawValue)\(request.frame != nil && request.text != nil ? "+large" : "")"
+    for entry in part(of: families.flatMap(Catalogue.of).filter { $0.looks.contains(kind) }) {
+      do {
+        let found = try look(entry.id, audits, request)
+        XCTAssertEqual(found.all, [], entry.id)
+        let noted = nameless.first { $0.id == entry.id && $0.look == size }?.count ?? 0
+        XCTAssertEqual(found.nameless, noted, "\(entry.id), \(size): cut texts that the audit does not name")
+        more(entry, found)
+      } catch {
+        XCTFail("\(entry.id): \(error)")
+        start() // the others are looked at all the same
       }
     }
   }
@@ -151,12 +174,19 @@ import XCTest
       add(page.tooSmall, to: &found.tooSmall)
       add(page.unnamed, to: &found.unnamed)
       add(page.beyondTheSides, to: &found.beyondTheSides)
-      if !audits.isEmpty { add(try issues(id, audits), to: &found.issues) }
+      guard !audits.isEmpty else { return }
+      let (named, nameless) = try issues(id, audits)
+      add(named, to: &found.issues)
+      found.nameless = max(found.nameless, nameless)
     }
     func place(_ page: Page) {
       let numbers = found.order.add(page.stops.map(\.spoken))
-      for (at, cover) in page.reachable {
-        if let cover { covered[numbers[at]] = "\(page.stops[at].name) under \(cover)" } else { free.insert(numbers[at]) }
+      for (at, reach) in page.reach {
+        switch reach {
+        case .free: free.insert(numbers[at])
+        case .away: if covered[numbers[at]] == nil { covered[numbers[at]] = "\(page.stops[at].name) off the screen" }
+        case .under(let cover): covered[numbers[at]] = "\(page.stops[at].name) under \(cover)"
+        }
       }
     }
 
@@ -164,7 +194,10 @@ import XCTest
     let first = Page(try screen.snapshot(), in: bounds)
     try check(first)
     let all = screen.scrollViews.allElementsBoundByIndex + screen.collectionViews.allElementsBoundByIndex, lists = all.filter { $0.isHittable && first.isFree($0.frame) }
-    guard all.isEmpty || !lists.isEmpty else { throw Failure.stuck }
+    // One that only comes onto the screen when another is moved is looked at with that one. And one in which nothing is found is
+    // hidden from the reader, as the page behind a sheet is.
+    let left = all.filter { !lists.contains($0) }.map(\.frame)
+    guard !left.contains(where: { bounds.contains(CGPoint(x: $0.midX, y: $0.midY)) && first.isFilled($0) }) else { throw Failure.stuck }
     do {
       for list in lists {
         try move(list, on: screen, in: bounds, from: 0.25, to: 0.85) { page in
@@ -199,18 +232,18 @@ import XCTest
     throw Failure.endless
   }
 
-  private func issues(_ id: String, _ kinds: XCUIAccessibilityAuditType) throws -> [String] {
-    var issues: [String] = []
-    func mayShorten(_ element: XCUIElement?) -> Bool {
-      guard let element else { return self.app.descendants(matching: .any)[Shortening.inside].firstMatch.exists }
-      return element.identifier == Shortening.identifier
-    }
+  private func issues(_ id: String, _ kinds: XCUIAccessibilityAuditType) throws -> (named: [String], nameless: Int) {
+    var issues: [String] = [], nameless = 0
     try app.performAccessibilityAudit(for: kinds) { issue in
-      let isMeant = self.excused.contains { $0.id == id && $0.kind == issue.auditType }
-        || (issue.auditType == .textClipped && mayShorten(issue.element))
-      if !isMeant { issues.append("\(issue.compactDescription): \(issue.element?.label ?? "an element that the system does not name")") }
+      let isExcused = self.excused.contains { $0.id == id && $0.kind == issue.auditType }
+        || (issue.auditType == .textClipped && issue.element?.identifier == Shortening.identifier)
+      if issue.auditType == .textClipped, issue.element == nil {
+        nameless += 1
+      } else if !isExcused {
+        issues.append("\(issue.compactDescription): \(issue.element?.label ?? "an element that the system does not name")")
+      }
       return true // counted here, so that one id does not stop the others
     }
-    return issues
+    return (issues, nameless)
   }
 }

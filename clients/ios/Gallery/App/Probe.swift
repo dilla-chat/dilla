@@ -5,7 +5,7 @@ import SwiftUI
 enum Probe: String, View {
   case cut = "probe-cut", small = "probe-small", unnamed = "probe-unnamed", wide = "probe-wide", order = "probe-order", right = "probe-right"
   case untouchable = "probe-untouchable", under = "probe-under", end = "probe-end", shortens = "probe-shortens", fixed = "probe-fixed", field = "probe-field"
-  case onTop = "probe-on-top", last = "probe-last", sheet = "probe-sheet", stuck = "probe-stuck", inside = "probe-inside", header = "probe-header"
+  case onTop = "probe-on-top", last = "probe-last", sheet = "probe-sheet", stuck = "probe-stuck", inside = "probe-inside", header = "probe-header", away = "probe-away"
 
   var body: some View {
     switch self {
@@ -55,6 +55,11 @@ enum Probe: String, View {
         button("Bar", width: 300, height: 60)
       }
     case .sheet: PulledSheet()
+    case .away:
+      VStack {
+        Text(verbatim: "Nothing here scrolls").type(DillaUI.`Type`.row).foregroundStyle(Colors.text)
+        button("Below the edge", width: 200, height: 60).offset(y: 600)
+      }
     case .stuck:
       ZStack {
         ScrollView { Text(verbatim: "Behind").type(DillaUI.`Type`.row).foregroundStyle(Colors.text) }

@@ -24,6 +24,7 @@ private let largest = 3.1
   func theMainButtonIsReachableAtTheWorst(id: String, button: String) async throws {
     let hosted = try await Hosted.open(id, text: largest, size: CGSize(width: 360, height: 640), keyboard: 236)
     let field = try #require(hosted.views(UITextField.self).last)
+    field.inputView = UIView() // else the simulator's own keyboard may come later and move the form once more
     field.becomeFirstResponder()
     await hosted.settle()
     let shown = field.convert(field.bounds, to: nil)
@@ -42,13 +43,13 @@ private let largest = 3.1
       return next
     }
     let hosted = await Hosted(AddDeviceState.screen(model))
-    let field = try #require(hosted.views(UITextField.self).first)
+    var field = try #require(hosted.views(UITextField.self).first)
     field.becomeFirstResponder()
     field.insertText("0123456789abcdefghjkmnpqrs")
     let half = "0123456789ABCDEFGHJKMNPQRS"
     #expect(model.state.key == half, "small letters become the key's")
     // In the middle: a field that is written anew would leave the cursor at its end.
-    field.selectedTextRange = try field.textRange(from: #require(field.position(from: field.beginningOfDocument, offset: 5)), to: #require(field.position(from: field.beginningOfDocument, offset: 5)))
+    try put(5, in: field)
     field.insertText("z")
     let typed = "01234Z56789ABCDEFGHJKMNPQRS"
     func check(_ after: String) throws {
@@ -69,6 +70,16 @@ private let largest = 3.1
       #expect(hosted.spoken.contains(words), "\(String(describing: problem)) is not shown")
       try check("\(String(describing: problem))")
     }
+    // There is nothing to type into then. The text is still there for afterwards.
+    model.state.problem = .signInRanOut
+    await hosted.settle()
+    #expect(hosted.spoken.contains(Words.enrolExpired()) && model.state.key == typed)
+    model.state.problem = nil
+    await hosted.settle()
+    #expect(hosted.views(UITextField.self).first?.text == typed)
+    field = try #require(hosted.views(UITextField.self).first)
+    field.becomeFirstResponder()
+    try put(6, in: field)
     model.state.adding = true
     await hosted.settle()
     #expect(hosted.spoken.contains(Words.signinKeyWorking()))
@@ -102,6 +113,103 @@ private let largest = 3.1
     await hosted.settle()
     #expect(model.sent == [.edit("123456")])
     #expect(field.text == "123456")
+    // Its cursor is not drawn, so a tap may not put it in front of the digits.
+    try put(0, in: field)
+    field.deleteBackward()
+    #expect(model.state.digits == "12345")
+  }
+
+  private func put(_ cursor: Int, in field: UITextField) throws {
+    let place = try #require(field.position(from: field.beginningOfDocument, offset: cursor))
+    field.selectedTextRange = field.textRange(from: place, to: place)
+  }
+
+  /// "Look at group 6": whoever types the right letter before taking the wrong one out may not lose the end of the key.
+  @Test func aWholeKeyTakesNoMore() async throws {
+    let whole = Cast.Secrets.recoveryKey, model = Played(AddDeviceState(instance: Cast.midgard.host, handle: "ada", key: whole)) { (state: AddDeviceState, action: AddDeviceAction) in
+      var next = state
+      if case .edit(let key) = action { next.key = key }
+      return next
+    }
+    let hosted = await Hosted(AddDeviceState.screen(model)), field = try #require(hosted.views(UITextField.self).first)
+    field.becomeFirstResponder()
+    for cursor in [0, 20, whole.count] {
+      try put(cursor, in: field)
+      field.insertText("Z")
+      let now = try field.offset(from: field.beginningOfDocument, to: #require(field.selectedTextRange).start)
+      #expect(field.text == whole && now == cursor, "at \(cursor): \(field.text ?? "") at \(now)")
+    }
+    #expect(model.sent.isEmpty)
+    // Two changes before the screen is drawn again: both arrive.
+    try put(whole.count, in: field)
+    field.deleteBackward()
+    field.insertText(String(whole.suffix(1)))
+    #expect(model.state.key == whole && model.sent.count == 2)
+  }
+
+  @Test func nextGoesFromTheNameToThePassword() async throws {
+    let hosted = try await Hosted.open("SignIn"), fields = hosted.views(UITextField.self)
+    let name = try #require(fields.first)
+    name.becomeFirstResponder()
+    _ = name.delegate?.textFieldShouldReturn?(name)
+    #expect(fields.last?.isFirstResponder == true)
+  }
+
+  /// While something is under way nothing else can be started, not even the same thing again.
+  @Test func whileBusyNothingElseStarts() async throws {
+    let host = Cast.midgard.host
+    func on(_ hosted: Hosted) -> [String] { hosted.stops.filter { $0.traits.contains(.button) && !$0.traits.contains(.notEnabled) }.map(\.label) }
+    let rows = [InstanceRow(id: "1", host: host, handle: "ada")]
+    #expect(on(await Hosted(StartState.screen(Played<StartState, StartAction>(StartState(instances: rows, checking: true, checkedHost: host))))) == [])
+    for problem in [SignInProblem.passkeyClosed, .noSecondFactor, .connectionDropped] {
+      let left = on(await Hosted(SignInState.screen(Played<SignInState, SignInAction>(SignInState(instance: host, name: "ada", problem: problem, busy: true)))))
+      #expect(!left.contains(Words.a5Continue()) && !left.contains(Words.j1TryAgain()) && !left.contains(Words.factorSigninUsePasskey()), "\(problem): \(left)")
+    }
+    #expect(!on(await Hosted(CodeState.screen(Played<CodeState, CodeAction>(CodeState(instance: host, handle: "ada", busy: true))))).contains(Words.factorSigninUseBackup()))
+  }
+
+  @Test func theInstanceAndTheAccountAreNamedWithoutBeingTyped() async throws {
+    let host = Cast.midgard.host
+    #expect(await Hosted(StartState.screen(Played<StartState, StartAction>(StartState(invite: "x", checking: true, checkedHost: host)))).spoken.contains(Words.a1CheckingHost(host: host)))
+    let spoken = await Hosted(SignInState.screen(Played<SignInState, SignInAction>(SignInState(instance: host, handle: "ada", problem: .noRecoveryData)))).spoken
+    #expect(spoken.contains(Words.a2HandleOnInstance(handle: "@ada", instance: host)), "\(spoken)")
+  }
+
+  @Test func aProblemIsAnnouncedWhenItComesAndWhenItBecomesAnother() async throws {
+    let heard = Heard(), model = Played<AddDeviceState, AddDeviceAction>(AddDeviceState(instance: Cast.midgard.host, handle: "ada", problem: .tooShort))
+    let hosted = await Hosted(AddDeviceState.screen(model), heard: heard)
+    model.state.problem = .backupCodeTyped
+    await hosted.settle()
+    #expect(heard.said == [Words.signinErrorKeyLength(), Words.signInKeyIsBackupCode()])
+    // A countdown is one announcement, not one each second.
+    let waiting = Heard(), signIn = Played<SignInState, SignInAction>(SignInState(instance: Cast.midgard.host, problem: .tooManyTries(seconds: 42)))
+    let counting = await Hosted(SignInState.screen(signIn), heard: waiting)
+    signIn.state.problem = .tooManyTries(seconds: 41)
+    await counting.settle()
+    #expect(waiting.said == [Words.signinErrorTooMany(seconds: 42)])
+  }
+
+  @Test func theConnectionIsAnnouncedWhenItGoesAndWhenItIsBack() async throws {
+    let heard = Heard(), model = Played<HomeState, HomeAction>(HomeState(server: nil, rows: .ready([])))
+    let hosted = await Hosted(HomeState.screen(model), heard: heard)
+    for line in [ConnectionLine.offline, .connecting(node: "one"), .catchingUp, nil] {
+      model.state.connection = line
+      await hosted.settle()
+    }
+    #expect(heard.said == [Words.navLinkOffline(), Words.s413Connected()])
+  }
+
+  /// A screen reader presses a button without a finger. Rows and cards put their parts together by hand, which could lose that.
+  @Test func aRowCanBePressedWithoutAFinger() async throws {
+    let channel = ChannelRow(id: "a", name: "general"), voice = VoiceRow(id: "b", name: "Lounge"), category = CategoryRow(id: "c", name: "Raids", shown: 0, total: 0)
+    let home = Played<HomeState, HomeAction>(HomeState(server: ServerHead(name: "Midgard", online: 1, inVoice: 0), rows: .ready([.channel(channel), .voice(voice), .category(category)])))
+    let hosted = await Hosted(HomeState.screen(home))
+    for stop in hosted.stops where stop.traits.contains(.button) { _ = stop.element.accessibilityActivate() }
+    #expect(home.sent.starts(with: [.openServers, .search, .openChannel(id: "a"), .openVoice(id: "b"), .toggleCategory(id: "c")]), "\(home.sent)")
+    let factor = await Hosted(SignInState.screen(Played<SignInState, SignInAction>(SignInState(instance: "x", name: "ada", problem: .noSecondFactor))))
+    _ = try factor.stop(Words.factorChoosePasskey()).element.accessibilityActivate()
+    await factor.settle()
+    #expect(try factor.stop(Words.factorChoosePasskey()).traits.contains(.selected))
   }
 
   /// What a field says when it is empty: its label, not only what stands in it as an example.
@@ -202,9 +310,11 @@ private let largest = 3.1
 
   @Test func theTabsStopGrowing() async throws {
     #expect(DillaUI.`Type`.tabLabel.at(largest).size == 15)
-    // The bar follows its label and nothing else, so it is as high at every text above the label's largest.
+    // The bar follows its label and nothing else, so it is as high at every text above the label's largest. Other styles still grow there.
+    let full = 1.4
+    #expect(DillaUI.`Type`.tabLabel.at(full) == DillaUI.`Type`.tabLabel.at(largest) && DillaUI.`Type`.body.at(full) != DillaUI.`Type`.body.at(largest))
     var heights: [CGFloat] = []
-    for text in [2.0, largest] { heights.append(try await Hosted.open("Tabs:active=home", text: text).stop("Home").frame.height) }
+    for text in [full, largest] { heights.append(try await Hosted.open("Tabs:active=home", text: text).stop("Home").frame.height) }
     #expect(heights[0] == heights[1])
   }
 

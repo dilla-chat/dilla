@@ -22,10 +22,10 @@ import UIKit
   let host: UIHostingController<AnyView>
 
   /// `keyboard` is the height that it takes away from the bottom.
-  init(_ screen: some View, text: Double = 1, size: CGSize = CGSize(width: 390, height: 844), keyboard: CGFloat = 0) async {
+  init(_ screen: some View, text: Double = 1, size: CGSize = CGSize(width: 390, height: 844), keyboard: CGFloat = 0, heard: Heard? = nil) async {
     Self.listen
     let look = LookSettings(textFactor: text, contrast: false, reducedMotion: true)
-    host = UIHostingController(rootView: AnyView(DillaTheme(look: look, pictures: DrawnPictures()) { screen }))
+    host = UIHostingController(rootView: AnyView(DillaTheme(look: look, pictures: DrawnPictures()) { screen }.environment(\.announce) { heard?.said.append($0) }))
     window = UIWindow(frame: CGRect(origin: .zero, size: size))
     window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
     window.frame = CGRect(origin: .zero, size: size)
@@ -36,7 +36,7 @@ import UIKit
   }
 
   static func open(_ id: String, text: Double = 1, size: CGSize = CGSize(width: 390, height: 844), keyboard: CGFloat = 0) async throws -> Hosted {
-    let fixture = try #require(Family.allCases.lazy.flatMap(Fixtures.of).first { $0.id == id })
+    let fixture = try #require(Fixtures.named(id))
     guard case .found(let screen) = screen(of: fixture.model()) else { throw NoScreen(id: id) }
     return await Hosted(screen, text: text, size: size, keyboard: keyboard)
   }
@@ -92,6 +92,9 @@ import UIKit
     await settle()
   }
 }
+
+/// What was announced.
+@MainActor final class Heard { var said: [String] = [] }
 
 /// A model whose state a test sets, as the client does when something happens.
 @MainActor @Observable final class Played<State: Equatable & Sendable, Action: Equatable & Sendable>: ScreenModel {

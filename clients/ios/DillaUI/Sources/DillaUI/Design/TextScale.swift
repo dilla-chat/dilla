@@ -66,6 +66,11 @@ extension TypeToken {
   var semibold: TypeToken { weight(600) }
   var regular: TypeToken { weight(400) }
 
+  /// The same style in capitals, as far apart as the small labels'.
+  var inCapitals: TypeToken {
+    TypeToken(size: size, line: line, weight: weight, tracking: Type.micro.tracking, largestSize: largestSize, largestLine: largestLine, family: family, capitals: true)
+  }
+
   /// The same style without its capitals.
   var asWritten: TypeToken {
     TypeToken(size: size, line: line, weight: weight, tracking: tracking, largestSize: largestSize, largestLine: largestLine, family: family, capitals: false)
@@ -82,15 +87,11 @@ extension View {
   /// A mark on what holds the text does not excuse it.
   public func mayShorten() -> some View { accessibilityIdentifier(Shortening.identifier) }
 
-  /// For a button with a label of its own and such a text inside. The system's audit does not always say which text it means, and
-  /// this tells the sweep that it can be one of these. The children are left out by hand: under a label alone the audit would not
-  /// look at them.
-  func shortensInside() -> some View { accessibilityElement(children: .ignore).accessibilityAddTraits(.isButton).accessibilityIdentifier(Shortening.inside) }
+  /// For a button with a label of its own: one stop for the reader, whose texts the system's audit still sees. Under a label alone
+  /// it would not look at them, and with its children left out the button could not be pressed without a finger.
+  func isOneButton() -> some View { accessibilityElement(children: .combine) }
 }
-public enum Shortening {
-  public static let identifier = String(describing: Shortening.self)
-  public static let inside = identifier + identifier
-}
+public enum Shortening { public static let identifier = String(describing: Shortening.self) }
 
 private struct TypeStyle: ViewModifier {
   @Environment(\.look) private var look

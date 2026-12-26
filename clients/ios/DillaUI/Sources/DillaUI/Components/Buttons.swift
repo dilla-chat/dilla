@@ -28,7 +28,7 @@ struct WideButton: View {
     }
     .buttonStyle(.plain)
     .disabled(isOff)
-    .accessibilityLabel(Text(verbatim: title))
+    .accessibilityLabel(Text(verbatim: title.replacing(" →", with: "")))
   }
 
   private var isOff: Bool { off || busy }
@@ -60,6 +60,7 @@ struct SmallButton: View {
   var body: some View {
     Button(action: action) {
       Text(verbatim: title).type(Type.interfaceLarge.semibold).foregroundStyle(Colors.text).multilineTextAlignment(.center)
+        .fixedSize(horizontal: wide, vertical: false) // the longest of a row takes from the others what it needs
         .padding(.horizontal, wide ? 0 : Sizes.bannerButtonPadding)
         .frame(maxWidth: wide ? .infinity : nil, minHeight: Sizes.buttonSmall)
         .overlay { RoundedRectangle(cornerRadius: Sizes.radiusButton).strokeBorder(look.colors.controlEdge) }
@@ -96,9 +97,9 @@ struct Spinner: View {
       .padding(Sizes.spinnerEdge / 2)
       .frame(width: Sizes.spinner, height: Sizes.spinner)
       .rotationEffect(.degrees(turning ? 360 : 0))
-      .onAppear {
+      .onChange(of: look.reducedMotion, initial: true) {
         let seconds = Motion.loadingSweep.seconds(look)
-        if seconds > 0 { withAnimation(.linear(duration: seconds).repeatForever(autoreverses: false)) { turning = true } }
+        withAnimation(seconds > 0 ? .linear(duration: seconds).repeatForever(autoreverses: false) : .linear(duration: 0)) { turning = seconds > 0 }
       }
       .accessibilityHidden(true)
   }

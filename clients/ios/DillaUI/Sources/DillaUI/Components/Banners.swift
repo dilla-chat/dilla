@@ -8,6 +8,7 @@ struct BannerView: View {
   let text: String
   var detail: String?
   var button: (title: String, action: () -> Void)?
+  var isBusy = false
 
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: Sizes.radiusButton)
@@ -19,7 +20,7 @@ struct BannerView: View {
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       .accessibilityElement(children: .combine)
-      if let button { SmallButton(title: button.title, action: button.action) }
+      if let button { SmallButton(title: button.title, action: button.action).disabled(isBusy) }
     }
     .padding(EdgeInsets(top: Sizes.bannerPadding, leading: Sizes.bannerPaddingStart, bottom: Sizes.bannerPadding, trailing: Sizes.bannerPadding))
     .frame(minHeight: Sizes.bannerMinHeight)
@@ -27,7 +28,7 @@ struct BannerView: View {
     .overlay(alignment: .leading) { edge.frame(width: Sizes.bannerEdge) }
     .clipShape(shape)
     .overlay { shape.strokeBorder(look.contrast && kind == .warning ? Colors.warn : look.colors.cardEdge).mask { Rectangle().padding(.leading, Sizes.bannerEdge) } }
-    .onAppear { AccessibilityNotification.Announcement(text).post() }
+    .announced(text)
   }
 
   private var edge: Color {

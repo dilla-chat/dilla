@@ -18,11 +18,32 @@ struct ConnectionLineView: View {
     .accessibilityAddTraits(.updatesFrequently)
   }
 
-  private var text: String {
-    switch line {
+  private var text: String { line.text }
+}
+
+extension ConnectionLine {
+  fileprivate var text: String {
+    switch self {
     case .offline: Words.navLinkOffline()
     case .connecting(let node): Words.navLinkConnecting(node: node)
     case .catchingUp: Words.s42CatchingUp()
+    }
+  }
+}
+
+extension View {
+  /// Says that the connection went, and that it is back. What happens in between is only shown.
+  func announced(_ line: ConnectionLine?) -> some View { modifier(ConnectionAnnounced(line: line)) }
+}
+
+private struct ConnectionAnnounced: ViewModifier {
+  @Environment(\.announce) private var announce
+  let line: ConnectionLine?
+
+  func body(content: Content) -> some View {
+    content.onChange(of: line, initial: true) { before, now in
+      if now == .offline { announce(ConnectionLine.offline.text) }
+      if now == nil && before != nil { announce(Words.s413Connected()) }
     }
   }
 }

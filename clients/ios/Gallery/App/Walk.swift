@@ -56,7 +56,7 @@ struct Walk: View {
   @ObservationIgnored private var tell: (Action) -> Void = { _ in }
 
   init(_ id: String) {
-    guard let found = Family.allCases.lazy.flatMap(Fixtures.of).first(where: { $0.id == id })?.model() as? FixtureModel<State, Action> else {
+    guard let found = Fixtures.named(id)?.model() as? FixtureModel<State, Action> else {
       fatalError("the walk needs the fixture \(id)")
     }
     fixture = found

@@ -48,9 +48,9 @@ struct StartScreen: View {
             }
             .multilineTextAlignment(.leading).frame(maxWidth: .infinity, minHeight: Sizes.settingsRowTwoLines, alignment: .leading)
           }
-          .buttonStyle(RowStyle())
+          .buttonStyle(RowStyle()).disabled(state.checking)
         }
-        WideButton(title: state.checking ? Words.a1CheckingHost(host: state.address) : Words.permConnect(), arrow: !state.checking, busy: state.checking) { send(.connect) }
+        WideButton(title: state.checking ? Words.a1CheckingHost(host: state.checkedHost ?? state.address) : Words.permConnect(), arrow: !state.checking, busy: state.checking) { send(.connect) }
           .padding(.top, Sizes.groupLabelPaddingTop)
       }
     }
@@ -88,6 +88,7 @@ struct SignInScreen: View {
     }
   }
 
+  private var account: String { state.handle ?? state.name }
   private var title: String { Words.signinLoginTitle(instance: state.instance) }
 
   private var password: some View {
@@ -101,7 +102,7 @@ struct SignInScreen: View {
       .padding(.top, Sizes.fieldBelow)
       switch state.problem {
       case .tooManyTries(let seconds): BannerView(kind: .warning, text: Words.signinErrorTooMany(seconds: seconds)).padding(.top, Sizes.formTitleTop)
-      case .connectionDropped: BannerView(kind: .warning, text: Words.signinErrorNetwork(), button: (Words.j1TryAgain(), { send(.signIn) })).padding(.top, Sizes.formTitleTop)
+      case .connectionDropped: BannerView(kind: .warning, text: Words.signinErrorNetwork(), button: (Words.j1TryAgain(), { send(.signIn) }), isBusy: state.busy).padding(.top, Sizes.formTitleTop)
       default: EmptyView()
       }
       Group {
@@ -134,8 +135,8 @@ struct SignInScreen: View {
       if again {
         BannerView(kind: .news, text: state.problem == .passkeyUnknown ? Words.factorSigninPasskeyUnknown(instance: state.instance) : Words.a2YouClosedTheSignIn())
           .padding(.top, Sizes.formButtonTop)
-        WideButton(title: Words.factorSigninUsePasskey()) { send(.usePasskey) }.padding(.top, Sizes.formTitleTop)
-        WideButton(title: Words.a2UseUsernameAndPassword(), kind: .secondary) { send(.usePassword) }.padding(.top, Sizes.buttonGap)
+        WideButton(title: Words.factorSigninUsePasskey(), busy: state.busy) { send(.usePasskey) }.padding(.top, Sizes.formTitleTop)
+        WideButton(title: Words.a2UseUsernameAndPassword(), kind: .secondary, off: state.busy) { send(.usePassword) }.padding(.top, Sizes.buttonGap)
       } else {
         Card {
           VStack(alignment: .leading, spacing: Sizes.rowGap) {
@@ -157,16 +158,16 @@ struct SignInScreen: View {
   }
 
   private var secondFactor: some View {
-    SignInStep(place: Words.a4InstanceName(instance: state.instance, name: state.name), step: 2, title: Words.factorChooseTitle(), text: Words.factorChooseRequired(instance: state.instance)) {
+    SignInStep(place: Words.a4InstanceName(instance: state.instance, name: account), step: 2, title: Words.factorChooseTitle(), text: Words.factorChooseRequired(instance: state.instance)) {
       ChoiceCard(title: Words.factorChooseApp(), text: Words.a3Step4ASixDigitCodeThat(), isChosen: factor == .authenticatorApp) { factor = .authenticatorApp }.padding(.top, Sizes.fieldPadding)
       ChoiceCard(title: Words.factorChoosePasskey(), text: Words.a3Step4FaceIdTouchIdOr(instance: state.instance), isChosen: factor == .passkey) { factor = .passkey }.padding(.top, Sizes.fieldPadding)
     } foot: {
-      WideButton(title: Words.a5Continue(), arrow: true) { send(.addSecondFactor(factor)) }
+      WideButton(title: Words.a5Continue(), arrow: !state.busy, busy: state.busy) { send(.addSecondFactor(factor)) }
     }
   }
 
   private var noRecoveryData: some View {
-    SignInStep(place: Words.a4InstanceName(instance: state.instance, name: state.name), back: { send(.back) }, step: 3, title: Words.a2ThisAccountCantBeAdded(), text: Words.a2HandleOnInstance(handle: "@\(state.name)", instance: state.instance)) {
+    SignInStep(place: Words.a4InstanceName(instance: state.instance, name: account), back: { send(.back) }, step: 3, title: Words.a2ThisAccountCantBeAdded(), text: Words.a2HandleOnInstance(handle: "@\(account)", instance: state.instance)) {
       BannerView(kind: .warning, text: Words.signinErrorNoBackup(instance: state.instance)).padding(.top, Sizes.formButtonTop)
       Text(verbatim: Words.a2NothingOnThisPhoneCan()).type(Type.interface).foregroundStyle(look.colors.textQuiet).padding(.top, Sizes.fieldBelow)
     } foot: {
@@ -188,7 +189,7 @@ struct CodeScreen: View {
         .padding(.top, Sizes.formFieldTop)
       if state.wrong { ProblemLine(text: Words.signinErrorTotpFailed()).padding(.top, Sizes.fieldErrorGap) }
       Text(verbatim: Words.a2Step2YourPhoneCanFillThe()).type(Type.interface).foregroundStyle(look.colors.textQuiet).padding(.top, Sizes.fieldPadding)
-      TextButton(title: Words.factorSigninUseBackup()) { send(.useBackupCode) }.padding(.top, Sizes.buttonGap)
+      TextButton(title: Words.factorSigninUseBackup()) { send(.useBackupCode) }.disabled(state.busy).padding(.top, Sizes.buttonGap)
     } foot: {
       WideButton(title: Words.signinTotpSubmit(), arrow: !state.busy, busy: state.busy) { send(.verify) }
     }
@@ -207,7 +208,7 @@ struct AddDeviceScreen: View {
         BannerView(kind: .warning, text: Words.enrolExpired()).padding(.top, Sizes.formButtonTop)
       } else {
         if state.problem == .tooManyDevices {
-          BannerView(kind: .warning, text: Words.signinErrorDeviceCap(instance: state.instance), button: (Words.j1TryAgain(), { send(.add) })).padding(.top, Sizes.formButtonTop)
+          BannerView(kind: .warning, text: Words.signinErrorDeviceCap(instance: state.instance), button: (Words.j1TryAgain(), { send(.add) }), isBusy: state.adding).padding(.top, Sizes.formButtonTop)
         }
         LabelledField(
           label: Words.onboardingKeysLabel(), text: state.key, kind: .key, count: (Words.signinKeyHint(n: state.key.count), isWhole),
@@ -282,6 +283,7 @@ struct AddDeviceScreen: View {
 
 /// The key as it was typed, four by four, to compare with the paper.
 private struct KeyGrid: View {
+  @Environment(\.look) private var look
   let groups: [String]
   let typed: Int
   /// Counted from 1.
@@ -303,7 +305,7 @@ private struct KeyGrid: View {
   private func cell(_ at: Int) -> some View {
     let group = groups[at], missing = AddDeviceState.groupLength - group.count
     let isNext = typed / AddDeviceState.groupLength == at
-    return Text(verbatim: group + String(repeating: "·", count: missing)).type(Type.key).lineLimit(1).fixedSize()
+    return Text("\(Text(verbatim: group))\(Text(verbatim: String(repeating: "·", count: missing)).foregroundStyle(look.colors.controlEdge))").type(Type.key).lineLimit(1).fixedSize()
       .foregroundStyle(Colors.text)
       .frame(maxWidth: .infinity, minHeight: Sizes.keyGroupCell)
       .background(wrong.contains(at + 1) ? Colors.tintDanger : isNext ? Colors.tintAccent : .clear, in: RoundedRectangle(cornerRadius: Sizes.radiusButton))

@@ -21,13 +21,16 @@ public struct StartState: Equatable, Sendable {
   public var address: String
   public var instances: [InstanceRow]
   public var checking: Bool
+  /// The instance that is checked. An invite or a row leads to one that is not in the address field.
+  public var checkedHost: String?
   public var problem: StartProblem?
 
-  public init(invite: String = "", address: String = "", instances: [InstanceRow] = [], checking: Bool = false, problem: StartProblem? = nil) {
+  public init(invite: String = "", address: String = "", instances: [InstanceRow] = [], checking: Bool = false, checkedHost: String? = nil, problem: StartProblem? = nil) {
     self.invite = invite
     self.address = address
     self.instances = instances
     self.checking = checking
+    self.checkedHost = checkedHost
     self.problem = problem
   }
 }
@@ -65,14 +68,17 @@ public enum SignInProblem: Equatable, Sendable {
 public struct SignInState: Equatable, Sendable {
   public var instance: String
   public var name: String
+  /// The account, once the instance has said which: a passkey needs no name typed.
+  public var handle: String?
   public var password: String
   public var passkey: PasskeyWay
   public var problem: SignInProblem?
   public var busy: Bool
 
-  public init(instance: String, name: String = "", password: String = "", passkey: PasskeyWay = .offered, problem: SignInProblem? = nil, busy: Bool = false) {
+  public init(instance: String, name: String = "", handle: String? = nil, password: String = "", passkey: PasskeyWay = .offered, problem: SignInProblem? = nil, busy: Bool = false) {
     self.instance = instance
     self.name = name
+    self.handle = handle
     self.password = password
     self.passkey = passkey
     self.problem = problem

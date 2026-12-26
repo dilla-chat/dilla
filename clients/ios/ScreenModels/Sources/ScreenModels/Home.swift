@@ -101,9 +101,10 @@ public enum HomeRow: Equatable, Identifiable, Sendable {
 
   public var id: String {
     switch self {
-    case .channel(let row): row.id
-    case .voice(let row): row.id
-    case .category(let row): row.id
+    // Each kind counts its ids by itself.
+    case .channel(let row): "channel \(row.id)"
+    case .voice(let row): "voice \(row.id)"
+    case .category(let row): "category \(row.id)"
     }
   }
 }

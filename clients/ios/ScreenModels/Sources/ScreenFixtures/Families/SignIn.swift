@@ -104,10 +104,10 @@ extension Fixtures {
   private static let marks = TabMarks(messages: .new(2), activity: .mention(3))
 
   private static let main: [Fixture] = [
-    Fixture("Main", HomeState(server: head(mentionsElsewhere: 2), rows: .ready(channels), tabs: marks), next: folding),
-    Fixture("C-1.1", HomeState(server: head(), rows: .loading, tabs: marks), next: folding),
-    Fixture("C-1.2", HomeState(server: head(mentionsElsewhere: 2), connection: .offline, rows: .ready(fewer + [.voice(VoiceRow(id: "harbour", name: Cast.Rooms.harbour))]), tabs: marks), next: folding),
-    Fixture("410-1.1", HomeState(server: head(), rows: .ready(fewer.filter { if case .category = $0 { false } else { true } })), next: folding),
+    Fixture("Main", HomeState(server: head(mentionsElsewhere: 2), rows: .ready(channels), tabs: marks), next: folding(channels)),
+    Fixture("C-1.1", HomeState(server: head(), rows: .loading, tabs: marks), next: folding([])),
+    Fixture("C-1.2", HomeState(server: head(mentionsElsewhere: 2), connection: .offline, rows: .ready(offline), tabs: marks), next: folding(offline)),
+    Fixture("410-1.1", HomeState(server: head(), rows: .ready(fewer.filter { if case .category = $0 { false } else { true } })), next: folding([])),
   ]
 
   private static func head(mentionsElsewhere: Int = 0) -> ServerHead {
@@ -123,6 +123,7 @@ extension Fixtures {
   private static let long = HomeRow.channel(ChannelRow(id: "long", name: Cast.Channels.longName))
 
   private static let fewer: [HomeRow] = [lounge, general, raids, loot, long]
+  private static let offline: [HomeRow] = fewer + [.voice(VoiceRow(id: "harbour", name: Cast.Rooms.harbour))]
   private static let channels: [HomeRow] = fewer + [
     .channel(ChannelRow(id: "officers", name: Cast.Channels.officers, isPrivate: true)),
     .voice(VoiceRow(id: "harbour", name: Cast.Rooms.harbour)), .voice(VoiceRow(id: "afk", name: Cast.Rooms.afk, isAfk: true)),
@@ -132,15 +133,31 @@ extension Fixtures {
     Person(id: cast.id, name: cast.name, handle: cast.handle, initials: AvatarRule.initials(of: cast.name), isBot: cast.isBot, presence: presence)
   }
 
-  private static func folding(_ state: HomeState, _ action: HomeAction) -> HomeState {
-    guard case .toggleCategory(let id) = action, case .ready(let rows) = state.rows else { return state }
-    var next = state
-    next.rows = .ready(rows.map { row in
-      guard case .category(let category) = row, category.id == id else { return row }
-      return .category(CategoryRow(id: id, name: category.name, folded: !category.folded, shown: category.shown, total: category.total))
-    })
-    return next
+  /// Folds a category and opens it again. Folded, it keeps its channels with something new.
+  private static func folding(_ whole: [HomeRow]) -> @Sendable (HomeState, HomeAction) -> HomeState {
+    { state, action in
+      guard case .toggleCategory(let id) = action, case .ready(let rows) = state.rows else { return state }
+      let isOpen = rows.contains { if case .category(let category) = $0 { category.id == id && !category.folded } else { false } }
+      var next = state, within = false, shown: [HomeRow] = []
+      for row in whole {
+        switch row {
+        case .category(let category):
+          within = isOpen && category.id == id
+          guard within else { break }
+          let kept = whole.drop { $0 != row }.dropFirst().prefix { if case .channel = $0 { true } else { false } }
+          shown.append(.category(CategoryRow(id: id, name: category.name, folded: true, shown: kept.count(where: hasNews), total: kept.count)))
+          continue
+        case .channel: if within && !hasNews(row) { continue }
+        case .voice: within = false
+        }
+        shown.append(row)
+      }
+      next.rows = .ready(shown)
+      return next
+    }
   }
+
+  private static func hasNews(_ row: HomeRow) -> Bool { if case .channel(let channel) = row { channel.mark != .none } else { false } }
 
   // MARK: The bar alone
 

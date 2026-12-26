@@ -45,6 +45,8 @@ public struct Fixture: Identifiable, Sendable {
 
 /// The fixtures by family, each in its own file under Families. An empty list: not built yet.
 public enum Fixtures {
+  public static func named(_ id: String) -> Fixture? { Family.allCases.lazy.flatMap(of).first { $0.id == id } }
+
   public static func of(_ family: Family) -> [Fixture] {
     switch family {
     case .signin: signIn

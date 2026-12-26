@@ -17,12 +17,15 @@ import XCTest
   /// Where the screen lies: the whole phone, or the small one drawn inside it.
   let bounds: CGRect
   let stops: [Stop]
+  /// The lists in which something is found.
+  private let filled: [CGRect]
+  func isFilled(_ list: CGRect) -> Bool { filled.contains { $0.insetBy(dx: -0.5, dy: -0.5).contains(list) } }
 
   init(_ screen: XCUIElementSnapshot, in bounds: CGRect) {
     self.bounds = bounds
-    var found: [Stop] = []
-    Page.collect(screen.children, inList: false, into: &found)
-    stops = found
+    var stops: [Stop] = [], filled: [CGRect] = []
+    Page.collect(screen.children, inList: false, into: &stops, &filled)
+    (self.stops, self.filled) = (stops, filled)
   }
 
   private static let controls: Set<XCUIElement.ElementType> = [
@@ -38,7 +41,7 @@ import XCTest
   }
 
   /// A control is one stop, whatever is inside it. Anything else is one when it says something itself.
-  private static func collect(_ nodes: [XCUIElementSnapshot], inList: Bool, into found: inout [Stop]) {
+  private static func collect(_ nodes: [XCUIElementSnapshot], inList: Bool, into found: inout [Stop], _ filled: inout [CGRect]) {
     for node in nodes {
       let isControl = controls.contains(node.elementType)
       let value = spokenValue(of: node)
@@ -46,7 +49,9 @@ import XCTest
       if isControl || (node.children.isEmpty && !parts.isEmpty) {
         found.append(Stop(spoken: parts.joined(separator: " · "), isControl: isControl, name: node.label, frame: node.frame, type: node.elementType, isInList: inList))
       } else {
-        collect(node.children, inList: inList || lists.contains(node.elementType), into: &found)
+        let isList = lists.contains(node.elementType), before = found.count
+        collect(node.children, inList: inList || isList, into: &found, &filled)
+        if isList && found.count > before { filled.append(node.frame) }
       }
     }
   }
@@ -64,19 +69,21 @@ import XCTest
     stops.filter { $0.isControl && $0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.map { "a control at \($0.frame.origin)" }
   }
 
-  /// The controls whose middle is on the screen, by their place among the stops, each with what covers that point.
+  enum Reach: Equatable { case free, away, under(String) }
+
+  /// Whether a finger gets to the middle of each control, by its place among the stops: it may be off the screen, or covered.
   ///
   /// Two stops may share a point, and the system does not say which is on top: its tree is sorted by place, and `isHittable` says
   /// yes to both of two buttons that lie on each other. So: what stays lies over what moves with a list, and a stop that is wholly
   /// inside another lies on it. A control wholly under a larger one that stays is therefore not found.
-  var reachable: [(place: Int, cover: String?)] {
-    stops.indices.filter { stops[$0].isControl }.compactMap { at in
+  var reach: [(place: Int, reach: Reach)] {
+    stops.indices.filter { stops[$0].isControl }.map { at in
       let stop = stops[at], middle = CGPoint(x: stop.frame.midX, y: stop.frame.midY)
-      guard bounds.contains(middle) else { return nil }
+      guard bounds.contains(middle) else { return (at, .away) }
       let cover = stops.indices.first { other in
         other != at && stops[other].frame.contains(middle) && (stop.isInList && !stops[other].isInList || !stops[other].frame.contains(stop.frame))
       }
-      return (at, cover.map { stops[$0].name })
+      return (at, cover.map { .under(stops[$0].name) } ?? .free)
     }
   }
 

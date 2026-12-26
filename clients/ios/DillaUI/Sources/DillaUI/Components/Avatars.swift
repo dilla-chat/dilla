@@ -25,6 +25,6 @@ struct Avatar: View {
     .accessibilityHidden(true)
   }
 
-  /// The letters keep their share of the circle, as in the two sizes that are drawn most: 9 in 24, 11 in 34.
-  private var letters: CGFloat { max(size / 3, 1) }
+  /// As drawn: 9 in 24, 10 in 28, 12 in 36, 14 in 44, 20 in 64, 40 in 132, give or take half a point.
+  private var letters: CGFloat { 2 * (size / 7 + 1) }
 }

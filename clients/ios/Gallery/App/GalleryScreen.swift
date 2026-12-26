@@ -49,7 +49,7 @@ struct GalleryScreen: View {
         FoundationPage()
       } else if let probe = Probe(rawValue: id) {
         probe
-      } else if let fixture = fixture(id) {
+      } else if let fixture = Fixtures.named(id) {
         OpenedFixture(fixture)
       } else {
         NotBuilt(id: id)
@@ -59,10 +59,6 @@ struct GalleryScreen: View {
     } else {
       IdList { request.id = $0 }
     }
-  }
-
-  private func fixture(_ id: String) -> Fixture? {
-    Family.allCases.lazy.flatMap(Fixtures.of).first { $0.id == id }
   }
 }
 

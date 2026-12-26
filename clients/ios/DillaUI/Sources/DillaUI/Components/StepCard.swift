@@ -117,12 +117,12 @@ struct ChoiceCard: View {
         .multilineTextAlignment(.leading)
       }
       .padding(Sizes.choiceCardPadding).frame(maxWidth: .infinity, alignment: .leading)
-      .background(isChosen ? Colors.tintAccent : Colors.surface, in: shape)
+      .background(isChosen ? Colors.tintAccent.opacity(1 / 2) : Colors.surface, in: shape)
       .overlay { shape.strokeBorder(isChosen ? look.colors.accentSign : look.colors.cardEdge) }
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
-    .accessibilityElement(children: .ignore).accessibilityAddTraits(.isButton)
+    .isOneButton()
     .accessibilityLabel(Text(verbatim: title)).accessibilityHint(Text(verbatim: text))
     .accessibilityAddTraits(isChosen ? .isSelected : [])
   }
