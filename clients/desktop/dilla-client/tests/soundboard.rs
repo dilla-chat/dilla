@@ -13,8 +13,8 @@ use dilla_client::features::soundboard::clip::{MAX_SAMPLES, SAMPLE_RATE, canonic
 use dilla_client::features::soundboard::{AddError, AssetId, NewSound, PlayRefused, SoundEvent};
 use dilla_client::state::{AppState, ChannelId, CommunityId, UserId};
 use dilla_client::testing::host::{
-    Host, Person, advance_clock, clear_session, community_with, second_device, sign_up, start,
-    start_host, start_sfu_host, wait_for,
+    Host, Person, advance_clock, clear_session, community_with, second_device, sign_up,
+    sign_up_ahead, start, start_host, start_sfu_host, wait_for,
 };
 
 const WAIT: Duration = Duration::from_secs(60);
@@ -43,15 +43,15 @@ fn long_sound(name: &str) -> NewSound {
 
 /// `host` with alice (the owner) and bob in one community with a voice channel, `room`.
 async fn people(tag: &'static str, sfu: bool) -> (Host, Person, Person, CommunityId) {
-    people_with(tag, sfu, true).await
+    people_with(tag, sfu, None).await
 }
 
-/// [`people`]; `advance` false leaves the host's clock before the sign-ups, as a device whose clock ran ahead when it
-/// enrolled sees it: its device-list entry is dated after every reference it makes.
+/// [`people`]; with `bob_ahead`, bob's device signed up with its clock that many seconds ahead, and the host's clock stays
+/// before that time: his device-list entry is dated after every reference he makes.
 async fn people_with(
     tag: &'static str,
     sfu: bool,
-    advance: bool,
+    bob_ahead: Option<u64>,
 ) -> (Host, Person, Person, CommunityId) {
     let host = tokio::task::spawn_blocking(move || {
         if sfu {
@@ -64,10 +64,13 @@ async fn people_with(
     .unwrap();
     let invite = host.invites.last().unwrap().clone();
     let alice = sign_up(&host, &invite, "alice", "alice", tag).await;
-    let bob = sign_up(&host, &invite, "bob", "bob", tag).await;
+    let bob = match bob_ahead {
+        None => sign_up(&host, &invite, "bob", "bob", tag).await,
+        Some(ahead) => sign_up_ahead(&host, &invite, "bob", "bob", tag, ahead).await,
+    };
     tokio::task::spawn_blocking(move || {
         let c = community_with(&host, &alice, "sounds", &[&bob], &[(1, "room", None)]);
-        if advance {
+        if bob_ahead.is_none() {
             past_sign_ups(&host);
         }
         clear_session(&alice);
@@ -97,16 +100,64 @@ async fn catalog_read(c: &Client, community: CommunityId) -> std::sync::Arc<AppS
     .await
 }
 
-/// Waits until `c` lists `asset` in `community`, its clip cached.
+/// What `community`'s published catalog shows of `asset`: whether it is listed, shown cached and shown bad, then
+/// whether the catalog is complete and its live references. `None`: no catalog is published. No id and no name.
+fn shown(
+    s: &AppState,
+    community: CommunityId,
+    asset: AssetId,
+) -> Option<(bool, bool, bool, bool, u32)> {
+    s.soundboard.catalogs.get(&community).map(|k| {
+        let e = k.entries.iter().find(|e| e.asset == asset);
+        (
+            e.is_some(),
+            e.is_some_and(|e| e.cached),
+            e.is_some_and(|e| e.bad),
+            k.complete,
+            k.live_refs,
+        )
+    })
+}
+
+/// Waits until `c` lists `asset` in `community`, its clip cached. A wait that ends unmet says what the catalog showed
+/// and whether the clip was held: a sound never listed, one listed and never downloaded, and one downloaded but still
+/// shown as not cached are three different faults, and a timeout that names none of them cannot be told apart in CI.
 async fn cached(c: &Client, community: CommunityId, asset: AssetId) {
-    wait_for(c, WAIT, "the sound is listed and cached", |s| {
-        s.soundboard
-            .catalogs
-            .get(&community)
-            .is_some_and(|k| k.entries.iter().any(|e| e.asset == asset && e.cached))
+    let mut state = c.state();
+    let met = tokio::time::timeout(WAIT, async {
+        loop {
+            let s = state.borrow_and_update().clone();
+            if matches!(shown(&s, community, asset), Some((true, true, ..))) {
+                return;
+            }
+            if state.changed().await.is_err() {
+                // The client is gone: nothing more is published, and the wait runs out.
+                std::future::pending::<()>().await;
+            }
+        }
     })
     .await;
+    if met.is_err() {
+        let s = c.state().borrow().clone();
+        panic!(
+            "timed out waiting for the sound to be listed and cached: the catalog shows (listed, cached, bad, \
+             complete, live references) {:?}, the clip is held: {} ({:?}, phase {:?})",
+            shown(&s, community, asset),
+            c.soundboard().clip(asset).is_some(),
+            s.connection,
+            s.account.phase
+        );
+    }
     assert!(c.soundboard().clip(asset).is_some(), "the clip is held");
+}
+
+/// One step of a held catalog read ([`dilla_client::features::soundboard::CatalogHold`]): it reached the hold, or it
+/// ended. A read that never takes the hold, or never ends, fails here within [`WAIT`] instead of hanging the job.
+async fn held<T>(step: tokio::sync::oneshot::Receiver<T>, what: &str) -> T {
+    tokio::time::timeout(WAIT, step)
+        .await
+        .unwrap_or_else(|_| panic!("timed out waiting for {what}"))
+        .unwrap_or_else(|_| panic!("{what}: the held read is gone"))
 }
 
 async fn room(c: &Client, community: CommunityId) -> ChannelId {
@@ -184,7 +235,7 @@ async fn add_then_other_online_device_has_entry_and_clip() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
 async fn clock_ahead_add_is_refused_and_leaves_nothing() {
-    let (host, alice, bob, c) = people_with("sb-clock", false, false).await;
+    let (host, alice, bob, c) = people_with("sb-clock", false, Some(60)).await;
     let a = start(&alice).await;
     catalog_read(&a, c).await;
     let b = start(&bob).await;
@@ -351,6 +402,116 @@ async fn remove_drops_entry_and_clip_on_both() {
             "{who} drops the clip"
         );
     }
+}
+
+/// Reconciles of one community run beside each other (a ready's, an op 54's, an assets message's, a remove's). One
+/// held once it has read the catalog, while a newer one lists and downloads a sound added since, publishes nothing
+/// when it is let go: published, its older catalog (without the sound) would stay until the next ready or op 54.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+async fn an_older_reconcile_never_publishes_over_a_newer_one() {
+    let (_host, alice, bob, c) = people("sb-order", false).await;
+    let a = start(&alice).await;
+    catalog_read(&a, c).await;
+    let b = start(&bob).await;
+    catalog_read(&b, c).await;
+    // Bob's next reconcile is held once it has read the catalog, empty still. A remove of a sound he does not hold
+    // reads the lists and reconciles: that is the held one, unless one of his own came first (it read the same catalog).
+    let hold = b.soundboard().hold_next_catalog_read(c);
+    let older = {
+        let b = b.soundboard();
+        tokio::spawn(async move { b.remove(c, AssetId([0; 16])).await })
+    };
+    held(hold.reached, "a reconcile to read the catalog and be held").await;
+    // Alice adds a sound: bob's newer reconciles list it, and it is downloaded.
+    let asset = a
+        .soundboard()
+        .add(c, sound("late"))
+        .await
+        .expect("the add lands");
+    cached(&b, c, asset).await;
+    // The older reconcile is let go, with the catalog it read before the sound was there.
+    hold.release
+        .send(())
+        .expect("the held reconcile still waits");
+    assert!(
+        !held(hold.landed, "the held reconcile to end").await,
+        "the older reconcile published over a newer one"
+    );
+    older.await.unwrap().expect("the remove answers");
+    // Every publish queued before the volume's is applied by the time the volume shows.
+    b.soundboard().set_volume(37);
+    let s = wait_for(&b, WAIT, "the volume is published", |s| {
+        s.soundboard.volume == 37
+    })
+    .await;
+    assert!(
+        matches!(shown(&s, c, asset), Some((true, true, ..))),
+        "the sound is still listed and cached: {:?}",
+        shown(&s, c, asset)
+    );
+}
+
+/// A reconcile reads the favourites from the prefs before it lands. One held after that read, while its sound is
+/// starred, publishes nothing when it is let go: published, its older "not starred" would undo the press on screen
+/// until the next reconcile or press.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+async fn a_reconcile_that_read_before_a_favourite_toggle_does_not_undo_it() {
+    let (_host, alice, bob, c) = people("sb-star", false).await;
+    let a = start(&alice).await;
+    catalog_read(&a, c).await;
+    let b = start(&bob).await;
+    catalog_read(&b, c).await;
+    let asset = a
+        .soundboard()
+        .add(c, sound("star"))
+        .await
+        .expect("the add lands");
+    cached(&b, c, asset).await;
+    let starred = |s: &AppState| {
+        s.soundboard
+            .catalogs
+            .get(&c)
+            .is_some_and(|k| k.entries.iter().any(|e| e.asset == asset && e.favourite))
+    };
+    // The reconciles the add set off on bob have started theirs by the time one asked for now has ended (a remove of
+    // a sound he does not hold reads the lists and reconciles).
+    b.soundboard()
+        .remove(c, AssetId([0; 16]))
+        .await
+        .expect("the list read answers");
+    // Bob's next reconcile is held once it has read the catalog, the clip store and the favourites: no star yet. Only
+    // his tick starts one now, for an op 54: the add's, if its reconcile has not run yet, else the one alice's timeout
+    // of bob sends him. While that one is held the tick starts no other, so it stays the newest read.
+    let hold = b.soundboard().hold_next_catalog_read(c);
+    a.moderation()
+        .timeout(c, UserId(bob.user_id), TimeoutLength::TenMinutes)
+        .await
+        .expect("the timeout lands");
+    held(
+        hold.reached,
+        "a reconcile to read the favourites and be held",
+    )
+    .await;
+    // Bob stars the sound.
+    b.soundboard().set_favourite(c, asset, true);
+    wait_for(&b, WAIT, "the star shows", starred).await;
+    // The held reconcile is let go, with the favourites it read before the press.
+    hold.release
+        .send(())
+        .expect("the held reconcile still waits");
+    assert!(
+        !held(hold.landed, "the held reconcile to end").await,
+        "the reconcile that read the favourites before the press published over it"
+    );
+    // Every publish queued before the volume's is applied by the time the volume shows.
+    b.soundboard().set_volume(37);
+    let s = wait_for(&b, WAIT, "the volume is published", |s| {
+        s.soundboard.volume == 37
+    })
+    .await;
+    assert!(starred(&s), "the star still shows");
 }
 
 /// A timed-out member can neither add nor play (`403`).

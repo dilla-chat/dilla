@@ -29,7 +29,7 @@ namespace livekit_ffi {
 // DILLA PATCH: owned error text (livekit/rtc_error.h throw_error).
 #define THROW_ON_ERROR(ret)                                               \
   if (ret != 0) {                                                         \
-    ::livekit_ffi::throw_error("libyuv error: " + std::to_string(ret)); \
+    ::livekit_ffi::throw_error("libyuv error: " + std::to_string(ret));   \
   }
 
 static void i420_to_argb(const uint8_t* src_y,

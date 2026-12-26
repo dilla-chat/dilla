@@ -1,7 +1,7 @@
 //! The parity shot of the inline video player (parity plan Package 12): the ready video drawn headless at scale 2,
 //! paused at 0:03 of testdata/video-shot.webm (decoded by the app's own path), against Chromium's `<video controls>`
-//! in the same 480 x 270 frame (parity/references/linux/attachments/video-player-ready-2x.png, shot by the script
-//! beside it). It writes the GPUI shot and a difference image to `target/parity-video/` for review.
+//! in the same 480 x 270 frame (parity/references/linux/attachments/video-player-ready-2x.png, a frozen
+//! frame). It writes the GPUI shot and a difference image to `target/parity-video/` for review.
 //!
 //! Run: `cargo test -p dilla-desktop --features automation --test video_player_shot`. A `harness = false` target
 //! (Cargo.toml): GPUI's macOS platform must be created on the main thread, and libtest runs every test on a thread of its

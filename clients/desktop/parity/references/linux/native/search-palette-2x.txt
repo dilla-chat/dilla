@@ -50,7 +50,7 @@ Start a direct message
 Thi
 ↑↓ move
 ↵ open
-Searches messages held on this device
+Type in:#channel to search one channel
 TODAY
 Ada
 AD

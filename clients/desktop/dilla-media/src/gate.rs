@@ -1,7 +1,7 @@
 //! The microphone's input stage: the input volume, then two gates in series, both of which must be open for a frame to
-//! be sent: the gate on the input level in dB (packages/media/src/audio/sensitivity.ts `SensitivityGate`, README §5.9
-//! Input sensitivity) and voice activity's gate on the voice ([`crate::voice`]: RNNoise's voice probability, gate.ts
-//! `VoiceGate`, gpui13 Task 7); then the gate's ramp (input-stage-worklet.ts). A key click or a steady room over the
+//! be sent: the gate on the input level in dB (README §5.9
+//! Input sensitivity) and voice activity's gate on the voice ([`crate::voice`]: RNNoise's voice probability,
+//! `VoiceGate`, gpui13 Task 7); then the gate's ramp. A key click or a steady room over the
 //! line is not a voice, and a soft sound RNNoise takes for one stays under the line. It runs per 10 ms frame.
 //!
 //! One deviation from the web client, which ran the level gate on the voice gate's output (rnnoise-worklet.ts, then

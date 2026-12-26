@@ -22,7 +22,7 @@ const (
 	BotInstallationJoining   uint8 = 2
 	BotInstallationReady     uint8 = 3
 	BotInstallationDisabled  uint8 = 4
-	BotInstallationError     uint8 = 5
+	BotInstallationError     uint8 = 5 // nothing sets it yet: decide then whether a panel action waits for it
 )
 
 // BotInstallationRow mirrors bot_installations. RemovedAt is a durable tombstone;

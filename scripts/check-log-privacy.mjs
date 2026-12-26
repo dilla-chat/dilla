@@ -9,10 +9,11 @@ import { fileURLToPath } from 'node:url';
 // bare (`use tracing::warn; warn!(…)`) are out of scope; the tree uses the qualified form throughout.
 
 const MACRO = /\b(?:log|tracing)::(?:warn|error|info|debug|trace)!\s*\(/g;
-const ERR_IDENT = '(?:e|err|error|why)';
+// A field or variable that ends in _err or _error is an error too (`last_error`), but not a flag (`is_error`).
+const ERR_IDENT = '(?:e|err|error|why|(?!(?:is|has)_)\\w+_err(?:or)?)';
 const NAMED_ERR = new RegExp(`\\{${ERR_IDENT}(?::[#?]*)?\\}`);
 const SIZE = /\{\w+\}x\{\w+\}/;
-const BARE_ERR_ARG = new RegExp(`^[&%?]*${ERR_IDENT}(?:\\.to_string\\(\\))?$`);
+const BARE_ERR_ARG = new RegExp(`^[&%?*]*(?:\\w+\\.)*${ERR_IDENT}(?:\\.to_string\\(\\))?$`);
 const FORBIDDEN_ARG = /(?:^|_|\b)(?:width|height|fps|title)(?:_|\b)|\.name\b|_name\b/;
 // A path, a URL, an identity or an id names a file, a host, a person or a room: `p.display()`, `{path}`, `{url}`,
 // `{id:?}`, `room_id`, `.identity()`. Matched on a whole identifier (or its last field), so `valid`, `paid` or
@@ -21,7 +22,44 @@ const IDENT_NAME = '(?:\\w*(?:path|url|identity)|\\w*_id|id)';
 const IDENT_NAME_RE = new RegExp(`^${IDENT_NAME}$`);
 const IDENT_ARG = new RegExp(`\\.display\\(\\)|(?:^|[.&*(\\s])${IDENT_NAME}(?:\\(\\))?(?:\\.to_string\\(\\))?$`);
 const NESTED_FMT = /\b(?:format|format_args)!\s*\(/g;
-const ALLOWED_ARG = /\.code\(\)|\.kind\(\)|\broom_kind\(|\bopen_kind\(|\bapi_code\(/;
+// `.kind()` stays only for `std::io::ErrorKind` (a fieldless enum: its Debug is safe); our own error types say `.code()`.
+// Anchored: the whole (trimmed) expression is a code call, so a tuple or a wrapper that also carries the error does not pass.
+const ALLOWED_ARG = /^[\w.&*]*\.(?:code|kind)\(\)(?:\.(?:to_owned|to_string|as_str|clone)\(\))?$|^[&*]*(?:\w+::)*(?:room_code|open_code|api_code)\([^()]*\)$/;
+
+const CHAR_LIT = /^'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]+\}|.)|[^\\'])'/u;
+/** At a `'` that opens a char literal, the index of its closing quote; otherwise `i` (a lifetime has no closing quote). */
+function skipChar(src, i) {
+  if (src[i] !== "'") return i;
+  const m = CHAR_LIT.exec(src.slice(i, i + 16));
+  return m ? i + m[0].length - 1 : i;
+}
+
+// Blank line comments and (nested) block comments, keeping strings, raw strings, char literals and every newline.
+export function maskComments(src) {
+  let out = '';
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i];
+    let j = i;
+    if (c === '"') j = skipString(src, i);
+    else if (isRawAt(src, i)) j = skipRaw(src, i);
+    else if (c === "'") j = skipChar(src, i);
+    else if (c === '/' && src[i + 1] === '/') {
+      while (i < src.length && src[i] !== '\n') { out += ' '; i++; }
+      i--; continue;
+    } else if (c === '/' && src[i + 1] === '*') {
+      let depth = 0; let k = i;
+      for (; k < src.length; k++) {
+        if (src[k] === '/' && src[k + 1] === '*') { depth++; out += '  '; k++; }
+        else if (src[k] === '*' && src[k + 1] === '/') { depth--; out += '  '; k++; if (depth === 0) break; }
+        else out += src[k] === '\n' ? '\n' : ' ';
+      }
+      i = k; continue;
+    }
+    out += src.slice(i, j + 1);
+    i = j;
+  }
+  return out;
+}
 
 /** From the `(` at `open`, return { end, text } of the balanced call, honouring strings and comments. */
 function readCall(src, open) {
@@ -29,8 +67,8 @@ function readCall(src, open) {
   for (let i = open; i < src.length; i++) {
     const c = src[i];
     if (c === '"' ) { i = skipString(src, i); continue; }
-    if (c === 'r' && /^r#*"/.test(src.slice(i, i + 8)) && !/[A-Za-z0-9_]/.test(src[i - 1] ?? '')) { i = skipRaw(src, i); continue; }
-    if (c === "'" && src[i + 1] === '"' && src[i + 2] === "'") { i += 2; continue; }
+    if (isRawAt(src, i)) { i = skipRaw(src, i); continue; }
+    if (c === "'") { i = skipChar(src, i); continue; }
     if (c === '/' && src[i + 1] === '/') { while (i < src.length && src[i] !== '\n') i++; continue; }
     if (c === '/' && src[i + 1] === '*') { i = src.indexOf('*/', i + 2); if (i < 0) break; i++; continue; }
     if (c === '(') depth++;
@@ -39,8 +77,12 @@ function readCall(src, open) {
   return { end: src.length, text: src.slice(open + 1) };
 }
 function skipString(src, i) { for (i++; i < src.length; i++) { if (src[i] === '\\') i++; else if (src[i] === '"') return i; } return i; }
+/** A raw string starts at `i`: `r"`, `r#"`, `br"`, `cr"` (not the tail of an identifier). */
+function isRawAt(src, i) {
+  return (src[i] === 'r' || src[i] === 'b' || src[i] === 'c') && /^[bc]?r#*"/.test(src.slice(i, i + 12)) && !/[A-Za-z0-9_]/.test(src[i - 1] ?? '');
+}
 function skipRaw(src, i) {
-  const m = /^r(#*)"/.exec(src.slice(i, i + 40));
+  const m = /^[bc]?r(#*)"/.exec(src.slice(i, i + 40));
   const close = '"' + m[1];
   const at = src.indexOf(close, i + m[0].length);
   return at < 0 ? src.length : at + close.length - 1;
@@ -52,7 +94,8 @@ function splitArgs(text) {
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
     if (c === '"') { const j = skipString(text, i); cur += text.slice(i, j + 1); i = j; continue; }
-    if (c === 'r' && /^r#*"/.test(text.slice(i, i + 8)) && !/[A-Za-z0-9_]/.test(text[i - 1] ?? '')) { const j = skipRaw(text, i); cur += text.slice(i, j + 1); i = j; continue; }
+    if (isRawAt(text, i)) { const j = skipRaw(text, i); cur += text.slice(i, j + 1); i = j; continue; }
+    if (c === "'") { const j = skipChar(text, i); if (j > i) { cur += text.slice(i, j + 1); i = j; continue; } }
     if (c === '/' && text[i + 1] === '/') { while (i < text.length && text[i] !== '\n') i++; continue; }
     if ('([{'.includes(c)) depth++;
     else if (')]}'.includes(c)) depth--;
@@ -68,10 +111,16 @@ const stripStrings = (s) => s.replace(/"(?:[^"\\]|\\.)*"/g, '""');
 function reasonFor(callText) {
   const pieces = splitArgs(callText);
   if (pieces.length && /^target\s*:/.test(pieces[0])) pieces.shift();
+  // `name = expr` arguments whose expression is a safe code: `{name}` in the literal prints only that code.
+  const safe = new Set();
+  for (const raw of pieces) {
+    const m = /^([A-Za-z_]\w*)\s*=(?!=)\s*([\s\S]*)$/.exec(raw);
+    if (m && ALLOWED_ARG.test(m[2])) safe.add(m[1]);
+  }
   for (const raw of pieces) {
     const piece = raw.replace(/^[A-Za-z_]\w*\s*=(?!=)\s*/, '');
-    if (/^(?:r#*)?"/.test(piece)) {
-      const r = literalReason(piece);
+    if (/^(?:[bc]?r#*|[bc])?"/.test(piece)) {
+      const r = literalReason(piece, safe);
       if (r) return r;
       continue;
     }
@@ -83,17 +132,23 @@ function reasonFor(callText) {
     const nested = literalReason(piece);
     if (nested) return nested;
     if (ALLOWED_ARG.test(piece)) continue;
-    if (BARE_ERR_ARG.test(piece)) return `argument \`${piece}\` prints raw error text; log .code() or .kind()`;
+    // A tuple (not a helper call, which may sanitise): each element is judged like a log argument.
+    const wrap = /^[&*]*\(([\s\S]*)\)$/.exec(piece);
+    if (wrap && readCall(piece, piece.indexOf('(')).end === piece.length - 1) {
+      const inner = reasonFor(wrap[1]);
+      if (inner) return inner;
+    }
+    if (BARE_ERR_ARG.test(piece)) return `argument \`${piece}\` prints raw error text; log .code()`;
     if (FORBIDDEN_ARG.test(stripStrings(piece))) return `argument \`${piece}\` carries a size, fps, name or title`;
     if (IDENT_ARG.test(stripStrings(piece))) return `argument \`${piece}\` is a path, URL, identity or id; log a kind or code`;
   }
   return null;
 }
 
-function literalReason(text) {
+function literalReason(text, safe = new Set()) {
   for (const m of text.matchAll(/r(#*)"[\s\S]*?"\1|"(?:[^"\\]|\\.)*"/g)) {
-    const lit = m[0];
-    if (NAMED_ERR.test(lit)) return 'a named error interpolation prints raw error text; log .code() or .kind()';
+    const lit = safe.size ? m[0].replace(/\{(\w+)(?::[^}]*)?\}/g, (all, n) => (safe.has(n) ? '{}' : all)) : m[0];
+    if (NAMED_ERR.test(lit)) return 'a named error interpolation prints raw error text; log .code()';
     if (SIZE.test(lit)) return 'a {w}x{h} size in a log line says what is on screen';
     for (const p of lit.matchAll(/\{(\w+)(?::[^}]*)?\}/g)) {
       if (FORBIDDEN_ARG.test(p[1])) return `"${p[1]}" interpolated into a log line (size, fps, name or title)`;
@@ -114,8 +169,8 @@ function maskTestModules(src) {
       for (let i = end; i < src.length; i++) {
         const c = src[i];
         if (c === '"') { i = skipString(src, i); continue; }
-        if (c === 'r' && /^r#*"/.test(src.slice(i, i + 8)) && !/[A-Za-z0-9_]/.test(src[i - 1] ?? '')) { i = skipRaw(src, i); continue; }
-        if (c === "'" && src[i + 2] === "'") { i += 2; continue; }
+        if (isRawAt(src, i)) { i = skipRaw(src, i); continue; }
+        if (c === "'") { i = skipChar(src, i); continue; }
         if (c === '/' && src[i + 1] === '/') { while (i < src.length && src[i] !== '\n') i++; continue; }
         if (c === '{') depth++;
         else if (c === '}' && --depth === 0) { end = i + 1; break; }
@@ -129,7 +184,7 @@ function maskTestModules(src) {
 
 /** Leaks in one Rust source: `#[cfg(test)]` modules are skipped, code after them is not. */
 export function findLeaks(source, file) {
-  const src = maskTestModules(source);
+  const src = maskTestModules(maskComments(source));
   const found = [];
   for (const m of src.matchAll(MACRO)) {
     const open = m.index + m[0].length - 1;
@@ -153,11 +208,14 @@ function walk(dir, acc = [], inSrc = false) {
 export function loadAllowlist(path) {
   if (!existsSync(path)) return [];
   const out = [];
-  for (const line of readFileSync(path, 'utf8').split('\n')) {
-    const t = line.replace(/\s+#.*$/, '').trim();
+  const lines = readFileSync(path, 'utf8').split('\n');
+  for (let n = 0; n < lines.length; n++) {
+    // A comment is ` # ` (a space on both sides); a needle may contain `#` (`{:#?}`, `#tag`).
+    const t = lines[n].replace(/\s#(?:\s.*)?$/, '').trim();
     if (!t || t.startsWith('#')) continue;
-    const i = t.indexOf(':');
-    out.push({ path: t.slice(0, i), needle: t.slice(i + 1).trim() });
+    const m = /^([^\s:]+):\s*(.*)$/.exec(t);
+    if (!m || !m[2]) throw new Error(`${path}: line ${n + 1}: allowlist line needs "path: needle", got "${t}"`);
+    out.push({ path: m[1], needle: m[2] });
   }
   return out;
 }

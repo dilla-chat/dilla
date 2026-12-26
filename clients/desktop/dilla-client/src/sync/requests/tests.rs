@@ -407,3 +407,61 @@ async fn a_long_retry_after_is_waited_for_once() {
     }
     assert_eq!(script.written(), 2, "no third try past the budget");
 }
+
+/// Inside [`FIRST_UNAVAILABLE`] the first 503 is the answer, and outside it is waited out. A request written again after
+/// a lost answer (the socket went, or the attempt ran out) is waited out in both: its first write may still run.
+#[tokio::test(start_paused = true)]
+async fn the_first_503_is_returned_once_asked_for_and_never_after_a_rewrite() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Lost {
+        No,
+        SocketDown,
+        TimedOut,
+    }
+    for (asked, lost) in [
+        (true, Lost::No),
+        (false, Lost::No),
+        (true, Lost::SocketDown),
+        (true, Lost::TimedOut),
+    ] {
+        let script = Arc::new(Script::default());
+        let socket = up(&script);
+        let s = socket.clone();
+        let request = async move {
+            let body = Zeroizing::new(vec![0x80]);
+            s.request("POST", "/v1/groups".into(), body, Some(vec![7; 16]))
+                .await
+        };
+        let call = if asked {
+            tokio::spawn(FIRST_UNAVAILABLE.scope((), request))
+        } else {
+            tokio::spawn(request)
+        };
+        let (mut id, _) = script.request(0).await;
+        match lost {
+            Lost::No => {}
+            Lost::SocketDown => {
+                socket.on_down();
+                socket.on_ready("incarnation".into());
+            }
+            Lost::TimedOut => tokio::time::sleep(ATTEMPT_TIMEOUT).await,
+        }
+        if lost != Lost::No {
+            (id, _) = script.request(1).await;
+        }
+        let written = script.written();
+        socket.on_response(&response(id, 503, &refusal("E_UNAVAILABLE", Some(1_000))));
+        run_ready().await;
+        if asked && lost == Lost::No {
+            assert!(call.is_finished(), "answered at once");
+            assert_eq!(call.await.unwrap().expect("an answer").status, 503);
+            tokio::time::sleep(Duration::from_secs(120)).await;
+            assert_eq!(script.written(), written, "not written again");
+        } else {
+            assert!(!call.is_finished(), "{asked} {lost:?}: waited out");
+            let (id, _) = script.request(written).await;
+            socket.on_response(&response(id, 201, b"\x80"));
+            assert_eq!(call.await.unwrap().expect("an answer").status, 201);
+        }
+    }
+}

@@ -23,6 +23,7 @@ use std::sync::Arc;
 use dilla_client::features::utilities::polls;
 use dilla_client::state::bot::PollCheck;
 use dilla_client::state::bot_admin::{MusicMarker, music_marker};
+use dilla_client::state::messages::TimelineUnavailable;
 use dilla_client::state::{
     AppState, Channel, ChannelId, CommunityId, ConnectionStatus, Member, Timeline, TimelineItem,
     TimelineItemState, UserId,
@@ -183,11 +184,15 @@ pub fn centred_offset(top: f32, height: f32, viewport: f32, inner: f32) -> f32 {
     (top + height / 2.0 - viewport / 2.0).clamp(0.0, (inner - viewport).max(0.0))
 }
 
-/// The first item of the log the reader has not read: `state Ok`, not their own, and stored after `last_read` (the read
-/// marker the view opened with). The "new messages" divider sits above it.
-pub fn divider_before(items: &[TimelineItem], last_read: u64) -> Option<usize> {
+/// The first item of the log the reader (`viewer`) has not read: `state Ok`, not theirs from any device, and stored after
+/// `last_read` (the read marker the view opened with). The "new messages" divider sits above it.
+pub fn divider_before(
+    items: &[TimelineItem],
+    viewer: Option<UserId>,
+    last_read: u64,
+) -> Option<usize> {
     items.iter().position(|i| {
-        i.state == TimelineItemState::Ok && !i.own && i.seq.is_some_and(|s| s > last_read)
+        i.state == TimelineItemState::Ok && !i.mine(viewer) && i.seq.is_some_and(|s| s > last_read)
     })
 }
 
@@ -205,8 +210,13 @@ pub enum UnreadAt {
 /// [`divider_before`] for loaded rows (`has_earlier`: the history holds more before them). The divider is only certain once
 /// the rows hold the read boundary: one at or before the marker, or the history's true start; until then the first unread
 /// may be in the rows not loaded.
-pub fn unread_among(items: &[TimelineItem], has_earlier: bool, last_read: u64) -> UnreadAt {
-    let Some(i) = divider_before(items, last_read) else {
+pub fn unread_among(
+    items: &[TimelineItem],
+    viewer: Option<UserId>,
+    has_earlier: bool,
+    last_read: u64,
+) -> UnreadAt {
+    let Some(i) = divider_before(items, viewer, last_read) else {
         return UnreadAt::None;
     };
     let boundary = !has_earlier || items.iter().any(|i| i.seq.is_some_and(|s| s <= last_read));
@@ -218,8 +228,8 @@ pub fn unread_among(items: &[TimelineItem], has_earlier: bool, last_read: u64) -
 }
 
 /// [`unread_among`] for a loaded timeline.
-pub fn unread_at(timeline: &Timeline, last_read: u64) -> UnreadAt {
-    unread_among(&timeline.items, timeline.has_earlier, last_read)
+pub fn unread_at(timeline: &Timeline, viewer: Option<UserId>, last_read: u64) -> UnreadAt {
+    unread_among(&timeline.items, viewer, timeline.has_earlier, last_read)
 }
 
 /// The log's "new messages" divider for `channel`: the marker its view opened with ([`dilla_client::state::DividerKey`]).
@@ -229,7 +239,7 @@ fn unread_in(state: &AppState, channel: ChannelId) -> UnreadAt {
         thread: None,
     };
     match (state.dividers.get(&key), state.timelines.get(&channel)) {
-        (Some(marker), Some(t)) => unread_at(t, *marker),
+        (Some(marker), Some(t)) => unread_at(t, state.account.user_id, *marker),
         _ => UnreadAt::None,
     }
 }
@@ -930,6 +940,15 @@ fn plain_body(
     (parts, named.get())
 }
 
+/// What a deleted message's row says: also that this device could not check who removed it, when it could not.
+pub(super) fn deleted_key(item: &TimelineItem) -> &'static str {
+    if item.is_unverified_removal() {
+        "shell.message.deletedUnverified"
+    } else {
+        "shell.message.deleted"
+    }
+}
+
 /// A row's body when it is not the plain markdown of its text ([`plain_body`]): a state's note, a poll post, the music
 /// announcement or a webhook post. These read other state than the row's, so they are made on every draw.
 fn special_body(
@@ -943,7 +962,7 @@ fn special_body(
 ) -> Option<Vec<Body>> {
     Some(match item.state {
         TimelineItemState::CannotRead => vec![Body::Text(t("shell.message.cannotRead").to_owned())],
-        TimelineItemState::Deleted => vec![Body::Text(t("shell.message.deleted").to_owned())],
+        TimelineItemState::Deleted => vec![Body::Text(t(deleted_key(item)).to_owned())],
         _ => {
             // A poll post is read before anything else: its marker excludes a music announcement and a webhook.
             let poll = poll_body(item, state, Some(community), live, zone);
@@ -1101,8 +1120,8 @@ fn spoken_item_of(
 }
 
 /// What the log reads out as it arrives (MessageLog.tsx `aria-live="polite" aria-relevant="additions"`): the newest
-/// readable message of the open log when it is someone else's and newer than `seen`, the key last spoken (or the tail
-/// when the log opened). Returns the key to remember and, when there is one, the text to announce.
+/// readable message of the open log when another person wrote it (the viewer's own from another device is not read out) and
+/// it is newer than `seen`, the key last spoken (or the tail when the log opened). Returns the key to remember and, when there is one, the text to announce.
 pub fn arrival(
     state: &AppState,
     channel: &Channel,
@@ -1131,7 +1150,7 @@ pub fn arrival(
         // Another log (or the first look at this one): its tail is what was already there.
         Some((c, _)) if *c != channel.id => Some((key, None)),
         None => Some((key, None)),
-        Some(_) if last.own || !readable(last) => Some((key, None)),
+        Some(_) if last.mine(state.account.user_id) || !readable(last) => Some((key, None)),
         // A blocked person's message is not read out (T15).
         Some(_)
             if last
@@ -1263,15 +1282,27 @@ fn welcome_text(channel: &str, dm: bool) -> (String, String) {
     }
 }
 
+/// Conversation.tsx:397: the log is busy while its timeline or a "load earlier" is being read. A log that cannot be shown
+/// is not: a screen reader may keep a busy log's text, here the reason, to itself.
+fn log_busy(head: LogHead, unavailable: bool, loading_earlier: bool) -> bool {
+    (head == LogHead::Loading && !unavailable) || loading_earlier
+}
+
 /// The head's title and body for the log: the welcome. A timeline not read yet draws [`loading_key`]'s one line instead
 /// (never the welcome of an empty channel).
 fn head_text(channel: &str, dm: bool) -> (String, String) {
     welcome_text(channel, dm)
 }
 
-/// The line a log shows while its timeline is not read: loading when the gateway is up, else waiting for it.
-fn loading_key(link: ConnectionStatus) -> &'static str {
-    if link == ConnectionStatus::Online {
+/// The line a log shows while its timeline is not read: why it cannot be shown, when it cannot (`unavailable`); else
+/// loading when the gateway is up, or waiting for it.
+fn loading_key(link: ConnectionStatus, unavailable: Option<&TimelineUnavailable>) -> &'static str {
+    if let Some(why) = unavailable {
+        match why {
+            TimelineUnavailable::FeedRefused { .. } => "shell.log.feedRefused",
+            TimelineUnavailable::FeedInvalid { .. } => "shell.log.feedInvalid",
+        }
+    } else if link == ConnectionStatus::Online {
         "shell.log.loading"
     } else {
         "shell.log.waiting"
@@ -2556,7 +2587,10 @@ pub fn render(
             shown.len() + privates.len(),
             state.timelines.contains_key(&channel.id),
         ),
-        LogHead::Loading => Some(loading_key(state.connection.status)),
+        LogHead::Loading => Some(loading_key(
+            state.connection.status,
+            state.messages.unavailable.get(&channel.id),
+        )),
         LogHead::Earlier => None,
     }
     .map(|key| (key, empty_note_lines(key, width)));
@@ -2913,8 +2947,9 @@ pub fn render(
     } else {
         format!("#{}", channel.name)
     };
-    // Conversation.tsx:397: the log is busy while its timeline or a "load earlier" is being read.
-    let busy = head == LogHead::Loading || ui.read(cx).loading_earlier == Some(channel.id);
+    let unavailable = state.messages.unavailable.contains_key(&channel.id);
+    let earlier = ui.read(cx).loading_earlier == Some(channel.id);
+    let busy = log_busy(head, unavailable, earlier);
     let log = div().id("message-log").a11y(
         Role::Log,
         t("shell.log.label").replace("#{channel}", &target),
@@ -3252,6 +3287,7 @@ fn page(scroll: &ScrollHandle, direction: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dilla_client::state::messages::REMOVAL_UNVERIFIED;
     use dilla_client::state::{DeviceId, TimelineItemState, UserId};
 
     /// The focus ring shows only for focus in the row that the keyboard put there (`:focus-visible`).
@@ -4408,6 +4444,32 @@ mod tests {
         assert!(text.expect("announced").ends_with(": bob asked:"));
     }
 
+    /// The log reads out what other people write: a message the viewer sent from another of their devices is their own.
+    #[test]
+    fn only_another_persons_message_is_announced() {
+        let (mut s, _, _) = poll_world(false);
+        let channel = s.channels[0].clone();
+        s.account.user_id = Some(UserId([9; 16]));
+        let clock = Clock::Fixed { now: 0, utc: true };
+        let seen = Some((channel.id, "first".to_owned()));
+        for (sender, own, announced) in [(1, false, true), (9, false, false), (9, true, false)] {
+            let mut last = item(sender, 2);
+            last.own = own;
+            let key = last.key.clone();
+            let tl = Timeline {
+                channel_id: channel.id,
+                group: Default::default(),
+                items: vec![last],
+                has_earlier: false,
+            };
+            s.timelines.insert(channel.id, tl);
+            let (heard, text) = arrival(&s, &channel, clock, seen.as_ref()).expect("a new row");
+            assert_eq!(text.is_some(), announced, "from {sender}, own {own}");
+            // Remembered either way, so it is not read out later.
+            assert!(heard.1.starts_with(&key));
+        }
+    }
+
     #[test]
     fn an_edited_poll_post_shows_its_text() {
         let (s, community, mut i) = poll_world(true);
@@ -4539,24 +4601,86 @@ mod tests {
         let welcome = head_text("general", false);
         assert_eq!(welcome.0, "Welcome to #general");
         assert_eq!(
-            t(loading_key(ConnectionStatus::Online)),
+            t(loading_key(ConnectionStatus::Online, None)),
             t("shell.log.loading")
         );
         for link in [ConnectionStatus::Offline, ConnectionStatus::Connecting] {
-            assert_eq!(loading_key(link), "shell.log.waiting");
+            assert_eq!(loading_key(link, None), "shell.log.waiting");
         }
         for text in [
-            t(loading_key(ConnectionStatus::Online)),
+            t(loading_key(ConnectionStatus::Online, None)),
             t("shell.log.waiting"),
         ] {
             assert!(!text.contains("Welcome") && !text.contains("start of"));
         }
         // The log draws that line as one muted note (the empty note's style), never as the welcome block.
-        assert_eq!(loading_key(ConnectionStatus::Online), "shell.log.loading");
-        assert_eq!(loading_key(ConnectionStatus::Offline), "shell.log.waiting");
-        let (lines, height) = empty_note_lines(loading_key(ConnectionStatus::Online), 600.0);
+        assert_eq!(
+            loading_key(ConnectionStatus::Online, None),
+            "shell.log.loading"
+        );
+        assert_eq!(
+            loading_key(ConnectionStatus::Offline, None),
+            "shell.log.waiting"
+        );
+        let (lines, height) = empty_note_lines(loading_key(ConnectionStatus::Online, None), 600.0);
         assert_eq!(lines.len(), 1);
         assert!(height < welcome_height(1, 0, Density::Regular));
+    }
+
+    /// A channel that cannot be shown says why, connected or not, for as long as it cannot.
+    #[test]
+    fn a_channel_that_cannot_be_shown_says_why() {
+        let refused = TimelineUnavailable::FeedRefused {
+            status: 403,
+            code: "E_FORBIDDEN".into(),
+        };
+        let invalid = TimelineUnavailable::FeedInvalid {
+            code: "E_REMOVAL_FEED".into(),
+        };
+        let ch = ChannelId([1; 16]);
+        let mut s = AppState::default();
+        for (why, key) in [
+            (refused, "shell.log.feedRefused"),
+            (invalid, "shell.log.feedInvalid"),
+        ] {
+            s.messages.unavailable.insert(ch, why.clone());
+            for link in [ConnectionStatus::Online, ConnectionStatus::Offline] {
+                assert_eq!(loading_key(link, s.messages.unavailable.get(&ch)), key);
+            }
+            assert!(!t(key).contains(why.code()), "no code in the text");
+        }
+        s.messages.unavailable.remove(&ch);
+        assert_eq!(
+            loading_key(ConnectionStatus::Online, s.messages.unavailable.get(&ch)),
+            "shell.log.loading"
+        );
+    }
+
+    /// A log is busy while it is read, not when it says why it cannot be shown.
+    #[test]
+    fn a_log_that_cannot_be_shown_is_not_busy() {
+        assert!(log_busy(LogHead::Loading, false, false));
+        assert!(log_busy(LogHead::Welcome, false, true));
+        assert!(!log_busy(LogHead::Welcome, false, false));
+        assert!(!log_busy(LogHead::Loading, true, false));
+    }
+
+    /// A deleted row says so, and also that this device could not check who removed it when it could not.
+    #[test]
+    fn a_deleted_row_says_when_its_removal_was_not_checked() {
+        let (s, community, _) = poll_world(false);
+        for (reason, key) in [
+            ("", "shell.message.deleted"),
+            (REMOVAL_UNVERIFIED, "shell.message.deletedUnverified"),
+        ] {
+            let mut gone = item(7, 10);
+            gone.state = TimelineItemState::Deleted;
+            gone.reason = reason.into();
+            assert_eq!(
+                body_parts(&s, &[], community, &gone, false, &UTC),
+                [Body::Text(t(key).into())]
+            );
+        }
     }
 
     /// Conversation.tsx:394-395: the note under the welcome, `emptyMade` for a channel this client made, none in a DM, with
@@ -4944,37 +5068,69 @@ mod tests {
     #[test]
     fn divider_sits_above_the_first_unread_from_someone_else() {
         let items = six();
-        assert_eq!(divider_before(&items, 3), Some(4));
+        assert_eq!(divider_before(&items, None, 3), Some(4));
         assert_eq!(items[4].seq, Some(5));
         // A message that does not read (a removed one) does not open it either.
         let mut odd = six();
         odd[4].state = TimelineItemState::Deleted;
-        assert_eq!(divider_before(&odd, 3), Some(5));
+        assert_eq!(divider_before(&odd, None, 3), Some(5));
+    }
+
+    /// Moderation Task 5: what the reader sent from another device is not new to them (the core counts it unread nowhere).
+    #[test]
+    fn my_message_from_another_device_does_not_open_the_divider() {
+        let mut items = six();
+        items[4].sender_user = Some(UserId([8; 16]));
+        assert!(!items[4].own);
+        assert_eq!(divider_before(&items, Some(UserId([8; 16])), 3), Some(5));
+    }
+
+    /// The same through the state the log reads: the viewer is the signed-in account.
+    #[test]
+    fn the_logs_divider_goes_by_the_signed_in_account() {
+        let (mut s, _, _) = poll_world(false);
+        let channel = s.channels[0].id;
+        s.account.user_id = Some(UserId([8; 16]));
+        let key = dilla_client::state::DividerKey {
+            channel,
+            thread: None,
+        };
+        s.dividers.insert(key, 3);
+        let mut items = six();
+        items[4].sender_user = s.account.user_id;
+        let tl = Timeline {
+            channel_id: channel,
+            group: Default::default(),
+            items,
+            has_earlier: false,
+        };
+        s.timelines.insert(channel, tl);
+        assert_eq!(unread_in(&s, channel), UnreadAt::Row(5));
     }
 
     #[test]
     fn no_divider_when_nothing_is_unread() {
         let items = six();
         assert_eq!(
-            divider_before(&items, 3),
+            divider_before(&items, None, 3),
             Some(4),
             "with the marker before it, there is one"
         );
-        assert_eq!(divider_before(&items, 6), None);
+        assert_eq!(divider_before(&items, None, 6), None);
         // Only the reader's own message is after the marker.
-        assert_eq!(divider_before(&items[..4], 3), None);
-        assert_eq!(divider_before(&[], 0), None);
+        assert_eq!(divider_before(&items[..4], None, 3), None);
+        assert_eq!(divider_before(&[], None, 0), None);
     }
 
     /// The marker the view opened with does not move as messages arrive, so neither does the divider's place.
     #[test]
     fn the_divider_stays_put_as_messages_arrive() {
         let mut items = six();
-        let before = divider_before(&items, 3);
+        let before = divider_before(&items, None, 3);
         assert_eq!(before, Some(4));
         items.push(item(2, 7));
         items.push(item(3, 8));
-        assert_eq!(divider_before(&items, 3), before);
+        assert_eq!(divider_before(&items, None, 3), before);
     }
 
     /// Until the rows hold the read boundary the first unread may be further back: the divider is not drawn at the first
@@ -4982,10 +5138,10 @@ mod tests {
     #[test]
     fn the_divider_waits_for_the_read_boundary() {
         let held: Vec<TimelineItem> = (4..=6).map(|n| item(2, n)).collect();
-        assert_eq!(unread_among(&held, true, 2), UnreadAt::Earlier);
-        assert_eq!(unread_among(&held, false, 2), UnreadAt::Row(0));
-        assert_eq!(unread_among(&six(), true, 3), UnreadAt::Row(4));
-        assert_eq!(unread_among(&six(), true, 6), UnreadAt::None);
+        assert_eq!(unread_among(&held, None, true, 2), UnreadAt::Earlier);
+        assert_eq!(unread_among(&held, None, false, 2), UnreadAt::Row(0));
+        assert_eq!(unread_among(&six(), None, true, 3), UnreadAt::Row(4));
+        assert_eq!(unread_among(&six(), None, true, 6), UnreadAt::None);
     }
 
     /// The divider takes a line of its own above its row, under the row's day divider.

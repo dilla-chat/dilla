@@ -212,3 +212,11 @@ export function parseYaml(text) {
   if (i < lines.length) throw new YamlError(`unparsed content: ${lines[i].trim()}`, i);
   return doc;
 }
+
+/**
+ * Every `${{ … }}` expression of a text: `{ expr, index, end }`, `expr` as written, spaces included. A `}}` inside a quoted
+ * string does not end one, as on GitHub; an expression with an unclosed quote ends at the first `}}`. ci-local and
+ * scripts/check-ci-workflow.mjs both read expressions with it.
+ */
+const EXPRESSION = /\$\{\{((?:'[^']*'|(?!\}\})[^'])*)\}\}|\$\{\{([\s\S]*?)\}\}/g;
+export const expressionsAt = (text) => [...text.matchAll(EXPRESSION)].map((m) => ({ expr: m[1] ?? m[2], index: m.index, end: m.index + m[0].length }));

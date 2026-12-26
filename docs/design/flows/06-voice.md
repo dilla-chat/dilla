@@ -280,6 +280,8 @@ There is no sound for one's own join, leave, mute or deafen (R2), and no ringbac
 
 ## Copy
 
+Struck keys were shown only by the browser client. They were removed with it (commit `c94573cc3`) and are no longer in the app's strings.
+
 Every key below is one string of `packages/web/src/strings/en.ts`, byte for byte (task 9 checks it).
 
 *Sidebar, rows and dock:*
@@ -296,7 +298,7 @@ Every key below is one string of `packages/web/src/strings/en.ts`, byte for byte
 - `voice.dock.details.ping='Ping'`, `voice.dock.details.upload='Upload'`, `voice.dock.details.download='Download'`, `voice.dock.details.loss='Packet loss'`, `voice.dock.details.kbps='{kbps} kb/s'`, `voice.dock.details.lossValue='{pct} %'` (the link tooltip's rows, on hover or focus; the rates live there only)
 - `voice.announce.connecting='Connecting to {where}.'`, `voice.announce.connected='Voice connected.'`, `voice.announce.weak='Weak connection.'`, `voice.announce.bad='Bad connection.'`, `voice.announce.paused='Call paused.'` (a label change is said once; the ping never; added 2026-12-12)
 - `voice.dock.ptt='hold {key} to talk'`, `voice.dock.pttNoKey='push to talk: no key set'`, `voice.dock.pttSetKey='set a key'` (the dock's line while push to talk is in force, on its own line under the meter; `{key}` is the stored key as Settings shows it; `set a key` opens Settings → voice; added 2026-10-14, product walk M7, replacing `settings.voice.ptt` there)
-- `voice.audioBlocked='Your browser paused call audio.'`, `voice.audioStart='turn on audio'` (the dock's line and its button while the browser holds call audio back, its autoplay rule; one press starts it; the line goes once audio plays; added 2026-10-14, web3.3)
+- ~~`voice.audioBlocked='Your browser paused call audio.'`~~, ~~`voice.audioStart='turn on audio'`~~ (the dock's line and its button while the browser holds call audio back, its autoplay rule; one press starts it; the line goes once audio plays; added 2026-10-14, web3.3)
 - `call.where='the call with {name}'` (`{where}` of a DM or group-DM call, with the DM's name; a voice channel's `{where}` is its name; added 2026-10-14, product walk M8)
 - `voice.mute='mute'`, `voice.deafen='deafen'`, `voice.leave='leave'`
 - `voice.cameraOn='camera'`, `voice.shareOn='share screen'`
@@ -311,7 +313,7 @@ Amended 2026-10-14 (controller ruling on WB a11y I4): mute, deafen, camera and s
 - `voice.state.notHeard='not heard yet'`, `voice.state.unverified='unverified stream'`, `voice.state.connecting='connecting'`
 - `voice.state.video='camera on'`, `voice.state.screen='sharing screen'`
 - `voice.state.noSound='no sound'` (the glyph-only state of a remote screen tile whose share carries no sound; added 2026-10-21, #37)
-- `voice.tag.web='web'`, `voice.tag.bot='bot'` (the participant tags, as the message rows show them; added 2026-10-13, task-9 review m7)
+- ~~`voice.tag.web='web'`~~, `voice.tag.bot='bot'` (the participant tags, as the message rows show them; added 2026-10-13, task-9 review m7)
 
 *Announcements:*
 - `voice.announce.joined='You joined {where}.'`, `voice.announce.left='You left {where}.'`
@@ -344,16 +346,16 @@ Amended 2026-10-14 (controller ruling on WB a11y I4): mute, deafen, camera and s
 - `voice.full='This voice is full.'`
 - `voice.sharersFull='Too many people are sharing. Try again when someone stops.'`
 - (Signal task 8, fix round 1, Jonas 2026-10-28: the sharer's sound-source select and its notice action were removed; a silent share keeps the default source. Its seven `voice.shareAudio.*` keys are gone.)
-- `voice.shareAudio.none.unsupported='Your screen is shared without sound. This browser can’t share sound; Chrome or Edge can share a browser tab with its sound.'` (the sharer's notice once the share started without sound, in Firefox-based browsers and Safari; added 2026-10-21, #37)
-- `voice.shareAudio.none.tabOnly='Your screen is shared without sound. Here only a browser tab can carry sound: share a tab and keep "Also share tab audio" ticked.'` (the same notice in Chromium on Linux)
-- `voice.shareAudio.none.tabOrSystem='Your screen is shared without sound. To share sound, share a browser tab, or tick "Also share system audio" when you pick a screen.'` (the same notice in Chromium on Windows, ChromeOS and macOS)
+- ~~`voice.shareAudio.none.unsupported='Your screen is shared without sound. This browser can’t share sound; Chrome or Edge can share a browser tab with its sound.'`~~ (the sharer's notice once the share started without sound, in Firefox-based browsers and Safari; added 2026-10-21, #37)
+- ~~`voice.shareAudio.none.tabOnly='Your screen is shared without sound. Here only a browser tab can carry sound: share a tab and keep "Also share tab audio" ticked.'`~~ (the same notice in Chromium on Linux)
+- ~~`voice.shareAudio.none.tabOrSystem='Your screen is shared without sound. To share sound, share a browser tab, or tick "Also share system audio" when you pick a screen.'`~~ (the same notice in Chromium on Windows, ChromeOS and macOS)
 - `voice.failed='Could not join voice. Try again.'`
 - `voice.otherTab='Voice is open in another tab of this browser.'`
 - `voice.micDenied='The microphone is blocked. You can listen; allow the microphone in the browser to talk.'`
 - `voice.micMissing='No microphone found. You can listen.'`
 - `voice.micFailed='The microphone could not be connected. You can listen.'` (added 2026-10-13, task-8b review m4)
-- `voice.unsupported.title='Voice does not work in this browser'`
-- `voice.unsupported.body='This browser lacks a feature dilla needs for voice. Use a current Chromium-based browser or Firefox.'`
+- ~~`voice.unsupported.title='Voice does not work in this browser'`~~
+- ~~`voice.unsupported.body='This browser lacks a feature dilla needs for voice. Use a current Chromium-based browser or Firefox.'`~~
 - `voice.unsupported.close='Close'`
 
 *Ringing:*
@@ -374,11 +376,11 @@ Amended 2026-10-14 (controller ruling on WB a11y I4): mute, deafen, camera and s
 *Settings:*
 - `settings.nav.voice='Voice'`, `settings.voice.section='Voice'`
 - `settings.voice.input='Input device'`, `settings.voice.output='Output device'`, `settings.voice.systemDefault='System default'`
-- `settings.voice.outputUnsupported='This browser plays voice on the system default device.'` (the output picker shows only where `AudioContext.prototype.setSinkId` exists, Chromium; Firefox and Safari show this line and play on the system default; noted 2026-10-14, web3.3)
+- ~~`settings.voice.outputUnsupported='This browser plays voice on the system default device.'`~~ (the output picker shows only where `AudioContext.prototype.setSinkId` exists, Chromium; Firefox and Safari show this line and play on the system default; noted 2026-10-14, web3.3)
 - `settings.voice.mode='Input mode'`, `settings.voice.vad='Voice activity'`, `settings.voice.ptt='Push to talk'`
 - `settings.voice.pttKey='Shortcut'`, `settings.voice.pttNone='No key set'`, `settings.voice.pttSet='Change'` (Ruling AX, Signal task 10b fix round 1: the prototype's copy; while it listens the key box says `signalSettings.voice.pttListening='Press a key…'` and the button `signalSettings.voice.pttCancel='Cancel'`, which cancels)
 - `signalSettings.voice.testEchoOff='Echo cancellation is off: use headphones, or your speakers will feed back into the mic.'` (under the Mic test description while echo cancellation is off; Let's check never plays above 100 %)
-- `signalSettings.voice.stageUnsupported='This browser cannot apply the input volume or sensitivity: your microphone is sent as it is.'`, `signalSettings.voice.stageFailedOpen='Input volume and sensitivity could not start: your microphone is sent as it is.'`, `signalSettings.voice.stageFailedClosed='Sensitivity could not start, so with a manual threshold nothing is sent. Turn on automatic sensitivity or use push to talk to be heard.'` (Settings → Voice during a call whose input stage is not applied; fix round 1, M1)
+- ~~`signalSettings.voice.stageUnsupported='This browser cannot apply the input volume or sensitivity: your microphone is sent as it is.'`~~, `signalSettings.voice.stageFailedOpen='Input volume and sensitivity could not start: your microphone is sent as it is.'`, `signalSettings.voice.stageFailedClosed='Sensitivity could not start, so with a manual threshold nothing is sent. Turn on automatic sensitivity or use push to talk to be heard.'` (Settings → Voice during a call whose input stage is not applied; fix round 1, M1)
 - `settings.voice.pttPrompt='Press the key to use. Escape cancels. It works only while dilla is the active tab.'`
 - `settings.voice.pttRefused='That key types text, moves the focus or needs another key. Use one key on its own, such as Pause, Scroll Lock or F13 to F24.'` (added 2026-10-13, task-7 review M9; reworded 2026-10-13, task-8b review I2; 2026-10-14, WB a11y m2: Insert is no longer suggested, since NVDA and JAWS use it as their modifier key; it is still accepted)
 - `settings.voice.noise='Noise suppression'`, `settings.voice.level='Input level'`

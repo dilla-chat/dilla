@@ -35,10 +35,8 @@ Steps that only make sense on GitHub are mapped to local equivalents:
 | `actions/checkout`, `actions/cache*` | nothing: the working tree is the checkout, and `target/` and `~/.cargo` persist |
 | `actions/setup-node`, `actions/setup-go` | prerequisite checks against `.nvmrc` and `go.mod` |
 | `actions/upload-artifact` / `download-artifact` | a copy through `target/ci-local/artifacts/<name>/` into the path the later job reads (`internal/mlswasi/testdata`, `artifacts/`, …) |
-| the clang 23 apt step | a check that `/usr/bin/clang-23`, or a `clang`/`llvm-ar` on PATH from the same LLVM line, exists; the local one stands in |
-| `ci-apt-cache.sh`, `playwright install --with-deps` | the browsers are installed with `npx playwright install` (once per run); the system libraries are a prerequisite |
 | `ci-audio-server.sh` | a check that `pactl info` reaches a running PipeWire-Pulse or PulseAudio server, run inside the loopback-only namespace below |
-| steps that start at the audio server (the old browser-media job; no server.yml job uses this today, the machinery stays) | run inside an unprivileged user + network namespace (`unshare --user --map-root-user --net`, entered with `nsenter --user --net --preserve-credentials`, which an unprivileged nsenter needs to skip `setgroups`). Only loopback and a dummy interface `d0` (10.77.0.2/24, default route via 10.77.0.1 onlink) are up: WebRTC needs a non-loopback host candidate, and the dummy has no physical link and no route to the host: this host's network flaps (Chromium `ERR_NETWORK_CHANGED`) cannot reach the suite. The setup steps before it need the network and run outside. Without unprivileged user namespaces the job fails and names the sysctls; where the namespace cannot be set up (the `dummy` module is not loaded, which a user namespace cannot autoload, or `ip` is missing) it fails and names `modprobe dummy` and iproute2. It never runs unshielded. GitHub CI is unchanged |
+| the steps of a job with `netnsFrom` in `JOB_MAP`, from the one it names (no job uses this today; the machinery is kept for a suite that must not reach the network) | run inside an unprivileged user + network namespace (`unshare --user --map-root-user --net`, entered with `nsenter --user --net --preserve-credentials`, which an unprivileged nsenter needs to skip `setgroups`). Only loopback and a dummy interface `d0` (10.77.0.2/24, default route via 10.77.0.1 onlink) are up: WebRTC needs a non-loopback host candidate, and the dummy has no physical link and no route to the host, so a change of this host's network cannot reach the suite. The setup steps before it need the network and run outside. Without unprivileged user namespaces the job fails and names the sysctls; where the namespace cannot be set up (the `dummy` module is not loaded, which a user namespace cannot autoload, or `ip` is missing) it fails and names `modprobe dummy` and iproute2. It never runs unshielded. GitHub CI is unchanged |
 | `sudo prlimit` (rust-native) | the same `prlimit` without sudo, within the hard limit |
 | the `postgres` service (go-postgres) | a throwaway `podman` (or `docker`) container with the same image, env and initdb args, published on a free local port. `DILLA_TEST_PG` points at that port. The container is removed after the job, on failure, and on Ctrl-C |
 | `changes` | computed in process by `scripts/ci-areas.mjs`: every area for a full run, the diff's areas for `--changed` |
@@ -49,9 +47,8 @@ The server-scripts job's `npm run test:ci-check` runs in a fresh copy of the tra
 aren't tracked.
 
 Steps that several jobs share run once per run: `npm ci` (before any job, so it never removes `node_modules` from
-under a running job), the `install-ci-tool.sh` installs, the `wasm-pack build`s and the Playwright installs. The pinned
-CI tools that `install-ci-tool.sh` downloads (golangci-lint with its gosec rules, wasm-pack, wasm-bindgen, binaryen,
-cargo-deny and sqlc) land in `target/ci-local/runner-temp/dilla-ci-tools`. They go ahead of your own copies on PATH,
+under a running job) and the `install-ci-tool.sh` installs. The pinned
+CI tools that `install-ci-tool.sh` downloads (golangci-lint with its gosec rules, cargo-deny and sqlc) land in `target/ci-local/runner-temp/dilla-ci-tools`. They go ahead of your own copies on PATH,
 so the lint is the one CI runs.
 
 `npm run check:ci` (the docs job) runs `localMirrorProblems`. If any workflow gains a job, step, action, service,
@@ -108,20 +105,29 @@ and locally alike. Tests never key on `CI`, which ci-local sets.
 - The exit status is non-zero when any job failed or was cancelled.
 
 The jobs run on the working tree as it is. go-sqlc and the vectors checks require a clean tree, as CI sees the pushed
-commit, so commit before the run that gates your push. go-release builds the release binaries; they embed no
-browser client, so it needs no `internal/web/dist` and has no snapshot step.
+commit, so commit before the run that gates your push. go-release builds the release binaries, and changes no tracked file.
 
 The run sweeps `target/` and keeps it under a cap of 120 GiB, once before the first job, again whenever a job that ran
 cargo finishes with no other job inside cargo (otherwise at the next finish), and once when the run ends (or is
-interrupted). The sweep removes `target/debug/incremental` and the superseded outputs in `target/debug/deps` (an older
-hash of a test or bin executable, its `.d` file, or a workspace crate's rlib/rmeta, when a newer one exists). If the size
-is still over the cap it drops the oldest files in `deps` and `examples`, and stops as soon as the size fits. It never
-touches `target/*/build`, the native crates' artifacts (see `docs/dev/testing.md`, "Keeping target/ small"),
-`target/ci-local` or `target/release`, and it skips everything while a `cargo` or `rustc` runs under the repo.
+interrupted). The sweep removes `target/debug/incremental` and the superseded outputs, when a newer one exists. In
+`target/debug/build/<package>/` (cargo's layout since Rust 1.100) that is an older unit directory of the same test, bin,
+example or workspace lib, whole; a workspace lib keeps its three newest, builds and checks counted apart. In
+`target/debug/deps` (the layout before) it is an older hash of a test or bin executable, its `.d` file, or a workspace
+crate's rlib/rmeta. If the size is still over the cap it drops the oldest unit directories of tests, bins and examples
+and the oldest files in `deps` and `examples`, and stops as soon as the size fits; when nothing it may take is left,
+the log line says the target is still over the cap. It never touches a library's unit directory that the sweep left, a
+build script's output, the native crates' artifacts (see `docs/dev/testing.md`, "Keeping target/ small"), a unit
+directory it can't read with certainty, `target/ci-local` or `target/release`. A unit directory whose
+rebuild didn't finish (it is in flight, failed or was interrupted) is never swept; the cap takes it only when it is a
+test's, bin's or example's and nothing in it has changed for 24 hours. One whose first build never finished can't be
+read with certainty, so neither takes it. It skips everything while a `cargo` or `rustc` runs under the
+repo. It checks again before every batch of removals and stops when one has started: the log line then ends with
+`stopped: cargo started`. The run keeps a stopped sweep owed, as it does a skipped one, and makes it up at the next
+finish with no job inside cargo, or when the run ends.
 `DILLA_TARGET_CAP_GB` sets the cap in GiB, and `0` turns the sweep and the cap off. `npm run target:cap` does the same by
-hand. Hard-linked files (cargo links `target/debug/<bin>` to its `deps` copy) count once, and an invalid `DILLA_TARGET_CAP_GB` warns and uses 120.
+hand. Hard-linked files (cargo links `target/debug/<bin>` to the executable in its unit directory) count once, and an invalid `DILLA_TARGET_CAP_GB` warns and uses 120.
 
-The web client is gone from CI; see the frozen-reference note in `CONTRIBUTING.md`.
+The web client is gone from CI and from the repository (`CONTRIBUTING.md`).
 
 ## Prerequisites
 
@@ -131,11 +137,10 @@ The web client is gone from CI; see the frozen-reference note in `CONTRIBUTING.m
 - Node.js of `.nvmrc` (24) with npm
 - Go of `go.mod`'s `go` line (1.27.5)
 - rustup; `rust-toolchain.toml` pins the toolchain, with clippy, rustfmt and the wasm32 targets
-- clang and llvm-ar from the LLVM 23.1 line (`/usr/bin/clang-23`, or a `clang`/`llvm-ar` on PATH that reports 23.1)
-- the system libraries Playwright's Chromium needs (`npx playwright install-deps chromium` on Debian/Ubuntu, or your
-  distribution's packages)
+- for the desktop-gpui golden screens: a Vulkan driver, DejaVu Sans, Noto Color Emoji and a font with katakana (the
+  gpui-linux job of `desktop-gpui.yml` installs them, but for DejaVu Sans, which its runner image has)
 - a running PipeWire-Pulse or PulseAudio server and `pactl`, for the desktop-gpui audio tests
-- util-linux `unshare` and `nsenter`, iproute2 `ip`, and unprivileged user namespaces (`kernel.unprivileged_userns_clone=1`, `user.max_user_namespaces` above 0, `kernel.apparmor_restrict_unprivileged_userns=0` on Ubuntu 24.04), for browser-media
+- util-linux `unshare` and `nsenter`, iproute2 `ip`, and unprivileged user namespaces (`kernel.unprivileged_userns_clone=1`, `user.max_user_namespaces` above 0, `kernel.apparmor_restrict_unprivileged_userns=0` on Ubuntu 24.04), only for a job with `netnsFrom` (none today)
 - podman or docker, for go-postgres
 - network access to the release hosts that `install-ci-tool.sh` downloads from, to proxy.golang.org (govulncheck), and
   to unicode.org for the profile-text tables

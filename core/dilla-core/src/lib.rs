@@ -1,7 +1,7 @@
 //! dilla-core: the cryptographic, protocol and storage core of dilla.
 //!
-//! Every module here is target-agnostic. The two binding crates
-//! (`dilla-core-wasm`, `dilla-core-wasi`) hold the target-specific glue.
+//! Every module here is target-agnostic. The binding crate
+//! (`dilla-core-wasi`) holds the target-specific glue.
 #![forbid(unsafe_code)]
 
 pub mod assets;
@@ -16,7 +16,7 @@ pub mod error;
 pub mod identity;
 pub mod ids;
 pub mod mls;
-// Native only: keying a store file on SQLite3 Multiple Ciphers (the browser keys OPFS in dilla-core-wasm).
+// Native only: keying a store file on SQLite3 Multiple Ciphers.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod native_store;
 pub mod public_group;

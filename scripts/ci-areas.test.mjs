@@ -8,13 +8,14 @@ process.on('exit', () => rmSync(TEST_ROOT, { recursive: true, force: true }));
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { areasFor, classifyFile, computeAreas, gateExpression, gpuiLinuxShards, JOB_GATES, lockAreas, lockVerdict, manifestNames, PATH_RULES, jobRuns, reachableOutputs, trackedFiles, WORKFLOWS } from './ci-areas.mjs';
+import { areasFor, BOT_AREA, BOT_SHARDS, classifyFile, computeAreas, FORCES, gateExpression, gpuiLinuxShards, JOB_GATES, lockAreas, lockVerdict, manifestNames, PATH_RULES, jobRuns, reachableOutputs, trackedFiles, WORKFLOWS } from './ci-areas.mjs';
 import { parseYaml } from './ci-local-yaml.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./ci-areas.mjs', import.meta.url));
 const REPO_ROOT = join(dirname(SCRIPT), '..');
 
-const out = (on) => ({ server: false, shared: false, desktop: false, 'server-contract': false, text: false, lock: false, code: on.length > 0, ...Object.fromEntries(on.map((area) => [area, true])) });
+// `bot` is the Bot's own area (BOT_AREA): no part of "everything", on only for a change to the Bot's paths.
+const out = (on) => ({ server: false, shared: false, desktop: false, 'server-contract': false, text: false, lock: false, code: on.length > 0, bot: false, ...Object.fromEntries(on.map((area) => [area, true])) });
 const NONE = out([]);
 const ALL = out(['server', 'shared', 'desktop', 'server-contract', 'text', 'lock']);
 const ALL_SHARED = () => out(['server', 'shared', 'desktop', 'lock']);
@@ -39,7 +40,7 @@ test('docs-only changes set no area', () => {
     ['README.md'],
     ['docs/deploy/README.md', 'docs/screenshots/channel.png'],
     ['docs/superpowers/plans/2026-10-14-plan.md', 'docs/spikes/2026-09-wazero.md'],
-    ['internal/api/README.md', 'e2e/README.md', 'scripts/README.md'],
+    ['internal/api/README.md', 'scripts/README.md'],
     ['CONTRIBUTING.md', 'docs/a.md', 'LICENSE'],
   ]) {
     assert.deepEqual(areasFor(files), NONE, files.join(' '));
@@ -65,8 +66,8 @@ test('a desktop-only PR runs no server job', () => {
   assert.deepEqual(outputs, out(['desktop']));
   assert.deepEqual(ranJobs('server', outputs), []);
   assert.deepEqual(ranJobs('desktop-gpui', outputs).sort(), ['gpui', 'gpui-mac-package', 'gpui-win-package']);
-  // packages/media and the e2e media suite are desktop too.
-  for (const file of ['packages/media/src/x.ts', 'e2e/media/x.spec.ts', 'experiments/gpui-pixel-proof/src/main.rs']) {
+  // The experiments are desktop too.
+  for (const file of ['experiments/gpui-pixel-proof/src/main.rs', 'clients/desktop/dilla-media/src/x.rs']) {
     assert.deepEqual(areasFor([file]), out(['desktop']), file);
     assert.deepEqual(ranJobs('server', areasFor([file])), [], file);
   }
@@ -80,8 +81,8 @@ test('a Go server PR runs no desktop build, only the Linux integration shard', (
   for (const file of ['internal/web/downloads.go', 'internal/ops/x.go', 'go.mod', 'go.sum', 'cmd/dilla-testhost/main.go']) {
     assert.equal(areasFor([file])['server-contract'], true, file);
   }
-  // Another cmd/ binary is not in the test host: server-only, no shard.
-  for (const file of ['cmd/dillad/main.go', 'cmd/dillabot/main.go', 'cmd/dilla-tlsproxy/main.go', 'deploy/install.sh']) {
+  // Another cmd/ binary is not in the test host: server-only, no shard (cmd/dillabot is the Bot's: see the Bot tests below).
+  for (const file of ['cmd/dillad/main.go', 'cmd/dilla-mediabot/main.go', 'cmd/dilla-tlsproxy/main.go', 'deploy/install.sh']) {
     assert.deepEqual(gpuiLinuxShards('pull_request', areasFor([file])), [], file);
   }
   const api = areasFor(['internal/api/messages.go']);
@@ -92,7 +93,7 @@ test('a Go server PR runs no desktop build, only the Linux integration shard', (
 });
 
 test('core/, protocol/ (not its Markdown), Cargo.lock and rust-toolchain.toml run both products', () => {
-  for (const file of ['core/dilla-core/src/lib.rs', 'protocol/vectors/x.json', 'protocol/socket-routes.ts', 'packages/protocol-vectors/src/x.ts', 'Cargo.lock', 'rust-toolchain.toml']) {
+  for (const file of ['core/dilla-core/src/lib.rs', 'protocol/vectors/x.json', 'protocol/socket-routes.json', 'packages/protocol-vectors/src/x.ts', 'Cargo.lock', 'rust-toolchain.toml']) {
     const outputs = areasFor([file]);
     assert.ok(outputs.server && outputs.desktop && outputs.shared, file);
     assert.deepEqual(gpuiLinuxShards('pull_request', outputs), ['client', 'desktop', 'media'], file);
@@ -101,15 +102,144 @@ test('core/, protocol/ (not its Markdown), Cargo.lock and rust-toolchain.toml ru
   }
 });
 
-test('the Bot shard runs on every event but a pull request', () => {
-  for (const event of ['push', 'schedule', 'workflow_dispatch']) assert.deepEqual(gpuiLinuxShards(event, areasFor(null)), ['client', 'bot', 'desktop', 'media']);
+test('the Bot shards run on every event but a pull request', () => {
+  // Two since 2026-12-25: one took 57 to 80 minutes of a 90-minute limit. Always both or neither.
+  assert.deepEqual(BOT_SHARDS, ['bot', 'bot-app']);
+  assert.deepEqual(gpuiLinuxShards('push', areasFor(['cmd/dillabot/main.go'])), ['bot', 'bot-app']);
+  assert.deepEqual(gpuiLinuxShards('pull_request', areasFor(['cmd/dillabot/main.go'])), ['bot', 'bot-app']);
+  for (const event of ['push', 'schedule', 'workflow_dispatch']) assert.deepEqual(gpuiLinuxShards(event, areasFor(null)), ['client', ...BOT_SHARDS, 'desktop', 'media']);
+});
+
+// Honest labels plan, Task 10. The Bot shard ran on a push to main, in the nightly and in a release run only, so a change
+// to the Bot was first tested after it merged (main went red that way on 2026-12-24). The bot area is the Bot's own
+// paths, and it alone admits the shard to a pull request.
+const BOT_GO = ['internal/bot/service/text_resync.go', 'internal/bot/native/groups.go', 'internal/botsupervisor/keeper_linux.go', 'internal/permbits/permbits.go', 'cmd/dilla-testhost/bot.go', 'cmd/dilla-testhost/releases_feed.go'];
+const BOT_BINARY = ['cmd/dillabot/main.go', 'cmd/dillabot/testdata/v1-state/rows.json'];
+const BOT_HELPER = ['core/dilla-bot-core/src/main.rs', 'core/dilla-bot-core/Cargo.toml'];
+const BOT_DESKTOP = [
+  'clients/desktop/dilla-client/tests/bot.rs', 'clients/desktop/dilla-client/tests/bot_admin.rs', 'clients/desktop/dilla-client/tests/releases.rs',
+  'clients/desktop/dilla-client/src/testing/host/bot.rs', 'clients/desktop/dilla-client/src/testing/host/music.rs',
+  'clients/desktop/dilla-desktop/tests/bot.rs', 'clients/desktop/dilla-desktop/tests/bot_admin.rs',
+];
+const DESKTOP_JOBS = ['gpui', 'gpui-mac-package', 'gpui-win-package'];
+
+test('a_bot_change_runs_the_bot_shard_in_a_pull_request', () => {
+  assert.equal(BOT_AREA, 'bot');
+  const pr = (files) => gpuiLinuxShards('pull_request', areasFor(files));
+  // Go the test host builds from too: the client shard it ran before, and now the Bot shard.
+  for (const file of BOT_GO) {
+    assert.deepEqual(areasFor([file]), out(['server', 'server-contract', 'bot']), file);
+    assert.deepEqual(pr([file]), ['client', ...BOT_SHARDS], file);
+  }
+  // The Bot's binary alone: no shard before, the Bot shard now.
+  for (const file of BOT_BINARY) {
+    assert.deepEqual(areasFor([file]), out(['server', 'bot']), file);
+    assert.deepEqual(pr([file]), BOT_SHARDS, file);
+  }
+  // Its native helper is under core/, so it was a shared change and stays one; the Bot shard is what it gains.
+  for (const file of BOT_HELPER) {
+    assert.deepEqual(areasFor([file]), out(['server', 'shared', 'desktop', 'bot']), file);
+    assert.deepEqual(pr([file]), ['client', ...BOT_SHARDS, 'desktop', 'media'], file);
+  }
+  // The Bot's suites and the Bot side of the test host: desktop changes, which never ran the suite they changed.
+  for (const file of BOT_DESKTOP) {
+    assert.deepEqual(areasFor([file]), out(['desktop', 'bot']), file);
+    assert.deepEqual(pr([file]), ['client', ...BOT_SHARDS, 'desktop', 'media'], file);
+  }
+  for (const file of [...BOT_GO, ...BOT_BINARY, ...BOT_HELPER, ...BOT_DESKTOP]) {
+    const outputs = areasFor([file]);
+    const before = { ...outputs, bot: false };
+    // The job-count effect: the two Bot shards and nothing else. The shards it had are the ones it has, and no job
+    // of either workflow starts or stops for the area (no extra Mac or Windows job).
+    assert.deepEqual(pr([file]).filter((shard) => !BOT_SHARDS.includes(shard)), gpuiLinuxShards('pull_request', before), file);
+    for (const wf of WFS) assert.deepEqual(ranJobs(wf, outputs), ranJobs(wf, before), `${wf}: ${file}`);
+    // The file is still named by the rule that named it before, so the area takes nothing away.
+    assert.ok(classifyFile(file).areas.some((area) => area !== 'bot'), file);
+  }
+  assert.deepEqual(ranJobs('desktop-gpui', areasFor(['cmd/dillabot/main.go'])), [], 'a Go Bot change starts no desktop build');
+  assert.deepEqual(ranJobs('desktop-gpui', areasFor(['clients/desktop/dilla-client/tests/bot.rs'])).sort(), DESKTOP_JOBS, 'a Bot suite change runs the desktop jobs it ran before');
+  // In a mixed change one Bot file is enough, and docs beside it change nothing.
+  assert.deepEqual(pr(['docs/user/voice.md', 'cmd/dillad/main.go', 'cmd/dillabot/main.go']), BOT_SHARDS);
+  assert.deepEqual(pr(['clients/desktop/dilla-desktop/src/app.rs', 'internal/bot/service/text_resync.go']), ['client', ...BOT_SHARDS, 'desktop', 'media']);
+  // Every tracked file the Bot's rule names is tracked under another rule too, and the real tree has such files.
+  const tracked = trackedFiles().filter((file) => classifyFile(file).areas.includes('bot'));
+  for (const dir of ['internal/bot/', 'internal/botsupervisor/', 'cmd/dillabot/', 'core/dilla-bot-core/', 'clients/desktop/dilla-client/src/testing/host/']) assert.ok(tracked.some((file) => file.startsWith(dir)), dir);
+  for (const file of [...BOT_DESKTOP, ...BOT_GO]) assert.ok(tracked.includes(file), `${file} is in the tree`);
+  for (const file of tracked) assert.ok(classifyFile(file).areas.some((area) => area !== 'bot'), file);
+  // The shard the area admits runs the suite that changed: each Bot suite is named by the Bot step's own cargo lines.
+  const step = readWorkflow('desktop-gpui').jobs['gpui-linux'].steps.find((s) => s.name === 'Run the ignored tests (Linux, Bot)');
+  assert.equal(step.if, "matrix.shard == 'bot' && !cancelled()");
+  for (const file of tracked.filter((f) => /^clients\/desktop\/[^/]+\/tests\/[^/]+\.rs$/.test(f))) {
+    const [, crate, suite] = /^clients\/desktop\/([^/]+)\/tests\/([^/]+)\.rs$/.exec(file);
+    const lines = step.run.split('\n').filter((line) => line.startsWith(`cargo test -p ${crate} `) && line.includes('--ignored') && new RegExp(`--test ${suite}(\\s|$)`).test(line));
+    assert.ok(lines.length > 0, `the Bot shard's step runs ${file}`);
+  }
+  // The other tiers are as they were: every event but a pull request runs the Bot shard whatever changed.
+  for (const event of ['push', 'schedule', 'workflow_dispatch']) {
+    assert.deepEqual(gpuiLinuxShards(event, areasFor(['README.md'])), BOT_SHARDS, event);
+    assert.deepEqual(gpuiLinuxShards(event, areasFor(['cmd/dillabot/main.go'])), BOT_SHARDS, event);
+    assert.deepEqual(gpuiLinuxShards(event, areasFor(['internal/api/messages.go'])), ['client', ...BOT_SHARDS], event);
+    assert.deepEqual(gpuiLinuxShards(event, areasFor(['clients/desktop/dilla-desktop/src/app.rs'])), ['client', ...BOT_SHARDS, 'desktop', 'media'], event);
+  }
+  // A release run dispatched with bot off still drops it, Bot change or not.
+  assert.deepEqual(gpuiLinuxShards('workflow_dispatch', areasFor(['cmd/dillabot/main.go']), { bot: false }), []);
+});
+
+// The CI-gaps review, Minor 3: the fail-safe answer for a path no rule names left the Bot shards out of a Bot change.
+test('a Bot path runs the Bot shards even beside a path no rule names, in either order', () => {
+  for (const files of [['internal/bot/service/x.go', 'newdir/x.txt'], ['newdir/x.txt', 'internal/bot/service/x.go']]) {
+    assert.deepEqual(areasFor(files), { ...ALL, bot: true });
+    assert.deepEqual(gpuiLinuxShards('pull_request', areasFor(files)), ['client', ...BOT_SHARDS, 'desktop', 'media']);
+  }
+  assert.equal(areasFor(['newdir/x.txt', 'internal/api/x.go']).bot, false, 'an unknown path alone is no Bot change');
+});
+
+test('a_desktop_only_change_runs_no_bot_shard', () => {
+  const pr = (files) => gpuiLinuxShards('pull_request', areasFor(files));
+  // A pull request that does not touch the Bot runs what it ran before the area existed: the same areas, the same
+  // Linux shards and the same jobs.
+  for (const [what, files, areas, shards, desktopJobs] of [
+    ['a desktop-only change', ['clients/desktop/dilla-desktop/src/app.rs'], ['desktop'], ['client', 'desktop', 'media'], DESKTOP_JOBS],
+    ['the desktop app\'s own Bot screens and commands', ['clients/desktop/dilla-client/src/features/bot/run.rs', 'clients/desktop/dilla-desktop/src/screens/bot_admin/mod.rs'], ['desktop'], ['client', 'desktop', 'media'], DESKTOP_JOBS],
+    ['a suite the Bot shard runs that is not the Bot\'s', ['clients/desktop/dilla-client/tests/messages.rs'], ['desktop'], ['client', 'desktop', 'media'], DESKTOP_JOBS],
+    ['a server-only change the test host builds from', ['internal/api/messages.go'], ['server', 'server-contract'], ['client'], []],
+    ['the server\'s Bot routes', ['internal/api/bot_installations.go'], ['server', 'server-contract'], ['client'], []],
+    ['a server-only change outside the test host', ['cmd/dillad/main.go'], ['server'], [], []],
+    ['the server\'s Bot installer', ['deploy/install-bot.sh'], ['server'], [], []],
+    ['a shared change', ['core/dilla-core/src/lib.rs'], ['server', 'shared', 'desktop'], ['client', 'desktop', 'media'], DESKTOP_JOBS],
+    ['a docs change', ['docs/user/voice.md', 'README.md'], [], [], []],
+    ['a docs change about the Bot', ['docs/deploy/bot-backup-restore-acceptance.md', 'internal/bot/music/youtube/README.md'], [], [], []],
+  ]) {
+    assert.deepEqual(areasFor(files), out(areas), what);
+    assert.deepEqual(pr(files), shards, what);
+    assert.deepEqual(ranJobs('desktop-gpui', areasFor(files)).sort(), desktopJobs, what);
+  }
+  // CI machinery forces every area, and the fail-safe cases turn every area on: neither is a change to the Bot, so
+  // neither lists the Bot shard in a pull request. They ran these three shards before.
+  for (const files of [['.github/workflows/desktop-gpui.yml'], ['scripts/ci-areas.mjs'], ['some/new/dir/x.rs'], [], null]) {
+    assert.deepEqual(areasFor(files), ALL, JSON.stringify(files));
+    assert.equal(areasFor(files).bot, false, JSON.stringify(files));
+    assert.deepEqual(gpuiLinuxShards('pull_request', areasFor(files)), ['client', 'desktop', 'media'], JSON.stringify(files));
+  }
+  assert.deepEqual(gpuiLinuxShards('pull_request', computeAreas({ eventName: 'pull_request', baseSha: 'abc', diff: () => { throw new Error('bad object'); } })), ['client', 'desktop', 'media']);
+  // No area forces the Bot's, and the Bot's forces none.
+  for (const [area, forced] of Object.entries(FORCES)) assert.ok(!forced.includes('bot'), area);
+  assert.deepEqual(FORCES.bot, []);
+  // An output that is missing is not a Bot change: only `true` admits the shard.
+  assert.deepEqual(gpuiLinuxShards('pull_request', {}), ['client', 'desktop', 'media']);
+  assert.deepEqual(gpuiLinuxShards('pull_request', { desktop: false, 'server-contract': false }), []);
+  // Every tracked file the Bot's rule does not name: no Bot shard, alone or beside any other.
+  const others = trackedFiles().filter((file) => !classifyFile(file).areas.includes('bot'));
+  assert.ok(others.length > 500);
+  for (const file of others) assert.ok(!pr([file]).some((shard) => BOT_SHARDS.includes(shard)), file);
+  for (const outputs of reachableOutputs()) for (const shard of BOT_SHARDS) assert.equal(gpuiLinuxShards('pull_request', outputs).includes(shard), outputs.bot === true, JSON.stringify(outputs));
 });
 
 test('a release run the gate dispatches with bot off lists no Bot shard', () => {
   const allOn = areasFor(null);
   assert.deepEqual(gpuiLinuxShards('workflow_dispatch', allOn, { bot: false }), ['client', 'desktop', 'media']);
-  assert.deepEqual(gpuiLinuxShards('workflow_dispatch', allOn), ['client', 'bot', 'desktop', 'media']);
-  assert.deepEqual(gpuiLinuxShards('workflow_dispatch', allOn, { bot: true }), ['client', 'bot', 'desktop', 'media']);
+  assert.deepEqual(gpuiLinuxShards('workflow_dispatch', allOn), ['client', ...BOT_SHARDS, 'desktop', 'media']);
+  assert.deepEqual(gpuiLinuxShards('workflow_dispatch', allOn, { bot: true }), ['client', ...BOT_SHARDS, 'desktop', 'media']);
 });
 
 test('no product path is unknown', () => {
@@ -137,7 +267,7 @@ test('the desktop brand tray icon is read by a Go test (internal/web/downloads_t
   assert.ok(PATH_RULES.some((rule) => rule.areas.includes('server') && rule.patterns.includes('clients/desktop/assets/brand/tray.png')));
 });
 
-test('the LiveKit signal schema is read by packages/media/scripts/check-protocol-schema.mjs, so it runs the desktop jobs', () => {
+test('the LiveKit signal schema the SFU tests pin also runs the desktop jobs', () => {
   const outputs = areasFor(['internal/sfu/testdata/livekit-signal-schema.json']);
   assert.equal(outputs.desktop, true);
   assert.equal(outputs.server, true);
@@ -188,12 +318,18 @@ test('a desktop-only script runs the desktop jobs and no server job', () => {
 });
 
 test('a server-only script runs server-scripts and no desktop job', () => {
-  for (const file of ['scripts/check-socket-routes.mjs', 'scripts/go-shard.mjs', 'scripts/build-desktop-auth.mjs', 'scripts/gen-profile-text-tables.mjs']) {
+  for (const file of ['scripts/check-socket-routes.mjs', 'scripts/go-shard.mjs', 'scripts/build-desktop-auth.mjs', 'scripts/run-counted-tests.mjs', 'scripts/gen-profile-text-tables.mjs']) {
     const outputs = areasFor([file]);
     assert.equal(outputs.server, true, file);
     assert.ok(jobRuns('server', 'server-scripts', outputs), file);
     assert.deepEqual(ranJobs('desktop-gpui', outputs), [], file);
     assert.deepEqual(gpuiLinuxShards('pull_request', outputs), [], file);
+  }
+});
+
+test('a change to the desktop sign-in page, its sources or its tests runs server-scripts, where its tests run', () => {
+  for (const file of ['internal/desktopauth/browser.js', 'internal/desktopauth/browser/webauthn.ts', 'internal/desktopauth/browser/signin-page.test.ts']) {
+    assert.ok(jobRuns('server', 'server-scripts', areasFor([file])), file);
   }
 });
 
@@ -204,9 +340,15 @@ test('a workflow or CI-machinery script change runs everything', () => {
   }
 });
 
+test('a change to the sign run\'s watchdog or to the starved re-run runs server-scripts, where their tests run', () => {
+  for (const file of ['.github/workflows/desktop-sign.yml', '.github/workflows/ci-rerun-starved.yml', 'scripts/ci-rerun-starved.mjs', 'scripts/ci-rerun-starved.test.mjs', 'scripts/ci-watchdog.py', 'scripts/ci-watchdog.test.py']) {
+    assert.ok(jobRuns('server', 'server-scripts', areasFor([file])), file);
+  }
+});
+
 test('a mixed change is the union of its files, and docs files add nothing', () => {
-  assert.deepEqual(areasFor(['docs/a.md', 'packages/media/src/a.ts']), out(['desktop']));
-  assert.deepEqual(areasFor(['README.md', 'cmd/dillad/main.go', 'packages/media/src/a.ts']), out(['server', 'desktop']));
+  assert.deepEqual(areasFor(['docs/a.md', 'clients/desktop/dilla-media/src/a.rs']), out(['desktop']));
+  assert.deepEqual(areasFor(['README.md', 'cmd/dillad/main.go', 'clients/desktop/dilla-media/src/a.rs']), out(['server', 'desktop']));
   assert.deepEqual(areasFor(['deploy/install.sh']), out(['server']));
 });
 
@@ -305,7 +447,7 @@ test("a docs-only PR runs every workflow's changes job and reports its ok job", 
 // The guard for the whole table: every file that a test or a build reads from another place must trigger the
 // reader's jobs when it changes. It scans the sources for relative paths in reads and resolves them.
 const UNRUN_READERS = [];
-const READER_AREA = { internal: 'server', cmd: 'server', core: 'shared', testkit: 'shared', clients: 'desktop', e2e: 'desktop', packages: 'desktop' };
+const READER_AREA = { internal: 'server', cmd: 'server', core: 'shared', testkit: 'shared', clients: 'desktop', packages: 'desktop' };
 const READER_PATH_AREA = {};
 /** The directory (repo-relative) of the crate a source file belongs to: the nearest parent holding a Cargo.toml. */
 function crateDir(file) {
@@ -394,7 +536,17 @@ test('the CLI writes the Linux shards of the desktop workflow as JSON', () => {
     return JSON.parse(readFileSync(out, 'utf8').split('\n').find((line) => line.startsWith('linux_shards=')).slice('linux_shards='.length));
   };
   assert.deepEqual(shards({ EVENT_NAME: 'pull_request', BASE_SHA: base }), ['client']);
-  assert.deepEqual(shards({ EVENT_NAME: 'push', BASE_SHA: '' }), ['client', 'bot', 'desktop', 'media']);
+  assert.deepEqual(shards({ EVENT_NAME: 'push', BASE_SHA: '' }), ['client', ...BOT_SHARDS, 'desktop', 'media']);
+  // A pull request that changes the Bot lists the Bot shard: beside the client shard, and alone when the Bot is all it changes.
+  const before = git('rev-parse', 'HEAD').trim();
+  mkdirSync(join(dir, 'cmd', 'dillabot'), { recursive: true });
+  writeFileSync(join(dir, 'cmd', 'dillabot', 'main.go'), 'package main\n');
+  git('add', 'cmd');
+  git('commit', '-q', '-m', 'bot');
+  assert.deepEqual(shards({ EVENT_NAME: 'pull_request', BASE_SHA: base }), ['client', ...BOT_SHARDS]);
+  assert.deepEqual(shards({ EVENT_NAME: 'pull_request', BASE_SHA: before }), BOT_SHARDS);
+  // A release run dispatched with bot off still drops it.
+  assert.deepEqual(shards({ EVENT_NAME: 'workflow_dispatch', BASE_SHA: '', WITH_BOT: 'false' }), ['client', 'desktop', 'media']);
 });
 
 test('the CLI reads the diff against the base: docs-only, then code', () => {
@@ -443,7 +595,7 @@ test('the profile-text tables are regenerated only when the generator, the table
     assert.equal(areasFor([file]).text, true, file);
     assert.equal(jobRuns('server', 'server-scripts', areasFor([file])), true, file);
   }
-  for (const file of ['internal/api/accounts.go', 'clients/desktop/dilla-desktop/src/app.rs', 'core/dilla-core/src/lib.rs', 'e2e/media/x.spec.ts', 'internal/auth/handle.go']) {
+  for (const file of ['internal/api/accounts.go', 'clients/desktop/dilla-desktop/src/app.rs', 'core/dilla-core/src/lib.rs', 'clients/desktop/dilla-media/src/x.rs', 'internal/auth/handle.go']) {
     assert.equal(areasFor([file]).text, false, file);
   }
   assert.equal(areasFor(['README.md', 'docs/user/getting-started.md']).text, false);

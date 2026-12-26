@@ -13,6 +13,7 @@ use dilla_client::Client;
 use dilla_client::state::{AppState, ChannelId, TimelineItemState};
 use dilla_client::store::open_store;
 use dilla_client::sync::GroupRow;
+use dilla_core::cbor::decode_strict;
 use world::*;
 
 const BODY: &str = "late-history removal target";
@@ -37,6 +38,18 @@ async fn stored_seq(client: &Client, channel: ChannelId) -> u64 {
 /// over a socket of her sign-up session. Answers the HTTP status of the post.
 async fn remove(host: &Host, alice: &Person, channel: ChannelId, seq: u64) -> u16 {
     let now = host_now(host).await;
+    remove_signed(host, alice, channel, seq, now, now + 30).await
+}
+
+/// [`remove`] with a proof signed at `now` that is good until `expires`.
+async fn remove_signed(
+    host: &Host,
+    alice: &Person,
+    channel: ChannelId,
+    seq: u64,
+    now: u64,
+    expires: u64,
+) -> u16 {
     let (group, body) = {
         let mut core = open_store(&alice.cfg, alice.kc.as_ref()).unwrap();
         let rows = GroupRow::decode_all(&core.groups().unwrap()).unwrap();
@@ -48,7 +61,7 @@ async fn remove(host: &Host, alice: &Person, channel: ChannelId, seq: u64) -> u1
         let mut request = [0u8; 16];
         getrandom::fill(&mut request).unwrap();
         let body = core
-            .sign_removal(&request, &group, seq, now + 30, now)
+            .sign_removal(&request, &group, seq, expires, now)
             .expect("signed removal");
         (group, body)
     };
@@ -120,6 +133,16 @@ async fn removal_reaches_live_client_as_tombstone() {
 /// type 7 that the instance may store after Bob last read the group, and his restart's catch-up applies it and reads
 /// the removal feed on the way (`apply_hook`), a second read the feed tests here do not count on.
 async fn removed_while_bob_is_away(tag: &str) -> (Host, Person, ChannelId, u64) {
+    let (host, alice, bob, channel, seq) = bob_is_away(tag).await;
+    assert_eq!(remove(&host, &alice, channel, seq).await, 200);
+    // Past the instance's resume window, so nothing it parked for Bob reaches his next connection.
+    advance_clock(&host, 150).await;
+    (host, bob, channel, seq)
+}
+
+/// [`removed_while_bob_is_away`] before the removal. Answers `(host, alice, bob, channel, seq)`.
+#[cfg(feature = "testing")]
+async fn bob_is_away(tag: &str) -> (Host, Person, Person, ChannelId, u64) {
     let (host, alice, bob, c) = two_people(tag).await;
     let a = start(&alice).await;
     let b = start(&bob).await;
@@ -139,10 +162,7 @@ async fn removed_while_bob_is_away(tag: &str) -> (Host, Person, ChannelId, u64) 
     stored_seq(&a, channel).await;
     stop(b).await;
     stop(a).await;
-    assert_eq!(remove(&host, &alice, channel, seq).await, 200);
-    // Past the instance's resume window, so nothing it parked for Bob reaches his next connection.
-    advance_clock(&host, 150).await;
-    (host, bob, channel, seq)
+    (host, alice, bob, channel, seq)
 }
 
 /// Every snapshot `client` publishes until `pred` holds (at most `within`), each checked to hold no removed body.
@@ -251,6 +271,94 @@ async fn a_failed_feed_read_never_publishes_the_body_and_is_retried() {
     body_nowhere(&s);
 }
 
+/// An entry of the feed that no client can verify: the instance accepted it, as it once did, a second before the time
+/// Alice's signed device list gives her device (its clock was ahead at sign-in). Bob's store stops before that entry, as
+/// one does that it closed the channel for. His channel opens: he reads it and sends to it, and only the removed message
+/// is hidden, as one whose removal this device could not check.
+#[cfg(feature = "testing")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_removal_from_before_its_device_was_added_hides_only_its_message() {
+    let (host, alice, bob, channel, seq) = bob_is_away("rm-ahead").await;
+    let added = {
+        let core = open_store(&alice.cfg, alice.kc.as_ref()).unwrap();
+        // The PUT body: `[version, list, ...]`.
+        let list = decode_strict(&core.device_list_body().unwrap(), |d| {
+            let len = d.array_len()?;
+            d.uint()?;
+            let list = d.bytes()?.to_vec();
+            (2..len).try_for_each(|_| d.skip().map(|_| ()))?;
+            Ok(list)
+        });
+        let list = dilla_core::identity::DeviceList::decode(&list.expect("a list body"));
+        list.expect("her list").unsigned.entries[0].added_at
+    };
+    let answer = remove_signed(&host, &alice, channel, seq, added, added + 29).await;
+    assert_eq!(answer, 200);
+    let db = rusqlite::Connection::open(host.database()).unwrap();
+    db.busy_timeout(Duration::from_secs(10)).unwrap();
+    let earlier = i64::try_from(added - 1).unwrap();
+    let changed = db.execute("UPDATE moderation_removals SET accepted_at=?1", [earlier]);
+    assert_eq!(changed.unwrap(), 1);
+    drop(db);
+    advance_clock(&host, 150).await;
+
+    let (b, mut snapshots) = start_observed(&bob).await;
+    let (s, _) = every_snapshot_until(
+        &mut snapshots,
+        Duration::from_secs(30),
+        "bob's timeline",
+        |s| s.timelines.contains_key(&channel),
+    )
+    .await;
+    assert!(tombstoned(&s, channel, seq));
+    let items = &s.timelines[&channel].items;
+    let row = items.iter().find(|i| i.seq == Some(seq)).unwrap();
+    assert!(row.is_unverified_removal());
+    b.send_text(channel, "still here".into())
+        .await
+        .unwrap()
+        .expect("queued");
+    let s = wait_for(&b, Duration::from_secs(20), "his own message", |s| {
+        let t = s.timelines.get(&channel);
+        t.is_some_and(|t| {
+            t.items
+                .iter()
+                .any(|i| i.body == "still here" && i.seq.is_some())
+        })
+    })
+    .await;
+    assert!(!s.messages.unavailable.contains_key(&channel));
+    b.search().query("removal").await.unwrap().unwrap();
+    assert!(b.state().borrow().search.hits.is_empty(), "nor found");
+    stop(b).await;
+
+    // A restart changes nothing: the row is hidden, and its text is kept aside.
+    let (b, mut snapshots) = start_observed(&bob).await;
+    let (s, _) = every_snapshot_until(
+        &mut snapshots,
+        Duration::from_secs(30),
+        "bob's timeline after a restart",
+        |s| s.timelines.contains_key(&channel),
+    )
+    .await;
+    let items = &s.timelines[&channel].items;
+    let row = items.iter().find(|i| i.seq == Some(seq)).unwrap();
+    assert!(row.is_unverified_removal());
+    stop(b).await;
+    let conn = dilla_client::store::open_connection(&bob.cfg, bob.kc.as_ref()).unwrap();
+    let kept: String = conn
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT body FROM app_removal_held WHERE seq=?1",
+            [i64::try_from(seq).unwrap()],
+            |r| r.get(0),
+        )
+        .expect("what the entry set aside");
+    assert_eq!(kept, BODY);
+}
+
 /// Bob's group for `channel`, read from his store (his client stopped).
 #[cfg(feature = "testing")]
 fn bob_group(bob: &Person, channel: ChannelId) -> [u8; 16] {
@@ -304,6 +412,59 @@ async fn a_refused_feed_is_the_channels_state_and_is_not_retried() {
         "no retry of a refused feed"
     );
     drop(_b);
+}
+
+/// A message that arrives in a channel whose feed does not hold together reads that feed again, and it is as broken as
+/// before: every snapshot keeps the reason, so the channel never says that it is loading.
+#[cfg(feature = "testing")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_message_leaves_the_reason_of_a_broken_feed_in_place() {
+    use dilla_client::state::messages::TimelineUnavailable;
+    use dilla_client::sync::removals::faults;
+    let (_host, alice, bob, channel, _seq) = bob_is_away("rm-broken").await;
+    let group = bob_group(&bob, channel);
+    faults::break_feed_of(bob.device_id, group, "E_REMOVAL_FEED");
+    let a = start(&alice).await;
+    a.open_channel(channel).await.unwrap().unwrap();
+    let (b, mut snapshots) = start_observed(&bob).await;
+    let broken = |s: &AppState| {
+        matches!(
+            s.messages.unavailable.get(&channel),
+            Some(TimelineUnavailable::FeedInvalid { code }) if code == "E_REMOVAL_FEED"
+        )
+    };
+    let shown = tokio::time::timeout(Duration::from_secs(30), async {
+        while !broken(&snapshots.recv().await.expect("the client publishes")) {}
+    });
+    shown.await.expect("the channel's reason");
+    // The ready's own catch-up reads the feed too.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    while snapshots.try_recv().is_ok() {}
+    // How far his device read the channel, from its store.
+    let conn = dilla_client::store::open_connection(&bob.cfg, bob.kc.as_ref()).unwrap();
+    let next_seq = || -> i64 {
+        let sql = "SELECT next_seq FROM app_groups WHERE group_id=?1";
+        let conn = conn.lock().unwrap();
+        conn.query_row(sql, [group.as_slice()], |r| r.get(0))
+            .unwrap()
+    };
+    let next = next_seq();
+    a.send_text(channel, "one more".into())
+        .await
+        .unwrap()
+        .expect("queued");
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while next_seq() == next {
+        assert!(std::time::Instant::now() < deadline, "no message came");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    while let Ok(s) = snapshots.try_recv() {
+        assert!(broken(&s), "the reason is gone");
+        assert!(!s.timelines.contains_key(&channel));
+    }
+    stop(b).await;
 }
 
 /// Review fix (round 2): the feed answers the 404 of a lost leaf on an active group. As engine.ts `openChannel` does,

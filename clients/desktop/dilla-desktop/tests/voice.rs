@@ -1886,9 +1886,15 @@ fn the_menu_reads_volumes_and_rooms_as_the_web() {
     assert_eq!(rooms, vec![(ChannelId([10; 16]), "Upstairs".to_owned(), 0)]);
 }
 
-/// Batch 4, Task 14: the viewer (user 0) holds `mute` and `move` in the community and outranks everyone listed; the owner
-/// is someone else. `bot` makes user 1 a managed Bot.
+/// The role the viewer of [`moderating`] holds.
+const MODS: [u8; 16] = [0xcd; 16];
+
+/// Batch 4, Task 14: the viewer (user 0) holds the role "mods" (position 5), which gives `mute` and `move` in the whole
+/// server, and outranks everyone listed; the owner is someone else. `bot` makes user 1 a managed Bot. The roles, the
+/// viewer's own and the overwrites (none) are read, so the menu resolves the viewer's bits in each channel.
 fn moderating(mute: bool, mv: bool, bot: bool) -> Arc<AppState> {
+    use dilla_client::features::roles::perm;
+    use dilla_client::state::roles::RoleSummary;
     let mut s = (*state(3)).clone();
     s.communities.push(dilla_client::state::Community {
         id: COMMUNITY,
@@ -1896,6 +1902,33 @@ fn moderating(mute: bool, mv: bool, bot: bool) -> Arc<AppState> {
         owner: UserId([9; 16]),
         policy_version: 0,
     });
+    let everyone = [0xab; 16];
+    let role = |id, name: &str, position, allow| RoleSummary {
+        id,
+        name: name.into(),
+        color: 0,
+        position,
+        hoist: false,
+        mentionable: false,
+        allow,
+        deny: 0,
+        members: 0,
+    };
+    let held = if mute { perm::MUTE_MEMBERS } else { 0 } | if mv { perm::MOVE_MEMBERS } else { 0 };
+    s.roles.roles.insert(
+        COMMUNITY,
+        vec![
+            role(
+                everyone,
+                "@everyone",
+                0,
+                perm::VIEW_CHANNEL | perm::CONNECT | perm::SPEAK,
+            ),
+            role(MODS, "mods", 5, held),
+        ],
+    );
+    s.roles.overwrites.entry(COMMUNITY).or_default();
+    s.members.get_mut(&COMMUNITY).unwrap()[0].role_ids = vec![MODS];
     s.roles.access.insert(
         COMMUNITY,
         dilla_client::state::roles::CommunityAccess {
@@ -1903,6 +1936,7 @@ fn moderating(mute: bool, mv: bool, bot: bool) -> Arc<AppState> {
             loaded: true,
             mute_members: mute,
             move_members: mv,
+            everyone_id: Some(everyone),
             ..Default::default()
         },
     );
@@ -1996,6 +2030,55 @@ fn menu_offers_moderation_only_with_the_permission_and_rank(cx: &mut TestAppCont
     assert!(vcx.debug_bounds("menu-item-server-unmute").is_some());
     assert!(vcx.debug_bounds("menu-item-server-mute").is_none());
     assert!(vcx.debug_bounds("menu-item-server-deafen").is_some());
+    press(vcx, "escape");
+    // Honest labels Task 9: each channel decides, as on the instance. The Lounge, where person 1 sits, denies the role
+    // `mute_members`, and Upstairs denies it `move_members`: no server mute or deafen, no Move to Upstairs, and
+    // Disconnect, which is the Lounge's to decide, stays.
+    use dilla_client::features::roles::perm;
+    use dilla_client::state::roles::OverwriteSummary;
+    let ow = |allow, deny| {
+        vec![OverwriteSummary {
+            kind: 0,
+            target_id: MODS,
+            allow,
+            deny,
+        }]
+    };
+    let mut s = (*moderating(true, true, false)).clone();
+    let overwrites = s.roles.overwrites.entry(COMMUNITY).or_default();
+    overwrites.insert(VOICE, ow(0, perm::MUTE_MEMBERS));
+    overwrites.insert(ChannelId([10; 16]), ow(0, perm::MOVE_MEMBERS));
+    let vcx = host(cx, Arc::new(s));
+    open_person_menu(vcx);
+    assert!(vcx.debug_bounds("menu-item-server-mute").is_none());
+    assert!(vcx.debug_bounds("menu-item-server-deafen").is_none());
+    assert!(vcx.debug_bounds("menu-item-disconnect").is_some());
+    assert!(
+        vcx.debug_bounds(upstairs).is_none(),
+        "Upstairs denies the move"
+    );
+    press(vcx, "escape");
+    // The role holds neither in the server; the Lounge allows it both. Disconnect is offered there, and no Move to
+    // Upstairs, which allows nothing. Server mute is not: the mute follows the person into every channel, so a
+    // channel's allow never gives it.
+    let mut s = (*moderating(false, false, false)).clone();
+    s.roles
+        .overwrites
+        .entry(COMMUNITY)
+        .or_default()
+        .insert(VOICE, ow(perm::MUTE_MEMBERS | perm::MOVE_MEMBERS, 0));
+    let vcx = host(cx, Arc::new(s));
+    open_person_menu(vcx);
+    assert!(
+        vcx.debug_bounds("menu-item-server-mute").is_none(),
+        "a channel's allow gives no server mute"
+    );
+    assert!(vcx.debug_bounds("menu-item-server-deafen").is_none());
+    assert!(vcx.debug_bounds("menu-item-disconnect").is_some());
+    assert!(
+        vcx.debug_bounds(upstairs).is_none(),
+        "Upstairs does not allow the move"
+    );
 }
 
 /// Task 14: the people list and the tile caption mark a moderator's mute or deafen in the danger colour with its own words.
@@ -3668,6 +3751,18 @@ fn call_world(tag: &'static str) -> CallWorld {
 
 /// [`call_world`] on a host whose rooms are `wss://` (`call_world::start_host_wss`) when `wss`.
 fn call_world_on(tag: &'static str, wss: bool) -> CallWorld {
+    call_world_from(
+        tag,
+        if wss {
+            call_world::start_host_wss
+        } else {
+            call_world::start_host_reachable
+        },
+    )
+}
+
+/// [`call_world`] on the host `start` starts.
+fn call_world_from(tag: &'static str, start: fn(&str) -> call_world::Host) -> CallWorld {
     let media = media_slot();
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -3675,15 +3770,9 @@ fn call_world_on(tag: &'static str, wss: bool) -> CallWorld {
         .build()
         .unwrap();
     let (host, alice, bob, voice) = rt.block_on(async {
-        let host = tokio::task::spawn_blocking(move || {
-            if wss {
-                call_world::start_host_wss(tag)
-            } else {
-                call_world::start_host_reachable(tag)
-            }
-        })
-        .await
-        .unwrap();
+        let host = tokio::task::spawn_blocking(move || start(tag))
+            .await
+            .unwrap();
         let invite = host.invites.last().unwrap().clone();
         let alice = call_world::sign_up(&host, &invite, "alice", tag).await;
         let bob = call_world::sign_up(&host, &invite, "bob", tag).await;
@@ -3849,6 +3938,101 @@ fn the_app_joins_a_wss_room(cx: &mut TestAppContext) {
         link.url.starts_with("wss://"),
         "the room is wss://, not {}",
         link.url
+    );
+}
+
+/// What the instance's diagnostics say of the calls: how many reports it took, and the frames encrypted in all of them.
+fn calls_check(admin: &mut dilla_testkit::HttpDs) -> (u64, u64) {
+    let checks = admin.admin_diagnostics().expect("the diagnostics");
+    let (_, _, detail) = checks
+        .iter()
+        .find(|(name, ..)| name == "calls")
+        .expect("the calls check");
+    // The number before `what`.
+    let before = |what: &str| {
+        detail.split_once(what).map_or(0, |(head, _)| {
+            head.split_whitespace()
+                .next_back()
+                .and_then(|n| n.parse().ok())
+                .expect("a number")
+        })
+    };
+    (before(" reports in"), before(" frames encrypted"))
+}
+
+/// The call statistics the app's own media loop sends (`screens/voice/stats_report.rs`), as the instance's admin reads
+/// them: the frames of three reports add up to what the call encrypted (running totals would add up to more), and the
+/// next call's first report has that call's frames only (counted from the first call's totals it would have none).
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn the_instance_adds_a_call_s_reports_up_to_what_it_encrypted(cx: &mut TestAppContext) {
+    warnings_to_stderr();
+    let tag = "t-call-stats";
+    let w = call_world_from(tag, call_world::start_host_admin);
+    let root = w.rt.block_on(call_world::sign_up(
+        &w._host,
+        &w._host.invites[0],
+        "root",
+        tag,
+    ));
+    let mut admin = call_world::ds_of(&w._host, &root);
+    let router = dilla_media::transform::Router::get().expect("the dilla frame hook installs");
+    let encrypted = || {
+        router
+            .live_stats()
+            .map_or(0, |s| s.encrypted.values().sum::<u64>())
+    };
+    // Waits for the instance's report `n`: the frames in its reports, and those the call had encrypted by then.
+    let mut taken = |n: u64| {
+        let deadline = std::time::Instant::now() + CALL_WAIT;
+        loop {
+            let (reports, frames) = calls_check(&mut admin);
+            if reports >= n {
+                assert_eq!(reports, n);
+                // The instance's clock is the test's: the five seconds it wants between two reports pass here.
+                call_world::advance_clock(&w._host.control, 10, false);
+                return (frames, encrypted());
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "report {n} was never taken"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    };
+    cx.update(dilla_desktop::install);
+    let a = window_for(cx, &w.alice);
+    let wa = a.window_id();
+    cx.update(|cx| voice::join(w.voice, wa, cx));
+    pump(cx, &w.rt, &w.alice, "alice is in the call", |s| {
+        s.voice.call.phase == CallPhase::In
+    });
+    taken(1);
+    let (_, by_second) = taken(2);
+    let (first_call, by_third) = taken(3);
+    assert!(by_second > 0, "the call encrypts");
+    assert!(
+        (by_second..=by_third).contains(&first_call),
+        "{first_call} reported, {by_second} to {by_third} encrypted"
+    );
+
+    let _ = w.rt.block_on(w.alice.voice().leave());
+    pump(cx, &w.rt, &w.alice, "alice left", |s| {
+        s.voice.call.phase == CallPhase::Idle
+    });
+    let s = w.alice.state().borrow().clone();
+    cx.update(|cx| {
+        voice::sync(wa, s, Some(&w.alice), cx);
+        voice::join(w.voice, wa, cx);
+    });
+    pump(cx, &w.rt, &w.alice, "alice is in the next call", |s| {
+        s.voice.call.phase == CallPhase::In
+    });
+    let (both, encrypted) = taken(4);
+    assert!(
+        (1..=encrypted).contains(&(both - first_call)),
+        "{} reported, {encrypted} encrypted",
+        both - first_call
     );
 }
 
@@ -5433,6 +5617,19 @@ fn a_full_call_says_it_is_full(cx: &mut TestAppContext) {
         toast_after_join(cx, sync_err("E_CALL_FULL")).as_deref(),
         Some(dilla_desktop::strings::t("voice.full"))
     );
+}
+
+#[test]
+fn a_gone_voice_channel_refreshes_the_channel_list() {
+    use dilla_client::ClientError;
+    let sync = |c: &str| ClientError::Sync(c.into());
+    assert!(voice::join_failure_refreshes(&sync("E_HTTP_404")));
+    assert!(voice::join_failure_refreshes(&sync("E_NOT_FOUND")));
+    assert!(!voice::join_failure_refreshes(&sync("E_CALL_FULL")));
+    assert!(!voice::join_failure_refreshes(&sync("E_CANCELLED")));
+    assert!(!voice::join_failure_refreshes(&ClientError::Network(
+        "x".into()
+    )));
 }
 
 /// Review L I1: `joinFailureKey`, code by code (shell-model.test.ts).

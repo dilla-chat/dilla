@@ -370,6 +370,9 @@ type DS struct {
 	// purpose: an election decided while everybody was away is stale by definition, and the
 	// instance re-elects on the first device that reaches READY.
 	elections elections
+	// watchdogMu lets one RunWatchdogOnce run at a time: a pass charges a lost round and then replaces it in
+	// separate steps, and a second pass in between would charge the same round again.
+	watchdogMu sync.Mutex
 
 	// accepted counts the commits this DS has accepted, for AcceptedCommits (debug.go).
 	accepted atomic.Int64

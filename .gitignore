@@ -22,10 +22,6 @@
 .vscode/
 *.swp
 
-# rust / wasm
-e2e/test-results/
-packages/media/wasm/
-
 # dillad embeds no web client since Task 12; a leftover local copy of the old embed directory stays untracked
 internal/web/dist/
 

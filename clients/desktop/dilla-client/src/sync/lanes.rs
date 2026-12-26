@@ -83,6 +83,12 @@ impl Lanes {
         }
     }
 
+    /// How many jobs are queued or running on `key` (a test waits for a job to take its place).
+    #[cfg(test)]
+    pub(crate) fn queued(&self, key: &str) -> usize {
+        lock(&self.lanes).get(key).map_or(0, |l| l.count)
+    }
+
     /// Runs `job` after every job queued on `key` before it. A job must never wait on its own lane (it would wait for
     /// itself), as in TS.
     pub async fn run<T>(&self, key: &str, job: impl Future<Output = T>) -> T {

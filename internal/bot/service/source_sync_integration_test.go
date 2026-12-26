@@ -6,12 +6,8 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
-	"strconv"
-	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -42,19 +38,8 @@ func TestSourceSyncWithCompiledHelperAndRealRustPeer(t *testing.T) {
 	fixtureDir := filepath.Join(t.TempDir(), "peer")
 	// Build first: cargo may wait for the target-dir build lock, which must not eat the startup deadline below.
 	fixture := rustpeer.BuildFixture(t, root)
-	cmd := exec.CommandContext(t.Context(), fixture, "--exact", "bridge_public_cbor_peer", "--nocapture")
-	cmd.Dir = root
-	cmd.Env = append(os.Environ(), "DILLA_NATIVE_GROUP_FIXTURE_DIR="+fixtureDir)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err = cmd.Start(); err != nil {
-		t.Fatalf("start Rust peer fixture: %v", err)
-	}
-	defer stopPeerFixture(cmd)
-	waitPeerFile(t, filepath.Join(fixtureDir, "ready.cbor"))
-	readyRaw, err := os.ReadFile(filepath.Join(fixtureDir, "ready.cbor"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	peer := rustpeer.Start(t, root, fixture, fixtureDir)
+	readyRaw := peer.Ready(t)
 	var ready []any
 	if err = cborx.Unmarshal(readyRaw, &ready); err != nil || len(ready) != 5 {
 		t.Fatalf("peer fixture ready data: %v", err)
@@ -109,7 +94,7 @@ func TestSourceSyncWithCompiledHelperAndRealRustPeer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("join real Rust peer: %v", err)
 	}
-	joinAnswer := exchangeSourcePeer(t, fixtureDir, mustSourceCBOR(t, []any{uint64(1), mustSourceBytesCBOR(t, []any{joined.Commit, joined.GroupInfo})}))
+	joinAnswer := peer.Exchange(t, mustSourceCBOR(t, []any{uint64(1), mustSourceBytesCBOR(t, []any{joined.Commit, joined.GroupInfo})}))
 	var joinedResult []any
 	if err = cborx.Unmarshal(joinAnswer, &joinedResult); err != nil || len(joinedResult) != 1 {
 		t.Fatalf("peer join response: %v", err)
@@ -117,7 +102,7 @@ func TestSourceSyncWithCompiledHelperAndRealRustPeer(t *testing.T) {
 	if err = n.GroupJoined(ctx, operation, group, joinedResult[0].(uint64)); err != nil {
 		t.Fatalf("persist peer join: %v", err)
 	}
-	messageAnswer := exchangeSourcePeer(t, fixtureDir, mustSourceCBOR(t, []any{uint64(2), mustSourceBytesCBOR(t, nil)}))
+	messageAnswer := peer.Exchange(t, mustSourceCBOR(t, []any{uint64(2), mustSourceBytesCBOR(t, nil)}))
 	var delivery []any
 	if err = cborx.Unmarshal(messageAnswer, &delivery); err != nil || len(delivery) != 4 {
 		t.Fatalf("peer delivery response: %v", err)
@@ -311,107 +296,4 @@ func mustSourceBytesCBOR(t *testing.T, value any) []byte {
 		t.Fatal(err)
 	}
 	return b
-}
-
-func exchangeSourcePeer(t *testing.T, dir string, request []byte) []byte {
-	t.Helper()
-	requestPath, responsePath := filepath.Join(dir, "request.cbor"), filepath.Join(dir, "response.cbor")
-	if err := os.WriteFile(requestPath, request, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	deadline := time.Now().Add(30 * time.Second)
-	for time.Now().Before(deadline) {
-		if response, err := os.ReadFile(responsePath); err == nil {
-			if err = os.Remove(responsePath); err != nil {
-				t.Fatal(err)
-			}
-			return response
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	t.Fatal("timed out waiting for real Rust peer fixture")
-	return nil
-}
-
-func waitPeerFile(t *testing.T, path string) {
-	t.Helper()
-	// Startup only: the fixture is built before this (rustpeer.BuildFixture), so cargo's build lock cannot eat it.
-	deadline := time.Now().Add(30 * time.Second)
-	for time.Now().Before(deadline) {
-		if _, err := os.Stat(path); err == nil {
-			return
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	t.Fatal("timed out waiting for real Rust peer fixture startup")
-}
-
-func TestStopPeerFixtureReapsProcessGroup(t *testing.T) {
-	const childMode = "DILLA_TEST_STUBBORN_PEER_CHILD"
-	if os.Getenv(childMode) == "1" {
-		pidFile := os.Getenv("DILLA_TEST_STUBBORN_PEER_PID_FILE")
-		// The pid file appears whole: "> file" creates it empty before echo writes, and the parent polls for its
-		// existence, so a direct write let the parent read "" on a fast runner (server-v0.2.0's arm64 bot job).
-		child := exec.CommandContext(t.Context(), "/bin/sh", "-c", `trap '' TERM; echo $$ > "$1.tmp" && mv "$1.tmp" "$1"; while :; do sleep 1; done`, "stubborn-peer", pidFile)
-		if err := child.Start(); err != nil {
-			t.Fatal(err)
-		}
-		for {
-			time.Sleep(time.Second)
-		}
-	}
-
-	pidFile := filepath.Join(t.TempDir(), "stubborn-peer.pid")
-	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestStopPeerFixtureReapsProcessGroup$")
-	cmd.Env = append(os.Environ(), childMode+"=1", "DILLA_TEST_STUBBORN_PEER_PID_FILE="+pidFile)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start cleanup subprocess: %v", err)
-	}
-	t.Cleanup(func() { stopPeerFixture(cmd) })
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if _, err := os.Stat(pidFile); err == nil {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	pidRaw, err := os.ReadFile(pidFile)
-	if err != nil {
-		t.Fatalf("stubborn child did not start: %v", err)
-	}
-	childPID, err := strconv.Atoi(strings.TrimSpace(string(pidRaw)))
-	if err != nil {
-		t.Fatalf("stubborn child pid is malformed: %q", pidRaw)
-	}
-	stopPeerFixture(cmd)
-	deadline = time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if err = syscall.Kill(childPID, 0); errors.Is(err, syscall.ESRCH) {
-			return
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	t.Fatalf("stubborn child %d survived process-group cleanup", childPID)
-}
-
-func stopPeerFixture(cmd *exec.Cmd) {
-	if cmd.Process == nil || cmd.ProcessState != nil {
-		return
-	}
-	waited := make(chan struct{})
-	go func() {
-		_ = cmd.Wait()
-		close(waited)
-	}()
-	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
-	timer := time.NewTimer(2 * time.Second)
-	select {
-	case <-waited:
-		timer.Stop()
-	case <-timer.C:
-	}
-	// Kill the whole group even when cargo exits promptly; descendants may still be alive.
-	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-	<-waited
 }

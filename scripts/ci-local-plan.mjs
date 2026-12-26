@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AREAS, MIRRORED_WORKFLOWS, WORKFLOWS } from './ci-areas.mjs';
-import { parseYaml } from './ci-local-yaml.mjs';
+import { expressionsAt, parseYaml } from './ci-local-yaml.mjs';
 
 /**
  * The pure half of `npm run ci:local` (scripts/ci-local.mjs runs it): the mirrored CI workflows (MIRRORED_WORKFLOWS in
@@ -20,7 +20,8 @@ import { parseYaml } from './ci-local-yaml.mjs';
  *   summary is their verdict) or 'steps' (default: the steps run).
  * - group: 'go' and 'e2e' jobs are the ones --stress squeezes.
  * - locks: named locks held for the whole job (jobs that regenerate or check tracked files serialise on 'tracked-tree').
- * - exclusive: nothing else runs beside it; snapshot: paths copied aside before it and put back after it, as it was.
+ * - exclusive: nothing else runs beside it.
+ * - netnsFrom: the run step from which on the job runs in a loopback-only network namespace (no job uses it today).
  * - cleanTree: run steps (exact commands) that run in a copy of the tracked and untracked-unignored files, as on a fresh
  *   checkout: a test that looks at the disk must not see build output the runner never has.
  */
@@ -68,7 +69,9 @@ export const EXTRA_JOBS = {
     languages: ['actions', 'go', 'javascript-typescript', 'rust'],
     install: 'CodeQL CLI not installed: download codeql-bundle-linux64.tar.gz from https://github.com/github/codeql-action/releases, unpack it and put its codeql directory on PATH (or `gh extension install github/gh-codeql && gh codeql set-version latest`).',
   },
-  // The GPUI desktop crates: .github/workflows/desktop-gpui.yml runs the same commands on three OSes, locally Linux only.
+  // The GPUI desktop crates: .github/workflows/desktop-gpui.yml runs the same suites on three OSes, locally Linux only
+  // (ci-local.test.mjs holds the --ignored suites to the workflow's). The flags differ: CI runs the timing and frame-rate
+  // budgets one at a time and only warns about a missed 60 fps, while here they run with their suites and a miss fails.
   'desktop-gpui': {
     weight: 3,
     // Runs only when one of these areas is on for the diff (a server-only change does not run it).
@@ -95,7 +98,7 @@ export const EXTRA_JOBS = {
       'cargo test -p dilla-client --test sync --locked -- --ignored',
       'cargo test -p dilla-client --test http_sign_in --locked -- --ignored',
       'cargo test -p dilla-client --test calls --locked -- --ignored',
-      'cargo test -p dilla-client --test removals --test keypackages --test backups --test lifecycle --test readmit --test send_after_new_device --locked -- --ignored',
+      'cargo test -p dilla-client --test removals --test purges --test keypackages --test backups --test lifecycle --test readmit --test send_after_new_device --locked -- --ignored',
       'cargo test -p dilla-client --test attachments --test bot --test bot_admin --test diagnostics --test factors --test members --test messages --test onboarding --test reactions --test releases --test search --test server_settings --test threads --test user_settings --test voice_settings --locked -- --ignored',
       'cargo test -p dilla-client --test notify --locked -- --ignored',
       'cargo test -p dilla-client --test unread --locked -- --ignored',
@@ -104,20 +107,24 @@ export const EXTRA_JOBS = {
       'cargo build -p dilla-testkit --bin dilla-testkit --locked',
       'cargo test -p dilla-client --test dms --locked -- --ignored',
       'cargo test -p dilla-client --test history --locked -- --ignored',
-      'cargo test -p dilla-desktop --test attachments --test diagnostics --test factors --test instances --test messages --test notify --test onboarding --test reactions --test search --test server_settings --test shell --test threads --test user_settings --test voice --test voice_settings --locked -- --ignored --skip parity_',
+      'cargo test -p dilla-desktop --test attachments --test diagnostics --test factors --test hidden_start --test instances --test messages --test notify --test onboarding --test reactions --test ring --test search --test server_settings --test shell --test threads --test user_settings --test voice --test voice_settings --locked -- --ignored --skip parity_',
       'cargo test -p dilla-client --test voice --locked -- --ignored',
       'cargo test -p dilla-client --test ring --locked -- --ignored',
+      'cargo test -p dilla-client --test soundboard --locked -- --ignored',
+      'cargo test -p dilla-client --test avatars --locked -- --ignored',
+      'cargo test -p dilla-client --test structure_retry --locked -- --ignored',
+      'cargo test -p dilla-client --test emoji --locked -- --ignored',
       // The automation build's window, keyboard and fixture tests (review I4: CI built no automation, so the
       // automation-gated suites never ran), and its lint.
       'cargo clippy -p dilla-desktop --all-targets --features automation --locked -- -D warnings',
       'cargo test -p dilla-desktop --features automation --locked',
-      'cargo test -p dilla-desktop --features automation --test bot --test bot_admin --test members --test search --test server_settings --test settings_host --test shell --test sign_in --test user_settings --test voice_settings --locked -- --ignored --skip parity_',
+      'cargo test -p dilla-desktop --features automation --test a11y --test bot --test bot_admin --test members --test search --test server_settings --test settings_host --test shell --test sign_in --test user_settings --test voice_settings --locked -- --ignored --skip parity_',
       'cargo test -p dilla-desktop --features automation --test integration --locked -- --ignored',
+      'cargo test -p dilla-desktop --features testing --test soundboard_e2e --locked -- --ignored',
       'cargo test -p dilla-desktop --test slice --locked -- --ignored',
-      // The media call tests' prerequisites (desktop-gpui.yml builds packages/media's wasm with clang 23 and installs Chromium).
-      'wasm-pack build core/dilla-core-wasm --target web --profile wasm-release --mode no-install --out-dir ../../packages/media/wasm',
-      'npx playwright install chromium',
       'cargo test -p dilla-media --test live --test call --test e2e_call --locked -- --ignored',
+      // Without the camera test, which finds none on CI and would switch this machine's own camera on.
+      'cargo test -p dilla-media --test capture --locked -- --ignored --skip camera_first_frame_within_budget',
       // Live bugs #37: the application-audio tests capture a real pw-play through this machine's own PipeWire session;
       // as in CI (desktop-gpui.yml's PipeWire step), they fail without one instead of passing unmeasured.
       'DILLA_REQUIRE_PIPEWIRE=1 cargo test -p dilla-media --test app_audio --locked -- --ignored',
@@ -154,16 +161,8 @@ export const TOP_LEVEL_KEYS = ['name', 'on', 'permissions', 'concurrency', 'env'
 const MEMO_RUNS = [
   /^npm ci$/,
   /^bash scripts\/install-ci-tool\.sh \S+$/,
-  /^wasm-pack build .+$/,
 ];
 
-const APT_RUNS = [
-  /^echo "suffix=\$\(bash scripts\/ci-apt-cache\.sh key\)" >> "\$GITHUB_OUTPUT"$/,
-  /^bash scripts\/ci-apt-cache\.sh (?:prepare|stash)$/,
-];
-
-const PLAYWRIGHT_INSTALL =/^(?:npx playwright|node node_modules\/playwright\/cli\.js) install --with-deps ((?:chromium|firefox|webkit)(?: (?:chromium|firefox|webkit))*)$/;
-const CLANG_STEP_NAME = /^clang (\d+) for the wasm C build$/;
 const PRLIMIT_LINE = /^sudo prlimit --pid "\$\$" --memlock=(\d+):(\d+)$/;
 
 /** Expressions a step that runs may carry, and what they are locally. */
@@ -176,17 +175,23 @@ const EXPRESSIONS = {
 
 /** `${{ … }}` replaced, or an error naming the expression ci-local does not know. */
 export function substitute(text, ctx) {
-  return String(text).replace(/\$\{\{\s*([^}]*?)\s*\}\}/g, (whole, expr) => {
-    if (expr in EXPRESSIONS) return EXPRESSIONS[expr](ctx);
+  const source = String(text);
+  let out = '';
+  let from = 0;
+  for (const { expr: written, index, end } of expressionsAt(source)) {
+    const expr = written.trim();
     const matrix = /^matrix\.([A-Za-z0-9_-]+)$/.exec(expr);
-    if (matrix && ctx.matrix && matrix[1] in ctx.matrix) return ctx.matrix[matrix[1]];
-    throw new Error(`unmapped expression ${whole}`);
-  });
+    let value;
+    if (Object.hasOwn(EXPRESSIONS, expr)) value = EXPRESSIONS[expr](ctx);
+    else if (matrix && ctx.matrix && matrix[1] in ctx.matrix) value = ctx.matrix[matrix[1]];
+    else throw new Error(`unmapped expression ${source.slice(index, end)}`);
+    out += source.slice(from, index) + value;
+    from = end;
+  }
+  return out + source.slice(from);
 }
 
-function expressionsIn(text) {
-  return [...String(text).matchAll(/\$\{\{\s*([^}]*?)\s*\}\}/g)].map((m) => m[1]);
-}
+const expressionsIn = (text) => expressionsAt(String(text)).map(({ expr }) => expr.trim());
 
 const IF_ATOMS = [
   [/^needs\.changes\.outputs\.([a-z0-9]+) != 'false'$/, (m, ctx) => ctx.outputs[m[1]] !== false],
@@ -198,7 +203,6 @@ const IF_ATOMS = [
   [/^hashFiles\('[^']+'(?:, '[^']+')*\) != ''$/, () => true],
   [/^steps\.([A-Za-z0-9_-]+)\.outputs\.([A-Za-z0-9_-]+) != 'true'$/, (m, ctx) => ctx.steps?.[m[1]]?.[m[2]] !== 'true'],
   [/^steps\.([A-Za-z0-9_-]+)\.outputs\.([A-Za-z0-9_-]+) == 'true'$/, (m, ctx) => ctx.steps?.[m[1]]?.[m[2]] === 'true'],
-  [/^contains\(needs\.\*\.result, '(failure|cancelled)'\)$/, (m, ctx) => (ctx.needResults ?? []).includes(m[1])],
 ];
 
 /**
@@ -227,7 +231,7 @@ const actionName = (uses) => String(uses).split('@')[0];
 /**
  * What one step becomes locally: { kind, … } where kind is
  * 'noop' (reason), 'prereq' (tool, and its details), 'upload' (name, paths, required), 'download' (name, path),
- * 'run' (script, memo, note) or 'playwright' (engines). Throws for anything unmapped.
+ * or 'run' (script, memo, note). Throws for anything unmapped.
  */
 export function classifyStep(step, job = {}) {
   const allowed = new Set(['name', 'id', 'uses', 'with', 'run', 'env', 'if', 'timeout-minutes']);
@@ -258,23 +262,10 @@ export function classifyStep(step, job = {}) {
   }
   if (step.run === undefined) throw new Error('a step with neither uses: nor run: is unmapped');
   const script = String(step.run).replace(/\n$/, '');
-  const clang = CLANG_STEP_NAME.exec(step.name ?? '');
-  if (clang) {
-    // scripts/ci-llvm.sh pins the apt.llvm.org build of the line the step names; an inline step checks its version.
-    const version = script === 'bash scripts/ci-llvm.sh install' ? clang[1] : /clang version (\d+\.\d+)\./.exec(script)?.[1];
-    if (!version) throw new Error(`step "${step.name}" no longer checks a clang version`);
-    return { kind: 'prereq', tool: 'llvm', version, reason: 'apt.llvm.org packages: the local LLVM of the same line stands in' };
-  }
-  if (APT_RUNS.some((re) => re.test(script))) return { kind: 'noop', reason: 'apt cache: no apt here' };
   if (script === 'sccache --show-stats' || script === 'bash scripts/ci-sccache-start.sh') return { kind: 'noop', reason: 'sccache: CI-only compiler cache' };
   // The runner's AppArmor strips capabilities from unprivileged user namespaces; a local host either allows them,
   // and the Bot keeper's tests run, or they skip with that reason (internal/botsupervisor/keeper_linux_test.go).
   if (script === 'sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0') return { kind: 'noop', reason: 'runner AppArmor userns restriction: the keeper tests probe and skip locally' };
-  const pw = PLAYWRIGHT_INSTALL.exec(script);
-  if (pw) {
-    const engines = pw[1].split(' ').sort();
-    return { kind: 'run', script: `npx playwright install ${engines.join(' ')}`, memo: `playwright install ${engines.join(' ')}`, note: 'browsers only: --with-deps needs sudo apt, so the system libraries are a prerequisite' };
-  }
   if (script === 'sh scripts/ci-audio-server.sh') return { kind: 'prereq', tool: 'audio', reason: 'apt pulseaudio: a running local audio server (PipeWire or PulseAudio) stands in' };
   const lines = script.split('\n');
   const prlimit = lines.findIndex((l) => PRLIMIT_LINE.test(l.trim()));
@@ -417,7 +408,7 @@ export function selectJobs(jobs, { only = null, outputs, deps = true }) {
   let chosen;
   if (only !== null) chosen = resolveNames(jobs, only);
   else {
-    chosen = jobs.filter((j) => evalIf(j.if, { outputs, needResults: [] })).map((j) => j.id);
+    chosen = jobs.filter((j) => evalIf(j.if, { outputs })).map((j) => j.id);
     // The extra checks (CodeQL) run on any code change, as GitHub's code scanning does.
     chosen.push(...Object.keys(EXTRA_JOBS).filter((id) => outputs.code !== false && extraRuns(id, outputs)));
   }
@@ -543,7 +534,7 @@ function workflowMirrorProblems(workflowKey, workflow) {
   for (const job of jobs) {
     const where = `ci-local: ${file}: job "${job.id}"`;
     try {
-      evalIf(job.if, { outputs: everything, needResults: [] });
+      evalIf(job.if, { outputs: everything });
       dependencyClosure(jobs, [job.id]);
       for (const [svc, body] of Object.entries(job.services)) mapService(svc, body);
       for (const v of Object.values(job.env)) substitute(v, { root: '/', runnerTemp: '/', jobName: job.name, matrix: job.matrix });
@@ -580,7 +571,7 @@ export function netnsStepIndexes(job, info) {
 
 /**
  * What the namespace holder runs inside: loopback up, plus a dummy interface with a private address and a default route.
- * Chromium and LiveKit need a non-loopback host candidate for WebRTC; the dummy has no physical link, so nothing in the
+ * WebRTC needs a non-loopback host candidate; the dummy has no physical link, so nothing in the
  * namespace routes to the host and no host interface change reaches it.
  */
 export const NS_SETUP = 'ip link set lo up && ip link add d0 type dummy && ip addr add 10.77.0.2/24 dev d0 && ip link set d0 up && ip route add default via 10.77.0.1 dev d0 onlink';
@@ -605,10 +596,10 @@ export const USERNS_PROBE_ARGS = ['--user', '--map-root-user', '--net', '--', 't
  */
 export function loopbackNamespaceProblem(userns, setup) {
   if (userns.status !== 0) {
-    return `unprivileged user namespaces are unavailable, so the browser-media job cannot run in its loopback-only network namespace (it never runs unshielded): enable them with sysctl kernel.unprivileged_userns_clone=1, raise user.max_user_namespaces above 0, and on Ubuntu 24.04 set kernel.apparmor_restrict_unprivileged_userns=0\n${userns.stderr ?? ''}`.trimEnd();
+    return `unprivileged user namespaces are unavailable, so the job cannot run in its loopback-only network namespace (it never runs unshielded): enable them with sysctl kernel.unprivileged_userns_clone=1, raise user.max_user_namespaces above 0, and on Ubuntu 24.04 set kernel.apparmor_restrict_unprivileged_userns=0\n${userns.stderr ?? ''}`.trimEnd();
   }
   if (setup === undefined || setup.status === 0) return null;
-  return `the browser-media job's loopback-only network namespace could not be set up (it never runs unshielded): it needs iproute2's ip on PATH and the dummy network module, which an unprivileged user namespace cannot load itself: load it with modprobe dummy as root (or list dummy in /etc/modules-load.d/)\n${setup.stderr ?? ''}`.trimEnd();
+  return `the job's loopback-only network namespace could not be set up (it never runs unshielded): it needs iproute2's ip on PATH and the dummy network module, which an unprivileged user namespace cannot load itself: load it with modprobe dummy as root (or list dummy in /etc/modules-load.d/)\n${setup.stderr ?? ''}`.trimEnd();
 }
 
 /** The `INCONCLUSIVE <test>: <evidence>` lines a job's tests appended to its DILLA_INCONCLUSIVE_FILE, in order, without duplicates. */

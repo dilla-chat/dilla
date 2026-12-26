@@ -109,9 +109,14 @@ func (d *DS) Sweep(ctx context.Context) (SweepReport, error) {
 	}
 	report.WelcomesPruned = n
 
-	// activeSince is the eligibility horizon: a device that is revoked, disabled or unseen for
-	// 90 days does not hold the floor. MinCursor applies all three, which is why it takes the
-	// timestamp rather than the DS filtering rows afterwards.
+	// activeSince is the eligibility horizon: a device that is revoked, of a disabled user, or
+	// neither seen nor acknowledging for 90 days does not hold the floor. MinCursor applies all
+	// three, which is why it takes the timestamp rather than the DS filtering rows afterwards. A
+	// current member device is inside the horizon while it is seen OR acknowledging: its
+	// `last_seen` or its cursor's `updated`, the two removeInactive reads too. Neither alone
+	// will do. `updated` moves only on an acknowledgement at or above the last one, so every cursor
+	// of a group silent for 90 days is idle; and a device whose cursor moved today is reading, whatever `last_seen`
+	// says. Such a member holds the floor at its cursor, or at 0 with no cursor row.
 	activeSince := now.Add(-d.opts.Policy.InactivityRemove).Unix()
 	// The walk is over EVERY group, not only the open ones (`ListGroupsForRetention`, not
 	// `ListOpenGroups`). Invariant 10 caps application ciphertext at thirty days, and a group
@@ -162,9 +167,26 @@ func (d *DS) Sweep(ctx context.Context) (SweepReport, error) {
 
 // removeInactive is protocol/01 § Cadence's inactivity rule: "a device that has not connected for
 // 90 days is removed from every group by a DS Remove proposal" (founder decision 2026-09-23; the
-// spec's chaos list says 30 and is wrong, deviation D13). A device connects when the gateway sends
-// it `ready`, which records `devices.last_seen`; a device holding a live connection has connected,
-// whatever that column says. It rejoins by external commit.
+// spec's chaos list says 30 and is wrong, deviation D13). The gateway records `devices.last_seen`
+// when it sends a device `ready` or `resumed`, and once a day while the connection stays up; a
+// device holding a live connection has connected, whatever that column says. It rejoins by
+// external commit; a device of the Bot, in a text group, comes back by an Add instead
+// (protocol/10 § Bot channels).
+//
+// A member is proposed out of a group only when it is away by the prune floor's own window test
+// for that group (MinCursor, protocol/02 § Retention): neither seen nor acknowledging inside the
+// window. So a member whose `last_seen` is stale and that holds no connection keeps its leaf in a
+// group where its cursor moved inside the window, and the sweep never proposes out a device the
+// floor still holds messages for.
+//
+// That state is ordinary, and no write has to fail for it. A cursor moves whenever the device
+// acknowledges, between two of those `last_seen` writes, so it can be up to about a day newer
+// than its device's `last_seen`, and more when a daily write failed. A device that acknowledged
+// after its connection's last write and then went away is, once its `last_seen` is 90 days old,
+// stale and offline with a cursor inside the window for as long as that lead. The cursor read
+// makes the removal agree with the floor during it: without it the sweep proposed the leaf out
+// while the floor still counted the cursor. It is read only for a member already stale and
+// offline, one primary-key read each.
 //
 // One Remove per leaf: a leaf an outstanding non-void instance Remove already targets is left
 // alone, so a sweep every minute does not stack a proposal per tick on a device that stays away.
@@ -217,11 +239,19 @@ func (d *DS) removeInactive(ctx context.Context) (int, error) {
 				if d.opts.Gateway != nil && d.opts.Gateway.Online(m.DeviceID) {
 					continue
 				}
+				// Acknowledging: the floor's other test, with its `>=`, for this group's cursor.
+				cursor, err := d.opts.Store.GetCursor(ctx, m.DeviceID, g.GroupID)
+				if err != nil && !errors.Is(err, store.ErrNotFound) {
+					return removed, err
+				}
+				if err == nil && cursor.Updated >= horizon {
+					continue
+				}
 				// The member set was read outside the group lock, so the Remove names the device
 				// it read and is refused when another device holds the leaf by the time the lock is
 				// held (DS-2 of the server-half review): one commit can remove this device and add a
 				// newcomer at its index. A device that left its leaf is nothing to do.
-				err := d.ProposeRemoveOf(ctx, g.GroupID, m.LeafIndex, m.DeviceID, id.New())
+				err = d.ProposeRemoveOf(ctx, g.GroupID, m.LeafIndex, m.DeviceID, id.New())
 				if errors.Is(err, ErrRemoveTargetGone) {
 					continue
 				}

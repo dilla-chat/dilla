@@ -1,4 +1,5 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
 import {
   kid, deriveFrameKeys, counter, nonce, encodeSframeHeader, SUITE, decodeSframeHeader, prefixLen, canonicalizeH264,
   rbspEscape, rbspUnescape, trailingZeros, encryptFrame, openFrame, protect, unprotect, SframeError, parseDillaHeader, type Codec,
@@ -27,10 +28,10 @@ describe('the frame cipher reference (protocol/05 "Frame format")', () => {
     ['18446744073709551615', '18446744073709551615', 'ffffffffffffffffffffffffffffffffff'],
   ];
   it('encodes and strictly decodes the RFC 9605 C.1 sample', () => {
-    expect(RFC_C1_SAMPLE.length).toBe(34);
+    assert.strictEqual(RFC_C1_SAMPLE.length, 34);
     for (const [k, c, h] of RFC_C1_SAMPLE) {
-      expect(hex(encodeSframeHeader(BigInt(k), BigInt(c)))).toBe(h);
-      expect(decodeSframeHeader(fromHex(h))).toEqual({ kid: BigInt(k), ctr: BigInt(c), length: h.length / 2 });
+      assert.strictEqual(hex(encodeSframeHeader(BigInt(k), BigInt(c))), h);
+      assert.deepStrictEqual(decodeSframeHeader(fromHex(h)), { kid: BigInt(k), ctr: BigInt(c), length: h.length / 2 });
     }
   });
 
@@ -42,9 +43,9 @@ describe('the frame cipher reference (protocol/05 "Frame format")', () => {
       ['0900ff', 'E_SFRAME_NON_MINIMAL_HEADER'], ['f00000000000000000', 'E_SFRAME_NON_MINIMAL_HEADER'],
       ['0f0000000000000008', 'E_SFRAME_NON_MINIMAL_HEADER'], ['8800', 'E_SFRAME_NON_MINIMAL_HEADER'],
     ] as const) {
-      expect(await codeOf(() => decodeSframeHeader(fromHex(h)))).toBe(code);
+      assert.strictEqual(await codeOf(() => decodeSframeHeader(fromHex(h))), code);
     }
-    for (const h of ['77', '880808', '7808', '8708']) expect(await codeOf(() => decodeSframeHeader(fromHex(h)))).toBe('accepted');
+    for (const h of ['77', '880808', '7808', '8708']) assert.strictEqual(await codeOf(() => decodeSframeHeader(fromHex(h))), 'accepted');
   });
 
   it('reproduces the RFC 9605 C.3 suite 0x0004 frame with AAD = header || metadata', async () => {
@@ -52,8 +53,8 @@ describe('the frame cipher reference (protocol/05 "Frame format")', () => {
     const prefix = fromHex('4945544620534672616d65205747');
     const input = concat(prefix, fromHex('64726166742d696574662d736672616d652d656e63'));
     const frame = encryptFrame(key, salt, 0x123n, 0x4567n, prefix.length, input);
-    expect(hex(frame)).toBe('4945544620534672616d652057479901234567b7412c2513a1b66dbb48841bbaf17f598751176ad847681a69c6d0b091c07018ce4adb34eb');
-    expect(hex(openFrame(key, salt, prefix.length, frame).plain)).toBe(hex(input));
+    assert.strictEqual(hex(frame), '4945544620534672616d652057479901234567b7412c2513a1b66dbb48841bbaf17f598751176ad847681a69c6d0b091c07018ce4adb34eb');
+    assert.strictEqual(hex(openFrame(key, salt, prefix.length, frame).plain), hex(input));
   });
 
   const BASE = fromHex('0a'.repeat(16));
@@ -66,47 +67,47 @@ describe('the frame cipher reference (protocol/05 "Frame format")', () => {
   ];
   it('protects and unprotects one frame per codec rule, byte for byte', async () => {
     for (const [codec, leaf, epoch, slot, layer, seq, input, pl, out] of FRAMES) {
-      expect(prefixLen(codec, fromHex(input))).toBe(pl);
+      assert.strictEqual(prefixLen(codec, fromHex(input)), pl);
       const sealed = await protect(BASE, kid(leaf, epoch), counter(slot, layer, seq), codec, fromHex(input));
-      expect(hex(sealed)).toBe(out);
-      expect(hex(await unprotect(BASE, codec, sealed))).toBe(input);
+      assert.strictEqual(hex(sealed), out);
+      assert.strictEqual(hex(await unprotect(BASE, codec, sealed)), input);
     }
   });
 
   it('canonicalises H.264 start codes and drops leading garbage', () => {
     const c = canonicalizeH264(fromHex('ffee0000016742c01e95a0501ec80000000168ce3c800000000001658884aabb'));
-    expect(hex(c.frame)).toBe('000000016742c01e95a0501ec80000000168ce3c800000000001658884aabb');
-    expect(c.prefixLen).toBe(c.frame.length - 2);
+    assert.strictEqual(hex(c.frame), '000000016742c01e95a0501ec80000000168ce3c800000000001658884aabb');
+    assert.strictEqual(c.prefixLen, c.frame.length - 2);
   });
 
   it('drops AUD and filler before the first slice and keeps what follows it', () => {
     const c = canonicalizeH264(fromHex('0000000109f0000000010cffff0000000168ce3c8000000001658884aabb000000010cff'));
-    expect(hex(c.frame)).toBe('0000000168ce3c8000000001658884aabb000000010cff');
-    expect(c.prefixLen).toBe(8 + 4 + 1 + 2);
+    assert.strictEqual(hex(c.frame), '0000000168ce3c8000000001658884aabb000000010cff');
+    assert.strictEqual(c.prefixLen, 8 + 4 + 1 + 2);
   });
 
   it('reports no VCL NAL when only AUD and filler remain', async () => {
-    expect(await codeOf(() => canonicalizeH264(fromHex('0000000109f0000000010cffff')))).toBe('E_SFRAME_NO_VCL_NAL');
+    assert.strictEqual(await codeOf(() => canonicalizeH264(fromHex('0000000109f0000000010cffff'))), 'E_SFRAME_NO_VCL_NAL');
   });
 
   it('refuses the H.264 shapes protocol/05 refuses', async () => {
-    expect(await codeOf(() => prefixLen('h264', fromHex('000000016742c01e95a0501ec80000000168ce3c80')))).toBe('E_SFRAME_NO_VCL_NAL');
-    expect(await codeOf(() => prefixLen('h264', fromHex('000000016742c01e95a0501ec80000000162888421')))).toBe('E_SFRAME_UNSUPPORTED_CODEC');
-    expect(await codeOf(() => prefixLen('h264', fromHex('000000016742c01e95a0501ec80000000174888421')))).toBe('E_SFRAME_UNSUPPORTED_CODEC');
-    expect(await codeOf(() => prefixLen('h264', fromHex('0000000165c02020aa')))).toBe('E_SFRAME_MALFORMED_PREFIX');
-    expect(prefixLen('h264', fromHex('0000000165c02000aa'))).toBe(8);
-    expect(await codeOf(() => prefixLen('vp8', fromHex('5002009d012a8002e0')))).toBe('E_SFRAME_MALFORMED_PREFIX');
+    assert.strictEqual(await codeOf(() => prefixLen('h264', fromHex('000000016742c01e95a0501ec80000000168ce3c80'))), 'E_SFRAME_NO_VCL_NAL');
+    assert.strictEqual(await codeOf(() => prefixLen('h264', fromHex('000000016742c01e95a0501ec80000000162888421'))), 'E_SFRAME_UNSUPPORTED_CODEC');
+    assert.strictEqual(await codeOf(() => prefixLen('h264', fromHex('000000016742c01e95a0501ec80000000174888421'))), 'E_SFRAME_UNSUPPORTED_CODEC');
+    assert.strictEqual(await codeOf(() => prefixLen('h264', fromHex('0000000165c02020aa'))), 'E_SFRAME_MALFORMED_PREFIX');
+    assert.strictEqual(prefixLen('h264', fromHex('0000000165c02000aa')), 8);
+    assert.strictEqual(await codeOf(() => prefixLen('vp8', fromHex('5002009d012a8002e0'))), 'E_SFRAME_MALFORMED_PREFIX');
   });
 
   it('escapes with the zero counter seeded from the prefix', () => {
     for (const [seed, input, out] of [[0, '00000001000003', '000003000100000303'], [0, '000000', '00000300'], [0, '0000', '0000'],
       [1, '0001', '000301'], [1, '0100', '0100'], [2, '03ff', '0303ff'], [2, '04', '04'],
       [0, '9f03290100000000000001', '9f03290100000300000300000301']] as const) {
-      expect(hex(rbspEscape(seed, fromHex(input)))).toBe(out);
-      expect(hex(rbspUnescape(seed, fromHex(out)))).toBe(input);
+      assert.strictEqual(hex(rbspEscape(seed, fromHex(input))), out);
+      assert.strictEqual(hex(rbspUnescape(seed, fromHex(out))), input);
     }
-    expect(trailingZeros(fromHex('aa0000'))).toBe(2);
-    expect(trailingZeros(fromHex('aa000000'))).toBe(2);
+    assert.strictEqual(trailingZeros(fromHex('aa0000')), 2);
+    assert.strictEqual(trailingZeros(fromHex('aa000000')), 2);
   });
 
   it('refuses every tampered VP8 key frame', async () => {
@@ -114,7 +115,7 @@ describe('the frame cipher reference (protocol/05 "Frame format")', () => {
     const flip = (at: number) => { const f = good.slice(); f[at] ^= 1; return f; };
     for (const [f, code] of [[flip(good.length - 1), 'E_SFRAME_AUTH'], [flip(6), 'E_SFRAME_AUTH'], [flip(21), 'E_SFRAME_AUTH'],
       [flip(20), 'E_SFRAME_AUTH'], [good.subarray(0, 36), 'E_SFRAME_TRUNCATED_FRAME']] as const) {
-      expect(await codeOf(() => unprotect(BASE, 'vp8', f))).toBe(code);
+      assert.strictEqual(await codeOf(() => unprotect(BASE, 'vp8', f)), code);
     }
   });
 
@@ -123,23 +124,23 @@ describe('the frame cipher reference (protocol/05 "Frame format")', () => {
       ['a0ffffff', 'accepted'], ['b001000000', 'E_SFRAME_NON_CANONICAL_KID'], ['b001000129', 'E_SFRAME_NON_CANONICAL_KID'],
       ['f0ffffffffffffffff', 'E_SFRAME_NON_CANONICAL_KID'], ['a0000129', 'E_SFRAME_NON_MINIMAL_HEADER'], ['b0010001', 'E_SFRAME_TRUNCATED_HEADER'],
     ] as const) {
-      expect(await codeOf(() => parseDillaHeader(fromHex(h)))).toBe(code);
+      assert.strictEqual(await codeOf(() => parseDillaHeader(fromHex(h))), code);
     }
-    expect(decodeSframeHeader(fromHex('b001000000')).kid).toBe(1n << 24n);
+    assert.strictEqual(decodeSframeHeader(fromHex('b001000000')).kid, 1n << 24n);
     // Sealed under the non-canonical KID's own key: only the range check refuses it.
     const sealed = await protect(BASE, (1n << 24n) | kid(0, 41), counter(0, 0, 0), 'opus', fromHex('fc01'));
-    expect(await codeOf(() => unprotect(BASE, 'opus', sealed))).toBe('E_SFRAME_NON_CANONICAL_KID');
+    assert.strictEqual(await codeOf(() => unprotect(BASE, 'opus', sealed)), 'E_SFRAME_NON_CANONICAL_KID');
   });
 });
 
 describe('KID', () => {
   it('packs leaf index and epoch mod 256', () => {
-    expect(kid(0, 0)).toBe(0n);
-    expect(kid(3, 41)).toBe((3n << 8n) | 41n);
-    expect(kid(3, 297)).toBe((3n << 8n) | 41n);
-    expect(kid(65535, 255)).toBe((65535n << 8n) | 255n);
+    assert.strictEqual(kid(0, 0), 0n);
+    assert.strictEqual(kid(3, 41), (3n << 8n) | 41n);
+    assert.strictEqual(kid(3, 297), (3n << 8n) | 41n);
+    assert.strictEqual(kid(65535, 255), (65535n << 8n) | 255n);
   });
-  it('rejects a leaf index above 16 bits', () => { expect(() => kid(65536, 0)).toThrow(); });
+  it('rejects a leaf index above 16 bits', () => { assert.throws(() => kid(65536, 0)); });
 });
 
 describe('key derivation for suite 0x0004', () => {
@@ -147,8 +148,8 @@ describe('key derivation for suite 0x0004', () => {
     const base = fromHex('00'.repeat(16));
     const a = await deriveFrameKeys(base, kid(1, 1));
     const b = await deriveFrameKeys(base, kid(2, 1));
-    expect(a.key.length).toBe(16); expect(a.salt.length).toBe(12);
-    expect(hex(a.key)).not.toBe(hex(b.key));
+    assert.strictEqual(a.key.length, 16); assert.strictEqual(a.salt.length, 12);
+    assert.notStrictEqual(hex(a.key), hex(b.key));
   });
   it('uses the RFC 9605 labels: "SFrame 1.0 Secret key " and "SFrame 1.0 Secret salt " followed by KID and suite', async () => {
     // Reference computation with the labels spelled out, independent of deriveFrameKeys.
@@ -159,27 +160,27 @@ describe('key derivation for suite 0x0004', () => {
     const expectedKey = await hkdfSha256(new Uint8Array(0), base, concat(utf8('SFrame 1.0 Secret key '), be64(k), be16(SUITE)), 16);
     const expectedSalt = await hkdfSha256(new Uint8Array(0), base, concat(utf8('SFrame 1.0 Secret salt '), be64(k), be16(SUITE)), 12);
     const got = await deriveFrameKeys(base, k);
-    expect(hex(got.key)).toBe(hex(expectedKey));
-    expect(hex(got.salt)).toBe(hex(expectedSalt));
+    assert.strictEqual(hex(got.key), hex(expectedKey));
+    assert.strictEqual(hex(got.salt), hex(expectedSalt));
   });
 });
 
 describe('counter partition and nonce', () => {
   it('lays out slot(8) | layer(4) | seq(52)', () => {
-    expect(counter(0, 0, 0)).toBe(0n);
-    expect(counter(1, 0, 0)).toBe(1n << 56n);
-    expect(counter(0, 1, 0)).toBe(1n << 52n);
-    expect(counter(2, 3, 5)).toBe((2n << 56n) | (3n << 52n) | 5n);
+    assert.strictEqual(counter(0, 0, 0), 0n);
+    assert.strictEqual(counter(1, 0, 0), 1n << 56n);
+    assert.strictEqual(counter(0, 1, 0), 1n << 52n);
+    assert.strictEqual(counter(2, 3, 5), (2n << 56n) | (3n << 52n) | 5n);
   });
   it('refuses to wrap', () => {
-    expect(() => counter(0, 0, 1n << 52n)).toThrow();
-    expect(() => counter(256, 0, 0)).toThrow();
-    expect(() => counter(0, 16, 0)).toThrow();
+    assert.throws(() => counter(0, 0, 1n << 52n));
+    assert.throws(() => counter(256, 0, 0));
+    assert.throws(() => counter(0, 16, 0));
   });
   it('nonce is the 12-byte salt XOR the big-endian counter', () => {
     const salt = fromHex('000000000000000000000000');
-    expect(hex(nonce(salt, 1n))).toBe('000000000000000000000001');
-    expect(hex(nonce(fromHex('ff'.repeat(12)), 1n))).toBe('ff'.repeat(11) + 'fe');
+    assert.strictEqual(hex(nonce(salt, 1n)), '000000000000000000000001');
+    assert.strictEqual(hex(nonce(fromHex('ff'.repeat(12)), 1n)), 'ff'.repeat(11) + 'fe');
   });
 });
 
@@ -193,11 +194,11 @@ describe('SFrame header (RFC 9605 §4.3, vectors from Appendix C.1)', () => {
     { kid: '0000000000000100', ctr: '0000000000000100', header: '9901000100' },
   ];
   it('has at least three vectors copied from RFC 9605 Appendix C.1', () => {
-    expect(RFC_HEADER_VECTORS.length).toBeGreaterThanOrEqual(3);
+    assert.ok(RFC_HEADER_VECTORS.length >= 3, `${RFC_HEADER_VECTORS.length} vectors, fewer than 3`);
   });
   for (const v of RFC_HEADER_VECTORS) {
     it(`encodes kid ${v.kid} ctr ${v.ctr} as ${v.header}`, () => {
-      expect(hex(encodeSframeHeader(BigInt('0x' + v.kid), BigInt('0x' + v.ctr)))).toBe(v.header.toLowerCase());
+      assert.strictEqual(hex(encodeSframeHeader(BigInt('0x' + v.kid), BigInt('0x' + v.ctr))), v.header.toLowerCase());
     });
   }
 });
@@ -211,11 +212,11 @@ describe('key derivation against RFC 9605 Appendix C.3 vectors', () => {
     sframe_key: 'd34f547f4ca4f9a7447006fe7fcbf768',
     sframe_salt: '75234edefe07819026751816',
   };
-  it('has the RFC 0x0004 derivation vector', () => { expect(RFC_KDF_VECTOR).not.toBeNull(); });
+  it('has the RFC 0x0004 derivation vector', () => { assert.notStrictEqual(RFC_KDF_VECTOR, null); });
   it('derives the RFC key and salt', async () => {
     if (!RFC_KDF_VECTOR) return;
     const got = await deriveFrameKeys(fromHex(RFC_KDF_VECTOR.base_key), BigInt('0x' + RFC_KDF_VECTOR.kid));
-    expect(hex(got.key)).toBe(RFC_KDF_VECTOR.sframe_key.toLowerCase());
-    expect(hex(got.salt)).toBe(RFC_KDF_VECTOR.sframe_salt.toLowerCase());
+    assert.strictEqual(hex(got.key), RFC_KDF_VECTOR.sframe_key.toLowerCase());
+    assert.strictEqual(hex(got.salt), RFC_KDF_VECTOR.sframe_salt.toLowerCase());
   });
 });

@@ -10,7 +10,7 @@
 # feed that apps on alpha.27 or older and gpui16 dillads read never expires (release split, final review I4).
 #
 # The releases feed (releases.json, the release notes dillad's Bot posts) is no longer signed here: its own workflow
-# re-signs it when a server or desktop release completes (release split, Task 9).
+# re-signs it when a server or desktop release completes (release split, Task 9), or when ask-releases-feed asks.
 #
 # Why a separate workflow: a tag run uses the workflow file at the tagged commit, which anyone who can push a tag can
 # edit. GitHub always runs main's copy of a workflow_run workflow, so only main's code ever enters the desktop-release
@@ -32,33 +32,74 @@
 # DESKTOP_METADATA_KEY_A and GH_PAGES_DEPLOY_KEY live in the environment; the Apple and certificate secrets are repository secrets today (as
 # beta.5 left them) and work the same if they move into the environment. Pinned by scripts/check-ci-workflow.mjs
 # (checkDesktopGpuiSignWorkflow).
+# publish enters another environment, `desktop-publish`, which holds no secret and no variable and is entered by no
+# other job: it exists only so that a required reviewer can hold a release back (the release hold, below). The job
+# names no secret, and checkSecretsReach refuses one there.
 #
 # The jobs:
-#   gate       main's first attempt, alone; tag -> commit -> green release run -> on main, Cargo version -> green
-#              desktop-gpui nightly or release run on the tree -> draft prerelease by github-actions[bot] with exactly the Linux files -> their
-#              digests equal SHA256SUMS and the build-provenance attestation subjects. Hands the verified files on.
+#   gate       main's first attempt, alone (no other sign run unfinished); tag -> commit -> green release run -> on
+#              main, Cargo version -> the declared hold: when the desktop notes at that commit name a server release
+#              (a `Server:` line), desktop-publish has a required reviewer, so publish will wait for the go, and lets
+#              main deploy (no branch policy, or main in its branch list), so it will not refuse publish -> green
+#              desktop-gpui nightly or release run on the tree -> no desktop release with a higher version is public
+#              -> draft prerelease by github-actions[bot] with exactly the Linux files -> their
+#              digests equal SHA256SUMS and the build-provenance attestation subjects. Hands the verified files on,
+#              and whether a hold was declared (the output `hold`).
 #   build-mac  macos-15, desktop-release: the release binary from the tagged commit (pinned libwebrtc, --locked, no
 #              cache), Dilla.app signed with Developer ID, notarized and stapled, the DMG and the updater's zip
 #   build-win  windows-latest, keyless: the static-CRT release binary, the Store gate (listed and the Store page from the
 #              gated commit's store-identity.json), the MSIX (a workflow artifact for the Store, never a release asset)
 #              and the win-x64 setup: the Inno Setup installer (unsigned, D10), or once listed the bridge
 #              (scripts/desktop-gpui-win-bridge.mjs)
+#   starved-watchdog  keyless, beside the two builds: when GitHub never gave one of them a runner it cancels this run at
+#              once, so ci-rerun-starved.yml dispatches a fresh one without waiting for the other build. Once both have
+#              a runner (normally within a minute) it ends. No job needs it, and its own failure never fails the run
 #   sign       desktop-release: the signed feed over all eight assets (scripts/desktop-gpui-feed.mjs; with windowsStore,
 #              the Store page, once build-win's Store gate says listed), and for a
 #              desktop-v tag the frozen gpui-alpha/ feed, read from gh-pages in its own step, re-signed
-#   publish    attaches the macOS and Windows files to the draft, completes SHA256SUMS, re-downloads and checks every
-#              file against it and the signed feed, then takes the release out of draft
+#   attach     attaches the macOS and Windows files to the draft, completes SHA256SUMS, re-downloads and checks every
+#              file against it and the signed feed. It never takes the release out of draft; it hands on the SHA-256 of
+#              the SHA256SUMS it uploaded
+#   publish    desktop-publish (no secret): checks the release again (the gated one, nine files, the SHA256SUMS attach
+#              uploaded, every file the signed feed's; for a draft also that no newer desktop release is public, and,
+#              unless the gate said hold=false, that the environment still has its reviewer), then takes it out of
+#              draft, unless it is already public
 #   store-submit  after publish, a desktop-v tag only: submits the MSIX to the Microsoft Store when listed (skips with a
 #              notice otherwise, or when the Store auth or link is not there yet); feed never waits for it
-#   feed       after publish (never on the dry run), in the `pages` concurrency group: commits desktop/ and gpui-alpha/
+#   feed       after publish (never on the dry run), in the `pages` concurrency group: checks that the release is
+#              public, commits desktop/ and gpui-alpha/
 #              (for a desktop-v tag only as the branch's frozen feed re-dated) to the gh-pages branch, one folder per workflow (scripts/pages-branch.mjs), pushes
 #              it without --force, then checks the live site serves them (scripts/desktop-gpui-pages.mjs verify). beta/
 #              and releases/ are not this workflow's.
+#   ask-releases-feed  after feed, only in a run ci-rerun-starved dispatched: starts releases-feed.yml on main, because
+#              no workflow_run was seen to follow such a run (above that job)
 # No AUR job: the recipe is a release asset only (D4).
 #
-# Only the first attempt runs (every job but feed refuses a re-run: a partial re-run would reuse the gate's outputs
-# without re-running it); a fresh dispatch is the retry. Recovery and the dry-run tag desktop-gpui-v0.0.0-alpha.0 (D9:
-# everything but the publish step and the feed job) are in RELEASING.md.
+# The release hold (backlog R4, docs/superpowers/specs/2026-12-24-release-hold-design.md): attach and publish were one
+# job, split at its last step, so everything is written to the draft before the one step that makes it public. With
+# no protection rule on desktop-publish, publish starts as soon as attach is done and a release goes out as it always
+# did. With a required reviewer on it, the run waits there, the draft complete and signed, until the reviewer
+# approves: that is how a desktop release is published within minutes of its server release (RELEASING.md, "Release
+# the server and the desktop together"). feed and store-submit need publish, so neither tells anyone about a release
+# that is not public. No trigger, input or secret was added for it.
+#
+# Attempts. The gate and the jobs that build, sign and attach (build-mac, build-win, sign, attach) run on the first
+# attempt only: a partial re-run would reuse the gate's outputs without re-running the gate, and these are the jobs that
+# hold a key or write the draft. For them a fresh dispatch is the retry, for as long as the draft holds only the gated
+# Linux files (attach has not uploaded yet).
+# starved-watchdog is skipped on a later attempt: the builds it watches cannot run on one.
+# The jobs after attach (publish, store-submit, feed, ask-releases-feed) may run on a later attempt of the same run.
+# None of them builds or signs, and none trusts the gate's outputs alone: publish checks the draft against the signed feed and
+# attach's SHA256SUMS before it acts, feed commits the same signed files and checks the release is public, and
+# store-submit sends the MSIX whose digest build-win recorded. Each needs attach's success, directly or through
+# publish, so none can run unless attach succeeded in this run. So when one of them failed (the un-draft call, a
+# hold rejected by mistake, a push), "Re-run failed jobs" runs only that tail, on the complete, signed draft, with no
+# Mac job. "Re-run all jobs" re-runs the gate, which refuses; that also spends the run for good, so never use it, and
+# never re-run a single job before publish, which spends the run the same way.
+# A re-run of publish passes no gate, so publish asks again what only the gate asked (fix round 2): that no newer
+# desktop release is public, and, for a release the gate declared held, that the environment still has its reviewer.
+# Recovery and the dry-run tag desktop-gpui-v0.0.0-alpha.0 (D9: everything but the publish step and the feed job) are
+# in RELEASING.md.
 name: desktop sign
 # The tag in the title is how ci-rerun-starved.mjs finds what to dispatch afresh (a hint; the new run's gate re-derives it).
 run-name: desktop sign ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.workflow_run.head_branch }}
@@ -75,7 +116,8 @@ on:
         type: string
         required: true
 # No workflow concurrency group: GitHub keeps one pending run per group and silently cancels it when a third arrives.
-# Every run starts, and the gate fails loudly while another run of this workflow is queued or in progress.
+# Every run starts, and the gate fails loudly while another run of this workflow is queued, in progress or waiting (a
+# held release waits in publish, so no other release can overtake it).
 permissions: {}
 jobs:
   gate:
@@ -98,6 +140,7 @@ jobs:
       release_id: ${{ steps.gate.outputs.release_id }}
       sums_sha256: ${{ steps.gate.outputs.sums_sha256 }}
       dry_run: ${{ steps.gate.outputs.dry_run }}
+      hold: ${{ steps.gate.outputs.hold }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -394,6 +437,49 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  # GitHub cancels a hosted job it cannot place within about 15 minutes, and the run then went on until the other build
+  # was done: 10 minutes lost in run 51763116945, up to 35 when the Windows build is slow. This job ends such a run at
+  # once. Its cancel is safe only before attach. It fires only while a build has never had a runner, and sign and attach
+  # need both builds (pinned by scripts/check-ci-workflow.mjs), so nothing has touched the draft by then. It cancels for
+  # no other reason: a build that really failed is not its business, and when its own reads fail it stops watching.
+  #
+  # A job cannot cancel its run and be sure to finish, so the marker step has already succeeded when the cancel is asked
+  # for. ci-rerun-starved.mjs dispatches a fresh run for a cancelled one only when it finds that step: a person's cancel
+  # leaves none, and stops the release. The cancel therefore stays the last step. When GitHub refuses it, that step
+  # fails and the marker no longer counts: the run goes on, and a later cancel of it is a person's.
+  #
+  # A failure of its own must never turn a release red, since releases-feed.yml signs only after a successful run: the
+  # watch exits 0 whatever happens and ends before the job's timeout, a failed checkout or a refused cancel does not fail
+  # the run (the job-level key below), and the job-level if: skips the job on a re-run.
+  starved-watchdog:
+    needs: [gate]
+    if: github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    continue-on-error: true
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci-watchdog.py
+          sparse-checkout-cone-mode: false
+      - name: Wait until both builds have a runner
+        id: watch
+        run: python3 scripts/ci-watchdog.py sign-watch
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: A build job never got a runner
+        if: steps.watch.outputs.starved == 'true'
+        run: echo "This run ends here; ci-rerun-starved dispatches a fresh one."
+      - name: Cancel this run
+        if: steps.watch.outputs.starved == 'true'
+        run: python3 scripts/ci-watchdog.py sign-cancel
+        env:
+          GH_TOKEN: ${{ github.token }}
+
   sign:
     needs: [gate, build-mac, build-win]
     runs-on: ubuntu-24.04
@@ -482,19 +568,25 @@ jobs:
             desktop-gpui-v*) node scripts/desktop-gpui-gate.mjs check-feed "$RUNNER_TEMP/signed/desktop-gpui-alpha.json" "$RUNNER_TEMP/signed/desktop-gpui-alpha.json.sig" "$VERSION" assets ;;
             *) node scripts/desktop-gpui-feed.mjs check-resign "$RUNNER_TEMP/frozen/desktop-gpui-alpha.json" "$RUNNER_TEMP/frozen/desktop-gpui-alpha.json.sig" "$RUNNER_TEMP/signed/desktop-gpui-alpha.json" "$RUNNER_TEMP/signed/desktop-gpui-alpha.json.sig" ;;
           esac
+      # 30 days, not 3: publish and feed still read it after a release was held, and feed may be re-run that long.
+      # (The MSIX keeps 30 days too; nothing else is read after the wait.) An old run's feed cannot roll the site back
+      # with it: its re-sign check refuses dates earlier than the branch's, and apps take no downgrade.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: desktop-gpui-signed-feed
           path: ${{ runner.temp }}/signed
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 30
 
-  publish:
+  attach:
     needs: [gate, build-mac, build-win, sign]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: write
+    # The SHA-256 of the eight-line SHA256SUMS this job uploaded: publish checks the draft against it after the wait.
+    outputs:
+      sums_sha256: ${{ steps.attach.outputs.sums_sha256 }}
     env:
       TAG: ${{ needs.gate.outputs.tag }}
       VERSION: ${{ needs.gate.outputs.version }}
@@ -559,6 +651,7 @@ jobs:
       # The draft is completed in place: a published release is immutable, so it is published only once every file is
       # attached and re-downloaded intact.
       - name: Attach the macOS and Windows assets and the full SHA256SUMS
+        id: attach
         env:
           GH_TOKEN: ${{ github.token }}
         working-directory: assets
@@ -571,6 +664,7 @@ jobs:
           test "$(wc -l < "$RUNNER_TEMP/sums/SHA256SUMS")" -eq 8
           gh release upload "$TAG" "$mac.dmg" "$mac.zip" "$win"
           gh release upload "$TAG" "$RUNNER_TEMP/sums/SHA256SUMS" --clobber
+          echo "sums_sha256=$(sha256sum "$RUNNER_TEMP/sums/SHA256SUMS" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: The draft's files are the signed ones
         env:
           GH_TOKEN: ${{ github.token }}
@@ -581,9 +675,81 @@ jobs:
           cmp SHA256SUMS "$RUNNER_TEMP/sums/SHA256SUMS"
           sha256sum --check --strict SHA256SUMS
           node "$GITHUB_WORKSPACE/scripts/desktop-gpui-gate.mjs" check-feed "$GITHUB_WORKSPACE/signed/desktop-alpha.json" "$GITHUB_WORKSPACE/signed/desktop-alpha.json.sig" "$VERSION" . --tag "$TAG"
+
+  # The release hold: the one step that makes the release public, in a job of its own. desktop-publish holds no secret
+  # and no variable, and this job names none. With no protection rule on that environment the job starts at once. With
+  # a required reviewer it waits here until that reviewer approves the run (RELEASING.md). A draft can be changed by
+  # anyone with write access while it waits, so the job checks it again before it publishes, with and without a wait:
+  # the gated release, nine files, SHA256SUMS the one attach uploaded, every file the signed feed's.
+  # Nothing else runs here: no upload, no build, no key.
+  # No "First attempt only": when this job failed, "Re-run failed jobs" may run it again (the header says why that is
+  # safe). It can only start when attach succeeded in this run, and it makes the same checks on every attempt. It is
+  # safe to run twice: a release that is already public passes the same checks and is not touched.
+  publish:
+    needs: [gate, attach]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: desktop-publish
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.gate.outputs.tag }}
+      VERSION: ${{ needs.gate.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Fetch the signed feed
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: desktop-gpui-signed-feed
+          path: signed
+          digest-mismatch: error
+      # The gated release with nine files, still a draft, or already public. Already public happens when this job runs
+      # again after an un-draft that took effect but reported a failure, or after someone published the draft by hand.
+      # A second run that insisted on a draft could then never pass, and feed, which needs this job, could never run.
+      # Every file is checked the same way in both cases. The output says which case it is, and is written last, so it
+      # exists only when every check passed.
+      # A draft is published only while no desktop release with a higher version is public (fix round 2, A): a re-run
+      # of this job passes no gate, and the run may have waited while a newer release went out. The gate script's own
+      # check answers (not-overtaken; the dry-run tag is not asked). A release that is already public is not asked:
+      # nothing is being published. Both questions are asked last, after the download and the file checks: what they
+      # rule out can happen while nine files are fetched.
+      # A held release is published only while the environment still has its reviewer (fix round 2, B). The gate read
+      # it before the builds and hands on whether a hold was declared (hold: true or false); this job runs later, on
+      # a re-run days later. Only the word `false` skips the question, so an output that was lost asks too. An unheld
+      # release has hold=false and is not asked.
+      - name: The release is still the complete, signed one
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ needs.gate.outputs.release_id }}
+          SUMS_SHA256: ${{ needs.attach.outputs.sums_sha256 }}
+          HOLD: ${{ needs.gate.outputs.hold }}
+        run: |
+          found="$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq '[.tag_name, .draft, (.assets | length)] | @tsv')"
+          case "$found" in
+            "$(printf '%s\ttrue\t9' "$TAG")") state=draft ;;
+            "$(printf '%s\tfalse\t9' "$TAG")") state=public; echo "already public: nothing to publish" ;;
+            *) echo "the release is not $TAG with nine files"; exit 1 ;;
+          esac
+          gh release download "$TAG" --dir "$RUNNER_TEMP/check"
+          cd "$RUNNER_TEMP/check"
+          test "$(ls | wc -l)" -eq 9
+          printf '%s  SHA256SUMS\n' "$SUMS_SHA256" | sha256sum --check --strict
+          sha256sum --check --strict SHA256SUMS
+          node "$GITHUB_WORKSPACE/scripts/desktop-gpui-gate.mjs" check-feed "$GITHUB_WORKSPACE/signed/desktop-alpha.json" "$GITHUB_WORKSPACE/signed/desktop-alpha.json.sig" "$VERSION" . --tag "$TAG"
+          if [ "$state" = draft ]; then node "$GITHUB_WORKSPACE/scripts/desktop-gpui-gate.mjs" not-overtaken "$TAG"; fi
+          if [ "$state" = draft ] && [ "$HOLD" != false ]; then node "$GITHUB_WORKSPACE/scripts/desktop-gpui-gate.mjs" hold-is-on; fi
+          echo "state=$state" >> "$GITHUB_OUTPUT"
       # D9: the dry-run tag stops here, its draft complete; delete the draft and the tag afterwards (RELEASING.md).
+      # Only while the release is still a draft: a release that is already public is left as it is.
       - name: Publish the release
-        if: needs.gate.outputs.dry_run == 'false'
+        if: needs.gate.outputs.dry_run == 'false' && steps.release.outputs.state == 'draft'
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release edit "$TAG" --draft=false
@@ -611,9 +777,10 @@ jobs:
     env:
       VERSION: ${{ needs.gate.outputs.version }}
       STORE_LISTED: ${{ needs.build-win.outputs.listed }}
+    # No "First attempt only": after a re-run of a failed publish this job runs for the first time on a later attempt,
+    # and a failed submission may be re-run. The script deletes a stale draft, skips while a submission is in
+    # certification and refuses a version the Store already has, so a second run is safe.
     steps:
-      - name: First attempt only
-        run: test "$GITHUB_RUN_ATTEMPT" = 1
       - name: Store listed?
         id: listed
         run: |
@@ -700,6 +867,13 @@ jobs:
           name: desktop-gpui-signed-feed
           path: ${{ runner.temp }}/signed
           digest-mismatch: error
+      # An app is never told about a release whose files are not public. needs: publish says so for this run; this
+      # says so inside the job that pushes, on a re-run too. The token only reads, and a draft is visible only to a
+      # token that can write, so a release still in draft is a 404 here and fails the step as well.
+      - name: The release is public
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: test "$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq .draft)" = false
       - name: The signed feeds verify and are this release's
         run: |
           node scripts/desktop-gpui-feed.mjs verify "$RUNNER_TEMP/signed/desktop-alpha.json" "$RUNNER_TEMP/signed/desktop-alpha.json.sig" --format 2
@@ -760,3 +934,28 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/desktop-gpui-pages.mjs verify "$RUNNER_TEMP/pages" desktop gpui-alpha
+
+  # releases-feed.yml follows this workflow by workflow_run, but none was seen to follow a run that a workflow's own token
+  # dispatched: three runs from 2026-12-16 to 2026-12-25, 51766438221 among them (alpha.48, dispatched by
+  # ci-rerun-starved), after which releases.json did not list the release. GitHub does not document this case; it fits its
+  # rule that events caused by GITHUB_TOKEN start no workflow. A second feed run, if one ever does follow, is harmless.
+  # A workflow_dispatch is the event such a token may send, so that run asks for the feed itself. Any other run, a
+  # person's dispatch among them, is followed as always and would get two.
+  # After feed, because releases-feed's pages job fails while the live desktop feed is older than the newest release. A
+  # skipped or failed feed skips this too, so it never runs for the dry run. It holds actions: write and nothing else.
+  # A failure turns the run red, on purpose: the release is public and complete, and only the list is behind. A re-run is
+  # safe, since releases-feed.yml signs the whole list from the API each time (the actor stays the bot on a re-run).
+  ask-releases-feed:
+    needs: [feed]
+    if: github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Start releases feed on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --silent -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/releases-feed.yml/dispatches" -f ref=main ||
+            { echo "::error title=Releases feed::The release is public, but releases feed was not started, so releases.json does not list it yet. Re-run the failed jobs of this run, or run releases feed by hand on main (RELEASING.md)"; exit 1; }

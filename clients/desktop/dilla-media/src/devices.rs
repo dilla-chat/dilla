@@ -92,6 +92,9 @@ pub const SETTLED: Duration = Duration::from_secs(5);
 /// Receives 48 kHz mono samples as the device delivers them (any chunk size). Runs in the device's
 /// real-time callback: it must not allocate or take a lock a non-real-time thread takes.
 pub type InputSink = Box<dyn FnMut(&[i16]) + Send>;
+/// An [`InputSink`] that is also told how long before this delivery its last sample was captured, at least (`None`: the
+/// host does not say).
+pub type TimedInputSink = Box<dyn FnMut(&[i16], Option<Duration>) + Send>;
 /// Fills the buffer with the 48 kHz mono samples the device plays next (same rules as
 /// [`InputSink`]).
 pub type OutputSource = Box<dyn FnMut(&mut [i16]) + Send>;
@@ -107,6 +110,19 @@ pub trait AudioHost: Send + Sync + 'static {
         sink: InputSink,
         on_lost: OnLost,
     ) -> Result<Box<dyn Running>, MediaError>;
+    /// [`AudioHost::open_input`] for a consumer that has to know how old the samples are (a mute goes by it).
+    fn open_input_timed(
+        &self,
+        device: Option<&DeviceId>,
+        mut sink: TimedInputSink,
+        on_lost: OnLost,
+    ) -> Result<Box<dyn Running>, MediaError> {
+        self.open_input(
+            device,
+            Box::new(move |samples| sink(samples, None)),
+            on_lost,
+        )
+    }
     fn open_output(
         &self,
         device: Option<&DeviceId>,
@@ -875,6 +891,16 @@ impl CpalHost {
 /// Builds a stream with a 10 ms buffer (a hundredth of the node's rate, in device frames) on the sound server, whose own default buffers far
 /// more, and once more with the server's default when it refuses that. Other hosts keep their default. No device is
 /// named in the log.
+///
+/// For a microphone the 10 ms are the fragment: how much the server hands over at a time. How much it may keep for us is
+/// left to the server by the vendored cpal (core/vendor/README.md, "cpal 0.18.2"). Published cpal capped that at the
+/// fragment too, pipewire-pulse made it 40 ms, and of every graph cycle longer than that all but the newest 10 ms were
+/// thrown away.
+///
+/// The other side of it: when this process stalls, the server keeps the microphone's audio (4 MiB at most) and hands it
+/// over at once afterwards, where the 40 ms cap skipped it. No more than 200 ms of that stays as delay: the capture worker
+/// and a call's feeder each throw a longer queue away but for its newest 20 ms (`backlog.rs`), and the feeder then empties
+/// the audio source too. Nor does it get past a mute: a frame is judged by when it was captured (`room.rs`, `Mute`).
 fn with_buffer<S>(
     pulse: bool,
     mut config: cpal::StreamConfig,
@@ -1253,6 +1279,15 @@ impl AudioHost for CpalHost {
         mut sink: InputSink,
         on_lost: OnLost,
     ) -> Result<Box<dyn Running>, MediaError> {
+        self.open_input_timed(device, Box::new(move |samples, _| sink(samples)), on_lost)
+    }
+
+    fn open_input_timed(
+        &self,
+        device: Option<&DeviceId>,
+        mut sink: TimedInputSink,
+        on_lost: OnLost,
+    ) -> Result<Box<dyn Running>, MediaError> {
         let (dev, pulse, opened) = self.pick(device, true)?;
         let dev = dev.ok_or_else(|| {
             audio_err(if device.is_some() {
@@ -1271,6 +1306,7 @@ impl AudioHost for CpalHost {
         let mut out: Vec<i16> = Vec::with_capacity(SCRATCH);
         let denied = Arc::new(AtomicBool::new(false));
         let latency = Arc::new(AtomicU32::new(0));
+        let of_delivery = latency.clone();
         let deliver = Handoff::new(move |samples: &mut dyn Iterator<Item = f32>| {
             mono.clear();
             let (mut acc, mut n) = (0.0f32, 0usize);
@@ -1292,7 +1328,9 @@ impl AudioHost for CpalHost {
                 None => out.extend(mono.iter().map(|s| to_i16(*s))),
             }
             if !out.is_empty() {
-                sink(&out);
+                // Stored by this callback just before; rounded up from the whole milliseconds it is kept in.
+                let ms = of_delivery.load(Ordering::Relaxed).saturating_add(1);
+                sink(&out, Some(Duration::from_millis(ms.into())));
             }
         });
         let follow = self.follow(true, device, pulse, opened.clone(), on_lost);

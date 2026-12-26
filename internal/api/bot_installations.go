@@ -1198,8 +1198,9 @@ func (d Deps) FinalizeBotCredential(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	row, err := d.Repo.GetBotInstallation(r.Context(), installationID)
-	if err != nil || row.ID != s.Bot.InstallationID || row.UserID == nil || *row.UserID != s.UserID || row.DeviceID == nil || *row.DeviceID != s.DeviceID {
-		server.WriteError(w, server.Errorf(server.CodeNotFound, "not found"))
+	if err := refuseRow(err, row.ID != s.Bot.InstallationID || row.UserID == nil || *row.UserID != s.UserID || row.DeviceID == nil || *row.DeviceID != s.DeviceID,
+		server.Errorf(server.CodeNotFound, "not found")); err != nil {
+		server.WriteError(w, d.storeError(r, err))
 		return
 	}
 	if err := requireBotWire(s.WireVersion); err != nil {
@@ -1326,8 +1327,9 @@ func (d Deps) MarkBotReady(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	row, err := d.Repo.GetBotInstallation(r.Context(), installationID)
-	if err != nil || row.ID != s.Bot.InstallationID || row.UserID == nil || *row.UserID != s.UserID || row.DeviceID == nil || *row.DeviceID != s.DeviceID {
-		server.WriteError(w, server.Errorf(server.CodeNotFound, "not found"))
+	if err := refuseRow(err, row.ID != s.Bot.InstallationID || row.UserID == nil || *row.UserID != s.UserID || row.DeviceID == nil || *row.DeviceID != s.DeviceID,
+		server.Errorf(server.CodeNotFound, "not found")); err != nil {
+		server.WriteError(w, d.storeError(r, err))
 		return
 	}
 	if err := requireBotWire(s.WireVersion); err != nil {
@@ -1392,8 +1394,9 @@ func (d Deps) MarkBotReady(w http.ResponseWriter, r *http.Request) {
 			return botConflict("installation prerequisites are still pending")
 		}
 		approver, err := tx.GetUser(r.Context(), cur.ApprovedBy)
-		if err != nil || approver.Kind != kindHuman || approver.DisabledAt != nil || approver.DeletedAt != nil {
-			return server.Errorf(server.CodeForbidden, "the approving human is no longer eligible")
+		if err := refuseRow(err, approver.Kind != kindHuman || approver.DisabledAt != nil || approver.DeletedAt != nil,
+			server.Errorf(server.CodeForbidden, "the approving human is no longer eligible")); err != nil {
+			return err
 		}
 		approverSession := auth.Session{UserID: cur.ApprovedBy}
 		community, have, err := humanForBot(r, tx, cur.CommunityID, approverSession)

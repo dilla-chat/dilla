@@ -1,10 +1,10 @@
 // Gateway frame vectors (02-delivery-service.md, "Gateway frames"). One accept case per opcode
 // and one reject case per refusal rule, so the Go gateway, a future TypeScript client and the
 // Rust testkit all agree byte for byte on the four-element frame.
-// Every module in this package imports with the `.ts` extension: `tsconfig.json` sets
-// `allowImportingTsExtensions: true` and `npm run vectors` is
-// `node --experimental-strip-types src/generate.ts`, so a `.js` specifier resolves to a file that
-// does not exist (`generate.ts:4` and `envelope.test.ts:4-7` are the existing examples).
+// Every module in this package imports with the `.ts` extension: Node runs these files by type
+// stripping (`npm run vectors` is `node --experimental-strip-types src/generate.ts`) and loads the
+// name as written, so a `.js` specifier resolves to a file that does not exist. Nothing type-checks
+// them.
 import { encode } from './cbor.ts';
 import { hex } from './bytes.ts';
 

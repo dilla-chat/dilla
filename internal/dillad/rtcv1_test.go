@@ -27,7 +27,7 @@ import (
 	"github.com/dilla-chat/dilla/internal/sfu/sfutest"
 )
 
-// wrappedJoin is a join_request as livekit-client 2.22.3 sends it on /rtc/v1: a JoinRequest inside a
+// wrappedJoin is a join_request as livekit-client 2.26.3 sends it on /rtc/v1: a JoinRequest inside a
 // WrappedJoinRequest, protobuf, base64url (padded, as LiveKit decodes it).
 func wrappedJoin(t *testing.T, jr *livekit.JoinRequest, compression livekit.WrappedJoinRequest_Compression) string {
 	t.Helper()
@@ -63,7 +63,7 @@ func gzipped(t *testing.T, b []byte) []byte {
 	return buf.Bytes()
 }
 
-// Important finding I2 of the task 10 review: livekit-client 2.22.3 signals over /rtc/v1, where the
+// Important finding I2 of the task 10 review: livekit-client 2.26.3 signals over /rtc/v1, where the
 // resume flag travels inside the wrapped join request. The gate parses it exactly as LiveKit does,
 // so a sharer's v1 resume with the camera-carrying token LiveKit refreshed for it is admitted (the
 // per-source comparison only is skipped), while a v1 fresh join with that token, a v1 resume of a
@@ -83,7 +83,7 @@ func TestTheRTCGateReadsTheV1ResumeAsLiveKitDoes(t *testing.T) {
 		refused: map[id.ID]error{kicked: server.Errorf(server.CodeForbidden, "lost connect")},
 	}
 	mux := server.NewMux()
-	if err := mountRTC(mux, fakeSFU{url: upstream.URL}, gate, nil, unmetered()); err != nil {
+	if err := mountRTC(mux, fakeSFU{url: upstream.URL}, gate, nil, unmetered(), nil); err != nil {
 		t.Fatalf("mountRTC: %v", err)
 	}
 	camTok := "access_token=" + url.QueryEscape(sharer.String()+"@room-1@mic,cam,screen")
@@ -143,7 +143,7 @@ func TestAResumeOfAParticipantTheSFUDoesNotHoldConfersNothing(t *testing.T) {
 		t.Fatalf("CreateRoom: %v", err)
 	}
 	mux := server.NewMux()
-	if err := mountRTC(mux, srv, admitEveryLeaf{}, nil, unmetered()); err != nil {
+	if err := mountRTC(mux, srv, admitEveryLeaf{}, nil, unmetered(), nil); err != nil {
 		t.Fatalf("mountRTC: %v", err)
 	}
 	front := httptest.NewServer(mux)
@@ -224,7 +224,7 @@ func TestTheRTCPathsAreMeteredPerClientAddress(t *testing.T) {
 	limiter := server.NewRateLimiter(rate, clk)
 	dev := id.New()
 	mux := server.NewMux()
-	if err := mountRTC(mux, fakeSFU{url: upstream.URL}, fakeGate{room: "room-1", leaves: map[id.ID]bool{dev: true}}, nil, limiter); err != nil {
+	if err := mountRTC(mux, fakeSFU{url: upstream.URL}, fakeGate{room: "room-1", leaves: map[id.ID]bool{dev: true}}, nil, limiter, nil); err != nil {
 		t.Fatalf("mountRTC: %v", err)
 	}
 	get := func(addr string) *httptest.ResponseRecorder {

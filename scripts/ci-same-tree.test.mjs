@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { coveredByPr, COVERING_JOBS, main } from './ci-same-tree.mjs';
-import { gpuiLinuxShards } from './ci-areas.mjs';
+import { BOT_SHARDS, gpuiLinuxShards } from './ci-areas.mjs';
 
 const yaml = createRequire(import.meta.url)('js-yaml');
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -145,10 +145,10 @@ test('a PR run whose desktop jobs were skipped by area does not cover the main p
   assert.equal(await decide(fakeGithub({ jobs: { 10: [{ name: 'gpui-win-x64', conclusion: 'failure' }, ...RAN] } })), true);
 });
 
-test('the covering jobs are every PR-tier desktop job the workflow names, but the Bot shard', () => {
+test('the covering jobs are every PR-tier desktop job the workflow names, but the Bot shards', () => {
   const { jobs } = yaml.load(readFileSync(join(REPO_ROOT, '.github/workflows/desktop-gpui.yml'), 'utf8'));
   const legs = jobs.gpui.strategy.matrix.include.map(({ platform, arch }) => `gpui-${platform}-${arch}`);
-  const shards = gpuiLinuxShards('push', {}).filter((shard) => shard !== 'bot').map((shard) => `gpui-linux-x64-${shard}`);
+  const shards = gpuiLinuxShards('push', {}).filter((shard) => !BOT_SHARDS.includes(shard)).map((shard) => `gpui-linux-x64-${shard}`);
   assert.equal(jobs['gpui-linux'].name, 'gpui-linux-x64-${{ matrix.shard }}');
   assert.equal(jobs.gpui.name, 'gpui-${{ matrix.platform }}-${{ matrix.arch }}');
   const expected = [...legs, jobs['gpui-mac-package'].name, jobs['gpui-win-package'].name, ...shards];

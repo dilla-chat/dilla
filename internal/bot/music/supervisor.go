@@ -360,6 +360,17 @@ func (s *Supervisor) Playing() bool {
 	return !s.closed && s.playback != nil && !s.pausedPlayback
 }
 
+// InCall reports whether the Bot has an active call session in this voice room: a track plays, is paused in place,
+// drains or starts, or the starter holds the room or is joining it (a warmed /play, the time between two tracks).
+func (s *Supervisor) InCall() bool {
+	s.mu.Lock()
+	closed := s.closed
+	busy := s.playback != nil || s.draining != nil || s.starting != nil || s.pendingStarts > 0
+	holder, ok := s.starter.(interface{ HoldsCall() bool })
+	s.mu.Unlock()
+	return !closed && (busy || ok && holder.HoldsCall())
+}
+
 // WithIdleLeave makes the supervisor leave the voice room once nothing has played for idleFor()
 // (paused, stopped or the queue finished). Playing again cancels the timer; the next explicit
 // play reconnects. A non-positive duration disables it.

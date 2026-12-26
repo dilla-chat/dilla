@@ -147,8 +147,10 @@ fn encode_bot_send_output(message: &[u8; 16], upload: &[u8]) -> Vec<u8> {
 /// summary. The summary is read on a thread root
 /// only (the first type-0 row with its msg id, carrying no `thread_id`): the count and latest
 /// `recv_ts` of the shown type-0 replies naming it that come after it, through
-/// `app_messages_by_thread`.
-pub(super) const TIMELINE_SELECT: &str = "SELECT m.seq,m.epoch,m.recv_ts,m.status,m.reason,m.sender_user,m.sender_device, \
+/// `app_messages_by_thread`. A deleted row has a reason only when this device could not check who removed it.
+pub(super) const TIMELINE_SELECT: &str = "SELECT m.seq,m.epoch,m.recv_ts,m.status, \
+     CASE WHEN m.status=2 AND EXISTS (SELECT 1 FROM app_removal_unverified u WHERE u.group_id=m.group_id AND u.seq=m.seq) \
+     THEN 'E_REMOVAL_UNVERIFIED' ELSE m.reason END,m.sender_user,m.sender_device, \
      m.sender_kind,m.sender_tier,m.msg_id,m.type,m.body,m.edit_body,m.edit_seq,m.reply_to,m.envelope,m.mention, \
      NOT EXISTS (SELECT 1 FROM app_messages e INDEXED BY app_messages_by_msg WHERE e.group_id=m.group_id AND e.msg_id=m.msg_id \
      AND e.type=0 AND e.status IN (0,2) AND e.seq<m.seq AND e.provenance<=m.provenance) \
@@ -2330,6 +2332,7 @@ impl ClientCore {
                         &own.device_id,
                         Some(&own),
                     )?;
+                    super::removals::arrived(c, &id, response.seq, &own.user_id)?;
                     c.execute(
                         "DELETE FROM app_outbox WHERE msg_id=?1",
                         [msg_id.as_slice()],
@@ -2976,7 +2979,8 @@ pub(super) fn activity_sql() -> String {
     )
 }
 
-/// [`ClientCore::mentions`]'s statement: the mentions inbox page before `(?2, ?3, ?4)`, newest first.
+/// [`ClientCore::mentions`]'s statement: the mentions inbox page before `(?2, ?3, ?4)`, newest first. It names its index:
+/// `app_messages_by_recency` has the same columns over every message, and the planner has no statistics to tell them apart.
 pub(super) fn mentions_sql() -> String {
     format!(
         "SELECT x.group_id, x.seq, x.msg_id, x.root, x.sender_user, x.recv_ts, \
@@ -2986,7 +2990,7 @@ pub(super) fn mentions_sql() -> String {
                  COALESCE(x.edit_body, x.body) \
                  FROM (SELECT m.group_id, m.seq, m.msg_id, m.sender_user, m.recv_ts, m.edit_body, m.body, \
                     CASE WHEN m.thread_id IS NOT NULL AND {HELD_ROOT} THEN m.thread_id END AS root \
-                    FROM app_messages m JOIN app_groups g ON g.group_id = m.group_id \
+                    FROM app_messages m INDEXED BY app_messages_mentions_by_ts JOIN app_groups g ON g.group_id = m.group_id \
                     WHERE g.state IN (2, 3) AND m.status = 0 AND m.type = 0 AND m.mention = 1 \
                     AND m.sender_user <> ?1 AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_effective) \
                     AND (?2 = 0 OR (m.recv_ts, m.group_id, m.seq) < (?2, ?3, ?4))) x \

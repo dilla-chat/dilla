@@ -740,6 +740,8 @@ pub enum RemovalStep {
     Resolve([u8; 16]),
     /// Accepted, its evidence not stored yet: send it once more (`Moderation::send_removal_evidence`).
     SendEvidence([u8; 16]),
+    /// Refused, so nothing was removed: the row fails with the dialog's own line (its `key`).
+    Refused(crate::features::moderation::Refusal),
     /// The row's answer. `uncertain` marks the web's `result('uncertain', …)` lines.
     Done {
         status: ResultStatus,
@@ -753,6 +755,7 @@ impl std::fmt::Debug for RemovalStep {
         match self {
             Self::Resolve(p) => f.debug_tuple("Resolve").field(p).finish(),
             Self::SendEvidence(p) => f.debug_tuple("SendEvidence").field(p).finish(),
+            Self::Refused(r) => f.debug_tuple("Refused").field(r).finish(),
             Self::Done {
                 status,
                 text,
@@ -777,11 +780,7 @@ pub fn removal_step(o: &RemovalOutcome, resolved: bool, evidence_sent: bool) -> 
         uncertain,
     };
     match o.removal {
-        Removal::Rejected => done(
-            ResultStatus::Failed,
-            "The message could not be removed.".to_owned(),
-            false,
-        ),
+        Removal::Rejected(why) => RemovalStep::Refused(why),
         Removal::Unknown if !resolved => RemovalStep::Resolve(proof),
         Removal::Unknown => done(
             ResultStatus::Failed,
@@ -804,7 +803,7 @@ pub fn removal_step(o: &RemovalOutcome, resolved: bool, evidence_sent: bool) -> 
             let evidence = match o.evidence {
                 Evidence::Pending => "pending",
                 Evidence::Rejected => "rejected",
-                Evidence::Accepted | Evidence::Unknown => "unknown",
+                Evidence::Accepted | Evidence::Unknown | Evidence::NoBot => "unknown",
             };
             let hex = crate::state::hex(&proof);
             let text = if resolved {
@@ -1187,7 +1186,7 @@ fn message_plan(
             ),
             None => failed("That message is not available in this conversation."),
         },
-        "edit" => match found.filter(|(i, ..)| i.own) {
+        "edit" => match found.filter(|(i, ..)| i.mine(state.account.user_id)) {
             Some((_, msg, _)) => run(
                 Builtin::Edit {
                     msg,
@@ -1202,7 +1201,7 @@ fn message_plan(
                 return failed("That message is not available in this conversation.");
             };
             let title = "Delete this message?".to_owned();
-            if item.own {
+            if item.mine(state.account.user_id) {
                 return run(
                     Builtin::DeleteOwn { msg },
                     Some(Ask {
@@ -1214,8 +1213,10 @@ fn message_plan(
                 );
             }
             let reason = arg("reason").trim();
-            if !has(perm::MANAGE_MESSAGES) || reason.is_empty() {
-                return failed(DELETE_OTHER_REFUSED);
+            if let Some(why) =
+                channel.and_then(|c| delete_other_refused(state, c, Some(item), reason))
+            {
+                return failed(why);
             }
             run(
                 Builtin::RemoveOther {
@@ -1263,6 +1264,37 @@ fn message_plan(
 /// builtin.ts `delete`: another person's message needs Manage Messages and a reason (checked again as it runs).
 pub const DELETE_OTHER_REFUSED: &str =
     "Deleting another person’s message requires Manage Messages and a reason.";
+
+/// builtin.ts `delete` of a message whose author the caller does not rank above: the words of the removal's dialog when
+/// the instance refuses it (`shell.moderation.refusedNotAllowed`).
+pub const DELETE_OTHER_OUTRANKED: &str = "You can’t remove this message. Your role must be above the author’s, and you need Manage messages in this channel.";
+
+/// Why `/delete` of another person's message `item` in `channel` is refused before anything is sent; `None` when it may
+/// run. The rule is the message log's ([`bits_over_message`]). Without an `item` (its row left the log since the command
+/// was checked) only the permission is read here: the instance decides the rank.
+///
+/// [`bits_over_message`]: crate::features::moderation::bits_over_message
+pub fn delete_other_refused(
+    state: &AppState,
+    channel: ChannelId,
+    item: Option<&TimelineItem>,
+    reason: &str,
+) -> Option<&'static str> {
+    use crate::features::roles::{perm, viewer_channel_bits};
+    let manages =
+        |bits: Option<u64>| bits.is_some_and(|b| b & u64::from(perm::MANAGE_MESSAGES) != 0);
+    if !manages(viewer_channel_bits(state, channel)) || reason.trim().is_empty() {
+        return Some(DELETE_OTHER_REFUSED);
+    }
+    let over = |i: &TimelineItem| {
+        manages(crate::features::moderation::bits_over_message(
+            state,
+            channel,
+            i.sender_user,
+        ))
+    };
+    (!item.is_none_or(over)).then_some(DELETE_OTHER_OUTRANKED)
+}
 
 /// builtin.ts `timeout`, `untimeout`, `warn` (:204-264) and `unban` (:168-182): the checks made before anything is
 /// asked. `/unban` reads the bans this device has (the member chip read them, Task 9); its run reads them again.
@@ -2083,6 +2115,15 @@ impl AreaFrames for Bot {
     }
 }
 
+/// Gives the client `inner` the sealed path `sealed` (a test's fake Bot), before its first use.
+#[cfg(test)]
+pub(crate) fn seal_with(inner: &Arc<Inner>, sealed: Arc<Sealed>) {
+    let mut r = REGISTRY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    r.push((Arc::downgrade(inner), sealed));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2142,7 +2183,203 @@ mod tests {
         assert!(exact_message(&s, ChannelId([2; 16]), &m.hex()).is_none());
     }
 
-    /// A community channel `ch` read by Ada (not the owner) whose `@everyone` grants `allow`, beside a DM channel `dm`.
+    const MODS: [u8; 16] = [0x21; 16];
+    const SENIORS: [u8; 16] = [0x22; 16];
+    const ADMINS: [u8; 16] = [0x23; 16];
+
+    /// `/delete` of another person's message asks only where the message log offers "remove for everyone": the instance
+    /// refuses a removal by someone who does not rank above the author, whatever the channel allows them.
+    #[test]
+    fn delete_asks_only_for_a_message_whose_author_the_viewer_ranks_above() {
+        use crate::features::roles::perm;
+        use crate::state::UserId;
+        use crate::state::roles::OverwriteSummary;
+        let (ada, bea) = (UserId([4; 16]), UserId([6; 16]));
+        let draft = format!("/delete message:{} reason:spam", MessageId([0xb; 16]).hex());
+        // Ada holds `mine` (highest at `top`), Bea `theirs`; `change` is the case's own difference.
+        let plan = |allow: u32,
+                    mine: &[[u8; 16]],
+                    top: u32,
+                    theirs: &[[u8; 16]],
+                    change: &dyn Fn(&mut AppState)| {
+            let (mut s, c, ch) = message_world(allow);
+            let members = s.members.get_mut(&c).unwrap();
+            members[0].role_ids = mine.to_vec();
+            members[1].role_ids = theirs.to_vec();
+            s.roles.access.get_mut(&c).unwrap().top = top;
+            change(&mut s);
+            plan_in(&s, Some(c), Some(ch), &draft)
+        };
+        let asks = |p: &Plan| {
+            matches!(
+                p,
+                Plan::Builtin {
+                    run: Builtin::RemoveOther { .. },
+                    confirm: Some(_)
+                }
+            )
+        };
+        let manage = perm::MANAGE_MESSAGES;
+        let same = |_: &mut AppState| {};
+        assert!(asks(&plan(manage, &[MODS], 5, &[], &same)), "above");
+        assert!(
+            asks(&plan(manage, &[], 0, &[], &|s| s.communities[0].owner = ada)),
+            "the owner"
+        );
+        let left = |s: &mut AppState| {
+            for m in s.members.values_mut() {
+                m.retain(|m| m.user_id != bea);
+            }
+        };
+        assert!(
+            asks(&plan(manage, &[MODS], 5, &[], &left)),
+            "the author left"
+        );
+
+        let allowed_here = |s: &mut AppState| {
+            let channel = s.channels[0].id;
+            let c = s.channels[0].community_id;
+            s.roles
+                .overwrites
+                .entry(c)
+                .or_default()
+                .entry(channel)
+                .or_default()
+                .push(OverwriteSummary {
+                    kind: 1,
+                    target_id: ada.0,
+                    allow: manage,
+                    deny: 0,
+                });
+        };
+        let by_owner = |s: &mut AppState| s.communities[0].owner = bea;
+        let own_other_device = |s: &mut AppState| {
+            for t in s.timelines.values_mut() {
+                for i in &mut t.items {
+                    i.sender_user = Some(ada);
+                }
+            }
+        };
+        let by_bot = |s: &mut AppState| {
+            for m in s.members.values_mut().flatten() {
+                m.kind = u8::from(m.user_id == bea);
+            }
+            for t in s.timelines.values_mut() {
+                for i in &mut t.items {
+                    i.bot = i.sender_user == Some(bea);
+                }
+            }
+        };
+        let refused = Plan::Private(
+            ResultStatus::Failed,
+            DELETE_OTHER_OUTRANKED.into(),
+            ResultProvider::Builtin,
+        );
+        for (why, got) in [
+            (
+                "an Administrator level with the author",
+                plan(0, &[ADMINS], 5, &[MODS], &same),
+            ),
+            (
+                "an Administrator below the author",
+                plan(0, &[ADMINS], 5, &[SENIORS], &same),
+            ),
+            ("equal top role", plan(manage, &[MODS], 5, &[MODS], &same)),
+            (
+                "a channel allow and no role",
+                plan(0, &[], 0, &[], &allowed_here),
+            ),
+            (
+                "the author is the owner",
+                plan(manage, &[MODS], 5, &[], &by_owner),
+            ),
+            (
+                "the author left, and the moderator holds no role",
+                plan(manage, &[], 0, &[], &left),
+            ),
+            (
+                "an Administrator author level with the viewer",
+                plan(manage, &[MODS], 5, &[ADMINS], &same),
+            ),
+            (
+                "a Bot author level with the viewer",
+                plan(manage, &[MODS], 5, &[MODS], &by_bot),
+            ),
+        ] {
+            assert_eq!(got, refused, "{why}");
+        }
+        // Neither an Administrator nor a Bot is above its highest role.
+        for (why, got) in [
+            (
+                "an Administrator author below the viewer",
+                plan(manage, &[SENIORS], 7, &[ADMINS], &same),
+            ),
+            (
+                "a Bot author below the viewer",
+                plan(manage, &[SENIORS], 7, &[MODS], &by_bot),
+            ),
+        ] {
+            assert!(asks(&got), "{why}");
+        }
+
+        // Fix round 1, n1: the author's own message, sent from another of their devices, is their own to delete: no
+        // permission, rank or reason is asked for, of the owner either.
+        let own = |p: &Plan| {
+            matches!(
+                p,
+                Plan::Builtin {
+                    run: Builtin::DeleteOwn { .. },
+                    confirm: Some(_)
+                }
+            )
+        };
+        assert!(own(&plan(manage, &[MODS], 5, &[], &own_other_device)));
+        assert!(own(&plan(0, &[], 0, &[], &own_other_device)));
+        assert!(own(&plan(manage, &[], 0, &[], &|s| {
+            own_other_device(s);
+            s.communities[0].owner = ada;
+        })));
+    }
+
+    /// Moderation Task 5: `/edit` takes the author's message whichever of their devices sent it, and nobody else's.
+    #[test]
+    fn edit_takes_the_authors_message_from_another_device() {
+        let edits = |change: &dyn Fn(&mut TimelineItem, crate::state::UserId)| {
+            let (mut s, c, ch) = message_world(0);
+            let me = s.account.user_id.unwrap();
+            for t in s.timelines.values_mut() {
+                t.items.iter_mut().for_each(|i| change(i, me));
+            }
+            let draft = format!("/edit message:{} text:x", MessageId([0xb; 16]).hex());
+            matches!(
+                plan_in(&s, Some(c), Some(ch), &draft),
+                Plan::Builtin {
+                    run: Builtin::Edit { .. },
+                    ..
+                }
+            )
+        };
+        assert!(edits(&|i, me| i.sender_user = Some(me)));
+        assert!(!edits(&|_, _| ()), "another person's");
+        assert!(!edits(&|i, _| i.bot = true), "a Bot's");
+    }
+
+    /// The run reads the live log again: a message that left it since the check is refused only on the permission, and the
+    /// instance decides the rank.
+    #[test]
+    fn a_message_that_left_the_log_is_refused_on_the_permission_only() {
+        use crate::features::roles::perm;
+        let (s, _, ch) = message_world(perm::MANAGE_MESSAGES);
+        assert_eq!(delete_other_refused(&s, ch, None, "spam"), None);
+        let blank = delete_other_refused(&s, ch, None, " ");
+        assert_eq!(blank, Some(DELETE_OTHER_REFUSED));
+        let (s, _, ch) = message_world(0);
+        let refused = delete_other_refused(&s, ch, None, "spam");
+        assert_eq!(refused, Some(DELETE_OTHER_REFUSED));
+    }
+
+    /// A community channel `ch` read by Ada (not the owner) whose `@everyone` grants `allow`, beside a DM channel `dm`. Ada
+    /// holds a role at position 5 that grants nothing; Bea holds none.
     /// `ch` holds Ada's pinned message A, Bea's message B and Ada's outbox row P; `dm` holds A again, not pinned there.
     fn message_world(allow: u32) -> (AppState, CommunityId, crate::state::ChannelId) {
         use crate::features::roles::perm;
@@ -2190,24 +2427,33 @@ mod tests {
         };
         s.members
             .insert(c, vec![member(ada, "ada"), member(bea, "bea")]);
+        s.members.get_mut(&c).unwrap()[0].role_ids = vec![MODS];
+        let role = |id, name: &str, position, allow| RoleSummary {
+            id,
+            name: name.into(),
+            color: 0,
+            position,
+            hoist: false,
+            mentionable: false,
+            allow,
+            deny: 0,
+            members: 2,
+        };
+        let open = perm::VIEW_CHANNEL | perm::SEND_MESSAGES | allow;
         s.roles.roles.insert(
             c,
-            vec![RoleSummary {
-                id: everyone,
-                name: "@everyone".into(),
-                color: 0,
-                position: 0,
-                hoist: false,
-                mentionable: false,
-                allow: perm::VIEW_CHANNEL | perm::SEND_MESSAGES | allow,
-                deny: 0,
-                members: 2,
-            }],
+            vec![
+                role(everyone, "@everyone", 0, open),
+                role(MODS, "Mods", 5, 0),
+                role(SENIORS, "Seniors", 7, 0),
+                role(ADMINS, "Admins", 5, perm::ADMINISTRATOR),
+            ],
         );
         s.roles.access.insert(
             c,
             CommunityAccess {
                 loaded: true,
+                top: 5,
                 everyone_id: Some(everyone),
                 ..CommunityAccess::default()
             },
@@ -2467,7 +2713,7 @@ mod tests {
     /// or send its evidence, each at most once; no step removes again (`RemovalStep` has no such variant).
     #[test]
     fn removal_steps_never_send_a_second_removal() {
-        use crate::features::moderation::{Evidence, Removal, RemovalOutcome};
+        use crate::features::moderation::{Evidence, Refusal, Removal, RemovalOutcome};
         const P: [u8; 16] = [7; 16];
         let hex = crate::state::hex(&P);
         let outcome = |removal, proof, evidence| RemovalOutcome {
@@ -2502,18 +2748,21 @@ mod tests {
             )
         );
         for resolved in [false, true] {
-            assert_eq!(
-                removal_step(
-                    &outcome(Removal::Rejected, P, Evidence::Pending),
-                    resolved,
-                    false
-                ),
-                done(
-                    ResultStatus::Failed,
-                    "The message could not be removed.".into(),
-                    false
-                )
-            );
+            for why in [
+                Refusal::NotAllowed,
+                Refusal::Gone,
+                Refusal::Clock,
+                Refusal::Other,
+            ] {
+                assert_eq!(
+                    removal_step(
+                        &outcome(Removal::Rejected(why), P, Evidence::Pending),
+                        resolved,
+                        false
+                    ),
+                    RemovalStep::Refused(why)
+                );
+            }
         }
         assert_eq!(
             removal_step(
@@ -2830,7 +3079,9 @@ mod tests {
                     group: [9; 16],
                     seq: 1,
                     snippet: SECRET.into(),
+                    ts: 1,
                     thread_root: None,
+                    author: [9; 16],
                 }
             ),
             format!(

@@ -23,6 +23,13 @@ func (r *Repo) AcceptModerationRemoval(ctx context.Context, v store.ModerationRe
 	if !validModerationRemoval(v) {
 		return store.ModerationRemovalRow{}, store.ErrConflict
 	}
+	// A message is removed once. The tombstone says so while the message row is there; once that is pruned, only the
+	// first removal does.
+	if _, err := r.GetModerationRemovalOfMessage(ctx, v.GroupID, v.TargetSequence); err == nil {
+		return store.ModerationRemovalRow{}, store.ErrNotFound
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return store.ModerationRemovalRow{}, err
+	}
 	if _, err := r.tx.ExecContext(ctx, `INSERT INTO moderation_removal_heads(group_id,revision) VALUES($1,0) ON CONFLICT(group_id) DO NOTHING`, v.GroupID); err != nil {
 		return store.ModerationRemovalRow{}, err
 	}
@@ -42,7 +49,17 @@ func (r *Repo) AcceptModerationRemoval(ctx context.Context, v store.ModerationRe
 	if err != nil {
 		return store.ModerationRemovalRow{}, err
 	}
-	if n != 1 {
+	if n == 1 {
+		return v, nil
+	}
+	// Nothing to tombstone: the target was pruned, which its fingerprint row outlives, or it is a tombstone already, or
+	// it never was.
+	var pruned bool
+	if err := r.tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM message_fingerprints WHERE group_id=$1 AND seq=$2) AND NOT EXISTS(SELECT 1 FROM mls_app_messages WHERE group_id=$3 AND seq=$4)`,
+		v.GroupID, int64(v.TargetSequence), v.GroupID, int64(v.TargetSequence)).Scan(&pruned); err != nil {
+		return store.ModerationRemovalRow{}, err
+	}
+	if !pruned {
 		return store.ModerationRemovalRow{}, store.ErrNotFound
 	}
 	return v, nil
@@ -83,6 +100,19 @@ func (r *Repo) GetModerationRemovalByRequest(ctx context.Context, requestID id.I
 		q = r.tx
 	}
 	return scanModerationRemoval(q.QueryRowContext(ctx, `SELECT request_id,action_id,community_id,group_id,target_seq,revision,proof,signature,accepted_at FROM moderation_removals WHERE request_id=$1`, requestID))
+}
+
+func (r *Repo) GetModerationRemovalOfMessage(ctx context.Context, groupID id.ID, seq uint64) (store.ModerationRemovalRow, error) {
+	if groupID.IsZero() || seq == 0 || seq > math.MaxInt64 {
+		return store.ModerationRemovalRow{}, store.ErrConflict
+	}
+	var q interface {
+		QueryRowContext(context.Context, string, ...any) *sql.Row
+	} = r.db
+	if r.tx != nil {
+		q = r.tx
+	}
+	return scanModerationRemoval(q.QueryRowContext(ctx, `SELECT request_id,action_id,community_id,group_id,target_seq,revision,proof,signature,accepted_at FROM moderation_removals WHERE group_id=$1 AND target_seq=$2`, groupID, int64(seq)))
 }
 
 func (r *Repo) ListModerationRemovals(ctx context.Context, groupID id.ID, after uint64, limit int32) (out store.ModerationRemovalPage, retErr error) {

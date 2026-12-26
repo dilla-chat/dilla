@@ -395,6 +395,11 @@ static REGISTRY: &[Entry] = &[
                 &["shortcut", "key"],
             ),
             anchor(
+                "keyboard-search-channel",
+                "keyboard.searchChannelAction",
+                &["shortcut", "key"],
+            ),
+            anchor(
                 "keyboard-open-settings",
                 "settingsRedesign.keyboard.openSettings",
                 &["shortcut", "key", "preferences"],

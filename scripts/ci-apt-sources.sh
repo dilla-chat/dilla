@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Drops the runner image's apt sources this repository never installs from, before an `apt-get update`
-# (scripts/ci-apt-install.sh and scripts/ci-llvm.sh run it first).
+# (scripts/ci-apt-install.sh runs it first).
 #
 # packages.microsoft.com: the hosted Ubuntu images list it, nothing here installs from it, and apt treats an index it
 # can no longer fetch as an error. Run 48794135767 (2026-12-11, the desktop-v0.2.0-alpha.31 release gate): one runner's

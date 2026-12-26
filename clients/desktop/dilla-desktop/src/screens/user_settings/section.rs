@@ -23,7 +23,7 @@ use dilla_desktop_ui::components::confirm_dialog::{ConfirmDialog, Tone};
 use dilla_desktop_ui::components::dialog::{Dialog, DialogKind, InitialFocus};
 use dilla_desktop_ui::components::settings::frame::FIELD_AIR;
 use dilla_desktop_ui::components::settings::frame::{Section, section_head};
-use dilla_desktop_ui::components::settings::group::SettingsGroup;
+use dilla_desktop_ui::components::settings::group::{self, SettingsGroup};
 use dilla_desktop_ui::components::settings::states::{CouldNotLoad, Skeleton};
 use dilla_desktop_ui::components::text_field::{Frame, TextField};
 use dilla_desktop_ui::components::toast::show_toast_in;
@@ -33,7 +33,7 @@ use dilla_desktop_ui::tokens::{color, text};
 use super::device_row::DeviceRow;
 use super::devices::{
     KeyEntry, RowAction, action_of, can_rename, client_gone_line, meta_of, ordered, refusal_line,
-    rename_label, rename_start, short_id, title_of,
+    rename_label, rename_start, root_mismatch_line, short_id, title_of,
 };
 use super::draft::{Fields, ProfileDraft};
 use crate::router::UserSection;
@@ -595,6 +595,24 @@ impl UserSettings {
         );
     }
 
+    /// A removal with the recovery key was refused with `code`. A key that did not open the stored root says so, unless
+    /// that root is known not to be this account's: then no key opens it, and the dialog says that instead.
+    fn key_refused(&mut self, code: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match root_mismatch_line(&self.ctx.state) {
+            Some(line) if code == "E_RECOVERY_KEY" => self.key_entry.refused_for_root(line),
+            _ => self.key_entry.refused(code),
+        }
+        self.read_out_refusal(window, cx);
+    }
+
+    /// Reads the open key dialog's new banner out, once: the banner is silent. A refusal at the field is the field's own
+    /// alert.
+    pub(super) fn read_out_refusal(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(line) = &self.key_entry.banner {
+            dilla_desktop_ui::a11y::announce_once(line.clone(), window, cx);
+        }
+    }
+
     fn confirm_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(dialog) = self.dialog.clone() else {
             return;
@@ -611,7 +629,7 @@ impl UserSettings {
             return;
         }
         let Some(client) = self.ctx.client.clone() else {
-            self.key_entry.refused("E_NETWORK");
+            self.key_refused("E_NETWORK", window, cx);
             cx.notify();
             return;
         };
@@ -649,8 +667,8 @@ impl UserSettings {
                         }
                         this.close_dialog(window, cx);
                     }
-                    Ok(Err(e)) => this.key_entry.refused(&code_of(&e)),
-                    Err(_) => this.key_entry.refused("E_NETWORK"),
+                    Ok(Err(e)) => this.key_refused(&code_of(&e), window, cx),
+                    Err(_) => this.key_refused("E_NETWORK", window, cx),
                 }
                 cx.notify();
             });
@@ -899,11 +917,19 @@ impl UserSettings {
             self.sync_group(cx),
         ));
 
-        let section = Section::new(section_head(
+        let mut section = Section::new(section_head(
             t("settingsRedesign.nav.group.account"),
             t("settingsRedesign.nav.devicesSync"),
             t("settingsRedesign.devices.intro"),
         ));
+        // Flow 03: first under the head, for as long as the state reports it.
+        if let Some(line) = root_mismatch_line(&self.ctx.state) {
+            section = section.block(group::Banner::new(
+                "devices-root-mismatch",
+                group::BannerTone::Danger,
+                line,
+            ));
+        }
         section.block(groups).into_div().into_any_element()
     }
 
@@ -1100,7 +1126,8 @@ impl UserSettings {
             color::FG_2,
         ));
         if let Some(banner) = &self.key_entry.banner {
-            fields = fields.child(Banner::new(banner_id, BannerTone::Danger, banner.clone()));
+            fields =
+                fields.child(Banner::new(banner_id, BannerTone::Danger, banner.clone()).wrapped());
         }
         // 12px of air over the label, and one length helper: the field's own count ("n of 52"), not a second line.
         fields = fields.child(div().mt(gpui::px(FIELD_AIR)).child(key_field));
@@ -1174,6 +1201,131 @@ impl Render for UserSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::screens::testing;
+
+    /// While the instance stores recovery data that is not this account's, the right key is refused as a wrong one: the
+    /// dialog says what is wrong instead of blaming the key. Any other refusal, and a wrong key while the roots match,
+    /// read as before.
+    #[gpui::test]
+    fn a_refused_key_blames_the_recovery_data_when_it_is_not_this_accounts(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(crate::install);
+        let (view, vcx) = cx.add_window_view(UserSettings::new);
+        view.update_in(vcx, |v, window, cx| {
+            v.key_refused("E_RECOVERY_KEY", window, cx);
+            assert_eq!(v.key_entry.field_error, Some("devices.error.wrongKey"));
+            assert_eq!(v.key_entry.banner, None);
+
+            v.key_entry = KeyEntry::default();
+            v.key_entry.busy = true;
+            let mut state = dilla_client::state::AppState::default();
+            state.profile.root_mismatch = true;
+            state.diagnostics.instance_name = Some("home".into());
+            v.ctx.state = std::sync::Arc::new(state);
+            v.key_refused("E_RECOVERY_KEY", window, cx);
+            assert_eq!(v.key_entry.field_error, None, "the key is not blamed");
+            assert_eq!(
+                v.key_entry.banner,
+                Some(tf("devices.rootMismatch", &[("instance", "home")]))
+            );
+            assert!(!v.key_entry.busy);
+            v.key_refused("E_NETWORK", window, cx);
+            assert_eq!(v.key_entry.banner, Some(refusal_line("E_NETWORK")));
+        });
+    }
+
+    /// In the key dialog `dialog`, on an instance whose recovery data is not this account's, `refuse` shows `line`, which
+    /// is read out once, and again when the person tried again and was refused again.
+    fn refusal_is_read_out(
+        cx: &mut gpui::TestAppContext,
+        dialog: SettingsDialog,
+        line: &str,
+        refuse: impl Fn(&mut UserSettings, &mut Window, &mut Context<UserSettings>),
+    ) {
+        cx.update(crate::install);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (host, vcx) = cx.add_window_view(|window, cx| {
+            testing::Host(cx.new(|cx| UserSettings::new(window, cx)))
+        });
+        let view = host.read_with(vcx, |h, _| h.0.clone());
+        view.update_in(vcx, |v, window, cx| {
+            v.which = UserSection::Devices;
+            let mut state = dilla_client::state::AppState::default();
+            state.profile.root_mismatch = true;
+            state.diagnostics.instance_name = Some("home".into());
+            v.ctx.state = std::sync::Arc::new(state);
+            v.open_dialog(dialog, window, cx);
+        });
+        let mut read = testing::ReadOut::new(vcx);
+        for _ in 0..2 {
+            view.update_in(vcx, |v, window, cx| {
+                v.key_entry.typed(&"A".repeat(52));
+                assert!(v.key_entry.submit());
+                refuse(v, window, cx);
+                assert_eq!(v.key_entry.banner.as_deref(), Some(line), "shown");
+                cx.notify();
+            });
+            read.once(line, vcx);
+            assert!(
+                dialog_paragraphs(vcx).iter().any(|text| text == line),
+                "still there for the reader's cursor"
+            );
+        }
+    }
+
+    /// The paragraphs inside the open dialog, as last drawn.
+    fn dialog_paragraphs(vcx: &mut gpui::VisualTestContext) -> Vec<String> {
+        use gpui::accesskit::Role;
+        let tree = vcx
+            .update(|window, _| window.a11y_tree_update())
+            .expect("accessibility is on");
+        let nodes: std::collections::HashMap<_, _> = tree.nodes.into_iter().collect();
+        let mut under: Vec<_> = nodes
+            .values()
+            .filter(|n| n.role() == Role::Dialog)
+            .flat_map(|n| n.children().to_vec())
+            .collect();
+        let mut texts = Vec::new();
+        while let Some(node) = under.pop().and_then(|id| nodes.get(&id)) {
+            if node.role() == Role::Paragraph {
+                texts.extend(node.label().map(str::to_owned));
+            }
+            under.extend(node.children());
+        }
+        texts
+    }
+
+    fn mismatch() -> String {
+        tf("devices.rootMismatch", &[("instance", "home")])
+    }
+
+    #[gpui::test]
+    fn the_remove_dialog_reads_the_recovery_data_refusal_out_once(cx: &mut gpui::TestAppContext) {
+        let dialog = SettingsDialog::Revoke(DeviceId([7; 16]));
+        refusal_is_read_out(cx, dialog, &mismatch(), |v, window, cx| {
+            v.key_refused("E_RECOVERY_KEY", window, cx);
+        });
+    }
+
+    #[gpui::test]
+    fn the_sign_out_dialog_reads_the_recovery_data_refusal_out_once(cx: &mut gpui::TestAppContext) {
+        refusal_is_read_out(cx, SettingsDialog::SignOut, &mismatch(), |v, window, cx| {
+            v.key_refused("E_RECOVERY_KEY", window, cx)
+        });
+    }
+
+    /// Turning sync on opens the synced state, not the root: its banner says the other refusals.
+    #[gpui::test]
+    fn the_turn_on_sync_dialog_reads_its_refusal_out_once(cx: &mut gpui::TestAppContext) {
+        use dilla_client::features::sync::SyncError;
+        refusal_is_read_out(
+            cx,
+            SettingsDialog::SyncKey,
+            &refusal_line("E_NETWORK"),
+            |v, window, cx| v.sync_turned_on(Ok(Err(SyncError::Network)), window, cx),
+        );
+    }
 
     /// A Profile (or Appearance) read the instance refused is the section's `load_error`, shown in its banner, as the
     /// Devices list has always done; a read that went well leaves it clear.

@@ -557,3 +557,20 @@ func TestAScheduledOwedResumeYieldsToALaterPauseAndNeverStartsAlone(t *testing.T
 		}
 	})
 }
+
+// InCall: a published track is an active call session, playing or paused in place, and a closed supervisor has none.
+func TestAPublishedTrackIsAnActiveCallSession(t *testing.T) {
+	s, _ := resumeOwedFixture(t, &warmStarter{}, music.WithPauseClock((&pauseClock{}).after))
+	if s.InCall() {
+		t.Fatal("in a call before anything played")
+	}
+	if _, err := s.Apply(t.Context(), s.State().Revision, music.Operation{Kind: music.OpResume}); err != nil || !s.InCall() {
+		t.Fatalf("playing: %v, in a call %v", err, s.InCall())
+	}
+	if _, err := s.ApplyImmediate(t.Context(), music.Operation{Kind: music.OpPause}); err != nil || !s.InCall() {
+		t.Fatalf("paused in place: %v, in a call %v", err, s.InCall())
+	}
+	if err := s.Close(); err != nil || s.InCall() {
+		t.Fatalf("closed: %v, in a call %v; want none", err, s.InCall())
+	}
+}

@@ -24,11 +24,14 @@ use dilla_client::features::roles::rank::{OWNER_TOP, access_of, can_moderate, to
 use dilla_client::features::roles::{
     Direction, RolePatch, create_position, create_problem, move_plan, update_problem,
 };
-use dilla_client::features::server_admin::PermContext;
+use dilla_client::features::server_admin::{PermContext, is_private};
 use dilla_client::state::members::{Member, Presence};
 use dilla_client::state::roles::{CommunityAccess, RoleSummary};
 use dilla_client::state::server_admin::{AdminRole, Overwrite};
 use dilla_client::state::{ChannelId, CommunityId, UserId};
+
+#[path = "support/world.rs"]
+mod world;
 
 fn id16(n: u8) -> [u8; 16] {
     [n; 16]
@@ -256,19 +259,22 @@ fn a_base_without_view_stays_0_and_the_afk_channel_grants_view_and_connect() {
 #[test]
 fn is_private_is_an_everyone_deny_of_view_only() {
     let e = id16(0xee);
-    let ow = |kind, target, deny| PermOverwrite {
+    let channel = ChannelId(id16(1));
+    let ow = |kind, target, deny| Overwrite {
+        channel,
         kind,
-        target_id: target,
+        target,
         allow: 0,
         deny,
     };
-    assert!(perm::is_private(&[ow(0, e, perm::VIEW_CHANNEL)], e));
-    assert!(!perm::is_private(&[ow(0, e, perm::SEND_MESSAGES)], e));
-    assert!(!perm::is_private(
+    assert!(is_private(&[ow(0, e, perm::VIEW_CHANNEL)], channel, e));
+    assert!(!is_private(&[ow(0, e, perm::SEND_MESSAGES)], channel, e));
+    assert!(!is_private(
         &[ow(0, id16(0x11), perm::VIEW_CHANNEL)],
+        channel,
         e
     ));
-    assert!(!perm::is_private(&[ow(1, e, perm::VIEW_CHANNEL)], e));
+    assert!(!is_private(&[ow(1, e, perm::VIEW_CHANNEL)], channel, e));
 }
 
 // ---- rank.test.ts ----
@@ -786,7 +792,8 @@ fn menu_for_follows_rank_and_each_loaded_permission() {
     use MenuAction::*;
     let w = world();
     let (me, owner) = (UserId(hid(ME)), UserId(hid(OWNER)));
-    let menu = |m: &Member, a: Option<&CommunityAccess>| menu_for(m, a, me, owner, &w.roles, 0);
+    let menu =
+        |m: &Member, a: Option<&CommunityAccess>| menu_for(m, a, me, owner, &w.roles, 0, false);
     let crew = w.roles[0].id;
     let lower = member(CAL, "carol", &[crew], 0, "");
     let plain = member(CAL, "carol", &[], 0, "");
@@ -857,66 +864,395 @@ fn menu_offers_moderation_only_with_the_permission_and_rank() {
     let lower = member(CAL, "carol", &[w.roles[0].id], 0, "");
     let plain = member(CAL, "carol", &[], 0, "");
     let bob = &w.members[2];
-    let mute = access(|a| a.mute_members = true);
-    let mv = access(|a| a.move_members = true);
-    // The permission and the rank gate it; neither mute nor deafen without `mute_members`.
+    let a = access(|_| {});
+    // The permission (decided by the caller, per channel: `holds_mute_over`, `holds_move_in`) and the rank gate it;
+    // neither mute nor deafen without `mute_members`.
     assert_eq!(
-        voice_actions(&plain, Some(&mute), me, owner, roles, 0),
+        voice_actions(&plain, Some(&a), me, owner, roles, 0, true),
         [ServerMute, ServerDeafen]
     );
     assert_eq!(
-        voice_actions(&lower, Some(&mute), me, owner, roles, 0),
+        voice_actions(&lower, Some(&a), me, owner, roles, 0, true),
         [ServerMute, ServerDeafen]
     );
     assert_eq!(
-        voice_actions(&plain, Some(&access(|_| {})), me, owner, roles, 0),
+        voice_actions(&plain, Some(&a), me, owner, roles, 0, false),
         []
     );
-    assert_eq!(voice_actions(&plain, Some(&mv), me, owner, roles, 0), []);
-    assert_eq!(voice_actions(&plain, None, me, owner, roles, 0), []);
-    let unloaded = access(|a| {
+    // The server-wide flags decide nothing by themselves: only what the caller resolved does.
+    let wide = access(|a| {
         a.mute_members = true;
-        a.loaded = false;
+        a.move_members = true;
     });
     assert_eq!(
-        voice_actions(&plain, Some(&unloaded), me, owner, roles, 0),
+        voice_actions(&plain, Some(&wide), me, owner, roles, 0, false),
+        []
+    );
+    assert!(!may_move(&plain, Some(&wide), me, owner, roles, false));
+    assert_eq!(voice_actions(&plain, None, me, owner, roles, 0, true), []);
+    let unloaded = access(|a| a.loaded = false);
+    assert_eq!(
+        voice_actions(&plain, Some(&unloaded), me, owner, roles, 0, true),
         []
     );
     // Rank: never the owner, oneself, or one at or above the caller.
     assert_eq!(
-        voice_actions(&w.members[0], Some(&mute), me, owner, roles, 0),
+        voice_actions(&w.members[0], Some(&a), me, owner, roles, 0, true),
         []
     );
     assert_eq!(
-        voice_actions(&w.members[1], Some(&mute), me, owner, roles, 0),
+        voice_actions(&w.members[1], Some(&a), me, owner, roles, 0, true),
         []
     );
     assert_eq!(
-        voice_actions(
-            bob,
-            Some(&access(|a| {
-                a.mute_members = true;
-                a.top = 2
-            })),
-            me,
-            owner,
-            roles,
-            0
-        ),
+        voice_actions(bob, Some(&access(|a| a.top = 2)), me, owner, roles, 0, true),
         []
     );
     // The current flags pick the undo.
     assert_eq!(
-        voice_actions(&plain, Some(&mute), me, owner, roles, 1),
+        voice_actions(&plain, Some(&a), me, owner, roles, 1, true),
         [ServerUnmute, ServerDeafen]
     );
     assert_eq!(
-        voice_actions(&plain, Some(&mute), me, owner, roles, 3),
+        voice_actions(&plain, Some(&a), me, owner, roles, 3, true),
         [ServerUnmute, ServerUndeafen]
     );
-    assert!(may_move(&plain, Some(&mv), me, owner, roles));
-    assert!(!may_move(&plain, Some(&mute), me, owner, roles));
-    assert!(!may_move(&w.members[0], Some(&mv), me, owner, roles));
+    assert!(may_move(&plain, Some(&a), me, owner, roles, true));
+    assert!(!may_move(&plain, Some(&a), me, owner, roles, false));
+    assert!(!may_move(&w.members[0], Some(&a), me, owner, roles, true));
+    assert!(!may_move(&plain, Some(&unloaded), me, owner, roles, true));
+    assert!(!may_move(&plain, None, me, owner, roles, true));
+}
+
+/// A server with three voice channels for the offers of Task 9 (honest labels): the viewer holds the role "mods"
+/// (position 5, `mods_allow` on top of what @everyone gives), Carol holds no role and sits in the Lobby, and the owner is
+/// someone else. The access is what the instance answers for those roles, server-wide.
+struct VoiceWorld {
+    state: dilla_client::state::AppState,
+    community: CommunityId,
+    lobby: ChannelId,
+    stage: ChannelId,
+    attic: ChannelId,
+    everyone: [u8; 16],
+    mods: [u8; 16],
+    me: UserId,
+    owner: UserId,
+    carol: Member,
+}
+
+impl VoiceWorld {
+    fn new(mods_allow: u32) -> Self {
+        use dilla_client::state::channels::{Channel, ChannelGroupState, Community};
+        let (community, everyone, mods) = (CommunityId(hid(0x30)), hid(0xab), hid(10));
+        let (me, owner) = (UserId(hid(ME)), UserId(hid(OWNER)));
+        let (lobby, stage, attic) = (
+            ChannelId(hid(0x31)),
+            ChannelId(hid(0x32)),
+            ChannelId(hid(0x33)),
+        );
+        let mut state = dilla_client::state::AppState::default();
+        state.account.user_id = Some(me);
+        state.communities.push(Community {
+            id: community,
+            name: "Home".into(),
+            owner,
+            policy_version: 0,
+        });
+        for (id, name) in [(lobby, "Lobby"), (stage, "Stage"), (attic, "Attic")] {
+            state.channels.push(Channel {
+                id,
+                community_id: community,
+                kind: 1,
+                mode: 0,
+                name: name.into(),
+                topic: String::new(),
+                parent_id: None,
+                position: 0,
+                slowmode: 0,
+                text_group_id: None,
+                group: ChannelGroupState::Active,
+                private: false,
+            });
+        }
+        let mut everyone_role = role(everyone, 0);
+        everyone_role.allow = perm::VIEW_CHANNEL | perm::CONNECT | perm::SPEAK;
+        let mut mods_role = role(mods, 5);
+        mods_role.allow = mods_allow;
+        let wide = u64::from(everyone_role.allow | mods_allow);
+        state
+            .roles
+            .roles
+            .insert(community, vec![everyone_role, mods_role]);
+        state.roles.access.insert(
+            community,
+            CommunityAccess {
+                everyone_id: Some(everyone),
+                ..access_of(wide, 5, false)
+            },
+        );
+        state.roles.overwrites.entry(community).or_default();
+        let carol = member(CAL, "carol", &[], 0, "");
+        state.members.insert(
+            community,
+            vec![
+                member(OWNER, "olivia", &[], 0, ""),
+                member(ME, "me", &[mods], 0, ""),
+                carol.clone(),
+            ],
+        );
+        let mut world = Self {
+            state,
+            community,
+            lobby,
+            stage,
+            attic,
+            everyone,
+            mods,
+            me,
+            owner,
+            carol,
+        };
+        world.join(lobby, 1);
+        world
+    }
+
+    /// Carol's device `n` is in `channel`'s call.
+    fn join(&mut self, channel: ChannelId, n: u8) {
+        self.state.voice.apply(
+            channel,
+            channel.0,
+            dilla_client::state::voice::VoiceParticipant {
+                user_id: self.carol.user_id,
+                device_id: dilla_client::state::DeviceId(hid(0x50 + n)),
+                flags: 1,
+                own: false,
+            },
+        );
+    }
+
+    /// Carol is in no call.
+    fn leave_all(&mut self) {
+        self.state.voice.calls.clear();
+    }
+
+    /// `channel`'s only overwrite: of a role (kind 0) or a member (kind 1).
+    fn overwrite(&mut self, channel: ChannelId, kind: u8, target: [u8; 16], allow: u32, deny: u32) {
+        use dilla_client::state::roles::OverwriteSummary;
+        self.state
+            .roles
+            .overwrites
+            .entry(self.community)
+            .or_default()
+            .insert(
+                channel,
+                vec![OverwriteSummary {
+                    kind,
+                    target_id: target,
+                    allow,
+                    deny,
+                }],
+            );
+    }
+
+    fn clear(&mut self, channel: ChannelId) {
+        self.state
+            .roles
+            .overwrites
+            .entry(self.community)
+            .or_default()
+            .remove(&channel);
+    }
+
+    /// Whether Move to and Disconnect are offered on Carol in the Lobby, and the rooms a Move is offered into.
+    fn moves(&self) -> (bool, Vec<ChannelId>) {
+        use dilla_client::features::members::{holds_move_in, may_move};
+        let s = &self.state;
+        let offered = may_move(
+            &self.carol,
+            s.roles.access.get(&self.community),
+            s.account.user_id.unwrap(),
+            self.owner,
+            s.roles.roles_of(self.community),
+            holds_move_in(s, self.lobby),
+        );
+        let rooms = [self.stage, self.attic]
+            .into_iter()
+            .filter(|room| offered && holds_move_in(s, *room))
+            .collect();
+        (offered, rooms)
+    }
+
+    /// The voice actions offered on Carol, who is server-muted when `moderated` is 1.
+    fn mutes(&self, moderated: u8) -> Vec<MenuAction> {
+        use dilla_client::features::members::{holds_mute_over, voice_actions};
+        let s = &self.state;
+        voice_actions(
+            &self.carol,
+            s.roles.access.get(&self.community),
+            s.account.user_id.unwrap(),
+            self.owner,
+            s.roles.roles_of(self.community),
+            moderated,
+            holds_mute_over(s, self.community, self.carol.user_id),
+        )
+    }
+}
+
+/// Honest labels Task 9: Move to and Disconnect are offered from the viewer's resolved bits in the channel, as the
+/// instance decides them (internal/api/voicemod.go `voiceModChannel`): `move_members` in the channel the member is in,
+/// and for a move in the destination as well. A channel's deny removes the offer there, its allow grants it there, and
+/// the owner and an administrator are offered it everywhere.
+#[test]
+fn move_members_is_offered_where_the_server_allows_it() {
+    const MOVE: u32 = perm::MOVE_MEMBERS;
+    // The role holds move_members in the whole server: every room, until a channel says otherwise.
+    let mut w = VoiceWorld::new(MOVE);
+    let (lobby, stage, attic, mods, me) = (w.lobby, w.stage, w.attic, w.mods, w.me.0);
+    assert_eq!(w.moves(), (true, vec![stage, attic]));
+    // The Lobby, where Carol sits, denies the role: the instance refuses both a move and a disconnect there.
+    w.overwrite(lobby, 0, mods, 0, MOVE);
+    assert_eq!(w.moves(), (false, vec![]));
+    w.clear(lobby);
+    // A destination that denies the viewer is not offered; the other one and Disconnect stay.
+    w.overwrite(stage, 1, me, 0, MOVE);
+    assert_eq!(w.moves(), (true, vec![attic]));
+    // A destination hidden from the viewer is not offered either.
+    w.overwrite(attic, 0, w.everyone, 0, perm::VIEW_CHANNEL);
+    assert_eq!(w.moves(), (true, vec![]));
+
+    // The role holds no move_members: nothing, until a channel allows it.
+    let mut w = VoiceWorld::new(0);
+    assert_eq!(w.moves(), (false, vec![]));
+    // An allow in another channel offers nothing on someone in the Lobby.
+    w.overwrite(stage, 0, mods, MOVE, 0);
+    assert_eq!(w.moves(), (false, vec![]));
+    // The Lobby allows the role: Disconnect, and Move into each room that allows it too.
+    w.overwrite(lobby, 0, mods, MOVE, 0);
+    assert_eq!(w.moves(), (true, vec![stage]));
+    w.overwrite(attic, 1, me, MOVE, 0);
+    assert_eq!(w.moves(), (true, vec![stage, attic]));
+    // The rank still decides: the same bits offer nothing on a member whose role is not below the viewer's.
+    {
+        use dilla_client::features::members::{holds_move_in, may_move};
+        let peer = member(BOB, "bob", &[mods], 0, "");
+        let s = &w.state;
+        assert!(holds_move_in(s, lobby));
+        assert!(!may_move(
+            &peer,
+            s.roles.access.get(&w.community),
+            w.me,
+            w.owner,
+            s.roles.roles_of(w.community),
+            holds_move_in(s, lobby),
+        ));
+    }
+    // Bits that are not read yet offer nothing.
+    w.state.roles.overwrites.remove(&w.community);
+    assert_eq!(w.moves(), (false, vec![]));
+
+    // An administrator and the owner are offered everything, whatever the channels deny them.
+    for owner_views in [false, true] {
+        let mut w = VoiceWorld::new(perm::ADMINISTRATOR);
+        if owner_views {
+            w.state.account.user_id = Some(w.owner);
+            w.state.roles.access.insert(
+                w.community,
+                CommunityAccess {
+                    everyone_id: Some(w.everyone),
+                    ..access_of(0, OWNER_TOP, true)
+                },
+            );
+        }
+        for channel in [lobby, stage, attic] {
+            w.overwrite(channel, 0, w.everyone, 0, MOVE | perm::VIEW_CHANNEL);
+        }
+        assert_eq!(
+            w.moves(),
+            (true, vec![stage, attic]),
+            "owner: {owner_views}"
+        );
+    }
+}
+
+/// Honest labels Task 9: Server mute, Server deafen and their undo are offered as the instance decides them
+/// (internal/api/voicemod.go `voiceModerationPut`). The mute follows the member into every channel, so only the
+/// server-wide permission offers it, and a channel's allow gives nothing. A channel can only take the offer away: while
+/// the member sits in a voice channel the viewer can see and that denies the viewer `mute_members`.
+#[test]
+fn server_mute_needs_the_server_wide_permission_and_a_channel_can_only_take_it_away() {
+    use MenuAction::*;
+    const MUTE: u32 = perm::MUTE_MEMBERS;
+    // The role holds mute_members in the whole server.
+    let mut w = VoiceWorld::new(MUTE);
+    let (lobby, stage, mods, me) = (w.lobby, w.stage, w.mods, w.me.0);
+    assert_eq!(w.mutes(0), [ServerMute, ServerDeafen]);
+    assert_eq!(w.mutes(1), [ServerUnmute, ServerDeafen]);
+    // The Lobby, where Carol sits, denies the role: neither the action nor its undo.
+    w.overwrite(lobby, 0, mods, 0, MUTE);
+    assert_eq!(w.mutes(0), []);
+    assert_eq!(w.mutes(1), []);
+    // A deny in a channel Carol is not in changes nothing.
+    w.clear(lobby);
+    w.overwrite(stage, 1, me, 0, MUTE);
+    assert_eq!(w.mutes(0), [ServerMute, ServerDeafen]);
+    // Carol's second device joins the Stage: one channel's deny is enough.
+    w.join(stage, 2);
+    assert_eq!(w.mutes(0), []);
+    // Out of every call no channel takes it away.
+    w.overwrite(lobby, 0, mods, 0, MUTE);
+    w.leave_all();
+    assert_eq!(w.mutes(1), [ServerUnmute, ServerDeafen]);
+    // A channel the viewer cannot see never decides, on the instance either: a stale row of a call there, in a channel
+    // that would deny the viewer, takes nothing away.
+    w.join(lobby, 1);
+    w.overwrite(lobby, 0, w.everyone, 0, perm::VIEW_CHANNEL | MUTE);
+    assert_eq!(w.mutes(0), [ServerMute, ServerDeafen]);
+    w.clear(lobby);
+    // Bits that are not read yet offer nothing while Carol is in a call.
+    let overwrites = w.state.roles.overwrites.remove(&w.community);
+    assert_eq!(w.mutes(0), []);
+    w.state
+        .roles
+        .overwrites
+        .extend(overwrites.map(|o| (w.community, o)));
+
+    // The role holds no mute_members: nothing, and no channel's allow changes that.
+    let mut w = VoiceWorld::new(0);
+    assert_eq!(w.mutes(0), []);
+    w.overwrite(lobby, 1, me, MUTE, 0);
+    assert_eq!(w.mutes(0), [], "an allow of the viewer where Carol sits");
+    assert_eq!(w.mutes(1), [], "its undo");
+    w.overwrite(lobby, 0, mods, MUTE, 0);
+    assert_eq!(
+        w.mutes(0),
+        [],
+        "an allow of the viewer's role where Carol sits"
+    );
+    w.leave_all();
+    assert_eq!(w.mutes(1), [], "out of every call");
+
+    // The profile card's undo follows the same decision.
+    let card = |w: &VoiceWorld| {
+        use dilla_client::features::members::holds_mute_over;
+        let s = &w.state;
+        member_card(
+            &w.carol,
+            s.roles.access.get(&w.community),
+            w.me,
+            w.owner,
+            s.roles.roles_of(w.community),
+            1,
+            holds_mute_over(s, w.community, w.carol.user_id),
+        )
+        .actions
+    };
+    assert_eq!(card(&w), [Message, Compare]);
+    let mut w = VoiceWorld::new(MUTE);
+    assert_eq!(card(&w), [Message, Compare, ServerUnmute]);
+    w.overwrite(lobby, 0, mods, 0, MUTE);
+    assert_eq!(card(&w), [Message, Compare]);
+    w.leave_all();
+    assert_eq!(card(&w), [Message, Compare, ServerUnmute]);
 }
 
 #[test]
@@ -925,8 +1261,8 @@ fn the_undo_shows_on_the_profile_card_after_they_leave_voice() {
     let w = world();
     let (me, owner) = (UserId(hid(ME)), UserId(hid(OWNER)));
     let plain = member(CAL, "carol", &[], 0, "");
-    let a = access(|a| a.mute_members = true);
-    let card = |bits| member_card(&plain, Some(&a), me, owner, &w.roles, bits).actions;
+    let a = access(|_| {});
+    let card = |bits| member_card(&plain, Some(&a), me, owner, &w.roles, bits, true).actions;
     // Not flagged: the card offers no start (that is the voice menu's); flagged: the undo, in voice or not.
     assert_eq!(card(0), [Message, Compare, Kick, Ban]);
     assert_eq!(card(1), [Message, Compare, Kick, Ban, ServerUnmute]);
@@ -934,9 +1270,9 @@ fn the_undo_shows_on_the_profile_card_after_they_leave_voice() {
         card(3),
         [Message, Compare, Kick, Ban, ServerUnmute, ServerUndeafen]
     );
-    let none = access(|_| {});
+    // Without `mute_members` where the instance decides it (`holds_mute_over`): no undo.
     assert_eq!(
-        member_card(&plain, Some(&none), me, owner, &w.roles, 3).actions,
+        member_card(&plain, Some(&a), me, owner, &w.roles, 3, false).actions,
         [Message, Compare, Kick, Ban]
     );
 }
@@ -987,12 +1323,21 @@ fn the_card_leaves_everyone_out_and_carries_status_and_bio() {
         UserId(hid(0x78)),
         &[everyone.clone(), modr.clone()],
         0,
+        false,
     );
     assert_eq!(card.roles, [("mods".to_owned(), 0x34_98db)]);
     assert_eq!((card.status.as_str(), card.bio.as_str()), ("", ""));
     m.status_msg = "on a call".into();
     m.bio = "one\ntwo".into();
-    let card = member_card(&m, None, UserId(hid(1)), UserId(hid(0x78)), &[everyone], 0);
+    let card = member_card(
+        &m,
+        None,
+        UserId(hid(1)),
+        UserId(hid(0x78)),
+        &[everyone],
+        0,
+        false,
+    );
     assert_eq!(
         (card.status.as_str(), card.bio.as_str()),
         ("on a call", "one\ntwo")
@@ -1859,33 +2204,39 @@ mod live {
         .await;
     }
 
-    /// The warning half of the moderation dialog: the instance's receipt; the same request id with another reason is
-    /// refused before any request.
+    /// The warning half of the moderation dialog on a server without a Bot: the instance's receipt, and an answer that says
+    /// the reason is kept nowhere. More warnings than the core's outbox holds (32) all go through, since none is owed.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
-    async fn warn_lands_with_a_receipt_and_its_evidence_is_staged() {
+    async fn a_warning_without_a_bot_is_recorded_and_owes_nothing() {
+        use dilla_client::features::moderation::Evidence;
+        use dilla_client::features::roles::request_id;
         let (_host, ps, c) = people("t14-warn", 2).await;
         let c = CommunityId(c);
         let owner = start(&ps[0]).await;
         listed(&owner, c, 2).await;
+        wait_for(
+            &owner,
+            Duration::from_secs(30),
+            "the catalog says no Bot",
+            |s| !s.bot.takes_cases(c),
+        )
+        .await;
         let ada = UserId(ps[1].user_id);
-        let request = dilla_client::features::roles::request_id();
-        let receipt = owner
-            .moderation()
-            .warn(c, ada, request, "be kind")
-            .await
-            .unwrap();
-        assert_eq!(receipt.request_id, request);
-        assert!(receipt.revision > 0 && receipt.accepted_at > 0);
-        let conflict = owner
-            .moderation()
-            .warn(c, ada, request, "another reason")
-            .await
-            .unwrap_err();
-        assert_eq!(conflict.code, "E_CONFLICT");
+        for n in 0..33 {
+            let request = request_id();
+            let receipt = owner
+                .moderation()
+                .warn(c, ada, request, "be kind")
+                .await
+                .unwrap_or_else(|e| panic!("warning {n}: {e}"));
+            assert_eq!(receipt.request_id, request);
+            assert!(receipt.revision > 0 && receipt.accepted_at > 0);
+            assert_eq!(receipt.evidence, Evidence::NoBot, "warning {n}");
+        }
         let empty = owner
             .moderation()
-            .warn(c, ada, dilla_client::features::roles::request_id(), "  ")
+            .warn(c, ada, request_id(), "  ")
             .await
             .unwrap_err();
         assert_eq!(empty.code, "E_BAD_INPUT");
@@ -1958,23 +2309,24 @@ mod live {
 
 /// e2e/web/moderation-removal-recovery.spec.ts and e2e/web/moderation-evidence.spec.ts, through the client's own flow
 /// (`Moderation::remove_message`, the worker's `moderateRemoveMessage`): the owner, a moderator holding only
-/// manage_messages by a role, the author and a member without it.
+/// manage_messages by a role, the author and a member without it. A warning's case, which takes the same way to the Bot,
+/// is at the end.
 mod removal {
     use std::time::{Duration, Instant};
 
     use dilla_client::Client;
     use dilla_client::features::moderation::{
-        Evidence, Removal, RemovalOutcome, may_remove_for_everyone,
+        Evidence, Refusal, Removal, RemovalOutcome, may_remove_for_everyone,
     };
     use dilla_client::features::roles::{perm, viewer_channel_bits};
     use dilla_client::state::bot_admin::{MODERATION_EVIDENCE, ModerationCase};
     use dilla_client::state::{
-        AppState, ChannelId, CommunityId, MessageId, TimelineItemState, UserId,
+        AppState, ChannelId, CommunityId, MessageId, TimelineItem, TimelineItemState, UserId,
     };
-    use dilla_client::sync::api::ApiError;
     use dilla_client::testing::host::bot::{cap, enable_bot, wait_for_catalog};
     use dilla_client::testing::host::{
-        Host, Person, clear_session, community, sign_up, start, start_bot_host, wait_for,
+        Host, Person, advance_clock, clear_session, community, second_device, sign_up,
+        sign_up_ahead, start, start_bot_host, start_host, wait_for,
     };
 
     const BODY: &str = "late-history removal target";
@@ -2022,19 +2374,21 @@ mod removal {
 
     /// The stored message's `(msg, seq)` once `client` holds it readable.
     async fn stored(client: &Client, ch: ChannelId) -> (MessageId, u64) {
+        stored_after(client, ch, 0).await
+    }
+
+    /// The first such message past sequence number `after`.
+    async fn stored_after(client: &Client, ch: ChannelId, after: u64) -> (MessageId, u64) {
+        let new = |i: &&TimelineItem| {
+            i.body == BODY && i.seq > Some(after) && i.state == TimelineItemState::Ok
+        };
         let s = wait_for(client, Duration::from_secs(30), "the message stored", |s| {
-            s.timelines.get(&ch).is_some_and(|t| {
-                t.items
-                    .iter()
-                    .any(|i| i.body == BODY && i.seq.is_some() && i.state == TimelineItemState::Ok)
-            })
+            s.timelines
+                .get(&ch)
+                .is_some_and(|t| t.items.iter().any(|i| new(&i)))
         })
         .await;
-        let i = s.timelines[&ch]
-            .items
-            .iter()
-            .find(|i| i.body == BODY)
-            .unwrap();
+        let i = s.timelines[&ch].items.iter().find(new).unwrap();
         (i.msg_id.unwrap(), i.seq.unwrap())
     }
 
@@ -2145,18 +2499,275 @@ mod removal {
             .expect("the grant");
     }
 
-    /// Waits until the core no longer holds the removal (its evidence was stored); answers the refusal that says so.
-    async fn wait_settled(client: &Client, proof: [u8; 16]) -> ApiError {
+    /// Waits until the removal is settled: it landed and its evidence was stored.
+    async fn wait_settled(client: &Client, proof: [u8; 16]) {
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
-            match client.moderation().resolve_removal(proof).await {
-                Err(e) => return e,
-                Ok(o) => assert!(
-                    Instant::now() < deadline,
-                    "the removal is still held: {o:?}"
-                ),
+            let o = client.moderation().resolve_removal(proof).await;
+            let o = o.expect("held, or settled by this client");
+            assert_eq!(o.removal, Removal::Accepted, "{o:?}");
+            if o.evidence == Evidence::Accepted {
+                return;
             }
+            assert!(Instant::now() < deadline, "the evidence is owed: {o:?}");
             tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    }
+
+    /// Ada (whose device's clock was `ahead` seconds ahead of the instance's when it signed up) owns "Removal Lab" with
+    /// Bea in it. No Bot; the instance's clock runs with the wall clock.
+    async fn pair(tag: &str, ahead: u64) -> (Host, Person, Person, CommunityId) {
+        let host = tokio::task::spawn_blocking({
+            let tag = tag.to_owned();
+            move || {
+                let host = start_host(&tag, "127.0.0.1:0", None);
+                host.follow_wall_clock();
+                host
+            }
+        })
+        .await
+        .unwrap();
+        let invite = host.invites.last().unwrap().clone();
+        let ada = match ahead {
+            0 => sign_up(&host, &invite, "ada", "Ada", tag).await,
+            _ => sign_up_ahead(&host, &invite, "ada", "Ada", tag, ahead).await,
+        };
+        let bea = sign_up(&host, &invite, "bea", "Bea", tag).await;
+        tokio::task::spawn_blocking(move || {
+            let c = community(&host, &ada, "Removal Lab", &[&bea]);
+            clear_session(&ada);
+            clear_session(&bea);
+            (host, ada, bea, CommunityId(c))
+        })
+        .await
+        .unwrap()
+    }
+
+    /// What `client` has of `ch` after a request of its own on the channel was refused with `code`.
+    async fn closed(client: &Client, ch: ChannelId, code: String) -> String {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let s = client.state().borrow().clone();
+        let shown = s.timelines.get(&ch).map(|t| t.items.len());
+        let why = s.messages.unavailable.get(&ch);
+        format!("the channel is closed: {code}, {why:?}, messages shown: {shown:?}")
+    }
+
+    /// `client` can still send to `ch`, and shows it with what it sent.
+    async fn still_reads(client: &Client, ch: ChannelId, said: &str) {
+        if let Err(e) = client.send_text(ch, said.into()).await.unwrap() {
+            panic!("{}", closed(client, ch, format!("{e:?}")).await);
+        }
+        let s = wait_for(client, Duration::from_secs(30), "an answer", |s| {
+            s.messages.unavailable.contains_key(&ch)
+                || s.timelines
+                    .get(&ch)
+                    .is_some_and(|t| t.items.iter().any(|i| i.body == said && i.seq.is_some()))
+        })
+        .await;
+        let why = s.messages.unavailable.get(&ch);
+        assert!(why.is_none(), "the channel is closed: {why:?}");
+    }
+
+    /// Ada's device signed up with its clock a minute ahead. Every member refuses a removal the instance accepted before
+    /// the time her signed device list gives the device, and could only hide the message: so none may be sent until then.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+    async fn a_device_that_signed_in_ahead_never_closes_the_channel() {
+        let (_host, ada, bea, c) = pair("r2-ahead", 60).await;
+        let (a, b) = (start(&ada).await, start(&bea).await);
+        let ch = general(&a, c).await;
+        general(&b, c).await;
+        for client in [&a, &b] {
+            client.open_channel(ch).await.unwrap().unwrap();
+        }
+        b.send_text(ch, BODY.into()).await.unwrap().expect("queued");
+        let (msg, seq) = stored(&b, ch).await;
+        stored(&a, ch).await;
+        bits_until(&a, c, ch, |b| b & MANAGE != 0).await;
+        let mut removed = a
+            .moderation()
+            .remove_message(ch, msg, seq, REASON, BODY)
+            .await
+            .expect("an answer");
+        still_reads(&b, ch, "after the first try").await;
+        assert!(
+            removed.removal == Removal::Rejected(Refusal::Clock),
+            "{removed:?}"
+        );
+        // Once the instance's clock has passed that time it lands, and both still read the channel.
+        let deadline = Instant::now() + Duration::from_secs(90);
+        while matches!(removed.removal, Removal::Rejected(_)) {
+            assert!(Instant::now() < deadline, "it never landed: {removed:?}");
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            removed = a
+                .moderation()
+                .remove_message(ch, msg, seq, REASON, BODY)
+                .await
+                .expect("an answer");
+        }
+        assert_eq!(removed.removal, Removal::Accepted, "{removed:?}");
+        removed_for(&b, ch, seq, "bea").await;
+        still_reads(&b, ch, "after the removal").await;
+        still_reads(&a, ch, "after it too").await;
+    }
+
+    /// Ada's clock is set while she is connected, so what she knows of the instance's time is an hour off. The first try
+    /// is refused as expired; it also asks for the time, and the next one lands.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+    async fn a_clock_set_while_connected_costs_one_try() {
+        let (_host, ada, bea, c) = pair("r2-stepped", 0).await;
+        let (a, b) = (start(&ada).await, start(&bea).await);
+        let ch = general(&a, c).await;
+        general(&b, c).await;
+        for client in [&a, &b] {
+            client.open_channel(ch).await.unwrap().unwrap();
+        }
+        bits_until(&a, c, ch, |b| b & MANAGE != 0).await;
+        let mo = a.moderation();
+        let mut after = 0;
+        // The answer to any other request tells the time as well. When one comes before the removal is signed, the first
+        // try lands, and the test takes a new message.
+        for _ in 0..8 {
+            b.send_text(ch, BODY.into()).await.unwrap().expect("queued");
+            let (msg, seq) = stored_after(&a, ch, after).await;
+            after = seq;
+            let remove = async || {
+                let outcome = mo.remove_message(ch, msg, seq, REASON, BODY).await;
+                outcome.expect("an answer").removal
+            };
+            mo.set_server_ahead_s(3600);
+            let first = remove().await;
+            if first == Removal::Accepted {
+                continue;
+            }
+            assert_eq!(first, Removal::Rejected(Refusal::Other));
+            assert_eq!(remove().await, Removal::Accepted);
+            removed_for(&b, ch, seq, "bea").await;
+            return;
+        }
+        panic!("no first try was refused");
+    }
+
+    /// The other way: what Ada's device knows of the instance's time is from before it was added. It asks for the time once
+    /// more, and the first try lands.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+    async fn a_time_from_before_the_device_was_added_is_asked_for_again() {
+        let (_host, ada, bea, c) = pair("r2-behind", 0).await;
+        let (a, b) = (start(&ada).await, start(&bea).await);
+        let ch = general(&a, c).await;
+        general(&b, c).await;
+        for client in [&a, &b] {
+            client.open_channel(ch).await.unwrap().unwrap();
+        }
+        b.send_text(ch, BODY.into()).await.unwrap().expect("queued");
+        let (msg, seq) = stored(&a, ch).await;
+        bits_until(&a, c, ch, |b| b & MANAGE != 0).await;
+        let mo = a.moderation();
+        mo.set_server_ahead_s(-3600);
+        let outcome = mo.remove_message(ch, msg, seq, REASON, BODY).await;
+        assert_eq!(outcome.expect("an answer").removal, Removal::Accepted);
+        removed_for(&b, ch, seq, "bea").await;
+    }
+
+    /// Half an hour into the life of Ada's second device it removes a message of Bea's, who is away; half an hour later
+    /// Ada takes that device out of her account, with a list that says so at `stamped` seconds from now. Bea comes back,
+    /// reads the channel, and neither sees nor finds the message. Answers whether her device could not check the removal.
+    async fn removed_then_revoked(tag: &str, stamped: i64) -> bool {
+        const HALF: u64 = 1800;
+        let (host, mut ada, bea, c) = pair(tag, 0).await;
+        let host = std::sync::Arc::new(host);
+        let ahead = async || {
+            let host = host.clone();
+            tokio::task::spawn_blocking(move || advance_clock(&host, HALF))
+                .await
+                .unwrap();
+        };
+        let (a, b) = (start(&ada).await, start(&bea).await);
+        let ch = general(&a, c).await;
+        general(&b, c).await;
+        for client in [&a, &b] {
+            client.open_channel(ch).await.unwrap().unwrap();
+        }
+        let (second, root) = second_device(&host, &mut ada, tag).await;
+        general(&second, c).await;
+        second.open_channel(ch).await.unwrap().unwrap();
+        let s = wait_for(
+            &second,
+            Duration::from_secs(60),
+            "the channel joined",
+            |s| {
+                s.timelines
+                    .get(&ch)
+                    .is_some_and(|t| t.group == dilla_client::state::ChannelGroupState::Active)
+            },
+        )
+        .await;
+        let device = s.account.device_id.expect("a device id");
+        b.send_text(ch, BODY.into()).await.unwrap().expect("queued");
+        stored(&b, ch).await;
+        let (msg, seq) = stored(&second, ch).await;
+        bits_until(&second, c, ch, |b| b & MANAGE != 0).await;
+        b.stop();
+
+        ahead().await;
+        second.moderation().pin_server_ahead_s(HALF as i64);
+        let removed = second
+            .moderation()
+            .remove_message(ch, msg, seq, REASON, BODY)
+            .await
+            .expect("an answer");
+        assert_eq!(removed.removal, Removal::Accepted, "{removed:?}");
+        ahead().await;
+        a.moderation().pin_server_ahead_s(stamped);
+        let key = Some(zeroize::Zeroizing::new(ada.recovery_key.clone()));
+        a.devices()
+            .revoke(device, key)
+            .await
+            .unwrap()
+            .expect("the revocation");
+
+        let b = start(&bea).await;
+        general(&b, c).await;
+        if let Err(e) = b.open_channel(ch).await.unwrap() {
+            panic!("{}", closed(&b, ch, format!("{e:?}")).await);
+        }
+        still_reads(&b, ch, "after the revocation").await;
+        removed_for(&b, ch, seq, "bea").await;
+        found_nowhere(&b).await;
+        let s = b.state().borrow().clone();
+        let row = s.timelines[&ch].items.iter().find(|i| i.seq == Some(seq));
+        let unverified = row.expect("the removed row").is_unverified_removal();
+        second.stop();
+        let _ = std::fs::remove_dir_all(root);
+        unverified
+    }
+
+    /// The removal was made while the device was Ada's, and the list says so.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+    async fn a_removal_outlives_the_later_revocation_of_its_device() {
+        assert!(!removed_then_revoked("r2-revoked", 3600).await);
+    }
+
+    /// The list says that the device was revoked before the removal the instance accepted, as a slow clock stamps it: a
+    /// list published later disowns an entry of the feed. The removal hides its message, and closes nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+    async fn a_removal_a_later_list_disowns_hides_only_its_message() {
+        assert!(removed_then_revoked("r3-disowned", 1200).await);
+    }
+
+    /// `client` finds the removed message by none of its words.
+    async fn found_nowhere(client: &Client) {
+        for word in ["removal", BODY] {
+            client.search().query(word).await.unwrap().unwrap();
+            let s = wait_for(client, Duration::from_secs(10), "a search", |s| {
+                s.search.query == word && !s.search.loading
+            })
+            .await;
+            assert!(s.search.hits.is_empty(), "the removed message is found");
         }
     }
 
@@ -2199,8 +2810,11 @@ mod removal {
             .moderation()
             .remove_message(ch, msg, seq, REASON, BODY)
             .await
-            .unwrap_err();
-        assert_eq!(refused.code, "E_FORBIDDEN", "{refused}");
+            .expect("an answer");
+        let not_allowed = Removal::Rejected(Refusal::NotAllowed);
+        assert_eq!(refused.removal, not_allowed, "{refused:?}");
+        // No proof was signed, so the refusal is this device's and not the instance's.
+        assert_eq!(refused.proof_request_id, [0; 16]);
         // The author deletes her own message; a moderated removal of it is not offered to her.
         let cato_bits = bits_until(&cato, c, ch, |_| true).await;
         assert!(!may_remove_for_everyone(true, true, Some(cato_bits)));
@@ -2232,16 +2846,16 @@ mod removal {
         ] {
             removed_for(client, ch, seq, who).await;
         }
-        // The core's outbox is settled: the removal is no longer held.
-        let gone = wait_settled(&bea, outcome.proof_request_id).await;
-        assert_eq!(gone.code, "E_NOT_FOUND");
-        // A removal of the tombstone is refused before anything is signed.
+        // The core's outbox is settled, and a late "Check or retry" still hears that it was removed.
+        wait_settled(&bea, outcome.proof_request_id).await;
+        // Asked again for the message it took away, she hears that verdict; nothing new is signed.
         let again = bea
             .moderation()
             .remove_message(ch, msg, seq, REASON, BODY)
             .await
-            .unwrap_err();
-        assert_eq!(again.code, "E_BAD_INPUT");
+            .expect("an answer");
+        assert_eq!(again.removal, Removal::Accepted, "{again:?}");
+        assert_eq!(again.proof_request_id, outcome.proof_request_id);
 
         // The owner (view_audit_log) reads the evidence back; nobody without view_audit_log may.
         let rows = evidence_of(&ada, c)
@@ -2336,8 +2950,793 @@ mod removal {
             ),
             ("remove", REASON, BODY)
         );
-        // And the core's outbox let it go once the Bot stored it.
-        let settled = wait_settled(&bea, outcome.proof_request_id).await;
-        assert_eq!(settled.code, "E_NOT_FOUND");
+        // And the person who checks now hears that it is done.
+        wait_settled(&bea, outcome.proof_request_id).await;
+    }
+
+    const WARNED: &str = "third time this week";
+    const WARNED_LATER: &str = "said while the Bot was away";
+
+    /// The reasons of the manual warnings `client` reads in the moderation log, once there are `n` of them.
+    async fn warnings_of(client: &Client, c: CommunityId, n: usize) -> Vec<ModerationCase> {
+        let deadline = Instant::now() + Duration::from_secs(90);
+        loop {
+            let rows = evidence_of(client, c).await;
+            if let Ok(rows) = &rows
+                && rows.len() >= n
+            {
+                assert_eq!(rows.len(), n, "{rows:?}");
+                assert!(rows.iter().all(|r| r.action == "warn"), "{rows:?}");
+                return rows.clone();
+            }
+            assert!(Instant::now() < deadline, "{n} cases never came: {rows:?}");
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+
+    /// Bea (moderate_members and view_audit_log by a role) warns Cato: the Bot's list holds one manual case with her
+    /// reason, on both of her devices, and not for Cato. A warning made while the Bot is stopped is accepted with its case
+    /// owed; the same request again gets its receipt although Bea may no longer warn, and her next start sends the case.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs dillad with its Bot: target/dilla-testhost, target/dillabot, dilla-bot-core and the wasi core"]
+    async fn a_warnings_case_reaches_the_moderation_log() {
+        use dilla_client::features::roles::request_id;
+        use dilla_client::testing::host::second_device;
+        let (host, mut ps, c) = lab("m7-warn").await;
+        let ada = start(&ps[0]).await;
+        general(&ada, c).await;
+        enable_bot(&ada, c.0, cap::WARNINGS).await;
+        let (roles, bea_id) = (ada.roles(), UserId(ps[1].user_id));
+        let mut held = Vec::new();
+        for (name, may) in [
+            ("Moderators", perm::MODERATE_MEMBERS),
+            ("Readers", perm::VIEW_CHANNEL | perm::VIEW_AUDIT_LOG),
+        ] {
+            let role = roles.create_role(c, name, 0, false, false, may).await;
+            let role = role.expect("the role");
+            let granted = roles.grant_role(c, bea_id, role).await;
+            granted.expect("the grant");
+            held.push(role);
+        }
+        let bea = start(&ps[1]).await;
+        let cato = start(&ps[2]).await;
+        for client in [&bea, &cato] {
+            wait_for_catalog(client, c.0, Duration::from_secs(90)).await;
+        }
+        let target = UserId(ps[2].user_id);
+        let warn = async |bea: &Client, request, reason: &str| {
+            let receipt = bea.moderation().warn(c, target, request, reason).await;
+            receipt.expect("the warning")
+        };
+
+        let stored = warn(&bea, request_id(), WARNED).await;
+        assert_eq!(stored.evidence, Evidence::Accepted);
+        let rows = warnings_of(&bea, c, 1).await;
+        assert_eq!(
+            (rows[0].reason.as_str(), rows[0].excerpt.as_str()),
+            (WARNED, "")
+        );
+        // The row names neither the member nor the moderator: the Bot's list carries no such field (protocol/10,
+        // operation 64), and the client fills in zero ids.
+        assert_eq!(rows[0].actor_id, "0".repeat(32));
+        assert!(
+            evidence_of(&cato, c).await.is_err(),
+            "the warned member may not read the log"
+        );
+        let (second, root) = second_device(&host, &mut ps[1], "m7-warn").await;
+        wait_for_catalog(&second, c.0, Duration::from_secs(90)).await;
+        assert_eq!(warnings_of(&second, c, 1).await, rows);
+
+        let host = tokio::task::spawn_blocking(move || {
+            host.stop_bot();
+            host
+        })
+        .await
+        .unwrap();
+        let later = request_id();
+        let owed = warn(&bea, later, WARNED_LATER).await;
+        assert_eq!(owed.evidence, Evidence::Pending);
+        let revoked = roles.revoke_role(c, bea_id, held[0]).await;
+        revoked.expect("Bea is no moderator any more");
+        // Within five minutes the socket's replay record answers this; after it, the route's own receipt lookup does
+        // (internal/api TestHumanWarningRetryIsAnsweredBeforeThePermission).
+        assert_eq!(warn(&bea, later, WARNED_LATER).await, owed);
+        bea.stop();
+        let host = tokio::task::spawn_blocking(move || {
+            host.start_bot();
+            host
+        })
+        .await
+        .unwrap();
+        let bea = start(&ps[1]).await;
+        wait_for_catalog(&bea, c.0, Duration::from_secs(90)).await;
+        let mut reasons: Vec<_> = warnings_of(&bea, c, 2)
+            .await
+            .into_iter()
+            .map(|r| r.reason)
+            .collect();
+        reasons.sort();
+        assert_eq!(reasons, [WARNED_LATER, WARNED]);
+        drop(host);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A removal whose moderator is no longer in the server, read by a device that comes afterwards. Such a device has
+    /// no cursor, so it reads the channel's removals from the first one, and it never saw a leaf of the moderator's.
+    ///
+    /// CORE-C1: that device cannot check the removal, so it hides the removal's message and nothing else: it reads the
+    /// channel, sends to it, and neither sees nor finds what was removed.
+    mod departed {
+        use std::path::PathBuf;
+        use std::sync::Arc;
+
+        use dilla_client::instances::Instances;
+        use dilla_client::keychain::MemoryKeychain;
+        use dilla_client::seams::InstanceConfig;
+        use dilla_client::signin::SignIn;
+        use dilla_client::state::ChannelGroupState;
+        use dilla_client::store::open_store;
+        use dilla_client::sync::GroupRow;
+        use dilla_client::sync::trust::faults::{
+            fail_device_list_reads, fail_device_list_reads_with,
+        };
+        use dilla_client::testing::host::PASSWORD;
+
+        use super::super::world::{Socket, hex, repo_root, stop};
+        use super::*;
+
+        /// What becomes of the moderator after the removal.
+        #[derive(Clone, Copy, PartialEq)]
+        enum Then {
+            Stays,
+            Leaves,
+            Kicked,
+            Deletes,
+        }
+
+        /// The device that comes afterwards.
+        #[derive(Clone, Copy, PartialEq)]
+        enum Later {
+            /// Dara's, who joins by an invite.
+            Member,
+            /// Dara's, who has been in another server with the moderator all along.
+            Acquaintance,
+            /// The second one of Bea, who has been in the server all along.
+            SecondDevice,
+        }
+
+        /// A device: what a start needs, and who removes its files.
+        type Device = (InstanceConfig, Arc<MemoryKeychain>);
+
+        async fn start_device((cfg, kc): &Device) -> Client {
+            let (cfg, kc) = (cfg.clone(), kc.clone());
+            tokio::task::spawn_blocking(move || Client::start(cfg, kc).expect("the device starts"))
+                .await
+                .unwrap()
+        }
+
+        /// `person` signs in on another device, as [`second_device`]: not started, so that the test can start it twice.
+        async fn sign_in(host: &Host, person: &mut Person, tag: &str) -> (Device, PathBuf) {
+            let root = repo_root().join(format!(
+                "target/testing-client-{tag}-later-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&root);
+            let cfg = Instances::load(&root)
+                .unwrap()
+                .add(person.cfg.server.clone())
+                .unwrap();
+            let kc = Arc::new(MemoryKeychain::new());
+            let mut sign_in = SignIn::new(cfg.clone(), kc.clone()).unwrap();
+            sign_in.login(&person.username, PASSWORD).await.unwrap();
+            let code = person.next_code(host);
+            sign_in.code(&code).await.unwrap();
+            sign_in.add_device(&person.recovery_key).await.unwrap();
+            ((cfg, kc), root)
+        }
+
+        /// Opens `ch` until its group is active for `client`.
+        async fn joined(client: &Client, ch: ChannelId) {
+            client.open_channel(ch).await.unwrap().unwrap();
+            wait_for(client, Duration::from_secs(60), "the channel joined", |s| {
+                s.timelines
+                    .get(&ch)
+                    .is_some_and(|t| t.group == ChannelGroupState::Active)
+            })
+            .await;
+        }
+
+        async fn shows(client: &Client, ch: ChannelId, said: &str) -> bool {
+            let until = Instant::now() + Duration::from_secs(30);
+            while Instant::now() < until {
+                let s = client.state().borrow().clone();
+                if s.messages.unavailable.contains_key(&ch) {
+                    return false;
+                }
+                if s.timelines.get(&ch).is_some_and(|t| {
+                    t.items
+                        .iter()
+                        .any(|i| i.body == said && i.state == TimelineItemState::Ok)
+                }) {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            false
+        }
+
+        /// Whether `client` reads what `other` says in `ch` now, and `other` what it says; if not, what it has instead.
+        async fn talks(
+            client: &Client,
+            other: &Client,
+            ch: ChannelId,
+            when: &str,
+        ) -> Result<(), String> {
+            let opened = client.open_channel(ch).await.unwrap();
+            let (theirs, own) = (format!("said to it {when}"), format!("said by it {when}"));
+            other.send_text(ch, theirs.clone()).await.unwrap().unwrap();
+            let sent = client.send_text(ch, own.clone()).await.unwrap();
+            let (reads, read) = tokio::join!(shows(client, ch, &theirs), shows(other, ch, &own));
+            let s = client.state().borrow().clone();
+            let why = s.messages.unavailable.get(&ch);
+            if opened.is_ok() && sent.is_ok() && reads && read && why.is_none() {
+                return Ok(());
+            }
+            let items = s.timelines.get(&ch).map(|t| t.items.len());
+            Err(format!(
+                "{when}: open {opened:?}; send {:?}; reads the others {reads}; is read {read}; unavailable {why:?}; \
+                 messages shown {items:?}",
+                sent.map(|_| ()),
+            ))
+        }
+
+        /// Cato, a moderator who is not the owner, removes Bea's message in #general; `then` happens to Cato, and once no
+        /// leaf of Cato's is left in the channel's group, `later` comes. It reads the channel and sends to it: at once,
+        /// after a new connection, and after a restart.
+        async fn a_later_device_reads(tag: &str, then: Then, later: Later) {
+            let (host, ada, mut bea, c) = pair(tag, 0).await;
+            let invite = host.invites.last().unwrap().clone();
+            let cato = sign_up(&host, &invite, "cato", "Cato", tag).await;
+            let dara = sign_up(&host, &invite, "dara", "Dara", tag).await;
+            let host = Arc::new(host);
+            let (ada, cato, dara) = (Arc::new(ada), Arc::new(cato), Arc::new(dara));
+            // Cato joins Ada's server, and Cato and Dara are in one of Cato's where they are to know each other.
+            let shared = tokio::task::spawn_blocking({
+                let (host, ada, cato, dara) =
+                    (host.clone(), ada.clone(), cato.clone(), dara.clone());
+                move || {
+                    invited(&host, &ada, &cato, c);
+                    let shared = (later == Later::Acquaintance)
+                        .then(|| CommunityId(community(&host, &cato, "Other Lab", &[&dara])));
+                    clear_session(&cato);
+                    clear_session(&dara);
+                    shared
+                }
+            })
+            .await
+            .unwrap();
+
+            let (a, b, m) = (start(&ada).await, start(&bea).await, start(&cato).await);
+            let ch = general(&a, c).await;
+            for client in [&a, &b, &m] {
+                general(client, c).await;
+                joined(client, ch).await;
+            }
+            if let Some(shared) = shared {
+                let d = start(&dara).await;
+                let other = general(&m, shared).await;
+                general(&d, shared).await;
+                joined(&m, other).await;
+                joined(&d, other).await;
+                talks(&d, &m, other, "in the other server").await.unwrap();
+                stop(d).await;
+            }
+            moderator(&a, c, &cato).await;
+            b.send_text(ch, BODY.into()).await.unwrap().expect("queued");
+            let (msg, seq) = stored(&m, ch).await;
+            bits_until(&m, c, ch, |b| b & MANAGE != 0).await;
+            let moderation = m.moderation();
+            let removed = moderation.remove_message(ch, msg, seq, REASON, BODY).await;
+            let removed = removed.expect("an answer");
+            assert_eq!(removed.removal, Removal::Accepted, "{removed:?}");
+            removed_for(&a, ch, seq, "ada").await;
+            removed_for(&b, ch, seq, "bea").await;
+            stop(m).await;
+
+            departs(&host, &a, (&ada, &cato), c, ch, then).await;
+
+            let (device, root) = if later == Later::SecondDevice {
+                let (device, root) = sign_in(&host, &mut bea, tag).await;
+                (device, Some(root))
+            } else {
+                let (host, ada, dara) = (host.clone(), ada.clone(), dara.clone());
+                tokio::task::spawn_blocking(move || {
+                    invited(&host, &ada, &dara, c);
+                    ((dara.cfg.clone(), dara.kc.clone()), None)
+                })
+                .await
+                .unwrap()
+            };
+            let mut n = start_device(&device).await;
+            general(&n, c).await;
+            let mut wrong = Vec::new();
+            wrong.extend(talks(&n, &a, ch, "at first").await.err());
+            n.disconnect();
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            n.reconnect();
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            wrong.extend(talks(&n, &a, ch, "after a new connection").await.err());
+            stop(n).await;
+            let knows = {
+                let core = open_store(&device.0, device.1.as_ref()).unwrap();
+                let pins = core.trust_state().unwrap();
+                pins.windows(16).any(|w| w == cato.user_id)
+            };
+            n = start_device(&device).await;
+            general(&n, c).await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            wrong.extend(talks(&n, &a, ch, "after a restart").await.err());
+            // The removed message is nowhere, checked or not.
+            let s = n.state().borrow().clone();
+            body_nowhere(&s, "the later device");
+            found_nowhere(&n).await;
+            stop(n).await;
+            if let Some(root) = root {
+                let _ = std::fs::remove_dir_all(root);
+            }
+            assert!(
+                wrong.is_empty(),
+                "the later device's channel is closed (it has the moderator's key: {knows}):\n{}",
+                wrong.join("\n")
+            );
+        }
+
+        /// What becomes of `cato`, whose client is stopped, in `ada`'s server `c`; answers once no leaf of a moderator who
+        /// is gone is left in the group of `ch`.
+        async fn departs(
+            host: &Host,
+            a: &Client,
+            (ada, cato): (&Person, &Person),
+            c: CommunityId,
+            ch: ChannelId,
+            then: Then,
+        ) {
+            let group = {
+                let core = open_store(&cato.cfg, cato.kc.as_ref()).unwrap();
+                let rows = GroupRow::decode_all(&core.groups().unwrap()).unwrap();
+                rows.iter()
+                    .find(|r| r.kind == 0 && r.target_id == ch.0)
+                    .expect("the channel's group")
+                    .group_id
+            };
+            let as_cato = Socket::connect(&host.public, &cato.token).await;
+            let done = match then {
+                Then::Stays => 204,
+                Then::Leaves => {
+                    let path = format!("/v1/communities/{}/leave", c.hex());
+                    as_cato.request("POST", path, vec![0x80]).await.0
+                }
+                Then::Kicked => {
+                    let kicked = a.moderation().kick(c, UserId(cato.user_id)).await;
+                    kicked.expect("the kick");
+                    204
+                }
+                Then::Deletes => {
+                    let path = "/v1/accounts/me".to_owned();
+                    as_cato.request("DELETE", path, Vec::new()).await.0
+                }
+            };
+            assert_eq!(done, 204, "what happens to the moderator");
+            drop(as_cato);
+            // The instance takes a deleted account out of no group: its leaf stays, and vouches for the removal.
+            if matches!(then, Then::Leaves | Then::Kicked) {
+                let as_ada = Socket::connect(&host.public, &ada.token).await;
+                let deadline = Instant::now() + Duration::from_secs(60);
+                loop {
+                    let path = format!("/v1/groups/{}/tree", hex(&group));
+                    let (status, tree) = as_ada.request("GET", path, Vec::new()).await;
+                    assert_eq!(status, 200, "the group's tree");
+                    if !tree.windows(16).any(|w| w == cato.user_id) {
+                        break;
+                    }
+                    assert!(Instant::now() < deadline, "the moderator's leaf stays");
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+            }
+        }
+
+        /// Cato, a moderator Bea's device has no key of, removes a message while Bea is away; then `then` happens to Cato.
+        /// With `held` the message is Bea's own, which her device holds: Cato was there when she wrote it, and Cato's
+        /// device list could not be read. Without, Cato and Dara join after she went, and the message is Dara's. Answers the host,
+        /// Bea, Cato, the channel and the message's seq.
+        async fn removed_while_away(
+            tag: &str,
+            then: Then,
+            held: bool,
+        ) -> (Arc<Host>, Person, Person, CommunityId, ChannelId, u64) {
+            let (host, ada, bea, c) = pair(tag, 0).await;
+            let invite = host.invites.last().unwrap().clone();
+            let cato = sign_up(&host, &invite, "cato", "Cato", tag).await;
+            let dara = sign_up(&host, &invite, "dara", "Dara", tag).await;
+            let (host, ada, cato, dara) = (
+                Arc::new(host),
+                Arc::new(ada),
+                Arc::new(cato),
+                Arc::new(dara),
+            );
+            let unread = fail_device_list_reads(bea.device_id, cato.user_id);
+            let a = start(&ada).await;
+            let ch = general(&a, c).await;
+            joined(&a, ch).await;
+            let away = async || {
+                let b = start(&bea).await;
+                general(&b, c).await;
+                joined(&b, ch).await;
+                if held {
+                    b.send_text(ch, BODY.into()).await.unwrap().expect("queued");
+                    stored(&b, ch).await;
+                }
+                stop(b).await;
+            };
+            if !held {
+                away().await;
+            }
+            tokio::task::spawn_blocking({
+                let (host, ada) = (host.clone(), ada.clone());
+                let (cato, dara) = (cato.clone(), dara.clone());
+                move || {
+                    for who in [&cato, &dara] {
+                        invited(&host, &ada, who, c);
+                        clear_session(who);
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            let m = start(&cato).await;
+            general(&m, c).await;
+            joined(&m, ch).await;
+            if held {
+                away().await;
+            } else {
+                let d = start(&dara).await;
+                general(&d, c).await;
+                joined(&d, ch).await;
+                d.send_text(ch, BODY.into()).await.unwrap().expect("queued");
+                stored(&d, ch).await;
+                stop(d).await;
+            }
+            unread.lift();
+            moderator(&a, c, &cato).await;
+            let (msg, seq) = stored(&m, ch).await;
+            bits_until(&m, c, ch, |b| b & MANAGE != 0).await;
+            let moderation = m.moderation();
+            let removed = moderation.remove_message(ch, msg, seq, REASON, BODY).await;
+            let removed = removed.expect("an answer");
+            assert_eq!(removed.removal, Removal::Accepted, "{removed:?}");
+            removed_for(&a, ch, seq, "ada").await;
+            stop(m).await;
+            departs(&host, &a, (&ada, &cato), c, ch, then).await;
+            stop(a).await;
+            let cato = Arc::into_inner(cato).expect("the only holder");
+            (host, bea, cato, c, ch, seq)
+        }
+
+        /// Once `client` shows `ch`, the row at `seq` is a removed message, and none of its text is shown or found.
+        /// Answers whether its removal could not be checked.
+        async fn hidden(client: &Client, ch: ChannelId, seq: u64) -> bool {
+            let s = wait_for(client, Duration::from_secs(60), "the removed row", |s| {
+                let t = s.timelines.get(&ch);
+                t.is_some_and(|t| t.items.iter().any(|i| i.seq == Some(seq)))
+            })
+            .await;
+            let items = &s.timelines[&ch].items;
+            let row = items.iter().find(|i| i.seq == Some(seq)).unwrap();
+            assert_eq!(row.state, TimelineItemState::Deleted);
+            body_nowhere(&s, "bea");
+            found_nowhere(client).await;
+            row.is_unverified_removal()
+        }
+
+        /// A member comes back to a removal by a moderator who is still there and whom this device has yet to learn of,
+        /// from the group's list of members or from the device list only: the removal is checked.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+        async fn a_returning_member_checks_a_moderator_new_to_the_device() {
+            for (tag, held) in [("c1-met", true), ("c1-new", false)] {
+                let (_host, bea, _cato, c, ch, seq) =
+                    removed_while_away(tag, Then::Stays, held).await;
+                let b = start(&bea).await;
+                general(&b, c).await;
+                assert!(!hidden(&b, ch, seq).await, "{tag}: it could be checked");
+                stop(b).await;
+            }
+        }
+
+        /// The moderator left before this device could read their device list: once it learns that they are gone, nobody can
+        /// check the removal any more. The channel opens, and the message this device held is hidden, also after a restart.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+        async fn a_returning_member_hides_what_a_moderator_who_left_removed() {
+            let (_host, bea, cato, c, ch, seq) =
+                removed_while_away("c1-held", Then::Leaves, true).await;
+            let _unread = fail_device_list_reads(bea.device_id, cato.user_id);
+            for when in ["at first", "after a restart"] {
+                let b = start(&bea).await;
+                general(&b, c).await;
+                assert!(hidden(&b, ch, seq).await, "{when}");
+                assert!(!b.state().borrow().messages.unavailable.contains_key(&ch));
+                stop(b).await;
+            }
+        }
+
+        /// The moderator's device list cannot be read at first, as in a rate limit's window: the removal is not taken for one
+        /// nobody can check. The channel waits, and once the list reads again the removal is checked.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+        async fn a_removal_waits_for_a_device_list_that_was_not_read() {
+            // A rate limit, a session that ended, a proxy's refusal, an answer that is no list.
+            for (tag, status, code) in [
+                ("c1-unread", 429, "E_RATE_LIMITED"),
+                ("c1-unread401", 401, "E_UNAUTHORIZED"),
+                ("c1-unread403", 403, "E_HTTP"),
+                ("c1-undecoded", 0, "E_DECODE"),
+            ] {
+                let (_host, bea, cato, c, ch, seq) =
+                    removed_while_away(tag, Then::Stays, true).await;
+                let fault = fail_device_list_reads_with(bea.device_id, cato.user_id, status, code);
+                let b = start(&bea).await;
+                general(&b, c).await;
+                assert!(fault.trust_pass_failed(Duration::from_secs(30)).await);
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                assert_eq!(aside(&bea, seq), None, "{tag}: judged unread");
+                assert!(!b.state().borrow().timelines.contains_key(&ch), "{tag}");
+                fault.lift();
+                assert!(!hidden(&b, ch, seq).await, "{tag}: it could be checked");
+                stop(b).await;
+            }
+        }
+
+        /// Bea's device meets `ch`'s removal at `seq` while no request gets the list of its moderator, `by`. Nine minutes on
+        /// the channel is still closed and nothing is judged. `answered`: the list comes then, and the removal is checked.
+        /// Otherwise the tenth minute hides the message as one that could not be checked, its text kept, and opens the
+        /// channel.
+        async fn waits_ten_minutes(
+            bea: &Person,
+            by: [u8; 16],
+            c: CommunityId,
+            (ch, seq): (ChannelId, u64),
+            answered: bool,
+        ) {
+            use dilla_client::client::read_faults::age_list_waits;
+            const MINUTE: Duration = Duration::from_secs(60);
+            let fault = fail_device_list_reads(bea.device_id, by);
+            let b = start(bea).await;
+            general(&b, c).await;
+            let closed = async |when: &str| {
+                let refused = fault.refused();
+                let deadline = std::time::Instant::now() + MINUTE;
+                while fault.refused() == refused || !age_list_waits(&b, Duration::ZERO).await {
+                    assert!(std::time::Instant::now() < deadline, "{when}: no try");
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                let s = b.state().borrow().clone();
+                assert!(!s.timelines.contains_key(&ch), "{when}: open");
+                assert_eq!(aside(bea, seq), None, "{when}: judged");
+            };
+            let again = || {
+                b.disconnect();
+                b.reconnect();
+            };
+            closed("at first").await;
+            assert!(age_list_waits(&b, 9 * MINUTE).await);
+            again();
+            closed("after nine minutes").await;
+            if answered {
+                fault.lift();
+                again();
+                assert!(!hidden(&b, ch, seq).await, "it could be checked");
+                assert_eq!(aside(bea, seq), None);
+            } else {
+                assert!(age_list_waits(&b, MINUTE).await);
+                again();
+                assert!(hidden(&b, ch, seq).await, "nobody was asked");
+                assert_eq!(aside(bea, seq).as_deref(), Some(BODY));
+                still_reads(&b, ch, "after ten minutes").await;
+            }
+            stop(b).await;
+        }
+
+        /// The text `who`'s device set aside of the message at `seq`.
+        fn aside(who: &Person, seq: u64) -> Option<String> {
+            use rusqlite::OptionalExtension;
+            let conn = dilla_client::store::open_connection(&who.cfg, who.kc.as_ref()).unwrap();
+            let conn = conn.lock().unwrap();
+            let sql = "SELECT body FROM app_removal_held WHERE seq=?1";
+            conn.query_row(sql, [i64::try_from(seq).unwrap()], |r| r.get(0))
+                .optional()
+                .unwrap()
+        }
+
+        /// A moderator the device has no list of.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+        async fn a_list_that_never_comes_closes_the_channel_for_ten_minutes() {
+            let (_host, bea, cato, c, ch, seq) =
+                removed_while_away("c1-never", Then::Stays, true).await;
+            waits_ten_minutes(&bea, cato.user_id, c, (ch, seq), false).await;
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+        async fn a_list_that_comes_in_the_ninth_minute_checks_the_removal() {
+            let (_host, bea, cato, c, ch, seq) =
+                removed_while_away("c1-ninth", Then::Stays, true).await;
+            waits_ten_minutes(&bea, cato.user_id, c, (ch, seq), true).await;
+        }
+
+        /// A moderator whose list the device has, and cannot learn whether it is the newest: it does not vouch.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+        async fn a_known_moderators_newer_list_is_waited_for_as_long() {
+            for (tag, answered) in [("c1-known", false), ("c1-known9", true)] {
+                let (_host, ada, bea, c) = pair(tag, 0).await;
+                let (a, b) = (start(&ada).await, start(&bea).await);
+                let ch = general(&a, c).await;
+                general(&b, c).await;
+                joined(&a, ch).await;
+                joined(&b, ch).await;
+                b.send_text(ch, BODY.into()).await.unwrap().expect("queued");
+                let (msg, seq) = stored(&b, ch).await;
+                assert_eq!(stored(&a, ch).await, (msg, seq));
+                stop(b).await;
+                bits_until(&a, c, ch, |b| b & MANAGE != 0).await;
+                let removed = a
+                    .moderation()
+                    .remove_message(ch, msg, seq, REASON, BODY)
+                    .await;
+                assert_eq!(removed.expect("an answer").removal, Removal::Accepted);
+                waits_ten_minutes(&bea, ada.user_id, c, (ch, seq), answered).await;
+                stop(a).await;
+            }
+        }
+
+        /// A moderator whose list never answers removes a message every four minutes: the wait is theirs, not each entry's, so
+        /// the channel opens after the tenth minute and stays open. The list ends that state when it is answered.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+        async fn steady_removals_under_an_unread_list_do_not_close_the_channel_again() {
+            use dilla_client::client::read_faults::age_list_waits;
+            let (_host, ada, bea, c) = pair("c1-steady", 0).await;
+            let (a, b) = (start(&ada).await, start(&bea).await);
+            let ch = general(&a, c).await;
+            general(&b, c).await;
+            joined(&a, ch).await;
+            joined(&b, ch).await;
+            bits_until(&a, c, ch, |b| b & MANAGE != 0).await;
+            let mut notes = Vec::new();
+            for n in 0..9 {
+                let body = format!("note {n}");
+                b.send_text(ch, body.clone()).await.unwrap().unwrap();
+                let s = wait_for(&a, Duration::from_secs(30), "the note", |s| {
+                    let t = s.timelines.get(&ch);
+                    t.is_some_and(|t| t.items.iter().any(|i| i.body == body))
+                })
+                .await;
+                let items = &s.timelines[&ch].items;
+                let i = items.iter().find(|i| i.body == body).unwrap();
+                notes.push((i.msg_id.unwrap(), i.seq.unwrap(), body));
+            }
+            let remove = async |n: usize| {
+                b.disconnect();
+                let (msg, seq, body) = &notes[n];
+                let mo = a.moderation();
+                let removed = mo.remove_message(ch, *msg, *seq, REASON, body).await;
+                let removed = removed.expect("an answer");
+                assert_eq!(removed.removal, Removal::Accepted, "{n}");
+            };
+            // Whether each of the first `n` rows is marked unverified, once the last of them is removed here.
+            let rows = async |n: usize| -> Vec<bool> {
+                let last = notes[n - 1].1;
+                let what = format!("{n} removed rows");
+                let gone = |i: &&dilla_client::state::TimelineItem| {
+                    i.seq == Some(last) && i.state == TimelineItemState::Deleted
+                };
+                let s = wait_for(&b, Duration::from_secs(30), &what, |s| {
+                    let t = s.timelines.get(&ch);
+                    t.is_some_and(|t| t.items.iter().any(|i| gone(&i)))
+                })
+                .await;
+                let row = |seq| s.timelines[&ch].items.iter().find(|i| i.seq == Some(seq));
+                let rows = notes[..n].iter().map(|(_, seq, _)| row(*seq).unwrap());
+                rows.map(|i| i.is_unverified_removal()).collect()
+            };
+            let fault = fail_device_list_reads(bea.device_id, ada.user_id);
+            for n in 0..8 {
+                remove(n).await;
+                let waits = age_list_waits(&b, Duration::from_secs(4 * 60)).await;
+                assert_eq!(waits, n > 0);
+                let refused = fault.refused();
+                b.reconnect();
+                if n < 3 {
+                    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+                    while fault.refused() == refused || !age_list_waits(&b, Duration::ZERO).await {
+                        assert!(std::time::Instant::now() < deadline, "no try");
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                    let note = &notes[0];
+                    assert_eq!(aside(&bea, note.1), None, "judged after {} min", 4 * n);
+                } else {
+                    assert_eq!(rows(n + 1).await, vec![true; n + 1]);
+                }
+            }
+            fault.lift();
+            remove(8).await;
+            b.reconnect();
+            let mut expected = vec![true; 8];
+            expected.push(false);
+            assert_eq!(rows(9).await, expected);
+            stop(b).await;
+            stop(a).await;
+        }
+
+        /// `who` joins `c` by an invite of `owner`'s.
+        fn invited(host: &Host, owner: &Person, who: &Person, c: CommunityId) {
+            use dilla_core::ids::DeviceId;
+            use dilla_testkit::HttpDs;
+            let ds = |p: &Person| {
+                HttpDs::with_session(
+                    &host.public,
+                    DeviceId::from_bytes(p.device_id),
+                    p.token.clone(),
+                )
+                .unwrap()
+            };
+            let code = ds(owner).create_invite(&c.0, 1, 3600).unwrap();
+            ds(who).join_community(&c.0, &code).unwrap();
+        }
+
+        /// The control: the moderator is still there.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+        async fn a_new_member_reads_past_a_moderator_who_stays() {
+            a_later_device_reads("c1-stays", Then::Stays, Later::Member).await;
+        }
+
+        /// The moderator left the server.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+        async fn a_new_member_reads_past_a_moderator_who_left() {
+            a_later_device_reads("c1-left", Then::Leaves, Later::Member).await;
+        }
+
+        /// The owner kicked the moderator.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+        async fn a_new_member_reads_past_a_moderator_who_was_kicked() {
+            a_later_device_reads("c1-kicked", Then::Kicked, Later::Member).await;
+        }
+
+        /// The moderator deleted the account, whose leaf stays in the group.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+        async fn a_new_member_reads_past_a_moderator_whose_account_is_gone() {
+            a_later_device_reads("c1-deleted", Then::Deletes, Later::Member).await;
+        }
+
+        /// The moderator left; the later device is a member's second one.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+        async fn a_members_new_device_reads_past_a_moderator_who_left() {
+            a_later_device_reads("c1-second", Then::Leaves, Later::SecondDevice).await;
+        }
+
+        /// The moderator left, and the new member knows them from another server.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        #[ignore = "needs dillad: target/dilla-testhost and the wasi core"]
+        async fn a_new_member_who_knows_the_departed_moderator_reads_on() {
+            a_later_device_reads("c1-shared", Then::Leaves, Later::Acquaintance).await;
+        }
     }
 }

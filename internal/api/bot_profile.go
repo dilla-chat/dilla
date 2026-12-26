@@ -58,11 +58,12 @@ func (d Deps) PatchBotProfile(w http.ResponseWriter, r *http.Request) {
 			return server.Errorf(server.CodeUnavailable, "managed bot is not enrolled")
 		}
 		bot, err := tx.GetUser(r.Context(), *installation.UserID)
-		if err != nil || bot.Kind != 1 {
-			return server.Errorf(server.CodeUnavailable, "managed bot identity is unavailable")
+		if err := refuseRow(err, bot.Kind != 1, server.Errorf(server.CodeUnavailable, "managed bot identity is unavailable")); err != nil {
+			return err
 		}
-		if _, err := tx.GetMember(r.Context(), cid, bot.ID); err != nil {
-			return server.Errorf(server.CodeUnavailable, "managed bot membership is unavailable")
+		_, err = tx.GetMember(r.Context(), cid, bot.ID)
+		if err := refuseRow(err, false, server.Errorf(server.CodeUnavailable, "managed bot membership is unavailable")); err != nil {
+			return err
 		}
 		_, err = tx.UpdateProfile(r.Context(), bot.ID, &display, nil, nil)
 		return err

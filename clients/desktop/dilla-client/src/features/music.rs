@@ -909,6 +909,30 @@ fn needs_read(state: &AppState, channel: ChannelId) -> bool {
     )
 }
 
+/// What moves when there may be news of a player that was gone: the channel's publish count (a snapshot, or the read for a
+/// Bot's hint that failed for a moment) and the gateway's readies (a hint may have been missed while it was down).
+fn player_news(state: &AppState, channel: ChannelId) -> (u64, u64) {
+    let published = state.bot_admin.music_published.get(&channel).copied();
+    (published.unwrap_or(0), state.connection.readies)
+}
+
+/// How one re-read of the player ended, for [`retry_loop`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReadOutcome {
+    /// Read again after the back-off (the player was unavailable, or the read could not be sent).
+    Retry,
+    /// The player is gone (`NotFound`): not read again until there is news of it ([`player_news`]) or the call is rejoined.
+    Permanent,
+}
+
+/// The outcome of a read's answer: only `NotFound` is permanent; `Unavailable` and transport errors keep the back-off.
+fn read_outcome(answer: &Result<(), MusicError>) -> ReadOutcome {
+    match answer {
+        Err(MusicError::NotFound) => ReadOutcome::Permanent,
+        _ => ReadOutcome::Retry,
+    }
+}
+
 /// The re-reads of one call's player ([`Client::follow_player`]); dropping it stops them.
 pub struct PlayerRetry {
     _stop: oneshot::Sender<()>,
@@ -927,7 +951,10 @@ impl Client {
             let read = move || {
                 let music = music.clone();
                 async move {
-                    let _ = music.refresh(channel).await;
+                    match music.refresh(channel).await {
+                        Ok(answer) => read_outcome(&answer),
+                        Err(_) => ReadOutcome::Retry,
+                    }
                 }
             };
             retry_task(states, channel, read, stop).await;
@@ -946,7 +973,7 @@ async fn retry_task<F, R>(
     stop: oneshot::Receiver<()>,
 ) where
     F: FnMut() -> R,
-    R: std::future::Future<Output = ()>,
+    R: std::future::Future<Output = ReadOutcome>,
 {
     tokio::select! {
         () = retry_loop(states, channel, read) => {}
@@ -961,7 +988,7 @@ async fn retry_loop<F, R>(
     mut read: F,
 ) where
     F: FnMut() -> R,
-    R: std::future::Future<Output = ()>,
+    R: std::future::Future<Output = ReadOutcome>,
 {
     let mut wait = RETRY_FIRST;
     loop {
@@ -982,7 +1009,24 @@ async fn retry_loop<F, R>(
             return;
         }
         if needs_read(&state, channel) {
-            read().await;
+            if read().await == ReadOutcome::Permanent {
+                // The player is gone: parked until there is news of it, or the Bot leaves the call.
+                let parked = player_news(&states.borrow(), channel);
+                loop {
+                    let state = states.borrow_and_update().clone();
+                    if !bot_in_call(&state, channel) {
+                        return;
+                    }
+                    if !needs_read(&state, channel) || player_news(&state, channel) != parked {
+                        break;
+                    }
+                    if states.changed().await.is_err() {
+                        return;
+                    }
+                }
+                wait = RETRY_FIRST;
+                continue;
+            }
             wait = (wait * 2).min(RETRY_LAST);
         }
     }
@@ -1381,11 +1425,22 @@ mod tests {
         Arc<std::sync::atomic::AtomicUsize>,
         tokio::task::JoinHandle<()>,
     ) {
+        retrying_with(states, ReadOutcome::Retry)
+    }
+
+    /// [`retrying`] whose every read ends as `outcome`.
+    fn retrying_with(
+        states: tokio::sync::watch::Receiver<Arc<AppState>>,
+        outcome: ReadOutcome,
+    ) -> (
+        Arc<std::sync::atomic::AtomicUsize>,
+        tokio::task::JoinHandle<()>,
+    ) {
         let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counted = reads.clone();
         let task = tokio::spawn(retry_loop(states, LOUNGE, move || {
             counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            std::future::ready(())
+            std::future::ready(outcome)
         }));
         (reads, task)
     }
@@ -1444,6 +1499,83 @@ mod tests {
         assert_eq!(count(&reads), expected + 1);
     }
 
+    /// A player the Bot answered `NotFound` for is permanent: not read again until a snapshot arrives; then the back-off
+    /// starts again at 1 s.
+    #[tokio::test(start_paused = true)]
+    async fn a_not_found_player_is_not_read_again_until_a_snapshot_or_rejoin() {
+        use std::time::Duration;
+        let mut unavailable = in_call(true);
+        unavailable
+            .bot_admin
+            .music
+            .insert(LOUNGE, MusicState::Unavailable);
+        let (tx, rx) = tokio::sync::watch::channel(Arc::new(unavailable.clone()));
+        let (reads, task) = retrying_with(rx, ReadOutcome::Permanent);
+        after(Duration::ZERO).await;
+        after(Duration::from_secs(1)).await;
+        assert_eq!(count(&reads), 1);
+        after(Duration::from_secs(120)).await;
+        assert_eq!(count(&reads), 1, "parked");
+        // A snapshot arrives, then the player is unavailable again: the back-off starts at 1 s.
+        tx.send(Arc::new(playing(in_call(true)))).unwrap();
+        after(Duration::ZERO).await;
+        tx.send(Arc::new(unavailable)).unwrap();
+        after(Duration::ZERO).await;
+        after(Duration::from_secs(1)).await;
+        assert_eq!(count(&reads), 2);
+        // Parked again; the Bot leaving the call ends the loop.
+        tx.send(Arc::new(in_call(false))).unwrap();
+        after(Duration::from_secs(60)).await;
+        assert!(task.is_finished());
+    }
+
+    /// Final review client-rest-M1: the Bot plays again and its hint is read, but that read fails for a moment. Nobody else
+    /// reads the player then, so the parked loop does. It does after a reconnect too, as a hint may have been missed.
+    #[tokio::test(start_paused = true)]
+    async fn a_parked_player_is_read_again_after_a_hints_read_failed_or_a_reconnect() {
+        use std::time::Duration;
+        let mut state = in_call(true);
+        merge_music(&mut state.bot_admin, LOUNGE, MusicState::Unavailable, 0);
+        let (tx, rx) = tokio::sync::watch::channel(Arc::new(state.clone()));
+        let (reads, task) = retrying_with(rx, ReadOutcome::Permanent);
+        after(Duration::ZERO).await;
+        after(Duration::from_secs(1)).await;
+        assert_eq!(count(&reads), 1);
+        // Another change of the state is no reason to read.
+        state.bot_admin.music_watched.insert(LOUNGE);
+        tx.send(Arc::new(state.clone())).unwrap();
+        after(Duration::from_secs(120)).await;
+        assert_eq!(count(&reads), 1, "parked");
+
+        merge_music(&mut state.bot_admin, LOUNGE, MusicState::Unavailable, 1);
+        tx.send(Arc::new(state.clone())).unwrap();
+        after(Duration::ZERO).await;
+        after(Duration::from_secs(1)).await;
+        assert_eq!(count(&reads), 2, "the hint's read failed");
+        after(Duration::from_secs(120)).await;
+        assert_eq!(count(&reads), 2, "one answer parks it again");
+
+        state.connection.readies += 1;
+        tx.send(Arc::new(state)).unwrap();
+        after(Duration::ZERO).await;
+        after(Duration::from_secs(1)).await;
+        assert_eq!(count(&reads), 3, "reconnected");
+        assert!(!task.is_finished());
+    }
+
+    #[test]
+    fn refresh_maps_not_found_to_permanent() {
+        assert_eq!(
+            read_outcome(&Err(MusicError::NotFound)),
+            ReadOutcome::Permanent
+        );
+        assert_eq!(
+            read_outcome(&Err(MusicError::Unavailable)),
+            ReadOutcome::Retry
+        );
+        assert_eq!(read_outcome(&Ok(())), ReadOutcome::Retry);
+    }
+
     /// Review of 16c7eafa5: an idle Bot's player (read, no track) is kept current by the Bot's hints; it is not polled.
     #[tokio::test(start_paused = true)]
     async fn an_idle_bot_is_not_polled() {
@@ -1479,7 +1611,7 @@ mod tests {
             LOUNGE,
             move || {
                 counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                std::future::ready(())
+                std::future::ready(ReadOutcome::Retry)
             },
             stop,
         ));

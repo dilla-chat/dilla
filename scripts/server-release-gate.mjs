@@ -13,7 +13,9 @@ import { shouldRerun, starvedJobs } from './ci-rerun-starved.mjs';
  * pull_request run (Jonas, 2026-11-18: a PR run may skip areas; the main push runs every one). Runs of other events are
  * ignored: they neither count, nor are waited for, nor refuse. While there is none but such a run
  * is queued or in progress, it polls every 30 s for up to 150 min. It refuses at once when the tree has no run at all,
- * or one concluded anything but success; and when the bound expires.
+ * or one concluded anything but success; and when the bound expires. A push to main never cancels a run that has started,
+ * but one that still waits its turn is replaced by a later push and ends cancelled. So does one its
+ * ci-watchdog stopped after a failed job, or a person: the refusal names all three.
  *
  * desktop-release.yml (`--workflow=desktop-gpui`):
  *   1. it refuses while an open issue labelled `ci-nightly` (the red nightly's, `nightly desktop-gpui red`) exists;
@@ -28,15 +30,17 @@ import { shouldRerun, starvedJobs } from './ci-rerun-starved.mjs';
  *      once (POST .../rerun-failed-jobs, never retried), keeps following the same run and has RERUN_BOUND_MS (120 min,
  *      gpui-mac-package's own timeout) more. Attempt 2 must be green: a second red or starved attempt refuses.
  *      (The dispatch uses GITHUB_TOKEN, so GitHub raises no workflow_run event and ci-rerun-starved.yml never sees it.)
- *   4. the Bot suites (the BOT_JOB shard, botJobState): a tier run proves them with a green BOT_JOB job of its own, or
- *      through main's push proof, the best botJobState over the own push runs on main on the tag's tree (the
- *      `same-tree: skipped` marker does not void this proof: such a push still runs the Bot shard). Every main push runs
- *      that shard, so the dispatch passes bot=false while the push proof is green or running, and the release run skips
- *      it (desktop-gpui.yml's WITH_BOT). A green tier run without a Bot job waits while the push proof is running, and
- *      does not count when it is red or missing; a dispatched run green without one follows the push proof the same way,
- *      and refuses when it is not green, pointing at a hand-run desktop-release.yml (whose dispatch then runs the shard).
+ *   4. the Bot suites (the two BOT_JOBS shards, botJobState): a tier run proves them with both jobs green in the run
+ *      itself, or through main's push proof, the best botJobState over the own push runs on main on the tag's tree (the
+ *      `same-tree: skipped` marker does not void this proof: such a push still runs the Bot shards). One job alone
+ *      proves nothing, and two runs never add up: one run must have both green. Every main push runs those shards, so
+ *      the dispatch passes bot=false while the push proof is green or running, and the release run skips them
+ *      (desktop-gpui.yml's WITH_BOT). A green tier run without Bot jobs waits while the push proof is running, and does
+ *      not count when it is red or missing; a dispatched run green without them follows the push proof the same way, and
+ *      refuses when it is not green, pointing at a hand-run desktop-release.yml (whose dispatch then runs the shards).
  * Without RELEASE_TAG (desktop-sign.yml's gate, which may not dispatch) step 3 refuses instead of dispatching; it counts
  * runs and waits exactly as above.
+ * A main push run that waits its turn (concurrency) or was replaced while waiting has no Bot jobs, so the release run runs them.
  * A green server run never satisfies the desktop-gpui gate, nor a desktop-gpui run the server gate.
  *
  * Usage: GH_TOKEN=... GITHUB_REPOSITORY=owner/name [RELEASE_TAG=...] node scripts/server-release-gate.mjs [--workflow=desktop-gpui] <tag commit sha>
@@ -55,8 +59,12 @@ export const ACCEPTED_TITLES = { 'desktop-gpui [nightly]': ['schedule', 'workflo
 export const RELEASE_TITLE = 'desktop-gpui [release]';
 /** The job a main push covered by a PR run carries (Task 6); such a run proves nothing. */
 export const SKIPPED_JOB = 'same-tree: skipped';
-/** desktop-gpui.yml's Linux Bot shard job: a release run proves the Bot suites with it, or main's push run does. */
-export const BOT_JOB = 'gpui-linux-x64-bot';
+/**
+ * desktop-gpui.yml's two Linux Bot shard jobs (BOT_SHARDS in scripts/ci-areas.mjs; written out, because the check-tree
+ * job checks this file out without that one): a release run proves the Bot suites with both, or main's push run does.
+ */
+export const BOT_JOBS = ['gpui-linux-x64-bot', 'gpui-linux-x64-bot-app'];
+const BOT_NAMES = BOT_JOBS.join(' and ');
 const POLL_MS = 30 * 1000;
 export const BOUND_MS = 150 * 60 * 1000;
 /** What the one re-run of a starved dispatched run adds to the bound: gpui-mac-package's own timeout-minutes. */
@@ -131,14 +139,21 @@ export async function runJobs(api, repository, r) {
 }
 
 /**
- * The state of the BOT_JOB job among `jobs` (every attempt): 'success' when any attempt completed green, else 'pending'
- * while one has not completed, else 'failed' when one completed otherwise, and null when the run has no such job.
+ * The state of the BOT_JOBS among `jobs` (every attempt). Of one job: 'success' when any attempt completed green, else
+ * 'pending' while one has not completed, else 'failed'. Of the run: 'success' when both jobs are green, 'failed' when
+ * either is red, else 'pending', and null when it has neither. When only one is listed, the other has not come yet while
+ * the run (`runStatus`) is in progress, 'pending'; once it has completed, half the suites prove nothing, 'failed'.
  */
-export function botJobState(jobs) {
-  const bot = jobs.filter((j) => j?.name === BOT_JOB);
-  if (bot.some((j) => j.status === 'completed' && j.conclusion === 'success')) return 'success';
-  if (bot.some((j) => j.status !== 'completed')) return 'pending';
-  return bot.length ? 'failed' : null;
+export function botJobState(jobs, runStatus = 'completed') {
+  const states = BOT_JOBS.map((name) => {
+    const own = jobs.filter((j) => j?.name === name);
+    if (own.some((j) => j.status === 'completed' && j.conclusion === 'success')) return 'success';
+    if (own.some((j) => j.status !== 'completed')) return 'pending';
+    return own.length ? 'failed' : null;
+  });
+  if (states.every((state) => state === null)) return null;
+  if (states.includes('failed') || (states.includes(null) && runStatus === 'completed')) return 'failed';
+  return states.every((state) => state === 'success') ? 'success' : 'pending';
 }
 /** botJobState's order, best first; the push proof is the best state over main's push runs on the tree. */
 const BOT_RANK = ['success', 'pending', 'failed', null];
@@ -212,7 +227,7 @@ export async function run(env, sha, { fetchImpl = fetch, sleep = (ms) => delay(m
         return green;
       }
       const red = runs.find((r) => r.status === 'completed' && r.conclusion !== 'success');
-      if (red) throw refuse(`: ${label} run ${red.id} (#${red.run_number}) concluded ${String(red.conclusion)}`);
+      if (red) throw refuse(`: ${label} run ${red.id} (#${red.run_number}) concluded ${String(red.conclusion)}${red.conclusion === 'cancelled' ? ' (a later push to main replaced it while it waited, its ci-watchdog stopped it after a failed job, or a person cancelled it): see which, then docs/dev/testing.md, "When the gate refuses"' : ''}`);
       const pending = runs.find((r) => r.status !== 'completed');
       if (!pending) throw refuse('');
       await waitOr(pending);
@@ -225,13 +240,13 @@ export async function run(env, sha, { fetchImpl = fetch, sleep = (ms) => delay(m
   const pushProof = async () => {
     let best = { state: null, run: null };
     for (const r of (await onTree(pushListing, (x) => x.event === 'push' && x.head_branch === 'main')).sort(newestFirst)) {
-      const state = botJobState(await jobsOf(r));
+      const state = botJobState(await jobsOf(r), r.status);
       if (BOT_RANK.indexOf(state) < BOT_RANK.indexOf(best.state)) best = { state, run: r };
     }
     return best;
   };
-  const proofLine = (proof) => (proof.run ? `main's push run ${proof.run.id} (#${proof.run.run_number}) has a ${{ success: 'green', pending: 'running', failed: 'red' }[proof.state]} ${BOT_JOB} job` : `main has no push run on the tree with a ${BOT_JOB} job`);
-  const NO_PUSH_BOT = `: main's push run on this tree has no green ${BOT_JOB} job; run desktop-release.yml by hand from the tag to dispatch a release run with the Bot shard`;
+  const proofLine = (proof) => (proof.run ? `main's push run ${proof.run.id} (#${proof.run.run_number}) has ${{ success: 'green', pending: 'running', failed: 'red or missing' }[proof.state]} ${BOT_NAMES} jobs` : `main has no push run on the tree with the ${BOT_NAMES} jobs`);
+  const NO_PUSH_BOT = `: main's push run on this tree does not have both ${BOT_NAMES} jobs green; run desktop-release.yml by hand from the tag to dispatch a release run with the Bot shards`;
   const issueCheck = async () => {
     const issues = await api(`/repos/${repository}/issues?labels=${ISSUE_LABEL}&state=open&per_page=100`);
     if (!Array.isArray(issues)) throw new Error('GitHub returned a malformed issue list');
@@ -251,24 +266,24 @@ export async function run(env, sha, { fetchImpl = fetch, sleep = (ms) => delay(m
   for (;;) {
     const runs = await onTree(tierListings, isTierRun);
     let proof; // main's push proof, read once per poll and only when a green run needs it
-    let waitOn = null; // main's push run whose Bot job is still running, which a green run without one waits for
+    let waitOn = null; // main's push run whose Bot jobs are still running, which a green run without them waits for
     discounted = '';
     for (const r of runs.filter(isGreen).sort(newestFirst)) {
       if (await isSkipped(r)) { log(`${label} run ${r.id} (#${r.run_number}) is green but has a "${SKIPPED_JOB}" job; it does not count`); continue; }
-      const own = botJobState(await jobsOf(r));
+      const own = botJobState(await jobsOf(r), r.status);
       if (own === 'success') return pass(r);
       proof ??= await pushProof();
       if (proof.state === 'success') {
-        log(`${label} run ${r.id} (#${r.run_number}) has no green ${BOT_JOB} job of its own; ${proofLine(proof)}, which counts for it`);
+        log(`${label} run ${r.id} (#${r.run_number}) does not have both ${BOT_NAMES} jobs green itself; ${proofLine(proof)}, which counts for it`);
         return pass(r);
       }
       if (own === null && proof.state === 'pending') { waitOn ??= proof.run; continue; }
-      log(`${label} run ${r.id} (#${r.run_number}) is green but has no green ${BOT_JOB} job and ${proofLine(proof)}; it does not count`);
-      discounted ||= `: ${label} run ${r.id} (#${r.run_number}) has no green ${BOT_JOB} job and ${proofLine(proof)},`;
+      log(`${label} run ${r.id} (#${r.run_number}) is green but does not have both ${BOT_NAMES} jobs green and ${proofLine(proof)}; it does not count`);
+      discounted ||= `: ${label} run ${r.id} (#${r.run_number}) does not have both ${BOT_NAMES} jobs green and ${proofLine(proof)},`;
     }
     const pending = runs.filter((r) => r.status !== 'completed').sort(newestFirst)[0] ?? waitOn;
     if (!pending) break;
-    if (pending === waitOn) log(`${label} run ${pending.id} (#${pending.run_number}) is main's push run on the tree and its ${BOT_JOB} job is still running; a green tier run without one waits for it`);
+    if (pending === waitOn) log(`${label} run ${pending.id} (#${pending.run_number}) is main's push run on the tree and its ${BOT_NAMES} jobs are not both done; a green tier run without them waits for it`);
     await waitOr(pending);
   }
 
@@ -277,7 +292,7 @@ export async function run(env, sha, { fetchImpl = fetch, sleep = (ms) => delay(m
   await issueCheck();
   const dispatchedListing = `/repos/${repository}/actions/workflows/${gated.file}/runs?event=workflow_dispatch&head_sha=${sha}&per_page=100`;
   const before = new Set(runsOf(await api(dispatchedListing)).map((r) => r?.id));
-  // Main's push run already runs the Bot shard: while its Bot job is green or running, the release run leaves it out.
+  // Main's push run already runs the Bot shards: while its Bot jobs are green or running, the release run leaves them out.
   const dispatchProof = await pushProof();
   const bot = dispatchProof.state === 'success' || dispatchProof.state === 'pending' ? 'false' : 'true';
   const dispatchedAt = now();
@@ -336,15 +351,15 @@ export async function run(env, sha, { fetchImpl = fetch, sleep = (ms) => delay(m
       }
       if (r.conclusion !== 'success') throw refuse(`: the dispatched ${label} run ${r.id} (#${r.run_number}) concluded ${String(r.conclusion)}`);
       if (await isSkipped(r)) throw refuse(`: the dispatched ${label} run ${r.id} has a "${SKIPPED_JOB}" job`);
-      if (botJobState(await jobsOf(r)) === 'success') return pass(r);
-      // Green without a green Bot job of its own (dispatched with bot off): main's push run must prove the Bot suites.
+      if (botJobState(await jobsOf(r), r.status) === 'success') return pass(r);
+      // Green without both Bot jobs green itself (dispatched with bot off): main's push run must prove the Bot suites.
       const proof = await pushProof();
       if (proof.state === 'success') {
-        log(`${label} run ${r.id} (#${r.run_number}) has no green ${BOT_JOB} job of its own; ${proofLine(proof)}, which counts for it`);
+        log(`${label} run ${r.id} (#${r.run_number}) does not have both ${BOT_NAMES} jobs green itself; ${proofLine(proof)}, which counts for it`);
         return pass(r);
       }
       if (proof.state !== 'pending') { log(`${label} run ${r.id} (#${r.run_number}) is green but ${proofLine(proof)}; it does not count`); throw refuse(NO_PUSH_BOT); }
-      log(`${label} run ${r.id} (#${r.run_number}) is green without a ${BOT_JOB} job; waiting for main's push run ${proof.run.id} (#${proof.run.run_number}), whose ${BOT_JOB} job is still running`);
+      log(`${label} run ${r.id} (#${r.run_number}) is green without the ${BOT_NAMES} jobs; waiting for main's push run ${proof.run.id} (#${proof.run.run_number}), whose Bot jobs are still running`);
       await waitOr(proof.run);
       continue;
     }

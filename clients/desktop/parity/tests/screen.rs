@@ -5,7 +5,6 @@
 //! Everything that drives the app needs GPUI's headless renderer, which Windows lacks.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 use dilla_parity::fixture;
@@ -850,35 +849,26 @@ fn no_window_coordinates_in_screens() {
 /// The most literals the baseline may hold in total (what the Task 12 slice had when Task 5 landed).
 const BASELINE_TOTAL_MAX: usize = 114;
 
-// ---- Step 6: both shooters read the same fixture ----------------------------------------------------------------
+// ---- Step 6: the app draws the fixture the harness loaded -------------------------------------------------------
 
 #[test]
 #[cfg_attr(
     not(target_os = "linux"),
     ignore = "the fixtures load as Linux (Os::Linux) and the references are Linux only"
 )]
-fn shooters_agree_on_fixture() {
+fn the_app_logs_the_fixture_the_harness_loaded() {
     for name in ["shell/channel-view", "shell/channel-view-b"] {
         let path = fixture_path(name);
-        let web = Command::new("node")
-            .arg(parity().join("shoot.mjs"))
-            .arg(&path)
-            .arg("--check")
-            .output()
-            .expect("node runs the web shooter");
-        assert!(
-            web.status.success(),
-            "shoot.mjs --check failed: {}",
-            String::from_utf8_lossy(&web.stderr)
-        );
-        let web = String::from_utf8(web.stdout).unwrap().trim().to_owned();
         let loaded = fixture::load(&path, Os::Linux).unwrap();
         let mut app = Driver::launch_fixture(&path, loaded.shot_path.as_deref(), &[]);
         let gpui = app.fixture_line().expect("a fixture launch answers");
-        assert_eq!(web, gpui, "{name}: the shooters log different fixtures");
         // The line carries the file's digest and every world id, the sidecar's where it has them.
         let ids = loaded.fixture.effective_ids(loaded.shot.as_ref()).unwrap();
-        assert_eq!(gpui, loaded.fixture.fixture_line_with(&loaded.digest, &ids));
+        assert_eq!(
+            gpui,
+            loaded.fixture.fixture_line_with(&loaded.digest, &ids),
+            "{name}: the app and the harness hold different fixtures"
+        );
         // `shell/channel-view` has no sidecar any more (a GPUI reference); `-b` still does.
         if let Some(shot) = loaded.shot.as_ref() {
             let real = shot.ids["person:ada"].clone();
@@ -914,6 +904,7 @@ fn validate_tolerance_reports_a_crash_as_a_failure() {
     )
     .unwrap();
     use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
     std::fs::set_permissions(
         proof.join("target/release/gpui-pixel-proof"),
         std::fs::Permissions::from_mode(0o755),

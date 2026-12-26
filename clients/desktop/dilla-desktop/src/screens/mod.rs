@@ -60,6 +60,8 @@ pub mod sign_in;
 // Task 27 (instances).
 pub mod instances;
 pub mod read_aloud;
+#[cfg(test)]
+pub(crate) mod testing;
 
 use gpui::{App, IntoElement, KeyBinding, ParentElement, Pixels, Styled, actions, div};
 

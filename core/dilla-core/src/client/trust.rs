@@ -639,7 +639,7 @@ pub(super) fn retract_device(
     retract_matching(c, group_id, RetractBy::LegacyPair(user_id, device_id), code)
 }
 
-fn retract_signature(
+pub(super) fn retract_signature(
     c: &rusqlite::Connection,
     group_id: &[u8; 16],
     signature_key: &[u8],
@@ -789,6 +789,21 @@ fn retract_matching(
             device.as_slice(),
         ),
     };
+    // What an unverified removal set aside of the same rows is retained evidence too.
+    let hidden: Vec<i64> = {
+        let sql = sql.replace("status=0", "status=2").replace(
+            "seq>?4",
+            "seq>?4 AND seq IN (SELECT h.seq FROM app_removal_held h WHERE h.group_id=?1)",
+        );
+        let mut stmt = c.prepare_cached(&sql)?;
+        stmt.query_map(params![group_id.as_slice(), a, b, i64::MIN, -1], |r| {
+            r.get(0)
+        })?
+        .collect::<Result<_, _>>()?
+    };
+    for seq in hidden {
+        super::removals::drop_held(c, group_id, seq as u64)?;
+    }
     let mut retracted = 0usize;
     let mut targets: BTreeSet<[u8; 16]> = BTreeSet::new();
     let mut cursor = i64::MIN;
@@ -2306,7 +2321,7 @@ impl ClientCore {
             || entry.accepted_at == 0
             || entry.accepted_at > i64::MAX as u64
             || entry.accepted_at >= proof.expires
-            || proof.expires - entry.accepted_at > 30
+            || proof.expires - entry.accepted_at > super::moderation::REMOVAL_WINDOW_SECS
         {
             return Err(failure(super::error::E_CORE_INPUT));
         }
@@ -2316,7 +2331,8 @@ impl ClientCore {
 
     /// Refresh a previously trusted removal actor's signed list without requiring the actor to
     /// remain in the MLS tree. The history must include the exact cached anchor and every next
-    /// list, all signed by the already UMK-anchored SSK. Never-seen actors cannot use this path.
+    /// list, all signed by the already UMK-anchored SSK. Never-seen actors cannot use this path. The newest list is kept
+    /// whatever it says of `entry`: the ingest judges by it, never by an older one that still vouches for the signer.
     pub fn refresh_removal_actor_history(
         &mut self,
         group_id: &[u8; 16],
@@ -2336,7 +2352,7 @@ impl ClientCore {
             || entry.accepted_at == 0
             || entry.accepted_at > i64::MAX as u64
             || entry.accepted_at >= proof.expires
-            || proof.expires - entry.accepted_at > 30
+            || proof.expires - entry.accepted_at > super::moderation::REMOVAL_WINDOW_SECS
         {
             return Err(failure(super::error::E_CORE_INPUT));
         }
@@ -2387,7 +2403,6 @@ impl ClientCore {
         {
             return Err(failure(E_DEVICE_LIST_STALE));
         }
-        super::removals::verify_entry_with_list(group_id, &community, entry, &head)?;
         let credential = trusted.credential.encode();
         self.write(|_, u| {
             u.with_conn(|c| {

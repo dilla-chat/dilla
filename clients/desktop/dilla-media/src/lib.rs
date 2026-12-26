@@ -23,6 +23,7 @@
 pub mod apm;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 pub mod app_audio;
+mod backlog;
 pub mod capture;
 pub mod capture_source;
 mod conn_stats;

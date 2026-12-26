@@ -21,7 +21,13 @@ import (
 
 func channelEnv(t *testing.T) (*env, id.ID, string) {
 	t.Helper()
-	e := newEnv(t)
+	return channelEnvOn(t, newEnv(t).Repo)
+}
+
+// channelEnvOn is channelEnv over repo (newEnvOn): the leg of a test that runs on both engines.
+func channelEnvOn(t *testing.T, repo store.Repository) (*env, id.ID, string) {
+	t.Helper()
+	e := newEnvOn(t, repo)
 	log := slog.New(slog.DiscardHandler)
 	api.NewCommunities(e.Repo, e.DS, e.Clk, log).Register(e.Mux)
 	api.NewChannels(e.Repo, e.DS, e.Clk, 10, log).Register(e.Mux)

@@ -101,9 +101,8 @@ type SealedDispatcher struct {
 	Community id.ID
 	Handlers  map[protocol.Operation]InteractionHandlerSpec
 	// Feed, when set, is the feed-state permission view: the role panel (131) needs view and send in the Bot channel it
-	// posts into (Task 21b fix round 1, review M4); nil refuses it. Moderation evidence (161) and the Bot's status (94)
-	// read community-wide bits through it too (Task 22), when it offers them (CommunityPermissions); otherwise they are
-	// refused.
+	// posts into (Task 21b fix round 1, review M4); nil refuses it. The Bot's status (94) reads community-wide bits
+	// through it too (Task 22), when it offers them (CommunityPermissions); otherwise it is refused.
 	Feed FeedPermissions
 	// Status, when set, is what the Bot page's status read (94) answers (Task 22); nil answers it unavailable.
 	Status func() BotStatus
@@ -130,9 +129,7 @@ type MusicStart struct {
 
 // Permission bits the dispatcher checks itself (internal/api/perm.go).
 const (
-	evidencePermManageMessages = uint64(1) << 2
-	evidencePermViewAuditLog   = uint64(1) << 17
-	statusPermManageCommunity  = uint64(1) << 16
+	statusPermManageCommunity = uint64(1) << 16
 	// botStatusStartsKept is how many music starts the status read carries (the Bot keeps 20 per voice room).
 	botStatusStartsKept = 20
 	// botStatusChannelsKept bounds the needs-re-add list (dillad allows 64 Bot channels per community).
@@ -646,12 +643,8 @@ func (d *SealedDispatcher) Dispatch(ctx context.Context, req protocol.SealedRequ
 			return
 		}
 		mutation = v1.Revision != nil
-		// v1 admitted evidence only from a member holding view_audit_log or manage_messages (commandOperationAllowed);
-		// the handler then binds it to that member's own accepted removal or warning.
-		if v1.Operation == protocol.OpModerationEvidence && !d.communityAllows(req.UserID, evidencePermViewAuditLog|evidencePermManageMessages) {
-			reply(sealedRefusal(interactionStatusForbidden, true))
-			return
-		}
+		// Moderation evidence (161) has no permission check here: the instance decides who may remove or warn, for each
+		// channel, and its receipt for exactly this user and device is the authorization (saveManualEvidence).
 		if v1.Operation == protocol.OpRolePanelPublish {
 			target, ok := v1.Args[0].(id.ID)
 			if !ok || d.Feed == nil || d.Feed.ChannelPermissions(req.UserID, target)&rolePanelChannelBits != rolePanelChannelBits {

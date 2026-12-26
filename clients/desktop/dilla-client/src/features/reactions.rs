@@ -71,27 +71,11 @@ impl Reactions {
             if dilla_core::envelope::reaction_body_ok(&emoji).is_err() {
                 return Err(ClientError::Sync("E_BAD_INPUT".to_owned()));
             }
-            let known = inner
-                .snapshot()
-                .channel(channel)
-                .cloned()
-                .ok_or(ClientError::UnknownChannel)?;
-            if !known.is_text() {
-                return Err(ClientError::UnknownChannel);
-            }
-            let engine = inner.engine().clone();
-            // The channel's text group, held already (the person reads its timeline): opening it again is the same call
-            // `Client::send_text` makes.
-            let g = engine
-                .open_channel(
-                    Some(known.community_id.0),
-                    channel.0,
-                    known.text_group_id.map(|g| g.0),
-                )
-                .await?;
+            let g = crate::features::messages::Messages::group_of(&inner, channel).await?;
             let request = fold_request(msg, &emoji, on);
             // Behind the trust retry, as every send is (controller.ts `sendWithTrustRetry`).
-            engine
+            inner
+                .engine()
                 .send_with_trust_retry(g, zeroize::Zeroizing::new(request))
                 .await
                 .map_err(|e| ClientError::Sync(e.code()))?;

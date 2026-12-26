@@ -1,9 +1,8 @@
 //! Task 20's parity, behaviour and keyboard tests for the bot area (standard procedure S4-S6), driven through the
 //! automation build.
 //!
-//! The poll card draws from the polls facet of a fixture (`src/fixture/polls.rs`). Its web references are shot with the
-//! server's test Bot (`ServerSpec::bot`): the world's creator asks it for the poll, the voters vote and it posts the card
-//! (`examples/parity_world/seed/polls.rs`).
+//! The poll card draws from the polls facet of a fixture (`src/fixture/polls.rs`). Its web references were shot with the
+//! server's test Bot (`ServerSpec::bot`): the world's creator asked it for the poll, the voters voted and it posted the card.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -2537,7 +2536,6 @@ fn an_uncertain_timeout_or_warn_resend_reconciles_under_its_request(cx: &mut gpu
 
     use dilla_client::features::bot::memory::TimeoutAttempt;
     use dilla_client::features::bot::{self, Outcome, Plan};
-    use dilla_client::features::moderation;
     use dilla_client::state::bot::{Conversation, ResultProvider, ResultStatus};
     use dilla_client::state::{CommunityId, UserId};
     use dilla_desktop::screens::commands::{self, SendDecision, builtins, confirm};
@@ -2607,7 +2605,7 @@ fn an_uncertain_timeout_or_warn_resend_reconciles_under_its_request(cx: &mut gpu
     // /timeout: the first send went out and its answer was lost (uncertain): the attempt and the draft are remembered.
     let timeout = format!("/timeout user:{} duration:10m", bea_id.hex());
     let request = [0x30; 16];
-    let expires = moderation::now_s() + 600;
+    let expires = client.moderation().ends_in(600);
     rt.block_on(
         client
             .moderation()
@@ -2703,7 +2701,8 @@ fn an_uncertain_timeout_or_warn_resend_reconciles_under_its_request(cx: &mut gpu
     });
     let (status, text) = settled_row(&client, at, sent + 1, vcx, none);
     assert_eq!(status, ResultStatus::Success, "{text}");
-    assert!(text.ends_with(" was warned."), "{text}");
+    // This host runs no Bot: the row says that the warning was recorded, not that its case is in a log.
+    assert!(text.starts_with("Warning recorded for "), "{text}");
     let again = rt
         .block_on(client.moderation().warn(c, bea_id, request, "spam"))
         .expect("the same request");

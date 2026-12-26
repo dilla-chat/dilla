@@ -194,7 +194,7 @@ marks it delivered, because `StagedWelcome::new_from_welcome` consumes the key m
 the client then fails — and the Welcome response carries the ratchet tree **as of the welcoming
 epoch**, because dilla Welcomes carry no tree and the live tree has moved on.
 
-`DELETE /v1/groups/{id}/messages/{seq}` is member-only: a caller whose device is not a current member of the group is `404 E_NOT_FOUND`, the answer every member-only group route gives, so the route tells no device outside the group whether it exists. A member that is not the uploading user is then `403 E_NOT_UPLOADER`; any member device of the uploading user may delete. A `seq` the group holds no message at is `404 E_NOT_FOUND`. An accepted delete keeps the row's `seq`, `epoch`, `uploader_device`, `commitment`, `franking_tag` and `recv_ts`, drops its ciphertext and answers `204`. An accepted delete fans `message.deleted [seq, deleted_at]` (op 21) to every member device of the group, the deleting device included, with replay.
+`DELETE /v1/groups/{id}/messages/{seq}` is member-only: a caller whose device is not a current member of the group is `404 E_NOT_FOUND`, the answer every member-only group route gives, so the route tells no device outside the group whether it exists. A member that is not the uploading user is then `403 E_NOT_UPLOADER`; any member device of the uploading user may delete. A `seq` the group holds no message at is `404 E_NOT_FOUND`. A message that retention has pruned is decided the same way from its fingerprint row (§ Retention), and is `404 E_NOT_FOUND` when it has none or when its uploading user is no longer known; its delete has no row to change, answers `204` and fans the same frame. An accepted delete of a message that is not pruned keeps the row's `seq`, `epoch`, `uploader_device`, `commitment`, `franking_tag` and `recv_ts`, drops its ciphertext and answers `204`. An accepted delete fans `message.deleted [seq, deleted_at]` (op 21) to every member device of the group, the deleting device included, with replay. A repeated delete is `204` and fans the frame again, pruned or not.
 
 The `group_id`, `epoch` and `tree_hash` served with a Welcome (on `GET /v1/welcomes` and in the
 `mls.welcome` frame) are the instance's own: the group the commit was uploaded to, the epoch the
@@ -877,7 +877,9 @@ Each invariant has a chaos scenario in `dilla-testkit` named after it.
    community `text` or `call` group whose target is not a live channel of that community is
    refused (`target_id` is the channel id for both kinds, `01-groups.md` § dilla_binding), and so
    is every Add to, and join of, such a group once its channel is deleted: permissions held
-   community-wide never stand in for the channel's overwrites. A `text` or `call` group with no
+   community-wide never stand in for the channel's overwrites. A managed Bot registers a `text`
+   group only for a Bot channel it can view (`10` § Bot channels); for any other text channel it
+   is a user who may not register the group. A `text` or `call` group with no
    `community_id` (a DM or group DM) must name a live DM or group DM as its `target_id` and needs
    the user to be one of its participants (`09` § DMs). A binding that names no such target is
    `400 E_BINDING_INVALID`; a user who may not register it is `403 E_FORBIDDEN`. A channel or DM
@@ -973,7 +975,10 @@ Each invariant has a chaos scenario in `dilla-testkit` named after it.
    (`E_NOT_FOUND` to a device the ACL does not admit, as every read answers it), it is held by the
    freeze above, and the joiner's leaf must be its own device with its DSK in its user's newest
    signed device list (invariant 4's Add clause). A device the ACL admits may read
-   `GET /v1/groups/{id}/info` and `/tree` to build that external commit.
+   `GET /v1/groups/{id}/info` and `/tree` to build that external commit. A managed Bot's session
+   is held to more in a `text` group (`10` § Bot channels): its join is refused whatever the ACL
+   answers, and its own-leaf resync is refused once the ACL no longer admits the Bot, both with
+   the same `E_NOT_FOUND`. `call` groups are not narrowed.
 6. **Void.** Before proposing, the DS validates a KeyPackage (lifetime not expired, capabilities
    include `0xF001`, not consumed, and bound to its device as the KeyPackage directory binds an
    upload: its credential names the device and the device's user and its leaf `signature_key` is
@@ -1126,7 +1131,10 @@ Each invariant has a chaos scenario in `dilla-testkit` named after it.
     even with a nonempty tail: its missing handshake history cannot be verified and published to
     other members from that tree alone. A device that is the target
     of an outstanding non-void DS `Remove` at the restored epoch (`409 E_REMOVE_PENDING`, as for a
-    resync), or that is quarantined (`403 E_FORBIDDEN`), cannot heal. The replay does not apply invariant 4's first clause
+    resync), or that is quarantined (`403 E_FORBIDDEN`), cannot heal. In the replayed tail a
+    managed Bot's external join into a `text` group is refused (`422 E_COMMIT_INVALID`,
+    `rule = "add_acl"`; `10` § Bot channels), while a Bot's own-leaf resync is replayed as it was
+    accepted. The replay does not apply invariant 4's first clause
     or invariant 5 (the restored queue describes the backup's epoch); instead, after a heal that
     moves the epoch, the instance re-issues the restored epoch's outstanding DS proposals for the
     healed epoch when they still apply — a `Remove` whose recorded device still holds its leaf, onto
@@ -1323,7 +1331,7 @@ three-element array.
 | 429 | `E_RATE_LIMITED` | a token bucket is empty | wait `retry_after_ms`; a `Retry-After` header in whole seconds carries the same value |
 | 429 | `E_BUSY` | the instance or the managed Bot is at capacity for this kind of work | retry later |
 | 500 | `E_INTERNAL` | an unexpected server fault; the detail is always empty | retry with backoff |
-| 503 | `E_UNAVAILABLE` | the instance could not take a resource the request needs within its bound (a call whose SFU work is stuck) | wait `retry_after_ms`, then retry |
+| 503 | `E_UNAVAILABLE` | the instance could not take a resource the request needs within its bound (a call whose SFU work is stuck), or the request must wait for something that passes by itself (a panel action, `10` § Role delegation and human moderation API) | wait `retry_after_ms`, then retry |
 | 503 | `E_BOT_OFFLINE` | a sealed Bot command found no Bot runtime connection to relay to (none live, parked, or dropped within the resume window), or no ready installation | show the Bot as offline; Retry reuses the `request_id` |
 | 507 | `E_STORAGE_FULL` | the instance or the user's quota is exhausted | none |
 
@@ -1431,9 +1439,46 @@ session the instance saw upload the message, recorded at the upload, so it survi
 deletion (rows stored before Part C wave 4 Task 21 took their device's user at migration 00061, or
 the all-zero id when the device was already gone). It outlives the ciphertext. Neither retention half nor a delete
 (`DELETE /v1/groups/{id}/messages/{seq}`) touches it; it is kept until the channel is removed (deleted, or its community deleted), and goes with it.
-A newcomer's shared history is checked against these rows after the ciphertext has expired.
+A newcomer's shared history is checked against these rows after the ciphertext has expired. Once a
+message's own row is pruned, three routes answer from its fingerprint row: a report (`09` § Reports), a
+moderator's removal (`10` § Role delegation and human moderation API) and the author's delete.
 
 Cursors: a device's cursor advances only on an **explicit client acknowledgement**, never on
-fan-out — a frame put on a writer queue is not a delivery. The prune floor is the minimum cursor
-over devices that are not revoked, not disabled and seen within the 90-day inactivity window; a
-device outside that set does not hold the floor.
+fan-out — a frame put on a writer queue is not a delivery. The prune floor of a group is the lowest
+value over the two sets below, or 0 when both are empty. A floor of 0 deletes nothing by cursor; the
+30-day window still applies.
+
+- Each **current member device** that is not revoked, whose user is not disabled, and that was
+  **seen or acknowledging inside the window**, the 90-day inactivity window of `01` § Cadence.
+  Either is enough.
+  - *Seen:* the instance records a device as seen when a gateway connection of its reaches `ready`
+    or `resumed`, and once a day for as long as that connection stays up and beats. It also
+    records a device as seen when it creates the device's record, on every route that registers a
+    device and before the device has connected: a device that was registered and never connected
+    counts as seen for its first 90 days.
+  - *Acknowledging:* its cursor in the group moved inside the window. A `POST /cursor` that
+    repeats the seq the cursor is at counts as a move, here and below; one below it changes
+    nothing.
+
+  It counts at its cursor, or at **0** when it has no cursor in the group yet, so nothing is deleted
+  by cursor before a device that has just joined acknowledges for the first time; such a device
+  can only be seen. Neither test alone may drop a member. In a group that was silent for 90 days no
+  cursor has moved, and each member that was seen still holds the next message until it
+  acknowledges it. A device whose cursor moved today is reading, whenever it was last recorded as
+  seen.
+- Each cursor of a device that is **not** a current member of the group, while that device is not
+  revoked, its user is not disabled, and the cursor itself last moved within the same 90 days. The
+  instance keeps a cursor after its device leaves the group or is removed from it.
+
+A device in neither set does not hold the floor: a member that was neither seen nor acknowledging
+inside the window is away. A device whose record the instance does not hold has no time at which
+it was seen: as a member it counts at 0 while it has no cursor, and by its cursor's own age once it
+has one.
+
+The inactivity removal (`01` § Cadence) applies one part of the first set's test, group by group:
+whether the device was seen or acknowledging inside the window. It does not read whether the device
+is revoked or its user disabled. It has two conditions of its own: the device is not online
+(invariant 6), and the instance holds the device's record. So the instance proposes a member device
+out of a group for inactivity only when the device is not online and was neither seen nor
+acknowledging in that group inside the window. A device it proposes out for inactivity therefore
+never holds that group's floor.

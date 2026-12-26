@@ -53,6 +53,10 @@ tokio::task_local! {
     /// Set around a dialog's submit (`crate::client::waited`): its requests fail after [`UNSENT_DEADLINE`] if the socket
     /// never took them.
     pub(crate) static DIALOG_WAIT: ();
+    /// Set around a request whose caller waits out a `503 E_UNAVAILABLE` itself: the first one is its answer. Not for a
+    /// request that was written again after a lost answer: there the 503 can mean that the first write still runs
+    /// (`internal/api/socket_dispatch.go`), and the caller would take it for one that ended.
+    pub(crate) static FIRST_UNAVAILABLE: ();
 }
 
 /// Whether the running task is inside [`DIALOG_WAIT`]'s scope.
@@ -83,6 +87,10 @@ struct Pending {
     tx: Option<oneshot::Sender<Result<Answer, ApiError>>>,
     unavailable: u32,
     timed_out: u32,
+    /// [`FIRST_UNAVAILABLE`].
+    first_unavailable: bool,
+    /// It was written and that write's answer was lost.
+    answer_lost: bool,
     written: bool,
     first_written_at: Instant,
     written_under: Option<String>,
@@ -275,6 +283,8 @@ impl SocketRequests {
                 tx: Some(tx),
                 unavailable: 0,
                 timed_out: 0,
+                first_unavailable: FIRST_UNAVAILABLE.try_with(|()| ()).is_ok(),
+                answer_lost: false,
                 written: false,
                 first_written_at: Instant::now(),
                 written_under: None,
@@ -360,6 +370,7 @@ impl SocketRequests {
                 Some(e)
                     if r.status == 503
                         && e.code == "E_UNAVAILABLE"
+                        && (p.answer_lost || !p.first_unavailable)
                         && p.unavailable + 1 < UNAVAILABLE_ATTEMPTS =>
                 {
                     p.unavailable += 1;
@@ -536,6 +547,7 @@ impl SocketRequests {
             };
             p.deadline = None;
             p.timed_out += 1;
+            p.answer_lost = true;
             if p.timed_out < TIMEOUT_ATTEMPTS {
                 insert(&mut inner, p);
             } else {
@@ -586,6 +598,7 @@ fn insert(inner: &mut Inner, p: Pending) {
 fn requeue_in_flight(inner: &mut Inner) {
     let lost: Vec<Pending> = inner.in_flight.drain().map(|(_, p)| p).collect();
     for mut p in lost {
+        p.answer_lost = true;
         if let Some(t) = p.deadline.take() {
             t.abort();
         }
@@ -644,7 +657,7 @@ fn fail_all(inner: &mut Inner, error: Option<&ApiError>) {
 }
 
 /// The [`Http`] seam over this gateway socket for the routes the instance serves only there (the route table's
-/// `Socket` rows, every call route among them), and over `H` for the rest: socket-routes.ts's split, exactly. A socket
+/// `Socket` rows, every call route among them), and over `H` for the rest: protocol/socket-routes.json's split, exactly. A socket
 /// route never falls back to HTTP (the instance has no REST form of it): while the socket is down it waits in
 /// [`SocketRequests`]'s queue and is written once the gateway is ready again.
 ///

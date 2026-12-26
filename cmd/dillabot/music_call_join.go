@@ -18,6 +18,7 @@ import (
 	"github.com/dilla-chat/dilla/internal/bot/music"
 	"github.com/dilla-chat/dilla/internal/bot/music/livekit"
 	"github.com/dilla-chat/dilla/internal/bot/native"
+	"github.com/dilla-chat/dilla/internal/bot/service"
 	"github.com/dilla-chat/dilla/internal/cborx"
 	"github.com/dilla-chat/dilla/internal/id"
 )
@@ -82,6 +83,9 @@ func (*errMusicCallJoinUnusable) Error() string {
 	return "music call-group unusable_pending: pending join intent cannot be resumed"
 }
 func (*errMusicCallJoinUnusable) Retryable() bool { return false }
+
+// FailureClass names the fault in the log, which carries no error text (youtube.Diagnostic).
+func (*errMusicCallJoinUnusable) FailureClass() string { return "unusable_pending" }
 
 var errMusicCallJoinDiscarded = errors.New("music call-group non-resumable join discarded")
 
@@ -434,7 +438,7 @@ func musicCallGroupJoinAttempt(ctx context.Context, calls musicCallJoinReader, c
 	}
 	if intent != nil {
 		branch = "resumed_intent"
-		joined, err = decodeMusicExternalJoinResult(intent.Result)
+		joined, err = native.DecodeExternalJoin(intent.Result)
 		if err != nil {
 			return musicCallJoinStageError("intent_decode", err)
 		}
@@ -509,26 +513,10 @@ func musicCallGroupJoinAttempt(ctx context.Context, calls musicCallJoinReader, c
 	return nil
 }
 
-func musicCallGroupMembershipCurrent(ctx context.Context, reader musicCallMembershipReader, group id.ID) (bool, error) {
-	_, err := reader.GroupPage(ctx, group, "handshakes", 1, 1)
-	if err == nil {
-		return true, nil
-	}
-	var apiErr *client.APIError
-	if errors.As(err, &apiErr) {
-		if apiErr.Status == 404 && apiErr.Code == "E_NOT_FOUND" {
-			return false, nil
-		}
-		// E_PRUNED is returned only after the member check succeeds.
-		if apiErr.Code == "E_PRUNED" {
-			return true, nil
-		}
-	}
-	return false, err
-}
-
+// prepareMusicCallGroupMembership probes the Bot's leaf with the probe the text resync uses (service.GroupLeafHeld),
+// and forgets the call group's local state when the leaf is gone.
 func prepareMusicCallGroupMembership(ctx context.Context, reader musicCallMembershipReader, forgetter musicCallMembershipForgetter, group id.ID) (bool, error) {
-	current, err := musicCallGroupMembershipCurrent(ctx, reader, group)
+	current, err := service.GroupLeafHeld(ctx, reader, group)
 	if err != nil || current {
 		return current, err
 	}
@@ -579,22 +567,6 @@ func musicCallJoinOperation(installation, group id.ID, epoch uint64) id.ID {
 	var operation id.ID
 	copy(operation[:], digest[:len(operation)])
 	return operation
-}
-
-func decodeMusicExternalJoinResult(body []byte) (native.GroupExternalJoinResult, error) {
-	var row []any
-	if len(body) == 0 || cborx.Unmarshal(body, &row) != nil || len(row) != 2 {
-		return native.GroupExternalJoinResult{}, client.ErrProtocol
-	}
-	commit, ok := row[0].([]byte)
-	if !ok || len(commit) == 0 {
-		return native.GroupExternalJoinResult{}, client.ErrProtocol
-	}
-	info, ok := row[1].([]byte)
-	if !ok || len(info) == 0 {
-		return native.GroupExternalJoinResult{}, client.ErrProtocol
-	}
-	return native.GroupExternalJoinResult{Commit: append([]byte(nil), commit...), GroupInfo: append([]byte(nil), info...)}, nil
 }
 
 // verifyMusicCallJoinLeaves judges the staged call group's leaves through membership trust (Task 16), with no

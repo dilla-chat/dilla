@@ -256,7 +256,7 @@ pub fn adopt_from(instance: &Prefs, cx: &mut App) {
         Ok(false) => {}
         Err(e) => log::warn!(
             "keyboard: an instance's voice keys were not moved ({})",
-            e.kind()
+            e.code()
         ),
     }
 }
@@ -298,7 +298,7 @@ pub fn apply_synced(
     if let Some(device) = device(cx)
         && let Err(e) = VoiceKeys::apply(&device, action, chord)
     {
-        log::warn!("keyboard: a synced voice key was not saved ({})", e.kind());
+        log::warn!("keyboard: a synced voice key was not saved ({})", e.code());
     }
     sync(next, cx);
     Ok(())

@@ -27,6 +27,7 @@ pub mod music;
 pub mod notify;
 pub mod preview;
 pub mod profile;
+pub mod purge;
 pub mod reactions;
 pub mod ring;
 pub mod role_panels;

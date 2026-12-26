@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AAD_BLOB, AAD_THUMB, AttachmentVectorError, attachmentVectors, openBlob, openThumb, sealBlob, sealThumb, thumbNonce } from './attachment.ts';
@@ -19,45 +20,45 @@ async function codeOf(p: Promise<unknown>): Promise<string> {
 
 describe('protocol/04 § Attachments (protocol/vectors/attachment.json)', () => {
   it('names the two AADs and the thumbnail nonce', () => {
-    expect(AAD_BLOB).toBe('dilla attachment v1');
-    expect(AAD_THUMB).toBe('dilla thumb v1');
-    expect(file.aad_blob).toBe(hex(utf8('dilla attachment v1')));
-    expect(file.aad_thumb).toBe(hex(utf8('dilla thumb v1')));
-    expect(hex(thumbNonce(fromHex('000102030405060708090a0b')))).toBe('000102030405060708090a0a');
+    assert.strictEqual(AAD_BLOB, 'dilla attachment v1');
+    assert.strictEqual(AAD_THUMB, 'dilla thumb v1');
+    assert.strictEqual(file.aad_blob, hex(utf8('dilla attachment v1')));
+    assert.strictEqual(file.aad_thumb, hex(utf8('dilla thumb v1')));
+    assert.strictEqual(hex(thumbNonce(fromHex('000102030405060708090a0b'))), '000102030405060708090a0a');
   });
 
   it('carries the four cases with their fixed inputs', () => {
-    expect(file.version).toBe(1);
-    expect(file.cases.map((c) => c.name)).toEqual(['empty file', 'one byte', 'a 1000-byte file with a thumbnail', 'a 300-byte file']);
+    assert.strictEqual(file.version, 1);
+    assert.deepStrictEqual(file.cases.map((c) => c.name), ['empty file', 'one byte', 'a 1000-byte file with a thumbnail', 'a 300-byte file']);
     const [empty, one, thousand, last] = file.cases as [Case, Case, Case, Case];
-    expect([empty.key, empty.nonce, empty.plaintext, empty.size]).toEqual(['51'.repeat(32), '52'.repeat(12), '', 0]);
-    expect([one.key, one.nonce, one.plaintext, one.size]).toEqual(['53'.repeat(32), '54'.repeat(12), '2a', 1]);
-    expect([thousand.key, thousand.nonce, thousand.size]).toEqual(['55'.repeat(32), '000102030405060708090a0b', 1000]);
-    expect(thousand.plaintext).toBe(hex(Uint8Array.from({ length: 1000 }, (_, i) => i % 251)));
-    expect(thousand.thumb_plaintext).toBe('52494646' + '12000000' + '57454250' + '00'.repeat(14));
-    expect([last.key, last.nonce, last.size]).toEqual(['57'.repeat(32), '58'.repeat(12), 300]);
-    expect(last.plaintext).toBe(hex(Uint8Array.from({ length: 300 }, (_, i) => (i * 7) % 256)));
-    for (const c of [empty, one, last]) expect([c.thumb_plaintext, c.thumb], c.name).toEqual([null, null]);
+    assert.deepStrictEqual([empty.key, empty.nonce, empty.plaintext, empty.size], ['51'.repeat(32), '52'.repeat(12), '', 0]);
+    assert.deepStrictEqual([one.key, one.nonce, one.plaintext, one.size], ['53'.repeat(32), '54'.repeat(12), '2a', 1]);
+    assert.deepStrictEqual([thousand.key, thousand.nonce, thousand.size], ['55'.repeat(32), '000102030405060708090a0b', 1000]);
+    assert.strictEqual(thousand.plaintext, hex(Uint8Array.from({ length: 1000 }, (_, i) => i % 251)));
+    assert.strictEqual(thousand.thumb_plaintext, '52494646' + '12000000' + '57454250' + '00'.repeat(14));
+    assert.deepStrictEqual([last.key, last.nonce, last.size], ['57'.repeat(32), '58'.repeat(12), 300]);
+    assert.strictEqual(last.plaintext, hex(Uint8Array.from({ length: 300 }, (_, i) => (i * 7) % 256)));
+    for (const c of [empty, one, last]) assert.deepStrictEqual([c.thumb_plaintext, c.thumb], [null, null], c.name);
   });
 
   it('reproduces every case: stored = ct || tag, blob_id = SHA-256(stored), both openings', async () => {
     for (const c of file.cases) {
       const key = fromHex(c.key); const nonce = fromHex(c.nonce); const plain = fromHex(c.plaintext);
       const stored = await sealBlob(key, nonce, plain);
-      expect(hex(stored), c.name).toBe(c.stored);
-      expect(stored.length, c.name).toBe(plain.length + 16);
-      expect(hex(await sha256(stored)), c.name).toBe(c.blob_id);
-      expect(hex(await openBlob(key, nonce, fromHex(c.blob_id), c.size, fromHex(c.stored))), c.name).toBe(c.plaintext);
-      expect(c.thumb_nonce, c.name).toBe(hex(thumbNonce(nonce)));
+      assert.strictEqual(hex(stored), c.stored, c.name);
+      assert.strictEqual(stored.length, plain.length + 16, c.name);
+      assert.strictEqual(hex(await sha256(stored)), c.blob_id, c.name);
+      assert.strictEqual(hex(await openBlob(key, nonce, fromHex(c.blob_id), c.size, fromHex(c.stored))), c.plaintext, c.name);
+      assert.strictEqual(c.thumb_nonce, hex(thumbNonce(nonce)), c.name);
       if (c.thumb_plaintext !== null && c.thumb !== null) {
-        expect(hex(await sealThumb(key, nonce, fromHex(c.thumb_plaintext))), c.name).toBe(c.thumb);
-        expect(hex(await openThumb(key, nonce, fromHex(c.thumb))), c.name).toBe(c.thumb_plaintext);
+        assert.strictEqual(hex(await sealThumb(key, nonce, fromHex(c.thumb_plaintext))), c.thumb, c.name);
+        assert.strictEqual(hex(await openThumb(key, nonce, fromHex(c.thumb))), c.thumb_plaintext, c.name);
       }
     }
   });
 
   it('refuses every reject with its code', async () => {
-    expect(file.rejects.map((r) => [r.name, r.kind, r.error])).toEqual([
+    assert.deepStrictEqual(file.rejects.map((r) => [r.name, r.kind, r.error]), [
       ['blob_id does not match', 'blob', 'E_BLOB_HASH'],
       ['tag bit flipped', 'blob', 'E_BLOB_OPEN'],
       ['sealed under the thumbnail AAD', 'blob', 'E_BLOB_OPEN'],
@@ -70,19 +71,19 @@ describe('protocol/04 § Attachments (protocol/vectors/attachment.json)', () => 
       const got = r.kind === 'blob'
         ? await codeOf(openBlob(key, nonce, fromHex(r.blob_id ?? ''), r.size ?? -1, data))
         : await codeOf(openThumb(key, nonce, data));
-      expect(got, r.name).toBe(r.error);
-      expect('blob_id' in r && 'size' in r, r.name).toBe(r.kind === 'blob');
+      assert.strictEqual(got, r.error, r.name);
+      assert.strictEqual('blob_id' in r && 'size' in r, r.kind === 'blob', r.name);
     }
   });
 
   it('bounds the thumbnail plaintext so the sealed thumbnail fits the envelope', async () => {
     const key = new Uint8Array(32).fill(7); const nonce = new Uint8Array(12).fill(9);
-    expect((await sealThumb(key, nonce, new Uint8Array(8176))).length).toBe(8192);
-    await expect(sealThumb(key, nonce, new Uint8Array(8177))).rejects.toThrowError(/E_ENVELOPE_LIMIT/);
+    assert.strictEqual((await sealThumb(key, nonce, new Uint8Array(8176))).length, 8192);
+    await assert.rejects(sealThumb(key, nonce, new Uint8Array(8177)), { message: /E_ENVELOPE_LIMIT/ });
   });
 
   it('is deterministic', async () => {
     const j = (o: unknown) => JSON.stringify(o, (_, v) => v instanceof Uint8Array ? hex(v) : v);
-    expect(j(await attachmentVectors())).toBe(j(await attachmentVectors()));
+    assert.strictEqual(j(await attachmentVectors()), j(await attachmentVectors()));
   });
 });

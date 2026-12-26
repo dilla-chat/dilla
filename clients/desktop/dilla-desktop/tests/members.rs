@@ -3,8 +3,8 @@
 //! - The fixture tests (no server, automation build) hold the members and roles facets of the parity fixtures to the
 //!   rank rule: what the views would offer the viewer is what `features::roles::rank` allows.
 //! - `parity_members_*` and `parity_server_settings_*` compare each fixture with its web reference
-//!   (`parity::screen::assert_screen`). They are `#[ignore]`d until their prerequisites land: the references are shot by
-//!   `shoot.mjs`, and the settings host draws the `/c/<id>/settings/<section>` route (Tasks 1b and 15); the two shot
+//!   (`parity::screen::assert_screen`). They are `#[ignore]`d until their prerequisites land: the references are
+//!   stored shots of the retired web client, and the settings host draws the `/c/<id>/settings/<section>` route (Tasks 1b and 15); the two shot
 //!   references wait for the T6c parity pass (R22). Each test names its blocker.
 //! - The behaviour tests port e2e specs; they need the same app hosting and a real dillad.
 

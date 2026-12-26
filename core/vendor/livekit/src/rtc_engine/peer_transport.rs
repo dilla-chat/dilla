@@ -332,6 +332,28 @@ impl PeerTransport {
         }
     }
 
+    /// DILLA PATCH: gives libwebrtc the start bitrate through its API, where upstream wrote it
+    /// into the offer. `PeerConnection::set_bitrate` reaches the bandwidth estimator of the
+    /// connection's shared `Call`, the one an `x-google-start-bitrate` in the SDP reaches, and
+    /// no SDP is rewritten for it. Only the start is set: a min or a max here would bound the
+    /// whole connection. Returns false when libwebrtc refuses it, so that the one-shot hint is
+    /// not spent. core/vendor/README.md, "livekit 0.11.0", has the reason. dilla-media's
+    /// tests/vendored_livekit.rs takes this function and the block that calls it out of this
+    /// file as text, compiles them and runs them, in CI.
+    fn apply_start_bitrate(peer_connection: &PeerConnection, start_bitrate_kbps: u32) -> bool {
+        let settings = BitrateSettings {
+            start_bitrate_bps: Some(u64::from(start_bitrate_kbps) * 1000),
+            ..Default::default()
+        };
+        match peer_connection.set_bitrate(settings) {
+            Ok(()) => true,
+            Err(e) => {
+                log::warn!("failed to set the start bitrate: {:?}", e.error_type);
+                false
+            }
+        }
+    }
+
     /// Munge SDP to add stereo=1 to opus audio fmtp lines for single PC mode
     /// As per the doc: "In single peer connection mode, the receiver sends the offer,
     /// hence does not know if the sender will send stereo. Therefore, stereo=1 is not set
@@ -393,6 +415,7 @@ impl PeerTransport {
     }
 
     /// Check if a codec string represents a video codec that should get start bitrate hint.
+    #[allow(dead_code)] // DILLA PATCH: only the rewrite below calls it.
     fn is_video_codec(codec: &str) -> bool {
         codec.starts_with("VP8/90000")
             || codec.starts_with("VP9/90000")
@@ -401,6 +424,9 @@ impl PeerTransport {
             || codec.starts_with("H265/90000")
     }
 
+    // DILLA PATCH: upstream's rewrite of the offer, no longer called (see `apply_start_bitrate`).
+    // It stays, with its tests, so that this file differs from upstream by the patch alone.
+    #[allow(dead_code)]
     fn munge_x_google_start_bitrate(sdp: &str, start_bitrate_kbps: u32) -> String {
         // Detect what line ending the original SDP uses
         let uses_crlf = sdp.contains("\r\n");
@@ -589,21 +615,14 @@ impl PeerTransport {
                     inner.connection_setup_time.map(|t| t.as_millis())
                 );
 
-                let munged = Self::munge_x_google_start_bitrate(&sdp, start_kbps);
-                if munged != sdp {
-                    log::debug!("SDP munged successfully for video codec");
-                    match SessionDescription::parse(&munged, offer.sdp_type()) {
-                        Ok(parsed) => {
-                            offer = parsed;
-                            applied_start_bitrate = true;
-                        }
-                        Err(e) => log::warn!(
-                            "Failed to parse munged SDP, falling back to original offer: {e}"
-                        ),
-                    }
-                } else {
-                    log::debug!("SDP munging produced no changes");
-                }
+                // DILLA PATCH: the start bitrate goes to libwebrtc through its API, and this step
+                // leaves the offer as it is. Upstream rewrote the offer here: it put the hint
+                // into the fmtp of every video section (`munge_x_google_start_bitrate`). In
+                // single PC mode the offer also holds a receive-only section per subscribed
+                // video, and a changed fmtp there makes libwebrtc rebuild that video's receive
+                // stream (core/vendor/README.md, "livekit 0.11.0").
+                applied_start_bitrate =
+                    Self::apply_start_bitrate(&self.peer_connection, start_kbps);
             }
         }
 

@@ -243,7 +243,7 @@ func newMusicQueueStarter(deps musicRuntimeDeps) (session.QueueStarter, error) {
 		}, nil
 	}
 	return session.QueueStarter{SetCallEnded: setCallEnded, OptionsFor: options, ResetConnection: resetConnection, CloseConnection: closeConnection, LeaveConnection: leaveConnection,
-		Warm: prep.warm, OnStartFailed: func(error) { prep.forget() }, Abandon: prep.abandon, RoomCallEnded: prep.callEnded}, nil
+		Warm: prep.warm, OnStartFailed: func(error) { prep.forget() }, Abandon: prep.abandon, RoomCallEnded: prep.callEnded, CallHeld: prep.callHeld}, nil
 }
 
 type warmPreparationKey struct{}
@@ -355,6 +355,14 @@ func (p *musicCallPrep) callEnded() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.ended
+}
+
+// callHeld reports whether the Bot is in the room's call or on its way into it: a preparation runs, a prepared call
+// waits for its start, or the pool still holds the room (QueueStarter.CallHeld).
+func (p *musicCallPrep) callHeld() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.inflight != nil || p.ready != nil || p.reusableLocked() != nil
 }
 
 // abandon is a /play that ended without starting (refused, failed to resolve, or only queued): a call its warm
@@ -753,13 +761,20 @@ func (s runtimeMusicAuthorityStore) readInstallation(ctx context.Context, commun
 	return store.BotInstallationRow{ID: found.ID, CommunityID: found.CommunityID, State: uint8(found.State), Capabilities: uint16(found.Capabilities)}, nil
 }
 
+// logAutomaticPlaybackFailure says that a queue's next track did not start, by the failure's kind and exit status: its
+// text and yt-dlp's stderr derive from end-to-end encrypted command arguments.
+func logAutomaticPlaybackFailure(ctx context.Context, channel id.ID, err error) {
+	kind, exit := youtube.Diagnostic(err)
+	slog.WarnContext(ctx, "bot automatic music playback failed", "channel_id", channel.String(), "class", music.FailureClass(err), "error", kind, "exit_status", exit)
+}
+
 // newMusicSupervisor is the per-channel persistence integration point.
 func newMusicSupervisor(ctx context.Context, channel id.ID, store *persistence.Store, starter session.QueueStarter) (*music.Supervisor, error) {
 	if ctx == nil || store == nil || starter.OptionsFor == nil {
 		return nil, errors.New("music runtime dependencies unavailable")
 	}
 	options := []music.SupervisorOption{music.WithSkippedTrack(starter.OnSkipped), music.WithPlaybackLog(starter.Logger), music.WithRemoveFailed(starter.OnRemoveFailed), music.WithAutomaticPlaybackFailure(func(ctx context.Context, err error) {
-		slog.WarnContext(ctx, "bot automatic music playback failed", "channel_id", channel.String(), "class", music.FailureClass(err), "stderr", youtube.FailureStderr(err))
+		logAutomaticPlaybackFailure(ctx, channel, err)
 	})}
 	if starter.IdleLeaveAfter != nil {
 		options = append(options, music.WithIdleLeave(starter.IdleLeaveAfter, nil))
@@ -1278,6 +1293,12 @@ func (r *musicQueueRegistry) supervisor(installation, community, channel id.ID) 
 		return nil, music.ErrSupervisorClosed
 	}
 	return queues.supervisors[channel], nil
+}
+
+// InCall reports whether installation's music has an active call session in the voice channel (music.Supervisor.InCall).
+func (r *musicQueueRegistry) InCall(installation, community, channel id.ID) bool {
+	supervisor, err := r.supervisor(installation, community, channel)
+	return err == nil && supervisor.InCall()
 }
 
 func (r *musicQueueRegistry) schedulePersistedSnapshot(ctx context.Context, installation, community, channel id.ID, state music.State, revision uint64, start bool) (uint64, error) {

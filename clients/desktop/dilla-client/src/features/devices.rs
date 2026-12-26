@@ -279,12 +279,6 @@ const STATE_UNUSABLE: [&str; 2] = [
     "the backup state could not be read",
 ];
 
-fn now_s() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
-}
-
 /// The core's own device list.
 async fn own_list_of(core: &CoreHandle) -> Result<OwnList, ClientError> {
     let raw = try_core(core, |c| c.own_device_list())
@@ -401,12 +395,15 @@ impl Inner {
                 .map_err(refusal)?
                 .ok_or_else(|| ClientError::Sync("E_NO_BACKUP".into()))?;
             let body = chain_row(&list.raw);
+            // By the instance's clock: what the device signed before this moment stands for the other members, who hold
+            // the instance's times against it, and a slow clock here would take some of that back.
+            let now = self.api().server_now_s();
             let sign = |sealed: Vec<u8>| {
                 let (key, root, body, flat) =
                     (key.clone(), root.clone(), body.clone(), flat.clone());
                 async move {
                     try_core(self.engine().core(), move |c| {
-                        c.device_list_revoke(&key, &root, &sealed, &body, &flat, now_s())
+                        c.device_list_revoke(&key, &root, &sealed, &body, &flat, now)
                     })
                     .await
                     .map_err(|_| poisoned())

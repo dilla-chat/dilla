@@ -32,9 +32,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dilla-chat/dilla/internal/auth"
 	"github.com/dilla-chat/dilla/internal/ds"
 	"github.com/dilla-chat/dilla/internal/id"
 	"github.com/dilla-chat/dilla/internal/mlswasi"
+	"github.com/dilla-chat/dilla/internal/store"
 )
 
 // The freeze exemption itself, without an acceptable commit: a resync during a live freeze is NOT
@@ -314,4 +316,106 @@ func TestACommitThatReissuesAnOmittedRemoveDoesNotDeadlock(t *testing.T) {
 	case <-time.After(20 * time.Second):
 		t.Fatal("re-issuing an omitted Remove under the group lock deadlocked")
 	}
+}
+
+// Task 11 (S1): R1 d as a server rule on this route. A managed Bot enters a text group only through an Add's Welcome,
+// and resyncs the leaf it holds there only while its channel is a Bot channel. No external commit can be accepted
+// here (this file's header), so "accepted" means the S1 guard let the commit through to the parse, whose refusal of
+// the placeholder bytes is E_COMMIT_INVALID; a refusal by the guard is 404 before any commit is read.
+
+// botSession is the i-th exposed member's session as a managed Bot's: the same user, device and leaf.
+func botSession(g *dsGroup, i int) ds.Session {
+	s := g.sessionOf(i)
+	s.Bot = &auth.BotSessionBinding{InstallationID: id.New(), State: store.BotInstallationReady}
+	return s
+}
+
+func resyncPlaceholder(h *dsHarness, s ds.Session, group id.ID) error {
+	_, err := h.ds.Resync(context.Background(), s, group, ds.ResyncRequest{
+		ExternalCommit: []byte{0x00, 0x01, 0x02},
+		GroupInfo:      []byte{0x03},
+	})
+	return err
+}
+
+func handshakesOf(t *testing.T, h *dsHarness, group id.ID) []store.HandshakeRow {
+	t.Helper()
+	rows, err := h.repo.ListHandshakes(context.Background(), group, 0, 10_000)
+	if err != nil {
+		t.Fatalf("ListHandshakes: %v", err)
+	}
+	return rows
+}
+
+func wantCode(t *testing.T, err error, code string, status int) {
+	t.Helper()
+	var dsErr *ds.Error
+	if !errors.As(err, &dsErr) || dsErr.Code != code || dsErr.Status != status {
+		t.Fatalf("got %v, want %d %s", err, status, code)
+	}
+}
+
+func TestABotsTextGroupResyncWithItsLeafIsAccepted(t *testing.T) {
+	h := newDSHarness(t)
+	g := h.groupWithMembers(t, 2)
+	// The leaf holder is a member, so the conservative ACL admits it: the channel is a Bot channel.
+	wantCode(t, resyncPlaceholder(h, botSession(g, 0), g.id), "E_COMMIT_INVALID", http.StatusUnprocessableEntity)
+	// Guard 1 still holds for it: the manager's "Add the Bot again" proposes its leaf out, and the Bot waits.
+	if err := h.ds.ProposeRemove(context.Background(), g.id, g.leafOf(1), id.New()); err != nil {
+		t.Fatalf("ProposeRemove: %v", err)
+	}
+	wantCode(t, resyncPlaceholder(h, botSession(g, 1), g.id), "E_REMOVE_PENDING", http.StatusConflict)
+}
+
+func TestABotWithNoLeafCannotJoinATextGroupByResync(t *testing.T) {
+	h := newDSHarness(t)
+	g := h.groupWithMembers(t, 2)
+	before := g.epoch(t)
+	logged := len(handshakesOf(t, h, g.id))
+	stranger := ds.Session{UserID: id.New(), DeviceID: id.New(), Scope: auth.ScopeEnrolled,
+		Bot: &auth.BotSessionBinding{InstallationID: id.New(), State: store.BotInstallationReady}}
+	// Eligible, as a Bot is for a marked channel's group: the join is still refused, since only a Welcome admits it.
+	h.acl.allow(stranger.UserID)
+	wantCode(t, resyncPlaceholder(h, stranger, g.id), "E_NOT_FOUND", http.StatusNotFound)
+	if got := g.epoch(t); got != before {
+		t.Fatalf("epoch = %d after a refused join, want %d: a commit was stored", got, before)
+	}
+	if got := len(handshakesOf(t, h, g.id)); got != logged {
+		t.Fatalf("handshakes after a refused join = %d, want %d: a commit was stored", got, logged)
+	}
+	// A human joiner the ACL admits is unchanged: its commit reaches the parse.
+	human := ds.Session{UserID: id.New(), DeviceID: id.New(), Scope: auth.ScopeEnrolled}
+	h.acl.allow(human.UserID)
+	wantCode(t, resyncPlaceholder(h, human, g.id), "E_COMMIT_INVALID", http.StatusUnprocessableEntity)
+}
+
+func TestABotsTextGroupResyncOutsideABotChannelIsRefused(t *testing.T) {
+	h := newDSHarness(t)
+	g := h.groupWithMembers(t, 2)
+	bot := botSession(g, 0)
+	h.acl.forbid(bot.UserID)
+	wantCode(t, resyncPlaceholder(h, bot, g.id), "E_NOT_FOUND", http.StatusNotFound)
+	// A human leaf holder the ACL no longer admits still resyncs: no ACL check for its own leaf, as before.
+	human := g.sessionOf(1)
+	h.acl.forbid(human.UserID)
+	wantCode(t, resyncPlaceholder(h, human, g.id), "E_COMMIT_INVALID", http.StatusUnprocessableEntity)
+}
+
+func TestABotsCallGroupJoinByResyncIsUnchanged(t *testing.T) {
+	h := newDSHarness(t)
+	g := h.groupWithMembers(t, 2)
+	h.repo.markCall(g.id)
+	// The music join: a Bot with no leaf in a call group joins by external commit.
+	stranger := ds.Session{UserID: id.New(), DeviceID: id.New(), Scope: auth.ScopeEnrolled,
+		Bot: &auth.BotSessionBinding{InstallationID: id.New(), State: store.BotInstallationReady}}
+	h.acl.allow(stranger.UserID)
+	wantCode(t, resyncPlaceholder(h, stranger, g.id), "E_COMMIT_INVALID", http.StatusUnprocessableEntity)
+	// …a Bot the ACL does not admit is refused as before…
+	refused := ds.Session{UserID: id.New(), DeviceID: id.New(), Scope: auth.ScopeEnrolled,
+		Bot: &auth.BotSessionBinding{InstallationID: id.New(), State: store.BotInstallationReady}}
+	wantCode(t, resyncPlaceholder(h, refused, g.id), "E_NOT_FOUND", http.StatusNotFound)
+	// …and a Bot leaf holder resyncs with no ACL check.
+	bot := botSession(g, 0)
+	h.acl.forbid(bot.UserID)
+	wantCode(t, resyncPlaceholder(h, bot, g.id), "E_COMMIT_INVALID", http.StatusUnprocessableEntity)
 }

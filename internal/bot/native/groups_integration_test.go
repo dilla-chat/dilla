@@ -5,10 +5,8 @@ package native
 import (
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
-	"syscall"
 	"testing"
 	"time"
 
@@ -152,19 +150,8 @@ func TestCompiledHelperWithRealRustPeerExternalJoinTrustAndJournal(t *testing.T)
 	fixtureDir := filepath.Join(t.TempDir(), "peer")
 	// Build first: cargo may wait for the target-dir build lock, which must not eat the startup deadline below.
 	fixture := rustpeer.BuildFixture(t, root)
-	cmd := exec.CommandContext(t.Context(), fixture, "--exact", "bridge_public_cbor_peer", "--nocapture")
-	cmd.Dir = root
-	cmd.Env = append(os.Environ(), "DILLA_NATIVE_GROUP_FIXTURE_DIR="+fixtureDir)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err = cmd.Start(); err != nil {
-		t.Fatalf("start Rust peer fixture: %v", err)
-	}
-	defer killProcessGroupAndWait(cmd)
-	waitForFile(t, filepath.Join(fixtureDir, "ready.cbor"))
-	readyBytes, err := os.ReadFile(filepath.Join(fixtureDir, "ready.cbor"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	peer := rustpeer.Start(t, root, fixture, fixtureDir)
+	readyBytes := peer.Ready(t)
 	var ready []any
 	if err = cborx.Unmarshal(readyBytes, &ready); err != nil || len(ready) != 5 {
 		t.Fatalf("peer fixture ready shape: %v", err)
@@ -202,7 +189,7 @@ func TestCompiledHelperWithRealRustPeerExternalJoinTrustAndJournal(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	response := exchangePeerFixture(t, fixtureDir, input)
+	response := peer.Exchange(t, input)
 	var merged []any
 	if err = cborx.Unmarshal(response, &merged); err != nil || len(merged) != 1 {
 		t.Fatalf("external join response: %v", err)
@@ -211,7 +198,7 @@ func TestCompiledHelperWithRealRustPeerExternalJoinTrustAndJournal(t *testing.T)
 		t.Fatalf("group joined: %v", err)
 	}
 
-	response = exchangePeerFixture(t, fixtureDir, mustCBOR(t, []any{uint64(2), mustBytesCBOR(t, nil)}))
+	response = peer.Exchange(t, mustCBOR(t, []any{uint64(2), mustBytesCBOR(t, nil)}))
 	var delivery []any
 	if err = cborx.Unmarshal(response, &delivery); err != nil || len(delivery) != 4 {
 		t.Fatalf("peer delivery shape: %v", err)
@@ -242,7 +229,7 @@ func TestCompiledHelperWithRealRustPeerExternalJoinTrustAndJournal(t *testing.T)
 
 	// Part C wave 4 (Task 22b): a history envelope (type 7, class 2) and an opt-in (type 8, class 1) from the
 	// trusted peer, then a post. The Bot applies all three, stays usable, and journals only the post.
-	response = exchangePeerFixture(t, fixtureDir, mustCBOR(t, []any{uint64(4), mustBytesCBOR(t, nil)}))
+	response = peer.Exchange(t, mustCBOR(t, []any{uint64(4), mustBytesCBOR(t, nil)}))
 	if err = cborx.Unmarshal(response, &delivery); err != nil || len(delivery) != 4 {
 		t.Fatalf("peer history delivery shape: %v", err)
 	}
@@ -275,7 +262,7 @@ func TestCompiledHelperWithRealRustPeerExternalJoinTrustAndJournal(t *testing.T)
 	if len(packages) != 1 {
 		t.Fatalf("key package count %d", len(packages))
 	}
-	welcomeBytes := exchangePeerFixture(t, fixtureDir, mustCBOR(t, []any{uint64(3), mustCBOR(t, packages[0])}))
+	welcomeBytes := peer.Exchange(t, mustCBOR(t, []any{uint64(3), mustCBOR(t, packages[0])}))
 	var welcomeRow []any
 	if err = cborx.Unmarshal(welcomeBytes, &welcomeRow); err != nil || len(welcomeRow) != 7 {
 		t.Fatalf("welcome fixture shape: %v", err)
@@ -296,72 +283,6 @@ func TestCompiledHelperWithRealRustPeerExternalJoinTrustAndJournal(t *testing.T)
 	if err = c.ResolveKeyPackageIntent(ctx, resolution); err != nil {
 		t.Fatalf("resolve accepted key package: %v", err)
 	}
-}
-
-func killProcessGroupAndWait(cmd *exec.Cmd) {
-	if cmd.Process == nil {
-		return
-	}
-	// Cargo starts the Rust test as a child. Killing only Cargo can leave that
-	// child polling the fixture directory until its own timeout, so signal the
-	// process group created for this command before reaping Cargo.
-	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-	_ = cmd.Wait()
-}
-
-func TestKillProcessGroupAndWaitStopsChildren(t *testing.T) {
-	marker := filepath.Join(t.TempDir(), "child-finished")
-	started := marker + ".started"
-	cmd := exec.CommandContext(t.Context(), "sh", "-c", `sh -c 'touch "$1"; sleep 0.3; touch "$2"' sh "$1" "$2" & wait`, "sh", started, marker)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	cleaned := false
-	defer func() {
-		if !cleaned {
-			killProcessGroupAndWait(cmd)
-		}
-	}()
-
-	waitForFile(t, started)
-	killProcessGroupAndWait(cmd)
-	cleaned = true
-	time.Sleep(350 * time.Millisecond)
-	if _, err := os.Stat(marker); !os.IsNotExist(err) {
-		t.Fatalf("child survived process-group cleanup; marker stat error: %v", err)
-	}
-}
-
-func waitForFile(t *testing.T, path string) {
-	t.Helper()
-	// Startup only: the fixture is built before this (rustpeer.BuildFixture), so cargo's build lock cannot eat it.
-	deadline := time.Now().Add(90 * time.Second)
-	for time.Now().Before(deadline) {
-		if _, err := os.Stat(path); err == nil {
-			return
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	t.Fatalf("timed out waiting for fixture file %s", path)
-}
-
-func exchangePeerFixture(t *testing.T, dir string, request []byte) []byte {
-	t.Helper()
-	requestPath := filepath.Join(dir, "request.cbor")
-	responsePath := filepath.Join(dir, "response.cbor")
-	if err := os.WriteFile(requestPath, request, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	waitForFile(t, responsePath)
-	response, err := os.ReadFile(responsePath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = os.Remove(responsePath); err != nil {
-		t.Fatal(err)
-	}
-	return response
 }
 
 func mustCBOR(t *testing.T, value any) []byte {

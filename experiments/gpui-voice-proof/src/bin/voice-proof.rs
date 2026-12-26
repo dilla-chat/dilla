@@ -1,5 +1,5 @@
 //! One LiveKit participant with the dilla-sframe/1 hook installed, driven over stdin/stdout by the
-//! Playwright proof (browser/voice-proof.spec.ts).
+//! Playwright proof (its browser spec has since been removed).
 //!
 //! ```text
 //! voice-proof --url WS --token JWT --leaf N [--publish audio|video] [--tone HZ]

@@ -3,9 +3,12 @@ package ops_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -170,6 +173,68 @@ func TestRestoreReplacesTheDatabaseAndBlobsAndKeepsTheRest(t *testing.T) {
 	}
 	if plan.RowCounts["mls_app_messages"] != 5 {
 		t.Fatalf("RowCounts[mls_app_messages] = %d, want 5", plan.RowCounts["mls_app_messages"])
+	}
+}
+
+// deploy/install.sh backs the database up without the blobs before an upgrade and tells the operator to restore that
+// archive over the same data directory: every blob must still be where the server looks for it, one uploaded after the
+// backup included, and must stay there once the directory moved aside is deleted.
+func TestRestoreOfABloblessArchiveKeepsTheLiveBlobs(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		external bool
+	}{{"inside the data directory", false}, {"outside the data directory", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newOpsHarness(t)
+			if tc.external {
+				dir := filepath.Join(t.TempDir(), "blobs")
+				if err := os.Rename(h.Cfg.Blobs.Dir, dir); err != nil {
+					t.Fatalf("move the blobs: %v", err)
+				}
+				h.Cfg.Blobs.Dir = dir
+			}
+			var archive bytes.Buffer
+			if _, err := ops.Backup(t.Context(), h.Cfg, h.Repo, ops.BackupOptions{Out: &archive, Clock: h.Clock}); err != nil {
+				t.Fatalf("Backup: %v", err)
+			}
+			live, err := blob.Open(h.Cfg.Blobs.Dir, h.Cfg.Blobs.Backend)
+			if err != nil {
+				t.Fatalf("blob.Open: %v", err)
+			}
+			later := []byte("uploaded after the backup")
+			sum := sha256.Sum256(later)
+			if _, _, err := live.Put(t.Context(), sum[:], bytes.NewReader(later), 1<<20); err != nil {
+				t.Fatalf("Put: %v", err)
+			}
+			_ = live.Close()
+
+			plan, err := h.restore(t, archive.Bytes(), ops.RestoreOptions{})
+			if err != nil {
+				t.Fatalf("Restore: %v", err)
+			}
+			if plan.BlobsToWrite != 0 {
+				t.Fatalf("BlobsToWrite = %d, want 0: the archive holds none", plan.BlobsToWrite)
+			}
+			if err := os.RemoveAll(plan.OldDir); err != nil {
+				t.Fatalf("remove the old directory: %v", err)
+			}
+			bs, err := blob.Open(h.Cfg.Blobs.Dir, h.Cfg.Blobs.Backend)
+			if err != nil {
+				t.Fatalf("blob.Open: %v", err)
+			}
+			defer func() { _ = bs.Close() }()
+			for _, id := range append(slices.Clone(h.blobIDs), sum[:]) {
+				f, _, err := bs.Get(id)
+				if err != nil {
+					t.Fatalf("blob %x after the restore: %v", id, err)
+				}
+				body, err := io.ReadAll(f)
+				_ = f.Close()
+				if got := sha256.Sum256(body); err != nil || !bytes.Equal(got[:], id) {
+					t.Fatalf("blob %x after the restore holds other bytes (%v)", id, err)
+				}
+			}
+		})
 	}
 }
 

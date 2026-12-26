@@ -127,79 +127,398 @@ pub(super) fn index_fold(
     Ok(())
 }
 
+/// Up to this many occurrences of its rarest word, a search reads that word's matches and sorts them; above it, it reads
+/// the messages newest first. A rare word would walk the whole store for a few hits. A commoner one's matches lie all
+/// over the store, each a read of its own: 1 000 of them held the lock 0.3 s in a store not yet in memory.
+const SORTED_MATCHES: i64 = 250;
+
+/// How many messages one call reads newest first before it answers with what it has and where to go on: the store's lock
+/// is held for the whole call, and every other reader and writer waits for it. In an encrypted store of 1 000 000
+/// messages a call takes 2 to 3 ms, and up to 25 ms when the store is not in memory yet; a larger number makes a whole
+/// search no faster.
+const WALKED_ROWS: i64 = 2_500;
+
+/// The full-text index's occurrences, one row each and by word. Counting them stops at a limit; the index's own `MATCH`
+/// of a word's prefix collects every match before it answers the first (0.9 s for one letter in 1 000 000 messages).
+/// It lives in this connection's `temp` schema and stores nothing.
+const OCCURRENCES: &str = "CREATE VIRTUAL TABLE IF NOT EXISTS temp.app_search_occurrences \
+    USING fts5vocab('main','app_search','instance')";
+
+/// How a search reaches its rows ([`search_sql`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Reach {
+    /// The rarest word's full-text matches, then sorted.
+    Matches,
+    /// The messages newest first (`app_messages_by_recency`), to the end of the store or, when `bounded`, to a last one.
+    Recency { bounded: bool },
+    /// The one message named, to see whether it is still a hit.
+    Named,
+}
+
+/// One page of matches, newest first. Every condition a hit must meet is here, before the limit, so stale rows and other
+/// groups' matches take no place on a page.
+///
+/// `?1` the rarest word for `MATCH`, `?2` and `?3` the scope, `?4` to `?6` the cursor when there is one, `?7` the limit,
+/// `?8` to `?10` the last message to read when bounded, or the message named; then the `terms`, and the `groups` allowed when they are named.
+/// `CROSS JOIN` fixes the order the tables are read in, and a unary `+` keeps a condition from choosing an index: the
+/// planner has no statistics to choose by.
+fn search_sql(reach: Reach, cursor: bool, groups: Option<usize>, terms: usize) -> String {
+    // The walk reads `w` from its index alone, and the message itself only once the words match.
+    let (from, at) = match reach {
+        Reach::Matches => (
+            "app_search AS f CROSS JOIN app_search_rows AS r ON r.rowid=f.rowid ",
+            "m",
+        ),
+        Reach::Recency { .. } => (
+            "app_messages AS w INDEXED BY app_messages_by_recency \
+             CROSS JOIN app_search_rows AS r ON r.group_id=w.group_id AND r.seq=w.seq ",
+            "w",
+        ),
+        Reach::Named => ("app_search_rows AS r ", "m"),
+    };
+    let mut sql = format!(
+        "SELECT r.group_id,r.seq,r.body,m.recv_ts,m.sender_user FROM {from}\
+         CROSS JOIN app_messages AS m ON m.group_id=r.group_id AND m.seq=r.seq \
+         CROSS JOIN app_groups AS g ON g.group_id=r.group_id \
+         WHERE m.status=0 AND m.type=0 AND m.sender_user=r.user_id AND m.sender_device=r.device_id \
+         AND m.sender_user NOT IN (SELECT user_id FROM app_blocked_effective) \
+         AND g.state<>4 AND (?2=2 OR (?2=0 AND g.target_id=?3) OR (?2=1 AND g.community_id=?3)) "
+    );
+    match reach {
+        Reach::Matches => sql.push_str("AND app_search MATCH ?1 "),
+        Reach::Recency { bounded } => {
+            sql.push_str("AND w.type=0 AND w.status=0 ");
+            if bounded {
+                sql.push_str("AND (w.recv_ts,w.group_id,w.seq)>=(?8,?9,?10) ");
+            }
+        }
+        Reach::Named => sql.push_str("AND r.group_id=?9 AND r.seq=?10 "),
+    }
+    if cursor {
+        sql.push_str(&format!(
+            "AND ({at}.recv_ts,{at}.group_id,{at}.seq)<(?4,?5,?6) "
+        ));
+    }
+    for i in 0..terms {
+        let term = 11 + i;
+        sql.push_str(&format!(
+            "AND r.terms LIKE '% ' || ?{term} || '%' ESCAPE '\\' "
+        ));
+    }
+    if let Some(n) = groups {
+        let first = 11 + terms;
+        let list: Vec<String> = (first..first + n).map(|p| format!("?{p}")).collect();
+        sql.push_str(&format!("AND +{at}.group_id IN ({}) ", list.join(",")));
+    }
+    sql.push_str(&format!(
+        "ORDER BY {at}.recv_ts DESC,{at}.group_id DESC,{at}.seq DESC LIMIT ?7"
+    ));
+    sql
+}
+
+/// The word of `terms` to read by its matches: the one with the fewest occurrences, when they are few enough to sort
+/// ([`SORTED_MATCHES`]). `None`: every word is common or its number is not known, or this SQLite has no FTS5.
+///
+/// The index splits some words that are one here: at the vowel signs of Thai, Hindi and other scripts. None of its words
+/// starts as such a one does, so 0 is counted, and yet `MATCH`, which splits the word the same way, reads every message
+/// with its parts. A word not in ASCII is known to be rare only when it is counted at least once.
+fn rare_term<'t>(
+    c: &rusqlite::Connection,
+    terms: &'t [String],
+) -> Result<Option<&'t String>, StorageError> {
+    let fts: Option<Vec<u8>> = c
+        .query_row("SELECT v FROM app_meta WHERE k='search_fts5'", [], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    if fts.as_deref() != Some(&[1]) {
+        return Ok(None);
+    }
+    c.execute_batch(OCCURRENCES)?;
+    // Every word that starts with ?1 sorts before ?1 and the last character there is.
+    let mut count = c.prepare_cached(
+        "SELECT count(*) FROM (SELECT 1 FROM temp.app_search_occurrences \
+         WHERE term>=?1 AND term<?1||char(0x10ffff) LIMIT ?2)",
+    )?;
+    let mut rarest = None;
+    let mut fewest = SORTED_MATCHES + 1;
+    for term in terms {
+        let n: i64 = count.query_row(params![term, fewest], |r| r.get(0))?;
+        if n == 0 && !term.is_ascii() {
+            continue;
+        }
+        if n < fewest {
+            (rarest, fewest) = (Some(term), n);
+        }
+    }
+    Ok(rarest)
+}
+
+/// The last message a walk of [`WALKED_ROWS`] from `before` on reads; `None` when the store ends first.
+fn walk_end(
+    c: &rusqlite::Connection,
+    before: Option<Place>,
+) -> Result<Option<Place>, StorageError> {
+    let cursor = if before.is_some() {
+        "AND (recv_ts,group_id,seq)<(?2,?3,?4) "
+    } else {
+        ""
+    };
+    let sql = format!(
+        "SELECT recv_ts,group_id,seq FROM app_messages INDEXED BY app_messages_by_recency \
+         WHERE type=0 AND status=0 {cursor}ORDER BY recv_ts DESC,group_id DESC,seq DESC LIMIT 1 OFFSET ?1"
+    );
+    let mut args = vec![Value::Integer(WALKED_ROWS - 1)];
+    if before.is_some() {
+        args.extend(place_args(before));
+    }
+    Ok(c.query_row(&sql, params_from_iter(args), |r| {
+        Ok((
+            r.get::<_, i64>(0)? as u64,
+            r.get(1)?,
+            r.get::<_, i64>(2)? as u64,
+        ))
+    })
+    .optional()?)
+}
+
+/// A place as three parameters, NULL without one.
+fn place_args(place: Option<Place>) -> [Value; 3] {
+    place.map_or(
+        [Value::Null, Value::Null, Value::Null],
+        |(ts, group, seq)| {
+            [
+                Value::Integer(ts as i64),
+                Value::Blob(group.to_vec()),
+                Value::Integer(seq as i64),
+            ]
+        },
+    )
+}
+
+/// A match, as the statement answers it, and the thread root it shows under.
+struct Match {
+    group: [u8; 16],
+    seq: u64,
+    body: String,
+    recv_ts: u64,
+    author: [u8; 16],
+    thread_root: Option<[u8; 16]>,
+}
+
+impl Match {
+    /// A row of [`search_sql`]; its thread root is read apart.
+    fn read(r: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            group: r.get(0)?,
+            seq: r.get::<_, i64>(1)? as u64,
+            body: r.get(2)?,
+            recv_ts: r.get::<_, i64>(3)? as u64,
+            author: r.get(4)?,
+            thread_root: None,
+        })
+    }
+}
+
+/// A message's place in the order of a search: `(recv_ts, group, seq)`.
+type Place = (u64, [u8; 16], u64);
+
 impl ClientCore {
+    /// A page of the messages this device holds whose shown text has every term of `query` as a word's prefix, newest
+    /// received first: `[next|null, [[group, seq, snippet, recv_ts, thread_root|null, author]]]`.
+    ///
+    /// `scope_kind` 0 searches the channel `scope_id`, 1 the community `scope_id`, 2 everything; with `groups`, only
+    /// those of them. A caller that may not show every group (one whose removals it has not read yet) names those it
+    /// may, so the others' matches take no place on a page. The text of a blocked person is not found.
+    ///
+    /// One call reads a bounded part of the store ([`WALKED_ROWS`]), so a page may hold fewer than `limit` (1 to 50)
+    /// hits, or none, though more follow. `next` is where the search goes on, null once nothing is left: passed as
+    /// `before`, the next page starts after it. It is a message's `(recv_ts, group, seq)`; messages of one second order
+    /// by group, then seq.
     pub fn search(
         &self,
         scope_kind: u8,
         scope_id: Option<&[u8; 16]>,
+        groups: Option<&[[u8; 16]]>,
         query: &str,
-        before: Option<(u64, [u8; 16], u64)>,
+        before: Option<Place>,
         limit: u32,
     ) -> Result<Vec<u8>, ClientError> {
         if !matches!(
             (scope_kind, scope_id),
             (0, Some(_)) | (1, Some(_)) | (2, None)
         ) || !(1..=50).contains(&limit)
-            || before.as_ref().is_some_and(|b| b.0 != 0)
         {
             return Err(ClientError::new(
                 E_CORE_INPUT,
-                "invalid search scope, cursor or limit",
+                "invalid search scope or limit",
             ));
         }
         let terms = parse_query(query)?;
-        let rows:Vec<([u8;16],u64,String)>=self.read(|c| {
-            let fts:Option<Vec<u8>>=c.query_row("SELECT v FROM app_meta WHERE k='search_fts5'",[],|r|r.get(0)).optional()?;
-            let use_fts=fts.as_deref()==Some(&[1]);
-            let mut sql=if use_fts {String::from("SELECT r.group_id,r.seq,r.body FROM app_search AS f JOIN app_search_rows AS r ON r.rowid=f.rowid JOIN app_groups AS g ON g.group_id=r.group_id WHERE app_search MATCH ?1 AND g.state<>4 ")}
-                else {String::from("SELECT r.group_id,r.seq,r.body FROM app_search_rows AS r JOIN app_groups AS g ON g.group_id=r.group_id WHERE g.state<>4 ")};
-            sql.push_str("AND (?2=2 OR (?2=0 AND g.target_id=?3) OR (?2=1 AND g.community_id=?3)) AND (?4 IS NULL OR r.group_id<?4 OR (r.group_id=?4 AND r.seq<?5)) ");
-            let mut args=vec![
-                if use_fts {Value::Text(terms.iter().map(|t|format!("{t}*")).collect::<Vec<_>>().join(" AND "))} else {Value::Null},
+        let (mut found, end): (Vec<Match>, Option<Place>) = self.read(|c| {
+            // No group may be searched: nothing is found.
+            if groups.is_some_and(<[_]>::is_empty) {
+                return Ok((Vec::new(), None));
+            }
+            let rare = rare_term(c, &terms)?;
+            let (reach, end) = if rare.is_some() {
+                (Reach::Matches, None)
+            } else {
+                let end = walk_end(c, before)?;
+                let bounded = end.is_some();
+                (Reach::Recency { bounded }, end)
+            };
+            let mut args = vec![
+                rare.map_or(Value::Null, |t| Value::Text(format!("{t}*"))),
                 Value::Integer(i64::from(scope_kind)),
-                scope_id.map_or(Value::Null,|id|Value::Blob(id.to_vec())),
-                before.map_or(Value::Null,|b|Value::Blob(b.1.to_vec())),
-                before.map_or(Value::Null,|b|Value::Integer(b.2 as i64)),
-                Value::Integer(i64::from(limit)),
+                scope_id.map_or(Value::Null, |id| Value::Blob(id.to_vec())),
             ];
-            if !use_fts {
-                for (i,term) in terms.iter().enumerate() {
-                    sql.push_str(&format!("AND r.terms LIKE '% ' || ?{} || '%' ESCAPE '\\' ",i+7));
-                    args.push(Value::Text(escape_like(term)));
+            args.extend(place_args(before));
+            // One more than the page, to know whether another page holds a hit.
+            args.push(Value::Integer(i64::from(limit) + 1));
+            args.extend(place_args(end));
+            args.extend(terms.iter().map(|t| Value::Text(escape_like(t))));
+            args.extend(
+                groups
+                    .into_iter()
+                    .flatten()
+                    .map(|g| Value::Blob(g.to_vec())),
+            );
+            let sql = search_sql(reach, before.is_some(), groups.map(<[_]>::len), terms.len());
+            let mut stmt = c.prepare(&sql)?;
+            let mut found = stmt
+                .query_map(params_from_iter(args.iter()), Match::read)?
+                .collect::<Result<Vec<_>, _>>()?;
+            // Each hit with its thread root when it shows in a thread (fix round 1, M3).
+            for hit in found.iter_mut().take(limit as usize) {
+                hit.thread_root = super::messages::shown_thread_root(c, &hit.group, hit.seq)?;
+            }
+            Ok((found, end))
+        })?;
+        // A full page goes on after its last hit; a short one where the walk ended, when it did not reach the store's end.
+        let next = if found.len() > limit as usize {
+            found.truncate(limit as usize);
+            found.last().map(|h| (h.recv_ts, h.group, h.seq))
+        } else {
+            end
+        };
+        Ok(encode_page(next, &found))
+    }
+
+    /// Those of `messages`, by `(group, seq)`, that [`Self::search`] would still find for `query`, as they are now: the
+    /// same page, in the order given, its `next` null. One that was removed, deleted or purged, whose text was edited to
+    /// one without the words, or whose author was blocked since is left out. At most 50 messages, each read by its key.
+    pub fn search_again(
+        &self,
+        query: &str,
+        messages: &[([u8; 16], u64)],
+    ) -> Result<Vec<u8>, ClientError> {
+        if messages.len() > 50 {
+            return Err(ClientError::new(E_CORE_INPUT, "at most 50 messages"));
+        }
+        let terms = parse_query(query)?;
+        let found: Vec<Match> = self.read(|c| {
+            let mut stmt = c.prepare(&search_sql(Reach::Named, false, None, terms.len()))?;
+            let mut found = Vec::with_capacity(messages.len());
+            for (group, seq) in messages {
+                let mut args = vec![Value::Null, Value::Integer(2), Value::Null];
+                args.extend(place_args(None));
+                args.push(Value::Integer(1));
+                args.extend(place_args(Some((0, *group, *seq))));
+                args.extend(terms.iter().map(|t| Value::Text(escape_like(t))));
+                let hit = stmt
+                    .query_row(params_from_iter(args), Match::read)
+                    .optional()?;
+                if let Some(mut hit) = hit {
+                    hit.thread_root = super::messages::shown_thread_root(c, group, *seq)?;
+                    found.push(hit);
                 }
             }
-            sql.push_str("ORDER BY r.group_id DESC,r.seq DESC LIMIT ?6");
-            let mut stmt=c.prepare(&sql)?;
-            stmt.query_map(params_from_iter(args.iter()),|r|Ok((r.get::<_,[u8;16]>(0)?,r.get::<_,i64>(1)? as u64,r.get::<_,String>(2)?)))?.collect::<Result<_,_>>().map_err(Into::into)
+            Ok(found)
         })?;
-        let mut e = Encoder::new();
-        // Each visible hit with its thread root when it shows in a thread (fix round 1, M3).
-        let safe:Vec<_>=rows.into_iter().filter_map(|(group,seq,body)|self.read(|c| {
-            let visible:Option<i64>=c.query_row("SELECT 1 FROM app_messages m JOIN app_search_rows r ON r.group_id=m.group_id AND r.seq=m.seq AND r.user_id=m.sender_user AND r.device_id=m.sender_device WHERE m.group_id=?1 AND m.seq=?2 AND m.status=0 AND m.type=0",params![group.as_slice(),seq as i64],|r|r.get(0)).optional()?;
-            if visible.is_none() { return Ok(None); }
-            Ok(Some((group, seq, body, super::messages::shown_thread_root(c, &group, seq)?)))
-        }).unwrap_or(None)).collect();
-        e.array(safe.len());
-        for (group, seq, body, thread_root) in safe {
-            let snippet: String = body.chars().take(160).collect();
-            e.array(5)
-                .bytes(&group)
-                .uint(seq)
-                .text(&snippet)
-                .uint(0)
-                .opt_bytes(thread_root.as_ref().map(|t| t.as_slice()));
-        }
-        Ok(e.into_vec())
+        Ok(encode_page(None, &found))
     }
+}
+
+/// `[next|null, [[group, seq, snippet, recv_ts, thread_root|null, author]]]`.
+fn encode_page(next: Option<Place>, found: &[Match]) -> Vec<u8> {
+    let mut e = Encoder::new();
+    e.array(2);
+    match next {
+        Some((ts, group, seq)) => e.array(3).uint(ts).bytes(&group).uint(seq),
+        None => e.null(),
+    };
+    e.array(found.len());
+    for hit in found {
+        let snippet: String = hit.body.chars().take(160).collect();
+        e.array(6)
+            .bytes(&hit.group)
+            .uint(hit.seq)
+            .text(&snippet)
+            .uint(hit.recv_ts)
+            .opt_bytes(hit.thread_root.as_ref().map(|t| t.as_slice()))
+            .bytes(&hit.author);
+    }
+    e.into_vec()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::escape_like;
+    use super::{Reach, escape_like, search_sql};
 
     #[test]
     fn like_wildcards_and_escape_character_are_quoted() {
         assert_eq!(escape_like("plain"), "plain");
         assert_eq!(escape_like("a%b_c\\d"), "a\\%b\\_c\\\\d");
+    }
+
+    /// The plan's lines; the statement's parameters stay unbound (NULL).
+    fn plan(db: &rusqlite::Connection, sql: &str) -> Vec<String> {
+        let mut stmt = db
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .expect("prepares");
+        let mut rows = stmt.raw_query();
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().expect("plan row") {
+            out.push(row.get(3).expect("plan text"));
+        }
+        out
+    }
+
+    /// No search sorts or scans the search rows of the whole store: a rare word's matches are read by their index and only
+    /// they are sorted; with common words only, and in a store without FTS5, the messages are read newest first, from
+    /// the cursor on, and never sorted.
+    #[test]
+    fn a_search_never_sorts_the_whole_store() {
+        let db = rusqlite::Connection::open_in_memory().expect("db");
+        super::super::schema::migrate_conn(&db).expect("schema");
+        let named = plan(&db, &search_sql(Reach::Named, false, None, 2));
+        assert!(named[0].starts_with("SEARCH r "), "{named:?}");
+        for cursor in [false, true] {
+            for groups in [None, Some(1), Some(3)] {
+                let few = plan(&db, &search_sql(Reach::Matches, cursor, groups, 2));
+                assert!(few[0].contains("SCAN f VIRTUAL TABLE INDEX"), "{few:?}");
+                assert!(
+                    few[1].contains("SEARCH r USING INTEGER PRIMARY KEY"),
+                    "{few:?}"
+                );
+                for bounded in [false, true] {
+                    let reach = Reach::Recency { bounded };
+                    let many = plan(&db, &search_sql(reach, cursor, groups, 2));
+                    assert!(
+                        many[0].contains("USING COVERING INDEX app_messages_by_recency"),
+                        "{many:?}"
+                    );
+                    if cursor || bounded {
+                        assert!(many[0].starts_with("SEARCH w"), "seeks: {many:?}");
+                    }
+                    assert!(many[1].starts_with("SEARCH r "), "{many:?}");
+                    assert!(
+                        !many.iter().any(|l| l.contains("ORDER BY")),
+                        "no sort: {many:?}"
+                    );
+                }
+            }
+        }
     }
 }

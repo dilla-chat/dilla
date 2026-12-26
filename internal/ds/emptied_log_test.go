@@ -66,6 +66,65 @@ func TestACatchUpIntoAnEmptiedMessageLogIsPruned(t *testing.T) {
 	}
 }
 
+// protocol/04 § Delete lets a client take E_PRUNED for "gone": no message survives at or below the pruned mark. The age
+// sweep keeps that only while a message's `created` never falls as its seq rises, so an upload that waited for another
+// one's transaction must be dated after it, inside its own.
+func TestNoMessageSurvivesBelowThePrunedMark(t *testing.T) {
+	h := newDSHarness(t)
+	g := h.group(t)
+	ctx := context.Background()
+	// Another process of the instance takes the next seq a day later, while this upload waits for the group's row. Within
+	// one process the delivery service's own lock already orders two uploads.
+	meanwhile := func() {
+		h.clk.Advance(24 * time.Hour)
+		if err := h.repo.Tx(ctx, func(tx store.Repository) error {
+			seq, err := tx.NextSeq(ctx, g.id)
+			if err != nil {
+				return err
+			}
+			return tx.PutAppMessage(ctx, store.AppMessageRow{GroupID: g.id, Seq: seq, Epoch: g.Epoch(), UploaderDevice: g.device,
+				Blob: []byte{1}, FrankingTag: make([]byte, 32), Size: 1, Created: h.clk.Now().Unix()})
+		}); err != nil {
+			t.Errorf("the other upload: %v", err)
+		}
+	}
+	h.repo.beforeTx.Store(&meanwhile)
+	if _, err := h.ds.Upload(ctx, g.session, g.id, g.Epoch(), h.message(t, g, g.Epoch()), 0); err != nil {
+		t.Fatalf("Upload: %v", err)
+	}
+	kept := func() []store.AppMessageRow {
+		t.Helper()
+		rows, err := h.repo.ListAppMessages(ctx, g.id, 0, 10)
+		if err != nil {
+			t.Fatalf("ListAppMessages: %v", err)
+		}
+		return rows
+	}
+	if rows := kept(); len(rows) != 2 {
+		t.Fatalf("%d messages stored, want both", len(rows))
+	}
+	// Half a day past the retention of a message dated before the wait.
+	h.clk.Advance(ds.DefaultPolicy().MessageRetention - 12*time.Hour)
+	for len(kept()) > 0 {
+		if h.clk.Now().Sub(time.Unix(kept()[0].Created, 0)) > ds.DefaultPolicy().MessageRetention+48*time.Hour {
+			t.Fatal("the sweep never takes the messages")
+		}
+		if _, err := h.ds.Sweep(ctx); err != nil {
+			t.Fatalf("Sweep: %v", err)
+		}
+		row, err := h.repo.GetGroup(ctx, g.id)
+		if err != nil {
+			t.Fatalf("GetGroup: %v", err)
+		}
+		for _, left := range kept() {
+			if left.Seq <= row.PrunedBelow {
+				t.Fatalf("seq %d is still stored below the pruned mark %d", left.Seq, row.PrunedBelow)
+			}
+		}
+		h.clk.Advance(12 * time.Hour)
+	}
+}
+
 // burnSeq takes one seq of the group's space the way a handshake does, so the group's high-water
 // covers the row the test then writes directly.
 func burnSeq(t *testing.T, h *dsHarness, groupID id.ID) {

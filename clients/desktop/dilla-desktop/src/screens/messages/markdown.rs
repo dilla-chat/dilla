@@ -2309,7 +2309,7 @@ mod tests {
         assert_eq!(parse_cached(&body).tree, parse(&body).tree);
     }
 
-    /// N1: the memo is bounded: 200 bodies, 2 MB of body text, and a body over 4000 characters is not kept.
+    /// N1: the memo is bounded: 200 bodies, 2 MB of body text, and a body over `BODY` characters is not kept.
     #[test]
     fn the_parse_memo_is_bounded() {
         for k in 0..700 {

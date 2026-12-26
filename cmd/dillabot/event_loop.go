@@ -20,7 +20,9 @@ import (
 //   - passes: the gateway runtime asks (requestPass) for one installation, after a membership or device-list change on
 //     its feed (op 65), a Bot-channel mark, a fresh identify (ready), an op 54 community_changed, an op 39 welcome, a
 //     lost gateway connection or a failed command-intake turn. Role, channel_group and community events only update
-//     the feed handler's state and ask for nothing (fix round 1, I-3);
+//     the feed handler's state and ask for nothing (fix round 1, I-3). A membership pass that left work asks too
+//     (winter follow-ups Task 14, membership_follow.go): at once when it reports More, and when the first group that
+//     waits on a clock is due (a text resync's hourly cap, or a group's own back-off);
 //   - reload: SIGHUP, which dillad's supervisor sends when an installation changed (configure, disable, remove, a
 //     restart request, the music defaults; Supervisor.Nudge): a pass for every installation;
 //   - retry: an installation a pass failed is run again on its own, on its own backoff (passRetryBase doubling to
@@ -39,6 +41,9 @@ import (
 // by a gateway hint and spacing the text-channel intake it starts; and the due-work tick (dueInterval), which runs only
 // the installations' local maintenance (scheduled announcements, due reminders, poll deadlines). Those read the
 // helper's state and send a request only when something is due; with nothing scheduled the tick sends no request.
+// A waiting group's scheduled pass request is a third kind, outside this loop: at most one for each installation, and
+// only while a group of it waits on a clock (membership_follow.go). It asks through requestPass, so it is spaced and
+// coalesced like every ask.
 type botLoop struct {
 	clock clock.Clock
 	log   *slog.Logger

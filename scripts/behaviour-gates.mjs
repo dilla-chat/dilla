@@ -1,28 +1,22 @@
 #!/usr/bin/env node
 /**
- * The behaviour-gate table of the GPUI desktop client (clients/desktop/BEHAVIOUR-GATES.md): every test title of the e2e/media
- * suite (read live) and of the retired web, voice and Electron suites (frozen at desktop-v0.1.0-beta.5 in
- * clients/desktop/behaviour-gates-titles.tsv, `file<TAB>title` rows; those directories are deleted) maps to the Rust test that now holds that behaviour, to "n/a (browser/phone only)"
+ * The behaviour-gate table of the GPUI desktop client (clients/desktop/BEHAVIOUR-GATES.md): every test title of the retired
+ * web, voice, Electron and media suites (frozen in clients/desktop/behaviour-gates-titles.tsv, `file<TAB>title` rows; the
+ * web, voice and Electron ones at desktop-v0.1.0-beta.5, the media ones at their removal; all those sources are deleted) maps to the Rust test that now holds that behaviour, to "n/a (browser/phone only)"
  * with its reason, to "next plan (native)", or to a "TODO: <proposed test name>" the Task 28 test lane writes.
- * scripts/behaviour-gates.test.mjs (CI: desktop-gpui.yml, `npm run ci:local`) fails on an e2e title missing from the table, on a
- * table row whose title no e2e source has any more, and on a Rust reference whose test function does not exist.
+ * scripts/behaviour-gates.test.mjs (CI: desktop-gpui.yml, `npm run ci:local`) fails on a frozen title missing from the table, on a
+ * table row whose title is not in the frozen file, and on a Rust reference whose test function does not exist.
  *
- * `node scripts/behaviour-gates.mjs` prints the e2e titles as `file<TAB>title`, one per line.
+ * `node scripts/behaviour-gates.mjs` prints the frozen titles as `file<TAB>title`, one per line.
  */
-import { readFileSync, readdirSync } from 'node:fs';
-import { dirname, join, relative, sep } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-/** The e2e directories read live; the retired web, voice and Electron suites are read from FROZEN_TITLES. */
-export const E2E_DIRS = ['e2e/media'];
-/** The titles of the retired suites, frozen at desktop-v0.1.0-beta.5: `file<TAB>title` per line. */
+/** The titles of the retired suites, frozen: `file<TAB>title` per line. */
 export const FROZEN_TITLES = 'clients/desktop/behaviour-gates-titles.tsv';
 export const TABLE = 'clients/desktop/BEHAVIOUR-GATES.md';
-
-function walk(dir) {
-  return readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)]));
-}
 
 /** The text a JS string literal body stands for (the escapes the e2e titles use). */
 export function unescapeTitle(body) {
@@ -59,17 +53,8 @@ export function frozenTitles(root = ROOT) {
   });
 }
 
-/** Every `[file, title]`: the frozen rows first, then the live e2e suites in file then source order. `file` is repo-relative with `/`. */
-export function e2eTitles(root = ROOT) {
-  const out = frozenTitles(root);
-  for (const dir of E2E_DIRS) {
-    for (const path of walk(join(root, dir)).filter((p) => p.endsWith('.spec.ts')).sort()) {
-      const file = relative(root, path).split(sep).join('/');
-      for (const title of titlesOf(readFileSync(path, 'utf8'))) out.push([file, title]);
-    }
-  }
-  return out;
-}
+/** Every `[file, title]`: the frozen rows of the retired suites. */
+export const e2eTitles = (root = ROOT) => frozenTitles(root);
 
 /** A table cell's text for a title: `|` is escaped so it cannot end the cell. */
 export const cell = (text) => text.replaceAll('|', '\\|').replace(/\s+/g, ' ');

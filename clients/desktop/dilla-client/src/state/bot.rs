@@ -89,6 +89,23 @@ pub struct BotCatalogView {
     pub fingerprint: Option<String>,
 }
 
+impl BotCatalogView {
+    /// Whether the community has somewhere to file a moderation case: its Bot is installed and offers the evidence
+    /// operation (with any of its moderation features on; the catalog does not say which). A Bot that has not published
+    /// its commands yet, or is off for a while, still counts: the case waits for it.
+    pub fn takes_cases(&self) -> bool {
+        self.status.state != BotStatusState::Absent
+            && (self.commands.is_empty()
+                || self
+                    .commands
+                    .iter()
+                    .any(|c| c.operation == MODERATION_EVIDENCE_SAVE))
+    }
+}
+
+/// The sealed operation that files a case (`protocol/10`, app operation 161).
+const MODERATION_EVIDENCE_SAVE: u32 = 161;
+
 /// A private result row's status (`BotStatus` of packages/ui BotResult).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResultStatus {
@@ -345,6 +362,13 @@ pub struct BotState {
 }
 
 impl BotState {
+    /// [`BotCatalogView::takes_cases`] for `community`; `true` while its catalog is not read.
+    pub fn takes_cases(&self, community: CommunityId) -> bool {
+        self.catalogs
+            .get(&community)
+            .is_none_or(BotCatalogView::takes_cases)
+    }
+
     /// The private results of `conversation`, oldest first.
     pub fn results(&self, conversation: &Conversation) -> &[PrivateResult] {
         self.private_results

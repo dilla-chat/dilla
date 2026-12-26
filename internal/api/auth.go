@@ -1289,6 +1289,22 @@ const methodOIDC uint8 = 4
 // also what charges the ADDRESS. Nothing gates on this key.
 var oidcFailureLedger = loginLedger(store.UserRow{}, false, "\x00oidc")
 
+// oidcErrorCode is an error code as a log may carry it, from the callback's error parameter or the token endpoint's answer:
+// one of the codes OAuth 2.0 (RFC 6749 4.1.2.1 and 5.2) and OpenID Connect Core (3.1.2.6) define, or "other". The browser
+// or the provider chose the text, so it is never logged itself.
+func oidcErrorCode(param string) string {
+	switch param {
+	case "invalid_client", "invalid_grant", "unsupported_grant_type":
+		return param
+	case "access_denied", "invalid_request", "unauthorized_client", "unsupported_response_type", "invalid_scope",
+		"server_error", "temporarily_unavailable", "interaction_required", "login_required",
+		"account_selection_required", "consent_required", "invalid_request_uri", "invalid_request_object",
+		"request_not_supported", "request_uri_not_supported", "registration_not_supported":
+		return param
+	}
+	return "other"
+}
+
 // oidc returns the login runner, or the refusal both routes answer when the
 // instance has none. A nil OIDC is not a composition bug: auth.oidc.enabled
 // defaults to false and most instances never configure an identity provider.
@@ -1402,7 +1418,7 @@ func (d Deps) CallbackOIDC(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query()
 	if e := q.Get("error"); e != "" {
-		refuse("api: oidc callback carried an error", "error", e)
+		refuse("api: oidc callback carried an error", "error", oidcErrorCode(e))
 		return
 	}
 	// Only the desktop flow's cookie can finish a login (the browser flow is refused at the start
@@ -1419,9 +1435,14 @@ func (d Deps) CallbackOIDC(w http.ResponseWriter, r *http.Request) {
 		refuse("api: oidc callback has no pending login")
 		return
 	}
-	issuer, subject, email, err := o.Exchange(ctx, q.Get("code"), pend.Verifier, pend.Nonce)
+	issuer, subject, _, err := o.Exchange(ctx, q.Get("code"), pend.Verifier, pend.Nonce)
 	if err != nil {
-		refuse("api: oidc exchange", "err", err)
+		// Never the error's text: it quotes the provider's answer.
+		step, status, code := auth.ExchangeFailure(err)
+		if code != "" {
+			code = oidcErrorCode(code)
+		}
+		refuse("api: oidc exchange", "step", step, "status", status, "error", code)
 		return
 	}
 	userID, err := d.Repo.GetOIDCIdentity(ctx, issuer, subject)
@@ -1444,7 +1465,7 @@ func (d Deps) CallbackOIDC(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		d.logf(r, "api: oidc login has no account and auto_create needs a client-completed registration",
-			"issuer", issuer, "subject", subject, "email", email)
+			"err_code", "no_mapped_account")
 		server.WriteError(w, server.Errorf(server.CodeForbidden,
 			"register first: an account carries key material only the client can generate"))
 		return

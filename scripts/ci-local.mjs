@@ -17,7 +17,7 @@ import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AREAS, computeAreas, MIRRORED_WORKFLOWS } from './ci-areas.mjs';
 import {
-  buildCleanTree, goTmpDir, runTargetCap, recoverSnapshots, restoreSnapshot, scrubEnv, takeSnapshot,
+  buildCleanTree, goTmpDir, runTargetCap, scrubEnv,
 } from './ci-local-fs.mjs';
 import { randomBytes } from 'node:crypto';
 import {
@@ -30,7 +30,6 @@ const OUT = join(ROOT, 'target', 'ci-local');
 const INCONCLUSIVE_DIR = join(OUT, 'inconclusive');
 const RUNNER_TEMP = join(OUT, 'runner-temp');
 const ARTIFACTS = join(OUT, 'artifacts');
-const SNAPSHOTS = join(OUT, 'snapshots');
 const EVERYTHING = { ...Object.fromEntries(AREAS.map((area) => [area, true])), code: true };
 
 const USAGE = `usage: npm run ci:local -- [options]
@@ -122,10 +121,10 @@ const TOOL_HINTS = {
   tar: 'tar',
   prlimit: 'util-linux prlimit',
   taskset: 'util-linux taskset (for --stress)',
-  pactl: 'pactl (libpulse) and a running PipeWire-Pulse or PulseAudio server: the browser-media suites need one',
-  unshare: 'util-linux unshare (browser-media runs in a loopback-only user + network namespace)',
-  nsenter: 'util-linux nsenter (browser-media runs in a loopback-only user + network namespace)',
-  ip: 'iproute2 ip (browser-media brings the namespace loopback up)',
+  pactl: 'pactl (libpulse) and a running PipeWire-Pulse or PulseAudio server: the desktop-gpui audio tests need one',
+  unshare: 'util-linux unshare (for a job with netnsFrom: a loopback-only user + network namespace)',
+  nsenter: 'util-linux nsenter (for a job with netnsFrom)',
+  ip: 'iproute2 ip (for a job with netnsFrom: brings the loopback up in the namespace)',
   container: 'podman or docker, for go-postgres (a throwaway postgres container)',
 };
 
@@ -161,7 +160,7 @@ function toolVersion(bin, flag = '--version') {
   return r.status === 0 ? `${r.stdout}${r.stderr}` : null;
 }
 
-/** setup-node / setup-go / the clang step / the audio server: checked here, never installed. Returns { ok, text, env? }. */
+/** setup-node / setup-go / the audio server: checked here, never installed. Returns { ok, text, env? }. */
 function checkPrereq(m, job, ns = null) {
   if (m.tool === 'node') {
     const want = readFileSync(join(ROOT, m.versionFile ?? '.nvmrc'), 'utf8').trim().replace(/^v/, '');
@@ -177,30 +176,6 @@ function checkPrereq(m, job, ns = null) {
     const cmp = compareVersions(have, want);
     if (cmp < 0) return { ok: false, text: `go ${have} is older than go.mod's ${want}: install ${TOOL_HINTS.go}` };
     return { ok: true, text: cmp === 0 ? `go ${have} matches go.mod` : `go ${have} is newer than go.mod's ${want} (CI uses ${want}); results may differ` };
-  }
-  if (m.tool === 'llvm') {
-    const env = {};
-    const notes = [];
-    for (const [variable, local] of [['CC_wasm32_unknown_unknown', 'clang'], ['AR_wasm32_unknown_unknown', 'llvm-ar']]) {
-      const ciPath = job.env[variable];
-      if (ciPath === undefined) continue;
-      const line = (bin) => {
-        const v = toolVersion(bin);
-        return v !== null && new RegExp(`version ${m.version.replace('.', '\\.')}\\.`).test(v) ? v.split('\n').find((l) => /version/.test(l)).trim() : null;
-      };
-      if (existsSync(ciPath) && line(ciPath)) {
-        notes.push(`${variable}=${ciPath} (${line(ciPath)})`);
-        continue;
-      }
-      const found = spawnSync('bash', ['-c', `command -v ${local}`], { encoding: 'utf8' }).stdout.trim();
-      if (found && line(found)) {
-        env[variable] = found;
-        notes.push(`${variable}=${found} stands in for ${ciPath} (${line(found)})`);
-        continue;
-      }
-      return { ok: false, text: `${ciPath} is missing and no ${local} on PATH is LLVM ${m.version}.x: install clang and llvm ${m.version} (Arch: pacman -S clang llvm; Debian/Ubuntu: apt.llvm.org clang-${m.version.split('.')[0]} llvm-${m.version.split('.')[0]})` };
-    }
-    return { ok: true, text: notes.join('\n'), env };
   }
   if (m.tool === 'audio') {
     if (!has('pactl')) return { ok: false, text: `no pactl: install ${TOOL_HINTS.pactl}` };
@@ -250,7 +225,6 @@ export class Runner {
     this.memo = new Map();
     this.locks = new Set();
     this.containers = new Set();
-    this.snapshots = new Set();
     this.groups = new Set();
     this.extraPath = [];
     this.loadGens = [];
@@ -287,8 +261,8 @@ export class Runner {
     this.sweepDeferred = false;
     const line = this.sweepFn();
     if (line) this.log(line);
-    // A sweep skipped because a cargo outside this run is building is still owed.
-    if (line?.includes('skipped, cargo is running')) this.sweepDeferred = true;
+    // A sweep skipped because a cargo outside this run is building is still owed, and so is one that such a cargo stopped.
+    if (line?.includes('skipped, cargo is running') || line?.includes('stopped: cargo started')) this.sweepDeferred = true;
   }
 
   log(line) {
@@ -483,13 +457,6 @@ export class Runner {
       const env = this.baseEnv(job);
       env.DILLA_INCONCLUSIVE_FILE = marker;
       const rewrites = [];
-      if (info.snapshot) {
-        for (const p of info.snapshot) {
-          takeSnapshot(ROOT, SNAPSHOTS, p);
-          this.snapshots.add(p);
-        }
-        cleanups.push(() => { for (const p of info.snapshot) this.restore(p); });
-      }
       for (const [name, body] of Object.entries(job.services)) {
         const svc = mapService(name, body);
         const started = await this.startService(id, svc, write, cleanups);
@@ -570,8 +537,6 @@ export class Runner {
       }
       return failed ? { status: 'fail', reason: failure } : { status: 'pass', reason: '' };
     } finally {
-      // A job that rewrites the tree runs alone: its processes are all gone before the snapshot goes back.
-      if (!(id in EXTRA_JOBS) && this.info(id).snapshot) await this.waitChildren();
       for (const c of cleanups.reverse()) {
         try { c(); } catch (e) { write(`cleanup failed: ${e.message}`); }
       }
@@ -724,12 +689,6 @@ export class Runner {
     return { ok: true, why: '' };
   }
 
-  restore(p) {
-    if (!this.snapshots.has(p)) return;
-    restoreSnapshot(ROOT, SNAPSHOTS, p);
-    this.snapshots.delete(p);
-  }
-
   // -------------------------------------------------------------- services
 
   async startService(id, svc, write, cleanups) {
@@ -780,7 +739,7 @@ export class Runner {
       const child = spawn('taskset', ['-c', this.stressCpus, process.execPath, '-e', 'for(;;){}'], { stdio: 'ignore', detached: true });
       this.loadGens.push(child);
     }
-    this.log(`stress: Go and browser jobs pinned to CPUs ${this.stressCpus} of ${n}, beside ${k} busy-loop processes on the same CPUs`);
+    this.log(`stress: Go and e2e jobs pinned to CPUs ${this.stressCpus} of ${n}, beside ${k} busy-loop processes on the same CPUs`);
   }
 
   // -------------------------------------------------------------- extra jobs
@@ -834,7 +793,6 @@ export class Runner {
   cleanupSync() {
     for (const c of this.containers) spawnSync(c.runtime, ['rm', '-f', c.container], { stdio: 'ignore' });
     this.containers.clear();
-    for (const p of [...this.snapshots]) this.restore(p);
     for (const g of this.loadGens) { try { process.kill(-g.pid, 'SIGKILL'); } catch { /* gone */ } }
     this.loadGens = [];
   }
@@ -935,8 +893,6 @@ async function main() {
     console.log(USAGE);
     return;
   }
-  // A run that died while a job had a snapshot pending: put the tracked tree back first.
-  for (const p of recoverSnapshots(ROOT, SNAPSHOTS)) console.log(`ci-local: restored ${p} from the snapshot an interrupted run left`);
   const problems = localMirrorProblems(loadTexts());
   if (problems.length > 0) {
     console.error(`the CI workflows have steps ci-local cannot map (scripts/ci-local-plan.mjs):\n${problems.join('\n')}`);

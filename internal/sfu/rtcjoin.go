@@ -30,22 +30,21 @@ var ErrClientProtocol = errors.New("sfu: client protocol not supported")
 // sends PROTOCOL = 17 (protocolversion.go:17, handed to its signal transport at engine.go:207).
 // livekit-server v1.14.1 is newer (types.CurrentProtocol = 20) and serves every older protocol;
 // TestTheGoSDKSpeaksTheAdmittedProtocol fails if the Go SDK moves or the server falls behind an
-// admitted protocol. The web client no longer sends 17: livekit-client 2.26.3 (pinned in
-// packages/media/package.json) sends 18, like the desktop (RustClientProtocol), and
-// packages/media/test/protocol-version.test.ts pins that number so a livekit-client bump that
+// admitted protocol. The desktop sends 18 (RustClientProtocol), and
+// clients/desktop/dilla-media/tests/protocol.rs pins that number so a livekit bump that
 // changes it fails there before any join is refused.
 const ClientProtocol = 17
 
-// RustClientProtocol is the signalling protocol the GPUI desktop and the web client speak. The desktop's: its `livekit =0.11.0` crate
+// RustClientProtocol is the signalling protocol the GPUI desktop speaks: its `livekit =0.11.0` crate
 // (pinned in clients/desktop/dilla-media/Cargo.toml) connects through livekit-signaling 0.2.0, whose
 // PROTOCOL_VERSION = 18 (src/lib.rs:63) is sent as `protocol` on the v0 query and as
 // client_info.protocol; Room::connect does not let the caller lower it. dilla-media's
 // tests/protocol.rs fails if that constant moves: move it, this constant and the test together.
 //
 // Protocol 18 turns on LiveKit's negotiated data channels (types.ProtocolVersion
-// SupportsNegotiatedDataChannels, v > 17), which LiveKit uses only on a single-PeerConnection session
-// (a v1 join_request; pkg/rtc/transportmanager.go:445-449). The desktop runs two PeerConnections, so
-// that path is not used.
+// SupportsNegotiatedDataChannels, v > 17), but LiveKit uses them only on a single-PeerConnection session, which is
+// a v1 join_request (pkg/rtc/transportmanager.go:445-449). The desktop runs two PeerConnections, so that path is
+// not used.
 const RustClientProtocol = 18
 
 // ClientProtocols is every signalling protocol the /rtc gate admits: the short, closed list of what

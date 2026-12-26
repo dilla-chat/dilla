@@ -66,6 +66,9 @@ type conn struct {
 	ready       time.Time
 	suspendedAt time.Time
 	pingAt      time.Time
+	// seen is when this connection last recorded its device as seen (touch): at ready, at
+	// resumed, and from a heartbeat once seenEvery has passed since.
+	seen time.Time
 	// The versions this connection negotiated at identify, echoed in ready.
 	wire, e2ee, media uint64
 	// remoteAddr is the upgrade request's client address (Options.ClientAddr), which socket
@@ -791,6 +794,8 @@ func (g *Gateway) resumeConnection(ctx context.Context, s sink, in Inbound) (*co
 	// among the replayed frames — the non-monotonic n a client answers with close 4007.
 	g.addLive(c)
 	w.open()
+	// A resumed device is seen, exactly as one that reached `ready` is.
+	g.touch(ctx, c, now)
 	return c, true
 }
 
@@ -950,8 +955,8 @@ func (g *Gateway) readLoop(ctx context.Context, c *conn, s sink) {
 		typ, b, err := s.read(ctx)
 		if err != nil {
 			if g.opts.Log != nil {
-				// No device id, not even a prefix: dillad logs no ids (privacy rule).
-				g.opts.Log.Warn("gateway: read loop ended", "err", err.Error())
+				// No device id, and the error's kind instead of its text: a socket error names both addresses.
+				g.opts.Log.Warn("gateway: read loop ended", "err", socketErrorKind(err))
 			}
 			return
 		}
@@ -1040,11 +1045,15 @@ func (g *Gateway) handle(ctx context.Context, c *conn, in Inbound) {
 		if err != nil {
 			return
 		}
-		c.mark(g.opts.Clock.Now())
+		beat := g.opts.Clock.Now()
+		c.mark(beat)
 		c.ring.trim(lastN)
 		if p, err := HeartbeatAckPayload(uint64(g.opts.Clock.Now().Unix())); err == nil { //nolint:gosec // G115: a unix second or row id this server wrote, never negative
 			c.send(Frame{Op: OpHeartbeatAck, Payload: p})
 		}
+		// After the acknowledgement: on the one beat a day that writes, the client is not kept
+		// waiting on the database. The read loop is, for at most seenWriteTimeout.
+		g.keepSeen(ctx, c, beat)
 	case OpCommitAck:
 		// Invariant 7's acknowledgement. The frame is group-scoped, so the group comes from
 		// element 2, not from the payload.

@@ -34,8 +34,12 @@ func (d *DS) runWatchdog(ctx context.Context) {
 }
 
 // RunWatchdogOnce advances every election whose deadline has passed. It is exported so a test
-// driving a clock.Fake can run exactly one tick rather than waiting on wall time.
+// driving a clock.Fake can run exactly one tick rather than waiting on wall time. The test host
+// calls it beside the ticker of Start, so passes take turns (watchdogMu); the clock is read under
+// the lock, and a pass that waited sees the rounds the one before it replaced.
 func (d *DS) RunWatchdogOnce(ctx context.Context) {
+	d.watchdogMu.Lock()
+	defer d.watchdogMu.Unlock()
 	now := d.opts.Clock.Now()
 	type overdue struct {
 		groupID   id.ID

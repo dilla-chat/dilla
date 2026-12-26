@@ -18,7 +18,7 @@ pub const TRACKING_SOFT: f32 = 0.04;
 pub const TRACKING_TAG: f32 = 0.06;
 /// `--opacity-muted`.
 pub const OPACITY_MUTED: f32 = 0.8;
-/// The opacity of a disabled control (Button.css, IconButton.css).
+/// The opacity of a disabled control. No design token holds it: it is the retired web client's value for its buttons.
 pub const OPACITY_DISABLED: f32 = 0.4;
 
 /// `--density`: the setting Appearance changes (`data-density`), which steps the row paddings and the avatar.
@@ -323,9 +323,6 @@ mod tests {
         assert_eq!(TRACKING_TAG, num_after("trackingTag: '"));
         assert_eq!(LABEL_TRACKING_WIDE, num_after("labelTrackingWide: '"));
         assert_eq!(OPACITY_MUTED, num_after("opacity: { muted: '"));
-        // The disabled opacity is Button.css's, not a token.
-        assert!(include_str!("../../reference/web-client/Button.css").contains("opacity: 0.4"));
-        assert_eq!(OPACITY_DISABLED, 0.4);
         for (name, got) in [
             ("s1", shadow_1()),
             ("s3", shadow_3()),

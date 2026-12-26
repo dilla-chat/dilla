@@ -3,6 +3,7 @@ package store_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/dilla-chat/dilla/internal/id"
@@ -255,6 +256,285 @@ func TestMLSMessagesAndCursorsConformance(t *testing.T) {
 				}
 				if floor, err := repo.MinCursor(ctx, g.GroupID, 1_000); err != nil || floor != 7 {
 					t.Fatalf("MinCursor = %d, %v; want 7 (the idle and the revoked cursor do not hold it)", floor, err)
+				}
+			})
+
+			// Who holds the floor (Task 10 and its two fix rounds, 2026-12-24). A current member
+			// device holds it while it is SEEN OR ACKNOWLEDGING inside the horizon: its device's
+			// last_seen is inside it, or its cursor row's `updated` is. It holds it at its cursor's
+			// last_seq, or at 0 with no cursor row in the group. A cursor row whose devices row is
+			// missing, or whose device is not a current member of the group, has only its own
+			// `updated`. Each case adds one device to a group whose reader holds a fresh cursor at
+			// 50, and its own cursor, when it has one, is at 3.
+			const (
+				horizon  = int64(1_000)
+				inside   = int64(2_000)
+				outside  = int64(100)
+				noDevice = int64(-1)
+			)
+			type leaf int
+			const (
+				current   leaf = iota // a current leaf of this group
+				removed               // a leaf of this group with removed_epoch set
+				none                  // no leaf at all, which is what a committed Remove leaves
+				elsewhere             // a current leaf of another group only
+			)
+			type floorCase struct {
+				name        string
+				lastSeen    int64 // devices.last_seen, or noDevice for no devices row
+				revoked     bool
+				disabled    bool  // the device's user is disabled
+				leaf        leaf  // the zero value is a current member
+				cursorAt    int64 // when its cursor in this group last moved; 0 is no cursor row
+				cursorOther bool  // it holds a fresh cursor in another group
+				sibling     bool  // another device of its user is a current member, reading at 50
+				noReader    bool  // the group has no reader: this device is its only candidate
+				want        uint64
+			}
+			var floorUser, floorDisabledUser store.UserRow
+			// floorOf builds the case's rows in a group of its own and answers the group's floor.
+			floorOf := func(t *testing.T, c floorCase) uint64 {
+				t.Helper()
+				if floorUser.ID == (id.ID{}) {
+					floorUser, floorDisabledUser = seedUser(ctx, t, repo), seedUser(ctx, t, repo)
+					at := int64(1_500)
+					if err := repo.SetUserDisabled(ctx, floorDisabledUser.ID, &at); err != nil {
+						t.Fatalf("SetUserDisabled: %v", err)
+					}
+				}
+				g := seedGroup(ctx, t, repo, 1_000)
+				other := seedGroup(ctx, t, repo, 1_000)
+				if !c.noReader {
+					if err := repo.PutCursor(ctx, id.New(), g.GroupID, 50, 1, inside); err != nil {
+						t.Fatalf("PutCursor: %v", err)
+					}
+				}
+				owner, member := floorUser.ID, id.New()
+				if c.disabled {
+					owner = floorDisabledUser.ID
+				}
+				if c.lastSeen != noDevice {
+					row := store.DeviceRow{ID: member, UserID: owner, DSKPub: make([]byte, 32),
+						CredentialBlob: []byte{1}, LastSeen: c.lastSeen, Created: 1}
+					if c.revoked {
+						at := int64(1_500)
+						row.RevokedAt = &at
+					}
+					if err := repo.CreateDevice(ctx, row); err != nil {
+						t.Fatalf("CreateDevice: %v", err)
+					}
+				}
+				members := map[id.ID][]store.MemberRow{}
+				if c.leaf != none {
+					row := store.MemberRow{GroupID: g.GroupID, LeafIndex: 0, UserID: owner, DeviceID: member,
+						SignatureKey: make([]byte, 32), AddedEpoch: 1}
+					switch c.leaf {
+					case removed:
+						removedAt := uint64(2)
+						row.RemovedEpoch = &removedAt
+					case elsewhere:
+						row.GroupID = other.GroupID
+					}
+					members[row.GroupID] = append(members[row.GroupID], row)
+				}
+				if c.sibling {
+					// It is seen and its cursor is fresh, so it counts where the reader does and
+					// moves no floor by itself.
+					sibling := id.New()
+					if err := repo.CreateDevice(ctx, store.DeviceRow{ID: sibling, UserID: owner, DSKPub: make([]byte, 32),
+						CredentialBlob: []byte{1}, LastSeen: inside, Created: 1}); err != nil {
+						t.Fatalf("CreateDevice for the sibling: %v", err)
+					}
+					members[g.GroupID] = append(members[g.GroupID], store.MemberRow{GroupID: g.GroupID, LeafIndex: 1,
+						UserID: owner, DeviceID: sibling, SignatureKey: make([]byte, 32), AddedEpoch: 1})
+					if err := repo.PutCursor(ctx, sibling, g.GroupID, 50, 1, inside); err != nil {
+						t.Fatalf("PutCursor for the sibling: %v", err)
+					}
+				}
+				for group, rows := range members {
+					if err := repo.ReplaceMembers(ctx, group, 2, rows); err != nil {
+						t.Fatalf("ReplaceMembers: %v", err)
+					}
+				}
+				if c.cursorAt != 0 {
+					if err := repo.PutCursor(ctx, member, g.GroupID, 3, 1, c.cursorAt); err != nil {
+						t.Fatalf("PutCursor: %v", err)
+					}
+				}
+				if c.cursorOther {
+					if err := repo.PutCursor(ctx, member, other.GroupID, 9, 1, inside); err != nil {
+						t.Fatalf("PutCursor in the other group: %v", err)
+					}
+				}
+				floor, err := repo.MinCursor(ctx, g.GroupID, horizon)
+				if err != nil {
+					t.Fatalf("MinCursor: %v", err)
+				}
+				return floor
+			}
+
+			t.Run("MinCursor counts a current member that is seen or acknowledging", func(t *testing.T) {
+				for _, c := range []floorCase{
+					// No cursor row in the group: the member counts as 0 while its device is seen.
+					{name: "seen, no cursor", lastSeen: inside, want: 0},
+					{name: "no cursor in this group, a cursor in another group", lastSeen: inside, cursorOther: true, want: 0},
+					{name: "last seen exactly at the horizon, no cursor", lastSeen: horizon, want: 0},
+					{name: "last seen one second before the horizon, no cursor", lastSeen: horizon - 1, want: 50},
+					{name: "unseen past the horizon", lastSeen: outside, want: 50},
+					{name: "removed", lastSeen: inside, leaf: removed, want: 50},
+					{name: "revoked", lastSeen: inside, revoked: true, want: 50},
+					{name: "disabled user", lastSeen: inside, disabled: true, want: 50},
+					{name: "no devices row", lastSeen: noDevice, want: 0},
+
+					// A cursor row: the member holds the floor at its last_seq while EITHER its device
+					// was seen or the cursor moved inside the horizon. Neither alone may drop it: in a
+					// group silent for 90 days every cursor is idle, and a connection that outlives
+					// the horizon acknowledges with a last_seen that is 90 days old.
+					{name: "seen, an idle cursor", lastSeen: inside, cursorAt: outside, want: 3},
+					{name: "seen, a fresh cursor", lastSeen: inside, cursorAt: inside, want: 3},
+					{name: "a member with a fresh cursor and a stale last_seen still holds the floor", lastSeen: outside, cursorAt: inside, want: 3},
+					{name: "unseen, an idle cursor", lastSeen: outside, cursorAt: outside, want: 50},
+					{name: "last seen exactly at the horizon, an idle cursor", lastSeen: horizon, cursorAt: outside, want: 3},
+					{name: "unseen, a cursor moved exactly at the horizon", lastSeen: outside, cursorAt: horizon, want: 3},
+					{name: "last seen and cursor both one second before the horizon", lastSeen: horizon - 1, cursorAt: horizon - 1, want: 50},
+					{name: "revoked, a fresh cursor", lastSeen: inside, revoked: true, cursorAt: inside, want: 50},
+					{name: "disabled user, a fresh cursor", lastSeen: inside, disabled: true, cursorAt: inside, want: 50},
+
+					// Acknowledging is per group: a cursor that moved in another group says nothing
+					// about this one, for a member with an idle cursor here and for one with none.
+					{name: "unseen, an idle cursor, a fresh cursor in another group", lastSeen: outside, cursorAt: outside, cursorOther: true, want: 50},
+					{name: "unseen, no cursor, a fresh cursor in another group", lastSeen: outside, cursorOther: true, want: 50},
+
+					// No reader: the member is the group's only candidate. Before fix round 1 nothing
+					// here was counted and the floor was 0, which deletes nothing by cursor; now it
+					// is the idle cursor, so this floor ROSE. "Never protects less" is a claim about
+					// each counted row, not about every group's floor (MinCursor's comment says why
+					// the rise reaches only rows the 30-day window has already deleted).
+					{name: "seen, an idle cursor, the only device in the group", lastSeen: inside, cursorAt: outside, noReader: true, want: 3},
+
+					// No devices row: the cursor's own `updated` decides, so an orphan does not hold the
+					// floor for ever.
+					{name: "no devices row, a fresh cursor", lastSeen: noDevice, cursorAt: inside, want: 3},
+					{name: "no devices row, a cursor moved exactly at the horizon", lastSeen: noDevice, cursorAt: horizon, want: 3},
+					{name: "no devices row, an idle cursor", lastSeen: noDevice, cursorAt: outside, want: 50},
+
+					// Not a current member of this group: the cursor's own `updated` decides, and being
+					// seen adds nothing. Nothing deletes a cursor row when its device leaves.
+					{name: "not a member, seen, an idle cursor", lastSeen: inside, leaf: none, cursorAt: outside, want: 50},
+					{name: "not a member, unseen, a fresh cursor", lastSeen: outside, leaf: none, cursorAt: inside, want: 3},
+					{name: "removed, seen, an idle cursor", lastSeen: inside, leaf: removed, cursorAt: outside, want: 50},
+					{name: "a member of another group only, seen, an idle cursor", lastSeen: inside, leaf: elsewhere, cursorAt: outside, want: 50},
+					// Membership is the device's own leaf. A device that left keeps its cursor row and
+					// can never move it again, so a leaf of another device of its user must not keep
+					// that row counting for as long as the device stays connected.
+					{name: "not a member, seen, an idle cursor, another device of its user is a member", lastSeen: inside, leaf: none, cursorAt: outside, sibling: true, want: 50},
+				} {
+					t.Run(c.name, func(t *testing.T) {
+						if floor := floorOf(t, c); floor != c.want {
+							t.Fatalf("MinCursor = %d; want %d", floor, c.want)
+						}
+					})
+				}
+			})
+
+			// The invariant of fix round 2: the floor's rule changed twice on 2026-12-24, and no
+			// change may protect LESS. Every device state is listed, the product of
+			//
+			//   leaf:    current, removed, none, elsewhere
+			//   device:  no devices row, or a row that is fine, revoked or of a disabled user,
+			//            each of them seen or unseen
+			//   cursor:  none, fresh, idle
+			//
+			// which is 4 x 7 x 3 = 84 states. For each one the two earlier rules are written out
+			// as they were: `first` is Task 10 as it merged (a cursor row by its own `updated`, a
+			// cursorless member by last_seen), and `round1` is fix round 1 (a member with a devices
+			// row by last_seen alone). A state either rule protected must be protected now, and
+			// the rule protects nothing else.
+			t.Run("MinCursor protects every device state an earlier rule protected", func(t *testing.T) {
+				type device struct {
+					name              string
+					lastSeen          int64
+					revoked, disabled bool
+				}
+				devices := []device{{name: "no devices row", lastSeen: noDevice}}
+				for _, d := range []device{{name: "device"}, {name: "revoked device", revoked: true}, {name: "device of a disabled user", disabled: true}} {
+					devices = append(devices,
+						device{"seen " + d.name, inside, d.revoked, d.disabled},
+						device{"unseen " + d.name, outside, d.revoked, d.disabled})
+				}
+				leaves := []struct {
+					name string
+					leaf leaf
+				}{{"current leaf", current}, {"removed leaf", removed}, {"no leaf", none}, {"leaf elsewhere", elsewhere}}
+				cursors := []struct {
+					name string
+					at   int64
+				}{{"no cursor", 0}, {"fresh cursor", inside}, {"idle cursor", outside}}
+
+				states := 0
+				var gained, restored []string
+				for _, l := range leaves {
+					for _, d := range devices {
+						for _, cur := range cursors {
+							states++
+							name := l.name + ", " + d.name + ", " + cur.name
+							known := d.lastSeen != noDevice
+							barred := d.revoked || d.disabled
+							seen := d.lastSeen == inside
+							member := l.leaf == current
+							// A cursorless member counts by last_seen, or always with no devices row.
+							cursorless := cur.at == 0 && member && !barred && (!known || seen)
+							first := cursorless || cur.at == inside && !barred
+							round1 := cursorless
+							if cur.at != 0 && !barred {
+								round1 = cur.at == inside
+								if member && known {
+									round1 = seen
+								}
+							}
+							t.Run(name, func(t *testing.T) {
+								floor := floorOf(t, floorCase{lastSeen: d.lastSeen, revoked: d.revoked,
+									disabled: d.disabled, leaf: l.leaf, cursorAt: cur.at})
+								at := uint64(3) // where the device holds the floor when it holds it
+								if cur.at == 0 {
+									at = 0
+								}
+								protected := floor == at
+								if !protected && floor != 50 {
+									t.Fatalf("MinCursor = %d; want the device's %d or the reader's 50", floor, at)
+								}
+								if first && !protected {
+									t.Fatalf("MinCursor = %d: Task 10 as it merged protected this state at %d, "+
+										"and the rule now does not", floor, at)
+								}
+								if round1 && !protected {
+									t.Fatalf("MinCursor = %d: fix round 1 protected this state at %d, "+
+										"and the rule now does not", floor, at)
+								}
+								if protected && !first && !round1 {
+									t.Fatalf("MinCursor = %d: no earlier rule protected this state, "+
+										"and nothing was meant to add it", floor)
+								}
+							})
+							if round1 && !first {
+								gained = append(gained, name)
+							}
+							if first && !round1 {
+								restored = append(restored, name)
+							}
+						}
+					}
+				}
+				if states != 84 {
+					t.Fatalf("%d states listed, want 84", states)
+				}
+				// The two rules differ in two states. Fix round 1 added the first to Task 10's rule,
+				// and dropped the second, which is the one round 2 exists to give back.
+				if want := []string{"current leaf, seen device, idle cursor"}; !slices.Equal(gained, want) {
+					t.Fatalf("the states only fix round 1 protected = %q; want %q", gained, want)
+				}
+				if want := []string{"current leaf, unseen device, fresh cursor"}; !slices.Equal(restored, want) {
+					t.Fatalf("the states only Task 10 protected = %q; want %q", restored, want)
 				}
 			})
 

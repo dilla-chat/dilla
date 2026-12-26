@@ -1,5 +1,5 @@
 //! One desktop call participant (`dilla_media::Call`), driven over stdin/stdout by the live tests
-//! (tests/live.rs) and the browser interop spec (browser/desktop-call.spec.ts).
+//! (tests/live.rs, tests/capture.rs).
 //!
 //! ```text
 //! call-peer --url WS --token JWT [--tone HZ | --script ring|dtx] [--noise off|standard|enhanced]
@@ -35,6 +35,9 @@
 //!                                             (prints {"event":"appaudio","label":...,"error":...})
 //!   unappaudio                                stops it (prints {"event":"unappaudio"})
 //!   sent                                      prints {"event":"sent","video":[[mime,bytes],...]}: the outbound video
+//!   received                                  prints {"event":"received","video":{"<device>:<Camera|Screen>":
+//!                                             {"plis":n,"decoded":n}}}: the key frames asked for and the frames
+//!                                             decoded, for each inbound video
 //!   videos                                    prints each verified remote video stream
 //!   quit
 //! stdout: one JSON object per line ({"event": ...}); {"event":"ended","code":...} once the room ends on its own.
@@ -550,6 +553,18 @@ async fn main() {
             }
             ["sent"] => {
                 emit(json!({"event": "sent", "video": call.sent_video().await}));
+            }
+            ["received"] => {
+                let video: serde_json::Map<String, serde_json::Value> = call
+                    .received_video()
+                    .await
+                    .into_iter()
+                    .map(|(k, v)| {
+                        let counts = json!({"plis": v.plis, "decoded": v.decoded});
+                        (format!("{}:{:?}", k.device, k.kind), counts)
+                    })
+                    .collect();
+                emit(json!({"event": "received", "video": video}));
             }
             ["unshare", kind] => {
                 let kind = if *kind == "camera" {

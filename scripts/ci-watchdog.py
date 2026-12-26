@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
 """Cancel only this trusted CI run at its first failure, using its job-local token.
 
-If the watchdog itself breaks it stops watching and exits 0: losing the watcher must not fail or cancel CI."""
+If the watchdog itself breaks it stops watching and exits 0: losing the watcher must not fail or cancel CI.
+
+Two more modes serve desktop-sign.yml's starved-watchdog job, which ends a release's sign run only when GitHub never
+gave its Mac or Windows build a runner: `sign-watch` watches the two builds and writes `starved=true` to GITHUB_OUTPUT,
+and `sign-cancel` cancels the run. The marker step between them tells ci-rerun-starved.mjs who cancelled. A cancel that
+GitHub refused exits 1: the run goes on, so the failed step takes the marker back, and a person's later cancel of that
+run is not taken for this one. That job may fail without failing its run."""
 from http.client import HTTPException
 import json
 import os
@@ -57,6 +63,30 @@ def failure_state(job):
     step_failure = any(s["status"] == "completed" and s.get("conclusion") not in acceptable
                        for s in job.get("steps", []))
     return completed_failure, step_failure
+
+
+SIGN_WORKFLOW = ".github/workflows/desktop-sign.yml"
+SIGN_BUILDS = ("build-mac", "build-win")
+SIGN_POLL_SECONDS = 30
+# A person's cancel also leaves a queued build cancelled with no runner. It stops this job too, within seconds (9 s in
+# run 51746014667), so a build counts as starved only when a second look, this much later, still says so.
+SIGN_CONFIRM_SECONDS = 20
+SIGN_READ_OUTAGE_SECONDS = 300
+# GitHub gives up on an unplaced job after 15 minutes. The watch ends itself before the job's 25-minute timeout: a job
+# that times out would turn the run red, and releases-feed.yml signs only after a green one.
+SIGN_WATCH_SECONDS = 23 * 60
+
+
+def sign_builds_state(jobs):
+    """What the two builds say: "failed" (one really failed: not this watchdog's business), "starved" (one never got a
+    runner), "placed" (both have one, or are over), or "waiting"."""
+    builds = [job for job in jobs if job.get("name") in SIGN_BUILDS]
+    if any(any(failure_state(job)) for job in builds):
+        return "failed"
+    if any(NEVER_STARTED(job) for job in builds):
+        return "starved"
+    placed = {job["name"] for job in builds if job.get("status") in ("in_progress", "completed")}
+    return "placed" if placed == set(SIGN_BUILDS) else "waiting"
 
 
 class GitHubRun:
@@ -213,12 +243,63 @@ def watch(api, *, sleep=time.sleep, monotonic=time.monotonic, max_seconds=89 * 6
     raise RuntimeError("CI watchdog deadline exceeded")
 
 
-def main():
-    try:
+def sign_from_environment(env):
+    repository = env.get("GITHUB_REPOSITORY", "")
+    if env.get("GITHUB_WORKFLOW_REF") != f"{repository}/{SIGN_WORKFLOW}@refs/heads/main" or env.get("GITHUB_RUN_ATTEMPT") != "1":
+        raise ValueError("the sign watchdog requires main's desktop-sign.yml on its first attempt")
+    return GitHubRun(repository, env.get("GITHUB_RUN_ID", ""), env.get("GH_TOKEN", ""))
+
+
+def watch_sign_builds(api, *, sleep=time.sleep, monotonic=time.monotonic, max_seconds=SIGN_WATCH_SECONDS):
+    """Whether a build never got a runner. Only reads: the workflow's later steps mark and cancel the run."""
+    deadline = monotonic() + max_seconds
+    last_read = monotonic()
+    seen = False
+    while monotonic() < deadline:
+        pause = SIGN_POLL_SECONDS
+        try:
+            jobs = api.jobs(deadline=min(deadline, last_read + SIGN_READ_OUTAGE_SECONDS))
+        except RuntimeError:
+            if monotonic() >= last_read + SIGN_READ_OUTAGE_SECONDS:
+                raise
+        else:
+            last_read = monotonic()
+            state = sign_builds_state(jobs)
+            if state in ("placed", "failed"):
+                print("Both builds have a runner; nothing to watch." if state == "placed" else
+                      "A build really failed; the run is left to end by itself.", flush=True)
+                return False
+            if state == "starved":
+                if seen:
+                    ids = ", ".join(str(int(job["id"])) for job in jobs if job.get("name") in SIGN_BUILDS and NEVER_STARTED(job))
+                    print(f"Cancelled without ever getting a runner: job(s) {ids}.", flush=True)
+                    return True
+                pause = SIGN_CONFIRM_SECONDS
+            seen = state == "starved"
+        sleep(min(pause, max(0, deadline - monotonic())))
+    raise RuntimeError("a build is still queued at the watch's deadline")
+
+
+def run_mode(argv):
+    if argv == ["sign-watch"]:
+        if watch_sign_builds(sign_from_environment(os.environ)):
+            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+                output.write("starved=true\n")
+    elif argv == ["sign-cancel"]:
+        sign_from_environment(os.environ).cancel()
+        print("Cancelled this run; ci-rerun-starved decides about a fresh one.", flush=True)
+    elif argv:
+        raise ValueError("unknown watchdog mode")
+    else:
         with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as event_file:
             event = json.load(event_file)
-        api = from_environment(os.environ, event)
-        watch(api)
+        watch(from_environment(os.environ, event))
+
+
+def main(argv=()):
+    argv = list(argv)
+    try:
+        run_mode(argv)
     except Exception as error:
         # Requests sanitize network failures; unexpected exceptions reveal only
         # their type. Never dump headers, API bodies or the bearer token.
@@ -227,8 +308,9 @@ def main():
         if token:
             detail = detail.replace(token, "***")
         print(f"::warning::CI watchdog stopped watching: {detail}", file=sys.stderr)
+        return 1 if argv == ["sign-cancel"] else 0
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

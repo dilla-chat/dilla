@@ -82,8 +82,8 @@ fn fixtures_are_valid_named_by_their_file_and_paired() {
     assert_ne!(a.world.people[0].bio, b.world.people[0].bio);
 }
 
-/// S4: one parity test per fixture, drawn in the settings host (Task 1b, since integration 3) against the references
-/// `shoot.mjs` shot. The ones still parked (ruling R22) carry their measured numbers and causes.
+/// S4: one parity test per fixture, drawn in the settings host (Task 1b, since integration 3) against its reference, a
+/// stored shot of the retired web client. The ones still parked (ruling R22) carry their measured numbers and causes.
 macro_rules! parity {
     ($($test:ident => $name:literal $(, $why:literal)?);* $(;)?) => {$(
         #[test]
@@ -431,7 +431,7 @@ fn keyboard_user_settings_focus_order(cx: &mut TestAppContext) {
 /// list in `keyboard_table_matches_bindings`).
 #[test]
 fn keyboard_user_settings_every_shortcut_is_a_keystroke() {
-    assert_eq!(SHORTCUTS.len(), 9);
+    assert_eq!(SHORTCUTS.len(), 10);
     for s in SHORTCUTS {
         let k = gpui::Keystroke::parse(s.keystroke).expect(s.keystroke);
         assert!(!k.key.is_empty(), "{}", s.keystroke);
@@ -453,6 +453,7 @@ fn keyboard_table_follows_the_registered_bindings(cx: &mut TestAppContext) {
             "signalSettings.keyboard.search" | "signalSettings.keyboard.searchSlash" => {
                 Some("dilla_search::OpenSearch")
             }
+            "keyboard.searchChannelAction" => Some("dilla_search::OpenChannelSearch"),
             "signalSettings.keyboard.mute" => Some("dilla_voice::ToggleMute"),
             "signalSettings.keyboard.deafen" => Some("dilla_voice::ToggleDeafen"),
             "signalSettings.keyboard.close" => None,
@@ -482,6 +483,9 @@ fn keyboard_table_follows_the_registered_bindings(cx: &mut TestAppContext) {
                     && cfg!(target_os = "macos") =>
                 {
                     "cmd-,".to_owned()
+                }
+                None if s.action == "keyboard.searchChannelAction" && cfg!(target_os = "macos") => {
+                    "cmd-f".to_owned()
                 }
                 None => s.keystroke.to_owned(),
             };
@@ -536,13 +540,15 @@ fn every_printed_chord_is_bound_on_every_platform(cx: &mut TestAppContext) {
         })
     }
     for s in SHORTCUTS {
-        // Open settings is one chord per OS (the shell binds Cmd+, on macOS, Ctrl+, elsewhere): this platform's own.
-        let own =
-            if s.action == "settingsRedesign.keyboard.openSettings" && cfg!(target_os = "macos") {
-                "cmd-,"
-            } else {
-                s.keystroke
-            };
+        // Open settings and Search this channel are one chord per OS (Cmd on macOS, Ctrl elsewhere): this platform's own.
+        let per_os = match s.action {
+            "settingsRedesign.keyboard.openSettings" => Some("cmd-,"),
+            "keyboard.searchChannelAction" => Some("cmd-f"),
+            _ => None,
+        };
+        let own = per_os
+            .filter(|_| cfg!(target_os = "macos"))
+            .unwrap_or(s.keystroke);
         let want = action_of(own, cx);
         if want.is_empty() {
             // Escape: the dialogs' own key listeners (see the test above).
@@ -550,11 +556,9 @@ fn every_printed_chord_is_bound_on_every_platform(cx: &mut TestAppContext) {
         }
         let chord = dilla_desktop::strings::t(s.chord);
         for apple in [true, false] {
-            // Open settings is one chord per OS (`shell::keys::settings_bindings`: Cmd+, on macOS, Ctrl+, elsewhere, so the
-            // app menu draws the right one): the platform's own printing is the one bound here.
-            if s.action == "settingsRedesign.keyboard.openSettings"
-                && apple != cfg!(target_os = "macos")
-            {
+            // One chord per OS (`shell::keys::settings_bindings`, `search::keys::channel_bindings`): the platform's own
+            // printing is the one bound here.
+            if per_os.is_some() && apple != cfg!(target_os = "macos") {
                 continue;
             }
             let keystroke = platform_keys(chord, apple)

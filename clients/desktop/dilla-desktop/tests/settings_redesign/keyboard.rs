@@ -345,6 +345,7 @@ fn fixed_shortcut_labels_and_keys(cx: &mut TestAppContext) {
         "Fixed shortcuts",
         "Open search",
         "Open search (alternate key)",
+        "Search this channel",
         "Open settings",
     ] {
         assert!(says(&tree, label), "{label}");

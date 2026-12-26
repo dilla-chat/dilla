@@ -93,7 +93,7 @@ fn signed_removal(
 ) -> RemovalFeedEntry {
     let signed = actor
         .core
-        .sign_removal(&[revision as u8 + 90; 16], group, target, NOW + 30, NOW)
+        .sign_removal(&[revision as u8 + 90; 16], group, target, NOW + 29, NOW)
         .expect("sign proof");
     let (proof, signature) = decode_strict(&signed, |d| {
         d.array(2)?;
@@ -128,9 +128,9 @@ fn moderator_removal_feed_is_contiguous_replay_safe_persistent_and_applies_befor
             seq,
             "manual reason",
             "bounded excerpt",
-            NOW,
+            NOW + 5,
             NOW + 30,
-            NOW,
+            NOW + 5,
         )
         .expect("durably save evidence before posting removal");
     assert_eq!(b.core.manual_removal_evidence().unwrap()[0].state, 0);
@@ -199,6 +199,197 @@ fn moderator_removal_feed_is_contiguous_replay_safe_persistent_and_applies_befor
     assert!(shown.body.is_empty());
 }
 
+/// Alice's message with two files, stored on both devices: its seq and the purge a deletion of it leaves on hers.
+fn a_message_of_alice_with_files(
+    relay: &mut Relay,
+    a: &mut Core,
+    b: &mut Core,
+) -> (u64, Vec<PurgeRow>) {
+    let files = [attachment(0x41), attachment(0x42)];
+    let (_, seq) = a.send_request(
+        relay,
+        &GROUP,
+        &request(0, None, "two files", &files),
+        NOW + 1,
+    );
+    b.sync(relay);
+    let purge = PurgeRow {
+        group_id: GROUP,
+        seq,
+        channel_id: CHANNEL,
+        blob_ids: vec![[0x41; 32], [0x42; 32]],
+    };
+    (seq, vec![purge])
+}
+
+/// The author was away when the message was removed: the signed feed is the first this device hears of it.
+#[test]
+fn a_removal_of_my_own_message_records_a_purge_with_its_blob_ids() {
+    let (_instance, mut relay, mut a, mut b) = alice_and_bob_trusted();
+    let (seq, want) = a_message_of_alice_with_files(&mut relay, &mut a, &mut b);
+    let entry = signed_removal(&mut b, &GROUP, 1, seq);
+    a.core
+        .ingest_removals(&GROUP, std::slice::from_ref(&entry))
+        .expect("the removal");
+    assert_eq!(a.row_at(&GROUP, seq).status, 2);
+    assert_eq!(a.purges(), want);
+
+    a.core.purge_done(&GROUP, seq).expect("purge_done");
+    a.core
+        .ingest_removals(&GROUP, &[entry])
+        .expect("the replayed entry");
+    a.core
+        .message_deleted(&GROUP, seq)
+        .expect("the late message.deleted");
+    assert!(a.purges().is_empty(), "a done purge never comes back");
+}
+
+/// The author was online: `message.deleted` comes before the feed is read and blanks the envelope, so the blob ids
+/// are recorded there. A timed-out author's delete through the instance arrives as this same frame, with no feed entry.
+#[test]
+fn a_server_deletion_of_my_own_message_records_a_purge_once() {
+    let (_instance, mut relay, mut a, mut b) = alice_and_bob_trusted();
+    let (seq, want) = a_message_of_alice_with_files(&mut relay, &mut a, &mut b);
+    let entry = signed_removal(&mut b, &GROUP, 1, seq);
+    a.core.message_deleted(&GROUP, seq).expect("the frame");
+    assert_eq!(a.row_at(&GROUP, seq).status, 2);
+    assert_eq!(a.purges(), want);
+    a.core
+        .message_deleted(&GROUP, seq)
+        .expect("the frame again");
+    a.core
+        .ingest_removals(&GROUP, std::slice::from_ref(&entry))
+        .expect("the feed entry behind the frame");
+    assert_eq!(a.purges(), want, "one deletion, one purge");
+
+    a.core.purge_done(&GROUP, seq).expect("purge_done");
+    a.core.message_deleted(&GROUP, seq).expect("the frame late");
+    a.core
+        .ingest_removals(&GROUP, &[entry])
+        .expect("the replayed entry");
+    assert!(a.purges().is_empty(), "a done purge never comes back");
+}
+
+#[test]
+fn a_removal_of_someone_elses_message_records_none() {
+    let (_instance, mut relay, mut a, mut b) = alice_and_bob_trusted();
+    let (seq, _) = a_message_of_alice_with_files(&mut relay, &mut a, &mut b);
+    let own_list = b.core.device_list_body().expect("own signed list");
+    let (user, device) = (b.user, b.device);
+    ingest_list_body(&mut b, &relay, user, device, &own_list);
+    let entry = signed_removal(&mut b, &GROUP, 1, seq);
+    b.core
+        .ingest_removals(&GROUP, &[entry])
+        .expect("the removal");
+    assert_eq!(b.row_at(&GROUP, seq).status, 2);
+    assert!(b.purges().is_empty());
+
+    let (second, _) = a_message_of_alice_with_files(&mut relay, &mut a, &mut b);
+    b.core.message_deleted(&GROUP, second).expect("the frame");
+    assert_eq!(b.row_at(&GROUP, second).status, 2);
+    assert!(b.purges().is_empty());
+}
+
+/// The author's message held only as a copy another member shared (provenance 2: this device joined later) records its
+/// purge like any other: the import let it in only because its commitment, which covers the attachments, and its uploader
+/// are the instance's own.
+#[test]
+fn a_removal_of_a_shared_copy_records_a_purge() {
+    let (_instance, mut relay, mut a, mut b) = alice_and_bob_trusted();
+    let (seq, want) = a_message_of_alice_with_files(&mut relay, &mut a, &mut b);
+    hold_as(&a, seq, 2);
+    a.core.message_deleted(&GROUP, seq).expect("the frame");
+    assert_eq!(a.purges(), want);
+}
+
+/// A catch-up may serve a row this device holds from its archive (provenance 1) as deleted: the third way a deletion
+/// arrives.
+#[test]
+fn a_row_served_again_as_deleted_records_a_purge() {
+    let (_instance, mut relay, mut a, mut b) = alice_and_bob_trusted();
+    let (seq, want) = a_message_of_alice_with_files(&mut relay, &mut a, &mut b);
+    hold_as(&a, seq, 1);
+    a.probe
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE app_groups SET next_seq=?2 WHERE group_id=?1",
+            rusqlite::params![GROUP.as_slice(), sql_seq(seq)],
+        )
+        .expect("the group read from before the row");
+    relay.delete_message(seq);
+    a.sync(&relay);
+    assert_eq!(a.row_at(&GROUP, seq).status, 2);
+    assert_eq!(a.purges(), want);
+}
+
+/// Two stored rows of the author with one message id (one envelope stored twice) name the same files, and the repeat is
+/// shown too: removing one leaves the files the other still shows, removing both takes them all.
+#[test]
+fn a_purge_leaves_the_files_another_shown_row_of_the_message_names() {
+    let (_instance, mut relay, mut a, mut b) = alice_and_bob_trusted();
+    let (seq, mut want) = a_message_of_alice_with_files(&mut relay, &mut a, &mut b);
+    let (other, _) = a_message_of_alice_with_files(&mut relay, &mut a, &mut b);
+    store_twice(&a, seq, other);
+    a.core.message_deleted(&GROUP, seq).expect("the frame");
+    assert_eq!(a.row_at(&GROUP, other).status, 0, "still shown");
+    let files = std::mem::take(&mut want[0].blob_ids);
+    assert_eq!(a.purges(), want, "the message, none of its files");
+
+    a.core.message_deleted(&GROUP, other).expect("the frame");
+    want.push(PurgeRow {
+        group_id: GROUP,
+        seq: other,
+        channel_id: CHANNEL,
+        blob_ids: files,
+    });
+    assert_eq!(a.purges(), want);
+}
+
+/// The author's own delete names the message id, which is both rows of a message stored twice, and only ever reaches the
+/// first of them: its purge takes the files, since no later delete of the author's would.
+#[test]
+fn an_authors_delete_of_a_message_stored_twice_takes_its_files() {
+    let (_instance, mut relay, mut a, mut b) = alice_and_bob_trusted();
+    let (seq, want) = a_message_of_alice_with_files(&mut relay, &mut a, &mut b);
+    let (other, _) = a_message_of_alice_with_files(&mut relay, &mut a, &mut b);
+    store_twice(&a, seq, other);
+    let msg_id = a.row_at(&GROUP, seq).msg_id.expect("its message id");
+    a.send_request(
+        &mut relay,
+        &GROUP,
+        &request(2, Some(&msg_id), "", &[]),
+        NOW + 2,
+    );
+    assert_eq!(a.row_at(&GROUP, seq).status, 2);
+    assert_eq!(a.purges(), want);
+}
+
+/// The row at `other` becomes a second copy of the message at `seq`.
+fn store_twice(core: &Core, seq: u64, other: u64) {
+    core.probe
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE app_messages SET (msg_id, envelope) = \
+             (SELECT msg_id, envelope FROM app_messages WHERE group_id=?1 AND seq=?2) \
+             WHERE group_id=?1 AND seq=?3",
+            rusqlite::params![GROUP.as_slice(), sql_seq(seq), sql_seq(other)],
+        )
+        .expect("the envelope stored twice");
+}
+
+fn hold_as(core: &Core, seq: u64, provenance: i64) {
+    core.probe
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE app_messages SET provenance=?3 WHERE group_id=?1 AND seq=?2",
+            rusqlite::params![GROUP.as_slice(), sql_seq(seq), provenance],
+        )
+        .expect("the row's provenance");
+}
+
 #[test]
 fn moderator_removal_of_an_existing_message_blanks_it_and_removes_its_search_entry() {
     let (_instance, mut relay, mut a, mut b) = alice_and_bob_trusted();
@@ -225,7 +416,7 @@ fn moderator_removal_of_an_existing_message_blanks_it_and_removes_its_search_ent
         .expect("history");
     let search_before = a
         .core
-        .search(0, Some(&CHANNEL), "private", None, 10)
+        .search(0, Some(&CHANNEL), None, "private", None, 10)
         .expect("search");
     assert!(search_before.windows(7).any(|w| w == b"private"));
     assert_eq!(decode_pins(&a.core.pins(&GROUP).expect("pins")).len(), 1);
@@ -240,7 +431,7 @@ fn moderator_removal_of_an_existing_message_blanks_it_and_removes_its_search_ent
     assert!(shown.body.is_empty());
     let search_after = a
         .core
-        .search(0, Some(&CHANNEL), "private", None, 10)
+        .search(0, Some(&CHANNEL), None, "private", None, 10)
         .expect("search");
     assert!(!search_after.windows(7).any(|w| w == b"private"));
     assert!(decode_pins(&a.core.pins(&GROUP).expect("pins")).is_empty());
@@ -301,7 +492,7 @@ fn moderator_removal_of_an_existing_message_blanks_it_and_removes_its_search_ent
     );
     assert!(
         !a.core
-            .search(0, Some(&CHANNEL), "late", None, 10)
+            .search(0, Some(&CHANNEL), None, "late", None, 10)
             .expect("late search")
             .windows(4)
             .any(|w| w == b"late")
@@ -368,6 +559,90 @@ fn removal_actor_history_refresh_accepts_a_pinned_former_member_without_a_live_l
             .expect("historical proof"),
         1
     );
+}
+
+/// An entry whose moderator's newest list could not be learned hides its message only, though the list at hand vouches.
+#[test]
+fn an_unchecked_removal_only_hides_whatever_the_list_at_hand_says() {
+    let (_instance, mut relay, mut a, mut b) = alice_and_bob_trusted();
+    let (_, seq) = b.send(&mut relay, &GROUP, "kept aside", NOW + 1);
+    a.sync(&relay);
+    let entry = signed_removal(&mut b, &GROUP, 1, seq);
+    assert_eq!(a.core.removal_verifies(&GROUP, &entry), Ok(true));
+    assert_eq!(a.core.ingest_unchecked_removal(&GROUP, &entry), Ok(1));
+    let aside = |a: &Core| -> i64 {
+        let sql = "SELECT count(*) FROM app_removal_held WHERE body='kept aside'";
+        a.probe
+            .lock()
+            .unwrap()
+            .query_row(sql, [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(aside(&a), 1);
+    // The same entry again, now judged, changes nothing.
+    assert_eq!(a.core.ingest_removals(&GROUP, &[entry]), Ok(1));
+    assert_eq!(aside(&a), 1);
+}
+
+/// The newest list judges an entry, also when it speaks against it: Bob's device made the removal, and a list published
+/// later says it was revoked before that. The refresh keeps that list, so the one from before does not vouch.
+#[test]
+fn a_newer_list_that_disowns_an_entry_is_kept_and_judges_it() {
+    let instance = Instance::generate();
+    let mut relay = Relay::new(GROUP);
+    let mut a = ready_core(0xa1, "alice");
+    a.create_and_register(&mut relay, &instance);
+    let mut b = RawPeer::new(0xb2, 0xb3);
+    b.join_external(&mut relay);
+    a.sync(&relay);
+    ingest_list_body(&mut a, &relay, b.user, b.device, &b.device_list_body());
+    let old = list_of(&b.device_list_body());
+    let dsk = ed25519_dalek::SigningKey::from_bytes(&[0xc7; 32]);
+    let mut device = DeviceEntry {
+        device_id: DeviceId::from_bytes([0xb7; 16]),
+        dsk_pub: dsk.verifying_key().to_bytes(),
+        tier: Tier::Native,
+        added_at: NOW,
+        revoked_at: None,
+    };
+    let with = |prev: &dilla_core::identity::DeviceList, device: &DeviceEntry| {
+        let mut entries = old.unsigned.entries.clone();
+        entries.push(device.clone());
+        sec_next(prev, entries, b.user[0].wrapping_add(0x40))
+    };
+    let added = with(&old, &device);
+    device.revoked_at = Some(NOW + 5);
+    let revoked = with(&added, &device);
+    let proof = RemovalProof {
+        request_id: MsgId::from_bytes([0xd7; 16]),
+        actor_user: UserId::from_bytes(b.user),
+        actor_device: device.device_id,
+        community_id: CommunityId::from_bytes(COMMUNITY),
+        group_id: MsgId::from_bytes(GROUP),
+        target_seq: 1,
+        expires: NOW + 30,
+    };
+    let entry = RemovalFeedEntry {
+        revision: 1,
+        proof: proof.encode().expect("proof"),
+        signature: dsk
+            .sign(&proof.signature_preimage().expect("preimage"))
+            .to_bytes(),
+        accepted_at: NOW + 10,
+    };
+    for (history, head, vouches) in [
+        (sec_history(&[&old, &added]), &added, true),
+        (sec_history(&[&added, &revoked]), &revoked, false),
+    ] {
+        let _ = a
+            .core
+            .refresh_removal_actor_history(&GROUP, &entry, &history, &head.encode());
+        assert_eq!(
+            a.core.removal_actor_history_version(&GROUP, &entry),
+            Ok(head.unsigned.version)
+        );
+        assert_eq!(a.core.removal_verifies(&GROUP, &entry), Ok(vouches));
+    }
 }
 
 #[test]

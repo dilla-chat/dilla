@@ -1,9 +1,8 @@
-import { desktopBridge } from './desktop.ts';
 // The browser's passkey glue. The instance (go-webauthn) sends its options as JSON in which every binary member is
 // base64url, and wants the browser's answer the same way. This file converts both ways by hand: it uses neither
 // PublicKeyCredential.parseCreationOptionsFromJSON nor toJSON(), which not every supported browser has.
 //
-// Three rules, each pinned in webauthn.test.ts:
+// Three rules:
 //  - The challenge, and every credential id, comes from the instance's document and nowhere else. Nothing here makes one,
 //    and a document without a challenge is refused before the browser is asked.
 //  - User verification is always `required` (ruling D2), whatever the document says: an authenticator that cannot check the
@@ -13,9 +12,8 @@ import { desktopBridge } from './desktop.ts';
 
 /** Why a ceremony ended without a passkey. `cancelled`: the person or the browser stopped it; `wrongAddress`: the page's
  *  address is not valid for the instance's relying party id; `exists`: this authenticator already holds a passkey for the
- *  account; `unsupported`: the instance is too old for the desktop app's browser sign-in; `rateLimited`: the instance
- *  answered too many attempts; `other`: anything else, including a document or an answer the browser cannot use. */
-export type PasskeyErrorKind = 'cancelled' | 'wrongAddress' | 'exists' | 'unsupported' | 'rateLimited' | 'other';
+ *  account; `other`: anything else, including a document or an answer the browser cannot use. */
+export type PasskeyErrorKind = 'cancelled' | 'wrongAddress' | 'exists' | 'other';
 
 export class PasskeyError extends Error {
   readonly kind: PasskeyErrorKind;
@@ -35,15 +33,6 @@ export function passkeyErrorKind(e: unknown): PasskeyErrorKind {
     case 'InvalidStateError': return 'exists';
     default: return 'other';
   }
-}
-
-/** What the desktop shell's browser sign-in says when the instance cannot take the request. Electron wraps the shell's
- *  message ("Error invoking remote method …"), so the code is read out of it. */
-export function desktopAuthKind(e: unknown): 'unsupported' | 'rateLimited' | null {
-  if (!(e instanceof Error)) return null;
-  if (e.message.includes('desktop-auth-unsupported')) return 'unsupported';
-  if (e.message.includes('desktop-auth-rate-limited')) return 'rateLimited';
-  return null;
 }
 
 /** Whether this page can run a passkey ceremony at all: the instance offers passkeys, the browser has the API and the
@@ -146,14 +135,6 @@ function envelope(credential: Credential): { head: Json; response: Json; raw: Js
 /** Creates a passkey from the instance's registration options (`{publicKey:{…}}`, base64url members). Resolves with the
  *  credential as JSON for the finish call; rejects with a PasskeyError. */
 export async function createPasskey(optionsJson: string): Promise<string> {
-  const bridge = desktopBridge();
-  if (bridge?.browserAuth) {
-    try {
-      const result = await bridge.browserAuth({ kind: 'create', options: optionsJson });
-      if (typeof result.response !== 'string') throw new Error('Missing browser credential');
-      return result.response;
-    } catch (error) { throw new PasskeyError(desktopAuthKind(error) ?? 'other', error instanceof Error ? error.message : 'Browser sign-in failed'); }
-  }
   const pk = publicKeyOf(optionsJson);
   if (!isObject(pk.rp) || !isObject(pk.user)) throw bad('no rp or user');
   const publicKey = {
@@ -178,7 +159,6 @@ export async function createPasskey(optionsJson: string): Promise<string> {
 /** Wave B task 3 (Jonas, fix round 1): whether the browser can offer passkeys in the username field's autofill (WebAuthn
  *  conditional mediation). False where the API is missing or the check throws. */
 export async function conditionalMediationAvailable(): Promise<boolean> {
-  if (desktopBridge()?.browserAuth) return false; // The native shell uses an explicit system-browser handoff.
   if (typeof window === 'undefined' || !('PublicKeyCredential' in window) || !window.isSecureContext) return false;
   const check = (window.PublicKeyCredential as unknown as { isConditionalMediationAvailable?: () => Promise<boolean> }).isConditionalMediationAvailable;
   if (typeof check !== 'function') return false;
@@ -189,17 +169,6 @@ export async function conditionalMediationAvailable(): Promise<boolean> {
  *  with the assertion as JSON; rejects with a PasskeyError. `conditional` makes it the username field's autofill request
  *  (mediation 'conditional'), ended by aborting its signal; the same options and the same rules apply. */
 export async function getPasskey(optionsJson: string, conditional?: { signal: AbortSignal }): Promise<string> {
-  const bridge = desktopBridge();
-  if (bridge?.browserAuth) {
-    // The shell has no autofill: a conditional request would open the system browser on a field's focus and spend a
-    // ceremony, so it is refused here whatever the caller checked (desktop merge review M1).
-    if (conditional !== undefined) throw new PasskeyError('cancelled', 'Passkey autofill is not available in the desktop app');
-    try {
-      const result = await bridge.browserAuth({ kind: 'get', options: optionsJson });
-      if (typeof result.response !== 'string') throw new Error('Missing browser credential');
-      return result.response;
-    } catch (error) { throw new PasskeyError(desktopAuthKind(error) ?? 'other', error instanceof Error ? error.message : 'Browser sign-in failed'); }
-  }
   const pk = publicKeyOf(optionsJson);
   const publicKey = {
     ...(pk as unknown as Partial<PublicKeyCredentialRequestOptions>),

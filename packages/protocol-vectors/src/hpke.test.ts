@@ -1,4 +1,5 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
 import { deriveKeyPair, sealBase, openBase } from './hpke.ts';
 import { fromHex, hex } from './bytes.ts';
 
@@ -20,15 +21,15 @@ describe('hpke', () => {
   it('RFC 9180 A.1', async () => {
     const e = await deriveKeyPair(fromHex(A1.ikmE));
     const r = await deriveKeyPair(fromHex(A1.ikmR));
-    expect(hex(e.sk)).toBe(A1.skEm);
-    expect(hex(e.pk)).toBe(A1.pkEm);
-    expect(hex(r.sk)).toBe(A1.skRm);
-    expect(hex(r.pk)).toBe(A1.pkRm);
+    assert.strictEqual(hex(e.sk), A1.skEm);
+    assert.strictEqual(hex(e.pk), A1.pkEm);
+    assert.strictEqual(hex(r.sk), A1.skRm);
+    assert.strictEqual(hex(r.pk), A1.pkRm);
     const { enc, ct } = await sealBase(r.pk, fromHex(A1.info), fromHex(A1.aad), fromHex(A1.pt), fromHex(A1.ikmE));
-    expect(hex(enc)).toBe(A1.pkEm);
-    expect(hex(ct)).toBe(A1.ct);
-    expect(hex(await openBase(r.sk, enc, fromHex(A1.info), fromHex(A1.aad), ct))).toBe(A1.pt);
+    assert.strictEqual(hex(enc), A1.pkEm);
+    assert.strictEqual(hex(ct), A1.ct);
+    assert.strictEqual(hex(await openBase(r.sk, enc, fromHex(A1.info), fromHex(A1.aad), ct)), A1.pt);
     const flipped = ct.slice(); flipped[0]! ^= 1;
-    await expect(openBase(r.sk, enc, fromHex(A1.info), fromHex(A1.aad), flipped)).rejects.toThrow();
+    await assert.rejects(openBase(r.sk, enc, fromHex(A1.info), fromHex(A1.aad), flipped));
   });
 });

@@ -41,8 +41,10 @@ for every project on the machine, not only this one; it is the intended effect, 
 distribution-packaged Rust keeps working if you remove the `PATH` entry.
 
 Build with `npm run cargo -- <args>` (or run `npm run target:cap` after plain cargo): it sweeps the build output a newer
-build superseded, so `target/` stays small, and it never touches the native crates' artifacts, so nothing expensive
-rebuilds. What is pinned and why is in `docs/dev/testing.md`, "Keeping target/ small".
+build superseded, so `target/` stays small. That covers cargo's unit directories under `target/debug/build/<package>/`
+(the layout since Rust 1.100; a workspace library keeps its three newest) and the `target/debug/deps` files of the
+layout before. It never touches the native crates' artifacts, so nothing expensive rebuilds. What is pinned and why is
+in `docs/dev/testing.md`, "Keeping target/ small".
 
 ## Protocol changes
 
@@ -50,6 +52,30 @@ rebuilds. What is pinned and why is in `docs/dev/testing.md`, "Keeping target/ s
 1. a bump of the affected version integer (`e2ee_version`, `media_version` or the wire version),
 2. regenerated vectors (`npm run vectors`) with the diff explained,
 3. a note in `protocol/07-versioning.md` describing the compatibility window.
+
+## JavaScript and TypeScript
+
+The product has no JavaScript but one page: the server and the Bot are Go, the core and the desktop app are Rust. The
+JavaScript and TypeScript in the repository is otherwise tooling, and Node 24 (`.nvmrc`) runs it as it is. There is no
+compiler: Node strips the types from a `.ts` file when it runs it. Only the sign-in page is built. Tests use `node:test`.
+
+| Where | What it is | Why it exists |
+| --- | --- | --- |
+| `scripts/*.mjs` | the documentation and CI checks, the generators, the packaging and release helpers | CI, the releases and `npm run ci:local` run them |
+| `packages/protocol-vectors` | a second implementation of the wire formats, in TypeScript, with its own tests | it generates `protocol/vectors`, which the Rust and Go implementations are tested against, so an error in one of them shows |
+| `clients/desktop/strings`, `clients/desktop/design` | the desktop app's strings and design tokens, as `.ts` data with tests | `scripts/gen-gpui-strings.mjs` and `scripts/gen-gpui-tokens.mjs` write the app's Rust tables from them |
+| `internal/desktopauth/browser` | the page the system's browser shows for a passkey or identity-provider sign-in | WebAuthn needs a page of the instance's own origin. `scripts/build-desktop-auth.mjs` bundles it into `browser.js`, which `dillad` embeds; `npm run check:desktop-auth` holds the two together and `npm run test:desktop-auth` tests the page |
+| `internal/releasefeed/testdata/gen.mjs` | writes the signed feeds a Go test reads | run by hand, when the feed format changes |
+| `docs/design` | the browser scripts of the design prototypes | reference only: the prototypes are opened in a browser by hand, and Node runs none of it |
+| `experiments/gpui-pixel-proof` | the reference renderer of an old experiment, with its own `package.json` | the one place that still uses Playwright. Only `gpui-proofs.yml` runs it, and only when started by hand |
+
+The root `package.json` has two dependencies: `esbuild`, which bundles the sign-in page, and `js-yaml`, with which the
+workflow checker and some script tests read YAML. `packages/protocol-vectors` has none. The jobs of `desktop-gpui.yml`
+install no npm package, and `npm run check:ci` keeps it so. The release jobs install none either: `npm run test:ci-check`
+walks the imports of every script that a job without an `npm ci` runs, and fails when one imports a package.
+
+Nothing checks the types: neither `typescript` nor `@types/node` is installed, so an editor may report Node's own
+modules as unknown; run the tests to know whether a `.ts` file is right.
 
 ## Documentation
 
@@ -78,10 +104,11 @@ CI is two workflows, one per product, and each reports one required check:
 - `server` (`.github/workflows/server.yml`, check `server-ok`): the Go server, the Rust core checks, the docs gates, the
   CI scripts' own tests, the installer and Bot operation scripts that a release ships, and the release build.
 - `desktop-gpui` (`.github/workflows/desktop-gpui.yml`, check `desktop-gpui-ok`): the desktop app on Linux, macOS and
-  Windows, the wasm core and `packages/media`.
+  Windows, and the desktop media call tests (`dilla-media`'s live tests).
 
 Both checks are required on a pull request. A desktop change never waits for Go jobs, and a server change never starts a
-Mac or Windows build. The browser client is gone: there is no web or Node job, and no `desktop-ci.yml`.
+Mac or Windows build. The browser client is gone: there is no web job, and no `desktop-ci.yml`.
+The JavaScript that is left has no job of its own ([below](#javascript-and-typescript)).
 
 `npm run ci:local` runs the server workflow, and the desktop app's Linux commands as one job, on your machine, reading
 the jobs from the workflow files, so a failure shows up before the push. `npm run ci:local -- --changed` runs only the
@@ -97,11 +124,12 @@ per area:
 | --- | --- | --- |
 | docs | `docs/**`, any `*.md`, `LICENSE*`, `DCO`, `.superpowers/**` | nothing: only server's `docs` job and each workflow's check run (the docs, brief and copy checks and their tests, the docs screenshots, the private-reference guard and `check:ci`) |
 | server | `internal/**`, `cmd/**`, `go.mod`, `go.sum`, `sqlc*`, `deploy/**`, two desktop files that Go tests read (`clients/desktop/design/tokens.css`, the tray icon), `protocol/*.md` (a Go test parses the route tables) | nothing: a server change does not start the desktop jobs |
-| desktop | `clients/desktop/**`, `packages/media/**`, `e2e/**`, `experiments/**`, `docs/design/flows/**` (the strings tests compare them) | nothing: a desktop change runs no Go job |
+| desktop | `clients/desktop/**`, `experiments/**`, `docs/design/flows/**` (the strings tests compare them) | nothing: a desktop change runs no Go job |
 | shared | `core/**` (Markdown included: a vendored crate compiles its README), `testkit/**`, `protocol/**` (except `*.md`, which counts as server), `Cargo.*`, `package*.json`, the toolchain files, the protocol vectors | server, desktop |
 | server-contract | every Go package under `internal/`, `cmd/dilla-testhost/**`, `go.mod`, `go.sum` | the server jobs, plus only the desktop workflow's Linux client shard (the desktop client's tests against the real server); never the Mac or Windows jobs |
 | text | the profile-text generator, its tables and its rule (`internal/auth/profile_*`) | the server-scripts step that regenerates them |
-| ci | `.github/**`, `scripts/**` | everything |
+| bot | the Bot's own paths: `internal/bot/**`, `internal/botsupervisor/**`, `internal/permbits/**`, `cmd/dillabot/**`, its helper crate `core/dilla-bot-core/**`, the test host's Bot side (`cmd/dilla-testhost/bot*.go`, `cmd/dilla-testhost/releases_feed*.go`, `clients/desktop/dilla-client/src/testing/host/**`) and the Bot's suites (`tests/bot.rs`, `tests/bot_admin.rs` and `tests/releases.rs` of `dilla-client`, `tests/bot.rs` and `tests/bot_admin.rs` of `dilla-desktop`) | only the desktop workflow's two Linux Bot shards, in a pull request too. It gates no job, and each path keeps the area it has above |
+| ci | `.github/**`, `scripts/**` | every area but `bot` |
 
 What that means in practice:
 
@@ -109,24 +137,37 @@ What that means in practice:
 - A Go change under `internal/**`, `cmd/dilla-testhost`, `go.mod` or `go.sum` runs the server jobs and only the Linux
   client shard of the desktop workflow.
 - A change under `core/` runs both workflows in full.
+- A change to the Bot (the `bot` row) runs what its paths ran before and the two Linux Bot shards, estimated at 30 to 44
+  minutes each: one runs the suites that need a live Bot or server, the other the app's own automation suites. No other
+  pull request runs them, not even one that changes CI itself or one whose diff cannot be read; a push to main always
+  runs both. A Bot change beside a path no rule names still runs them.
 - A push to main runs every server area, and so does any run whose diff cannot be computed or touches a path no rule names. The desktop workflow narrows it from the last green main push run
   (`scripts/ci-push-base.mjs`), so a server-only merge after a green desktop state starts no Mac or Windows job. A main
-  push always runs the Bot shard, and a push that a green pull request run already covered (same tree) runs only that Bot shard. When no green base is found, everything runs.
+  push always runs the two Bot shards, and a push that a green pull request run already covered (same tree) runs only those. When no green base is found, everything runs.
 
 A gate tests `!= 'false'`, so a missing output runs the job.
-Skipped jobs count as passed for required checks. Each `*-ok` job needs every other job of its workflow and is red
-when any failed or was cancelled. No container image is built or published. A new
+Skipped jobs count as passed for required checks. Each `*-ok` job needs every other job of its workflow and passes only
+when every one of them ended `success` or `skipped` and at least one succeeded. Every other result fails the check:
+`failure`, `cancelled`, an empty value, a word GitHub adds later, and `abandoned`, which GitHub reports for a job that
+never got a runner (its documentation lists four results, and `abandoned` is not one of them). The nightly report
+applies the same rule (`conclusionOf` in `scripts/ci-nightly-issue.mjs`), and `npm run check:ci` holds both workflows
+and the script to it. No container image is built or published. A new
 job belongs to one workflow (`REQUIRED_JOBS` in `scripts/check-ci-workflow.mjs`) and needs `needs: changes`, an
 `if:`, an entry in that workflow's `JOB_GATES`, and a place in the workflow's completion needs (server jobs go in `server-work-complete`, desktop-gpui jobs in `desktop-gpui-ok`'s `needs`);
 `npm run check:ci` enforces them. A new test or build that reads a file from another area needs a path rule: a guard test in
-`scripts/ci-areas.test.mjs` scans the sources for such reads.
+`scripts/ci-areas.test.mjs` scans the sources for such reads. A new test in `internal/api`, `internal/ds` or
+`internal/dillad` that runs on both engines needs no CI change: `go-postgres` runs every test there that reads `DILLA_TEST_PG`, itself or through a helper in
+the package's test files (see `docs/dev/testing.md`).
 
-`clients/desktop/reference/web-client/` is a frozen reference copy of the old browser client's logic. Nothing builds or
-type-checks it and CI does not run it; it stays only because the Rust tests read it.
+The old browser client is gone, and no copy of it is kept: git history has it. The desktop client's Rust tests read the
+server's own source instead: `protocol/socket-routes.json` for the routes (`protocol/README.md` § Socket route manifest)
+and `internal/gateway/frame.go` for the gateway's ops. A server change that adds a route or an op therefore needs a row
+in the client's table, or in the test's list of what the app does not use.
 
 The server workflow has a `ci-watchdog` job (`scripts/ci-watchdog.py`). It cancels the run at the first failed job, so a broken
 build does not keep the other jobs busy. The watchdog ignores a job that GitHub never gave a runner. It fails open: when its own API
-calls fail, it stops watching with a warning and never cancels a run.
+calls fail, it stops watching with a warning and never cancels a run. "desktop sign" has its own small watcher in the same
+script, the `starved-watchdog` job: it cancels the run only when its Mac or Windows build never got a runner.
 
 `scripts/retry-on.mjs` retries a command, at most three attempts, only when its output matches a known network error.
 It wraps `go mod download` in every Go job (`server-release.yml` included) and the macOS notarization staple in the native
@@ -135,12 +176,14 @@ evidence exists.
 
 `ci-rerun-starved.yml` re-runs the failed jobs of a `server` or `desktop-gpui` run once. It acts only on attempt 1 of a run
 that concluded `failure`, when at least one job never got a runner and no job really failed. A run with a real failure
-is never re-run.
+is never re-run. A starved "desktop sign" run is not re-run but dispatched afresh, once
+([RELEASING.md](RELEASING.md#when-a-desktop-run-fails)). A job that never got a runner fails the workflow's required
+check, so when the job starves in the re-run too, the check stays red until you re-run the job by hand.
 
 ### Dependency updates
 
 Dependabot (`.github/dependabot.yml`) checks daily and opens at most one grouped pull request per ecosystem: Cargo, Go
-modules, npm (the root and its workspaces, plus `experiments/gpui-pixel-proof`) and GitHub Actions. Major versions come in
+modules, npm (the root's two packages, plus `experiments/gpui-pixel-proof`) and GitHub Actions. Major versions come in
 a separate group per ecosystem, so a breaking major never holds back the minor and patch updates. Actions stay pinned as
 `uses: owner/repo@<sha> # vX`, and Dependabot rewrites both.
 

@@ -1,9 +1,12 @@
 package dillad
 
 import (
+	"bytes"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/dilla-chat/dilla/internal/id"
@@ -24,7 +27,7 @@ func TestTheProxyRecordsAnAdmissionOnlyForAJoinItLetsThrough(t *testing.T) {
 	noted := &admissions{}
 	mux := server.NewMux()
 	if err := mountRTC(mux, fakeSFU{url: upstream.URL},
-		fakeGate{room: "room-1", leaves: map[id.ID]bool{dev: true}, noted: noted}, nil, unmetered()); err != nil {
+		fakeGate{room: "room-1", leaves: map[id.ID]bool{dev: true}, noted: noted}, nil, unmetered(), nil); err != nil {
 		t.Fatalf("mountRTC: %v", err)
 	}
 	get := func(query string) int {
@@ -57,5 +60,25 @@ func TestTheProxyRecordsAnAdmissionOnlyForAJoinItLetsThrough(t *testing.T) {
 	}
 	if got := noted.resumeFlags(); len(got) != 2 || got[0] || !got[1] {
 		t.Fatalf("resume flags = %v, want [false true]: the fresh join, then the resume", got)
+	}
+}
+
+// The proxy's own lines go to the logger the instance was given, not to the process's default one: `[log]` in dilla.toml
+// sets the first.
+func TestTheProxyLogsToTheInstancesLogger(t *testing.T) {
+	upstream := httptest.NewServer(http.NotFoundHandler())
+	upstream.Close() // nobody answers: the proxy says so
+	dev := id.New()
+	var logs bytes.Buffer
+	mux := server.NewMux()
+	if err := mountRTC(mux, fakeSFU{url: upstream.URL}, fakeGate{room: "room-1", leaves: map[id.ID]bool{dev: true}}, nil, unmetered(),
+		slog.New(slog.NewTextHandler(&logs, nil))); err != nil {
+		t.Fatalf("mountRTC: %v", err)
+	}
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet,
+		"/rtc?access_token="+url.QueryEscape(dev.String()+"@room-1")+clientProto, nil))
+	if rec.Code != http.StatusBadGateway || !strings.Contains(logs.String(), "http: proxy error") {
+		t.Fatalf("status %d, log %q; want 502 and the proxy's line", rec.Code, logs.String())
 	}
 }

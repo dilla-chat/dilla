@@ -405,7 +405,9 @@ whose content was archived becomes un-archived again when this device deletes or
 its deletion goes into a later chunk; a deleted row that was never archived goes as a deletion
 entry the first time. A deleted message's author edits are deleted with it (their bodies are
 dropped, `04-envelope-and-franking.md` § Semantics), so their drop travels the same way; a deleted
-repeat of a `msg_id` (not its resolved target) leaves the original's edits alone. A confirmation
+repeat of a `msg_id` (not its resolved target) leaves the original's edits alone. A row that only an unverified
+removal hides (`10-community-bot.md` § Role delegation and human moderation API) is not deleted: it gives no
+deletion entry, and its content is not archived while it is hidden. A confirmation
 marks a row archived only in the state and provenance its entry carried: a row whose content went
 into a chunk and that was deleted before that chunk was confirmed stays un-archived, and its
 deletion goes into the next chunk; so does a live row that replaced a shared copy in between. A null envelope is accepted only as a deletion entry, and only a deletion
@@ -507,7 +509,8 @@ fails:
 **Merging.** An entry whose group the reader does not hold is counted in `unheld_group`: nothing
 is stored, and importing the chunk again after joining the group takes it. An entry is skipped
 (`skipped`) when the group's channel is not the entry's, when a moderator's removal took its `(group_id, seq)`
-(its tombstone is held: a removed message is never restored), when its envelope does not decode
+(its tombstone is held: a removed message is never restored; an unverified removal keeps a message, a reaction or
+a pin out the same way, but not an edit, a delete, a taken back reaction or an unpin), when its envelope does not decode
 strictly, or when a row of equal or higher rank is held at its `(group_id, seq)`. Live (0) beats archive (1), which beats shared (2);
 an equal or lower rank never replaces a row. A restored entry is stored as provenance 1, or keeps
 2 (and its `shared_by`) when it was shared: restoring never raises trust. The only replacement is
@@ -524,8 +527,9 @@ live row. A live row held for its sender's list that a kept copy keeps out recor
 evidence, so the copy is never released as live. A replaced or blanked copy's fold target is
 folded again. A deletion entry blanks a held restored or shared copy at its seq and folds again,
 or, at a seq not held, stores a deleted marker as provenance 1: content for that seq from an older
-chunk then meets an equal rank and is skipped, so the deletion holds in either import order. It
-never touches a live row, and a row already deleted stays as it is (both `skipped`). Restored rows
+chunk then meets an equal rank and is skipped, so the deletion holds in either import order. A long
+post at its seq that waits for its sender's attested account kind is dropped with its text. A
+deletion entry never touches a live row, and a row already deleted stays as it is (both `skipped`). Restored rows
 are marked archived, so they are never archived again, and folded as they land, in any order (an edit or a delete may arrive before its target).
 A fold row (an edit, delete, reaction or pin) counts only when it is at least as trusted as its
 target (its provenance number at most the target's): restored or shared history never changes a

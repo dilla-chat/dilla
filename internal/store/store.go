@@ -250,11 +250,17 @@ type ModerationRemovalPage struct {
 
 // ModerationRemovals requires Accept to run inside the same transaction as
 // the action event. It allocates a durable per-group revision and tombstones
-// the target application message before returning.
+// the target application message before returning. A target that retention has
+// pruned has no row to tombstone: it is accepted while its fingerprint row is
+// there. A target already removed or deleted, and one the instance holds
+// neither row of, is ErrNotFound.
 type ModerationRemovals interface {
 	AcceptModerationRemoval(context.Context, ModerationRemovalRow) (ModerationRemovalRow, error)
 	GetModerationRemoval(context.Context, id.ID, id.ID) (ModerationRemovalRow, error)
 	GetModerationRemovalByRequest(context.Context, id.ID) (ModerationRemovalRow, error)
+	// GetModerationRemovalOfMessage is the accepted removal of a group's message, by its sequence.
+	// There is at most one.
+	GetModerationRemovalOfMessage(ctx context.Context, groupID id.ID, seq uint64) (ModerationRemovalRow, error)
 	ListModerationRemovals(context.Context, id.ID, uint64, int32) (ModerationRemovalPage, error)
 }
 
@@ -665,7 +671,8 @@ type Messages interface {
 	TombstoneAppMessage(ctx context.Context, groupID id.ID, seq uint64, at int64) error
 	// PruneAppMessages applies invariant 10's TWO independent deletion triggers (R28/D14) in one
 	// statement: delivery retention (`cursorFloor`, the lowest seq every ELIGIBLE device has
-	// passed -- 0 meaning no eligible cursor exists and so no deletion -- or `deliveryFloor`,
+	// passed -- 0 meaning that no device is eligible, or that an eligible member device has
+	// acknowledged nothing yet, and so no deletion either way -- or `deliveryFloor`,
 	// now - MessageRetention) and archival retention (`expires` against `now`, where NULL means
 	// retained indefinitely). Deviation D14: three parameters, not two, and `now` is not the
 	// delivery floor. In the same transaction it raises the group's PrunedBelow to the highest
@@ -699,7 +706,14 @@ type Messages interface {
 type Cursors interface {
 	PutCursor(ctx context.Context, deviceID, groupID id.ID, lastSeq, lastEpoch uint64, at int64) error
 	GetCursor(ctx context.Context, deviceID, groupID id.ID) (CursorRow, error)
-	MinCursor(ctx context.Context, groupID id.ID, activeSince int64) (uint64, error) // eligible devices only
+	// MinCursor is the group's retention floor: the lowest seq an eligible device has
+	// acknowledged, or 0. No eligible device is revoked or belongs to a disabled user. A current
+	// member device is eligible while it is seen or acknowledging, which is its `last_seen` or
+	// its cursor row's `updated` at or after `activeSince`. It counts at its cursor's last_seq,
+	// or at 0 with no cursor row in the group. A cursor row with no `devices` row, or of a device
+	// that is not a current member, is eligible while its own `updated` is at or after
+	// `activeSince`.
+	MinCursor(ctx context.Context, groupID id.ID, activeSince int64) (uint64, error)
 }
 
 // Structure is 006_structure.sql and its successors, implemented from Plan 2

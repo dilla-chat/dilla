@@ -567,7 +567,7 @@ pub(super) fn start(
             };
             let _ = ready_tx.send(Ok(()));
             if let Err(e) = pump(&stream, frames, &stop_c) {
-                log::warn!("application audio ended ({})", e.kind());
+                log::warn!("application audio ended ({})", e.code());
             }
             drop(stream);
             drop(com);

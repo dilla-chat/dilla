@@ -26,8 +26,8 @@ pub enum PrefsError {
 }
 
 impl PrefsError {
-    /// The kind for a log line, never the text (a path or an OS message).
-    pub fn kind(&self) -> &'static str {
+    /// The code for a log line, never the text (a path or an OS message).
+    pub fn code(&self) -> &'static str {
         match self {
             Self::Encode(_) => "encode",
             Self::Io(_) => "io",

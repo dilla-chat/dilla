@@ -272,29 +272,29 @@ func (o *OIDC) AuthURLOffline(state, nonce, verifier string) (string, error) {
 func (o *OIDC) Exchange(ctx context.Context, code, verifier, nonce string) (string, string, string, error) {
 	p, idVerifier, err := o.discover(ctx)
 	if err != nil {
-		return "", "", "", err
+		return "", "", "", &exchangeError{"discovery", err}
 	}
 	cfg := o.oauthConfig(p)
 	tok, err := cfg.Exchange(ctx, code, oauth2.VerifierOption(verifier))
 	if err != nil {
-		return "", "", "", fmt.Errorf("auth: oidc exchange: %w", err)
+		return "", "", "", &exchangeError{"token", fmt.Errorf("auth: oidc exchange: %w", err)}
 	}
 	raw, ok := tok.Extra("id_token").(string)
 	if !ok || raw == "" {
-		return "", "", "", errors.New("auth: oidc response carried no id_token")
+		return "", "", "", &exchangeError{"no_id_token", errors.New("auth: oidc response carried no id_token")}
 	}
 	idToken, err := idVerifier.Verify(ctx, raw)
 	if err != nil {
-		return "", "", "", fmt.Errorf("auth: verify id_token: %w", err)
+		return "", "", "", &exchangeError{"verify", fmt.Errorf("auth: verify id_token: %w", err)}
 	}
 	if idToken.Nonce != nonce {
-		return "", "", "", errors.New("auth: id_token nonce mismatch")
+		return "", "", "", &exchangeError{"nonce", errors.New("auth: id_token nonce mismatch")}
 	}
 	var claims struct {
 		Email string `json:"email"`
 	}
 	if err := idToken.Claims(&claims); err != nil {
-		return "", "", "", fmt.Errorf("auth: id_token claims: %w", err)
+		return "", "", "", &exchangeError{"claims", fmt.Errorf("auth: id_token claims: %w", err)}
 	}
 	return idToken.Issuer, idToken.Subject, claims.Email, nil
 }
@@ -325,4 +325,32 @@ func StateCookie(name, value string, maxAge int) *http.Cookie {
 // finishes only a pending desktop ceremony.
 func DesktopOIDCStateCookie(value string, maxAge int) *http.Cookie {
 	return &http.Cookie{Name: "__Secure-dilla-desktop-oidc", Value: value, MaxAge: maxAge, Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode}
+}
+
+// exchangeError is a failed Exchange with the step it failed at, a fixed word.
+type exchangeError struct {
+	step string
+	err  error
+}
+
+func (e *exchangeError) Error() string { return e.err.Error() }
+func (e *exchangeError) Unwrap() error { return e.err }
+
+// ExchangeFailure is what a log may say of an error of Exchange, whose text quotes the provider's answer: the step that
+// failed, and for a refusal of the token endpoint its status and its error code. That code is the provider's own text:
+// the caller checks it against the codes it knows.
+func ExchangeFailure(err error) (step string, status int, code string) {
+	step = "unknown"
+	var failed *exchangeError
+	if errors.As(err, &failed) {
+		step = failed.step
+	}
+	var refused *oauth2.RetrieveError
+	if errors.As(err, &refused) {
+		code = refused.ErrorCode
+		if refused.Response != nil {
+			status = refused.Response.StatusCode
+		}
+	}
+	return step, status, code
 }

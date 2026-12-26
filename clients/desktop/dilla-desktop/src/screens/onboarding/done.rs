@@ -16,9 +16,8 @@ use dilla_client::state::restore::RestoreState;
 use dilla_client::state::{AppState, Channel, CommunityId};
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AppContext as _, ClipboardItem, Context, EventEmitter, FocusHandle, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
-    div, px,
+    ClipboardItem, Context, EventEmitter, FocusHandle, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use zeroize::Zeroizing;
 
@@ -39,9 +38,6 @@ use crate::screens::{FocusNext, FocusPrevious};
 use crate::strings::{t, tf};
 use crate::{tracked, tracked_box, tracked_focus};
 
-/// The refusal a print that could not start shows, with its code (the web's print cannot fail, so it has no copy of
-/// its own: the factor area's generic one).
-const PRINT_FAILED: &str = "factor.error.other";
 /// app.css `.dw-signup-codes .d-code-list__summary`: 8px between the count and the actions and between the actions,
 /// each 32px high and 4px in.
 const SUMMARY_GAP: f32 = 8.0;
@@ -267,13 +263,13 @@ impl DoneView {
     }
 
     /// Print (Onboarding.tsx `onPrint`, the browser's print): the system's print dialog, given the codes' document.
-    fn print(&mut self, cx: &mut Context<Self>) {
-        self.print_with(crate::print::system, cx);
+    fn print(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.print_with(crate::print::system, window, cx);
     }
 
     /// Print through `printer` (the system's dialog; a test's stand-in). The document is made from the codes the step
     /// holds at the press, so nothing is printed once Open dilla has wiped them; a print that could not start says why.
-    fn print_with<F, Fut>(&mut self, printer: F, cx: &mut Context<Self>)
+    fn print_with<F, Fut>(&mut self, printer: F, window: &Window, cx: &mut Context<Self>)
     where
         F: FnOnce(String, Zeroizing<Vec<u8>>) -> Fut + Send + 'static,
         Fut: std::future::Future<Output = Result<crate::print::Printed, crate::print::PrintError>>
@@ -287,19 +283,14 @@ impl DoneView {
         let title = t("factor.codes.title").to_owned();
         self.problem = None;
         cx.notify();
-        cx.spawn(async move |this, cx| {
-            let printed = cx
-                .background_spawn(async move { printer(title, document).await })
-                .await;
-            if let Err(e) = printed {
-                log::warn!("print: {}", e.code());
-                let _ = this.update(cx, |this, cx| {
-                    this.problem = Some(tf(PRINT_FAILED, &[("code", e.code())]).into());
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
+        crate::print::start(
+            title,
+            document,
+            printer,
+            |this: &mut Self, line, _, _| this.problem = Some(line),
+            window,
+            cx,
+        );
     }
 
     /// The codes' block: the copy, the summary (count, Copy, Print, Show/Hide), the list while shown, the tick.
@@ -363,7 +354,7 @@ impl DoneView {
                     t("factor.codes.print"),
                     &self.handles.print,
                 )
-                .on_click(cx.listener(|this, _, _, cx| this.print(cx))),
+                .on_click(cx.listener(|this, _, window, cx| this.print(window, cx))),
             )))
             .child(share(tracked_focus(
                 "onboarding-codes-show",
@@ -515,7 +506,7 @@ impl Render for DoneView {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::TestAppContext;
+    use gpui::{AppContext as _, TestAppContext};
 
     fn ten() -> BackupCodes {
         BackupCodes(Zeroizing::new(
@@ -686,8 +677,12 @@ mod tests {
     fn print_hands_the_dialog_the_codes(cx: &mut TestAppContext) {
         let (done, vcx) = print_view(cx);
         let handed = Handed::default();
-        done.update(vcx, |d, cx| {
-            d.print_with(printer(&handed, || Ok(crate::print::Printed::Sent)), cx);
+        done.update_in(vcx, |d, window, cx| {
+            d.print_with(
+                printer(&handed, || Ok(crate::print::Printed::Sent)),
+                window,
+                cx,
+            );
         });
         vcx.run_until_parked();
         let handed = handed.lock().unwrap();
@@ -707,10 +702,14 @@ mod tests {
     fn print_after_the_step_is_left_prints_nothing(cx: &mut TestAppContext) {
         let (done, vcx) = print_view(cx);
         let handed = Handed::default();
-        done.update(vcx, |d, cx| {
+        done.update_in(vcx, |d, window, cx| {
             d.toggle_saved(cx);
             d.open(cx);
-            d.print_with(printer(&handed, || Ok(crate::print::Printed::Sent)), cx);
+            d.print_with(
+                printer(&handed, || Ok(crate::print::Printed::Sent)),
+                window,
+                cx,
+            );
         });
         vcx.run_until_parked();
         assert!(
@@ -725,9 +724,10 @@ mod tests {
     fn a_print_that_cannot_start_says_why(cx: &mut TestAppContext) {
         let (done, vcx) = print_view(cx);
         let handed = Handed::default();
-        done.update(vcx, |d, cx| {
+        done.update_in(vcx, |d, window, cx| {
             d.print_with(
                 printer(&handed, || Ok(crate::print::Printed::Cancelled)),
+                window,
                 cx,
             );
         });
@@ -735,9 +735,10 @@ mod tests {
         done.read_with(vcx, |d, _| {
             assert!(d.problem.is_none(), "a cancel is no problem");
         });
-        done.update(vcx, |d, cx| {
+        done.update_in(vcx, |d, window, cx| {
             d.print_with(
                 printer(&handed, || Err(crate::print::PrintError::Unsupported)),
+                window,
                 cx,
             );
         });

@@ -186,7 +186,7 @@ impl Fixture {
         })
     }
 
-    /// The line the driver's `fixture` command answers and the web shooter's `--check` prints.
+    /// The line the driver's `fixture` command answers.
     pub fn line(&self) -> String {
         self.spec.fixture_line_with(&self.digest, &self.ids)
     }

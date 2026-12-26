@@ -11,12 +11,12 @@ use std::time::{Duration, Instant};
 
 use dilla_client::Client;
 use dilla_client::features::moderation::{
-    Evidence, REMOVAL_EXCERPT_CHARS, Removal, RemovalOutcome, removal_reason_ok,
+    Evidence, REMOVAL_EXCERPT_CHARS, Refusal, Removal, RemovalOutcome, removal_reason_ok,
 };
 use dilla_client::state::{ChannelId, CommunityId, Member, MessageId, TimelineItem, UserId};
 use gpui::{
     App, AppContext as _, Context, Entity, EntityInputHandler as _, Focusable as _, Subscription,
-    Window,
+    Task, Window,
 };
 use gpui_component::input::{InputEvent, TextareaState};
 use zeroize::Zeroizing;
@@ -39,8 +39,8 @@ pub struct Editing {
     pub key: String,
     pub channel: ChannelId,
     pub msg: MessageId,
-    /// Set from the item when the editor opened; only an own message gets one.
-    pub own: bool,
+    /// Set from the item when the editor opened; only the viewer's own message, from any of their devices, gets one.
+    pub mine: bool,
     pub input: Entity<TextareaState>,
     /// `None` while a fixture is drawn: saving then only closes the editor.
     client: Option<Rc<Client>>,
@@ -64,12 +64,7 @@ pub struct Editing {
 pub(crate) fn edit_refusal<E>(
     answer: Result<Result<(), dilla_client::ClientError>, E>,
 ) -> Option<String> {
-    let code = match answer {
-        Ok(Ok(())) => return None,
-        Ok(Err(dilla_client::ClientError::Sync(code))) => code,
-        Ok(Err(dilla_client::ClientError::Stopped)) | Err(_) => "E_STOPPED".to_owned(),
-        Ok(Err(_)) => "E_NETWORK".to_owned(),
-    };
+    let code = super::actions::failure_code(&answer)?;
     Some(if code == "E_UMK_CHANGED" {
         crate::strings::t("privacy.changed").to_owned()
     } else {
@@ -153,9 +148,13 @@ pub struct Moderating {
     pub removal: Option<Removal>,
     pub proof: Option<[u8; 16]>,
     pub evidence: Option<Evidence>,
+    /// Why the last attempt was refused, said under the message's excerpt until the reason is changed or sent again.
+    pub refused: Option<Refusal>,
     /// The dialog is open (`moderateDialogOpen`); closed on an unsettled result, the status line shows instead.
     pub open: bool,
     client: Option<Rc<Client>>,
+    /// The reason's typing, which clears [`Moderating::refused`].
+    _typed: Subscription,
 }
 
 impl Moderating {
@@ -193,8 +192,20 @@ impl Moderating {
         self.evidence == Some(Evidence::Accepted)
     }
 
-    /// An accepted or unknown outcome: the result is shown.
-    fn take(&mut self, outcome: RemovalOutcome) {
+    /// The answer of the attempt being sent. An accepted or unknown outcome is shown as the result; a refusal goes back to
+    /// the reason and says why. One that comes while this dialog sends nothing belongs to a dialog it replaced: ignored.
+    pub(super) fn take(&mut self, outcome: RemovalOutcome) {
+        if let Removal::Rejected(why) = outcome.removal {
+            if self.phase != ModPhase::Sending {
+                return;
+            }
+            self.refused = Some(why);
+            self.phase = ModPhase::Confirm;
+            self.removal = None;
+            self.proof = None;
+            self.evidence = None;
+            return;
+        }
         self.phase = ModPhase::Result;
         self.removal = Some(outcome.removal);
         self.proof = Some(outcome.proof_request_id);
@@ -204,6 +215,14 @@ impl Moderating {
 
 /// What a `<#id>` pill's click or Enter calls with its channel ([`MessageUi::open_channel`]).
 pub type OnOpenChannel = Rc<dyn Fn(ChannelId, &mut gpui::App)>;
+
+/// The one loop that reads `channel`'s pins until none of `msgs`, unpinned in its dialog, is among them. Dropping it ends
+/// the loop.
+struct Unpinning {
+    channel: ChannelId,
+    msgs: Vec<MessageId>,
+    _reads: Task<()>,
+}
 
 #[derive(Default)]
 pub struct MessageUi {
@@ -217,6 +236,13 @@ pub struct MessageUi {
     pub menu: Option<String>,
     /// The channel whose pins dialog is open.
     pub pins: Option<ChannelId>,
+    /// The channels whose pins read failed while their dialog was open (shown as an error with Retry, like `bans_error`).
+    pub pins_error: std::collections::HashSet<ChannelId>,
+    /// Which read of a channel's pins is the current one: bumped by open, close and retry, so a late answer of an
+    /// earlier read records nothing.
+    pins_token: HashMap<ChannelId, u64>,
+    /// The reads after an Unpin in the pins dialog ([`read_until_unpinned`]).
+    unpinning: Option<Unpinning>,
     /// The row a jump flashes, and since when: the flash starts at the row's first draw (the log may need frames to bring
     /// the row in), not at the jump.
     pub flash: Option<(String, Option<Instant>)>,
@@ -677,6 +703,7 @@ pub fn release(client: &Rc<Client>, cx: &mut App) {
                 if let Some(channel) = ui.pins.take() {
                     client.messages().close_pins(channel);
                 }
+                ui.pins_error.clear();
                 ui.deleting = None;
                 ui.deleting_busy = false;
                 ui.menu = None;
@@ -791,8 +818,11 @@ impl MessageUi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Only the own message can be edited (the instance refuses another's fold, and a foreign row must never show an editor).
-        if !item.own {
+        // Only the viewer's own message, from any of their devices, can be edited: the core sends no edit of another
+        // person's and every receiver ignores one (the instance cannot read an edit), so a foreign row never shows an
+        // editor.
+        let mine = item.mine(ctx.state.account.user_id);
+        if !mine {
             return;
         }
         let (Some(channel), Some(msg)) = (ctx.channel, item.msg_id) else {
@@ -849,7 +879,7 @@ impl MessageUi {
             key: item.key.clone(),
             channel,
             msg,
-            own: item.own,
+            mine,
             input,
             client,
             window: window.window_handle().window_id(),
@@ -916,7 +946,7 @@ impl MessageUi {
     /// Saves the edit: the fold is queued and the editor closes (the row changes when the core folds it).
     pub fn save_edit(&mut self, cx: &mut Context<Self>) {
         // Own messages only (begin_edit refuses the rest; checked again here against the timeline the editor was opened on).
-        if !self.can_save(cx) || !self.editing.as_ref().is_some_and(|e| e.own) {
+        if !self.can_save(cx) || !self.editing.as_ref().is_some_and(|e| e.mine) {
             return;
         }
         let Some(e) = self.editing.take() else { return };
@@ -991,6 +1021,14 @@ impl MessageUi {
         };
         // The dialog takes the focus when it opens (Dialog.tsx), not the field.
         let reason = cx.new(|cx| TextareaState::new(window, cx));
+        let typed = cx.subscribe(&reason, |ui, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change)
+                && let Some(m) = ui.moderating.as_mut().filter(|m| m.reason == input)
+                && m.refused.take().is_some()
+            {
+                cx.notify();
+            }
+        });
         self.menu = None;
         self.moderating = Some(Moderating {
             channel,
@@ -1008,8 +1046,10 @@ impl MessageUi {
             removal: None,
             proof: None,
             evidence: None,
+            refused: None,
             open: true,
             client: ctx.client.clone(),
+            _typed: typed,
         });
         cx.notify();
     }
@@ -1031,7 +1071,7 @@ impl MessageUi {
     }
 
     /// Conversation.tsx `removeForEveryone`: sends the removal with the typed reason. A refused removal goes back to the
-    /// reason; a failure goes back to it too and is shown (the shell's command error).
+    /// reason and says why; a failure goes back to it too and is shown (the shell's command error).
     pub fn remove_for_everyone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(m) = self.moderating.as_mut() else {
             return;
@@ -1041,6 +1081,7 @@ impl MessageUi {
             return;
         }
         m.phase = ModPhase::Sending;
+        m.refused = None;
         m.sent_reason = reason.clone();
         let (channel, msg, seq) = (m.channel, m.msg, m.seq);
         let excerpt = m.excerpt.clone();
@@ -1065,16 +1106,11 @@ impl MessageUi {
                     return;
                 };
                 match answer {
-                    Ok(outcome) if outcome.removal == Removal::Rejected => {
-                        m.phase = ModPhase::Confirm;
-                        m.removal = None;
-                        m.proof = None;
-                        m.evidence = None;
-                    }
                     Ok(outcome) => m.take(outcome),
                     Err(e) => {
                         m.phase = ModPhase::Confirm;
-                        let text = super::actions::failure_text(&e.code);
+                        let text = super::actions::too_many_removals(&e.code)
+                            .map_or_else(|| super::actions::failure_text(&e.code), str::to_owned);
                         dilla_desktop_ui::components::toast::show_error_toast_in(
                             shown_in, text, cx,
                         );
@@ -1135,12 +1171,6 @@ impl MessageUi {
                     return;
                 };
                 match answer {
-                    Ok(outcome) if outcome.removal == Removal::Rejected => {
-                        m.phase = ModPhase::Confirm;
-                        m.removal = None;
-                        m.proof = None;
-                        m.evidence = None;
-                    }
                     Ok(outcome) => m.take(outcome),
                     Err(_) => {
                         m.phase = ModPhase::Result;
@@ -1163,7 +1193,54 @@ impl MessageUi {
 
     pub fn open_pins(&mut self, channel: ChannelId, cx: &mut Context<Self>) {
         self.pins = Some(channel);
+        self.pins_error.remove(&channel);
+        self.bump_pins(channel);
         cx.notify();
+    }
+
+    /// Starts a new read generation of `channel`'s pins; answers its token.
+    fn bump_pins(&mut self, channel: ChannelId) -> u64 {
+        let t = self.pins_token.entry(channel).or_insert(0);
+        *t += 1;
+        *t
+    }
+
+    /// The token of the pins read now current for `channel`.
+    pub fn pins_token_of(&self, channel: ChannelId) -> u64 {
+        self.pins_token.get(&channel).copied().unwrap_or(0)
+    }
+
+    /// A pins read of generation `token` answered. Every failure is logged, by its code only. It is recorded only while
+    /// that channel's dialog is open and `token` is still the current read: a late answer of an earlier read, or one that
+    /// outlived its dialog, leaves nothing in the dialog. Success, and a read parked for a group that cannot be read yet
+    /// (which answers Ok), record nothing. Answers whether the view must be drawn again.
+    pub fn pins_read_answered<E>(
+        &mut self,
+        channel: ChannelId,
+        token: u64,
+        answer: &Result<Result<(), dilla_client::ClientError>, E>,
+    ) -> bool {
+        if super::actions::failure_code(answer).is_none() {
+            return false;
+        }
+        // The code-only form: a `Sync` string is passed through verbatim by `failure_code`.
+        let log_code = match answer {
+            Ok(Err(e)) => e.code(),
+            _ => "stopped",
+        };
+        log::warn!("pins read failed: {log_code}");
+        self.pins == Some(channel)
+            && self.pins_token_of(channel) == token
+            && self.pins_error.insert(channel)
+    }
+
+    /// The pins dialog's Retry: forgets the failure, starts a new read generation and calls `read` with its token. With
+    /// no failure recorded (a second press before the redraw, a closed dialog) it does nothing.
+    pub fn retry_pins(&mut self, channel: ChannelId, read: impl FnOnce(u64)) {
+        if self.pins == Some(channel) && self.pins_error.remove(&channel) {
+            let token = self.bump_pins(channel);
+            read(token);
+        }
     }
 
     pub fn close_pins(&mut self, cx: &mut Context<Self>) {
@@ -1174,7 +1251,12 @@ impl MessageUi {
         ) {
             client.messages().close_pins(channel);
         }
+        if let Some(channel) = self.pins {
+            self.pins_error.remove(&channel);
+            self.bump_pins(channel);
+        }
         self.pins = None;
+        self.unpinning = None;
         cx.notify();
     }
 
@@ -1294,7 +1376,7 @@ pub fn look_for_unread(state: &dilla_client::state::AppState, channel: ChannelId
     else {
         return Look::Nothing;
     };
-    match unread_at(timeline, *marker) {
+    match unread_at(timeline, state.account.user_id, *marker) {
         UnreadAt::Row(i) => Look::Found(timeline.items[i].key.clone()),
         UnreadAt::Earlier => Look::Earlier,
         UnreadAt::None => Look::Nothing,
@@ -1326,16 +1408,113 @@ where
 
 /// Opens the pins dialog of `channel` (the channel header's pin button calls this).
 pub fn open_pins(channel: ChannelId, client: Option<&Rc<Client>>, window: &Window, cx: &mut App) {
+    let Some(ui) = handle(window, cx) else {
+        return;
+    };
+    // The dialog opens first, so a read that fails at once finds it open.
+    ui.update(cx, |ui, cx| ui.open_pins(channel, cx));
     if let Some(client) = client {
         let loaded = client.messages().load_pins(channel);
-        cx.background_spawn(async move {
-            let _ = loaded.await;
-        })
-        .detach();
+        let token = ui.read(cx).pins_token_of(channel);
+        watch_pins_read(ui, channel, token, loaded, cx);
     }
-    if let Some(ui) = handle(window, cx) {
-        ui.update(cx, |ui, cx| ui.open_pins(channel, cx));
-    }
+}
+
+/// Waits for a pins read; a failure is recorded for the dialog (error with Retry) and logged by its code only. A read
+/// parked for a group that cannot be read yet answers Ok, so it keeps showing the skeleton.
+pub fn watch_pins_read<E: 'static>(
+    ui: gpui::Entity<MessageUi>,
+    channel: ChannelId,
+    token: u64,
+    loaded: impl std::future::Future<Output = Result<Result<(), dilla_client::ClientError>, E>>
+    + 'static,
+    cx: &mut App,
+) {
+    cx.spawn(async move |cx| {
+        let answer = loaded.await;
+        cx.update(|cx| {
+            if ui.update(cx, |ui, _| ui.pins_read_answered(channel, token, &answer)) {
+                cx.refresh_windows();
+            }
+        });
+    })
+    .detach();
+}
+
+/// How long to wait before each look of [`read_until_unpinned`]: the first come close together, since an instance answers
+/// in milliseconds, and the last about half a minute after the press.
+fn unpin_looks() -> impl Iterator<Item = Duration> {
+    (0..20).map(|n| Duration::from_millis((50 << n.min(6)).min(2_000)))
+}
+
+/// Reads `channel`'s pins until `listed` says that the unpinned `msg` is not among them, while the dialog is open. A dialog
+/// has one such loop: a later press replaces it, with its waits from the start and the messages it still waited for. An
+/// unpin's own answer comes when it is queued, and the list changes only when the instance has stored it, which nothing
+/// tells the dialog. One that is still not stored after the last look (offline), or that the instance refused, leaves the
+/// pin where it is. `read` answers `None` once there is no client to read with.
+pub(super) fn read_until_unpinned<E: 'static, R>(
+    ui: gpui::Entity<MessageUi>,
+    channel: ChannelId,
+    msg: MessageId,
+    read: impl Fn() -> Option<R> + 'static,
+    listed: impl Fn(MessageId) -> bool + 'static,
+    cx: &mut App,
+) where
+    R: std::future::Future<Output = Result<Result<(), dilla_client::ClientError>, E>> + 'static,
+{
+    let waiting = ui.downgrade();
+    let reads = cx.spawn(async move |cx| {
+        for wait in unpin_looks() {
+            cx.background_executor().timer(wait).await;
+            let asked = cx.update(|cx| {
+                let ui = waiting.upgrade()?;
+                let ui = ui.read(cx);
+                (ui.pins == Some(channel)).then(|| Some((ui.pins_token_of(channel), read()?)))?
+            });
+            let Some((token, loaded)) = asked else {
+                break;
+            };
+            let answer = loaded.await;
+            let going_on = cx.update(|cx| {
+                let ui = waiting.upgrade()?;
+                let (failed, left) = ui.update(cx, |ui, _| {
+                    let failed = ui.pins_read_answered(channel, token, &answer);
+                    let left = ui.unpinning.as_mut().map_or(0, |u| {
+                        u.msgs.retain(|m| listed(*m));
+                        u.msgs.len()
+                    });
+                    (failed, left)
+                });
+                if failed {
+                    cx.refresh_windows();
+                }
+                (left > 0 && matches!(answer, Ok(Ok(())))).then_some(())
+            });
+            if going_on.is_none() {
+                break;
+            }
+        }
+        // What is still listed (refused, or not stored yet) is not waited for by a later press's loop.
+        cx.update(|cx| {
+            let _ = waiting.update(cx, |ui, _| {
+                if let Some(u) = &mut ui.unpinning {
+                    u.msgs.clear();
+                }
+            });
+        });
+    });
+    ui.update(cx, |ui, _| {
+        let before = ui.unpinning.take().filter(|u| u.channel == channel);
+        let mut msgs = before.map_or_else(Vec::new, |u| u.msgs);
+        if !msgs.contains(&msg) {
+            msgs.push(msg);
+        }
+        ui.unpinning = Some(Unpinning {
+            channel,
+            msgs,
+            _reads: reads,
+        });
+    });
 }
 
 #[cfg(test)]
@@ -1567,6 +1746,16 @@ mod trust_tests {
                 ui.ctx = Some(open.clone());
                 ui.save_edit(cx);
                 assert!(ui.editing.is_none(), "the open DM saves");
+                // Sent from another of the viewer's devices: edited and saved the same. Another person's opens nothing.
+                let mut from_phone = item.clone();
+                from_phone.own = false;
+                ui.begin_edit(&open, &from_phone, window, cx);
+                assert!(ui.editing.is_some(), "the message from the phone edits");
+                ui.save_edit(cx);
+                assert!(ui.editing.is_none(), "and saves");
+                from_phone.sender_user = Some(UserId([0xee; 16]));
+                ui.begin_edit(&open, &from_phone, window, cx);
+                assert!(ui.editing.is_none(), "another person's does not");
             });
         });
     }
@@ -1754,5 +1943,189 @@ mod unread_tests {
             || async { panic!("nothing to load") },
         ));
         assert_eq!(found, Ok(None));
+    }
+}
+
+#[cfg(test)]
+mod pins_state_tests {
+    use super::*;
+
+    type Answer = Result<Result<(), dilla_client::ClientError>, ()>;
+    fn failed() -> Answer {
+        Ok(Err(dilla_client::ClientError::Sync("E_X".into())))
+    }
+
+    fn open(ui: &mut MessageUi, c: ChannelId) -> u64 {
+        ui.pins = Some(c);
+        ui.pins_error.remove(&c);
+        ui.bump_pins(c)
+    }
+
+    /// A parked read answers Ok(Ok(())) with no pins: nothing is recorded, so the dialog keeps its skeleton.
+    #[test]
+    fn a_parked_pins_read_shows_the_skeleton_not_the_error() {
+        use super::super::dialogs::{PinsView, pins_view};
+        let mut ui = MessageUi::default();
+        let c = ChannelId([1; 16]);
+        let t = open(&mut ui, c);
+        let parked: Answer = Ok(Ok(()));
+        assert!(!ui.pins_read_answered(c, t, &parked));
+        assert!(ui.pins_error.is_empty());
+        assert_eq!(
+            pins_view(None, ui.pins_error.contains(&c)),
+            PinsView::Loading
+        );
+        // A real failure is recorded.
+        assert!(ui.pins_read_answered(c, t, &failed()));
+    }
+
+    #[test]
+    fn retry_clears_the_error_and_reads_once() {
+        let mut ui = MessageUi::default();
+        let c = ChannelId([1; 16]);
+        let t = open(&mut ui, c);
+        assert!(ui.pins_read_answered(c, t, &failed()));
+        let mut reads = 0;
+        // Two presses within one frame: the second finds no failure.
+        ui.retry_pins(c, |_| reads += 1);
+        ui.retry_pins(c, |_| reads += 1);
+        assert_eq!(reads, 1);
+        assert!(ui.pins_error.is_empty());
+    }
+
+    /// The reads after an unpin whose message leaves the list at the `gone`th one (`None`: never), with the dialog closed
+    /// after `open_ms`: how many there were, and whether the dialog says that a read failed.
+    fn reads_after_an_unpin(
+        cx: &mut gpui::TestAppContext,
+        gone: Option<u32>,
+        open_ms: u64,
+        answer: fn() -> Answer,
+    ) -> (u32, bool) {
+        let c = ChannelId([1; 16]);
+        let ui = cx.new(|_| MessageUi::default());
+        ui.update(cx, |ui, _| open(ui, c));
+        let reads = Rc::new(std::cell::Cell::new(0));
+        let (count, seen) = (reads.clone(), reads.clone());
+        cx.update(|cx| {
+            read_until_unpinned(
+                ui.clone(),
+                c,
+                MessageId([1; 16]),
+                move || {
+                    count.set(count.get() + 1);
+                    Some(std::future::ready(answer()))
+                },
+                move |_| gone.is_none_or(|n| seen.get() < n),
+                cx,
+            );
+        });
+        for ms in (0..60_000).step_by(50) {
+            if ms == open_ms {
+                ui.update(cx, |ui, _| ui.pins = None);
+            }
+            cx.run_until_parked();
+            cx.executor().advance_clock(Duration::from_millis(50));
+        }
+        cx.run_until_parked();
+        let failed = ui.read_with(cx, |ui, _| !ui.pins_error.is_empty());
+        (reads.get(), failed)
+    }
+
+    /// The unpin is only queued when it answers: the list is read until the pin is gone from it.
+    #[gpui::test]
+    fn the_pins_are_read_until_the_unpinned_one_is_gone(cx: &mut gpui::TestAppContext) {
+        const ALWAYS: u64 = u64::MAX;
+        let ok: fn() -> Answer = || Ok(Ok(()));
+        assert_eq!(
+            reads_after_an_unpin(cx, Some(1), ALWAYS, ok),
+            (1, false),
+            "stored at once"
+        );
+        assert_eq!(
+            reads_after_an_unpin(cx, Some(4), ALWAYS, ok),
+            (4, false),
+            "stored a moment later"
+        );
+        // Never stored: the reads end by themselves, and the dialog's closing ends them at once.
+        assert_eq!(reads_after_an_unpin(cx, None, ALWAYS, ok), (20, false));
+        assert_eq!(reads_after_an_unpin(cx, None, 200, ok), (2, false));
+        // A failed read is the dialog's error, and its Retry reads again.
+        assert_eq!(reads_after_an_unpin(cx, None, ALWAYS, failed), (1, true));
+    }
+
+    /// One dialog reads in one loop, however often Unpin is pressed: a later press starts its waits anew, and it goes on
+    /// until every message unpinned meanwhile is gone.
+    #[gpui::test]
+    fn two_presses_of_unpin_read_in_one_loop(cx: &mut gpui::TestAppContext) {
+        // The message each press unpins, the reads after which each is gone (`None`: never), and how many reads there are.
+        let (a, b) = (MessageId([1; 16]), MessageId([2; 16]));
+        for (presses, gone, expected) in [
+            ([a, a], [None, None], 20),
+            ([a, b], [None, None], 20),
+            ([a, b], [Some(6), Some(2)], 6),
+            ([a, b], [Some(2), Some(6)], 6),
+        ] {
+            let c = ChannelId([1; 16]);
+            let ui = cx.new(|_| MessageUi::default());
+            ui.update(cx, |ui, _| open(ui, c));
+            let reads = Rc::new(std::cell::Cell::new(0));
+            for msg in presses {
+                let (count, seen) = (reads.clone(), reads.clone());
+                cx.update(|cx| {
+                    read_until_unpinned(
+                        ui.clone(),
+                        c,
+                        msg,
+                        move || {
+                            count.set(count.get() + 1);
+                            Some(std::future::ready(Answer::Ok(Ok(()))))
+                        },
+                        move |m| gone[usize::from(m == b)].is_none_or(|n| seen.get() < n),
+                        cx,
+                    );
+                });
+            }
+            for _ in 0..1_200 {
+                cx.run_until_parked();
+                cx.executor().advance_clock(Duration::from_millis(50));
+            }
+            assert_eq!(reads.get(), expected, "{gone:?}");
+        }
+    }
+
+    #[test]
+    fn a_failure_after_the_dialog_closed_leaves_nothing_behind() {
+        let mut ui = MessageUi::default();
+        let c = ChannelId([1; 16]);
+        let t = open(&mut ui, c);
+        ui.pins = None;
+        assert!(!ui.pins_read_answered(c, t, &failed()));
+        assert!(ui.pins_error.is_empty());
+        let mut reads = 0;
+        ui.retry_pins(c, |_| reads += 1);
+        assert_eq!(reads, 0);
+    }
+
+    /// Read 1 fails late, after a reopen (or retry) whose read 2 succeeded: no error is recorded.
+    #[test]
+    fn a_late_failure_of_an_earlier_read_records_nothing() {
+        let mut ui = MessageUi::default();
+        let c = ChannelId([1; 16]);
+        let read1 = open(&mut ui, c);
+        let read2 = open(&mut ui, c);
+        let ok: Answer = Ok(Ok(()));
+        assert!(!ui.pins_read_answered(c, read2, &ok));
+        assert!(!ui.pins_read_answered(c, read1, &failed()));
+        assert!(ui.pins_error.is_empty());
+        // The same through a retry: read 3 is the retry of a failed read 2.
+        assert!(ui.pins_read_answered(c, read2, &failed()));
+        let mut read3 = 0;
+        ui.retry_pins(c, |t| read3 = t);
+        assert!(
+            !ui.pins_read_answered(c, read2, &failed()),
+            "the failed read answering again"
+        );
+        assert!(ui.pins_error.is_empty());
+        assert!(ui.pins_read_answered(c, read3, &failed()));
     }
 }

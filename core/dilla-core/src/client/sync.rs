@@ -13,6 +13,7 @@ use super::messages::{
     broadcast_ok, insert_message, mentionable_of, mentions_me_gated, own_roles_of, refold_insert,
     replies_to_me,
 };
+use super::removals::Edits;
 use super::{ClientCore, ClientError, Own, wire};
 use crate::cbor::Encoder;
 use crate::envelope::{Envelope, EnvelopeType};
@@ -125,13 +126,6 @@ fn message_stored(c: &rusqlite::Connection, id: &[u8; 16], seq: u64) -> Result<b
     .is_some())
 }
 
-type StoredKind = (
-    Option<i64>,
-    Option<[u8; 16]>,
-    Option<[u8; 16]>,
-    Option<[u8; 16]>,
-    String,
-);
 type PendingHistoryRow = (
     u64,
     Vec<u8>,
@@ -144,52 +138,6 @@ type PendingHistoryRow = (
     [u8; 16],
     [u8; 16],
 );
-fn stored_kind(
-    c: &rusqlite::Connection,
-    id: &[u8; 16],
-    seq: u64,
-) -> Result<Option<StoredKind>, StorageError> {
-    c.query_row("SELECT type, msg_id, reply_to, sender_user, body FROM app_messages WHERE group_id = ?1 AND seq = ?2",
-        params![id.as_slice(), seq as i64],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
-        .optional().map_err(Into::into)
-}
-
-fn refold_deleted(
-    c: &rusqlite::Connection,
-    id: &[u8; 16],
-    seq: u64,
-    stored: Option<StoredKind>,
-) -> Result<(), StorageError> {
-    // A deleted message drops its author's edits (protocol/04 § Semantics). They are marked
-    // deleted and un-archived when an archived copy carried their body, so the drop travels in
-    // the archive as deletion entries (ruling R55).
-    // Only the msg_id's resolved target: a deleted repeat leaves the original's edits alone.
-    if let Some((Some(0), Some(msg_id), _, Some(author), _)) = stored.as_ref()
-        && fold::resolve(c, id, msg_id)?.map(|t| t.seq) == Some(seq)
-    {
-        c.execute(
-            "UPDATE app_messages SET status=2,body='',envelope=NULL,reason='', \
-             archived=CASE WHEN status=2 THEN archived ELSE 0 END \
-             WHERE group_id=?1 AND reply_to=?2 AND type=1 AND sender_user=?3 AND seq>?4",
-            params![
-                id.as_slice(),
-                msg_id.as_slice(),
-                author.as_slice(),
-                seq as i64
-            ],
-        )?;
-    }
-    if let Some((ty, msg_id, reply_to, _, _)) = stored
-        && let Some(target) = fold::target_of(ty, msg_id, reply_to)
-    {
-        fold::refold(c, id, &target, &fold::FoldScope::Full, None, None)?;
-        if let Some(row) = fold::resolve(c, id, &target)? {
-            super::search::index_fold(c, id, row.seq)?;
-        }
-    }
-    Ok(())
-}
 /// An outbox row: its `msg_id`, the stored envelope bytes and the envelope they decode to.
 type OutboxEntry = ([u8; 16], Vec<u8>, Envelope);
 /// The group's unresolved outbox row (in any state: in flight, failed after a lost answer, or
@@ -229,28 +177,10 @@ fn apply_message(
     group: &DillaGroup,
 ) -> Result<(bool, bool), StorageError> {
     if row.deleted {
-        let stored = stored_kind(c, id, row.seq)?;
         // A sender's deletion wins over any provenance, as `message_deleted` (op 21) does
         // (protocol/04, "Delete wins").
-        let changed = c.execute(
-            "UPDATE app_messages SET status=2,body='',envelope=NULL,reason='', \
-             archived=CASE WHEN status=2 THEN archived ELSE 0 END \
-             WHERE group_id=?1 AND seq=?2",
-            params![id.as_slice(), row.seq as i64],
-        )?;
-        // A copy still waiting for its sender's attested kind is never released after this.
-        c.execute(
-            "DELETE FROM app_awaiting_kind WHERE group_id=?1 AND seq=?2",
-            params![id.as_slice(), row.seq as i64],
-        )?;
-        if changed > 0 {
-            super::bot_events::suppress_source(c, id, row.seq as i64)?;
-            c.execute(
-                "DELETE FROM app_pending_history WHERE group_id=?1 AND seq=?2",
-                params![id.as_slice(), row.seq as i64],
-            )?;
-            refold_deleted(c, id, row.seq, stored)?;
-            super::search::index_fold(c, id, row.seq)?;
+        if super::removals::delete_checked(c, id, row.seq, &own.user_id, Edits::Authors)?.is_some()
+        {
             return Ok((true, false));
         }
         // The deleted upload of an unresolved outbox row (its commitment survives the deletion): the
@@ -302,9 +232,8 @@ fn apply_message(
     }
     // MLS application still happened before this storage step. A moderation tombstone only
     // suppresses presentation and retained plaintext; it is never treated as an MLS envelope.
-    if super::removals::is_tombstoned(c, id, row.seq)? {
+    if super::removals::is_removed(c, id, row.seq)? {
         insert_message(c, &empty_message(id, row, STATUS_DELETED, ""))?;
-        super::search::index_fold(c, id, row.seq)?;
         return Ok((true, false));
     }
     if row.blob.is_none() {
@@ -369,6 +298,8 @@ impl ClientCore {
     /// current leaf verdict both pass in one unit.
     /// The held reasons below are the ones a later validation can end; `E_DEVICE_REVOKED` is not
     /// among them: a revoked device's rows are final (`trust::apply_verdict`).
+    /// A row that an unverified removal hid while it waited is released too, and is set aside again as
+    /// the message it is (`removals::arrived`): without its id, no deletion of the message would find it.
     pub fn revalidate_pending(
         &mut self,
         id: &[u8; 16],
@@ -391,7 +322,8 @@ impl ClientCore {
             let pending: Vec<PendingHistoryRow> = self.read(|c| {
                 let mut stmt = c.prepare("SELECT p.seq,p.envelope,p.sender_leaf,p.sender_credential,m.epoch,m.recv_ts,m.sender_device,m.franking_tag,p.user_id,p.device_id \
                     FROM app_pending_history p INDEXED BY app_pending_history_by_leaf_seq JOIN app_messages m ON m.group_id=p.group_id AND m.seq=p.seq \
-                    WHERE p.group_id=?1 AND p.user_id=?2 AND p.device_id=?3 AND p.sender_leaf=?4 AND p.seq>?5 AND m.status=1 AND m.reason IN ('E_DEVICE_LIST_STALE','E_UMK_CHANGED','E_CREDENTIAL','E_DEVICE_UNLISTED','E_TIER_MISMATCH') ORDER BY p.seq LIMIT ?6")?;
+                    LEFT JOIN app_removal_held h ON h.group_id=m.group_id AND h.seq=m.seq AND m.status=2 \
+                    WHERE p.group_id=?1 AND p.user_id=?2 AND p.device_id=?3 AND p.sender_leaf=?4 AND p.seq>?5 AND COALESCE(h.status,m.status)=1 AND COALESCE(h.reason,m.reason) IN ('E_DEVICE_LIST_STALE','E_UMK_CHANGED','E_CREDENTIAL','E_DEVICE_UNLISTED','E_TIER_MISMATCH') ORDER BY p.seq LIMIT ?6")?;
                 stmt.query_map(params![id.as_slice(),pending_user.as_slice(),pending_device.as_slice(), i64::from(leaf_index), cursor, i64::from(limit)], |r| {
                     Ok((r.get::<_, i64>(0)? as u64, r.get(1)?, r.get(2)?, r.get(3)?,
                         r.get::<_, i64>(4)? as u64, r.get::<_, i64>(5)? as u64, r.get(6)?, r.get(7)?,r.get(8)?,r.get(9)?))
@@ -418,14 +350,15 @@ impl ClientCore {
                         if sender.device_id.as_bytes() != uploader || sender.user_id.as_bytes() != user || sender.device_id.as_bytes() != device { continue; }
                         u.with_conn(|c| {
                             let still_pending: bool = c.query_row(
-                                "SELECT 1 FROM app_messages WHERE group_id=?1 AND seq=?2 AND status=1 AND reason IN ('E_DEVICE_LIST_STALE','E_UMK_CHANGED','E_CREDENTIAL','E_DEVICE_UNLISTED','E_TIER_MISMATCH')",
+                                "SELECT 1 FROM app_messages m LEFT JOIN app_removal_held h ON h.group_id=m.group_id AND h.seq=m.seq AND m.status=2 \
+                                 WHERE m.group_id=?1 AND m.seq=?2 AND COALESCE(h.status,m.status)=1 AND COALESCE(h.reason,m.reason) IN ('E_DEVICE_LIST_STALE','E_UMK_CHANGED','E_CREDENTIAL','E_DEVICE_UNLISTED','E_TIER_MISMATCH')",
                                 params![id.as_slice(), *seq as i64], |_| Ok(1_i64)).optional()?.is_some();
                             if !still_pending { return Ok(()); }
                             // The sender rule of protocol/04 § Envelope limits, as on a live row:
                             // a refused body is final, its evidence dropped.
                             if !super::account_kind::body_allowed(c, envelope.kind, envelope.body.len(),
                                 sender.user_id.as_bytes(), Some(sender.kind))? {
-                                c.execute("UPDATE app_messages SET reason=?3 WHERE group_id=?1 AND seq=?2",
+                                c.execute("UPDATE app_messages SET reason=?3 WHERE group_id=?1 AND seq=?2 AND status=1",
                                     params![id.as_slice(), *seq as i64, ProtocolError::EnvelopeLimit.code()])?;
                                 c.execute("DELETE FROM app_pending_history WHERE group_id=?1 AND seq=?2", params![id.as_slice(), *seq as i64])?;
                                 return Ok(());
@@ -463,7 +396,7 @@ impl ClientCore {
                                 super::avatars::receive_dm(c, *sender.user_id.as_bytes(), *sender.device_id.as_bytes(), &envelope.body)?;
                             }
                             c.execute("DELETE FROM app_pending_history WHERE group_id=?1 AND seq=?2", params![id.as_slice(), *seq as i64])?;
-                            Ok(())
+                            super::removals::arrived(c, id, *seq, &own.user_id)
                         })?;
                         recovered += 1;
                     }
@@ -773,26 +706,25 @@ impl ClientCore {
     }
 
     pub fn message_deleted(&mut self, id: &[u8; 16], seq: u64) -> Result<Vec<u8>, ClientError> {
-        self.own()?;
-        let seq_i = checked("seq", seq)?;
+        let own = self.own()?;
+        checked("seq", seq)?;
         let row = self.read(|c| group_row(c, id))?.ok_or_else(absent)?;
         if row.state == STATE_GONE {
             return Err(ClientError::new(E_CORE_STATE, "state 4"));
         }
-        let (changed, proposals): (usize, i64) = self.write(|_, u| Ok(u.with_conn(|c| {
-            let stored = stored_kind(c, id, seq)?;
-            let changed = c.execute("UPDATE app_messages SET status=2,body='',envelope=NULL,reason='',archived=0 WHERE group_id=?1 AND seq=?2 AND status<>2", params![id.as_slice(), seq_i])?;
-            if changed > 0 {
-                super::bot_events::suppress_source(c, id, seq_i)?;
-            }
-            c.execute("DELETE FROM app_pending_history WHERE group_id=?1 AND seq=?2", params![id.as_slice(), seq_i])?;
-            // "Delete wins" over a copy still waiting for its sender's attested kind, too.
-            c.execute("DELETE FROM app_awaiting_kind WHERE group_id=?1 AND seq=?2", params![id.as_slice(), seq_i])?;
-            if changed == 1 { refold_deleted(c, id, seq, stored)?; }
-            if changed == 1 { super::search::index_fold(c,id,seq)?; }
-            let proposals = c.query_row("SELECT COUNT(*) FROM app_proposals WHERE group_id=?1", [id.as_slice()], |r| r.get(0))?;
-            Ok((changed, proposals))
-        })?))?;
+        let (changed, proposals): (bool, i64) = self.write(|_, u| {
+            Ok(u.with_conn(|c| {
+                let changed =
+                    super::removals::delete_checked(c, id, seq, &own.user_id, Edits::Authors)?
+                        == Some(true);
+                let proposals = c.query_row(
+                    "SELECT COUNT(*) FROM app_proposals WHERE group_id=?1",
+                    [id.as_slice()],
+                    |r| r.get(0),
+                )?;
+                Ok((changed, proposals))
+            })?)
+        })?;
         let loaded = if self.groups.contains_key(id) {
             None
         } else {
@@ -807,7 +739,7 @@ impl ClientCore {
             state: row.state as u8,
             epoch,
             next_seq: row.next_seq as u64,
-            new_seqs: if changed == 1 { vec![seq] } else { vec![] },
+            new_seqs: if changed { vec![seq] } else { vec![] },
             proposals_pending: proposals as u64,
             flags: 0,
             assets: None,
@@ -1089,7 +1021,13 @@ impl ClientCore {
                                 || m.uploader_device == own.device_id
                             {
                                 (changed, adopted) =
-                                    u.with_conn(|c| apply_message(c, id, m, &own, &group))?;
+                                    u.with_conn(|c| {
+                                        let applied = apply_message(c, id, m, &own, &group)?;
+                                        if applied.0 {
+                                            super::removals::arrived(c, id, m.seq, &own.user_id)?;
+                                        }
+                                        Ok(applied)
+                                    })?;
                             } else {
                                 let parsed =
                                     wire::protocol_message(m.blob.as_deref().unwrap_or_default());
@@ -1156,7 +1094,7 @@ impl ClientCore {
                                     .map(|r| r.envelope.encode())
                                     .transpose()?;
                                 u.with_conn(|c| {
-                                    if super::removals::is_tombstoned(c, id, m.seq)? {
+                                    if super::removals::is_removed(c, id, m.seq)? {
                                         if let Some(r) = application.as_ref() {
                                             let sender_sig_key = group.member_at(r.sender_leaf).map(|member| member.signature_key);
                                             let marker = StoredMessage {
@@ -1171,14 +1109,10 @@ impl ClientCore {
                                                 body: "", envelope: None, franking_tag: &m.franking_tag, mention: false,
                                             };
                                             insert_message(c, &marker)?;
-                                            if r.envelope.kind.as_u8() == 0 {
-                                                c.execute("UPDATE app_messages SET body='',envelope=NULL,status=2,reason='',archived=CASE WHEN status=2 THEN archived ELSE 0 END WHERE group_id=?1 AND reply_to=?2 AND type=1",
-                                                    params![id.as_slice(), r.envelope.msg_id.as_bytes().as_slice()])?;
-                                            }
                                         } else {
                                             insert_message(c, &empty_message(id, m, STATUS_DELETED, ""))?;
                                         }
-                                        super::search::index_fold(c, id, m.seq)?;
+                                        super::removals::arrived(c, id, m.seq, &own.user_id)?;
                                         return Ok(());
                                     }
                                     if let Some(r) = application.as_ref() {
@@ -1251,7 +1185,7 @@ impl ClientCore {
                                                     i64::from(r.sender_leaf),r.sender.encode()])?;
                                         }
                                     }
-                                    Ok(())
+                                    super::removals::arrived(c, id, m.seq, &own.user_id)
                                 })?;
                                 changed = true;
                             }

@@ -1617,6 +1617,14 @@ fn a_stored_kind3_group_is_removed_at_open() {
                 "INSERT INTO app_removal_entries(group_id,revision,seq,proof,signature,accepted_at) VALUES(?1,1,1,x'01',zeroblob(64),1)",
             ),
             (
+                "unverified",
+                "INSERT INTO app_removal_unverified(group_id,seq,revision) VALUES(?1,1,1)",
+            ),
+            (
+                "held",
+                "INSERT INTO app_removal_held(group_id,seq,target,status,reason,body,edit_seq,archived) VALUES(?1,1,1,0,'','hi',0,0)",
+            ),
+            (
                 "intent",
                 "INSERT INTO app_bot_intents(operation_id,installation_id,group_id,kind,input_hash,state,result) VALUES(x'01010101010101010101010101010101',zeroblob(16),?1,2,zeroblob(32),0,x'80')",
             ),
@@ -1648,6 +1656,8 @@ fn a_stored_kind3_group_is_removed_at_open() {
             "app_removal_cursor",
             "app_removal_tombstones",
             "app_removal_entries",
+            "app_removal_unverified",
+            "app_removal_held",
             "app_manual_removal_evidence",
             "app_awaiting_kind",
         ] {

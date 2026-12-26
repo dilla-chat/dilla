@@ -264,7 +264,7 @@ pub struct AppView {
     /// Seasonal effects: this window's layer, while a scene is on (`screens::effects::child`).
     effects_layer: Option<Entity<crate::screens::effects::EffectsLayer>>,
     /// What this view draws, as two cached views (smooth video fix round 3): the screen with its chrome, under the video
-    /// layer, and the quit question, live region and toasts over it. A call's frame redraws neither: this view's own draw
+    /// layer, and the quit question and toasts over it. A call's frame redraws neither: this view's own draw
     /// is the root's frame alone.
     body: gpui::Entity<AppPart>,
     top: gpui::Entity<AppPart>,
@@ -2163,6 +2163,7 @@ impl Render for AppView {
             let root = self.root_focus.clone();
             window.defer(cx, move |window, cx| root.focus(window, cx));
         }
+        let announcer = dilla_desktop_ui::a11y::announcer(window, cx).into_any_element();
         // "Quit Dilla" from a focused window (the menu's key, Package 5) asks the quit guards first (the OS shell).
         crate::screens::voice::ptt_keys(
             w,
@@ -2204,7 +2205,10 @@ impl Render for AppView {
                             .left_0()
                             .size_full(),
                     ),
-                ),
+                )
+                // The window's live region (Package 11): what `a11y::announce` reads out. In no cached part: a frame that
+                // reused the part would leave the line out of the tree, and it would be read again when it came back.
+                .child(announcer),
         )
     }
 }
@@ -2343,14 +2347,12 @@ impl AppView {
         .into_any_element()
     }
 
-    /// What sits over the video layer ([`AppPart`]): the quit question, the live region and the toasts.
+    /// What sits over the video layer ([`AppPart`]): the quit question and the toasts.
     fn render_top(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         div()
             .size_full()
             // The quit question, when this window carries it (Package 7).
             .children(crate::native::quit::overlay(window, cx))
-            // The window's live region (Package 11): what `a11y::announce` reads out.
-            .child(dilla_desktop_ui::a11y::announcer(window, cx))
             // The toast (Toast.tsx's `ToastHost`): last in the root, 24px over its bottom edge.
             .child(dilla_desktop_ui::components::toast::ToastHost::new(
                 "toast-host",

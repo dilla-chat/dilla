@@ -31,9 +31,18 @@ use crate::support::{self, COMMUNITY, centre_of, click_node, tree_now};
 
 /// The shell over the `shell/channel-view` fixture (Ada owns Midgard Crew), in a 1280 x 800 window.
 pub(crate) fn shell_app(cx: &mut TestAppContext) -> (Entity<AppView>, &mut VisualTestContext) {
+    shell_app_with(cx, |state| state)
+}
+
+/// [`shell_app`] with the fixture's state changed by `change` first.
+pub(crate) fn shell_app_with(
+    cx: &mut TestAppContext,
+    change: impl FnOnce(AppState) -> AppState,
+) -> (Entity<AppView>, &mut VisualTestContext) {
     let path =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../parity/fixtures/shell/channel-view.json");
-    let loaded = dilla_desktop::fixture::Fixture::load(&path, None).expect("the shell fixture");
+    let mut loaded = dilla_desktop::fixture::Fixture::load(&path, None).expect("the shell fixture");
+    loaded.state = change(loaded.state);
     cx.update(dilla_desktop::install);
     cx.update(|cx| cx.set_reduce_motion(true));
     let (app, vcx) =

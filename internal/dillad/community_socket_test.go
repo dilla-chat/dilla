@@ -135,7 +135,7 @@ func TestCommunityAreaIsSocketOnly(t *testing.T) {
 
 // stayOnHTTP is the stays-on-HTTP list of the Bot v2 spec ("What stays on HTTP") plus the three plan rulings
 // (POST /v1/sessions/negotiate, the `F` allow-list routes an owed account uses before it has a socket, and the backup
-// chunk and GIF media routes) and what the app calls while no gateway carries requests (PRE_GATEWAY_ROUTES).
+// chunk and GIF media routes) and what the app calls while no gateway carries requests (`preGateway` in protocol/socket-routes.json).
 var stayOnHTTP = []string{
 	// Before a session exists: sign-up, sign-in, passkey, TOTP, recovery, enrolment, the session ticket for the socket.
 	"POST /v1/accounts",
@@ -151,7 +151,7 @@ var stayOnHTTP = []string{
 	"POST /v1/gateway/ticket",
 	// Ruling: negotiate runs before the socket opens.
 	"POST /v1/sessions/negotiate",
-	// Ruling: what an owed account, or a tab with no gateway yet, calls (PRE_GATEWAY_ROUTES).
+	// Ruling: what an owed account, or a tab with no gateway yet, calls (`preGateway` in protocol/socket-routes.json).
 	"GET /v1/accounts/me",
 	"GET /v1/auth/factors",
 	"POST /v1/auth/totp/enroll",

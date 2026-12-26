@@ -32,6 +32,7 @@ use dilla_client::instances::Instances;
 use dilla_client::keychain::MemoryKeychain;
 use dilla_client::seams::{Http, InstanceConfig};
 use dilla_client::store::open_store;
+use dilla_client::testing::host::ADDED_BEFORE_S;
 use dilla_core::cbor::{Encoder, decode_strict};
 use serde_json::{Value, json};
 
@@ -93,20 +94,25 @@ impl Drop for Host {
 
 /// dilla-testhost with production's ACL and its in-process LiveKit.
 pub fn start_host(tag: &str) -> Host {
-    start_host_with(tag, false, false, None)
+    start_host_with(tag, false, false, None, false)
 }
 
 /// [`start_host`] whose in-process LiveKit closes an empty room `secs` after its last participant leaves
 /// (`-sfu-departure-timeout`; the instance default is 20 s): a test that needs a call to outlast an empty room says so
 /// by keeping someone in it, and this host makes a test that forgets fail at once rather than on a slow runner.
 pub fn start_host_departing(tag: &str, secs: u32) -> Host {
-    start_host_with(tag, false, false, Some(secs))
+    start_host_with(tag, false, false, Some(secs), false)
 }
 
 /// [`start_host`] whose call starts name its own listener as the LiveKit URL (`ws://127.0.0.1:<port>`, dilla-testhost's
 /// `-web-root` rule), so a client's own media layer (the desktop's media session) reaches the SFU unchanged.
 pub fn start_host_reachable(tag: &str) -> Host {
-    start_host_with(tag, true, false, None)
+    start_host_with(tag, true, false, None, false)
+}
+
+/// [`start_host_reachable`] whose first invite makes an instance admin, who may read its diagnostics.
+pub fn start_host_admin(tag: &str) -> Host {
+    start_host_with(tag, true, false, None, true)
 }
 
 /// [`start_host_reachable`] whose call starts name a TLS listener of the host as the LiveKit URL
@@ -116,7 +122,7 @@ pub fn start_host_reachable(tag: &str) -> Host {
 /// CA `ca.der`, which this process and its children trust through `SSL_CERT_FILE` ([`trust_test_ca`]).
 pub fn start_host_wss(tag: &str) -> Host {
     trust_test_ca();
-    start_host_with(tag, true, true, None)
+    start_host_with(tag, true, true, None, false)
 }
 
 /// `tests/fixtures/tls/<name>` (DER) as PEM `label`.
@@ -168,7 +174,13 @@ pub fn trust_test_ca() {
     });
 }
 
-fn start_host_with(tag: &str, reachable: bool, wss: bool, departure: Option<u32>) -> Host {
+fn start_host_with(
+    tag: &str,
+    reachable: bool,
+    wss: bool,
+    departure: Option<u32>,
+    admin: bool,
+) -> Host {
     let root = repo_root();
     let bin = std::env::var_os("DILLA_TESTHOST")
         .map_or_else(|| root.join("target/dilla-testhost"), PathBuf::from);
@@ -219,6 +231,9 @@ fn start_host_with(tag: &str, reachable: bool, wss: bool, departure: Option<u32>
             .arg(&cert)
             .arg("-rtc-tls-key")
             .arg(&key);
+    }
+    if admin {
+        cmd.arg("-admin-invite");
     }
     if let Some(secs) = departure {
         cmd.args(["-sfu-departure-timeout", &secs.to_string()]);
@@ -479,7 +494,7 @@ pub async fn sign_up(host: &Host, invite: &str, username: &str, tag: &str) -> Pe
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs();
-    core.signup_complete(&user_id, username, now, &signer)
+    core.signup_complete(&user_id, username, now - ADDED_BEFORE_S, &signer)
         .expect("signup complete");
 
     let authed = ReqwestHttp::new(cfg.server.clone(), AuthToken::new(token.as_str())).unwrap();

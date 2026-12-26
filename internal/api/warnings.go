@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 
 	"github.com/dilla-chat/dilla/internal/bot/protocol"
@@ -18,10 +19,11 @@ import (
 type MemberWarnings struct {
 	repo store.Repository
 	clk  clock.Clock
+	log  *slog.Logger
 }
 
-func NewMemberWarnings(repo store.Repository, clk clock.Clock) *MemberWarnings {
-	return &MemberWarnings{repo: repo, clk: clk}
+func NewMemberWarnings(repo store.Repository, clk clock.Clock, log *slog.Logger) *MemberWarnings {
+	return &MemberWarnings{repo: repo, clk: clk, log: log}
 }
 
 func (h *MemberWarnings) Register(mux *server.Mux) {
@@ -34,9 +36,12 @@ type warningPostReq struct {
 }
 
 func (h *MemberWarnings) post(w http.ResponseWriter, r *http.Request) {
-	m, err := moderate(r, h.repo, PermModerateMembers)
+	// The permission is checked below, after the receipt: a retry whose first answer was lost is told what that request
+	// did, whatever permission the moderator lost since. A 403 therefore means that nothing was recorded for the caller;
+	// a 404 does not, since someone who is no member any more gets it before the receipt is looked for.
+	m, err := moderate(r, h.repo, 0)
 	if err != nil {
-		server.WriteError(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	var req warningPostReq
@@ -66,18 +71,18 @@ func (h *MemberWarnings) post(w http.ResponseWriter, r *http.Request) {
 			return notFound(err)
 		}
 		prior, priorErr := tx.GetManualWarningAction(r.Context(), m.community, req.RequestID)
-		if priorErr == nil {
-			if prior.ActorUserID != m.session.UserID || prior.ActorDeviceID != m.session.DeviceID || prior.TargetUserID != m.target {
-				return botConflict("warning request id was used for a different action")
-			}
+		if priorErr != nil && !errors.Is(priorErr, store.ErrNotFound) {
+			return priorErr
+		}
+		if priorErr == nil && prior.ActorUserID == m.session.UserID && prior.ActorDeviceID == m.session.DeviceID && prior.TargetUserID == m.target {
 			actionID, revision, acceptedAt = prior.ActionID, prior.Revision, prior.AcceptedAt
 			return nil
 		}
-		if !errors.Is(priorErr, store.ErrNotFound) {
-			return priorErr
-		}
 		if err := stillModerates(r.Context(), tx, m, PermModerateMembers); err != nil {
 			return err
+		}
+		if priorErr == nil {
+			return botConflict("warning request id was used for a different action")
 		}
 		if _, err := tx.GetMember(r.Context(), m.community, m.target); err != nil {
 			return notFound(err)
@@ -99,7 +104,7 @@ func (h *MemberWarnings) post(w http.ResponseWriter, r *http.Request) {
 		return tx.Audit(r.Context(), store.AuditRow{Actor: &m.session.UserID, Action: "member.warn", Target: m.target.String(),
 			Detail: fmt.Sprintf("%s %s %s", m.community, actionID, req.RequestID), At: now})
 	}); err != nil {
-		server.WriteError(w, err)
+		h.fail(w, r, err)
 		return
 	}
 	acceptedAtUnix, ok := checkedUint64(acceptedAt)
@@ -108,4 +113,13 @@ func (h *MemberWarnings) post(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = server.WriteCBOR(w, http.StatusOK, []any{req.RequestID, actionID, revision, acceptedAtUnix})
+}
+
+// fail answers err. A store fault is a 500 that says nothing to the caller, so it is logged here.
+func (h *MemberWarnings) fail(w http.ResponseWriter, r *http.Request, err error) {
+	var refused *server.Error
+	if !errors.As(err, &refused) {
+		h.log.ErrorContext(r.Context(), "warn a member", "err", err)
+	}
+	server.WriteError(w, err)
 }

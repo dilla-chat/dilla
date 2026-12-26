@@ -5,17 +5,20 @@
 //! `src/features/{bot,utilities}/`.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use dilla_client::Client;
 use dilla_client::features::bot::run::{Text, Texts, Zone};
 use dilla_client::features::bot::{RunOutcome, not_a_command};
+use dilla_client::features::role_panels::{PENDING_PREFIX, PendingAction};
 use dilla_client::state::bot::{
     Conversation, PRIVATE_RESULT_TTL_MS, PrivateResult, ReminderStatus, ResultProvider,
     ResultStatus,
 };
-use dilla_client::state::{AppState, ChannelId, CommunityId};
-use dilla_client::testing::host::bot::{cap, enable_bot};
+use dilla_client::state::{AppState, ChannelId, CommunityId, TIMELINE_PAGE};
+use dilla_client::store::open_store;
+use dilla_client::sync::GroupRow;
+use dilla_client::testing::host::bot::{HostLine, cap, enable_bot};
 use dilla_client::testing::host::{
     Host, Person, clear_session, community, sign_up, start, start_bot_host, start_host, wait_for,
 };
@@ -99,11 +102,13 @@ async fn private_results_stay_private_and_auto_dismiss() {
     assert!(rows[0].text.starts_with("/help [command]"));
     assert_eq!(rows[1].status, ResultStatus::Failed);
     assert_eq!(rows[1].text, not_a_command("xyz"));
-    let settled = rows
+    // The two rows may settle a few milliseconds apart: the first is due first, the last one last.
+    let stamps: Vec<u64> = rows
         .iter()
         .map(|r| r.settled_at.expect("a finished row is stamped"))
-        .max()
-        .unwrap();
+        .collect();
+    let first_settled = *stamps.iter().min().unwrap();
+    let last_settled = *stamps.iter().max().unwrap();
 
     // An explicit literal is the only thing that posts.
     let RunOutcome::Post(text) = a.bot().run(here, community, "//shrug") else {
@@ -133,7 +138,7 @@ async fn private_results_stay_private_and_auto_dismiss() {
     );
 
     // Not yet due: the rows stay; at the TTL they go.
-    a.bot().sweep_at(settled + PRIVATE_RESULT_TTL_MS - 1);
+    a.bot().sweep_at(first_settled + PRIVATE_RESULT_TTL_MS - 1);
     wait_for(
         &a,
         Duration::from_secs(5),
@@ -141,7 +146,7 @@ async fn private_results_stay_private_and_auto_dismiss() {
         |s| s.bot.results(&here).len() == 2,
     )
     .await;
-    a.bot().sweep_at(settled + PRIVATE_RESULT_TTL_MS);
+    a.bot().sweep_at(last_settled + PRIVATE_RESULT_TTL_MS);
     wait_for(
         &a,
         Duration::from_secs(5),
@@ -348,42 +353,173 @@ async fn remind_round_trip_through_sealed_commands() {
 
 /// G2: Enter to the first answer, at p95, within the connection's RTT plus this (bot-commands.spec.ts).
 const G2_HEADROOM_MS: f64 = 100.0;
-const G2_RUNS: usize = 20;
+/// The commands of one G2 measurement. Their p95 ([`g2_figures`]) is the third slowest, so two slow commands are within
+/// "at p95" and a third is a miss. The web spec's 20 made the second slowest the p95: two stalled commands failed the run.
+const G2_RUNS: usize = 48;
+/// A measurement whose p95 misses the budget narrowly ([`G2_STALLS`]) is taken once more, and a second miss fails the
+/// test. A slow path is slow each time it is measured; a shared runner's stall is not (desktop-gpui run 51618577604:
+/// three of 20 commands took 134 to 333 ms and the other 17 took 34 to 59 ms). The first miss still shows in the run's
+/// log, with what is known of each slow command ([`g2_explain`]).
+///
+/// Each command leaves a scheduled reminder, and the Bot keeps at most 100 for a member (internal/bot/reminders
+/// `maxOutstanding`): the warm-up and both measurements make 97.
+const G2_MEASUREMENTS: usize = 2;
+// Under 100, not up to it: the warm-up's reminder is one more.
+const _: () = assert!(G2_RUNS * G2_MEASUREMENTS < 100);
+/// The most commands over the budget that a missed measurement may have and still be taken again. The commands run one
+/// after the other, so one stall holds one command: the run above had three. More than this many is not what stalls look
+/// like but what a slow path does, also one that is slow only at first (a wait in the Bot's first second on a
+/// connection, which a second measurement never meets), and fails at once.
+const G2_STALLS: usize = 5;
 
-/// The p95 of `samples` as the web specs take it: the sorted sample at `ceil(n * 0.95) - 1`.
-fn p95(samples: &mut [f64]) -> f64 {
-    samples.sort_by(f64::total_cmp);
-    samples[(samples.len() as f64 * 0.95).ceil() as usize - 1]
+/// One G2 measurement's figures against its budget.
+struct G2Figures {
+    /// As the web specs take it: the sorted sample at `ceil(n * 0.95) - 1`.
+    p95: f64,
+    median: f64,
+    /// How many samples are over the budget.
+    over: usize,
 }
 
-/// e2e/web/bot-commands.spec.ts "Enter to first answer is within RTT + 100 ms at p95": twenty `/remind` runs, each timed
-/// from the send (the picker's Enter calls `run_command`) to the moment its private row first shows the Bot's answer (no
-/// longer the pending copy). The RTT is this connection's socket round trip: the client keeps no heartbeat ping (the web's
-/// `pingMs`), so it is the median of ten socket reads of the installation on the same connection.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "needs dillad with its Bot: target/dilla-testhost, target/dillabot, dilla-bot-core and the wasi core"]
-async fn enter_to_first_answer_is_within_rtt_plus_100ms_at_p95() {
-    let (_host, pa, _pb, c) = two_people_with_bot("t28-g2").await;
-    let a = start(&pa).await;
-    let channel = general(&a, c).await;
-    a.open_channel(channel)
-        .await
-        .unwrap()
-        .expect("a opens general");
-    let community = CommunityId(c);
-    enable_bot(&a, c, cap::REMINDERS).await;
-    let here = Conversation {
-        channel,
-        thread: None,
-    };
-    // A warm-up run: the first sealed command sets up what later ones reuse, as the spec's first list opening does.
-    let row = run_bot(&a, here, community, "/remind when:10m text:warm");
-    settled(&a, here, row, Duration::from_secs(90)).await;
+fn g2_figures(samples: &[f64], budget: f64) -> G2Figures {
+    let mut sorted = samples.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    G2Figures {
+        p95: sorted[(sorted.len() as f64 * 0.95).ceil() as usize - 1],
+        median: sorted[sorted.len() / 2],
+        over: sorted.iter().filter(|s| **s > budget).count(),
+    }
+}
 
+/// What one G2 measurement decides.
+#[derive(Debug, PartialEq)]
+enum G2Verdict {
+    /// Its p95 is within the budget: the test passes.
+    Met,
+    /// It missed narrowly and no measurement missed before it: it is taken again.
+    Retake,
+    /// The test fails, and why.
+    Failed(&'static str),
+}
+
+/// The verdict on a measurement with `figures` against `budget`, after `missed_before` measurements that missed. A
+/// median over the budget fails at once (no stall holds half the commands), and so do more commands over it than
+/// [`G2_STALLS`]; a narrow miss fails when it is the last of [`G2_MEASUREMENTS`].
+fn g2_verdict(missed_before: usize, figures: &G2Figures, budget: f64) -> G2Verdict {
+    if figures.p95 <= budget {
+        G2Verdict::Met
+    } else if figures.median > budget {
+        G2Verdict::Failed("the median command is over the budget")
+    } else if figures.over > G2_STALLS {
+        G2Verdict::Failed("more commands are over the budget than a runner's stalls explain")
+    } else if missed_before + 1 >= G2_MEASUREMENTS {
+        G2Verdict::Failed("the p95 is over the budget in every measurement")
+    } else {
+        G2Verdict::Retake
+    }
+}
+
+/// Writes `lines` to the process's own stderr in one write. The test harness captures `eprintln!` and drops it when the
+/// test passes; it does not capture this, so the lines show in the log of a run that passes too. On GitHub Actions the
+/// runner reads a step's stderr for workflow commands as it reads its stdout, so a line that begins `::warning` there
+/// becomes an annotation of the job.
+fn past_capture(lines: &[String]) {
+    use std::io::Write;
+    let _ = std::io::stderr().write_all((lines.join("\n") + "\n").as_bytes());
+}
+
+/// What makes a line written [`past_capture`] a warning annotation of the job on GitHub Actions; nothing elsewhere.
+fn g2_warning() -> &'static str {
+    if std::env::var_os("GITHUB_ACTIONS").is_some() {
+        "::warning title=G2 latency::"
+    } else {
+        ""
+    }
+}
+
+/// How long tasks on this machine have waited since it started, in µs: the `some` totals of Linux's /proc/pressure/io
+/// and /proc/pressure/cpu, which count every process. `None` where there are none (another system, a kernel built
+/// without them): a missed measurement says so ([`g2_explain`]).
+#[derive(Clone, Copy)]
+struct Pressure {
+    io: u64,
+    cpu: u64,
+}
+
+impl Pressure {
+    fn now() -> Option<Pressure> {
+        let total = |of: &str| {
+            std::fs::read_to_string(format!("/proc/pressure/{of}"))
+                .ok()?
+                .lines()
+                .find_map(|l| l.strip_prefix("some "))?
+                .split_whitespace()
+                .find_map(|f| f.strip_prefix("total="))?
+                .parse::<u64>()
+                .ok()
+        };
+        Some(Pressure {
+            io: total("io")?,
+            cpu: total("cpu")?,
+        })
+    }
+
+    /// The waits from `earlier` to this.
+    fn since(self, earlier: Pressure) -> Waited {
+        Waited {
+            io_ms: self.io.saturating_sub(earlier.io) as f64 / 1000.0,
+            cpu_ms: self.cpu.saturating_sub(earlier.cpu) as f64 / 1000.0,
+        }
+    }
+}
+
+/// How long some task on this machine waited for I/O, and for a CPU, over a stretch of time ([`Pressure`]).
+#[derive(Clone, Copy)]
+struct Waited {
+    io_ms: f64,
+    cpu_ms: f64,
+}
+
+/// One timed command of a G2 measurement.
+struct G2Command {
+    /// When it was sent, from the measurement's start.
+    sent: Duration,
+    /// From the send to its first answer, in ms: the sample.
+    ms: f64,
+    /// What this machine's tasks waited for in that time.
+    waited: Option<Waited>,
+}
+
+/// One G2 measurement ([`g2_measure`]).
+struct G2Measurement {
+    /// The connection's socket round trip, in ms.
+    rtt: f64,
+    /// The wall clock at the first command's send: the host's lines carry wall-clock times.
+    began: SystemTime,
+    /// The commands in the order taken.
+    commands: Vec<G2Command>,
+    /// From the first command's send to the last one's first answer.
+    took: Duration,
+    /// What this machine's tasks waited for over `took`.
+    waited: Option<Waited>,
+}
+
+/// One G2 measurement on `client`. The RTT is this connection's socket round trip: the client keeps no heartbeat ping
+/// (the web's `pingMs`), so it is the median of ten socket reads of the installation on the same connection. Then
+/// [`G2_RUNS`] `/remind` runs, one after the other and numbered from `first`, each timed from the send (the picker's Enter
+/// calls `run_command`) to the moment its private row first shows the Bot's answer (no longer the pending copy). The
+/// machine's waits are read before a send and after its answer, outside the timed stretch.
+async fn g2_measure(
+    client: &Client,
+    here: Conversation,
+    community: CommunityId,
+    first: usize,
+) -> G2Measurement {
     let mut rtts = Vec::new();
     for _ in 0..10 {
         let t = std::time::Instant::now();
-        a.bot_admin()
+        client
+            .bot_admin()
             .refresh_installation(community)
             .await
             .unwrap()
@@ -393,19 +529,25 @@ async fn enter_to_first_answer_is_within_rtt_plus_100ms_at_p95() {
     rtts.sort_by(f64::total_cmp);
     let rtt = rtts[rtts.len() / 2];
 
-    let mut samples = Vec::new();
-    for run in 0..G2_RUNS {
-        let mut rx = a.state();
+    let pending = format!("{:?}", Text::Pending("remind".into()));
+    let (began, began_at, pressure) = (
+        SystemTime::now(),
+        std::time::Instant::now(),
+        Pressure::now(),
+    );
+    let mut commands = Vec::with_capacity(G2_RUNS);
+    for run in first..first + G2_RUNS {
+        let mut rx = client.state();
         rx.borrow_and_update();
+        let before = Pressure::now();
         let start = std::time::Instant::now();
         let row = run_bot(
-            &a,
+            client,
             here,
             community,
             &format!("/remind when:10m text:\"G2 probe {run}\""),
         );
-        let pending = format!("{:?}", Text::Pending("remind".into()));
-        let first = loop {
+        let first_answer = loop {
             let answered =
                 rx.borrow_and_update().bot.results(&here).iter().any(|r| {
                     r.id == row && (r.status != ResultStatus::Pending || r.text != pending)
@@ -418,22 +560,312 @@ async fn enter_to_first_answer_is_within_rtt_plus_100ms_at_p95() {
                 .expect("an answer within 90 s")
                 .unwrap();
         };
-        samples.push(first.as_secs_f64() * 1000.0);
-        let r = settled(&a, here, row, Duration::from_secs(90)).await;
+        commands.push(G2Command {
+            sent: start.duration_since(began_at),
+            ms: first_answer.as_secs_f64() * 1000.0,
+            waited: before.zip(Pressure::now()).map(|(b, a)| a.since(b)),
+        });
+        let r = settled(client, here, row, Duration::from_secs(90)).await;
+        // A refusal here can be the Bot's reminder quota, should it drop under what this test leaves ([`G2_MEASUREMENTS`]).
         assert_eq!(r.status, ResultStatus::Success, "{r:?}");
     }
-    let shown: Vec<String> = samples.iter().map(|s| format!("{s:.0}")).collect();
-    let p = p95(&mut samples);
-    eprintln!(
-        "G2 rtt {rtt:.1} ms, p95 {p:.1} ms, samples {}",
-        shown.join(" ")
-    );
-    assert!(
-        p <= rtt + G2_HEADROOM_MS,
-        "G2: p95 {p:.1} ms over rtt {rtt:.1} ms + {G2_HEADROOM_MS} ms; samples {}",
-        shown.join(" ")
-    );
+    let last = commands.last().expect("G2_RUNS commands");
+    G2Measurement {
+        rtt,
+        began,
+        took: last.sent + Duration::from_secs_f64(last.ms / 1000.0),
+        waited: pressure.zip(Pressure::now()).map(|(b, a)| a.since(b)),
+        commands,
+    }
+}
+
+/// The most of the host's lines [`g2_explain`] repeats.
+const G2_LINES_SHOWN: usize = 60;
+
+/// What measurement `number`, which missed `budget`, says of itself for the run's log: each command over the budget with
+/// when it ran and what the machine waited for meanwhile, then each line the instance and its Bot logged during the
+/// measurement (`said`), placed by the line's own time. Durations and the fixed names of stages only ([`HostLine`]):
+/// never an id, a name or content.
+///
+/// The test host times a command as one leg, Enter to its first answer: the instance and the Bot log a command only when
+/// it waits or fails, so nothing says when either got the command or when the Bot answered. The leg is read by what
+/// stands beside it:
+/// - a helper wait or a rate-limit wait logged during the command is time in the Bot (`interactive`: the command waited
+///   behind other work; `background`: other work waited that long behind a helper call, this command's if no other ran);
+/// - a wait for I/O as long as the overrun is a stalled disk: for a `/remind` the Bot's helper commits to disk twice. The
+///   waits count every process on the machine, so they say that a disk stalled, not whose write it held;
+/// - a wait for a CPU as long as the overrun is a starved machine;
+/// - none of these leaves a wait in the path itself, which is what a regression looks like.
+fn g2_explain(number: usize, m: &G2Measurement, budget: f64, said: &[HostLine]) -> Vec<String> {
+    let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+    let waits = |w: Option<Waited>| match w {
+        Some(w) => format!(
+            "; in that time some process on this machine waited {:.0} ms for I/O and {:.0} ms for a CPU",
+            w.io_ms, w.cpu_ms
+        ),
+        None => "; no I/O or CPU wait figures on this system (/proc/pressure)".to_owned(),
+    };
+    let slow: Vec<(usize, &G2Command)> = m
+        .commands
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.ms > budget)
+        .collect();
+    let mut out = Vec::new();
+    for (i, c) in &slow {
+        out.push(format!(
+            "G2 measurement {number}: command {} of {G2_RUNS} took {:.0} ms from Enter to its first answer, from {:.0} to \
+             {:.0} ms of the measurement{}",
+            i + 1,
+            c.ms,
+            ms(c.sent),
+            ms(c.sent) + c.ms,
+            waits(c.waited)
+        ));
+    }
+    out.push(format!(
+        "G2 measurement {number}: its {G2_RUNS} commands took {:.0} ms in all{}",
+        ms(m.took),
+        waits(m.waited)
+    ));
+    out.push(format!(
+        "G2 measurement {number}: the instance and its Bot logged {} in that time{}",
+        match said.len() {
+            0 => "nothing".to_owned(),
+            1 => "1 line".to_owned(),
+            n => format!("{n} lines"),
+        },
+        if said.is_empty() { "" } else { ":" }
+    ));
+    for line in said.iter().take(G2_LINES_SHOWN) {
+        let at = line.at.duration_since(m.began).map(ms).unwrap_or(0.0);
+        let what = match (line.level, line.message) {
+            (Some(level), Some(message)) => format!("{level} {message}"),
+            (Some(level), None) => format!(
+                "{level} with a message the test host does not list (testing/host/bot.rs NAMED_LINES)"
+            ),
+            (None, Some(message)) => message.to_owned(),
+            (None, None) => "a line that is not a log record".to_owned(),
+        };
+        let mut text = format!("G2 measurement {number}:   at {at:.0} ms: {what}");
+        if let Some(priority) = line.priority {
+            text += &format!(", priority {priority}");
+        }
+        if let Some(waited) = line.waited_ms {
+            text += &format!(", {waited} ms");
+        }
+        if let Some((i, _)) = slow
+            .iter()
+            .find(|(_, c)| at >= ms(c.sent) && at <= ms(c.sent) + c.ms)
+        {
+            text += &format!(", during command {}", i + 1);
+        }
+        out.push(text);
+    }
+    if said.len() > G2_LINES_SHOWN {
+        out.push(format!(
+            "G2 measurement {number}:   and {} more",
+            said.len() - G2_LINES_SHOWN
+        ));
+    }
+    out.push(format!(
+        "G2 measurement {number}: how to read this: a wait the Bot logged during a slow command is time in the Bot; a wait \
+         for I/O or for a CPU as long as the overrun is a stalled disk or a starved machine; with none of these the wait is \
+         in the path itself. Nothing the test host reads says when the instance or the Bot got a command or when the Bot \
+         answered"
+    ));
+    out
+}
+
+/// e2e/web/bot-commands.spec.ts "Enter to first answer is within RTT + 100 ms at p95", measured so that a shared runner's
+/// stalls do not decide it: [`G2_RUNS`] `/remind` runs a measurement ([`g2_measure`]), and a narrow tail miss measured
+/// once more ([`g2_verdict`]).
+///
+/// What fails it: a wait that most commands meet (150 ms added to every command puts the median over the budget); a wait
+/// that six or more of a measurement's 48 meet (150 ms added to every eighth command), also when only the first
+/// measurement would have met it; and a wait that three or more of 48 meet both times (150 ms added to every sixteenth
+/// command). What it leaves out by design: the first sealed command after the Bot is enabled (the warm-up below, which
+/// only has to be answered); two slow commands of 48, which is what "at p95" allows; and three to five slow commands that
+/// are gone when measured again, which is what a runner's stalls look like. That last miss is a warning in the run's log
+/// and explains itself there ([`g2_explain`]).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad with its Bot: target/dilla-testhost, target/dillabot, dilla-bot-core and the wasi core"]
+async fn enter_to_first_answer_is_within_rtt_plus_100ms_at_p95() {
+    let (host, pa, _pb, c) = two_people_with_bot("t28-g2").await;
+    let a = start(&pa).await;
+    let channel = general(&a, c).await;
+    a.open_channel(channel)
+        .await
+        .unwrap()
+        .expect("a opens general");
+    let community = CommunityId(c);
+    enable_bot(&a, c, cap::REMINDERS).await;
+    let here = Conversation {
+        channel,
+        thread: None,
+    };
+    // A warm-up run, not measured: the first sealed command sets up what later ones reuse, as the spec's first list
+    // opening does.
+    let row = run_bot(&a, here, community, "/remind when:10m text:warm");
+    settled(&a, here, row, Duration::from_secs(90)).await;
+
+    let mut missed: Vec<String> = Vec::new();
+    loop {
+        let number = missed.len() + 1;
+        let m = g2_measure(&a, here, community, missed.len() * G2_RUNS).await;
+        let budget = m.rtt + G2_HEADROOM_MS;
+        let samples: Vec<f64> = m.commands.iter().map(|c| c.ms).collect();
+        let figures = g2_figures(&samples, budget);
+        let shown: Vec<String> = samples.iter().map(|s| format!("{s:.0}")).collect();
+        let line = format!(
+            "p95 {:.1} ms, median {:.1} ms, rtt {:.1} ms, {} of {G2_RUNS} over rtt + {G2_HEADROOM_MS} ms, samples {}",
+            figures.p95,
+            figures.median,
+            m.rtt,
+            figures.over,
+            shown.join(" ")
+        );
+        let verdict = g2_verdict(missed.len(), &figures, budget);
+        if verdict == G2Verdict::Met {
+            eprintln!("G2 {line}");
+            break;
+        }
+        // The host's lines are read by a thread of this process: it gets a moment for the last ones of the measurement.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let said = host.bot_host_lines(m.began, m.began + m.took);
+        let (annotation, then) = match verdict {
+            G2Verdict::Retake => (g2_warning(), "is taken again"),
+            _ => ("", "fails the test"),
+        };
+        let mut lines = vec![format!(
+            "{annotation}G2: measurement {number} of {G2_MEASUREMENTS} missed the budget and {then} (the lines after this \
+             one say what is known of each slow command): {line}"
+        )];
+        lines.extend(g2_explain(number, &m, budget, &said));
+        past_capture(&lines);
+        missed.push(line);
+        if let G2Verdict::Failed(why) = verdict {
+            panic!("G2: {why}: {}", missed.join("; "));
+        }
+    }
     a.stop();
+}
+
+/// Flakes review I3.1, in its own numbers: a missed G2 measurement is taken again only when it missed narrowly. Two slow
+/// commands of 48 are within "at p95"; three to five earn one more measurement; six or more fail at once, as a median
+/// over the budget does; and a second miss fails whatever its size.
+#[test]
+fn a_g2_measurement_is_taken_again_only_after_a_narrow_miss() {
+    let budget = 100.5;
+    let verdict = |missed_before, slow: usize| {
+        let samples: Vec<f64> = (0..48)
+            .map(|i| if i < slow { 300.0 } else { 30.0 })
+            .collect();
+        g2_verdict(missed_before, &g2_figures(&samples, budget), budget)
+    };
+    for slow in 0..=2 {
+        assert_eq!(verdict(0, slow), G2Verdict::Met, "{slow} slow");
+        assert_eq!(verdict(1, slow), G2Verdict::Met, "{slow} slow, taken again");
+    }
+    for slow in 3..=5 {
+        assert_eq!(verdict(0, slow), G2Verdict::Retake, "{slow} slow");
+        assert!(
+            matches!(verdict(1, slow), G2Verdict::Failed(_)),
+            "{slow} slow, taken again"
+        );
+    }
+    for slow in 6..=48 {
+        assert!(
+            matches!(verdict(0, slow), G2Verdict::Failed(_)),
+            "{slow} slow"
+        );
+    }
+    // The median is the 25th of 48 sorted: from 24 slow commands on it is over the budget, and that is the reason given.
+    assert_eq!(
+        verdict(0, 23),
+        G2Verdict::Failed("more commands are over the budget than a runner's stalls explain")
+    );
+    assert_eq!(
+        verdict(0, 24),
+        G2Verdict::Failed("the median command is over the budget")
+    );
+}
+
+/// Flakes review I3.2: a missed measurement says when each slow command ran, what the machine waited for and what the
+/// instance and its Bot logged meanwhile, in durations and fixed stage names, and says so where the machine gives no wait
+/// figures. Nothing else of a host line is repeated: not an id, a name, an address or a message the test host does not
+/// list.
+#[test]
+fn a_missed_g2_measurement_explains_itself_without_repeating_a_host_line() {
+    // 2027-01-15T08:00:00Z.
+    let began = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let command = |sent_ms: u64, ms: f64| G2Command {
+        sent: Duration::from_millis(sent_ms),
+        ms,
+        waited: Some(Waited {
+            io_ms: 180.4,
+            cpu_ms: 2.0,
+        }),
+    };
+    let m = G2Measurement {
+        rtt: 0.5,
+        began,
+        commands: vec![
+            command(0, 30.0),
+            command(40, 277.0),
+            // As on a system without /proc/pressure.
+            G2Command {
+                waited: None,
+                ..command(400, 131.0)
+            },
+        ],
+        took: Duration::from_millis(531),
+        waited: None,
+    };
+    let said: Vec<HostLine> = [
+        // The Bot's wait line, timed as a machine east of UTC writes it: 250 ms into the measurement.
+        r#"{"time":"2027-01-15T09:00:00.25+01:00","level":"INFO","msg":"bot helper gate wait","priority":"background","duration_ms":66}"#,
+        r#"{"time":"2027-01-15T08:00:00.3Z","level":"INFO","msg":"bot rate limiter wait","class":"read","route":"/v1/groups/{group}/messages","priority":1,"wait_ms":125}"#,
+        r#"{"time":"2027-01-15T08:00:00.34Z","level":"WARN","msg":"bot runtime status report deferred","installation_id":"7d2a22deae759fec4680833183f56a9c"}"#,
+        r#"{"time":"2027-01-15T08:00:00.35Z","level":"WARN","msg":"ada said hello in midgard","err":"read tcp 127.0.0.1:32891"}"#,
+        "panic: runtime error in /home/ada/secret.go",
+    ]
+    .iter()
+    .map(|line| HostLine::read(line, began + Duration::from_millis(360)))
+    .collect();
+    let text = g2_explain(1, &m, 100.5, &said).join("\n") + "\n";
+    for expected in [
+        "command 2 of 48 took 277 ms from Enter to its first answer, from 40 to 317 ms of the measurement; in that time \
+         some process on this machine waited 180 ms for I/O and 2 ms for a CPU\n",
+        "command 3 of 48 took 131 ms from Enter to its first answer, from 400 to 531 ms of the measurement; no I/O or CPU \
+         wait figures on this system (/proc/pressure)\n",
+        "its 48 commands took 531 ms in all; no I/O or CPU wait figures on this system (/proc/pressure)\n",
+        "logged 5 lines in that time:\n",
+        "at 250 ms: INFO bot helper gate wait, priority background, 66 ms, during command 2\n",
+        "at 300 ms: INFO bot rate limiter wait, priority interactive, 125 ms, during command 2\n",
+        "at 340 ms: WARN bot runtime status report deferred\n",
+        "at 350 ms: WARN with a message the test host does not list (testing/host/bot.rs NAMED_LINES)\n",
+        "at 360 ms: a line that is not a log record\n",
+    ] {
+        assert!(text.contains(expected), "no {expected:?} in:\n{text}");
+    }
+    for kept_out in [
+        "command 1 of",
+        "7d2a22",
+        "installation",
+        "ada",
+        "hello",
+        "midgard",
+        "127.0.0.1",
+        "32891",
+        "panic",
+        "secret",
+        "tcp",
+        "class",
+        "groups",
+    ] {
+        assert!(!text.contains(kept_out), "{kept_out:?} in:\n{text}");
+    }
 }
 
 /// e2e/web/bot-runtime.spec.ts "literal music command text never executes through the native runtime": with the Music
@@ -767,6 +1199,165 @@ async fn a_bot_authored_role_panel_reaction_grant_keeps_its_own_source() {
         !holds(s, community, bjorn, readers)
     })
     .await;
+
+    // He reacts and takes it back. The two are the last messages of the group.
+    for on in [true, false] {
+        b.reactions()
+            .react(channel, panel_msg, "👍", on)
+            .await
+            .unwrap()
+            .expect("bjorn reacts, or takes it back");
+        wait_for(&b, Duration::from_secs(60), "the reaction applied", |s| {
+            let mine = s.timelines[&channel]
+                .items
+                .iter()
+                .find(|i| i.msg_id == Some(panel_msg))
+                .is_some_and(|i| i.reactions.iter().any(|r| r.mine));
+            mine == on && holds(s, community, bjorn, readers) == on
+        })
+        .await;
+    }
+    let me = b.state().borrow().account.clone();
+    let panel_seq = panel.seq.unwrap();
+    stop_and_close(b).await;
+
+    // The instance keeps no order: the older reaction, stored alone and sent again, grants the role once more. That
+    // proves the rows below are ones it accepts.
+    let last = tokio::task::spawn_blocking({
+        let pb = (pb.cfg.clone(), pb.kc.clone());
+        move || {
+            let core = open_store(&pb.0, pb.1.as_ref()).unwrap();
+            let rows = GroupRow::decode_all(&core.groups().unwrap()).unwrap();
+            let row = rows
+                .iter()
+                .find(|r| r.kind == 0 && r.target_id == channel.0)
+                .unwrap();
+            (row.group_id, row.next_seq - 1)
+        }
+    })
+    .await
+    .unwrap();
+    let action = |event_seq: u64, enabled: bool| PendingAction {
+        community_id: community.hex(),
+        channel_id: channel.hex(),
+        message_seq: panel_seq.to_string(),
+        group_id: ChannelId(last.0).hex(),
+        event_seq: event_seq.to_string(),
+        emoji: "👍".into(),
+        enabled,
+        user_id: me.user_id.unwrap().hex(),
+        device_id: me.device_id.unwrap().hex(),
+        refusals: 0,
+        confirmed: None,
+    };
+    // As the released app keyed them, by a message id: here the removal is listed before the older reaction.
+    let removal = ("00", action(last.1, false));
+    let reaction = ("ff", action(last.1 - 1, true));
+    store_actions(&pb, &[&reaction]).await;
+    let b = start(&pb).await;
+    wait_for(&b, Duration::from_secs(60), "the replayed grant", |s| {
+        holds(s, community, bjorn, readers)
+    })
+    .await;
+    stop_and_close(b).await;
+
+    // Ada writes a page of messages while he is away: his reaction and its removal are old by then, and the instance
+    // may have pruned them (it takes the removal all the same: a testhost from before that change refuses it).
+    let lines: Vec<_> = (0..=TIMELINE_PAGE)
+        .map(|n| a.send_text(channel, format!("line {n}")))
+        .collect();
+    for line in lines {
+        line.await.unwrap().expect("ada writes");
+    }
+    wait_for(&a, Duration::from_secs(120), "ada's lines stored", |s| {
+        let lines = s.timelines[&channel].items.iter();
+        lines
+            .filter(|i| i.seq.is_some() && i.body.starts_with("line "))
+            .count()
+            >= 100
+    })
+    .await;
+
+    // With the removal stored too, the reconnect sends only that: the role is off, and stays off.
+    store_actions(&pb, &[&removal, &reaction]).await;
+    let b = start(&pb).await;
+    wait_for(&b, Duration::from_secs(60), "the members", |s| {
+        s.members.contains_key(&community) && !holds(s, community, bjorn, readers)
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    b.members()
+        .reload(community)
+        .await
+        .expect("bjorn reads the members");
+    assert!(
+        !holds(&b.state().borrow(), community, bjorn, readers),
+        "the older reaction was not sent after its removal"
+    );
+
+    // No timeline holds the panel any more: the confirmed reaction and its removal still give the role and take it.
+    wait_for(&b, Duration::from_secs(120), "a page of messages", |s| {
+        s.timelines
+            .get(&channel)
+            .is_some_and(|t| t.items.iter().filter(|i| i.seq.is_some()).count() >= 100)
+            && bodies(s, channel)
+                .iter()
+                .filter(|b| b.starts_with("line "))
+                .count()
+                >= 100
+    })
+    .await;
+    for on in [true, false] {
+        let held = |s: &AppState| {
+            s.timelines[&channel]
+                .items
+                .iter()
+                .any(|i| i.msg_id == Some(panel_msg))
+        };
+        assert!(!held(&b.state().borrow()), "the panel is off the page");
+        b.reactions()
+            .react(channel, panel_msg, "👍", on)
+            .await
+            .unwrap()
+            .expect("bjorn reacts, or takes it back");
+        wait_for(&b, Duration::from_secs(60), "the unseen reaction", |s| {
+            holds(s, community, bjorn, readers) == on
+        })
+        .await;
+    }
     a.stop();
     b.stop();
+}
+
+/// Stops `client` and waits until its store is closed.
+async fn stop_and_close(client: Client) {
+    let probe = client.store_probe();
+    client.stop();
+    for _ in 0..200 {
+        if probe.is_closed() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the store did not close");
+}
+
+/// Stores `actions` as pending role panel actions of `person`, whose client is stopped, each under its key's end.
+async fn store_actions(person: &Person, actions: &[&(&str, PendingAction)]) {
+    let rows: Vec<(String, String)> = actions
+        .iter()
+        .map(|(key, a)| {
+            let json = serde_json::to_string(a).unwrap();
+            (format!("{PENDING_PREFIX}{}", key.repeat(16)), json)
+        })
+        .collect();
+    let (cfg, kc) = (person.cfg.clone(), person.kc.clone());
+    tokio::task::spawn_blocking(move || {
+        let mut core = open_store(&cfg, kc.as_ref()).unwrap();
+        for (key, json) in rows {
+            core.setting_put(&key, &json).unwrap();
+        }
+    })
+    .await
+    .unwrap();
 }

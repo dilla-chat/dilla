@@ -1,14 +1,16 @@
 //! A bounded least-recently-used memo, as markdown.ts keeps for `parseTree` (`CACHE_LIMITS`): at most 200 entries and
-//! two million characters of keys, and a key longer than 4000 characters is never kept. The log is drawn again on every
+//! two million characters of keys, and a key longer than [`BODY`] is never kept. The log is drawn again on every
 //! state change and every tick, so what hostile input costs to parse, highlight or lay out is paid once, not per frame.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
-/// markdown.ts `CACHE_LIMITS`.
+/// markdown.ts `CACHE_LIMITS`, but for `BODY`.
 pub const ENTRIES: usize = 200;
 pub const CHARS: usize = 2_000_000;
-pub const BODY: usize = 4000;
+/// A Bot's longest body (16,000 bytes, `dilla-core`'s envelope), with room for the language a code card's key starts with.
+/// The web kept 4000 characters, a member's longest, and so read a long Bot message again at each draw.
+pub const BODY: usize = 16_100;
 
 /// The memo: values are shared, so a hit costs a pointer.
 pub struct Lru<V> {
@@ -32,7 +34,7 @@ impl<V> Lru<V> {
         }
     }
 
-    /// The web's limits.
+    /// The web's limits, with [`BODY`].
     pub fn web() -> Self {
         Self::new(ENTRIES, CHARS, BODY)
     }
@@ -200,9 +202,9 @@ mod tests {
         assert!(c.len() <= ENTRIES);
     }
 
-    /// N1: a body over 4000 characters is never kept.
+    /// N1: a body over the limit is never kept.
     #[test]
-    fn does_not_keep_a_body_over_4000_characters() {
+    fn does_not_keep_a_body_over_the_limit() {
         let mut c: Lru<u8> = Lru::web();
         let long = "a".repeat(BODY + 1);
         let a = c.memo(&long, || 1);

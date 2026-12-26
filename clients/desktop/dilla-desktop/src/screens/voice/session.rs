@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use dilla_client::Client;
-use dilla_client::features::voice::{CallStatsReport, MediaLink, Voice};
+use dilla_client::features::voice::{MediaLink, Voice};
 use dilla_client::features::voice_prefs::values::{InputMode, NoisePreference, VoiceValues};
 use dilla_client::features::voice_prefs::volume::{GainState, gain_of};
 use dilla_client::state::voice::{CameraStart, LocalShare, SfuRemote, ShareSetting, VoiceNotice};
@@ -2088,7 +2088,8 @@ async fn in_call(
     let mut own_sending = false;
     // The remote devices with a verified audio track, and those with a video stream: the media peers the stage's tiles are.
     let mut peers = PeerSets::default();
-    let mut stats = tokio::time::interval(dilla_client::features::voice::STATS_EVERY);
+    // What this call's reports have said so far: the call's counters start at zero, and so does this.
+    let mut reported = super::stats_report::Reported::default();
     let mut link_read = tokio::time::interval(LINK_EVERY);
     let mut ping: PingRead<'_, dilla_media::LinkRead> = PingRead::default();
     // The connection statistics' own 1 s read while they are open (Decision 2), apart from the dock's 2 s one above.
@@ -2416,6 +2417,13 @@ async fn in_call(
                             ctx.voice
                                 .set_loss(link.call_id, Some(read.loss_since(before)));
                         }
+                        let st = call.stats();
+                        let totals = super::stats_report::Totals {
+                            encrypted: st.encrypted.values().sum(),
+                            undecrypted: st.undecrypted,
+                        };
+                        // Offered with every read; the client's throttle lets one through about every 10 s.
+                        reported.offer(totals, &read, |r| ctx.voice.send_stats(link.call_id, r));
                         last_link = Some((now, read));
                     }
                     // session.ts `publishRtt`: the others see this device's ping through the instance.
@@ -2433,20 +2441,12 @@ async fn in_call(
                 read = conn_read.answer() => {
                     // A read in flight when the statistics closed fills nothing.
                     if conn_ticks.is_open() {
-                        let failed = call.failed_total();
+                        let undecrypted = call.undecrypted();
                         let health = ctx.health.lock().unwrap_or_else(|p| p.into_inner());
-                        let snap = sampler.sample(read, Instant::now(), peers.audio.len(), &health, failed);
+                        let snap = sampler.sample(read, Instant::now(), peers.audio.len(), &health, undecrypted);
                         drop(health);
                         *ctx.conn.lock().unwrap_or_else(|p| p.into_inner()) = Some(snap);
                     }
-                }
-                _ = stats.tick() => {
-                    let st = call.stats();
-                    ctx.voice.send_stats(CallStatsReport {
-                        frames_encrypted: st.encrypted.values().sum(),
-                        decrypt_failures: st.failed.values().sum(),
-                        ..CallStatsReport::default()
-                    });
                 }
             }
         }
@@ -3068,12 +3068,9 @@ async fn publish_share(
     let source = match result {
         Ok(source) => source,
         Err(e) => {
-            if e != OpenError::Cancelled {
-                log::warn!("voice: the {kind:?} share did not open ({})", open_kind(&e));
-            }
             // A picker the person dismissed is their own choice: nothing is said.
-            if e != OpenError::Cancelled {
-                ctx.voice.set_notice(Some(VoiceNotice::ShareCancelled));
+            if let Some(notice) = open_failure(kind, &e) {
+                ctx.voice.set_notice(Some(notice));
             }
             return Published::Kept;
         }
@@ -3216,12 +3213,10 @@ async fn publish_camera<S: CameraSteps>(
     let source = match result {
         Ok(source) => source,
         Err(e) => {
-            if e != OpenError::Cancelled {
-                log::warn!("voice: the camera did not open ({})", open_kind(&e));
-            }
+            let notice = open_failure(ShareKind::Camera, &e);
             steps.start(CameraStart::Idle);
-            if e != OpenError::Cancelled {
-                steps.notice(VoiceNotice::ShareCancelled);
+            if let Some(notice) = notice {
+                steps.notice(notice);
             }
             return Published::Kept;
         }
@@ -3289,8 +3284,23 @@ async fn release_camera_slot<S: CameraSteps>(steps: &S) {
     steps.start(CameraStart::Idle);
 }
 
-/// Why a source did not open, for the log: only the kind, never the system's text (it may name the camera or its path).
-fn open_kind(e: &OpenError) -> &'static str {
+/// What a source that did not open says: nothing for a cancelled choice (the person's own), `ShareCancelled` for any other
+/// failure, which is logged with its code only.
+fn open_failure(kind: ShareKind, e: &OpenError) -> Option<VoiceNotice> {
+    if *e == OpenError::Cancelled {
+        return None;
+    }
+    match kind {
+        ShareKind::Camera => log::warn!("voice: the camera did not open ({})", open_code(e)),
+        ShareKind::Screen => {
+            log::warn!("voice: the {kind:?} share did not open ({})", open_code(e));
+        }
+    }
+    Some(VoiceNotice::ShareCancelled)
+}
+
+/// Why a source did not open, for the log: only a code, never the system's text (it may name the camera or its path).
+fn open_code(e: &OpenError) -> &'static str {
     match e {
         OpenError::Cancelled => "cancelled",
         OpenError::Unavailable(_) => "unavailable",
@@ -5294,6 +5304,24 @@ mod tests {
         );
         assert_eq!(refused_notice("E_FORBIDDEN"), VoiceNotice::ShareCancelled);
         assert_eq!(refused_notice("stopped"), VoiceNotice::ShareCancelled);
+    }
+
+    /// A dismissed picker says nothing for every kind of share; any other open failure says the share did not start.
+    #[test]
+    fn a_cancelled_open_says_nothing_other_failures_say_share_cancelled() {
+        for kind in [ShareKind::Screen, ShareKind::Camera] {
+            assert_eq!(open_failure(kind, &OpenError::Cancelled), None, "{kind:?}");
+            for e in [
+                OpenError::Unavailable("no such window".into()),
+                OpenError::Timeout,
+            ] {
+                assert_eq!(
+                    open_failure(kind, &e),
+                    Some(VoiceNotice::ShareCancelled),
+                    "{kind:?} {e:?}"
+                );
+            }
+        }
     }
 
     /// A picker the person dismissed says nothing (the preview still ends); a real open failure still says the share

@@ -230,15 +230,10 @@ func (h MusicInteractions) handle(ctx context.Context, actor InteractionActor, r
 		if diagnostic == nil {
 			diagnostic = failure
 		}
-		detail := ""
-		if diagnostic != nil {
-			detail = youtube.DiagnosticText(diagnostic.Error())
-			var stage *music.StartError
-			if errors.As(diagnostic, &stage) {
-				detail = music.FailureClass(diagnostic)
-			}
-		}
-		logger.WarnContext(ctx, "bot music operation refused", "installation_id", h.InstallationID.String(), "device_id", h.DeviceID.String(), "group_id", group.String(), "op", op, "item_id", itemID, "queued_earlier", queuedEarlier(), "status", status, "reason", reason, "error", detail, "stderr", youtube.FailureStderr(diagnostic))
+		// The kind and the exit status, never the error's text or yt-dlp's stderr: both derive from the command's
+		// end-to-end encrypted arguments.
+		kind, exit := youtube.Diagnostic(diagnostic)
+		logger.WarnContext(ctx, "bot music operation refused", "installation_id", h.InstallationID.String(), "device_id", h.DeviceID.String(), "group_id", group.String(), "op", op, "item_id", itemID, "queued_earlier", queuedEarlier(), "status", status, "reason", reason, "error", kind, "exit_status", exit)
 	}()
 	if h.Store == nil || h.Authority == nil || h.CommunityID.IsZero() || req.CommunityID != h.CommunityID || req.ChannelID == nil || req.ChannelID.IsZero() {
 		return InteractionResult{}, errors.New("missing music interaction dependency or context")

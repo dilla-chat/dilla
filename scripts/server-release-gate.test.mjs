@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { run, botJobState, BOT_JOB, BOUND_MS, RERUN_BOUND_MS, SKIPPED_JOB } from './server-release-gate.mjs';
+import { run, botJobState, BOT_JOBS, BOUND_MS, RERUN_BOUND_MS, SKIPPED_JOB } from './server-release-gate.mjs';
+import { BOT_SHARDS } from './ci-areas.mjs';
 import { ISSUE_TITLE, ISSUE_LABEL } from './ci-nightly-issue.mjs';
 
 const SHA = 'a'.repeat(40), OTHER = 'b'.repeat(40), TWIN = 'c'.repeat(40);
@@ -28,7 +29,7 @@ const queued = serverRun({ status: 'queued', conclusion: null });
 /**
  * A fake GitHub. `state.runs` are all runs of every workflow; a workflow listing answers like the API (by file, and the
  * query's event and head_sha), `state.trees` maps a commit to its tree, `state.jobs` a run id to its jobs (a name is a
- * green completed job; an object is the job as given), and a run without an entry has a green Bot job,
+ * green completed job; an object is the job as given), and a run without an entry has two green Bot jobs,
  * `state.issues` are the open issues. A dispatch is recorded and handed to `state.onDispatch`. `state.status` overrides
  * a path's answer with an HTTP status.
  */
@@ -63,7 +64,7 @@ function fakeGithub(over = {}) {
       return Response.json({ total_count: runs.length, workflow_runs: runs.map((r) => ({ ...r })) });
     }
     if ((m = /^\/repos\/o\/r\/actions\/runs\/(\d+)\/jobs$/.exec(p))) {
-      const listed = state.jobs[m[1]] ?? ['same-tree: ran', 'build', BOT_JOB];
+      const listed = state.jobs[m[1]] ?? ['same-tree: ran', 'build', ...BOT_JOBS];
       const jobs = listed.map((job, i) => (typeof job === 'string' ? { id: i + 1, name: job, status: 'completed', conclusion: 'success' } : { id: i + 1, ...job }));
       return Response.json({ total_count: jobs.length, jobs });
     }
@@ -262,6 +263,18 @@ test('an in-flight server run that later fails is refused at once when it comple
   const { clock, options } = clocked(gh, { onSleep: () => { gh.runs = [serverRun({ conclusion: 'failure' })]; } });
   await assert.rejects(run(envFor({}), SHA, options), /concluded failure/);
   assert.deepEqual(clock.sleeps, [30000]);
+});
+
+// Three things end main's run as cancelled: a later push while it waits its turn, its ci-watchdog after a failed job (run
+// 51756321181 ended so), and a person. The refusal names all three and leaves the way on to the document.
+test('a_cancelled_server_run_is_refused_with_the_way_on', async () => {
+  const refused = (conclusion) => run(envFor({}), SHA, clocked(fakeGithub({ runs: [serverRun({ conclusion })] })).options);
+  await assert.rejects(refused('cancelled'), (error) => {
+    assert.match(error.message, /run \d+ \(#\d+\) concluded cancelled \(a later push to main replaced it while it waited, its ci-watchdog stopped it after a failed job, or a person cancelled it\): see which, then docs\/dev\/testing\.md, "When the gate refuses"/);
+    assert.doesNotMatch(error.message, /re-?run|move|delete/i);
+    return true;
+  });
+  await assert.rejects(refused('failure'), (error) => !/watchdog/.test(error.message));
 });
 
 test('a completed non-green server run on the tree is refused at once, even beside an in-flight one', async () => {
@@ -629,44 +642,93 @@ test('the_rerun_post_succeeds_on_an_empty_201_body', async () => {
   assert.equal((await run(desktopEnv({}), SHA, desktop(options))).run_attempt, 2);
 });
 
-// ---------------------------------------------------------------- the Bot shard: a release run reuses main's push one
-const botJob = (status, conclusion) => ({ name: BOT_JOB, status, conclusion });
+// ---------------------------------------------------------------- the Bot shards: a release run reuses main's push one
+// Both Bot jobs in one state, and the two in states of their own.
+const botJobs = (status, conclusion) => BOT_JOBS.map((name) => ({ name, status, conclusion }));
+const twoBotJobs = (first, second) => [first, second].flatMap((state, i) => (state === null ? [] : [{ name: BOT_JOBS[i], ...state }]));
+const OK = { status: 'completed', conclusion: 'success' }, RED = { status: 'completed', conclusion: 'failure' }, RUNNING = { status: 'in_progress', conclusion: null };
 const NO_BOT = ['same-tree: ran', 'build', 'gpui-linux-x64-client'];
 // main's push run on the tree (another commit, same tree); its jobs are given per test.
 const pushRun = (over = {}) => gpuiRun({ id: 300, run_number: 30, display_title: 'desktop-gpui [pr]', event: 'push', head_branch: 'main', head_sha: TWIN, ...over });
-// The run is in progress while its Bot job is (a completed run's jobs are final, and the gate caches them).
-const pushWith = (job) => ({ runs: [job.status === 'completed' ? pushRun() : inProgress(pushRun())], jobs: { 300: ['same-tree: ran', job] } });
+// The run is in progress while a Bot job is (a completed run's jobs are final, and the gate caches them).
+const pushWith = (jobs) => ({ runs: [jobs.every((job) => job.status === 'completed') ? pushRun() : inProgress(pushRun())], jobs: { 300: ['same-tree: ran', ...jobs] } });
 // An earlier [release] run on the tag's tree, dispatched with bot off: green, without a Bot job.
 const botlessRelease = (over = {}) => gpuiRun({ id: 200, run_number: 20, event: 'workflow_dispatch', head_branch: TAG, display_title: 'desktop-gpui [release]', ...over });
 
-test('botJobState reads every attempt of the Bot job', () => {
-  const ok = botJob('completed', 'success'), red = botJob('completed', 'failure'), running = botJob('in_progress', null);
+test('botJobState reads every attempt of both Bot jobs', () => {
+  assert.deepEqual(BOT_JOBS, BOT_SHARDS.map((shard) => `gpui-linux-x64-${shard}`), 'the shards gpuiLinuxShards lists, by the name GitHub gives each job');
+  assert.equal(BOT_JOBS.length, 2);
   assert.equal(botJobState([]), null);
-  assert.equal(botJobState([{ name: 'gpui-linux-x64-client', status: 'completed', conclusion: 'success' }]), null);
-  assert.equal(botJobState([red, ok]), 'success');
-  assert.equal(botJobState([red, running]), 'pending');
-  assert.equal(botJobState([red, botJob('completed', 'cancelled')]), 'failed');
-  assert.equal(botJobState([botJob('queued', null)]), 'pending');
+  assert.equal(botJobState([{ name: 'gpui-linux-x64-client', ...OK }]), null);
+  assert.equal(botJobState([...twoBotJobs(RED, OK), ...twoBotJobs(OK, null)]), 'success', 'a re-run that repaired the red one');
+  assert.equal(botJobState([...twoBotJobs(RED, OK), ...twoBotJobs(RUNNING, null)]), 'pending');
+  assert.equal(botJobState([...botJobs('completed', 'failure'), ...botJobs('completed', 'cancelled')]), 'failed');
+  assert.equal(botJobState(botJobs('queued', null)), 'pending');
+  // One green job is half of the suites: whatever the other is, and whichever of the two it is, the run proves nothing.
+  for (const [other, state] of [[RED, 'failed'], [{ status: 'completed', conclusion: 'cancelled' }, 'failed'], [{ status: 'completed', conclusion: 'skipped' }, 'failed'], [null, 'failed'], [RUNNING, 'pending']]) {
+    assert.equal(botJobState(twoBotJobs(OK, other)), state, JSON.stringify(other));
+    assert.equal(botJobState(twoBotJobs(other, OK)), state, JSON.stringify(other));
+  }
+  assert.equal(botJobState(twoBotJobs(RED, RUNNING)), 'failed', 'a red one is not waited out');
+  // GitHub may list one matrix job before the other: while the run is in progress an absent one has not come yet.
+  for (const jobs of [twoBotJobs(OK, null), twoBotJobs(null, OK), twoBotJobs(RUNNING, null)]) assert.equal(botJobState(jobs, 'in_progress'), 'pending');
+  assert.equal(botJobState(twoBotJobs(RED, null), 'in_progress'), 'failed', 'a red one is not waited out for the other');
+  assert.equal(botJobState(twoBotJobs(OK, null), 'completed'), 'failed');
+  assert.equal(botJobState([], 'in_progress'), null, 'neither listed: the run may have no Bot shard at all');
+});
+
+test('a_tree_where_only_one_of_the_two_bot_jobs_is_green_is_refused', async () => {
+  for (const other of [RED, null]) {
+    for (const jobs of [twoBotJobs(OK, other), twoBotJobs(other, OK)]) {
+      // In the tier run itself, and in main's push run beside a tier run without them.
+      const own = fakeGithub({ runs: [botlessRelease()], jobs: { 200: [...NO_BOT, ...jobs] } });
+      await assert.rejects(run(envFor({}), SHA, desktop(clocked(own).options)), /does not have both gpui-linux-x64-bot and gpui-linux-x64-bot-app jobs green/, JSON.stringify(jobs));
+      const push = fakeGithub({ runs: [botlessRelease(), pushRun()], jobs: { 200: NO_BOT, 300: ['same-tree: ran', ...jobs] } });
+      await assert.rejects(run(envFor({}), SHA, desktop(clocked(push).options)), /does not have both gpui-linux-x64-bot and gpui-linux-x64-bot-app jobs green/, JSON.stringify(jobs));
+      // With a tag the gate asks for both shards again.
+      const tagged = fakeGithub({ runs: [botlessRelease(), pushRun()], jobs: { 200: NO_BOT, 300: ['same-tree: ran', ...jobs] } });
+      const c = clocked(tagged);
+      tagged.onDispatch = (s) => s.runs.push(releaseRun(c.clock));
+      assert.equal((await run(desktopEnv({}), SHA, desktop(c.options))).id, 500);
+      assert.deepEqual(tagged.dispatches.map((d) => d.body.inputs), [{ tier: 'release', bot: 'true' }], JSON.stringify(jobs));
+    }
+  }
+  // Two runs never add up: one push run with the first green, another on the same tree with the second.
+  const halves = fakeGithub({ runs: [botlessRelease(), pushRun(), pushRun({ id: 301, run_number: 31 })], jobs: { 200: NO_BOT, 300: ['same-tree: ran', ...twoBotJobs(OK, RED)], 301: ['same-tree: ran', ...twoBotJobs(RED, OK)] } });
+  await assert.rejects(run(envFor({}), SHA, desktop(clocked(halves).options)), /does not have both/);
+});
+
+test('a_release_run_without_bot_waits_until_both_push_bot_jobs_are_done', async () => {
+  const gh = fakeGithub({ runs: [botlessRelease(), inProgress(pushRun())], jobs: { 200: NO_BOT, 300: ['same-tree: ran', ...twoBotJobs(OK, RUNNING)] } });
+  const { options, clock } = clocked(gh, { onSleep: () => { gh.jobs[300] = ['same-tree: ran', ...botJobs('completed', 'success')]; } });
+  assert.equal((await run(desktopEnv({}), SHA, desktop(options))).id, 200);
+  assert.deepEqual(clock.sleeps, [30000]);
+  assert.deepEqual(gh.dispatches, []);
+  // The second one is not listed yet: without a tag (the sign gate) that used to refuse at once.
+  const listed = fakeGithub({ runs: [botlessRelease(), inProgress(pushRun())], jobs: { 200: NO_BOT, 300: ['same-tree: ran', ...twoBotJobs(OK, null)] } });
+  const c = clocked(listed, { onSleep: () => { listed.runs.find((r) => r.id === 300).status = 'completed'; listed.runs.find((r) => r.id === 300).conclusion = 'success'; listed.jobs[300] = ['same-tree: ran', ...botJobs('completed', 'success')]; } });
+  assert.equal((await run(envFor({}), SHA, desktop(c.options))).id, 200);
+  assert.deepEqual(c.clock.sleeps, [30000]);
 });
 
 test('a_release_run_without_bot_counts_when_the_push_bot_job_is_green', async () => {
-  const gh = fakeGithub({ runs: [botlessRelease(), pushRun()], jobs: { 200: NO_BOT, 300: ['same-tree: ran', botJob('completed', 'success')] } });
+  const gh = fakeGithub({ runs: [botlessRelease(), pushRun()], jobs: { 200: NO_BOT, 300: ['same-tree: ran', ...botJobs('completed', 'success')] } });
   const { options, lines } = clocked(gh);
   assert.equal((await run(desktopEnv({}), SHA, desktop(options))).id, 200);
   assert.deepEqual(gh.dispatches, []);
   assert.ok(gh.seen.includes('GET /repos/o/r/actions/workflows/desktop-gpui.yml/runs?event=push&branch=main&per_page=100'), gh.seen.join('\n'));
-  assert.ok(lines.some((l) => l.includes('run 300') && l.includes(BOT_JOB)), lines.join('\n'));
+  assert.ok(lines.some((l) => l.includes('run 300') && BOT_JOBS.every((job) => l.includes(job))), lines.join('\n'));
   // A push run on another branch, or on another tree, proves nothing.
   for (const over of [{ head_branch: 'feature' }, { head_sha: OTHER }]) {
-    const g = fakeGithub({ runs: [botlessRelease(), pushRun(over)], jobs: { 200: NO_BOT, 300: ['same-tree: ran', botJob('completed', 'success')] } });
-    await assert.rejects(run(envFor({}), SHA, desktop(clocked(g).options)), new RegExp(BOT_JOB), JSON.stringify(over));
+    const g = fakeGithub({ runs: [botlessRelease(), pushRun(over)], jobs: { 200: NO_BOT, 300: ['same-tree: ran', ...botJobs('completed', 'success')] } });
+    await assert.rejects(run(envFor({}), SHA, desktop(clocked(g).options)), /does not have both gpui-linux-x64-bot and gpui-linux-x64-bot-app jobs green/, JSON.stringify(over));
   }
 });
 
 test('a_release_run_without_bot_is_refused_when_the_push_bot_job_failed', async () => {
-  const gh = fakeGithub({ runs: [botlessRelease(), pushRun()], jobs: { 200: NO_BOT, 300: ['same-tree: ran', botJob('completed', 'failure')] } });
+  const gh = fakeGithub({ runs: [botlessRelease(), pushRun()], jobs: { 200: NO_BOT, 300: ['same-tree: ran', ...botJobs('completed', 'failure')] } });
   const { options, clock, lines } = clocked(gh);
-  await assert.rejects(run(envFor({}), SHA, desktop(options)), (e) => e.message.includes(BOT_JOB) && /no green desktop-gpui/.test(e.message));
+  await assert.rejects(run(envFor({}), SHA, desktop(options)), (e) => BOT_JOBS.every((job) => e.message.includes(job)) && /no green desktop-gpui/.test(e.message));
   assert.deepEqual(clock.sleeps, []);
   assert.ok(gh.seen.every((s) => !s.startsWith('POST')));
   assert.ok(lines.some((l) => l.includes('run 200') && l.includes('does not count')), lines.join('\n'));
@@ -676,7 +738,7 @@ test('a_release_run_without_bot_never_counts_without_a_push_bot_job', async () =
   // No push run at all, then a push run that listed no Bot job: neither proves the Bot suites.
   for (const extra of [[], [pushRun()]]) {
     const gh = fakeGithub({ runs: [botlessRelease(), ...extra], jobs: { 200: NO_BOT, 300: ['same-tree: ran', 'build'] } });
-    await assert.rejects(run(envFor({}), SHA, desktop(clocked(gh).options)), new RegExp(BOT_JOB));
+    await assert.rejects(run(envFor({}), SHA, desktop(clocked(gh).options)), /does not have both gpui-linux-x64-bot and gpui-linux-x64-bot-app jobs green/);
     assert.deepEqual(gh.dispatches, []);
     const tagged = fakeGithub({ runs: [botlessRelease(), ...extra], jobs: { 200: NO_BOT, 300: ['same-tree: ran', 'build'] } });
     const c = clocked(tagged);
@@ -687,52 +749,62 @@ test('a_release_run_without_bot_never_counts_without_a_push_bot_job', async () =
 });
 
 test('a_release_run_without_bot_waits_for_a_running_push_bot_job', async () => {
-  const gh = fakeGithub({ runs: [botlessRelease(), inProgress(pushRun())], jobs: { 200: NO_BOT, 300: ['same-tree: ran', botJob('in_progress', null)] } });
-  const { options, clock } = clocked(gh, { onSleep: () => { gh.jobs[300] = ['same-tree: ran', botJob('completed', 'success')]; } });
+  const gh = fakeGithub({ runs: [botlessRelease(), inProgress(pushRun())], jobs: { 200: NO_BOT, 300: ['same-tree: ran', ...botJobs('in_progress', null)] } });
+  const { options, clock } = clocked(gh, { onSleep: () => { gh.jobs[300] = ['same-tree: ran', ...botJobs('completed', 'success')]; } });
   assert.equal((await run(desktopEnv({}), SHA, desktop(options))).id, 200);
   assert.deepEqual(clock.sleeps, [30000]);
   assert.deepEqual(gh.dispatches, []);
   // One that goes red refuses (no tag) without counting the release run.
-  const red = fakeGithub({ runs: [botlessRelease(), inProgress(pushRun())], jobs: { 200: NO_BOT, 300: ['same-tree: ran', botJob('in_progress', null)] } });
-  const r = clocked(red, { onSleep: () => { red.jobs[300] = ['same-tree: ran', botJob('completed', 'failure')]; } });
-  await assert.rejects(run(envFor({}), SHA, desktop(r.options)), new RegExp(BOT_JOB));
+  const red = fakeGithub({ runs: [botlessRelease(), inProgress(pushRun())], jobs: { 200: NO_BOT, 300: ['same-tree: ran', ...botJobs('in_progress', null)] } });
+  const r = clocked(red, { onSleep: () => { red.jobs[300] = ['same-tree: ran', ...botJobs('completed', 'failure')]; } });
+  await assert.rejects(run(envFor({}), SHA, desktop(r.options)), /does not have both gpui-linux-x64-bot and gpui-linux-x64-bot-app jobs green/);
   assert.deepEqual(r.clock.sleeps, [30000]);
   // One that never finishes is bounded like any wait.
-  const stuck = fakeGithub({ runs: [botlessRelease(), inProgress(pushRun())], jobs: { 200: NO_BOT, 300: ['same-tree: ran', botJob('in_progress', null)] } });
+  const stuck = fakeGithub({ runs: [botlessRelease(), inProgress(pushRun())], jobs: { 200: NO_BOT, 300: ['same-tree: ran', ...botJobs('in_progress', null)] } });
   await assert.rejects(run(envFor({}), SHA, desktop(clocked(stuck).options)), /still in_progress after 150 min/);
 });
 
 test('the_dispatch_turns_bot_off_only_while_the_push_bot_job_is_green_or_running', async () => {
-  const cases = [[botJob('completed', 'success'), 'false'], [botJob('in_progress', null), 'false'], [botJob('completed', 'failure'), 'true'], [null, 'true']];
+  const cases = [[botJobs('completed', 'success'), 'false'], [botJobs('in_progress', null), 'false'], [botJobs('completed', 'failure'), 'true'], [null, 'true']];
   for (const [job, bot] of cases) {
-    // No tier run on the tree: the gate dispatches. The dispatched run carries a Bot job exactly when it was asked to,
-    // and a running push Bot job goes green on the next poll.
+    // No tier run on the tree: the gate dispatches. The dispatched run carries both Bot jobs exactly when it was asked to,
+    // and running push Bot jobs go green on the next poll.
     const gh = fakeGithub(job ? pushWith(job) : {});
-    const { clock, options } = clocked(gh, { onSleep: () => { if (gh.jobs[300]?.[1]?.status === 'in_progress') gh.jobs[300] = ['same-tree: ran', botJob('completed', 'success')]; } });
+    const { clock, options } = clocked(gh, { onSleep: () => { if (gh.jobs[300]?.[1]?.status === 'in_progress') gh.jobs[300] = ['same-tree: ran', ...botJobs('completed', 'success')]; } });
     gh.onDispatch = (st, body) => { st.runs.push(releaseRun(clock)); if (body.inputs.bot === 'false') st.jobs[500] = NO_BOT; };
     assert.equal((await run(desktopEnv({}), SHA, desktop(options))).id, 500, JSON.stringify(job));
     assert.deepEqual(gh.dispatches.map((d) => d.body), [{ ref: TAG, inputs: { tier: 'release', bot } }], JSON.stringify(job));
   }
   // A dispatched run without the Bot shard whose push Bot job then fails is refused, with the way out.
-  const gh = fakeGithub(pushWith(botJob('in_progress', null)));
-  const { clock, options } = clocked(gh, { onSleep: () => { gh.jobs[300] = ['same-tree: ran', botJob('completed', 'failure')]; } });
+  const gh = fakeGithub(pushWith(botJobs('in_progress', null)));
+  const { clock, options } = clocked(gh, { onSleep: () => { gh.jobs[300] = ['same-tree: ran', ...botJobs('completed', 'failure')]; } });
   gh.onDispatch = (st) => { st.runs.push(releaseRun(clock)); st.jobs[500] = NO_BOT; };
-  await assert.rejects(run(desktopEnv({}), SHA, desktop(options)), (e) => e.message.includes(`: main's push run on this tree has no green ${BOT_JOB} job; run desktop-release.yml by hand from the tag to dispatch a release run with the Bot shard`));
+  await assert.rejects(run(desktopEnv({}), SHA, desktop(options)), (e) => e.message.includes(`: main's push run on this tree does not have both ${BOT_JOBS.join(' and ')} jobs green; run desktop-release.yml by hand from the tag to dispatch a release run with the Bot shards`));
+});
+
+// A push to main waits while the one before it runs. Such a run has no jobs and a third push replaces it, so the gate must
+// not count on its Bot jobs.
+test('a_push_run_that_waits_its_turn_leaves_the_bot_shards_to_the_release_run', async () => {
+  const gh = fakeGithub({ runs: [pushRun({ status: 'pending', conclusion: null })], jobs: { 300: [] } });
+  const { clock, options } = clocked(gh);
+  gh.onDispatch = (st) => { st.runs = [pushRun({ conclusion: 'cancelled' }), releaseRun(clock)]; };
+  assert.equal((await run(desktopEnv({}), SHA, desktop(options))).id, 500);
+  assert.deepEqual(gh.dispatches.map((d) => d.body.inputs), [{ tier: 'release', bot: 'true' }]);
 });
 
 test('a_push_run_alone_never_passes_the_desktop_gate', async () => {
-  const gh = fakeGithub(pushWith(botJob('completed', 'success')));
+  const gh = fakeGithub(pushWith(botJobs('completed', 'success')));
   const { clock, options } = clocked(gh);
   gh.onDispatch = (st) => { st.runs.push(releaseRun(clock)); st.jobs[500] = NO_BOT; };
   const found = await run(desktopEnv({}), SHA, desktop(options));
   assert.equal(found.id, 500);
   assert.equal(gh.dispatches.length, 1);
   // Without a tag it refuses: a push run is never a tier run.
-  await assert.rejects(run(envFor({}), SHA, desktop(clocked(fakeGithub(pushWith(botJob('completed', 'success')))).options)), /no RELEASE_TAG/);
+  await assert.rejects(run(envFor({}), SHA, desktop(clocked(fakeGithub(pushWith(botJobs('completed', 'success')))).options)), /no RELEASE_TAG/);
 });
 
 test('a_same_tree_skipped_push_run_still_proves_its_bot_job', async () => {
-  // A main push same-tree covered runs the Bot shard alone; the marker voids a run counted whole, not this proof.
-  const gh = fakeGithub({ runs: [botlessRelease(), pushRun()], jobs: { 200: NO_BOT, 300: [SKIPPED_JOB, botJob('completed', 'success')] } });
+  // A main push same-tree covered runs the Bot shards alone; the marker voids a run counted whole, not this proof.
+  const gh = fakeGithub({ runs: [botlessRelease(), pushRun()], jobs: { 200: NO_BOT, 300: [SKIPPED_JOB, ...botJobs('completed', 'success')] } });
   assert.equal((await run(envFor({}), SHA, desktop(clocked(gh).options))).id, 200);
 });

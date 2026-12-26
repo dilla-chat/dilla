@@ -30,7 +30,7 @@ const MAX_HEADS = 50;
 /**
  * The jobs a pull_request run must have run (conclusion success, not skipped) to cover a main push: every PR-tier job
  * the push would otherwise run, by the name GitHub gives each matrix leg. desktop-gpui.yml: the three OS builds, the two
- * package jobs and the Linux shards but the Bot shard, which a covered push still runs itself. ci-same-tree.test.mjs
+ * package jobs and the Linux shards but the two Bot shards, which a covered push still runs itself. ci-same-tree.test.mjs
  * derives the same list from the workflow, so a new leg or shard cannot be left out.
  */
 export const COVERING_JOBS = {

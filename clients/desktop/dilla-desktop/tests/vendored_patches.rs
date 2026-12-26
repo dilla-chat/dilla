@@ -662,9 +662,163 @@ fn files_under(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
     }
 }
 
+/// `text` with comments and the insides of string and char literals blanked to spaces, newlines kept, so byte offsets
+/// and line numbers are unchanged. A `//` inside a string (`"http://"`) starts no comment, and a throw named inside a
+/// string or comment is not a throw.
+fn masked(text: &str) -> Vec<u8> {
+    let b = text.as_bytes();
+    let mut out = b.to_vec();
+    let blank = |out: &mut [u8], from: usize, to: usize| {
+        for c in &mut out[from..to] {
+            if *c != b'\n' {
+                *c = b' ';
+            }
+        }
+    };
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'/' if b.get(i + 1) == Some(&b'/') => {
+                let end = b[i..]
+                    .iter()
+                    .position(|&c| c == b'\n')
+                    .map_or(b.len(), |n| i + n);
+                blank(&mut out, i, end);
+                i = end;
+            }
+            b'/' if b.get(i + 1) == Some(&b'*') => {
+                let end = text[i + 2..].find("*/").map_or(b.len(), |n| i + 2 + n + 2);
+                blank(&mut out, i, end);
+                i = end;
+            }
+            q @ (b'"' | b'\'') => {
+                let mut j = i + 1;
+                while j < b.len() && b[j] != q && b[j] != b'\n' {
+                    j += if b[j] == b'\\' { 2 } else { 1 };
+                }
+                let end = j.min(b.len());
+                blank(&mut out, i + 1, end);
+                i = end + 1;
+            }
+            _ => i += 1,
+        }
+    }
+    out
+}
+
+/// The 1-based lines of `text` that throw a std exception type (parens or brace-init, `std::` or `::std::`, the type
+/// possibly on the next line) instead of going through `throw_error`. Comments and string literals are not read.
+fn offending_throws(text: &str) -> Vec<usize> {
+    const TYPES: [&str; 10] = [
+        "runtime_error",
+        "logic_error",
+        "invalid_argument",
+        "domain_error",
+        "length_error",
+        "out_of_range",
+        "range_error",
+        "overflow_error",
+        "underflow_error",
+        "exception",
+    ];
+    let code = masked(text);
+    let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    let skip_ws = |mut i: usize| {
+        while code.get(i).is_some_and(u8::is_ascii_whitespace) {
+            i += 1;
+        }
+        i
+    };
+    let mut found = Vec::new();
+    let mut from = 0;
+    while let Some(at) = code[from..].windows(5).position(|w| w == b"throw") {
+        let start = from + at;
+        from = start + 5;
+        if start > 0 && word(code[start - 1]) {
+            continue;
+        }
+        let mut i = from;
+        if code.get(i).is_some_and(|&c| word(c)) {
+            continue; // `throw_error`, `thrower`
+        }
+        i = skip_ws(i);
+        if code[i..].starts_with(b"::") {
+            i += 2;
+        }
+        if code[i..].starts_with(b"std::") {
+            i += 5;
+        }
+        let hit = TYPES.iter().any(|t| {
+            code[i..].starts_with(t.as_bytes()) && {
+                let j = skip_ws(i + t.len());
+                matches!(code.get(j), Some(b'(' | b'{'))
+            }
+        });
+        if hit {
+            found.push(1 + code[..start].iter().filter(|&&c| c == b'\n').count());
+        }
+    }
+    found
+}
+
+/// The vendored NVIDIA SDK (`src/nvidia/`): its exceptions own their text, so the guard skips it.
+fn is_nvidia(path: &std::path::Path) -> bool {
+    path.components().any(|c| c.as_os_str() == "nvidia")
+}
+
+#[test]
+fn offending_throws_flags_std_exceptions_with_parens_or_braces() {
+    let bad = "a\nthrow std::runtime_error(\"x\");\nthrow std::logic_error{msg};\n  throw std::invalid_argument(s);\n";
+    assert_eq!(offending_throws(bad), vec![2, 3, 4]);
+    let ok =
+        "throw;\nthrow_error(\"x\");\nthrow OwnedError(s);\n// throw std::runtime_error(\"x\");\n";
+    assert!(offending_throws(ok).is_empty());
+}
+
+#[test]
+fn offending_throws_sees_through_spelling_and_layout() {
+    assert_eq!(offending_throws("throw ::std::runtime_error(s);"), vec![1]);
+    assert_eq!(
+        offending_throws("a;\nthrow\n    std::runtime_error(s);"),
+        vec![2]
+    );
+    assert_eq!(
+        offending_throws("x\n\nthrow std::logic_error\n{m};"),
+        vec![3]
+    );
+    assert_eq!(
+        offending_throws("f(\"http://x\"); throw std::runtime_error(s);"),
+        vec![1],
+        "a // inside a string starts no comment"
+    );
+}
+
+#[test]
+fn offending_throws_ignores_comments_and_string_literals() {
+    let block =
+        "/* throw std::runtime_error(s);\n   throw std::logic_error(s); */\nthrow_error(s);\n";
+    assert!(offending_throws(block).is_empty());
+    // A string literal that names a throw is not a throw (documented choice: literals are blanked).
+    assert!(offending_throws("log(\"throw std::runtime_error(x)\");").is_empty());
+    // Line numbers survive a block comment before the throw.
+    assert_eq!(
+        offending_throws("/* a\nb */\nthrow std::exception{};"),
+        vec![3]
+    );
+}
+
+#[test]
+fn nvidia_sources_are_skipped() {
+    let root = std::path::Path::new("webrtc-sys");
+    assert!(is_nvidia(&root.join("src/nvidia/NvCodecUtils.h")));
+    assert!(!is_nvidia(&root.join("src/frame_cryptor.cpp")));
+    assert!(!is_nvidia(&root.join("include/livekit/rtc_error.h")));
+}
+
 /// The webrtc-sys DILLA PATCH (core/vendor/README.md): on Windows the glue is compiled with
 /// `_HAS_EXCEPTIONS=0`, where `std::runtime_error` keeps only a pointer to its message, so a thrown
-/// temporary's text was freed before cxx read it. Every throw goes through `throw_error`, which owns it.
+/// temporary's text was freed before cxx read it. Every throw goes through `throw_error`, which owns it
+/// (except the vendored NVIDIA SDK in `src/nvidia/`).
 #[test]
 fn webrtc_sys_throws_only_owned_errors() {
     let root =
@@ -679,17 +833,18 @@ fn webrtc_sys_throws_only_owned_errors() {
         root.display()
     );
     let mut sites = Vec::new();
-    for file in &files {
+    for file in files
+        .iter()
+        .filter(|f| !is_nvidia(f.strip_prefix(&root).unwrap()))
+    {
         let text = std::fs::read(file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
         let text = String::from_utf8_lossy(&text);
-        for (n, line) in text.lines().enumerate() {
-            if line.contains("throw std::runtime_error(") {
-                sites.push(format!(
-                    "{}:{}",
-                    file.strip_prefix(&root).unwrap().display(),
-                    n + 1
-                ));
-            }
+        for n in offending_throws(&text) {
+            sites.push(format!(
+                "{}:{}",
+                file.strip_prefix(&root).unwrap().display(),
+                n
+            ));
         }
     }
     assert!(

@@ -39,14 +39,11 @@ export const emoji = {
   'emoji.category.flags': 'Flags',
   // The composer's `:shortcode` list: its name for a screen reader and its title.
   'emoji.suggestions': 'Emoji',
-  // Server settings > Emoji (§ 4, custom emoji): the section, the count, the buttons, the add dialog and the lines it shows.
-  'emoji.section': 'Emoji',
+  // Server settings > Emoji (§ 4, custom emoji): the count, the buttons, the add dialog and the lines it shows.
   'emoji.count': '{n} of 250',
-  'emoji.hint': 'Members use these in messages and reactions in this server only. A PNG, JPEG, WebP or GIF image up to 2 MB.',
   'emoji.empty': 'This server has no custom emoji yet.',
   'emoji.add': 'Add emoji',
   'emoji.remove': 'Remove',
-  'emoji.removeConfirm': 'Remove :{name}:? Messages that use it will show its name instead.',
   'emoji.removeBusy': 'Removing...',
   // Said aloud when an add or a remove lands.
   'emoji.added': 'Added :{name}:',

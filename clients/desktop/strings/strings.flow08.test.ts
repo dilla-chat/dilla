@@ -23,7 +23,9 @@ describe('flow 08 (v0.1.0-web3.4, server admin and moderation)', () => {
     // Batch 4 (Task 8) adds the moderation log's nine voice-action keys; Task 10's fix round its voice error, voice
     // unavailable and deleted-channel keys. gpui13 adds the slug rules of a text channel's name (nameHintSlug).
     // Releases task 10 adds the nine admin.releases.* keys of the Releases channel setting.
-    assert.strictEqual(pairs.length, 377);
+    // The warning's case adds three mod.warn.* keys (the question and the answer without a log, and a refused case) and
+    // mod.error.waiting.
+    assert.strictEqual(pairs.length, 381);
   });
   it('sections: States, Keyboard map, Focus rules and Announcements have content, and States has 13 or more rows', () => {
     const body = (title: string) => {

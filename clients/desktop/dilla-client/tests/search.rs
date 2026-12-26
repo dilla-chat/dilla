@@ -12,11 +12,20 @@ use std::time::Duration;
 use dilla_client::Client;
 use dilla_client::state::{AppState, ChannelId, CommunityId, UserId};
 use dilla_client::testing::host::{
-    Host, Person, clear_session, community, sign_up, start, start_host, wait_for,
+    ChannelSpec, Host, Person, advance_clock, clear_session, community_with, sign_up, start,
+    start_host, wait_for,
 };
 
 /// Two people in one community, signed up, set up and with their sessions cleared.
 async fn two_people(tag: &str) -> (Host, Person, Person, [u8; 16]) {
+    two_people_with(tag, &[]).await
+}
+
+/// [`two_people`] in a community with `channels` after #general.
+async fn two_people_with(
+    tag: &str,
+    channels: &'static [ChannelSpec<'static>],
+) -> (Host, Person, Person, [u8; 16]) {
     let host = tokio::task::spawn_blocking({
         let tag = tag.to_owned();
         move || start_host(&tag, "127.0.0.1:0", None)
@@ -27,7 +36,7 @@ async fn two_people(tag: &str) -> (Host, Person, Person, [u8; 16]) {
     let a = sign_up(&host, &invite, "alice", "Alice", tag).await;
     let b = sign_up(&host, &invite, "bob", "Bob", tag).await;
     tokio::task::spawn_blocking(move || {
-        let c = community(&host, &a, "gpui", &[&b]);
+        let c = community_with(&host, &a, "gpui", &[&b], channels);
         clear_session(&a);
         clear_session(&b);
         (host, a, b, c)
@@ -37,13 +46,26 @@ async fn two_people(tag: &str) -> (Host, Person, Person, [u8; 16]) {
 }
 
 async fn general(client: &Client, community: [u8; 16]) -> ChannelId {
+    channel(client, community, "general").await
+}
+
+async fn channel(client: &Client, community: [u8; 16], name: &str) -> ChannelId {
     let s = wait_for(client, Duration::from_secs(30), "the channel list", |s| {
-        s.channel_named(CommunityId(community), "general").is_some()
+        s.channel_named(CommunityId(community), name).is_some()
     })
     .await;
-    s.channel_named(CommunityId(community), "general")
-        .unwrap()
-        .id
+    s.channel_named(CommunityId(community), name).unwrap().id
+}
+
+/// Sends `body` from `from` to `channel` and waits until `to` holds it.
+async fn send_to(from: &Client, to: &Client, channel: ChannelId, body: &str) {
+    from.send_text(channel, body.into()).await.unwrap().unwrap();
+    wait_for(to, Duration::from_secs(20), "the message", |s| {
+        s.timelines
+            .get(&channel)
+            .is_some_and(|t| t.items.iter().any(|i| i.body == body))
+    })
+    .await;
 }
 
 fn found(s: &AppState, snippet: &str) -> bool {
@@ -256,4 +278,177 @@ async fn edit_found_by_prefix_deleted_text_gone() {
         !found(&s, "café lamp"),
         "the deleted text is gone from the results"
     );
+}
+
+/// The results of a search that has ended follow their messages, with no new query: a deleted message's leaves, an edited
+/// one's leaves or takes the new text, a blocked person's leave, and a new message elsewhere drops nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn listed_hits_follow_their_messages() {
+    let (_host, pa, pb, c) = two_people("search-stale").await;
+    let alice = start(&pa).await;
+    let bob = start(&pb).await;
+    let channel = general(&alice, c).await;
+    general(&bob, c).await;
+    alice.open_channel(channel).await.unwrap().unwrap();
+    bob.open_channel(channel).await.unwrap().unwrap();
+    for body in ["comet one", "comet two", "comet three", "comet four"] {
+        send_to(&bob, &alice, channel, body).await;
+    }
+    alice.search().query("comet").await.unwrap().unwrap();
+    let all = Duration::from_secs(20);
+    wait_for(&alice, all, "four hits", |s| {
+        s.search.hits.len() == 4 && !s.search.loading
+    })
+    .await;
+    let id_of = |body: &str| {
+        let s = bob.state().borrow().clone();
+        let items = &s.timelines[&channel].items;
+        items
+            .iter()
+            .find(|i| i.body == body)
+            .and_then(|i| i.msg_id)
+            .unwrap()
+    };
+    let (one, two, three) = (id_of("comet one"), id_of("comet two"), id_of("comet three"));
+    bob.messages().delete(channel, one).await.unwrap().unwrap();
+    wait_for(&alice, all, "the deleted one gone", |s| {
+        !found(s, "comet one")
+    })
+    .await;
+    for (id, body) in [(two, "a lamp"), (three, "comet anew")] {
+        bob.messages()
+            .edit(channel, id, body.into())
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    let s = wait_for(&alice, all, "the edits", |s| {
+        found(s, "comet anew") && !found(s, "comet two")
+    })
+    .await;
+    assert_eq!(s.search.hits.len(), 2, "comet anew and comet four");
+    send_to(&bob, &alice, channel, "something else").await;
+    let s = alice.state().borrow().clone();
+    assert_eq!((s.search.hits.len(), s.search.loading), (2, false));
+    let theirs = s.timelines[&channel].items[0].sender_user.unwrap();
+    alice.blocks().block(theirs).await.unwrap().unwrap();
+    wait_for(&alice, all, "the blocked person's gone", |s| {
+        s.search.hits.is_empty()
+    })
+    .await;
+}
+
+/// The connection drops and returns with results open: while the removal feeds are read again the list stays, and it is
+/// there after, whole. Every channel's feed that is read reports its messages changed before the last one is read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn listed_hits_stay_through_a_reconnect() {
+    let more: &[ChannelSpec] = &[(0, "one", None), (0, "two", None), (0, "three", None)];
+    let (_host, pa, pb, c) = two_people_with("search-reconnect", more).await;
+    let alice = start(&pa).await;
+    let bob = start(&pb).await;
+    for name in ["general", "one", "two", "three"] {
+        let open = channel(&alice, c, name).await;
+        channel(&bob, c, name).await;
+        alice.open_channel(open).await.unwrap().unwrap();
+        bob.open_channel(open).await.unwrap().unwrap();
+        send_to(&bob, &alice, open, &format!("comet in {name}")).await;
+    }
+    alice.search().query("comet").await.unwrap().unwrap();
+    let wait = Duration::from_secs(30);
+    let s = wait_for(&alice, wait, "four hits", |s| {
+        s.search.hits.len() == 4 && !s.search.loading
+    })
+    .await;
+    let hits = s.search.hits.clone();
+    let mut snapshots = alice.snapshots();
+    // The feeds of a local instance are read within milliseconds, so the wait for them is met in some rounds only.
+    let last = channel(&alice, c, "three").await;
+    for round in 0..10 {
+        let readies = alice.state().borrow().connection.readies;
+        alice.disconnect();
+        alice.reconnect();
+        wait_for(&alice, wait, "a new ready", |s| {
+            s.connection.readies > readies
+        })
+        .await;
+        // Its channels are read again: a message sent now is shown.
+        send_to(&bob, &alice, last, &format!("a lantern {round}")).await;
+        let s = wait_for(&alice, wait, "the hits again", |s| s.search.hits == hits).await;
+        assert!(!s.search.loading, "round {round}");
+    }
+    while let Ok(s) = snapshots.try_recv() {
+        assert_eq!(s.search.hits, hits, "the list stayed as it was throughout");
+    }
+    alice.stop();
+    bob.stop();
+}
+
+/// A channel with 60 matches and the open one with 2 newer ones: the page of 50 holds both of the open channel's, first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_busy_channel_does_not_hide_the_open_ones_newer_matches() {
+    let (host, pa, pb, c) = two_people_with("search-busy", &[(0, "quiet", None)]).await;
+    let alice = start(&pa).await;
+    let bob = start(&pb).await;
+    let busy = general(&alice, c).await;
+    let quiet = channel(&alice, c, "quiet").await;
+    channel(&bob, c, "quiet").await;
+    for open in [quiet, busy] {
+        alice.open_channel(open).await.unwrap().unwrap();
+        bob.open_channel(open).await.unwrap().unwrap();
+    }
+    for i in 1..60 {
+        bob.send_text(busy, format!("comet {i}"))
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    send_to(&bob, &alice, busy, "comet 60").await;
+    // The test instance's clock stands still: the open channel's matches are received a second later.
+    tokio::task::block_in_place(|| advance_clock(&host, 1));
+    alice.open_channel(quiet).await.unwrap().unwrap();
+    send_to(&bob, &alice, quiet, "a quiet comet").await;
+    send_to(&bob, &alice, quiet, "a second quiet comet").await;
+    alice.search().query("comet").await.unwrap().unwrap();
+    let s = wait_for(&alice, Duration::from_secs(10), "the hits", |s| {
+        s.search.query == "comet" && !s.search.loading
+    })
+    .await;
+    assert_eq!(s.search.hits.len(), 50);
+    let first: Vec<_> = s.search.hits[..3]
+        .iter()
+        .map(|h| (h.channel, h.snippet.as_str()))
+        .collect();
+    assert_eq!(
+        first,
+        [
+            (quiet, "a second quiet comet"),
+            (quiet, "a quiet comet"),
+            (busy, "comet 60")
+        ]
+    );
+    assert!(
+        s.search
+            .hits
+            .iter()
+            .all(|h| h.author.is_some() && h.ts.is_some()),
+        "every hit names its author and time"
+    );
+    // The busy channel alone: none of the newer matches elsewhere.
+    alice
+        .search()
+        .query_in(busy, "comet")
+        .await
+        .unwrap()
+        .unwrap();
+    let s = wait_for(&alice, Duration::from_secs(10), "the scoped hits", |s| {
+        s.search.scope == Some(busy) && !s.search.loading
+    })
+    .await;
+    assert_eq!(s.search.hits.len(), 50);
+    assert!(s.search.hits.iter().all(|h| h.channel == busy));
+    alice.stop();
+    bob.stop();
 }

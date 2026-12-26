@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/fxamacker/cbor/v2"
@@ -18,8 +19,9 @@ import (
 )
 
 // The stable verification results a report records (protocol/09 § Reports).
-// A report that does not verify is FILED, never refused: it is evidence about
-// the reporter, and discarding it would hide that.
+// A report that does not verify is FILED, not refused, when the reporter is
+// inside the channel: it is evidence about them, and discarding it would hide
+// that. From an outsider it is refused (Reports.create).
 const (
 	// ReportVerified: both of protocol/04's equations hold.
 	ReportVerified = "verified"
@@ -79,6 +81,8 @@ type Reports struct {
 	// maxCiphertext is the instance's max_ciphertext_bytes; zero means the default. A report
 	// carries a whole envelope, so a legal message is never unreportable for its size.
 	maxCiphertext int64
+	// commitment is Commitment; a test counts its calls.
+	commitment func(envelope, kf []byte) ([]byte, error)
 }
 
 // reportWrapperBytes is the headroom a report body has over the readable cap: the request wraps the
@@ -96,7 +100,7 @@ func (h *Reports) WithMaxCiphertextBytes(n int64) *Reports {
 // current key and every retained one, which is what lets a report verify
 // after a rotation.
 func NewReports(repo store.Repository, keys FrankingKeys, clk clock.Clock, log *slog.Logger) *Reports {
-	return &Reports{repo: repo, keys: keys, clk: clk, log: log}
+	return &Reports{repo: repo, keys: keys, clk: clk, log: log, commitment: Commitment}
 }
 
 func (h *Reports) Register(mux *server.Mux) {
@@ -119,12 +123,15 @@ type frankedTuple struct {
 }
 
 // verify runs both equations and returns one of the stable result strings.
-// C is recomputed from the submitted envelope and k_f and compared with the C
-// the instance stored at upload; T is recomputed from the instance's OWN
-// stored tuple, over that recomputed C, under the key the message names.
-func (h *Reports) verify(msg frankedTuple, envelope, kf []byte) string {
-	c, err := Commitment(envelope, kf)
-	if err != nil {
+// c is the C recomputed from the submitted envelope and k_f, nil when the bytes
+// are no envelope, and is compared with the C the instance stored at upload; T
+// is recomputed from the instance's OWN stored tuple, over that recomputed C,
+// under the key the message names. verify takes c and not the envelope because
+// it runs only for a message that exists: work on bytes the caller chose would
+// tell them so by its time. The key is looked up only once C matched, so only
+// for somebody who holds the real envelope and k_f.
+func (h *Reports) verify(msg frankedTuple, c []byte) string {
+	if c == nil {
 		return ReportEnvelopeMalformed
 	}
 	if msg.CommitmentC == nil {
@@ -160,21 +167,25 @@ func (h *Reports) verify(msg frankedTuple, envelope, kf []byte) string {
 // taken as a server-readable channel's id and reads readable_messages, whose
 // tuple has channel_id in the group_id slot and epoch 0 (protocol/09 §
 // Readable channels). A tombstoned or deleted message still resolves: the
-// tuple outlives the content, which is the point of storing it.
+// tuple outlives the content, which is the point of storing it. So does one
+// that retention has pruned, from its fingerprint row (store.FindMessage).
 func (h *Reports) target(ctx context.Context, groupID id.ID, seq uint64) (frankedTuple, error) {
 	if seq > math.MaxInt64 {
-		return frankedTuple{}, server.Errorf(server.CodeNotFound, "no such message")
+		return frankedTuple{}, errNoSuchMessage()
 	}
 	_, err := h.repo.GetGroup(ctx, groupID)
 	switch {
 	case err == nil:
-		msg, err := h.repo.GetAppMessage(ctx, groupID, seq)
+		msg, err := store.FindMessage(ctx, h.repo, groupID, seq)
+		if errors.Is(err, store.ErrNotFound) {
+			return frankedTuple{}, errNoSuchMessage()
+		}
 		if err != nil {
-			return frankedTuple{}, notFound(err)
+			return frankedTuple{}, err
 		}
 		return frankedTuple{
 			GroupID: groupID, Epoch: msg.Epoch, Seq: msg.Seq, Uploader: msg.UploaderDevice,
-			CommitmentC: msg.CommitmentC, Tag: msg.FrankingTag, KeyID: msg.FrankingKeyID, RecvTS: msg.Created,
+			CommitmentC: msg.CommitmentC, Tag: msg.FrankingTag, KeyID: msg.FrankingKeyID, RecvTS: msg.RecvTS,
 		}, nil
 	case !errors.Is(err, store.ErrNotFound):
 		return frankedTuple{}, err
@@ -184,7 +195,7 @@ func (h *Reports) target(ctx context.Context, groupID id.ID, seq uint64) (franke
 		return frankedTuple{}, err
 	}
 	if len(rows) == 0 || rows[0].Seq != seq {
-		return frankedTuple{}, server.Errorf(server.CodeNotFound, "no such message")
+		return frankedTuple{}, errNoSuchMessage()
 	}
 	m := rows[0]
 	// An edit re-franks at the edit's time, which the row records as edited
@@ -197,6 +208,42 @@ func (h *Reports) target(ctx context.Context, groupID id.ID, seq uint64) (franke
 		GroupID: groupID, Epoch: 0, Seq: m.Seq, Uploader: m.UploaderDevice,
 		CommitmentC: m.CommitmentC, Tag: m.FrankingTag, KeyID: m.FrankingKeyID, RecvTS: recv,
 	}, nil
+}
+
+// errNoSuchMessage is the filing route's one 404: for a message the instance does not know, and for every report of an
+// outsider that does not verify (create).
+func errNoSuchMessage() *server.Error {
+	return server.Errorf(server.CodeNotFound, "no such message")
+}
+
+// inside says whether user may know which messages groupID holds: they can view its channel, or one of their devices
+// holds a leaf in the group. groupID is what a report names, so it is a group or a server-readable channel (target).
+// It does not look at the message, so its answer is the same whatever sequence the report names.
+func (h *Reports) inside(ctx context.Context, user, groupID id.ID) (bool, error) {
+	channelID := groupID
+	group, err := h.repo.GetGroup(ctx, groupID)
+	switch {
+	case err == nil:
+		members, err := h.repo.ListMembers(ctx, groupID)
+		if err != nil {
+			return false, err
+		}
+		if slices.ContainsFunc(members, func(m store.MemberRow) bool { return m.UserID == user }) {
+			return true, nil
+		}
+		channelID = group.TargetID
+	case !errors.Is(err, store.ErrNotFound):
+		return false, err
+	}
+	channel, err := h.repo.GetChannel(ctx, channelID)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	bits, err := NewResolver(h.repo).Resolve(ctx, user, channel)
+	return bits.Has(PermViewChannel), err
 }
 
 // reportRequest is POST /v1/reports' [group_id(bstr16), seq(uint),
@@ -241,10 +288,17 @@ type reportCreated struct {
 	VerificationResult string
 }
 
-// create is POST /v1/reports -> 201 [report_id, verification_result]. Any
-// enrolled session may file one. The stored revealed_envelope is exactly the
-// submitted bytes, whatever the verification says, and franking_key_id is the
-// message's own, not the current key.
+// create is POST /v1/reports -> 201 [report_id, verification_result]. Someone
+// inside the reported channel (inside) files whatever the verification says.
+// Anyone else files only a report that verifies: it proves that they received
+// the message, so a member who was kicked can still report it. Every other
+// report of theirs is the unknown message's 404 and is not stored, so the
+// answer tells an outsider nothing about which messages there are. Nor does its
+// time beyond a store read or two: the envelope is decoded and hashed first, for
+// every caller and every sequence. The write rate class and the body cap bound
+// that work. The stored revealed_envelope is exactly the submitted bytes,
+// whatever the verification says, and franking_key_id is the message's own, not
+// the current key.
 func (h *Reports) create(w http.ResponseWriter, r *http.Request) {
 	s, err := enrolledSession(r)
 	if err != nil {
@@ -256,15 +310,29 @@ func (h *Reports) create(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, "file report", err)
 		return
 	}
+	commitment, err := h.commitment(req.Envelope, req.KF)
+	if err != nil {
+		commitment = nil // not an envelope: verify says so, if there is such a message
+	}
+	inside, err := h.inside(r.Context(), s.UserID, req.GroupID)
+	if err != nil {
+		h.fail(w, r, "file report", err)
+		return
+	}
 	msg, err := h.target(r.Context(), req.GroupID, req.Seq)
 	if err != nil {
 		h.fail(w, r, "file report", err)
 		return
 	}
+	verdict := h.verify(msg, commitment)
+	if !inside && verdict != ReportVerified {
+		h.fail(w, r, "file report", errNoSuchMessage())
+		return
+	}
 	row := store.ReportRow{
 		ID: id.New(), Reporter: s.UserID, GroupID: req.GroupID, Seq: req.Seq,
 		RevealedEnvelope: req.Envelope, KF: req.KF, FrankingKeyID: msg.KeyID,
-		VerificationResult: h.verify(msg, req.Envelope, req.KF),
+		VerificationResult: verdict,
 		Status:             int32(ReportOpen),
 		Created:            h.clk.Now().Unix(),
 	}

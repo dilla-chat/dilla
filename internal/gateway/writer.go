@@ -198,7 +198,7 @@ func (w *writer) writeResponse(b []byte, done func()) bool {
 	err := w.sink.write(ctx, b)
 	cancel()
 	if err != nil {
-		w.closeAs(CloseUnknown, "write: "+err.Error(), OpResponse)
+		w.closeAs(CloseUnknown, "write: "+socketErrorKind(err), OpResponse)
 		return true
 	}
 	w.written.Add(1)
@@ -281,7 +281,7 @@ func (w *writer) writeOne(q queued) bool {
 		err := w.sink.write(ctx, q.raw)
 		cancel()
 		if err != nil {
-			w.closeAs(CloseUnknown, "write: "+err.Error(), 0)
+			w.closeAs(CloseUnknown, "write: "+socketErrorKind(err), 0)
 			return false
 		}
 		w.written.Add(1)
@@ -315,7 +315,7 @@ func (w *writer) writeOne(q queued) bool {
 	err = w.sink.write(ctx, b)
 	cancel()
 	if err != nil {
-		w.closeAs(CloseUnknown, "write: "+err.Error(), frame.Op)
+		w.closeAs(CloseUnknown, "write: "+socketErrorKind(err), frame.Op)
 		return false
 	}
 	w.written.Add(1)

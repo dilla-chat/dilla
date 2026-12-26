@@ -34,14 +34,19 @@ morning, the release branch is green again
 Mira
 MI
 11:08
-patch is out https://valheim.example/patch-notes
-valheim.example
+patch is out https://valheim.example.com/patch-notes
+valheim.example.com
+Ashlands patch notes
+New biome, new boss, a fishing rework and
+a long list of fixes for dedicated
+servers.
+valheim.example.com
 Ashlands patch notes
 New biome, new boss, a fishing rework and
 a long list of fixes for dedicated
 servers.
 ›
-read this https://valheim.example/patch-notes
+read this https://valheim.example.com/patch-notes
 send ↵
 Ada
 AD

@@ -13,8 +13,8 @@
 
 use dilla_client::state::{MessageId, TimelineItem, TimelineItemState};
 use gpui::{
-    App, AppContext as _, InteractiveElement as _, IntoElement, ParentElement, SharedString,
-    Styled, Window, div, px,
+    AppContext as _, InteractiveElement as _, IntoElement, ParentElement, SharedString, Styled,
+    div, px,
 };
 
 use dilla_desktop_ui::components::button::{Button, ButtonSize, ButtonVariant};
@@ -126,14 +126,14 @@ pub fn pending_height(line: &PendingLine) -> f32 {
     }
 }
 
-/// A ghost button that retries or discards an outbox row.
-fn outbox_button(id: String, action: LineAction, ctx: &SlotCx) -> Button {
+/// A ghost button that retries or discards an outbox row, findable by `id`.
+fn outbox_button(id: String, action: LineAction, ctx: &SlotCx) -> impl IntoElement {
     let (label, msg, retry) = match action {
         LineAction::Retry(m) => (t("shell.message.retry"), m, true),
         LineAction::Discard(m) => (t("shell.message.discard"), m, false),
     };
     let client = ctx.client.clone();
-    Button::new(SharedString::from(id), label)
+    let button = Button::new(SharedString::from(id.clone()), label)
         .variant(ButtonVariant::Ghost)
         .size(ButtonSize::Md)
         .on_click(move |_, _, cx| {
@@ -148,7 +148,8 @@ fn outbox_button(id: String, action: LineAction, ctx: &SlotCx) -> Button {
                 })
                 .detach();
             }
-        })
+        });
+    div().debug_selector(move || id).child(button)
 }
 
 /// The detail chip's lines in a column `column` wide, and the chip's height.
@@ -170,20 +171,15 @@ pub fn actions_height() -> f32 {
     ACTIONS_TOP + BUTTON_HEIGHT
 }
 
-/// The state under `item`'s body: its detail chip, then (a failed send) retry and discard; `None` when it has neither.
-pub fn send_state(
-    item: &TimelineItem,
-    ctx: &SlotCx,
-    window: &mut Window,
-    cx: &mut App,
-) -> Option<Extra> {
+/// The state under `item`'s body, in a text column `column` wide (the log's, or a thread pane's): the line of a change that
+/// waits or failed, its detail chip, then (a failed send) retry and discard; `None` when it has none.
+pub fn send_state(item: &TimelineItem, ctx: &SlotCx, column: f32) -> Option<Extra> {
     let pending = pending_line(item);
     let detail = detail(item);
     let retry = offers_retry(item);
     if pending.is_none() && detail.is_none() && !retry {
         return None;
     }
-    let column = crate::screens::reactions::column_width(window, cx);
     let mut height = 0.0;
     let mut col = div().flex().flex_col().items_start();
     if let Some(p) = pending {
@@ -216,6 +212,7 @@ pub fn send_state(
         col = col.child(
             div()
                 .id(SharedString::from(format!("msg-pending-{}", item.key)))
+                .debug_selector(|| format!("msg-pending-{}", item.key))
                 .flex()
                 .items_center()
                 .gap(px(ACTIONS_GAP))

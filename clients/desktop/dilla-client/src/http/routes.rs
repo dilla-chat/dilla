@@ -2,9 +2,10 @@
 //! route table they are listed in, and the wire types they carry.
 //!
 //! The table is declared once, by the [`routes!`] macro below, which writes each route's type, its `Route` impl and its
-//! [`TABLE`] row together, so a route cannot be in one and not the other. `tests/http.rs` (`route_table_matches_ts`) holds
-//! the table to the TypeScript source. The type names are the TypeScript method names in `UpperCamelCase`
-//! (`getInstance` is [`GetInstance`]); [`Entry::name`] is the snake_case spelling.
+//! [`TABLE`] row together, so a route cannot be in one and not the other. `tests/http.rs`
+//! (`route_table_matches_the_server_manifest`) holds the table to the routes the instance serves. The type names are the
+//! TypeScript method names in `UpperCamelCase` (`getInstance` is [`GetInstance`]); [`Entry::name`] is the snake_case
+//! spelling.
 //!
 //! Bodies are carried as the TypeScript client carries them. A request body is [`Raw`] (the bytes of a body the caller
 //! built with `dilla_core::cbor`, or an octet stream) or [`NoBody`]; an answer is [`Raw`] (the body, for the caller's
@@ -498,7 +499,6 @@ macro_rules! routes {
 }
 
 routes! {
-    AcceptedManualWarning { "accepted_manual_warning", GET, "/v1/bot-runtime/installations/{installation_id}/moderation/warnings/{request_id}", None, Body, true, [], None, Socket, NoBody => Raw }
     ApplyRolePanelReaction { "apply_role_panel_reaction", POST, "/v1/communities/{community_id}/role-panels/{channel_id}/{message_seq}/reaction", Cbor, None, true, [204], Some(0), Socket, Raw => () }
     ChangePassword { "change_password", POST, "/v1/auth/password", Cbor, None, true, [204], None, Socket, Secret => () }
     ConfigureBotInstallation { "configure_bot_installation", PUT, "/v1/communities/{community_id}/bot?v=2", Cbor, Body, true, [], None, Socket, Raw => Raw }
@@ -517,7 +517,7 @@ routes! {
     DeleteBan { "delete_ban", DELETE, "/v1/communities/{community_id}/bans/{user_id}", None, None, true, [], None, Socket, NoBody => () }
     DeleteAsset { "delete_asset", DELETE, "/v1/communities/{community_id}/assets/{blob_id}", None, None, true, [204, 404], None, Http, NoBody => () }
     DeleteAvatar { "delete_avatar", DELETE, "/v1/accounts/me/avatar/{blob_id}", None, None, true, [204, 404], None, Http, NoBody => () }
-    DeleteBlob { "delete_blob", DELETE, "/v1/channels/{channel_id}/blobs/{blob_id}", None, None, true, [204, 404], None, Http, NoBody => () }
+    DeleteBlob { "delete_blob", DELETE, "/v1/channels/{channel_id}/blobs/{blob_id}", None, None, true, [204], None, Http, NoBody => () }
     DeleteBotWebhook { "delete_bot_webhook", DELETE, "/v1/communities/{community_id}/bot/webhooks/{webhook_id}", None, None, true, [204], Some(0), Socket, NoBody => () }
     DeleteChannel { "delete_channel", DELETE, "/v1/channels/{channel_id}", None, None, true, [], None, Socket, NoBody => () }
     DeleteCommunity { "delete_community", DELETE, "/v1/communities/{community_id}", None, None, true, [], None, Socket, NoBody => () }

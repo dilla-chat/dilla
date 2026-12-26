@@ -13,6 +13,7 @@ import (
 	"github.com/dilla-chat/dilla/internal/bot/client"
 	"github.com/dilla-chat/dilla/internal/bot/music"
 	"github.com/dilla-chat/dilla/internal/bot/music/livekit"
+	"github.com/dilla-chat/dilla/internal/bot/music/persistence"
 	"github.com/dilla-chat/dilla/internal/bot/music/session"
 	"github.com/dilla-chat/dilla/internal/bot/native"
 	"github.com/dilla-chat/dilla/internal/bot/protocol"
@@ -149,6 +150,58 @@ func TestAdmissionRefusalsAreNotAdmitted(t *testing.T) {
 	if !errors.Is(errMusicCallJoinUnjudged, music.ErrNotAdmitted) {
 		t.Error("a join with an unjudged leaf is not music.ErrNotAdmitted")
 	}
+}
+
+// Winter follow-ups, Task 14 fix round 2 (n-1): the membership pass asks the registry whether the Bot has an active call
+// session in a voice channel. It has one while its room holds the call or a preparation is joining one, and none
+// before, after the room is left, in another channel or for another installation.
+func TestTheRegistryKnowsTheChannelsTheBotIsInACallIn(t *testing.T) {
+	r := newPrepRig()
+	joining, joined := make(chan struct{}), make(chan struct{})
+	prepare := r.prep.prepare
+	r.prep.prepare = func(ctx context.Context) (client.Call, error) {
+		close(joining)
+		<-joined
+		return prepare(ctx)
+	}
+	starter := unavailableMusicQueueStarter()
+	starter.CallHeld = r.prep.callHeld
+	installation, community, channel := id.New(), id.New(), id.New()
+	n := registryTestNative(installation, community)
+	store, err := persistence.New(n, community)
+	if err != nil {
+		t.Fatal(err)
+	}
+	supervisor, err := newMusicSupervisor(t.Context(), channel, store, starter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := newMusicQueueRegistry()
+	registry.runtimes[installation] = &retainedMusicRuntime{community: community, native: n,
+		queues: &musicQueueRuntime{community: community, store: store, supervisors: map[id.ID]*music.Supervisor{channel: supervisor}}}
+	t.Cleanup(func() { _ = registry.Close() })
+	inCall := func(want bool, when string) {
+		t.Helper()
+		if got := registry.InCall(installation, community, channel); got != want {
+			t.Fatalf("%s: in a call %v, want %v", when, got, want)
+		}
+	}
+	inCall(false, "before a play")
+	start := explicitStartContext(t)
+	taken := make(chan error, 1)
+	go func() { _, takeErr := r.prep.take(start); taken <- takeErr }()
+	<-joining
+	inCall(true, "while the call is joined")
+	close(joined)
+	if err = <-taken; err != nil {
+		t.Fatal(err)
+	}
+	inCall(true, "while the room holds the call")
+	if registry.InCall(installation, community, id.New()) || registry.InCall(id.New(), community, channel) {
+		t.Fatal("a session is reported for another channel or another installation")
+	}
+	r.setHeld(false)
+	inCall(false, "after the room was left")
 }
 
 func TestRefusedPlayLeavesTheWarmedCall(t *testing.T) {

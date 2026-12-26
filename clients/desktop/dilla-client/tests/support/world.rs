@@ -23,6 +23,7 @@ use dilla_client::seams::{Gateway, GatewayEvent, Http, InstanceConfig};
 use dilla_client::state::{AppState, ChannelId, TimelineItemState, UserId};
 use dilla_client::store::open_store;
 use dilla_client::sync::requests::SocketRequests;
+use dilla_client::testing::host::ADDED_BEFORE_S;
 use dilla_core::cbor::{Encoder, decode_strict};
 
 pub const IGNORE: &str = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)";
@@ -40,6 +41,14 @@ pub struct Host {
     pub control: String,
     pub invites: Vec<String>,
     data: PathBuf,
+}
+
+impl Host {
+    /// The instance's database file.
+    #[allow(dead_code)] // not every suite that includes this file reads it
+    pub fn database(&self) -> PathBuf {
+        self.data.join("dilla.db")
+    }
 }
 
 impl Drop for Host {
@@ -263,7 +272,7 @@ pub async fn sign_up_with(
     // The instance's clock, not this machine's: the device list entry's `added_at` is compared with times the
     // instance records (a removal's acceptance), and the testhost's clock is its own.
     let now = host_now(host).await;
-    core.signup_complete(&user_id, username, now, &signer)
+    core.signup_complete(&user_id, username, now - ADDED_BEFORE_S, &signer)
         .expect("signup complete");
 
     let authed = ReqwestHttp::new(base.clone(), AuthToken::new(token.as_str())).unwrap();
@@ -543,9 +552,14 @@ pub struct Socket {
 
 impl Socket {
     pub async fn open(host: &Host, p: &Person) -> Socket {
+        Self::connect(&host.public, &p.token).await
+    }
+
+    /// [`Socket::open`] on the session `token` of the instance at `public`.
+    pub async fn connect(public: &str, token: &str) -> Socket {
         let gateway = Arc::new(WsGateway::connect_with(
-            url::Url::parse(&host.public).unwrap(),
-            AuthToken::new(p.token.as_str()),
+            url::Url::parse(public).unwrap(),
+            AuthToken::new(token),
             GatewayOptions::default(),
         ));
         let requests = SocketRequests::new();

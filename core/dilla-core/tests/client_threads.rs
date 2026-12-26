@@ -645,20 +645,8 @@ fn a_thread_reply_counts_toward_mentions_but_not_unread() {
 // Fix round 1 (I1, M1, M2, M3): a thread belongs to the first root before it.
 
 fn hits(bytes: &[u8]) -> Vec<(u64, Option<[u8; 16]>)> {
-    dilla_core::cbor::decode_strict(bytes, |d| {
-        let n = d.array_len()?;
-        let mut out = Vec::new();
-        for _ in 0..n {
-            d.array(5)?;
-            d.bytes_exact::<16>()?;
-            let seq = d.uint()?;
-            d.text()?;
-            d.uint()?;
-            out.push((seq, d.opt_bytes_exact::<16>()?));
-        }
-        Ok(out)
-    })
-    .expect("search hits")
+    let found = search_page(bytes).1;
+    found.into_iter().map(|h| (h.seq, h.thread_root)).collect()
 }
 
 /// X6: Mallory repeats the msg id of Bob's root after its replies; her row neither takes the
@@ -1045,7 +1033,7 @@ fn a_thread_reply_is_reachable_from_search_pins_and_quotes() {
     assert_eq!((quoted(quote), quoted(plain)), (Some(ROOT), None));
     let mut found = hits(
         &me.core
-            .search(0, Some(&CHANNEL), "lantern", None, 50)
+            .search(0, Some(&CHANNEL), None, "lantern", None, 50)
             .expect("search"),
     );
     found.sort();
@@ -1227,7 +1215,7 @@ fn a_dm_thread_reply_stays_out_of_the_unread_count_and_its_root_resolves() {
     assert_eq!(quoted, Some(ROOT), "the quote names the thread root");
     let mut found = hits(
         &me.core
-            .search(0, Some(&DM_CHANNEL), "lantern", None, 50)
+            .search(0, Some(&DM_CHANNEL), None, "lantern", None, 50)
             .expect("search"),
     );
     found.sort();

@@ -1,5 +1,4 @@
-//! The dilla-sframe/1 transform behind the webrtc-sys hook: the desktop's equivalent of the browser
-//! media worker's pipeline (packages/media/src/worker/pipeline.ts), built only from
+//! The dilla-sframe/1 transform behind the webrtc-sys hook: the desktop's media pipeline, built only from
 //! `dilla_core::sframe`.
 //!
 //! Sender: a frame of a track bound with [`ProofMedia::bind_local`] is sealed by `SframeSender`

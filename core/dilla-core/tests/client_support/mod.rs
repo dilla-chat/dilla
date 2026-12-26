@@ -2223,6 +2223,17 @@ impl Relay {
             .leaf_index
     }
 
+    /// The encoded credential of every leaf `device` holds in the relay's current tree: one entry for a member, and
+    /// the same bytes before and after an honest own-leaf resync.
+    pub fn credentials_of(&self, device: [u8; 16]) -> Vec<Vec<u8>> {
+        self.public()
+            .members()
+            .into_iter()
+            .filter(|m| m.identity.device_id.as_bytes() == &device)
+            .map(|m| m.identity.encode())
+            .collect()
+    }
+
     /// Appends a handshake row the public view never saw (a delivery service that stored garbage).
     pub fn push_handshake(&mut self, kind: u64, blob: Vec<u8>) -> u64 {
         let seq = self.take_seq();
@@ -2693,4 +2704,56 @@ pub fn decode_epoch_proposal(bytes: &[u8]) -> (u64, Vec<u8>) {
         Ok((d.uint()?, d.bytes()?.to_vec()))
     })
     .expect("call_leave_proposal shape")
+}
+
+/// A message's place in the order of a search: `(recv_ts, group, seq)`.
+pub type Place = (u64, [u8; 16], u64);
+
+/// One decoded search hit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hit {
+    pub group: [u8; 16],
+    pub seq: u64,
+    pub snippet: String,
+    pub ts: u64,
+    pub thread_root: Option<[u8; 16]>,
+    pub author: [u8; 16],
+}
+
+impl Hit {
+    pub fn place(&self) -> Place {
+        (self.ts, self.group, self.seq)
+    }
+}
+
+/// The answer of a search that found nothing and has nothing left to read.
+pub const NO_HITS: [u8; 3] = [0x82, 0xf6, 0x80];
+
+/// A search answer, `[next|null, [[group, seq, snippet, recv_ts, thread_root|null, author]]]`: where the search goes on,
+/// and its hits.
+pub fn search_page(bytes: &[u8]) -> (Option<Place>, Vec<Hit>) {
+    decode_strict(bytes, |d| {
+        d.array(2)?;
+        let next = if d.try_null()? {
+            None
+        } else {
+            d.array(3)?;
+            Some((d.uint()?, d.bytes_exact::<16>()?, d.uint()?))
+        };
+        let n = d.array_len()?;
+        let mut out = Vec::with_capacity(n);
+        for _ in 0..n {
+            d.array(6)?;
+            out.push(Hit {
+                group: d.bytes_exact::<16>()?,
+                seq: d.uint()?,
+                snippet: d.text()?.to_owned(),
+                ts: d.uint()?,
+                thread_root: d.opt_bytes_exact::<16>()?,
+                author: d.bytes_exact::<16>()?,
+            });
+        }
+        Ok((next, out))
+    })
+    .expect("search CBOR")
 }

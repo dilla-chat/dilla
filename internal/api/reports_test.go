@@ -23,8 +23,9 @@ import (
 // shrink: the current key first, then the retained ones, as StaticFrankingKeys
 // orders them.
 type rotatingKeys struct {
-	mu   sync.Mutex
-	keys []api.FrankingKey
+	mu     sync.Mutex
+	keys   []api.FrankingKey
+	lookup func() // when set, called for each ByID and All
 }
 
 func newRotatingKeys() *rotatingKeys {
@@ -40,6 +41,7 @@ func (k *rotatingKeys) Current() (id.ID, []byte) {
 }
 
 func (k *rotatingKeys) ByID(keyID id.ID) ([]byte, bool) {
+	k.looked()
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	for _, key := range k.keys {
@@ -51,9 +53,16 @@ func (k *rotatingKeys) ByID(keyID id.ID) ([]byte, bool) {
 }
 
 func (k *rotatingKeys) All() []api.FrankingKey {
+	k.looked()
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	return slices.Clone(k.keys)
+}
+
+func (k *rotatingKeys) looked() {
+	if k.lookup != nil {
+		k.lookup()
+	}
 }
 
 // Rotate makes a fresh key current and keeps every earlier one.
@@ -194,6 +203,18 @@ func (e *reportEnv) report(t *testing.T, tok string, group id.ID, seq uint64, en
 	return row
 }
 
+// member is a new user whose device holds a leaf in group, the only one, so every report of theirs is filed whatever
+// it verifies as.
+func (e *reportEnv) member(t *testing.T, group id.ID, name string) (id.ID, string) {
+	t.Helper()
+	user, tok := e.NewUser(name)
+	if err := e.Repo.ReplaceMembers(t.Context(), group, 0, []store.MemberRow{{GroupID: group, UserID: user,
+		DeviceID: e.sess[tok].DeviceID, SignatureKey: make([]byte, 32)}}); err != nil {
+		t.Fatalf("ReplaceMembers: %v", err)
+	}
+	return user, tok
+}
+
 func mustID(t *testing.T, s string) id.ID {
 	t.Helper()
 	v, err := id.Parse(s)
@@ -205,7 +226,7 @@ func mustID(t *testing.T, s string) id.ID {
 
 func TestAReportVerifiesOnlyWhenBothEquationsHold(t *testing.T) {
 	e, group, seq, envelope, kf := seedFrankedMessage(t)
-	reporter, reporterTok := e.NewUser("reporter")
+	reporter, reporterTok := e.member(t, group, "reporter")
 
 	status, body := e.Do(http.MethodPost, "/v1/reports", reporterTok,
 		[]any{group, seq, envelope, kf})
@@ -290,7 +311,7 @@ func TestATagThatDoesNotMatchIsATagMismatch(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("PutAppMessage: %v", err)
 	}
-	_, tok := e.NewUser("reporter")
+	_, tok := e.member(t, group, "reporter")
 	if got := e.report(t, tok, group, 1, envelope, kf).VerificationResult; got != "tag_mismatch" {
 		t.Fatalf("verification_result = %q, want tag_mismatch", got)
 	}
@@ -300,7 +321,7 @@ func TestATagThatDoesNotMatchIsATagMismatch(t *testing.T) {
 // are both filed, each with its own honest result.
 func TestAMalformedEnvelopeAndAMissingCommitmentAreRecordedNotRefused(t *testing.T) {
 	e, group, seq, _, kf := seedFrankedMessage(t)
-	_, tok := e.NewUser("reporter")
+	_, tok := e.member(t, group, "reporter")
 	if got := e.report(t, tok, group, seq, []byte{0x01}, kf).VerificationResult; got != "envelope_malformed" {
 		t.Fatalf("a non-envelope verified as %q", got)
 	}
@@ -347,7 +368,7 @@ func TestARotatedFrankingKeyIsSelectedByTheStoredID(t *testing.T) {
 	e, group, seq, envelope, kf := seedFrankedMessage(t) // franked under key A
 	keyA := e.Keys.CurrentID()
 	e.Keys.Rotate() // key B becomes current; A is kept
-	_, reporterTok := e.NewUser("reporter")
+	_, reporterTok := e.member(t, group, "reporter")
 	status, body := e.Do(http.MethodPost, "/v1/reports", reporterTok, []any{group, seq, envelope, kf})
 	if status != http.StatusCreated {
 		t.Fatalf("report after rotation = %d", status)
@@ -402,7 +423,7 @@ func TestAMessageFrankedBeforeTheKeyIDExistedTriesEveryRetainedKey(t *testing.T)
 		t.Fatalf("PutAppMessage: %v", err)
 	}
 	e.Keys.Rotate()
-	_, tok := e.NewUser("reporter")
+	_, tok := e.member(t, group, "reporter")
 	row := e.report(t, tok, group, 1, envelope, kf)
 	if row.VerificationResult != "verified" {
 		t.Fatalf("a pre-migration message franked under a retained key verified as %q", row.VerificationResult)
@@ -495,7 +516,7 @@ func TestTheReportQueueIsNewestFirstAndBounded(t *testing.T) {
 // moderator cannot relabel a forgery "verified") and writes an audit row.
 func TestPatchingAReportMovesItsStatusAndIsAudited(t *testing.T) {
 	e, group, seq, envelope, kf := seedFrankedMessage(t)
-	_, tok := e.NewUser("reporter")
+	_, tok := e.member(t, group, "reporter")
 	forged := e.report(t, tok, group, seq, forgeBody(t, envelope, "forged"), kf)
 	adminTok := e.NewInstanceAdmin("root")
 	path := "/v1/reports/" + forged.ID.String()
@@ -580,6 +601,7 @@ func TestAReadableChannelMessageVerifies(t *testing.T) {
 
 	re := &reportEnv{env: e}
 	_, tok := e.NewUser("reporter")
+	joinCommunity(t, e, f.cid, tok)
 	row := re.report(t, tok, ch, seq, original, kf)
 	if row.VerificationResult != "verified" {
 		t.Fatalf("a readable message verified as %q", row.VerificationResult)
@@ -590,6 +612,19 @@ func TestAReadableChannelMessageVerifies(t *testing.T) {
 	}
 	if got := re.report(t, tok, ch, seq, forgeBody(t, original, "forged"), kf).VerificationResult; got != "commitment_mismatch" {
 		t.Fatalf("a forged readable report verified as %q", got)
+	}
+
+	// Someone who is not in the community files only what verifies, by the channel's id too.
+	_, outsiderTok := e.NewUser("outsider")
+	if got := re.report(t, outsiderTok, ch, seq, original, kf).VerificationResult; got != "verified" {
+		t.Fatalf("an outsider's true report verified as %q", got)
+	}
+	_, unknown := e.Do(http.MethodPost, "/v1/reports", outsiderTok, []any{id.New(), seq, original, kf})
+	for _, at := range []uint64{seq, seq + 1} {
+		status, body := e.Do(http.MethodPost, "/v1/reports", outsiderTok, []any{ch, at, forgeBody(t, original, "forged"), kf})
+		if status != http.StatusNotFound || !bytes.Equal(body, unknown) {
+			t.Fatalf("an outsider's forged report of seq %d = %d (%x), want 404 (%x)", at, status, body, unknown)
+		}
 	}
 
 	// The edit re-franks at the edit's time, by the editing device.

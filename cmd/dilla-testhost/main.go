@@ -74,8 +74,6 @@ type options struct {
 	wire uint64
 	// bot runs the Bot as dillad does, supervised on a Unix socket (-bot, Bot v2 task 11).
 	bot botOptions
-	// parityFixture marks GET /v1/instance for the GPUI parity world's reference shots (-parity-fixture, Task 6c).
-	parityFixture bool
 	// rtcTLS is a second public listener over TLS (-rtc-tls-listen, -rtc-tls-cert, -rtc-tls-key): with -sfu its
 	// address is the LiveKit URL (wss://), so a call's room is reached over TLS as on a real instance (macOS CI plan).
 	rtcTLS rtcTLSOptions
@@ -103,12 +101,11 @@ func parseFlags(args []string) (options, error) {
 		"SP-27 only: render advertise_internal_ip: false (Firefox then cannot pair with the loopback node_ip)")
 	sfuAV1 := fs.Bool("sfu-av1", false, "browser test only: enable AV1 in the real SFU")
 	sfuDeparture := fs.Uint("sfu-departure-timeout", 0, "the in-process LiveKit's room departure_timeout in seconds (0: the instance default, 20)")
-	webRoot := fs.String("web-root", "", "a directory tree (with its dilla-manifest.json) served at the public listener's origin behind the download page (test-only: the core harness, the GPUI parity strings)")
+	webRoot := fs.String("web-root", "", "a directory tree (with its dilla-manifest.json) served at the public listener's origin behind the download page (test-only; with -sfu it makes this listener the LiveKit URL)")
 	productionACL := fs.Bool("production-acl", false, "build the instance with production's ACL and channel seams (api.ResolverACL, api.StructureChannels) instead of the scenario harness's")
 	webauthnOrigin := fs.String("webauthn-origin", "", "the origin a browser reaches this host from (for example http://localhost:9999): passkeys bind to its hostname and rp_origins is exactly it (empty: the instance domain's own relying party)")
 	botRuntimeSecret := fs.String("bot-runtime-secret", "", "test only: create an operator runtime credential at this owner-only path")
 	wire := fs.Uint64("wire", 0, "the one wire version the gateway's hello offers and GET /v1/instance advertises (version-reload e2e only); unset, the host offers dillad's production list (wire 10, for people and managed Bots)")
-	parityFixtureFlag := fs.Bool("parity-fixture", false, "parity reference shots only: append the parity-fixture marker to GET /v1/instance, so the web client's diagnostics report no live round trips")
 	adminInvite := fs.Bool("admin-invite", false, "the first invite grants instance administration, one use, as the invite `dillad init` writes does")
 	withBot := fs.Bool("bot", false, "run the Bot as a supervised child on <data-dir>/bot/gateway.sock (dev_same_user); start and stop it with POST /debug/bot/start and /debug/bot/stop")
 	botExecutable := fs.String("bot-executable", "", "with -bot: the dillabot binary")
@@ -162,11 +159,10 @@ func parseFlags(args []string) (options, error) {
 	return options{releases: releases, public: *public, control: *control, dataDir: *dataDir, core: *core,
 		logLevel: *logLevel, webRoot: root, productionACL: *productionACL, webauthnOrigin: *webauthnOrigin,
 		botRuntimeSecret: *botRuntimeSecret, adminInvite: *adminInvite,
-		archiveQuota:  *archiveQuota,
-		wire:          *wire,
-		parityFixture: *parityFixtureFlag,
-		rtcTLS:        rtcTLSOptions{listen: *rtcTLSListen, cert: *rtcTLSCert, key: *rtcTLSKey},
-		bot:           botOptions{enabled: *withBot, executable: *botExecutable, helper: *botHelper, wasi: *botWasi, stateDir: *botStateDir},
+		archiveQuota: *archiveQuota,
+		wire:         *wire,
+		rtcTLS:       rtcTLSOptions{listen: *rtcTLSListen, cert: *rtcTLSCert, key: *rtcTLSKey},
+		bot:          botOptions{enabled: *withBot, executable: *botExecutable, helper: *botHelper, wasi: *botWasi, stateDir: *botStateDir},
 		sfu: sfuOptions{enabled: *withSFU, port: *sfuPort, udpPort: *sfuUDPPort, anyPort: *sfuAnyPort,
 			noInternalIP: *sfuNoInternalIP, av1: *sfuAV1, departure: uint32(min(*sfuDeparture, 3600))}}, nil
 }
@@ -196,7 +192,7 @@ func (o options) hostOptions(dataDir, core, scrapeToken string) dilladtest.HostO
 	if o.wire != 0 {
 		ho.WireVersions = []uint64{o.wire}
 	}
-	// A browser test (a web root) that calls (an SFU) reaches LiveKit through this host's own /rtc
+	// A host with a web root that calls (an SFU) reaches LiveKit through this host's own /rtc
 	// proxy over plain ws://: the instance domain's wss:// URL resolves to nothing on loopback.
 	if o.sfu.enabled && o.webRoot != "" {
 		ho.LiveKitURL = "ws://" + o.public
@@ -299,9 +295,6 @@ func run(o options) error {
 
 	var requestDiagnostics instanceRequestDiagnostics
 	public := host.Handler()
-	if o.parityFixture {
-		public = parityFixture(public)
-	}
 	publicSrv := &http.Server{Handler: requestDiagnostics.public(public), ReadHeaderTimeout: 10 * time.Second}
 	control := dilladtest.ControlHandler(host)
 	if bot != nil {
@@ -313,13 +306,6 @@ func run(o options) error {
 	}
 	if o.releases != nil {
 		control = o.releases.control(host, control)
-	}
-	if o.parityFixture {
-		// The parity world's call and ring seeding (parity_calls.go): this host's control listener only.
-		mux := http.NewServeMux()
-		mux.Handle("/debug/parity/", parityCalls(func() parityDeliverer { return host.Server().Gateway() }))
-		mux.Handle("/", control)
-		control = mux
 	}
 	controlSrv := &http.Server{
 		Handler:           requestDiagnostics.control(control),

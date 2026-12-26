@@ -27,12 +27,26 @@ type membershipFakeNative struct {
 	changeGroupOnInspect bool
 	other                map[string]native.StateValue // state keys other than the welcome cursor
 	forgotten            []id.ID                      // GroupForget calls (Task 23, R1 d)
+	callsForgotten       []id.ID                      // CallGroupForget calls
+	forgetErrFor         map[id.ID]error              // fails the forget of one group, a text group's or a call group's
 }
 
 func (n *membershipFakeNative) Binding() native.Binding { return n.binding }
 
-// GroupForget drops the group's local MLS state: a forgotten group reads back as gone (state 4).
+// errForgetRefused is the helper refusing to forget a group through the wrong call (E_CORE_INPUT, E_CORE_NOT_FOUND).
+var errForgetRefused = errors.New("the helper does not forget that group through this call")
+
+// GroupForget drops the group's local MLS state: a forgotten group reads back as gone (state 4). As the core does
+// (bot_group_forget), it forgets only a text group of the Bot's community; a group it does not know is a no-op.
 func (n *membershipFakeNative) GroupForget(_ context.Context, group id.ID) error {
+	if err := n.forgetErrFor[group]; err != nil {
+		return err
+	}
+	for i := range n.groups {
+		if g := n.groups[i]; g.ID == group && (g.Kind != 0 || g.Community == nil || *g.Community != n.binding.Community) {
+			return errForgetRefused
+		}
+	}
 	n.forgotten = append(n.forgotten, group)
 	for i := range n.groups {
 		if n.groups[i].ID == group {
@@ -40,6 +54,34 @@ func (n *membershipFakeNative) GroupForget(_ context.Context, group id.ID) error
 		}
 	}
 	return nil
+}
+
+// CallGroupForget drops a call group's local MLS state and leaves its row gone. As the core does (call_group_forget),
+// it knows only a call group's row.
+func (n *membershipFakeNative) CallGroupForget(_ context.Context, group id.ID) error {
+	if err := n.forgetErrFor[group]; err != nil {
+		return err
+	}
+	for i := range n.groups {
+		if n.groups[i].ID == group && n.groups[i].Kind == 1 {
+			n.callsForgotten = append(n.callsForgotten, group)
+			n.groups[i].State = 4
+			return nil
+		}
+	}
+	return errForgetRefused
+}
+func (n *membershipFakeNative) ExternalJoin(context.Context, id.ID, id.ID, id.ID, uint64, uint64, []byte, []byte) (native.GroupExternalJoinResult, error) {
+	return native.GroupExternalJoinResult{}, errors.New("unexpected external join")
+}
+func (n *membershipFakeNative) GroupJoined(context.Context, id.ID, id.ID, uint64) error {
+	return errors.New("unexpected group joined")
+}
+func (n *membershipFakeNative) DiscardGroup(context.Context, id.ID, id.ID) error {
+	return errors.New("unexpected group discard")
+}
+func (n *membershipFakeNative) GroupIntentResult(context.Context, id.ID) (*native.GroupIntentResult, error) {
+	return nil, nil
 }
 func (n *membershipFakeNative) Groups(context.Context) ([]native.GroupInfo, error) {
 	return append([]native.GroupInfo(nil), n.groups...), nil // a fresh decode, as the helper answers
@@ -162,6 +204,12 @@ func (s *membershipFakeSession) GroupPage(context.Context, id.ID, string, uint64
 		return client.Page{}, s.groupPageErr
 	}
 	return client.Page{Next: 1}, nil
+}
+func (s *membershipFakeSession) GroupTree(context.Context, id.ID) (client.GroupTree, error) {
+	return client.GroupTree{}, errors.New("unexpected group tree read")
+}
+func (s *membershipFakeSession) Resync(context.Context, id.ID, []byte, []byte) (client.SequenceResult, error) {
+	return client.SequenceResult{}, errors.New("unexpected resync")
 }
 func (s *membershipFakeSession) AdvanceCursor(context.Context, id.ID, uint64, uint64) error {
 	return nil
@@ -291,8 +339,8 @@ func TestMembershipDuplicateWelcomeIsAppliedIdempotentlyAndAcked(t *testing.T) {
 		t.Fatal("idempotent duplicate was not acknowledged")
 	}
 }
-func TestMembershipRejectsWrongCommunityAndRemovedChannelWithoutAck(t *testing.T) {
-	r, n, s, community, _, group := membershipFixture(t)
+func TestMembershipRejectsWrongCommunityWithoutAck(t *testing.T) {
+	r, n, s, _, _, group := membershipFixture(t)
 	s.welcomes = []client.Welcome{{ID: 7, GroupID: group, Blob: []byte{1}, Tree: []byte{2}, TreeHash: make([]byte, 32)}}
 	s.community.ID = membershipID(99)
 	if _, err := r.reconcileOnce(context.Background(), s); err == nil {
@@ -301,13 +349,24 @@ func TestMembershipRejectsWrongCommunityAndRemovedChannelWithoutAck(t *testing.T
 	if len(s.acked) != 0 || n.applyCalls != 0 {
 		t.Fatal("wrong community mutated or acknowledged")
 	}
-	s.community = client.Community{ID: community, Name: "own", OwnerID: membershipID(8)}
+}
+
+// A Welcome to the group of a channel the Bot can no longer see proves no membership. It is never applied. Since Task
+// 14's fix round 1 it is acknowledged, so that it stops ending every pass (review I-3,
+// TestAWelcomeThatProvesNoMembershipIsAcknowledgedAndNeverApplied). Before, it was left on the server.
+func TestMembershipNeverAppliesAWelcomeToARemovedChannelsGroup(t *testing.T) {
+	r, n, s, _, _, group := membershipFixture(t)
+	s.welcomes = []client.Welcome{{ID: 7, GroupID: group, Blob: []byte{1}, Tree: []byte{2}, TreeHash: make([]byte, 32)}}
 	s.channels = nil
-	if _, err := r.reconcileOnce(context.Background(), s); err == nil {
-		t.Fatal("inaccessible channel accepted")
+	res, err := r.reconcileOnce(context.Background(), s)
+	if err != nil {
+		t.Fatalf("pass: %v", err)
 	}
-	if len(s.acked) != 0 || n.applyCalls != 0 {
-		t.Fatal("inaccessible channel mutated or acknowledged")
+	if n.applyCalls != 0 || len(n.forgotten) != 0 || len(n.groups) != 0 {
+		t.Fatalf("applies %d, forgotten %v, groups %v; want the Welcome never applied and nothing held", n.applyCalls, n.forgotten, n.groups)
+	}
+	if len(s.acked) != 1 || s.acked[0] != 7 || res.Acknowledged != 1 || res.Applied != 0 {
+		t.Fatalf("acked %v, result %+v; want the Welcome acknowledged, not applied", s.acked, res)
 	}
 }
 func TestMembershipAckFailureRetriesDurableWelcomeAndCursor(t *testing.T) {

@@ -329,8 +329,8 @@ pub enum VoiceError {
 }
 
 impl VoiceError {
-    /// The kind for a log line, never the text.
-    pub fn kind(&self) -> &'static str {
+    /// The code for a log line, never the text.
+    pub fn code(&self) -> &'static str {
         match self {
             Self::Invalid => "invalid",
             Self::Prefs(_) => "prefs",

@@ -214,7 +214,7 @@ func TestTheRTCPathsAreProxiedToTheSFU(t *testing.T) {
 	dev := id.New()
 	tok := url.QueryEscape(dev.String() + "@room-1")
 	mux := server.NewMux()
-	if err := mountRTC(mux, fakeSFU{url: upstream.URL}, fakeGate{room: "room-1", leaves: map[id.ID]bool{dev: true}}, nil, unmetered()); err != nil {
+	if err := mountRTC(mux, fakeSFU{url: upstream.URL}, fakeGate{room: "room-1", leaves: map[id.ID]bool{dev: true}}, nil, unmetered(), nil); err != nil {
 		t.Fatalf("mountRTC: %v", err)
 	}
 	for _, path := range []string{"/rtc?access_token=" + tok + clientProto, "/rtc/validate?access_token=" + tok + clientProto,
@@ -253,7 +253,7 @@ func TestOnlyGETReachesTheSFU(t *testing.T) {
 	defer upstream.Close()
 	dev := id.New()
 	mux := server.NewMux()
-	if err := mountRTC(mux, fakeSFU{url: upstream.URL}, fakeGate{room: "room-1", leaves: map[id.ID]bool{dev: true}}, nil, unmetered()); err != nil {
+	if err := mountRTC(mux, fakeSFU{url: upstream.URL}, fakeGate{room: "room-1", leaves: map[id.ID]bool{dev: true}}, nil, unmetered(), nil); err != nil {
 		t.Fatalf("mountRTC: %v", err)
 	}
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost,
@@ -276,7 +276,7 @@ func TestTheRTCGateAdmitsOnlyACurrentLeaf(t *testing.T) {
 	defer upstream.Close()
 	leaf, removed := id.New(), id.New()
 	mux := server.NewMux()
-	if err := mountRTC(mux, fakeSFU{url: upstream.URL}, fakeGate{room: "room-1", leaves: map[id.ID]bool{leaf: true}}, nil, unmetered()); err != nil {
+	if err := mountRTC(mux, fakeSFU{url: upstream.URL}, fakeGate{room: "room-1", leaves: map[id.ID]bool{leaf: true}}, nil, unmetered(), nil); err != nil {
 		t.Fatalf("mountRTC: %v", err)
 	}
 	for _, tc := range []struct {
@@ -317,7 +317,7 @@ func TestTheRTCGateRefusesATokenWiderThanTheCurrentGrant(t *testing.T) {
 		refused: map[id.ID]error{kicked: server.Errorf(server.CodeForbidden, "lost connect")},
 	}
 	mux := server.NewMux()
-	if err := mountRTC(mux, fakeSFU{url: upstream.URL}, gate, nil, unmetered()); err != nil {
+	if err := mountRTC(mux, fakeSFU{url: upstream.URL}, gate, nil, unmetered(), nil); err != nil {
 		t.Fatalf("mountRTC: %v", err)
 	}
 	for _, tc := range []struct {
@@ -401,7 +401,7 @@ func TestNoShadowParticipantReachesTheSFUThroughTheProxy(t *testing.T) {
 		t.Fatalf("Token: %v", err)
 	}
 	mux := server.NewMux()
-	if err := mountRTC(mux, srv, admitEveryLeaf{}, nil, unmetered()); err != nil {
+	if err := mountRTC(mux, srv, admitEveryLeaf{}, nil, unmetered(), nil); err != nil {
 		t.Fatalf("mountRTC: %v", err)
 	}
 	front := httptest.NewServer(mux)

@@ -90,6 +90,91 @@ fn stored_blob_ids(envelope: &[u8]) -> Vec<[u8; 32]> {
     .unwrap_or_default()
 }
 
+/// Records the purge of the message at `seq`: the blob ids come from its stored envelope, so this runs before the
+/// envelope is blanked, in the same unit. A row already recorded stays as it is. `keep` are the files it leaves out.
+fn record_purge(
+    c: &rusqlite::Connection,
+    group_id: &[u8; 16],
+    seq: u64,
+    keep: &[[u8; 32]],
+) -> Result<(), StorageError> {
+    let g = group_id.as_slice();
+    let channel_id: Vec<u8> = c
+        .query_row(
+            "SELECT target_id FROM app_groups WHERE group_id = ?1",
+            [g],
+            |r| r.get(0),
+        )
+        .optional()?
+        .ok_or_else(|| StorageError::Sqlite("app_groups row missing".into()))?;
+    let envelope: Option<Vec<u8>> = c.query_row(
+        "SELECT envelope FROM app_messages WHERE group_id = ?1 AND seq = ?2",
+        params![g, seq as i64],
+        |r| r.get(0),
+    )?;
+    let mut ids = envelope.as_deref().map(stored_blob_ids).unwrap_or_default();
+    ids.retain(|id| !keep.contains(id));
+    c.execute(
+        "INSERT OR IGNORE INTO app_purges (group_id, seq, channel_id, blob_ids) VALUES (?1, ?2, ?3, ?4)",
+        params![g, seq as i64, channel_id, wire::encode_blob_ids(&ids)],
+    )?;
+    Ok(())
+}
+
+/// The files that the other shown rows with the author and the message id of the row at `seq` name: one envelope stored
+/// twice is shown twice. A row that an unverified removal only hides counts as shown: it deletes no files.
+fn files_of_repeats(
+    c: &rusqlite::Connection,
+    group_id: &[u8; 16],
+    seq: u64,
+) -> Result<Vec<[u8; 32]>, StorageError> {
+    let mut others = c.prepare_cached(
+        "SELECT COALESCE(o.envelope, h.envelope) FROM app_messages AS m JOIN app_messages AS o INDEXED BY app_messages_by_msg \
+         ON o.group_id = m.group_id AND o.msg_id = m.msg_id AND o.seq <> m.seq AND o.type = 0 \
+         AND o.sender_user = m.sender_user \
+         LEFT JOIN app_removal_held AS h ON h.group_id = o.group_id AND h.seq = o.seq \
+         WHERE m.group_id = ?1 AND m.seq = ?2 AND COALESCE(h.status, o.status) = 0 \
+         AND COALESCE(o.envelope, h.envelope) IS NOT NULL",
+    )?;
+    let mut rows = others.query(params![group_id.as_slice(), seq as i64])?;
+    let mut files = Vec::new();
+    while let Some(row) = rows.next()? {
+        files.extend(stored_blob_ids(&row.get::<_, Vec<u8>>(0)?));
+    }
+    Ok(files)
+}
+
+/// The purge record of a deletion that came from the instance (a moderator's removal, or its `message.deleted`): kept
+/// when the row at `seq` is `user`'s own shown message, by any of their devices, since only the uploading user may
+/// delete the files. Called before the row is blanked; a row already deleted records nothing, so a purge that is done
+/// never comes back. A copy another member shared counts like any other: `history_import` stored it only because its
+/// commitment, which covers the attachments, and its uploader equal the instance's own record, so a sharer alone
+/// chooses neither the author nor the files.
+///
+/// Such a deletion names one row by its seq, so the files a repeat of the message still shows stay, and go with the last
+/// of the rows. The author's own delete (a type 2) names the message id, which is all of them, and takes every file.
+pub(super) fn record_own_purge(
+    c: &rusqlite::Connection,
+    group_id: &[u8; 16],
+    seq: u64,
+    user: &[u8; 16],
+) -> Result<(), StorageError> {
+    let own = c
+        .query_row(
+            "SELECT 1 FROM app_messages WHERE group_id = ?1 AND seq = ?2 AND type = 0 AND status = 0 \
+             AND sender_user = ?3",
+            params![group_id.as_slice(), seq as i64, user.as_slice()],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some();
+    if own {
+        let keep = files_of_repeats(c, group_id, seq)?;
+        record_purge(c, group_id, seq, &keep)?;
+    }
+    Ok(())
+}
+
 /// The provenance of the row at `seq` (0 live, 1 restored, 2 shared); 0 when none is held.
 fn row_rank(c: &rusqlite::Connection, group_id: &[u8; 16], seq: u64) -> Result<i64, StorageError> {
     Ok(c.query_row(
@@ -227,6 +312,14 @@ pub(super) fn refold(
                 if first == Some(tr.seq as i64) {
                     c.execute(BLANK_EDITS_OF, params![g, id, user.as_slice(), rank])?;
                     super::bot_events::suppress_edits_of(c, group_id, target, user, None)?;
+                    super::removals::drop_held_edits(
+                        c,
+                        group_id,
+                        target,
+                        Some(user),
+                        i64::MIN,
+                        rank,
+                    )?;
                 }
             }
             // A type 0 that is no target (a repeat) leaves every parked row as it is: its insert
@@ -240,6 +333,14 @@ pub(super) fn refold(
                 for (user, rank) in users {
                     c.execute(BLANK_EDITS_OF, params![g, id, user.as_slice(), rank])?;
                     super::bot_events::suppress_edits_of(c, group_id, id, &user, None)?;
+                    super::removals::drop_held_edits(
+                        c,
+                        group_id,
+                        target,
+                        Some(&user),
+                        i64::MIN,
+                        rank,
+                    )?;
                 }
             }
             _ => {}
@@ -255,22 +356,9 @@ pub(super) fn refold(
     }
     let bound = t.seq as i64;
     let rank = t.provenance;
-    if let FoldScope::Delete { user } = scope {
-        if t.sender_user != Some(*user) {
-            return Ok(());
-        }
-        if t.status == 2 {
-            return Ok(());
-        }
-    }
-    if t.status == 2 && !matches!(scope, FoldScope::Full) {
-        if let Some(tr) = trigger {
-            if tr.ty == 1 {
-                c.execute("UPDATE app_messages SET body = '', envelope = NULL WHERE group_id = ?1 AND seq = ?2", params![g, tr.seq as i64])?;
-                super::bot_events::suppress_source(c, group_id, tr.seq as i64)?;
-            }
-            return Ok(());
-        }
+    if let FoldScope::Delete { user } = scope
+        && t.sender_user != Some(*user)
+    {
         return Ok(());
     }
     let author_deleted = if let Some(user) = t.sender_user {
@@ -284,6 +372,28 @@ pub(super) fn refold(
     } else {
         false
     };
+    // The author's own delete is one this device can check, so it takes over from an unverified removal. One that does
+    // not count (dropped by the instance, or a less trusted copy) releases nothing.
+    if t.status == 2
+        && author_deleted
+        && matches!(scope, FoldScope::Delete { .. } | FoldScope::Full)
+        && super::removals::authors_delete(c, group_id, t.seq)?
+    {
+        return refold(c, group_id, target, scope, trigger, own);
+    }
+    if t.status == 2 && !matches!(scope, FoldScope::Full) {
+        // An edit that comes later, whoever sent it, shares the message's fate. Its own row alone is written: the others
+        // were when the message was.
+        if let Some(tr) = trigger.filter(|tr| tr.ty == 1) {
+            if super::removals::is_only_hidden(c, group_id, t.seq)? {
+                super::removals::set_row_aside(c, group_id, tr.seq as i64, t.seq)?;
+            } else {
+                c.execute("UPDATE app_messages SET body = '', envelope = NULL WHERE group_id = ?1 AND seq = ?2", params![g, tr.seq as i64])?;
+                super::bot_events::suppress_source(c, group_id, tr.seq as i64)?;
+            }
+        }
+        return Ok(());
+    }
     if t.status == 2 || author_deleted {
         // The purge record (L-CORE-33 step 2, task 3). Attacker: nothing is refused here. The record
         // is written only for this device's own type-2 envelope of its own user's status-0 message,
@@ -299,30 +409,11 @@ pub(super) fn refold(
             && t.sender_user == Some(own.user_id)
             && t.status == 0
         {
-            let channel_id: Vec<u8> = c
-                .query_row(
-                    "SELECT target_id FROM app_groups WHERE group_id = ?1",
-                    [g],
-                    |r| r.get(0),
-                )
-                .optional()?
-                .ok_or_else(|| StorageError::Sqlite("app_groups row missing".into()))?;
-            let envelope: Option<Vec<u8>> = c.query_row(
-                "SELECT envelope FROM app_messages WHERE group_id = ?1 AND seq = ?2",
-                params![g, t.seq as i64],
-                |r| r.get(0),
-            )?;
-            let ids = envelope.as_deref().map(stored_blob_ids).unwrap_or_default();
-            c.execute(
-                "INSERT OR IGNORE INTO app_purges (group_id, seq, channel_id, blob_ids) VALUES (?1, ?2, ?3, ?4)",
-                params![g, t.seq as i64, channel_id, wire::encode_blob_ids(&ids)],
-            )?;
+            record_purge(c, group_id, t.seq, &[])?;
         }
-        c.execute("UPDATE app_messages SET status = 2, body = '', envelope = NULL, reason = '', edit_body = NULL, edit_seq = 0 WHERE group_id = ?1 AND seq = ?2", params![g, t.seq as i64])?;
-        super::bot_events::suppress_source(c, group_id, t.seq as i64)?;
-        if let Some(user) = t.sender_user {
-            c.execute(BLANK_EDITS, params![g, id, user.as_slice(), bound])?;
-            super::bot_events::suppress_edits_of(c, group_id, id, &user, Some(bound))?;
+        // The rows of a message that is only hidden were set aside already.
+        if !super::removals::is_only_hidden(c, group_id, t.seq)? {
+            super::removals::wipe(c, group_id, t.seq)?;
         }
         c.execute(
             "DELETE FROM app_reactions WHERE group_id = ?1 AND target = ?2",
@@ -416,13 +507,17 @@ mod tests {
             .join("\n")
     }
 
-    /// The archive's provenance and sharer columns (Part C wave 3), which the fold's rank rule and the timeline read.
+    /// The archive's columns (Part C wave 3) and the removal tables, which the fold's rank rule and the timeline read.
     fn provenance(c: &rusqlite::Connection) {
         c.execute_batch(
             "ALTER TABLE app_messages ADD COLUMN provenance INTEGER NOT NULL DEFAULT 0; \
-             ALTER TABLE app_messages ADD COLUMN shared_by BLOB;",
+             ALTER TABLE app_messages ADD COLUMN shared_by BLOB; \
+             ALTER TABLE app_messages ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;",
         )
         .expect("provenance column");
+        // Every open makes these (the fold and the timeline read which removals were not verified).
+        c.execute_batch(super::super::schema::REMOVALS_SCHEMA)
+            .expect("removals");
     }
 
     /// A store at app schema 5 (web3.7): the thread column and its index.
@@ -545,6 +640,61 @@ mod tests {
                 "{name} scans: {p}"
             );
         }
+    }
+
+    /// A delete that does not count (a shared copy of one, against a live message) releases no unverified removal; the
+    /// author's own live delete does.
+    #[test]
+    fn only_a_delete_that_counts_releases_a_hidden_message() {
+        let c = rusqlite::Connection::open_in_memory().expect("open");
+        for sql in [
+            super::super::schema::APP_SCHEMA,
+            super::super::schema::APP_SCHEMA_V4,
+            super::super::schema::APP_INDEXES_V3,
+            super::super::schema::APP_AUTHORITY,
+            super::super::schema::APP_BOT_EVENTS,
+        ] {
+            c.execute_batch(sql).expect("schema");
+        }
+        provenance(&c);
+        v5(&c);
+        let (group, author, target) = ([1u8; 16], [2u8; 16], [3u8; 16]);
+        c.execute_batch(
+            "INSERT INTO app_messages(group_id,seq,epoch,recv_ts,status,sender_user,sender_device,msg_id,type,franking_tag) \
+             VALUES(x'01010101010101010101010101010101',5,0,0,2,x'02020202020202020202020202020202',zeroblob(16), \
+             x'03030303030303030303030303030303',0,zeroblob(32)); \
+             INSERT INTO app_removal_unverified VALUES(x'01010101010101010101010101010101',5,1); \
+             INSERT INTO app_removal_held VALUES(x'01010101010101010101010101010101',5,5,0,'','kept',NULL,0,NULL,1); \
+             INSERT INTO app_messages(group_id,seq,epoch,recv_ts,status,sender_user,sender_device,msg_id,type,franking_tag, \
+             reply_to,provenance) VALUES(x'01010101010101010101010101010101',6,0,0,0, \
+             x'02020202020202020202020202020202',zeroblob(16),zeroblob(16),2,zeroblob(32), \
+             x'03030303030303030303030303030303',2);",
+        )
+        .expect("rows");
+        let state = |c: &rusqlite::Connection| -> (i64, i64, i64) {
+            c.query_row(
+                "SELECT status,(SELECT COUNT(*) FROM app_removal_unverified),(SELECT COUNT(*) FROM app_removal_held) \
+                 FROM app_messages WHERE seq=5",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .expect("the message")
+        };
+        let trigger = FoldTrigger {
+            seq: 6,
+            ty: 2,
+            sender_user: author,
+            sender_device: [0; 16],
+        };
+        let scope = FoldScope::Delete { user: author };
+        for scope in [&scope, &FoldScope::Full] {
+            refold(&c, &group, &target, scope, Some(&trigger), None).expect("fold");
+            assert_eq!(state(&c), (2, 1, 1), "a shared delete of a live message");
+        }
+        c.execute("UPDATE app_messages SET provenance=0 WHERE seq=6", [])
+            .expect("live");
+        refold(&c, &group, &target, &scope, Some(&trigger), None).expect("fold");
+        assert_eq!(state(&c), (2, 0, 0), "the author's own");
     }
 
     /// web3.7 TB1: the thread summary and the held-root exclusion of the main timeline, the thread

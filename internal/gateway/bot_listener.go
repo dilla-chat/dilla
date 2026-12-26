@@ -12,6 +12,7 @@ import (
 	"github.com/fxamacker/cbor/v2"
 
 	"github.com/dilla-chat/dilla/internal/auth"
+	"github.com/dilla-chat/dilla/internal/obs"
 )
 
 // BotLaunch is the supervisor's side of the Bot listener (Bot v2 task 11, internal/botsupervisor): who the current
@@ -119,7 +120,8 @@ func (g *Gateway) ServeBot(l net.Listener) error {
 	if err != nil {
 		return err
 	}
-	srv := &http.Server{Handler: g.BotHandler(), ConnContext: BotConnContext, ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Handler: g.BotHandler(), ConnContext: BotConnContext, ReadHeaderTimeout: 10 * time.Second,
+		ErrorLog: obs.StdLogger(g.opts.Log)}
 	if err := srv.Serve(pl); err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
 		return err
 	}

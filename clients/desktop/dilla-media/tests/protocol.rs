@@ -1,10 +1,8 @@
 //! The tripwire for the LiveKit signalling protocol the desktop speaks. dillad's /rtc gate admits a
-//! closed list of protocols (internal/sfu/rtcjoin.go `ClientProtocols`): 17 for the web client and the
-//! Go SDK, 18 (`RustClientProtocol`) for this crate's pinned `livekit =0.11.0`, whose
+//! closed list of protocols (internal/sfu/rtcjoin.go `ClientProtocols`): 17 for the Go SDK, 18 (`RustClientProtocol`) for this crate's pinned `livekit =0.11.0`, whose
 //! livekit-signaling 0.2.0 sends `PROTOCOL_VERSION = 18`. A livekit bump that changes the number the
 //! desktop sends makes every desktop call 400 at /rtc: this test fails first. Move it,
-//! `RustClientProtocol` and dillad's gate tests together (packages/media/test/protocol-version.test.ts
-//! is the web client's twin).
+//! `RustClientProtocol` and dillad's gate tests together.
 //!
 //! It reads what `livekit::Room::connect` actually writes on the wire, not a constant: the first
 //! signalling request's `protocol` query parameter, captured by a local listener. The call's own join

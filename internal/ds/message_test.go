@@ -281,6 +281,50 @@ func TestDeleteMessagePreservesTargetRefusalsBeforeCapabilityGate(t *testing.T) 
 	}
 }
 
+// A delete of a message the sweep has pruned keeps every refusal of an unpruned one, in the same order: membership,
+// the target, the uploading user, the group's capability. The author's own delete, from any member device, succeeds
+// although no row is left to tombstone, and leaves the fingerprint row alone.
+func TestDeletingAPrunedMessageKeepsEveryRefusal(t *testing.T) {
+	h := newDSHarness(t)
+	g := h.group(t)
+	h.liveChannel(t, g)
+	ctx := context.Background()
+	out, err := h.ds.Upload(ctx, g.session, g.id, g.Epoch(), h.message(t, g, g.Epoch()), 0)
+	if err != nil {
+		t.Fatalf("Upload: %v", err)
+	}
+	h.clk.Advance(31 * 24 * time.Hour)
+	if report, err := h.ds.Sweep(ctx); err != nil || report.MessagesPruned != 1 {
+		t.Fatalf("Sweep = %+v, %v; want the one message pruned", report, err)
+	}
+	otherMember := h.addMemberLeaf(t, g, id.New())
+	sibling := h.addMemberLeaf(t, g, g.session.UserID)
+	refused := func(what string, err error, code string) {
+		t.Helper()
+		var dsErr *ds.Error
+		if !errors.As(err, &dsErr) || dsErr.Code != code {
+			t.Fatalf("%s: got %v, want %s", what, err, code)
+		}
+	}
+	refused("a delete by a device outside the group", h.ds.DeleteMessage(ctx, h.sessionOfAnotherUser(t, g), g.id, out.Seq), "E_NOT_FOUND")
+	refused("a delete of a seq that holds nothing", h.ds.DeleteMessage(ctx, g.session, g.id, out.Seq+1), "E_NOT_FOUND")
+	refused("a delete by another member", h.ds.DeleteMessage(ctx, otherMember, g.id, out.Seq), "E_NOT_UPLOADER")
+	h.repo.markInteraction(g.id)
+	old := g.session
+	old.WireVersion = 2
+	var upgrade *capability.UpgradeRequired
+	if err := h.ds.DeleteMessage(ctx, old, g.id, out.Seq); !errors.As(err, &upgrade) {
+		t.Fatalf("the author's delete over an old wire = %v, want the typed upgrade refusal", err)
+	}
+	sibling.WireVersion = 3
+	if err := h.ds.DeleteMessage(ctx, sibling, g.id, out.Seq); err != nil {
+		t.Fatalf("the author's delete from another member device: %v", err)
+	}
+	if rows, err := h.repo.ListFingerprints(ctx, g.id, 0, 0, 10); err != nil || len(rows) != 1 {
+		t.Fatalf("after the delete the group has %d fingerprint rows, %v; want its one", len(rows), err)
+	}
+}
+
 // L-HTTP-80's attacker statement from the honest side: a device removed from the group cannot
 // delete even its own message, and the message stays as it was.
 func TestARemovedDeviceCannotDeleteItsOwnMessage(t *testing.T) {

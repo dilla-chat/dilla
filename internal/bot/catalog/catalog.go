@@ -204,8 +204,9 @@ var commands = []Command{
 	app(FeatureExisting, "reminders page", protocol.OpAppReminderList, 0, ScopeCommunity),
 	app(FeatureExisting, "reminder cancel", protocol.OpAppReminderCancel, 0, ScopeCommunity),
 	app(FeatureExisting, "reminder dismiss", protocol.OpAppReminderDismiss, 0, ScopeCommunity),
-	// Task 22: the admin settings pages and moderation evidence. The welcome handlers check manage_community again; the
-	// evidence's view_audit_log-or-manage_messages check is the dispatcher's (one permission_bit says "all of").
+	// Task 22: the admin settings pages and moderation evidence. The welcome handlers check manage_community again. The
+	// evidence needs no permission of its own: any member may send it, and its handler stores it only on the instance's
+	// receipt for that member's own accepted removal or warning.
 	app(FeatureWelcome, "welcome settings", protocol.OpAppSettingsGet, permManageCommunity, ScopeCommunity),
 	app(FeatureWelcome, "welcome save", protocol.OpAppSettingsPut, permManageCommunity, ScopeCommunity),
 	app(FeatureModeration, "moderation evidence", protocol.OpAppModerationEvidence, 0, ScopeCommunity),

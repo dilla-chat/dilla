@@ -1,7 +1,7 @@
 //! Task 12's parity, behaviour and keyboard tests for the attachments area (standard procedure S4-S6).
 //!
-//! The parity tests compare `parity/fixtures/attachments/*.json` with their references, shot with `shoot.mjs` (the
-//! parity world posts a message's files with it: `seed::post`). The ones still parked (ruling R22) carry their measured
+//! The parity tests compare `parity/fixtures/attachments/*.json` with their references, stored
+//! shots of the retired web client (the parity world posted a message's files with it). The ones still parked (ruling R22) carry their measured
 //! numbers and causes.
 //!
 //! The behaviour tests of `e2e/web/conversation.spec.ts` run at the client level against a real dillad

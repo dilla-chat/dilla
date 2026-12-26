@@ -35,6 +35,11 @@ impl Ring {
         self.len() == 0
     }
 
+    /// Producer only. How many samples fit now (the consumer only makes that more).
+    pub fn free(&self) -> usize {
+        self.buf.len() - self.len()
+    }
+
     /// Producer only. Writes as much of `samples` as fits and returns how many.
     pub fn push(&self, samples: &[i16]) -> usize {
         let head = self.head.load(Ordering::Relaxed);

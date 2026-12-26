@@ -44,7 +44,7 @@ About & updates
 Talk normally. The bar is your level; the white line is where	Dilla starts sending your voice. Your voice plays back, so wear	headphones.
 Diagnostics
 -38 dB
-Dilla 0.2.0-alpha.48
+Dilla 0.2.0-alpha.49
 -100 dB
 -50
 0 dB

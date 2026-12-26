@@ -280,24 +280,16 @@ pub trait SyncHooks: Send + Sync {
     /// whether the read took the group's owed mark off ([`RemovalsOwed`]): it was held by it until now.
     fn removals_read(&self, _group: Gid, _mark: bool) {}
     /// A community group's removal feed could not be read on an apply (its rows are stored): its timeline stays hidden
-    /// until a later read of the feed succeeds ([`SyncHooks::removals_read`]), which the client retries.
-    fn removals_unread(&self, _group: Gid) {}
+    /// until a later read of the feed succeeds ([`SyncHooks::removals_read`]), which the client retries unless `why` is
+    /// final.
+    fn removals_unread(&self, _group: Gid, _why: removals::FeedFailure) {}
     /// engine.ts `onUnexpectedWelcome`: a Welcome for a group this device does not expect was kept (a DM another person
     /// just opened). Once per group until the expected set changes; the client reads its DM list again.
     fn unexpected_welcome(&self, _group: Gid) {}
-    /// An own outbox row `msg` of `group` was stored at `seq` (engine.ts `onPosted`): its kind (3 and 4 are a reaction
+    /// An own outbox row of `group` was stored at `seq` (engine.ts `onPosted`): its kind (3 and 4 are a reaction
     /// added and removed), the message it folds onto and its body. The role panels area offers a reaction to the
     /// instance as a panel action.
-    fn posted(
-        &self,
-        _group: Gid,
-        _msg: Gid,
-        _kind: u8,
-        _target: Option<Gid>,
-        _body: &str,
-        _seq: u64,
-    ) {
-    }
+    fn posted(&self, _group: Gid, _kind: u8, _target: Option<Gid>, _body: &str, _seq: u64) {}
     /// The instance refused the own outbox row `msg` of `group` for good (send.ts `drainOne`'s catch-all: the row is
     /// failed): its kind, the message it folds onto and the refusal's code. The messages area repairs a delete refused
     /// because its own copy of the member's timeout was stale ([`crate::features::messages`]).
@@ -367,6 +359,8 @@ struct St {
     /// The same bound for the removal feed an apply reads ([`Engine::apply_hook`]), apart from the ready's own feed
     /// read, which otherwise uses the one retry up before a catch-up's apply needs it.
     apply_trust_tried: HashSet<Gid>,
+    /// Groups whose removal feed waits before an entry for the group's backlog ([`Engine::behind`]).
+    feed_waits: HashSet<Gid>,
     resync_tried: HashSet<Gid>,
     recovery_generation: HashMap<Gid, u64>,
     quiet: HashSet<Gid>,
@@ -754,6 +748,12 @@ impl Engine {
         self.hooks.failed();
     }
 
+    /// The engine's lanes, for a test that holds one (a job parked on a lane keeps the jobs after it waiting).
+    #[cfg(test)]
+    pub(crate) fn lanes_for_test(&self) -> Arc<Lanes> {
+        Arc::clone(&self.lanes)
+    }
+
     /// [`Lanes::spawn`] of a watched job.
     fn lane_spawn<F>(self: &Arc<Self>, key: &str, job: F)
     where
@@ -825,20 +825,23 @@ impl Engine {
 
     /// Read by the publisher too: a poisoned core answers nothing here instead of unwinding its caller.
     pub async fn groups(&self) -> Vec<GroupRow> {
-        api::try_core(&self.core, |c| c.groups())
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .and_then(|raw| GroupRow::decode_all(&raw).ok())
-            .unwrap_or_default()
+        self.try_groups().await.unwrap_or_default()
+    }
+
+    /// [`Self::groups`] for a reader that says when the store could not be read: `None` then.
+    pub(crate) async fn try_groups(&self) -> Option<Vec<GroupRow>> {
+        let raw = api::try_core(&self.core, |c| c.groups()).await.ok()?.ok()?;
+        GroupRow::decode_all(&raw).ok()
     }
 
     pub async fn row(&self, g: Gid) -> Option<GroupRow> {
-        with_core(&self.core, move |c| c.group_row(&g))
-            .await
-            .ok()
-            .and_then(|raw| GroupRow::decode_one(&raw).ok())
-            .flatten()
+        self.try_row(g).await.flatten()
+    }
+
+    /// [`Self::row`] for a reader that tells a row that could not be read (`None`) from one that does not exist.
+    async fn try_row(&self, g: Gid) -> Option<Option<GroupRow>> {
+        let raw = with_core(&self.core, move |c| c.group_row(&g)).await.ok()?;
+        GroupRow::decode_one(&raw).ok()
     }
 
     async fn state_of(&self, g: Gid) -> Option<u8> {
@@ -1319,7 +1322,7 @@ impl Engine {
     }
 
     /// A catch-up of `g` read to the end: the backlog the last ready owes is settled, unless the group is still below
-    /// its heal check's `next_seq` (retried then).
+    /// its heal check's `next_seq` (retried then), and a removal feed that waited for it is read again.
     async fn backlog_read(self: &Arc<Self>, g: Gid) {
         let target = match self.st().backlog_owed.get(&g) {
             Some(owed) => owed.target,
@@ -1336,6 +1339,10 @@ impl Engine {
                 self.retry_backlog(g);
             }
             _ => self.backlog_settled(g),
+        }
+        // The removal feed waited for the members this backlog brought.
+        if !self.behind(g) && self.st().feed_waits.remove(&g) {
+            self.request_removal_read(g);
         }
     }
 
@@ -1627,19 +1634,31 @@ impl Engine {
             if r.epoch_changed {
                 self.trust.lock().await.forget_group(&g);
             }
-            let feed_read = !self.is_community_group(g).await
-                || match self.recover_removals_with(g, TrustRetry::Apply).await {
-                    Ok(_) => true,
+            let unread = match self.has_feed(g).await {
+                Some(false) => None,
+                Some(true) => match self.recover_removals_with(g, TrustRetry::Apply).await {
+                    Ok(_) => None,
                     Err(e) => {
                         log::warn!(
                             "sync: a removal feed read on apply failed: status {} code {}",
                             e.api().map_or(0, |a| a.status),
                             e.code()
                         );
-                        self.hooks.removals_unread(g);
-                        false
+                        // A lost leaf is resynced by the retry ([`Engine::feed_read`]).
+                        Some(if self.membership_lost(g, &e).await {
+                            removals::not_read_yet()
+                        } else {
+                            removals::classify(&e)
+                        })
                     }
-                };
+                },
+                // The retry finds out whether there is a feed to read.
+                None => Some(removals::not_read_yet()),
+            };
+            let feed_read = unread.is_none();
+            if let Some(why) = unread {
+                self.hooks.removals_unread(g, why);
+            }
             if feed_read {
                 self.hooks.group_changed(g);
             }
@@ -1717,31 +1736,52 @@ impl Engine {
 
     /// [`removals::recover_group`] for `g`. The core verifies a removal only against a moderator whose user key this
     /// device pinned (a trust refresh of the moderator's leaf). A moderator this device has not judged yet (no message
-    /// from them read, a refresh that has not run since the ready) is refused `E_CORE_INPUT`: the pending leaves are
-    /// read once (the leaf refresh controller.ts runs on every ready) and the feed is read again. That refresh reports
-    /// no group changed: a group whose feed has not been read yet must not have its timeline published by it (the
-    /// caller reports `g` once its feed is in).
+    /// from them read, a refresh that has not run since the ready) is reported `E_CORE_INPUT`: the pending leaves are
+    /// read (the leaf refresh controller.ts runs on every ready) and the feed is read on. What still cannot be checked
+    /// then, whatever the reason (the moderator left, a device's times disagree), hides its own message only. Two things
+    /// are no such reason, and the feed waits before the entry as after a failed read: the moderator's list could not be
+    /// read for now, and the group's own backlog is not read, which may bring the moderator in
+    /// ([`Engine::backlog_read`] reads the feed again then). The first of the two has an end
+    /// ([`crate::account::keypackages::LIST_WAIT_MAX_MS`]). The caller reports `g` once its feed is in; the refresh may
+    /// report every group changed, and the publisher's gate holds those whose feed is not.
     ///
-    /// The read leaves are forgotten at most once per group per ready (the annotations kept). A success is reported
-    /// ([`SyncHooks::removals_read`]).
+    /// The read leaves are forgotten once per group per ready (the annotations kept), and a list whose wait ends is asked
+    /// for once more. A success is reported ([`SyncHooks::removals_read`]).
     async fn recover_removals(&self, g: Gid) -> Result<u64, SyncError> {
         self.recover_removals_with(g, TrustRetry::Read).await
     }
 
     /// [`Engine::recover_removals`], its one trust retry per ready counted for `retry`'s caller.
     async fn recover_removals_with(&self, g: Gid, retry: TrustRetry) -> Result<u64, SyncError> {
+        use removals::Unchecked;
         let first_try = |st: &mut St| match retry {
             TrustRetry::Read => st.removal_trust_tried.insert(g),
             TrustRetry::Apply => st.apply_trust_tried.insert(g),
         };
         let started = self.removals_owed.read_started();
-        let read = match removals::recover_group(&self.core, &self.api, g).await {
-            Err(SyncError::Core(e))
-                if e.code == "E_CORE_INPUT" && !self.stopped() && first_try(&mut self.st()) =>
-            {
-                self.forget_before_removal_retry().await;
-                self.refresh_trust().await;
-                removals::recover_group(&self.core, &self.api, g).await
+        let recover = |behind, unchecked| {
+            removals::recover_group(&self.core, &self.api, &self.trust, g, behind, unchecked)
+        };
+        let read = match recover(self.behind(g), Unchecked::Report).await {
+            Err(SyncError::Core(e)) if e.code == "E_CORE_INPUT" && !self.stopped() => {
+                if first_try(&mut self.st()) {
+                    self.forget_before_removal_retry().await;
+                }
+                if !self.behind(g) {
+                    let mut trust = self.trust.lock().await;
+                    trust.ask_again_for_ended_waits(&g, Instant::now());
+                }
+                self.refresh_trust_for(Some(g)).await;
+                let behind = self.behind(g);
+                if behind {
+                    self.st().feed_waits.insert(g);
+                }
+                let unanswered = self.trust.lock().await.unanswered();
+                let known_later = match unanswered {
+                    Some(users) if !behind => removals::KnownLater::Members(users),
+                    _ => removals::KnownLater::Anyone,
+                };
+                recover(behind, Unchecked::Hide { known_later }).await
             }
             other => other,
         };
@@ -1753,28 +1793,52 @@ impl Engine {
         read
     }
 
+    /// [`trust::TrustMemory::age_list_waits`].
+    #[cfg(feature = "testing")]
+    pub(crate) async fn age_list_waits(&self, by: Duration) -> bool {
+        self.trust.lock().await.age_list_waits(by)
+    }
+
+    /// Whether the last ready still owes `g`'s backlog: the group's members may not be the ones this device knows.
+    fn behind(&self, g: Gid) -> bool {
+        let st = self.st();
+        st.ready_gen != 0 && (st.swept_gen != st.ready_gen || st.backlog_owed.contains_key(&g))
+    }
+
     /// An active, settled group bound to a community (kind 0 with a community id, no commit of its own pending): the
-    /// groups whose removal feed the core can ingest.
+    /// groups whose removal feed the core can ingest. A row that cannot be read may be one: its feed is asked for, so
+    /// the failure is met there and the group is not taken for one without removals.
     async fn is_community_group(&self, g: Gid) -> bool {
-        self.row(g).await.is_some_and(|r| {
-            r.kind == 0 && r.state == 2 && r.community_id.is_some() && !r.pending_commit
+        self.has_feed(g).await.unwrap_or(true)
+    }
+
+    /// [`Engine::is_community_group`], `None` when the row cannot be read.
+    async fn has_feed(&self, g: Gid) -> Option<bool> {
+        self.try_row(g).await.map(|row| {
+            row.is_some_and(|r| {
+                r.kind == 0 && r.state == 2 && r.community_id.is_some() && !r.pending_commit
+            })
         })
     }
 
     /// Reads every active community group's removal feed, each on its own lane, and answers once all of them have run:
     /// a recovery that ingested anything reports its group changed. A failure is left for the next apply, ready or open.
-    pub async fn recover_removals_all(self: &Arc<Self>) -> HashMap<Gid, removals::FeedFailure> {
+    /// `None` when the groups themselves could not be read, or the engine stopped: which feeds are unread is not known,
+    /// so nothing may be shown.
+    pub async fn recover_removals_all(
+        self: &Arc<Self>,
+    ) -> Option<HashMap<Gid, removals::FeedFailure>> {
         if self.stopped() {
-            return HashMap::new();
+            return None;
         }
         let groups = self
-            .groups()
-            .await
+            .try_groups()
+            .await?
             .into_iter()
             .filter(|r| r.kind == 0 && r.community_id.is_some() && r.state != 4)
             .map(|r| r.group_id)
             .collect();
-        self.recover_removals_of(groups).await
+        Some(self.recover_removals_of(groups).await)
     }
 
     /// Reads the removal feed of each of `groups` on its own lane; answers those whose feed is still unread, with why
@@ -1818,7 +1882,10 @@ impl Engine {
             return Err(FeedFailure::Transient("E_SYNC_STOPPED".into()));
         }
         let started = self.removals_owed.read_started();
-        let Some(row) = self.row(g).await else {
+        let Some(row) = self.try_row(g).await else {
+            return Err(FeedFailure::Transient("E_CORE_STORAGE".into()));
+        };
+        let Some(row) = row else {
             // No row: nothing stored to show.
             if self.removals_owed.read(&g, started) {
                 self.hooks.removals_read(g, true);
@@ -2052,7 +2119,7 @@ impl Engine {
                 .await
                 .is_some_and(|r| r.kind == 0 && r.community_id.is_some())
             {
-                self.hooks.removals_unread(g);
+                self.hooks.removals_unread(g, removals::not_read_yet());
             }
             self.hooks.group_changed(g);
             let frames = self.st().held.remove(&g).unwrap_or_default();
@@ -2100,8 +2167,8 @@ impl Engine {
         let this = Arc::clone(self);
         self.lane_coalesce(&key(&g), "removal-read", async move {
             // A read that failed holds the group (the publisher retries it), never only dropped.
-            if this.clone().feed_read(g).await.is_err() {
-                this.hooks.removals_unread(g);
+            if let Err(why) = this.clone().feed_read(g).await {
+                this.hooks.removals_unread(g, why);
             }
         });
     }
@@ -2171,6 +2238,13 @@ impl Engine {
             return false;
         };
         self.st().resync_tried.insert(g);
+        #[cfg(feature = "testing")]
+        {
+            let device = self.st().ready.as_ref().map(|r| r.device_id);
+            if let Some(device) = device {
+                crate::client::read_faults::resync(device).await;
+            }
+        }
         self.report_membership(g, Membership::Resyncing);
         let eg = ExpectedGroup {
             group_id: g,
@@ -2316,7 +2390,7 @@ impl Engine {
         })
         .await;
         for g in turned {
-            self.hooks.removals_unread(g);
+            self.hooks.removals_unread(g, removals::not_read_yet());
         }
         let Ok(Ok(outcomes)) =
             applied.map(|raw| Rows::of(&raw).map(|rows| rows.iter().cloned().collect::<Vec<_>>()))
@@ -2685,7 +2759,7 @@ impl Engine {
                     })
                     .await;
                     for t in turned {
-                        this.hooks.removals_unread(t);
+                        this.hooks.removals_unread(t, removals::not_read_yet());
                     }
                     registered?;
                     this.clone().activate(g).await;
@@ -3289,8 +3363,7 @@ impl Engine {
                     st.slowed.remove(&msg);
                 }
                 if let Some(seq) = confirmed_seq {
-                    self.hooks
-                        .posted(g, msg, row.kind, row.reply_to, &row.body, seq);
+                    self.hooks.posted(g, row.kind, row.reply_to, &row.body, seq);
                 }
                 self.hooks.group_changed(g);
                 self.request_drain(g);
@@ -3437,8 +3510,20 @@ impl Engine {
     /// The controller's `refreshTrust`: reads the signed device lists of the leaves the core cannot judge yet, and
     /// releases the rows they held.
     pub async fn refresh_trust(&self) {
+        self.refresh_trust_for(None).await;
+    }
+
+    /// [`Engine::refresh_trust`], for the feed of `reading` when that is what asks. Any other feed that waited for a list
+    /// this answered is read again at once.
+    async fn refresh_trust_for(&self, reading: Option<Gid>) {
         let due = trust::refresh(self, now_s()).await;
         self.arm_trust_retry(due);
+        let feeds = self.trust.lock().await.take_answered_feeds();
+        if let Some(this) = self.me.upgrade() {
+            for g in feeds.into_iter().filter(|g| Some(*g) != reading) {
+                this.request_removal_read(g);
+            }
+        }
     }
 
     /// A leaf whose read or ingest failed is tried again once its backoff is due (`trust::TrustMemory::failed`): one
@@ -3634,7 +3719,7 @@ impl JoinPort for Arc<Engine> {
         })
         .await;
         for t in turned {
-            self.hooks.removals_unread(t);
+            self.hooks.removals_unread(t, removals::not_read_yet());
         }
         staged
     }
@@ -3658,7 +3743,7 @@ impl JoinPort for Arc<Engine> {
         })
         .await;
         for t in turned {
-            self.hooks.removals_unread(t);
+            self.hooks.removals_unread(t, removals::not_read_yet());
         }
         joined?;
         *self.st().recovery_generation.entry(g).or_default() += 1;

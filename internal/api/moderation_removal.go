@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"errors"
 	"math"
@@ -74,7 +75,7 @@ func (h *moderationRemovalAPI) accept(w http.ResponseWriter, r *http.Request) {
 	}
 	group, err := h.deps.Repo.GetGroup(r.Context(), groupID)
 	if err != nil {
-		server.WriteError(w, notFound(err))
+		server.WriteError(w, h.deps.storeError(r, notFound(err)))
 		return
 	}
 	if group.ClosedAt != nil || group.Kind != GroupText || group.CommunityID == nil {
@@ -82,14 +83,15 @@ func (h *moderationRemovalAPI) accept(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	communityID := *group.CommunityID
-	requestNow := h.deps.Clock.Now().Unix()
-	if requestNow < 0 {
-		server.WriteError(w, server.Errorf(server.CodeUnavailable, "server clock is invalid"))
+	// A moderation action in a channel needs the actor to see that channel. This comes before anything else is said
+	// about the group: every answer below would tell a private channel's group from one that does not exist.
+	if _, err := removalChannel(r.Context(), h.deps.Repo, group, s.UserID); err != nil {
+		server.WriteError(w, h.deps.storeError(r, err))
 		return
 	}
-	requestNowUnix, ok := checkedUint64(requestNow)
-	if !ok {
-		server.WriteError(w, server.Errorf(server.CodeUnavailable, "server clock is unavailable"))
+	_, requestNowUnix, err := h.clockNow()
+	if err != nil {
+		server.WriteError(w, err)
 		return
 	}
 	if err := protocol.ValidateRemovalContext(proof, communityID, groupID, s.UserID, s.DeviceID, requestNowUnix); errors.Is(err, protocol.ErrContext) {
@@ -100,17 +102,19 @@ func (h *moderationRemovalAPI) accept(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	device, err := h.deps.Repo.GetDevice(r.Context(), s.DeviceID)
-	if err != nil || device.UserID != s.UserID || device.RevokedAt != nil || device.QuarantinedAt != nil || len(device.DSKPub) != ed25519.PublicKeySize {
-		server.WriteError(w, server.Errorf(server.CodeUnauthenticated, "registered session device unavailable"))
+	if err := refuseRow(err, device.UserID != s.UserID || device.RevokedAt != nil || device.QuarantinedAt != nil || len(device.DSKPub) != ed25519.PublicKeySize,
+		server.Errorf(server.CodeUnauthenticated, "registered session device unavailable")); err != nil {
+		server.WriteError(w, h.deps.storeError(r, err))
 		return
 	}
 	preimage, err := protocol.RemovalPreimage(proof)
-	if err != nil || !ed25519.Verify(ed25519.PublicKey(device.DSKPub), preimage, body.Signature) {
+	if err != nil || !protocol.VerifyRemovalSignature(device.DSKPub, preimage, body.Signature) {
 		server.WriteError(w, server.Errorf(server.CodeUnauthenticated, "invalid removal signature"))
 		return
 	}
 	// An exact replay returns the immutable original receipt even after the
-	// acceptance window has expired or the actor's role has since changed.
+	// acceptance window has expired or the actor's role has since changed. The
+	// actor still has to see the channel (removalChannel above).
 	prior, priorErr := h.deps.Repo.GetModerationRemoval(r.Context(), groupID, proof.RequestID)
 	if priorErr == nil {
 		if bytes.Equal(prior.Proof, body.Proof) && bytes.Equal(prior.Signature, body.Signature) {
@@ -128,9 +132,12 @@ func (h *moderationRemovalAPI) accept(w http.ResponseWriter, r *http.Request) {
 		server.WriteError(w, server.Errorf(server.CodeNotFound, "moderation receipt not found"))
 		return
 	}
-	now := h.deps.Clock.Now().Unix()
-	nowUnix, ok := checkedUint64(now)
-	if !ok || protocol.ValidateRemovalContext(proof, communityID, groupID, s.UserID, s.DeviceID, nowUnix) != nil {
+	_, nowUnix, err := h.clockNow()
+	if err != nil {
+		server.WriteError(w, err)
+		return
+	}
+	if protocol.ValidateRemovalContext(proof, communityID, groupID, s.UserID, s.DeviceID, nowUnix) != nil {
 		server.WriteError(w, server.Errorf(server.CodeRemovalProofExpired, "removal proof has expired or exceeds the acceptance window"))
 		return
 	}
@@ -168,9 +175,10 @@ func (h *moderationRemovalAPI) accept(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		lockedDevice, err := tx.GetDevice(r.Context(), s.DeviceID)
-		if err != nil || lockedDevice.UserID != s.UserID || lockedDevice.RevokedAt != nil || lockedDevice.QuarantinedAt != nil ||
-			!bytes.Equal(lockedDevice.DSKPub, device.DSKPub) || !ed25519.Verify(ed25519.PublicKey(lockedDevice.DSKPub), preimage, body.Signature) {
-			return server.Errorf(server.CodeUnauthenticated, "registered session device unavailable")
+		if err := refuseRow(err, lockedDevice.UserID != s.UserID || lockedDevice.RevokedAt != nil || lockedDevice.QuarantinedAt != nil ||
+			!bytes.Equal(lockedDevice.DSKPub, device.DSKPub) || !protocol.VerifyRemovalSignature(lockedDevice.DSKPub, preimage, body.Signature),
+			server.Errorf(server.CodeUnauthenticated, "registered session device unavailable")); err != nil {
+			return err
 		}
 		actorUser, err := tx.GetUser(r.Context(), s.UserID)
 		if err != nil {
@@ -179,14 +187,19 @@ func (h *moderationRemovalAPI) accept(w http.ResponseWriter, r *http.Request) {
 		if actorUser.Kind == 1 {
 			return botRemovalRefused()
 		}
-		targetUser, err := authorizeMessageRemoval(r, tx, communityID, groupID, lockedGroup.TargetID, s.UserID, proof.TargetSequence)
+		targetUser, err := authorizeMessageRemoval(r, tx, communityID, lockedGroup, s.UserID, proof.TargetSequence)
 		if err != nil {
 			return err
 		}
-		now := h.deps.Clock.Now().Unix()
-		nowUnix, ok := checkedUint64(now)
-		if !ok || protocol.ValidateRemovalContext(proof, communityID, groupID, s.UserID, s.DeviceID, nowUnix) != nil {
+		now, nowUnix, err := h.clockNow()
+		if err != nil {
+			return err
+		}
+		if protocol.ValidateRemovalContext(proof, communityID, groupID, s.UserID, s.DeviceID, nowUnix) != nil {
 			return server.Errorf(server.CodeRemovalProofExpired, "removal proof has expired or exceeds the acceptance window")
+		}
+		if err := requireListedSigner(r.Context(), tx, lockedDevice, nowUnix); err != nil {
+			return err
 		}
 		accepted, err = tx.AcceptModerationRemoval(r.Context(), store.ModerationRemovalRow{
 			RequestID: proof.RequestID, ActionID: actionID, CommunityID: communityID, GroupID: groupID,
@@ -212,46 +225,81 @@ func (h *moderationRemovalAPI) accept(w http.ResponseWriter, r *http.Request) {
 	writeRemovalResult(w, accepted)
 }
 
-func authorizeMessageRemoval(r *http.Request, repo store.Repository, communityID, groupID, channelID, actorID id.ID, targetSeq uint64) (id.ID, error) {
-	if targetSeq == 0 || targetSeq > math.MaxInt64 {
-		return id.ID{}, server.Errorf(server.CodeInvalidRequest, "invalid target sequence")
+// clockNow is the instance's time in Unix seconds, signed and unsigned: the time a removal is judged at and stamped
+// with. A clock at 0 or before is refused, because clients refuse an acceptance time of 0.
+func (h *moderationRemovalAPI) clockNow() (int64, uint64, error) {
+	now := h.deps.Clock.Now().Unix()
+	unsigned, ok := checkedUint64(now)
+	if !ok || now == 0 {
+		return 0, 0, server.Errorf(server.CodeUnavailable, "server clock is invalid")
 	}
-	if _, err := repo.GetMember(r.Context(), communityID, actorID); err != nil {
-		return id.ID{}, notFound(err)
+	return now, unsigned, nil
+}
+
+// removalChannel is the channel g's messages are in, for an actor who may see it: g's target, a live channel of g's
+// community that the actor can view with the channel's overwrites applied (Resolver.Require, the check every channel
+// route makes, visibleIn). Anything else is the 404 an unknown group gets, byte for byte, so the route does not tell a
+// private channel's group from no group: the actor is not a member of the community, an overwrite takes the channel
+// from them, the channel is gone, or it is another community's. The owner and an administrator see every channel.
+func removalChannel(ctx context.Context, repo store.Repository, g store.GroupRow, actor id.ID) (store.ChannelRow, error) {
+	ch, err := repo.GetChannel(ctx, g.TargetID)
+	if err != nil {
+		return ch, notFound(err)
 	}
-	actor, err := LoadSnapshot(r.Context(), repo, communityID, actorID, &channelID)
+	if g.CommunityID == nil || ch.CommunityID == nil || *ch.CommunityID != *g.CommunityID {
+		return ch, notFound(store.ErrNotFound)
+	}
+	return ch, notFound(NewResolver(repo).Require(ctx, actor, ch, PermViewChannel))
+}
+
+// authorizeMessageRemoval decides one removal inside the transaction that holds the community lock, and answers the
+// user whose message it is. The actor must still see the group's channel (removalChannel: 404 otherwise, for someone
+// who is not a member too) and hold manage_messages in that channel, as ResolveChannel resolves it: a channel's deny
+// removes the right there, its allow grants it there, and the owner and an administrator hold it everywhere (403
+// otherwise). The rank rule is the community's: the uploader's highest role is below the actor's. A message that
+// retention has pruned is decided the same way, from what its fingerprint row says of it (store.FindMessage); a message
+// whose uploader is not known any more is 404, never accepted without the rank rule.
+func authorizeMessageRemoval(r *http.Request, repo store.Repository, communityID id.ID, group store.GroupRow, actorID id.ID, targetSeq uint64) (id.ID, error) {
+	ch, err := removalChannel(r.Context(), repo, group, actorID)
 	if err != nil {
 		return id.ID{}, err
 	}
-	if !actor.Resolve(actorID).Has(PermManageMessages) {
+	if targetSeq == 0 || targetSeq > math.MaxInt64 {
+		return id.ID{}, server.Errorf(server.CodeInvalidRequest, "invalid target sequence")
+	}
+	actor, err := LoadSnapshot(r.Context(), repo, communityID, actorID, &ch.ID)
+	if err != nil {
+		return id.ID{}, err
+	}
+	if !actor.ResolveChannel(actorID).Has(PermManageMessages) {
 		return id.ID{}, server.Errorf(server.CodeForbidden, "manage messages permission required")
 	}
-	message, err := repo.GetAppMessage(r.Context(), groupID, targetSeq)
+	message, err := store.FindMessage(r.Context(), repo, group.GroupID, targetSeq)
 	if err != nil {
 		return id.ID{}, notFound(err)
 	}
 	if message.DeletedAt != nil {
 		return id.ID{}, notFound(store.ErrNotFound)
 	}
-	uploader, err := repo.GetDevice(r.Context(), message.UploaderDevice)
+	author, err := message.Author(r.Context(), repo)
 	if err != nil {
-		return id.ID{}, err
+		return id.ID{}, notFound(err)
 	}
 	actorTop, _ := actor.Highest(actorID)
 	targetTop := uint64(0)
-	if _, memberErr := repo.GetMember(r.Context(), communityID, uploader.UserID); memberErr == nil {
-		target, err := LoadSnapshot(r.Context(), repo, communityID, uploader.UserID, nil)
+	if _, memberErr := repo.GetMember(r.Context(), communityID, author); memberErr == nil {
+		target, err := LoadSnapshot(r.Context(), repo, communityID, author, nil)
 		if err != nil {
 			return id.ID{}, err
 		}
-		targetTop, _ = target.Highest(uploader.UserID)
+		targetTop, _ = target.Highest(author)
 	} else if !errors.Is(memberErr, store.ErrNotFound) {
 		return id.ID{}, memberErr
 	}
 	if actorTop <= targetTop {
 		return id.ID{}, server.Errorf(server.CodeForbidden, "target is not below the moderator in the community hierarchy")
 	}
-	return uploader.UserID, nil
+	return author, nil
 }
 
 func botRemovalRefused() error {
@@ -277,7 +325,7 @@ func (h *moderationRemovalAPI) list(w http.ResponseWriter, r *http.Request) {
 	}
 	group, err := h.deps.Repo.GetGroup(r.Context(), groupID)
 	if err != nil {
-		server.WriteError(w, notFound(err))
+		server.WriteError(w, h.deps.storeError(r, notFound(err)))
 		return
 	}
 	if group.Kind != GroupText || group.CommunityID == nil {
@@ -297,7 +345,9 @@ func (h *moderationRemovalAPI) list(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !member {
-		server.WriteError(w, server.Errorf(server.CodeNotFound, "moderation removal feed not found"))
+		// The answer an unknown group gets, byte for byte: the route does not tell a community's text group, a private
+		// channel's included, from no group.
+		server.WriteError(w, notFound(store.ErrNotFound))
 		return
 	}
 	// Every current group member needs the proof feed to recover permanent local

@@ -30,11 +30,11 @@ that is connection and subscription time (the SFU's subscriber update interval, 
 
 ## Results
 
-All four interop tests pass (`browser/voice-proof.spec.ts`, run with debug and with release Rust
+All four interop tests pass (a Playwright spec, since removed, run with debug and with release Rust
 builds). Keys exactly as the brief: epoch 1, base key `[7u8; 16]`, roster `[(0, [1u8; 16]), (1,
 [2u8; 16])]`; the Rust participant is leaf 0 (identity `0101…01`), the page leaf 1 (`0202…02`);
 epoch 2 has base key `[9u8; 16]`. The page runs the real `DillaE2EEManager` and media worker with
-`dilla-core-wasm`'s `MediaSender` / `MediaReceiver` (packages/media harness, `e2ee: 'dilla'`).
+the browser core's `MediaSender` / `MediaReceiver` (the old browser media harness, `e2ee: 'dilla'`; removed 2026-12-24).
 
 | test | result |
 |---|---|
@@ -139,7 +139,7 @@ in. Any task that gives `dilla-media` real LiveKit code will hit this. Forcing t
 This proof therefore compiles `dilla_core::sframe` from dilla-core's own source files
 (`#[path = "../../../core/dilla-core/src/sframe/mod.rs"]`, plus the two `identity` helpers it calls,
 written as dilla-core writes them) instead of linking the crate; dilla-core's own sframe tests and
-the vector runner pass in this crate, and the page side is the real `dilla-core-wasm`.
+the vector runner pass in this crate, and the page side was the real browser core.
 
 **Decided (Jonas, after this proof):** the native store moves to sqlite3mc, which another task
 does; that removes OpenSSL from dilla-core. The options this proof listed, for the record:
@@ -175,91 +175,20 @@ does; that removes OpenSSL from dilla-core. The options this proof listed, for t
 
 ## Running it
 
-From the repository root (Linux; the e2e media suite's prerequisites):
+The browser half of this proof (the Playwright spec, the old browser media harness it loaded, and the browser
+core behind it) was removed on 2026-12-24, so the interop tests above can no longer be re-run from this tree.
+What stays runnable is the Rust side, from `experiments/gpui-voice-proof`:
 
 ```sh
-cargo build -p dilla-core-wasi --target wasm32-wasip1 --release --locked
-cp target/wasm32-wasip1/release/dilla_core_wasi.wasm internal/mlswasi/testdata/
-npm ci && npm run build:wasm -w packages/media
-(cd experiments/gpui-voice-proof && cargo test --locked)
-npx playwright test -c experiments/gpui-voice-proof/browser/playwright.config.ts
-# Step 4b, with a display (not a locked session):
-(cd experiments/gpui-voice-proof && cargo build --locked --release --bin voice-proof \
-  && cargo build --locked --release --features window --bin video-window)
-VOICE_PROOF_WINDOW=1 VOICE_PROOF_BIN=experiments/gpui-voice-proof/target/release/voice-proof \
-  npx playwright test -c experiments/gpui-voice-proof/browser/playwright.config.ts
+cargo test --locked
+cargo build --locked --release --bin voice-proof
+cargo build --locked --release --features window --bin video-window
 ```
 
-The global setup is the media suite's own (`e2e/media/support/testhost.ts`: dilla-testhost with
-`-sfu` on 7880/7882, the packages/media harness on 5179). Results and logs land in
-`experiments/gpui-voice-proof/target/proof-logs/` (one JSON per test; the `VIDEO` line is in
-`video_1080p_gpui_window.json`).
+## CI job for Step 4b
 
-## CI job for Step 4b (for `gpui-proofs.yml`, which Task 3 owns)
-
-```yaml
-  voice-proof:
-    name: voice-proof-${{ matrix.platform }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 75
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: ubuntu-24.04, platform: linux }
-          - { os: macos-15, platform: macos }
-          - { os: windows-latest, platform: windows }
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@<pinned, as in desktop-gpui.yml>
-        with: { persist-credentials: false }
-      - uses: actions/setup-node@<pinned>
-        with: { node-version-file: .nvmrc }
-      - uses: actions/setup-go@<pinned>
-        with: { go-version-file: go.mod }
-      - name: Linux build and display dependencies
-        if: runner.os == 'Linux'
-        run: >-
-          node scripts/retry-on.mjs --attempts 6 --wait 60
-          --pattern 'Temporary failure resolving|Could not resolve|Failed to fetch|Unable to fetch'
-          -- bash scripts/ci-apt-install.sh
-          <desktop-gpui.yml's package list> xvfb mesa-vulkan-drivers
-      - run: npm ci
-      - run: npx playwright install --with-deps chromium
-      - run: bash scripts/install-ci-tool.sh wasm-pack
-      - run: npm run build:wasm -w packages/media
-      - run: |
-          cargo build -p dilla-core-wasi --target wasm32-wasip1 --release --locked
-          cp target/wasm32-wasip1/release/dilla_core_wasi.wasm internal/mlswasi/testdata/
-      - working-directory: experiments/gpui-voice-proof
-        run: |
-          cargo test --locked
-          cargo build --locked --release --bin voice-proof
-          cargo build --locked --release --features window --bin video-window
-      - name: Interop and the 60 s GPUI window measurement
-        env:
-          VOICE_PROOF_WINDOW: '1'
-          VOICE_PROOF_BIN: ${{ github.workspace }}/experiments/gpui-voice-proof/target/release/voice-proof${{ runner.os == 'Windows' && '.exe' || '' }}
-          VIDEO_WINDOW_BIN: ${{ github.workspace }}/experiments/gpui-voice-proof/target/release/video-window${{ runner.os == 'Windows' && '.exe' || '' }}
-        run: |
-          if [ "$RUNNER_OS" = Linux ]; then
-            xvfb-run -a -s '-screen 0 1920x1080x24' npx playwright test -c experiments/gpui-voice-proof/browser/playwright.config.ts
-          else
-            npx playwright test -c experiments/gpui-voice-proof/browser/playwright.config.ts
-          fi
-      - name: VIDEO line
-        if: always()
-        run: grep -ho '"line": *"VIDEO[^"]*"' experiments/gpui-voice-proof/target/proof-logs/video_1080p_gpui_window.json >> "$GITHUB_STEP_SUMMARY" || true
-      - uses: actions/upload-artifact@<pinned>
-        if: always()
-        with:
-          name: voice-proof-${{ matrix.platform }}
-          path: experiments/gpui-voice-proof/target/proof-logs
-```
-
-Risks in that job, not tried here: `e2e/media/support/testhost.ts` builds `dilla-testhost` without
-an `.exe` suffix and spawns it by that name, which may fail on Windows; GitHub's macOS runners may
-not give GPUI a Metal device; Linux under Xvfb renders through Mesa's software Vulkan (lavapipe),
-so its CPU figure is an upper bound, not a desktop number.
+The job sketched here (Chromium, the browser core's wasm build, dilla-testhost and the Playwright spec on
+Linux, macOS and Windows) depended on the browser harness removed on 2026-12-24 and is dropped from this report.
+Its recorded risks stay true for any rebuild: GitHub's macOS runners may not give GPUI a Metal device, and Linux
+under Xvfb renders through Mesa's software Vulkan (lavapipe), so its CPU figure is an upper bound, not a desktop
+number.

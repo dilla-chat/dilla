@@ -36,4 +36,4 @@ Safety numbers
 SUPPORT
 About & updates
 Diagnostics
-Dilla 0.2.0-alpha.48
+Dilla 0.2.0-alpha.49

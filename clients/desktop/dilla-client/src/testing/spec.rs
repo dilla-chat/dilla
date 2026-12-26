@@ -1,4 +1,4 @@
-//! The screen fixture: one parity state, in a JSON file both shooters read.
+//! The screen fixture: one parity state, in a JSON file.
 //!
 //! ```text
 //! clients/desktop/parity/fixtures/<area>/<state>[-b].json    this schema
@@ -6,15 +6,17 @@
 //! clients/desktop/parity/references/<os>/<area>/<state>[-b].shot.json    what the web shooter resolved (optional)
 //! ```
 //!
-//! The web shooter (`parity/shoot.mjs`) seeds a real dillad with the [`WorldSpec`], signs the viewer in on a Chromium
-//! at the fixture's window and replays the steps' `web` selectors. The GPUI side (`dilla-desktop`'s automation build)
-//! draws the same world without a network and the driver replays the `gpui` ids. Neither side may hold data the file
-//! does not: UI code never carries fixture content.
+//! The GPUI side (`dilla-desktop`'s automation build) draws the [`WorldSpec`] without a network and the driver replays
+//! the steps' `gpui` ids. UI code never carries fixture content: the file holds all of it.
+//!
+//! "The web shooter" and "the parity world", here and in the fixture code, are the tools that shot the web client's
+//! frames: a real dillad seeded with the world, and a Chromium that replayed the steps' `web` selectors. Both were
+//! removed after the web client; the frames that are left are frozen (`parity/references/linux/README.md`).
 //!
 //! Everything is named by short local ids (`ada`, `midgard`, `midgard/general`). [`WorldSpec::ids`] derives a stable
-//! 16-byte id for each, the same way `shoot.mjs` does, so both sides can log the same world ([`ScreenFixture::fixture_line`]).
-//! A real dillad hands out ids of its own: the shooter writes them, and the host-clock shift the shot ran under, into the
-//! reference's [`Shot`] sidecar.
+//! 16-byte id for each, so the app and the harness can log the same world ([`ScreenFixture::fixture_line`]). A real dillad
+//! hands out ids of its own: the web shooter wrote them, and the host-clock shift the shot ran under, into the reference's
+//! [`Shot`] sidecar.
 //!
 //! The file is strict (`deny_unknown_fields`): a typo is an error, not a silently ignored field.
 
@@ -640,7 +642,7 @@ pub struct Shot {
     /// Seconds added to every `ts` and to `clock`.
     #[serde(default)]
     pub shift: u64,
-    /// Written by hand from the data of an earlier shot, not by the shooter: true until `shoot.mjs` writes the pair.
+    /// Written by hand from the data of an earlier shot, not by the shooter.
     #[serde(default)]
     pub hand_migrated: bool,
     /// The ids the real dillad gave each local id (`kind:name`, 32 lower-case hex digits). They replace the derived ids on
@@ -690,7 +692,7 @@ pub fn digest(bytes: &[u8]) -> String {
 }
 
 /// The stable id of the entity `local` of `kind` (`person`, `server`, `channel`, `dm`, `message`, `role`): the first 16
-/// bytes of SHA-256 over `dilla-parity/1\0<kind>\0<local>`. `shoot.mjs` derives the same bytes.
+/// bytes of SHA-256 over `dilla-parity/1\0<kind>\0<local>`.
 pub fn derive_id(kind: &str, local: &str) -> [u8; 16] {
     let mut hasher = Sha256::new();
     hasher.update(b"dilla-parity/1\0");
@@ -1530,6 +1532,8 @@ mod tests {
     fn ids_are_stable_and_distinct() {
         let ids = fixture().ids();
         assert_eq!(ids["person:ada"], derive_id("person", "ada"));
+        // The bytes themselves: `printf 'dilla-parity/1\0person\0ada' | sha256sum | cut -c1-32`. Goldens are ordered by ids.
+        assert_eq!(hex(&ids["person:ada"]), "4e2e9b704386864f3393c8ac5c14b264");
         assert_ne!(ids["person:ada"], ids["person:mira"]);
         // The same local name of another kind is another id.
         assert_ne!(derive_id("person", "x"), derive_id("server", "x"));

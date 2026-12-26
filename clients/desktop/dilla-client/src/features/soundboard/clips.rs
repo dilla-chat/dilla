@@ -213,6 +213,13 @@ impl ClipStore {
     pub fn keep_in_memory(&self, community: Option<CommunityId>) {
         lock(&self.mem).retain(|_, (c, _)| Some(*c) == community);
     }
+
+    /// Tests: the store's connection, held as a clip write holds it while it waits for the core's writes to the same
+    /// database file. Every write to the store waits until the guard is dropped.
+    #[cfg(test)]
+    pub(super) fn busy(&self) -> MutexGuard<'_, Connection> {
+        lock(&self.conn)
+    }
 }
 
 #[cfg(test)]

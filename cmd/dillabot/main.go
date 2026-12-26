@@ -32,8 +32,10 @@ import (
 	"github.com/dilla-chat/dilla/internal/bot/native"
 	"github.com/dilla-chat/dilla/internal/bot/service"
 	"github.com/dilla-chat/dilla/internal/clock"
+	dillaconfig "github.com/dilla-chat/dilla/internal/config"
 	"github.com/dilla-chat/dilla/internal/id"
 	"github.com/dilla-chat/dilla/internal/mlswasi"
+	"github.com/dilla-chat/dilla/internal/obs"
 )
 
 const maxConfigBytes = 64 << 10
@@ -375,9 +377,10 @@ func main() {
 
 // installBotLogger is the Bot's one log format (live bugs 2026-12-04): slog JSON to w, installed as slog's default so
 // every line that falls back to slog.Default, slog's package functions or the log package is JSON with its level and
-// fields, not Go's text format.
+// fields, not Go's text format. It is dillad's logger, so ids are cut to eight characters, addresses are masked and secret
+// keys are redacted the same way in both journals.
 func installBotLogger(w io.Writer) *slog.Logger {
-	logger := slog.New(slog.NewJSONHandler(w, nil))
+	logger := obs.NewLogger(dillaconfig.Log{Level: "info", Format: "json"}, w)
 	slog.SetDefault(logger)
 	return logger
 }
@@ -620,18 +623,24 @@ func reconcile(ctx context.Context, cfg config, api *client.Client, runtime *cli
 				}
 				gateways.feedFor(installation.ID, installation.CommunityID, *result.Installation.BotUser, helperDeps)
 			}
-			reconcileStage = "membership_source_sync"
+			reconcileStage = membershipStage
 			var membership *service.MembershipReconciler
 			membership, ensureErr = service.NewMembershipReconciler(nativeClient, service.SourceSyncOptions{}, 32)
 			if ensureErr == nil {
-				// Bot v2 Task 16: the Bot stays in Bot channel groups only, as its feed last applied them.
-				membership.UseBotChannels(gateways.BotChannels(installation.ID), logger.With("installation_id", installation.ID.String()))
+				gateways.equipMembership(membership, musicRegistry, installation.ID, installation.CommunityID, logger)
 				// Bot v2 Task 17: the same marks gate every post the Bot makes, at the send layer.
 				service.SetPostGate(installation.CommunityID, gateways.BotChannels(installation.ID))
 			}
 			if ensureErr == nil {
 				{
-					ready, reconcileStage, ensureErr = reconcileReadiness(ctx, result.Installation, result.Session, membership)
+					var groupFailures []*service.MembershipPhaseError
+					ready, reconcileStage, groupFailures, ensureErr = reconcileReadiness(ctx, result.Installation, result.Session, membership, gateways.followMembership(installation.ID))
+					// Groups that failed alone do not fail the installation's pass (Task 14): it comes up, and its music
+					// stays open, while one group waits or retries. Each class of failure is reported when it appears.
+					// The line is the installation's own, like the reconciler's (UseBotChannels): it adds a phase and a code.
+					for _, failure := range gateways.newPassFailures(installation.ID, reconcileStage, groupFailures, ensureErr) {
+						logger.With("installation_id", installation.ID.String()).Warn("bot installation group failed alone", groupFailureAttrs(failure)...)
+					}
 					if ensureErr == nil {
 						// A 409 means required MLS joins are still pending. Keep
 						// reconciling membership, but do not call Ready-only bot APIs.
@@ -865,7 +874,7 @@ func reconcile(ctx context.Context, cfg config, api *client.Client, runtime *cli
 														newTextPoller(membership, result.Session,
 															func(pollCtx context.Context) error {
 																return gateways.SubscribeNativeGroups(pollCtx, installation.ID, nativeClient)
-															}, eventPoller)))
+															}, eventPoller, gateways.followMembership(installation.ID))))
 													gateways.SetMaintenance(installation.ID, backgroundMaintenance{
 														current: boundHelperCurrent(musicRegistry, installation.ID, installation.CommunityID, nativeClient),
 														usable:  nativeClient.Usable,
@@ -948,7 +957,7 @@ func reconcile(ctx context.Context, cfg config, api *client.Client, runtime *cli
 				attrs = append(attrs, safeMembershipErrorAttrs(membershipErr)...)
 			}
 			if ensureErr != nil {
-				attrs = append(attrs, "error_class", helper.Class(ensureErr))
+				attrs = append(attrs, "error_class", passErrorClass(ensureErr))
 			} else {
 				attrs = append(attrs, "error_class", helper.Class(closeErr))
 			}

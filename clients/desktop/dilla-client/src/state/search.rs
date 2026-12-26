@@ -50,10 +50,16 @@ pub struct SearchState {
     pub request: u64,
     /// The trimmed query the newest request searches for.
     pub query: String,
-    /// The hits of the newest request, the core's order (newest group, newest message first); empty while it runs.
+    /// The one conversation the newest request searches; `None`: everywhere.
+    pub scope: Option<ChannelId>,
+    /// The hits of the newest request found so far, newest first whatever the conversation.
     pub hits: Vec<SearchHit>,
-    /// The newest request has not been answered yet.
+    /// The newest request's search has not ended yet.
     pub loading: bool,
+    /// It has read a part of the store and goes on: more hits may follow those listed, or the first ones.
+    pub going_on: bool,
+    /// This device's store could not be read for it: what is listed, if anything, is not all there is.
+    pub failed: bool,
 }
 
 impl std::fmt::Debug for SearchState {
@@ -61,8 +67,11 @@ impl std::fmt::Debug for SearchState {
         f.debug_struct("SearchState")
             .field("request", &self.request)
             .field("query", &super::Redacted(&self.query))
+            .field("scope", &self.scope)
             .field("hits", &self.hits)
             .field("loading", &self.loading)
+            .field("going_on", &self.going_on)
+            .field("failed", &self.failed)
             .finish()
     }
 }

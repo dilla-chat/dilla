@@ -139,40 +139,44 @@ fn vectors_round_trip() {
     }
 }
 
-/// The versions the hello negotiation offers are gateway.ts's own, read from its source so the two cannot drift.
+/// The versions the hello negotiation accepts are the ones dillad's hello offers, read from its defaults
+/// (internal/dillad/options.go, and `WireVersion` in internal/auth/session.go), so a release cannot raise one side alone.
 #[test]
-fn negotiation_preferences_are_gateway_ts() {
-    let ts = std::fs::read_to_string(
-        repo_root().join("clients/desktop/reference/web-client/client-core/gateway/gateway.ts"),
-    )
-    .unwrap();
-    assert!(
-        ts.contains("const WIRE_PREFERENCE = [10n] as const;"),
-        "gateway.ts's wire preference moved"
+fn negotiation_preferences_are_the_servers() {
+    let read = |path: &str| std::fs::read_to_string(repo_root().join(path)).expect(path);
+    let session_go = read("internal/auth/session.go");
+    let wire = session_go
+        .lines()
+        .find_map(|l| l.strip_prefix("const WireVersion = "))
+        .expect("WireVersion")
+        .trim();
+    let options_go = read("internal/dillad/options.go");
+    // `o.WireVersions = []uint64{WireVersion}`
+    let offered = |field: &str| -> Vec<u64> {
+        let set = format!("o.{field} = []uint64{{");
+        let mut lines = options_go
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix(&set)?.strip_suffix('}'));
+        let list = lines.next().unwrap_or_else(|| panic!("no {field}"));
+        assert!(lines.next().is_none(), "{field} is set twice");
+        list.split(',')
+            .map(str::trim)
+            .map(|v| if v == "WireVersion" { wire } else { v })
+            .map(|v| v.parse().expect("a version"))
+            .collect()
+    };
+    assert_eq!(
+        dilla_client::gateway::WIRE_PREFERENCE,
+        offered("WireVersions")
     );
-    assert!(ts.contains("const e2ee = highestCommon(versions[1], [1n]);"));
-    assert!(ts.contains("const media = highestCommon(versions[2], [1n]);"));
-    assert!(
-        ts.contains("this.send(encodeFrame(Op.identify, 1, null, ['', wire, e2ee, media, 0]));")
+    assert_eq!(
+        dilla_client::gateway::E2EE_PREFERENCE,
+        offered("E2EEVersions")
     );
-    assert_eq!(dilla_client::gateway::WIRE_PREFERENCE, &[10]);
-    assert_eq!(dilla_client::gateway::E2EE_PREFERENCE, &[1]);
-    assert_eq!(dilla_client::gateway::MEDIA_PREFERENCE, &[1]);
-    for line in [
-        "heartbeatMaxMs: 15000, ackTimeoutMs: 10000, helloTimeoutMs: 15000,",
-        "reconnectBaseMs: 500, reconnectCapMs: 30000, reconnectJitterMs: 500,",
-        "const DEFAULT_MAX_FRAME_BYTES = 131584;",
-    ] {
-        assert!(ts.contains(line), "gateway.ts no longer has {line:?}");
-    }
-    let o = GatewayOptions::default();
-    assert_eq!(o.heartbeat_max, Duration::from_millis(15_000));
-    assert_eq!(o.ack_timeout, Duration::from_millis(10_000));
-    assert_eq!(o.hello_timeout, Duration::from_millis(15_000));
-    assert_eq!(dilla_client::gateway::reconnect::BASE_MS, 500);
-    assert_eq!(dilla_client::gateway::reconnect::CAP_MS, 30_000);
-    assert_eq!(dilla_client::gateway::reconnect::JITTER_MS, 500);
-    assert_eq!(dilla_client::gateway::DEFAULT_MAX_FRAME_BYTES, 131_584);
+    assert_eq!(
+        dilla_client::gateway::MEDIA_PREFERENCE,
+        offered("MediaVersions")
+    );
 }
 
 // ---------------------------------------------------------------------------------------------------------------

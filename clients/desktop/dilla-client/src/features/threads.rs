@@ -28,7 +28,9 @@ use tokio::sync::{oneshot, watch};
 use crate::client::{Client, ClientError, Inner, StoredAccess};
 use crate::gateway::frames::Value;
 use crate::read_order::ReadOrder;
-use crate::state::messages::{TimelineRow, build_timeline, decode_outbox, decode_timeline};
+use crate::state::messages::{
+    AimedFold, TimelineRow, aim_folds, build_rows, decode_outbox, decode_timeline, pending_folds,
+};
 use crate::state::threads::{OpenThread, ReplyTarget, ThreadData, ThreadListEntry, ThreadSummary};
 use crate::state::{
     AppState, ChannelGroupState, ChannelId, DividerKey, MessageId, TIMELINE_PAGE, TimelineItem,
@@ -150,12 +152,15 @@ fn tell_landed(landed: Landed, lands: bool) {
 fn tell_landed(_: Landed, _: bool) {}
 
 /// What a refresh depends on: the tracked channels' groups (their next seq moves with every row, a thread reply
-/// included) and shown timelines, the open thread, and this client's pending thread sends.
+/// included) and shown timelines, the open thread, this client's pending thread sends, and what waits in the open thread's
+/// outbox (a change waiting for a reply, or refused, moves no seq).
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Signature {
     channels: Vec<ChannelLook>,
     open: Option<OpenThread>,
     pending: usize,
+    /// The open thread's channel: each row of its outbox, and whether it failed.
+    outbox: Vec<(Id, bool)>,
     /// The removal gate's releases ([`Inner::removals_released`]): a group skipped while it waited is read on release.
     released: u64,
 }
@@ -276,9 +281,8 @@ fn per_client(inner: &Arc<Inner>) -> Arc<PerClient> {
 }
 
 /// Whether the outbox row `msg` is a reply in a thread of any client of this process (message ids are random, so no row
-/// of another client can match). The channel's timeline build (`state::messages::build_timeline`, Task 9) should leave
-/// such a row out while it is pending; it does not call this yet (the controller adds the call at merge), so until then
-/// this area's refresh loop takes the row out of the published timeline itself.
+/// of another client can match). The channel's timeline build (`state::messages::build_timeline`) leaves such a row out while
+/// it is pending; one built before the reply was noted is corrected by this area's refresh.
 pub fn is_thread_send(msg: &[u8; 16]) -> bool {
     CLIENTS
         .lock()
@@ -363,7 +367,9 @@ impl Threads {
             let order = me.start_read(ReadFrom::Open).ok_or(ClientError::Stopped)?;
             // A group this device does not hold (or cannot read) shows an empty thread, whose pane says the root cannot be
             // shown (`thread.rootMissing`), as the worker's `refreshThread` does for a null group.
-            let read = read_thread(&inner, &me, open, None).await;
+            let read = read_thread(&inner, &me, open, None)
+                .await
+                .map(|(data, _)| data);
             let failed = read.as_ref().err().cloned();
             // A group waiting for a ready's feed read keeps the pane loading: the loop reads it on release.
             let waiting = matches!(&failed, Some(ClientError::Sync(code)) if code == REMOVALS_WAIT);
@@ -479,7 +485,7 @@ impl Threads {
             let Some(oldest) = current.replies.iter().find_map(|r| r.seq) else {
                 return Ok(());
             };
-            let older = read_thread(&inner, &me, open, Some(oldest)).await?;
+            let (older, _) = read_thread(&inner, &me, open, Some(oldest)).await?;
             let rows = channel_rows(&inner, open.channel).await;
             let group = rows.first().map(|r| r.group_id);
             inner.publish_checked(rows, move |s, readable| {
@@ -607,16 +613,6 @@ impl Threads {
         self.send(channel, None, Some(root), text, Vec::new())
     }
 
-    /// Edits the message `msg` (a thread reply or any own message) to `text`: a type-1 fold the core resolves.
-    pub fn edit(&self, channel: ChannelId, msg: MessageId, text: String) -> Done<()> {
-        self.fold(channel, 1, msg, text)
-    }
-
-    /// Deletes the message `msg`: a type-2 fold.
-    pub fn delete(&self, channel: ChannelId, msg: MessageId) -> Done<()> {
-        self.fold(channel, 2, msg, String::new())
-    }
-
     fn send(
         &self,
         channel: ChannelId,
@@ -639,21 +635,6 @@ impl Threads {
             }
             inner.engine().request_drain(group);
             Ok(MessageId(msg))
-        })
-    }
-
-    fn fold(&self, channel: ChannelId, kind: u64, msg: MessageId, text: String) -> Done<()> {
-        let inner = self.inner.clone();
-        self.inner.spawn_send(async move {
-            let group = group_of(&inner, channel).await?;
-            prepare(
-                &inner,
-                group,
-                request_of(kind, Some(msg), &text, None, Vec::new()),
-            )
-            .await?;
-            inner.engine().request_drain(group);
-            Ok(())
         })
     }
 
@@ -751,10 +732,29 @@ impl Threads {
 /// How long the loop waits after a published state before it looks.
 pub const DEBOUNCE: Duration = Duration::from_millis(250);
 
-/// The cheap look: the group list and the snapshot, no timeline and no thread.
+/// The outbox of `channel`'s text group as [`Signature`] holds it (empty when it cannot be read).
+async fn outbox_look(inner: &Inner, groups: &[GroupRow], channel: ChannelId) -> Vec<(Id, bool)> {
+    let held = groups
+        .iter()
+        .find(|g| g.kind == 0 && g.target_id == channel.0 && g.state != 4);
+    let Some(group) = held.map(|g| g.group_id) else {
+        return Vec::new();
+    };
+    let raw = try_core(inner.engine().core(), move |c| c.outbox(&group)).await;
+    let rows = raw.ok().and_then(Result::ok);
+    let rows = rows.and_then(|raw| decode_outbox(&raw).ok());
+    let rows = rows.unwrap_or_default();
+    rows.iter().map(|r| (r.msg_id, r.state == 2)).collect()
+}
+
+/// The cheap look: the group list, the snapshot and the open thread's outbox, no timeline and no thread.
 async fn signature(inner: &Arc<Inner>, me: &PerClient) -> Signature {
     let snap = inner.snapshot();
     let groups = inner.engine().groups().await;
+    let outbox = match snap.threads.open {
+        Some(open) => outbox_look(inner, &groups, open.channel).await,
+        None => Vec::new(),
+    };
     let mut wanted: Vec<ChannelId> = snap.threads.tracked.iter().copied().collect();
     wanted.extend(snap.threads.open.map(|o| o.channel));
     wanted.sort();
@@ -776,6 +776,7 @@ async fn signature(inner: &Arc<Inner>, me: &PerClient) -> Signature {
             .collect(),
         open: snap.threads.open,
         pending: me.sends.lock().map_or(0, |s| s.len()),
+        outbox,
         released: inner.removals_released(),
     }
 }
@@ -1102,13 +1103,14 @@ async fn mark_open_read(
     marked
 }
 
-/// Reads `open`'s thread: the newest [`THREAD_PAGE`] replies, or the page below `before`.
+/// Reads `open`'s thread: the newest [`THREAD_PAGE`] replies, or the page below `before`. Answers it with the changes that
+/// wait in the channel's outbox: the page's own rows show theirs already, the earlier pages take them ([`with_earlier`]).
 async fn read_thread(
     inner: &Inner,
     client: &PerClient,
     open: OpenThread,
     before: Option<u64>,
-) -> Result<ThreadData, ClientError> {
+) -> Result<(ThreadData, Vec<AimedFold>), ClientError> {
     let group = readable_group_of(inner, open.channel)
         .await
         .map_err(|why| match why {
@@ -1132,12 +1134,16 @@ async fn read_thread(
         .ok()
         .and_then(|raw| decode_outbox(&raw).ok())
         .unwrap_or_default();
-    // Only this thread's own pending replies (the outbox row names no thread): folds are never items.
+    // Only this thread's own pending replies (the outbox row names no thread), on the newest page alone: an earlier one is
+    // put in front of the rows that hold them already. And every fold: one shows on the row it aims at, if the page holds
+    // it, and is never an item.
     let pending: Vec<_> = {
         let sends = client.sends.lock().map_err(|_| ClientError::Stopped)?;
         outbox
             .into_iter()
-            .filter(|row| sends.get(&row.msg_id) == Some(&(root, group)))
+            .filter(|row| {
+                row.kind != 0 || (before == 0 && sends.get(&row.msg_id) == Some(&(root, group)))
+            })
             .collect()
     };
     // Settle what the core stores now (controller.ts `settleThreadSends`): its row is a reply of the page.
@@ -1156,7 +1162,7 @@ async fn read_thread(
     let group_state = snap
         .channel(open.channel)
         .map_or(ChannelGroupState::Active, |c| c.group);
-    let timeline = build_timeline(
+    let timeline = build_rows(
         open.channel,
         group_state,
         &rows,
@@ -1171,13 +1177,14 @@ async fn read_thread(
     } else {
         None
     };
-    Ok(ThreadData {
+    let data = ThreadData {
         channel: open.channel,
         root: root_item,
         replies: items,
         has_earlier,
         count: read.count,
-    })
+    };
+    Ok((data, pending_folds(&pending)))
 }
 
 /// Reads the tracked channels' summaries and the open thread again (a block changed what the core counts).
@@ -1256,8 +1263,8 @@ async fn refresh(
                 summary.mentions = mentions;
             }
         }
-        // A pending thread reply is not a row of the channel: the client's timeline build does not know the outbox row
-        // names a thread, so it is taken out here, on the next state after the build put it in.
+        // A pending thread reply is not a row of the channel. The timeline build leaves out the ones it knows of
+        // (`build_timeline`); one it drew before this client knew the reply for its own is taken out here.
         if snap.timelines.get(&channel).is_some_and(|t| {
             t.items
                 .iter()
@@ -1295,13 +1302,14 @@ async fn refresh(
         me.end_read(
             order,
             open,
-            read.ok().map(|newest| {
+            read.ok().map(|(newest, folds)| {
                 || {
                     inner.publish_checked(rows, move |s, readable| {
                         if s.threads.open != Some(open) || !group.is_some_and(|g| readable(&g)) {
                             return;
                         }
-                        let merged = with_earlier(newest, s.threads.threads.get(&open.root));
+                        let merged =
+                            with_earlier(newest, s.threads.threads.get(&open.root), &folds);
                         if s.threads.threads.get(&open.root) != Some(&merged) {
                             s.threads.threads.insert(open.root, merged);
                         }
@@ -1344,8 +1352,13 @@ fn hide(s: &mut AppState) {
     }
 }
 
-/// `newest` (the page just read) with the earlier pages `current` already holds in front of it.
-fn with_earlier(mut newest: ThreadData, current: Option<&ThreadData>) -> ThreadData {
+/// `newest` (the page just read) with the earlier pages `current` already holds in front of it, which show the changes that
+/// wait now (`folds`), not those of the read that brought them.
+fn with_earlier(
+    mut newest: ThreadData,
+    current: Option<&ThreadData>,
+    folds: &[AimedFold],
+) -> ThreadData {
     let Some(current) = current else {
         return newest;
     };
@@ -1357,6 +1370,7 @@ fn with_earlier(mut newest: ThreadData, current: Option<&ThreadData>) -> ThreadD
         .cloned()
         .collect();
     if !front.is_empty() {
+        aim_folds(&mut front, folds);
         front.append(&mut newest.replies);
         newest.replies = front;
         newest.has_earlier = current.has_earlier;
@@ -1567,7 +1581,7 @@ mod tests {
     fn reply(seq: u64) -> TimelineItem {
         let rows =
             decode_timeline(&Value::Array(vec![row(seq, seq as u8, None)]).encode()).unwrap();
-        build_timeline(
+        build_rows(
             ChannelId([1; 16]),
             ChannelGroupState::Active,
             &rows,
@@ -1593,16 +1607,27 @@ mod tests {
     /// Paging: the newest page read again keeps the earlier pages the person loaded in front of it.
     #[test]
     fn a_reread_keeps_the_earlier_pages_in_front_of_the_newest() {
-        let loaded = data(&[1, 2, 3, 4], false);
-        let merged = with_earlier(data(&[3, 4, 5], true), Some(&loaded));
+        let mut loaded = data(&[1, 2, 3, 4], false);
+        // A change that waits for a reply of an earlier page shows on it; one that no longer waits is gone.
+        let edit = |n| crate::state::PendingAction {
+            msg_id: MessageId([n; 16]),
+            kind: 1,
+            failed: false,
+            reason: String::new(),
+        };
+        loaded.replies[0].actions = vec![edit(90)];
+        let folds = [(MessageId([2; 16]), edit(91))];
+        let merged = with_earlier(data(&[3, 4, 5], true), Some(&loaded), &folds);
+        assert!(merged.replies[0].actions.is_empty());
+        assert_eq!(merged.replies[1].actions, [edit(91)]);
         let seqs: Vec<_> = merged.replies.iter().filter_map(|r| r.seq).collect();
         assert_eq!(seqs, [1, 2, 3, 4, 5]);
         assert!(!merged.has_earlier, "the loaded pages reached the start");
         // Nothing earlier is held: the page stands as read.
-        let fresh = with_earlier(data(&[3, 4], true), Some(&data(&[3], true)));
+        let fresh = with_earlier(data(&[3, 4], true), Some(&data(&[3], true)), &[]);
         assert_eq!(fresh.replies.len(), 2);
         assert!(fresh.has_earlier);
-        assert_eq!(with_earlier(data(&[9], false), None).replies.len(), 1);
+        assert_eq!(with_earlier(data(&[9], false), None, &[]).replies.len(), 1);
     }
 
     /// Fix round 5 (the privacy rule app-wide): a community group whose removal feed is held shows nothing in its
@@ -1657,7 +1682,7 @@ mod tests {
         );
 
         clear_removals(&inner, SEED_GROUP);
-        let read = read_thread(&inner, &me, open, None)
+        let (read, _) = read_thread(&inner, &me, open, None)
             .await
             .expect("read once the feed is in");
         assert_eq!(read.replies.len(), 1, "{read:?}");
@@ -1673,6 +1698,164 @@ mod tests {
             Some(1),
             "the list shows once the feed is in"
         );
+    }
+
+    /// Moderation Task 5 fix round 1, I2: an edit, a delete or a reaction aimed at a reply shows on it in the pane as it
+    /// does in the log, while it waits and once it was refused, and so does this device's own reply. The loop reads the
+    /// thread again for each step: a refusal moves no sequence.
+    #[tokio::test]
+    async fn a_replys_waiting_and_refused_changes_show_in_the_pane() {
+        use crate::client::tests::{
+            SEED_CHANNEL, SEED_GROUP, offline_inner, seeded_community_store, seeded_state,
+        };
+        use crate::state::{PendingAction, TimelineItemState};
+        let (store, root) = seeded_community_store();
+        let (channel, root) = (ChannelId(SEED_CHANNEL), MessageId(root));
+        let open = OpenThread { channel, root };
+        let mut state = seeded_state();
+        // This device is the one the store's messages were sent from.
+        let raw = dilla_core::client::ClientCore::open(store.clone())
+            .and_then(|c| c.timeline(&SEED_GROUP, 0, 1))
+            .unwrap();
+        let sent = &crate::state::messages::decode_timeline(&raw).unwrap()[0];
+        state.account.device_id = Some(crate::state::DeviceId(sent.sender_device));
+        state.threads.tracked.insert(channel);
+        state.threads.open = Some(open);
+        let (inner, mut published, _dir) = offline_inner(store, state.clone());
+        let me = per_client(&inner);
+        me.set_shown(Some(open));
+        let mut replies = async |moved_from: Option<Signature>| {
+            let now = signature(&inner, &me).await;
+            assert_ne!(Some(&now), moved_from.as_ref(), "the loop reads again");
+            refresh(&inner, &me, None, ReadFrom::Loop).await;
+            published.apply(&mut state);
+            (state.threads.threads[&root].replies.clone(), now)
+        };
+        let core = inner.engine().core();
+        let queue = async |kind, to, thread, text: &str| {
+            let request = request_of(kind, to, text, thread, Vec::new());
+            let raw = try_core(core, move |c| c.send_prepare(&SEED_GROUP, &request, 1)).await;
+            let raw = Value::decode(&raw.unwrap().unwrap()).unwrap();
+            crate::sync::value::bin16(&raw.as_array().unwrap()[0]).unwrap()
+        };
+        let (first, mut seen) = replies(None).await;
+        assert_eq!(first.len(), 1);
+        assert!(first[0].actions.is_empty());
+        for (kind, text) in [(1, "another wording"), (2, ""), (3, "👍")] {
+            let fold = queue(kind, first[0].msg_id, None, text).await;
+            let shown = |failed: bool| PendingAction {
+                msg_id: MessageId(fold),
+                kind: kind as u8,
+                failed,
+                reason: if failed { "E_FORBIDDEN" } else { "" }.to_owned(),
+            };
+            let (waiting, now) = replies(Some(seen)).await;
+            assert_eq!(waiting[0].actions, [shown(false)], "kind {kind}");
+            assert_eq!(waiting[0].body, first[0].body, "the stored text stays");
+            let failed = try_core(core, move |c| c.send_fail(&fold, "E_FORBIDDEN")).await;
+            failed.unwrap().unwrap();
+            let (refused, now) = replies(Some(now)).await;
+            assert_eq!(refused[0].actions, [shown(true)], "kind {kind}");
+            let discarded = try_core(core, move |c| c.send_discard(&fold)).await;
+            discarded.unwrap().unwrap();
+            let (after, now) = replies(Some(now)).await;
+            assert_eq!(after, first, "discarded: as it was");
+            seen = now;
+        }
+        // A reply of this device, from the outbox: the row says which thread only through `sends`.
+        let reply = queue(0, None, Some(root), "a second reply").await;
+        me.sends.lock().unwrap().insert(reply, (root.0, SEED_GROUP));
+        let (waiting, now) = replies(Some(seen)).await;
+        assert_eq!(waiting.len(), 2);
+        assert_eq!(waiting[1].state, TimelineItemState::Pending);
+        let failed = try_core(core, move |c| c.send_fail(&reply, "E_FORBIDDEN")).await;
+        failed.unwrap().unwrap();
+        let (refused, now) = replies(Some(now)).await;
+        assert_eq!(refused[1].state, TimelineItemState::Failed);
+        assert_eq!(refused[1].reason, "E_FORBIDDEN");
+        let discarded = try_core(core, move |c| c.send_discard(&reply)).await;
+        discarded.unwrap().unwrap();
+        let (_, seen) = replies(Some(now)).await;
+
+        // One that is confirmed is the same row, once: the outbox's copy makes way for the stored one.
+        let reply = queue(0, None, Some(root), "a third reply").await;
+        me.sends.lock().unwrap().insert(reply, (root.0, SEED_GROUP));
+        let (waiting, now) = replies(Some(seen)).await;
+        assert_eq!(waiting.len(), 2);
+        assert_eq!(waiting[1].state, TimelineItemState::Pending);
+        let answer = Value::Array(vec![
+            Value::Uint(3),
+            Value::Bytes(vec![3; 32]),
+            Value::Uint(1_800_000_003),
+        ]);
+        let confirmed = try_core(core, move |c| {
+            c.send_encrypt(&reply)?;
+            c.send_confirm(&reply, &answer.encode())
+        });
+        confirmed.await.unwrap().unwrap();
+        let (stored, _) = replies(Some(now)).await;
+        assert_eq!(stored.len(), 2, "one row");
+        assert_eq!(stored[1].msg_id, Some(MessageId(reply)));
+        assert_eq!(stored[1].state, TimelineItemState::Ok);
+        assert_eq!(stored[1].key, waiting[1].key);
+    }
+
+    /// Moderation Task 5 fix round 2, R1: this device's unsent reply is on the newest page only. An earlier page, read by
+    /// the button or by "Jump to first unread", brings stored replies alone, and what waits on one of them.
+    #[tokio::test]
+    async fn an_earlier_page_does_not_bring_the_unsent_reply_again() {
+        use crate::client::tests::{
+            SEED_CHANNEL, SEED_GROUP, offline_inner, seeded_community_store, seeded_state,
+            send_own, state_of,
+        };
+        use crate::state::TimelineItemState;
+        let (store, root) = seeded_community_store();
+        let mut core = dilla_core::client::ClientCore::open(store.clone()).unwrap();
+        let second = send_own(&mut core, SEED_GROUP, 3, "a second reply", Some(root));
+        let mut queue = |kind, to, thread, text: &str| {
+            let request = request_of(kind, to, text, thread, Vec::new());
+            let raw = core.send_prepare(&SEED_GROUP, &request, 1).unwrap();
+            let raw = Value::decode(&raw).unwrap();
+            crate::sync::value::bin16(&raw.as_array().unwrap()[0]).unwrap()
+        };
+        let (channel, root) = (ChannelId(SEED_CHANNEL), MessageId(root));
+        let unsent = queue(0, None, Some(root), "refused");
+        let open = OpenThread { channel, root };
+        let mut state = seeded_state();
+        state.threads.open = Some(open);
+        let (inner, _published, _dir) = offline_inner(store.clone(), state.clone());
+        let sends = |inner: &Arc<Inner>| {
+            let me = per_client(inner);
+            me.sends
+                .lock()
+                .unwrap()
+                .insert(unsent, (root.0, SEED_GROUP));
+            me
+        };
+        let (mut newest, _) = read_thread(&inner, &sends(&inner), open, None)
+            .await
+            .unwrap();
+        let first = newest.replies.remove(0);
+        let ids = |d: &ThreadData| d.replies.iter().map(|r| r.msg_id).collect::<Vec<_>>();
+        let (second, unsent_id) = (Some(MessageId(second)), Some(MessageId(unsent)));
+        assert_eq!(ids(&newest), [second, unsent_id]);
+        // The pane as a long thread leaves it: the first reply is on an earlier page, and an edit of it waits.
+        newest.has_earlier = true;
+        state.threads.threads.insert(root, newest);
+        queue(1, first.msg_id, None, "another wording");
+        core.send_fail(&unsent, "E_FORBIDDEN").unwrap();
+        let (inner, mut published, _dir) = offline_inner(store, state.clone());
+        let threads = Threads {
+            inner: inner.clone(),
+            state: state_of(&inner),
+            me: sends(&inner),
+        };
+        threads.load_earlier().await.unwrap().unwrap();
+        published.apply(&mut state);
+        let shown = &state.threads.threads[&root];
+        assert_eq!(ids(shown), [first.msg_id, second, unsent_id]);
+        assert_eq!(shown.replies[0].actions.len(), 1, "the edit that waits");
+        assert_eq!(shown.replies[0].state, TimelineItemState::Ok);
     }
 
     /// Task 1c: a thread opened while a ready's feed read is in flight stays loading (nothing is published for it), and

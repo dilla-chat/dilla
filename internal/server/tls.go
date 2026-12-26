@@ -13,8 +13,10 @@ import (
 
 	"github.com/caddyserver/certmagic"
 	"github.com/pelletier/go-toml/v2"
+	"go.uber.org/zap"
 
 	"github.com/dilla-chat/dilla/internal/config"
+	"github.com/dilla-chat/dilla/internal/obs"
 )
 
 // TLSMode is config.TLSMode: dilla.toml's one mode switch. The four spellings
@@ -121,7 +123,9 @@ type TLS struct {
 // built from the package Default and would renew with none of this
 // configuration — no email, no CA, no DNS solver and no OnEvent hook. The cache
 // stops when ctx ends or on Close.
-func BuildTLS(ctx context.Context, c config.TLS, domains []string) (*TLS, *tls.Config, error) {
+//
+// log takes certmagic's lines, through CertLogger. A nil log discards them.
+func BuildTLS(ctx context.Context, c config.TLS, domains []string, log *slog.Logger) (*TLS, *tls.Config, error) {
 	switch c.Mode {
 	case ModeALPN, ModeDNS, ModeACMEIP:
 	case ModeProxy:
@@ -133,6 +137,7 @@ func BuildTLS(ctx context.Context, c config.TLS, domains []string) (*TLS, *tls.C
 		return nil, nil, errors.New("tls: no name to obtain a certificate for")
 	}
 	s := settingsFor(c)
+	certs := CertLogger(log, domains)
 	issuer := certmagic.ACMEIssuer{
 		CA:                   c.CA,
 		TestCA:               c.TestCA,
@@ -140,9 +145,10 @@ func BuildTLS(ctx context.Context, c config.TLS, domains []string) (*TLS, *tls.C
 		Agreed:               c.Agreed,
 		Profile:              s.Profile,
 		DisableHTTPChallenge: s.DisableHTTPChallenge,
+		Logger:               certs,
 	}
 	if s.DNS01 {
-		solver, err := dnsSolver(c.DNS)
+		solver, err := dnsSolver(c.DNS, certs)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -152,6 +158,7 @@ func BuildTLS(ctx context.Context, c config.TLS, domains []string) (*TLS, *tls.C
 	t := &TLS{}
 	t.cache = certmagic.NewCache(certmagic.CacheOptions{
 		GetConfigForCert: func(certmagic.Certificate) (*certmagic.Config, error) { return t.magic, nil },
+		Logger:           certs,
 	})
 	magic := certmagic.New(t.cache, certmagic.Config{
 		RenewalWindowRatio: s.RenewalWindowRatio,
@@ -160,6 +167,7 @@ func BuildTLS(ctx context.Context, c config.TLS, domains []string) (*TLS, *tls.C
 		// acme_ip mode — gets the instance's certificate.
 		DefaultServerName: domains[0],
 		OnEvent:           t.onEvent,
+		Logger:            certs,
 	})
 	magic.Issuers = []certmagic.Issuer{certmagic.NewACMEIssuer(magic, issuer)}
 	t.magic = magic
@@ -174,7 +182,7 @@ func BuildTLS(ctx context.Context, c config.TLS, domains []string) (*TLS, *tls.C
 }
 
 // dnsSolver builds the DNS-01 solver [tls.dns] describes.
-func dnsSolver(d config.TLSDNS) (*certmagic.DNS01Solver, error) {
+func dnsSolver(d config.TLSDNS, log *zap.Logger) (*certmagic.DNS01Solver, error) {
 	if d.Provider == "" {
 		return nil, errors.New("tls: acme_dns needs tls.dns.provider")
 	}
@@ -203,6 +211,7 @@ func dnsSolver(d config.TLSDNS) (*certmagic.DNS01Solver, error) {
 		PropagationTimeout: d.PropagationTimeout.Value(),
 		Resolvers:          d.Resolvers,
 		OverrideDomain:     d.OverrideDomain,
+		Logger:             log,
 	}}, nil
 }
 
@@ -279,7 +288,13 @@ func (t *TLS) Close() {
 // advertise RFC 8441 extended CONNECT unless GODEBUG=http2xconnect=1, which
 // dillad must never set: /gateway needs http.Hijacker, which an HTTP/2 stream
 // cannot give, so browsers open a separate HTTP/1.1 connection for it.
-func NewHTTPServer(h http.Handler, c *config.Config) *http.Server {
+//
+// log takes net/http's own lines (ErrorLog): they name the client's address, and without it net/http writes them to stderr
+// past the redactor. A nil log discards them.
+func NewHTTPServer(h http.Handler, c *config.Config, log *slog.Logger) *http.Server {
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
 	rht := c.Server.ReadHeaderTimeout.Value()
 	if rht <= 0 {
 		rht = 10 * time.Second
@@ -296,10 +311,11 @@ func NewHTTPServer(h http.Handler, c *config.Config) *http.Server {
 		p.SetHTTP2(true)
 	}
 	return &http.Server{
-		Handler:           withBodyReadDeadline(h, budget),
+		Handler:           withBodyReadDeadline(h, budget, log),
 		ReadHeaderTimeout: rht,
 		IdleTimeout:       c.Server.IdleTimeout.Value(),
 		Protocols:         p,
+		ErrorLog:          obs.StdLogger(log),
 	}
 }
 
@@ -307,12 +323,12 @@ func NewHTTPServer(h http.Handler, c *config.Config) *http.Server {
 // it outside the router covers authentication and peeks too; commit and blob
 // handlers can replace it with their larger route budget before reading.
 // GET upgrades have no body and retain the gateway's own connection deadlines.
-func withBodyReadDeadline(next http.Handler, budget time.Duration) http.Handler {
+func withBodyReadDeadline(next http.Handler, budget time.Duration, log *slog.Logger) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Body != nil && r.Body != http.NoBody {
 			controller := http.NewResponseController(w)
 			if err := controller.SetReadDeadline(time.Now().Add(budget)); err != nil {
-				slog.Error("request body deadline unavailable", "err", err)
+				log.Error("request body deadline unavailable", "err", err)
 				w.Header().Set("Connection", "close")
 				WriteError(w, Errorf(CodeUnavailable, "request body deadline unavailable"))
 				return

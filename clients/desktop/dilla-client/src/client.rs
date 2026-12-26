@@ -73,7 +73,7 @@ pub enum ClientError {
 }
 
 impl ClientError {
-    /// A stable code for a log line: a sync step's `E_*` code, else the error's kind. Never the text (a network
+    /// A stable code for a log line: a sync step's `E_*` code, else the variant's label. Never the text (a network
     /// error or a runtime error can carry an address or an OS message).
     pub fn code(&self) -> &str {
         match self {
@@ -85,7 +85,11 @@ impl ClientError {
             Self::Network(_) => "network",
             Self::Revoked => "revoked",
             Self::Stopped => "stopped",
-            _ => "other",
+            Self::Store(_) => "store",
+            Self::NoIdentity => "no_identity",
+            Self::FactorRequired => "factor_required",
+            Self::UnknownChannel => "unknown_channel",
+            Self::Runtime(_) => "runtime",
         }
     }
 }
@@ -207,8 +211,9 @@ enum Update {
     /// A group's removal feed was read to its end ([`SyncHooks::removals_read`]).
     /// With whether the read took the group's owed mark off ([`SyncHooks::removals_read`]).
     RemovalsCleared([u8; 16], bool),
-    /// A group's removal feed could not be read on an apply ([`SyncHooks::removals_unread`]): held back and retried.
-    RemovalsUnread([u8; 16]),
+    /// A group's removal feed could not be read on an apply, and why ([`SyncHooks::removals_unread`]): held back, and
+    /// retried unless it failed for good.
+    RemovalsUnread([u8; 16], FeedFailure),
     /// A retry of `groups`' feeds ended; the answers are those still unread.
     RemovalsRetried {
         groups: Vec<[u8; 16]>,
@@ -242,9 +247,11 @@ fn client_api(
         auth,
         core,
         Arc::new(move |code: &str| {
-            let _ = refused_errors.send(Update::Apply(Box::new(
-                crate::features::diagnostics::error_update(code),
-            )));
+            if first_in_structure_read(code) {
+                let _ = refused_errors.send(Update::Apply(Box::new(
+                    crate::features::diagnostics::error_update(code),
+                )));
+            }
             refusal_recorded(code);
             if code == "E_FACTOR_REQUIRED" {
                 let _ = refusals.send(Update::FactorRequired);
@@ -270,6 +277,9 @@ struct Loaded {
     /// The channels each community's `@everyone` overwrite hides, for a community whose roles and overwrites were read
     /// (a refused or failed read leaves the community out: its channels keep what the list showed).
     private: HashMap<CommunityId, HashSet<ChannelId>>,
+    /// The communities whose roles or overwrites read failed for now (no answer, a 429, a 5xx): owed again, with a retry,
+    /// although the rest of the read lands. A refused one (a 4xx) is not here: it waits for the next ready or op 54.
+    unread: HashSet<CommunityId>,
     /// The communities this read was asked to read privacy for (`None`: every one), so a read that does not land can
     /// give them back ([`Publisher::privacy_unread`]).
     due: Option<HashSet<CommunityId>>,
@@ -390,6 +400,8 @@ impl SyncHooks for Hooks {
             crate::features::history::receive::on_group_changed(&inner, group);
             // Wire 9: an apply may have queued avatar changes (records, requests, answers).
             crate::features::avatars::runtime::on_group_changed(&inner);
+            // A deletion of this account's own message may have been applied: its files leave the server.
+            crate::features::purge::on_group_changed(&inner);
         }
     }
     fn account_changed(&self) {
@@ -409,6 +421,8 @@ impl SyncHooks for Hooks {
             && let Some(inner) = self.inner.get().and_then(Weak::upgrade)
         {
             crate::features::sync::group_joined(&inner);
+            // And what was refused it as an outsider is asked for again: its deleted messages' files.
+            crate::features::purge::on_back_in(&inner, group);
         }
     }
     fn trust_changed(&self) {}
@@ -427,6 +441,8 @@ impl SyncHooks for Hooks {
                 crate::features::history::share::on_ready(&inner);
                 // And the shared histories whose import may pass now.
                 crate::features::history::receive::on_ready(&inner);
+                // Deleted messages whose files the server still holds.
+                crate::features::purge::on_ready(&inner);
             }
         }
         let _ = self.tx.send(Update::Connection(event));
@@ -505,8 +521,8 @@ impl SyncHooks for Hooks {
     fn removals_read(&self, group: [u8; 16], mark: bool) {
         let _ = self.tx.send(Update::RemovalsCleared(group, mark));
     }
-    fn removals_unread(&self, group: [u8; 16]) {
-        let _ = self.tx.send(Update::RemovalsUnread(group));
+    fn removals_unread(&self, group: [u8; 16], why: FeedFailure) {
+        let _ = self.tx.send(Update::RemovalsUnread(group, why));
     }
     /// controller.ts `onUnexpectedWelcome`: the DM list is read again, so a DM another person opened is listed and its
     /// group joined at once rather than on the list's next poll.
@@ -518,15 +534,7 @@ impl SyncHooks for Hooks {
             drop(inner.spawn(async move { crate::features::dms::reload(&reading).await }));
         }
     }
-    fn posted(
-        &self,
-        group: [u8; 16],
-        msg: [u8; 16],
-        kind: u8,
-        target: Option<[u8; 16]>,
-        body: &str,
-        seq: u64,
-    ) {
+    fn posted(&self, group: [u8; 16], kind: u8, target: Option<[u8; 16]>, body: &str, seq: u64) {
         // Task 28 wave 2: a confirmed reaction may be a role panel action (controller.ts `onPosted`).
         if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
             // Wire 9: this account's post in a DM makes the DM count; its own picture record follows.
@@ -534,7 +542,6 @@ impl SyncHooks for Hooks {
             crate::features::role_panels::on_posted(
                 &inner,
                 group,
-                msg,
                 kind,
                 target,
                 body.to_owned(),
@@ -635,6 +642,15 @@ pub(crate) struct Inner {
     /// The channels whose pins were asked while their group could not be read (`features::messages::load_pins`): read
     /// again on a release; and each pins dialog's generation, so a read for a closed dialog publishes nothing.
     pins_waiting: Arc<Mutex<crate::features::messages::PinReads>>,
+    /// The newest message search, so that an older one stops (`features::search`).
+    searches: Arc<crate::features::search::Newest>,
+    /// The runs that take deleted messages' files off the server (`features::purge`).
+    purges: crate::features::purge::Runs,
+    /// How this session's moderated removals ended, for a dialog that asks after the resume settled its own
+    /// (`features::moderation`).
+    settled_removals: crate::features::moderation::SettledRemovals,
+    /// The warnings this session asked for (`features::moderation`).
+    session_warnings: crate::features::moderation::SessionWarnings,
     /// The publisher's removal gate, read by every reader of stored messages ([`Inner::stored_access`]).
     removals: SharedGate,
     #[cfg_attr(
@@ -898,6 +914,10 @@ impl Client {
             emoji: Arc::default(),
             previews: Arc::default(),
             pins_waiting: Arc::default(),
+            searches: Arc::default(),
+            purges: crate::features::purge::Runs::default(),
+            settled_removals: Default::default(),
+            session_warnings: Default::default(),
             taps: taps.clone(),
         });
         let _ = area_inner.set(Arc::downgrade(&inner));
@@ -1546,6 +1566,10 @@ impl Inner {
         self.state.borrow().clone()
     }
 
+    pub(crate) fn searches(&self) -> &Arc<crate::features::search::Newest> {
+        &self.searches
+    }
+
     pub(crate) fn api(&self) -> &Arc<Api> {
         &self.api
     }
@@ -1648,6 +1672,18 @@ impl Inner {
 
     pub(crate) fn pins_waiting(&self) -> &Arc<Mutex<crate::features::messages::PinReads>> {
         &self.pins_waiting
+    }
+
+    pub(crate) fn settled_removals(&self) -> &crate::features::moderation::SettledRemovals {
+        &self.settled_removals
+    }
+
+    pub(crate) fn session_warnings(&self) -> &crate::features::moderation::SessionWarnings {
+        &self.session_warnings
+    }
+
+    pub(crate) fn purges(&self) -> &crate::features::purge::Runs {
+        &self.purges
     }
 
     /// The instance's host name (a link to it is never previewed), lower-case; empty when its URL has none.
@@ -1854,6 +1890,7 @@ pub mod read_faults {
         ChannelRefresh,
         ThreadRead,
         CatchUp,
+        Resync,
         Drain,
     }
 
@@ -1927,6 +1964,12 @@ pub mod read_faults {
         Hold::new((Point::CatchUp, device, [0; 16]), 0)
     }
 
+    /// Every rejoin of a group by `device`'s engine (what a ready starts when its list says the device is out) waits
+    /// before it reports or asks anything, until the hold is dropped.
+    pub fn hold_resync(device: [u8; 16]) -> Hold {
+        Hold::new((Point::Resync, device, [0; 16]), 0)
+    }
+
     /// Every drain of `group` by `device`'s engine waits once it picked a queued row and before it seals it, until the
     /// hold is dropped.
     pub fn hold_drain(device: [u8; 16], group: [u8; 16]) -> Hold {
@@ -1968,6 +2011,11 @@ pub mod read_faults {
             .is_some_and(|g| engine.backlog_pending(g.group_id))
     }
 
+    /// `client`'s removal feeds have waited `by` longer for each device list they wait for. Answers whether any does.
+    pub async fn age_list_waits(client: &super::Client, by: std::time::Duration) -> bool {
+        client.inner.engine.age_list_waits(by).await
+    }
+
     /// Whether `client`'s engine ran the last ready's job to its end ([`crate::sync::Engine::ready_job_done`]).
     pub fn ready_job_done(client: &super::Client) -> bool {
         client.inner.engine.ready_job_done()
@@ -1975,6 +2023,10 @@ pub mod read_faults {
 
     pub(crate) async fn catch_up(device: [u8; 16]) {
         pass((Point::CatchUp, device, [0; 16]), 1).await;
+    }
+
+    pub(crate) async fn resync(device: [u8; 16]) {
+        pass((Point::Resync, device, [0; 16]), 1).await;
     }
 
     /// How many catch-ups still fail, by device and group ([`fail_next_catch_up`]).
@@ -2010,8 +2062,6 @@ pub mod read_faults {
     }
 }
 
-/// Reads the structure. `privacy` names the communities whose roles and overwrites are read too (`None`: every one); the
-/// others are left out of `Loaded::private` and carry their flags ([`carry_private`]).
 /// Why a structure read failed: the HTTP status (0: none) and the error code, which are all the log says of it, and
 /// what [`ClientError::Sync`] carries for a caller that reads the structure itself.
 #[derive(Debug)]
@@ -2036,7 +2086,12 @@ fn structure_retry_delay_ms(previous: u64) -> u64 {
     }
 }
 
-/// The retry of a failed structure read: one pending at a time, whose wait grows with each failure in a row.
+/// The partial reads in a row ([`StructureRetry::partial`]) after which no retry follows. Each one reads every channel and
+/// member again for a lock, and a fault of the roles route alone may never pass.
+const MAX_PARTIAL_READS: u32 = 5;
+
+/// The retry of a structure read that failed, or that landed without some community's privacy ([`Loaded::unread`]): one
+/// wait at a time, which grows with each such read in a row (the two are counted apart).
 #[derive(Default)]
 struct StructureRetry {
     /// A read failed and none has landed since: the next retry (or ready) reads again.
@@ -2046,13 +2101,28 @@ struct StructureRetry {
     failed_seq: u64,
     /// A wait is running: no second one is started.
     pending: bool,
-    /// The wait before the last retry (0: none since a read landed or a ready came).
+    /// The wait before the last retry of a failed read (0: none since a read landed or a ready came).
     delay_ms: u64,
+    /// The reads in a row that landed without some community's privacy: at [`MAX_PARTIAL_READS`] the retry gives up. The
+    /// community stays owed, so the next structure read for any reason (an op 54, a ready) asks again. A read that
+    /// lands with all the privacy it was to read and leaves none owed, or a ready, starts the count again.
+    partial: u32,
     /// Which wait may still end the failure: a ready starts a new count, and the waits before it end unheard.
     generation: u64,
 }
 
+/// Reads the structure. `privacy` names the communities whose roles and overwrites are read too (`None`: every one); the
+/// others are left out of `Loaded::private` and carry their flags ([`carry_private`]).
 async fn load_structure(
+    api: &Api,
+    privacy: Option<&HashSet<CommunityId>>,
+) -> Result<Loaded, StructureError> {
+    STRUCTURE_REFUSALS
+        .scope(Default::default(), read_structure(api, privacy))
+        .await
+}
+
+async fn read_structure(
     api: &Api,
     privacy: Option<&HashSet<CommunityId>>,
 ) -> Result<Loaded, StructureError> {
@@ -2071,11 +2141,24 @@ async fn load_structure(
     let mut channels = Vec::new();
     let mut members = HashMap::new();
     let mut private = HashMap::new();
+    let mut unread = HashSet::new();
+    let mut failure = None;
     for c in &communities {
-        if privacy.is_none_or(|due| due.contains(&c.id))
-            && let Some(hidden) = crate::features::roles::read_private(api, &c.id.0).await
-        {
-            private.insert(c.id, hidden);
+        if privacy.is_none_or(|due| due.contains(&c.id)) {
+            match crate::features::roles::read_private(api, &c.id.0).await {
+                Ok(hidden) => {
+                    private.insert(c.id, hidden);
+                }
+                Err(e) => {
+                    let owed = e.may_pass();
+                    if owed {
+                        unread.insert(c.id);
+                    }
+                    if owed || failure.is_none() {
+                        failure = Some(e);
+                    }
+                }
+            }
         }
         let raw = api.list_channels(&c.id.0).await.map_err(net)?;
         let mut list = decode_channels(c.id, &raw).map_err(|e| decode(&e))?;
@@ -2087,11 +2170,20 @@ async fn load_structure(
         }
         members.insert(c.id, all);
     }
+    // One line a read, however many communities failed: of a failure that is read again, if there is one.
+    if let Some(failure) = failure {
+        log::warn!(
+            "client: a channel privacy read failed: status class {} code {}",
+            failure.status / 100,
+            failure.code
+        );
+    }
     Ok(Loaded {
         communities,
         channels,
         members,
         private,
+        unread,
         due: privacy.cloned(),
     })
 }
@@ -2100,6 +2192,16 @@ tokio::task_local! {
     /// While a command runs under [`guarded`]: the stable code the Api refusal hook last recorded for it, so the
     /// command's failure with that same code is not recorded a second time (integration-1 follow-up 4).
     static REFUSAL_RECORDED: std::cell::RefCell<Option<String>>;
+    /// While a structure read runs ([`load_structure`]): the codes the Api refusal hook recorded for it. One route
+    /// failing for every community is then one entry in the diagnostics' short list, not one a community.
+    static STRUCTURE_REFUSALS: std::cell::RefCell<HashSet<String>>;
+}
+
+/// Whether the Api refusal hook is to record `code`: always, but once in one structure read.
+fn first_in_structure_read(code: &str) -> bool {
+    STRUCTURE_REFUSALS
+        .try_with(|seen| seen.borrow_mut().insert(code.to_owned()))
+        .unwrap_or(true)
 }
 
 /// The Api refusal hook recorded `code`: a command running under [`guarded`] notes it (outside one, nothing to note).
@@ -2531,8 +2633,9 @@ struct Publisher {
     pages: HashMap<ChannelId, OpenPage>,
     not_member: HashSet<GroupId>,
     /// The communities whose roles and overwrites the next structure read fetches (the lock in the channel list): `None`
-    /// is every community (the first read, a ready, a refresh), `Some` the ones an op 54 named since the last read. Every
-    /// other community keeps its flags ([`carry_private`]), so a re-read costs two requests, not two per community.
+    /// is every community (the first read, a ready, a refresh), `Some` the ones an op 54 named since the last read and
+    /// those whose read failed for now or did not land. Every other community keeps its flags ([`carry_private`]), so a
+    /// re-read costs two requests, not two per community.
     privacy_due: Option<HashSet<CommunityId>>,
     resyncing: HashSet<GroupId>,
     /// The communities the last structure load listed, with their names (`None` before the first): one listed again
@@ -2677,6 +2780,11 @@ impl StoredCheck {
         stored_access(row, &gate(&self.gate), &state)
     }
 
+    /// In a publish closure: [`stored_access`] against the live state `s` and the gate now.
+    pub(crate) fn access_in(&self, row: &GroupRow, s: &AppState) -> StoredAccess {
+        stored_access(row, &gate(&self.gate), s)
+    }
+
     /// In a publish closure: the groups of `rows` whose stored messages may be shown, against the live state `s` (its
     /// server and channel listing) and the gate now. A row read gone is not shown.
     fn readable_groups(&self, rows: &[GroupRow], s: &AppState) -> HashSet<[u8; 16]> {
@@ -2752,6 +2860,32 @@ struct RemovalGate {
     released: u64,
 }
 
+/// The feeds of a ready whose groups could not be read from the store: they are read again after the backoff of
+/// [`RemovalGate::next_retry`] until they answer. Until then the gate waits for `generation`; a newer ready's read ends
+/// that wait, and this answer is then an older one's ([`RemovalGate::read`]).
+async fn removals_when_readable(
+    inner: Weak<Inner>,
+    updates: mpsc::UnboundedSender<Update>,
+    generation: u64,
+    started: u64,
+) {
+    let mut delay_ms = 0;
+    loop {
+        delay_ms = crate::account::keypackages::next_delay_ms(delay_ms);
+        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+        let Some(inner) = inner.upgrade().filter(|i| !i.engine().stopped()) else {
+            return;
+        };
+        if let Some(unread) = crate::sync::removals::recover_moderation_removals(&inner).await {
+            let _ = updates.send(Update::RemovalsRead {
+                generation,
+                answers: (started, unread),
+            });
+            return;
+        }
+    }
+}
+
 /// The answer of one read of removal feeds: when it started ([`RemovalGate::clock`]) and what is still unread.
 type FeedAnswers = (u64, HashMap<[u8; 16], FeedFailure>);
 
@@ -2769,14 +2903,7 @@ impl RemovalGate {
             if self.cleared_at.get(&g).is_some_and(|at| *at > started) {
                 continue;
             }
-            match why {
-                FeedFailure::Transient(_) => self.hold(g),
-                FeedFailure::Terminal(why) => {
-                    self.unread.remove(&g);
-                    self.unread_at.remove(&g);
-                    self.failed.insert(g, why);
-                }
-            }
+            self.unread(g, why);
         }
         if self.unread.is_empty() {
             self.delay_ms = 0;
@@ -2824,9 +2951,17 @@ impl RemovalGate {
         self.unread.insert(group);
     }
 
-    /// An apply's read of `group`'s feed failed: held back as a transient failure, so the retry reads it.
-    fn unread(&mut self, group: [u8; 16]) {
-        self.hold(group);
+    /// A read of `group`'s feed failed: held back, so the retry reads it, or shown as the channel's state when it failed
+    /// for good.
+    fn unread(&mut self, group: [u8; 16], why: FeedFailure) {
+        match why {
+            FeedFailure::Transient(_) => self.hold(group),
+            FeedFailure::Terminal(why) => {
+                self.unread.remove(&group);
+                self.unread_at.remove(&group);
+                self.failed.insert(group, why);
+            }
+        }
     }
 
     /// `group`'s feed was read, its mark untouched ([`RemovalGate::cleared_by_read`]).
@@ -2925,6 +3060,10 @@ impl Publisher {
             for update in batch {
                 match update {
                     Update::Group(g) => {
+                        // A listed search hit is a copy of a stored message, which may be another one now, or none.
+                        if let Some(inner) = self.inner.get().and_then(Weak::upgrade) {
+                            crate::features::search::stored_changed(&inner, &self.state);
+                        }
                         groups.insert(g);
                     }
                     Update::Membership(g, status) => {
@@ -3080,8 +3219,8 @@ impl Publisher {
                         gate(&self.removals).cleared_by_read(&g, mark);
                         groups.insert(g);
                     }
-                    Update::RemovalsUnread(g) => {
-                        gate(&self.removals).unread(g);
+                    Update::RemovalsUnread(g, why) => {
+                        gate(&self.removals).unread(g, why);
                         groups.insert(g);
                         self.retry_removals();
                     }
@@ -3120,12 +3259,13 @@ impl Publisher {
                 self.load_structure();
             }
             // The gate may have released a group: the mentions inbox, which skips a held or waiting group's rows, is
-            // read again (the threads area's loop sees the move in its signature).
+            // read again (the threads area's loop sees the move in its signature), and so are a search's hits.
             if gate(&self.removals).released != released
                 && let Some(inner) = self.inner.get().and_then(Weak::upgrade)
             {
                 crate::features::history::share::on_released(&inner);
                 crate::features::messages::on_released(&inner);
+                crate::features::search::stored_changed(&inner, &self.state);
                 tokio::spawn(async move {
                     let _ = crate::features::mentions::reload(&inner).await;
                 });
@@ -3203,6 +3343,7 @@ impl Publisher {
                 self.removals_due = true;
                 // The failures before this ready do not slow the read it starts, and their waits end unheard.
                 self.structure_retry.delay_ms = 0;
+                self.structure_retry.partial = 0;
                 self.structure_retry.generation += 1;
                 self.structure_retry.pending = false;
                 // The first list's window for late refusals ends: this ready's resyncs answer for themselves.
@@ -3309,6 +3450,12 @@ impl Publisher {
             crate::features::moderation::resume_removal_evidence(resume).await;
             Ok(())
         }));
+        // The same for the warnings whose case the Bot is still owed (`resumeManualWarningEvidence`).
+        let resume = inner.clone();
+        drop(inner.spawn(async move {
+            crate::features::moderation::resume_warning_evidence(resume).await;
+            Ok(())
+        }));
         let backups = inner.clone();
         let updates = self.updates.clone();
         drop(inner.spawn(async move {
@@ -3405,11 +3552,24 @@ impl Publisher {
         tokio::spawn(async move {
             if let (Some(inner), Some((generation, started))) = (removals, generation) {
                 let unread = crate::sync::removals::recover_moderation_removals(&inner).await;
-                drop(inner);
-                let _ = updates.send(Update::RemovalsRead {
-                    generation,
-                    answers: (started, unread),
-                });
+                let inner = Arc::downgrade(&inner);
+                match unread {
+                    Some(unread) => {
+                        let _ = updates.send(Update::RemovalsRead {
+                            generation,
+                            answers: (started, unread),
+                        });
+                    }
+                    None => {
+                        log::warn!("client: the groups of a ready's removal feeds were not read");
+                        tokio::spawn(removals_when_readable(
+                            inner,
+                            updates.clone(),
+                            generation,
+                            started,
+                        ));
+                    }
+                }
             }
             #[cfg(feature = "testing")]
             structure_faults::held(device).await;
@@ -3564,9 +3724,26 @@ impl Publisher {
         if self.structure_retry.pending {
             return;
         }
-        self.structure_retry.pending = true;
         let delay = structure_retry_delay_ms(self.structure_retry.delay_ms);
         self.structure_retry.delay_ms = delay;
+        self.wait_to_retry(delay);
+    }
+
+    /// A read landed without some community's privacy (owed again already): it is read again after 1 s, 2 s, 4 s and 8 s,
+    /// then not by itself ([`MAX_PARTIAL_READS`]). These waits have their own count, so they do not slow the retry of a
+    /// read that fails after them; one that fails while such a wait runs shares it (at most 10 s with its jitter).
+    fn privacy_failed(&mut self) {
+        let retry = &mut self.structure_retry;
+        retry.partial = retry.partial.saturating_add(1);
+        if retry.partial < MAX_PARTIAL_READS && !retry.pending {
+            let delay = 1_000 << (retry.partial - 1);
+            self.wait_to_retry(delay);
+        }
+    }
+
+    /// Starts the wait of `delay` ms, with jitter, before the structure is read again. The caller saw that none runs.
+    fn wait_to_retry(&mut self, delay: u64) {
+        self.structure_retry.pending = true;
         let wait = Duration::from_millis(delay + crate::sync::requests::jitter_ms(delay / 4 + 1));
         let updates = self.updates.clone();
         let generation = self.structure_retry.generation;
@@ -3604,15 +3781,25 @@ impl Publisher {
         self.privacy_owed()
     }
 
-    /// A structure read ended: it lands unless a newer one has. Answers whether the structure is to be read again (a
-    /// read that did not land owes its privacy).
+    /// A structure read ended: it lands unless a newer one has. Answers whether the structure is to be read again at once
+    /// (a read that did not land owes its privacy). One that landed without some community's privacy
+    /// ([`Loaded::unread`]) owes that, and it is read after a wait, a few times ([`Self::privacy_failed`]). The count of
+    /// those starts again with a read that got all it asked for while no community is owed. An older read still out may
+    /// owe one yet: that takes an op 54 each time, so it does not repeat by itself.
     async fn on_structure_read(&mut self, seq: u64, loaded: Loaded) -> bool {
         if self.structure.lands(seq) {
+            let unread = loaded.unread.clone();
             if seq >= self.structure_retry.failed_seq {
                 self.structure_retry.failed = false;
                 self.structure_retry.delay_ms = 0;
             }
             self.on_loaded(loaded).await;
+            if !unread.is_empty() {
+                self.privacy_unread(Some(unread));
+                self.privacy_failed();
+            } else if !self.privacy_owed() {
+                self.structure_retry.partial = 0;
+            }
             false
         } else {
             self.privacy_unread(loaded.due)
@@ -4139,6 +4326,41 @@ mod error_code_tests {
             ClientError::Network("10.0.0.1 refused the connection".into()).code(),
             "network"
         );
-        assert_eq!(ClientError::Runtime("/home/x".into()).code(), "other");
+    }
+
+    /// Every variant, built carrying the secret `/home/x`, and its expected label. The `match` is exhaustive, so a new
+    /// variant fails to compile until it is named here.
+    fn expected(e: &ClientError) -> &'static str {
+        match e {
+            ClientError::Store(_) => "store",
+            ClientError::NoIdentity => "no_identity",
+            ClientError::Revoked => "revoked",
+            ClientError::FactorRequired => "factor_required",
+            ClientError::Network(_) => "network",
+            ClientError::Sync(_) => "sync",
+            ClientError::UnknownChannel => "unknown_channel",
+            ClientError::Stopped => "stopped",
+            ClientError::Runtime(_) => "runtime",
+        }
+    }
+
+    #[test]
+    fn client_error_code_names_every_variant_without_its_text() {
+        let secret = "/home/x";
+        let all = [
+            ClientError::Store(secret.into()),
+            ClientError::NoIdentity,
+            ClientError::Revoked,
+            ClientError::FactorRequired,
+            ClientError::Network(secret.into()),
+            ClientError::Sync(secret.into()),
+            ClientError::UnknownChannel,
+            ClientError::Stopped,
+            ClientError::Runtime(secret.into()),
+        ];
+        for e in &all {
+            assert_eq!(e.code(), expected(e), "{e:?}");
+            assert!(!e.code().contains(secret), "{e:?}");
+        }
     }
 }

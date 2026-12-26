@@ -21,12 +21,16 @@ use dilla_client::keychain::MemoryKeychain;
 use dilla_client::seams::{Http, InstanceConfig};
 use dilla_client::signin::{Owed, SignInError};
 use dilla_client::state::{
-    AccountPhase, AppState, ChannelId, CommunityId, TimelineItemState, UserId,
+    AccountPhase, AppState, ChannelId, CommunityId, MessageId, TimelineItem, TimelineItemState,
+    UserId,
 };
 use dilla_client::store::open_store;
 use dilla_client::testing::host::{self, Host, PASSWORD, Person};
 use dilla_core::cbor::{Encoder, decode_strict};
 use zeroize::Zeroizing;
+
+#[path = "support/world.rs"]
+mod world;
 
 const IGNORE: &str = "needs dillad";
 const WAIT: Duration = Duration::from_secs(60);
@@ -469,6 +473,70 @@ async fn advance(host: &Host, seconds: u64) {
     .unwrap();
 }
 
+/// When `cfg`'s own device was added, by its account's signed list.
+fn added_at(cfg: &InstanceConfig, kc: &MemoryKeychain) -> i64 {
+    let core = open_store(cfg, kc).expect("store");
+    let me = dilla_client::sync::api::Identity::decode(&core.identity().unwrap())
+        .and_then(|i| i.device_id)
+        .expect("a device id");
+    let list = core.own_device_list().unwrap();
+    let added = decode_strict(&list, |d| {
+        d.array(3)?;
+        d.skip()?;
+        d.skip()?;
+        let mut added = None;
+        for _ in 0..d.array_len()? {
+            d.array(5)?;
+            let id = d.bytes_exact::<16>()?;
+            d.skip()?;
+            d.skip()?;
+            let at = d.uint()?;
+            d.skip()?;
+            if id == me {
+                added = Some(at);
+            }
+        }
+        Ok(added)
+    });
+    i64::try_from(added.unwrap().expect("listed")).unwrap()
+}
+
+/// Final re-review RC-C1: the other members hold the time a device was added against the instance's times, so the signed
+/// list says it by the instance's clock, at sign-up and at sign-in, on a device whose own is an hour fast.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad"]
+async fn a_device_is_added_by_the_instances_clock() {
+    let host = tokio::task::spawn_blocking(|| host::start_host("r2-added", "127.0.0.1:0", None))
+        .await
+        .unwrap();
+    let by_instance = |added: i64| {
+        let wall = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+        let off = added - (i64::try_from(wall).unwrap() - 3600);
+        assert!((-60..=1).contains(&off), "{off} s off the instance's clock");
+    };
+    let invite = host.invites.last().unwrap().clone();
+    let (cfg, kc, _root) = new_device(&host, "added-up");
+    let mut signup = Signup::new(cfg.clone(), kc.clone()).unwrap();
+    signup.pin_server_ahead_s(-3600);
+    signup.begin().await.expect("keys");
+    let made = signup.submit(&invite, "newbie", Some(PASSWORD)).await;
+    made.expect("account");
+    drop(signup);
+    by_instance(added_at(&cfg, &kc));
+
+    let mut alice = host::sign_up(&host, &invite, "alice", "Alice", "r2-added").await;
+    let (cfg, kc, _root) = new_device(&host, "added-in");
+    let mut sign_in = dilla_client::signin::SignIn::new(cfg.clone(), kc.clone()).unwrap();
+    sign_in.pin_server_ahead_s(-3600);
+    assert_eq!(sign_in.login("alice", PASSWORD).await, Ok(Owed::Code));
+    let code = alice.next_code(&host);
+    sign_in.code(&code).await.expect("code");
+    let key = alice.recovery_key.clone();
+    sign_in.add_device(&key).await.expect("enrolled");
+    drop(sign_in);
+    by_instance(added_at(&cfg, &kc));
+}
+
 /// `e2e/web/enrol.spec.ts` "a second browser joins the account by password and recovery key, and the first can remove
 /// it" (its joining half; the removal is Settings → Devices, Task 16): the key as written down (13 groups, spaces), both
 /// devices read a peer, and the peer and the first device read the second.
@@ -542,6 +610,222 @@ async fn enrol_by_password_and_recovery_key() {
         from_second.is_some_and(|d| d.0 != alice.device_id),
         "sent by the new device"
     );
+
+    // Moderation Task 5: the second device edits, then deletes, a message the first one sent; the peer sees both.
+    send(&a, general_a, "first wording").await;
+    let me = UserId(alice.user_id);
+    reads(&b, general_b, me, "first wording").await;
+    reads(&a2, general_a2, me, "first wording").await;
+    let s = a2.state().borrow().clone();
+    let items = &s.timelines[&general_a2].items;
+    let sent = items.iter().find(|i| i.body == "first wording").unwrap();
+    assert!(!sent.own && sent.mine(Some(me)));
+    let msg = sent.msg_id.unwrap();
+    let edited = a2.messages().edit(general_a2, msg, "second wording".into());
+    edited.await.unwrap().expect("the edit is queued");
+    for (client, channel) in [(&a, general_a), (&b, general_b), (&a2, general_a2)] {
+        reads(client, channel, me, "second wording").await;
+    }
+    let deleted = a2.messages().delete(general_a2, msg);
+    deleted.await.unwrap().expect("the delete is queued");
+    for (client, channel) in [(&a, general_a), (&b, general_b), (&a2, general_a2)] {
+        host::wait_for(client, WAIT, "the message deleted", |s| {
+            let items = &s.timelines[&channel].items;
+            let state = items
+                .iter()
+                .find(|i| i.msg_id == Some(msg))
+                .map(|i| i.state);
+            state == Some(TimelineItemState::Deleted)
+        })
+        .await;
+    }
+    stop(a2).await;
+    stop(a).await;
+    stop(b).await;
+}
+
+/// Sends `body` in the DM `dm`, tried again as [`send`] does; answers its message id.
+async fn send_dm(client: &Client, dm: ChannelId, body: &str) -> MessageId {
+    let deadline = std::time::Instant::now() + WAIT;
+    loop {
+        match client.dms().send_text(dm, body.to_owned()).await.unwrap() {
+            Ok(msg) => return msg,
+            Err(dilla_client::ClientError::Sync(code))
+                if code == "E_DEVICE_UNLISTED" && std::time::Instant::now() < deadline =>
+            {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            Err(e) => panic!("sent: {e:?}"),
+        }
+    }
+}
+
+/// Waits until `client` shows `msg` of `channel` as `is` says.
+async fn message_is(
+    client: &Client,
+    channel: ChannelId,
+    msg: MessageId,
+    what: &str,
+    is: impl Fn(&TimelineItem) -> bool,
+) {
+    host::wait_for(client, WAIT, what, |s| {
+        let items = s.timelines.get(&channel).map(|t| &t.items);
+        items.is_some_and(|items| items.iter().any(|i| i.msg_id == Some(msg) && is(i)))
+    })
+    .await;
+}
+
+/// Moderation Task 5 fix round 1: in a direct message, as in a server's channel, a person's edit, delete, pin and
+/// reaction reach the other person, and their other device edits and deletes what the first one sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad"]
+async fn a_dm_message_is_edited_deleted_pinned_and_reacted_to() {
+    let host = tokio::task::spawn_blocking(|| host::start_host("t5-dm", "127.0.0.1:0", None))
+        .await
+        .unwrap();
+    let invite = host.invites.last().unwrap().clone();
+    let mut alice = host::sign_up(&host, &invite, "alice", "Alice", "t5-dm").await;
+    let bob = host::sign_up(&host, &invite, "bob", "Bob", "t5-dm").await;
+    host::community(&host, &bob, "Peers", &[&alice]);
+    host::clear_session(&alice);
+    host::clear_session(&bob);
+    let a = host::start(&alice).await;
+    let b = host::start(&bob).await;
+    a.dms().start();
+    b.dms().start();
+    let me = UserId(alice.user_id);
+    let dm = a.dms().open_dm(UserId(bob.user_id)).await.unwrap();
+    let dm = dm.expect("the DM opens");
+    a.dms().open(dm).await.unwrap().expect("its group");
+
+    let wording = send_dm(&a, dm, "first wording").await;
+    let mistake = send_dm(&a, dm, "a mistake").await;
+    let kept = send_dm(&a, dm, "worth keeping").await;
+    for body in ["first wording", "a mistake", "worth keeping"] {
+        reads(&a, dm, me, body).await;
+        reads(&b, dm, me, body).await;
+    }
+    // Every one is asked before any is judged, so a failure names them all.
+    let messages = a.messages();
+    let asked = [
+        ("edit", messages.edit(dm, wording, "second wording".into())),
+        ("delete", messages.delete(dm, mistake)),
+        ("pin", messages.pin(dm, kept, true)),
+        ("react", a.reactions().react(dm, kept, "👍", true)),
+    ];
+    let mut refused = Vec::new();
+    for (what, answer) in asked {
+        if let Err(e) = answer.await.unwrap() {
+            refused.push((what, e));
+        }
+    }
+    assert!(refused.is_empty(), "refused in a DM: {refused:?}");
+    for client in [&a, &b] {
+        reads(client, dm, me, "second wording").await;
+        message_is(client, dm, mistake, "the message deleted", |i| {
+            i.state == TimelineItemState::Deleted
+        })
+        .await;
+        message_is(client, dm, kept, "the pin", |i| i.pinned).await;
+        message_is(client, dm, kept, "the reaction", |i| {
+            i.reactions.iter().any(|r| r.emoji == "👍" && r.count == 1)
+        })
+        .await;
+    }
+
+    let pins = |s: &AppState| s.messages.pins.get(&dm).map_or(0, Vec::len);
+    b.messages().load_pins(dm).await.unwrap().expect("read");
+    host::wait_for(&b, WAIT, "the pins list", |s| pins(s) == 1).await;
+
+    // Bob's edit and delete of Alice's message are refused on his device, and the server refuses the delete too (an edit it
+    // cannot tell from any other sealed message).
+    let theirs = b.messages();
+    for (what, answer) in [
+        ("edit", theirs.edit(dm, kept, "not mine".into())),
+        ("delete", theirs.delete(dm, kept)),
+    ] {
+        let refused = answer.await.unwrap();
+        assert!(
+            matches!(&refused, Err(dilla_client::ClientError::Sync(code)) if code == "E_CORE_INPUT"),
+            "{what}: {refused:?}"
+        );
+    }
+    let as_shown = |client: &Client| {
+        let s = client.state().borrow().clone();
+        let items = &s.timelines[&dm].items;
+        let item = items.iter().find(|i| i.msg_id == Some(kept)).unwrap();
+        (item.seq, item.state, item.body.clone(), item.edited)
+    };
+    let before = [&a, &b].map(as_shown);
+    let group = {
+        let core = b.core_handle();
+        let rows = core.lock().unwrap().groups().unwrap();
+        let rows = dilla_client::sync::GroupRow::decode_all(&rows).unwrap();
+        let of_dm = rows.iter().find(|g| g.kind == 0 && g.target_id == dm.0);
+        of_dm.expect("the DM's group").group_id
+    };
+    let path = format!(
+        "/v1/groups/{}/messages/{}",
+        host::hex(&group),
+        before[1].0.unwrap()
+    );
+    let socket = world::Socket::connect(&host.public, &bob.token).await;
+    let (status, refusal) = socket.request("DELETE", path, Vec::new()).await;
+    drop(socket);
+    let code = decode_strict(&refusal, |d| {
+        let len = d.array_len()?;
+        let code = d.text()?.to_owned();
+        for _ in 1..len {
+            d.skip()?;
+        }
+        Ok(code)
+    });
+    assert_eq!((status, code.unwrap().as_str()), (403, "E_NOT_UPLOADER"));
+    // A message from each side after it: whatever the refused ones had sent would have arrived first.
+    send_dm(&b, dm, "after the refusals").await;
+    send_dm(&a, dm, "seen").await;
+    for client in [&a, &b] {
+        reads(client, dm, UserId(bob.user_id), "after the refusals").await;
+        reads(client, dm, me, "seen").await;
+    }
+    assert_eq!([&a, &b].map(as_shown), before);
+    for side in &before {
+        assert_eq!(side.2, "worth keeping");
+    }
+
+    let (cfg, kc, _root) = new_device(&host, "dm-second");
+    let mut enrol = Enrol::new(cfg.clone(), kc.clone()).unwrap();
+    assert_eq!(enrol.login("alice", PASSWORD).await, Ok(Owed::Code));
+    enrol.code(&alice.next_code(&host)).await.expect("code");
+    let key = alice.recovery_key.clone();
+    enrol.add_device(&key).await.expect("enrolled");
+    drop(enrol);
+    let a2 = start_cfg(&cfg, &kc).await;
+    host::wait_for(&a2, WAIT, "the second device ready", |s| {
+        s.account.phase == AccountPhase::Ready
+    })
+    .await;
+    a2.dms().start();
+    host::wait_for(&a2, WAIT, "the DM on the second device", |s| {
+        s.dms.get(dm).is_some()
+    })
+    .await;
+    a2.dms().open(dm).await.unwrap().expect("its group");
+    let sent = send_dm(&a, dm, "from the first device").await;
+    reads(&a2, dm, me, "from the first device").await;
+    let edited = a2.messages().edit(dm, sent, "from the second".into());
+    edited.await.unwrap().expect("the edit is queued");
+    for client in [&a2, &a, &b] {
+        reads(client, dm, me, "from the second").await;
+    }
+    let deleted = a2.messages().delete(dm, sent);
+    deleted.await.unwrap().expect("the delete is queued");
+    for client in [&a2, &a, &b] {
+        message_is(client, dm, sent, "the message deleted", |i| {
+            i.state == TimelineItemState::Deleted
+        })
+        .await;
+    }
     stop(a2).await;
     stop(a).await;
     stop(b).await;

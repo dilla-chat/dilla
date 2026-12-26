@@ -139,7 +139,7 @@ pub fn banner_shown(sync: &SyncState, prefs: Option<&Prefs>) -> bool {
 /// The prompt is dismissed on this device for good.
 pub fn dismiss_banner(prefs: &Prefs) {
     if let Err(e) = prefs.set(BANNER_DISMISSED, &true) {
-        log::warn!("sync: the prompt's dismissal was not kept ({})", e.kind());
+        log::warn!("sync: the prompt's dismissal was not kept ({})", e.code());
     }
 }
 
@@ -291,6 +291,7 @@ impl UserSettings {
         }
         let Some(client) = self.ctx.client.clone() else {
             self.key_entry.refused("E_NETWORK");
+            self.read_out_refusal(window, cx);
             cx.notify();
             return;
         };
@@ -319,6 +320,7 @@ impl UserSettings {
             Ok(Err(e)) => self.key_entry.refused(&e.to_string()),
             Err(()) => self.key_entry.refused("E_STOPPED"),
         }
+        self.read_out_refusal(window, cx);
         cx.notify();
     }
 }

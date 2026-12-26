@@ -613,70 +613,59 @@ mod tests {
         }
     }
 
-    /// The section ids are settings/registry.ts's, but for the desktop's own changes. Since the settings redesign (plan
-    /// 2026-12-17) the sections follow the redesign's nav order, not the registry's, so the ids are compared as sets; the
-    /// registry ids the redesign merged into another section (`gifs`, `welcome`, `joinRoles`) are `removed` (each still
-    /// parses, as an alias, ruling R6), and the desktop's own sections are `desktop_only`.
+    /// The sections follow the nav tree of the settings redesign (docs/design/settings-redesign/README.md § 2; its
+    /// Ownership and Leave server are the one section `danger`), top to bottom. The ids are written out here because they
+    /// are in saved links: a renamed one breaks those unless the old id becomes an alias. The ids the redesign merged into
+    /// another section still open it, at that group (ruling R6).
     #[test]
-    fn sections_match_the_web_registry() {
-        let registry = std::fs::read_to_string(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../reference/web-client/settings-registry.ts"),
-        )
-        .expect("the web settings registry");
-        let mut user = Vec::new();
-        let mut server = Vec::new();
-        for line in registry.lines() {
-            let line = line.trim_start();
-            for (prefix, out) in [("user('", &mut user), ("server('", &mut server)] {
-                if let Some(rest) = line.strip_prefix(prefix) {
-                    out.push(rest.split('\'').next().unwrap_or_default().to_owned());
-                }
-            }
-        }
-        let sorted = |mut all: Vec<String>| {
-            all.sort();
-            all
-        };
-        let kept = |registry: Vec<String>, removed: &[&str]| {
-            sorted(
-                registry
-                    .into_iter()
-                    .filter(|id| !removed.contains(&id.as_str()))
-                    .collect(),
-            )
-        };
-        // The registry's user ids are all kept; the desktop's own: Safety numbers and About (the redesign; Sync, the
-        // desktop's own since Part C wave 2, is part of Devices now).
-        let desktop_only = [UserSection::SafetyNumbers, UserSection::About];
+    fn section_ids_follow_the_settings_nav() {
+        let user: Vec<&str> = UserSection::ALL.iter().map(|s| s.id()).collect();
         assert_eq!(
-            kept(user, &[]),
-            sorted(
-                UserSection::ALL
-                    .iter()
-                    .filter(|s| !desktop_only.contains(s))
-                    .map(|s| s.id().to_owned())
-                    .collect()
-            )
+            user,
+            [
+                "profile",
+                "signin",
+                "devices",
+                "notifications",
+                "voice",
+                "keyboard",
+                "appearance",
+                "privacy",
+                "safetyNumbers",
+                "about",
+                "diagnostics",
+            ]
         );
-        // Removed: GIFs (into Emoji & GIFs), Welcome and Join roles (into New members). The desktop's own: Emoji (wire 10)
-        // and New members (the redesign).
-        let removed_server = ["gifs", "welcome", "joinRoles"];
-        for id in removed_server {
-            assert!(server.iter().any(|s| s == id), "{id} is in the registry");
-            assert!(ServerSection::resolve(id).is_some(), "{id} still parses");
-        }
-        let desktop_only_server = [ServerSection::Emoji, ServerSection::NewMembers];
+        let server: Vec<&str> = ServerSection::ALL.iter().map(|s| s.id()).collect();
         assert_eq!(
-            kept(server, &removed_server),
-            sorted(
-                ServerSection::ALL
-                    .iter()
-                    .filter(|s| !desktop_only_server.contains(s))
-                    .map(|s| s.id().to_owned())
-                    .collect()
-            )
+            server,
+            [
+                "overview",
+                "channels",
+                "emoji",
+                "members",
+                "roles",
+                "selfRoles",
+                "invites",
+                "bot",
+                "music",
+                "newMembers",
+                "bans",
+                "moderationLog",
+                "danger",
+            ]
         );
+        assert_eq!(
+            UserSection::resolve("sync"),
+            Some((UserSection::Devices, Some("sync")))
+        );
+        for (old, section, group) in [
+            ("gifs", ServerSection::Emoji, "gifs"),
+            ("welcome", ServerSection::NewMembers, "welcome"),
+            ("joinRoles", ServerSection::NewMembers, "join-role"),
+        ] {
+            assert_eq!(ServerSection::resolve(old), Some((section, Some(group))));
+        }
     }
 
     #[test]

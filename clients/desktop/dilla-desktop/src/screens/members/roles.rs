@@ -77,14 +77,10 @@ pub fn default_open() -> BTreeSet<&'static str> {
     ["display", "general"].into_iter().collect()
 }
 
-/// The permissions that do nothing yet ("Has no effect in this version."): still switchable, tagged "No effect yet".
-pub const NO_EFFECT: [PermKey; 5] = [
-    PermKey::ManageMessages,
-    PermKey::AuditLog,
-    PermKey::Mute,
-    PermKey::Move,
-    PermKey::Nicknames,
-];
+/// The permissions that neither the server nor the apps act on: still switchable, tagged "No effect yet" with the hint
+/// "Kept for later. It changes nothing in this version.". A permission with any enforcement is not listed here: its own
+/// hint (`perm.<key>.hint`) says what it lets a member do.
+pub const NO_EFFECT: [PermKey; 1] = [PermKey::Nicknames];
 
 /// A permission group's summary: "6 of 9 on".
 pub fn summary(on: usize, total: usize) -> String {
@@ -1699,6 +1695,15 @@ fn take_name_asks(w: WindowId, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The "No effect yet" tag is for a permission that neither the server nor the apps act on. Manage nicknames is the
+    /// only one: no route changes another member's nickname. The server refuses a message removal without Manage
+    /// messages, server mute and deafen without Mute members, a move or a disconnect without Move members, and the Bot
+    /// refuses the moderation log without View audit log, so those four carry their own hints.
+    #[test]
+    fn no_effect_lists_only_permissions_nothing_enforces() {
+        assert_eq!(NO_EFFECT.as_slice(), [PermKey::Nicknames]);
+    }
 
     /// Part C wave 4 (Task 28): the role editor lists Share history beside Read message history, with its own copy and
     /// hint; toggling it on a role I may edit patches exactly that bit, and without it held it is locked.

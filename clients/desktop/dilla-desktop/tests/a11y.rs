@@ -548,7 +548,10 @@ fn the_recovery_key_is_read_aloud_on_request_only() {
         !carries(&tree, &first),
         "the key is not in the tree before the press"
     );
-    // A few frames later (or, with no frames, after `a11y::READ_ONCE_MS`) it is gone.
+    // Frames alone do not take it away; its time does.
+    app.wait_idle();
+    assert!(app.a11y_tree().by_role("Status").next().is_some());
+    app.advance(dilla_desktop_ui::a11y::READ_ONCE_MS + 100);
     app.wait_idle();
     let after = app.a11y_tree();
     assert!(

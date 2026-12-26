@@ -302,8 +302,9 @@ async fn password_then_factor_then_key_backup_code_waits() {
 
 /// The system-browser ceremony against dillad's `desktop-auth` routes: the instance takes the request (its challenge is
 /// the verifier's SHA-256), the browser is opened on the request's page (which the instance serves), and the result is
-/// asked for until the page finishes or the ceremony times out. The WebAuthn half runs in a real browser (Task 28's
-/// passkey test); here the page never finishes.
+/// asked for until the page finishes or the ceremony times out. Here the page is only fetched: its script never runs, so it
+/// never finishes. The script has unit tests against a stub browser (`internal/desktopauth/browser/signin-page.test.ts`);
+/// no test runs a ceremony in a real browser.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 async fn browser_ceremony_against_dillad() {

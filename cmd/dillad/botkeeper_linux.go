@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net"
 	"os"
 	"os/exec"
@@ -16,6 +15,7 @@ import (
 	"github.com/dilla-chat/dilla/internal/botsupervisor"
 	"github.com/dilla-chat/dilla/internal/config"
 	"github.com/dilla-chat/dilla/internal/exit"
+	"github.com/dilla-chat/dilla/internal/obs"
 )
 
 // runBotKeeper is `dillad bot-keeper --config <path>`. It reads [bot] from dilla.toml once, here, and serves its
@@ -40,7 +40,7 @@ func runBotKeeper(args []string, stdout, stderr io.Writer) error {
 	if err := syscall.Fstat(keeperControlFD, &st); err != nil || st.Mode&syscall.S_IFMT != syscall.S_IFSOCK {
 		return fmt.Errorf("bot-keeper: no control socket on fd %d; dillad serve starts the keeper: %w", keeperControlFD, exit.Usage)
 	}
-	log := slog.New(slog.NewJSONHandler(stderr, nil)).With("component", "bot-keeper")
+	log := obs.NewLogger(config.Log{Format: "json"}, stderr).With("component", "bot-keeper")
 	if err := botsupervisor.ServeKeeper(kc, os.NewFile(keeperControlFD, "keeper-control"), log); err != nil {
 		return fmt.Errorf("bot-keeper: %w", err)
 	}

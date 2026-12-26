@@ -1,5 +1,6 @@
 //! The client's own decisions: how a refused session is renewed, where `start` may be called, and a poisoned core.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -37,6 +38,7 @@ fn a_structure_read_that_could_not_read_privacy_keeps_the_lock() {
         members: HashMap::new(),
         // Community `a` was read: only 11 is private now. Community `b`'s read failed.
         private: HashMap::from([(a, HashSet::from([ChannelId([11; 16])]))]),
+        unread: HashSet::new(),
         due: None,
     };
     carry_private(&before, &mut loaded);
@@ -195,17 +197,40 @@ fn offline_parts_on(
 }
 
 /// An instance answering the structure routes of one community (`COMMUNITY`, its channels vault and general, @everyone
-/// `EVERYONE`), whose `vault` has an @everyone overwrite denying viewing. With `refuse` the roles and overwrites reads
-/// are refused (403), as for a caller the instance would not answer.
+/// `EVERYONE`), whose `vault` has an @everyone overwrite denying viewing; or of two ([`Canned::second`]): `OTHER` has
+/// its channel other-vault, private the same way.
 struct Canned {
     socket: Arc<SocketRequests>,
-    refuse: bool,
+    /// The communities served, and what the roles and overwrites reads of each answer: 200 with the rows, else this
+    /// status with its code.
+    private_status: Mutex<BTreeMap<[u8; 16], u16>>,
+    /// The communities whose roles were asked for, in order.
+    private_reads: Mutex<Vec<[u8; 16]>>,
+    /// When each structure read began (its read of the communities).
+    structure_reads: Mutex<Vec<tokio::time::Instant>>,
 }
 
 const COMMUNITY: [u8; 16] = [1; 16];
 const VAULT: [u8; 16] = [2; 16];
 const GENERAL: [u8; 16] = [3; 16];
 const EVERYONE: [u8; 16] = [4; 16];
+const OTHER: [u8; 16] = [5; 16];
+const OTHER_VAULT: [u8; 16] = [6; 16];
+
+impl Canned {
+    /// The private reads of `community` answer `status` from now on.
+    fn answers(&self, community: [u8; 16], status: u16) {
+        self.private_status
+            .lock()
+            .unwrap()
+            .insert(community, status);
+    }
+
+    /// Serves `OTHER` too, whose private reads answer `status`.
+    fn second(&self, status: u16) {
+        self.answers(OTHER, status);
+    }
+}
 
 impl crate::sync::requests::RequestSink for Canned {
     fn send_now(&self, frame: Vec<u8>) -> Result<(), crate::seams::GatewayError> {
@@ -231,13 +256,26 @@ impl crate::sync::requests::RequestSink for Canned {
                 Value::Null,
             ])
         };
-        let refused = self.refuse && (route.ends_with("/roles") || route.ends_with("/overwrites"));
-        let (status, body) = if refused {
-            let e = Value::Array(vec![text("E_FORBIDDEN"), text(""), Value::Null]);
-            (403, e.encode())
+        let private = route.ends_with("/roles") || route.ends_with("/overwrites");
+        let served = self.private_status.lock().unwrap().clone();
+        let other = route.contains(&CommunityId(OTHER).hex());
+        let community = if other { OTHER } else { COMMUNITY };
+        let private_status = served[&community];
+        if route.ends_with("/roles") {
+            self.private_reads.lock().unwrap().push(community);
+        }
+        let (status, body) = if private && private_status != 200 {
+            let code = match private_status {
+                403 => "E_FORBIDDEN",
+                429 => "E_RATE_LIMITED",
+                500 => "E_INTERNAL",
+                _ => "E_UNAVAILABLE",
+            };
+            let e = Value::Array(vec![text(code), text(""), Value::Null]);
+            (private_status.into(), e.encode())
         } else if route.ends_with("/overwrites") {
             let row = Value::Array(vec![
-                bytes(VAULT),
+                bytes(if other { OTHER_VAULT } else { VAULT }),
                 uint(0),
                 bytes(EVERYONE),
                 uint(0),
@@ -257,20 +295,23 @@ impl crate::sync::requests::RequestSink for Canned {
             ]);
             (200, Value::Array(vec![row]).encode())
         } else if route.ends_with("/channels") {
-            (
-                200,
-                Value::Array(vec![channel(VAULT, "vault"), channel(GENERAL, "general")]).encode(),
-            )
+            let rows = if other {
+                vec![channel(OTHER_VAULT, "other-vault")]
+            } else {
+                vec![channel(VAULT, "vault"), channel(GENERAL, "general")]
+            };
+            (200, Value::Array(rows).encode())
         } else if route.ends_with("/members") {
             (200, Value::Array(Vec::new()).encode())
         } else {
-            let row = Value::Array(vec![
-                bytes(COMMUNITY),
-                text("Midgard"),
-                bytes([9; 16]),
-                uint(1),
-            ]);
-            (200, Value::Array(vec![row]).encode())
+            self.structure_reads
+                .lock()
+                .unwrap()
+                .push(tokio::time::Instant::now());
+            let row = |id: &[u8; 16]| {
+                Value::Array(vec![bytes(*id), text("Midgard"), bytes([9; 16]), uint(1)])
+            };
+            (200, Value::Array(served.keys().map(row).collect()).encode())
         };
         let reply = frames::encode(&frames::Frame {
             op: Op::RESPONSE,
@@ -285,21 +326,33 @@ impl crate::sync::requests::RequestSink for Canned {
     }
 }
 
-/// The publisher of [`offline_publisher`] with an Api that talks to a [`Canned`] instance.
-fn publisher_on_canned(refuse: bool) -> (Publisher, Arc<Api>) {
-    let (mut p, _rx, _state_rx, core, _engine) = offline_publisher();
+/// The publisher of [`offline_publisher`] with an Api that talks to a [`Canned`] instance, whose roles and overwrites
+/// reads answer `private_status`; and the publisher's own updates (its retries).
+fn canned_publisher(
+    private_status: u16,
+) -> (Publisher, mpsc::UnboundedReceiver<Update>, Arc<Canned>) {
+    let (mut p, rx, _state_rx, core, _engine) = offline_publisher();
     let auth = AuthToken::new("token");
     let http =
         ReqwestHttp::new(url::Url::parse("http://127.0.0.1:9").unwrap(), auth.clone()).unwrap();
     let socket = SocketRequests::new();
-    socket.attach_sink(Some(Arc::new(Canned {
+    let canned = Arc::new(Canned {
         socket: socket.clone(),
-        refuse,
-    })));
+        private_status: Mutex::new(BTreeMap::from([(COMMUNITY, private_status)])),
+        private_reads: Mutex::default(),
+        structure_reads: Mutex::default(),
+    });
+    socket.attach_sink(Some(canned.clone()));
     socket.on_ready("one".into());
-    let (tx, _updates) = mpsc::unbounded_channel();
-    let api = client_api(http, socket, auth, core, &tx);
-    p.api = api.clone();
+    p.api = client_api(http, socket, auth, core, &p.updates);
+    (p, rx, canned)
+}
+
+/// [`canned_publisher`] and its Api; with `refuse` the roles and overwrites reads are refused (403), as for a caller the
+/// instance would not answer.
+fn publisher_on_canned(refuse: bool) -> (Publisher, Arc<Api>) {
+    let (p, _rx, _canned) = canned_publisher(if refuse { 403 } else { 200 });
+    let api = p.api.clone();
     (p, api)
 }
 
@@ -369,6 +422,285 @@ async fn a_refused_privacy_read_keeps_the_old_flag() {
     assert_eq!(flags("general"), Some(false));
 }
 
+/// One structure read as the publisher makes it (it takes what privacy is owed), handled as its update is. Answers
+/// whether the structure is to be read again at once.
+async fn read_once(p: &mut Publisher) -> bool {
+    let seq = p.structure.start();
+    let due = p.privacy_due.replace(HashSet::new());
+    let loaded = load_structure(&p.api, due.as_ref())
+        .await
+        .expect("the structure");
+    p.on_structure_read(seq, loaded).await
+}
+
+/// The next retry's update and how long it took to come, or `None` when none comes within an hour.
+async fn next_retry(rx: &mut mpsc::UnboundedReceiver<Update>) -> Option<(Duration, u64)> {
+    let from = tokio::time::Instant::now();
+    tokio::time::timeout(Duration::from_secs(3600), async {
+        loop {
+            match rx.recv().await {
+                Some(Update::StructureRetry(generation)) => return (from.elapsed(), generation),
+                Some(_) => {}
+                None => std::future::pending().await,
+            }
+        }
+    })
+    .await
+    .ok()
+}
+
+fn locked(p: &Publisher, id: [u8; 16]) -> bool {
+    p.state
+        .channels
+        .iter()
+        .any(|c| c.id == ChannelId(id) && c.private)
+}
+
+/// A wait of the retry: `delay_ms` and up to a quarter more (its jitter).
+fn assert_backed_off(waited: Duration, delay_ms: u64) {
+    let (low, high) = (delay_ms, delay_ms + delay_ms / 4 + 10);
+    assert!(
+        (u128::from(low)..=u128::from(high)).contains(&waited.as_millis()),
+        "waited {waited:?}, not {low} to {high} ms"
+    );
+}
+
+/// The roles or overwrites read fails for now (a 503, a 429) while the rest of the structure is read: the structure
+/// lands, the flags are kept, only that community's privacy is owed, and the retry's read sets the lock.
+#[tokio::test(start_paused = true)]
+async fn a_privacy_read_that_failed_for_now_is_owed_again_and_the_retry_sets_the_lock() {
+    for status in [503, 429] {
+        let (mut p, mut rx, canned) = canned_publisher(status);
+        assert!(!read_once(&mut p).await, "nothing is read again at once");
+        assert_eq!(p.state.channels.len(), 2, "the structure landed");
+        assert!(!locked(&p, VAULT), "the flag is kept as it was");
+        assert_eq!(
+            p.privacy_due,
+            Some(HashSet::from([CommunityId(COMMUNITY)])),
+            "the community whose read failed is owed, not every one"
+        );
+        let (_, generation) = next_retry(&mut rx).await.expect("a retry comes");
+        assert!(p.retry_due(generation), "and it is due");
+        canned.answers(COMMUNITY, 200);
+        assert!(!read_once(&mut p).await);
+        assert!(locked(&p, VAULT), "the retry sets the lock");
+        assert!(!locked(&p, GENERAL));
+        assert_eq!(p.privacy_due, named(&[]), "nothing is owed any more");
+        assert_eq!(p.structure_retry.delay_ms, 0, "the back-off starts again");
+        assert!(next_retry(&mut rx).await.is_none(), "no further retry");
+    }
+}
+
+/// Lands partial reads until the retry gives up: the fifth in a row waits for nothing.
+async fn fail_until_given_up(p: &mut Publisher, rx: &mut mpsc::UnboundedReceiver<Update>) {
+    for delay_ms in [1_000, 2_000, 4_000, 8_000] {
+        assert!(!read_once(p).await);
+        let (waited, generation) = next_retry(rx).await.expect("a retry comes");
+        assert_backed_off(waited, delay_ms);
+        assert!(p.retry_due(generation));
+    }
+    assert!(!read_once(p).await);
+    assert!(next_retry(rx).await.is_none(), "no sixth read for an hour");
+}
+
+/// The structure lands each time, but its privacy read keeps failing: a landed read does not start the back-off again,
+/// and after five such reads in a row the timer stops. The community stays owed: the next change reads it.
+#[tokio::test(start_paused = true)]
+async fn privacy_reads_failing_in_a_row_back_off_and_stop_but_stay_owed() {
+    let (mut p, mut rx, canned) = canned_publisher(500);
+    fail_until_given_up(&mut p, &mut rx).await;
+    assert_eq!(
+        p.privacy_due,
+        Some(HashSet::from([CommunityId(COMMUNITY)])),
+        "still owed"
+    );
+    // A change of another community asks again, for the owed one too.
+    canned.answers(COMMUNITY, 200);
+    p.note_structure(Some(CommunityId(OTHER)));
+    assert!(!read_once(&mut p).await);
+    assert!(locked(&p, VAULT), "the lock is set");
+    assert_eq!(p.privacy_due, named(&[]));
+}
+
+/// A read that lands whole, or a ready, starts the count of partial reads and their back-off again.
+#[tokio::test(start_paused = true)]
+async fn a_whole_read_or_a_ready_starts_the_partial_count_again() {
+    let (mut p, mut rx, canned) = canned_publisher(500);
+    for _ in 0..3 {
+        assert!(!read_once(&mut p).await);
+        let (_, generation) = next_retry(&mut rx).await.expect("a retry comes");
+        assert!(p.retry_due(generation));
+    }
+    canned.answers(COMMUNITY, 200);
+    assert!(!read_once(&mut p).await);
+    canned.answers(COMMUNITY, 500);
+    p.note_structure(Some(CommunityId(COMMUNITY)));
+    fail_until_given_up(&mut p, &mut rx).await;
+    assert!(p.on_connection(ConnectionEvent::Ready(Box::new(bare_ready()))));
+    fail_until_given_up(&mut p, &mut rx).await;
+}
+
+/// A clean read is no reason to start the count again while another community is still owed: here the read of every
+/// community lands partial after an op 54 for the other one started its own.
+#[tokio::test(start_paused = true)]
+async fn a_whole_read_beside_an_owed_community_does_not_start_the_partial_count_again() {
+    let (mut p, mut rx, canned) = canned_publisher(500);
+    canned.second(200);
+    for reads in 1..=2 {
+        p.note_structure(Some(CommunityId(COMMUNITY)));
+        let first = p.structure.start();
+        let due = p.privacy_due.replace(HashSet::new());
+        let partial = load_structure(&p.api, due.as_ref()).await.unwrap();
+        p.note_structure(Some(CommunityId(OTHER)));
+        let second = p.structure.start();
+        let due = p.privacy_due.replace(HashSet::new());
+        let whole = load_structure(&p.api, due.as_ref()).await.unwrap();
+        assert!(!p.on_structure_read(first, partial).await);
+        assert!(!p.on_structure_read(second, whole).await);
+        assert_eq!(p.privacy_due, Some(HashSet::from([CommunityId(COMMUNITY)])));
+        assert_eq!(p.structure_retry.partial, reads, "still counted");
+        let (_, generation) = next_retry(&mut rx).await.expect("a retry comes");
+        assert!(p.retry_due(generation));
+    }
+}
+
+/// A ready while the wait for a partial read runs reads everything itself: the wait ends unheard.
+#[tokio::test(start_paused = true)]
+async fn a_ready_ends_the_wait_of_a_partial_read() {
+    let (mut p, mut rx, canned) = canned_publisher(500);
+    assert!(!read_once(&mut p).await);
+    canned.answers(COMMUNITY, 200);
+    assert!(p.on_connection(ConnectionEvent::Ready(Box::new(bare_ready()))));
+    assert!(!read_once(&mut p).await);
+    assert!(locked(&p, VAULT));
+    let (_, generation) = next_retry(&mut rx).await.expect("the old wait ends");
+    assert!(!p.retry_due(generation), "and nothing is read for it");
+}
+
+/// An owed community this account leaves is owed no more: the next read does not list it, and asks nothing for it.
+#[tokio::test(start_paused = true)]
+async fn an_owed_community_that_is_left_is_owed_no_more() {
+    let (mut p, mut rx, canned) = canned_publisher(200);
+    canned.second(500);
+    assert!(!read_once(&mut p).await);
+    assert_eq!(p.privacy_due, Some(HashSet::from([CommunityId(OTHER)])));
+    canned.private_status.lock().unwrap().remove(&OTHER);
+    canned.private_reads.lock().unwrap().clear();
+    let (_, generation) = next_retry(&mut rx).await.expect("a retry comes");
+    assert!(p.retry_due(generation));
+    assert!(!read_once(&mut p).await);
+    assert_eq!(p.privacy_due, named(&[]));
+    assert!(canned.private_reads.lock().unwrap().is_empty());
+    assert!(next_retry(&mut rx).await.is_none(), "no further retry");
+}
+
+/// Failing privacy reads do not slow the retry of a whole read that fails after them: it has its own first wait.
+#[tokio::test(start_paused = true)]
+async fn partial_reads_do_not_slow_the_retry_of_a_failed_whole_read() {
+    let (mut p, mut rx, _canned) = canned_publisher(500);
+    for _ in 0..3 {
+        assert!(!read_once(&mut p).await);
+        let (_, generation) = next_retry(&mut rx).await.expect("a retry comes");
+        assert!(p.retry_due(generation));
+    }
+    let seq = p.structure.start();
+    fail_read(&mut p, seq, named(&[1]));
+    let (waited, _) = next_retry(&mut rx).await.expect("a retry comes");
+    assert_backed_off(waited, 1_000);
+}
+
+/// One community's privacy read fails and the other's succeeds: that one's lock is set, the failed one keeps its old
+/// flag, and only the failed one is owed and asked for again.
+#[tokio::test(start_paused = true)]
+async fn a_failed_privacy_read_leaves_the_other_communitys_alone() {
+    let (mut p, mut rx, canned) = canned_publisher(200);
+    canned.second(200);
+    assert!(!read_once(&mut p).await);
+    assert!(locked(&p, VAULT) && locked(&p, OTHER_VAULT));
+    // The other's lock is wrong here, so that only its own read can set it.
+    for c in &mut p.state.channels {
+        c.private = c.id == ChannelId(VAULT);
+    }
+    canned.answers(COMMUNITY, 500);
+    p.note_structure(None);
+    assert!(!read_once(&mut p).await);
+    assert!(locked(&p, OTHER_VAULT), "read: its lock is set");
+    assert!(locked(&p, VAULT), "failed: the old flag is kept");
+    assert_eq!(p.privacy_due, Some(HashSet::from([CommunityId(COMMUNITY)])));
+    let (_, generation) = next_retry(&mut rx).await.expect("a retry comes");
+    assert!(p.retry_due(generation));
+    canned.private_reads.lock().unwrap().clear();
+    assert!(!read_once(&mut p).await);
+    assert_eq!(
+        *canned.private_reads.lock().unwrap(),
+        [COMMUNITY],
+        "only the failed one is asked again"
+    );
+}
+
+/// However many communities' privacy reads fail in one structure read, the diagnostics (20 entries) get one entry a code.
+#[tokio::test(start_paused = true)]
+async fn a_structure_read_records_a_privacy_failure_once() {
+    for (other, entries) in [(500, 1), (429, 2)] {
+        let (mut p, mut rx, canned) = canned_publisher(500);
+        canned.second(other);
+        for _ in 0..2 {
+            assert!(!read_once(&mut p).await);
+            let mut recorded = 0;
+            while let Ok(update) = rx.try_recv() {
+                recorded += usize::from(matches!(update, Update::Apply(_)));
+            }
+            assert_eq!(recorded, entries, "500 and {other}: entries a read");
+        }
+    }
+}
+
+/// A partial read that lands while a retry is still pending (nobody has taken it yet) starts no second wait.
+#[tokio::test(start_paused = true)]
+async fn a_second_failed_privacy_read_starts_no_second_wait() {
+    let (mut p, mut rx, _canned) = canned_publisher(500);
+    assert!(!read_once(&mut p).await);
+    p.note_structure(Some(CommunityId(COMMUNITY)));
+    assert!(!read_once(&mut p).await);
+    assert!(next_retry(&mut rx).await.is_some());
+    assert!(next_retry(&mut rx).await.is_none(), "one wait at a time");
+}
+
+/// A refusal (403) stays one: nothing is owed and no retry comes, until the next ready or op 54 asks.
+#[tokio::test(start_paused = true)]
+async fn a_refused_privacy_read_is_not_retried() {
+    let (mut p, mut rx, _canned) = canned_publisher(403);
+    assert!(!read_once(&mut p).await);
+    assert_eq!(p.privacy_due, named(&[]), "nothing is owed");
+    assert!(next_retry(&mut rx).await.is_none(), "no retry comes");
+}
+
+/// The publisher's own loop: a refused privacy read is one structure read in an hour; one that keeps failing for now is
+/// five, 1 s, 2 s, 4 s and 8 s apart. A community change after that is one more, not another five.
+#[tokio::test(start_paused = true)]
+async fn the_publishers_loop_reads_again_only_for_a_failure_that_may_pass_and_stops() {
+    let hour = Duration::from_secs(3600);
+    for (status, expected) in [(403, 1), (500, 5)] {
+        let (p, rx, canned) = canned_publisher(status);
+        let updates = p.updates.clone();
+        let running = tokio::spawn(p.run(rx));
+        updates.send(Update::Structure).unwrap();
+        tokio::time::sleep(hour).await;
+        let reads = canned.structure_reads.lock().unwrap().clone();
+        assert_eq!(reads.len(), expected, "{status}");
+        for (w, delay_ms) in reads.windows(2).zip([1_000, 2_000, 4_000, 8_000]) {
+            assert_backed_off(w[1] - w[0], delay_ms);
+        }
+        updates
+            .send(Update::StructureOf(CommunityId(COMMUNITY)))
+            .unwrap();
+        tokio::time::sleep(hour).await;
+        let reads = canned.structure_reads.lock().unwrap().len();
+        assert_eq!(reads, expected + 1, "{status}: a change reads once more");
+        running.abort();
+    }
+}
+
 /// An op 54 names its community: only that community's privacy is read again, the others keep their flags.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_structure_read_fetches_privacy_only_for_the_communities_named() {
@@ -431,6 +763,7 @@ fn loaded_due(due: Option<HashSet<CommunityId>>) -> Loaded {
         channels: Vec::new(),
         members: HashMap::new(),
         private: HashMap::new(),
+        unread: HashSet::new(),
         due,
     }
 }
@@ -1142,7 +1475,7 @@ fn a_clearing_after_a_read_started_wins_over_its_answer() {
 fn an_apply_unread_feed_holds_the_group_until_a_read() {
     let g = [5u8; 16];
     let mut gate = RemovalGate::default();
-    gate.unread(g);
+    gate.unread(g, crate::sync::removals::not_read_yet());
     assert!(!gate.readable(&g), "held back");
     let (_, _, groups) = gate.next_retry().expect("a retry is armed");
     assert_eq!(groups, [g]);
@@ -1156,11 +1489,11 @@ fn an_apply_unread_feed_holds_the_group_until_a_read() {
 fn a_retry_that_started_before_an_apply_unread_does_not_release_it() {
     let (g, h) = ([6u8; 16], [7u8; 16]);
     let mut gate = RemovalGate::default();
-    gate.unread(g);
-    gate.unread(h);
+    gate.unread(g, crate::sync::removals::not_read_yet());
+    gate.unread(h, crate::sync::removals::not_read_yet());
     let (_, started, groups) = gate.next_retry().expect("a retry is armed");
     gate.cleared(&g);
-    gate.unread(g);
+    gate.unread(g, crate::sync::removals::not_read_yet());
     gate.retried(&groups, (started, HashMap::new()));
     assert!(
         !gate.readable(&g),
@@ -1441,6 +1774,7 @@ async fn a_stale_read_after_an_own_leave_tells_no_removal() {
         channels: Vec::new(),
         members: HashMap::new(),
         private: HashMap::new(),
+        unread: HashSet::new(),
         due: None,
     };
     // The server is listed; a read starts; the leave runs and ends; then the read lands.
@@ -1492,6 +1826,7 @@ async fn a_stale_read_after_an_own_rename_keeps_the_new_name() {
         }],
         members: HashMap::new(),
         private: HashMap::new(),
+        unread: HashSet::new(),
         due: Some(HashSet::new()),
     };
     let first = p.structure.start();
@@ -1640,6 +1975,10 @@ async fn a_renames_answer_comes_with_the_renamed_channel_published() {
         emoji: Arc::default(),
         previews: Arc::default(),
         pins_waiting: Arc::default(),
+        searches: Arc::default(),
+        purges: Default::default(),
+        settled_removals: Default::default(),
+        session_warnings: Default::default(),
         taps: Taps::default(),
     });
     let client = Client {
@@ -1769,6 +2108,10 @@ fn offline_client_tapped(
             emoji: Arc::default(),
             previews: Arc::default(),
             pins_waiting: Arc::default(),
+            searches: Arc::default(),
+            purges: Default::default(),
+            settled_removals: Default::default(),
+            session_warnings: Default::default(),
             taps: Taps::default(),
         })
     };
@@ -2826,6 +3169,7 @@ fn first_list_publisher() -> (
         }],
         members: HashMap::new(),
         private: HashMap::new(),
+        unread: HashSet::new(),
         due: Some(HashSet::new()),
     };
     (p, rx, g, midgard, loaded)
@@ -2904,6 +3248,7 @@ async fn a_server_a_later_list_drops_is_no_late_rejoin() {
         channels: Vec::new(),
         members: HashMap::new(),
         private: HashMap::new(),
+        unread: HashSet::new(),
         due: Some(HashSet::new()),
     };
     lands(&mut p, empty).await;
@@ -3049,6 +3394,9 @@ pub(crate) const SEED_COMMUNITY: [u8; 16] = [8; 16];
 pub(crate) const SEED_CHANNEL: [u8; 16] = [7; 16];
 pub(crate) const SEED_GROUP: [u8; 16] = [10; 16];
 
+/// When the seeded store's device was added, by its signed list.
+pub(crate) const SEED_ADDED: i64 = 1_700_000_000;
+
 /// A store whose core holds the active community group [`SEED_GROUP`] of [`SEED_CHANNEL`], with two own confirmed
 /// messages: a root "the root message" and a thread reply to it, "a reply in the thread". Answers the store and the
 /// root's id.
@@ -3057,7 +3405,7 @@ pub(crate) fn seeded_community_store() -> (Arc<Mutex<rusqlite::Connection>>, [u8
     let mut core = dilla_core::client::ClientCore::open(store.clone()).unwrap();
     let signer = seed_signer();
     core.signup_begin(&[1; 16]).unwrap();
-    core.signup_complete(&[2; 16], "dag", 1_800_000_000, &signer)
+    core.signup_complete(&[2; 16], "dag", SEED_ADDED as u64, &signer)
         .unwrap();
     core.group_create(
         &SEED_GROUP,
@@ -3128,9 +3476,15 @@ pub(crate) struct Published(mpsc::UnboundedReceiver<Update>);
 impl Published {
     /// Applies every change published so far to `state`.
     pub(crate) fn apply(&mut self, state: &mut AppState) {
+        self.apply_each(state, |_| ());
+    }
+
+    /// [`Self::apply`], showing `seen` the state after each change.
+    pub(crate) fn apply_each(&mut self, state: &mut AppState, mut seen: impl FnMut(&AppState)) {
         while let Ok(u) = self.0.try_recv() {
             if let Update::Apply(f) = u {
                 f(state);
+                seen(state);
             }
         }
     }
@@ -3188,6 +3542,10 @@ pub(crate) fn offline_inner_closed(
         emoji: Arc::default(),
         previews: Arc::default(),
         pins_waiting: Arc::default(),
+        searches: Arc::default(),
+        purges: Default::default(),
+        settled_removals: Default::default(),
+        session_warnings: Default::default(),
         taps: Taps::default(),
     });
     (inner, Published(rx), dir)
@@ -3228,7 +3586,7 @@ pub(crate) fn seeded_state() -> AppState {
 
 /// The publisher's gate holds `group` (a feed read failed: [`Update::RemovalsUnread`]).
 pub(crate) fn hold_removals(inner: &Inner, group: [u8; 16]) {
-    gate(&inner.removals).unread(group);
+    gate(&inner.removals).unread(group, crate::sync::removals::not_read_yet());
 }
 
 /// `group`'s feed was read ([`Update::RemovalsCleared`]).
@@ -3361,11 +3719,50 @@ fn a_gone_row_staged_joining_is_held_before_any_hold_reaches_the_gate() {
     assert_eq!(stored_access(&row, &gate, &listed), StoredAccess::Held);
 }
 
+/// Final review O1: a ready whose group rows cannot be read answers nothing, so no stored message is shown on its word. The
+/// rows are read again by themselves, and the gate opens on that answer.
+#[tokio::test(start_paused = true)]
+async fn a_ready_that_cannot_read_the_groups_keeps_the_gate_closed() {
+    let (store, _) = seeded_community_store();
+    let (mut p, mut rx, state, _core, engine) = offline_publisher_on(store.clone());
+    let (_inner, _dir) = inner_of(&p, state);
+    let rename = |sql: &str| store.lock().unwrap().execute_batch(sql).unwrap();
+    // Waiting for a resync: its read answers without an instance.
+    rename("UPDATE app_groups SET state=3; ALTER TABLE app_groups RENAME TO app_groups_gone");
+    p.removals_due = true;
+    p.load_structure();
+    let mut read = async |within: u64| {
+        tokio::time::timeout(Duration::from_secs(within), async {
+            loop {
+                if let Update::RemovalsRead { answers, .. } = rx.recv().await.unwrap() {
+                    return answers.1;
+                }
+            }
+        })
+        .await
+        .ok()
+    };
+    assert!(read(60).await.is_none(), "an answer without the rows");
+    assert!(gate(&p.removals).pending.is_some());
+    rename("ALTER TABLE app_groups_gone RENAME TO app_groups");
+    let answers = read(600).await.expect("the rows are read again");
+    assert!(
+        matches!(answers.get(&SEED_GROUP), Some(FeedFailure::Transient(_))),
+        "{answers:?}"
+    );
+    engine.stop();
+}
+
 /// A ready's read of every removal feed ended with nothing unread ([`Update::RemovalsRead`]): the gate opens.
 pub(crate) fn open_removals(inner: &Inner) {
     let mut g = gate(&inner.removals);
     let (generation, started) = g.start();
     g.read(generation, (started, HashMap::new()));
+}
+
+/// A ready's read of every removal feed starts (a reconnect): every group waits until [`open_removals`].
+pub(crate) fn await_removals(inner: &Inner) {
+    gate(&inner.removals).start();
 }
 
 /// The snapshots `inner` reads.
@@ -3601,6 +3998,39 @@ async fn mentions_reload_only_on_a_real_release() {
     assert_eq!(reloads(&mut published), 1, "its owed mark was taken off");
 }
 
+/// Final review (I1): a release of the gate is a change for the newest search, whose hits were kept back or left the list
+/// while a group could not be read; a clearing that releases nothing is none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_search_is_read_again_when_the_gate_releases() {
+    let (mut p, rx, _state_rx, _core, _engine) = offline_publisher();
+    let (inner, _published, _dir) = offline_inner(
+        Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap())),
+        seeded_state(),
+    );
+    p.removals = inner.removals.clone();
+    let _ = p.inner.set(Arc::downgrade(&inner));
+    let updates = p.updates.clone();
+    tokio::spawn(p.run(rx));
+    let g = [0x31u8; 16];
+    let cleared = || async {
+        updates.send(Update::RemovalsCleared(g, false)).unwrap();
+        // The batch after it is applied once it has ended.
+        for _ in 0..2 {
+            let (tx, rx) = oneshot::channel();
+            updates
+                .send(Update::ApplyPublished(Box::new(|_| {}), tx))
+                .unwrap();
+            let _ = rx.await;
+        }
+    };
+    let before = inner.searches().changes();
+    cleared().await;
+    assert_eq!(inner.searches().changes(), before, "nothing was released");
+    hold_removals(&inner, g);
+    cleared().await;
+    assert_eq!(inner.searches().changes(), before + 1);
+}
+
 /// Whether `s` shows nothing of `channel`'s stored messages ([`show_stored`], [`open_thread_of`] with `root`).
 pub(crate) fn nothing_shown_of(s: &AppState, channel: ChannelId, root: MessageId) -> bool {
     !s.timelines.contains_key(&channel)
@@ -3625,6 +4055,7 @@ fn seeded_loaded(server: bool, channel: bool) -> Loaded {
         },
         members: HashMap::new(),
         private: HashMap::new(),
+        unread: HashSet::new(),
         due: None,
     }
 }
@@ -3707,6 +4138,10 @@ fn inner_of(
         emoji: Arc::default(),
         previews: Arc::default(),
         pins_waiting: Arc::default(),
+        searches: Arc::default(),
+        purges: Default::default(),
+        settled_removals: Default::default(),
+        session_warnings: Default::default(),
         taps: Taps::default(),
     });
     let _ = p.inner.set(Arc::downgrade(&inner));
@@ -3820,7 +4255,7 @@ async fn a_group_held_during_the_refresh_reads_is_taken_down_before_the_publish(
     p.take_down_held(&channels, &rows);
     assert!(p.state.timelines.contains_key(&channel), "readable: kept");
     // A hold lands while the reads wait (a feed read failed, or the engine marked the group owed).
-    gate(&p.removals).unread(SEED_GROUP);
+    gate(&p.removals).unread(SEED_GROUP, crate::sync::removals::not_read_yet());
     p.take_down_held(&channels, &rows);
     assert!(nothing_shown_of(&p.state, channel, root));
 }

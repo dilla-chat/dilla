@@ -40,7 +40,7 @@ pub use error::ClientError;
 pub use history::{BUNDLE_MAX_ENTRIES, BUNDLE_MAX_PLAINTEXT};
 pub use identity::{recovery_key_check, session_preimage};
 pub use messages::{mentions_me, mentions_me_with_roles};
-pub use moderation::{ManualRemovalEvidence, ManualWarningEvidence};
+pub use moderation::{ManualRemovalEvidence, ManualWarningEvidence, REMOVAL_PROOF_LIFETIME_SECS};
 pub use removals::RemovalFeedEntry;
 #[cfg(feature = "test-hooks")]
 pub use schema::test_force_missing_fts5;
@@ -94,7 +94,27 @@ impl ClientCore {
         group_id: &[u8; 16],
         entries: &[RemovalFeedEntry],
     ) -> Result<u64, ClientError> {
-        removals::ingest(self, group_id, entries)
+        removals::ingest(self, group_id, entries, true)
+    }
+
+    /// Ingest the next entry of the feed as one whose signer cannot be checked, whatever the lists this device has say: the
+    /// caller could not learn whether a newer one still vouches for the signer. Only hides the message.
+    pub fn ingest_unchecked_removal(
+        &mut self,
+        group_id: &[u8; 16],
+        entry: &RemovalFeedEntry,
+    ) -> Result<u64, ClientError> {
+        removals::ingest(self, group_id, std::slice::from_ref(entry), false)
+    }
+
+    /// Whether this device can check who made the removal of `entry`, a row of `group_id`'s feed, with what it trusts now.
+    /// `false`: [`Self::ingest_removals`] would only hide the message.
+    pub fn removal_verifies(
+        &self,
+        group_id: &[u8; 16],
+        entry: &RemovalFeedEntry,
+    ) -> Result<bool, ClientError> {
+        removals::verifies(self, group_id, entry)
     }
 
     fn own(&self) -> Result<Own, ClientError> {
@@ -330,6 +350,8 @@ fn remove_interaction_groups(provider: &DillaProvider) -> Result<u64, ClientErro
                         "app_removal_cursor",
                         "app_removal_tombstones",
                         "app_removal_entries",
+                        "app_removal_unverified",
+                        "app_removal_held",
                         "app_manual_removal_evidence",
                         "app_proposals",
                         "app_handshake_tail",

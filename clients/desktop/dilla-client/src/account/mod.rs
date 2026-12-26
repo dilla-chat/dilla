@@ -530,11 +530,25 @@ pub(crate) fn refill_key_packages(inner: &Inner, remaining: u32) {
 /// own device list refreshed, then `repair_backup_state` only for a device the list still names. Answers
 /// [`AfterReady::Unlisted`] for a device the newest own list leaves out (the caller signs it out); a failed refresh is
 /// the error, and nothing was repaired. A listed device that holds K_backup then starts (or nudges) the account record's
-/// sync ([`sync::SyncEngine`]).
+/// sync ([`sync::SyncEngine`]). Whatever the pass answers, a root mismatch that began or ended with it is published
+/// ([`publish_root_mismatch`]).
 pub(crate) async fn backups_after_ready(inner: &Arc<Inner>) -> Result<AfterReady, BackupError> {
     let sink = Arc::new(crate::client::AccountSyncSink::new(inner));
     let restore = Arc::new(crate::client::RestoreTo::new(inner));
-    inner.upkeep().ready_pass(sink, restore).await
+    let outcome = inner.upkeep().ready_pass(sink, restore).await;
+    publish_root_mismatch(inner);
+    outcome
+}
+
+/// Puts the upkeep's root mismatch in the app state (`ProfileState::root_mismatch`), which the shell's banner and
+/// Settings -> Devices draw. Published only when it changed; the value is read as the change is applied, so of two
+/// passes that overlap the later finding stands.
+fn publish_root_mismatch(inner: &Arc<Inner>) {
+    if inner.snapshot().profile.root_mismatch == inner.upkeep().root_mismatch() {
+        return;
+    }
+    let upkeep = inner.upkeep().clone();
+    inner.publish(move |s| s.profile.root_mismatch = upkeep.root_mismatch());
 }
 
 /// Ruling R22: hands `publish` what the app state carries of the sync engine's report ([`SyncState::of`]) now and on

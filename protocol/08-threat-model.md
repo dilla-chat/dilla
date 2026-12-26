@@ -269,6 +269,8 @@ Stated plainly in the product's documentation and onboarding:
   - The instance reads no entry and forges none. A chunk is sealed with AES-256-GCM under `K_backup`, and each chunk and
     each manifest is signed by the writing device's Ed25519 key (DSK), so it cannot invent or alter an entry, a chunk list
     or a sender. Deleting a message, or a moderator's removal, travels as a deletion entry and wins over any restored copy.
+    A removal whose signer the device could not verify does not: it hides the message on that device only, so an instance
+    that forges removals puts no deletion into the archive (`10-community-bot.md` § Role delegation and human moderation API).
   - A hostile instance learns the size bucket of each chunk (64 KiB to 4 MiB), how many chunks a device has, and when they
     were uploaded. A device uploads when 1 MiB of new entries waits, or at its daily slot: a fixed second of the UTC day
     it derives from its device id, at the first slot at least 24 hours after the first new entry since its previous

@@ -1,6 +1,8 @@
 package service
 
 import (
+	"bytes"
+	"errors"
 	"testing"
 	"time"
 
@@ -52,25 +54,91 @@ func TestSealedAdminSurfacesRunTheV1Handler(t *testing.T) {
 	}
 }
 
-// v1 admitted moderation evidence only from a member holding view_audit_log or manage_messages (command_capabilities.go);
-// the sealed form reads both from the feed, and fails closed with no feed.
-func TestSealedModerationEvidenceNeedsAuditLogOrManageMessages(t *testing.T) {
-	d, h := sealedFixture(protocol.OpModerationEvidence)
-	receipt := interactionID(61)
-	request := func() protocol.SealedRequest {
-		return sealedRequest(protocol.OpAppModerationEvidence, uint64(0), receipt[:], "spam", "")
-	}
-	if got := collect(d, request()); len(got) != 1 || got[0].Status != 403 || len(h.calls) != 0 {
-		t.Fatalf("no feed = %+v (%d calls)", got, len(h.calls))
-	}
-	d.Feed = communityPermsFake{interactionID(5): 1<<0 | 1<<1}
-	if got := collect(d, request()); len(got) != 1 || got[0].Status != 403 || len(h.calls) != 0 {
-		t.Fatalf("a member with neither bit = %+v (%d calls)", got, len(h.calls))
-	}
-	for _, bits := range []uint64{1<<0 | 1<<17, 1<<0 | 1<<2} {
-		d.Feed = communityPermsFake{interactionID(5): bits}
-		if got := collect(d, request()); len(got) != 1 || got[0].Status != 200 {
-			t.Fatalf("bits %b = %+v", bits, got)
+// evidenceDispatch is a dispatcher whose operation 161 runs the real evidence handler, over the instance's receipts and
+// a writer that records what is stored.
+func evidenceDispatch(feed FeedPermissions, removal *manualRemovalLookupFake, warning *manualWarningLookupFake) (*SealedDispatcher, *manualEvidenceWriterFake) {
+	writer := &manualEvidenceWriterFake{bound: true}
+	handlers := (ModerationInteractions{CommunityID: interactionID(1), InstallationID: interactionID(3),
+		ManualRemovalLookup: removal, ManualWarningLookup: warning, EvidenceWriter: writer}).Handlers()
+	return &SealedDispatcher{Community: interactionID(1), Handlers: handlers, Feed: feed}, writer
+}
+
+func evidenceRemovalReceipt(actor, device id.ID) AcceptedManualRemovalReceipt {
+	return AcceptedManualRemovalReceipt{ActionID: interactionID(40), CommunityID: interactionID(1), GroupID: interactionID(41),
+		ActorUserID: actor, ActorDeviceID: device, TargetSequence: 44, Revision: 12, AcceptedAt: time.Now().Unix()}
+}
+
+func evidenceWarningReceipt(request, actor, device id.ID) AcceptedManualWarningReceipt {
+	return AcceptedManualWarningReceipt{RequestID: request, ActionID: interactionID(42), CommunityID: interactionID(1),
+		ActorUserID: actor, ActorDeviceID: device, TargetUserID: interactionID(43), Revision: 13, AcceptedAt: time.Now().Unix()}
+}
+
+// The instance decides Manage messages for each channel, so its receipt is the authorization for the evidence, and the
+// Bot keeps no second copy of the rule. A moderator whose right is one channel's allow holds neither view_audit_log nor
+// manage_messages community-wide: the reason and excerpt of a removal the instance accepted from them were refused.
+func TestEvidenceFromAModeratorByAChannelsAllowIsStored(t *testing.T) {
+	user, device, request, channel := interactionID(5), interactionID(6), interactionID(60), interactionID(62)
+	feed := channelViewFake{community: 1<<0 | 1<<1, channels: map[id.ID]uint64{channel: 1<<0 | 1<<1 | 1<<2}}
+	t.Run("a removal", func(t *testing.T) {
+		removal := &manualRemovalLookupFake{receipt: evidenceRemovalReceipt(user, device)}
+		d, writer := evidenceDispatch(feed, removal, &manualWarningLookupFake{err: errors.New("not found")})
+		got := collect(d, sealedRequest(protocol.OpAppModerationEvidence, uint64(0), request[:], "spam", "buy now"))
+		if len(got) != 1 || got[0].Status != 200 || removal.calls != 1 || removal.request != request {
+			t.Fatalf("answers %+v, receipt lookups %d; want the evidence taken on its receipt", got, removal.calls)
+		}
+		if in := writer.input; writer.calls != 1 || in.OperationID != request || in.Reason != "spam" || in.Excerpt != "buy now" || in.ActorUserID != user || in.ActorDeviceID != device {
+			t.Fatalf("stored %d times: %+v", writer.calls, in)
+		}
+	})
+	t.Run("a warning", func(t *testing.T) {
+		warning := &manualWarningLookupFake{receipt: evidenceWarningReceipt(request, user, device)}
+		d, writer := evidenceDispatch(feed, &manualRemovalLookupFake{err: errors.New("not found")}, warning)
+		got := collect(d, sealedRequest(protocol.OpAppModerationEvidence, uint64(0), request[:], "spam", ""))
+		if len(got) != 1 || got[0].Status != 200 || writer.calls != 1 || writer.input.Reason != "spam" || writer.input.ActorUserID != user {
+			t.Fatalf("answers %+v, stored %d times: %+v", got, writer.calls, writer.input)
+		}
+	})
+}
+
+// The other side: without a receipt that names exactly this user and device nothing is stored, whatever the member may
+// do community-wide, and the refusal does not tell whether a receipt exists for somebody else.
+func TestEvidenceWithNoMatchingReceiptIsRefusedForAnyMember(t *testing.T) {
+	user, device, other, request := interactionID(5), interactionID(6), interactionID(7), interactionID(61)
+	missing := errors.New("not found")
+	var first []byte
+	for _, member := range []struct {
+		name string
+		bits uint64
+	}{
+		{"an ordinary member", 1<<0 | 1<<1},
+		{"a community-wide moderator", 1<<0 | 1<<1 | 1<<2 | 1<<17},
+	} {
+		for _, tc := range []struct {
+			name    string
+			removal manualRemovalLookupFake
+			warning manualWarningLookupFake
+		}{
+			{"no receipt", manualRemovalLookupFake{err: missing}, manualWarningLookupFake{err: missing}},
+			{"a removal by another user", manualRemovalLookupFake{receipt: evidenceRemovalReceipt(other, interactionID(8))}, manualWarningLookupFake{err: missing}},
+			{"a removal by the same user's other device", manualRemovalLookupFake{receipt: evidenceRemovalReceipt(user, interactionID(8))}, manualWarningLookupFake{err: missing}},
+			{"a warning by another user", manualRemovalLookupFake{err: missing}, manualWarningLookupFake{receipt: evidenceWarningReceipt(request, other, interactionID(8))}},
+			{"a warning by the same user's other device", manualRemovalLookupFake{err: missing}, manualWarningLookupFake{receipt: evidenceWarningReceipt(request, user, interactionID(8))}},
+		} {
+			t.Run(member.name+", "+tc.name, func(t *testing.T) {
+				d, writer := evidenceDispatch(communityPermsFake{user: member.bits}, &tc.removal, &tc.warning)
+				req := sealedRequest(protocol.OpAppModerationEvidence, uint64(0), request[:], "spam", "")
+				req.DeviceID = device
+				got := collect(d, req)
+				if len(got) != 1 || !got[0].Final || got[0].Status != 503 || writer.calls != 0 {
+					t.Fatalf("answers %+v, stored %d times; want one refusal and nothing stored", got, writer.calls)
+				}
+				if first == nil {
+					first = got[0].Body
+				}
+				if !bytes.Equal(got[0].Body, first) {
+					t.Fatalf("refused with %q, want the same words as every other case: %q", got[0].Body, first)
+				}
+			})
 		}
 	}
 }

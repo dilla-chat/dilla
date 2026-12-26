@@ -30,6 +30,7 @@ use dilla_desktop_ui::{Icon, IconName};
 use super::copy;
 use super::model::{Connect, Entry, Manager, Refusal, label_of};
 use crate::screens::{FocusNext, FocusPrevious};
+use crate::strings::t;
 use crate::tracked_box;
 
 /// What the window asks of its host.
@@ -828,7 +829,7 @@ fn manager_titlebar(menu_open: bool, menu_button: bool, maximized: bool) -> impl
     } else {
         div()
             .id("instances-menu")
-            .a11y(Role::Button, "Dilla menu")
+            .a11y(Role::Button, t("titlebar.menu"))
             .aria_expanded(menu_open)
             .node_props(|n| n.set_has_popup(gpui::accesskit::HasPopup::Menu))
             .tab_index(0)
@@ -909,6 +910,48 @@ fn manager_titlebar(menu_open: bool, menu_button: bool, maximized: bool) -> impl
 
 #[cfg(test)]
 mod bar_tests {
+    /// The bar of a window that only draws the manager's title bar.
+    #[cfg(target_os = "linux")]
+    struct BarOnly;
+
+    #[cfg(target_os = "linux")]
+    impl gpui::Render for BarOnly {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            super::manager_titlebar(false, true, false)
+        }
+    }
+
+    /// The instances window's menu button is named from the strings table, like the main window's.
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn the_menu_button_is_named_from_the_strings_table(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::install);
+        let (_, vcx) = cx.add_window_view(|_, _| BarOnly);
+        let labels: Vec<String> = vcx.update(|window, cx| {
+            window.activate_a11y_for_test();
+            window.refresh();
+            window.draw(cx).clear(cx);
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let u = window.a11y_tree_update().expect("a tree");
+            u.nodes
+                .into_iter()
+                .filter(|(_, n)| n.role() == gpui::accesskit::Role::Button)
+                .filter_map(|(_, n)| n.label().map(str::to_owned))
+                .collect()
+        });
+        assert!(
+            labels
+                .iter()
+                .any(|l| l == crate::strings::t("titlebar.menu")),
+            "buttons: {labels:?}"
+        );
+    }
+
     /// beta.5 manager.css: the bar starts 12px in, 80px on macOS (the traffic lights at 12, 10 sit left of it).
     #[test]
     fn the_manager_bar_clears_the_traffic_lights() {
