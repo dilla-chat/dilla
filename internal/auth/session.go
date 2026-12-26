@@ -20,7 +20,6 @@ import (
 	"github.com/dilla-chat/dilla/internal/clock"
 	"github.com/dilla-chat/dilla/internal/config"
 	"github.com/dilla-chat/dilla/internal/id"
-	"github.com/dilla-chat/dilla/internal/mlswasi"
 	"github.com/dilla-chat/dilla/internal/server"
 	"github.com/dilla-chat/dilla/internal/store"
 )
@@ -454,18 +453,23 @@ func (s *Sessions) issue(ctx context.Context, r EstablishRequest) (Token, error)
 		return Token{}, unauth
 	}
 	device, err := s.repo.GetDevice(ctx, r.DeviceID)
-	if errors.Is(err, store.ErrNotFound) && len(r.Login) > 0 {
-		return s.register(ctx, r)
-	}
-	if err != nil {
+	if errors.Is(err, store.ErrNotFound) {
+		if len(r.Login) > 0 {
+			return s.register(ctx, r)
+		}
 		return Token{}, unauth
+	}
+	// A client takes the 401 for "this device was removed" and signs out. A store that does not answer says nothing
+	// about the device, so it is a 500, for every device id alike.
+	if err != nil {
+		return Token{}, err
 	}
 	assertionSpent, collision := s.crossUserIDCollision(r, device.UserID)
 	if collision != nil {
 		return Token{}, collision
 	}
 	if device.RevokedAt != nil {
-		return Token{}, unauth
+		return Token{}, s.unproven(r)
 	}
 	// ed25519.Verify PANICS on a key that is not exactly 32 bytes.
 	if len(device.DSKPub) != ed25519.PublicKeySize {
@@ -474,11 +478,14 @@ func (s *Sessions) issue(ctx context.Context, r EstablishRequest) (Token, error)
 	pre := SessionPreimage(s.instanceID, r.DeviceID, r.Nonce, r.Purpose)
 	s.verifies.Add(1)
 	if !ed25519.Verify(ed25519.PublicKey(device.DSKPub), pre, r.Sig) {
-		return Token{}, unauth
+		return Token{}, s.unproven(r)
 	}
 	user, err := s.repo.GetUser(ctx, device.UserID)
-	if err != nil {
+	if errors.Is(err, store.ErrNotFound) {
 		return Token{}, unauth
+	}
+	if err != nil {
+		return Token{}, err
 	}
 	if user.Kind == 1 {
 		// Bot sessions use only the ordinary device challenge and exact purpose
@@ -544,12 +551,10 @@ func (s *Sessions) crossUserIDCollision(r EstablishRequest, existingUser id.ID) 
 	return false, server.WithStatus(http.StatusConflict, server.Errorf(server.CodeInvalidRequest, "device_id already exists"))
 }
 
-// ListError maps a verified-list failure to the session/API refusal.
-func ListError(err error) error {
-	var abi *mlswasi.ABIError
-	if errors.As(err, &abi) && abi.Code == "E_CREDENTIAL" {
-		return server.Errorf(server.CodeUnauthenticated, "")
-	}
+// ListError is the refusal while a user's newest device list cannot be read. It is the instance's fault whatever the
+// cause, so it is never the 401 a client takes for "this device was removed": the list was verified when it was stored,
+// and one that no longer verifies is a damaged row or an older dillad. Nothing is issued meanwhile.
+func ListError(error) error {
 	return server.Unavailable(1000, "device list unavailable")
 }
 
@@ -608,27 +613,48 @@ func (s *Sessions) scopeFor(ctx context.Context, r EstablishRequest, device stor
 	return ScopePending, nil
 }
 
+// unproven refuses a request for a revoked device, or one the device's own key did not sign, as register refuses it for
+// an id with no row, a malformed registration included: a caller without a valid login cannot tell the three apart by the
+// answer.
+func (s *Sessions) unproven(r EstablishRequest) error {
+	if len(r.Login) > 0 {
+		if err := s.registrationShape(r); err != nil {
+			return err
+		}
+	}
+	return server.Errorf(server.CodeUnauthenticated, "")
+}
+
+// registrationShape is what register refuses before it looks at a signature or spends anything.
+func (s *Sessions) registrationShape(r EstablishRequest) error {
+	if s.Assertions == nil {
+		return server.Errorf(server.CodeUnauthenticated, "")
+	}
+	reg := r.Registration
+	if reg == nil {
+		return server.Errorf(server.CodeInvalidRequest, "registration array required")
+	}
+	if reg.DeviceID != r.DeviceID {
+		return server.Errorf(server.CodeInvalidRequest, "device_id does not match")
+	}
+	if reg.Tier != 1 || reg.SignerTier != 1 {
+		return server.Errorf(server.CodeInvalidRequest, "assertion registration is for browser devices")
+	}
+	if len(reg.DSKPub) != ed25519.PublicKeySize {
+		return server.Errorf(server.CodeInvalidRequest, "dsk_pub is 32 bytes")
+	}
+	return nil
+}
+
 // register spends an assertion after shape and signature checks, then admits only a listed
 // account's browser device. Past the cap or the hourly rate it replaces the oldest unlisted row
 // (AdmitDevice) rather than refuse, so a password holder cannot lock out a recovering owner.
 func (s *Sessions) register(ctx context.Context, r EstablishRequest) (Token, error) {
 	unauth := server.Errorf(server.CodeUnauthenticated, "")
-	if s.Assertions == nil {
-		return Token{}, unauth
+	if err := s.registrationShape(r); err != nil {
+		return Token{}, err
 	}
 	reg := r.Registration
-	if reg == nil {
-		return Token{}, server.Errorf(server.CodeInvalidRequest, "registration array required")
-	}
-	if reg.DeviceID != r.DeviceID {
-		return Token{}, server.Errorf(server.CodeInvalidRequest, "device_id does not match")
-	}
-	if reg.Tier != 1 || reg.SignerTier != 1 {
-		return Token{}, server.Errorf(server.CodeInvalidRequest, "assertion registration is for browser devices")
-	}
-	if len(reg.DSKPub) != 32 {
-		return Token{}, server.Errorf(server.CodeInvalidRequest, "dsk_pub is 32 bytes")
-	}
 	s.verifies.Add(1)
 	if !ed25519.Verify(reg.DSKPub, SessionPreimage(s.instanceID, r.DeviceID, r.Nonce, r.Purpose), r.Sig) {
 		return Token{}, unauth
@@ -638,8 +664,11 @@ func (s *Sessions) register(ctx context.Context, r EstablishRequest) (Token, err
 		return Token{}, unauth
 	}
 	user, err := s.repo.GetUser(ctx, userID)
-	if err != nil {
+	if errors.Is(err, store.ErrNotFound) {
 		return Token{}, unauth
+	}
+	if err != nil {
+		return Token{}, err
 	}
 	if user.DisabledAt != nil || user.DeletedAt != nil {
 		return Token{}, server.Errorf(server.CodeForbidden, "account disabled")
@@ -883,8 +912,11 @@ func (s *Sessions) ResolveHash(ctx context.Context, sum []byte) (Session, error)
 	}
 	now := s.clk.Now()
 	row, err := s.repo.GetSessionByHash(ctx, sum, now.Unix())
-	if err != nil {
+	if errors.Is(err, store.ErrNotFound) {
 		return Session{}, server.Errorf(server.CodeUnauthenticated, "")
+	}
+	if err != nil {
+		return Session{}, server.Unavailable(1000, "session authorization could not be checked")
 	}
 	// The lookup is by a unique index, so this compare is redundant today; it
 	// stays so that a future non-unique index cannot reintroduce a timing side
@@ -901,6 +933,9 @@ func (s *Sessions) ResolveHash(ctx context.Context, sum []byte) (Session, error)
 	}
 	if Scope(row.Scope) == ScopePending && s.DeviceLists != nil {
 		device, err := s.repo.GetDevice(ctx, row.DeviceID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return Session{}, server.Unavailable(1000, "session authorization could not be checked")
+		}
 		if err != nil || device.RevokedAt != nil {
 			return Session{}, server.Errorf(server.CodeUnauthenticated, "")
 		}
@@ -1476,17 +1511,13 @@ func (s *Sessions) botRouteAllowed(ctx context.Context, r *http.Request, bot Bot
 	case "POST /v1/groups/{group}/bot/messages":
 		return sendGroupPath()
 	case "GET /v1/communities/{community}/bot/receipts/{operation}",
-		"POST /v1/communities/{community}/bot/receipts/{operation}/resolve",
-		"GET /v1/groups/{group}/moderation/removals":
+		"POST /v1/communities/{community}/bot/receipts/{operation}/resolve":
 		if !ready {
 			return false, nil
 		}
 		allowed, err := communityPathForBot(ctx, s.repo, bot)
 		if err != nil || !allowed {
 			return false, err
-		}
-		if strings.Contains(pattern, "/groups/{group}/") {
-			return groupPath("group")
 		}
 		return communityPath("community"), nil
 	default:

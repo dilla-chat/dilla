@@ -13,6 +13,8 @@ use dilla_desktop::screens::effects::{self, layer};
 use dilla_desktop::seasonal::DateOverride;
 use dilla_desktop_ui::IconName;
 use dilla_desktop_ui::ledge::{self, LedgeKind, LedgeRect, LedgeShape};
+use dilla_desktop_ui::motion;
+use dilla_desktop_ui::tokens::motion as token;
 use gpui::{Bounds, Pixels, TestAppContext, VisualTestContext, WindowId, px};
 use jiff::civil::{Date, date};
 
@@ -520,5 +522,113 @@ fn the_palette_leaves_the_lights_under_the_top_bar(cx: &mut TestAppContext) {
         (now.i, now.at),
         (first.i, first.at),
         "the first bulb hangs where it did"
+    );
+}
+
+/// `#general` left for `#loot` and opened again, drawn at the first moment of its entrance.
+fn back_to_general(cx: &mut TestAppContext, reduce: bool) -> (&mut VisualTestContext, WindowId) {
+    let loaded = dilla_desktop::fixture::Fixture::load(&fixture("notify/dm-badge"), None).unwrap();
+    let named = |name: &str| {
+        let mut all = loaded.state.channels.iter();
+        all.find(|c| c.name == name).expect("the channel").id
+    };
+    let (general, loot) = (named("general"), named("loot"));
+    let (app, vcx, id) = snow_with(cx, "notify/dm-badge", dec(24), true, reduce);
+    let shell = vcx.update(|_, cx| app.read(cx).shell()).expect("the shell");
+    if !vcx.update(|_, cx| dilla_desktop::screens::members::is_open(id, cx)) {
+        vcx.update(|_, cx| dilla_desktop::screens::members::toggle_pane(id, cx));
+        redraw(vcx, &app);
+    }
+    frames(vcx, 16, 5);
+    vcx.update(|_, cx| shell.update(cx, |s, cx| s.select(loot, cx)));
+    vcx.run_until_parked();
+    frames(vcx, 16, 40);
+    vcx.update(|_, cx| shell.update(cx, |s, cx| s.select(general, cx)));
+    vcx.run_until_parked();
+    (vcx, id)
+}
+
+/// How strongly the hats on the avatars of `kind` are drawn, from the top of the window down.
+fn hat_strengths(vcx: &mut VisualTestContext, id: WindowId, kind: LedgeKind) -> Vec<f32> {
+    let hats = decor(vcx, id, "hat");
+    let mut rows = visible(vcx, id);
+    rows.retain(|l| l.kind == kind);
+    rows.sort_by(|a, b| f32::from(a.bounds.origin.y).total_cmp(&f32::from(b.bounds.origin.y)));
+    rows.iter()
+        .map(|l| {
+            hats.iter()
+                .find(|h| h.key == l.key)
+                .expect("its hat")
+                .opacity
+        })
+        .collect()
+}
+
+/// The owner's report, Christmas 2026: on a channel switch the hats stood there before the avatars. Review focus 2: the
+/// member list, which does not enter, keeps its hats at full strength throughout.
+#[gpui::test]
+fn hats_fade_in_with_their_avatars_on_a_channel_switch(cx: &mut TestAppContext) {
+    let (vcx, id) = back_to_general(cx, false);
+    let start = vcx.executor().now();
+    // The third row starts 80 ms in and takes 380: all are whole at 460 ms.
+    for n in 0..=30 {
+        let t = vcx.executor().now() - start;
+        let got = hat_strengths(vcx, id, LedgeKind::MessageAvatar);
+        assert_eq!(got.len(), 3, "a hat on each avatar at {t:?}");
+        for (row, got) in got.iter().enumerate() {
+            let delay = token::STAGGER * row as u32;
+            let drawn = motion::log_at(t).0
+                * motion::rise_after_at(t, delay, token::ENTER, token::EASE_OUT).0;
+            assert!(
+                (got - drawn).abs() < 1e-3,
+                "row {row} at {t:?}: {got}, its avatar {drawn}"
+            );
+        }
+        if n == 0 {
+            // (The entrance's curve leaves about 1e-20 at its start.)
+            assert!(
+                got.iter().all(|o| *o < 1e-6),
+                "nothing shows before its avatar: {got:?}"
+            );
+        }
+        if n == 10 {
+            assert!(got[0] > got[1] && got[1] > got[2], "row by row: {got:?}");
+        }
+        let members = hat_strengths(vcx, id, LedgeKind::MemberAvatar);
+        assert!(
+            !members.is_empty() && members.iter().all(|o| *o == 1.0),
+            "{members:?}"
+        );
+        frames(vcx, 16, 1);
+    }
+    assert_eq!(
+        hat_strengths(vcx, id, LedgeKind::MessageAvatar),
+        vec![1.0; 3]
+    );
+}
+
+/// Review focus 4: battery saver stops the simulation, not the avatars; their hats come in with them all the same.
+#[gpui::test]
+fn hats_finish_fading_in_under_battery_saver(cx: &mut TestAppContext) {
+    let (vcx, id) = back_to_general(cx, false);
+    frames(vcx, 16, 5);
+    assert!(hat_strengths(vcx, id, LedgeKind::MessageAvatar)[2] < 1.0);
+    vcx.update(|_, cx| effects::set_low_power(true, cx));
+    frames(vcx, 16, 30);
+    assert_eq!(paused(vcx, id), Some(PauseReason::BatterySaver));
+    assert_eq!(
+        hat_strengths(vcx, id, LedgeKind::MessageAvatar),
+        vec![1.0; 3]
+    );
+}
+
+/// Reduce motion hides the season. Where automation forces it on anyway nothing enters, so hats are whole at once.
+#[gpui::test]
+fn with_reduced_motion_hats_are_whole_at_once(cx: &mut TestAppContext) {
+    cx.update(effects::force_motion);
+    let (vcx, id) = back_to_general(cx, true);
+    assert_eq!(
+        hat_strengths(vcx, id, LedgeKind::MessageAvatar),
+        vec![1.0; 3]
     );
 }

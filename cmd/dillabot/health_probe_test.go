@@ -16,6 +16,7 @@ import (
 	"github.com/fxamacker/cbor/v2"
 
 	"github.com/dilla-chat/dilla/internal/api"
+	"github.com/dilla-chat/dilla/internal/bot/client"
 	"github.com/dilla-chat/dilla/internal/bot/gatewayclient"
 	"github.com/dilla-chat/dilla/internal/bot/health"
 	"github.com/dilla-chat/dilla/internal/bot/helper"
@@ -405,5 +406,69 @@ func TestCommandLoadReportsDepthAndOldestWait(t *testing.T) {
 	load.answered(a)
 	if depth, oldest := load.snapshot(now); depth != 1 || oldest != 2*time.Second {
 		t.Fatalf("after the oldest was answered: %d, %v", depth, oldest)
+	}
+}
+
+// silentHelperPass is a membership pass that asks the helper before anything a group could fail alone at, as the real
+// one does (service TestASilentHelperEndsThePassAtItsFirstQuestion).
+type silentHelperPass struct{ silent *bool }
+
+func (m silentHelperPass) ReconcileOnce(context.Context, *client.Session) (service.MembershipResult, error) {
+	if *m.silent {
+		return service.MembershipResult{}, helper.ErrOutcomeUnknown
+	}
+	return service.MembershipResult{}, nil
+}
+
+// A helper that stops answering, right after a probe it answered and while channel messages keep asking for polls: the
+// polls end at their membership pass and say nothing to dillad, the probe does. dillad judges the Bot degraded at the
+// second probe, as it did while the poll also read a queue of messages from the helper.
+func TestDegradedWithinTwoProbePeriodsWhenTheHelperStopsAnswering(t *testing.T) {
+	env := probeWorld(t, true)
+	installation := env.entry.installation
+	silent, subscribed := false, 0
+	subscribe := func(context.Context) error {
+		subscribed++
+		if silent {
+			return helper.ErrOutcomeUnknown
+		}
+		return nil
+	}
+	env.r.SetTextPoller(installation, newTextPoller(silentHelperPass{&silent}, nil, subscribe, nil))
+	clk := clock.NewFake(time.Unix(1_800_000_000, 0))
+	env.r.now = clk.Now
+	judge := api.NewBotHealth(clk)
+	monitor := health.New(health.ProberFunc(env.entry.Probe), health.ReporterFunc(func(_ context.Context, r health.Report) error {
+		judge.Record(env.entry.community, api.BotHealthReport{ProbeOK: r.ProbeOK, ProbeAt: uint64(r.ProbeAt.Unix()), FailedCommands: uint64(r.FailedCommands)})
+		return nil
+	}), clk)
+	monitor.SetLoad(func() health.Load { return health.Load{FailedCommands: env.entry.load.takeFailed()} })
+	env.entry.mu.Lock()
+	env.entry.monitor = monitor
+	env.entry.mu.Unlock()
+	state := func() uint64 { s, _ := judge.Status(env.entry.community); return s }
+
+	env.r.PollText(context.Background())
+	monitor.Tick(context.Background())
+	if state() != 0 || subscribed != 1 {
+		t.Fatalf("state %d after %d polls with a helper that answers, want 0 (ready) after one", state(), subscribed)
+	}
+	silent = true
+	env.faults.openErr.Store(true)
+	env.faults.sealErr.Store(true)
+	stopped := clk.Now()
+	for state() != 1 {
+		if clk.Now().Sub(stopped) >= 2*health.ProbePeriod {
+			t.Fatal("not degraded within two probe periods")
+		}
+		for range int(health.ReportEvery / gatewayWakeThrottle) {
+			clk.Advance(gatewayWakeThrottle)
+			env.r.PollText(context.Background())
+		}
+		monitor.Tick(context.Background())
+	}
+	t.Logf("degraded %v after the helper stopped answering", clk.Now().Sub(stopped))
+	if subscribed != 1 {
+		t.Fatalf("%d polls went on past a membership pass that the helper ended", subscribed-1)
 	}
 }

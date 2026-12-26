@@ -209,7 +209,7 @@ func TestModerationCaseMaintenanceAlsoTombstonesExpiredEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	op := moderation.EvidenceInput{OperationID: id.New(), MessageID: id.New(), Action: moderation.ActionRemove,
-		Rule: moderation.RuleDuplicate, Reason: "retained reason", Excerpt: "retained excerpt", CreatedAt: now}
+		Rule: moderation.RuleDuplicate, Reason: "retained reason", CreatedAt: now}
 	if err := moderation.NewEvidenceWriter(n).Save(context.Background(), op); err != nil {
 		t.Fatal(err)
 	}

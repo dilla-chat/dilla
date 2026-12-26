@@ -16,7 +16,7 @@ use dilla_client::instances::{InstanceError, InstanceGuard, Instances};
 use dilla_client::keychain::QuietKeychain;
 use dilla_client::seams::{InstanceConfig, InstanceId, Keychain};
 use dilla_client::store::StoreError;
-use dilla_client::{Client, ClientError};
+use dilla_client::{Client, ClientError, StoreProbe};
 use gpui::{
     App, AppContext as _, Bounds, Global, TitlebarOptions, WindowBounds, WindowHandle, WindowId,
     WindowOptions, px, size,
@@ -186,6 +186,26 @@ pub fn wipe_may_delete(cx: &App, id: InstanceId, generation: u64) -> bool {
         .and_then(|w| w.starts.get(&id).copied())
         .unwrap_or(0);
     running_client(cx, id).is_none() && !is_starting(cx, id) && starts == generation
+}
+
+/// The stores of clients that ended while they ran (`AppView::client_ended`): each is still open until the last job of its
+/// client let go of it. On the App, since the window may close and another one open meanwhile.
+#[derive(Default)]
+struct Closing(HashMap<InstanceId, StoreProbe>);
+
+impl Global for Closing {}
+
+/// The client of `id` ended and was let go: nothing may open or delete its store before `probe` says it is closed.
+pub fn store_closing(cx: &mut App, id: InstanceId, probe: StoreProbe) {
+    cx.default_global::<Closing>().0.insert(id, probe);
+}
+
+/// The store of `id`'s ended client, while it is still open.
+pub fn open_store_of(cx: &App, id: InstanceId) -> Option<StoreProbe> {
+    cx.try_global::<Closing>()
+        .and_then(|c| c.0.get(&id))
+        .filter(|probe| !probe.is_closed())
+        .cloned()
 }
 
 /// Hands the registry the client a window (or a hidden start, [`start_headless`]) started for `id`, so closing the
@@ -446,7 +466,9 @@ pub fn held_here(cx: &App, id: InstanceId) -> bool {
 pub fn stopped(cx: &mut App, id: InstanceId) -> bool {
     let registry = Registry::of(cx);
     registry.retired.retain(|t| t.alive.upgrade().is_some());
-    !registry.live.contains_key(&id.0) && !registry.retired.iter().any(|t| t.id == id)
+    !registry.live.contains_key(&id.0)
+        && !registry.retired.iter().any(|t| t.id == id)
+        && open_store_of(cx, id).is_none()
 }
 
 /// Keeps `guard` (the hold of `id`) until `alive` is dropped: [`release_instance`] hands over the client it stops, and
@@ -711,7 +733,7 @@ pub fn release_instance(cx: &mut App, id: InstanceId) {
     // release path. The client stops syncing (its key is already erased), every app-wide area lets go of it and clears
     // what it decrypted, and the window goes, so its last handle goes with the window and the removal can delete its
     // data.
-    let mut leave = client.voice().leave();
+    let mut leave = crate::screens::voice::leave_call(&client, cx);
     cx.spawn(async move |cx| {
         let polls = LEAVE_WAIT.as_millis() / LEAVE_POLL.as_millis();
         for _ in 0..polls {

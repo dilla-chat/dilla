@@ -9,6 +9,8 @@
 
 use std::time::Duration;
 
+use crate::stop::StopTicket;
+
 /// Which slot a source fills.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ShareKind {
@@ -164,6 +166,11 @@ pub trait CaptureSource: Send + 'static {
     /// captures at most `fps` from now on. The frame bound is the encoder side's.
     fn set_fps(&mut self, fps: u32) {
         let _ = fps;
+    }
+    /// The ticket of the start this source is of ([`crate::stop::Stoppable`]): once it is stopped nothing more of the
+    /// source is sent, its last picture included. `None`: only its own end or an unpublish stops it.
+    fn ticket(&self) -> Option<StopTicket> {
+        None
     }
 
     /// The interval between two frames.

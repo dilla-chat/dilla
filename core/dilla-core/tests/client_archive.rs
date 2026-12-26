@@ -14,12 +14,14 @@ use dilla_core::identity::{k_backup, recovery_key_from_base32, sha256};
 use dilla_core::ids::DeviceId;
 use ed25519_dalek::{Signature, VerifyingKey};
 
+mod archive_support;
 mod client_support;
+use archive_support::archives;
 use client_support::{
     Core, GROUP as MLS_GROUP, INSTANCE, INSTANCE_SIGNER_PUB, Instance, NO_HITS, NOW, RawPeer,
-    Relay, account_kind_attestation, activity, alice_and_bob_trusted, code, enrolled_core,
-    fold_envelope, ingest_list_body, list_of, ready_core, ready_core_with_key, search_page,
-    sec_entry, sec_ingest, sec_next,
+    Relay, account_kind_attestation, activity, alice_and_bob_trusted, attachment, code,
+    enrolled_core, fold_envelope, ingest_list_body, list_of, ready_core, ready_core_with_key,
+    search_page, sec_entry, sec_ingest, sec_next,
 };
 
 /// SHA-256 of the staged manifest's stored bytes: what a client hashes over the object it PUT.
@@ -377,6 +379,93 @@ fn pending_bytes_are_the_entries_a_chunk_would_carry() {
         .archive_chunk_uploaded(chunk.chunk_seq)
         .expect("uploaded");
     assert_eq!(a.core.archive_pending_bytes().expect("pending"), 0);
+}
+
+/// An edit without its message waits: it is in no chunk and does not count as waiting bytes, so the writer is not due
+/// for it. It goes with the message once that is here.
+#[test]
+fn an_edit_waits_for_its_message_before_it_is_archived() {
+    let (mut a, rk) = ready_core_with_key(0x42, "alice");
+    let key = kb(&rk);
+    add_group(&a);
+    let sender = (PEER, PEER_DEVICE);
+    let edit = env(2, EnvelopeType::Edit, Some(1), "edited comet");
+    put_message(&a, &GROUP, 2, sender, &edit, 0, None);
+    assert_eq!(a.core.archive_pending_bytes().expect("pending"), 0);
+    assert_eq!(a.core.archive_chunk_build(4 << 20).expect("build"), None);
+
+    let message = env(1, EnvelopeType::Message, None, "first comet");
+    put_message(&a, &GROUP, 1, sender, &message, 0, None);
+    let pending = a.core.archive_pending_bytes().expect("pending");
+    let bytes = a
+        .core
+        .archive_chunk_build(4 << 20)
+        .expect("build")
+        .expect("a chunk");
+    let (chunk, _) = chunk_of(&a, &key, &bytes);
+    assert_eq!(
+        chunk.entries.iter().map(|e| e.seq).collect::<Vec<_>>(),
+        [1, 2]
+    );
+    assert_eq!(
+        pending,
+        chunk.entries_raw.len() as u64 - 1,
+        "the entries, less the list head"
+    );
+}
+
+/// Newer rows are archived while the edit waits, and then the message comes from the archive: the edit is not passed by.
+#[test]
+fn an_edit_that_waited_is_archived_after_newer_rows() {
+    let (mut a, rk) = ready_core_with_key(0x42, "alice");
+    let key = kb(&rk);
+    add_group(&a);
+    let sender = (PEER, PEER_DEVICE);
+    let edit = env(2, EnvelopeType::Edit, Some(1), "edited comet");
+    put_message(&a, &GROUP, 2, sender, &edit, 0, None);
+    let newer = env(3, EnvelopeType::Message, None, "newer comet");
+    put_message(&a, &GROUP, 3, sender, &newer, 0, None);
+    Writer::new().chunk(&mut a);
+    assert_eq!(a.core.archive_pending_bytes().expect("pending"), 0);
+
+    let message = env(1, EnvelopeType::Message, None, "first comet");
+    put_message(&a, &GROUP, 1, sender, &message, 1, None);
+    let bytes = a
+        .core
+        .archive_chunk_build(4 << 20)
+        .expect("build")
+        .expect("a chunk");
+    let (chunk, _) = chunk_of(&a, &key, &bytes);
+    let taken: Vec<u64> = chunk.entries.iter().map(|e| e.seq).collect();
+    assert_eq!(taken, [2]);
+}
+
+/// The message at seq 1 was removed before this device read it, seq 2 is a shared copy of its edit, and seq 3 is a live
+/// repeat of the message, which the less trusted edit does not show to be one (ruling R52). An edit below a message is no
+/// edit of it: it waits, and the repeat goes alone.
+#[test]
+fn an_edit_of_a_removed_message_waits_beside_a_live_repeat() {
+    let (mut a, rk) = ready_core_with_key(0x42, "alice");
+    let key = kb(&rk);
+    add_group(&a);
+    let sender = (PEER, PEER_DEVICE);
+    put_deleted_marker(&a, 1);
+    let edit = env(2, EnvelopeType::Edit, Some(1), "edited comet");
+    put_message(&a, &GROUP, 2, sender, &edit, 2, Some(SHARER));
+    let repeat = env(1, EnvelopeType::Message, None, "first comet");
+    put_message(&a, &GROUP, 3, sender, &repeat, 0, None);
+    let bytes = a
+        .core
+        .archive_chunk_build(4 << 20)
+        .expect("build")
+        .expect("a chunk");
+    let (chunk, _) = chunk_of(&a, &key, &bytes);
+    let taken: Vec<(u64, bool)> = chunk
+        .entries
+        .iter()
+        .map(|e| (e.seq, e.envelope.is_some()))
+        .collect();
+    assert_eq!(taken, [(1, false), (3, true)]);
 }
 
 #[test]
@@ -1262,6 +1351,7 @@ impl Writer {
         );
         let blob = sha256(&stored);
         self.list.push((core.device, seq, blob));
+        self.list.sort_unstable();
         self.publish(core);
         core.core.archive_chunk_uploaded(seq).expect("uploaded");
         (stored, blob)
@@ -1887,6 +1977,58 @@ fn a_deletion_blanks_a_restored_copy_on_both_paths() {
     assert_blanked(&alice, 100, "reported deletion");
 }
 
+/// `message.deleted` comes while only a restored copy is held, and then a page that was fetched before the deletion brings
+/// the live row, of a device this one can check or of one whose list comes later. The message stays deleted, and no table
+/// and no chunk has its text.
+#[test]
+fn a_late_live_row_does_not_bring_a_deleted_restored_copy_back() {
+    for listed in [true, false] {
+        let (_instance, mut relay, mut alice, mut bob) = alice_and_raw_bob(listed);
+        let seq = bob.send(&mut relay, "zebra comet");
+        let mut w = Writer::new();
+        let pair = (bob.user, bob.device);
+        restore_into(&mut alice, &mut w, seq, pair, "zebra comet");
+        alice.core.message_deleted(&MLS_GROUP, seq).expect("op 21");
+        assert_blanked(&alice, seq, "zebra comet");
+        alice.sync(&relay);
+        if !listed {
+            let list = bob.device_list_body();
+            ingest_list_body(&mut alice, &relay, bob.user, bob.device, &list);
+        }
+        assert_blanked(&alice, seq, "zebra comet");
+        assert_eq!(alice.places("zebra comet"), [""; 0], "listed {listed}");
+        assert!(!archives(&mut alice, "zebra comet"), "listed {listed}");
+    }
+}
+
+/// The same of an edit, deleted while only its restored copy is held: its live row does not change the message again.
+#[test]
+fn a_late_live_row_does_not_bring_a_deleted_restored_edit_back() {
+    const POST: [u8; 16] = [0x51; 16];
+    let (_instance, mut relay, mut alice, mut bob) = alice_and_raw_bob(true);
+    let sent = [
+        fold_envelope(POST, EnvelopeType::Message, None, "first comet"),
+        fold_envelope([0x52; 16], EnvelopeType::Edit, Some(POST), "zebra comet"),
+    ];
+    let [post, edit] = sent.each_ref().map(|e| bob.send_envelope(&mut relay, e));
+    for (seq, envelope) in [post, edit].into_iter().zip(&sent) {
+        let pair = (bob.user, bob.device);
+        put_message(&alice, &MLS_GROUP, seq, pair, envelope, 0, None);
+    }
+    let (stored, blob) = Writer::new().chunk(&mut alice);
+    for seq in [post, edit] {
+        drop_message(&alice, &MLS_GROUP, seq);
+    }
+    assert_eq!(import(&mut alice, &stored, &blob), (2, 0, 0, None));
+    assert_eq!(alice.row_at(&MLS_GROUP, post).body, "zebra comet");
+    alice.core.message_deleted(&MLS_GROUP, edit).expect("op 21");
+    assert_eq!(alice.row_at(&MLS_GROUP, post).body, "first comet");
+    alice.sync(&relay);
+    assert_eq!(alice.row_at(&MLS_GROUP, post).body, "first comet");
+    assert_eq!(alice.places("zebra comet"), [""; 0]);
+    assert!(!archives(&mut alice, "zebra comet"));
+}
+
 /// A moderator's removal of `target`, signed by `actor`, as the removal feed serves it.
 fn signed_removal(actor: &mut Core, revision: u64, target: u64) -> RemovalFeedEntry {
     let signed = actor
@@ -1912,7 +2054,7 @@ fn signed_removal(actor: &mut Core, revision: u64, target: u64) -> RemovalFeedEn
     }
 }
 
-/// Ruling R54: a removal always wins. A removed seq is never restored.
+/// Ruling R54: a removal always wins. A removed seq is never restored; only its deletion is stored, for the archive.
 #[test]
 fn a_removed_message_is_not_restored() {
     let (_instance, mut relay, mut alice, mut bob) = alice_and_bob_trusted();
@@ -1932,7 +2074,11 @@ fn a_removed_message_is_not_restored() {
         (0, 1, 0, None),
         "skipped"
     );
-    assert_eq!(held_row(&alice, &MLS_GROUP, seq), None);
+    let marker = held_row(&alice, &MLS_GROUP, seq).expect("the deletion");
+    assert_eq!(
+        (marker.status, marker.body.as_str(), marker.archived),
+        (2, "", 0)
+    );
 }
 
 /// Ruling R54: the removal feed blanks a restored copy it finds.
@@ -2187,13 +2333,14 @@ fn edit_onto_live_target(provenance: u8) {
     let sender = (PEER, PEER_DEVICE);
     let edit = env(2, EnvelopeType::Edit, Some(1), "edited comet");
     let shared_by = (provenance == 2).then_some(SHARER);
+    let target = env(1, EnvelopeType::Message, None, "first comet");
+    put_message(&a, &GROUP, 1, sender, &target, provenance, shared_by);
     put_message(&a, &GROUP, 2, sender, &edit, provenance, shared_by);
     let mut w = Writer::new();
     let (stored, blob) = w.chunk(&mut a);
     let mut b = restorer(&a, &rk, &w);
-    let target = env(1, EnvelopeType::Message, None, "first comet");
     put_message(&b, &GROUP, 1, sender, &target, 0, None);
-    assert_eq!(import(&mut b, &stored, &blob), (1, 0, 0, None));
+    assert_eq!(import(&mut b, &stored, &blob), (1, 1, 0, None));
     let row = b.row_at(&GROUP, 1);
     assert_eq!((row.body.as_str(), row.edited_seq), ("first comet", 0));
 }
@@ -2682,6 +2829,133 @@ fn a_post_deleted_while_it_waits_is_never_shown() {
     assert_eq!(awaiting(&b), 0);
 }
 
+/// `message.deleted` names a message this device does not hold. An older chunk still has its text and does not bring it
+/// back. The deletion goes into this device's own chunk, so the next device does not show the message either, in
+/// whichever order it reads the two.
+#[test]
+fn a_deletion_of_an_unheld_message_keeps_its_archive_copy_out() {
+    let (mut a, rk) = ready_core_with_key(0x42, "alice");
+    add_group(&a);
+    for seq in [1, 2] {
+        let post = env(seq as u8, EnvelopeType::Message, None, "first comet");
+        put_message(&a, &GROUP, seq, (PEER, PEER_DEVICE), &post, 0, None);
+    }
+    let mut w = Writer::new();
+    let (stored, blob) = w.chunk(&mut a);
+    let mut b = restorer(&a, &rk, &w);
+    b.core.message_deleted(&GROUP, 1).expect("op 21");
+    assert!(b.timeline(&GROUP).is_empty(), "no row is made up for it");
+    assert_eq!(import(&mut b, &stored, &blob), (1, 1, 0, None));
+    let marker = held_row(&b, &GROUP, 1).expect("the deletion");
+    assert_eq!(
+        (marker.status, marker.body.as_str(), marker.archived),
+        (2, "", 0)
+    );
+    assert_eq!(
+        held_row(&b, &GROUP, 2).expect("the other post").body,
+        "first comet"
+    );
+
+    let deletion = w.chunk(&mut b);
+    assert_eq!(held_row(&b, &GROUP, 1).expect("the deletion").archived, 1);
+    assert_eq!(b.core.archive_pending_bytes().expect("pending"), 0);
+    for deletion_first in [false, true] {
+        let mut next = restorer(&b, &rk, &w);
+        let mut chunks = [(&stored, &blob), (&deletion.0, &deletion.1)];
+        if deletion_first {
+            chunks.reverse();
+        }
+        for (stored, blob) in chunks {
+            import(&mut next, stored, blob);
+        }
+        let row = held_row(&next, &GROUP, 1).expect("a deleted row");
+        assert_eq!((row.status, row.body.as_str()), (2, ""));
+        assert_eq!(held_row(&next, &GROUP, 2).expect("the post").status, 0);
+    }
+}
+
+/// The archive's copy of a message whose answer never came shows that the instance has it, when this device sent the copy.
+/// The outbox entry goes, whether the message is still there or was deleted, and the files of a deleted one with it. The
+/// same envelope from another device of the account, or from another member, settles nothing.
+#[test]
+fn a_restored_copy_settles_its_upload() {
+    for sender in 0..3 {
+        for deleted in [false, true] {
+            let (mut a, rk) = ready_core_with_key(0x42, "alice");
+            add_group(&a);
+            let earlier = env(3, EnvelopeType::Message, None, "earlier");
+            put_message(&a, &GROUP, 1, (PEER, PEER_DEVICE), &earlier, 0, None);
+            let mut w = Writer::new();
+            w.chunk(&mut a);
+            let mut b = restorer(&a, &rk, &w);
+            let own = sender == 0;
+            let sender = [(b.user, b.device), (a.user, a.device), (PEER, PEER_DEVICE)][sender];
+            let mut post = env(1, EnvelopeType::Message, None, "first comet");
+            post.attachments = vec![attachment(0x41)];
+            put_message(&a, &GROUP, 2, sender, &post, 0, None);
+            let (stored, blob) = w.chunk(&mut a);
+            b.core
+                .archive_manifest_open(&w.manifest, w.version)
+                .expect("the new manifest");
+            b.sent_without_an_answer(&GROUP, &post);
+            let other = env(2, EnvelopeType::Message, None, "first comet");
+            b.sent_without_an_answer(&GROUP, &other);
+            if deleted {
+                b.core.message_deleted(&GROUP, 2).expect("op 21");
+            }
+            import(&mut b, &stored, &blob);
+            let left: Vec<_> = b.outbox(&GROUP).iter().map(|r| r.msg_id).collect();
+            let want = if own {
+                vec![[2; 16]]
+            } else {
+                vec![[1; 16], [2; 16]]
+            };
+            assert_eq!(left, want, "own {own}, deleted {deleted}");
+            let row = held_row(&b, &GROUP, 2).expect("the row");
+            assert_eq!(row.status, if deleted { 2 } else { 0 });
+            let files: Vec<_> = b.purges().into_iter().flat_map(|p| p.blob_ids).collect();
+            assert_eq!(files, vec![[0x41; 32]; usize::from(own && deleted)]);
+        }
+    }
+}
+
+/// The instance deleted an edit and a reaction that this device does not hold. No device shows a deleted message in their
+/// place, whichever chunk it reads first.
+#[test]
+fn a_deleted_edit_or_reaction_shows_as_no_deleted_message() {
+    let (mut a, rk) = ready_core_with_key(0x42, "alice");
+    add_group(&a);
+    let sender = (PEER, PEER_DEVICE);
+    let rows = [
+        env(1, EnvelopeType::Message, None, "first comet"),
+        env(2, EnvelopeType::Edit, Some(1), "edited comet"),
+        env(3, EnvelopeType::ReactionAdd, Some(1), "\u{1f44d}"),
+    ];
+    for (seq, row) in (1..).zip(&rows) {
+        put_message(&a, &GROUP, seq, sender, row, 0, None);
+    }
+    let mut w = Writer::new();
+    let (stored, blob) = w.chunk(&mut a);
+    let mut b = restorer(&a, &rk, &w);
+    for seq in [2, 3] {
+        b.core.message_deleted(&GROUP, seq).expect("op 21");
+    }
+    assert_eq!(import(&mut b, &stored, &blob), (1, 2, 0, None));
+    assert_eq!(b.timeline(&GROUP).len(), 1);
+    let deletion = w.chunk(&mut b);
+    for deletion_first in [false, true] {
+        let mut next = restorer(&b, &rk, &w);
+        let mut chunks = [(&stored, &blob), (&deletion.0, &deletion.1)];
+        if deletion_first {
+            chunks.reverse();
+        }
+        for (stored, blob) in chunks {
+            import(&mut next, stored, blob);
+        }
+        assert_eq!(next.timeline(&GROUP).len(), 1, "{deletion_first}");
+    }
+}
+
 /// Fix round 3 (N1): the same through catch-up, which serves the deleted row.
 #[test]
 fn a_post_deleted_while_it_waits_is_never_shown_after_catch_up() {
@@ -2709,4 +2983,202 @@ fn a_post_deleted_while_it_waits_is_never_shown_after_catch_up() {
         "never shown"
     );
     assert_eq!(awaiting(&alice), 0);
+}
+
+/// An older client archived an edit without its message, or the message's chunk cannot be read. The edit is stored as it
+/// lands, since its message may come next, and goes when the restore is over. A live one stays.
+#[test]
+fn a_finished_restore_keeps_no_copied_edit_without_its_message() {
+    let (mut a, rk) = ready_core_with_key(0x42, "alice");
+    add_group(&a);
+    let sender = (PEER, PEER_DEVICE);
+    let mut w = Writer::new();
+    put_message(
+        &a,
+        &GROUP,
+        1,
+        sender,
+        &env(1, EnvelopeType::Message, None, "first comet"),
+        0,
+        None,
+    );
+    let (message, message_blob) = w.chunk(&mut a);
+    put_message(
+        &a,
+        &GROUP,
+        2,
+        sender,
+        &env(2, EnvelopeType::Edit, Some(1), "edited comet"),
+        0,
+        None,
+    );
+    let (edit, edit_blob) = w.chunk(&mut a);
+
+    let mut b = restorer(&a, &rk, &w);
+    put_message(
+        &b,
+        &GROUP,
+        9,
+        sender,
+        &env(9, EnvelopeType::Edit, Some(8), "live comet"),
+        0,
+        None,
+    );
+    assert_eq!(import(&mut b, &edit, &edit_blob), (1, 0, 0, None));
+    let settled = settle(&mut b);
+    assert_eq!((settled.dropped, settled.kept), (1, 1));
+    assert_eq!(held_row(&b, &GROUP, 2), None);
+    assert_eq!(
+        held_row(&b, &GROUP, 9).expect("the live edit").body,
+        "live comet"
+    );
+
+    // The row is gone, not marked deleted: both chunks restore it whole.
+    assert_eq!(import(&mut b, &edit, &edit_blob), (1, 0, 0, None));
+    assert_eq!(import(&mut b, &message, &message_blob), (1, 0, 0, None));
+    assert_eq!(settle(&mut b).dropped, 0);
+    assert_eq!(b.row_at(&GROUP, 1).body, "edited comet");
+}
+
+/// Every step of the pass over the copied edits that is owed, added up.
+fn settle(core: &mut Core) -> dilla_core::client::UnlinkedEdits {
+    let mut all = dilla_core::client::UnlinkedEdits::default();
+    while let Some(step) = core.core.drop_unlinked_step().expect("step") {
+        all.dropped += step.dropped;
+        all.kept += step.kept;
+        if !step.more {
+            break;
+        }
+    }
+    all
+}
+
+/// A pass over many edits is under way when a chunk brings one that lies behind it. The pass is owed again, and finds it;
+/// an import after the pass owes a new one.
+#[test]
+fn an_import_between_two_steps_leaves_the_pass_owed() {
+    let (mut a, rk) = ready_core_with_key(0x42, "alice");
+    add_group(&a);
+    let sender = (PEER, PEER_DEVICE);
+    let mut w = Writer::new();
+    let message = env(1, EnvelopeType::Message, None, "a message of another chunk");
+    put_message(&a, &GROUP, 1, sender, &message, 0, None);
+    w.chunk(&mut a);
+    let edit = env(2, EnvelopeType::Edit, Some(1), "edited comet");
+    put_message(&a, &GROUP, 5_000, sender, &edit, 0, None);
+    let (chunk, blob) = w.chunk(&mut a);
+
+    let mut b = restorer(&a, &rk, &w);
+    let message = env(3, EnvelopeType::Message, None, "first comet");
+    put_message(&b, &GROUP, 1, sender, &message, 1, None);
+    for seq in 2..=400u64 {
+        let mut edit = env(4, EnvelopeType::Edit, Some(3), "edited comet");
+        let mut id = [4; 16];
+        id[..8].copy_from_slice(&seq.to_be_bytes());
+        edit.msg_id = dilla_core::ids::MsgId::from_bytes(id);
+        put_message(&b, &GROUP, seq, sender, &edit, 1, None);
+    }
+    let step = b.core.drop_unlinked_step().expect("step").expect("owed");
+    assert_eq!((step.dropped, step.more), (0, true));
+    assert_eq!(import(&mut b, &chunk, &blob), (1, 0, 0, None));
+    assert_eq!(settle(&mut b).dropped, 1);
+    assert_eq!(held_row(&b, &GROUP, 5_000), None);
+    assert_eq!(b.core.drop_unlinked_step().expect("step"), None);
+
+    // Also when another member's message has the id that the edit names.
+    let message = env(1, EnvelopeType::Message, None, "another comet");
+    let other = ([0x71; 16], [0x72; 16]);
+    put_message(&b, &GROUP, 4_000, other, &message, 1, None);
+    assert_eq!(import(&mut b, &chunk, &blob), (1, 0, 0, None));
+    assert_eq!(settle(&mut b).dropped, 1);
+    assert_eq!(b.core.drop_unlinked_step().expect("step"), None);
+}
+
+/// The search index of a store of an older version is cleaned a step at a time between the chunks of a restore. The
+/// restored rows are found, the deleted word is gone, and the index is sound.
+#[test]
+fn a_restore_and_the_cleaning_of_the_index_do_not_disturb_each_other() {
+    const OLD: [u8; 16] = [0x77; 16];
+    let (mut a, rk) = ready_core_with_key(0x42, "alice");
+    add_group(&a);
+    let mut w = Writer::new();
+    let mut chunks = Vec::new();
+    for id in 1..=30 {
+        let body = format!("comet number{id}");
+        let env = env(id, EnvelopeType::Message, None, &body);
+        put_message(
+            &a,
+            &GROUP,
+            u64::from(id),
+            (PEER, PEER_DEVICE),
+            &env,
+            0,
+            None,
+        );
+        chunks.push(w.chunk(&mut a));
+    }
+    let mut b = restorer(&a, &rk, &w);
+    let sql = |b: &Core, sql: &str| b.probe.lock().expect("lock").execute_batch(sql).expect(sql);
+    let left = |b: &Core| -> i64 {
+        b.probe
+            .lock()
+            .expect("lock")
+            .query_row(
+                "SELECT count(*) FROM app_search_data WHERE instr(block,CAST('lantern' AS BLOB))",
+                [],
+                |r| r.get(0),
+            )
+            .expect("blocks")
+    };
+    // Small pages, so the merge takes many steps; rows of an older version, one of them deleted.
+    sql(
+        &b,
+        "INSERT INTO app_search(app_search,rank) VALUES('secure-delete',0);
+         INSERT INTO app_search(app_search,rank) VALUES('pgsz',32);
+         DELETE FROM app_meta WHERE k='search_owed';",
+    );
+    for n in 0..20_000 {
+        let word = if n == 1_500 {
+            "lantern".to_owned()
+        } else {
+            format!("w{}x{n}", n * 7919 % 3_001)
+        };
+        b.probe
+            .lock()
+            .expect("lock")
+            .execute(
+                "INSERT INTO app_search_rows(group_id,seq,user_id,device_id,body,terms) VALUES(?1,?2,?1,?1,?3,' '||?3)",
+                rusqlite::params![OLD.as_slice(), n, word],
+            )
+            .expect("an older row");
+    }
+    sql(&b, "DELETE FROM app_search_rows WHERE body='lantern'");
+    assert!(left(&b) > 0, "the older version left it");
+
+    let mut between = 0;
+    for (stored, blob) in &chunks {
+        between += u64::from(b.core.refill_search_step().expect("step"));
+        assert_eq!(import(&mut b, stored, blob), (1, 0, 0, None));
+    }
+    assert!(between > 5, "{between} steps came between the chunks");
+    while b.core.refill_search_step().expect("step") {}
+
+    assert_eq!(left(&b), 0);
+    sql(
+        &b,
+        "INSERT INTO app_search(app_search) VALUES('integrity-check')",
+    );
+    let found = |query: &str| {
+        let page = b
+            .core
+            .search(2, None, None, query, None, 50)
+            .expect("search");
+        search_page(&page).1.len()
+    };
+    assert_eq!(found("comet"), 30);
+    for id in 1..=30 {
+        assert!(found(&format!("number{id}")) >= 1, "number{id}");
+        let row = held_row(&b, &GROUP, id).expect("restored");
+        assert_eq!((row.status, row.body), (0, format!("comet number{id}")));
+    }
 }

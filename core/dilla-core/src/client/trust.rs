@@ -821,7 +821,6 @@ fn retract_matching(
         let full = rows.len() as i64 == RETRACT_PAGE;
         for (seq, own_id, reply_to) in rows {
             c.execute("UPDATE app_messages SET status=1,reason=?3,body='',envelope=NULL,edit_body=NULL,mention=0 WHERE group_id=?1 AND seq=?2", params![group_id.as_slice(),seq,code])?;
-            super::bot_events::suppress_source(c, group_id, seq)?;
             c.execute(
                 "DELETE FROM app_search_rows WHERE group_id=?1 AND seq=?2",
                 params![group_id.as_slice(), seq],
@@ -968,7 +967,7 @@ fn apply_verdict(
         held,
     )?;
     if code == E_DEVICE_REVOKED {
-        c.execute(
+        let ended = c.execute(
             "DELETE FROM app_pending_history WHERE group_id=?1 AND user_id=?2 AND device_id=?3 \
              AND sender_leaf=?4",
             params![
@@ -978,6 +977,9 @@ fn apply_verdict(
                 i64::from(leaf_index)
             ],
         )?;
+        if ended > 0 {
+            super::unlinked::owe(c)?;
+        }
     }
     Ok(recorded || retracted > 0 || relabelled > 0)
 }
@@ -3554,7 +3556,9 @@ mod tests {
             signer: None,
             groups: Default::default(),
             interaction_groups_removed: 0,
+            bot_stored_text_kept: false,
             sync_lacked: Default::default(),
+            archive_pending: Default::default(),
         };
         core.trust_verify(
             owner.credential.user_id.as_bytes().try_into().unwrap(),

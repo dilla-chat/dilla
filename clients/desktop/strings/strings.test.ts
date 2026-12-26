@@ -53,7 +53,7 @@ describe('the copy rules', () => {
     assert.strictEqual(en['devices.renameSuggestion'], '{browser} on {os}');
     assert.strictEqual(en['settings.error.other'], 'That did not work ({code}). Try again.');
     // BACKUPS-RECOVERY-04 adds devices.rootMismatch.
-    assert.strictEqual(en['devices.rootMismatch'], 'The recovery data stored for this account on {instance} is not this account’s. The recovery key will not work until the operator resets it.');
+    assert.strictEqual(en['devices.rootMismatch'], 'The recovery data stored for this account on {instance} is not this account’s. Your recovery key will not work until the people who run this host reset it. Keep the devices you have signed in.');
     // Flow 15 (change password) adds 23: settings.password.*.
     // Flow 06 (web-3) adds 19: settings.nav.voice, settings.voice.* (15), settings.notify.sounds and settings.sound.voice / .ring.
     // Honest labels (2026-12-24) drops the 29 keys nothing reads: eleven notify.*, three appearance.theme.* and fifteen settings.voice.* (the browser's noise suppression notes among them).

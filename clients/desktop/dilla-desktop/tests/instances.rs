@@ -930,7 +930,9 @@ fn removal_during_a_start_completes_and_frees_the_hold(cx: &mut TestAppContext) 
             started.elapsed() < std::time::Duration::from_secs(60),
             "removal finished"
         );
-        std::thread::sleep(std::time::Duration::from_millis(5));
+        // As long as `settle` moved the clock: the removal gives up after 30 s of it, and the start runs on a real
+        // thread, which a busy machine makes slow.
+        std::thread::sleep(std::time::Duration::from_millis(100));
     }
     assert_eq!(
         manager

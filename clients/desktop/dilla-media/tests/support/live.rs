@@ -192,8 +192,24 @@ pub fn start_host_with(flags: &[&str]) -> Host {
 
 /// `POST /debug/sfu/token`: a debug token for the room.
 pub fn token(control: &str, room: &str, identity: &str) -> (String, String) {
+    token_from(
+        control,
+        json!({"room": room, "identity": identity, "create": true}),
+    )
+}
+
+/// [`token`] without the publish grant: the SFU refuses its microphone, as it does for a member who was muted by a
+/// moderator while they joined.
+pub fn token_without_publish(control: &str, room: &str, identity: &str) -> (String, String) {
+    token_from(
+        control,
+        json!({"room": room, "identity": identity, "create": true, "no_publish": true}),
+    )
+}
+
+fn token_from(control: &str, ask: Value) -> (String, String) {
     let addr = control.trim_start_matches("http://");
-    let body = json!({"room": room, "identity": identity, "create": true}).to_string();
+    let body = ask.to_string();
     let mut s = TcpStream::connect(addr).unwrap();
     write!(
         s,

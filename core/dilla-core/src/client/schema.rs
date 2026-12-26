@@ -29,10 +29,15 @@ pub(crate) const SIGNUP: &str = "signup";
 pub(crate) const BOT_PENDING: &str = "bot_pending";
 /// Installation binding retained after the bot identity is completed.
 pub(crate) const BOT_BINDING: &str = "bot_binding";
+/// There while old text is being cleared from a Bot's store. Its value counts the tries that were cut short
+/// (`bot_identity::drop_stored_text`).
+pub(crate) const BOT_TEXT_IN_FILE: &str = "bot_text_in_file";
 /// External-sender key learned from authenticated Go `/v1/instance` discovery.
 pub(crate) const BOT_INSTANCE_KEY: &str = "bot_instance_key";
 /// External-sender signing key learned over an authenticated human enrollment session.
 pub(crate) const INSTANCE_SIGNER_KEY: &str = "instance_signer_key";
+/// The instance's generation when this device was last connected to it (u64, big endian).
+pub(crate) const INSTANCE_GENERATION: &str = "instance_generation";
 pub(super) const BOT_INTENTS_SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS app_bot_intents (
   operation_id BLOB PRIMARY KEY CHECK(length(operation_id)=16 AND operation_id != zeroblob(16)),
@@ -413,8 +418,9 @@ CREATE INDEX IF NOT EXISTS app_manual_warning_evidence_pending ON app_manual_war
 pub(super) const MIGRATE_V4_TO_V5: &str = "ALTER TABLE app_messages ADD COLUMN thread_id BLOB CHECK (thread_id IS NULL OR length(thread_id) = 16);";
 pub(super) const APP_INDEXES_V5: &str = "CREATE INDEX IF NOT EXISTS app_messages_by_thread ON app_messages (group_id, thread_id, type, seq);";
 
-/// Schema 6: installation-local, authenticated native Bot delivery journal. Human/browser
-/// stores may have empty tables; only validated native Bot operations write or export rows.
+/// Schema 6: the queue of messages that Bots before this rule kept for a reader. Nothing writes to it, and a Bot's store
+/// is emptied of its rows at each open (`bot_identity::drop_stored_text`). The tables stay, so that an older Bot still
+/// opens the store.
 pub(super) const APP_BOT_EVENTS: &str = "
 CREATE TABLE IF NOT EXISTS app_bot_events (
   delivery_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -475,7 +481,7 @@ CREATE TABLE IF NOT EXISTS app_authority_mentionable (group_id BLOB NOT NULL, ro
 CREATE TABLE IF NOT EXISTS app_authority_known (group_id BLOB PRIMARY KEY, set_at INTEGER NOT NULL) WITHOUT ROWID;
 ";
 
-const APP_FTS5: &str = "
+pub(super) const APP_FTS5: &str = "
 CREATE VIRTUAL TABLE IF NOT EXISTS app_search USING fts5(body, content='', tokenize='unicode61 remove_diacritics 2');
 CREATE TRIGGER IF NOT EXISTS app_search_rows_insert AFTER INSERT ON app_search_rows BEGIN
   INSERT INTO app_search(rowid,body) VALUES(new.rowid,new.body);
@@ -515,6 +521,7 @@ fn open_fts5(c: &rusqlite::Connection) -> Result<(), StorageError> {
             )?;
             meta_put(c, "search_fts5", &[1])?;
             meta_put(c, "search_contract_v4", &[1])?;
+            super::search_refill::prepare(c, true)?;
         }
         Err(e) if e.to_string().contains("no such module: fts5") => {
             c.execute_batch("ROLLBACK TO search_fts5; RELEASE search_fts5")?;
@@ -771,6 +778,13 @@ CREATE INDEX IF NOT EXISTS app_messages_mentions_by_ts ON app_messages (recv_ts,
   WHERE mention = 1 AND type = 0 AND status = 0;
 ";
 
+/// The edits this device holds the text of, for `unlinked::drop_step`, which names the index: a store has few of them
+/// among its messages. Partial, additive, with no schema bump: a downgrade keeps working.
+pub(super) const EDIT_INDEX: &str = "
+CREATE INDEX IF NOT EXISTS app_messages_edits ON app_messages (group_id, seq)
+  WHERE type = 1 AND status = 0 AND envelope IS NOT NULL;
+";
+
 /// The messages a search may find, by arrival: a word many messages hold is searched newest first, a bounded part of the
 /// store at a time, instead of reading and sorting every match (`search::search_sql`, which names the index). Partial,
 /// so it holds no marker, edit, reaction or deleted row. Built from the rows a store already has; additive, with no
@@ -900,6 +914,7 @@ pub(crate) fn migrate_conn(c: &rusqlite::Connection) -> Result<u64, StorageError
     c.execute_batch(BLOCKED_USERS_SCHEMA)?;
     c.execute_batch(MENTION_INDEXES)?;
     c.execute_batch(SEARCH_INDEX)?;
+    super::search_refill::prepare(c, false)?;
     c.execute_batch(BOT_INTENTS_SCHEMA)?;
     if found <= 7 {
         meta_put(c, SCHEMA, &[7])?;
@@ -956,6 +971,7 @@ pub(crate) fn migrate_conn(c: &rusqlite::Connection) -> Result<u64, StorageError
     super::account_record::seed_sync_keys(c)?;
     // Part C wave 3: the archive cursor and provenance columns, added once (`seed_archive`).
     seed_archive(c)?;
+    c.execute_batch(EDIT_INDEX)?;
     // Part C wave 4: the gaps a shared-history import found (`history.rs`). Additive, with no
     // schema bump: an older client ignores the table and shows no gap marker.
     c.execute_batch(HISTORY_GAPS_SCHEMA)?;

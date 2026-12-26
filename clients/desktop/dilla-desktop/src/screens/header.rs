@@ -6,7 +6,8 @@ use std::rc::Rc;
 
 use dilla_client::state::Channel;
 use gpui::{
-    App, ClickEvent, IntoElement, ParentElement, Pixels, SharedString, Styled, Window, div,
+    App, ClickEvent, InteractiveElement as _, IntoElement, ParentElement, Pixels, SharedString,
+    Styled, Window, div,
 };
 
 use dilla_desktop_ui::components::shell::BarButton;
@@ -109,12 +110,14 @@ pub fn render(model: &HeaderModel<'_>, on_toggle: &OnToggle) -> gpui::AnyElement
         return dm_bar(name, topic).into_any_element();
     }
     let bar = div()
+        .debug_selector(|| "channel-header".to_owned())
         .flex_none()
         .relative()
         .h(layout::CHANNEL_HEADER_H)
         .bg(color::BG)
         .border_b_1()
         .border_color(color::HAIRLINE)
+        .child(dilla_desktop_ui::components::toast::notice_ceiling())
         .flex()
         .items_center()
         .pl(Pixels::from(css::LEFT))
@@ -170,12 +173,14 @@ pub fn render(model: &HeaderModel<'_>, on_toggle: &OnToggle) -> gpui::AnyElement
 /// its row's menu.
 fn dm_bar(name: String, topic: Option<String>) -> impl IntoElement {
     let bar = div()
+        .debug_selector(|| "channel-header".to_owned())
         .flex_none()
         .relative()
         .h(layout::CHANNEL_HEADER_H)
         .bg(color::BG)
         .border_b_1()
         .border_color(color::HAIRLINE)
+        .child(dilla_desktop_ui::components::toast::notice_ceiling())
         .flex()
         .items_center()
         .pl(Pixels::from(css::LEFT))

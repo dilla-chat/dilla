@@ -21,8 +21,8 @@ use dilla_client::features::preview::{LinkPreview, MAX_DESCRIPTION, MAX_TITLE, M
 use dilla_desktop_ui::components::attachments::OnClick;
 use dilla_desktop_ui::components::attachments::link_card::{LinkCard, height, link_card};
 use gpui::{
-    AnyElement, App, Context, Image, ImageFormat, IntoElement, ParentElement, SharedString, Styled,
-    Task, WeakEntity, Window, div, px,
+    AnyElement, App, Context, Image, ImageFormat, IntoElement, ParentElement, Pixels, SharedString,
+    Styled, Task, WeakEntity, Window, div, px,
 };
 use sha2::Digest;
 use tokio::sync::watch;
@@ -351,29 +351,39 @@ fn open_click(url: String) -> OnClick {
     })
 }
 
-/// One card of `p`: it opens the address through `safe_link` at once; `menu` is a right-click's answer.
-fn card_of(
-    id: String,
-    p: &LinkPreview,
-    menu: Option<dilla_desktop_ui::components::attachments::link_card::OnMenu>,
-    dismiss: Option<OnClick>,
-) -> (AnyElement, f32) {
-    card_in(id, p, None, menu, dismiss)
+/// Where a card stands.
+enum CardOf<'a> {
+    /// Under a message: its row's key and row-scoped focus stop (the picture's hash is remembered for the message), and
+    /// the right-click's answer.
+    Row {
+        key: &'a str,
+        focus: gpui::FocusHandle,
+        tab: bool,
+        menu: dilla_desktop_ui::components::attachments::link_card::OnMenu,
+    },
+    /// Above the composer: its link's stop, its remove button and the width of the column it is in.
+    Draft {
+        link: gpui::FocusHandle,
+        dismiss: (gpui::FocusHandle, OnClick),
+        column: Option<Pixels>,
+    },
 }
 
-/// [`card_of`] for a card of the message of row `row`, with its row-scoped focus stop (its picture's hash is remembered
-/// for the message).
-fn card_in(
-    id: String,
-    p: &LinkPreview,
-    row: Option<(&str, gpui::FocusHandle, bool)>,
-    menu: Option<dilla_desktop_ui::components::attachments::link_card::OnMenu>,
-    dismiss: Option<OnClick>,
-) -> (AnyElement, f32) {
+/// One card of `p`: it opens the address through `safe_link` at once.
+fn card_in(id: String, p: &LinkPreview, of: CardOf) -> (AnyElement, f32) {
     let f = face(p);
-    let (key, focus) = match row {
-        Some((key, handle, tab)) => (Some(key), Some((handle, tab))),
-        None => (None, None),
+    let (key, focus, menu, dismiss, column) = match of {
+        CardOf::Row {
+            key,
+            focus,
+            tab,
+            menu,
+        } => (Some(key), (focus, tab), Some(menu), None, None),
+        CardOf::Draft {
+            link,
+            dismiss,
+            column,
+        } => (None, (link, true), None, Some(dismiss), column),
     };
     link_card(LinkCard {
         id: id.into(),
@@ -384,8 +394,10 @@ fn card_in(
         image: picture_in(p, key),
         on_open: open_click(p.url.clone()),
         on_menu: menu,
-        on_dismiss: dismiss.map(|d| (SharedString::from(t("previews.dismiss")), d)),
-        focus,
+        on_dismiss: dismiss
+            .map(|(handle, d)| (SharedString::from(t("previews.dismiss")), handle, d)),
+        column,
+        focus: Some(focus),
     })
 }
 
@@ -453,9 +465,12 @@ pub fn message_cards(
             card_in(
                 format!("link-preview-{}-{i}", item.key),
                 p,
-                Some((&item.key, handle, tab)),
-                Some(menu),
-                None,
+                CardOf::Row {
+                    key: &item.key,
+                    focus: handle,
+                    tab,
+                    menu,
+                },
             )
         })
         .collect();
@@ -472,6 +487,13 @@ pub fn card_height(p: &LinkPreview) -> f32 {
 
 struct Wanted {
     url: String,
+    /// A number of its own, for the card's id: by position, the next card would take a removed one's id, and a reader
+    /// would not be told that the focus moved.
+    n: u64,
+    /// The focus of its card's link.
+    link: gpui::FocusHandle,
+    /// The focus of its card's remove button.
+    dismiss: gpui::FocusHandle,
     rx: watch::Receiver<Option<Option<LinkPreview>>>,
     /// Redraws the composer when the card is ready.
     _watch: Task<()>,
@@ -482,6 +504,8 @@ struct Wanted {
 pub struct DraftPreviews {
     wanted: Vec<Wanted>,
     dropped: HashSet<String>,
+    /// How many links were asked for: the next one's number.
+    made: u64,
     settle: Option<Task<()>>,
     /// The draft as last seen, for telling a paste (a whole link arriving at once) from typing.
     seen: String,
@@ -550,9 +574,13 @@ impl DraftPreviews {
             });
             self.wanted.push(Wanted {
                 url,
+                n: self.made,
+                link: cx.focus_handle(),
+                dismiss: cx.focus_handle(),
                 rx,
                 _watch: task,
             });
+            self.made += 1;
         }
     }
 
@@ -575,9 +603,25 @@ impl DraftPreviews {
             .collect()
     }
 
-    /// Drops one link's card until the draft changes that link.
-    pub fn drop_card(&mut self, url: &str) {
+    /// The links whose card shows, in their order.
+    fn showing(&self) -> impl Iterator<Item = &Wanted> {
+        self.wanted
+            .iter()
+            .filter(|w| !self.dropped.contains(&w.url) && matches!(*w.rx.borrow(), Some(Some(_))))
+    }
+
+    /// Whether the keyboard is in `url`'s card: on its link or its remove button.
+    pub fn card_focused(&self, url: &str, window: &Window) -> bool {
+        self.showing()
+            .any(|w| w.url == url && (w.link.is_focused(window) || w.dismiss.is_focused(window)))
+    }
+
+    /// Drops one link's card until the draft changes that link. Returns the remove button of the card that takes its
+    /// place, if any.
+    pub fn drop_card(&mut self, url: &str) -> Option<gpui::FocusHandle> {
+        let at = self.showing().position(|w| w.url == url);
         self.dropped.insert(url.to_owned());
+        self.showing().nth(at?).map(|w| w.dismiss.clone())
     }
 
     /// Everything goes (the draft was sent or the channel changed).
@@ -589,21 +633,28 @@ impl DraftPreviews {
     }
 
     /// The draft cards above the box, each with its remove button, and their height. `dismiss(url)` is what a ×
-    /// does.
-    pub fn cards(&self, enabled: bool, dismiss: &dyn Fn(String) -> OnClick) -> Option<AnyElement> {
+    /// does; `column` is the width they are drawn in, once known.
+    pub fn cards(
+        &self,
+        enabled: bool,
+        column: Option<Pixels>,
+        dismiss: &dyn Fn(String) -> OnClick,
+    ) -> Option<AnyElement> {
         if !enabled {
             return None;
         }
         let cards: Vec<(AnyElement, f32)> = self
-            .ready()
-            .iter()
-            .enumerate()
-            .map(|(i, p)| {
-                card_of(
-                    format!("draft-preview-{i}"),
-                    p,
-                    None,
-                    Some(dismiss(p.url.clone())),
+            .showing()
+            .filter_map(|w| Some((w, w.rx.borrow().clone().flatten()?)))
+            .map(|(w, p)| {
+                card_in(
+                    format!("draft-preview-{}", w.n),
+                    &p,
+                    CardOf::Draft {
+                        link: w.link.clone(),
+                        dismiss: (w.dismiss.clone(), dismiss(w.url.clone())),
+                        column,
+                    },
                 )
             })
             .collect();
@@ -744,15 +795,22 @@ mod tests {
         b
     }
 
-    #[test]
-    fn a_picture_claiming_huge_dimensions_is_not_drawn_and_the_card_still_is() {
+    #[gpui::test]
+    fn a_picture_claiming_huge_dimensions_is_not_drawn_and_the_card_still_is(
+        cx: &mut gpui::TestAppContext,
+    ) {
         let mut p = card("https://a.example.com/x");
         p.image = Some(jpeg(8, 100));
         assert!(picture(&p).is_some(), "a small picture is drawn");
         p.image = Some(jpeg_claiming(20_000, 20_000));
         assert!(picture(&p).is_none(), "refused before any decode");
         assert!(card_height(&p) > 0.0, "the card still lays out");
-        let (el, h) = card_of("c".into(), &p, None, None);
+        let of = cx.update(|cx| CardOf::Draft {
+            link: cx.focus_handle(),
+            dismiss: (cx.focus_handle(), Rc::new(|_, _, _| {})),
+            column: None,
+        });
+        let (el, h) = card_in("c".into(), &p, of);
         drop(el);
         assert!(h > 0.0);
     }

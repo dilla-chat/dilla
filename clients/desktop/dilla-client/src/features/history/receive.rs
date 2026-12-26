@@ -674,6 +674,7 @@ async fn steps(
     let parts = Arc::new(encode_parts(&parts));
     let printed = Arc::new(encode_prints(&g, &prints));
     let (request, sharer) = (h.request_id, h.sender_user);
+    let _importing = inner.upkeep().imports().begin();
     let import = |parts: Arc<Vec<u8>>, printed: Arc<Vec<u8>>| async move {
         with_core(inner.engine().core(), move |c| {
             c.history_import(&request, &g, &sharer, &parts, &printed)

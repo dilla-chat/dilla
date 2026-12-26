@@ -83,11 +83,14 @@ fn santa(pen: &mut Pen) {
     pen.ellipse(x, y, rx, ry, 0.0, BRIM_SHADOW, BRIM_SHADOW_ALPHA);
 }
 
+/// A worn hat, as faint as its avatar.
 fn hat(pen: &mut Pen, h: &WornHat, t_ms: f64) {
     let wob = ((t_ms * WOBBLE_RATE + f64::from(h.variant)).sin() as f32) * WOBBLE * h.wobble;
     let s = h.s * h.scale;
     pen.at(h.x, h.y, HAT_TURN + h.tilt * HAT_TILT + wob, s, s);
+    pen.fade(h.opacity);
     santa(pen);
+    pen.fade(1.0);
 }
 
 /// The layer `key`'s spot is drawn in (0 for the tree); `None` when the spot is not drawn this frame (its hat is not).
@@ -177,4 +180,32 @@ pub fn body(_state: &State, pen: &mut Pen, b: &Body, _world: &World, _t_ms: f64)
 /// Christmas has no sparks.
 pub fn spark_color(_color: u8) -> u32 {
     super::SPARK_DEFAULT
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The whole hat fades as one, and what is drawn after it does not.
+    #[test]
+    fn every_part_of_a_hat_is_as_faint_as_its_avatar() {
+        let mut pen = Pen::new();
+        let worn = WornHat {
+            key: 1,
+            x: 50.0,
+            y: 50.0,
+            s: 1.0,
+            tilt: 0.0,
+            wobble: 0.0,
+            variant: 0,
+            scale: 1.0,
+            opacity: 0.5,
+        };
+        hat(&mut pen, &worn, 0.0);
+        // (The shadow's 0.35 is 3 of the pen's 8 steps.)
+        let faint = vec![(CAP, 0.5), (FOLD, 0.5), (FUR, 0.5), (BRIM_SHADOW, 0.1875)];
+        assert_eq!(pen.inks(), faint);
+        pen.circle(0.0, 0.0, 3.0, CAP, 1.0);
+        assert_eq!(pen.inks()[4], (CAP, 1.0));
+    }
 }

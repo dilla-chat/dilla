@@ -42,6 +42,8 @@ pub struct ArchiveReport {
     pub dropped: u64,
     /// This device's orphaned chunks (stored, listed by no manifest, not in hand) deleted.
     pub swept: u64,
+    /// Times the copied edits without a message were removed.
+    pub edit_passes: u64,
     /// The latest storage the instance reported.
     pub usage: Option<ArchiveUsage>,
     /// The last pass's failure (a stable code), cleared by a pass that finishes its work.

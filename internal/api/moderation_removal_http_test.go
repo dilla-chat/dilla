@@ -332,8 +332,9 @@ func removalBotCase(t *testing.T, h http.Handler, deps api.Deps, capabilities ui
 		setup(group)
 	}
 	path := "/v1/groups/" + group.String() + "/moderation/removals"
-	if response := doCBORAuth(h, http.MethodGet, path+"?after=0&limit=1", nil, token); response.Code != http.StatusOK {
-		t.Fatalf("bot without removal capability cannot read feed: %d %x", response.Code, response.Body.Bytes())
+	// The Bot stores no text a removal would clear, so it does not read the feed and has no right to.
+	if response := doCBORAuth(h, http.MethodGet, path+"?after=0&limit=1", nil, token); response.Code != http.StatusForbidden {
+		t.Fatalf("a Bot read the removal feed: %d %x", response.Code, response.Body.Bytes())
 	}
 	proof := protocol.RemovalProof{RequestID: id.New(), ActorUser: bot, ActorDevice: device, CommunityID: community,
 		GroupID: group, TargetSequence: 1, Expires: uint64(now + 20)}

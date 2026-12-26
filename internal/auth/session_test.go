@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -786,6 +787,207 @@ func TestAReplayedNonceIsRefusedBeforeTheSignatureIsChecked(t *testing.T) {
 	}
 }
 
+// deviceFaultRepo and userFaultRepo are a store that is down for one read.
+type deviceFaultRepo struct{ store.Repository }
+
+func (deviceFaultRepo) GetDevice(context.Context, id.ID) (store.DeviceRow, error) {
+	return store.DeviceRow{}, errors.New("private database failure detail")
+}
+
+type userFaultRepo struct{ store.Repository }
+
+func (userFaultRepo) GetUser(context.Context, id.ID) (store.UserRow, error) {
+	return store.UserRow{}, errors.New("private database failure detail")
+}
+
+// sessionsOver is a Sessions over repo, which holds the rows newSessions seeded or fails some reads of them.
+func sessionsOver(repo store.Repository, clk clock.Clock) *auth.Sessions {
+	s := auth.NewSessions(repo, clk, config.Default().Auth.Session, id.New(), 7)
+	s.DeviceLists = newStaticLister()
+	return s
+}
+
+// answered is the status and the body a refused establish has on the wire.
+func answered(t *testing.T, err error) (int, string) {
+	t.Helper()
+	if err == nil {
+		t.Fatal("the establish was accepted")
+	}
+	w := httptest.NewRecorder()
+	server.WriteError(w, err)
+	return w.Code, w.Body.String()
+}
+
+// A 401 tells a client that its device was removed, and it signs out. A store that is down for a moment knows nothing
+// about the device, so it answers 500; only an unknown, a revoked or a deleted one is refused.
+func TestAStoreFaultIsNotARefusedDevice(t *testing.T) {
+	_, repo, clk := newSessions(t)
+	ctx := context.Background()
+	user, device, priv := seedDevice(t, repo)
+	for name, down := range map[string]store.Repository{
+		"GetDevice": deviceFaultRepo{repo}, "GetUser": userFaultRepo{repo},
+	} {
+		for _, purpose := range []auth.Purpose{auth.PurposeSession, auth.PurposeRenew} {
+			_, err := establishOnce(t, sessionsOver(down, clk), device, priv, purpose)
+			status, body := answered(t, err)
+			if status != http.StatusInternalServerError {
+				t.Errorf("%s failing, purpose %d: status %d, want 500", name, purpose, status)
+			}
+			if bytes.Contains([]byte(body), []byte("private")) {
+				t.Errorf("%s failing, purpose %d: the store's own text is on the wire", name, purpose)
+			}
+		}
+		// The same while an assertion registers a new device.
+		s := sessionsOver(down, clk)
+		assertions := newFakeAssertions()
+		s.Assertions = assertions
+		listerOf(t, s).list(user, entry(device, pubOf(priv)))
+		reg, regPriv := newRegistration(t)
+		_, err := registerWith(t, s, reg, regPriv, assertions.issue(user))
+		if status, _ := answered(t, err); status != http.StatusInternalServerError {
+			t.Errorf("%s failing at a registration: status %d, want 500", name, status)
+		}
+	}
+
+	s := sessionsOver(repo, clk)
+	if _, err := establishOnce(t, s, device, priv, auth.PurposeSession); err != nil {
+		t.Fatalf("the store is up again: %v", err)
+	}
+	_, unknown := establishOnce(t, s, id.New(), priv, auth.PurposeSession)
+	if err := s.RevokeDevice(ctx, device); err != nil {
+		t.Fatalf("RevokeDevice: %v", err)
+	}
+	_, revoked := establishOnce(t, s, device, priv, auth.PurposeSession)
+	for name, err := range map[string]error{"an unknown device": unknown, "a revoked device": revoked} {
+		if e := refusal(t, err); e.Code != server.CodeUnauthenticated || e.Status() != http.StatusUnauthorized {
+			t.Errorf("%s: %s %d, want 401 E_UNAUTHENTICATED", name, e.Code, e.Status())
+		}
+	}
+}
+
+// Attacker statement: somebody who has a device id and no valid login must not learn whether that device is live, was
+// revoked, belongs to a deleted account or never existed. Whatever they send, all four get the same answer, a malformed
+// registration included.
+func TestAStrangerCannotTellARevokedDeviceFromAnUnknownOne(t *testing.T) {
+	s, repo, _ := newSessions(t)
+	ctx := context.Background()
+	_, revoked, _ := seedDevice(t, repo)
+	if err := s.RevokeDevice(ctx, revoked); err != nil {
+		t.Fatalf("RevokeDevice: %v", err)
+	}
+	_, live, _ := seedDevice(t, repo)
+	gone, deleted, _ := seedDevice(t, repo)
+	if err := repo.TombstoneUser(ctx, gone, 2); err != nil {
+		t.Fatalf("TombstoneUser: %v", err)
+	}
+	unknown := id.New()
+	base, priv := newRegistration(t)
+	_, otherPriv, _ := ed25519.GenerateKey(rand.Reader)
+	shapes := map[string]struct {
+		login  string
+		signer ed25519.PrivateKey
+		reg    func(device id.ID) *auth.DeviceRegistration
+	}{
+		"no login": {signer: priv},
+		"an unknown login": {login: "nobody's", signer: priv, reg: func(d id.ID) *auth.DeviceRegistration {
+			r := base
+			r.DeviceID = d
+			return &r
+		}},
+		"a signature by another key": {login: "nobody's", signer: otherPriv, reg: func(d id.ID) *auth.DeviceRegistration {
+			r := base
+			r.DeviceID = d
+			return &r
+		}},
+		"no registration": {login: "nobody's", signer: priv},
+		"another device's registration": {login: "nobody's", signer: priv, reg: func(id.ID) *auth.DeviceRegistration {
+			r := base
+			return &r
+		}},
+		"a native registration": {login: "nobody's", signer: priv, reg: func(d id.ID) *auth.DeviceRegistration {
+			r := base
+			r.DeviceID, r.Tier = d, 0
+			return &r
+		}},
+		"a short key": {login: "nobody's", signer: priv, reg: func(d id.ID) *auth.DeviceRegistration {
+			r := base
+			r.DeviceID, r.DSKPub = d, r.DSKPub[:31]
+			return &r
+		}},
+	}
+	for _, wired := range []bool{true, false} {
+		s.Assertions = nil
+		if wired {
+			s.Assertions = newFakeAssertions()
+		}
+		for name, shape := range shapes {
+			ask := func(device id.ID) (int, string) {
+				nonce, _, err := s.Challenge(ctx, device)
+				if err != nil {
+					t.Fatalf("Challenge: %v", err)
+				}
+				req := signed(t, s, device, nonce, auth.PurposeSession, shape.signer)
+				req.Login = []byte(shape.login)
+				if shape.reg != nil {
+					req.Registration = shape.reg(device)
+				}
+				_, err = s.Establish(ctx, req)
+				return answered(t, err)
+			}
+			us, ub := ask(unknown)
+			for what, device := range map[string]id.ID{"revoked": revoked, "live": live, "deleted account's": deleted} {
+				if status, body := ask(device); status != us || body != ub {
+					t.Errorf("%s (assertions wired: %v): a %s device answers %d %q, an unknown one %d %q",
+						name, wired, what, status, body, us, ub)
+				}
+			}
+		}
+	}
+}
+
+// sessionFaultRepo is a store that is down when a session is looked up.
+type sessionFaultRepo struct{ store.Repository }
+
+func (sessionFaultRepo) GetSessionByHash(context.Context, []byte, int64) (store.SessionRow, error) {
+	return store.SessionRow{}, errors.New("private database failure detail")
+}
+
+// A token the store does not know is refused; a store that cannot say is a 503, so that the client keeps its session and
+// asks again.
+func TestAStoreFaultIsNotAnUnknownSession(t *testing.T) {
+	s, repo, clk := newSessions(t)
+	user, device, priv := seedDevice(t, repo)
+	enrolled, err := establishOnce(t, s, device, priv, auth.PurposeSession)
+	if err != nil {
+		t.Fatalf("Establish: %v", err)
+	}
+	// A pending session's lookup reads the device too.
+	other := entry(id.New(), pubOf(priv))
+	listerOf(t, s).list(user, other)
+	makeDeviceYoung(t, repo, device, clk.Now().Unix())
+	pending, err := establishOnce(t, s, device, priv, auth.PurposeSession)
+	if err != nil || pending.Scope != auth.ScopePending {
+		t.Fatalf("Establish pending: %v, scope %d", err, pending.Scope)
+	}
+	for name, c := range map[string]struct {
+		repo  store.Repository
+		token string
+	}{
+		"the session": {sessionFaultRepo{repo}, enrolled.Token},
+		"the device":  {deviceFaultRepo{repo}, pending.Token},
+	} {
+		_, err := sessionsOver(c.repo, clk).Resolve(context.Background(), c.token)
+		status, body := answered(t, err)
+		if status != http.StatusServiceUnavailable || !strings.Contains(body, "E_UNAVAILABLE") || strings.Contains(body, "private") {
+			t.Errorf("%s cannot be read: %d %q, want 503 E_UNAVAILABLE", name, status, body)
+		}
+	}
+	_, err = s.Resolve(context.Background(), "no such token")
+	if status, _ := answered(t, err); status != http.StatusUnauthorized {
+		t.Errorf("an unknown token: %d, want 401", status)
+	}
+}
+
 func TestAWrongLengthPublicKeyDoesNotPanic(t *testing.T) {
 	// ed25519.Verify PANICS on a key that is not 32 bytes. A device row can only
 	// hold 32 by CHECK constraint, but Establish length-checks anyway, because a
@@ -1291,8 +1493,8 @@ func TestTheDeviceListGateDecidesTheScope(t *testing.T) {
 	}
 	lister.fail(&mlswasi.ABIError{Code: "E_CREDENTIAL"})
 	for _, p := range []auth.Purpose{auth.PurposeSession, auth.PurposeProvisional} {
-		if e := refused(p); e.Code != server.CodeUnauthenticated || e.Status() != http.StatusUnauthorized {
-			t.Fatalf("a list that fails verification, purpose %d: %s %d, want 401 E_UNAUTHENTICATED", p, e.Code, e.Status())
+		if e := refused(p); e.Code != server.CodeUnavailable || e.Status() != http.StatusServiceUnavailable {
+			t.Fatalf("a list that fails verification, purpose %d: %s %d, want 503 E_UNAVAILABLE", p, e.Code, e.Status())
 		}
 	}
 	s.DeviceLists = nil
@@ -1483,9 +1685,10 @@ func TestAssertionRegistrationIsRefusedForAUserWithNoList(t *testing.T) {
 	noDeviceRow(t, repo, reg.DeviceID)
 }
 
-// A transient verifier fault costs an assertion but answers 503 so the browser
-// retries the login ceremony; only E_CREDENTIAL is a confirmed 401 refusal.
-func TestAssertionRegistrationDistinguishesListFaultFromBadList(t *testing.T) {
+// A list the instance cannot read, because its verifier is down or because the stored list does not
+// verify, costs an assertion and answers 503: it is the instance's fault, so the browser retries the
+// login ceremony. No row is written.
+func TestAssertionRegistrationOverAnUnreadableListIsUnavailable(t *testing.T) {
 	s, repo, _ := newSessions(t)
 	a := newFakeAssertions()
 	s.Assertions = a
@@ -1503,8 +1706,8 @@ func TestAssertionRegistrationDistinguishesListFaultFromBadList(t *testing.T) {
 	}
 	noDeviceRow(t, repo, reg.DeviceID)
 	l.fail(&mlswasi.ABIError{Code: "E_CREDENTIAL"})
-	if _, err := registerWith(t, s, reg, signer, a.issue(user)); refusal(t, err).Code != server.CodeUnauthenticated {
-		t.Fatalf("bad signed list: %v, want 401 E_UNAUTHENTICATED", err)
+	if _, err := registerWith(t, s, reg, signer, a.issue(user)); refusal(t, err).Code != server.CodeUnavailable {
+		t.Fatalf("bad signed list: %v, want 503 E_UNAVAILABLE", err)
 	}
 	noDeviceRow(t, repo, reg.DeviceID)
 }

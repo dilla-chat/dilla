@@ -8,7 +8,14 @@ use std::sync::{Arc, RwLock};
 use zeroize::Zeroizing;
 
 #[derive(Clone, Default)]
-pub struct AuthToken(Arc<RwLock<Option<Zeroizing<String>>>>);
+pub struct AuthToken(Arc<RwLock<Held>>);
+
+#[derive(Default)]
+struct Held {
+    token: Option<Zeroizing<String>>,
+    /// The host is not the pinned instance ([`AuthToken::close`]).
+    closed: bool,
+}
 
 impl AuthToken {
     /// A token as the instance issued it.
@@ -23,38 +30,53 @@ impl AuthToken {
         Self::default()
     }
 
-    /// Replaces the token (a new session). The old one is zeroized as it drops.
-    pub fn set(&self, token: impl Into<String>) {
-        *self
-            .0
+    fn held(&self) -> std::sync::RwLockReadGuard<'_, Held> {
+        self.0
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn change(&self) -> std::sync::RwLockWriteGuard<'_, Held> {
+        self.0
             .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            Some(Zeroizing::new(token.into()));
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Replaces the token (a new session). The old one is zeroized as it drops. A closed one takes none.
+    pub fn set(&self, token: impl Into<String>) {
+        let token = Zeroizing::new(token.into());
+        let mut held = self.change();
+        if !held.closed {
+            held.token = Some(token);
+        }
     }
 
     /// Forgets the token (sign-out).
     pub fn clear(&self) {
-        *self
-            .0
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        self.change().token = None;
+    }
+
+    /// Forgets the token for good: the host was found not to be the pinned instance. Nothing that shares this token sends
+    /// anything to it any more, and no token comes back.
+    pub(crate) fn close(&self) {
+        *self.change() = Held {
+            token: None,
+            closed: true,
+        };
+    }
+
+    pub(crate) fn is_closed(&self) -> bool {
+        self.held().closed
     }
 
     /// Whether a token is held.
     pub fn is_set(&self) -> bool {
-        self.0
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_some()
+        self.held().token.is_some()
     }
 
     /// Runs `f` on the token without copying it out of its zeroizing buffer.
     pub(crate) fn with<R>(&self, f: impl FnOnce(Option<&str>) -> R) -> R {
-        let guard = self
-            .0
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        f(guard.as_ref().map(|t| t.as_str()))
+        f(self.held().token.as_ref().map(|t| t.as_str()))
     }
 }
 
@@ -77,5 +99,17 @@ mod tests {
         assert_eq!(format!("{a:?}"), "AuthToken(<redacted>)");
         a.clear();
         assert!(!b.is_set());
+    }
+
+    /// Closed is for good and for every clone: a session that was on its way is not taken any more.
+    #[test]
+    fn a_closed_token_takes_no_other() {
+        let a = AuthToken::new("secret");
+        let shared = a.clone();
+        a.close();
+        shared.set("another");
+        assert!(!a.is_set() && !shared.is_set() && shared.is_closed());
+        shared.clear();
+        assert!(a.is_closed(), "clearing does not open it");
     }
 }

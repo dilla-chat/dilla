@@ -1334,7 +1334,7 @@ fn no_flake_is_drawn_over_a_picture_and_a_cards_pile_is_drawn(cx: &mut TestAppCo
     let share = tile_box(vcx, &share_key);
     assert!(
         piles.iter().any(
-            |(p, _)| (f32::from(p.origin.x) - f32::from(share.origin.x)).abs() < 1.5
+            |(p, _, _)| (f32::from(p.origin.x) - f32::from(share.origin.x)).abs() < 1.5
                 && (f32::from(p.size.width) - f32::from(share.size.width)).abs() < 1.5
                 && (f32::from(p.origin.y) - f32::from(share.origin.y)).abs() < 12.0
         ),
@@ -1526,7 +1526,7 @@ fn a_cards_pile_stays_above_its_top_edge(cx: &mut TestAppContext) {
     assert!(tallest > 1.0, "snow piled on the cards");
     let (_, piles) = vcx.update(|_, cx| layer::painted(id, cx)).expect("a layer");
     let mut on_a_card = 0;
-    for (p, straight) in &piles {
+    for (p, straight, _) in &piles {
         for t in &tiles {
             let top = f32::from(t.bounds.origin.y);
             let same = (f32::from(p.origin.x) - f32::from(t.bounds.origin.x)).abs() < 1.5
@@ -1746,7 +1746,7 @@ fn the_top_bar_and_the_rail_hold_no_snow(cx: &mut TestAppContext) {
                 "a flake in the rail: {f:?}"
             );
         }
-        for (p, _) in &piles {
+        for (p, _, _) in &piles {
             assert!(f32::from(p.origin.y) >= ceiling && f32::from(p.origin.x) >= wall - 0.5);
         }
     }
@@ -3484,14 +3484,27 @@ fn dialog_stage_in(
     popover: bool,
     scene: Option<Scene>,
 ) -> (Entity<DialogStage>, &mut VisualTestContext, WindowId) {
+    stage_in(
+        cx,
+        scene,
+        DialogStage {
+            effects: None,
+            dialog: true,
+            popover,
+        },
+    )
+}
+
+/// `stage` in a window in December with the snow moving, its flakes seeded, with `scene` forced when given.
+fn stage_in<V: Render>(
+    cx: &mut TestAppContext,
+    scene: Option<Scene>,
+    stage: V,
+) -> (Entity<V>, &mut VisualTestContext, WindowId) {
     cx.update(dilla_desktop::install);
     cx.update(|cx| effects::set_date(dec(24), cx));
     cx.update(|cx| effects::force_scene(scene, cx));
-    let (view, vcx) = cx.add_window_view(|_, _| DialogStage {
-        effects: None,
-        dialog: true,
-        popover,
-    });
+    let (view, vcx) = cx.add_window_view(|_, _| stage);
     vcx.update(|_, cx| cx.set_reduce_motion(false));
     vcx.update(|window, _| window.activate_window());
     vcx.simulate_resize(gpui::size(px(1280.0), px(800.0)));
@@ -3504,6 +3517,72 @@ fn dialog_stage_in(
     vcx.run_until_parked();
     vcx.update(|_, cx| layer::seed(id, 7, cx));
     (view, vcx, id)
+}
+
+/// A box in the tree with a ledge, fading in over [`FadingHost::RUN`] without moving, so that snow settles on it meanwhile.
+struct FadingHost {
+    effects: Option<Entity<effects::EffectsLayer>>,
+}
+
+impl FadingHost {
+    const RUN: Duration = Duration::from_secs(20);
+}
+
+impl Render for FadingHost {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // (Before `begin`: it opens the store.)
+        let effects = effects::child(&mut self.effects, window, cx);
+        ledge::begin(window, cx);
+        let host = div()
+            .relative()
+            .w(px(600.0))
+            .h(px(100.0))
+            .child(ledge::ledge(
+                LedgeKind::Embed,
+                LedgeShape::Rounded(radius::XL),
+                px(200.0),
+                0,
+            ));
+        div()
+            .size_full()
+            .pt(px(300.0))
+            .child(dilla_desktop_ui::motion::fade_in(
+                host,
+                "fading-host",
+                Self::RUN,
+                dilla_desktop_ui::motion::EASE,
+                cx,
+            ))
+            .children(effects)
+    }
+}
+
+/// A pile in the tree is drawn as faint as the host of its ledge is on that very frame, and whole once the host is.
+#[gpui::test]
+fn a_pile_is_drawn_as_faint_as_its_fading_host(cx: &mut TestAppContext) {
+    let (_, vcx, id) = stage_in(cx, None, FadingHost { effects: None });
+    let drawn = |vcx: &mut VisualTestContext| {
+        let ledges = visible(vcx, id);
+        assert_eq!(ledges.len(), 1, "the host's ledge");
+        let (_, piles) = vcx.update(|_, cx| layer::painted(id, cx)).expect("a layer");
+        assert!(piles.len() <= 1, "its pile alone");
+        (ledges[0].opacity, piles.first().map(|(_, _, o)| *o))
+    };
+    let mut faint = 0;
+    for _ in 0..40 {
+        frames(vcx, 16, 25);
+        let (host, pile) = drawn(vcx);
+        if let Some(pile) = pile
+            && host < 0.95
+        {
+            assert!(host > 0.0, "mid-fade");
+            assert_eq!(pile, host, "the pile and its host");
+            faint += 1;
+        }
+    }
+    assert!(faint > 5, "snow lay on the host while it faded in: {faint}");
+    frames(vcx, 16, 400);
+    assert_eq!(drawn(vcx), (1.0, Some(1.0)), "both whole");
 }
 
 /// The snow on the dialog's top edge, px.
@@ -3535,7 +3614,7 @@ fn piles_on(vcx: &mut VisualTestContext, id: WindowId, ledge: &LedgeRect) -> usi
     let (_, piles) = vcx.update(|_, cx| layer::painted(id, cx)).expect("a layer");
     piles
         .iter()
-        .filter(|(b, _)| {
+        .filter(|(b, _, _)| {
             b.origin.x >= ledge.bounds.origin.x - px(1.0)
                 && b.right() <= ledge.bounds.right() + px(1.0)
                 && (f32::from(b.bottom()) - f32::from(ledge.bounds.origin.y)).abs() < 12.0

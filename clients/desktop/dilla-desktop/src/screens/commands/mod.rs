@@ -867,7 +867,15 @@ pub fn on_send_in(
         return SendDecision::Post(draft.to_owned());
     };
     let at = Conversation { channel, thread };
-    let plan = bot::plan_at(&ctx.state, ctx.community, Some(at), draft);
+    // `/mute` and its like keep the setting they do not name: the one last asked, which the state may not say yet.
+    let state = match &ctx.client {
+        Some(client) => {
+            let ask = *client.voice().mic_ask().borrow();
+            builtins::as_asked(&ctx.state, ask)
+        }
+        None => ctx.state.clone(),
+    };
+    let plan = bot::plan_at(&state, ctx.community, Some(at), draft);
     // The web runs `poll create` through its own handler, not as a typed Bot command: the form opens over the
     // conversation (UtilityCommandProvider.tsx `handlers['poll create']`), with or without a client. Its run takes the
     // remembered request id (Task 30), so a create whose answer was uncertain is reconciled, not made twice.

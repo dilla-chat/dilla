@@ -1,9 +1,14 @@
 package service
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
+	"log/slog"
+	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/dilla-chat/dilla/internal/bot/client"
@@ -164,4 +169,199 @@ func TestANoSettleSendReturnsBusyAtOnce(t *testing.T) {
 	if c.noSettle || c.settleWait != time.Hour {
 		t.Fatalf("the original coordinator changed: noSettle=%v settleWait=%v", c.noSettle, c.settleWait)
 	}
+}
+
+// A post without an outcome is settled for the next one only when nobody makes it any more: to settle it closes it at
+// the server, which would then refuse the upload that is under way, or that the server only put off.
+func TestASendSettlesAPostWithoutAnOutcomeOnlyWhenNobodyMakesIt(t *testing.T) {
+	c, n, s, in := sendFixture()
+	left := native.WaitingSend{Group: in.GroupID, Operation: sendID(40), Attempt: sendID(41), Generation: 12, Epoch: 9, CiphertextSHA256: sha256.Sum256([]byte("ciphertext"))}
+	n.waiting = []native.WaitingSend{left}
+	closed := sendReceipt(left.Operation, left.Attempt, in.GroupID, 12, 9, protocol.ReceiptClosedNotAccepted)
+	s.resolveReceipt = &closed
+	var calls []id.ID
+	c.native = refusingNative{sendNativeFake: n, refusals: 2, status: helperStatusBusy, calls: &calls}
+	ps := postingSession{sendSessionFake: s, accepted: sendReceipt(in.OperationID, in.AttemptID, in.GroupID, in.ExpectedGeneration, 9, protocol.ReceiptAccepted)}
+
+	release := sendsHeld.hold(left.Operation, left.Attempt)
+	if _, err := c.WithoutSettleWait().send(t.Context(), ps, in); !errors.Is(err, ErrGroupBusy) || s.resolves != 0 {
+		t.Fatalf("beside a send under way: resolves=%d, %v", s.resolves, err)
+	}
+	release()
+	got, err := c.WithoutSettleWait().send(t.Context(), ps, in)
+	if err != nil || got.Outcome != protocol.ReceiptAccepted || s.resolves != 1 || s.resolutions[0].AttemptID != left.Attempt || n.confirmCalls != 2 || s.posts != 1 {
+		t.Fatalf("after it: outcome=%d resolves=%d confirms=%d posts=%d, %v", got.Outcome, s.resolves, n.confirmCalls, s.posts, err)
+	}
+	if sendsHeld.has(in.OperationID, in.AttemptID) {
+		t.Fatal("a finished send is still held")
+	}
+
+	in.OperationID, in.AttemptID = sendID(50), sendID(51)
+	s.postErr = client.ErrNoGateway
+	if _, err := c.send(t.Context(), ps, in); !client.IsDeferred(err) || !sendsHeld.has(in.OperationID, in.AttemptID) {
+		t.Fatalf("a send that was put off is not held: %v", err)
+	}
+}
+
+// A server that refuses to settle a post is not asked again each second, and the log says why it refused.
+func TestARefusedSettleBacksOffAndSaysWhy(t *testing.T) {
+	c, n, s, in := sendFixture()
+	left := native.WaitingSend{Group: in.GroupID, Operation: sendID(60), Attempt: sendID(61), Generation: 12, Epoch: 9, CiphertextSHA256: sha256.Sum256([]byte("ciphertext"))}
+	n.waiting = []native.WaitingSend{left}
+	s.resolveErr = &client.APIError{Status: 403, Code: "E_FORBIDDEN", Outcome: client.OutcomeDefinitive}
+	var calls []id.ID
+	c.native = refusingNative{sendNativeFake: n, refusals: 1 << 30, status: helperStatusBusy, calls: &calls}
+	c.settlePoll, c.settleWait = time.Millisecond, 50*time.Millisecond
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	if _, err := c.send(t.Context(), s, in); err == nil || len(calls) < 3 {
+		t.Fatalf("the group did not stay busy: %d tries, %v", len(calls), err)
+	}
+	if lines := strings.Count(logs.String(), "not settled"); s.resolves != 1 || lines != 1 || !strings.Contains(logs.String(), "code=E_FORBIDDEN") {
+		t.Fatalf("resolves=%d, log:\n%s", s.resolves, logs.String())
+	}
+	for _, secret := range []id.ID{left.Operation, left.Attempt, left.Group} {
+		if strings.Contains(logs.String(), secret.String()) {
+			t.Fatal("the log names an id")
+		}
+	}
+}
+
+func TestTheWaitBetweenRefusedSettlesGrowsToTenMinutes(t *testing.T) {
+	h := heldSends{refused: map[[2]id.ID]settleRetry{}}
+	operation, attempt := sendID(1), sendID(2)
+	now := time.Unix(1_800_000_000, 0)
+	for i, seconds := range []int{10, 20, 40, 80, 160, 320, 600, 600} {
+		want := time.Duration(seconds) * time.Second
+		if !h.mayAsk(operation, attempt, now) {
+			t.Fatalf("not asked again before the wait of %v", want)
+		}
+		if warn := h.refusedAt(operation, attempt, now); warn != (i == 0) {
+			t.Fatalf("refusal %d: warn=%v, want one warning", i, warn)
+		}
+		if h.mayAsk(operation, attempt, now.Add(want-time.Millisecond)) {
+			t.Fatalf("asked again before %v", want)
+		}
+		now = now.Add(want)
+	}
+	warnings := 0
+	for end := now.Add(48 * time.Hour); now.Before(end); now = now.Add(10 * time.Minute) {
+		if h.refusedAt(operation, attempt, now) {
+			warnings++
+		}
+	}
+	if warnings != 2 {
+		t.Fatalf("%d warnings in two more days, want one a day", warnings)
+	}
+	h.settled(operation, attempt)
+	if len(h.refused) != 0 {
+		t.Fatal("a settled post is still counted")
+	}
+}
+
+// Where nobody posts any more, a post left without an outcome is settled at the maintenance tick: not at the start, when
+// a feature may still take its own up again, but ten minutes later, and then every ten minutes. Whatever makes the tick's
+// coordinator anew (each pass does) does not start the time again.
+func TestTheTickSettlesPostsLeftWithoutAnOutcomeEveryTenMinutes(t *testing.T) {
+	c, n, s, in := sendFixture()
+	c.binding.Installation = id.New()
+	left := func(at byte, group id.ID) native.WaitingSend {
+		return native.WaitingSend{Group: group, Operation: sendID(at), Attempt: sendID(at + 1), Generation: 12, Epoch: 9, CiphertextSHA256: sha256.Sum256([]byte("ciphertext"))}
+	}
+	held, first, second := left(70, in.GroupID), left(72, sendID(90)), left(74, sendID(91))
+	n.waiting = []native.WaitingSend{held, first}
+	release := sendsHeld.hold(held.Operation, held.Attempt)
+	defer release()
+	start := time.Unix(1_800_000_000, 0)
+	tick := func(after time.Duration) int {
+		t.Helper()
+		before := s.resolves
+		again := *c
+		if err := again.SettleLeftDue(t.Context(), s, start.Add(after)); err != nil {
+			t.Fatal(err)
+		}
+		return s.resolves - before
+	}
+	answer := func(w native.WaitingSend) {
+		r := sendReceipt(w.Operation, w.Attempt, w.Group, 12, 9, protocol.ReceiptClosedNotAccepted)
+		s.resolveReceipt = &r
+	}
+	answer(first)
+	for _, early := range []time.Duration{0, 10 * time.Second, 10*time.Minute - time.Second} {
+		if tick(early) != 0 {
+			t.Fatalf("settled %v after the start", early)
+		}
+	}
+	if tick(10*time.Minute) != 1 || s.resolutions[0].AttemptID != first.Attempt || s.resolutions[0].GroupID != first.Group || n.confirmCalls != 1 {
+		t.Fatalf("after ten minutes: resolutions=%+v confirms=%d", s.resolutions, n.confirmCalls)
+	}
+	n.waiting = []native.WaitingSend{held}
+	if tick(10*time.Minute+10*time.Second) != 0 {
+		t.Fatal("asked about a post that is being made")
+	}
+	n.waiting = []native.WaitingSend{second}
+	answer(second)
+	if tick(11*time.Minute) != 0 || tick(21*time.Minute) != 1 || s.posts != 0 {
+		t.Fatalf("the next ten minutes: resolves=%d posts=%d", s.resolves, s.posts)
+	}
+	n.waitingErr = helper.ErrClosed
+	if err := c.SettleLeftDue(t.Context(), s, start.Add(22*time.Minute)); !errors.Is(err, helper.ErrClosed) {
+		t.Fatalf("a helper that is gone is not reported: %v", err)
+	}
+}
+
+// hangingSession takes the question about a post and never answers.
+type hangingSession struct {
+	*sendSessionFake
+	asked []id.ID
+}
+
+func (s *hangingSession) ResolveBotMessage(ctx context.Context, _, _ id.ID, r client.BotMessageResolution) (protocol.SendReceipt, error) {
+	s.asked = append(s.asked, r.AttemptID)
+	<-ctx.Done()
+	return protocol.SendReceipt{}, errors.New("request failed")
+}
+
+// The tick runs in the Bot's main loop, so a server that never answers holds it up for one short question at a time, and
+// the posts after the first have their turn too.
+func TestATickAsksAboutOnePostAndDoesNotWaitLong(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, n, s, _ := sendFixture()
+		c.binding.Installation = id.New()
+		for at := byte(100); at < 106; at += 2 {
+			n.waiting = append(n.waiting, native.WaitingSend{Group: sendID(at), Operation: sendID(at), Attempt: sendID(at + 1), Generation: 12, Epoch: 9, CiphertextSHA256: sha256.Sum256([]byte("ciphertext"))})
+		}
+		var logs bytes.Buffer
+		previous := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+		defer slog.SetDefault(previous)
+		hanging := &hangingSession{sendSessionFake: s}
+		tick := func() time.Duration {
+			t.Helper()
+			before := time.Now()
+			if err := c.SettleLeftDue(t.Context(), hanging, before); err != nil {
+				t.Fatal(err)
+			}
+			return time.Since(before)
+		}
+		tick()
+		for round := 1; round <= 2; round++ {
+			time.Sleep(10 * time.Minute)
+			hanging.asked = nil
+			for i, w := range n.waiting {
+				if took := tick(); took != 5*time.Second || len(hanging.asked) != i+1 || hanging.asked[i] != w.Attempt {
+					t.Fatalf("round %d, tick %d: took %v, asked about %d posts", round, i, took, len(hanging.asked))
+				}
+				time.Sleep(10 * time.Second)
+			}
+			if tick() != 0 || len(hanging.asked) != 3 {
+				t.Fatalf("round %d does not end: %d questions", round, len(hanging.asked))
+			}
+		}
+		if got := logs.String(); strings.Count(got, "not settled") != 3 || strings.Count(got, "code=timeout") != 3 {
+			t.Fatalf("want one line for each post:\n%s", got)
+		}
+	})
 }

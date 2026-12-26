@@ -218,7 +218,7 @@ impl Parts<'_> {
 }
 
 /// One decoration as the `decor` probe sees it (tests): what it is, its index in its group, the ledge it is on, where it
-/// is, and whether it is shown.
+/// is, whether it is shown and how strongly.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DecorProbe {
     pub what: &'static str,
@@ -226,6 +226,8 @@ pub struct DecorProbe {
     pub key: u64,
     pub at: (f32, f32),
     pub on: bool,
+    /// How strongly it is drawn, 0 to 1: a hat is as faint as its avatar.
+    pub opacity: f32,
 }
 
 impl Extra {

@@ -275,9 +275,36 @@ pub struct AppView {
     forget_note: Option<String>,
     /// Package 10d: the failure splash's reset confirmation is open.
     boot_confirming: bool,
+    /// The drafts the failure splash offers to copy, and whether they were copied a moment ago. Only while it shows.
+    unsent: Option<String>,
+    unsent_copied: bool,
     /// Tests: the next shell waits for its client's ready before it looks at it ([`AppView::hold_shell_until_ready`]).
     #[cfg(feature = "test-hooks")]
     hold_shell: bool,
+}
+
+/// How long a button that copied says so.
+const COPIED_FOR: std::time::Duration = std::time::Duration::from_millis(1600);
+
+/// Asks `done` every 20 ms, for at most 5 s: how long the last holders of a client, or of its store, may take to let go.
+async fn let_go<T>(
+    cx: &gpui::AsyncWindowContext,
+    mut done: impl FnMut() -> Option<T>,
+) -> Option<T> {
+    for _ in 0..250 {
+        if let Some(t) = done() {
+            return Some(t);
+        }
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(20))
+            .await;
+    }
+    done()
+}
+
+/// The server's name for a person.
+fn host_name(cfg: &InstanceConfig) -> String {
+    cfg.server.host_str().unwrap_or_default().to_owned()
 }
 
 impl AppView {
@@ -339,6 +366,8 @@ impl AppView {
             root_renders: 0,
             forget_note: None,
             boot_confirming: false,
+            unsent: None,
+            unsent_copied: false,
             #[cfg(feature = "test-hooks")]
             hold_shell: false,
         };
@@ -1114,6 +1143,10 @@ impl AppView {
         if crate::windows::wipe_pending(cx, cfg.id) {
             return self.wait_for_wipe(cfg.id, window, cx);
         }
+        // The client that ended here is still letting go of its store: two never run on one.
+        if let Some(probe) = crate::windows::open_store_of(cx, cfg.id) {
+            return self.wait_for_store(probe, cfg, window, cx);
+        }
         // A wipe that waits for an older client of this instance deletes nothing once it starts again (re-review C).
         crate::windows::note_start(cx, cfg.id);
         self.instance = Some(cfg.id);
@@ -1186,6 +1219,13 @@ impl AppView {
             crate::windows::finish_starting(cx, id);
         }
         let client = match result {
+            // It ended while no window showed it (or before this one could).
+            Ok(client) if let Some(e) = boot::ended(&client.state().borrow()) => {
+                if let Some(id) = self.instance {
+                    crate::windows::finish_starting(cx, id);
+                }
+                return self.client_ended(client, e, window, cx);
+            }
             Ok(client) => client,
             // No account on this instance yet: the sign-up, as the web's /welcome (Task 25); an invite this window
             // was opened with names this instance, so step 1 gets its link.
@@ -1210,11 +1250,7 @@ impl AppView {
                 // The splash and the log show the stable code only (the macOS UI check's E_STORE); the cause's text may
                 // carry a path.
                 log::error!("dilla-desktop: the start failed ({})", boot::fatal_code(&e));
-                self.boot_confirming = false;
-                self.screen = Screen::Fatal(e, cfg);
-                self.fit_window(window, cx);
-                cx.notify();
-                return;
+                return self.show_failure(e, cfg, window, cx);
             }
         };
         // The registry keeps the client: closing the window does not stop it (Task 27).
@@ -1239,6 +1275,85 @@ impl AppView {
             return self.open_workspace(client, window, cx);
         }
         self.show_shell(client, window, cx);
+    }
+
+    /// The splash that says why no client runs on `cfg`.
+    fn show_failure(
+        &mut self,
+        error: ClientError,
+        cfg: InstanceConfig,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.boot_confirming = false;
+        // Forget this device deletes the drafts, so they are offered where it is.
+        let forgets = matches!(
+            boot::classify(&error),
+            boot::StartFailure::Revoked | boot::StartFailure::HostRestored
+        );
+        self.unsent = forgets
+            .then(|| dilla_client::prefs::Prefs::instance(&cfg.data_dir))
+            .and_then(|prefs| boot::unsent_text(&prefs));
+        self.unsent_copied = false;
+        self.screen = Screen::Fatal(error, cfg);
+        self.fit_window(window, cx);
+        cx.notify();
+    }
+
+    /// The client this window shows ended for good while it ran ([`boot::ended`]): the window shows what its next start
+    /// would show, and nothing of the client stays. Nothing on this device is deleted.
+    fn client_ended(
+        &mut self,
+        client: Rc<Client>,
+        error: ClientError,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let cfg = crate::screens::factor::instance_of(&client);
+        // A Forget or a Sign out is letting go of it already, and shows its own screens.
+        if crate::windows::wipe_pending(cx, cfg.id) {
+            return;
+        }
+        log::error!(
+            "dilla-desktop: the client ended ({})",
+            boot::fatal_code(&error)
+        );
+        // Before the views go: they drop a draft that is not written yet.
+        if let Some(shell) = self.shell.clone() {
+            shell.update(cx, |shell, cx| shell.flush_draft(cx));
+        }
+        // Not waited for: the server may never answer. The call's media goes with the views, below.
+        drop(crate::screens::voice::leave_call(&client, cx));
+        self.release(&client, window, cx);
+        client.halt();
+        crate::windows::store_closing(cx, cfg.id, client.store_probe());
+        drop(client);
+        self.show_failure(error, cfg, window, cx);
+    }
+
+    /// Starts `cfg` once the store of the client that ended here is closed (`probe`). If something keeps it open, the
+    /// splash comes back, whose button tries again.
+    fn wait_for_store(
+        &mut self,
+        probe: dilla_client::StoreProbe,
+        cfg: InstanceConfig,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let back = match std::mem::replace(&mut self.screen, Screen::Starting) {
+            Screen::Fatal(error, _) => error,
+            _ => ClientError::Store("the ended client still holds it".into()),
+        };
+        self.unsent = None;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let closed = let_go(cx, || probe.is_closed().then_some(())).await;
+            let _ = this.update_in(cx, |this, window, cx| match closed {
+                Some(()) => this.start_client(cfg, window, cx),
+                None => this.show_failure(back, cfg, window, cx),
+            });
+        })
+        .detach();
     }
 
     /// The workspace has its own minimum size, which a window keeps from the day it opens: the compact window hands the
@@ -1354,11 +1469,12 @@ impl AppView {
         // down, though the window closed while it waited.
         let generation = crate::windows::wipe_begin(cx, cfg.id);
         let id = cfg.id;
+        // A call this device is in is left first (Task 17; review M3: a Sign out too): its media and its self-Remove go
+        // before the session and the store do. After a Sign out the engine may already be stopped: the leave then ends
+        // with an error, which is fine (the device is gone from the account anyway).
+        let left = crate::screens::voice::leave_call(&client, cx);
         cx.spawn_in(window, async move |this, cx| {
-            // A call this device is in is left first (Task 17; review M3: a Sign out too): its media and its
-            // self-Remove go before the session and the store do. After a Sign out the engine may already be stopped:
-            // the leave then ends with an error, which is fine (the device is gone from the account anyway).
-            let _ = client.voice().leave().await;
+            let _ = left.await;
             if how == Wipe::Forget
                 && let Err(message) = crate::screens::factor::sign_out(&client).await
             {
@@ -1368,28 +1484,27 @@ impl AppView {
             }
             // Every view that held the client goes first; then the last handle stops it and the wipe waits for the
             // store to close.
-            let released = this.update(cx, |this, cx| {
-                this.release(&client, cx);
+            let released = this.update_in(cx, |this, window, cx| {
+                this.release(&client, window, cx);
                 cx.notify();
             });
             // The window went meanwhile (its views with it): every other holder still lets go.
             if released.is_err() {
                 gpui::AsyncApp::update(cx, |cx| crate::release::release_client(&client, cx));
             }
-            let mut client = client;
-            let mut frames = 0;
-            let owned = loop {
-                match Rc::try_unwrap(client) {
-                    Ok(owned) => break Ok(owned),
-                    Err(shared) if frames < 250 => {
-                        client = shared;
-                        frames += 1;
-                        cx.background_executor()
-                            .timer(std::time::Duration::from_millis(20))
-                            .await;
-                    }
-                    Err(shared) => break Err(shared),
+            let mut held = Some(client);
+            let owned = let_go(cx, || match Rc::try_unwrap(held.take()?) {
+                Ok(owned) => Some(owned),
+                Err(shared) => {
+                    held = Some(shared);
+                    None
                 }
+            })
+            .await;
+            let owned = match (owned, held) {
+                (Some(owned), _) => Ok(owned),
+                (None, Some(shared)) => Err(shared),
+                (None, None) => unreachable!("the handle is owned or still held"),
             };
             let store = || crate::strings::tf("factor.error.other", &[("code", "E_FORGET_STORE")]);
             // The pending wipe's end, and whether it may still delete: on the App, whether or not the window lives.
@@ -1481,9 +1596,10 @@ impl AppView {
     }
 
     /// Package 10d (Boot.tsx `forgetBrowser`, `resetDevice`): a device the instance no longer accepts, or whose store's key
-    /// is gone, forgets the instance here after its confirmation. No client runs (its start failed), so the data dir, the
-    /// list entry and the key go at once (`factors::forget_device`, the forced screen's Forget without its sign-out: the
-    /// account's device list is not touched). Then the sign-in, where the instance is added again; a refused wipe is
+    /// is gone, forgets the instance here after its confirmation. No client runs (its start failed, or it ended and its
+    /// store is closed: waited for here), so the data dir, the list entry and the key go at once
+    /// (`factors::forget_device`, the forced screen's Forget without its sign-out: the account's device list is not
+    /// touched). Then the sign-in, where the instance is added again; a refused wipe is
     /// the failure splash with its code.
     fn reset_device(&mut self, cfg: InstanceConfig, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.launch.root.clone() else {
@@ -1491,19 +1607,40 @@ impl AppView {
         };
         let keychain = self.launch.keychain.clone();
         self.boot_confirming = false;
-        self.screen = Screen::Resetting;
+        self.unsent = None;
+        let before = std::mem::replace(&mut self.screen, Screen::Resetting);
         cx.notify();
         let id = cfg.id;
         crate::windows::wipe_begin(cx, id);
-        let job =
-            cx.background_spawn({
-                let cfg = cfg.clone();
-                async move {
-                    dilla_client::features::factors::forget_device(&root, &cfg, keychain.as_ref())
-                }
-            });
+        let probe = crate::windows::open_store_of(cx, id);
         cx.spawn_in(window, async move |this, cx| {
-            let result = job.await;
+            // The client that ended here is still letting go of its store. If something keeps it open, nothing is deleted
+            // and the splash comes back, whose button tries again.
+            if let Some(probe) = probe
+                && let_go(cx, || probe.is_closed().then_some(()))
+                    .await
+                    .is_none()
+            {
+                gpui::AsyncApp::update(cx, |cx| crate::windows::wipe_end(cx, id));
+                let _ = this.update_in(cx, |this, window, cx| {
+                    if let Screen::Fatal(error, cfg) = before {
+                        this.show_failure(error, cfg, window, cx);
+                    }
+                });
+                return;
+            }
+            let result = cx
+                .background_spawn({
+                    let cfg = cfg.clone();
+                    async move {
+                        dilla_client::features::factors::forget_device(
+                            &root,
+                            &cfg,
+                            keychain.as_ref(),
+                        )
+                    }
+                })
+                .await;
             gpui::AsyncApp::update(cx, |cx| crate::windows::wipe_end(cx, id));
             let _ = this.update_in(cx, |this, window, cx| match result {
                 Ok(()) => this.show_sign_in(None, window, cx),
@@ -1514,6 +1651,26 @@ impl AppView {
             });
         })
         .detach();
+    }
+
+    /// The drafts were copied: the button says so for a moment.
+    fn note_copied(&mut self, cx: &mut Context<Self>) {
+        self.unsent_copied = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(COPIED_FOR).await;
+            let _ = this.update(cx, |this, cx| {
+                this.unsent_copied = false;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Tests: the drafts the failure splash offers to copy.
+    #[cfg(feature = "test-hooks")]
+    pub fn unsent(&self) -> Option<&str> {
+        self.unsent.as_deref()
     }
 
     /// Tests: the next shell this window shows waits (blocking this thread, at most 30 s) until its client is ready
@@ -1537,7 +1694,7 @@ impl AppView {
     #[cfg(feature = "test-hooks")]
     pub fn failure_boot(&self) -> Option<boot::Boot> {
         match &self.screen {
-            Screen::Fatal(e, _) => Some(boot::failure_boot(e)),
+            Screen::Fatal(e, cfg) => Some(boot::failure_boot(e, &host_name(cfg))),
             _ => None,
         }
     }
@@ -1570,6 +1727,14 @@ impl AppView {
         match &self.screen {
             Screen::SignIn(view) => view.read(cx).banner_text().map(str::to_owned),
             _ => None,
+        }
+    }
+
+    /// Tests: the failure splash's Reload or Try again.
+    #[cfg(feature = "test-hooks")]
+    pub fn retry_boot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Screen::Fatal(_, cfg) = &self.screen {
+            self.start_client(cfg.clone(), window, cx);
         }
     }
 
@@ -1649,7 +1814,8 @@ impl AppView {
     /// handle is the last and its store can close: the shell this window kept (a shell shown earlier still held it
     /// behind the forced screen), the screen, the subscriptions, the instance registry's hold (Task 27) and every
     /// app-wide holder ([`crate::release::release_client`]).
-    fn release(&mut self, client: &Rc<Client>, cx: &mut Context<Self>) {
+    fn release(&mut self, client: &Rc<Client>, window: &Window, cx: &mut Context<Self>) {
+        crate::screens::diagnostics::banner::left(window.window_handle().window_id(), cx);
         self.signup_codes = None;
         self.shell = None;
         self.shell_sub = None;
@@ -1712,6 +1878,13 @@ impl AppView {
         let factor_done = std::mem::take(&mut self.factor_done);
         let mut states = client.state();
         let first = states.borrow_and_update().clone();
+        // Settled while no window showed it.
+        if first.profile.signed_out {
+            return self.signed_out(client, window, cx);
+        }
+        if let Some(e) = boot::ended(&first) {
+            return self.client_ended(client, e, window, cx);
+        }
         crate::density::follow(window, &first, cx);
         crate::motion::follow(&first, cx);
         let controls = self.launch.shipping;
@@ -1734,6 +1907,15 @@ impl AppView {
                     if let Some(client) = factor_client.upgrade() {
                         let _ = this
                             .update_in(cx, |this, window, cx| this.signed_out(client, window, cx));
+                    }
+                    break;
+                }
+                // The device was removed, or the client cannot go on: said at once, under the settings too.
+                if let Some(e) = boot::ended(&next) {
+                    if let Some(client) = factor_client.upgrade() {
+                        let _ = this.update_in(cx, |this, window, cx| {
+                            this.client_ended(client, e, window, cx)
+                        });
                     }
                     break;
                 }
@@ -2218,6 +2400,10 @@ impl AppView {
     fn render_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         // Any screen but the shell draws no message log: its "started music" cards are off screen (Decision D10).
         if !matches!(self.screen, Screen::Shell(_)) {
+            dilla_desktop_ui::components::toast::forget_notice_column(
+                window.window_handle().window_id(),
+                cx,
+            );
             crate::screens::bot_admin::player::cards_off_screen(
                 window.window_handle().window_id(),
                 cx,
@@ -2230,8 +2416,20 @@ impl AppView {
                 let (retry, sign_in, confirming, reset) =
                     (this.clone(), this.clone(), this.clone(), this.clone());
                 let reset_cfg = cfg.clone();
+                let host = host_name(&cfg);
+                let copy = self.unsent.clone().map(|text| {
+                    let copied = this.clone();
+                    boot::Copy {
+                        copied: self.unsent_copied,
+                        on_copy: Rc::new(move |_, cx| {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
+                            let _ = copied.update(cx, |this, cx| this.note_copied(cx));
+                        }),
+                    }
+                });
                 boot::fatal(
                     error,
+                    &host,
                     self.boot_confirming,
                     f32::from(window.viewport_size().width),
                     boot::FailureActions {
@@ -2255,6 +2453,7 @@ impl AppView {
                                 this.reset_device(reset_cfg.clone(), window, cx);
                             });
                         }),
+                        copy,
                     },
                     cx,
                 )
@@ -2265,6 +2464,7 @@ impl AppView {
                 let noop: boot::Press = Rc::new(|_, _| {});
                 boot::fatal(
                     error,
+                    "chat.example.org",
                     self.boot_confirming,
                     f32::from(window.viewport_size().width),
                     boot::FailureActions {
@@ -2272,6 +2472,7 @@ impl AppView {
                         on_sign_in: noop.clone(),
                         on_confirming: Rc::new(|_, _, _| {}),
                         on_reset: noop,
+                        copy: None,
                     },
                     cx,
                 )
@@ -2342,7 +2543,9 @@ impl AppView {
                 .bg(color::BG)
                 .child(body)
                 .children(strips.into_iter().flatten())
-                .children(compact_chrome),
+                .children(compact_chrome)
+                // Last: the screen has said where its message column is.
+                .child(dilla_desktop_ui::components::toast::notice_column_check()),
         )
         .into_any_element()
     }
@@ -2356,6 +2559,7 @@ impl AppView {
             // The toast (Toast.tsx's `ToastHost`): last in the root, 24px over its bottom edge.
             .child(dilla_desktop_ui::components::toast::ToastHost::new(
                 "toast-host",
+                crate::strings::t("toast.from"),
             ))
             .children(root_focus_probe(&self.root_focus))
             .into_any_element()

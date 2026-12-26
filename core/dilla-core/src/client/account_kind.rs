@@ -131,7 +131,7 @@ pub(super) fn await_kind(
 pub(super) type AwaitingRow = (i64, Vec<u8>, Option<Vec<u8>>, Option<Vec<u8>>);
 
 /// Takes every entry waiting for `user`'s kind out of `app_awaiting_kind`.
-fn take_awaiting(
+pub(super) fn take_awaiting(
     c: &rusqlite::Connection,
     user: &[u8; 16],
 ) -> Result<Vec<AwaitingRow>, StorageError> {
@@ -150,6 +150,8 @@ fn take_awaiting(
             "DELETE FROM app_awaiting_kind WHERE user_id=?1",
             [user.as_slice()],
         )?;
+        // One may be refused now, and its restored edits stay.
+        super::unlinked::owe(c)?;
     }
     Ok(rows)
 }

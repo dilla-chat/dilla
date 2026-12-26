@@ -204,19 +204,28 @@ impl KeyEntry {
         }
     }
 
-    /// The key was refused while the instance stores recovery data that is not this account's: `line`
-    /// ([`root_mismatch_line`]) is the reason, not the key.
-    pub fn refused_for_root(&mut self, line: String) {
-        self.busy = false;
-        self.banner = Some(line);
-    }
-
     pub fn hint(&self) -> String {
         tf("signin.key.hint", &[("n", &self.counted.to_string())])
     }
 }
 
-/// What the shell's banner, Devices & sync and a refused recovery key say while the instance stores a recovery root this
+/// What a dialog that needs the recovery key holds.
+#[derive(Debug, PartialEq, Eq)]
+pub enum KeyDialogBody {
+    /// The recovery-key field.
+    AskKey,
+    /// No key can work: the reason, in place of the field.
+    CannotWork(String),
+}
+
+/// The rule of the two key dialogs that need the recovery root (remove a device, sign out this device): while the one
+/// on the instance is not this account's, no key works and none is asked for. Turning sync on opens the state object
+/// only and always asks.
+pub fn key_dialog_body(state: &AppState) -> KeyDialogBody {
+    root_mismatch_line(state).map_or(KeyDialogBody::AskKey, KeyDialogBody::CannotWork)
+}
+
+/// What the shell's banner, Devices & sync and the key dialogs say while the instance stores a recovery root this
 /// account did not seal (BACKUPS-RECOVERY-04); `None` while the roots match.
 pub fn root_mismatch_line(state: &AppState) -> Option<String> {
     state.profile.root_mismatch.then(|| {

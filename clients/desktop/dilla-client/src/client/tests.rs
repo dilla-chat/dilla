@@ -55,29 +55,55 @@ fn a_disconnect_during_a_renewal_keeps_the_connection_down() {
     // A refusal starts the one renewal; the app takes the connection down before it ends: the renewed session is kept
     // for the app's own reconnect, and no gateway is started against the disconnect.
     let mut gate = RenewGate::default();
-    assert_eq!(gate.refused(), OnRefused::Renew);
+    assert_eq!(gate.refused(), OnRefused::Renew(Duration::ZERO));
     assert_eq!(gate.done(Renewal::Renewed, true), AfterRenewal::Stay);
 }
 
 #[test]
 fn a_reconnect_overtaking_a_renewal_waits_for_its_verdict() {
     // disconnect + reconnect while the renewal is out: the new gateway, on the old token, is refused too. That refusal
-    // waits (no "sign in again"); the renewal then restarts the gateway on the new session, and its ready re-arms.
+    // waits (no "sign in again"); the renewal then restarts the gateway on the new session.
     let mut gate = RenewGate::default();
-    assert_eq!(gate.refused(), OnRefused::Renew);
+    assert_eq!(gate.refused(), OnRefused::Renew(Duration::ZERO));
     assert_eq!(gate.refused(), OnRefused::Wait);
     assert_eq!(gate.done(Renewal::Renewed, false), AfterRenewal::Restart);
-    gate.ready();
-    assert_eq!(gate.refused(), OnRefused::Renew, "one renewal per ready");
 }
 
-#[test]
-fn a_second_refusal_before_the_next_ready_signs_out() {
+/// A host that refuses a session it has just issued contradicts itself: no verdict about this device. Each further
+/// renewal waits longer. A ready starts the waits over, but only once [`RENEWAL_PACE`] passed since the last renewal, or
+/// a host that ends each connection right after its ready would be asked again and again without a wait.
+#[tokio::test(start_paused = true)]
+async fn a_second_refusal_before_the_next_ready_renews_again() {
     let mut gate = RenewGate::default();
-    assert_eq!(gate.refused(), OnRefused::Renew);
-    assert_eq!(gate.done(Renewal::Renewed, false), AfterRenewal::Restart);
-    assert_eq!(gate.refused(), OnRefused::SignOut);
-    let mut gate = RenewGate::default();
+    let renewed_after = |gate: &mut RenewGate| {
+        let OnRefused::Renew(wait) = gate.refused() else {
+            panic!("a refusal renews");
+        };
+        assert_eq!(gate.done(Renewal::Renewed, false), AfterRenewal::Restart);
+        wait
+    };
+    // A host that ends each connection at its ready. The renewal asks after its wait, and is answered at once.
+    let mut waits = Vec::new();
+    for _ in 0..12 {
+        let wait = renewed_after(&mut gate);
+        tokio::time::advance(wait).await;
+        gate.ready();
+        waits.push(nominal(wait));
+    }
+    assert_eq!(waits, [0, 1, 2, 4, 8, 16, 30, 30, 30, 30, 30, 30]);
+    let renewed_after = |gate: &mut RenewGate| nominal(renewed_after(gate));
+    // Time alone does not start them over.
+    gate.ready = false;
+    tokio::time::advance(RENEWAL_PACE * 2).await;
+    assert_eq!(renewed_after(&mut gate), 30);
+    tokio::time::advance(RENEWAL_PACE * 2).await;
+    // A ready that lasts does, also when the connection came back once more just before the refusal.
+    gate.ready();
+    tokio::time::advance(RENEWAL_PACE).await;
+    gate.ready();
+    assert_eq!(renewed_after(&mut gate), 0);
+    assert_eq!(renewed_after(&mut gate), 1);
+    // The device's own refusal, confirmed, still signs out.
     gate.refused();
     assert_eq!(gate.done(Renewal::SignedOut, false), AfterRenewal::SignOut);
 }
@@ -171,16 +197,25 @@ fn offline_parts_on(
     conn: Arc<Mutex<rusqlite::Connection>>,
     tx: mpsc::UnboundedSender<Update>,
 ) -> (CoreHandle, Arc<Api>, Arc<Engine>) {
+    parts_at("http://127.0.0.1:9", conn, tx)
+}
+
+/// [`offline_parts_on`] whose HTTP requests go to `base` ([`http_host`]).
+fn parts_at(
+    base: &str,
+    conn: Arc<Mutex<rusqlite::Connection>>,
+    tx: mpsc::UnboundedSender<Update>,
+) -> (CoreHandle, Arc<Api>, Arc<Engine>) {
     let core: CoreHandle = Arc::new(Mutex::new(
         dilla_core::client::ClientCore::open(conn).unwrap(),
     ));
     let auth = AuthToken::new("token");
-    let http =
-        ReqwestHttp::new(url::Url::parse("http://127.0.0.1:9").unwrap(), auth.clone()).unwrap();
+    let http = ReqwestHttp::new(url::Url::parse(base).unwrap(), auth.clone()).unwrap();
     // The client's own Api, wired as `Client::start` wires it (re-review N3).
     let api = client_api(http, SocketRequests::new(), auth, core.clone(), &tx);
     let instance = crate::sync::api::InstanceInfo {
         instance_id: [1; 16],
+        generation: 1,
         policy_version: 1,
         external_sender_pub: [0; 32],
     };
@@ -987,16 +1022,16 @@ async fn a_connects_connecting_is_queued_before_its_gateway_starts() {
 #[test]
 fn renewed_token_after_ready_does_not_restart() {
     let mut gate = RenewGate::default();
-    assert_eq!(gate.refused(), OnRefused::Renew);
+    assert!(matches!(gate.refused(), OnRefused::Renew(_)));
     gate.ready();
     assert_eq!(gate.done(Renewal::Renewed, false), AfterRenewal::Stay);
-    // The next refusal is a new one: this ready re-armed the renewal, and it restarts as usual.
-    assert_eq!(gate.refused(), OnRefused::Renew);
+    // The next refusal is a new one, and its renewal restarts as usual.
+    assert!(matches!(gate.refused(), OnRefused::Renew(_)));
     assert_eq!(gate.done(Renewal::Renewed, false), AfterRenewal::Restart);
     // A ready before a renewal starts is no reason to skip its restart.
     let mut gate = RenewGate::default();
     gate.ready();
-    assert_eq!(gate.refused(), OnRefused::Renew);
+    assert!(matches!(gate.refused(), OnRefused::Renew(_)));
     assert_eq!(gate.done(Renewal::Renewed, false), AfterRenewal::Restart);
     // A device the instance refused is signed out whatever came meanwhile.
     let mut gate = RenewGate::default();
@@ -1030,8 +1065,23 @@ fn offline_publisher_on(
     CoreHandle,
     Arc<Engine>,
 ) {
+    publisher_at("http://127.0.0.1:9", conn)
+}
+
+/// [`offline_publisher_on`] whose HTTP requests go to `base` ([`http_host`]).
+#[allow(clippy::type_complexity)]
+fn publisher_at(
+    base: &str,
+    conn: Arc<Mutex<rusqlite::Connection>>,
+) -> (
+    Publisher,
+    mpsc::UnboundedReceiver<Update>,
+    watch::Receiver<Arc<AppState>>,
+    CoreHandle,
+    Arc<Engine>,
+) {
     let (tx, rx) = mpsc::unbounded_channel();
-    let (core, api, engine) = offline_parts_on(conn, tx.clone());
+    let (core, api, engine) = parts_at(base, conn, tx.clone());
     let link = offline_link(engine.clone(), tx.clone());
     let (state_tx, state_rx) = watch::channel(Arc::new(AppState::default()));
     let initial = AppState {
@@ -1135,6 +1185,1051 @@ async fn an_http_pin_refusal_stops_the_gateway_and_fails_the_account() {
     assert!(!has_gateway(&link), "the gateway is down");
 }
 
+/// What only this session could use goes with it, whichever way it ended.
+#[tokio::test]
+async fn an_ended_session_takes_the_bot_secrets_with_it() {
+    use crate::features::bot::sealed::{Sealed, tests::Fake};
+    use crate::state::bot::Conversation;
+    for ended in [Renewal::SignedOut, Renewal::Restored, Renewal::OtherHost] {
+        let what = format!("{ended:?}");
+        let (publisher, rx, state_rx, _core, _engine) = offline_publisher();
+        let updates = publisher.updates.clone();
+        let (inner, _dir) = inner_of(&publisher, state_rx);
+        let sealed = Sealed::new(Arc::new(Fake::default()));
+        crate::features::bot::seal_with(&inner, sealed.clone());
+        let here = Conversation {
+            channel: ChannelId([1; 16]),
+            thread: None,
+        };
+        let memory = sealed.memory();
+        let uncertain = |m: &mut crate::features::bot::memory::CommandMemory| {
+            m.uncertain(here, "/warn user:x reason:y", [1; 16], "warn");
+        };
+        uncertain(&mut memory.lock().unwrap());
+        tokio::spawn(publisher.run(rx));
+        updates.send(Update::Renewed(ended)).unwrap();
+        applied(&updates).await;
+        let left = memory.lock().unwrap().take_reopen(here);
+        assert_eq!(left, None, "{what}");
+    }
+}
+
+/// One request a test's own host got ([`http_host`]).
+pub(crate) struct Asked {
+    pub(crate) method: String,
+    pub(crate) path: String,
+    /// Whether it carried a session token.
+    pub(crate) bearer: bool,
+    pub(crate) body: Vec<u8>,
+}
+
+/// [`http_host`]'s status for a request it never answers, keeping the connection.
+pub(crate) const SILENT: u16 = 0;
+/// [`http_host`]'s status for a 200 whose body ends one byte before its length.
+pub(crate) const CUT: u16 = 1;
+
+/// A host of the test's own on the loopback: `answer` gives each request its status and body. Answers its address. Its
+/// generation is 1, as [`bare_ready`]'s.
+pub(crate) async fn http_host(
+    answer: impl Fn(&Asked) -> (u16, Vec<u8>) + Send + Sync + 'static,
+) -> url::Url {
+    http_host_of(1, answer).await
+}
+
+/// [`http_host`] of this generation. As the real one, it names it in every answer that is not a refusal.
+async fn http_host_of(
+    generation: u64,
+    answer: impl Fn(&Asked) -> (u16, Vec<u8>) + Send + Sync + 'static,
+) -> url::Url {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    /// The request in `got`, once all of it is there.
+    fn whole(got: &[u8]) -> Option<Asked> {
+        let end = got.windows(4).position(|w| w == b"\r\n\r\n")?;
+        let head = String::from_utf8_lossy(&got[..end]).into_owned();
+        let header = |name: &str| {
+            head.lines().skip(1).find_map(|l| {
+                let (k, v) = l.split_once(':')?;
+                k.eq_ignore_ascii_case(name).then(|| v.trim().to_owned())
+            })
+        };
+        let len = header("content-length").map_or(0, |v| v.parse().unwrap());
+        let body = got.get(end + 4..end + 4 + len)?.to_vec();
+        let mut line = head.lines().next()?.split(' ');
+        Some(Asked {
+            method: line.next()?.to_owned(),
+            path: line.next()?.to_owned(),
+            bearer: header("authorization").is_some(),
+            body,
+        })
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let answer = Arc::new(answer);
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let answer = answer.clone();
+            tokio::spawn(async move {
+                let (mut got, mut buf) = (Vec::new(), vec![0; 65536]);
+                let asked = loop {
+                    match stream.read(&mut buf).await {
+                        Ok(n) if n > 0 => got.extend_from_slice(&buf[..n]),
+                        _ => return,
+                    }
+                    if let Some(asked) = whole(&got) {
+                        break asked;
+                    }
+                };
+                let (status, body) = answer(&asked);
+                let (status, length) = match status {
+                    SILENT => std::future::pending().await,
+                    CUT => (200, body.len() + 1),
+                    _ => (status, body.len()),
+                };
+                let named = match status {
+                    ..400 => format!("x-dilla-generation: {generation}\r\n"),
+                    _ => String::new(),
+                };
+                let head = format!(
+                    "HTTP/1.1 {status} X\r\nconnection: close\r\n{named}content-length: {length}\r\n\r\n",
+                );
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.write_all(&body).await;
+            });
+        }
+    });
+    url::Url::parse(&base).unwrap()
+}
+
+/// The instance's own refusal with `code`.
+pub(crate) fn refusal(code: &str) -> Vec<u8> {
+    crate::sync::requests::script::refusal(code, None)
+}
+
+/// What `POST /v1/devices/{id}/sessions/challenge` answers.
+pub(crate) fn challenge_answer() -> Vec<u8> {
+    let mut e = dilla_core::cbor::Encoder::new();
+    e.array(2).bytes(&[7; 32]).uint(1 << 40);
+    e.into_vec()
+}
+
+/// What `POST /v1/devices/{id}/sessions` answers for the seeded store's device: an enrolled session.
+pub(crate) fn session_answer() -> Vec<u8> {
+    let mut e = dilla_core::cbor::Encoder::new();
+    e.array(7).text("renewed").uint(0);
+    e.bytes(&[2; 16]).bytes(&[9; 16]);
+    e.uint(1 << 40).uint(1 << 40).uint(1);
+    e.into_vec()
+}
+
+/// What `GET /v1/auth/factors` answers for an account that owes none.
+pub(crate) fn no_factor_owed() -> Vec<u8> {
+    let mut e = dilla_core::cbor::Encoder::new();
+    e.array(5).uint(0).uint(0).uint(0).uint(0).uint(0);
+    e.into_vec()
+}
+
+/// `GET /v1/instance`'s document, as far as the client reads it here.
+pub(crate) fn instance_document(id: [u8; 16], signer: [u8; 32]) -> Vec<u8> {
+    instance_document_of(id, signer, 1)
+}
+
+fn instance_document_of(id: [u8; 16], signer: [u8; 32], generation: u64) -> Vec<u8> {
+    let mut e = dilla_core::cbor::Encoder::new();
+    e.array(11).null().null().null().bytes(&id);
+    e.uint(generation).null().null().null();
+    e.uint(1).null().bytes(&signer);
+    e.into_vec()
+}
+
+/// The first published state that `is` holds for.
+async fn until(
+    state: &mut watch::Receiver<Arc<AppState>>,
+    what: &str,
+    is: impl Fn(&AppState) -> bool,
+) -> Arc<AppState> {
+    tokio::time::timeout(Duration::from_secs(20), state.wait_for(|s| is(s)))
+        .await
+        .unwrap_or_else(|_| panic!("timed out: {what}"))
+        .unwrap()
+        .clone()
+}
+
+/// Everything sent to the publisher before this is applied and published.
+async fn applied(updates: &mpsc::UnboundedSender<Update>) {
+    let (tx, done) = oneshot::channel();
+    let nothing = Box::new(|_: &mut AppState| {});
+    updates.send(Update::ApplyPublished(nothing, tx)).unwrap();
+    done.await.unwrap().unwrap();
+}
+
+fn refused_session() -> Update {
+    Update::Connection(ConnectionEvent::Refused(Refusal::Revoked, 4004))
+}
+
+/// The whole way of a removal: the gateway is refused, the instance refuses the device's key too, and refuses it again
+/// [`REVOKE_CONFIRM`] later. Until then the app says that it connects; from then on it holds no session, and nothing that
+/// still comes in connects it again.
+#[tokio::test]
+async fn a_removed_device_is_signed_out_by_the_second_refusal() {
+    for code in ["E_UNAUTHENTICATED", "E_ACCOUNT_DELETED"] {
+        let attempts = Arc::new(Mutex::new(Vec::new()));
+        let seen = attempts.clone();
+        let base = http_host(move |r| {
+            if r.path.ends_with("/challenge") {
+                return (201, challenge_answer());
+            }
+            if r.path.ends_with("/sessions") {
+                seen.lock().unwrap().push(tokio::time::Instant::now());
+            }
+            (401, refusal(code))
+        })
+        .await;
+        let (store, _) = seeded_community_store();
+        let (publisher, rx, mut state_rx, core, _engine) = publisher_at(base.as_str(), store);
+        with_core(&core, |c| c.session_store("stored", 1 << 40, 1 << 40))
+            .await
+            .unwrap();
+        let (updates, link) = (publisher.updates.clone(), publisher.link.clone());
+        link.connect();
+        tokio::spawn(publisher.run(rx));
+        updates.send(refused_session()).unwrap();
+        applied(&updates).await;
+        let asking = state_rx.borrow_and_update().clone();
+        assert_eq!(asking.account.phase, AccountPhase::Ready, "{code}");
+        assert_eq!(asking.connection.status, ConnectionStatus::Connecting);
+
+        let out = until(&mut state_rx, "signed out", |s| {
+            s.account.phase != AccountPhase::Ready
+        })
+        .await;
+        assert_eq!(out.account.phase, AccountPhase::Revoked, "{code}");
+        assert_eq!(out.account.failure, None);
+        {
+            // An establishment asks twice by itself (a nonce may be lost): the confirmation is a second one.
+            let at = attempts.lock().unwrap();
+            assert_eq!(at.len(), 4, "{code}");
+            assert!(at[2] - at[1] >= REVOKE_CONFIRM, "{code}");
+        }
+        assert!(!has_gateway(&link), "the gateway is down");
+        let session = with_core(&core, |c| c.session().unwrap()).await;
+        assert_eq!(session, b"\xf6", "no session is stored");
+
+        // What was still on its way: the end of a renewal that got a session, and a refusal.
+        updates.send(Update::Renewed(Renewal::Renewed)).unwrap();
+        updates.send(refused_session()).unwrap();
+        applied(&updates).await;
+        assert!(!has_gateway(&link), "nothing connects a removed device");
+        let after = state_rx.borrow().clone();
+        assert_eq!(after.account.phase, AccountPhase::Revoked);
+        assert_eq!(after.connection.status, ConnectionStatus::Offline);
+    }
+}
+
+/// What a start asks the instance ([`start_session`]), by route.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    Session,
+    Instance,
+    List,
+    Factors,
+}
+
+/// How [`start_session`] ended against a host that serves the seeded account, except that `refuse` says for a step and
+/// the number of times it was asked before what the host answers instead. With `stored` the device still holds a session
+/// that has not run out. Also the time of each session request.
+async fn started_against(
+    stored: bool,
+    refuse: impl Fn(Step, usize) -> Option<(u16, Vec<u8>)> + Send + Sync + 'static,
+) -> (Result<bool, ClientError>, Vec<tokio::time::Instant>) {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    let base = http_host(move |r| {
+        let step = match r.path.as_str() {
+            p if p.ends_with("/challenge") => return (201, challenge_answer()),
+            p if p.ends_with("/sessions") => Step::Session,
+            p if p.ends_with("/device-list") => Step::List,
+            "/v1/instance" => Step::Instance,
+            "/v1/auth/factors" => Step::Factors,
+            _ => return (404, refusal("E_NOT_FOUND")),
+        };
+        let mut asked = seen.lock().unwrap();
+        let before = asked.iter().filter(|(s, _)| *s == step).count();
+        asked.push((step, tokio::time::Instant::now()));
+        if let Some(answer) = refuse(step, before) {
+            return answer;
+        }
+        match step {
+            Step::Session => (201, session_answer()),
+            Step::Instance => (200, instance_document([1; 16], seed_signer())),
+            Step::List => (204, Vec::new()),
+            Step::Factors => (200, no_factor_owed()),
+        }
+    })
+    .await;
+    let (store, _) = seeded_community_store();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let (core, api, _engine) = parts_at(base.as_str(), store, tx);
+    if stored {
+        with_core(&core, |c| c.session_store("stored", 1 << 40, 1 << 40))
+            .await
+            .unwrap();
+    }
+    let ended = start_session(&api, &core, &[2; 16], &[9; 16]).await;
+    let mut asked = asked.lock().unwrap().clone();
+    asked.retain(|(step, _)| *step == Step::Session);
+    let sessions = asked.into_iter().map(|(_, at)| at).collect();
+    (ended.map(|(_, owed)| owed), sessions)
+}
+
+/// A page of something in front of the instance.
+fn login_page() -> (u16, Vec<u8>) {
+    (401, b"<html>Sign in to the network</html>".to_vec())
+}
+
+/// A start holds the instance to the same rule as a running client: a removal is the instance's own refusal, given again
+/// [`REVOKE_CONFIRM`] later. A device removed while it still held a session is told the same way.
+#[tokio::test]
+async fn a_removed_device_is_told_at_the_start_by_the_second_refusal() {
+    for stored in [false, true] {
+        for code in ["E_UNAUTHENTICATED", "E_ACCOUNT_DELETED"] {
+            let (ended, at) = started_against(stored, move |step, _| {
+                // With the device removed its session is refused at every route.
+                (stored || step == Step::Session).then(|| (401, refusal(code)))
+            })
+            .await;
+            assert!(matches!(ended, Err(ClientError::Revoked)), "{ended:?}");
+            // The last two establishments ask twice each.
+            let n = at.len();
+            assert!(n >= 4, "{code}, stored {stored}: asked {n} times");
+            assert!(at[n - 2] - at[n - 3] >= REVOKE_CONFIRM, "{code}, {stored}");
+            assert!(at[n - 1] - at[0] < REVOKE_CONFIRM * 2, "{code}, {stored}");
+        }
+    }
+}
+
+/// Two quick refusals are one establishment: a host that has just started can give them. The start goes on when the
+/// host then takes the device.
+#[tokio::test]
+async fn two_quick_refusals_do_not_end_a_start() {
+    let (ended, at) = started_against(false, |step, n| {
+        (step == Step::Session && n < 2).then(|| (401, refusal("E_UNAUTHENTICATED")))
+    })
+    .await;
+    assert!(matches!(ended, Ok(false)), "{ended:?}");
+    assert!(at[2] - at[1] >= REVOKE_CONFIRM);
+}
+
+/// A 401 that is not the instance's word about this device, at any step of a start, is tried again; one that stays is a
+/// fault with its code, never a removal. So is the instance's own code at a step after it issued a session: only its
+/// answer to the device's key counts.
+#[tokio::test]
+async fn a_start_takes_no_other_401_for_a_removal() {
+    let page = || (login_page(), "E_HTTP");
+    let own = || ((401, refusal("E_UNAUTHENTICATED")), "E_UNAUTHENTICATED");
+    let cases = [
+        (Step::Session, page()),
+        (Step::Instance, page()),
+        (Step::Instance, own()),
+        (Step::List, page()),
+        (Step::List, own()),
+        (Step::Factors, page()),
+        (Step::Factors, own()),
+    ];
+    for (at, (answer, code)) in cases {
+        let always = answer.clone();
+        let (ended, _) =
+            started_against(false, move |step, _| (step == at).then(|| always.clone())).await;
+        assert!(
+            matches!(&ended, Err(ClientError::Sync(c)) if c == code),
+            "{at:?} {code} for good: {ended:?}"
+        );
+        // One request is asked twice by itself, but a session only once: this lasts longer than that.
+        let lasts = if at == Step::Session { 1 } else { 2 };
+        let (ended, _) = started_against(false, move |step, n| {
+            (step == at && n < lasts).then(|| answer.clone())
+        })
+        .await;
+        assert!(
+            matches!(ended, Ok(false)),
+            "{at:?} {code} for a moment: {ended:?}"
+        );
+    }
+}
+
+/// The host's store failed for a moment while the device signed in: that is a 500 now, and a start asks again as it did
+/// when it was a 401.
+#[tokio::test]
+async fn a_start_asks_again_after_a_fault_of_the_host() {
+    let (ended, _) = started_against(false, |step, n| {
+        (step == Step::Session && n < 1).then(|| (500, refusal("E_INTERNAL")))
+    })
+    .await;
+    assert!(matches!(ended, Ok(false)), "{ended:?}");
+}
+
+/// A session the instance issues and then refuses is renewed again, and the second renewal waits before it asks.
+#[tokio::test]
+async fn a_renewal_after_a_refused_one_waits_before_it_asks() {
+    let challenges = Arc::new(Mutex::new(Vec::new()));
+    let seen = challenges.clone();
+    let base = http_host(move |r| {
+        if r.path.ends_with("/challenge") {
+            seen.lock().unwrap().push(tokio::time::Instant::now());
+            return (201, challenge_answer());
+        }
+        match r.path.as_str() {
+            "/v1/instance" => (200, instance_document([1; 16], seed_signer())),
+            "/v1/auth/factors" => (200, no_factor_owed()),
+            _ => (201, session_answer()),
+        }
+    })
+    .await;
+    let (store, _) = seeded_community_store();
+    let (publisher, rx, mut state_rx, _core, _engine) = publisher_at(base.as_str(), store);
+    let (updates, link) = (publisher.updates.clone(), publisher.link.clone());
+    tokio::spawn(publisher.run(rx));
+    let mut refused_at = Vec::new();
+    for _ in 0..2 {
+        refused_at.push(tokio::time::Instant::now());
+        updates.send(refused_session()).unwrap();
+        // The renewal is over once it started a gateway.
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while !has_gateway(&link) {
+                applied(&updates).await;
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the renewal connects again");
+        link.disconnect();
+    }
+    let at = challenges.lock().unwrap().clone();
+    assert_eq!(at.len(), 2, "one establishment each");
+    assert!(at[1] - refused_at[1] >= renewal_backoff(1));
+    let state = until(&mut state_rx, "a state", |_| true).await;
+    assert_eq!(state.account.phase, AccountPhase::Ready, "never signed out");
+}
+
+/// A session a running client got again is held to the pin before anything goes out over it: while the instance cannot be
+/// read, no gateway is started and the renewal asks again; an instance that is another one ends it for good.
+#[tokio::test]
+async fn a_renewed_session_is_held_to_the_pin() {
+    for (then, holds) in [
+        (instance_document([1; 16], seed_signer()), true),
+        (instance_document([5; 16], seed_signer()), false),
+    ] {
+        let instance = Arc::new(Mutex::new((503, Vec::new())));
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let (served, seen) = (instance.clone(), asked.clone());
+        let base = http_host(move |r| {
+            seen.lock().unwrap().push(r.path.clone());
+            match r.path.as_str() {
+                "/v1/instance" => served.lock().unwrap().clone(),
+                "/v1/auth/factors" => (200, no_factor_owed()),
+                p if p.ends_with("/challenge") => (201, challenge_answer()),
+                _ => (201, session_answer()),
+            }
+        })
+        .await;
+        let sessions = || {
+            let asked = asked.lock().unwrap();
+            asked.iter().filter(|p| p.ends_with("/sessions")).count()
+        };
+        let (store, _) = seeded_community_store();
+        let (publisher, rx, mut state_rx, _core, _engine) = publisher_at(base.as_str(), store);
+        let (updates, link) = (publisher.updates.clone(), publisher.link.clone());
+        tokio::spawn(publisher.run(rx));
+        updates.send(refused_session()).unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        while sessions() < 2 {
+            assert!(tokio::time::Instant::now() < deadline, "it asks again");
+            applied(&updates).await;
+            assert!(!has_gateway(&link), "the instance was not checked");
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            !asked.lock().unwrap().iter().any(|p| p.contains("factors")),
+            "nothing goes out over an unchecked session"
+        );
+        *instance.lock().unwrap() = (200, then);
+        if holds {
+            while !has_gateway(&link) {
+                assert!(tokio::time::Instant::now() < deadline, "it connects");
+                applied(&updates).await;
+                tokio::task::yield_now().await;
+            }
+            link.disconnect();
+        } else {
+            let state = until(&mut state_rx, "the other host", |s| {
+                s.account.phase == AccountPhase::Failed
+            })
+            .await;
+            assert_eq!(state.account.failure, Some(AccountFailure::OtherHost));
+            assert!(!has_gateway(&link));
+        }
+    }
+}
+
+/// Before a confirmed refusal counts as a removal the host is held to the pin and to the generation this device was last
+/// connected to: another host's refusal, and that of one restored from a backup older than the device, have causes of
+/// their own. The same at a start and in a running client. A host that shows its document to its members only names its
+/// generation in its other answers.
+#[tokio::test]
+async fn a_restored_server_is_not_a_removal() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Cause {
+        Removed,
+        Restored,
+        OtherHost,
+    }
+    let mut changed = seed_signer();
+    changed[0] ^= 1;
+    let served = |id, signer, generation| {
+        let document = instance_document_of([id; 16], signer, generation);
+        (generation, (200, document))
+    };
+    let private = |generation| (generation, (401, refusal("E_UNAUTHENTICATED")));
+    // The generation this device was last connected to, the host's own with its document, and what the refusal means.
+    let cases = [
+        (Some(3), served(1, seed_signer(), 3), Cause::Removed),
+        (Some(3), served(1, seed_signer(), 4), Cause::Restored),
+        (Some(3), private(3), Cause::Removed),
+        (Some(3), private(4), Cause::Restored),
+        // Never connected: there is nothing to compare with.
+        (None, served(1, seed_signer(), 4), Cause::Removed),
+        (Some(3), served(5, seed_signer(), 3), Cause::OtherHost),
+        (Some(3), served(1, changed, 4), Cause::OtherHost),
+    ];
+    // Side by side: each waits out the confirmation.
+    let mut waiting = tokio::task::JoinSet::new();
+    for (n, (last, (generation, document), cause)) in cases.into_iter().enumerate() {
+        for running in [false, true] {
+            let document = document.clone();
+            waiting.spawn(async move {
+                let what = format!("case {n}, running {running}");
+                let base = http_host_of(generation, move |r| match r.path.as_str() {
+                    "/v1/instance" => document.clone(),
+                    p if p.ends_with("/challenge") => (201, challenge_answer()),
+                    _ => (401, refusal("E_UNAUTHENTICATED")),
+                })
+                .await;
+                let (store, _) = seeded_community_store();
+                if !running {
+                    let (tx, _rx) = mpsc::unbounded_channel();
+                    let (core, api, _engine) = parts_at(base.as_str(), store, tx);
+                    if let Some(last) = last {
+                        with_core(&core, move |c| c.instance_generation_put(last))
+                            .await
+                            .unwrap();
+                    }
+                    let ended = start_session(&api, &core, &[2; 16], &[9; 16]).await;
+                    let as_said = match &ended {
+                        Err(ClientError::Revoked) => cause == Cause::Removed,
+                        Err(ClientError::ServerRestored) => cause == Cause::Restored,
+                        Err(ClientError::Sync(code)) => {
+                            cause == Cause::OtherHost && code == "E_CORE_STATE"
+                        }
+                        _ => false,
+                    };
+                    assert!(as_said, "{what}: {cause:?}, not {ended:?}");
+                    return;
+                }
+                let (publisher, rx, mut state_rx, core, _engine) =
+                    publisher_at(base.as_str(), store);
+                let (updates, link) = (publisher.updates.clone(), publisher.link.clone());
+                link.connect();
+                tokio::spawn(publisher.run(rx));
+                if let Some(generation) = last {
+                    // The ready keeps it in the store, for the next start as well.
+                    let info = crate::gateway::ReadyInfo {
+                        generation,
+                        ..bare_ready()
+                    };
+                    let ready = ConnectionEvent::Ready(Box::new(info));
+                    updates.send(Update::Connection(ready)).unwrap();
+                    let kept = || with_core(&core, |c| c.instance_generation().unwrap());
+                    tokio::time::timeout(Duration::from_secs(20), async {
+                        while kept().await != last {
+                            tokio::task::yield_now().await;
+                        }
+                    })
+                    .await
+                    .expect("the generation is kept");
+                }
+                updates.send(refused_session()).unwrap();
+                let out = until(&mut state_rx, &what, |s| {
+                    matches!(
+                        s.account.phase,
+                        AccountPhase::Revoked | AccountPhase::Failed
+                    )
+                })
+                .await;
+                let expected = match cause {
+                    Cause::Removed => (AccountPhase::Revoked, None),
+                    Cause::Restored => (AccountPhase::Failed, Some(AccountFailure::ServerRestored)),
+                    Cause::OtherHost => (AccountPhase::Failed, Some(AccountFailure::OtherHost)),
+                };
+                assert_eq!((out.account.phase, out.account.failure), expected, "{what}");
+                assert_eq!(out.connection.status, ConnectionStatus::Offline, "{what}");
+                // Each of them is final, and leaves no session behind.
+                updates.send(refused_session()).unwrap();
+                applied(&updates).await;
+                assert!(!has_gateway(&link), "{what}: the gateway is down");
+                let session = with_core(&core, |c| c.session().unwrap()).await;
+                assert_eq!(session, b"\xf6", "{what}: no session is stored");
+            });
+        }
+    }
+    while let Some(ended) = waiting.join_next().await {
+        ended.unwrap();
+    }
+}
+
+/// A host whose document cannot be read is no known host: its refusal is asked about again, for as long as a running
+/// client asks and for as long as a start does, and is never called a removal.
+#[tokio::test(start_paused = true)]
+async fn a_refusal_of_an_unread_host_is_no_removal() {
+    let revoked = || Err(SessionError::Revoked);
+    let unread = || answered(503, "E_UNAVAILABLE");
+    for (found, outcome) in [
+        (Ok(()), Renewal::SignedOut),
+        (Err(SessionError::Restored), Renewal::Restored),
+        (Err(SessionError::OtherHost), Renewal::OtherHost),
+    ] {
+        let refusals = vec![revoked(), revoked(), revoked()];
+        assert_eq!(
+            renew_with(refusals, vec![unread(), found]).await,
+            (outcome, vec![3, 1])
+        );
+    }
+    let started = settle_session(|| async { revoked() }, || async { unread() }, start_retry);
+    let ended = tokio::time::timeout(Duration::from_secs(60), started).await;
+    let ended = ended.expect("a start ends");
+    assert!(
+        matches!(&ended, Err(SessionError::Api(e)) if e.is(503, "E_UNAVAILABLE")),
+        "{ended:?}"
+    );
+}
+
+/// The store lost its identity: that is this device's own failure, not the instance's word that it was removed. The
+/// instance is not even asked.
+#[tokio::test]
+async fn a_store_without_an_identity_is_a_failure_and_no_removal() {
+    let (publisher, rx, mut state_rx, _core, _engine) = offline_publisher();
+    let (updates, link) = (publisher.updates.clone(), publisher.link.clone());
+    link.connect();
+    tokio::spawn(publisher.run(rx));
+    updates.send(refused_session()).unwrap();
+    let state = until(&mut state_rx, "a verdict", |s| {
+        s.account.phase != AccountPhase::Ready && s.account.phase != AccountPhase::Loading
+    })
+    .await;
+    assert_eq!(state.account.phase, AccountPhase::Failed);
+    assert_eq!(state.account.failure, Some(AccountFailure::Broken));
+    assert!(!has_gateway(&link));
+}
+
+/// A document that does not decode (a hotel's login page) is no other instance: it is asked for again, and until it is
+/// the pinned one no socket is opened and no session is held. A changed key or another instance's id refuses for good.
+#[tokio::test]
+async fn an_undecodable_instance_document_is_retried() {
+    let pinned = instance_document([1; 16], seed_signer());
+    let mut key = [0x66; 32];
+    key[0] = 0x58;
+    key[31] = 0xe6;
+    let changed = instance_document([1; 16], key);
+    let other = instance_document([5; 16], seed_signer());
+    // A host shows its document to anyone, or to its members only.
+    let cases = [(pinned, true), (changed, false), (other, false)]
+        .into_iter()
+        .flat_map(|(then, opens)| [(then.clone(), opens, false), (then, opens, true)]);
+    for (n, (then, opens, public)) in cases.enumerate() {
+        let document = Arc::new(Mutex::new(b"<html>Welcome to the hotel</html>".to_vec()));
+        // The instance reads (with a session or not) and the sockets asked for.
+        let reads = Arc::new(Mutex::new(Vec::new()));
+        let sockets = Arc::new(AtomicU32::new(0));
+        let (served, read, opened) = (document.clone(), reads.clone(), sockets.clone());
+        let asked = Arc::new(AtomicU32::new(0));
+        let any = asked.clone();
+        let base = http_host(move |r| {
+            any.fetch_add(1, Ordering::SeqCst);
+            match r.path.as_str() {
+                // Before the instance is known there is no socket at all, and one without a session is refused as anywhere.
+                "/gateway" if !r.bearer => {
+                    assert!(public, "a private host was read over a session");
+                    (401, refusal("E_UNAUTHENTICATED"))
+                }
+                "/gateway" => {
+                    opened.fetch_add(1, Ordering::SeqCst);
+                    (503, Vec::new())
+                }
+                "/v1/instance" => {
+                    read.lock().unwrap().push(r.bearer);
+                    let document = served.lock().unwrap().clone();
+                    // The page comes whoever asks.
+                    if r.bearer || public || document.starts_with(b"<") {
+                        (200, document)
+                    } else {
+                        (401, refusal("E_UNAUTHENTICATED"))
+                    }
+                }
+                p if p.ends_with("/challenge") => (201, challenge_answer()),
+                p if p.ends_with("/sessions") => (201, session_answer()),
+                _ => (404, refusal("E_NOT_FOUND")),
+            }
+        })
+        .await;
+        let (store, _) = seeded_community_store();
+        let (mut publisher, rx, mut state_rx, core, engine) = publisher_at(base.as_str(), store);
+        let api = publisher.api.clone();
+        with_core(&core, |c| c.session_store("stored", 1 << 40, 1 << 40))
+            .await
+            .unwrap();
+        let link = Arc::new(Link {
+            server: base,
+            pre_connect: Some(pin_check(publisher.api.clone(), core.clone())),
+            ..Arc::into_inner(offline_link(engine, publisher.updates.clone())).unwrap()
+        });
+        publisher.link = link.clone();
+        link.connect();
+        let updates = publisher.updates.clone();
+        tokio::spawn(publisher.run(rx));
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        while reads.lock().unwrap().len() < 2 {
+            assert!(tokio::time::Instant::now() < deadline, "asked again");
+            applied(&updates).await;
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(sockets.load(Ordering::SeqCst), 0, "case {n}: no socket");
+        assert_eq!(
+            reads.lock().unwrap()[..2],
+            [true, false],
+            "case {n}: a session with a host that was not checked is not used on"
+        );
+        let state = state_rx.borrow_and_update().clone();
+        assert_eq!(state.account.phase, AccountPhase::Ready, "case {n}");
+        assert_eq!(state.connection.status, ConnectionStatus::Connecting);
+
+        *document.lock().unwrap() = then;
+        if opens {
+            while sockets.load(Ordering::SeqCst) == 0 {
+                assert!(tokio::time::Instant::now() < deadline, "it connects");
+                applied(&updates).await;
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(state_rx.borrow().account.failure, None);
+        } else {
+            let state = until(&mut state_rx, "refused for good", |s| {
+                s.account.phase != AccountPhase::Ready
+            })
+            .await;
+            assert_eq!(state.account.phase, AccountPhase::Failed, "case {n}");
+            assert_eq!(state.account.failure, Some(AccountFailure::OtherHost));
+            assert!(!has_gateway(&link), "case {n}");
+            assert_eq!(sockets.load(Ordering::SeqCst), 0, "case {n}: no socket");
+            // Views and running tasks still ask. Nothing of it reaches that host, and no session is left for a next start.
+            let before = asked.load(Ordering::SeqCst);
+            let call = api.http_call::<crate::http::routes::GetFactors>(
+                &[],
+                crate::http::routes::NoBody,
+                true,
+            );
+            assert!(call.await.is_err(), "case {n}");
+            assert!(matches!(
+                api.establish().await,
+                Err(SessionError::OtherHost)
+            ));
+            assert_eq!(asked.load(Ordering::SeqCst), before, "case {n}: it asked");
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+            while with_core(&core, |c| c.session().unwrap()).await != b"\xf6" {
+                assert!(tokio::time::Instant::now() < deadline, "no stored session");
+                tokio::task::yield_now().await;
+            }
+        }
+        link.disconnect();
+    }
+}
+
+/// [`AccountState::failure`](crate::state::AccountState::failure) tells a broken store from another host, with the code
+/// each one's next start reports; in every other phase there is none.
+#[tokio::test]
+async fn a_failure_names_its_cause() {
+    assert_eq!(AccountFailure::Broken.code(), "E_CORE_STORAGE");
+    assert_eq!(AccountFailure::OtherHost.code(), "E_CORE_STATE");
+    assert_eq!(AccountFailure::ServerRestored.code(), "E_SERVER_RESTORED");
+    type Cause = fn(&Arc<Api>, &mpsc::UnboundedSender<Update>);
+    let causes: [(&str, Cause, AccountFailure); 3] = [
+        (
+            "a panicked job",
+            |_, updates| updates.send(Update::Panicked).unwrap(),
+            AccountFailure::Broken,
+        ),
+        (
+            "the gateway's pin check",
+            |_, updates| {
+                let changed = ConnectionEvent::Refused(Refusal::InstanceSignerChanged, 0);
+                updates.send(Update::Connection(changed)).unwrap();
+            },
+            AccountFailure::OtherHost,
+        ),
+        (
+            "the pin check of a session renewed over HTTP",
+            |api, _| drop(api.refuse_pin("E_CORE_STATE")),
+            AccountFailure::OtherHost,
+        ),
+    ];
+    for (what, cause, failure) in causes {
+        let (publisher, rx, mut state_rx, _core, _engine) = offline_publisher();
+        let (api, updates) = (publisher.api.clone(), publisher.updates.clone());
+        tokio::spawn(publisher.run(rx));
+        let ready = ConnectionEvent::Ready(Box::new(bare_ready()));
+        updates.send(Update::Connection(ready)).unwrap();
+        applied(&updates).await;
+        let state = state_rx.borrow_and_update().account.clone();
+        assert_eq!((state.phase, state.failure), (AccountPhase::Ready, None));
+        cause(&api, &updates);
+        let state = until(&mut state_rx, what, |s| {
+            s.account.phase == AccountPhase::Failed
+        })
+        .await;
+        assert_eq!(state.account.failure, Some(failure), "{what}");
+        assert_eq!(state.connection.status, ConnectionStatus::Offline, "{what}");
+    }
+    // A failed one keeps its first cause.
+    let (publisher, rx, state_rx, _core, _engine) = offline_publisher();
+    let (api, updates) = (publisher.api.clone(), publisher.updates.clone());
+    tokio::spawn(publisher.run(rx));
+    updates.send(Update::Renewed(Renewal::Restored)).unwrap();
+    let changed = ConnectionEvent::Refused(Refusal::InstanceSignerChanged, 0);
+    updates.send(Update::Connection(changed)).unwrap();
+    api.refuse_pin("E_CORE_STATE");
+    applied(&updates).await;
+    let first = state_rx.borrow().account.failure;
+    assert_eq!(first, Some(AccountFailure::ServerRestored));
+    // A removed device stays removed, whatever the host is found to be after it.
+    let (publisher, rx, state_rx, _core, _engine) = offline_publisher();
+    let (api, updates) = (publisher.api.clone(), publisher.updates.clone());
+    tokio::spawn(publisher.run(rx));
+    updates.send(Update::Unlisted).unwrap();
+    let changed = ConnectionEvent::Refused(Refusal::InstanceSignerChanged, 0);
+    updates.send(Update::Connection(changed)).unwrap();
+    api.refuse_pin("E_CORE_STATE");
+    applied(&updates).await;
+    let state = state_rx.borrow().account.clone();
+    assert_eq!((state.phase, state.failure), (AccountPhase::Revoked, None));
+}
+
+/// Signing this device out here removes it at the instance, whose refusal can overtake the answer. The state says that it
+/// is the person's own doing before the instance can know of it, and takes it back on each way the sign-out can fail.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sign_out_made_here_is_marked_before_the_host_can_answer() {
+    const REFUSED: u16 = 403;
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Case {
+        WrongKey,
+        RootRefused,
+        StateRefused,
+        ListRefused,
+        /// 409, and the served list still names this device.
+        ListRace,
+        /// 409, but the served list is the one this device sent: its first answer was lost.
+        LostAnswer,
+        /// No answer, and the served list still names this device.
+        NoAnswerListed,
+        /// No answer, and it does not.
+        NoAnswerLanded,
+        /// No answer, and nothing after it says what became of the list.
+        NoAnswer,
+        Done,
+    }
+    use Case::*;
+    for case in [
+        WrongKey,
+        RootRefused,
+        StateRefused,
+        ListRefused,
+        ListRace,
+        LostAnswer,
+        NoAnswerListed,
+        NoAnswerLanded,
+        NoAnswer,
+        Done,
+    ] {
+        // An account signed up on this device, its list published: what the host serves of it.
+        let store = Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
+        let (key, device, root, sealed, list) = {
+            let mut core = dilla_core::client::ClientCore::open(store.clone()).unwrap();
+            let key = core.signup_begin(&[1; 16]).unwrap();
+            let list = core
+                .signup_complete(&[2; 16], "dag", SEED_ADDED as u64, &seed_signer())
+                .unwrap();
+            core.device_list_published().unwrap();
+            let device = Identity::decode(&core.identity().unwrap()).unwrap();
+            let sealed = crate::sync::value::decode(&core.sealed_objects().unwrap()).unwrap();
+            let sealed = crate::sync::value::arr(&sealed, 3).unwrap().to_vec();
+            let bytes = |n: usize| crate::sync::value::bytes(&sealed[n]).unwrap();
+            (key, device.device_id.unwrap(), bytes(0), bytes(1), list)
+        };
+        let object = |bytes: &[u8]| {
+            let mut e = dilla_core::cbor::Encoder::new();
+            e.array(2).bytes(bytes).uint(1);
+            e.into_vec()
+        };
+        let (root, sealed) = (object(&root), object(&sealed));
+        let served = Mutex::new(list);
+        // What the state said when each request that changes the account came in.
+        let marks = Arc::new(Mutex::new(Vec::new()));
+        let marked = marks.clone();
+        let state = Arc::new(OnceLock::<watch::Receiver<Arc<AppState>>>::new());
+        let states = state.clone();
+        let gone = std::sync::atomic::AtomicBool::new(false);
+        let base = http_host(move |r| {
+            if gone.load(Ordering::SeqCst) {
+                return (401, refusal("E_UNAUTHENTICATED"));
+            }
+            if r.method == "PUT" {
+                let signing_out = states.get().unwrap().borrow().profile.signing_out;
+                marked.lock().unwrap().push((r.path.clone(), signing_out));
+            }
+            match (r.method.as_str(), r.path.as_str()) {
+                ("GET", "/v1/backups/0/0") if case == RootRefused => {
+                    (REFUSED, refusal("E_FORBIDDEN"))
+                }
+                ("GET", "/v1/backups/0/0") => (200, root.clone()),
+                ("GET", "/v1/backups/1/0") => (200, sealed.clone()),
+                ("PUT", "/v1/backups/1/0") if case == StateRefused => {
+                    (REFUSED, refusal("E_FORBIDDEN"))
+                }
+                ("PUT", "/v1/backups/1/0") => (204, Vec::new()),
+                ("GET", p) if p.contains("/device-list?after=") => {
+                    let mut page = vec![0x81];
+                    page.extend_from_slice(&served.lock().unwrap());
+                    (200, page)
+                }
+                ("GET", p) if p.ends_with("/device-list") => (200, served.lock().unwrap().clone()),
+                ("PUT", p) if p.ends_with("/device-list") => match case {
+                    ListRefused => (REFUSED, refusal("E_FORBIDDEN")),
+                    ListRace => (409, refusal("E_INVALID_REQUEST")),
+                    LostAnswer => {
+                        *served.lock().unwrap() = r.body.clone();
+                        (409, refusal("E_INVALID_REQUEST"))
+                    }
+                    NoAnswerListed => (503, refusal("E_UNAVAILABLE")),
+                    NoAnswerLanded => {
+                        *served.lock().unwrap() = r.body.clone();
+                        (503, refusal("E_UNAVAILABLE"))
+                    }
+                    NoAnswer => {
+                        gone.store(true, Ordering::SeqCst);
+                        (503, refusal("E_UNAVAILABLE"))
+                    }
+                    _ => (204, Vec::new()),
+                },
+                _ => (404, refusal("E_NOT_FOUND")),
+            }
+        })
+        .await;
+        let (mut publisher, rx, state_rx, _core, _engine) = publisher_at(base.as_str(), store);
+        publisher.state.account.user_id = Some(UserId([2; 16]));
+        publisher.state.account.device_id = Some(DeviceId(device));
+        let (inner, _dir) = inner_of(&publisher, state_rx.clone());
+        state.set(state_rx.clone()).unwrap();
+        let updates = publisher.updates.clone();
+        tokio::spawn(publisher.run(rx));
+        applied(&updates).await;
+        let typed = if case == WrongKey {
+            "A".repeat(52)
+        } else {
+            key
+        };
+        let answer = crate::features::devices::Devices::of(inner)
+            .sign_out_and_remove(zeroize::Zeroizing::new(typed))
+            .await
+            .unwrap();
+        applied(&updates).await;
+        let profile = state_rx.borrow().profile.clone();
+        let marks = marks.lock().unwrap().clone();
+        let sent = marks.iter().any(|(p, _)| p.ends_with("/device-list"));
+        assert_eq!(
+            sent,
+            !matches!(case, WrongKey | RootRefused | StateRefused),
+            "{case:?}: the list reached the host"
+        );
+        assert!(
+            marks
+                .iter()
+                .filter(|(p, _)| p.ends_with("/device-list"))
+                .all(|(_, signing_out)| *signing_out),
+            "{case:?}: marked before the list is sent"
+        );
+        let done = matches!(case, LostAnswer | NoAnswerLanded | Done);
+        assert_eq!(answer.is_ok(), done, "{case:?}: {answer:?}");
+        assert_eq!(profile.signed_out, done, "{case:?}");
+        let open = case == NoAnswer;
+        assert_eq!(profile.signing_out, done || open, "{case:?}: taken back");
+        assert_eq!(profile.sign_out_unanswered, open, "{case:?}");
+    }
+}
+
+/// The host took the list that removes this device and its answer was lost. What it says next decides: a refusal is the
+/// sign-out the person asked for, not a removal by somebody else; a connection means that the list never arrived.
+#[tokio::test]
+async fn an_unanswered_sign_out_is_settled_by_the_hosts_next_word() {
+    let unanswered = |s: &mut AppState| {
+        s.profile.signing_out = true;
+        s.profile.sign_out_unanswered = true;
+    };
+    // The refusal can be confirmed before the sign-out here gives up on its answer.
+    for refused_first in [false, true] {
+        let (publisher, rx, mut state_rx, _core, _engine) = offline_publisher();
+        let updates = publisher.updates.clone();
+        let mut publisher = publisher;
+        publisher.state.profile.signing_out = true;
+        if !refused_first {
+            unanswered(&mut publisher.state);
+        }
+        tokio::spawn(publisher.run(rx));
+        updates.send(Update::Renewed(Renewal::SignedOut)).unwrap();
+        if refused_first {
+            applied(&updates).await;
+            assert!(!state_rx.borrow_and_update().profile.signed_out);
+            let patch = crate::features::devices::sign_out_unanswered;
+            updates.send(Update::Apply(Box::new(patch))).unwrap();
+        }
+        let state = until(&mut state_rx, "signed out", |s| s.profile.signed_out).await;
+        assert_eq!(state.account.phase, AccountPhase::Revoked);
+    }
+    let (mut publisher, rx, mut state_rx, _core, _engine) = offline_publisher();
+    unanswered(&mut publisher.state);
+    let updates = publisher.updates.clone();
+    tokio::spawn(publisher.run(rx));
+    let ready = ConnectionEvent::Ready(Box::new(bare_ready()));
+    updates.send(Update::Connection(ready)).unwrap();
+    let state = until(&mut state_rx, "taken back", |s| !s.profile.signing_out).await;
+    assert!(!state.profile.sign_out_unanswered && !state.profile.signed_out);
+    // Removed by another device later: no sign-out of the person's any more.
+    updates.send(Update::Renewed(Renewal::SignedOut)).unwrap();
+    applied(&updates).await;
+    let state = state_rx.borrow().clone();
+    assert_eq!(state.account.phase, AccountPhase::Revoked);
+    assert!(!state.profile.signed_out);
+}
+
+/// The mark goes too when the sign-out unwinds half way: the account is then shown as what it is, failed.
+#[tokio::test]
+async fn a_failed_client_is_not_signing_out() {
+    let (mut publisher, rx, mut state_rx, _core, _engine) = offline_publisher();
+    publisher.state.profile.signing_out = true;
+    let updates = publisher.updates.clone();
+    tokio::spawn(publisher.run(rx));
+    updates.send(Update::Panicked).unwrap();
+    let state = until(&mut state_rx, "failed", |s| {
+        s.account.phase == AccountPhase::Failed
+    })
+    .await;
+    assert!(!state.profile.signing_out);
+}
+
 /// A panic in an engine job that does not poison the core (a bug in the engine, not the store): the engine stops and
 /// the client reports `Failed`, as for a poisoned core, instead of answering `Stopped` with the account still `Ready`.
 #[tokio::test]
@@ -1220,6 +2315,11 @@ fn quick(_: u32) -> Duration {
     Duration::from_millis(5)
 }
 
+/// A confirmed refusal is a removal.
+async fn stands() -> Result<(), SessionError> {
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_transient_failure_is_retried_until_the_instance_answers() {
     // The instance unreachable twice, then a 503, then it answers: the session is renewed, never signed out.
@@ -1239,6 +2339,7 @@ async fn a_transient_failure_is_retried_until_the_instance_answers() {
                 }
             }
         },
+        stands,
         quick,
     )
     .await;
@@ -1257,32 +2358,199 @@ async fn a_transient_failure_is_retried_until_the_instance_answers() {
                 }
             }
         },
+        stands,
         quick,
     )
     .await;
     assert_eq!(outcome, Renewal::Renewed);
 }
 
-#[tokio::test]
-async fn only_the_instances_refusal_signs_out() {
-    for refusal in [
-        SessionError::Revoked,
-        SessionError::Scope,
-        SessionError::NoIdentity,
-    ] {
-        let calls = AtomicU32::new(0);
-        let outcome = renew(
-            || {
-                calls.fetch_add(1, Ordering::AcqRel);
-                let e = refusal.clone();
-                async move { Err(e) }
-            },
-            quick,
-        )
-        .await;
-        assert_eq!(outcome, Renewal::SignedOut);
-        assert_eq!(calls.load(Ordering::Acquire), 1, "no retry after a verdict");
+/// The wait in seconds that `waited` stands for: each is spread by up to a quarter ([`spread`]).
+fn nominal(waited: Duration) -> u64 {
+    let of = [0, 1, 2, 3, 4, 8, 12, 16, 30, 300]
+        .into_iter()
+        .rfind(|s| Duration::from_secs(*s) <= waited);
+    let of = of.unwrap();
+    // The clock of a paused runtime counts whole milliseconds.
+    let most = Duration::from_secs(of) * 5 / 4 + Duration::from_millis(2);
+    assert!(waited <= most, "{waited:?} is no spread wait");
+    of
+}
+
+/// [`renew`] over these answers, one per attempt: how it ended, and the waits between the attempts ([`nominal`]).
+async fn renew_over(answers: Vec<Result<(), SessionError>>) -> (Renewal, Vec<u64>) {
+    renew_with(answers, vec![Ok(())]).await
+}
+
+/// [`renew_over`], with what each confirmed refusal in turn is found to be.
+async fn renew_with(
+    answers: Vec<Result<(), SessionError>>,
+    found: Vec<Result<(), SessionError>>,
+) -> (Renewal, Vec<u64>) {
+    let mut found = found.into_iter();
+    let mut answers = answers.into_iter();
+    let mut at = Vec::new();
+    let outcome = renew(
+        || {
+            at.push(tokio::time::Instant::now());
+            let answer = answers.next().expect("asked after the last answer");
+            async move { answer }
+        },
+        || {
+            let found = found.next().expect("one confirmed refusal too many");
+            async move { found }
+        },
+        renewal_backoff,
+    )
+    .await;
+    assert!(answers.next().is_none(), "an answer was never asked for");
+    let waits = at.windows(2).map(|w| nominal(w[1] - w[0])).collect();
+    (outcome, waits)
+}
+
+fn answered(status: u16, code: &str) -> Result<(), SessionError> {
+    Err(SessionError::Api(ApiError::local(status, code, "")))
+}
+
+/// One refusal may be a host that has just started or whose database was busy: it is asked again after
+/// [`REVOKE_CONFIRM`], and only a second refusal is the verdict.
+#[tokio::test(start_paused = true)]
+async fn one_refusal_is_asked_again_before_it_signs_out() {
+    let revoked = || Err(SessionError::Revoked);
+    assert_eq!(REVOKE_CONFIRM, Duration::from_secs(3));
+    assert_eq!(
+        renew_over(vec![revoked(), Ok(())]).await,
+        (Renewal::Renewed, vec![3])
+    );
+    assert_eq!(
+        renew_over(vec![revoked(), revoked()]).await,
+        (Renewal::SignedOut, vec![3])
+    );
+    // No answer between the two is not the host taking its word back, nor is one that says only that somebody asked too
+    // often: the removal is not put off by it.
+    for between in [answered(0, "E_NETWORK"), answered(429, "E_RATE_LIMITED")] {
+        assert_eq!(
+            renew_over(vec![revoked(), between, revoked()]).await,
+            (Renewal::SignedOut, vec![3, 1])
+        );
     }
+    // But a refusal does not wait for its second one for ever.
+    let mut long = vec![revoked()];
+    long.extend(vec![answered(0, "E_NETWORK"); 6]);
+    long.extend([revoked(), revoked()]);
+    assert_eq!(
+        renew_over(long).await,
+        (Renewal::SignedOut, vec![3, 1, 2, 4, 8, 16, 30, 3])
+    );
+    // Another answer is: a host in trouble, or something in front of it. The count starts over.
+    for other in [
+        answered(500, "E_INTERNAL"),
+        answered(503, "E_HTTP"),
+        answered(401, "E_HTTP"),
+    ] {
+        assert_eq!(
+            renew_over(vec![revoked(), other.clone(), revoked(), Ok(())]).await,
+            (Renewal::Renewed, vec![3, 1, 3])
+        );
+        assert_eq!(
+            renew_over(vec![revoked(), other, revoked(), revoked()]).await,
+            (Renewal::SignedOut, vec![3, 1, 3])
+        );
+    }
+}
+
+/// Only the instance's own refusal of the device signs out: the challenge not answered for it, or a scope it cannot use.
+#[tokio::test(start_paused = true)]
+async fn only_the_instances_refusal_signs_out() {
+    let refusals = [SessionError::Revoked, SessionError::Scope];
+    for first in &refusals {
+        for second in &refusals {
+            let answers = vec![Err(first.clone()), Err(second.clone())];
+            assert_eq!(renew_over(answers).await.0, Renewal::SignedOut);
+        }
+    }
+    // This device's own store has no identity: no word of the instance, and asking again changes nothing.
+    assert_eq!(
+        renew_over(vec![Err(SessionError::NoIdentity)]).await,
+        (Renewal::NoIdentity, vec![])
+    );
+    // Everything else is asked again for as long as it lasts, never without a wait.
+    let passing = [
+        answered(0, "E_DECODE"),
+        answered(401, "E_HTTP"),
+        answered(403, "E_FORBIDDEN"),
+        Err(SessionError::Core("E_CORE_STORAGE".into())),
+        answered(500, "E_INTERNAL"),
+        answered(0, "E_NETWORK"),
+        Ok(()),
+    ];
+    assert_eq!(
+        renew_over(passing.to_vec()).await,
+        (Renewal::Renewed, vec![1, 2, 4, 8, 16, 30])
+    );
+}
+
+/// An instance that names a time is not asked before it, within a bound. A start does not wait that long: it ends with the
+/// code, as it does after its retries.
+#[tokio::test(start_paused = true)]
+async fn an_instance_is_left_alone_as_long_as_it_asks() {
+    let busy = |status, seconds: u64| {
+        let mut e = ApiError::local(status, "E_BUSY", "");
+        e.retry_after_ms = Some(seconds * 1000);
+        Err(SessionError::Api(e))
+    };
+    // A shorter time than the client's own wait changes nothing.
+    let answers = vec![
+        busy(429, 12),
+        busy(503, 12),
+        busy(429, 1),
+        busy(429, 86_400),
+    ];
+    let waits = vec![12, 12, 4, 300];
+    let answers = [answers, vec![Ok(())]].concat();
+    assert_eq!(renew_over(answers).await, (Renewal::Renewed, waits));
+
+    for (seconds, asked) in [(1, START_RETRIES + 1), (12, 1)] {
+        for status in [429, 503] {
+            let calls = AtomicU32::new(0);
+            let session = || {
+                calls.fetch_add(1, Ordering::AcqRel);
+                async { busy(status, seconds) }
+            };
+            let ended = settle_session(session, stands, start_retry).await;
+            assert!(
+                matches!(&ended, Err(SessionError::Api(e)) if e.is(status, "E_BUSY")),
+                "{ended:?}"
+            );
+            assert_eq!(
+                calls.load(Ordering::Acquire),
+                asked,
+                "{status}, {seconds} s"
+            );
+        }
+    }
+}
+
+/// Two refusals make a pair within a minute by either clock: the runtime's stands still while the computer sleeps, and the
+/// computer's can be set back.
+#[test]
+fn a_refusal_before_the_computer_slept_does_not_count() {
+    let (now, hour) = (Duration::from_secs(4), Duration::from_secs(3600));
+    assert!(still_counts(now, now));
+    assert!(!still_counts(now, hour), "asleep in between");
+    assert!(!still_counts(hour, Duration::ZERO), "set back in between");
+    assert!(RefusedAt::now().counts());
+}
+
+/// Devices that were turned away together come back apart, and none sooner than its wait.
+#[test]
+fn waits_are_spread_by_up_to_a_quarter() {
+    let wait = Duration::from_secs(4);
+    let spreads: std::collections::BTreeSet<_> = (0..200).map(|_| spread(wait)).collect();
+    assert!(spreads.len() > 50, "{} different waits", spreads.len());
+    assert!(*spreads.first().unwrap() >= wait);
+    assert!(*spreads.last().unwrap() <= wait + wait / 4);
+    assert_eq!(spread(Duration::ZERO), Duration::ZERO);
 }
 
 #[test]
@@ -1347,6 +2615,7 @@ async fn a_poisoned_core_stops_the_engine_and_is_never_used_again() {
     let (tx, _rx) = mpsc::unbounded_channel();
     let instance = crate::sync::api::InstanceInfo {
         instance_id: [1; 16],
+        generation: 1,
         policy_version: 1,
         external_sender_pub: [0; 32],
     };
@@ -1665,6 +2934,7 @@ async fn the_start_fails_closed_on_another_instance_signer_key() {
     let core: CoreHandle = Arc::new(Mutex::new(core));
     let info = |instance_id, external_sender_pub| crate::sync::api::InstanceInfo {
         instance_id,
+        generation: 1,
         policy_version: 1,
         external_sender_pub,
     };
@@ -1693,8 +2963,8 @@ async fn the_start_fails_closed_on_another_instance_signer_key() {
 }
 
 /// Wave 2 H (controller.ts `mintTicket` and `checkInstanceSignerPin`): the check before each connection. An unreachable
-/// instance or a 5xx is tried again; a document that does not decode, a changed signer key or another instance stops
-/// the gateway, closed.
+/// instance, a 5xx or a document that does not decode is tried again; a changed signer key or another instance stops the
+/// gateway, closed.
 #[test]
 fn the_pre_connect_pin_check_fails_closed() {
     use crate::gateway::PreConnectVerdict as V;
@@ -1703,7 +2973,9 @@ fn the_pre_connect_pin_check_fails_closed() {
     let garbled = ApiError::local(0, "E_DECODE", "a list");
     assert_eq!(pin_verdict(Err(&network), None), V::Retry);
     assert_eq!(pin_verdict(Err(&unavailable), None), V::Retry);
-    assert_eq!(pin_verdict(Err(&garbled), None), V::Refuse);
+    // A captive portal's page says nothing about the instance: asked again, and nothing connects meanwhile
+    // (`an_undecodable_instance_document_is_retried`).
+    assert_eq!(pin_verdict(Err(&garbled), None), V::Retry);
     // Review HL I1: the read is an authenticated route; a 401 after `http_call`'s own re-establish failed is a device
     // the instance no longer knows (revoked while asleep). It ends the gateway as revoked, so the renewal and sign-out
     // path runs (controller.ts: a refused `establish` enters Revoked) instead of retrying forever.

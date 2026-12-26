@@ -2,5 +2,5 @@ D
 DILLA
 ›
 This device was signed out
-Your account no longer accepts this device.	Ask the host if you did not expect this. To	start over here, forget this device.
+The server no longer accepts this device. Ask	the host if you did not expect this. To start	over here, forget this device.
 Forget this device

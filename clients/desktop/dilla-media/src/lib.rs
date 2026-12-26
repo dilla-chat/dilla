@@ -14,6 +14,7 @@
 //! - [`speaking`]: the speaking ring's rule, one for every ring: what is played (or sent) over -60 dBFS lights it.
 //! - [`resample`]: the streaming linear resampler the devices and the soundboard's clips share.
 //! - [`noise`]: the microphone's noise suppression modes (off, standard, enhanced).
+//! - [`stop`]: a camera, a screen share or an application's sound that stops itself at the press of its stop.
 //! - [`gate`], [`voice`]: the microphone's input stage: voice activity on RNNoise's voice probability, then the level
 //!   gate.
 //!
@@ -39,6 +40,7 @@ pub mod ring;
 pub mod room;
 pub mod sources;
 pub mod speaking;
+pub mod stop;
 pub mod tls;
 pub mod transform;
 pub mod voice;
@@ -50,8 +52,8 @@ pub use conn_stats::*;
 pub use livekit::webrtc::peer_connection_factory::IceServer;
 pub use room::{
     AUDIBLE_RMS, AudioEdge, Call, CallOptions, LinkRead, LiveKitToken, LocalVideos, Mic, MicSwitch,
-    Preview, RemoteFrame, RemoteLevels, RemoteVideos, RoomCloses, RoomEnd, SELF_VIEW_FPS,
-    StreamKey, gain_group, heard,
+    MuteSwitch, Preview, RemoteFrame, RemoteLevels, RemoteVideos, RoomCloses, RoomEnd,
+    SELF_VIEW_FPS, StreamKey, gain_group, heard,
 };
 
 /// Which device an event is about.

@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use dilla_client::calls::CallPhase;
 use dilla_client::state::{AppState, ChannelId};
 use dilla_desktop::screens::share_picker::{self, Found, Listing, apps};
-use dilla_desktop::screens::voice::session::MediaSession;
+use dilla_desktop::screens::voice::session::{MediaSession, SourceFactory};
 use dilla_desktop::screens::voice::{self, ShareSources, TileKey};
 use dilla_desktop_ui::components::share_picker::{PrimaryLabel, TileKind};
 use dilla_media::app_audio::{AppSource, NoWindowSound};
@@ -36,7 +36,8 @@ const CALL_WAIT: Duration = Duration::from_secs(45);
 #[derive(Default)]
 struct Recorder {
     opened: AtomicUsize,
-    alive: Arc<AtomicUsize>,
+    /// By kind: the cameras, the screens.
+    alive: Arc<[AtomicUsize; 2]>,
     /// How many times the picker listed the sources.
     listed: Arc<AtomicUsize>,
     /// The cancel flag the picker handed its latest listing (review I2).
@@ -46,12 +47,12 @@ struct Recorder {
 /// A moving test pattern that tells its [`Recorder`] when it goes.
 struct Tracked {
     pattern: TestPattern,
-    alive: Arc<AtomicUsize>,
+    alive: Arc<[AtomicUsize; 2]>,
 }
 
 impl Drop for Tracked {
     fn drop(&mut self) {
-        self.alive.fetch_sub(1, Ordering::SeqCst);
+        self.alive[self.pattern.kind() as usize].fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -109,7 +110,7 @@ impl Recorder {
             );
             cx.set_global(ShareSources(Arc::new(move |r| {
                 rec.opened.fetch_add(1, Ordering::SeqCst);
-                rec.alive.fetch_add(1, Ordering::SeqCst);
+                rec.alive[r.kind as usize].fetch_add(1, Ordering::SeqCst);
                 Ok(Box::new(Tracked {
                     pattern: TestPattern::new(r.kind, 320, 180, 15),
                     alive: rec.alive.clone(),
@@ -119,7 +120,11 @@ impl Recorder {
     }
 
     fn alive(&self) -> usize {
-        self.alive.load(Ordering::SeqCst)
+        self.alive_of(ShareKind::Camera) + self.alive_of(ShareKind::Screen)
+    }
+
+    fn alive_of(&self, kind: ShareKind) -> usize {
+        self.alive[kind as usize].load(Ordering::SeqCst)
     }
 
     fn opened(&self) -> usize {
@@ -762,6 +767,906 @@ fn the_camera_shows_on_the_own_tile_then_goes_live(cx: &mut TestAppContext) {
     wait(cx, "the capture is let go", || rec.alive() == 0);
     assert_eq!(rec.opened(), 1, "never opened again");
     drop(session);
+}
+
+/// Alice's window in the call, her microphone open at the audio path.
+fn alice_talks(cx: &mut TestAppContext, w: &World) -> (gpui::WindowHandle<Host>, Rc<MediaSession>) {
+    talks(cx, w, &w.alice)
+}
+
+/// The window of `who` in the call, their microphone open at the audio path.
+fn talks(
+    cx: &mut TestAppContext,
+    w: &World,
+    who: &Rc<dilla_client::Client>,
+) -> (gpui::WindowHandle<Host>, Rc<MediaSession>) {
+    cx.executor().allow_parking();
+    cx.update(dilla_desktop::install);
+    Arc::new(Recorder::default()).install(cx);
+    let a = window_for(cx, who);
+    let wa = a.window_id();
+    cx.update(|cx| voice::join(w.voice, wa, cx));
+    cx.run_until_parked();
+    w.rt.block_on(until(who, "the call is joined", |s| {
+        s.voice.call.phase == CallPhase::In
+    }));
+    resync(cx, wa, who);
+    let session = cx
+        .update(|cx: &mut App| voice::session_of(wa, cx))
+        .expect("the session");
+    // Held from here in push-to-talk mode; nothing in the other mode.
+    who.voice().set_ptt_held(true);
+    wait(cx, "the microphone is open", || {
+        session.mic_muted() == Some(false)
+    });
+    (a, session)
+}
+
+/// Runs the UI until the held share request was reached: the call's loop awaits its answer from here on.
+fn wait_reached(cx: &mut TestAppContext, mut reached: tokio::sync::oneshot::Receiver<()>) {
+    wait(cx, "the share request goes out", || {
+        reached.try_recv().is_ok()
+    });
+}
+
+/// 2026-12-25: a mute was applied only between two things the call's loop did, so everything said while a camera start
+/// waited for the instance was sent, with the interface showing "muted". The microphone closes while the start waits.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_mute_closes_the_microphone_while_a_camera_start_waits(cx: &mut TestAppContext) {
+    let w = world("t-mute-camera");
+    let (a, session) = alice_talks(cx, &w);
+    let (reached, release) = w.alice.voice().hold_next_share();
+    press_camera(cx, &a);
+    wait_reached(cx, reached);
+    assert_eq!(session.mic_muted(), Some(false), "open until the press");
+    w.alice.voice().set_muted(true);
+    wait(
+        cx,
+        "the microphone closes while the camera start waits",
+        || session.mic_muted() == Some(true),
+    );
+    assert!(!w.alice.state().borrow().voice.share.camera, "still held");
+    let _ = release.send(());
+    drop(session);
+}
+
+/// As above, in push-to-talk mode: the key is let go while a camera start waits.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn letting_go_of_push_to_talk_closes_it_while_a_camera_start_waits(cx: &mut TestAppContext) {
+    let w = world("t-ptt-camera");
+    w.alice.prefs().set("voice.mode", &"ptt").unwrap();
+    let (a, session) = alice_talks(cx, &w);
+    let (reached, release) = w.alice.voice().hold_next_share();
+    press_camera(cx, &a);
+    wait_reached(cx, reached);
+    assert_eq!(
+        session.mic_muted(),
+        Some(false),
+        "open while the key is held"
+    );
+    w.alice.voice().set_ptt_held(false);
+    wait(
+        cx,
+        "the microphone closes while the camera start waits",
+        || session.mic_muted() == Some(true),
+    );
+    assert!(!w.alice.state().borrow().voice.share.camera, "still held");
+    let _ = release.send(());
+    drop(session);
+}
+
+/// As above, for a deafen while a camera stop waits for the instance to take the slot back.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_deafen_closes_it_while_a_camera_stop_waits(cx: &mut TestAppContext) {
+    use dilla_client::state::voice::CameraStart;
+    let w = world("t-deafen-camera");
+    let (a, session) = alice_talks(cx, &w);
+    press_camera(cx, &a);
+    w.rt.block_on(until(&w.alice, "alice's camera is up", |s| {
+        s.voice.share.camera && s.voice.camera_start == CameraStart::Idle
+    }));
+    resync(cx, a.window_id(), &w.alice);
+    let (reached, release) = w.alice.voice().hold_next_share();
+    press_camera(cx, &a);
+    wait_reached(cx, reached);
+    assert_eq!(session.mic_muted(), Some(false), "open until the press");
+    w.alice.voice().set_deafened(true);
+    wait(
+        cx,
+        "the microphone closes while the camera stop waits",
+        || session.mic_muted() == Some(true),
+    );
+    wait(cx, "and the speaker with it", || {
+        session.speaker_deafened() == Some(true)
+    });
+    assert!(
+        !w.alice.state().borrow().voice.share.camera,
+        "off from the press on"
+    );
+    let _ = release.send(());
+    drop(session);
+}
+
+/// The client's publisher is busy, so no state says what was pressed: each press closes the microphone all the same. (That
+/// an unmute waits for the state is `an_unmute_waits_for_the_state`'s, in `session.rs`.)
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_mute_closes_the_microphone_while_the_publisher_is_busy(cx: &mut TestAppContext) {
+    let w = world("t-mute-publisher");
+    let (_a, session) = alice_talks(cx, &w);
+    let voice = w.alice.voice();
+    let hold = w.alice.hold_publisher();
+    voice.set_muted(true);
+    wait(cx, "the mute closes the microphone", || {
+        session.mic_muted() == Some(true)
+    });
+    assert_eq!(session.speaker_deafened(), Some(false));
+    voice.toggle_deafen();
+    wait(cx, "the deafen closes the speaker", || {
+        session.speaker_deafened() == Some(true)
+    });
+    let state = w.alice.state().borrow().clone();
+    assert!(!state.voice.self_mute && !state.voice.self_deaf, "held");
+    // The state catches up, and is held again: the unmute waits for it.
+    let _ = hold.send(());
+    w.rt.block_on(until(&w.alice, "the presses are published", |s| {
+        s.voice.self_mute && s.voice.self_deaf
+    }));
+    let hold = w.alice.hold_publisher();
+    voice.set_muted(false);
+    let _ = hold.send(());
+    wait(cx, "it opens with the state", || {
+        session.mic_muted() == Some(false)
+    });
+    drop(session);
+}
+
+/// `/mute` typed right after an unmute that is not published yet: it is no call that "changes nothing", the microphone ends
+/// muted. `/undeafen` typed right after a mute that is not published yet keeps that mute, and so does one after a `/mute`
+/// typed while only deafened.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_typed_mute_right_after_an_unmute_is_not_lost(cx: &mut TestAppContext) {
+    use dilla_desktop::screens::commands;
+    let w = world("t-typed-mute");
+    let (a, session) = alice_talks(cx, &w);
+    let voice = w.alice.voice();
+    voice.set_muted(true);
+    // Also shows that the call's follower runs: until the join first waits, it does not.
+    wait(cx, "the microphone closes", || {
+        session.mic_muted() == Some(true)
+    });
+    let state =
+        w.rt.block_on(until(&w.alice, "alice mutes", |s| s.voice.self_mute));
+    let ctx = dilla_desktop::slots::SlotCx {
+        community: state.voice.call.community,
+        channel: Some(w.voice),
+        state,
+        client: Some(w.alice.clone()),
+        ..Default::default()
+    };
+    let hold = w.alice.hold_publisher();
+    voice.set_muted(false);
+    let id = a.window_id();
+    cx.update(|cx| commands::on_send(&ctx, "/mute", &|t| t.to_owned(), id, cx));
+    let ask = *voice.mic_ask().borrow();
+    assert!(ask.muted, "the command mutes again");
+    // The last press of the queue shows that the ones before it are applied.
+    voice.set_ptt_held(false);
+    let _ = hold.send(());
+    let s =
+        w.rt.block_on(until(&w.alice, "the presses are published", |s| {
+            !s.voice.ptt_held
+        }));
+    assert!(s.voice.self_mute, "and she ends muted");
+    assert_eq!(session.mic_muted(), Some(true));
+
+    // Open again, then a mute that is not published yet and `/undeafen`.
+    voice.set_muted(false);
+    wait(cx, "the microphone opens", || {
+        session.mic_muted() == Some(false)
+    });
+    let ctx = dilla_desktop::slots::SlotCx {
+        state: w.alice.state().borrow().clone(),
+        ..ctx
+    };
+    let typed = |cx: &mut TestAppContext, draft: &str| {
+        cx.update(|cx| commands::on_send(&ctx, draft, &|t| t.to_owned(), id, cx));
+        *voice.mic_ask().borrow()
+    };
+    let hold = w.alice.hold_publisher();
+    voice.set_muted(true);
+    let ask = typed(cx, "/undeafen");
+    assert!(ask.muted && !ask.deafened, "the mute is kept");
+    voice.set_ptt_held(true);
+    let _ = hold.send(());
+    let s = w.rt.block_on(until(&w.alice, "the mute is published", |s| {
+        s.voice.ptt_held
+    }));
+    assert!(s.voice.self_mute, "she ends muted");
+    // It was open before this mute, and closes on another thread.
+    wait(cx, "the microphone closes", || {
+        session.mic_muted() == Some(true)
+    });
+
+    // Only deafened, `/mute`, `/undeafen`.
+    voice.set_muted(false);
+    voice.set_deafened(true);
+    let ask = typed(cx, "/mute");
+    assert!(ask.muted && ask.deafened, "the mute is recorded");
+    let ask = typed(cx, "/undeafen");
+    assert!(ask.muted && !ask.deafened, "and outlives the deafen");
+    voice.set_ptt_held(false);
+    let s =
+        w.rt.block_on(until(&w.alice, "all of it is published", |s| {
+            !s.voice.ptt_held
+        }));
+    assert!(s.voice.self_mute && !s.voice.self_deaf, "she ends muted");
+    wait(cx, "the speaker is back, the microphone is not", || {
+        session.speaker_deafened() == Some(false) && session.mic_muted() == Some(true)
+    });
+    drop((ctx, session));
+}
+
+/// Whether the user panel's button `name` is drawn pressed.
+fn panel_pressed(cx: &mut gpui::VisualTestContext, name: &str) -> bool {
+    cx.update(|window, cx| {
+        window.activate_a11y_for_test();
+        window.refresh();
+        window.draw(cx).clear(cx);
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let tree = window
+            .a11y_tree_update()
+            .expect("a frame with accessibility on");
+        let button = tree.nodes.iter().find(|(_, n)| n.label() == Some(name));
+        button.expect("the button is drawn").1.toggled() == Some(gpui::accesskit::Toggled::True)
+    })
+}
+
+/// The shell's own buttons, with the publisher busy: a press on mute closes the microphone and is drawn at once, though the
+/// state still says open, and unmute then mute ends muted.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn the_user_panel_mutes_and_shows_it_while_the_publisher_is_busy(cx: &mut TestAppContext) {
+    use dilla_desktop::screens::shell::{Clock, ShellView};
+    let w = world("t-panel-publisher");
+    cx.executor().allow_parking();
+    cx.update(dilla_desktop::install);
+    Arc::new(Recorder::default()).install(cx);
+    let (state, client) = (w.alice.state().borrow().clone(), w.alice.clone());
+    let root = cx.add_window(move |window, cx| {
+        let clock = Clock::Fixed { now: 0, utc: true };
+        ShellView::new(state, Some(client), None, clock, window, cx)
+    });
+    let id = root.window_id();
+    cx.run_until_parked();
+    cx.update(|cx| voice::join(w.voice, id, cx));
+    cx.run_until_parked();
+    let state = w.rt.block_on(until(&w.alice, "alice is in the call", |s| {
+        s.voice.call.phase == CallPhase::In
+    }));
+    root.update(cx, |s, _, cx| s.set_state(state, cx)).unwrap();
+    let session = cx
+        .update(|cx: &mut App| voice::session_of(id, cx))
+        .expect("the session");
+    wait(cx, "the microphone is open", || {
+        session.mic_muted() == Some(false)
+    });
+    let click = |cx: &mut TestAppContext, button: &'static str| {
+        let vcx = &mut gpui::VisualTestContext::from_window(root.into(), cx);
+        vcx.run_until_parked();
+        let at = vcx.debug_bounds(button).expect("the button is drawn");
+        vcx.simulate_click(at.center(), gpui::Modifiers::none());
+        vcx.run_until_parked();
+    };
+    let pressed = |cx: &mut TestAppContext, name: &str| {
+        panel_pressed(
+            &mut gpui::VisualTestContext::from_window(root.into(), cx),
+            name,
+        )
+    };
+    assert!(!pressed(cx, "mute") && !pressed(cx, "deafen"), "open");
+
+    let hold = w.alice.hold_publisher();
+    click(cx, "user-panel-mute");
+    assert!(pressed(cx, "mute"), "drawn muted at the press");
+    wait(cx, "the press closes the microphone", || {
+        session.mic_muted() == Some(true)
+    });
+    click(cx, "user-panel-deafen");
+    assert!(pressed(cx, "deafen"), "drawn deafened at the press");
+    assert!(!w.alice.state().borrow().voice.self_mute, "still held");
+    click(cx, "user-panel-deafen");
+    let _ = hold.send(());
+    let state = w.rt.block_on(until(&w.alice, "the mute is published", |s| {
+        s.voice.self_mute && !s.voice.self_deaf
+    }));
+    root.update(cx, |s, _, cx| s.set_state(state, cx)).unwrap();
+
+    // Unmute, then mute again before the first is published.
+    let hold = w.alice.hold_publisher();
+    click(cx, "user-panel-mute");
+    assert!(pressed(cx, "mute"), "an unmute is drawn with the state");
+    click(cx, "user-panel-mute");
+    let ask = *w.alice.voice().mic_ask().borrow();
+    assert!(ask.muted, "the second press mutes again");
+    w.alice.voice().set_ptt_held(true);
+    let _ = hold.send(());
+    let state =
+        w.rt.block_on(until(&w.alice, "the presses are published", |s| {
+            s.voice.ptt_held
+        }));
+    assert!(state.voice.self_mute, "she ends muted");
+    assert_eq!(session.mic_muted(), Some(true));
+    drop(session);
+}
+
+/// Alice leaves with her screen shared while her camera start waits for the instance: the microphone, the screen's capture
+/// and the camera's stop at the leave, not when the answer comes, and the late answer shares nothing.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_leave_stops_the_capture_while_a_camera_start_waits(cx: &mut TestAppContext) {
+    let w = world("t-left-capture");
+    cx.executor().allow_parking();
+    cx.update(dilla_desktop::install);
+    let rec = Arc::new(Recorder::default());
+    rec.install(cx);
+    let a = alice_shares(cx, &w, &rec);
+    let session = cx
+        .update(|cx: &mut App| voice::session_of(a.window_id(), cx))
+        .expect("the session");
+    let (reached, release) = w.alice.voice().hold_next_share();
+    press_camera(cx, &a);
+    wait_reached(cx, reached);
+    assert_eq!(rec.alive(), 2, "the screen and the camera's preview");
+    assert_eq!(session.mic_muted(), Some(false), "open until the leave");
+    let left = w.alice.voice().leave();
+    wait(
+        cx,
+        "every capture stops while the camera start waits",
+        || rec.alive() == 0,
+    );
+    assert_eq!(session.mic_muted(), Some(true));
+    let _ = release.send(());
+    w.rt.block_on(left)
+        .unwrap()
+        .expect("the instance took the leave");
+    w.alice.voice().set_ptt_held(true);
+    let s =
+        w.rt.block_on(until(&w.alice, "all of it is published", |s| {
+            s.voice.ptt_held
+        }));
+    assert_eq!(s.voice.share, Default::default(), "nothing is shared");
+    assert_eq!(rec.alive(), 0);
+    drop(session);
+}
+
+/// Alice stops her screen share while her camera start waits for the instance: the capture ends, her own tile and her
+/// buttons say so, all before the answer. The answer brings the camera up, and not the screen.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_running_screen_share_stops_while_a_camera_start_waits(cx: &mut TestAppContext) {
+    let w = world("t-stop-screen");
+    cx.executor().allow_parking();
+    cx.update(dilla_desktop::install);
+    let rec = Arc::new(Recorder::default());
+    rec.install(cx);
+    let a = alice_shares(cx, &w, &rec);
+    let session = cx
+        .update(|cx: &mut App| voice::session_of(a.window_id(), cx))
+        .expect("the session");
+    wait(cx, "alice's own screen frame", || {
+        session.local_videos().contains_key(&ShareKind::Screen)
+    });
+    let (reached, release) = w.alice.voice().hold_next_share();
+    press_camera(cx, &a);
+    wait_reached(cx, reached);
+    press_share(cx, &a);
+    wait(
+        cx,
+        "the screen's capture stops while the camera waits",
+        || rec.alive_of(ShareKind::Screen) == 0,
+    );
+    wait(cx, "her own tile and button follow", || {
+        !session.local_videos().contains_key(&ShareKind::Screen)
+            && !w.alice.state().borrow().voice.share.screen
+    });
+    assert_eq!(rec.alive_of(ShareKind::Camera), 1, "the camera goes on");
+    let _ = release.send(());
+    camera_up(&w, "alice's camera is up, and not her screen");
+    assert_eq!(rec.alive_of(ShareKind::Screen), 0);
+    drop(session);
+}
+
+/// The stop of alice's screen waits behind her camera's start, and the state shows neither yet (its publisher is busy) when
+/// the call takes the stop up: it takes the screen away, not the camera that just came up.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_camera_that_just_started_outlives_the_stop_behind_it(cx: &mut TestAppContext) {
+    let w = world("t-stop-behind");
+    cx.executor().allow_parking();
+    cx.update(dilla_desktop::install);
+    let rec = Arc::new(Recorder::default());
+    rec.install(cx);
+    let a = alice_shares(cx, &w, &rec);
+    let session = cx
+        .update(|cx: &mut App| voice::session_of(a.window_id(), cx))
+        .expect("the session");
+    let call = w.alice.state().borrow().voice.call.call_id;
+    let (reached, release) = w.alice.voice().hold_next_share();
+    press_camera(cx, &a);
+    wait_reached(cx, reached);
+    press_share(cx, &a);
+    wait(cx, "the screen's capture stops", || {
+        rec.alive_of(ShareKind::Screen) == 0
+    });
+    let busy = w.alice.hold_publisher();
+    let _ = release.send(());
+    // A screen again: once it opens, the call did what it was asked before.
+    let sound = voice::ShareSound::default();
+    session.share_screen(None, ShareOptions::default(), 7, sound, call.unwrap());
+    wait(cx, "the next screen opens", || {
+        rec.alive_of(ShareKind::Screen) == 1
+    });
+    let _ = busy.send(());
+    w.rt.block_on(until(&w.alice, "the camera and the new screen", |s| {
+        s.voice.share.camera && s.voice.share.screen
+    }));
+    drop(session);
+}
+
+/// Alice's camera is up and nothing else is shared. The call's loop did everything it was asked before that.
+fn camera_up(w: &World, what: &str) {
+    use dilla_client::state::voice::{CameraStart, LocalShare};
+    w.rt.block_on(until(&w.alice, what, |s| {
+        s.voice.camera_start == CameraStart::Idle
+            && s.voice.share
+                == LocalShare {
+                    camera: true,
+                    ..LocalShare::default()
+                }
+    }));
+}
+
+/// Alice stops a screen share while its slot is asked for, once for a first share and once for another source chosen while
+/// one runs ("Change"): every capture stops at the press, and nothing of the screen is ever shown as on or on her own tile.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_screen_stopped_while_its_slot_is_asked_never_goes_live(cx: &mut TestAppContext) {
+    let w = world("t-stop-asked");
+    cx.executor().allow_parking();
+    cx.update(dilla_desktop::install);
+    let rec = Arc::new(Recorder::default());
+    rec.install(cx);
+    let a = window_for(cx, &w.alice);
+    let wa = a.window_id();
+    cx.update(|cx| voice::join(w.voice, wa, cx));
+    cx.run_until_parked();
+    let s = w.rt.block_on(until(&w.alice, "alice is in the call", |s| {
+        s.voice.call.phase == CallPhase::In
+    }));
+    let call = s.voice.call.call_id.expect("the call");
+    let session = cx
+        .update(|cx: &mut App| voice::session_of(wa, cx))
+        .expect("the session");
+    let options = ShareOptions::default();
+    let start = |token| {
+        let sound = voice::ShareSound::Person(None);
+        session.share_screen(None, options, token, sound, call);
+    };
+    for (token, running) in [(1, false), (3, true)] {
+        if running {
+            start(token - 1);
+            w.rt.block_on(until(&w.alice, "a share runs", |s| s.voice.share.screen));
+            wait(cx, "alice's own screen frame", || {
+                session.local_videos().contains_key(&ShareKind::Screen)
+            });
+        }
+        let (reached, release) = w.alice.voice().hold_next_share();
+        start(token);
+        wait_reached(cx, reached);
+        assert_eq!(rec.alive(), 1 + usize::from(running));
+        session.share(ShareKind::Screen, false, options, None);
+        wait(
+            cx,
+            "every capture stops while the slot is asked for",
+            || rec.alive() == 0,
+        );
+        wait(cx, "and so does what alice sees", || {
+            session.local_videos().is_empty() && !w.alice.state().borrow().voice.share.screen
+        });
+        let mut states = w.alice.state();
+        states.mark_unchanged();
+        let _ = release.send(());
+        session.share(ShareKind::Camera, true, options, Some(call));
+        let deadline = Instant::now() + CALL_WAIT;
+        // Every state up to the camera's, which the loop reaches last.
+        while !states.borrow_and_update().voice.share.camera {
+            assert!(!states.borrow().voice.share.screen, "never on again");
+            assert!(!session.local_videos().contains_key(&ShareKind::Screen));
+            let left = deadline.saturating_duration_since(Instant::now());
+            w.rt.block_on(async { tokio::time::timeout(left, states.changed()).await })
+                .expect("alice's camera is up")
+                .unwrap();
+        }
+        camera_up(&w, "alice's camera is up, and not her screen");
+        session.share(ShareKind::Camera, false, options, None);
+        wait(cx, "nothing is left", || rec.alive() == 0);
+    }
+    drop(session);
+}
+
+/// Alice turns her camera off and on again while the call waits for something else: it is off at once (the capture, her own
+/// tile, the button), the second press is a start, and once the wait ends the camera and the screen are both up.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_camera_turned_off_and_on_while_the_call_waits_ends_on(cx: &mut TestAppContext) {
+    let w = world("t-camera-again");
+    cx.executor().allow_parking();
+    cx.update(dilla_desktop::install);
+    let rec = Arc::new(Recorder::default());
+    rec.install(cx);
+    let a = window_for(cx, &w.alice);
+    let wa = a.window_id();
+    cx.update(|cx| voice::join(w.voice, wa, cx));
+    cx.run_until_parked();
+    w.rt.block_on(until(&w.alice, "alice is in the call", |s| {
+        s.voice.call.phase == CallPhase::In
+    }));
+    resync(cx, wa, &w.alice);
+    let session = cx
+        .update(|cx: &mut App| voice::session_of(wa, cx))
+        .expect("the session");
+    press_camera(cx, &a);
+    camera_up(&w, "alice's camera is up");
+    resync(cx, wa, &w.alice);
+    let (reached, release) = w.alice.voice().hold_next_share();
+    press_and_pick(cx, &a);
+    wait_reached(cx, reached);
+    press_camera(cx, &a);
+    wait(cx, "the camera is off while the screen waits", || {
+        rec.alive_of(ShareKind::Camera) == 0
+            && !session.local_videos().contains_key(&ShareKind::Camera)
+            && !w.alice.state().borrow().voice.share.camera
+    });
+    resync(cx, wa, &w.alice);
+    press_camera(cx, &a);
+    let _ = release.send(());
+    w.rt.block_on(until(&w.alice, "both are up", |s| {
+        s.voice.share.camera && s.voice.share.screen
+    }));
+    wait(cx, "and both are captured and shown", || {
+        rec.alive_of(ShareKind::Camera) == 1
+            && rec.alive_of(ShareKind::Screen) == 1
+            && session.local_videos().len() == 2
+    });
+    drop(session);
+}
+
+/// A join of another channel from the window, while the call's camera start waits: it waits for the old call's media to
+/// end, and that does not wait for the camera. The late answer shares nothing in the new call.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_join_from_the_window_does_not_wait_for_a_held_camera_start(cx: &mut TestAppContext) {
+    let w = world_with_two("t-join-held");
+    let upstairs = w.upstairs.expect("a second voice channel");
+    let (a, session) = alice_talks(cx, &w);
+    let wa = a.window_id();
+    let old = session.mic_switch().expect("the first call's switch");
+    let (reached, release) = w.alice.voice().hold_next_share();
+    press_camera(cx, &a);
+    wait_reached(cx, reached);
+    cx.update(|cx| voice::join(upstairs, wa, cx));
+    pump(cx, &w, wa, "the second call's media is up", |s| {
+        s.voice.call.phase == CallPhase::In
+            && s.voice.call.channel == Some(upstairs)
+            && s.voice.call.ping_ms.is_some()
+    });
+    assert!(old.is_muted(), "the first call's microphone is closed");
+    assert_eq!(session.mic_muted(), Some(false), "the second one's is open");
+    let _ = release.send(());
+    w.alice.voice().set_ptt_held(false);
+    let s =
+        w.rt.block_on(until(&w.alice, "all of it is published", |s| {
+            !s.voice.ptt_held
+        }));
+    assert_eq!(s.voice.share, Default::default(), "nothing is shared");
+    drop(session);
+}
+
+/// Bob is muted by a moderator only, and leaves while his camera start waits. The leave takes that mute out of his state
+/// with the call; the left call's microphone never opens. (The speaker's deafen, which the left call gets with it, shows
+/// that the state after the leave was taken in.)
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_leave_while_a_camera_start_waits_never_opens_a_moderators_mute(cx: &mut TestAppContext) {
+    let w = world("t-left-moderated");
+    let (b, session) = talks(cx, &w, &w.bob);
+    let (community, bob) = {
+        let s = w.bob.state().borrow().clone();
+        (
+            s.voice.call.community.expect("the call's community"),
+            s.account.user_id.expect("bob's account"),
+        )
+    };
+    let (reached, release) = w.bob.voice().hold_next_share();
+    press_camera(cx, &b);
+    wait_reached(cx, reached);
+    w.rt.block_on(w.alice.voice_moderation().set(community, bob, true, false))
+        .unwrap()
+        .expect("the server mute lands");
+    wait(cx, "the moderator's mute closes the microphone", || {
+        session.mic_muted() == Some(true)
+    });
+    assert_eq!(session.speaker_deafened(), Some(false));
+    drop(w.bob.voice().leave());
+    wait(cx, "the state after the leave is taken in", || {
+        assert_eq!(session.mic_muted(), Some(true), "it never opens");
+        session.speaker_deafened() == Some(true)
+    });
+    assert!(!w.bob.state().borrow().voice.self_mute);
+    let _ = release.send(());
+    drop(session);
+}
+
+/// Alice, unmuted, leaves while her camera start waits: the microphone closes at the leave, not when the wait ends.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_leave_closes_an_open_microphone_while_a_camera_start_waits(cx: &mut TestAppContext) {
+    let w = world("t-left-open");
+    let (a, session) = alice_talks(cx, &w);
+    let (reached, release) = w.alice.voice().hold_next_share();
+    press_camera(cx, &a);
+    wait_reached(cx, reached);
+    assert_eq!(session.mic_muted(), Some(false), "open until the leave");
+    drop(w.alice.voice().leave());
+    wait(
+        cx,
+        "the left call's microphone closes while the camera start waits",
+        || session.mic_muted() == Some(true),
+    );
+    assert!(!w.alice.state().borrow().voice.self_mute, "never muted");
+    let _ = release.send(());
+    drop(session);
+}
+
+/// As above, for a move to another voice channel: the old call's microphone closes, and the new call's opens, while the
+/// camera start still waits.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_move_closes_the_old_microphone_while_a_camera_start_waits(cx: &mut TestAppContext) {
+    let w = world_with_two("t-moved-open");
+    let upstairs = w.upstairs.expect("a second voice channel");
+    let (a, session) = alice_talks(cx, &w);
+    let (reached, release) = w.alice.voice().hold_next_share();
+    press_camera(cx, &a);
+    wait_reached(cx, reached);
+    assert_eq!(session.mic_muted(), Some(false), "open until the move");
+    let old = session.mic_switch().expect("the first call's switch");
+    // By the client itself, as it follows a moderator's move: a join from the window waits for the old call's media.
+    w.rt.block_on(w.alice.voice().leave_to(upstairs))
+        .unwrap()
+        .expect("alice leaves the first call");
+    w.rt.block_on(w.alice.voice().join(upstairs))
+        .unwrap()
+        .expect("alice is in the second call");
+    wait(
+        cx,
+        "the old call's microphone closes while the camera start waits",
+        || old.is_muted(),
+    );
+    wait(cx, "and the new call's opens", || {
+        assert!(old.is_muted(), "the old one never opens");
+        session.mic_muted() == Some(false)
+    });
+    assert!(!w.alice.state().borrow().voice.self_mute, "never muted");
+    let _ = release.send(());
+    drop(session);
+}
+
+/// Alice asks from her window to move to `upstairs`, and the move waits for the call she leaves: what holds that leave,
+/// and the move's end once it has one.
+type Told = Rc<std::cell::RefCell<Option<Result<(), String>>>>;
+fn moves_and_waits(
+    cx: &mut TestAppContext,
+    w: &World,
+    wa: gpui::WindowId,
+    upstairs: ChannelId,
+) -> (tokio::sync::oneshot::Sender<()>, Told) {
+    let (mut reached, release) = w.alice.voice().hold_next_leave();
+    let told = Told::default();
+    let end = told.clone();
+    let done: voice::JoinDone =
+        Box::new(move |r, _| *end.borrow_mut() = Some(r.map_err(|e| e.to_string())));
+    cx.update(|cx| voice::join_then(upstairs, wa, done, cx));
+    wait(cx, "the old call is on its way out", || {
+        reached.try_recv().is_ok()
+    });
+    assert!(told.borrow().is_none(), "the move waits");
+    (release, told)
+}
+
+/// A press on Leave while a move still waits for the old call ends the move: no join follows it, so no microphone opens
+/// after the press, muted or not. The panel shows its Leave button all that time.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_leave_while_a_move_waits_ends_the_move(cx: &mut TestAppContext) {
+    let w = world_with_two("t-leave-in-move");
+    let upstairs = w.upstairs.expect("a second voice channel");
+    let (a, session) = alice_talks(cx, &w);
+    let wa = a.window_id();
+    for muted in [false, true] {
+        if muted {
+            cx.update(|cx| voice::join(w.voice, wa, cx));
+            pump(cx, &w, wa, "alice is in the call again", |s| {
+                s.voice.call.phase == CallPhase::In
+            });
+            w.alice.voice().set_muted(true);
+        }
+        let (release, told) = moves_and_waits(cx, &w, wa, upstairs);
+        cx.update(|cx| voice::leave(wa, cx));
+        let _ = release.send(());
+        pump(cx, &w, wa, "the move has an end", |_| {
+            told.borrow().is_some()
+        });
+        let end = told.take();
+        assert!(
+            matches!(&end, Some(Err(e)) if e.contains("E_CANCELLED")),
+            "muted {muted}: no join after the leave: {end:?}"
+        );
+        assert_ne!(session.mic_muted(), Some(false), "nothing is open");
+        pump(cx, &w, wa, "alice is in no call", |s| {
+            s.voice.call.phase == CallPhase::Idle && s.voice.call.next.is_none()
+        });
+    }
+    drop(session);
+}
+
+/// A deafen pressed while a move waits holds in the call it goes to: its microphone never opens.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_deafen_while_a_move_waits_holds_in_the_next_call(cx: &mut TestAppContext) {
+    let w = world_with_two("t-deafen-in-move");
+    let upstairs = w.upstairs.expect("a second voice channel");
+    let (a, session) = alice_talks(cx, &w);
+    let wa = a.window_id();
+    let old = session.mic_switch().expect("the first call's switch");
+    let (release, told) = moves_and_waits(cx, &w, wa, upstairs);
+    wait(cx, "the old microphone is closed", || old.is_muted());
+    cx.update(|cx| voice::toggle_deafen_in(wa, cx));
+    let _ = release.send(());
+    pump(cx, &w, wa, "it lands with its microphone closed", |_| {
+        assert_ne!(session.mic_muted(), Some(false), "it never opens");
+        told.borrow().is_some() && session.mic_muted() == Some(true)
+    });
+    assert_eq!(told.take(), Some(Ok(())));
+    drop(session);
+}
+
+/// As above, but alice comes straight back to the same call (bob keeps it alive, so its id stays). The old join does not
+/// go on in it with its closed microphone: the rejoin gets a switch of its own, open while the camera start still waits.
+/// The old one never opens again, and the late answer shares nothing in the rejoined call.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_rejoin_of_the_same_call_while_a_camera_start_waits_gets_its_own_microphone(
+    cx: &mut TestAppContext,
+) {
+    let w = world("t-rejoined-open");
+    let (a, session) = alice_talks(cx, &w);
+    // Bob is in the call by signalling only: the process's one media slot is alice's.
+    w.rt.block_on(w.bob.voice().join(w.voice))
+        .unwrap()
+        .expect("bob joins");
+    let first = w.alice.state().borrow().voice.call.call_id;
+    let old = session.mic_switch().expect("the first join's switch");
+    let (reached, release) = w.alice.voice().hold_next_share();
+    press_camera(cx, &a);
+    wait_reached(cx, reached);
+    // By the client itself: a join from the window waits for the old call's media.
+    w.rt.block_on(w.alice.voice().leave())
+        .unwrap()
+        .expect("alice leaves");
+    wait(cx, "the left call's microphone closes", || old.is_muted());
+    w.rt.block_on(w.alice.voice().join(w.voice))
+        .unwrap()
+        .expect("alice is in the call again");
+    w.rt.block_on(until(&w.alice, "the same call", |s| {
+        s.voice.call.phase == CallPhase::In && s.voice.call.call_id == first
+    }));
+    wait(cx, "the rejoined call's microphone opens", || {
+        assert!(old.is_muted(), "the old one never opens");
+        session.mic_muted() == Some(false)
+    });
+    let _ = release.send(());
+    w.alice.voice().set_ptt_held(false);
+    let s =
+        w.rt.block_on(until(&w.alice, "all of it is published", |s| {
+            !s.voice.ptt_held
+        }));
+    assert_eq!(s.voice.share, Default::default(), "nothing is shared");
+    assert_eq!(s.voice.call.phase, CallPhase::In, "still in the call");
+    assert!(old.is_muted());
+    assert_eq!(session.mic_muted(), Some(false), "the new one stays open");
+    drop(session);
+}
+
+/// Alice's camera is off and its slot goes back slowly; she leaves, joins the same call again and turns the camera on. The
+/// slot of the join before is returned first, so it does not take the new camera with it.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_camera_in_a_rejoined_call_outlives_the_late_stop_of_the_one_before(cx: &mut TestAppContext) {
+    let w = world("t-camera-rejoin");
+    let (a, session) = alice_talks(cx, &w);
+    // Bob is in the call by signalling only: the process's one media slot is alice's.
+    w.rt.block_on(w.bob.voice().join(w.voice))
+        .unwrap()
+        .expect("bob joins");
+    let first = w.alice.state().borrow().voice.call.call_id;
+    press_camera(cx, &a);
+    camera_up(&w, "the first camera is up");
+    resync(cx, a.window_id(), &w.alice);
+    let (reached, release) = w.alice.voice().hold_next_share();
+    press_camera(cx, &a);
+    wait_reached(cx, reached);
+    w.rt.block_on(w.alice.voice().leave())
+        .unwrap()
+        .expect("alice leaves");
+    w.rt.block_on(w.alice.voice().join(w.voice))
+        .unwrap()
+        .expect("alice is in the call again");
+    let s = w.rt.block_on(until(&w.alice, "the same call", |s| {
+        s.voice.call.phase == CallPhase::In && s.voice.call.call_id == first
+    }));
+    wait(cx, "the rejoined call's microphone opens", || {
+        session.mic_muted() == Some(false)
+    });
+    let options = ShareOptions::default();
+    session.share(ShareKind::Camera, true, options, s.voice.call.call_id);
+    wait(cx, "the new camera shows on her own tile", || {
+        session.local_videos().contains_key(&ShareKind::Camera)
+    });
+    assert!(!w.alice.state().borrow().voice.share.camera, "it waits");
+    let _ = release.send(());
+    camera_up(&w, "the new camera is up");
+    let kept = w.rt.block_on(w.alice.voice().holds_share_slot());
+    assert!(kept, "and keeps its slot");
+    drop(session);
+}
+
+/// The call's media goes while its camera is starting: nothing is left that would bring the camera up, and the button does
+/// not go on saying that one is on its way. The call itself goes on here, so only the media's end can say so.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_camera_start_that_ends_with_its_media_leaves_the_button_off(cx: &mut TestAppContext) {
+    use dilla_client::state::voice::CameraStart;
+    let w = world("t-camera-gone");
+    cx.executor().allow_parking();
+    w.rt.block_on(w.alice.voice().join(w.voice))
+        .unwrap()
+        .expect("alice joins");
+    let options = ShareOptions::default();
+    let sources: SourceFactory = Arc::new(|r| Ok(Box::new(TestPattern::new(r.kind, 320, 180, 15))));
+    let session = MediaSession::start(&w.alice, sources).expect("her media");
+    w.rt.block_on(until(&w.alice, "her media is up", |s| {
+        s.voice.call.ping_ms.is_some()
+    }));
+    let (reached, release) = w.alice.voice().hold_next_share();
+    let call = w.alice.state().borrow().voice.call.call_id;
+    session.share(ShareKind::Camera, true, options, call);
+    wait_reached(cx, reached);
+    w.rt.block_on(until(&w.alice, "her camera is starting", |s| {
+        s.voice.camera_start == CameraStart::Preview
+    }));
+    drop(session);
+    let s = w.rt.block_on(until(&w.alice, "the button is off", |s| {
+        s.voice.camera_start == CameraStart::Idle
+    }));
+    assert_eq!(s.voice.call.phase, CallPhase::In);
+    let _ = release.send(());
 }
 
 /// A source that sends a frame only when its picture changes and never asks to be repeated (macOS's `SCStream` on a
@@ -1719,7 +2624,7 @@ fn quality_and_sound_changes_apply_at_once_while_live(cx: &mut TestAppContext) {
     assert!(
         commands
             .iter()
-            .any(|c| matches!(c, Command::AppAudio(Some(a), _) if *a == music)),
+            .any(|c| matches!(c, Command::AppAudio(Some((a, _)), _) if *a == music)),
         "the sound reaches the running share"
     );
     assert!(

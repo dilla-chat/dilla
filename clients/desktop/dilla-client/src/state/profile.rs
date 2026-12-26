@@ -98,6 +98,13 @@ pub struct ProfileState {
     pub reduce_motion: MotionSetting,
     /// This device signed itself out and removed itself: the app wipes the store and shows the sign-in again.
     pub signed_out: bool,
+    /// The person is signing this device out here ([`crate::features::devices::Devices::sign_out_and_remove`]): set before
+    /// the instance hears of it, so a refusal that overtakes the answer is not taken for a removal by another device. Taken
+    /// back when the sign-out fails, kept once it is done.
+    pub signing_out: bool,
+    /// The list that removes this device was sent and no answer came. `signing_out` stays then, until the instance says
+    /// more: refused for good, the sign-out is done; connected again, the list never arrived.
+    pub sign_out_unanswered: bool,
     /// The browser this device is in a drawn fixture ("Chrome"): the web reference's viewer is the shooter's Chromium,
     /// so the fixture's own device is that browser, named from it and with no platform tag. Set only by the automation
     /// build's fixture (`dilla-desktop/src/fixture/devices.rs`); `None` in the app, which names itself.

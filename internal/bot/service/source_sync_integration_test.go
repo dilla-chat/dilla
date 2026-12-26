@@ -57,10 +57,6 @@ func TestSourceSyncWithCompiledHelperAndRealRustPeer(t *testing.T) {
 	if !reflect.DeepEqual(innerHead, listRows[0][1]) {
 		t.Fatal("peer fixture head does not equal the inner signed-list bytes")
 	}
-	outerHead, err := cborx.Marshal(listRows[0])
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	fixedID := func(n byte) (v id.ID) {
 		for i := range v {
@@ -123,8 +119,7 @@ func TestSourceSyncWithCompiledHelperAndRealRustPeer(t *testing.T) {
 		t.Fatalf("inspect joined group: %v", err)
 	}
 	peerUser := fixedID(0xb2)
-	currentOuter := outerHead
-	session := &sourcePeerSession{group: group, epoch: local.Epoch, next: through + 1, handshakes: handshakes, messages: messages, outerHead: currentOuter, historyRows: listRows}
+	session := &sourcePeerSession{group: group, epoch: local.Epoch, next: through + 1, handshakes: handshakes, messages: messages}
 	// The membership coordinator owns the external-join cursor. Model its completed acceptance so
 	// this pass's lost response is specifically after the message apply.
 	joinCursor, err := n.GroupCursor(ctx, group)
@@ -175,29 +170,43 @@ func TestSourceSyncWithCompiledHelperAndRealRustPeer(t *testing.T) {
 	}
 	// The peer's signed device-list history judged by the native core, then the group revalidated (Bot v2 Task 23:
 	// the v1 SourceTrust wrapper is gone; membership trust is internal/bot/trust).
-	history, head, _, err := readSenderHistory(ctx, session, peerUser, 0)
-	if err != nil {
-		t.Fatalf("sender history: %v", err)
-	}
-	if _, err = n.TrustSender(ctx, group, leaf, peerUser, history, head, uint64(time.Now().Unix())); err != nil {
+	if _, err = n.TrustSender(ctx, group, leaf, peerUser, fixtureHistory, innerHead, uint64(time.Now().Unix())); err != nil {
 		t.Fatalf("native sender trust: %v", err)
 	}
 	recovered, err := n.RevalidateGroup(ctx, group, leaf, 256)
-	if err != nil || recovered < 2 {
-		t.Fatalf("native trust/revalidation: recovered=%d err=%v", recovered, err)
+	if err != nil || recovered != 0 {
+		t.Fatalf("native trust/revalidation: recovered=%d err=%v; want the messages from before the list refused for good", recovered, err)
 	}
-	page, err := n.ReadGroupEvents(ctx, 0, 10)
+
+	// The commit that takes the Bot out of the group ends the sync, and nobody forgets a group that is gone already. The
+	// post that waits there goes with the commit itself, and so does the store's log, which held it.
+	request := mustSourceCBOR(t, []any{uint64(0), nil, "nobody answers this post", []any{}})
+	if _, err = n.PrepareSend(ctx, fixedID(0x58), fixedID(0x59), group, request, uint64(time.Now().Unix()), 1); err != nil {
+		t.Fatalf("prepare a post: %v", err)
+	}
+	if waiting, waitErr := n.WaitingSends(ctx, nil); waitErr != nil || len(waiting) != 1 {
+		t.Fatalf("waiting posts %d, %v; want the one that was sealed", len(waiting), waitErr)
+	}
+	bot, err := n.Identity(ctx)
 	if err != nil {
-		t.Fatalf("read authenticated journal: %v", err)
+		t.Fatalf("read the Bot's identity: %v", err)
 	}
-	if len(page.Events) != 2 {
-		t.Fatalf("peer authenticated messages were not journaled exactly once: got %d", len(page.Events))
+	removal := peer.Exchange(t, mustSourceCBOR(t, []any{uint64(5), mustSourceCBOR(t, bot.Device[:])}))
+	if err = cborx.Unmarshal(removal, &delivery); err != nil || len(delivery) != 2 {
+		t.Fatalf("peer removal response: %v", err)
 	}
-	if !reflect.DeepEqual([]string{valueOrEmpty(page.Events[0].Body), valueOrEmpty(page.Events[1].Body)}, []string{"native peer message one", "native peer message two"}) {
-		t.Fatalf("unexpected authenticated peer messages: %#v", page)
+	if err = cborx.Unmarshal(delivery[0].([]byte), &session.handshakes); err != nil {
+		t.Fatalf("peer removal rows: %v", err)
 	}
-	if _, err = n.ReadGroupEvents(ctx, 0, 10); err != nil {
-		t.Fatalf("repeat journal read: %v", err)
+	session.messages, session.next = nil, delivery[1].(uint64)+1
+	if _, err = syncer.sync(ctx, session, expected); !errors.Is(err, ErrSourceGroupGone) {
+		t.Fatalf("sync over the removal: %v; want the group gone", err)
+	}
+	if waiting, waitErr := n.WaitingSends(ctx, nil); waitErr != nil || len(waiting) != 0 {
+		t.Fatalf("waiting posts %d, %v; want none", len(waiting), waitErr)
+	}
+	if log, statErr := os.Stat(filepath.Join(stateDir, "state.db-wal")); statErr != nil || log.Size() != 0 {
+		t.Fatalf("the store's log: %v, %v; want it empty", log, statErr)
 	}
 }
 
@@ -205,8 +214,6 @@ type sourcePeerSession struct {
 	group                id.ID
 	epoch, next          uint64
 	handshakes, messages [][]any
-	outerHead            []byte
-	historyRows          [][]any
 	loseFirstCursorReply bool
 	cursorCalls          int
 	cursorAccepted       bool
@@ -259,27 +266,8 @@ func (s *sourcePeerSession) AdvanceCursor(_ context.Context, group id.ID, sequen
 	s.acceptedSequence, s.acceptedEpoch = sequence, epoch
 	return nil
 }
-func (s *sourcePeerSession) OwnDeviceList(context.Context, id.ID) ([]byte, error) {
-	return append([]byte(nil), s.outerHead...), nil
-}
-func (s *sourcePeerSession) DeviceListHistory(_ context.Context, _ id.ID, after uint64) ([][]any, error) {
-	rows := make([][]any, 0, len(s.historyRows))
-	for _, row := range s.historyRows {
-		if row[0].(uint64) > after {
-			rows = append(rows, row)
-		}
-	}
-	return rows, nil
-}
 
 const mathMaxInt64 = uint64(1<<63 - 1)
-
-func valueOrEmpty(value *string) string {
-	if value == nil {
-		return ""
-	}
-	return *value
-}
 
 func mustSourceCBOR(t *testing.T, value any) []byte {
 	t.Helper()

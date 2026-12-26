@@ -50,6 +50,8 @@ type Client struct {
 	binding Binding
 	usable  bool
 	closed  bool
+	// storedTextKept is what the helper answered after its open (askStoredText); it does not change after Start.
+	storedTextKept bool
 }
 
 // Usable reports whether the helper can still serve calls: false once it was closed, or invalidated by a mutation
@@ -92,10 +94,43 @@ func Start(ctx context.Context, options helper.Options, binding Binding, databas
 		clear(databaseKey)
 		return nil, err
 	}
-	return newOpenedClient(h, binding, func() ([]any, error) {
+	c, err := newOpenedClient(h, binding, func() ([]any, error) {
 		return h.Open(ctx, binding.Instance, binding.Community, binding.Installation, databaseKey)
 	})
+	if err != nil {
+		return nil, err
+	}
+	if err := c.askStoredText(ctx); err != nil {
+		_ = c.Close()
+		return nil, err
+	}
+	return c, nil
 }
+
+// askStoredText asks the helper once, after its open, whether text that an older Bot stored may be left. A helper from
+// before the question refuses it, and has cleared nothing it could speak of.
+func (c *Client) askStoredText(ctx context.Context) error {
+	v, err := c.call(ctx, protocol.HelperSession, []any{uint64(7)}, false, wrappedBody(func(b []byte) (any, error) {
+		var kept uint64
+		if err := cborx.Unmarshal(b, &kept); err != nil || kept > 1 {
+			return nil, errors.New("invalid native stored text answer")
+		}
+		return kept == 1, nil
+	}))
+	var status *helper.StatusError
+	if errors.As(err, &status) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	c.storedTextKept, err = resultAs[bool](v)
+	return err
+}
+
+// StoredTextKept reports that the helper's open could not clear all the text an older Bot stored of its channels'
+// messages (a full disk, say). The Bot works, stores no new text, and the next open tries again.
+func (c *Client) StoredTextKept() bool { return c != nil && c.storedTextKept }
 
 // newClient is the package-private seam used by boundary tests after a valid
 // open. Production callers must use Start.
@@ -226,56 +261,6 @@ func (c *Client) invalidateLocked(op protocol.HelperOperation, payload []any) {
 		return
 	}
 	_ = c.t.Close()
-}
-
-// DetailToken names why a result did not decode. It prints only as one of the fixed words below, never result bytes
-// or error text: a value outside the constants cannot carry a word of its own.
-type DetailToken uint8
-
-const (
-	// EventsCursorAboveHighWater: a Bot event page whose next cursor is above its high water.
-	EventsCursorAboveHighWater DetailToken = iota + 1
-	// EventsPageInvalid: a Bot event page that is malformed in any other way.
-	EventsPageInvalid
-)
-
-// String is the token's fixed log word; the zero token (no detail) is "".
-func (t DetailToken) String() string {
-	switch t {
-	case 0:
-		return ""
-	case EventsCursorAboveHighWater:
-		return "events.cursor_above_high_water"
-	default:
-		return "events.page_invalid"
-	}
-}
-
-// DetailError is a result decode failure that carries a fixed detail token for logs. Its fields are unexported:
-// NewDetailError is the only way to build one.
-type DetailError struct {
-	detail DetailToken
-	err    error
-}
-
-// NewDetailError wraps a decode failure with its token. A token outside the constants becomes EventsPageInvalid.
-func NewDetailError(token DetailToken, err error) error {
-	if token != EventsCursorAboveHighWater {
-		token = EventsPageInvalid
-	}
-	return &DetailError{detail: token, err: err}
-}
-
-func (e *DetailError) Error() string { return e.detail.String() + ": " + e.err.Error() }
-func (e *DetailError) Unwrap() error { return e.err }
-
-// DecodeDetail returns the fixed detail token of a result decode failure, or the zero token when err carries none.
-func DecodeDetail(err error) DetailToken {
-	var detailed *DetailError
-	if errors.As(err, &detailed) {
-		return detailed.detail
-	}
-	return 0
 }
 
 func resultAs[T any](value any) (T, error) {

@@ -100,9 +100,10 @@ Every endpoint in this document requires a **device session**. A device session 
    `enrolled`; any other device, one whose key a list entry names under another `device_id`
    included, is unlisted and gets `pending`. Wherever the instance asks whether a device is listed
    (the scope, the 24-hour expiry, the cap's replacement, the key-less `DELETE /v1/devices/{id}`
-   and invariant 4) it compares this pair. A list that fails verification, a stored list that
-   cannot be decoded included, gives `401 E_UNAUTHENTICATED` (only an absent list is "no list"); a verifier or
-   instance fault gives `503 E_UNAVAILABLE`, so a transient failure is retryable. Scope is fixed
+   and invariant 4) it compares this pair. A stored list that no longer verifies or decodes
+   gives `503 E_UNAVAILABLE`, as a verifier or instance fault does (only an absent list is "no
+   list"): the instance verified it when it stored it, so the fault is the instance's. No session is
+   issued meanwhile, and the answer comes only after the device's key was proved. Scope is fixed
    at mint: a pending device becomes enrolled by establishing again after a list names it.
    `enrolled` reaches every endpoint subject to ordinary ACL; `pending` reaches only its own two
    backup reads (`06-backup-archive.md`), its own device-list GET and PUT, and the session routes
@@ -151,12 +152,13 @@ Every endpoint in this document requires a **device session**. A device session 
    refuses a `pending` session (close 4003).
 
 Refusals: `401 E_UNAUTHENTICATED` for an absent, replayed or expired nonce, a bad signature, an
-unknown device without a registration assertion, an unknown or spent assertion, a user with no
-list on registration, or a list that fails verification; `400 E_INVALID_REQUEST` for a malformed
-registration array or a tier other than `browser`; `403 E_FORBIDDEN` for a disabled account or a
+unknown or revoked device without a registration assertion, an unknown or spent assertion, or a user
+with no list on registration; `400 E_INVALID_REQUEST` for a malformed registration array or a tier
+other than `browser`, unless a live device's own key signed the request; `403 E_FORBIDDEN` for a disabled account or a
 cap of entirely listed devices; `429 E_RATE_LIMITED` per source address and per `device_id` (the
-per-user enrolment rate replaces a row and never refuses); `503 E_UNAVAILABLE` for an instance
-list-verifier fault.
+per-user enrolment rate replaces a row and never refuses); `503 E_UNAVAILABLE` for a list the
+instance cannot verify, whatever the cause; `500 E_INTERNAL` for a failing database. A client signs
+the device out on the `401` only, so an instance never answers it for a fault of its own.
 
 ## API
 

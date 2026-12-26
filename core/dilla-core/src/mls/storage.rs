@@ -35,6 +35,23 @@ pub type ConnHandle = std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub type ConnHandle = std::rc::Rc<core::cell::RefCell<rusqlite::Connection>>;
 
+/// Writes the store's log into its file and empties it: the log keeps the pages as they were, with what was deleted from
+/// them since. Answers whether it is empty now. Another connection that reads the store keeps it from that; it is waited
+/// for as long as the connection's busy timeout says. Outside of a transaction only.
+pub fn empty_log_waiting(c: &rusqlite::Connection) -> Result<bool, StorageError> {
+    let busy: bool = c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+    Ok(!busy)
+}
+
+/// [`empty_log_waiting`] that waits for nobody: for a caller that tries again later.
+pub fn empty_log(c: &rusqlite::Connection) -> Result<bool, StorageError> {
+    let wait: u32 = c.query_row("PRAGMA busy_timeout", [], |r| r.get(0))?;
+    c.busy_timeout(core::time::Duration::ZERO)?;
+    let empty = empty_log_waiting(c);
+    c.busy_timeout(core::time::Duration::from_millis(wait.into()))?;
+    empty
+}
+
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS openmls_group_data (
     provider_version INTEGER NOT NULL,

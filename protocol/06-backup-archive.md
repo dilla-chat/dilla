@@ -388,8 +388,9 @@ its aad. The chunk layout has no `msg_id_range` field: each entry's `envelope` c
 
 **Chunks.** A device takes, in `(group_id, seq)` order, the rows it holds with an envelope that no
 uploaded chunk of its own carries yet, whose provenance is live or shared, up to its plaintext budget
-(at most 4 MiB). A row restored from the archive is never archived again. Each chunk takes a fresh
-`chunk_seq`, even when an earlier chunk's upload went unconfirmed, because the instance keeps the
+(at most 4 MiB). An edit is taken only while the device shows its message. Until then it waits, and
+does not count as a new entry. A row restored from the archive is never archived again. Each chunk
+takes a fresh `chunk_seq`, even when an earlier chunk's upload went unconfirmed, because the instance keeps the
 first bytes stored under one; its rows count as archived once a manifest listing that chunk is
 accepted. The device keeps the last chunk's rows in its store, so that confirmation survives a
 restart; a chunk built again before it (after a crash) may repeat rows, which a restore merges.
@@ -403,7 +404,9 @@ stores them (`sender_user` may be null), and its provenance is the original one 
 goes as 0, since it was live in the archive; a shared row's stays 2 with its `shared_by`). A row
 whose content was archived becomes un-archived again when this device deletes or removes it, so
 its deletion goes into a later chunk; a deleted row that was never archived goes as a deletion
-entry the first time. A deleted message's author edits are deleted with it (their bodies are
+entry the first time. So does the deleted marker that a restore stores for a message whose deletion
+came before it (§ Restore, "Merging"): the account's next device may not hear of that deletion in any
+other way. A deleted message's author edits are deleted with it (their bodies are
 dropped, `04-envelope-and-franking.md` § Semantics), so their drop travels the same way; a deleted
 repeat of a `msg_id` (not its resolved target) leaves the original's edits alone. A row that only an unverified
 removal hides (`10-community-bot.md` § Role delegation and human moderation API) is not deleted: it gives no
@@ -478,8 +481,8 @@ after the first new entry since the device's previous upload, and only on the fi
    `K_header` to recover `UMK_priv` and `SSK_priv`, download and decrypt the state object under
    `K_backup`, enrol this device (`03-identity.md`, "Recovery"), download the manifest and open it
    (§ Archive, "Opening the manifest"), download every chunk, verify
-   `blob_id`, decrypt, merge entries by `msg_id` (an `edit` supersedes by `received_at`; a `delete`
-   wins).
+   `blob_id`, decrypt, merge entries by `(group_id, seq)` ("Merging" below; of a message's edits the
+   one with the highest `seq` counts, and a deletion wins).
 2. With another signed-in device: pair (`03-identity.md`), receive `K_backup` (a device that keeps it),
    then steps from "download the manifest".
 3. A chunk that fails to decrypt or whose `blob_id` mismatches is reported to the user as a gap
@@ -509,17 +512,28 @@ fails:
 **Merging.** An entry whose group the reader does not hold is counted in `unheld_group`: nothing
 is stored, and importing the chunk again after joining the group takes it. An entry is skipped
 (`skipped`) when the group's channel is not the entry's, when a moderator's removal took its `(group_id, seq)`
-(its tombstone is held: a removed message is never restored; an unverified removal keeps a message, a reaction or
+(its tombstone is held: a removed message is never restored; so is a `seq` that `message.deleted` named while no
+live row was held; an unverified removal keeps a message, a reaction or
 a pin out the same way, but not an edit, a delete, a taken back reaction or an unpin), when its envelope does not decode
-strictly, or when a row of equal or higher rank is held at its `(group_id, seq)`. Live (0) beats archive (1), which beats shared (2);
+strictly, or when a row of equal or higher rank is held at its `(group_id, seq)`. Where a deletion that
+this device could check keeps an entry out and no row is held at its seq, a deleted marker is stored there as
+provenance 1, not yet archived (§ Archive, "Deletion entries"). It is shown as a deleted message only if the entry is a
+message. A device that holds only the deletion entry cannot tell its kind, so it may show a deleted message in the
+place of a deleted edit or reaction. Live (0) beats archive (1), which beats shared (2);
 an equal or lower rank never replaces a row. A restored entry is stored as provenance 1, or keeps
 2 (and its `shared_by`) when it was shared: restoring never raises trust. The only replacement is
 of a shown shared row by an archived live entry, and only when the commitment `C` recomputed from
 each envelope and its `k_f` is the same and the held row names the entry's `sender_user`,
 `sender_device` and `epoch` (else the entry is skipped). A live row delivered later replaces a
 restored or shared copy at its seq only when it was decrypted and authenticated (a member's row
-validated against its MLS leaf, or this device's own upload); a pruned row or a row that failed
-brings no content to trust, so the copy stays, with its provenance. Deletion wins at every rank
+validated against its MLS leaf, or this device's own upload), and never at a `seq` whose deletion the
+device remembers; a pruned row or a row that failed
+brings no content to trust, so the copy stays, with its provenance. A row that this device
+uploaded and that carries the commitment `C` of one of its outbox entries settles that entry, also when the row is
+deleted, when its `seq` is remembered as deleted and when a copy is held there. So does an entry with that `C` from the
+archive or from another member that names this user and this device as the sender. From any other sender it settles
+nothing: whoever received the envelope can upload it again as their own. The client never sends a settled message again,
+since the server would store it as a new one, and it deletes the files of one that is deleted. Deletion wins at every rank
 (as in `04-envelope-and-franking.md` § Semantics, "Delete wins"): a
 sender's deletion (delivered in catch-up or reported by the server) and a moderator's removal (its
 tombstone, or a live row arriving at a removed seq) blank a restored or shared copy as they blank a
@@ -531,6 +545,9 @@ chunk then meets an equal rank and is skipped, so the deletion holds in either i
 post at its seq that waits for its sender's attested account kind is dropped with its text. A
 deletion entry never touches a live row, and a row already deleted stays as it is (both `skipped`). Restored rows
 are marked archived, so they are never archived again, and folded as they land, in any order (an edit or a delete may arrive before its target).
+When every listed chunk was tried and none waits for a group, the device removes the restored and shared edits whose
+message, by the same author and with a lower `seq`, it neither shows nor keeps waiting for its sender's list or
+attestation.
 A fold row (an edit, delete, reaction or pin) counts only when it is at least as trusted as its
 target (its provenance number at most the target's): restored or shared history never changes a
 live row, and shared history never changes a restored one. With the target not yet held, a delete
@@ -574,7 +591,9 @@ ok, with an envelope and a sender user) and received at or after `now − depth`
 depth of all), newest first by `recv_ts`, then `seq`. Each is the original envelope with its
 `k_f`, `epoch`, `seq`, sender and `recv_ts`, so the joiner can recompute its franking commitment
 and compare sender, epoch and time with the instance's fingerprint row. Edits, deletes, reactions
-and pins are rows of their own and go as their own entries. A deleted row (its envelope is gone),
+and pins are rows of their own and go as their own entries. An edit goes only when its message goes
+in the same bundle. The sharer may hold an edit of a message that was removed before it read it, and
+then cannot know that it was. A deleted row (its envelope is gone),
 a purged one (the sharer's own delete whose blobs it is removing), a row held or refused, and a
 history envelope or opt-in (types 7 and 8) never go. A row the sharer received live, or restored
 from its own archive, goes as provenance 0; a row it holds as shared history keeps provenance 2
@@ -584,7 +603,8 @@ shared row with no sharer stops the build (fail closed).
 
 **Caps.** A bundle holds at most **10 000 entries** and **64 MiB** of plaintext, frame included.
 The sharer stops at the first entry that would pass either cap, so a bundle is one unbroken run of
-the newest rows. It is never empty: with no row inside the depth, nothing is built or sent.
+the newest rows, less the edits left out above. It is never empty: with no row inside the depth,
+nothing is built or sent.
 
 **Parts.** The plaintext is cut into consecutive slices of at most `blobs.max_blob_bytes − 16`
 bytes, so every stored part is at most `blobs.max_blob_bytes` (`09` § Blobs). Each slice is sealed

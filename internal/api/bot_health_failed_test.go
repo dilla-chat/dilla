@@ -126,3 +126,49 @@ func TestHealthRouteAcceptsFailedCommands(t *testing.T) {
 		t.Fatalf("a report with failed_commands 2 = %d, state %d; want 204 and degraded", code, state())
 	}
 }
+
+// The report's stored_text_kept is an eighth element. It does not degrade the Bot, whose commands work; dillad keeps it
+// for doctor, through a restart, until a report without it.
+func TestHealthReportSaysOldTextIsLeft(t *testing.T) {
+	path := filepath.Join(t.TempDir(), api.BotHealthFile)
+	f := newCatalogFixtureOn(t, newAPIRepo(t), func(d *api.Deps) {
+		d.BotHealth = api.NewBotHealth(d.Clock)
+		d.BotHealth.Persist(path, nil)
+	})
+	put := func(extra ...any) int {
+		body := append([]any{uint64(1), uint64(1), uint64(0), uint64(0), uint64(0), nil}, extra...)
+		return doCBORAuth(f.h, http.MethodPut, "/v1/bot-runtime/health", mustCBOR(t, body), f.botTok).Code
+	}
+	kept := func() int {
+		t.Helper()
+		got, err := api.ReadBotTextKept(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(got)
+	}
+	for _, bad := range []any{uint64(2), "x", nil} {
+		if code := put(uint64(0), bad); code != http.StatusBadRequest {
+			t.Fatalf("stored_text_kept %v = %d, want 400", bad, code)
+		}
+	}
+	if code := put(uint64(0), uint64(1)); code != http.StatusNoContent || kept() != 1 {
+		t.Fatalf("a report with old text left = %d, communities kept %d; want 204 and 1", code, kept())
+	}
+	var state uint64
+	if err := cborx.Unmarshal(f.getCatalog(t, f.memberTok).Status[0], &state); err != nil || state != healthReady {
+		t.Fatalf("state %d, %v; want ready: its commands work", state, err)
+	}
+	if failing, err := api.ReadBotHealthStates(path); err != nil || len(failing) != 0 {
+		t.Fatalf("failing = %v, %v; want none", failing, err)
+	}
+	next := api.NewBotHealth(clock.NewFake(time.Unix(1_800_000_000, 0)))
+	next.Persist(path, nil)
+	next.Record(id.New(), api.BotHealthReport{ProbeOK: true, ProbeAt: 1, FailedCommands: 1})
+	if kept() != 1 {
+		t.Fatal("a restarted dillad forgot it when it wrote the file for another community")
+	}
+	if code := put(); code != http.StatusNoContent || kept() != 0 {
+		t.Fatalf("a report after a clearing = %d, communities kept %d; want 204 and none", code, kept())
+	}
+}

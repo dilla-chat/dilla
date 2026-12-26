@@ -318,6 +318,32 @@ async fn voice_roster_follows_join_and_leave() {
     .await;
 }
 
+/// A join right after the leave of the same call is a join, also while the state still shows the call that was left: it
+/// follows a moment later, and its publisher is busy here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_join_right_after_a_leave_joins() {
+    let w = world("voice-rejoin").await;
+    let a = client(&w.alice).await;
+    listed(&a, w.voice).await;
+    let voice = a.voice();
+    voice.join(w.voice).await.unwrap().expect("she joins");
+    until(&a, "she is in the call", |s| s.voice.in_call()).await;
+
+    let busy = a.hold_publisher();
+    voice.leave().await.unwrap().expect("she leaves");
+    assert!(a.state().borrow().voice.in_call(), "not shown yet");
+    voice.join(w.voice).await.unwrap().expect("she joins again");
+    assert!(voice.media().borrow().is_some(), "she is in the call again");
+    // In it already: nothing changes.
+    let link = voice.media().borrow().clone();
+    voice.join(w.voice).await.unwrap().expect("she is in it");
+    let same = voice.media().borrow().clone();
+    assert!(Arc::ptr_eq(&link.unwrap(), &same.unwrap()));
+    let _ = busy.send(());
+    a.stop();
+}
+
 /// session.ts `reportRtt` → controller.ts `rtt` (Signal task 8c, ported in the final cleanup): this device's RTT to the
 /// SFU goes to the instance (`POST /v1/calls/{id}/rtt`), which stores it as the device's `dilla.rtt` attribute; a clear
 /// goes the same way. Stored: `true`. With no call there is nothing to report on (`E_NO_CALL`).

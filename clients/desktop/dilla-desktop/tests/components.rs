@@ -292,7 +292,10 @@ struct ToastRoot;
 
 impl Render for ToastRoot {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div().relative().size_full().child(ToastHost::new("toasts"))
+        div()
+            .relative()
+            .size_full()
+            .child(ToastHost::new("toasts", "Message from Dilla"))
     }
 }
 

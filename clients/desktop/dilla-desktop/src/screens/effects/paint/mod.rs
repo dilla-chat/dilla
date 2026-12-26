@@ -76,7 +76,8 @@ pub fn paint_bits(
     pen.flush(window);
 }
 
-/// The pieces lying on `spots` (each with what lies on it): flattened to 58 %, turned along the edge.
+/// The pieces lying on `spots` (each with what lies on it): flattened to 58 %, turned along the edge, as faint as their
+/// spot.
 pub fn paint_lying<'a>(
     extra: &Extra,
     lying: impl Iterator<Item = (&'a Spot, &'a [Lie])>,
@@ -86,7 +87,21 @@ pub fn paint_lying<'a>(
     window: &mut Window,
     t_ms: f64,
 ) {
+    lay(extra, lying, kinds, world, pen, t_ms);
+    pen.flush(window);
+}
+
+/// [`paint_lying`] without its flush. The pen is back at full strength after it.
+fn lay<'a>(
+    extra: &Extra,
+    lying: impl Iterator<Item = (&'a Spot, &'a [Lie])>,
+    kinds: &[BitKind],
+    world: &World,
+    pen: &mut Pen,
+    t_ms: f64,
+) {
     for (spot, lies) in lying {
+        pen.fade(spot.opacity);
         for lie in lies {
             let Some(kind) = kinds.get(usize::from(lie.kind)) else {
                 continue;
@@ -110,7 +125,7 @@ pub fn paint_lying<'a>(
             by_holiday!(extra, (), |_s, m| self => m::bit(pen, &b, kind, 1.0, world, t_ms));
         }
     }
-    pen.flush(window);
+    pen.fade(1.0);
 }
 
 /// The decorations falling off.
@@ -299,5 +314,52 @@ mod tests {
             !christmas::glow_hidden(&pen, tx - 60.0, ty + 50.0),
             "beyond the reach"
         );
+    }
+
+    #[test]
+    fn confetti_is_as_faint_as_the_card_it_lies_on() {
+        use super::super::sim::holidays::{new_year, recipe};
+        use super::super::sim::{EffectsRng, Outline, Role, Scene};
+        let extra = Extra::NewYear(new_year::State::new(&mut EffectsRng::new(1)));
+        let spot = |key, opacity| Spot {
+            key,
+            x: 0.0,
+            top: 100.0 * key as f32,
+            w: 200.0,
+            room: 40.0,
+            outline: Outline::Rounded(8.0),
+            role: Role::Other,
+            layer: 0,
+            opacity,
+        };
+        let spots = [spot(1, 0.25), spot(2, 1.0)];
+        let lie = [Lie {
+            x: 50.0,
+            r: 3.0,
+            kind: 0,
+            color: 0,
+            rot: 0.0,
+            flip: false,
+        }];
+        let world = World {
+            w: 1200.0,
+            h: 800.0,
+            ceiling: 0.0,
+            wall: 0.0,
+            spots: &spots,
+            t_ms: 0.0,
+            ended: &[],
+        };
+        let mut pen = Pen::new();
+        lay(
+            &extra,
+            spots.iter().map(|s| (s, &lie[..])),
+            recipe(Scene::NewYear).bits,
+            &world,
+            &mut pen,
+            0.0,
+        );
+        let alphas: Vec<f32> = pen.inks().iter().map(|(_, a)| *a).collect();
+        assert_eq!(alphas, vec![0.25, 1.0]);
     }
 }

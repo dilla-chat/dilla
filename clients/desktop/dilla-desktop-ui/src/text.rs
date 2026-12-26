@@ -881,6 +881,22 @@ pub fn wrap(text: &str, size: Pixels, width: f32) -> Vec<String> {
     lines_of(text, wrap_ranges(text, size, width))
 }
 
+/// [`wrap`] to at most `max` lines: a longer text's last line is what is left of it, whole, for [`line`]'s own cut.
+pub(crate) fn wrap_clamped(text: &str, size: Pixels, width: f32, max: usize) -> Vec<String> {
+    let mut ranges = wrap_ranges(text, size, width);
+    let rest = (ranges.len() > max).then(|| {
+        let from = ranges[max - 1].start;
+        ranges.truncate(max - 1);
+        text.chars()
+            .skip(from)
+            .map(|c| if c == '\n' { ' ' } else { c })
+            .collect()
+    });
+    let mut lines = lines_of(text, ranges);
+    lines.extend(rest);
+    lines
+}
+
 /// [`wrap`]'s lines as char ranges of `text` (as [`wrap_mono_ranges`] gives them). The one break rule of a paragraph:
 /// what draws it ([`paragraph`]) and what maps its glyphs for selection both take their lines from here.
 pub fn wrap_ranges(text: &str, size: Pixels, width: f32) -> Vec<std::ops::Range<usize>> {
@@ -1169,6 +1185,13 @@ impl gpui::Element for FlowParagraph {
 mod tests {
     use super::*;
     use crate::tokens::color::FG;
+
+    /// The last line of a cut text is the rest as written: the spaces its breaks hung are not lost.
+    #[test]
+    fn a_clamped_texts_last_line_keeps_its_spaces() {
+        let lines = super::wrap_clamped("one two three\nfour", crate::tokens::text::SM, 30.0, 2);
+        assert_eq!(lines, ["one", "two three four"]);
+    }
 
     /// Test advances: a char the mono face lacks takes two mono cells, any other one.
     struct Wide;

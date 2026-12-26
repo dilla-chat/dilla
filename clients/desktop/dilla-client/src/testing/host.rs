@@ -41,8 +41,60 @@ pub struct Host {
     pub control: String,
     pub invites: Vec<String>,
     data: PathBuf,
+    /// How it was started ([`Host::start_again`]).
+    bin: PathBuf,
+    args: Vec<std::ffi::OsString>,
     /// The Bot side of a [`start_bot_host`] host.
     bot: Option<bot::BotSide>,
+}
+
+impl Host {
+    /// Stops the instance as a crash does. Its data stays.
+    pub fn kill(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+
+    /// Starts the instance again at the same address on the data it left ([`Host::kill`] first). Not with a Bot.
+    pub fn start_again(&mut self) {
+        assert!(self.bot.is_none(), "a Bot's host is not started again");
+        let at = self.args.iter().position(|a| a == "-listen").unwrap() + 1;
+        self.args[at] = self
+            .public
+            .split("//")
+            .nth(1)
+            .unwrap()
+            .trim_end_matches('/')
+            .into();
+        self.child = std::process::Command::new(&self.bin)
+            .args(&self.args)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("start dilla-testhost again");
+        let (public, control, _) = greeting(&mut self.child);
+        assert_eq!(public, self.public, "the same address");
+        self.control = control;
+    }
+}
+
+/// What a host says as it starts: its public address, its control address and its invites.
+fn greeting(child: &mut std::process::Child) -> (String, String, Vec<String>) {
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let (mut public, mut control, mut invites) = (None, None, None);
+    while public.is_none() || control.is_none() || invites.is_none() {
+        let line = lines.next().expect("dilla-testhost exited").unwrap();
+        if let Some(rest) = line.strip_prefix("public ") {
+            public = Some(rest.trim().to_owned());
+        } else if let Some(rest) = line.strip_prefix("control ") {
+            control = Some(rest.trim().to_owned());
+        }
+        if let Some(codes) = line.split("DILLA_TESTKIT_INVITE=").nth(1) {
+            let codes = codes.split_whitespace().next().unwrap_or_default();
+            invites = Some(codes.split(',').map(str::to_owned).collect::<Vec<_>>());
+        }
+    }
+    std::thread::spawn(move || for _ in lines {});
+    (public.unwrap(), control.unwrap(), invites.unwrap())
 }
 
 impl Drop for Host {
@@ -196,7 +248,7 @@ fn launch_with_args(
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
-    let mut cmd = std::process::Command::new(bin);
+    let mut cmd = std::process::Command::new(&bin);
     cmd.args([
         "-listen",
         listen,
@@ -223,6 +275,7 @@ fn launch_with_args(
         cmd.args(args);
         state
     });
+    let args = cmd.get_args().map(ToOwned::to_owned).collect();
     let mut child = cmd
         .stdout(std::process::Stdio::piped())
         .stderr(if with_bot {
@@ -233,31 +286,18 @@ fn launch_with_args(
         .spawn()
         .expect("start dilla-testhost");
     let bot = bot_state.map(|state| bot::watch(child.stderr.take().unwrap(), state));
-    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-    let (mut public, mut control, mut invites) = (None, None, None);
-    while public.is_none() || control.is_none() || invites.is_none() {
-        let line = lines.next().expect("dilla-testhost exited").unwrap();
-        if let Some(rest) = line.strip_prefix("public ") {
-            public = Some(rest.trim().to_owned());
-        } else if let Some(rest) = line.strip_prefix("control ") {
-            control = Some(rest.trim().to_owned());
-        }
-        if let Some(codes) = line.split("DILLA_TESTKIT_INVITE=").nth(1) {
-            let codes = codes.split_whitespace().next().unwrap_or_default();
-            invites = Some(codes.split(',').map(str::to_owned).collect::<Vec<_>>());
-        }
-    }
-    std::thread::spawn(move || for _ in lines {});
-    let control = control.unwrap();
+    let (public, control, invites) = greeting(&mut child);
     if let Some(b) = &bot {
         bot::follow_wall_clock(control.clone(), b.stop_clock());
     }
     Host {
         child,
-        public: public.unwrap(),
+        public,
         control,
-        invites: invites.unwrap(),
+        invites,
         data,
+        bin,
+        args,
         bot,
     }
 }

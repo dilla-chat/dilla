@@ -43,7 +43,6 @@ var SocketRoutes = []string{
 	"POST /v1/groups/{group}/bot/messages",
 	"GET /v1/communities/{community}/bot/receipts/{operation}",
 	"POST /v1/communities/{community}/bot/receipts/{operation}/resolve",
-	"GET /v1/groups/{group}/moderation/removals",
 	"POST /v1/channels/{id}/calls",
 	"GET /v1/channels/{id}/call",
 	"POST /v1/calls/{call_id}/rtt",

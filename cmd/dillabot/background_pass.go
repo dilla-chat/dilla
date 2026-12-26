@@ -10,6 +10,7 @@ import (
 
 	"github.com/dilla-chat/dilla/internal/bot/helper"
 	"github.com/dilla-chat/dilla/internal/bot/native"
+	"github.com/dilla-chat/dilla/internal/bot/service"
 	"github.com/dilla-chat/dilla/internal/id"
 )
 
@@ -31,6 +32,21 @@ func runBackgroundMaintenance(ctx context.Context, tasks ...func(context.Context
 		}
 	}
 	return result
+}
+
+// leftSettler settles the Bot's posts that were left without an outcome (service.SendCoordinator).
+type leftSettler interface {
+	SettleLeftDue(context.Context, service.SendSession, time.Time) error
+}
+
+// installationMaintenance is what one installation does at each tick: the announcements that are due, the utilities'
+// reminders and polls, and the posts left without an outcome.
+func installationMaintenance(announcements, utilities func(context.Context) error, left leftSettler, session service.SendSession) func(context.Context) error {
+	return func(ctx context.Context) error {
+		return runBackgroundMaintenance(ctx, announcements, utilities, func(ctx context.Context) error {
+			return left.SettleLeftDue(ctx, session, time.Now())
+		})
+	}
 }
 
 type backgroundMaintenance struct {

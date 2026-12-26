@@ -59,6 +59,7 @@ fn every_window_calls(path: &str, text: &str) -> Vec<String> {
             "show_toast_in(",
             "show_error_toast_in(",
             "show_toast_with_action_in(",
+            "show_notice_in(",
         ]
         .into_iter()
         .find_map(|call| line.find(call).map(|at| (at, call))) else {
@@ -67,6 +68,7 @@ fn every_window_calls(path: &str, text: &str) -> Vec<String> {
         if line.contains("pub fn show_toast_in(")
             || line.contains("pub fn show_error_toast_in(")
             || line.contains("pub fn show_toast_with_action_in(")
+            || line.contains("pub fn show_notice_in(")
         {
             continue;
         }

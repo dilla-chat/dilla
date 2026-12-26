@@ -469,7 +469,9 @@ pub fn person_menu(
     let mut move_rooms = Vec::new();
     if own {
         let (mute_keys, deafen_keys) = keycaps();
-        let (muted, deafened) = (state.voice.self_mute, state.voice.self_deaf);
+        // Named by what the press does: a deafened microphone is muted, and its press unmutes.
+        let drawn = super::own_switches(w, &state, cx);
+        let (muted, deafened) = (drawn.muted, drawn.deafened);
         items.push(
             MenuItem::new(
                 "mute",

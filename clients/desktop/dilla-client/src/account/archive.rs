@@ -62,6 +62,10 @@
 //! once an import finds no unheld entry in it; the marker goes with the last. A chunk whose groups this device never
 //! joins stays pending, and costs nothing until a group appears.
 //!
+//! **Edits without a message** ([`settle_edits`]): a chunk can hold an edit whose message is in no chunk, or in one that
+//! cannot be read. It is stored, since the message may come with a later chunk, and removed once every listed chunk was
+//! tried and none waits for a group; on a device that owes no restore, at a ready. The core knows whether a pass is owed.
+//!
 //! Nothing here logs a key, a chunk's or a manifest's bytes, a message, a name or an id: only counts, versions, sizes
 //! and codes.
 
@@ -78,6 +82,7 @@ use crate::state::restore::{ArchiveReport, ArchiveUsage, RestoreState};
 use crate::sync::api::{ApiError, CoreHandle, try_core};
 use crate::sync::value::{self, at_least, uint};
 
+use super::Ongoing;
 use super::backups::{IndexRow, Live, Versioned};
 
 /// The most entries one chunk takes (plaintext bytes; the core pads to the 64 KiB, 256 KiB or 1 MiB bucket).
@@ -1087,19 +1092,25 @@ async fn wait_for_retry(nudges: &mut mpsc::UnboundedReceiver<()>, timed: bool) -
 }
 
 /// The restore a recovery-key sign-in owes (see the module documentation). `nudges`: a group appeared or changed on
-/// this device. Answers when the restore is done and no chunk waits for a group, or when the client stopped. A failed
-/// attempt publishes `Idle`, keeps the marker and is made again ([`wait_for_retry`]).
+/// this device. Returns when the restore is done and no chunk waits for a group, or when the client stopped. A failed
+/// attempt publishes `Idle`, keeps the marker and is made again ([`wait_for_retry`]). A restore that is done removes the
+/// copied edits without a message, unless `leaving` says that the store is to be left alone; answers whether that was done.
+/// `imports` knows while chunks come in, and not while the rest waits.
+#[allow(clippy::too_many_arguments)]
 pub async fn run_restore(
     c: CoreHandle,
     port: Arc<dyn ArchivePort>,
     data_dir: PathBuf,
     sink: Arc<dyn RestoreSink>,
     mut nudges: mpsc::UnboundedReceiver<()>,
-) {
+    report: watch::Sender<ArchiveReport>,
+    imports: Ongoing,
+    leaving: impl Fn() -> bool,
+) -> bool {
     let marker = data_dir.join(RESTORE_MARKER);
     let (mut pending, mut known) = loop {
         let Some(owed) = read_marker(&marker) else {
-            return;
+            return false;
         };
         // Read before any import: a group joined while the chunks download is then a new one below.
         let known = sink.groups().await;
@@ -1107,7 +1118,9 @@ pub async fn run_restore(
             // A restart: only the chunks still waiting for a group; the state stays as it is.
             break (owed, known);
         }
+        let importing = imports.begin();
         let outcome = full_restore(&c, port.as_ref(), &marker, sink.as_ref()).await;
+        drop(importing);
         sink.ended();
         match outcome {
             Ok(unheld) => break (unheld, known),
@@ -1115,7 +1128,7 @@ pub async fn run_restore(
                 log::warn!("archive: the restore did not finish ({code}); it is tried again");
                 sink.publish(RestoreState::Idle);
                 if !wait_for_retry(&mut nudges, true).await {
-                    return;
+                    return false;
                 }
             }
         }
@@ -1126,7 +1139,7 @@ pub async fn run_restore(
         let now = sink.groups().await;
         if now.is_subset(&known) && !failed {
             if !wait_for_retry(&mut nudges, false).await {
-                return;
+                return false;
             }
             continue;
         }
@@ -1134,6 +1147,7 @@ pub async fn run_restore(
         failed = false;
         let mut still = Vec::new();
         let mut touched = false;
+        let importing = imports.begin();
         for chunk in &pending {
             match import_one(&c, port.as_ref(), chunk).await {
                 // Gone or refused since: nothing more can come of it.
@@ -1151,6 +1165,7 @@ pub async fn run_restore(
                 }
             }
         }
+        drop(importing);
         if touched {
             sink.restored().await;
         }
@@ -1159,9 +1174,53 @@ pub async fn run_restore(
             log::warn!("archive: the restore marker was not written ({})", e.kind());
         }
         if failed && !wait_for_retry(&mut nudges, true).await {
-            return;
+            return false;
         }
     }
+    settle_edits(|| (!leaving()).then(|| c.clone()), &report).await
+}
+
+/// Removes the restored and shared edits whose message this device does not show, when a pass over them is owed
+/// ([`dilla_core::client::ClientCore::drop_unlinked_step`]), a small step at a time with a pause after each, so the store
+/// stays free. Only when no restore is owed: an edit's message may be in a chunk that is still to come.
+///
+/// `store` gives the store for a step, or `None` to stop before it. Answers whether nothing is owed any more; else the
+/// next ready goes on where this stopped.
+pub(super) async fn settle_edits(
+    store: impl Fn() -> Option<CoreHandle>,
+    report: &watch::Sender<ArchiveReport>,
+) -> bool {
+    let (mut dropped, mut kept) = (0, 0);
+    loop {
+        // Held only for a step: a client that is closed is not kept.
+        let Some(c) = store() else {
+            return false;
+        };
+        let step = core(&c, |c| c.drop_unlinked_step()).await;
+        drop(c);
+        match step {
+            Ok(None) => return true,
+            Ok(Some(step)) => {
+                dropped += step.dropped;
+                kept += step.kept;
+                if !step.more {
+                    break;
+                }
+            }
+            Err(code) => {
+                log::warn!("archive: the edits without a message were not removed ({code})");
+                return false;
+            }
+        }
+        tokio::time::sleep(super::STEP_PAUSE).await;
+    }
+    if dropped > 0 || kept > 0 {
+        log::info!(
+            "archive: {dropped} copied edits without a message removed, {kept} live ones kept"
+        );
+    }
+    report.send_modify(|r| r.edit_passes += 1);
+    true
 }
 
 /// One attempt at the whole archive: the manifest fetched and opened (a copy this device cannot take fails the
@@ -1315,6 +1374,8 @@ mod tests {
         chunks: std::collections::BTreeMap<([u8; 16], u64), Vec<u8>>,
         quota: Option<u64>,
         fail_deletes: bool,
+        /// The chunk numbers that cannot be read.
+        fail_gets: BTreeSet<u64>,
         chunk_puts: u64,
         manifest_puts: u64,
     }
@@ -1381,7 +1442,11 @@ mod tests {
             device: &[u8; 16],
             chunk_seq: u64,
         ) -> Result<Option<Vec<u8>>, ApiError> {
-            Ok(self.s().chunks.get(&(*device, chunk_seq)).cloned())
+            let s = self.s();
+            if s.fail_gets.contains(&chunk_seq) {
+                return Err(ApiError::local(503, "E_UNAVAILABLE", ""));
+            }
+            Ok(s.chunks.get(&(*device, chunk_seq)).cloned())
         }
         async fn delete_chunk(&self, device: &[u8; 16], chunk_seq: u64) -> Result<(), ApiError> {
             let mut s = self.s();
@@ -1786,5 +1851,247 @@ mod tests {
         assert_eq!(swept.swept, 1, "{swept:?}");
         let left: Vec<u64> = r.fake.s().chunks.keys().map(|k| k.1).collect();
         assert_eq!(left, vec![1], "the listed chunk stays");
+    }
+
+    // ---- the restore, and the edits it leaves without a message ------------------------------------------------
+
+    const OTHER: [u8; 16] = [0x45; 16];
+
+    /// What the client tells the restore, and what the restore tells the client.
+    struct Sink {
+        groups: std::sync::Mutex<BTreeSet<[u8; 16]>>,
+        state: std::sync::Mutex<RestoreState>,
+        ended: watch::Sender<u64>,
+        imports: Ongoing,
+    }
+
+    #[async_trait::async_trait]
+    impl RestoreSink for Sink {
+        async fn groups(&self) -> BTreeSet<[u8; 16]> {
+            self.groups.lock().unwrap().clone()
+        }
+        async fn restored(&self) {}
+        fn publish(&self, state: RestoreState) {
+            if matches!(state, RestoreState::Running { .. }) {
+                assert!(self.imports.any(), "the search index waits");
+            }
+            *self.state.lock().unwrap() = state;
+        }
+        fn ended(&self) {
+            self.ended.send_modify(|n| *n += 1);
+        }
+    }
+
+    /// A device that owes a restore of an archive whose chunk 1 has a message, chunk 2 its edit, and chunk 3 a message
+    /// of [`OTHER`], which the device does not hold. The store has none of them.
+    struct Owed {
+        core: CoreHandle,
+        conn: Conn,
+        fake: Arc<Fake>,
+        sink: Arc<Sink>,
+        dir: tempfile::TempDir,
+        report: watch::Sender<ArchiveReport>,
+    }
+
+    fn add_other(conn: &Conn) {
+        conn.lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO app_groups (group_id, kind, target_id, state) VALUES (?1, 1, ?1, 1)",
+                [OTHER.as_slice()],
+            )
+            .unwrap();
+    }
+
+    fn owed() -> Owed {
+        use dilla_core::envelope::{Envelope, EnvelopeType};
+        use dilla_core::ids::MsgId;
+        let (core, conn, device) = ready();
+        add_other(&conn);
+        let fake = Fake::new(device);
+        let rows = [
+            (GROUP, 1u8, EnvelopeType::Message, None),
+            (GROUP, 2, EnvelopeType::Edit, Some(1u8)),
+            (OTHER, 3, EnvelopeType::Message, None),
+        ];
+        let mut list = Vec::new();
+        for (group, id, kind, reply_to) in rows {
+            let reply_to = reply_to.map(|id| MsgId::from_bytes([id; 16]));
+            let envelope = Envelope {
+                msg_id: MsgId::from_bytes([id; 16]),
+                reply_to,
+                v: 1,
+                kind,
+                thread_id: None,
+                body: "comet".to_owned(),
+                attachments: Vec::new(),
+                previews: Vec::new(),
+                k_f: [6; 32],
+            };
+            conn.lock()
+                .unwrap()
+                .execute(
+                    "INSERT INTO app_messages (group_id, seq, epoch, recv_ts, status, sender_user, sender_device, \
+                     msg_id, reply_to, type, body, envelope, franking_tag) \
+                     VALUES (?1, ?2, 3, 1000, 0, ?3, ?3, ?4, ?5, ?6, 'comet', ?7, x'00')",
+                    rusqlite::params![
+                        group.as_slice(),
+                        id,
+                        PEER.as_slice(),
+                        [id; 16].as_slice(),
+                        reply_to.as_ref().map(|id| id.as_bytes().as_slice()),
+                        kind.as_u8(),
+                        envelope.encode().unwrap(),
+                    ],
+                )
+                .unwrap();
+            let mut c = core.lock().unwrap();
+            let raw = c.archive_chunk_build(MAX_PLAIN).unwrap().unwrap();
+            let (seq, stored) = version_and_bytes(&raw).unwrap();
+            c.archive_chunk_uploaded(seq).unwrap();
+            assert_eq!(seq, u64::from(id));
+            list.push((device, seq, sha256(&stored)));
+            fake.s().chunks.insert((device, seq), stored);
+        }
+        {
+            let mut c = core.lock().unwrap();
+            let object = c.archive_manifest_seal(&encode_chunks(&list), 1).unwrap();
+            c.archive_manifest_staged_uploaded(1, &sha256(&object))
+                .unwrap();
+            fake.s().manifest = Some(Versioned { object, version: 1 });
+        }
+        conn.lock()
+            .unwrap()
+            .execute_batch(
+                "DELETE FROM app_messages; DELETE FROM app_groups WHERE target_id = group_id",
+            )
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        mark_restore_owed(dir.path()).unwrap();
+        Owed {
+            core,
+            conn,
+            fake,
+            sink: Arc::new(Sink {
+                groups: std::sync::Mutex::new(BTreeSet::from([GROUP])),
+                state: std::sync::Mutex::default(),
+                ended: watch::channel(0).0,
+                imports: Ongoing::default(),
+            }),
+            dir,
+            report: watch::channel(ArchiveReport::default()).0,
+        }
+    }
+
+    impl Owed {
+        /// Takes chunk `seq` out of the archive, which a newer manifest does not list either.
+        fn without(&self, seq: u64) {
+            let mut c = self.core.lock().unwrap();
+            let raw = value::decode(&c.archive_manifest_held().unwrap().unwrap()).unwrap();
+            let mut list = decode_chunks(&at_least(&raw, 2).unwrap()[1]).unwrap();
+            list.retain(|chunk| chunk.1 != seq);
+            let object = c.archive_manifest_seal(&encode_chunks(&list), 2).unwrap();
+            c.archive_manifest_staged_uploaded(2, &sha256(&object))
+                .unwrap();
+            self.fake.s().manifest = Some(Versioned { object, version: 2 });
+        }
+
+        fn run(&self) -> (mpsc::UnboundedSender<()>, tokio::task::JoinHandle<bool>) {
+            let (nudge, nudges) = mpsc::unbounded_channel();
+            let run = run_restore(
+                self.core.clone(),
+                self.fake.clone(),
+                self.dir.path().to_owned(),
+                self.sink.clone(),
+                nudges,
+                self.report.clone(),
+                self.sink.imports.clone(),
+                || false,
+            );
+            (nudge, tokio::spawn(run))
+        }
+
+        async fn attempt_ended(&self) {
+            let mut ended = self.sink.ended.subscribe();
+            let wait = ended.wait_for(|n| *n > 0);
+            tokio::time::timeout(std::time::Duration::from_secs(20), wait)
+                .await
+                .expect("the attempt ends")
+                .unwrap();
+        }
+
+        async fn finished(run: tokio::task::JoinHandle<bool>) -> bool {
+            tokio::time::timeout(std::time::Duration::from_secs(20), run)
+                .await
+                .expect("the restore ends")
+                .unwrap()
+        }
+
+        fn state(&self) -> RestoreState {
+            self.sink.state.lock().unwrap().clone()
+        }
+
+        fn edit_passes(&self) -> u64 {
+            self.report.borrow().edit_passes
+        }
+
+        /// The seqs of the edits in the store.
+        fn edits(&self) -> Vec<i64> {
+            let conn = self.conn.lock().unwrap();
+            let mut q = conn
+                .prepare("SELECT seq FROM app_messages WHERE type = 1 ORDER BY seq")
+                .unwrap();
+            let rows = q.query_map([], |r| r.get(0)).unwrap();
+            rows.collect::<Result<_, _>>().unwrap()
+        }
+    }
+
+    /// The message's chunk is missing: its edit is restored, and goes when the restore is over.
+    #[tokio::test]
+    async fn a_finished_restore_settles_the_edits() {
+        let r = owed();
+        r.without(3);
+        r.fake.s().chunks.remove(&(r.fake.device, 1));
+        let (_nudge, run) = r.run();
+        assert!(Owed::finished(run).await, "settled");
+        let gaps = vec![(DeviceId(r.fake.device), 1)];
+        assert_eq!(r.state(), RestoreState::Done { gaps });
+        assert_eq!(r.edits(), [0; 0]);
+        assert_eq!(r.edit_passes(), 1);
+    }
+
+    /// A chunk waits for a group, so its rows are still to come: no edit goes until it is read.
+    #[tokio::test]
+    async fn a_restore_that_waits_for_a_group_settles_nothing() {
+        let r = owed();
+        r.fake.s().chunks.remove(&(r.fake.device, 1));
+        let (nudge, run) = r.run();
+        r.attempt_ended().await;
+        assert!(restore_owed(r.dir.path()), "chunk 3 waits");
+        assert_eq!(r.edit_passes(), 0);
+        assert_eq!(r.edits(), [2]);
+        add_other(&r.conn);
+        r.sink.groups.lock().unwrap().insert(OTHER);
+        nudge.send(()).unwrap();
+        assert!(Owed::finished(run).await, "settled");
+        assert!(!restore_owed(r.dir.path()));
+        assert_eq!(r.edits(), [0; 0]);
+        assert_eq!(r.edit_passes(), 1);
+    }
+
+    /// The message's chunk could not be read, and may be at the next attempt.
+    #[tokio::test]
+    async fn a_failed_restore_settles_nothing() {
+        let r = owed();
+        r.without(3);
+        r.fake.s().fail_gets.insert(1);
+        let (nudge, run) = r.run();
+        r.attempt_ended().await;
+        drop(nudge);
+        assert!(!Owed::finished(run).await, "nothing settled");
+        assert_eq!(r.state(), RestoreState::Idle);
+        assert!(restore_owed(r.dir.path()));
+        assert_eq!(r.edits(), [2]);
+        assert_eq!(r.edit_passes(), 0);
     }
 }
