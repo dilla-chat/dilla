@@ -8,11 +8,14 @@ and the projection is `scripts/count-lines.mjs` over `v1-areas.json`, frozen on 
 |---|---|---|---|---|---|
 | b1 | – | – | – count | 0 | NOT MEASURED |
 | b2 | – | – | – count | 0 | NOT MEASURED |
-| b3 | – | – | – count | 0 | NOT MEASURED |
+| b3 | linux | release | 0 count | 1 | GO |
 | b4 | – | – | – lines | 0 | NOT MEASURED |
 | b5 | – | – | – lines | 0 | NOT MEASURED |
 
 Limits this plan set itself: b1, b2, b3.
+
+b3 measured on: Linux x64, Linux 7.3.10-1-cachyos, build `40582ab29`. Two runs before it gave no number: the check asked the server to remove
+a message its sweep had already deleted, and was put right (4773ad3c1).
 
 The projection leaves out screens, calls, notification code and tests, and what is not in v1.
 
