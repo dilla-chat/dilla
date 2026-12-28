@@ -224,7 +224,7 @@ private fun Written(message: MessageRow, spans: List<Span>?, parts: List<Part>?,
             MessageMark.Waiting in message.marks -> Words.d2WaitingToSendNoConnection()
             else -> null
         }
-        val before = listOfNotNull("${message.author.name}, ${message.time}", Words.voiceRoomYou().takeIf { message.own }, Words.d2BlockedMessage().takeIf { message.body is MessageBody.Blocked })
+        val before = listOfNotNull(listOfNotNull(message.author.name, Tag.Bot.spoken().takeIf { message.author.isBot }, message.time).joinToString(), Words.voiceRoomYou().takeIf { message.own }, Words.d2BlockedMessage().takeIf { message.body is MessageBody.Blocked })
         val after = listOfNotNull(
             Words.shellMessageEdited().takeIf { MessageMark.Edited in message.marks }, Words.shellMessagePinned().takeIf { MessageMark.Pinned in message.marks }, shared, answers, state, Words.shellMessageFailed().takeIf { MessageMark.NotSent in message.marks },
         ) + hanging
@@ -255,8 +255,14 @@ private fun Head(message: MessageRow) {
         Avatar(message.author, if (large) Sizes.avatarDmRow else Sizes.avatarMessage)
         val name: @Composable (Modifier) -> Unit = { DillaText(message.author.name, Type.interfaceLarge.copy(weight = BOLD), it.unspoken(), Colors.text, shorten = Shortening.Name, maxLines = 1) }
         val time: @Composable () -> Unit = { DillaText(about, Type.extraSmall, Modifier.unspoken(), Dilla.colors.textQuiet) }
-        if (large) Column { name(Modifier); time() }
-        else Row(horizontalArrangement = Arrangement.spacedBy(Sizes.messageAvatarGap), verticalAlignment = Alignment.CenterVertically) { name(Modifier.weight(1f, fill = false)); time() }
+        val named: @Composable (Modifier) -> Unit = {
+            Row(it, Arrangement.spacedBy(Sizes.chipGap), Alignment.CenterVertically) {
+                name(Modifier.weight(1f, fill = false))
+                if (message.author.isBot) TagView(Tag.Bot, silent = true)
+            }
+        }
+        if (large) Column { named(Modifier); time() }
+        else Row(horizontalArrangement = Arrangement.spacedBy(Sizes.messageAvatarGap), verticalAlignment = Alignment.CenterVertically) { named(Modifier.weight(1f, fill = false)); time() }
     }
 }
 
