@@ -1,8 +1,5 @@
 package chat.dilla.home
 
-import androidx.compose.foundation.layout.size
-import androidx.compose.ui.semantics.text
-import chat.dilla.design.time
 import chat.dilla.model.Banner
 import chat.dilla.model.BannerKind
 import chat.dilla.model.CallBar
@@ -11,9 +8,13 @@ import chat.dilla.model.ConnectionLine
 import chat.dilla.model.Excerpt
 import chat.dilla.model.Mark
 import chat.dilla.model.Person
+import chat.dilla.model.Progress
 import chat.dilla.model.printed
 
-/** Without a [server] this phone is in none yet, and there are no [rows] to be ready. */
+/**
+ * Without a [server] this phone is in none yet, and the [rows] are [HomeRows.NoServer]. [restored]: how much of the history is here, after this phone was
+ * added; once all of it is, the view-model takes it away after five seconds. [hasGaps]: some of it could not be restored, until the person closes that.
+ */
 data class HomeState(
     val server: ServerHead?,
     val connection: ConnectionLine?,
@@ -21,6 +22,8 @@ data class HomeState(
     val callBar: CallBar?,
     val tabs: TabMarks,
     val notice: HomeNotice?,
+    val restored: Progress? = null,
+    val hasGaps: Boolean = false,
 )
 
 /** [mentionsElsewhere]: in the other servers of this phone. */
@@ -55,6 +58,8 @@ sealed interface DmPreview {
 sealed interface HomeRows {
     data object Loading : HomeRows
     data object Failed : HomeRows
+    /** The account at this [instance] is in no server. */
+    data class NoServer(val instance: String, val handle: String) : HomeRows { override fun toString() = printed(instance, handle) }
     data class Ready(val rows: List<HomeRow>) : HomeRows
 }
 
@@ -122,5 +127,8 @@ sealed interface HomeAction {
     data object Search : HomeAction
     data class Tab(val tab: HomeTab) : HomeAction
     data object TryAgain : HomeAction
+    /** By an invite. */
+    data object JoinServer : HomeAction
+    data object CloseHistory : HomeAction
     data class OnCall(val action: CallBarAction) : HomeAction
 }

@@ -72,3 +72,8 @@ sealed interface TrustStop {
     data object OtherIdentity : TrustStop
     data object NothingToCompare : TrustStop
 }
+
+/** [done] of [total] parts, which are at least one: from the last one on, everything is there. */
+data class Progress(val done: Int, val total: Int)
+
+enum class SecondFactor { AuthenticatorApp, Passkey }

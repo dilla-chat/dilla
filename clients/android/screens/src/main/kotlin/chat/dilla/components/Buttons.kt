@@ -91,8 +91,8 @@ private fun oncePer(state: Any, onClick: () -> Unit): () -> Unit {
     }
 }
 
-/** The kind says what a tap means: Danger cannot be undone, Join goes into a voice channel or a call. */
-enum class ButtonKind { Main, Secondary, Danger, Join }
+/** The kind says what a tap means: Danger cannot be undone, Join goes into a voice channel or a call, and Aside is the way to begin a step whose end is the main one. */
+enum class ButtonKind { Main, Secondary, Aside, Danger, Join }
 
 /**
  * The wide button of a form. While it is off it keeps its place, raised and quiet; the reason stands near it. [busy]: it is off
@@ -105,6 +105,7 @@ fun DillaButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier
     val ink = when {
         !on -> Dilla.colors.textQuiet
         kind == ButtonKind.Secondary -> Colors.text
+        kind == ButtonKind.Aside -> Dilla.colors.accentSign
         else -> Colors.inkOnAccent
     }
     val ground = when {
@@ -116,14 +117,15 @@ fun DillaButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier
     }
     // Off, it has a border only with more contrast, and that in dashes: it is no button to press.
     val dash = Dilla.lengths.offBorder
-    val color = Dilla.colors.controlEdge
-    val edge = if (on && kind == ButtonKind.Secondary) Modifier.border(1.dp, color, RoundedCornerShape(Sizes.radiusButton)) else if (!on && dash != null) Modifier.dashed(dash, color, Sizes.radiusButton) else Modifier
+    val isOutlined = kind == ButtonKind.Secondary || kind == ButtonKind.Aside
+    val color = if (on && kind == ButtonKind.Aside) Colors.accent else Dilla.colors.controlEdge
+    val edge = if (on && isOutlined) Modifier.border(1.dp, color, RoundedCornerShape(Sizes.radiusButton)) else if (!on && dash != null) Modifier.dashed(dash, color, Sizes.radiusButton) else Modifier
     val shape = RoundedCornerShape(Sizes.radiusButton)
-    val type = if (light) Type.body else Type.row.copy(weight = BOLD)
+    val type = if (light) Type.body.copy(weight = if (kind == ButtonKind.Aside) SEMI_BOLD else Type.body.weight) else Type.row.copy(weight = BOLD)
     val waiting = Words.s41CheckingWithTheServer().takeIf { busy && !saysBusy }
     Row(
         modifier.fillMaxWidth().heightIn(min = if (light) Sizes.touchTarget else Sizes.button).clip(shape).background(ground).then(edge)
-            .clickable(null, if (kind == ButtonKind.Secondary) Touch.raised(Sizes.radiusButton) else Touch.filled(Sizes.radiusButton), enabled = on, role = Role.Button, onClick = oncePer(Triple(text, enabled, busy), onClick))
+            .clickable(null, if (isOutlined) Touch.raised(Sizes.radiusButton) else Touch.filled(Sizes.radiusButton), enabled = on, role = Role.Button, onClick = oncePer(Triple(text, enabled, busy), onClick))
             .semantics { if (waiting != null) stateDescription = waiting }
             .padding(horizontal = Sizes.buttonPaddingHorizontal, vertical = Sizes.buttonPaddingVertical),
         Arrangement.spacedBy(Sizes.buttonGap, Alignment.CenterHorizontally), Alignment.CenterVertically,

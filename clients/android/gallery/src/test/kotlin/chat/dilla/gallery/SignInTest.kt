@@ -1,17 +1,7 @@
 package chat.dilla.gallery
 
-import android.content.Intent
 import android.text.InputType
-import android.view.View
-import android.view.WindowManager
-import android.view.accessibility.AccessibilityNodeInfo
-import android.view.inputmethod.EditorInfo
-import android.view.inputmethod.InputMethodManager
-import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -20,10 +10,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.runtime.saveable.SaveableStateRegistry
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -35,8 +22,6 @@ import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isFocused
-import androidx.compose.ui.test.isRoot
-import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -49,16 +34,9 @@ import androidx.compose.ui.test.performTextInputSelection
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.requestFocus
-import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.VerbatimTtsAnnotation
-import androidx.core.graphics.Insets
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowInsetsCompat
-import androidx.test.core.app.ActivityScenario
-import chat.dilla.design.DillaTheme
 import chat.dilla.design.LocalSecretPages
-import chat.dilla.design.LookSettings
 import chat.dilla.design.SecretPage
 import chat.dilla.design.SecretPages
 import chat.dilla.home.HomeAction
@@ -74,6 +52,8 @@ import chat.dilla.home.TabMarks
 import chat.dilla.home.VoicePerson
 import chat.dilla.model.ConnectionLine
 import chat.dilla.model.Mark
+import chat.dilla.model.Progress
+import chat.dilla.model.SecondFactor
 import chat.dilla.model.Secret
 import chat.dilla.signin.AddDeviceAction
 import chat.dilla.signin.AddDeviceScreen
@@ -89,8 +69,6 @@ import chat.dilla.signin.CodeState
 import chat.dilla.signin.KeyHelper
 import chat.dilla.signin.KeyProblem
 import chat.dilla.signin.PasskeyWay
-import chat.dilla.signin.Progress
-import chat.dilla.signin.SecondFactor
 import chat.dilla.signin.SignInAction
 import chat.dilla.signin.SignInProblem
 import chat.dilla.signin.SignInScreen
@@ -98,51 +76,23 @@ import chat.dilla.signin.SignInState
 import chat.dilla.signin.StartAction
 import chat.dilla.signin.StartScreen
 import chat.dilla.signin.StartState
-import java.time.Duration
-import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
-import org.junit.Before
-import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.GraphicsMode
-import org.robolectric.shadows.ShadowSystemClock
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-class SignInTest {
-    @get:Rule val compose = createEmptyComposeRule()
-    @Before fun aReaderRuns() = screenReaderOn(RuntimeEnvironment.getApplication())
-
+class SignInTest : OnPhone(signIn) {
     // Forms
 
     @Test fun theMainButtonIsReachableAtTheWorst() {
-        for ((id, button) in listOf("SignIn" to "Continue", "SignInCode" to "Verify", "AddDevice" to "Add device")) {
-            open(id, width = 360, height = 640, text = 2f) {
-                val fields = compose.onAllNodes(hasSetTextAction())
-                fields[fields.fetchSemanticsNodes().lastIndex].performScrollTo().performClick()
-                // Only now does the keyboard come up, over the lower part of the page.
-                showKeyboard()
-                val field = fields.fetchSemanticsNodes().last()
-                assertEquals("$id: the field has the focus", true, field.config[SemanticsProperties.Focused])
-                assertWhole("$id, the field", field)
-                val main = compose.onNode(hasText(button) and hasClickAction()).performScrollTo().fetchSemanticsNode()
-                assertWhole("$id, the button", main)
-            }
-        }
+        for ((id, button) in listOf("SignIn" to "Continue", "SignInCode" to "Verify", "AddDevice" to "Add device")) assertReachable(id, button)
     }
-    /** Nothing of it is cut, and it stands between the clock and the keyboard. */
-    private fun assertWhole(what: String, node: SemanticsNode) {
-        val place = node.inDp().run { Rect(left, top, right, bottom) }
-        assertEquals("$what is whole", node.size.height / node.density, place.height, 1f)
-        assertTrue("$what at $place", place.top >= Bars.STATUS - 1 && place.bottom <= 640 - KEYBOARD + 1)
-    }
-
     @Test fun whatWasTypedSurvivesEveryStateOfTheScreen() {
         val half = Cast.Secrets.recoveryKey.take(26)
         var state by mutableStateOf(ADD_DEVICE)
@@ -169,13 +119,6 @@ class SignInTest {
             assertTyped("left and back", half, TextRange(7))
         }
     }
-    private fun field() = compose.onNode(hasSetTextAction())
-    private fun assertTyped(where: String, text: String, cursor: TextRange) {
-        // It may be off while the instance is asked, and then takes no text, but it shows what was typed.
-        val field = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.EditableText)).fetchSemanticsNode().config
-        assertEquals(where, text to cursor, field[SemanticsProperties.EditableText].text to field[SemanticsProperties.TextSelectionRange])
-    }
-
     /** A view-model answers a moment later: what was typed meanwhile stays, and what it changes itself comes. */
     @Test fun aSlowAnswerTakesNoLetterAway() {
         var state by mutableStateOf(ADD_DEVICE)
@@ -223,14 +166,6 @@ class SignInTest {
 
     /** The keyboard suggests and learns nothing where it takes a field for a password. */
     @Test fun theKeyboardLearnsNoKey() {
-        fun kindOf(which: Int? = null, screen: @Composable () -> Unit): Int {
-            var kind = 0
-            show(screen) {
-                compose.onAllNodes(hasSetTextAction()).run { get(which ?: fetchSemanticsNodes().lastIndex) }.performScrollTo().performClick()
-                compose.runOnUiThread { kind = EditorInfo().also { (compose.onAllNodes(isRoot())[0].fetchSemanticsNode().root as ViewRootForTest).view.onCreateInputConnection(it) }.inputType }
-            }
-            return kind and (InputType.TYPE_MASK_CLASS or InputType.TYPE_MASK_VARIATION)
-        }
         val secret = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
         assertEquals("the password", secret, kindOf { SignInScreen(SIGN_IN) {} })
         assertEquals("the key", secret, kindOf { AddDeviceScreen(ADD_DEVICE) {} })
@@ -243,11 +178,6 @@ class SignInTest {
 
     /** The picture of the app among the recent ones, a screenshot and a recording: none of them shows a code or a key. */
     @Test fun aPageWithASecretIsCoveredAndNoOther() {
-        fun isCovered(vararg extras: Pair<String, String>): Boolean {
-            var covered = false
-            gallery(*extras) { scenario -> compose.waitForIdle(); scenario.onActivity { covered = it.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0 } }
-            return covered
-        }
         for (id in listOf("SignInCode", "SI-1.3", "AddDevice", "B-1.2")) assertTrue(id, isCovered("id" to id))
         for (id in listOf("SignIn", "SI-2.3", "Added", "Main")) assertFalse(id, isCovered("id" to id))
         // The gallery's own secrets are invented, and somebody has to look at the page.
@@ -287,11 +217,6 @@ class SignInTest {
             compose.onNode(hasSetTextAction()).assertDoesNotExist()
         }
     }
-    private fun isKeyboardUp(): Boolean {
-        compose.waitForIdle()
-        return shadowOf(content.context.getSystemService(InputMethodManager::class.java)).isSoftInputVisible
-    }
-
     /** What is refused cannot come back later: once the person has left the field, it shows what the view-model has. */
     @Test fun whatTheViewModelRefusesIsGoneOnceTheFieldIsLeft() {
         var state by mutableStateOf(SIGN_IN)
@@ -789,31 +714,8 @@ class SignInTest {
 
     // Everything
 
-    /** TalkBack presses through the tree of semantics, not on the glass. */
-    @Test fun everyControlCanBePressedByAScreenReader() {
-        for (fixture in signIn.fixtures) {
-            val models = Models().of(fixture.id)
-            show({ CompositionLocalProvider(LocalModels provides models) { fixture.screen() } }) {
-                val model = models.model<Any?, Any?>("") { error("${fixture.id} has no model") }
-                val pressed = controls().map { it.id }
-                // While the address is checked everything waits for the answer, and the fields can only be read.
-                assertEquals(fixture.id, fixture.id == "A-1.1", controls().none { SemanticsProperties.EditableText !in it.config })
-                for (id in pressed) {
-                    val control = controls().firstOrNull { it.id == id } ?: continue
-                    val before = model.sent.size
-                    val isThere = control.config.getOrNull(SemanticsProperties.Selected) == true
-                    assertTrue("${fixture.id}: ${control.speech()} takes no press", control.press())
-                    compose.waitForIdle()
-                    val now = controls().firstOrNull { it.id == id }
-                    if (SemanticsProperties.EditableText in control.config) {
-                        assertTrue("${fixture.id}: ${control.speech()} has no cursor", now!!.config[SemanticsProperties.Focused])
-                        continue
-                    }
-                    assertTrue("${fixture.id}: ${control.speech()} does nothing", model.sent.size > before || isThere || now?.config?.getOrNull(SemanticsProperties.Selected) == true)
-                }
-            }
-        }
-    }
+    // While the address is checked everything waits for the answer, and the fields can only be read.
+    @Test fun everyControlCanBePressedByAScreenReader() = pressEveryControl(waiting = setOf("A-1.1"))
 
     /** Every stop that the design lists for Home, and what it does. */
     @Test fun everyStopOfHomeIsAControl() {
@@ -831,16 +733,7 @@ class SignInTest {
         }
     }
 
-    /** A name given to a whole does not silence its parts by itself: TalkBack would say both. */
-    @Test fun nothingIsReadTwice() {
-        for (fixture in signIn.fixtures) show({ CompositionLocalProvider(LocalModels provides Models().of(fixture.id)) { fixture.screen() } }) {
-            for (stop in stops().filter { SemanticsProperties.ContentDescription in it.config }) {
-                val again = stop.children.flatMap { child -> child.withAllBelow().filter { part -> !part.isHidden && !part.config.isMergingSemanticsOfDescendants && part.above().takeWhile { it.id != stop.id }.none { it.config.isMergingSemanticsOfDescendants } } }
-                    .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } + it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
-                assertEquals("${fixture.id}: ${stop.speech()} says its parts as well", emptyList<String>(), again)
-            }
-        }
-    }
+    @Test fun nothingIsReadTwice() = assertNothingIsReadTwice()
 
     @Test fun pathTwoCanBeWalkedByTouch() = gallery("walk" to "2") {
         fun tap(text: String) = compose.onNode(hasText(text) and hasClickAction()).performScrollTo().performClick()
@@ -868,63 +761,7 @@ class SignInTest {
         compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.Selected, true)).assertExists()
     }
 
-    // Helpers
-
-    private fun open(id: String, width: Int = 412, height: Int = 915, text: Float = 1f, keyboard: Int = 0, test: () -> Unit) =
-        show({ CompositionLocalProvider(LocalModels provides Models().of(id)) { signIn.fixtures.single { it.id == id }.screen() } }, width, height, text, keyboard, test)
-
-    private fun show(screen: @Composable () -> Unit, width: Int = 412, height: Int = 915, text: Float = 1f, keyboard: Int = 0, test: () -> Unit) {
-        RuntimeEnvironment.setQualifiers("w${width}dp-h${height}dp-port-xhdpi")
-        ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
-            // A model of a fixture is made while it is shown: once, not at each recomposition.
-            scenario.onActivity { activity ->
-                activity.setContent { DillaTheme(LookSettings(text, contrast = false, reducedMotion = false), PlaceholderPictures) { CompositionLocalProvider(LocalSecretPages provides remember { SecretPages {} }) { Box(Modifier.fillMaxSize()) { screen() } } } }
-                content = activity.findViewById(android.R.id.content)
-                ViewCompat.setOnApplyWindowInsetsListener(content) { _, _ -> bars(shownKeyboard, content.resources.displayMetrics.density) }
-            }
-            shownKeyboard = keyboard
-            tellInsets()
-            test()
-        }
-    }
-    private lateinit var content: View
-    private var shownKeyboard = 0
-    private fun tellInsets() {
-        compose.runOnUiThread { ViewCompat.dispatchApplyWindowInsets(content, WindowInsetsCompat.CONSUMED) }
-        compose.waitForIdle()
-    }
-    private fun showKeyboard() {
-        shownKeyboard = KEYBOARD
-        tellInsets()
-    }
-    private fun bars(keyboard: Int, density: Float): WindowInsetsCompat = WindowInsetsCompat.Builder(Bars.insets(density))
-        .setInsets(WindowInsetsCompat.Type.ime(), Insets.of(0, 0, 0, (keyboard * density).roundToInt()))
-        .setVisible(WindowInsetsCompat.Type.ime(), keyboard > 0).build()
-
-    private fun gallery(vararg extras: Pair<String, String>, test: (ActivityScenario<GalleryActivity>) -> Unit) {
-        RuntimeEnvironment.setQualifiers("w412dp-h915dp-port-xhdpi")
-        val intent = Intent(RuntimeEnvironment.getApplication(), GalleryActivity::class.java).apply { for ((name, value) in extras) putExtra(name, value) }
-        ActivityScenario.launch<GalleryActivity>(intent).use(test)
-    }
-
-    /** Later than a double tap. */
-    private fun later() = ShadowSystemClock.advanceBy(Duration.ofSeconds(1))
-    private fun parts() = compose.onAllNodes(isRoot(), useUnmergedTree = true).fetchSemanticsNodes().flatMap { it.withAllBelow() }
-    private fun stops(): List<SemanticsNode> {
-        val ids = compose.onAllNodes(isRoot()).fetchSemanticsNodes().flatMap { it.withAllBelow() }.map { it.id }.toSet()
-        return parts().filter { it.id in ids && !it.isHidden }
-    }
-    private fun controls() = stops().filter { SemanticsActions.OnClick in it.config && SemanticsProperties.Disabled !in it.config }
-    private fun said() = stops().map { it.speech().joinToString() }.filter { it.isNotEmpty() }
-    private fun part(text: String) = parts().first { node -> node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == text } == true }
-    private fun SemanticsNode.layout(): TextLayoutResult = mutableListOf<TextLayoutResult>().also { config[SemanticsActions.GetTextLayoutResult].action?.invoke(it) }.single()
-    private val SemanticsNode.density: Float get() = layoutInfo.density.density
-    private fun SemanticsNode.inDp(): Rect = boundsInRoot.run { Rect(left / density, top / density, right / density, bottom / density) }
-    private fun SemanticsNode.press(): Boolean = compose.runOnUiThread { (root as ViewRootForTest).view.accessibilityNodeProvider.performAction(id, AccessibilityNodeInfo.ACTION_CLICK, null) }
-
     private companion object {
-        /** In dp, as the brief asks: what a keyboard leaves of a small phone. */
-        const val KEYBOARD = 236
         const val HOST = Cast.Hosts.midgard
         val START = StartState(invite = Secret(""), address = "", instances = emptyList(), checking = false, problem = null)
         val SIGN_IN = SignInState(HOST, name = "", password = Secret(""), passkey = PasskeyWay.Offered, problem = null, busy = false)

@@ -1,6 +1,5 @@
 package chat.dilla.model
 
-import androidx.compose.ui.semantics.text
 
 /**
  * A password, a code, a key or an invite. What prints a state or an action, such as a log line or the report of a crash, prints three dots

@@ -45,3 +45,19 @@ private val SCHEME = Regex("^$HTTP")
 private val WEB = Regex("""(?:$HTTP|(?!$HTTP)(?=[0-9.-]*[A-Za-z])(?=[A-Za-z0-9-]+\.))([A-Za-z0-9][A-Za-z0-9.-]*|\[[0-9A-Fa-f:.]+])(?::[0-9]+)?(?:[/?#].*)?""")
 /** One address, whole and in its second group the domain. It holds no percent sign: a mail app reads %2C as a comma, and then there are two. */
 private val LETTER = Regex("""[Mm][Aa][Ii][Ll][Tt][Oo]:([A-Za-z0-9._+-]+@([A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?))""")
+
+/**
+ * The instance that an invite or an address leads to, as a person has to see it before anything is sent there. Its name is drawn in ASCII
+ * alone: one that only looks like another ("аpple.com" with a Cyrillic letter) is there in the form that shows it ("xn--pple-43d.com"),
+ * which the shared core gives. This is no parser: it keeps a phone from ever showing, and so from asking, one that breaks the rule.
+ */
+@JvmInline
+value class Host private constructor(val shown: String) {
+    override fun toString() = "Host(${shown.length})"
+
+    companion object {
+        /** Null for what leads nowhere, or could be taken for another. */
+        fun of(name: String): Host? = if (HOST.matches(name)) Host(name) else null
+    }
+}
+private val HOST = Regex("""(?:[A-Za-z0-9][A-Za-z0-9.-]*|\[[0-9A-Fa-f:.]+])(?::[0-9]+)?""")

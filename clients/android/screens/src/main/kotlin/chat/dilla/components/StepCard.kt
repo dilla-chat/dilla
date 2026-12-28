@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -116,9 +117,9 @@ fun SectionLine(text: String, modifier: Modifier = Modifier, centred: Boolean = 
 private fun RowScope.LineAcross(color: Color) = Box(Modifier.weight(1f).height(1.dp).background(color))
 
 @Composable
-fun Card(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+fun Card(modifier: Modifier = Modifier, around: PaddingValues = PaddingValues(Sizes.cardPadding), content: @Composable ColumnScope.() -> Unit) {
     val shape = RoundedCornerShape(Sizes.radiusCard)
-    Column(modifier.fillMaxWidth().background(Colors.surface, shape).border(1.dp, Dilla.colors.cardEdge, shape).padding(Sizes.cardPadding), content = content)
+    Column(modifier.fillMaxWidth().background(Colors.surface, shape).border(1.dp, Dilla.colors.cardEdge, shape).padding(around), content = content)
 }
 
 /** A card that tells of something that went wrong, with a [text] on what it means. It stays until the person closes it. */

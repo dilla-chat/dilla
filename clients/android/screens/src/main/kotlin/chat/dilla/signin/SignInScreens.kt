@@ -10,54 +10,46 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.isSpecified
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
-import androidx.compose.ui.text.VerbatimTtsAnnotation
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.withAnnotation
 import androidx.compose.ui.unit.dp
 import chat.dilla.components.BannerBlock
+import chat.dilla.components.Brand
 import chat.dilla.components.ButtonKind
 import chat.dilla.components.Card
-import chat.dilla.components.ChoiceCard
 import chat.dilla.components.CodeField
 import chat.dilla.components.DIGITS
 import chat.dilla.components.DillaButton
+import chat.dilla.components.Dropped
+import chat.dilla.components.FactorChoice
 import chat.dilla.components.FieldCount
 import chat.dilla.components.FieldError
 import chat.dilla.components.FieldKind
 import chat.dilla.components.Gap
+import chat.dilla.components.Hint
 import chat.dilla.components.LabelledField
 import chat.dilla.components.OnboardingPage
+import chat.dilla.components.Push
+import chat.dilla.components.Restoring
 import chat.dilla.components.SectionLine
 import chat.dilla.components.Sign
 import chat.dilla.components.SmallButton
@@ -67,6 +59,8 @@ import chat.dilla.components.StepTitle
 import chat.dilla.components.TextButton
 import chat.dilla.components.Touch
 import chat.dilla.components.WarningCard
+import chat.dilla.components.letterByLetter
+import chat.dilla.components.placeOf
 import chat.dilla.components.stacks
 import chat.dilla.components.unspoken
 import chat.dilla.design.Colors
@@ -77,15 +71,9 @@ import chat.dilla.design.SecretPage
 import chat.dilla.design.Sizes
 import chat.dilla.design.Type
 import chat.dilla.design.Words
-import chat.dilla.design.fixedSize
-import chat.dilla.design.isolated
-import chat.dilla.design.style
 import chat.dilla.model.BannerKind
+import chat.dilla.model.SecondFactor
 import chat.dilla.model.Secret
-
-private fun at(instance: String, handle: String) = "${isolated(instance)} · @$handle"
-@Composable private fun ColumnScope.Push() = Spacer(Modifier.weight(1f))
-@Composable private fun Hint(text: String, modifier: Modifier = Modifier) = DillaText(text, Type.`interface`, modifier, Dilla.colors.textQuiet)
 
 @Composable
 private fun Step(n: Int) {
@@ -129,15 +117,6 @@ fun StartScreen(state: StartState, send: (StartAction) -> Unit) = OnboardingPage
     }
     val checked = state.checkedHost ?: state.address
     DillaButton(if (state.checking) Words.a1CheckingHost(checked) else Words.permConnect(), { send(StartAction.Connect) }, busy = state.checking, saysBusy = true, arrow = !state.checking)
-}
-
-@Composable
-private fun Brand() = Row(Modifier.heightIn(min = Sizes.touchTarget), Arrangement.spacedBy(Sizes.rowGap), Alignment.CenterVertically) {
-    val name = Words.settingsRedesignAboutGroupDilla()
-    // The letter belongs to its tile and does not grow out of it.
-    val letter = Type.interfaceLarge.copy(weight = Type.heading.weight).style(Colors.avatarInitials).copy(fontSize = with(LocalDensity.current) { Type.interfaceLarge.size.dp.toSp() })
-    Box(Modifier.size(Sizes.brandTile).background(Colors.brand, RoundedCornerShape(Sizes.radiusRow)), Alignment.Center) { BasicText(name.take(1), Modifier.fixedSize().unspoken(), letter) }
-    DillaText(name, Type.`interface`.copy(weight = Type.heading.weight, tracking = Type.micro.tracking, capitals = true), color = Colors.text)
 }
 
 @Composable
@@ -222,10 +201,6 @@ private fun ColumnScope.NameAndPassword(state: SignInState, send: (SignInAction)
 @Composable
 private fun TooMany(seconds: Int) = BannerBlock(BannerKind.Warning, Words.signinErrorTooMany(seconds), Modifier.padding(top = Sizes.formTitleTop), counts = true)
 
-/** The connection was lost on the way. What was typed is still there. */
-@Composable
-private fun Dropped(onTryAgain: () -> Unit) = BannerBlock(BannerKind.Warning, Words.signinErrorNetwork(), Modifier.padding(top = Sizes.formTitleTop), button = Words.j1TryAgain(), onButton = onTryAgain)
-
 @Composable
 private fun ColumnScope.PageIsOpen(instance: String, waiting: String, onOpenAgain: () -> Unit, onCancel: () -> Unit) {
     Gap(Sizes.formButtonTop)
@@ -253,16 +228,12 @@ private fun ColumnScope.PasskeyFailed(kind: BannerKind, why: String, send: (Sign
 
 /** An account from before a second factor was asked for. The password was right, so there is no way back from here but to add one. */
 @Composable
-private fun AddSecondFactor(state: SignInState, handle: String, send: (SignInAction) -> Unit) = OnboardingPage(at(state.instance, handle), onBack = null) {
+private fun AddSecondFactor(state: SignInState, handle: String, send: (SignInAction) -> Unit) = OnboardingPage(placeOf(state.instance, handle), onBack = null) {
     var chosen by rememberSaveable { mutableStateOf(SecondFactor.AuthenticatorApp) }
     Step(2)
     StepTitle(Words.factorChooseTitle(), Words.factorChooseRequired(state.instance))
-    Column(Modifier.selectableGroup()) {
-        Gap(Sizes.pickRowGap)
-        ChoiceCard(Words.factorChooseApp(), Words.a3Step4ASixDigitCodeThat(), chosen == SecondFactor.AuthenticatorApp, { chosen = SecondFactor.AuthenticatorApp })
-        Gap(Sizes.pickRowGap)
-        ChoiceCard(Words.factorChoosePasskey(), Words.a3Step4YourFingerprintYourFaceOr(state.instance), chosen == SecondFactor.Passkey, { chosen = SecondFactor.Passkey })
-    }
+    Gap(Sizes.pickRowGap)
+    FactorChoice(state.instance, chosen, { chosen = it })
     Push()
     Gap(Sizes.formButtonTop)
     DillaButton(Words.a5Continue(), { send(SignInAction.AddSecondFactor(chosen)) }, busy = state.busy, arrow = true)
@@ -271,7 +242,7 @@ private fun AddSecondFactor(state: SignInState, handle: String, send: (SignInAct
 /** The end of the way on this phone: only the device where the account was made can help. */
 @Composable
 private fun NoRecoveryData(state: SignInState, handle: String, send: (SignInAction) -> Unit) {
-    OnboardingPage(at(state.instance, handle), { send(SignInAction.Back) }) {
+    OnboardingPage(placeOf(state.instance, handle), { send(SignInAction.Back) }) {
         Step(3)
         StepTitle(Words.a2ThisAccountCantBeAdded(), Words.a2HandleOnInstance("@$handle", state.instance))
         BannerBlock(BannerKind.Warning, Words.signinErrorNoBackup(state.instance), Modifier.padding(top = Sizes.formButtonTop))
@@ -284,7 +255,7 @@ private fun NoRecoveryData(state: SignInState, handle: String, send: (SignInActi
 }
 
 @Composable
-fun CodeScreen(state: CodeState, send: (CodeAction) -> Unit) = OnboardingPage(at(state.instance, state.handle), { send(CodeAction.Back) }) {
+fun CodeScreen(state: CodeState, send: (CodeAction) -> Unit) = OnboardingPage(placeOf(state.instance, state.handle), { send(CodeAction.Back) }) {
     SecretPage()
     Step(2)
     when (state.kind) {
@@ -348,14 +319,14 @@ private const val GROUPS_IN_A_ROW = 4
 
 @Composable
 fun AddDeviceScreen(state: AddDeviceState, send: (AddDeviceAction) -> Unit) = when (state) {
-    is AddDeviceState.EnterKey -> OnboardingPage(at(state.instance, state.handle), { send(AddDeviceAction.Back) }) {
+    is AddDeviceState.EnterKey -> OnboardingPage(placeOf(state.instance, state.handle), { send(AddDeviceAction.Back) }) {
         SecretPage()
         Step(3)
         StepTitle(Words.signinKeyTitle(), Words.b1ThisPhoneIsNewEnter())
         KeyForm(state, send)
     }
     // The sign-in is over, so nothing leads back into it.
-    is AddDeviceState.SignInRanOut -> OnboardingPage(at(state.instance, state.handle), onBack = null) {
+    is AddDeviceState.SignInRanOut -> OnboardingPage(placeOf(state.instance, state.handle), onBack = null) {
         Step(3)
         StepTitle(Words.signinKeyTitle(), Words.a2HandleOnInstance("@${state.handle}", state.instance))
         BannerBlock(BannerKind.Warning, Words.enrolExpired(), Modifier.padding(top = Sizes.formButtonTop))
@@ -439,8 +410,7 @@ private fun KeyGroup(letters: String, isWrong: Boolean, isNext: Boolean, modifie
         letters.isEmpty() -> Dilla.colors.cardEdge to Colors.surface
         else -> Dilla.colors.controlEdge to Colors.surface
     }
-    // Letter by letter: "0123" is no number.
-    val said = buildAnnotatedString { withAnnotation(VerbatimTtsAnnotation(letters)) { append(letters) } }
+    val said = letterByLetter(letters)
     Box(modifier.heightIn(min = Sizes.keyGroupCell).background(Colors.surface, shape).background(tint, shape).border(1.dp, edge, shape), Alignment.Center) {
         val spoken = if (letters.isEmpty()) Modifier.unspoken() else Modifier.semantics { text = said }
         DillaText(letters.padEnd(GROUP, '·'), Type.key, spoken, if (letters.isEmpty()) Dilla.colors.textQuiet else Colors.text, maxLines = 1)
@@ -450,7 +420,7 @@ private fun KeyGroup(letters: String, isWrong: Boolean, isNext: Boolean, modifie
 // B3
 
 @Composable
-fun AddedScreen(state: AddedState, send: (AddedAction) -> Unit) = OnboardingPage(at(state.instance, state.handle), onBack = null) {
+fun AddedScreen(state: AddedState, send: (AddedAction) -> Unit) = OnboardingPage(placeOf(state.instance, state.handle), onBack = null) {
     Step(4)
     StepTitle(Words.onboardingDoneTitle(), Words.signinDoneBody())
     Gap(Sizes.formFieldTop)
@@ -473,29 +443,4 @@ fun AddedScreen(state: AddedState, send: (AddedAction) -> Unit) = OnboardingPage
     Push()
     Gap(Sizes.formButtonTop)
     DillaButton(Words.onboardingDoneNext(), { send(AddedAction.OpenDilla) }, arrow = true)
-}
-
-@Composable
-private fun Restoring(progress: Progress) = Card {
-    val isDone = progress.done >= progress.total
-    val counted = Words.d5NOfTotal(progress.done, progress.total)
-    Column(Modifier.semantics(mergeDescendants = true) { if (isDone) liveRegion = LiveRegionMode.Polite }) {
-        Row(horizontalArrangement = Arrangement.spacedBy(Sizes.rowGap), verticalAlignment = Alignment.CenterVertically) {
-            DillaText(if (isDone) Words.restoreDone() else Words.restoreTitle(), Type.body.copy(weight = Type.heading.weight), Modifier.weight(1f), Colors.text)
-            if (!Dilla.look.stacks) Hint(counted)
-        }
-        if (Dilla.look.stacks) Hint(counted)
-    }
-    Gap(Sizes.pickRowGap)
-    val part = if (progress.total == 0) 1f else progress.done.toFloat() / progress.total
-    val name = Words.b1HistoryRestored()
-    // Once it is full it says nothing that the words above it do not.
-    val spoken = if (isDone) Modifier else Modifier.semantics { contentDescription = name; progressBarRangeInfo = ProgressBarRangeInfo(part, 0f..1f) }
-    Box(Modifier.fillMaxWidth().height(Sizes.sliderTrack).background(Dilla.colors.cardEdge, CircleShape).then(spoken)) {
-        Box(Modifier.fillMaxWidth(part).height(Sizes.sliderTrack).background(Colors.accent, CircleShape))
-    }
-    if (!isDone) {
-        Gap(Sizes.pickRowGap)
-        DillaText(Words.b3YouCanStartNowOlder(), Type.interfaceLarge, color = Colors.textStrong)
-    }
 }

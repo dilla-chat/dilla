@@ -1,5 +1,7 @@
 package chat.dilla.signin
 
+import chat.dilla.model.Progress
+import chat.dilla.model.SecondFactor
 import chat.dilla.model.Secret
 import chat.dilla.model.printed
 
@@ -72,7 +74,6 @@ sealed interface SignInProblem {
 }
 /** [NotPossibleHere] comes on iPhone only. */
 enum class PasskeyWay { Offered, Waiting, NotPossibleHere }
-enum class SecondFactor { AuthenticatorApp, Passkey }
 
 sealed interface SignInAction {
     data class EditName(val text: String) : SignInAction { override fun toString() = printed(text) }
@@ -156,9 +157,6 @@ sealed interface AddDeviceAction {
     data object BackToInstances : AddDeviceAction
     data object Back : AddDeviceAction
 }
-
-/** [done] of [total] parts, which are at least one: from the last one on, everything is there. */
-data class Progress(val done: Int, val total: Int)
 
 /**
  * [restored]: how much of the history is here. Null where there is none to restore, or nothing more to say about it: once all of
