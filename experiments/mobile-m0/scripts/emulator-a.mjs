@@ -2,19 +2,20 @@
 // Spike a on the emulator: installs the app, puts the seeded store into its private folder, has it open the store in 20
 // processes, read the pages and make a group, and fetches what it wrote. The emulator's timings are no phone's:
 // record.mjs refuses them for a1 and a2, and the row it prints is a4's.
-// Before: build-android.sh x86_64, m0gradle :spike:assembleMeasure, and the store in $M0_OUT/state/seed-a.
+// Before: build-android.sh x86_64, m0gradle :spike:assembleMeasure, the store in $M0_OUT/state/seed-a, and an emulator that has booted.
+// M0_SERIAL=emulator-<port> names it. It has no default: the app is removed there and installed anew.
 // Writes $M0_OUT/state/a-android-emulator.json, and each of its measurements beside it (….a1.json, ….a4.json).
 // The emulator is left running, the app with the store and its key is removed.
-// Usage: emulator-a.mjs     (source env.sh first)
+// Usage: M0_SERIAL=emulator-<port> emulator-a.mjs     (source env.sh first)
 // Exit: 0 done, 1 a step failed, 2 usage.
 import { spawnSync } from 'node:child_process';
 import { closeSync, existsSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { loadavg } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
-const { M0_OUT } = process.env;
-if (!M0_OUT || process.argv.length !== 2) {
-  console.error('usage: emulator-a.mjs   (source env.sh first)');
+const { M0_OUT, M0_SERIAL } = process.env;
+if (!M0_OUT || !/^emulator-\d+$/.test(M0_SERIAL ?? '') || process.argv.length !== 2) {
+  console.error('usage: M0_SERIAL=emulator-<port> emulator-a.mjs   (source env.sh first)');
   process.exit(2);
 }
 const APP = 'chat.dilla.m0';
@@ -36,7 +37,7 @@ function run(what, program, args, options = {}) {
   if (done.status !== 0) fail(`${what}: exit ${done.status ?? done.signal} ${done.stderr ?? ''}`.trim());
   return done.stdout.trim();
 }
-const adb = (what, ...args) => run(what, 'adb', ['-s', 'emulator-5582', ...args]);
+const adb = (what, ...args) => run(what, 'adb', ['-s', M0_SERIAL, ...args]);
 const shell = (what, command) => adb(what, 'shell', command);
 const asApp = command => `run-as ${APP} sh -c '${command}'`;
 const sleep = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -46,7 +47,7 @@ const guestLoad = () => Number(shell('load', 'cat /proc/loadavg').split(' ')[0])
 // The file goes in over adb's own stream: nothing of it lies outside the app's folder, whose files only the app reads.
 function putStore(name) {
   const file = openSync(`${seed}/${name}`);
-  run(`put ${name}`, 'adb', ['-s', 'emulator-5582', 'shell', '-T', asApp(`umask 077; mkdir -p files/store; cat > files/store/${name}`)],
+  run(`put ${name}`, 'adb', ['-s', M0_SERIAL, 'shell', '-T', asApp(`umask 077; mkdir -p files/store; cat > files/store/${name}`)],
     { stdio: [file, 'pipe', 'pipe'] });
   closeSync(file);
   const here = run('sha256sum', 'sha256sum', [`${seed}/${name}`]).split(' ')[0];
@@ -79,8 +80,8 @@ function line(name, times) {
 }
 
 for (const needed of [apk, `${seed}/store.db`, `${seed}/store.json`]) if (!existsSync(needed)) fail(`missing: ${needed}`);
-run('emulator.sh', script('./emulator.sh'), ['start']);
-spawnSync('adb', ['-s', 'emulator-5582', 'uninstall', APP]); // Fails when it is not installed.
+if (shell('getprop', 'getprop sys.boot_completed') !== '1') fail(`${M0_SERIAL} has not booted`);
+spawnSync('adb', ['-s', M0_SERIAL, 'uninstall', APP]); // Fails when it is not installed.
 adb('install', 'install', apk);
 for (const name of ['store.db', 'store.json']) putStore(name);
 // A dark or locked screen would stop the activity, and a stopped app gets less of the processor.

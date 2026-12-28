@@ -563,7 +563,7 @@ impl M0Core {
 - Produces:
   - `build-android.sh <aarch64|x86_64> [m0-core-ffi|m0-calls-ffi]`: the stripped library in the `:core` module's `jniLibs` under `$M0_OUT/gradle`, and its generated Kotlin. The Gradle property `m0.lib` (default `m0_core_ffi`) picks the library the app carries.
   - `emulator.sh start|stop`: the AVD `m0` in `$M0_OUT/avd`, made on first use with `avdmanager` from the installed image `system-images;android-35;google_apis;x86_64`. Started with `-no-window`, or with a window when `M0_EMULATOR_WINDOW=1`; `start` returns when `sys.boot_completed` is 1.
-  - `shot.sh <task> <name> [--record <seconds, at most 20>]`: a screenshot or a recording into `$M0_OUT/shots/<task>/`.
+  - `M0_SERIAL=<serial> shot.sh <task> <name> [--record <seconds, at most 20>]`: a screenshot or a recording into `$M0_OUT/shots/<task>/`.
   - `selftest_group_round() -> Result<SelfTest, M0Error>` with `SelfTest { created: u32, joined: u32, read_back: u32 }`: this device creates a group that a second in-memory core joins, joins one that the other created, and each reads the other's message. It runs on the phone's processor, with the fixture `Relay` as the server.
   - App id `chat.dilla.m0`, never `chat.dilla.app`.
 
@@ -595,7 +595,7 @@ impl M0Core {
 
 - [ ] **Step 3: Run** `m0gradle :core:test`. Expected: FAIL. **Implement** the module. **Run again.** Expected: PASS, 2 tests.
 - [ ] **Step 4: Cross-compile.** `$M0/scripts/build-android.sh x86_64` and `aarch64`, each with `selftest`. Expected: exit 0. If a crate fails, the finding is the crate's name and the first error, not a workaround. Record both stripped sizes.
-- [ ] **Step 5: Measure on the emulator.** `node $M0/scripts/emulator-a.mjs` starts the emulator, installs the APK of build type `measure` (release code with `debuggable true`, because `run-as` needs it), pushes the store into the app's private folder with `run-as`, starts the activity 20 times with `am force-stop` between, and pulls the JSON. The activity follows this method: `open_ms` runs from before `M0Core.open` to the answer of `groups()`; `page_ms` covers all 200 pages of the big channel and the first page of each other group; the maximum counts. Then one `selftest_group_round`. Expected: `created 1, joined 1, read_back 2`.
+- [ ] **Step 5: Measure on the emulator.** `M0_SERIAL=emulator-<port> node $M0/scripts/emulator-a.mjs` takes an emulator that has booted, installs the APK of build type `measure` (release code with `debuggable true`, because `run-as` needs it), pushes the store into the app's private folder with `run-as`, starts the activity 20 times with `am force-stop` between, and pulls the JSON. The activity follows this method: `open_ms` runs from before `M0Core.open` to the answer of `groups()`; `page_ms` covers all 200 pages of the big channel and the first page of each other group; the maximum counts. Then one `selftest_group_round`. Expected: `created 1, joined 1, read_back 2`.
 - [ ] **Step 6: Record.** a4 is the smaller of `created` and `joined`; `record.mjs` makes the row from the activity's JSON. The emulator's timings go under "Not the verdict". **Run** `node $M0/scripts/check-results.mjs $M0/results/a.md`. Expected: exit 0.
 - [ ] **Step 7: Prune** (`$M0/scripts/prune.sh`) **and commit** the files above, each by name: `mobile m0: the core on the android emulator`.
 
@@ -1207,7 +1207,7 @@ extension DillaClient {
 - Produces: e1, e2, e3.
 
 - [ ] **Step 1 [Android phone] [owner]:** Install over USB, register, allow notifications. Measure the phone's clock against this machine's over `adb`, before and after. No battery exemption is given to the app: a chat app would not get one.
-- [ ] **Step 2 [Android phone] [owner]:** Unplugged, screen off, lying still. After an hour's rest, `node $M0/scripts/run-e.mjs --plan 100x3h --show 5`, all with `Urgency: high`. Nobody touches the phone. The app's log must show deep sleep (`isDeviceIdleMode`) for most arrivals; if not, the run does not count and is repeated.
+- [ ] **Step 2 [Android phone] [owner]:** Unplugged, screen off, lying still. After an hour's rest, `node $M0/scripts/run-e.mjs --serial <the phone's> --plan 100x3h --show 5`, all with `Urgency: high`. Nobody touches the phone. The app's log must show deep sleep (`isDeviceIdleMode`) for most arrivals; if not, the run does not count and is repeated.
 - [ ] **Step 3 [Android phone]:** From the same sleep, one push of kind "call". e3 is 1 when the service runs and its notification shows, with no `ForegroundServiceStartNotAllowedException`. Whether a `microphone` service may start as well is noted, not judged.
 - [ ] **Step 4 [Android phone] [owner]: Only if e1 or e2 is NO-GO:** the spec's second try on another evening: channel pushes at `Urgency: normal`, direct messages and calls at `high`. If that fails too, the result names option B of 4.3.
 - [ ] **Step 5:** Record arrivals within 60 s, e2 with both medians written under the table, the standby bucket over time, model, Android version and maker. **Run** `node $M0/scripts/check-results.mjs $M0/results/e.md`. Expected: exit 0. **Commit:** `mobile m0: spike e on an android phone`.

@@ -125,7 +125,7 @@ function bench(t, { address, sends = { registration: 7, runs: [], pushes: [], cl
     command(...args) {
       const done = spawnSync(process.execPath, ['--import', join(root, 'fetch.mjs'), join(HERE, 'run-e.mjs'), ...args], {
         encoding: 'utf8', timeout: 8_000,
-        env: { ...process.env, PATH: join(root, 'bin') + delimiter + process.env.PATH, M0_OUT: root, FAKE_PHONE: join(root, 'phone'), FAKE_ANSWERS: answers },
+        env: { ...process.env, PATH: join(root, 'bin') + delimiter + process.env.PATH, M0_OUT: root, M0_SERIAL: 'phone', FAKE_PHONE: join(root, 'phone'), FAKE_ANSWERS: answers },
       });
       return { code: done.status, out: done.stdout, err: done.stderr };
     },

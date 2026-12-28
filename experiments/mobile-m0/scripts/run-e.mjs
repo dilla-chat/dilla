@@ -14,7 +14,7 @@
 //   --show <n>          so many pushes post a notification, none of them among the first ten of a longer plan
 //   --call              the last push is of kind "call"
 //   --urgency <word>    high (the default) or normal; a call is always sent as high
-//   --serial <serial>   the device for adb (default emulator-5582)
+//   --serial <serial>   the device for adb, as `adb devices` lists it; or M0_SERIAL. One of the two is needed: no device is the default
 // The phone's clock is compared with this computer's at each step where adb reaches it. A run gets e1 and e2 only when that
 // was done before and after it and differs by a second at most, and when all it planned was sent.
 // The push address and the signing key stay in $M0_OUT/state, readable by their owner only; neither is ever printed.
@@ -344,9 +344,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     options = parseArgs({ options: {
       register: { type: 'boolean' }, plan: { type: 'string' }, read: { type: 'boolean' },
       show: { type: 'string', default: '0' }, call: { type: 'boolean' }, run: { type: 'string' },
-      urgency: { type: 'string', default: 'high' }, serial: { type: 'string', default: 'emulator-5582' },
+      urgency: { type: 'string', default: 'high' }, serial: { type: 'string', default: process.env.M0_SERIAL },
     } }).values;
     if ([options.register, options.plan, options.read].filter(Boolean).length !== 1) throw new Error('one of --register, --plan, --read');
+    if (!/^[^\s-]\S*$/.test(options.serial ?? '')) throw new Error('--serial or M0_SERIAL names the device');
     if (!/^\d+$/.test(options.show)) throw new Error('--show takes a count');
     if (!['high', 'normal'].includes(options.urgency)) throw new Error('--urgency is high or normal');
     if (options.run !== undefined && !(options.read && /^\d+$/.test(options.run))) throw new Error('--run takes a number, with --read');

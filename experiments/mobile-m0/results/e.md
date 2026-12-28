@@ -20,7 +20,7 @@ which the push address lies until the computer has taken it.
   it only this time. The app asks for both on its screen; after the answers, `--register` is run once more.
 - The computer that sends stays awake, and so does its network.
 
-The method: `scripts/run-e.mjs --register`, then `--plan 100x3h --show 5` for e1 and e2, then `--plan 1x1m --call` for e3, then
+The method: `scripts/run-e.mjs --serial <the phone's> --register`, and with the same `--serial` each time `--plan 100x3h --show 5` for e1 and e2, then `--plan 1x1m --call` for e3, then
 `--read`, which reports each run by itself and writes the measurements that `record.mjs` turns into rows. The schedule is the same every time.
 
 - A push the service accepted and the phone never logged is late in e1, and endlessly late in e2. If the median of the last
