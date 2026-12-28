@@ -2,8 +2,9 @@
 // A notification extension's work as a program, one process for each push: `m0-peer rounds` starts it. `--data` is a phone's folder as
 // `m0-peer seed-host` leaves it. Nothing here prints a name, an id or a text.
 //
-//   m0-wake --data <dir> [--deadline <s>]   a PushRecord on stdin, a WakeReport on stdout, and `freeMs` when the lock was held:
-//                                           how much longer it would have had to wait
+//   m0-wake --data <dir> [--deadline <s>]   a PushRecord on stdin, a WakeReport on stdout, with `ownBytes`, what the program
+//                                           wrote in memory itself and still had at the end, and `freeMs` when the lock was held: how
+//                                           much longer it would have had to wait
 //   m0-wake --data <dir> --kill-session     puts a token there that the server never gave
 //   m0-wake --data <dir> --app <ms>         the app: connects, stays so long, and closes. Prints `open`, and then how long both took
 //   m0-wake --data <dir> --memory           what is in memory after each step, without a server
@@ -91,6 +92,7 @@ private func run(_ folder: URL, _ rest: [String]) async throws {
     let seconds = rest.first == "--deadline" ? Int(rest.last ?? "") ?? 25 : 25
     let (outcome, report) = await Wake.run(push: push, client: { client(.notification) }, deadline: .seconds(seconds))
     guard var line = try JSONSerialization.jsonObject(with: JSONEncoder().encode(report)) as? [String: Any] else { return }
+    line["ownBytes"] = try memory()["own"]
     if case .generic("E_STORE_LOCKED") = outcome {
       let began = ContinuousClock.now
       while true {

@@ -136,7 +136,15 @@ pub async fn groups(client: &Client) -> Result<Vec<GroupRow>, String> {
 
 /// A client's group of `channel` once it is in it.
 pub async fn joined(client: &Client, channel: ChannelId) -> Result<GroupRow, String> {
-    let end = Instant::now() + STILL;
+    joined_within(client, channel, STILL).await
+}
+
+async fn joined_within(
+    client: &Client,
+    channel: ChannelId,
+    limit: Duration,
+) -> Result<GroupRow, String> {
+    let end = Instant::now() + limit;
     while Instant::now() < end {
         let all = groups(client).await?;
         if let Some(row) = all
@@ -160,17 +168,20 @@ pub async fn joined(client: &Client, channel: ChannelId) -> Result<GroupRow, Str
 /// in each other's way, and the ones who lose try again, as somebody who opens the channel once more does.
 async fn open(client: &Client, channel: ChannelId) -> Result<GroupRow, String> {
     until(client, |s| s.channels.iter().any(|c| c.id == channel)).await?;
-    let mut last = Ok(());
+    let mut last: Result<(), String> = Err("E_NOT_JOINED".to_owned());
     for wait in 1..=TRIES {
         last = called!(client.open_channel(channel)).map(|_| ());
+        // Sometimes the client is in the group for a moment and then needs to join again, which it did not do by itself in five minutes.
         if last.is_ok() {
-            break;
+            match joined_within(client, channel, Duration::from_secs(20)).await {
+                Ok(row) => return Ok(row),
+                Err(code) => last = Err(code),
+            }
         }
         let ms = wait * 100 + u64::from(random::<1>()?[0]) * 2;
         tokio::time::sleep(Duration::from_millis(ms)).await;
     }
-    last?;
-    joined(client, channel).await
+    Err(last.err().unwrap_or_else(|| "E_NOT_JOINED".to_owned()))
 }
 
 /// How many messages of a client's wait in `group`.

@@ -294,6 +294,7 @@ fn summary(reports: &[(bool, Value)], mentions: usize) -> Value {
         "readMs",
         "requests",
         "peakBytes",
+        "ownBytes",
     ] {
         parts.insert(name.to_owned(), all(&counted, name));
     }
@@ -306,7 +307,7 @@ fn summary(reports: &[(bool, Value)], mentions: usize) -> Value {
         .collect();
     json!({
         "rounds": reports.len(), "outcomes": outcomes, "mentions_sent": mentions, "mentions_counted": counted.len(), "parts": parts,
-        "direct": { "totalMs": all(&direct, "totalMs"), "peakBytes": all(&direct, "peakBytes") },
+        "direct": { "totalMs": all(&direct, "totalMs"), "peakBytes": all(&direct, "peakBytes"), "ownBytes": all(&direct, "ownBytes") },
         "refused": { "count": refused.len(), "freeMs": all(&refused, "freeMs") },
     })
 }
