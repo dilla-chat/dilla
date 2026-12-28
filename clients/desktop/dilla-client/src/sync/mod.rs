@@ -109,6 +109,8 @@ pub const HELD_MAX: usize = 512;
 const BACKLOG_RETRIES: usize = 4;
 /// How long one of them keeps its turn at most: a retry that only waits (for its lane, or for an answer) goes on without.
 const BACKLOG_TURN: Duration = Duration::from_secs(10);
+/// How far a call's pause between retries grows (other groups': 5 min): its people do not hear each other meanwhile.
+const CALL_RETRY_MAX_MS: u64 = 30_000;
 
 /// errors.ts `LEAF_VERDICTS`: one list, the trust refresh's.
 use trust::LEAF_VERDICTS;
@@ -1202,7 +1204,7 @@ impl Engine {
                         Err(e) => {
                             log_heal_failed(&e);
                             this.backlog_done(id);
-                            this.retry_backlog(id, e.asked_ms());
+                            this.retry_backlog(id, e.asked_ms()).await;
                         }
                     }
                 } else if g.state == 3 && !this.st().resync_tried.contains(&id) {
@@ -1284,10 +1286,12 @@ impl Engine {
         }
     }
 
-    /// Arms the retry of `g`'s owed backlog: 5 s after the first failure, doubling to 5 min, or after the `asked_ms` the
-    /// instance asked for if that is longer; cancelled by [`Engine::stop`] with the other timers. A group that is owed
-    /// nothing is left, and so is an armed retry, unless the instance now asked for a wait past it.
-    fn retry_backlog(self: &Arc<Self>, g: Gid, asked_ms: u64) {
+    /// Arms the retry of `g`'s owed backlog: 5 s after the first failure, doubling to 5 min (a call's to 30 s), or
+    /// after the `asked_ms` the instance asked for if that is longer; cancelled by [`Engine::stop`] with the other
+    /// timers. A group that is owed nothing is left, and so is an armed retry, unless the instance now asked for a wait
+    /// past it.
+    async fn retry_backlog(self: &Arc<Self>, g: Gid, asked_ms: u64) {
+        let call = self.row(g).await.is_some_and(|r| r.kind == 1);
         if self.stopped() {
             return;
         }
@@ -1303,7 +1307,12 @@ impl Engine {
                 }
                 Some(_) => return,
                 None => {
-                    owed.delay_ms = trust::retry_wait_ms(owed.delay_ms, RETRY_MAX_MS, asked_ms);
+                    let cap = if call {
+                        CALL_RETRY_MAX_MS
+                    } else {
+                        RETRY_MAX_MS
+                    };
+                    owed.delay_ms = trust::retry_wait_ms(owed.delay_ms, cap, asked_ms);
                     owed.delay_ms
                 }
             };
@@ -1311,8 +1320,8 @@ impl Engine {
         };
         let handle = self.arm(wait, move |this| async move {
             let (running, ended) = tokio::sync::oneshot::channel::<()>();
-            // A call waits for no other group: its people do not hear each other meanwhile.
-            if this.row(g).await.is_none_or(|r| r.kind != 1) {
+            // A call waits for no other group.
+            if !call {
                 // Waited for before the lane is taken: a group that waits for its turn holds none of its frames back.
                 let Ok(turn) = Arc::clone(&this.backlog_turns).acquire_owned().await else {
                     return;
@@ -1342,35 +1351,37 @@ impl Engine {
 
     /// The retry [`Engine::retry_backlog`] armed, on `g`'s lane: the heal check again, then the catch-up (whose end
     /// arms the next retry or settles the backlog). A group no longer active is owed nothing.
-    async fn backlog_retry(self: Arc<Self>, g: Gid) {
-        if self.stopped() || !self.st().backlog_owed.contains_key(&g) {
-            return;
-        }
-        let Some(row) = self.row(g).await.filter(|r| r.state == 2) else {
-            self.backlog_settled(g);
-            return;
-        };
-        let Some(generation) = self.st().ready.as_ref().map(|r| r.generation) else {
-            return;
-        };
-        match self.ensure_group_healed(&row, generation).await {
-            Ok(target) => {
-                self.owe_through(g, target);
-                self.st().heal_blocked.remove(&g);
-                if self.stopped() {
-                    return;
+    fn backlog_retry(self: Arc<Self>, g: Gid) -> BoxFut<()> {
+        Box::pin(async move {
+            if self.stopped() || !self.st().backlog_owed.contains_key(&g) {
+                return;
+            }
+            let Some(row) = self.row(g).await.filter(|r| r.state == 2) else {
+                self.backlog_settled(g);
+                return;
+            };
+            let Some(generation) = self.st().ready.as_ref().map(|r| r.generation) else {
+                return;
+            };
+            match self.ensure_group_healed(&row, generation).await {
+                Ok(target) => {
+                    self.owe_through(g, target);
+                    self.st().heal_blocked.remove(&g);
+                    if self.stopped() {
+                        return;
+                    }
+                    self.clone().catch_up_ended(g, Source::CatchUp).await;
+                    self.request_drain(g);
                 }
-                self.clone().catch_up_ended(g, Source::CatchUp).await;
-                self.request_drain(g);
+                Err(e) if e.api().is_some_and(|a| a.status == 404) && !self.stopped() => {
+                    self.clone().catch_up_ended(g, Source::CatchUp).await;
+                }
+                Err(e) => {
+                    log_heal_failed(&e);
+                    self.retry_backlog(g, e.asked_ms()).await;
+                }
             }
-            Err(e) if e.api().is_some_and(|a| a.status == 404) && !self.stopped() => {
-                self.clone().catch_up_ended(g, Source::CatchUp).await;
-            }
-            Err(e) => {
-                log_heal_failed(&e);
-                self.retry_backlog(g, e.asked_ms());
-            }
-        }
+        })
     }
 
     /// A catch-up of `g` read to the end: the backlog it is owed is settled, unless the group is still below
@@ -1388,7 +1399,7 @@ impl Engine {
         match (next, target) {
             (Some(next), Some(target)) if next < target => {
                 log::warn!("sync: a catch-up ended below the heal target: E_SYNC_BACKLOG_SHORT");
-                self.retry_backlog(g, 0);
+                self.retry_backlog(g, 0).await;
             }
             _ => self.backlog_settled(g),
         }
@@ -1655,7 +1666,7 @@ impl Engine {
                         self.st().backlog_owed.entry(g).or_default();
                     }
                     // A group no longer active settles it then.
-                    self.retry_backlog(g, e.asked_ms());
+                    self.retry_backlog(g, e.asked_ms()).await;
                     if lost {
                         CatchUpEnd::NotMember
                     } else {

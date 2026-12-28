@@ -1786,7 +1786,7 @@ async fn a_longer_wait_asked_for_moves_the_armed_retry() {
         .backlog_owed
         .insert(G, super::BacklogOwed::default());
     for asked_ms in [0, 60_000, 0] {
-        engine.retry_backlog(G, asked_ms);
+        engine.retry_backlog(G, asked_ms).await;
     }
     tokio::time::sleep(Duration::from_secs(59)).await;
     assert_eq!(message_reads(&sink), 0, "the asked wait is kept");
@@ -1902,6 +1902,25 @@ async fn a_call_s_failed_catch_up_waits_for_no_other_group() {
     assert!(
         eventually(Duration::from_secs(7), || message_reads(&sink) == 2).await,
         "read again within the first backoff"
+    );
+    engine.stop();
+}
+
+/// Nor does its pause grow to minutes: after an outage of any length the people in it hear each other again soon.
+#[tokio::test(start_paused = true)]
+async fn a_call_s_failed_catch_up_is_tried_again_at_least_every_half_minute() {
+    let (engine, sink) = caught_up_engine().await;
+    let call = [0xCA; 16];
+    hold_group(&engine, call, true);
+    sink.message_fails.store(usize::MAX, Ordering::Release);
+    frame_past_a_gap(&engine, call).await;
+    tokio::time::sleep(Duration::from_secs(1200)).await;
+    let reads = message_reads(&sink);
+    assert!((32..=45).contains(&reads), "{reads} reads in 20 min");
+    sink.message_fails.store(0, Ordering::Release);
+    assert!(
+        eventually(Duration::from_secs(38), || message_reads(&sink) > reads).await,
+        "read soon after the outage"
     );
     engine.stop();
 }
