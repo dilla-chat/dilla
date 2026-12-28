@@ -20,15 +20,16 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use dilla_client::Client;
 use dilla_client::calls::MediaEpoch;
 use dilla_client::http::routes::{self as r, NoBody, Raw};
 use dilla_client::http::{AuthToken, ReqwestHttp};
-use dilla_client::instances::Instances;
+use dilla_client::instances::{Instances, MAX_INSTANCES};
 use dilla_client::keychain::MemoryKeychain;
 use dilla_client::seams::{Http, InstanceConfig};
 use dilla_client::store::open_store;
@@ -424,6 +425,12 @@ fn cbor(f: impl FnOnce(&mut Encoder)) -> Vec<u8> {
 pub async fn sign_up(host: &Host, invite: &str, username: &str, tag: &str) -> Person {
     let root = ScratchDir::in_target(&format!("calls-test-client-{tag}-{username}"));
     let mut instances = Instances::load(&root).unwrap();
+    // Each person's client a number of its own: it names the client's threads, and so whose warnings are whose
+    // ([`never`]). A new instance takes the lowest number without a folder.
+    static PEOPLE: AtomicUsize = AtomicUsize::new(0);
+    for taken in 0..PEOPLE.fetch_add(1, Ordering::Relaxed) % MAX_INSTANCES {
+        std::fs::create_dir_all(root.join(format!("instances/{taken}"))).unwrap();
+    }
     let cfg = instances.add(host.public.parse().unwrap()).unwrap();
     let kc = Arc::new(MemoryKeychain::new());
     let mut core = open_store(&cfg, kc.as_ref()).expect("store");
@@ -565,6 +572,7 @@ pub fn voice_community(host: &Host, owner: &Person, members: &[&Person]) -> ([u8
 
 /// `Client::start` blocks on its own runtime, so it is called off the test's.
 pub async fn start(p: &Person) -> Client {
+    keep_warnings();
     let (cfg, kc) = (p.cfg.clone(), p.kc.clone());
     let mut client =
         tokio::task::spawn_blocking(move || Client::start(cfg, kc).expect("client starts"))
@@ -587,6 +595,65 @@ pub async fn connected(client: &Client) {
         assert!(!left.is_zero(), "the gateway never became ready");
         let _ = tokio::time::timeout(left, rx.changed()).await;
     }
+}
+
+// ---- what a wait that never ended says ----
+
+/// The warnings and errors of this process's own crates, each with the name of the thread that logged it: a client's
+/// threads bear its number.
+static WARNINGS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+fn warnings() -> std::sync::MutexGuard<'static, Vec<(String, String)>> {
+    WARNINGS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Keeps this process's own warnings and errors for [`never`], and prints everybody's to stderr (a test shows them when
+/// it fails): the app's media layer says why a call's media did not start only in its log.
+pub fn keep_warnings() {
+    struct Warnings;
+    impl log::Log for Warnings {
+        fn enabled(&self, m: &log::Metadata<'_>) -> bool {
+            m.level() <= log::Level::Warn
+        }
+        fn log(&self, r: &log::Record<'_>) {
+            if !self.enabled(r.metadata()) {
+                return;
+            }
+            let line = format!("[{} {}] {}", r.level(), r.target(), r.args());
+            eprintln!("{line}");
+            if r.target().starts_with("dilla") {
+                let thread = std::thread::current().name().unwrap_or("").to_owned();
+                warnings().push((thread, line));
+            }
+        }
+        fn flush(&self) {}
+    }
+    if log::set_logger(&Warnings).is_ok() {
+        log::set_max_level(log::LevelFilter::Warn);
+    }
+}
+
+/// Fails a test whose wait on `client`'s state ended without `what`: which of the test's clients waited, where its call
+/// stood and what it warned of. No id: they say nothing here.
+pub fn never(client: &Client, what: &str) -> ! {
+    let s = client.state().borrow().clone();
+    let call = &s.voice.call;
+    let thread = format!("dilla-client-{}", client.instance().id.0);
+    let warned: Vec<String> = warnings()
+        .iter()
+        .filter(|(t, _)| *t == thread)
+        .map(|(_, line)| line.clone())
+        .collect();
+    panic!(
+        "{what}: never; {}'s client waited: call {:?}, error {:?}, epoch {:?}, {} in its roster; it warned: {warned:#?}",
+        s.account.username,
+        call.phase,
+        call.error,
+        call.epoch,
+        call.roster.len(),
+    );
 }
 
 // ---- the testkit's native peer ----

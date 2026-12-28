@@ -422,7 +422,11 @@ async fn reconcile<C: CallCore, R: CallRoutes + ?Sized, S: CallCatchUp + ?Sized>
         .map(|took| took.map(|(seq, blob)| (seq, blob == commit)))
     };
     let first = read().await;
-    let _ = tokio::time::timeout(ROTATE_RECONCILE, sync.catch_up(group)).await;
+    let caught_up = tokio::time::timeout(ROTATE_RECONCILE, sync.catch_up(group)).await;
+    if caught_up.is_err() {
+        // Cut off, it ended neither read nor failed, so nothing would try it again.
+        sync.catch_up_later(group);
+    }
     let took = match first {
         Some(took) => Some(took),
         None => read().await,

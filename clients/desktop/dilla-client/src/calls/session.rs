@@ -200,6 +200,10 @@ impl CallCatchUp for EngineCatchUp {
     async fn catch_up(&self, group: &[u8; 16]) -> CatchUpEnd {
         self.0.clone().catch_up_ended(*group, Source::CatchUp).await
     }
+
+    fn catch_up_later(&self, group: &[u8; 16]) {
+        self.0.request_catch_up(*group);
+    }
 }
 
 /// A join that was cancelled (a leave, or its [`CallJoin`] dropped) by the time it ended: nobody takes its outcome, so

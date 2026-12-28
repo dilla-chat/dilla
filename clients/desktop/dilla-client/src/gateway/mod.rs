@@ -471,10 +471,12 @@ impl Gateway for WsGateway {
     }
 }
 
-/// `<origin>/gateway`, ws for http and wss for https (gateway.ts: `origin.replace(/^http/, 'ws') + '/gateway'`).
+/// `<base>/gateway`, ws for http and wss for https. An instance may be served under a path: its gateway is asked for
+/// under it as its routes are (`ReqwestHttp::new`), never at the host's root, where another service may answer and the
+/// session token would be sent.
 fn gateway_url(base: &url::Url) -> url::Url {
     let mut url = base.clone();
-    url.set_path("/gateway");
+    url.set_path(&format!("{}/gateway", base.path().trim_end_matches('/')));
     url.set_query(None);
     url.set_fragment(None);
     let scheme = match base.scheme() {
@@ -1353,12 +1355,20 @@ mod tests {
     }
 
     #[test]
-    fn gateway_url_from_origin() {
+    fn the_gateway_is_asked_for_under_the_instance_s_address() {
         let u = |s: &str| gateway_url(&url::Url::parse(s).unwrap()).to_string();
         assert_eq!(u("http://127.0.0.1:8443"), "ws://127.0.0.1:8443/gateway");
+        assert_eq!(u("https://chat.example/"), "wss://chat.example/gateway");
+        for path in ["team", "team/", "team/?x=1#y"] {
+            assert_eq!(
+                u(&format!("https://chat.example/{path}")),
+                "wss://chat.example/team/gateway",
+                "{path}"
+            );
+        }
         assert_eq!(
-            u("https://chat.example/app?x=1#y"),
-            "wss://chat.example/gateway"
+            u("https://chat.example/a/b/"),
+            "wss://chat.example/a/b/gateway"
         );
     }
 

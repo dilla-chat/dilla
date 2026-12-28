@@ -3761,6 +3761,13 @@ fn call_world_on(tag: &'static str, wss: bool) -> CallWorld {
     )
 }
 
+/// [`call_world`] for a test that calls [`bob_with_media`]: his `call-peer` is built before anybody is in a call (see
+/// [`call_world::MediaPeer::build`]).
+fn call_world_with_peer(tag: &'static str) -> CallWorld {
+    call_world::MediaPeer::build();
+    call_world(tag)
+}
+
 /// [`call_world`] on the host `start` starts.
 fn call_world_from(tag: &'static str, start: fn(&str) -> call_world::Host) -> CallWorld {
     let media = media_slot();
@@ -3832,7 +3839,9 @@ async fn until_within(
             return s;
         }
         let left = deadline.saturating_duration_since(std::time::Instant::now());
-        assert!(!left.is_zero(), "{what}: never; voice {:?}", s.voice);
+        if left.is_zero() {
+            call_world::never(client, what);
+        }
         let _ = tokio::time::timeout(
             left.min(std::time::Duration::from_millis(500)),
             rx.changed(),
@@ -3872,11 +3881,9 @@ fn pump(
         if seen {
             return;
         }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "{what}: never; voice {:?}",
-            client.state().borrow().voice
-        );
+        if std::time::Instant::now() >= deadline {
+            call_world::never(client, what);
+        }
         cx.executor().advance_clock(moved.elapsed());
         moved = std::time::Instant::now();
     }
@@ -3901,11 +3908,10 @@ fn window_for(
 /// The app's own voice join (the voice row's join, its media session on the system's sound devices) in a `wss://` room,
 /// as every real instance hands out: the media comes up (its ping is read) and nothing says "Could not join voice". The
 /// macOS join of 2026-11-16 failed here: the livekit build had no TLS, and every `ws://` test passed. The media layer's
-/// own words for a failure (`voice: the call's media did not start: ...`) are printed by [`warnings_to_stderr`].
+/// own words for a failure (`voice: the call's media did not start: ...`) are printed ([`call_world::keep_warnings`]).
 #[gpui::test]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 fn the_app_joins_a_wss_room(cx: &mut TestAppContext) {
-    warnings_to_stderr();
     let w = call_world_on("t-wss-join", true);
     cx.update(dilla_desktop::install);
     let a = window_for(cx, &w.alice);
@@ -3966,7 +3972,6 @@ fn calls_check(admin: &mut dilla_testkit::HttpDs) -> (u64, u64) {
 #[gpui::test]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 fn the_instance_adds_a_call_s_reports_up_to_what_it_encrypted(cx: &mut TestAppContext) {
-    warnings_to_stderr();
     let tag = "t-call-stats";
     let w = call_world_from(tag, call_world::start_host_admin);
     let root = w.rt.block_on(call_world::sign_up(
@@ -4034,26 +4039,6 @@ fn the_instance_adds_a_call_s_reports_up_to_what_it_encrypted(cx: &mut TestAppCo
         "{} reported, {encrypted} encrypted",
         both - first_call
     );
-}
-
-/// Prints this process's `warn` and `error` log records to stderr (the test shows them when it fails): the app's media
-/// layer says why a call's media did not start only in its log.
-fn warnings_to_stderr() {
-    struct Stderr;
-    impl log::Log for Stderr {
-        fn enabled(&self, m: &log::Metadata<'_>) -> bool {
-            m.level() <= log::Level::Warn
-        }
-        fn log(&self, r: &log::Record<'_>) {
-            if self.enabled(r.metadata()) {
-                eprintln!("[{} {}] {}", r.level(), r.target(), r.args());
-            }
-        }
-        fn flush(&self) {}
-    }
-    if log::set_logger(&Stderr).is_ok() {
-        log::set_max_level(log::LevelFilter::Warn);
-    }
 }
 
 /// Review I4: closing the window of a call leaves the call at once (no other shell needs to sync): the media link is
@@ -5403,7 +5388,7 @@ fn click(vcx: &mut VisualTestContext, selector: &'static str) {
 fn the_tile_menu_sets_volume_and_mute_for_me(cx: &mut TestAppContext) {
     // The call's media wakes the window's repaint loop from its own threads.
     cx.executor().allow_parking();
-    let w = call_world("p8b-menu");
+    let w = call_world_with_peer("p8b-menu");
     cx.update(dilla_desktop::install);
     let mut vcx = live_stage(cx, &w.alice, w.voice);
     let wa = vcx.update(|window, _| voice::wid(window));
@@ -5475,12 +5460,10 @@ fn the_tile_menu_sets_volume_and_mute_for_me(cx: &mut TestAppContext) {
     bob_media.quit();
 }
 
-/// Bob joins `w`'s call with his media in a `call-peer` process of its own (the frame hook is process-wide).
+/// Bob joins the call of `w` ([`call_world_with_peer`]) with his media in a `call-peer` process of its own (the frame
+/// hook is process-wide).
 fn bob_with_media(w: &CallWorld) -> call_world::MediaPeer {
     w.rt.block_on(async {
-        tokio::task::spawn_blocking(call_world::MediaPeer::build)
-            .await
-            .unwrap();
         w.bob
             .voice()
             .join(w.voice)
@@ -7433,7 +7416,7 @@ fn a_blocked_persons_voice_tile_is_marked_and_mutes_for_me_in_one_click(cx: &mut
 fn a_blocked_persons_chip_mutes_them_for_me_in_a_live_call(cx: &mut TestAppContext) {
     // The call's media wakes the window's repaint loop from its own threads.
     cx.executor().allow_parking();
-    let w = call_world("t15-chip");
+    let w = call_world_with_peer("t15-chip");
     cx.update(dilla_desktop::install);
     let mut vcx = live_stage(cx, &w.alice, w.voice);
     let wa = vcx.update(|window, _| voice::wid(window));
@@ -7839,7 +7822,7 @@ fn the_menu_and_the_card_are_layered_over_the_full_screen_view() {
 #[gpui::test]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 fn the_sidebar_person_menu_sets_their_volume(cx: &mut TestAppContext) {
-    let w = call_world("t12-sidebar-menu");
+    let w = call_world_with_peer("t12-sidebar-menu");
     // Bob is in the call with his media; alice reads elsewhere (the voice list lists him once his media is up).
     let bob_media = bob_with_media(&w);
     let bob = w.bob.state().borrow().account.user_id.unwrap();

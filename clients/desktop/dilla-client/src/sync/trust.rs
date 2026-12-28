@@ -382,11 +382,25 @@ impl ListWait {
     }
 }
 
-/// The longest wait an instance's `retry_after_ms` can ask of a leaf's next read.
+/// The longest wait an instance's `retry_after_ms` can ask of a leaf's or a group's next read.
 const RETRY_AFTER_MAX_MS: u64 = 900_000;
 /// The longest wait after a leaf verdict's refusal ([`LEAF_VERDICTS`]): the list was read and judged, so it is read
 /// again only now and then, in case the user's list changed.
 const VERDICT_RETRY_MAX_MS: u64 = 1_800_000;
+
+/// The wait an instance's `retry_after_ms` asks for, bounded (0: none).
+pub(super) fn asked_ms(retry_after_ms: Option<u64>) -> u64 {
+    retry_after_ms.unwrap_or(0).min(RETRY_AFTER_MAX_MS)
+}
+
+/// The wait after one more failure in a row, the last wait being `previous` (0: the first failure): 5 s, doubling to
+/// `cap`, or the wait the instance asked for ([`asked_ms`]) when that is longer.
+pub(super) fn retry_wait_ms(previous: u64, cap: u64, asked_ms: u64) -> u64 {
+    previous
+        .saturating_mul(2)
+        .clamp(crate::account::keypackages::RETRY_MIN_MS, cap)
+        .max(asked_ms)
+}
 
 impl TrustMemory {
     /// Whether a pass reads the leaf `key` at `now`: not once a read of it was ingested, and not before a failed one's
@@ -412,7 +426,7 @@ impl TrustMemory {
         retry_after_ms: Option<u64>,
         code: &str,
     ) -> (u64, bool) {
-        use crate::account::keypackages::{RETRY_MAX_MS, RETRY_MIN_MS};
+        use crate::account::keypackages::RETRY_MAX_MS;
         let last = self.retry.get(&key);
         let new = last.is_none_or(|r| r.code != code);
         let previous = last.map_or(0, |r| r.delay_ms);
@@ -421,11 +435,8 @@ impl TrustMemory {
         } else {
             RETRY_MAX_MS
         };
-        let asked_ms = retry_after_ms.unwrap_or(0).min(RETRY_AFTER_MAX_MS);
-        let delay_ms = previous
-            .saturating_mul(2)
-            .clamp(RETRY_MIN_MS, cap)
-            .max(asked_ms);
+        let asked_ms = asked_ms(retry_after_ms);
+        let delay_ms = retry_wait_ms(previous, cap, asked_ms);
         self.retry.insert(
             key,
             Retry {

@@ -35,7 +35,9 @@ async fn until(client: &Client, what: &str, pred: impl Fn(&AppState) -> bool) ->
             return s;
         }
         let left = deadline.saturating_duration_since(Instant::now());
-        assert!(!left.is_zero(), "{what}: never; voice {:?}", s.voice);
+        if left.is_zero() {
+            world::never(client, what);
+        }
         let _ = tokio::time::timeout(left.min(Duration::from_millis(500)), rx.changed()).await;
     }
 }
