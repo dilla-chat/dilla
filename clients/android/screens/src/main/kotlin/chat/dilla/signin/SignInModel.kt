@@ -24,7 +24,10 @@ import chat.dilla.model.printed
 /** An instance that this phone knows. [handle] is without the @, and null where nobody is signed in. */
 data class InstanceRow(val id: String, val host: String, val handle: String?) { override fun toString() = printed(host, handle, id = id) }
 
-/** Who has an [invite] can join with it. [checkedHost]: what is being checked, or was: with an invite nobody typed an address. */
+/**
+ * Who has an [invite] can join with it. [checkedHost]: what is being checked, or was: with an invite nobody typed an address. [noAccountMade]: the app was
+ * ended while a recovery key was shown, and no account came of it.
+ */
 data class StartState(
     val invite: Secret,
     val address: String,
@@ -32,8 +35,9 @@ data class StartState(
     val checking: Boolean,
     val problem: StartProblem?,
     val checkedHost: String? = null,
+    val noAccountMade: Boolean = false,
 ) {
-    override fun toString() = printed(invite, address, instances, checking, problem, checkedHost)
+    override fun toString() = printed(invite, address, instances, checking, problem, checkedHost, noAccountMade)
 }
 enum class StartProblem { CouldNotConnect, BadInvite }
 

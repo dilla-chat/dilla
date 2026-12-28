@@ -82,15 +82,15 @@ fun PickRow(text: String, chosen: Boolean, onPick: () -> Unit, modifier: Modifie
 
 /** Something that a person confirms. [inForm]: it stands at the margin of a page that has one, and is a little smaller. */
 @Composable
-fun CheckRow(text: String, checked: Boolean, onChange: (Boolean) -> Unit, modifier: Modifier = Modifier, inForm: Boolean = false) = Row(
-    modifier.fillMaxWidth().heightIn(min = Sizes.checkboxRow).toggleable(checked, null, Touch.raised(Sizes.radiusRow), role = Role.Checkbox, onValueChange = onChange).padding(horizontal = if (inForm) 0.dp else Sizes.marginRow, vertical = Sizes.rowPreviewGap),
+fun CheckRow(text: String, checked: Boolean, onChange: (Boolean) -> Unit, modifier: Modifier = Modifier, inForm: Boolean = false, enabled: Boolean = true) = Row(
+    modifier.fillMaxWidth().heightIn(min = Sizes.checkboxRow).toggleable(checked, null, Touch.raised(Sizes.radiusRow), enabled, role = Role.Checkbox, onValueChange = onChange).padding(horizontal = if (inForm) 0.dp else Sizes.marginRow, vertical = Sizes.rowPreviewGap),
     Arrangement.spacedBy(Sizes.pickRowGap), Alignment.CenterVertically,
 ) {
     val shape = RoundedCornerShape(Sizes.radiusSmall)
     Box(Modifier.size(Sizes.checkbox).background(if (checked) Colors.accent else Color.Transparent, shape).border(1.dp, if (checked) Colors.accent else Dilla.colors.controlEdge, shape), Alignment.Center) {
         if (checked) Sign(Icons.check, Sizes.spinner, Colors.inkOnAccent)
     }
-    DillaText(text, if (inForm) Type.interfaceLarge else Type.body, Modifier.weight(1f), Colors.text)
+    DillaText(text, if (inForm) Type.interfaceLarge else Type.body, Modifier.weight(1f), if (enabled) Colors.text else Dilla.colors.textQuiet)
 }
 
 /** How loud somebody or something is, in % of [range]. */

@@ -6,6 +6,7 @@ import chat.dilla.model.CallBar
 import chat.dilla.model.CallBarAction
 import chat.dilla.model.ConnectionLine
 import chat.dilla.model.Excerpt
+import chat.dilla.model.Host
 import chat.dilla.model.Mark
 import chat.dilla.model.Person
 import chat.dilla.model.Progress
@@ -59,7 +60,7 @@ sealed interface HomeRows {
     data object Loading : HomeRows
     data object Failed : HomeRows
     /** The account at this [instance] is in no server. */
-    data class NoServer(val instance: String, val handle: String) : HomeRows { override fun toString() = printed(instance, handle) }
+    data class NoServer(val instance: Host, val handle: String) : HomeRows { override fun toString() = printed(instance, handle) }
     data class Ready(val rows: List<HomeRow>) : HomeRows
 }
 

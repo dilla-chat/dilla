@@ -392,8 +392,7 @@ test('each section of a component sheet is an entry of its own, and the first is
 
 test('what no artboard draws is marked as ours, and says from what it is made', () => {
   const ours = list.filter((entry) => 'ours' in entry);
-  // None today: the boards States-SI-1 to 5 drew the five that there were.
-  assert.deepEqual(ours.map(({ id }) => id), []);
+  assert.deepEqual(ours.map(({ id }) => id), ['Account:state=void', 'RecoveryKey:state=making', 'RecoveryKey:state=dropped', 'Code:state=again', 'Done:state=again', 'States-C-6:state=signedout', 'Start:state=noaccount']);
   for (const { id, artboard, kind, title, ours: why } of ours) {
     assert.deepEqual([kind, id.startsWith(`${artboard}:`)], ['screen', true], id);
     assert.match(title, / · no board$/, id);
@@ -521,7 +520,8 @@ test('every family has a large-text look, a small one and a reading order', () =
   for (const { id, kind, looks } of list) if (kind === 'screen') for (const look of ['normal', 'large', 'small']) assert.ok(looks.includes(look), `${id}: ${look}`);
   const contrast = list.filter(({ looks }) => looks.includes('contrast')).map(({ id }) => id);
   const sheets = list.filter((entry) => built(entry) && /^K-[1-5]-\w+(?::part=|$)/.test(entry.id)).map(({ id }) => id);
-  assert.deepEqual(contrast, [...sheets, 'Channel:call=none', 'Channel:call=voice', 'Channel:messageType=mono', '414-1.2']);
+  const joining = list.filter((entry) => built(entry) && entry.family === 'join').map(({ id }) => id);
+  assert.deepEqual(contrast, [...sheets, ...joining, 'Channel:call=none', 'Channel:call=voice', 'Channel:messageType=mono', '414-1.2']);
   // What is said is a word of the phones or a text of the cast, part by part.
   // A caption of a drawing (“half”, “later”) is drawn, but no phone has a word for it.
   const typed = new Set(sources.cast.lists.backupCodes.flatMap(inFours));

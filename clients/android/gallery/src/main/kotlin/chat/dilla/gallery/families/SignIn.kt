@@ -55,7 +55,7 @@ private val HANDLE = Cast.ada.handle
 private const val KEY = Cast.Secrets.recoveryKey
 private val backupCode = Cast.backupCodes.first()
 
-private val start = StartState(invite = Secret(""), address = HOST, instances = emptyList(), checking = false, problem = null)
+internal val start = StartState(invite = Secret(""), address = HOST, instances = emptyList(), checking = false, problem = null)
 private val signInForm = SignInState(HOST, name = HANDLE, password = Secret(Cast.Secrets.password), passkey = PasskeyWay.Offered, problem = null, busy = false)
 private val code = CodeState(HOST, HANDLE, CodeKind.Authenticator, Secret(Cast.Secrets.signInCode), problem = null, busy = false)
 private val addDevice = AddDeviceState.EnterKey(HOST, HANDLE, key = Secret(KEY.take(22)), helpers = KeyHelper.entries.toSet(), problem = null, adding = false)
@@ -105,7 +105,7 @@ internal fun folded(state: HomeState, action: HomeAction): HomeState {
     return state.copy(rows = HomeRows.Ready(rows.map { if (it is HomeRow.Category && it.id == action.id) it.copy(folded = !it.folded) else it }))
 }
 
-private fun start(id: String, state: StartState) = fixture(id, state, next = ::typed) { shown, send -> StartScreen(shown, send) }
+internal fun start(id: String, state: StartState) = fixture(id, state, next = ::typed) { shown, send -> StartScreen(shown, send) }
 private fun signIn(id: String, state: SignInState) = fixture(id, state, next = ::typed) { shown, send -> SignInScreen(shown, send) }
 private fun enterCode(id: String, state: CodeState) = fixture(id, state, next = ::typed) { shown, send -> CodeScreen(shown, send) }
 private fun done(id: String, state: AddedState) = fixture(id, state) { shown, send: (AddedAction) -> Unit -> AddedScreen(shown, send) }

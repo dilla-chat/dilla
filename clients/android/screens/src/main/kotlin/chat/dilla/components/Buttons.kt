@@ -155,12 +155,12 @@ fun TextButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier,
     Alignment.Center,
 ) { DillaText(text, Type.body, color = if (!enabled) Dilla.colors.textQuiet else if (quiet) Colors.textStrong else Dilla.colors.accentSign, align = align) }
 
-/** One word that is a button, inside of a card or a line. */
+/** One word that is a button, inside of a card or a line. [name]: what a reader and a voice call it, where the word alone does not say what it does. */
 @Composable
-internal fun WordButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, type: TypeToken = Type.interfaceLarge, color: Color = Dilla.colors.accentSign) = Box(
-    modifier.sizeIn(minWidth = Sizes.touchTarget, minHeight = Sizes.touchTarget).clip(RoundedCornerShape(Sizes.radiusButton)).clickable(null, Touch.raised(Sizes.radiusButton), role = Role.Button, onClick = oncePer(text, onClick)).padding(horizontal = Sizes.toastButtonPadding),
+internal fun WordButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, type: TypeToken = Type.interfaceLarge, color: Color = Dilla.colors.accentSign, name: String? = null) = Box(
+    modifier.sizeIn(minWidth = Sizes.touchTarget, minHeight = Sizes.touchTarget).clip(RoundedCornerShape(Sizes.radiusButton)).clickable(null, Touch.raised(Sizes.radiusButton), role = Role.Button, onClick = oncePer(text, onClick)).semantics { if (name != null) spokenName = name }.padding(horizontal = Sizes.toastButtonPadding),
     Alignment.Center,
-) { DillaText(text, type.copy(weight = SEMI_BOLD), color = color) }
+) { DillaText(text, type.copy(weight = SEMI_BOLD), if (name == null) Modifier else Modifier.unspoken(), color) }
 
 /** It is higher than the line it stands in: [by] of it lies over what is above, and as much over what is below. */
 internal fun Modifier.overlapping(by: Dp): Modifier = layout { measurable, constraints ->

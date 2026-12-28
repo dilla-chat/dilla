@@ -1268,9 +1268,9 @@ public enum Catalogue {
   ]
 
   private static let join: [CatalogueEntry] = [
-    CatalogueEntry(id: "Join", title: "A1/A3 Step 1 · opened from an invite", family: .join, looks: [.normal, .large, .small], spoken: [], read: [], actions: [:]),
-    CatalogueEntry(id: "Account", title: "A3 Step 2 · name and password", family: .join, looks: [.normal, .large, .small], spoken: [], read: [], actions: [:]),
-    CatalogueEntry(id: "RecoveryKey", title: "A3 Step 3 · recovery key", family: .join, looks: [.normal, .large, .small], spoken: [
+    CatalogueEntry(id: "Join", title: "A1/A3 Step 1 · opened from an invite", family: .join, looks: [.normal, .large, .small, .contrast], spoken: [], read: [], actions: [:]),
+    CatalogueEntry(id: "Account", title: "A3 Step 2 · name and password", family: .join, looks: [.normal, .large, .small, .contrast], spoken: [], read: [], actions: [:]),
+    CatalogueEntry(id: "RecoveryKey", title: "A3 Step 3 · recovery key", family: .join, looks: [.normal, .large, .small, .contrast], spoken: [
       "chat.midgard.example · @ada",
       "New account · step 3 of 6",
       "Save your recovery key",
@@ -1319,18 +1319,25 @@ public enum Catalogue {
       "I saved my recovery key somewhere safe",
       "I saved it",
     ], actions: [:]),
-    CatalogueEntry(id: "SecondFactor", title: "A3 Step 4 · second factor", family: .join, looks: [.normal, .large, .small], spoken: [], read: [], actions: [:]),
-    CatalogueEntry(id: "Code", title: "A3 Step 5 · authenticator code", family: .join, looks: [.normal, .large, .small], spoken: [], read: [], actions: [:]),
-    CatalogueEntry(id: "Done", title: "A3 Step 6 · backup codes", family: .join, looks: [.normal, .large, .small], spoken: [], read: [], actions: [:]),
-    CatalogueEntry(id: "A-5.1", title: "A3 terms · store version only, before the account is made", family: .join, looks: [.normal, .large, .small], spoken: [], read: [], actions: [:]),
-    CatalogueEntry(id: "A-5.2", title: "A3 the invite is expired, used up or unknown", family: .join, looks: [.normal, .large, .small], spoken: [], read: [], actions: [:]),
-    CatalogueEntry(id: "A-5.3", title: "A3 username taken, password too short", family: .join, looks: [.normal, .large, .small], spoken: [], read: [], actions: [:]),
-    CatalogueEntry(id: "A-6.1", title: "A3 the instance takes no new accounts", family: .join, looks: [.normal, .large, .small], spoken: [], read: [], actions: [:]),
-    CatalogueEntry(id: "A-6.2", title: "A3 the connection drops in the middle", family: .join, looks: [.normal, .large, .small], spoken: [], read: [], actions: [:]),
-    CatalogueEntry(id: "A-7.1", title: "A4 welcome in · not in a server yet", family: .join, looks: [.normal, .large, .small], spoken: [], read: [], actions: [:]),
-    CatalogueEntry(id: "A-7.2", title: "A4 restoring your history · the app stays usable", family: .join, looks: [.normal, .large, .small], spoken: [], read: [], actions: [:]),
-    CatalogueEntry(id: "C-6.1", title: "C4 an invite link opened while signed in", family: .join, looks: [.normal, .large, .small], spoken: [], read: [], actions: [:]),
-    CatalogueEntry(id: "C-6.2", title: "C4 the invite is expired, used up or unknown", family: .join, looks: [.normal, .large, .small], spoken: [], read: [], actions: [:]),
+    CatalogueEntry(id: "SecondFactor", title: "A3 Step 4 · second factor", family: .join, looks: [.normal, .large, .small, .contrast], spoken: [], read: [], actions: [:]),
+    CatalogueEntry(id: "Code", title: "A3 Step 5 · authenticator code", family: .join, looks: [.normal, .large, .small, .contrast], spoken: [], read: [], actions: [:]),
+    CatalogueEntry(id: "Done", title: "A3 Step 6 · backup codes", family: .join, looks: [.normal, .large, .small, .contrast], spoken: [], read: [], actions: [:]),
+    CatalogueEntry(id: "A-5.1", title: "A3 terms · store version only, before the account is made", family: .join, looks: [.normal, .large, .small, .contrast], spoken: [], read: [], actions: [:]),
+    CatalogueEntry(id: "A-5.2", title: "A3 the invite is expired, used up or unknown", family: .join, looks: [.normal, .large, .small, .contrast], spoken: [], read: [], actions: [:]),
+    CatalogueEntry(id: "A-5.3", title: "A3 username taken, password too short", family: .join, looks: [.normal, .large, .small, .contrast], spoken: [], read: [], actions: [:]),
+    CatalogueEntry(id: "A-6.1", title: "A3 the instance takes no new accounts", family: .join, looks: [.normal, .large, .small, .contrast], spoken: [], read: [], actions: [:]),
+    CatalogueEntry(id: "A-6.2", title: "A3 the connection drops in the middle", family: .join, looks: [.normal, .large, .small, .contrast], spoken: [], read: [], actions: [:]),
+    CatalogueEntry(id: "A-7.1", title: "A4 welcome in · not in a server yet", family: .join, looks: [.normal, .large, .small, .contrast], spoken: [], read: [], actions: [:]),
+    CatalogueEntry(id: "A-7.2", title: "A4 restoring your history · the app stays usable", family: .join, looks: [.normal, .large, .small, .contrast], spoken: [], read: [], actions: [:]),
+    CatalogueEntry(id: "C-6.1", title: "C4 an invite link opened while signed in", family: .join, looks: [.normal, .large, .small, .contrast], spoken: [], read: [], actions: [:]),
+    CatalogueEntry(id: "C-6.2", title: "C4 the invite is expired, used up or unknown", family: .join, looks: [.normal, .large, .small, .contrast], spoken: [], read: [], actions: [:]),
+    CatalogueEntry(id: "Account:state=void", title: "A3 Step 2 · the name was taken after the key was shown · no board", family: .join, looks: [.normal, .large, .small, .contrast], spoken: [], read: [], actions: [:]),
+    CatalogueEntry(id: "RecoveryKey:state=making", title: "A3 Step 3 · the account is being made · no board", family: .join, looks: [.normal, .large, .small, .contrast], spoken: [], read: [], actions: [:]),
+    CatalogueEntry(id: "RecoveryKey:state=dropped", title: "A3 Step 3 · the connection dropped while the account was made · no board", family: .join, looks: [.normal, .large, .small, .contrast], spoken: [], read: [], actions: [:]),
+    CatalogueEntry(id: "Code:state=again", title: "A3 Step 5 · a new setup key · no board", family: .join, looks: [.normal, .large, .small, .contrast], spoken: [], read: [], actions: [:]),
+    CatalogueEntry(id: "Done:state=again", title: "A3 Step 6 · new backup codes · no board", family: .join, looks: [.normal, .large, .small, .contrast], spoken: [], read: [], actions: [:]),
+    CatalogueEntry(id: "States-C-6:state=signedout", title: "C4 signed out of that instance · no board", family: .join, looks: [.normal, .large, .small, .contrast], spoken: [], read: [], actions: [:]),
+    CatalogueEntry(id: "Start:state=noaccount", title: "A1 the app was ended while a recovery key was shown · no board", family: .join, looks: [.normal, .large, .small, .contrast], spoken: [], read: [], actions: [:]),
   ]
 
   private static let home: [CatalogueEntry] = [

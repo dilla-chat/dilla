@@ -8,14 +8,25 @@ import chat.dilla.model.printed
 // What the screens of joining by an invite and of making an account show, and what a person can do there. Every failure is a case by
 // name; the screen has the words. The rules at the head of SignInModel hold here as well: what is pressed twice, what is typed, the way back.
 //
-// The actions that ask the instance are Connect, Create, Agree, Continue of a factor, Verify and Join. The view-model ignores the next one of these
-// until the answer is there: an account would else be made twice.
+// The order is the desktop's. Create makes the keys on this phone and nothing else. The account is made by Continue of the recovery key, once the person
+// says that they have kept it: who leaves before that leaves no account.
 //
-// What a half-filled form does when the phone is turned or stopped: a turned phone keeps all of it, as the view-model does. If the phone
-// has ended the app, all of it is gone, as nothing typed here and no key is written to the phone's storage. So an account that was made but not finished
-// has to be found again by the core, and never by what a screen kept.
+// The actions that ask the instance are Connect, Continue of the key, Continue of a factor, Verify and Join. The view-model ignores the next one of
+// these until the answer is there: an account would else be made twice.
+//
+// A turned phone keeps all of a half-filled form, as the view-model does. If the phone has ended the app, all of it is gone: nothing typed here and no
+// key is written to the phone's storage. What a person meets at the next start is the core's to say, from what it has itself:
+//
+//   ended at the invite, the terms or the account   Start, as at first
+//   at the key, before Continue                     Start with `noAccountMade`
+//   at the key, after Continue, answer unknown      the core finishes the account, then the second factor; or no account was made, and it is as above
+//   at the second factor or its code                the second factor; its code then comes with a new setup key and `replacesEarlier`
+//   at the backup codes                             the backup codes again: new ones, with `replacesEarlier`
 //
 // The key, the setup key and the backup codes are shown and not kept: the view-model holds them while their step is open, also behind another app.
+//
+// An invite prints as dots and no keyboard learns it, but its pages may be photographed and are among the recent apps: people share invites, and a host
+// can end one.
 //
 // [withTerms]: this build of the app has terms to agree to, which make one step more.
 
@@ -53,9 +64,10 @@ sealed interface JoinAction {
 /**
  * Step 2, and with [terms] the one before it. [nameProblem] and [passwordTooShort] can both be there. An edit of the one field takes away what is
  * wrong with that field only. [failure]: the account was not made, for a reason that no field has. All fields stay, and [AccountAction.Create] tries again.
+ * [keyIsVoid]: the person has seen a recovery key, and the instance then refused the account. That key is over, and Create makes a new one.
  */
 data class AccountState(
-    val instance: String,
+    val instance: Host,
     val name: String,
     val password: Secret,
     val nameProblem: NameProblem?,
@@ -63,8 +75,9 @@ data class AccountState(
     val terms: Terms?,
     val failure: AccountFailure?,
     val busy: Boolean,
+    val keyIsVoid: Boolean = false,
 ) {
-    override fun toString() = printed(instance, name, password, nameProblem, passwordTooShort, terms, failure, busy)
+    override fun toString() = printed(instance, name, password, nameProblem, passwordTooShort, terms, failure, busy, keyIsVoid)
 }
 enum class NameProblem {
     Taken,
@@ -72,9 +85,12 @@ enum class NameProblem {
     AgainstTheRule,
 }
 sealed interface AccountFailure {
+    /** On the page of the key it is not known whether the account is there: to try again asks for it, and never makes a second one. */
     data object ConnectionDropped : AccountFailure
-    /** The view-model counts [seconds] down, and takes this away at 0. */
-    data class TooManyTries(val seconds: Int) : AccountFailure
+    /** The view-model counts [seconds] down, and takes this away at 0 and not before: an edit does not lift it. Null where the instance does not say how long: then the person may try. */
+    data class TooManyTries(val seconds: Int?) : AccountFailure
+    /** The instance did not take the name or the password, and does not say which. */
+    data object DetailsRefused : AccountFailure
     data class Refused(val code: String) : AccountFailure { override fun toString() = printed(code) }
 }
 /** Only the build of a store has them. [ticked]: the person agrees; [done]: and has gone on, so the account is next. */
@@ -92,20 +108,25 @@ sealed interface AccountAction {
     data object Back : AccountAction
 }
 
-/** Step 3. [groups]: the 13 groups of four. There is no way to copy it: what is copied, other apps can read. */
-data class RecoveryKeyState(val instance: String, val handle: String, val groups: List<Secret>, val saved: Boolean, val withTerms: Boolean = false) {
-    override fun toString() = printed(instance, handle, groups, saved, withTerms)
+/**
+ * Step 3. [groups]: the 13 groups of four. There is no way to copy it: what is copied, other apps can read. There is no account yet; [busy]: it is being
+ * made. [failure] is here only while the account may be there, and [RecoveryKeyAction.Continue] tries again. Every other refusal made none: the key is
+ * over then, and the view-model goes back to the account, or to the invite if that was refused.
+ */
+data class RecoveryKeyState(val instance: Host, val handle: String, val groups: List<Secret>, val saved: Boolean, val busy: Boolean = false, val failure: AccountFailure? = null, val withTerms: Boolean = false) {
+    override fun toString() = printed(instance, handle, groups, saved, busy, failure, withTerms)
 }
 sealed interface RecoveryKeyAction {
     /** By the phone's own page for it. The person chooses the place. */
     data object SaveToFiles : RecoveryKeyAction
     data object Print : RecoveryKeyAction
     data class Tick(val saved: Boolean) : RecoveryKeyAction
+    /** Makes the account. */
     data object Continue : RecoveryKeyAction
 }
 
-/** Step 4. Without [passkeyPossible] the app is the one way. */
-data class FactorState(val instance: String, val handle: String, val passkeyPossible: Boolean, val busy: Boolean = false, val withTerms: Boolean = false) {
+/** Step 4. From here on the account is there. Without [passkeyPossible] the app is the one way. */
+data class FactorState(val instance: Host, val handle: String, val passkeyPossible: Boolean, val busy: Boolean = false, val withTerms: Boolean = false) {
     override fun toString() = printed(instance, handle, passkeyPossible, busy, withTerms)
 }
 sealed interface FactorAction {
@@ -116,18 +137,19 @@ sealed interface FactorAction {
 
 /**
  * Step 5. [setupKey] as the instance gave it: the screen makes its groups. [digits]: six at most. After a wrong code the view-model takes the
- * digits away, as they are over.
+ * digits away, as they are over. [replacesEarlier]: an earlier setup key was shown for this account, and this one has taken its place.
  */
 data class AuthenticatorState(
-    val instance: String,
+    val instance: Host,
     val handle: String,
     val setupKey: Secret,
     val digits: Secret,
     val problem: DigitsProblem?,
     val busy: Boolean,
     val withTerms: Boolean = false,
+    val replacesEarlier: Boolean = false,
 ) {
-    override fun toString() = printed(instance, handle, setupKey, digits, problem, busy, withTerms)
+    override fun toString() = printed(instance, handle, setupKey, digits, problem, busy, withTerms, replacesEarlier)
 }
 enum class DigitsProblem { Wrong, ConnectionDropped }
 
@@ -140,9 +162,9 @@ sealed interface AuthenticatorAction {
     data object Back : AuthenticatorAction
 }
 
-/** Step 6. [codes]: ten, each good for one time. */
-data class BackupCodesState(val instance: String, val handle: String, val codes: List<Secret>, val saved: Boolean, val withTerms: Boolean = false) {
-    override fun toString() = printed(instance, handle, codes, saved, withTerms)
+/** Step 6. [codes]: ten, each good for one time. [replacesEarlier]: others were shown before, and no longer work. */
+data class BackupCodesState(val instance: Host, val handle: String, val codes: List<Secret>, val saved: Boolean, val withTerms: Boolean = false, val replacesEarlier: Boolean = false) {
+    override fun toString() = printed(instance, handle, codes, saved, withTerms, replacesEarlier)
 }
 sealed interface BackupCodesAction {
     data object SaveToFiles : BackupCodesAction
@@ -156,7 +178,7 @@ sealed interface BackupCodesAction {
  * An invite that was opened while this phone has an account at its [instance]. The account's name there is [handle], and joining is all that is left to
  * ask. A problem goes with the next edit. With [busy] the answer is on its way.
  */
-data class JoinServerState(val invite: Secret, val instance: String, val handle: String, val problem: JoinServerProblem?, val busy: Boolean) {
+data class JoinServerState(val invite: Secret, val instance: Host, val handle: String, val problem: JoinServerProblem?, val busy: Boolean) {
     override fun toString() = printed(invite, instance, handle, problem, busy)
 }
 sealed interface JoinServerProblem {
@@ -167,11 +189,14 @@ sealed interface JoinServerProblem {
     data object NotForAServer : JoinServerProblem
     /** The server does not let this account in. */
     data object NotAccepted : JoinServerProblem
+    /** This phone is no longer signed in there. It is not about the invite, so an edit does not lift it. After signing in the person is back here, with the same invite. */
+    data object SignedOut : JoinServerProblem
     /** The same invite can be tried again. */
     data class Failed(val code: String) : JoinServerProblem { override fun toString() = printed(code) }
 }
 sealed interface JoinServerAction {
     data class Edit(val invite: Secret) : JoinServerAction
     data object Join : JoinServerAction
+    data object SignIn : JoinServerAction
     data object Cancel : JoinServerAction
 }

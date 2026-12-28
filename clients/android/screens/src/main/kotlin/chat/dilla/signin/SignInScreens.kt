@@ -27,7 +27,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.style.TextAlign
@@ -60,6 +59,7 @@ import chat.dilla.components.TextButton
 import chat.dilla.components.Touch
 import chat.dilla.components.WarningCard
 import chat.dilla.components.letterByLetter
+import chat.dilla.components.pageTitle
 import chat.dilla.components.placeOf
 import chat.dilla.components.stacks
 import chat.dilla.components.unspoken
@@ -84,11 +84,12 @@ private fun Step(n: Int) {
 // A1
 
 @Composable
-fun StartScreen(state: StartState, send: (StartAction) -> Unit) = OnboardingPage(place = null, onBack = null) {
+fun StartScreen(state: StartState, send: (StartAction) -> Unit) = OnboardingPage(place = null, onBack = null, "${Words.a1StartYourPeople()} ${Words.a1StartYourInstance()}") {
     val atRest = !state.checking && state.problem == null
     Brand()
     Gap(Sizes.startTitleTop)
     Welcome(withCursor = atRest)
+    if (state.noAccountMade) BannerBlock(BannerKind.Warning, Words.a3NoAccountWasMade(), Modifier.padding(top = Sizes.fieldBelow))
     // While something is checked or wrong, the page is about that alone.
     if (atRest) DillaText(Words.a1StartConnectToTheDillaAddress(), Type.body, Modifier.padding(top = Sizes.fieldBelow), Dilla.colors.textQuiet)
     Gap(Sizes.formFieldTop)
@@ -120,7 +121,7 @@ fun StartScreen(state: StartState, send: (StartAction) -> Unit) = OnboardingPage
 }
 
 @Composable
-private fun Welcome(withCursor: Boolean) = Column(Modifier.semantics(mergeDescendants = true) { heading() }) {
+private fun Welcome(withCursor: Boolean) = Column(Modifier.pageTitle().semantics(mergeDescendants = true) {}) {
     DillaText(Words.a1StartYourPeople(), Type.welcome, color = Colors.text)
     // The cursor stands after the last letter, also where large text takes a second line. The space at the end is kept for it.
     var end by remember { mutableStateOf(Offset.Unspecified) }
@@ -149,7 +150,7 @@ private fun Instance(instance: InstanceRow, enabled: Boolean, onOpen: () -> Unit
 fun SignInScreen(state: SignInState, send: (SignInAction) -> Unit) = when (state.problem) {
     is SignInProblem.NoRecoveryData -> NoRecoveryData(state, state.problem.handle, send)
     is SignInProblem.NoSecondFactor -> AddSecondFactor(state, state.problem.handle, send)
-    else -> OnboardingPage(Words.a2Step1Instances(), { send(SignInAction.Back) }) {
+    else -> OnboardingPage(Words.a2Step1Instances(), { send(SignInAction.Back) }, Words.signinLoginTitle(state.instance)) {
         Step(1)
         val passkeyFailed = when (state.problem) {
             SignInProblem.PasskeyClosed -> Words.a2YouClosedTheSignIn()
@@ -228,7 +229,7 @@ private fun ColumnScope.PasskeyFailed(kind: BannerKind, why: String, send: (Sign
 
 /** An account from before a second factor was asked for. The password was right, so there is no way back from here but to add one. */
 @Composable
-private fun AddSecondFactor(state: SignInState, handle: String, send: (SignInAction) -> Unit) = OnboardingPage(placeOf(state.instance, handle), onBack = null) {
+private fun AddSecondFactor(state: SignInState, handle: String, send: (SignInAction) -> Unit) = OnboardingPage(placeOf(state.instance, handle), onBack = null, Words.factorChooseTitle()) {
     var chosen by rememberSaveable { mutableStateOf(SecondFactor.AuthenticatorApp) }
     Step(2)
     StepTitle(Words.factorChooseTitle(), Words.factorChooseRequired(state.instance))
@@ -242,7 +243,7 @@ private fun AddSecondFactor(state: SignInState, handle: String, send: (SignInAct
 /** The end of the way on this phone: only the device where the account was made can help. */
 @Composable
 private fun NoRecoveryData(state: SignInState, handle: String, send: (SignInAction) -> Unit) {
-    OnboardingPage(placeOf(state.instance, handle), { send(SignInAction.Back) }) {
+    OnboardingPage(placeOf(state.instance, handle), { send(SignInAction.Back) }, Words.a2ThisAccountCantBeAdded()) {
         Step(3)
         StepTitle(Words.a2ThisAccountCantBeAdded(), Words.a2HandleOnInstance("@$handle", state.instance))
         BannerBlock(BannerKind.Warning, Words.signinErrorNoBackup(state.instance), Modifier.padding(top = Sizes.formButtonTop))
@@ -255,7 +256,9 @@ private fun NoRecoveryData(state: SignInState, handle: String, send: (SignInActi
 }
 
 @Composable
-fun CodeScreen(state: CodeState, send: (CodeAction) -> Unit) = OnboardingPage(placeOf(state.instance, state.handle), { send(CodeAction.Back) }) {
+fun CodeScreen(state: CodeState, send: (CodeAction) -> Unit) = OnboardingPage(
+    placeOf(state.instance, state.handle), { send(CodeAction.Back) }, if (state.kind == CodeKind.Backup) Words.factorSigninUseBackup() else Words.signinTotpTitle(),
+) {
     SecretPage()
     Step(2)
     when (state.kind) {
@@ -319,14 +322,14 @@ private const val GROUPS_IN_A_ROW = 4
 
 @Composable
 fun AddDeviceScreen(state: AddDeviceState, send: (AddDeviceAction) -> Unit) = when (state) {
-    is AddDeviceState.EnterKey -> OnboardingPage(placeOf(state.instance, state.handle), { send(AddDeviceAction.Back) }) {
+    is AddDeviceState.EnterKey -> OnboardingPage(placeOf(state.instance, state.handle), { send(AddDeviceAction.Back) }, Words.signinKeyTitle()) {
         SecretPage()
         Step(3)
         StepTitle(Words.signinKeyTitle(), Words.b1ThisPhoneIsNewEnter())
         KeyForm(state, send)
     }
     // The sign-in is over, so nothing leads back into it.
-    is AddDeviceState.SignInRanOut -> OnboardingPage(placeOf(state.instance, state.handle), onBack = null) {
+    is AddDeviceState.SignInRanOut -> OnboardingPage(placeOf(state.instance, state.handle), onBack = null, Words.signinKeyTitle()) {
         Step(3)
         StepTitle(Words.signinKeyTitle(), Words.a2HandleOnInstance("@${state.handle}", state.instance))
         BannerBlock(BannerKind.Warning, Words.enrolExpired(), Modifier.padding(top = Sizes.formButtonTop))
@@ -420,7 +423,7 @@ private fun KeyGroup(letters: String, isWrong: Boolean, isNext: Boolean, modifie
 // B3
 
 @Composable
-fun AddedScreen(state: AddedState, send: (AddedAction) -> Unit) = OnboardingPage(placeOf(state.instance, state.handle), onBack = null) {
+fun AddedScreen(state: AddedState, send: (AddedAction) -> Unit) = OnboardingPage(placeOf(state.instance, state.handle), onBack = null, Words.onboardingDoneTitle()) {
     Step(4)
     StepTitle(Words.onboardingDoneTitle(), Words.signinDoneBody())
     Gap(Sizes.formFieldTop)

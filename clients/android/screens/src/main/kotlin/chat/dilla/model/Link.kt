@@ -36,6 +36,8 @@ private val UNSEEN = setOf(0x2028, 0x2029, 0x34F, 0x115F, 0x1160, 0x180E, 0x2800
 private val TAGS = 0xE0000..0xE007F
 
 // Both cases are written out. An engine that ignores the case may take a long s and the sign of Kelvin for s and k as well.
+/** What stands between two dots of a host. */
+private const val PART = "[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?"
 private const val HTTP = "[Hh][Tt][Tt][Pp][Ss]?://"
 private val SCHEME = Regex("^$HTTP")
 /**
@@ -57,7 +59,9 @@ value class Host private constructor(val shown: String) {
 
     companion object {
         /** Null for what leads nowhere, or could be taken for another. */
-        fun of(name: String): Host? = if (HOST.matches(name)) Host(name) else null
+        fun of(name: String): Host? = HOST.matchEntire(name)?.takeIf { it.groupValues[1].isEmpty() || it.groupValues[1].toIntOrNull() in PORTS }?.let { Host(name) }
     }
 }
-private val HOST = Regex("""(?:[A-Za-z0-9][A-Za-z0-9.-]*|\[[0-9A-Fa-f:.]+])(?::[0-9]+)?""")
+/** Its first group is the port. */
+private val HOST = Regex("""(?:$PART(?:\.$PART)*|\[[0-9A-Fa-f:.]+])(?::([0-9]+))?""")
+private val PORTS = 1..65535

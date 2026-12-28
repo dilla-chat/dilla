@@ -44,12 +44,14 @@ import chat.dilla.design.fixedSize
 import chat.dilla.design.isolated
 import chat.dilla.design.style
 import chat.dilla.model.BannerKind
+import chat.dilla.model.Host
 import chat.dilla.model.Progress
 import chat.dilla.model.SecondFactor
 
 // What the pages of signing in and of making an account share.
 
 /** Where a page belongs: the instance, and once it is known whose account it is. */
+internal fun placeOf(instance: Host, handle: String) = placeOf(instance.shown, handle)
 internal fun placeOf(instance: String, handle: String) = "${isolated(instance)} · @${isolated(handle)}"
 @Composable internal fun ColumnScope.Push() = Spacer(Modifier.weight(1f))
 @Composable internal fun Hint(text: String, modifier: Modifier = Modifier) = DillaText(text, Type.`interface`, modifier, Dilla.colors.textQuiet)

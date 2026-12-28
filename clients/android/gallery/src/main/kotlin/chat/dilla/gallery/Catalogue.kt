@@ -1019,9 +1019,9 @@ object Catalogue {
     )
 
     private val join: List<CatalogueEntry> = listOf(
-        CatalogueEntry("Join", "A1/A3 Step 1 · opened from an invite", Family.Join, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
-        CatalogueEntry("Account", "A3 Step 2 · name and password", Family.Join, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
-        CatalogueEntry("RecoveryKey", "A3 Step 3 · recovery key", Family.Join, listOf(Look.Normal, Look.Large, Look.Small), listOf(
+        CatalogueEntry("Join", "A1/A3 Step 1 · opened from an invite", Family.Join, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), emptyList()),
+        CatalogueEntry("Account", "A3 Step 2 · name and password", Family.Join, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), emptyList()),
+        CatalogueEntry("RecoveryKey", "A3 Step 3 · recovery key", Family.Join, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), listOf(
             "chat.midgard.example · @ada",
             "New account · step 3 of 6",
             "Save your recovery key",
@@ -1046,18 +1046,25 @@ object Catalogue {
             "I saved my recovery key somewhere safe",
             "I saved it",
         )),
-        CatalogueEntry("SecondFactor", "A3 Step 4 · second factor", Family.Join, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
-        CatalogueEntry("Code", "A3 Step 5 · authenticator code", Family.Join, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
-        CatalogueEntry("Done", "A3 Step 6 · backup codes", Family.Join, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
-        CatalogueEntry("A-5.1", "A3 terms · store version only, before the account is made", Family.Join, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
-        CatalogueEntry("A-5.2", "A3 the invite is expired, used up or unknown", Family.Join, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
-        CatalogueEntry("A-5.3", "A3 username taken, password too short", Family.Join, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
-        CatalogueEntry("A-6.1", "A3 the instance takes no new accounts", Family.Join, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
-        CatalogueEntry("A-6.2", "A3 the connection drops in the middle", Family.Join, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
-        CatalogueEntry("A-7.1", "A4 welcome in · not in a server yet", Family.Join, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
-        CatalogueEntry("A-7.2", "A4 restoring your history · the app stays usable", Family.Join, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
-        CatalogueEntry("C-6.1", "C4 an invite link opened while signed in", Family.Join, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
-        CatalogueEntry("C-6.2", "C4 the invite is expired, used up or unknown", Family.Join, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
+        CatalogueEntry("SecondFactor", "A3 Step 4 · second factor", Family.Join, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), emptyList()),
+        CatalogueEntry("Code", "A3 Step 5 · authenticator code", Family.Join, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), emptyList()),
+        CatalogueEntry("Done", "A3 Step 6 · backup codes", Family.Join, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), emptyList()),
+        CatalogueEntry("A-5.1", "A3 terms · store version only, before the account is made", Family.Join, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), emptyList()),
+        CatalogueEntry("A-5.2", "A3 the invite is expired, used up or unknown", Family.Join, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), emptyList()),
+        CatalogueEntry("A-5.3", "A3 username taken, password too short", Family.Join, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), emptyList()),
+        CatalogueEntry("A-6.1", "A3 the instance takes no new accounts", Family.Join, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), emptyList()),
+        CatalogueEntry("A-6.2", "A3 the connection drops in the middle", Family.Join, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), emptyList()),
+        CatalogueEntry("A-7.1", "A4 welcome in · not in a server yet", Family.Join, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), emptyList()),
+        CatalogueEntry("A-7.2", "A4 restoring your history · the app stays usable", Family.Join, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), emptyList()),
+        CatalogueEntry("C-6.1", "C4 an invite link opened while signed in", Family.Join, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), emptyList()),
+        CatalogueEntry("C-6.2", "C4 the invite is expired, used up or unknown", Family.Join, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), emptyList()),
+        CatalogueEntry("Account:state=void", "A3 Step 2 · the name was taken after the key was shown · no board", Family.Join, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), emptyList()),
+        CatalogueEntry("RecoveryKey:state=making", "A3 Step 3 · the account is being made · no board", Family.Join, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), emptyList()),
+        CatalogueEntry("RecoveryKey:state=dropped", "A3 Step 3 · the connection dropped while the account was made · no board", Family.Join, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), emptyList()),
+        CatalogueEntry("Code:state=again", "A3 Step 5 · a new setup key · no board", Family.Join, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), emptyList()),
+        CatalogueEntry("Done:state=again", "A3 Step 6 · new backup codes · no board", Family.Join, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), emptyList()),
+        CatalogueEntry("States-C-6:state=signedout", "C4 signed out of that instance · no board", Family.Join, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), emptyList()),
+        CatalogueEntry("Start:state=noaccount", "A1 the app was ended while a recovery key was shown · no board", Family.Join, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), emptyList()),
     )
 
     private val home: List<CatalogueEntry> = listOf(

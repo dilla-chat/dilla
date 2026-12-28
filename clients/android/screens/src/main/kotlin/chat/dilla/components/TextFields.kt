@@ -237,10 +237,10 @@ private fun Count(count: FieldCount) = DillaText(count.text, Type.`interface`, M
 /** Of a typed or pasted key: its letters and digits, and what people put between its groups. No key holds anything else. */
 private fun String.keyLetters() = map { if (it.isWhitespace()) ' ' else it }.filter { it in '0'..'9' || it in 'A'..'Z' || it in 'a'..'z' || it == ' ' || it == '-' }.joinToString("")
 
-/** What is wrong with the field above it, and in quiet where to look. */
+/** What is wrong with the field above it, and in quiet where to look. [waits]: another one may come at the same time, and is told first and to its end. */
 @Composable
-fun FieldError(text: String, modifier: Modifier = Modifier, look: String? = null) = Column(
-    modifier.padding(top = Sizes.fieldErrorGap).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Assertive }, Arrangement.spacedBy(Sizes.fieldErrorGap),
+fun FieldError(text: String, modifier: Modifier = Modifier, look: String? = null, waits: Boolean = false) = Column(
+    modifier.padding(top = Sizes.fieldErrorGap).semantics(mergeDescendants = true) { liveRegion = if (waits) LiveRegionMode.Polite else LiveRegionMode.Assertive }, Arrangement.spacedBy(Sizes.fieldErrorGap),
 ) {
     Row(horizontalArrangement = Arrangement.spacedBy(Sizes.chipGap)) {
         DillaText("!", Type.`interface`, Modifier.unspoken(), Colors.danger)

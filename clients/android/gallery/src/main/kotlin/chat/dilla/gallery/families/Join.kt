@@ -12,6 +12,7 @@ import chat.dilla.home.HomeRows
 import chat.dilla.home.HomeScreen
 import chat.dilla.home.TabMarks
 import chat.dilla.join.AccountAction
+import chat.dilla.join.AccountFailure
 import chat.dilla.join.AccountScreen
 import chat.dilla.join.AccountState
 import chat.dilla.join.AuthenticatorAction
@@ -43,12 +44,12 @@ import chat.dilla.model.Progress
 import chat.dilla.model.SecondFactor
 import chat.dilla.model.Secret
 
-private const val HOST = Cast.Hosts.midgard
+private val HOST = checkNotNull(Host.of(Cast.Hosts.midgard))
 private val HANDLE = Cast.ada.handle
 /** The instance takes no shorter one. */
 private const val SHORTEST_PASSWORD = 12
 
-private val opened = JoinState(Secret(Cast.Invites.raid), Host.of(HOST), known = false, problem = null, busy = false, leadsBack = false)
+private val opened = JoinState(Secret(Cast.Invites.raid), HOST, known = false, problem = null, busy = false, leadsBack = false)
 private val account = AccountState(HOST, HANDLE, Secret(Cast.Secrets.password), nameProblem = null, passwordTooShort = false, terms = null, failure = null, busy = false)
 private val recoveryKey = RecoveryKeyState(HOST, HANDLE, Cast.Secrets.recoveryKey.chunked(4).map { Secret(it) }, saved = false)
 private val factor = FactorState(HOST, HANDLE, passkeyPossible = true)
@@ -58,23 +59,27 @@ private val backupCodes = BackupCodesState(HOST, HANDLE, Cast.backupCodes.map { 
 /** Where an invite leads, as the core would say it. */
 private fun hostOf(invite: String) = Host.of(invite.substringAfter("https://", "").substringBefore('/'))
 private fun typed(state: JoinState, action: JoinAction) = if (action is JoinAction.Edit) state.copy(invite = action.invite, host = hostOf(action.invite.text), problem = null) else state
-private fun typed(state: AccountState, action: AccountAction) = when (action) {
-    is AccountAction.EditName -> state.copy(name = action.text, nameProblem = null, failure = null)
-    is AccountAction.EditPassword -> state.copy(password = action.password, passwordTooShort = false, failure = null)
+internal fun typed(state: AccountState, action: AccountAction) = when (action) {
+    is AccountAction.EditName -> state.copy(name = action.text, nameProblem = null, failure = state.failure.afterAnEdit)
+    is AccountAction.EditPassword -> state.copy(password = action.password, passwordTooShort = false, failure = state.failure.afterAnEdit)
     is AccountAction.TickTerms -> state.copy(terms = state.terms?.copy(ticked = action.ticked))
     AccountAction.Agree -> state.copy(terms = state.terms?.copy(done = true))
     AccountAction.Create -> state.copy(passwordTooShort = state.password.text.length < SHORTEST_PASSWORD)
     else -> state
 }
+/** Only the clock ends a wait. */
+private val AccountFailure?.afterAnEdit get() = takeIf { it is AccountFailure.TooManyTries }
 private fun ticked(state: RecoveryKeyState, action: RecoveryKeyAction) = if (action is RecoveryKeyAction.Tick) state.copy(saved = action.saved) else state
 private fun typed(state: AuthenticatorState, action: AuthenticatorAction) = if (action is AuthenticatorAction.Edit) state.copy(digits = action.digits, problem = null) else state
 private fun ticked(state: BackupCodesState, action: BackupCodesAction) = if (action is BackupCodesAction.Tick) state.copy(saved = action.saved) else state
 
 private fun join(id: String, state: JoinState) = fixture(id, state, next = ::typed) { shown, send -> JoinScreen(shown, send) }
 private fun account(id: String, state: AccountState) = fixture(id, state, next = ::typed) { shown, send -> AccountScreen(shown, send) }
+private fun recoveryKey(id: String, state: RecoveryKeyState) = fixture(id, state, next = ::ticked) { shown, send -> RecoveryKeyScreen(shown, send) }
+private fun backupCodes(id: String, state: BackupCodesState) = fixture(id, state, next = ::ticked) { shown, send -> BackupCodesScreen(shown, send) }
 private fun authenticator(id: String, state: AuthenticatorState) = fixture(id, state, next = ::typed) { shown, send -> AuthenticatorScreen(shown, send) }
 
-private fun typed(state: JoinServerState, action: JoinServerAction) = if (action is JoinServerAction.Edit) state.copy(invite = action.invite, problem = null) else state
+private fun typed(state: JoinServerState, action: JoinServerAction) = if (action is JoinServerAction.Edit) state.copy(invite = action.invite, problem = state.problem.takeIf { it == JoinServerProblem.SignedOut }) else state
 
 /** Home as these boards draw it: fewer channels, and nobody by name in the voice channel. */
 private val overHome = main.copy(rows = HomeRows.Ready((main.rows as HomeRows.Ready).rows.filterNot { it.id == "officers" || it.id == "afk" }.map { if (it is HomeRow.Voice) it.copy(people = emptyList(), count = it.count) else it }))
@@ -86,10 +91,10 @@ internal val join = Built(
     fixtures = listOf(
         join("Join", opened),
         account("Account", account),
-        fixture("RecoveryKey", recoveryKey, next = ::ticked) { shown, send -> RecoveryKeyScreen(shown, send) },
+        recoveryKey("RecoveryKey", recoveryKey),
         fixture("SecondFactor", factor) { shown, send: (FactorAction) -> Unit -> FactorScreen(shown, send) },
         authenticator("Code", authenticator),
-        fixture("Done", backupCodes, next = ::ticked) { shown, send -> BackupCodesScreen(shown, send) },
+        backupCodes("Done", backupCodes),
         account("A-5.1", account.copy(terms = Terms(ticked = true, done = false))),
         join("A-5.2", opened.copy(problem = InviteProblem.Expired, leadsBack = true)),
         account("A-5.3", account.copy(password = Secret(Cast.Secrets.password.take(8)), nameProblem = NameProblem.Taken, passwordTooShort = true)),
@@ -99,6 +104,13 @@ internal val join = Built(
         home("A-7.2", overHome.copy(restored = Progress(3, 10))),
         joinServer("C-6.1", opensServer),
         joinServer("C-6.2", opensServer.copy(problem = JoinServerProblem.Expired)),
+        account("Account:state=void", account.copy(nameProblem = NameProblem.Taken, keyIsVoid = true)),
+        recoveryKey("RecoveryKey:state=making", recoveryKey.copy(saved = true, busy = true)),
+        recoveryKey("RecoveryKey:state=dropped", recoveryKey.copy(saved = true, failure = AccountFailure.ConnectionDropped)),
+        authenticator("Code:state=again", authenticator.copy(digits = Secret(""), replacesEarlier = true)),
+        backupCodes("Done:state=again", backupCodes.copy(replacesEarlier = true)),
+        joinServer("States-C-6:state=signedout", opensServer.copy(problem = JoinServerProblem.SignedOut)),
+        start("Start:state=noaccount", start.copy(noAccountMade = true)),
     ),
     walks = listOf(Walk(1) { JoinWalk() }),
 )
@@ -110,7 +122,7 @@ private enum class JoinStep { Join, Account, RecoveryKey, Factor, Code, Done, Ho
 private fun JoinWalk() {
     var at by rememberSaveable { mutableStateOf(JoinStep.Join) }
     fun back() { at = if (at == JoinStep.Code) JoinStep.Factor else JoinStep.Join }
-    // Once the account is there nothing leads back to before it, and from the key only the way on.
+    // From the key only the way on, and with it the account is there: nothing leads back to before it.
     BackHandler(enabled = at == JoinStep.Account || at == JoinStep.Code) { back() }
     when (at) {
         JoinStep.Join -> Shown("join", opened, ::typed) { state, send -> JoinScreen(state) { send(it); if (it == JoinAction.Connect) at = JoinStep.Account } }

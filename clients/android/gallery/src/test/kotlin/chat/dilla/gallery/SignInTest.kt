@@ -88,6 +88,14 @@ import org.robolectric.annotation.GraphicsMode
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class SignInTest : OnPhone(signIn) {
+    @Test fun anotherQuestionIsANewPage() = open("SignInCode", width = 360, height = 640, text = 2f) {
+        compose.onNode(hasText("Use a backup code") and hasClickAction()).performScrollTo().performClick()
+        compose.waitForIdle()
+        val title = stops().first { SemanticsProperties.Heading in it.config }
+        assertEquals(true, title.config.getOrNull(SemanticsProperties.Focused))
+        assertTrue("${title.inDp()}", title.inDp().top >= Bars.STATUS)
+    }
+
     // Forms
 
     @Test fun theMainButtonIsReachableAtTheWorst() {

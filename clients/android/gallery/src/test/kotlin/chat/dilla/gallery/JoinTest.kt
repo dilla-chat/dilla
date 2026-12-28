@@ -14,6 +14,7 @@ import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.runtime.saveable.SaveableStateRegistry
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.autofill.ContentType
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -35,6 +36,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.VerbatimTtsAnnotation
 import chat.dilla.components.SheetOver
+import chat.dilla.design.plain
 import chat.dilla.home.HomeAction
 import chat.dilla.home.HomeRows
 import chat.dilla.home.HomeScreen
@@ -56,6 +58,7 @@ import chat.dilla.join.JoinServerSheet
 import chat.dilla.join.JoinServerState
 import chat.dilla.join.JoinState
 import chat.dilla.join.NameProblem
+import chat.dilla.join.RecoveryKeyAction
 import chat.dilla.join.RecoveryKeyScreen
 import chat.dilla.join.RecoveryKeyState
 import chat.dilla.join.Terms
@@ -129,11 +132,13 @@ class JoinTest : OnPhone(join) {
         for ((state, words) in listOf(
             ACCOUNT.copy(nameProblem = NameProblem.AgainstTheRule) to "Use 3 to 32 characters: a–z, 0–9, dot, underscore or hyphen, with no dot at the start or end.",
             ACCOUNT.copy(failure = AccountFailure.TooManyTries(42)) to "Too many attempts from this network. Try again in 42 s.",
+            ACCOUNT.copy(failure = AccountFailure.TooManyTries(null)) to "Too many attempts from this network. Wait a few minutes, then try again.",
+            ACCOUNT.copy(failure = AccountFailure.DetailsRefused) to "${HOST.shown} did not accept these details. Check the username and the password.",
             ACCOUNT.copy(failure = AccountFailure.Refused("E_CLOSED")) to "The account could not be created (E_CLOSED). Try again.",
         )) show({ AccountScreen(state) {} }) {
             compose.onNodeWithText(words).assertExists()
             assertEquals(Cast.ada.handle, fieldText("Username"))
-            assertEquals(words, state.failure !is AccountFailure.Refused, isOff("Create account"))
+            assertEquals(words, state.nameProblem != null || state.failure == AccountFailure.TooManyTries(42), isOff("Create account"))
         }
         for ((problem, words) in listOf(
             JoinServerProblem.Expired to "This invite is expired, used up or unknown.", JoinServerProblem.NotAnInvite to "That is not an invite code.",
@@ -146,12 +151,132 @@ class JoinTest : OnPhone(join) {
         show({ SheetOver({ JoinServerSheet(JOIN_SERVER.copy(busy = true)) {} }) {} }) { compose.onNodeWithText("Joining…").assertExists() }
     }
 
+    // Page by page
+
+    /** The new page stands at its title, and a reader is told of it and goes there. */
+    @Test fun aNewPageStartsAtItsTitle() {
+        open("A-5.1", width = 360, height = 640, text = 2f) {
+            button("Continue").performScrollTo().performClick()
+            assertStartsAt("Create your account")
+            // The focus alone brings the title into sight, but not what stands above it.
+            assertTrue("the page is at its top", part(HOST.shown).inDp().height > 1)
+        }
+        gallery("walk" to "1") {
+            assertStartsAt("Join with an invite")
+            button("Connect").performScrollTo().performClick()
+            assertStartsAt("Create your account")
+        }
+    }
+
+    /** Whoever turns the phone is on the same page, and stays where they are. */
+    @Test fun aTurnedPhoneIsNoNewPage() = gallery("id" to "Account") { scenario ->
+        assertStartsAt("Create your account")
+        scenario.recreate()
+        compose.waitForIdle()
+        assertNull(part("Create your account").config.getOrNull(SemanticsProperties.Focused)?.takeIf { it })
+    }
+
+    /** From the key on nothing leads back, by the page or by the phone. */
+    @Test fun thePhonesOwnWayBackGoesWhereThePageGoes() = gallery("walk" to "1") { scenario ->
+        fun leads(): Boolean { var some = false; compose.waitForIdle(); scenario.onActivity { some = it.onBackPressedDispatcher.hasEnabledCallbacks() }; return some }
+        fun back() { compose.waitForIdle(); scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() } }
+        button("Connect").performScrollTo().performClick()
+        back()
+        compose.onNodeWithText("Join with an invite").assertExists()
+        button("Connect").performScrollTo().performClick()
+        compose.onNode(hasSetTextAction() and hasText("Username")).performTextInput(Cast.ada.handle)
+        compose.onNode(hasSetTextAction() and hasText("Password")).performTextInput(Cast.Secrets.password)
+        button("Create account").performScrollTo().performClick()
+        assertFalse("from the key", leads())
+        button("I saved my recovery key somewhere safe").performScrollTo().performClick()
+        button("I saved it").performScrollTo().performClick()
+        assertFalse("from the second factor", leads())
+        button("Continue").performScrollTo().performClick()
+        back()
+        compose.onNodeWithText("Add a second factor").assertExists()
+    }
+
+    /** The account is asked for here, so everything that can come of that is said here. */
+    @Test fun theAccountIsMadeAtTheKey() {
+        val sent = mutableListOf<RecoveryKeyAction>()
+        show({ RecoveryKeyScreen(KEY.copy(saved = true, busy = true)) { sent += it } }) {
+            assertTrue(isOff("Creating account…"))
+            assertTrue(isOff("I saved my recovery key somewhere safe"))
+        }
+        show({ RecoveryKeyScreen(KEY.copy(saved = true, failure = AccountFailure.ConnectionDropped)) { sent += it } }) {
+            assertTrue(isOff("I saved it"))
+            assertTrue(isOff("I saved my recovery key somewhere safe"))
+            button("Try again").performClick()
+            assertEquals(listOf<RecoveryKeyAction>(RecoveryKeyAction.Continue), sent)
+        }
+        show({ RecoveryKeyScreen(KEY.copy(saved = true, failure = AccountFailure.TooManyTries(42))) {} }) {
+            compose.onNodeWithText("Too many attempts from this network. Try again in 42 s.").assertExists()
+            assertTrue(isOff("I saved it"))
+        }
+    }
+
+    /** What a person kept from before and can no longer use is named. */
+    @Test fun whatIsOverIsSaid() {
+        for ((id, words) in listOf(
+            "Account:state=void" to VOID, "Start:state=noaccount" to VOID,
+            "Code:state=again" to "If you added Dilla to your authenticator app before, that entry no longer works and can be deleted. Add this one.",
+            "Done:state=again" to "Backup codes you saved before no longer work. Save these.",
+        )) open(id) { compose.onNodeWithText(words).assertExists() }
+        for (id in listOf("Account", "Code", "Done")) open(id) { assertFalse("${said()}", said().any { "no longer" in it }) }
+    }
+
+    @Test fun whoIsSignedOutSignsInAndKeepsTheInvite() {
+        val sent = mutableListOf<JoinServerAction>()
+        show({ SheetOver({ JoinServerSheet(JOIN_SERVER.copy(problem = JoinServerProblem.SignedOut)) { sent += it } }) {} }) {
+            compose.onNodeWithText("Sign in to ${HOST.shown} to use this invite.").assertExists()
+            assertFalse("${said()}", said().any { "You join as" in it })
+            assertEquals(Cast.Invites.vanaheim, fieldText("A server invite, as a code or a link."))
+            compose.onNode(hasText("Join") and hasClickAction()).assertDoesNotExist()
+            button("Cancel").assertExists()
+            button("Sign in").performClick()
+            assertEquals(listOf<JoinServerAction>(JoinServerAction.SignIn), sent)
+        }
+    }
+
+    /** The one that comes first has the cursor, and is not talked over by the second. */
+    @Test fun theFirstWrongFieldHasTheCursor() {
+        var state by mutableStateOf(ACCOUNT)
+        var answer = ACCOUNT.copy(nameProblem = NameProblem.Taken, passwordTooShort = true)
+        show({ AccountScreen(state) { if (it == AccountAction.Create) state = answer } }, width = 360, height = 640, text = 2f) {
+            fun hasCursor(label: String) = compose.onNode(hasSetTextAction() and hasText(label)).fetchSemanticsNode().config[SemanticsProperties.Focused]
+            button("Create account").performScrollTo().performClick()
+            compose.waitForIdle()
+            assertTrue(hasCursor("Username"))
+            fun live(text: String) = stops().single { it.speech() == listOf(text) }.config[SemanticsProperties.LiveRegion]
+            assertEquals(listOf(LiveRegionMode.Assertive, LiveRegionMode.Polite), listOf(live("That username is taken. Try another."), live("Use at least 12 characters.")))
+            state = ACCOUNT
+            answer = ACCOUNT.copy(passwordTooShort = true)
+            later()
+            compose.waitForIdle()
+            button("Create account").performScrollTo().performClick()
+            compose.waitForIdle()
+            assertTrue(hasCursor("Password"))
+        }
+    }
+
+    @Test fun aWaitIsNotEndedByTyping() {
+        val waiting = ACCOUNT.copy(failure = AccountFailure.TooManyTries(42))
+        for (edit in listOf(AccountAction.EditName("a"), AccountAction.EditPassword(Secret("b")))) {
+            assertEquals(waiting.failure, typed(waiting, edit).failure)
+            assertNull(typed(ACCOUNT.copy(failure = AccountFailure.DetailsRefused), edit).failure)
+        }
+    }
+
+    @Test fun eachTextToReadIsNamed() = open("A-5.1") {
+        assertEquals(listOf("Read, Dilla’s terms", "Read, Rules of ${HOST.shown}"), controls().map { it.speech().joinToString() }.filter { it.startsWith("Read") }.map(::plain))
+    }
+
     // Where the invite leads
 
     /** An invite is from somebody else. The host is there in ASCII, whole, before anything can be sent to it. */
     @Test fun theHostIsShownAsItIsBeforeAnythingIsSent() {
-        for (name in listOf("\u0430pple.com", "app\u202Ele.com", "apple.com\u200B", "apple.com/evil", "good.example@evil.example", "a b.example", "", "-a.example", "ＡＰＰＬＥ.com", "a.example:")) assertNull(name, Host.of(name))
-        for (name in listOf("xn--pple-43d.com", "chat.example:8443", "192.168.1.4:8443", "[fe80::1]:443", "localhost")) assertEquals(name, checkNotNull(Host.of(name)).shown)
+        for (name in listOf("\u0430pple.com", "app\u202Ele.com", "apple.com\u200B", "apple.com/evil", "good.example@evil.example", "a b.example", "", "-a.example", "ＡＰＰＬＥ.com", "a.example:", "a..example", "a.example.", "a-.example", "a.example:0", "a.example:65536", "a.example:99999999999")) assertNull(name, Host.of(name))
+        for (name in listOf("xn--pple-43d.com", "chat.example:8443", "192.168.1.4:8443", "[fe80::1]:443", "localhost", "a.example:65535")) assertEquals(name, checkNotNull(Host.of(name)).shown)
         val long = "xn--pple-43d.a-very-long-name-that-goes-on-and-on-and-on.chat.example"
         val sent = mutableListOf<JoinAction>()
         show({ JoinScreen(JOIN.copy(host = Host.of(long))) { sent += it } }, width = 360, height = 640, text = 2f) {
@@ -220,6 +345,18 @@ class JoinTest : OnPhone(join) {
         assertEquals(listOf(Cast.Secrets.recoveryKey.chunked(4).joinToString(". ") { it.toList().joinToString(" ") }), told)
     }
 
+    /** Whoever steers by voice or by a switch hears nothing of it, so there it is no button. */
+    @Test fun theKeyIsReadAloudOnlyWhereSomebodyListens() {
+        val reader = shadowOf(RuntimeEnvironment.getApplication().getSystemService(AccessibilityManager::class.java))
+        reader.setTouchExplorationEnabled(false)
+        open("RecoveryKey") {
+            compose.onNodeWithContentDescription("Read the recovery key aloud").assertDoesNotExist()
+            compose.runOnUiThread { reader.setTouchExplorationEnabled(true) }
+            compose.waitForIdle()
+            compose.onNodeWithContentDescription("Read the recovery key aloud").assertExists()
+        }
+    }
+
     @Test fun fourGroupsStayInARowAtTheLargestText() = open("RecoveryKey", width = 360, height = 640, text = 2f) {
         val rows = parts().filter { it.isGroup }.distinctBy { it.id }.groupBy { it.boundsInRoot.top }.values.map { it.size }
         assertEquals(listOf(4, 4, 4, 1), rows)
@@ -227,7 +364,7 @@ class JoinTest : OnPhone(join) {
     }
 
     @Test fun aPageWithASecretIsCoveredAndNoOther() {
-        for (id in listOf("RecoveryKey", "Code", "Done", "A-6.2")) assertTrue(id, isCovered("id" to id))
+        for (id in listOf("RecoveryKey", "Code", "Done", "A-6.2", "RecoveryKey:state=dropped")) assertTrue(id, isCovered("id" to id))
         for (id in listOf("Join", "Account", "SecondFactor", "A-5.1", "A-7.1")) assertFalse(id, isCovered("id" to id))
     }
 
@@ -298,6 +435,7 @@ class JoinTest : OnPhone(join) {
         for ((id, button) in listOf(
             "Join" to "Connect", "Account" to "Create account", "RecoveryKey" to "I saved it", "SecondFactor" to "Continue", "Code" to "Verify", "Done" to "Open Dilla",
             "A-5.1" to "Continue", "A-5.2" to "Connect", "A-5.3" to "Create account", "A-6.2" to "Verify", "A-7.1" to "Join a server", "C-6.1" to "Join", "C-6.2" to "Join",
+            "RecoveryKey:state=dropped" to "Try again", "Code:state=again" to "Verify", "Done:state=again" to "Open Dilla", "States-C-6:state=signedout" to "Sign in", "Account:state=void" to "Create account",
         )) assertReachable(id, button)
     }
 
@@ -314,7 +452,7 @@ class JoinTest : OnPhone(join) {
         fun tap(text: String) = button(text).performScrollTo().performClick()
         fun isAt(title: String) = compose.onNodeWithText(title).assertExists()
         isAt("Join with an invite")
-        compose.onNodeWithText("Connect to $HOST?").assertExists()
+        compose.onNodeWithText("Connect to ${HOST.shown}?").assertExists()
         tap("Connect")
         isAt("Create your account")
         compose.onNode(hasSetTextAction() and hasText("Username")).performTextInput(Cast.ada.handle)
@@ -348,14 +486,24 @@ class JoinTest : OnPhone(join) {
         compose.onNodeWithContentDescription("Lounge, voice channel, 3 in voice · Mira · Sam, sharing a screen · Björn, muted").assertExists()
     }
 
+    private fun assertStartsAt(title: String) {
+        compose.waitForIdle()
+        val heading = part(title)
+        val place = heading.inDp()
+        assertTrue("$title at $place", place.top >= Bars.STATUS && place.height > 1 && place.bottom <= RuntimeEnvironment.getApplication().resources.configuration.screenHeightDp)
+        assertEquals("the reader is at $title", true, heading.config.getOrNull(SemanticsProperties.Focused))
+        assertTrue("$title is announced", parts().any { it.config.getOrNull(SemanticsProperties.PaneTitle) == title })
+    }
+
     private fun button(text: String) = compose.onNode(hasText(text) and hasClickAction() and !hasSetTextAction())
     private fun isOff(text: String) = SemanticsProperties.Disabled in button(text).fetchSemanticsNode().config
     private fun fieldText(label: String) = compose.onNode(hasSetTextAction() and hasText(label)).fetchSemanticsNode().config[SemanticsProperties.EditableText].text
     private val SemanticsNode.isGroup get() = speech().singleOrNull()?.matches(Regex("[0-9A-Z]{4}")) == true
 
     private companion object {
-        const val HOST = Cast.Hosts.midgard
-        val JOIN = JoinState(Secret(Cast.Invites.raid), Host.of(HOST), known = false, problem = null, busy = false)
+        const val VOID = "No account was made yet. The recovery key you saw no longer counts. You will get a new one."
+        val HOST = checkNotNull(Host.of(Cast.Hosts.midgard))
+        val JOIN = JoinState(Secret(Cast.Invites.raid), HOST, known = false, problem = null, busy = false)
         val ACCOUNT = AccountState(HOST, Cast.ada.handle, Secret(Cast.Secrets.password), nameProblem = null, passwordTooShort = false, terms = null, failure = null, busy = false)
         val KEY = RecoveryKeyState(HOST, Cast.ada.handle, Cast.Secrets.recoveryKey.chunked(4).map { Secret(it) }, saved = false)
         val AUTHENTICATOR = AuthenticatorState(HOST, Cast.ada.handle, Secret(Cast.Secrets.setupKey), Secret("481204"), problem = null, busy = false)

@@ -1,6 +1,7 @@
 package chat.dilla.join
 
 import android.view.View
+import android.view.accessibility.AccessibilityManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -16,17 +17,25 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.semantics.traversalIndex
@@ -67,8 +76,10 @@ import chat.dilla.design.SecretPage
 import chat.dilla.design.Sizes
 import chat.dilla.design.Type
 import chat.dilla.design.Words
+import chat.dilla.design.isolated
 import chat.dilla.design.plain
 import chat.dilla.model.BannerKind
+import chat.dilla.model.Host
 import chat.dilla.model.SecondFactor
 import chat.dilla.model.Secret
 
@@ -90,7 +101,7 @@ private fun SignInInstead(enabled: Boolean, onSignIn: () -> Unit) = TextButton(W
 
 @Composable
 fun JoinScreen(state: JoinState, send: (JoinAction) -> Unit) = OnboardingPage(
-    if (state.leadsBack) state.host?.shown ?: Words.a2Step1Instances() else null, if (state.leadsBack) ({ send(JoinAction.Back) }) else null,
+    if (state.leadsBack) state.host?.shown ?: Words.a2Step1Instances() else null, if (state.leadsBack) ({ send(JoinAction.Back) }) else null, Words.onboardingConnectTitle(),
 ) {
     if (!state.leadsBack) Brand(withCursor = true)
     Step(1, state.withTerms)
@@ -110,7 +121,7 @@ fun JoinScreen(state: JoinState, send: (JoinAction) -> Unit) = OnboardingPage(
     if (wrong != null) FieldError(wrong)
     val isClosed = state.problem == InviteProblem.NoNewAccounts
     if (host != null && !state.known && wrong == null && !isClosed) ConnectTo(host)
-    if (isClosed) BannerBlock(BannerKind.Warning, Words.onboardingClosedTitle(host.orEmpty()), Modifier.padding(top = Sizes.formTitleTop), second = Words.a3AskThePersonWhoInvited())
+    if (isClosed) BannerBlock(BannerKind.Warning, Words.onboardingClosedTitle(isolated(host.orEmpty())), Modifier.padding(top = Sizes.formTitleTop), second = Words.a3AskThePersonWhoInvited())
     if (state.problem == InviteProblem.Failed) Dropped { send(JoinAction.Connect) }
     Push()
     Gap(Sizes.formButtonTop)
@@ -134,8 +145,11 @@ private fun ConnectTo(host: String) = Card(Modifier.padding(top = Sizes.formTitl
 // Step 2
 
 @Composable
-fun AccountScreen(state: AccountState, send: (AccountAction) -> Unit) = OnboardingPage(state.instance, { send(AccountAction.Back) }) {
-    if (state.terms != null && !state.terms.done) AgreeToTerms(state.instance, state.terms, state.busy, send) else NewAccount(state, send)
+fun AccountScreen(state: AccountState, send: (AccountAction) -> Unit) {
+    val terms = state.terms?.takeIf { !it.done }
+    OnboardingPage(state.instance.shown, { send(AccountAction.Back) }, if (terms != null) Words.a3TermsStoreAgreeToTheTerms() else Words.onboardingIdentityTitle()) {
+        if (terms != null) AgreeToTerms(state.instance.shown, terms, state.busy, send) else NewAccount(state, send)
+    }
 }
 
 @Composable
@@ -151,27 +165,44 @@ private fun ColumnScope.NewAccount(state: AccountState, send: (AccountAction) ->
     val isWrong = name != null || short != null
     // What is missing is said once a person asks for the account: with nothing typed there is nothing to say.
     val canCreate = state.name.isNotBlank() && state.password.text.isNotEmpty() && !isWrong && state.failure.leavesTheButton
-    val create = { send(AccountAction.Create) }
+    var asked by remember { mutableStateOf(false) }
+    val create = { asked = true; send(AccountAction.Create) }
+    // Once the answer is there, whoever asked is in the first field that is wrong, and has it in sight.
+    val (nameField, passwordField) = remember { FocusRequester.createRefs() }
+    LaunchedEffect(asked, isWrong, state.busy) {
+        if (!asked || state.busy || !isWrong) return@LaunchedEffect
+        asked = false
+        (if (name != null) nameField else passwordField).requestFocus()
+    }
+    if (state.keyIsVoid) BannerBlock(BannerKind.Warning, Words.a3NoAccountWasMade(), Modifier.padding(top = Sizes.formTitleTop))
     Gap(Sizes.formFieldTop)
-    LabelledField(Words.onboardingIdentityUsername(), state.name, { send(AccountAction.EditName(it)) }, FieldKind.NewUsername, busy = state.busy, error = name)
+    LabelledField(Words.onboardingIdentityUsername(), state.name, { send(AccountAction.EditName(it)) }, FieldKind.NewUsername, Modifier.focusRequester(nameField), busy = state.busy, error = name)
     if (name != null) FieldError(name)
     Gap(Sizes.formTitleTop)
-    LabelledField(Words.onboardingIdentityPassword(), state.password.text, { send(AccountAction.EditPassword(Secret(it))) }, FieldKind.NewPassword, busy = state.busy, error = short, onDone = { if (canCreate) create() })
-    if (short != null) FieldError(short) else Hint(Words.a3Step2AtLeast12CharactersYour(), Modifier.padding(top = Sizes.fieldLabelGap))
-    when (state.failure) {
-        null -> Unit
-        AccountFailure.ConnectionDropped -> Dropped(create)
-        is AccountFailure.TooManyTries -> BannerBlock(BannerKind.Warning, Words.onboardingErrorRateLimited(state.failure.seconds), Modifier.padding(top = Sizes.formTitleTop), counts = true)
-        is AccountFailure.Refused -> BannerBlock(BannerKind.Error, Words.onboardingErrorOther(plain(state.failure.code)), Modifier.padding(top = Sizes.formTitleTop))
-    }
+    LabelledField(Words.onboardingIdentityPassword(), state.password.text, { send(AccountAction.EditPassword(Secret(it))) }, FieldKind.NewPassword, Modifier.focusRequester(passwordField), busy = state.busy, error = short, onDone = { if (canCreate) create() })
+    if (short != null) FieldError(short, waits = true) else Hint(Words.a3Step2AtLeast12CharactersYour(), Modifier.padding(top = Sizes.fieldLabelGap))
+    NotMade(state.failure, state.instance, create)
     Push()
     Gap(Sizes.formButtonTop)
-    DillaButton(Words.onboardingIdentitySubmit(), create, enabled = canCreate, busy = state.busy, arrow = true)
+    DillaButton(if (state.busy) Words.onboardingKeysPreparing() else Words.onboardingIdentitySubmit(), create, enabled = canCreate, busy = state.busy, saysBusy = true, arrow = !state.busy)
     // While something is wrong, the page is about that alone.
     if (!isWrong && state.failure == null) SignInInstead(enabled = !state.busy) { send(AccountAction.SignIn) }
 }
-/** A lost connection has its own button to try again, and too many tries have to wait. */
-private val AccountFailure?.leavesTheButton get() = this == null || this is AccountFailure.Refused
+
+/** Why there is no account, or why nobody knows yet. */
+@Composable
+private fun NotMade(failure: AccountFailure?, instance: Host, onTryAgain: () -> Unit) {
+    val top = Modifier.padding(top = Sizes.formTitleTop)
+    when (failure) {
+        null -> Unit
+        AccountFailure.ConnectionDropped -> Dropped(onTryAgain)
+        is AccountFailure.TooManyTries -> BannerBlock(BannerKind.Warning, if (failure.seconds == null) Words.onboardingErrorRateLimitedNoWait() else Words.onboardingErrorRateLimited(failure.seconds), top, counts = true)
+        AccountFailure.DetailsRefused -> BannerBlock(BannerKind.Error, Words.onboardingErrorDetailsRefused(isolated(instance.shown)), top)
+        is AccountFailure.Refused -> BannerBlock(BannerKind.Error, Words.onboardingErrorOther(plain(failure.code)), top)
+    }
+}
+/** A lost connection has its own button to try again, and too many tries have to wait where it is known how long. */
+private val AccountFailure?.leavesTheButton get() = this != AccountFailure.ConnectionDropped && (this as? AccountFailure.TooManyTries)?.seconds == null
 
 @Composable
 private fun ColumnScope.AgreeToTerms(instance: String, terms: Terms, busy: Boolean, send: (AccountAction) -> Unit) {
@@ -180,7 +211,7 @@ private fun ColumnScope.AgreeToTerms(instance: String, terms: Terms, busy: Boole
     Gap(Sizes.formFieldTop)
     Column(verticalArrangement = Arrangement.spacedBy(Sizes.rowGap)) {
         ToRead(Words.a3TermsDillasTerms(), Words.a3TermsForTheApp()) { send(AccountAction.ReadAppTerms) }
-        ToRead(Words.a3TermsRulesOfInstance(instance), Words.a3TermsSetByThePeopleWho()) { send(AccountAction.ReadInstanceRules) }
+        ToRead(Words.a3TermsRulesOfInstance(isolated(instance)), Words.a3TermsSetByThePeopleWho()) { send(AccountAction.ReadInstanceRules) }
     }
     Push()
     Gap(Sizes.formButtonTop)
@@ -195,7 +226,7 @@ private fun ToRead(title: String, about: String, onRead: () -> Unit) {
     val shape = RoundedCornerShape(Sizes.radiusCard)
     // Its word stands at the padding of the card, and what the finger has around it goes beyond.
     val beyond = if (Dilla.look.stacks) -Sizes.toastButtonPadding else Sizes.toastButtonPadding
-    val read: @Composable () -> Unit = { WordButton("${Words.a3TermsRead()} ›", onRead, Modifier.offset(x = beyond)) }
+    val read: @Composable () -> Unit = { WordButton("${Words.a3TermsRead()} ›", onRead, Modifier.offset(x = beyond), name = "${Words.a3TermsRead()}, $title") }
     val names: @Composable (Modifier) -> Unit = { modifier ->
         Column(modifier.semantics(mergeDescendants = true) {}) {
             DillaText(title, Type.body.copy(weight = SEMI_BOLD), color = Colors.text)
@@ -210,9 +241,9 @@ private fun ToRead(title: String, about: String, onRead: () -> Unit) {
 
 private const val GROUPS_IN_A_ROW = 4
 
-/** No way leads back: the account is there, and this is the one time that its key is shown. */
+/** No way leads back: this is the one time that the key is shown. The account is made with the way on, and not before. */
 @Composable
-fun RecoveryKeyScreen(state: RecoveryKeyState, send: (RecoveryKeyAction) -> Unit) = OnboardingPage(placeOf(state.instance, state.handle), onBack = null) {
+fun RecoveryKeyScreen(state: RecoveryKeyState, send: (RecoveryKeyAction) -> Unit) = OnboardingPage(placeOf(state.instance, state.handle), onBack = null, Words.onboardingKeysTitle()) {
     SecretPage()
     Step(3, state.withTerms)
     StepTitle(Words.onboardingKeysTitle(), Words.onboardingKeysBody())
@@ -220,7 +251,13 @@ fun RecoveryKeyScreen(state: RecoveryKeyState, send: (RecoveryKeyAction) -> Unit
     Key(state.groups)
     Beside(Words.a3Step3SaveToFiles(), { send(RecoveryKeyAction.SaveToFiles) }, Words.onboardingKeysPrint(), { send(RecoveryKeyAction.Print) })
     Hint(Words.a3Step3DillaNeverKeepsThisKey(), Modifier.padding(top = Sizes.fieldPadding))
-    Ticked(Words.onboardingKeysAcknowledge(), state.saved, { send(RecoveryKeyAction.Tick(it)) }, Words.a3Step3ISavedIt()) { send(RecoveryKeyAction.Continue) }
+    NotMade(state.failure, state.instance) { send(RecoveryKeyAction.Continue) }
+    // The box is for the key alone. Once the account was asked for, nobody takes it back.
+    val isAsked = state.busy || state.failure != null
+    Ticked(
+        Words.onboardingKeysAcknowledge(), state.saved, { send(RecoveryKeyAction.Tick(it)) }, if (state.busy) Words.onboardingKeysSubmitting() else Words.a3Step3ISavedIt(), { send(RecoveryKeyAction.Continue) },
+        canTick = !isAsked, canGoOn = state.failure.leavesTheButton, busy = state.busy,
+    )
 }
 
 /**
@@ -234,7 +271,7 @@ private fun Key(groups: List<Secret>) {
     val readAloud = Words.readAloudRecoveryKey()
     Box(Modifier.fillMaxWidth().background(Colors.surface, shape).border(1.dp, Dilla.colors.cardEdge, shape).semantics { isTraversalGroup = true }) {
         // Nothing for a keyboard to stop at: only a reader has this.
-        Box(Modifier.matchParentSize().focusProperties { canFocus = false }.clickable(null, null, role = Role.Button) { view.readOut(groups) }.semantics {
+        if (isTouchExplored()) Box(Modifier.matchParentSize().focusProperties { canFocus = false }.clickable(null, null, role = Role.Button) { view.readOut(groups) }.semantics {
             contentDescription = readAloud
             traversalIndex = -1f
         })
@@ -245,6 +282,21 @@ private fun Key(groups: List<Secret>) {
             }
         }
     }
+}
+/** Whether a screen reader reads out what a finger is on. Someone who steers by voice or by a switch hears nothing of it. */
+@Composable
+private fun isTouchExplored(): Boolean {
+    val context = LocalContext.current
+    val manager = remember(context) { context.getSystemService(AccessibilityManager::class.java) }
+    var isOn by remember(manager) { mutableStateOf(manager.isTouchExplorationEnabled) }
+    DisposableEffect(manager) {
+        val listener = AccessibilityManager.TouchExplorationStateChangeListener { isOn = it }
+        manager.addTouchExplorationStateChangeListener(listener)
+        // It may have changed between the first drawing and here.
+        isOn = manager.isTouchExplorationEnabled
+        onDispose { manager.removeTouchExplorationStateChangeListener(listener) }
+    }
+    return isOn
 }
 /** Once, sign by sign, with a stop after each group. Only a reader that runs hears it. */
 @Suppress("DEPRECATION") // What Android names in its place says a text whenever it changes. This is one that was asked for, and stands nowhere.
@@ -262,24 +314,24 @@ private fun Beside(first: String, onFirst: () -> Unit, second: String, onSecond:
 
 /** The way on waits until the person says that they have kept it. */
 @Composable
-private fun ColumnScope.Ticked(text: String, ticked: Boolean, onTick: (Boolean) -> Unit, next: String, onNext: () -> Unit) {
+private fun ColumnScope.Ticked(text: String, ticked: Boolean, onTick: (Boolean) -> Unit, next: String, onNext: () -> Unit, canTick: Boolean = true, canGoOn: Boolean = true, busy: Boolean = false) {
     Push()
     Gap(Sizes.formButtonTop)
-    CheckRow(text, ticked, onTick, inForm = true)
+    CheckRow(text, ticked, onTick, inForm = true, enabled = canTick)
     Gap(Sizes.fieldPadding)
-    DillaButton(next, onNext, enabled = ticked, arrow = true)
+    DillaButton(next, onNext, enabled = ticked && canGoOn, busy = busy, saysBusy = true, arrow = !busy)
 }
 
 // Step 4
 
 @Composable
-fun FactorScreen(state: FactorState, send: (FactorAction) -> Unit) = OnboardingPage(placeOf(state.instance, state.handle), onBack = null) {
+fun FactorScreen(state: FactorState, send: (FactorAction) -> Unit) = OnboardingPage(placeOf(state.instance, state.handle), onBack = null, Words.factorChooseTitle()) {
     var chosen by rememberSaveable { mutableStateOf(SecondFactor.AuthenticatorApp) }
     val factor = if (state.passkeyPossible) chosen else SecondFactor.AuthenticatorApp
     Step(4, state.withTerms)
     StepTitle(Words.factorChooseTitle(), Words.a3Step4RequiredForSigningInOn())
     Gap(Sizes.formFieldTop)
-    FactorChoice(state.instance, factor, { chosen = it }, state.passkeyPossible)
+    FactorChoice(state.instance.shown, factor, { chosen = it }, state.passkeyPossible)
     Push()
     Gap(Sizes.formButtonTop)
     DillaButton(Words.a5Continue(), { send(FactorAction.Continue(factor)) }, busy = state.busy, arrow = true)
@@ -289,13 +341,14 @@ fun FactorScreen(state: FactorState, send: (FactorAction) -> Unit) = OnboardingP
 // Step 5
 
 @Composable
-fun AuthenticatorScreen(state: AuthenticatorState, send: (AuthenticatorAction) -> Unit) = OnboardingPage(placeOf(state.instance, state.handle), { send(AuthenticatorAction.Back) }) {
+fun AuthenticatorScreen(state: AuthenticatorState, send: (AuthenticatorAction) -> Unit) = OnboardingPage(placeOf(state.instance, state.handle), { send(AuthenticatorAction.Back) }, Words.signinTotpTitle()) {
     SecretPage()
     Step(5, state.withTerms)
     val dropped = state.problem == DigitsProblem.ConnectionDropped
     StepTitle(Words.signinTotpTitle(), if (dropped) Words.signinTotpBody() else Words.a3Step5AddDillaToYourAuthenticator())
     // With the digits typed the key is in the app already, and the page is about the connection.
     if (!dropped) {
+        if (state.replacesEarlier) BannerBlock(BannerKind.Warning, Words.a3EarlierEntryIsOver(), Modifier.padding(top = Sizes.formTitleTop))
         Gap(Sizes.formButtonTop)
         SetupKey(state.setupKey, enabled = !state.busy, send)
         Gap(Sizes.formFieldTop)
@@ -332,10 +385,11 @@ private fun SetupKey(key: Secret, enabled: Boolean, send: (AuthenticatorAction) 
 // Step 6
 
 @Composable
-fun BackupCodesScreen(state: BackupCodesState, send: (BackupCodesAction) -> Unit) = OnboardingPage(placeOf(state.instance, state.handle), onBack = null) {
+fun BackupCodesScreen(state: BackupCodesState, send: (BackupCodesAction) -> Unit) = OnboardingPage(placeOf(state.instance, state.handle), onBack = null, Words.onboardingDoneTitle()) {
     SecretPage()
     Step(6, state.withTerms)
     StepTitle(Words.onboardingDoneTitle(), Words.onboardingDoneBody())
+    if (state.replacesEarlier) BannerBlock(BannerKind.Warning, Words.a3EarlierCodesAreOver(), Modifier.padding(top = Sizes.formTitleTop))
     DillaText(Words.a3Step6EachBackupCodeSignsYou(), Type.interfaceLarge, Modifier.padding(top = Sizes.formButtonTop), Colors.textStrong)
     val shape = RoundedCornerShape(Sizes.radiusCard)
     Column(
@@ -345,7 +399,7 @@ fun BackupCodesScreen(state: BackupCodesState, send: (BackupCodesAction) -> Unit
         for (code in state.codes) DillaText(code.text, Type.body.copy(weight = SEMI_BOLD), Modifier.semantics { text = letterByLetter(code.text) }, Colors.text)
     }
     Beside(Words.a3Step3SaveToFiles(), { send(BackupCodesAction.SaveToFiles) }, Words.factorCodesCopy(), { send(BackupCodesAction.Copy) })
-    Ticked(Words.onboardingDoneCodesAck(), state.saved, { send(BackupCodesAction.Tick(it)) }, Words.onboardingDoneNext()) { send(BackupCodesAction.OpenDilla) }
+    Ticked(Words.onboardingDoneCodesAck(), state.saved, { send(BackupCodesAction.Tick(it)) }, Words.onboardingDoneNext(), { send(BackupCodesAction.OpenDilla) })
 }
 
 // With an account
@@ -358,21 +412,24 @@ fun JoinServerSheet(state: JoinServerState, send: (JoinServerAction) -> Unit) = 
         JoinServerProblem.Expired -> Words.joinErrorInvalid()
         JoinServerProblem.NotAnInvite -> Words.joinErrorMalformed()
         JoinServerProblem.NotForAServer -> Words.joinErrorNotCommunity()
+        JoinServerProblem.SignedOut -> null
         JoinServerProblem.NotAccepted -> Words.joinErrorForbidden()
         is JoinServerProblem.Failed -> Words.joinErrorOther(plain(state.problem.code))
     }
+    val isSignedOut = state.problem == JoinServerProblem.SignedOut
     // The same invite gives the same answer, unless something else went wrong.
     val canJoin = state.invite.text.isNotBlank() && (state.problem == null || state.problem is JoinServerProblem.Failed)
+    val next = { send(if (isSignedOut) JoinServerAction.SignIn else JoinServerAction.Join) }
     Column(Modifier.padding(start = Sizes.sheetRowPadding, top = Sizes.fieldPadding, end = Sizes.sheetRowPadding)) {
-        LabelledField(Words.joinInviteHint(), state.invite.text, { send(JoinServerAction.Edit(Secret(it))) }, FieldKind.Invite, busy = state.busy, error = wrong, onDone = { if (canJoin) send(JoinServerAction.Join) })
+        LabelledField(Words.joinInviteHint(), state.invite.text, { send(JoinServerAction.Edit(Secret(it))) }, FieldKind.Invite, busy = state.busy, error = wrong, onDone = { if (canJoin || isSignedOut) next() })
         if (wrong != null) FieldError(wrong)
         val shape = RoundedCornerShape(Sizes.radiusButton)
         DillaText(
-            Words.c4YouJoinAsNameOn(state.handle, state.instance), Type.`interface`,
-            Modifier.padding(top = Sizes.pickRowGap).fillMaxWidth().border(1.dp, Dilla.colors.cardEdge, shape).padding(horizontal = Sizes.fieldPadding, vertical = Sizes.rowGap), Colors.textStrong,
+            if (isSignedOut) Words.cSignInToInstanceTo(isolated(state.instance.shown)) else Words.c4YouJoinAsNameOn(isolated(state.handle), isolated(state.instance.shown)), Type.`interface`,
+            Modifier.semantics { if (isSignedOut) liveRegion = LiveRegionMode.Polite }.padding(top = Sizes.pickRowGap).fillMaxWidth().border(1.dp, Dilla.colors.cardEdge, shape).padding(horizontal = Sizes.fieldPadding, vertical = Sizes.rowGap), Colors.textStrong,
         )
         Gap(Sizes.cardPadding)
-        DillaButton(if (state.busy) Words.joinJoining() else Words.joinSubmit(), { send(JoinServerAction.Join) }, enabled = canJoin, busy = state.busy, saysBusy = true)
+        DillaButton(if (isSignedOut) Words.c4SignIn() else if (state.busy) Words.joinJoining() else Words.joinSubmit(), next, enabled = canJoin || isSignedOut, busy = state.busy, saysBusy = true)
         TextButton(Words.adminCancel(), { send(JoinServerAction.Cancel) }, Modifier.padding(top = Sizes.rowPreviewGap).fillMaxWidth(), quiet = true)
     }
 }
