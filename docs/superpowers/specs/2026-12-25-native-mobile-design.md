@@ -961,7 +961,14 @@ the filtering permission; look for the old Android key; create the Apple push ke
     password, or by a request that the instance knows as the same one. Tests: the request
     arrives and the answer is lost, once with an ended app and once without. The desktop's core drops the keys here (`resume`
     answers `Fresh`) and needs the same repair.
-  - *"The account may exist"* (`mayExist`) is a fact of its own, apart from the last failure. It begins when an answer is lost.
+  - *What is lost, and what is a refusal:* `Lost` is every answer that is not the instance's own word: none, half of one, a 5xx (also with
+    a code), a proxy's page, or something that cannot be read, also where the status says that all went well. `Refused` is only a refusal that
+    the instance itself gives in its own form: a 4xx with its error code, other than 429. In doubt it is `Lost`: taken for a refusal, it
+    would call a key void whose account may exist. `NotSent` is only for a request of which certainly nothing left the phone.
+    - The type holds it: `AccountAnswer.Refused` needs a `Refusal`, and `Refusal.of(status, code)` gives none for anything else.
+    - The desktop does the same (`refusal` with `creating` in `dilla-client/src/features/signup.rs`), and the phones use that engine.
+    - The same line holds for the backup code and for adding the phone: whatever is lost there begins `mayHaveArrived`.
+  - *"The account may exist"* (`mayExist`) is a fact of its own, apart from the last failure. It begins when an answer is lost, in the sense above.
     Only the instance ends it, with one of two answers about that very account: it was made, or it was not made and no
     earlier request can still arrive. Nothing else does: not a connection that drops on the next try, not too many tries or the end of
     their clock, and no refusal of a repeated request. "Username taken" may be the person's own account, and an invite may be

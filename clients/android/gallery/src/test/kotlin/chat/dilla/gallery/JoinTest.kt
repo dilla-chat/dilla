@@ -64,6 +64,7 @@ import chat.dilla.join.JoinServerState
 import chat.dilla.join.JoinState
 import chat.dilla.join.NameProblem
 import chat.dilla.join.RecoveryKeyAction
+import chat.dilla.join.Refusal
 import chat.dilla.join.RecoveryKeyScreen
 import chat.dilla.join.RecoveryKeyState
 import chat.dilla.join.Terms
@@ -277,14 +278,14 @@ class JoinTest : OnPhone(join) {
     }
 
     /** The name may be taken by this very account. */
-    @Test fun aNameThatIsTakenAfterALostAnswerIsNoNo() = show({ RecoveryKeyScreen(ASKED.then(AccountAnswer.Lost, AccountAnswer.Refused)) {} }) {
+    @Test fun aNameThatIsTakenAfterALostAnswerIsNoNo() = show({ RecoveryKeyScreen(ASKED.then(AccountAnswer.Lost, AccountAnswer.Refused(TAKEN))) {} }) {
         assertKeyIsKept()
         tryAgain().assertExists()
     }
 
     /** It may exist until the instance has said for certain, whatever comes between. */
     @Test fun onlyTheInstanceEndsTheDoubt() {
-        for (between in listOf(AccountAnswer.NotSent, AccountAnswer.Lost, AccountAnswer.TooManyTries(3), AccountAnswer.TooManyTries(null), AccountAnswer.Refused)) {
+        for (between in listOf(AccountAnswer.NotSent, AccountAnswer.Lost, AccountAnswer.TooManyTries(3), AccountAnswer.TooManyTries(null), AccountAnswer.Refused(TAKEN))) {
             val doubt = ASKED.then(AccountAnswer.Lost, between)
             assertTrue("$between", doubt.mayExist && doubt.saved && !doubt.busy)
             assertEquals("$between", doubt.groups, KEY.groups)
@@ -294,8 +295,17 @@ class JoinTest : OnPhone(join) {
         // Without a lost answer a refusal is certain, also after a try that never arrived.
         for (before in listOf(ASKED, ASKED.then(AccountAnswer.NotSent), ASKED.then(AccountAnswer.TooManyTries(3)))) {
             assertFalse(before.mayExist)
-            assertEquals(AfterKey.KeyIsVoid, before.after(AccountAnswer.Refused))
+            assertEquals(AfterKey.KeyIsVoid, before.after(AccountAnswer.Refused(TAKEN)))
         }
+    }
+
+    /** Behind any other answer than the instance's own no an account may have been made, and its key would be called over. */
+    @Test fun onlyTheInstanceItselfRefuses() {
+        for ((status, code) in listOf(
+            502 to null, 504 to null, 503 to "E_UNAVAILABLE", 500 to "E_INTERNAL", 599 to "E_INVALID_REQUEST", 403 to null, 404 to null, 409 to "", 403 to "<html>", 400 to "Bad Request", 400 to "E_", 403 to "E_FORBIDDEN\n",
+            200 to null, 200 to "E_INVALID_REQUEST", 302 to "E_FORBIDDEN", 429 to null, 429 to "E_RATE_LIMITED", 0 to "E_FORBIDDEN",
+        )) assertNull("$status $code", Refusal.of(status, code))
+        for ((status, code) in listOf(409 to "E_INVALID_REQUEST", 400 to "E_INVALID_REQUEST", 404 to "E_INVITE_INVALID", 403 to "E_FORBIDDEN", 418 to "E_TEAPOT", 499 to "E_V2_ONLY")) assertEquals(code, Refusal.of(status, code)?.code)
     }
 
     private fun assertKeyIsKept() {
@@ -361,8 +371,8 @@ class JoinTest : OnPhone(join) {
         show({ StartScreen(state) { sent += it } }) {
             val at = button("Forget").fetchSemanticsNode().boundsInRoot.center
             compose.mainClock.autoAdvance = false
-            state = state.copy(unfinished = Unfinished.NoAccount)
-            repeat(3) { compose.mainClock.advanceTimeByFrame() }
+            compose.runOnUiThread { state = state.copy(unfinished = Unfinished.NoAccount) }
+            repeat(3) { compose.waitForIdle(); compose.mainClock.advanceTimeByFrame() }
             compose.onRoot().performTouchInput { click(at) }
             compose.mainClock.advanceTimeByFrame()
             compose.mainClock.autoAdvance = true
@@ -744,6 +754,7 @@ class JoinTest : OnPhone(join) {
         val ASKED = KEY.copy(saved = true, busy = true)
         /** What the person sees after these answers, one for each try. None of them leads away from the key. */
         fun RecoveryKeyState.then(vararg answers: AccountAnswer) = answers.fold(this) { state, answer -> (state.copy(busy = true, failure = null).after(answer) as AfterKey.Stays).state }
+        val TAKEN = checkNotNull(Refusal.of(409, "E_INVALID_REQUEST"))
         const val UNKNOWN = "Dilla does not know yet whether your account was made. Keep your recovery key, and ask ${Cast.Hosts.midgard} again."
         val DOUBT = start.copy(unfinished = Unfinished.Unknown(HOST))
         val AUTHENTICATOR = AuthenticatorState(HOST, Cast.ada.handle, Secret(Cast.Secrets.setupKey), Secret("481204"), problem = null, busy = false)

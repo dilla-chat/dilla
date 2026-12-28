@@ -390,6 +390,11 @@ test('each section of a component sheet is an entry of its own, and the first is
   assert.deepEqual(list.filter(({ id, kind }) => id.includes(':part=') && kind === 'later').map(({ id }) => id), ['K-5-calls:part=camera']);
 });
 
+test('the card of the history is written the same on every page', () => {
+  const cards = list.flatMap(({ id, spoken = [] }) => spoken.filter((stop) => typeof stop === 'string' && stop.startsWith('Restoring your history')).map((stop) => `${id}: ${stop}`));
+  assert.deepEqual(cards, ['Added: Restoring your history · 3 of 10', 'A-7.2: Restoring your history · 3 of 10']);
+});
+
 test('what no artboard draws is marked as ours, and says from what it is made', () => {
   const ours = list.filter((entry) => 'ours' in entry);
   assert.deepEqual(ours.map(({ id }) => id), ['States-SI-1:state=maybeused', 'States-SI-4:state=maybeadded', 'States-SI-2:state=waiting', 'States-44-5:state=damaged', 'Account:state=void', 'RecoveryKey:state=making', 'RecoveryKey:state=dropped', 'RecoveryKey:state=unknown', 'RecoveryKey:state=unknowndropped', 'RecoveryKey:state=unknownwaiting', 'Code:state=again', 'Done:state=again', 'States-C-6:state=signedout', 'Start:state=noaccount', 'Start:state=unknown', 'Start:state=forget', 'Start:state=unknowninvite', 'Join:state=unknown', 'SignIn:state=mayexist']);

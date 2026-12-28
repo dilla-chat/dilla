@@ -1261,7 +1261,7 @@ object Catalogue {
             "Midgard Crew. Switch server. 2 mentions in other servers",
             "4 online · 3 in voice",
             "Search",
-            "Restoring your history, 3 of 10",
+            "Restoring your history · 3 of 10",
             "History restored",
             "Lounge, voice channel, 3 in voice",
             "general, channel · 3 new · Mira: packing list: rope, torches, snacks for Björn",
