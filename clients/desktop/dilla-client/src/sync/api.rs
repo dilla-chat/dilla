@@ -242,7 +242,7 @@ pub type DeviceRefusedHook = Arc<dyn Fn() + Send + Sync>;
 /// not know) says nothing about the device.
 const DEVICE_REFUSED: [&str; 2] = ["E_UNAUTHENTICATED", "E_ACCOUNT_DELETED"];
 
-fn device_refused(e: &HttpError) -> bool {
+pub(crate) fn device_refused(e: &HttpError) -> bool {
     DEVICE_REFUSED.iter().any(|code| e.is(401, code))
 }
 

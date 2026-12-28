@@ -18,20 +18,21 @@
 //! person writes it down (the screen's "Save as file" is their own act, into a file they choose).
 
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use dilla_core::client::ClientCore;
 use unicode_normalization::UnicodeNormalization as _;
 use zeroize::Zeroizing;
 
 use crate::auth::AuthToken;
-use crate::client::{Client, ClientError, Inner};
+use crate::client::{Client, ClientError, Inner, REVOKE_CONFIRM};
 use crate::gateway::frames::Value;
 use crate::http::ReqwestHttp;
 use crate::http::routes::{self as r, NoBody, Raw, Secret};
 use crate::seams::{Http, HttpError, InstanceConfig, Keychain, Route};
 use crate::state::{ChannelId, CommunityId, UserId};
 use crate::store::{StoreError, open_store};
-use crate::sync::api::{ApiError, Identity};
+use crate::sync::api::{ApiError, Identity, device_refused};
 
 // ---- the rules the screens check before anything is sent ----
 
@@ -49,6 +50,11 @@ pub const INVITE_TTL_DAYS: u64 = 7;
 pub const AFK_BUILTIN_POSITION: u64 = 1 << 30;
 /// The store setting a sign-up keeps its join in until the factor is paid (state/settings.ts `PENDING_JOIN_KEY`).
 pub const PENDING_JOIN_KEY: &str = "signup.pendingJoin";
+/// The store's mark that the account request goes out: from then on the instance may have made the account, and the keys
+/// are the only way into it. It goes when the instance refused the request, or when the account is finished here.
+const ACCOUNT_SENT_KEY: &str = "signup.accountSent";
+/// How long nothing is asked after a "too many attempts" that names no wait.
+const RATE_WAIT: Duration = Duration::from_secs(60);
 
 /// `send_messages` (admin/perm.ts `PERM.sendMessages`).
 const PERM_VIEW_CHANNEL: u64 = 1 << 0;
@@ -499,9 +505,9 @@ pub enum SignupError {
     /// E_RATE_LIMITED, with the instance's wait when it gave one.
     #[error("too many attempts")]
     RateLimited { retry_after_ms: Option<u64> },
-    /// E_NETWORK or a 5xx while creating the account: it may exist already, so the step never sends again; only
-    /// [`Signup::resume`] goes on.
-    #[error("the connection dropped while creating the account")]
+    /// The account request went out, and whether the instance made the account is not known: it is never sent again and
+    /// the keys stay. Only [`Signup::resume`] goes on.
+    #[error("whether the account was made is not known")]
     Stalled,
     /// The instance could not be reached before anything was created.
     #[error("the instance could not be reached")]
@@ -535,7 +541,8 @@ impl From<StoreError> for SignupError {
     }
 }
 
-/// refusalView over an instance's answer. `creating`: the account POST was sent, so a lost answer stalls.
+/// refusalView over an instance's answer. `creating`: the account POST was sent, so any answer that is not the instance's
+/// own word (none, half of one, a proxy's) stalls.
 fn refusal(e: &HttpError, creating: bool) -> SignupError {
     match e {
         HttpError::Status {
@@ -553,11 +560,12 @@ fn refusal(e: &HttpError, creating: bool) -> SignupError {
             },
             (_, s) if s >= 500 && creating => SignupError::Stalled,
             (_, s) if s >= 500 => SignupError::Network,
+            (None, _) if creating => SignupError::Stalled,
             (code, s) => {
                 SignupError::Other(code.map_or_else(|| format!("HTTP {s}"), str::to_owned))
             }
         },
-        HttpError::Transport(_) | HttpError::Unanswered { .. } if creating => SignupError::Stalled,
+        _ if creating => SignupError::Stalled,
         HttpError::Transport(_) | HttpError::Unanswered { .. } => SignupError::Network,
         HttpError::Decode(_) => SignupError::Other("E_DECODE".into()),
     }
@@ -592,7 +600,8 @@ pub struct Submitted {
 /// What [`Signup::resume`] found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Resumed {
-    /// No account on this device: a sign-up starts afresh (keys left from an attempt that never registered are gone).
+    /// No account on this device: a sign-up starts afresh. Keys of an attempt that was never sent, or whose account the
+    /// instance does not know, are gone.
     Fresh,
     /// The account exists and its device list is published: the client can start.
     Done(Submitted),
@@ -609,10 +618,12 @@ pub struct Signup {
     http: ReqwestHttp,
     core: Option<Arc<Mutex<ClientCore>>>,
     instance: Option<InstanceInfo>,
-    /// An account POST was answered (2xx) on this sign-up: never POST again, never reset.
-    answered: bool,
+    /// The instance asked to be left alone until then ([`Signup::prove`]).
+    wait_until: Option<Instant>,
     #[cfg(feature = "testing")]
     fault_account_decode: bool,
+    #[cfg(feature = "testing")]
+    fault_account_lost: bool,
 }
 
 impl std::fmt::Debug for Signup {
@@ -673,9 +684,11 @@ impl Signup {
             http,
             core: None,
             instance: None,
-            answered: false,
+            wait_until: None,
             #[cfg(feature = "testing")]
             fault_account_decode: false,
+            #[cfg(feature = "testing")]
+            fault_account_lost: false,
         })
     }
 
@@ -738,19 +751,32 @@ impl Signup {
 
     /// The worker's `signupReset`: the pending keys (and with them the shown recovery key) are forgotten. Refused once
     /// the account is registered (the core keeps what the instance knows).
-    /// Refused ([`SignupError::Stalled`]) once an account POST was answered on this sign-up: the account may exist,
+    /// Refused ([`SignupError::Stalled`]) while an account request is out ([`ACCOUNT_SENT_KEY`]): the account may exist,
     /// and its keys are the only way into it. The kept join goes with the keys.
     pub fn reset(&mut self) -> Result<(), SignupError> {
-        if self.answered {
-            return Err(SignupError::Stalled);
-        }
         if self.identity()?.phase != 1 {
             return Ok(());
         }
+        if self.account_sent()? {
+            return Err(SignupError::Stalled);
+        }
+        self.drop_keys()
+    }
+
+    /// The pending keys go. What belongs to them goes first: a stop in between leaves nothing that a next sign-up's keys
+    /// would be taken for.
+    fn drop_keys(&mut self) -> Result<(), SignupError> {
         self.with_core(|c| {
-            c.signup_reset()?;
-            c.setting_delete(PENDING_JOIN_KEY)
+            c.setting_delete(ACCOUNT_SENT_KEY)?;
+            c.setting_delete(PENDING_JOIN_KEY)?;
+            c.signup_reset()
         })
+    }
+
+    /// Whether these keys' account request went out, with no sure answer yet. Also after a restart.
+    fn account_sent(&mut self) -> Result<bool, SignupError> {
+        let settings = self.with_core(|c| c.settings())?;
+        Ok(stored_setting(&settings, ACCOUNT_SENT_KEY).is_some())
     }
 
     /// The worker's `signupSubmit` and signup.ts `submit`: the invite is read first (a refused one is
@@ -764,6 +790,9 @@ impl Signup {
         username: &str,
         password: Option<&str>,
     ) -> Result<Submitted, SignupError> {
+        if self.account_sent()? {
+            return Err(SignupError::Stalled);
+        }
         let invite = invite.trim();
         let username = username_of(username);
         let mut community = None;
@@ -777,10 +806,6 @@ impl Signup {
                 Err(_) => {}
             }
         }
-        if self.answered {
-            // A POST was answered on this sign-up: the account may exist, so only `resume` goes on.
-            return Err(SignupError::Stalled);
-        }
         let body = self.with_core(|c| {
             c.signup_request(invite, &username, "", password)
                 .map(Zeroizing::new)
@@ -788,13 +813,25 @@ impl Signup {
         // Kept before the POST, so an account whose later steps stall still joins after its factor; a refused POST
         // forgets it with the keys (`reset`).
         self.keep_pending_join(community, invite)?;
+        self.with_core(|c| c.setting_put(ACCOUNT_SENT_KEY, "1"))?;
+        #[cfg(feature = "testing")]
+        if std::mem::take(&mut self.fault_account_lost) {
+            return Err(SignupError::Stalled);
+        }
         let answer = self
             .http
             .call::<PostAccountSecret>(&[], Secret(body))
             .await
-            .map_err(|e| refusal(&e, true))?;
-        // Answered: from here on every failure is Stalled (resume only), and `reset` is refused.
-        self.answered = true;
+            .map_err(|e| refusal(&e, true));
+        let answer = match answer {
+            Ok(answer) => answer,
+            Err(SignupError::Stalled) => return Err(SignupError::Stalled),
+            Err(refused) => {
+                // The instance's own no: there is no account.
+                self.with_core(|c| c.setting_delete(ACCOUNT_SENT_KEY))?;
+                return Err(refused);
+            }
+        };
         #[cfg(feature = "testing")]
         let answer = if std::mem::take(&mut self.fault_account_decode) {
             Raw(b"\xff".to_vec())
@@ -811,7 +848,7 @@ impl Signup {
             let name = username.clone();
             // By the instance's clock, as signin.rs `complete` says.
             let now = self.http.server_now_s();
-            self.with_core(|c| c.signup_complete(&user_id, &name, now, &signer))?;
+            self.complete(&user_id, &name, now, &signer)?;
             self.publish_device_list().await
         }
         .await;
@@ -834,8 +871,15 @@ impl Signup {
         self.fault_account_decode = true;
     }
 
+    /// Test fault (feature `testing`): the next account POST is lost before it reaches the instance.
+    #[cfg(feature = "testing")]
+    pub fn lose_next_account_request(&mut self) {
+        self.fault_account_lost = true;
+    }
+
     /// signup.ts `resume`: an account registered but not finished (the answer was lost, the app closed) is finished
-    /// with the stored session; keys that never registered are dropped; a published account is [`Resumed::Done`].
+    /// with the stored session, or with one that the device's key opens ([`Signup::prove`]); keys that never registered
+    /// are dropped; a published account is [`Resumed::Done`].
     pub async fn resume(&mut self) -> Result<Resumed, SignupError> {
         let id = self.identity()?;
         match id.phase {
@@ -848,15 +892,12 @@ impl Signup {
             }
             2 => {}
             1 => {
-                let Some(token) = self.stored_session()? else {
-                    if self.answered {
-                        // Answered but the answer unreadable: the keys stay; nothing here can finish it.
-                        return Err(SignupError::Stalled);
-                    }
-                    self.reset()?;
+                if let Some(token) = self.stored_session()? {
+                    self.auth.set(token.as_str());
+                } else if !self.account_sent()? || !self.prove().await? {
+                    self.drop_keys()?;
                     return Ok(Resumed::Fresh);
-                };
-                self.auth.set(token.as_str());
+                }
                 let me = match self.http.call::<r::GetAccountMe>(&[], NoBody).await {
                     Ok(Raw(me)) => me,
                     Err(HttpError::Status { status: 401, .. }) => return Ok(Resumed::Revoked),
@@ -866,7 +907,7 @@ impl Signup {
                     decode_me(&me).ok_or_else(|| SignupError::Other("E_DECODE account".into()))?;
                 let signer = self.authenticated_signer().await?;
                 let now = self.http.server_now_s();
-                self.with_core(|c| c.signup_complete(&user_id, &username, now, &signer))?;
+                self.complete(&user_id, &username, now, &signer)?;
             }
             _ => return Ok(Resumed::Revoked),
         }
@@ -882,6 +923,81 @@ impl Signup {
             username: id.username,
             pending_join: self.pending_join()?.map(|(c, _)| c),
         }))
+    }
+
+    /// Whether the instance made the account of these keys, asked with the device's own key: only the account that these
+    /// keys were sent with has this device, whoever holds the name. Then its session is held. `false` when the instance
+    /// that the keys were made for refuses the device, and again [`REVOKE_CONFIRM`] later. Anything else says nothing
+    /// ([`SignupError::Stalled`]); it is asked again only when the person asks, and not before a wait the instance named.
+    async fn prove(&mut self) -> Result<bool, SignupError> {
+        if let Some(until) = self.wait_until {
+            let left = until.saturating_duration_since(Instant::now());
+            if !left.is_zero() {
+                let ms = u64::try_from(left.as_millis()).unwrap_or(u64::MAX);
+                return Err(SignupError::RateLimited {
+                    retry_after_ms: Some(ms),
+                });
+            }
+        }
+        let answer = match self.ask_twice().await {
+            Err(SignupError::RateLimited { retry_after_ms }) => {
+                let wait = retry_after_ms.map_or(RATE_WAIT, Duration::from_millis);
+                self.wait_until = Instant::now().checked_add(wait);
+                return Err(SignupError::RateLimited { retry_after_ms });
+            }
+            Err(SignupError::Store(e)) => return Err(SignupError::Store(e)),
+            Err(_) => return Err(SignupError::Stalled),
+            Ok(answer) => answer,
+        };
+        let Some(answer) = answer else {
+            return Ok(false);
+        };
+        self.with_core(|c| c.session_store(&answer.token, answer.expires, answer.idle_expires))?;
+        self.auth.set(answer.token.as_str());
+        Ok(true)
+    }
+
+    /// The session this device's key opens at the instance the keys were made for; `None` when it was refused twice.
+    async fn ask_twice(&mut self) -> Result<Option<r::SessionAnswer>, SignupError> {
+        self.authenticated_signer().await?;
+        let device = self.identity()?.device_id;
+        let device = hex(&device.ok_or(SignupError::Stalled)?);
+        for again in [false, true] {
+            if again {
+                tokio::time::sleep(REVOKE_CONFIRM).await;
+            }
+            let nonce = self
+                .http
+                .call::<r::PostChallenge>(&[&device], Raw::empty_list())
+                .await
+                .map_err(|e| refusal(&e, true))?
+                .nonce;
+            let proof = self.with_core(|c| c.session_sign(&nonce, 0))?;
+            match self
+                .http
+                .call::<r::PostSession>(&[&device], Raw(proof))
+                .await
+            {
+                Ok(answer) => return Ok(Some(answer)),
+                Err(e) if device_refused(&e) => {}
+                Err(e) => return Err(refusal(&e, true)),
+            }
+        }
+        Ok(None)
+    }
+
+    /// The account is this device's: the keys are pending no more, and neither is the request.
+    fn complete(
+        &mut self,
+        user_id: &[u8; 16],
+        username: &str,
+        now: u64,
+        signer: &[u8; 32],
+    ) -> Result<(), SignupError> {
+        self.with_core(|c| {
+            c.signup_complete(user_id, username, now, signer)?;
+            c.setting_delete(ACCOUNT_SENT_KEY)
+        })
     }
 
     fn stored_session(&mut self) -> Result<Option<Zeroizing<String>>, SignupError> {
@@ -1005,17 +1121,22 @@ fn decode_me(raw: &[u8]) -> Option<([u8; 16], String)> {
     Some((user, username))
 }
 
-/// The worker's `storedPendingJoin`: the stored join, or `None` when there is none or the row is not one this module
-/// wrote. `settings` is the core's `[[k, v], ...]`.
-fn stored_pending_join(settings: &[u8]) -> Option<(CommunityId, String)> {
+/// The text that `settings`, the core's `[[k, v], ...]`, holds under `key`.
+fn stored_setting(settings: &[u8], key: &str) -> Option<String> {
     let Value::Array(rows) = Value::decode(settings).ok()? else {
         return None;
     };
-    let v = rows.iter().find_map(|row| match row.as_array()? {
-        [k, v] if k.as_text() == Some(PENDING_JOIN_KEY) => v.as_text(),
+    rows.iter().find_map(|row| match row.as_array()? {
+        [k, v] if k.as_text() == Some(key) => v.as_text().map(str::to_owned),
         _ => None,
-    })?;
-    let json: serde_json::Value = serde_json::from_str(v).ok()?;
+    })
+}
+
+/// The worker's `storedPendingJoin`: the stored join, or `None` when there is none or the row is not one this module
+/// wrote.
+fn stored_pending_join(settings: &[u8]) -> Option<(CommunityId, String)> {
+    let v = stored_setting(settings, PENDING_JOIN_KEY)?;
+    let json: serde_json::Value = serde_json::from_str(&v).ok()?;
     let community = unhex16(json.get("communityId")?.as_str()?)?;
     let invite = json.get("invite")?.as_str()?.to_owned();
     (!invite.is_empty()).then_some((CommunityId(community), invite))
@@ -2000,5 +2121,171 @@ mod tests {
         assert_eq!(decode_invite(&enc("https://dilla.test/i/OTHER")), None);
         assert_eq!(decode_invite(&enc("javascript:alert(1)")), None);
         assert_eq!(decode_invite(&enc("https://dilla.test/i/AB12#x")), None);
+    }
+
+    /// An instance whose answers a test sets, and a sign-up there that [`Asking::app`] opens as a new start of the app does.
+    struct Asking {
+        cfg: InstanceConfig,
+        kc: Arc<crate::keychain::MemoryKeychain>,
+        answers: Arc<Mutex<Answers>>,
+        _dir: tempfile::TempDir,
+    }
+
+    struct Answers {
+        instance: [u8; 16],
+        account: (u16, Vec<u8>),
+        session: (u16, Vec<u8>),
+        asked: Vec<(String, Instant)>,
+    }
+
+    impl Asking {
+        async fn new() -> Self {
+            use crate::client::tests::{SILENT, challenge_answer, http_host, refusal};
+            let answers = Arc::new(Mutex::new(Answers {
+                instance: [1; 16],
+                account: (502, Vec::new()),
+                session: (401, refusal("E_UNAUTHENTICATED")),
+                asked: Vec::new(),
+            }));
+            let of = answers.clone();
+            let server = http_host(move |r| {
+                let mut a = of.lock().unwrap();
+                a.asked
+                    .push((format!("{} {}", r.method, r.path), Instant::now()));
+                match r.path.as_str() {
+                    "/v1/instance" => (200, document(a.instance)),
+                    "/v1/accounts" => a.account.clone(),
+                    p if p.ends_with("/sessions/challenge") => (200, challenge_answer()),
+                    p if p.ends_with("/sessions") => a.session.clone(),
+                    _ => (SILENT, Vec::new()),
+                }
+            })
+            .await;
+            let dir = tempfile::tempdir().unwrap();
+            let cfg = crate::instances::Instances::load(dir.path())
+                .unwrap()
+                .add(server)
+                .unwrap();
+            Self {
+                cfg,
+                kc: Arc::new(crate::keychain::MemoryKeychain::new()),
+                answers,
+                _dir: dir,
+            }
+        }
+
+        fn app(&self) -> Signup {
+            Signup::new(self.cfg.clone(), self.kc.clone()).unwrap()
+        }
+
+        /// A sign-up whose request was sent and never answered; the app closes on it.
+        async fn sent(&self) {
+            let mut app = self.app();
+            app.begin().await.expect("keys");
+            let sent = app.submit("", "ada", Some("a long password")).await;
+            assert_eq!(sent, Err(SignupError::Stalled));
+        }
+
+        /// When `what` was asked.
+        fn at(&self, what: &str) -> Vec<Instant> {
+            let answers = self.answers.lock().unwrap();
+            let asked = answers.asked.iter().filter(|(a, _)| a.ends_with(what));
+            asked.map(|(_, at)| *at).collect()
+        }
+    }
+
+    fn document(id: [u8; 16]) -> Vec<u8> {
+        let mut e = dilla_core::cbor::Encoder::new();
+        e.array(11).null().null().null().bytes(&id);
+        e.uint(1).text("home").uint(1).array(1).uint(0);
+        e.uint(1).null().bytes(&crate::client::tests::seed_signer());
+        e.into_vec()
+    }
+
+    /// The answer was lost and the instance never made the account: it is asked twice for this device, then the person
+    /// starts afresh. Until then nothing is sent again and the keys stay.
+    #[tokio::test]
+    async fn an_account_the_instance_does_not_know_is_started_afresh() {
+        let host = Asking::new().await;
+        host.sent().await;
+        let mut app = host.app();
+        assert_eq!(app.reset(), Err(SignupError::Stalled));
+        assert_eq!(app.begin().await.err(), Some(SignupError::Stalled));
+        let again = app.submit("", "ada", None).await;
+        assert_eq!(again, Err(SignupError::Stalled));
+        assert_eq!(app.identity().unwrap().phase, 1);
+
+        assert_eq!(app.resume().await, Ok(Resumed::Fresh));
+        let asked = host.at("/sessions");
+        assert_eq!(asked.len(), 2);
+        assert!(asked[1] - asked[0] >= REVOKE_CONFIRM);
+        assert_eq!(app.identity().unwrap().phase, 0);
+        app.begin().await.expect("new keys");
+        app.reset().expect("never sent");
+        assert_eq!(host.at("/v1/accounts").len(), 1);
+    }
+
+    /// Whatever is not the word of the instance the keys were made for says nothing about the account: the keys stay.
+    #[tokio::test]
+    async fn an_answer_that_says_nothing_keeps_the_keys() {
+        use crate::client::tests::{CUT, refusal};
+        let host = Asking::new().await;
+        host.sent().await;
+        let own = (401, refusal("E_UNAUTHENTICATED"));
+        for (instance, session) in [
+            ([9; 16], own.clone()),
+            ([1; 16], (401, Vec::new())),
+            ([1; 16], (404, b"<html>".to_vec())),
+            ([1; 16], (500, refusal("E_INTERNAL"))),
+            ([1; 16], (CUT, vec![0x80])),
+        ] {
+            let case = (instance[0], session.0);
+            {
+                let mut answers = host.answers.lock().unwrap();
+                (answers.instance, answers.session) = (instance, session);
+            }
+            let mut app = host.app();
+            assert_eq!(app.resume().await, Err(SignupError::Stalled), "{case:?}");
+            assert_eq!(app.identity().unwrap().phase, 1, "{case:?}");
+        }
+        assert_eq!(host.at("/v1/accounts").len(), 1);
+    }
+
+    /// "Too many attempts" is waited out: asking again before that sends nothing.
+    #[tokio::test]
+    async fn the_wait_the_instance_names_is_kept() {
+        let host = Asking::new().await;
+        host.sent().await;
+        let wait = crate::sync::requests::script::refusal("E_RATE_LIMITED", Some(30_000));
+        host.answers.lock().unwrap().session = (429, wait);
+        let mut app = host.app();
+        for _ in 0..2 {
+            let limited = app.resume().await;
+            assert!(matches!(limited, Err(SignupError::RateLimited { .. })));
+        }
+        assert_eq!(host.at("/sessions").len(), 1);
+        assert_eq!(
+            host.at("/v1/instance").len(),
+            2,
+            "one for the keys, one now"
+        );
+        assert_eq!(app.identity().unwrap().phase, 1);
+    }
+
+    /// Keys that were never sent are dropped without a question, and so are those of a request the instance refused.
+    #[tokio::test]
+    async fn what_was_never_sent_starts_afresh_without_asking() {
+        let host = Asking::new().await;
+        host.app().begin().await.expect("keys");
+        assert_eq!(host.app().resume().await, Ok(Resumed::Fresh));
+
+        let taken = crate::client::tests::refusal("E_INVALID_REQUEST");
+        host.answers.lock().unwrap().account = (409, taken);
+        let mut app = host.app();
+        app.begin().await.expect("keys");
+        let refused = app.submit("", "ada", Some("a long password")).await;
+        assert_eq!(refused, Err(SignupError::UsernameTaken));
+        assert_eq!(app.resume().await, Ok(Resumed::Fresh));
+        assert_eq!(host.at("/sessions/challenge").len(), 0);
     }
 }

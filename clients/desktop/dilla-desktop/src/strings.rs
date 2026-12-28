@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2832] = [
+pub static STRINGS: [(&str, &str); 2833] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -1302,6 +1302,7 @@ pub static STRINGS: [(&str, &str); 2832] = [
     ("onboarding.error.rateLimited", "Too many attempts from this network. Try again in {seconds} s."),
     ("onboarding.error.rateLimitedNoWait", "Too many attempts from this network. Wait a few minutes, then try again."),
     ("onboarding.error.reload", "Try again"),
+    ("onboarding.error.unsure", "Dilla could not find out whether your account was made. Try again."),
     ("onboarding.error.usernameRule", "Use 3 to 32 characters: a–z, 0–9, dot, underscore or hyphen, with no dot at the start or end."),
     ("onboarding.error.usernameTaken", "That username is taken. Try another."),
     ("onboarding.identity.body", "Pick a username and a password. Your username is how people mention you."),

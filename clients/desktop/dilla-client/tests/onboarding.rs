@@ -336,12 +336,11 @@ async fn invite_name_written_key_lands_in_server() {
     stop(owner_client).await;
 }
 
-/// Fix round 1 (item 5): once the account POST is answered, a later failure (here an undecodable answer) is Stalled;
-/// the keys are never reset and no second POST is sent (a second submit is refused before it), so the account the
-/// first POST made stays the only one.
+/// The account was made and the answer lost: nothing is sent again and the keys stay. The next start of the app proves with
+/// the device's key that the account is its own and finishes it, and the recovery key that was written down opens it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs dillad"]
-async fn an_answered_post_is_never_sent_again_nor_reset() {
+async fn an_account_whose_answer_was_lost_is_finished() {
     let host =
         tokio::task::spawn_blocking(|| host::start_host("t25-answered", "127.0.0.1:0", None))
             .await
@@ -349,44 +348,82 @@ async fn an_answered_post_is_never_sent_again_nor_reset() {
     let invite = host.invites.last().unwrap().clone();
     let (cfg, kc, _root) = new_device(&host, "answered");
     let mut signup = Signup::new(cfg.clone(), kc.clone()).unwrap();
-    signup.begin().await.expect("keys");
+    let written = signup.begin().await.expect("keys").hyphenated();
     signup.fail_next_account_decode();
+    for _ in 0..2 {
+        assert_eq!(
+            signup.submit(&invite, "garbled", Some(PASSWORD)).await,
+            Err(SignupError::Stalled)
+        );
+    }
+    let kept = signup.reset();
+    assert_eq!(kept, Err(SignupError::Stalled), "the keys are kept");
+    drop(signup);
+
+    let mut signup = Signup::new(cfg.clone(), kc.clone()).unwrap();
+    assert!(
+        matches!(signup.resume().await, Ok(Resumed::Done(s)) if s.username == "garbled"),
+        "finished"
+    );
+    drop(signup);
+    let client = start_cfg(&cfg, &kc).await;
+    host::wait_for(&client, WAIT, "factor setup", |s| {
+        s.account.phase == AccountPhase::FactorSetup
+    })
+    .await;
+    let secret = pay_factor(&host, &cfg, &stored_token(&cfg, &kc)).await;
+    client.factor_completed();
+    host::wait_for(&client, WAIT, "ready after the factor", |s| {
+        s.account.phase == AccountPhase::Ready
+    })
+    .await;
+
+    let (cfg2, kc2, _root2) = new_device(&host, "answered-2");
+    let mut enrol = Enrol::new(cfg2, kc2).unwrap();
+    assert_eq!(enrol.login("garbled", PASSWORD).await, Ok(Owed::Code));
+    let code = host::totp_code(&secret, host_now(&host).await / 30 + 1);
+    advance(&host, 30).await;
+    enrol.code(&code).await.expect("code");
+    // The running client uploads the account's backup a moment after it is ready.
+    let deadline = std::time::Instant::now() + WAIT;
+    let mut added = enrol.add_device(&written).await;
+    while matches!(added, Err(SignInError::NoBackup)) && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        added = enrol.add_device(&written).await;
+    }
+    added.expect("the written key opens the account");
+    stop(client).await;
+}
+
+/// Another account took the name while the request was lost on its way: this device is not known there, so its keys go and
+/// the person chooses another name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad"]
+async fn a_name_taken_meanwhile_is_not_taken_for_ones_own() {
+    let host = tokio::task::spawn_blocking(|| host::start_host("t25-taken", "127.0.0.1:0", None))
+        .await
+        .unwrap();
+    let invite = host.invites.last().unwrap().clone();
+    let (cfg, kc, _root) = new_device(&host, "taken");
+    let mut signup = Signup::new(cfg, kc).unwrap();
+    signup.begin().await.expect("keys");
+    signup.lose_next_account_request();
     assert_eq!(
-        signup.submit(&invite, "garbled", Some(PASSWORD)).await,
+        signup.submit(&invite, "wanted", Some(PASSWORD)).await,
         Err(SignupError::Stalled)
     );
-    assert_eq!(
-        signup.reset(),
-        Err(SignupError::Stalled),
-        "the keys are kept"
-    );
-    assert_eq!(
-        signup.submit(&invite, "garbled", Some(PASSWORD)).await,
-        Err(SignupError::Stalled),
-        "never a second POST"
-    );
-    assert_eq!(signup.resume().await, Err(SignupError::Stalled));
-    // The keys are still pending in the store.
-    let phase = {
-        let core = open_store(&cfg, kc.as_ref()).unwrap();
-        decode_strict(&core.identity().unwrap(), |d| {
-            let len = d.array_len()?;
-            let p = d.uint()?;
-            for _ in 1..len {
-                d.skip()?;
-            }
-            Ok(p)
-        })
-        .unwrap()
-    };
-    assert_eq!(phase, 1);
-    drop(signup);
-    // The first POST made the account: the name is taken.
-    let (cfg2, kc2, _root2) = new_device(&host, "answered-2");
+    let (cfg2, kc2, _root2) = new_device(&host, "taken-2");
     let mut other = Signup::new(cfg2, kc2).unwrap();
     other.begin().await.expect("keys");
+    other
+        .submit(&invite, "wanted", Some(PASSWORD))
+        .await
+        .expect("the other account");
+
+    assert_eq!(signup.resume().await, Ok(Resumed::Fresh));
+    signup.begin().await.expect("new keys");
     assert_eq!(
-        other.submit(&invite, "garbled", Some(PASSWORD)).await,
+        signup.submit(&invite, "wanted", Some(PASSWORD)).await,
         Err(SignupError::UsernameTaken)
     );
 }

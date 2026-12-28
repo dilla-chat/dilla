@@ -89,7 +89,7 @@ use crate::screens::instances::copy::{
 struct BannerState {
     tone: BannerTone,
     text: SharedString,
-    /// The E_NETWORK row: the account may exist, so only Reload (resume) goes on.
+    /// "Try again" in the banner: the only way on while the account may exist (`stalled`).
     reload: bool,
 }
 
@@ -204,15 +204,15 @@ fn refusal_view(
                 false,
             ),
         ),
-        SignupError::Stalled | SignupError::Network => (
-            None,
-            FieldErrors::default(),
-            banner(
-                BannerTone::Danger,
-                t("onboarding.error.network").to_owned(),
-                true,
-            ),
-        ),
+        SignupError::Stalled | SignupError::Network => {
+            let text = if matches!(e, SignupError::Stalled) {
+                t("onboarding.error.unsure")
+            } else {
+                t("onboarding.error.network")
+            };
+            let banner = banner(BannerTone::Danger, text.to_owned(), true);
+            (None, FieldErrors::default(), banner)
+        }
         other => (
             None,
             FieldErrors::default(),
@@ -401,13 +401,17 @@ impl SignupView {
     }
 
     fn apply_refusal(&mut self, e: &SignupError, window: &mut Window, cx: &mut Context<Self>) {
-        let (step, errors, banner) = refusal_view(e, &self.instance_name());
-        if matches!(e, SignupError::Stalled) {
+        let (step, errors, mut banner) = refusal_view(e, &self.instance_name());
+        // Only at the key: at the invite the person can still go to another instance.
+        if matches!(e, SignupError::Stalled) && self.step == Step::Keys {
             self.stalled = true;
+        }
+        if let Some(banner) = banner.as_mut().filter(|_| self.stalled) {
+            banner.reload = true;
         }
         self.banner = banner;
         self.errors = errors;
-        if let Some(step) = step {
+        if let Some(step) = step.filter(|_| !self.stalled) {
             self.go(step, window, cx);
         }
         self.focus_first_error(window, cx);
@@ -655,10 +659,15 @@ impl SignupView {
         );
     }
 
-    /// Reload, after a stalled creation: `resume` finishes the account (signup.ts `resume`), never a second POST.
+    /// "Try again", after a stalled creation: `resume` finds out whether the account was made and finishes it (signup.ts
+    /// `resume`), never a second POST. Before the account step the link is gone through again, which does that too.
     fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
+        }
+        if matches!(self.step, Step::Connect | Step::Confirm) {
+            self.banner = None;
+            return self.connect_confirmed(window, cx);
         }
         let Some(flow) = self.flow.take() else { return };
         self.run(
@@ -1343,6 +1352,39 @@ mod tests {
         );
         assert_eq!(server_of("AB12"), None);
         assert_eq!(server_of("javascript:alert(1)"), None);
+    }
+
+    /// While it is not known whether the account was made, every answer leaves the way on: the key stays in sight, and
+    /// the banner has "Try again". At the invite nothing is held up.
+    #[gpui::test]
+    fn an_account_that_may_exist_can_always_be_asked_for_again(cx: &mut TestAppContext) {
+        let (view, vcx, _) = key_step(cx, || Ok(Printed::Sent));
+        let refuse = |vcx: &mut VisualTestContext, e: SignupError| {
+            view.update_in(vcx, |v, window, cx| v.apply_refusal(&e, window, cx));
+            view.read_with(vcx, |v, _| {
+                let banner = v.banner.as_ref().expect("a banner");
+                (v.step, v.key.is_some(), banner.reload, banner.text.clone())
+            })
+        };
+        let unsure = SharedString::from(t("onboarding.error.unsure"));
+        assert_eq!(
+            refuse(vcx, SignupError::Stalled),
+            (Step::Keys, true, true, unsure.clone())
+        );
+        let wait = SignupError::RateLimited {
+            retry_after_ms: Some(5000),
+        };
+        for later in [wait, SignupError::Store("x".into())] {
+            let (step, key, again, _) = refuse(vcx, later);
+            assert_eq!((step, key, again), (Step::Keys, true, true));
+        }
+
+        view.update(vcx, |v, _| {
+            v.step = Step::Connect;
+            v.stalled = false;
+        });
+        assert_eq!(refuse(vcx, SignupError::Stalled).3, unsure);
+        view.read_with(vcx, |v, _| assert!(!v.blocked()));
     }
 
     #[test]

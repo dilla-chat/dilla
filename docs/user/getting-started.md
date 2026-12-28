@@ -926,8 +926,10 @@ Tick "I saved my recovery key somewhere safe", then press **I saved it**. That c
   one, which you save again.
 - **Back** also throws the key away, and so does closing the app before **I saved it**: nothing was created, and the
   next visit starts at step 1.
-- If the connection drops while the account is created, the screen says "The connection dropped while creating your
-  account. Try again to finish." Try again: the account may already exist, and trying again finishes it.
+- If no answer comes while the account is created, the step says "Dilla could not find out whether your account was made.
+  Try again." Keep the key you saved and press **Try again**: Dilla asks the instance. If the account was made, the
+  sign-up goes on with it, and your key is the right one. If it was not, you are back on step 2, and the next **Create
+  account** makes a new key. You can also close the app: connect with the same invite link later, and Dilla asks then.
 
 ### Step 4 of 6: Add a second factor
 

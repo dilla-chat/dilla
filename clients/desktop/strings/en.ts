@@ -261,6 +261,7 @@ export const en = {
   'onboarding.error.rateLimited': 'Too many attempts from this network. Try again in {seconds} s.',
   'onboarding.error.rateLimitedNoWait': 'Too many attempts from this network. Wait a few minutes, then try again.',
   'onboarding.error.network': 'The connection dropped while creating your account. Reload the page to finish.',
+  'onboarding.error.unsure': 'Dilla could not find out whether your account was made. Try again.',
   'onboarding.error.reload': 'Reload',
   'onboarding.error.other': 'The account could not be created ({code}). Try again.',
   'signin.step': 'Sign in · step {n} of {total}',
