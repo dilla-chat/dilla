@@ -975,7 +975,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The connection dropped on your first try, so this code may already be used."
+            "value": "The connection dropped on an earlier try, so this code may already be used."
           }
         }
       }
@@ -1339,6 +1339,39 @@
           "stringUnit": {
             "state": "translated",
             "value": "If you already added %1$@@%2$@ to your authenticator app, delete that entry. It no longer works. Add this one."
+          }
+        }
+      }
+    },
+    "a3.forget_sign_up": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Forget this sign-up?"
+          }
+        }
+      }
+    },
+    "a3.forget_sign_up_text": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dilla does not know whether your account was made. If it was, you can sign in with your password and your recovery key. Keep the key."
+          }
+        }
+      }
+    },
+    "a3.keep": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep"
           }
         }
       }
@@ -2031,7 +2064,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The connection dropped on your first try, so this phone may already be one of your devices. Look for it in Settings before you remove another one."
+            "value": "The connection dropped on an earlier try, so this phone may already be one of your devices. Look for it in Settings before you remove another one."
           }
         }
       }
@@ -2208,6 +2241,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Forget this device"
+          }
+        }
+      }
+    },
+    "boot.revoked.confirmAction": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Forget"
           }
         }
       }

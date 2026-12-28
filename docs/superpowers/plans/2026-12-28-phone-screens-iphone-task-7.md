@@ -14,15 +14,18 @@ Read `2026-12-25-phone-screens-iphone-after-task-6.md` first: all of its rules h
 | Type | Holds | Different from the brief |
 |---|---|---|
 | `JoinState` | invite (secret), host?, known, problem?, busy, leadsBack, withTerms | `Host` is a type of its own; `leadsBack` false when a link from outside opened the app here; `withTerms` makes it 7 steps |
-| `InviteProblem` | expired, notAnInvite, noNewAccounts, failed | the two that need an account are in the sheet's own type |
+| `InviteProblem` | expired, notAnInvite, noNewAccounts, failed, accountMayExist | the two that need an account are in the sheet's own type. `accountMayExist`: rule 18 |
 | `AccountState` | instance, name, password (secret), nameProblem?, passwordTooShort, terms?, failure?, busy, keyIsVoid | `nameProblem`: taken, againstTheRule. `failure`: connectionDropped, tooManyTries(seconds?), detailsRefused, refused(code). `keyIsVoid`: a key was shown, then the instance refused |
 | `Terms` | ticked, done | |
-| `RecoveryKeyState` | instance, handle, groups (secrets), saved, busy, failure?, withTerms | `failure` is the account's type |
+| `RecoveryKeyState` | instance, handle, groups (secrets), saved, busy, failure?, withTerms, mayExist | `failure` is the account's type. `mayExist` is a fact beside it: only a certain answer of the instance ends it (rule 15) |
 | `FactorState` | instance, handle, passkeyPossible, busy, withTerms | |
 | `AuthenticatorState` | instance, handle, setupKey (one secret; the view makes groups of four), digits (secret), problem?, busy, withTerms, replacesEarlier | `problem`: wrong, connectionDropped. `replacesEarlier`: an earlier setup key was shown |
 | `BackupCodesState` | instance, handle, codes (secrets), saved, withTerms, replacesEarlier | |
 | `JoinServerState` | invite (secret), instance, handle, problem?, busy | `problem`: expired, notAnInvite, notForAServer, notAccepted, signedOut, failed(code) |
-| `StartState` (task 5) | also `unfinished?`: noAccount, unknown(instance, asking) | a warning under the welcome; action `askAgain` |
+| `StartState` (task 5) | also `unfinished?`: noAccount, unknown(instance, asking, forgetting); `inviteHost?`; `isRefused` from both | a warning under the welcome; actions `askAgain`, `forgetDevice`, `forgetSignUp`, `keepSignUp` (rule 18) |
+| `SignInState` (task 5) | also `accountMayExist`; `SignInProblem` also accountMayExist | rule 18 |
+| `CodeState` (task 5) | also `mayHaveArrived` | rule 21 |
+| `AddDeviceState`, the key page (task 5) | also `mayHaveArrived`; `KeyProblem` also tooManyTries(seconds?) | rule 21. A sign-in that ran out is a state of its own without a key |
 | `HomeState` | also `restored: Progress?`, `hasGaps`; rows can be `noServer(instance, handle)` | in place of `WelcomeState`: it is Home |
 
 `instance` is a `Host` in every type of this family and in `HomeRows.noServer`, never a plain text. The types of signing in still hold a text.
@@ -67,21 +70,26 @@ Actions: Join {edit, connect, signIn, useAnotherInstance, back}; Account {editNa
 |---|---|
 | Join, terms, Account | Start |
 | RecoveryKey, before "I saved it" | Start with `unfinished` = noAccount: "Your account was not made. Throw away the recovery key you saved, and open your invite again to start over." |
-| RecoveryKey, asked, answer unknown | Start with `unfinished` = unknown, the sentence of rule 15 and "Try again" (`askAgain`, gone while `asking`). Once the instance has answered: SecondFactor, or noAccount as above. Below the banner "Forget this device" (`forgetDevice`, asks first, then drops the keys of the attempt). The client's open work |
+| RecoveryKey, asked, answer unknown | Start with `unfinished` = unknown, the sentence of rule 15 and "Try again" (`askAgain`, gone while `asking`). Once the instance has answered: SecondFactor, or noAccount as above. Below the banner "Forget this device" (`forgetDevice`), which asks first. |
+| The same, and forgotten | Start without `unfinished`, and never noAccount: nobody knows that. The client's open work |
 | SecondFactor, Code | SecondFactor. Code then has a new setup key and `replacesEarlier`: a warning above the card, "If you already added {name}@{instance} to your authenticator app, delete that entry. It no longer works. Add this one." The instance there is its name without a port, as in the entry itself |
 | Done, not ticked | First the page that asks for the second factor (M-4.3, family "you", not built yet), as the server wants it before it makes codes. Then Done with new codes and `replacesEarlier`: "The backup codes you saved before for this account no longer work. Save these." |
 
     - **No second account meanwhile** (7C, ruled in I2). `StartState` has `inviteHost?` and `isRefused` = `unfinished` is unknown and `inviteHost` is its instance. Then the invite field has the unknown sentence as its error, "Connect" is off and the keyboard's Go does nothing. Paste, an address, another instance's invite and the known instances stay open.
     - Join: a problem `accountMayExist` for an invite that was changed there: the same sentence at the field, no card, "Already have an account? Sign in" and "Use another instance" as on A-6.1. A link from outside to that instance opens Start with the invite filled in.
-    - Sign-in: `accountMayExist` takes "Have an invite? Create an account" away.
+    - Sign-in: `accountMayExist` takes "Have an invite? Create an account" away. Signing in stays open. The name of the sign-up, accepted by the instance, is the answer "made": its second factor is next. With another name the problem `accountMayExist` comes once before the sign-in goes on: the unknown sentence in a warning banner without a button, "Continue" stays on and goes on (`signIn`). The sign-up stays. State `SignIn:state=mayexist`.
+    - **The question** (`forgetting`, state `Start:state=forget`): the sheet of K-4 with "Forget this sign-up?", its text, "Forget" in red (`forgetSignUp`) and "Keep" (`keepSignUp`, also for a pull down, a tap beside it and the way back). After "Forget" `unfinished` is nil. No word there or after it says that the account was not made or that the key can go.
 19. **The passkey's text** on the iPhone is the board's (Face ID, Touch ID). Android's differs (`a3_step_4.your_fingerprint_your_face_or`), so do not take it from there.
 20. **Names in our sentences** (`onboarding.closed.title`, "Rules of…", "You join as…", details refused, "Sign in to…") are isolated, as in task 6.
 21. **A lost answer when signing in** (`mayHaveArrived`, a field of its own beside `problem`).
-    - Backup code: once it is refused, "The connection dropped on your first try, so this code may already be used." stands between the field and "That backup code did not work. Try another one." Another code ends it. The code of the app does not need it.
-    - Key page with tooManyDevices: the box has "The connection dropped on your first try, so this phone may already be one of your devices. Look for it in Settings before you remove another one.", and the board's sentence below it, quiet, in the same stop.
-    - `KeyProblem` has tooManyTries(seconds): sign-in's words, the key stays, the button is off, and an edit does not lift it.
+    - Backup code: once it is refused, "The connection dropped on an earlier try, so this code may already be used." stands between the field and "That backup code did not work. Try another one." Another code ends it; the same code typed again, in any spelling, does not. The code of the app does not need it. **Both sentences are one stop and one announcement, in this order:** of two announcements at once, a reader says the more urgent one first. Test what is announced, not only the order of the stops.
+    - Key page with tooManyDevices: the box has "The connection dropped on an earlier try, so this phone may already be one of your devices. Look for it in Settings before you remove another one.", and the board's sentence below it, quiet, in the same stop. Only a certain answer ends it, for this phone or against it: an edit does not, and after a new sign-in the client asks first whether this phone is one of the devices.
+    - `KeyProblem` has tooManyTries(seconds?): sign-in's words, the key stays, the button is off, and neither an edit nor a helper (paste, scan, passwords) lifts it. Without seconds: "Too many attempts from this network. Wait a few minutes, then try again.", and the button is on.
     - damagedData: the field is not red, "Add device" is on.
     - "You're in": the bar of the history is no stop. The card has two: the words with the count, and "You can start now…".
+22. **Two findings of the iPhone's reviews, still open there.**
+    - The banner about the void key is cut on the small phone ("You will g…"). Every text of a banner and of a form takes its full height, and a check with the design's own line heights on the small phone holds it: the sweep runs with looser lines and passed the cut one.
+    - A key that was typed is dropped when the sign-in ran out: SI-2.3 says "The key you typed was not kept". `signInRanOut` holds no key, and the test "The text is still there for afterwards" (`SignInTests.swift`) changes with it.
 
 ## Pages
 | Id | State |
@@ -108,8 +116,10 @@ Actions: Join {edit, connect, signIn, useAnotherInstance, back}; Account {editNa
 | Done:state=again | `replacesEarlier` |
 | States-C-6:state=signedout | the sheet, `signedOut` |
 | Start:state=noaccount, Start:state=unknown | Start with `unfinished`; they are in this family's list |
+| Start:state=forget | unknown and `forgetting`: the question over the page |
 | Start:state=unknowninvite | unknown, and the raid invite with its host: Connect is off |
 | Join:state=unknown | with back, `accountMayExist` |
+| SignIn:state=mayexist | "mira", a password, `accountMayExist` as fact and as problem |
 | States-SI-1:state=maybeused | SI-1.4 and `mayHaveArrived` |
 | States-SI-4:state=maybeadded | SI-4.3 and `mayHaveArrived` |
 | States-SI-2:state=waiting | a whole key, tooManyTries(42) |

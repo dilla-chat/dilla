@@ -433,7 +433,7 @@ object Words {
     fun a2BackToInstances(): String =
         stringResource(R.string.a2_back_to_instances)
 
-    /** The connection dropped on your first try, so this code may already be used. */
+    /** The connection dropped on an earlier try, so this code may already be used. */
     @Composable
     fun a2CodeMayBeUsed(): String =
         stringResource(R.string.a2_code_may_be_used)
@@ -602,6 +602,21 @@ object Words {
     @Composable
     fun a3EarlierEntryIsOver(name: String, instance: String): String =
         stringResource(R.string.a3_earlier_entry_is_over, name, instance)
+
+    /** Forget this sign-up? */
+    @Composable
+    fun a3ForgetSignUp(): String =
+        stringResource(R.string.a3_forget_sign_up)
+
+    /** Dilla does not know whether your account was made. If it was, you can sign in with your password and your recovery key. Keep the key. */
+    @Composable
+    fun a3ForgetSignUpText(): String =
+        stringResource(R.string.a3_forget_sign_up_text)
+
+    /** Keep */
+    @Composable
+    fun a3Keep(): String =
+        stringResource(R.string.a3_keep)
 
     /** Your account was not made. Throw away the recovery key you saved, and open your invite again to start over. */
     @Composable
@@ -983,7 +998,7 @@ object Words {
     fun b1Passwords(): String =
         stringResource(R.string.b1_passwords)
 
-    /** The connection dropped on your first try, so this phone may already be one of your devices. Look for it in Settings before you remove another one. */
+    /** The connection dropped on an earlier try, so this phone may already be one of your devices. Look for it in Settings before you remove another one. */
     @Composable
     fun b1PhoneMayBeAdded(): String =
         stringResource(R.string.b1_phone_may_be_added)
@@ -1067,6 +1082,11 @@ object Words {
     @Composable
     fun bootRevokedAction(): String =
         stringResource(R.string.boot_revoked_action)
+
+    /** Forget */
+    @Composable
+    fun bootRevokedConfirmAction(): String =
+        stringResource(R.string.boot_revoked_confirmAction)
 
     /** Your account no longer accepts this device. Ask the host if you did not expect this. To start over here, forget this device. */
     @Composable

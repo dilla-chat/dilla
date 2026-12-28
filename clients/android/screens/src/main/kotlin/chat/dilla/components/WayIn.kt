@@ -76,11 +76,11 @@ internal fun Dropped(onTryAgain: (() -> Unit)?) =
     BannerBlock(BannerKind.Warning, Words.signinErrorNetwork(), Modifier.padding(top = Sizes.formTitleTop), button = Words.j1TryAgain().takeIf { onTryAgain != null }, onButton = onTryAgain ?: {})
 
 @Composable
-internal fun accountIsUnknown(instance: Host): String = Words.a3AccountIsUnknown(isolated(instance.shown))
+internal fun accountIsUnknown(instance: String): String = Words.a3AccountIsUnknown(isolated(instance))
 
 /** Whether an account was made is not known: the answer was lost. [onAskAgain]: null while the instance is asked, or has to wait. */
 @Composable
-internal fun AccountUnknown(instance: Host, modifier: Modifier, onAskAgain: (() -> Unit)?) =
+internal fun AccountUnknown(instance: String, modifier: Modifier, onAskAgain: (() -> Unit)?) =
     BannerBlock(BannerKind.Warning, accountIsUnknown(instance), modifier, button = Words.j1TryAgain().takeIf { onAskAgain != null }, onButton = onAskAgain ?: {})
 
 /** The two ways to prove at a new device who it is. */

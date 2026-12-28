@@ -11,6 +11,7 @@ import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.runtime.saveable.SaveableStateRegistry
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -409,23 +410,23 @@ class SignInTest : OnPhone(signIn) {
 
     /** A backup code works once, and the first try of the person may be the one that used it. Nobody is told to take the next one without that. */
     @Test fun aBackupCodeThatMayHaveArrivedMayBeUsed() {
-        val maybe = "The connection dropped on your first try, so this code may already be used."
+        val maybe = "The connection dropped on an earlier try, so this code may already be used."
         val refused = "That backup code did not work. Try another one."
         val code = CODE.copy(kind = CodeKind.Backup, code = Secret(BACKUP_CODE), problem = CodeProblem.Wrong)
         var state by mutableStateOf(code.copy(mayHaveArrived = true))
+        // What is announced, each part once, with how it is said. Two announcements at once are said in the order of their haste and not of the page.
+        fun announced() = parts().filter { SemanticsProperties.LiveRegion in it.config && it.speech().isNotEmpty() }.map { it.config[SemanticsProperties.LiveRegion] to it.speech() }
         show({ CodeScreen(state) {} }) {
-            assertEquals("${said()}", listOf(maybe, refused), said().filter { it == maybe || it == refused })
-            // While nobody was refused there is nothing to explain.
-            state = code.copy(problem = CodeProblem.ConnectionDropped, mayHaveArrived = true)
-            compose.waitForIdle()
-            assertFalse("${said()}", maybe in said())
+            assertEquals(listOf(LiveRegionMode.Assertive to listOf(maybe, refused)), announced())
             state = code
             compose.waitForIdle()
-            assertFalse("${said()}", maybe in said())
-            // A code of the app is over after half a minute, and the next one costs nothing.
-            state = CODE.copy(problem = CodeProblem.Wrong, mayHaveArrived = true)
-            compose.waitForIdle()
-            assertFalse("${said()}", maybe in said())
+            assertEquals(listOf(LiveRegionMode.Assertive to listOf(refused)), announced())
+            // While nobody was refused there is nothing to explain, and a code of the app is over after half a minute anyway.
+            for (other in listOf(code.copy(problem = CodeProblem.ConnectionDropped, mayHaveArrived = true), CODE.copy(problem = CodeProblem.Wrong, mayHaveArrived = true))) {
+                state = other
+                compose.waitForIdle()
+                assertFalse("${said()}", said().any { maybe in it })
+            }
         }
     }
 
@@ -455,10 +456,25 @@ class SignInTest : OnPhone(signIn) {
         }
     }
 
-    @Test fun tooManyTriesWaitWithTheKeyInTheField() = show({ AddDeviceScreen(WHOLE_KEY.copy(problem = KeyProblem.TooManyTries(42))) {} }) {
-        compose.onNodeWithText("Too many sign-in attempts. Try again in 42 s.").assertExists()
-        assertTrue(SemanticsProperties.Disabled in compose.onNode(hasText("Add device") and hasClickAction()).fetchSemanticsNode().config)
-        assertTyped("waiting", Cast.Secrets.recoveryKey, TextRange(52))
+    @Test fun tooManyTriesWaitWithTheKeyInTheField() {
+        fun canAdd() = SemanticsProperties.Disabled !in compose.onNode(hasText("Add device") and hasClickAction()).fetchSemanticsNode().config
+        open("States-SI-2:state=waiting") {
+            val wait = "Too many sign-in attempts. Try again in 42 s."
+            compose.onNodeWithText(wait).assertExists()
+            assertFalse(canAdd())
+            // Neither what is typed nor what is pasted ends it.
+            field().performTextReplacement(Cast.Secrets.recoveryKey.reversed())
+            compose.onNodeWithText(wait).assertExists()
+            compose.onNodeWithText("Paste").performClick()
+            compose.onNodeWithText(wait).assertExists()
+            assertFalse(canAdd())
+            assertTyped("waiting", Cast.Secrets.recoveryKey, TextRange(52))
+        }
+        // The instance does not always say how long.
+        show({ AddDeviceScreen(WHOLE_KEY.copy(problem = KeyProblem.TooManyTries(null))) {} }) {
+            compose.onNodeWithText("Too many attempts from this network. Wait a few minutes, then try again.").assertExists()
+            assertTrue(canAdd())
+        }
     }
 
     /** The words above it say the same. Over Home it is a stop: there the words are short. */

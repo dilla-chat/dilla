@@ -28,6 +28,7 @@ import chat.dilla.model.printed
 //   ended at the invite, the terms or the account   Start, as at first
 //   at the key, before Continue                     Start with `NoAccount`
 //   at the key, after Continue, answer unknown      Start with `Unknown`, until the instance has answered: then the second factor, or `NoAccount`
+//   the same, and forgotten on Start                 Start, as at first. Never `NoAccount`: nobody knows that
 //   at the second factor or its code                the second factor; its code then comes with a new setup key and `replacesEarlier`
 //   at the backup codes                             the second factor is asked for (board M-4.3), then new backup codes with `replacesEarlier`
 //

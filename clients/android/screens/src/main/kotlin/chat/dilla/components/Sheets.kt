@@ -351,13 +351,13 @@ private fun SheetRow(action: SheetAction) {
     }
 }
 
-/** What the desktop asks in a dialog. The [main] answer comes first, and the way out last. */
+/** What the desktop asks in a dialog. The [main] answer comes first, and the way out last, which says [cancel]. */
 @Composable
-fun Question(title: String, text: String, main: SheetAction, onCancel: () -> Unit) = BottomSheet(SheetSize.Small, title, onCancel) {
+fun Question(title: String, text: String, main: SheetAction, onCancel: () -> Unit, cancel: String = Words.adminCancel()) = BottomSheet(SheetSize.Small, title, onCancel) {
     Column(Modifier.padding(horizontal = Sizes.sheetRowPadding)) {
         DillaText(text, Type.interfaceLarge, Modifier.padding(bottom = Sizes.sheetPaddingHorizontal), Dilla.colors.textQuiet)
         DillaButton(main.text, main.onClick, kind = if (main.danger) ButtonKind.Danger else ButtonKind.Main)
-        TextButton(Words.adminCancel(), onCancel, Modifier.padding(top = Sizes.rowPreviewGap).fillMaxWidth(), quiet = true)
+        TextButton(cancel, onCancel, Modifier.padding(top = Sizes.rowPreviewGap).fillMaxWidth(), quiet = true)
     }
 }
 

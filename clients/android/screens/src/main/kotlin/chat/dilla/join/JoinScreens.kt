@@ -110,7 +110,7 @@ fun JoinScreen(state: JoinState, send: (JoinAction) -> Unit) = OnboardingPage(
     val host = state.host?.shown
     val wrong = when (state.problem) {
         null, InviteProblem.NoNewAccounts, InviteProblem.Failed -> null
-        InviteProblem.AccountMayExist -> state.host?.let { accountIsUnknown(it) }
+        InviteProblem.AccountMayExist -> state.host?.let { accountIsUnknown(it.shown) }
         InviteProblem.NotAnInvite -> Words.a1CouldNotJoinPasteA()
         InviteProblem.Expired -> Words.onboardingErrorInviteInvalid()
     }
@@ -258,7 +258,7 @@ fun RecoveryKeyScreen(state: RecoveryKeyState, send: (RecoveryKeyAction) -> Unit
     val tryAgain = { send(RecoveryKeyAction.Continue) }
     NotMade(state.failure, state.instance, tryAgain.takeIf { !state.mayExist })
     // Said until the instance has answered, whatever went wrong since. Then the way on is in its banner.
-    if (state.mayExist) AccountUnknown(state.instance, Modifier.padding(top = Sizes.formTitleTop), tryAgain.takeIf { !state.busy && !state.failure.hasToWait })
+    if (state.mayExist) AccountUnknown(state.instance.shown, Modifier.padding(top = Sizes.formTitleTop), tryAgain.takeIf { !state.busy && !state.failure.hasToWait })
     // The box is for the key alone. Once the account was asked for, nobody takes it back.
     val isAsked = state.busy || state.failure != null || state.mayExist
     val isMade = state.busy && !state.mayExist

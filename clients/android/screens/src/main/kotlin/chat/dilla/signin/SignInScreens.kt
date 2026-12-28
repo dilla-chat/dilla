@@ -53,7 +53,10 @@ import chat.dilla.components.LabelledField
 import chat.dilla.components.OnboardingPage
 import chat.dilla.components.Push
 import chat.dilla.components.Restoring
+import chat.dilla.components.Question
 import chat.dilla.components.SectionLine
+import chat.dilla.components.SheetAction
+import chat.dilla.components.SheetOver
 import chat.dilla.components.Sign
 import chat.dilla.components.SmallButton
 import chat.dilla.components.Spinner
@@ -88,7 +91,20 @@ private fun Step(n: Int) {
 // A1
 
 @Composable
-fun StartScreen(state: StartState, send: (StartAction) -> Unit) = OnboardingPage(place = null, onBack = null, "${Words.a1StartYourPeople()} ${Words.a1StartYourInstance()}") {
+fun StartScreen(state: StartState, send: (StartAction) -> Unit) {
+    val asks = (state.unfinished as? Unfinished.Unknown)?.forgetting == true
+    SheetOver(if (asks) ({ ForgetSignUp(send) }) else null) { StartPage(state, send) }
+}
+
+/** The account may exist, so this never says that its key can go. */
+@Composable
+private fun ForgetSignUp(send: (StartAction) -> Unit) = Question(
+    Words.a3ForgetSignUp(), Words.a3ForgetSignUpText(), SheetAction(Words.bootRevokedConfirmAction(), danger = true) { send(StartAction.ForgetSignUp) },
+    onCancel = { send(StartAction.KeepSignUp) }, cancel = Words.a3Keep(),
+)
+
+@Composable
+private fun StartPage(state: StartState, send: (StartAction) -> Unit) = OnboardingPage(place = null, onBack = null, "${Words.a1StartYourPeople()} ${Words.a1StartYourInstance()}") {
     val atRest = !state.checking && state.problem == null
     Brand()
     Gap(Sizes.startTitleTop)
@@ -98,14 +114,14 @@ fun StartScreen(state: StartState, send: (StartAction) -> Unit) = OnboardingPage
         null -> Unit
         Unfinished.NoAccount -> BannerBlock(BannerKind.Warning, Words.a3NoAccountStartOver(), under)
         is Unfinished.Unknown -> {
-            AccountUnknown(unfinished.instance, under, onAskAgain = if (unfinished.asking) null else ({ send(StartAction.AskAgain) }))
+            AccountUnknown(unfinished.instance.shown, under, onAskAgain = if (unfinished.asking) null else ({ send(StartAction.AskAgain) }))
             TextButton(Words.bootRevokedAction(), { send(StartAction.ForgetDevice) }, Modifier.fillMaxWidth(), quiet = true)
         }
     }
     // While something is checked or wrong, the page is about that alone.
     if (atRest) DillaText(Words.a1StartConnectToTheDillaAddress(), Type.body, Modifier.padding(top = Sizes.fieldBelow), Dilla.colors.textQuiet)
     Gap(Sizes.formFieldTop)
-    val inviteProblem = if (state.isRefused) accountIsUnknown(checkNotNull(state.inviteHost)) else Words.a1CouldNotJoinPasteA().takeIf { state.problem == StartProblem.BadInvite }
+    val inviteProblem = if (state.isRefused) accountIsUnknown(checkNotNull(state.inviteHost).shown) else Words.a1CouldNotJoinPasteA().takeIf { state.problem == StartProblem.BadInvite }
     val connect = { if (!state.isRefused) send(StartAction.Connect) }
     LabelledField(
         Words.onboardingConnectInvite(), state.invite.text, { send(StartAction.EditInvite(Secret(it))) }, FieldKind.Invite, busy = state.checking, hint = Words.a1StartHttps(), error = inviteProblem,
@@ -194,6 +210,7 @@ private fun ColumnScope.NameAndPassword(state: SignInState, send: (SignInAction)
     if (wrong != null) FieldError(wrong)
     if (wait != null) TooMany(wait)
     if (state.problem == SignInProblem.ConnectionDropped) Dropped(signIn)
+    if (state.problem == SignInProblem.AccountMayExist) AccountUnknown(state.instance, Modifier.padding(top = Sizes.formTitleTop), onAskAgain = null)
     Gap(Sizes.formButtonTop)
     DillaButton(if (wait == null) Words.a5Continue() else Words.a2ContinueInSecondsS(wait), signIn, enabled = wait == null, busy = state.busy, arrow = wait == null)
     // While something is wrong with this way, the page is about that alone.
@@ -213,7 +230,7 @@ private fun ColumnScope.NameAndPassword(state: SignInState, send: (SignInAction)
 }
 
 @Composable
-private fun TooMany(seconds: Int) = BannerBlock(BannerKind.Warning, Words.signinErrorTooMany(seconds), Modifier.padding(top = Sizes.formTitleTop), counts = true)
+private fun TooMany(seconds: Int?) = BannerBlock(BannerKind.Warning, if (seconds == null) Words.onboardingErrorRateLimitedNoWait() else Words.signinErrorTooMany(seconds), Modifier.padding(top = Sizes.formTitleTop), counts = true)
 
 @Composable
 private fun ColumnScope.PageIsOpen(instance: String, waiting: String, onOpenAgain: () -> Unit, onCancel: () -> Unit) {
@@ -312,9 +329,8 @@ private fun ColumnScope.BackupCode(state: CodeState, send: (CodeAction) -> Unit)
     LabelledField(
         Words.a2BackupCodeBackupCode(), state.code.text, { send(CodeAction.Edit(Secret(it))) }, FieldKind.BackupCode, busy = state.busy, error = wrong, onDone = { if (canSend) send(CodeAction.Verify) },
     )
-    // The person's own first try may have used it. That comes before another one is asked for.
-    if (wrong != null && state.mayHaveArrived) DillaText(Words.a2CodeMayBeUsed(), Type.interfaceLarge, Modifier.padding(top = Sizes.fieldErrorGap).semantics { liveRegion = LiveRegionMode.Polite }, Colors.textStrong)
-    if (wrong != null) FieldError(wrong)
+    // An earlier try of the person's own may have used it. That comes before another one is asked for.
+    if (wrong != null) FieldError(wrong, first = Words.a2CodeMayBeUsed().takeIf { state.mayHaveArrived })
     if (state.problem == CodeProblem.ConnectionDropped) Dropped { send(CodeAction.Verify) } else if (state.problem is CodeProblem.TooManyTries) TooMany(state.problem.seconds)
     Hint(Words.a2BackupCodeABackupCodeHas26(), Modifier.padding(top = Sizes.fieldErrorGap))
     TextButton(Words.a2BackupCodeUseYourAuthenticatorAppInstead(), { send(CodeAction.UseAuthenticatorApp) }, enabled = !state.busy, align = TextAlign.Start)
@@ -366,7 +382,8 @@ private fun ColumnScope.KeyForm(state: AddDeviceState.EnterKey, send: (AddDevice
         // The same key would only be wrong again.
         is KeyProblem.WrongKey, KeyProblem.TooShort, KeyProblem.BackupCodeTyped -> false
         // "Try again" stands in the banner.
-        KeyProblem.TooManyDevices, KeyProblem.ConnectionDropped, is KeyProblem.TooManyTries -> false
+        KeyProblem.TooManyDevices, KeyProblem.ConnectionDropped -> false
+        is KeyProblem.TooManyTries -> state.problem.seconds == null
     }
     val wrongGroups = (state.problem as? KeyProblem.WrongKey)?.wrongGroups.orEmpty()
     val look = when (wrongGroups.size) { 0 -> null; 1 -> Words.b1LookAtGroup("${wrongGroups.single()}"); else -> Words.b1LookAtGroups(wrongGroups.joinToString()) }

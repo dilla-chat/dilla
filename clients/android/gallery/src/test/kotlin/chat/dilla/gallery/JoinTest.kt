@@ -71,6 +71,8 @@ import chat.dilla.model.Progress
 import chat.dilla.model.Secret
 import chat.dilla.signin.InstanceRow
 import chat.dilla.signin.PasskeyWay
+import chat.dilla.signin.SignInAction
+import chat.dilla.signin.SignInProblem
 import chat.dilla.signin.SignInScreen
 import chat.dilla.signin.SignInState
 import chat.dilla.signin.StartAction
@@ -320,6 +322,46 @@ class JoinTest : OnPhone(join) {
             tryAgain().assertDoesNotExist()
         }
         show({ StartScreen(DOUBT.copy(unfinished = Unfinished.NoAccount)) {} }) { compose.onNodeWithText("Forget this device").assertDoesNotExist() }
+    }
+
+    /** The key may be good, so nobody is told to throw it away: not in the question, and not after it. */
+    @Test fun whoForgetsASignUpKeepsTheKey() {
+        val question = "Dilla does not know whether your account was made. If it was, you can sign in with your password and your recovery key. Keep the key."
+        fun assertNoKeyIsVoid() = assertFalse("${said()}", said().any { "Throw away" in it || "not made" in it || "No account" in it })
+        open("Start:state=unknown") {
+            button("Forget this device").performScrollTo().performClick()
+            compose.waitForIdle()
+            assertEquals(listOf("Forget this sign-up?", question, "Forget", "Keep"), said())
+            button("Keep").performClick()
+            compose.waitForIdle()
+            assertSaysUnknown()
+            later()
+            button("Forget this device").performScrollTo().performClick()
+            button("Forget").performClick()
+            compose.waitForIdle()
+            compose.onNodeWithText("Forget this device").assertDoesNotExist()
+            assertFalse("${said()}", said().any { plain(it) == UNKNOWN })
+            assertNoKeyIsVoid()
+        }
+        val sent = mutableListOf<StartAction>()
+        show({ StartScreen(DOUBT.copy(unfinished = Unfinished.Unknown(HOST, forgetting = true))) { sent += it } }) {
+            button("Forget").performClick()
+            button("Keep").performClick()
+            assertEquals(listOf(StartAction.ForgetSignUp, StartAction.KeepSignUp), sent)
+            assertNoKeyIsVoid()
+        }
+    }
+
+    /** Another name than that of the sign-up. The person hears of the first account, and can go on. */
+    @Test fun anotherNameSignsInWhereAnAccountMayBe() {
+        val sent = mutableListOf<SignInAction>()
+        val signIn = SignInState(Cast.Hosts.midgard, Cast.mira.handle, Secret(Cast.Secrets.password), PasskeyWay.Offered, SignInProblem.AccountMayExist, busy = false, accountMayExist = true)
+        show({ SignInScreen(signIn) { sent += it } }) {
+            assertSaysUnknown()
+            button("Continue").performScrollTo().performClick()
+            assertEquals(listOf<SignInAction>(SignInAction.SignIn), sent)
+            compose.onNodeWithText("Have an invite? Create an account").assertDoesNotExist()
+        }
     }
 
     /** A second key would take the place of the first. */
