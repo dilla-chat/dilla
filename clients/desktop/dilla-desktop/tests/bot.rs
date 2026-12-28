@@ -618,6 +618,7 @@ fn a_pressed_chip_field_takes_the_typing() {
 // ---- behaviour: the shipping window against a real dillad and its real Bot (Task 28) ----
 
 mod support;
+use dilla_client::testing::scratch::ScratchDir;
 use support::world;
 
 /// Reads the client's state from one snapshot, taken and let go of before `read` runs, so `read` holds no lock on the
@@ -676,11 +677,8 @@ fn a_state_read_holds_no_lock_while_its_reader_waits_for_a_publish() {
 }
 
 /// A fresh data directory under `target/`.
-fn scratch_dir(tag: &str) -> PathBuf {
-    let dir = world::repo_root().join(format!("target/{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn scratch_dir(tag: &str) -> ScratchDir {
+    ScratchDir::in_target(tag)
 }
 
 /// The app signs a new device of `person` in (as `tests/reactions.rs` does) and opens #general.
@@ -806,7 +804,6 @@ fn a_reminder_set_from_the_chips_appears_under_upcoming() {
     app.wait_for(&row, Duration::from_secs(5));
     drop(app);
     first.stop();
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Server settings → Join roles (BotSection.tsx `page === 'joinRoles'`), against a real dillad and its Bot: the owner's
@@ -893,7 +890,6 @@ fn the_join_roles_page_saves_the_role_the_bot_gives_on_join() {
     }
     drop(app);
     first.stop();
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// e2e/web/slash-commands.spec.ts "polls publish in channels": in the window, `/poll create` opens the poll form (no row
@@ -969,7 +965,6 @@ fn a_poll_posted_from_the_form_shows_its_card() {
     app.wait_for("poll-card", Duration::from_secs(30));
     drop(app);
     first.stop();
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Picks `/kick` from the list in the window, names `who` in its user chip and runs it (slash-commands.spec.ts
@@ -1062,7 +1057,6 @@ fn a_moderation_command_asks_for_confirmation_then_applies_to_a_joined_member() 
     assert!(app.element("command-confirm").is_none());
     drop(app);
     member.stop();
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Final review I4: an open /kick or /ban confirmation lets go of its client when the client is released (Forget, Sign
@@ -1443,7 +1437,6 @@ fn message_commands_reply_edit_pin_and_delete() {
 
     drop(app);
     member.stop();
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// builtin.ts `dm` (:98-106) in the window: `/dm` naming Bea, from #general of Midgard, opens (or makes) the direct message
@@ -1496,7 +1489,6 @@ fn a_dm_command_opens_the_conversation() {
     }
     drop(app);
     member.stop();
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Picks `/{command}` from the list in the window and names `who` in its user chip (the member's id goes in): the next
@@ -1613,7 +1605,6 @@ fn timeout_and_warn_commands_apply_after_confirmation() {
 
     drop(app);
     member.stop();
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Final review M7: what a window's command picker and reminders popover keep goes with its client's release: a typed

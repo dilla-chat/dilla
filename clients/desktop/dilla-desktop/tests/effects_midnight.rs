@@ -19,7 +19,7 @@ use gpui::{Entity, TestAppContext, VisualTestContext, WindowId};
 const FIXTURE: &str = "messages/link-preview";
 
 /// `at`, a Europe/Stockholm wall time.
-fn local(at: &str) -> jiff::Zoned {
+fn local(at: &str) -> jiff::ZonedDateTime {
     format!("{at}[Europe/Stockholm]")
         .parse()
         .expect("a zoned time")

@@ -389,7 +389,7 @@ mod tests {
     fn utc(y: i32, m: u32, d: u32, h: u32, min: u32) -> u64 {
         jiff::civil::date(y as i16, m as i8, d as i8)
             .at(h as i8, min as i8, 0, 0)
-            .to_zoned(TimeZone::UTC)
+            .to_zoned_datetime(TimeZone::UTC)
             .unwrap()
             .timestamp()
             .as_second() as u64

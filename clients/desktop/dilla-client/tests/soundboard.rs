@@ -324,10 +324,9 @@ async fn joiner_gets_snapshot_from_committer() {
     cached(&k, c, asset).await;
     // Bob's new device (enrolled after the add) joins the group itself too.
     clear_session(&bob);
-    let (d, root) = second_device(&host, &mut bob, tag).await;
+    let d = second_device(&host, &mut bob, tag).await;
     cached(&d, c, asset).await;
     drop(d);
-    let _ = std::fs::remove_dir_all(root);
 }
 
 /// The 49th live reference is refused: `409 E_ASSET_LIMIT`, "This server already has 48 sounds."

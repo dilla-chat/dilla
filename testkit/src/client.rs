@@ -32,7 +32,7 @@ use openmls::prelude::*;
 use openmls_basic_credential::SignatureKeyPair;
 use openmls_traits::random::OpenMlsRand;
 use rand_chacha::ChaCha20Rng;
-use rand_chacha::rand_core::{RngCore, SeedableRng};
+use rand_chacha::rand_core::{Rng, SeedableRng};
 use rusqlite::OptionalExtension;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -1584,6 +1584,29 @@ mod tests {
     use crate::{DsStub, InstanceConfig};
     use dilla_core::ids::InstanceId;
     use dilla_core::mls::GroupKind;
+
+    /// A seed's signing key is the same whatever version of `rand_chacha` draws it: the bytes rand_chacha 0.3.1 gave.
+    #[test]
+    fn a_seed_s_signing_key_never_changes() {
+        for (seed, hex) in [
+            (
+                0,
+                "76b8e0ada0f13d90405d6ae55386bd28bdd219b8a08ded1aa836efcc8b770dc7",
+            ),
+            (
+                1,
+                "f9ece9c5a5aef528e4d6834d9d8a9bd585dc8dd7ec101e0d665f0490e7a129fd",
+            ),
+            (
+                0xd111a,
+                "c36a7af44303b5a64462b3961b36950e8daeb924b0ff0f25f3a92f5d8f29ee8f",
+            ),
+        ] {
+            let (_, _, dsk) = TestClient::device_keys(seed);
+            let got: String = dsk.to_bytes().iter().map(|b| format!("{b:02x}")).collect();
+            assert_eq!(got, hex, "seed {seed}");
+        }
+    }
 
     #[test]
     fn each_sent_message_uses_a_distinct_franking_key() {

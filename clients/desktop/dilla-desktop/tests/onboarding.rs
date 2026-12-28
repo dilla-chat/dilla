@@ -10,7 +10,6 @@
 //! - Parity (S4): not yet (see the task report): the pre-client screens need a fixture route (`/welcome` draws the
 //!   sign-in today) and the create states need the shell's "+".
 
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -26,6 +25,7 @@ use gpui::{
 use gpui_component::input::InputState;
 
 mod support;
+use dilla_client::testing::scratch::ScratchDir;
 use support::world;
 
 const WAIT: Duration = Duration::from_secs(60);
@@ -45,11 +45,8 @@ fn keep(app: &mut Driver, name: &str) {
         .unwrap();
 }
 
-fn scratch_dir(tag: &str) -> PathBuf {
-    let dir = world::repo_root().join(format!("target/t25-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn scratch_dir(tag: &str) -> ScratchDir {
+    ScratchDir::in_target(&format!("t25-{tag}"))
 }
 
 /// A window whose root draws the create flows' overlay, as the shell's `overlays` slot does.
@@ -341,7 +338,6 @@ fn keyboard_onboarding_focus_order() {
     app.click("onboarding-signin");
     app.wait_for("signin-server", WAIT);
     drop(app);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Fix round 1 (item 1): a pasted invite link names a host the person has not seen. An http link to a non-loopback host
@@ -407,7 +403,6 @@ fn an_invite_link_is_confirmed_before_anything_is_stored_or_sent() {
     }
     assert_eq!(instances(&root), 1);
     drop(app);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// `e2e/web/signup.spec.ts` "a server invite, a name and a written-down key make an account that lands in that
@@ -499,8 +494,8 @@ fn invite_name_written_key_lands_in_server() {
     }
     // The account exists: its password signs in (the login owes the factor the sign-up did not pay yet, or nothing).
     rt.block_on(async {
+        let other = scratch_dir("dt-signup-check");
         let (cfg, kc) = {
-            let other = scratch_dir("dt-signup-check");
             let mut instances = dilla_client::instances::Instances::load(&other).unwrap();
             let cfg = instances
                 .add(url::Url::parse(&host.public).unwrap())
@@ -516,7 +511,6 @@ fn invite_name_written_key_lands_in_server() {
     drop(app);
     let stopped = owner_client;
     std::thread::spawn(move || stopped.stop()).join().unwrap();
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Final review M11: a create or join opened from a window's own control opens in that window, whichever window is

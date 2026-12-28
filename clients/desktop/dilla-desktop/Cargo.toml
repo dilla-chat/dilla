@@ -44,7 +44,7 @@ log = "0.4"
 # Message times, log timestamps and the updater feed's dates, in the local zone. Only what is used: `tz-system` finds the OS
 # zone (TZ, /etc/localtime, the Windows registry), `tzdb-zoneinfo` reads the zone rules from /usr/share/zoneinfo on Unix, and
 # `tzdb-bundle-platform` bundles them on Windows, which has no zoneinfo. (GPUI's own chrono use stays: RUSTSEC-2026-0543.)
-jiff = { version = "=0.2.46", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
+jiff = { version = "=1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 # The automation build's channel-view fixture (src/fixture.rs), and the updater's feed document (src/updater/feed.rs).
 serde = { version = "1", features = ["derive"] }
@@ -73,7 +73,7 @@ getrandom = "0.3"
 # through the patched webrtc-sys (core/vendor/README.md, "dilla_video_decoder"), already linked for calls, and two
 # pure-Rust demuxers for the web's playable containers (MP4, WebM/Matroska).
 webrtc-sys = "=0.3.54"
-re_mp4 = { version = "=0.5.1", default-features = false }
+re_mp4 = { version = "=0.6.0", default-features = false }
 matroska-demuxer = "=0.8.3"
 
 # The second-launch handover's peer check (native/single_instance.rs: SO_PEERCRED / getpeereid, getuid). Already in the
@@ -128,7 +128,7 @@ block2 = "0.6.2"
 # GPUI parity Package 5: the tray (NSStatusItem on macOS, Shell_NotifyIcon on Windows) with muda menus, without its
 # Linux backends (Linux uses ksni above).
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
-tray-icon = { version = "0.26.1", default-features = false }
+tray-icon = { version = "0.29.0", default-features = false }
 # The window's NSView (src/native/window_buttons.rs: the traffic lights per window mode) and its HWND
 # (src/native/popup_menu.rs: the title bar's native menu) from GPUI's window handle. Already in the lock (through GPUI's
 # platforms).

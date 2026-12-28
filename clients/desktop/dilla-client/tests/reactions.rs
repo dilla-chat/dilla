@@ -3,17 +3,11 @@
 //! Needs `target/dilla-testhost` and the WASI core, like `tests/sync.rs`; the tests are `#[ignore]`d so a plain
 //! `cargo test` needs no Go toolchain (the desktop-gpui CI job runs them with `--ignored` on Linux).
 
-use std::sync::Arc;
 use std::time::Duration;
 
-use dilla_client::instances::Instances;
-use dilla_client::keychain::MemoryKeychain;
-use dilla_client::seams::InstanceConfig;
-use dilla_client::signin::{Owed, SignIn};
 use dilla_client::state::{AppState, ChannelId, CommunityId, MessageId};
 use dilla_client::testing::host::{
-    Host, PASSWORD, Person, clear_session, community, repo_root, sign_up, start, start_host,
-    wait_for,
+    Host, Person, clear_session, community, second_device, sign_up, start, start_host, wait_for,
 };
 use dilla_client::{Client, ClientError};
 
@@ -186,39 +180,6 @@ async fn react_and_unreact_between_two_devices() {
     }
     chips_are(&alice, channel, body, vec![(THUMBS_UP, 1, false)]).await;
     chips_are(&bob, channel, body, vec![(THUMBS_UP, 1, true)]).await;
-}
-
-/// A second device of one account: signs in the way the app does (password, the authenticator code, the recovery key).
-async fn second_device(host: &Host, person: &mut Person, tag: &str) -> Client {
-    let root = repo_root().join(format!(
-        "target/testing-client-{tag}-{}-second-{}",
-        person.username,
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&root);
-    let cfg: InstanceConfig = Instances::load(&root)
-        .expect("an instance list")
-        .add(person.cfg.server.clone())
-        .expect("an instance");
-    let kc = Arc::new(MemoryKeychain::new());
-    let mut sign_in = SignIn::new(cfg.clone(), kc.clone()).expect("a sign-in");
-    let owed = sign_in
-        .login(&person.username, PASSWORD)
-        .await
-        .expect("the password");
-    assert_eq!(owed, Owed::Code);
-    sign_in
-        .code(&person.next_code(host))
-        .await
-        .expect("the code");
-    sign_in
-        .add_device(&person.recovery_key)
-        .await
-        .expect("the recovery key");
-    drop(sign_in);
-    tokio::task::spawn_blocking(move || Client::start(cfg, kc).expect("the second device starts"))
-        .await
-        .unwrap()
 }
 
 /// e2e/web/core-worker.spec.ts, "two devices of one account fold edits, reactions, replies, pins and deletes" (its

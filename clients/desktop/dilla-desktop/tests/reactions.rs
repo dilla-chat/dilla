@@ -25,6 +25,7 @@ use gpui::{
     Styled, TestAppContext, VisualTestContext, Window, div,
 };
 
+use dilla_client::testing::scratch::ScratchDir;
 use support::world;
 
 fn fixture(name: &str) -> PathBuf {
@@ -419,11 +420,8 @@ fn keyboard_reactions_bar_focus_order() {
 
 // ---- behaviour: the shipping window against a real dillad ----
 
-fn scratch_dir(tag: &str) -> PathBuf {
-    let dir = world::repo_root().join(format!("target/{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn scratch_dir(tag: &str) -> ScratchDir {
+    ScratchDir::in_target(tag)
 }
 
 /// e2e/web/conversation.spec.ts, "edit, reply, react, pin and delete between the browser and the peer" (its react part,
@@ -597,7 +595,6 @@ fn app_chip_click_toggles_the_reaction() {
     let _ = UserId(alice.user_id);
     drop(app);
     bob_client.stop();
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// R20: GPUI skips a font family whose faces lack 'm' (an editor measures with it), and Noto Color Emoji has none, so a

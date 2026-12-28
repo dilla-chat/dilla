@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use dilla_client::gateway::frames::{self, Frame, FrameError, Op, Value};
 use dilla_client::gateway::{AuthToken, GatewayOptions, ReadyInfo, WsGateway};
 use dilla_client::seams::{DisconnectReason, Gateway, GatewayError, GatewayEvent};
+use dilla_client::testing::scratch::ScratchDir;
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
@@ -941,20 +942,13 @@ struct Host {
     child: std::process::Child,
     public: String,
     control: String,
-    _data: TempDir,
+    _data: ScratchDir,
 }
 
 impl Drop for Host {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-    }
-}
-
-struct TempDir(PathBuf);
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
@@ -977,9 +971,7 @@ fn start_host() -> Host {
         "{} missing: cargo build -p dilla-core-wasi --target wasm32-wasip1 --release",
         wasm.display()
     );
-    let data = root.join(format!("target/gateway-test-host-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&data);
-    std::fs::create_dir_all(&data).unwrap();
+    let data = ScratchDir::in_target("gateway-test-host");
     let mut child = std::process::Command::new(bin)
         .args([
             "-listen",
@@ -993,7 +985,7 @@ fn start_host() -> Host {
         .arg("-core")
         .arg(&wasm)
         .arg("-data-dir")
-        .arg(&data)
+        .arg(&*data)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::inherit())
         .spawn()
@@ -1014,7 +1006,7 @@ fn start_host() -> Host {
         child,
         public: public.unwrap(),
         control: control.unwrap(),
-        _data: TempDir(data),
+        _data: data,
     }
 }
 

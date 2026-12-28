@@ -234,6 +234,24 @@ test('the pin rule reads composite actions and .yaml files, exempts local action
     assert.ok(problems.some((p) => p.startsWith('x.yml')), `${step}: ${problems.join('\n')}`);
   }
   assertReported(withFile('.github/workflows/x.yml', 'a: b: c\n'), 'x.yml: invalid YAML');
+  // What the parser gives back more often than it is written: an aliased step.
+  assertReported(withFile('.github/workflows/x.yml', `jobs:\n  x:\n    steps: &s\n      - uses: ${use('actions/checkout')}\n  y:\n    steps: *s\n`), 'x.yml: a "uses:" is repeated by a YAML alias');
+});
+
+test('the pin rule takes an action from the YAML, not from a text that only looks like one', () => {
+  const block = (style, uses) => `jobs:\n  x:\n    steps:\n      - run: ${style}\n          cat > w.yml <<'E'\n          - uses: ${uses}\n          uses: ${uses}\n          E\n        env:\n          NOTE: "uses: ${uses}"\n      # - uses: ${uses}\n`;
+  const x = (text) => {
+    const root = workflowsRoot();
+    writeFileSync(join(root, '.github', 'workflows', 'x.yml'), text);
+    return checkActionPins(root);
+  };
+  for (const style of ['|', '|-', '>', '>-']) {
+    for (const uses of ['actions/checkout@v7', `actions/checkout@${'a'.repeat(40)} # v7`]) assert.deepEqual(x(block(style, uses)), [], `${style} ${uses}`);
+  }
+  // The step behind such a text is read, on its own line.
+  assertReported(x(`${block('|', 'actions/checkout@v6')}      - uses: actions/checkout@v7\n`), 'x.yml:12: actions/checkout@v7 must be pinned');
+  // A text does not hide the same action written in a way the check cannot read.
+  assertReported(x(`${block('|', 'actions/checkout@v7')}      - { uses: actions/checkout@v7 }\n`), 'x.yml:12: "uses: actions/checkout@v7" is written in a way this check cannot read');
 });
 
 test('unpinned takes out the commit and its version, and nothing else', () => {

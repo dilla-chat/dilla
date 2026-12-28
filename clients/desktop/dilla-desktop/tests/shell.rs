@@ -945,7 +945,7 @@ fn revoked_device_boot_explains_and_resets(cx: &mut TestAppContext) {
     world::community(&host, &ada, "Revoked", &[]);
     world::clear_session(&ada);
     let first = dilla_client::state::DeviceId(ada.device_id);
-    let (second, second_root) = rt.block_on(world::second_device(&host, &mut ada, tag));
+    let second = rt.block_on(world::second_device(&host, &mut ada, tag));
     rt.block_on(async {
         second
             .devices()
@@ -976,7 +976,6 @@ fn revoked_device_boot_explains_and_resets(cx: &mut TestAppContext) {
     );
     reset_and_expect_forgotten(&app, vcx, &root, &cfg);
     drop(rt);
-    let _ = std::fs::remove_dir_all(second_root);
 }
 
 /// An account with two devices on a real host: a window runs the first one, the second removes it.

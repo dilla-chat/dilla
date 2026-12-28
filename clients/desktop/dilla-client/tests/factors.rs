@@ -18,6 +18,7 @@ use dilla_client::keychain::MemoryKeychain;
 use dilla_client::signin::{Owed, SignIn, SignInError};
 use dilla_client::state::{AccountPhase, AppState, ConnectionStatus};
 use dilla_client::testing::host as h;
+use dilla_client::testing::scratch::ScratchDir;
 use zeroize::Zeroizing;
 
 fn z(s: &str) -> Zeroizing<String> {
@@ -166,8 +167,7 @@ async fn step_up_backup_codes_remove_and_password() {
             .is_some_and(|f| f.password_changed.is_some())
     })
     .await;
-    let root = h::repo_root().join(format!("target/t26-pw-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = ScratchDir::in_target("t26-pw");
     let cfg = Instances::load(&root)
         .unwrap()
         .add(url::Url::parse(&host.public).unwrap())
@@ -181,7 +181,6 @@ async fn step_up_backup_codes_remove_and_password() {
         flow.login("ada", "a new password 1").await.unwrap(),
         Owed::Code
     );
-    let _ = std::fs::remove_dir_all(&root);
     world::stop(client).await;
 }
 
@@ -211,8 +210,7 @@ async fn password_then_factor_then_key_backup_code_waits() {
         .await
         .unwrap();
 
-    let root = h::repo_root().join(format!("target/t26-order-new-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = ScratchDir::in_target("t26-order-new");
     let server = url::Url::parse(&host.public).unwrap();
 
     // The second device: login, code, key.
@@ -281,8 +279,7 @@ async fn password_then_factor_then_key_backup_code_waits() {
     assert_eq!(after.backup_codes_left, 9);
     // A spent code does not sign in again.
     assert_eq!(flow.login("ada", h::PASSWORD).await.unwrap(), Owed::Code);
-    let root3 = h::repo_root().join(format!("target/t26-order-third-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root3);
+    let root3 = ScratchDir::in_target("t26-order-third");
     let cfg3 = Instances::load(&root3)
         .unwrap()
         .add(url::Url::parse(&host.public).unwrap())
@@ -296,8 +293,6 @@ async fn password_then_factor_then_key_backup_code_waits() {
         SignInError::BackupFailed
     );
     world::stop(first).await;
-    let _ = std::fs::remove_dir_all(&root);
-    let _ = std::fs::remove_dir_all(&root3);
 }
 
 /// The system-browser ceremony against dillad's `desktop-auth` routes: the instance takes the request (its challenge is
@@ -496,8 +491,7 @@ async fn back_after_a_wrong_key_lets_another_account_sign_in() {
     let invite = host.invites.last().unwrap().clone();
     let mut ada = h::sign_up(&host, &invite, "ada", "Ada", "t26-back").await;
     let mut bea = h::sign_up(&host, &invite, "bea", "Bea", "t26-back").await;
-    let root = h::repo_root().join(format!("target/t26-back-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = ScratchDir::in_target("t26-back");
     let cfg = Instances::load(&root)
         .unwrap()
         .add(url::Url::parse(&host.public).unwrap())
@@ -524,7 +518,6 @@ async fn back_after_a_wrong_key_lets_another_account_sign_in() {
     assert_eq!(s.account.username, "bea");
     world::stop(client).await;
     let _ = ada;
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// The operator's reset of one account's second factors (POST `<control>/debug/reset-factors`, the test host's twin of
@@ -634,8 +627,7 @@ async fn an_operator_reset_reaches_a_live_client_with_no_reload() {
 async fn after_a_reset_a_fresh_device_takes_the_password_then_the_setup() {
     let (host, ada, community) = ada_with_a_server("t28-reset-fresh").await;
     reset_factors(&host, "ada").await;
-    let root = h::repo_root().join(format!("target/t28-reset-fresh-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = ScratchDir::in_target("t28-reset-fresh");
     let cfg = Instances::load(&root)
         .unwrap()
         .add(url::Url::parse(&host.public).unwrap())
@@ -675,7 +667,6 @@ async fn after_a_reset_a_fresh_device_takes_the_password_then_the_setup() {
         state_uploaded(&cfg, &kc),
         "the ready uploaded the state backup"
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Whether the store's sealed state object is marked uploaded (`sealed_objects`' third element). Opens the store, so

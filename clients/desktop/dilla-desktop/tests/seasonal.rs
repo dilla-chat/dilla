@@ -161,7 +161,7 @@ fn hint(cx: &mut VisualTestContext) -> String {
 fn the_switch_is_on_by_default_and_reads_saved(cx: &mut TestAppContext) {
     let dir = root("default");
     // A switch-off saved earlier that still covers today (the real date: no override).
-    let ahead = jiff::Zoned::now()
+    let ahead = jiff::ZonedDateTime::now()
         .date()
         .checked_add(jiff::Span::new().days(30))
         .expect("a date");

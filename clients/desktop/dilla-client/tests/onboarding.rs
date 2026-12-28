@@ -5,7 +5,6 @@
 //!
 //! Needs `target/dilla-testhost` and the WASI core (see `dilla_client::testing::host`).
 
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -26,6 +25,7 @@ use dilla_client::state::{
 };
 use dilla_client::store::open_store;
 use dilla_client::testing::host::{self, Host, PASSWORD, Person};
+use dilla_client::testing::scratch::ScratchDir;
 use dilla_core::cbor::{Encoder, decode_strict};
 use zeroize::Zeroizing;
 
@@ -35,24 +35,14 @@ mod world;
 const IGNORE: &str = "needs dillad";
 const WAIT: Duration = Duration::from_secs(60);
 
-/// A data root of its own under `target/`, removed when dropped.
-struct Root(PathBuf);
-
-impl Drop for Root {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 /// A new device of no account yet: its instance config and keychain.
-fn new_device(host: &Host, tag: &str) -> (InstanceConfig, Arc<MemoryKeychain>, Root) {
-    let root = host::repo_root().join(format!("target/t25-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+fn new_device(host: &Host, tag: &str) -> (InstanceConfig, Arc<MemoryKeychain>, ScratchDir) {
+    let root = ScratchDir::in_target(&format!("t25-{tag}"));
     let mut instances = Instances::load(&root).unwrap();
     let cfg = instances
         .add(url::Url::parse(&host.public).unwrap())
         .unwrap();
-    (cfg, Arc::new(MemoryKeychain::new()), Root(root))
+    (cfg, Arc::new(MemoryKeychain::new()), root)
 }
 
 fn cbor(f: impl FnOnce(&mut Encoder)) -> Vec<u8> {

@@ -440,7 +440,7 @@ async fn a_returning_member_on_a_new_device_gets_thirty_days() {
     post(&a, general, "second").await;
 
     tokio::task::block_in_place(|| advance_clock(&host, 60));
-    let (b, root) = second_device(&host, &mut pb, tag).await;
+    let b = second_device(&host, &mut pb, tag).await;
     let device = b
         .state()
         .borrow()
@@ -466,7 +466,6 @@ async fn a_returning_member_on_a_new_device_gets_thirty_days() {
     assert_eq!(held[0].sender_user, pa.user_id);
     b.halt();
     drop(b);
-    let _ = std::fs::remove_dir_all(root);
 }
 
 /// The peer publishes a device list without its own device: the sharer reads the list again and answers nothing.
