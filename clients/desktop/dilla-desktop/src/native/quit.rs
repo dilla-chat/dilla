@@ -7,7 +7,7 @@
 //! - `active_call`: its client's own call is not idle (joining, live or reconnecting; Shell.tsx `call.channelId !==
 //!   null || call.recoveryChannelId !== null`);
 //! - `unsaved_draft`: files in one of its attachment trays (lost at quit), or composer text not written to the
-//!   instance's prefs yet (the composer writes its draft 400 ms after the last change; the web's `pendingInput()`).
+//!   instance's prefs yet, or a message no outbox holds yet (it would not be sent, but be a draft again) (the composer writes its draft 400 ms after the last change; the web's `pendingInput()`).
 //!   A draft already in the prefs is not at risk: the native composer keeps drafts across restarts, which the web's
 //!   in-memory drafts did not;
 //! - `answered`: always, since a guard runs on the UI thread. The shell's "not responding" path stays for a provider
@@ -193,13 +193,21 @@ pub fn guard(id: InstanceId, cx: &mut App) {
 
 /// What instance `id` would lose if the app quit now.
 pub fn instance_guard(id: InstanceId, cx: &App) -> GuardState {
-    let Some(client) = crate::windows::running_client(cx, id) else {
-        return GuardState::IDLE;
+    crate::windows::running_client(cx, id)
+        .map_or(GuardState::IDLE, |client| client_guard(id, &client, cx))
+}
+
+/// What instance `id`, whose client is `client`, would lose.
+pub fn client_guard(id: InstanceId, client: &Rc<Client>, cx: &App) -> GuardState {
+    let (active_call, sending) = {
+        let states = client.state();
+        let state = states.borrow();
+        let in_call = state.voice.call.phase != CallPhase::Idle;
+        (in_call, !state.messages.sending.is_empty())
     };
-    let active_call = client.state().borrow().voice.call.phase != CallPhase::Idle;
     GuardState {
         active_call,
-        unsaved_draft: has_files(&client, cx) || has_unwritten_text(id, &client, cx),
+        unsaved_draft: sending || has_files(client, cx) || has_unwritten_text(id, client, cx),
         answered: true,
     }
 }

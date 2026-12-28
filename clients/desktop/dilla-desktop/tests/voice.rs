@@ -4321,9 +4321,20 @@ fn a_leave_whose_leaf_was_removed_first_answers_ok(cx: &mut TestAppContext) {
 #[gpui::test]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 fn a_removed_device_in_a_call_closes_its_microphone(cx: &mut TestAppContext) {
+    a_client_ends_in_a_call(cx, "t-removed-call", true);
+}
+
+/// A client that fails in a call leaves it. Its room does not end by itself then, as a removed device's does, so nothing
+/// else would leave.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_failed_client_in_a_call_leaves_it(cx: &mut TestAppContext) {
+    a_client_ends_in_a_call(cx, "t-failed-call", false);
+}
+
+fn a_client_ends_in_a_call(cx: &mut TestAppContext, tag: &str, removed: bool) {
     use dilla_client::testing::host as world;
     use dilla_desktop::{AppView, Launch, screens::boot::Boot};
-    let tag = "t-removed-call";
     let _media = media_slot();
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -4368,16 +4379,20 @@ fn a_removed_device_in_a_call_closes_its_microphone(cx: &mut TestAppContext) {
     let session = cx.update(|cx| Rc::downgrade(&voice::session_of(id, cx).expect("media")));
     assert!(session.upgrade().is_some(), "the microphone is open");
     let (reached, release) = client.voice().hold_next_leave();
+    if removed {
+        let key = zeroize::Zeroizing::new(ada.recovery_key.clone());
+        let answer = second.devices().revoke(DeviceId(ada.device_id), Some(key));
+        rt.block_on(answer).unwrap().expect("it is removed");
+    } else {
+        client.fail_for_test();
+    }
     drop(client);
-
-    let key = zeroize::Zeroizing::new(ada.recovery_key.clone());
-    let removed = second.devices().revoke(DeviceId(ada.device_id), Some(key));
-    rt.block_on(removed).unwrap().expect("it is removed");
     let deadline = std::time::Instant::now() + CALL_WAIT;
-    while window.read_with(cx, |a, _| a.failure_boot()).unwrap() != Some(Boot::Revoked) {
+    let said = |b: Option<Boot>| b.is_some_and(|b| !removed || b == Boot::Revoked);
+    while !said(window.read_with(cx, |a, _| a.failure_boot()).unwrap()) {
         assert!(
             std::time::Instant::now() < deadline,
-            "the signed-out screen"
+            "the screen of its end"
         );
         cx.run_until_parked();
         std::thread::sleep(std::time::Duration::from_millis(20));

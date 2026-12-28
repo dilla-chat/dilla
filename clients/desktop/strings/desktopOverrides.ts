@@ -133,7 +133,7 @@ export const desktopOverrides = {
   'signalSettings.voice.autoHintOn': 'Dilla picks the threshold from your room noise. Turn off to drag the line yourself.',
   'signalSettings.voice.testHint': 'Talk normally. The bar is your level; the white line is where Dilla starts sending your voice. Your voice plays back so you hear what others hear, so wear headphones.',
   'signin.done.next': 'Open Dilla',
-  'signin.error.noBackupState': 'This account has no backup to recover from on {instance}. Sign in on a device that still holds this account and open Dilla there; it repairs the backup. Then try again.',
+  'signin.error.noBackupState': 'This account’s backup on {instance} is missing or damaged. Your key is not the problem. Open Dilla on the device you added last and let it connect, then try again. If that does not help, ask whoever runs {instance}.',
   'signin.login.body': 'Use your Dilla username and password.',
   'update.required': 'Update Dilla to continue',
   // The Bot's features, described from a capital.

@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 
 use support::world;
 
+use dilla_desktop::screens::boot;
 use dilla_parity::screen::assert_screen;
 use dilla_parity::{Driver, Os};
 use gpui::{AppContext as _, TestAppContext, VisualTestContext};
@@ -998,7 +999,8 @@ impl TwoDevices {
         let host = world::start_host(tag, "127.0.0.1:0", None);
         let invite = host.invites.last().unwrap().clone();
         let mut ada = rt.block_on(world::sign_up(&host, &invite, "ada", "Ada", tag));
-        let community = world::community(&host, &ada, "Two devices", &[]);
+        let community =
+            world::community_with(&host, &ada, "Two devices", &[], &[(0, "later", None)]);
         world::clear_session(&ada);
         let second = rt.block_on(world::second_device(&host, &mut ada, tag));
         Self {
@@ -1029,8 +1031,11 @@ impl TwoDevices {
             .unwrap()
             .devices()
             .revoke(first, Some(key));
+        let removed =
+            async { tokio::time::timeout(std::time::Duration::from_secs(60), removed).await };
         self.rt
             .block_on(removed)
+            .expect("the removal ends")
             .expect("the client answers")
             .expect("the second device removes the first");
     }
@@ -1045,6 +1050,43 @@ impl Drop for TwoDevices {
 }
 
 type App = gpui::Entity<dilla_desktop::app::AppView>;
+
+/// Opens the first channel with the caret in its composer; answers the shell.
+fn write_in_general(
+    app: &App,
+    vcx: &mut VisualTestContext,
+    client: &dilla_client::Client,
+    two: &TwoDevices,
+) -> gpui::Entity<dilla_desktop::screens::shell::ShellView> {
+    // Let go of the state first: drawing reads it, and a second read waits behind a client that wants to write.
+    let general = client.state().borrow().channels[0].id;
+    write_in(app, vcx, general, two)
+}
+
+/// The same for `channel`.
+fn write_in(
+    app: &App,
+    vcx: &mut VisualTestContext,
+    channel: dilla_client::state::ChannelId,
+    two: &TwoDevices,
+) -> gpui::Entity<dilla_desktop::screens::shell::ShellView> {
+    let shell = app.read_with(vcx, |a, _| a.shell()).unwrap();
+    shell.update(vcx, |s, cx| {
+        let community = dilla_client::state::CommunityId(two.community);
+        let channel = Some(channel);
+        s.navigate(
+            dilla_desktop::router::Route::Channel { community, channel },
+            cx,
+        );
+    });
+    vcx.run_until_parked();
+    vcx.update(|window, cx| {
+        let field = shell.read(cx).composer_focus(cx);
+        window.focus(&field, cx);
+    });
+    vcx.run_until_parked();
+    shell
+}
 
 /// Waits for the shell and a client that is online; answers the client.
 fn online(app: &App, vcx: &mut VisualTestContext) -> std::rc::Rc<dilla_client::Client> {
@@ -1092,30 +1134,288 @@ fn a_device_removed_while_it_runs_shows_the_signed_out_screen(cx: &mut TestAppCo
     reset_and_expect_forgotten(&app, vcx, &two.root(), two.cfg());
 }
 
+/// The screen of an owed second factor has no other way out than its own Forget: a removal is said there as well.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_device_removed_while_it_owes_a_factor_shows_the_signed_out_screen(cx: &mut TestAppContext) {
+    let two = TwoDevices::new("qf-factor");
+    let (app, vcx) = boot_window(cx, &two.root(), two.ada.kc.clone());
+    let client = online(&app, vcx);
+    let probe = client.store_probe();
+    client.owe_factor_for_test();
+    until_screen(vcx, "the factor screen", |vcx| {
+        app.read_with(vcx, |a, _| a.screen_name()) == "factor"
+    });
+    two.remove_first();
+    // Nothing tells a device with no gateway; the next thing that the screen asks does.
+    client.factor_completed();
+    drop(client);
+    until_signed_out(&app, vcx);
+    until_screen(vcx, "the old client is gone", |_| probe.is_closed());
+    assert!(two.cfg().data_dir.exists(), "nothing is deleted yet");
+}
+
+/// A sign-out made here whose answer was lost, and which the host turns out to have taken only later. With nothing unsent
+/// the store goes, as the person asked. What they went on writing meanwhile is not deleted without a word.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_sign_out_done_late_keeps_what_was_written_meanwhile(cx: &mut TestAppContext) {
+    let two = TwoDevices::new("qf-late");
+    let (app, vcx) = boot_window(cx, &two.root(), two.ada.kc.clone());
+    let client = online(&app, vcx);
+    let probe = client.store_probe();
+    client.sign_out_unanswered_for_test();
+    let shell = write_in_general(&app, vcx, &client, &two);
+    vcx.simulate_input("written meanwhile");
+    drop((shell, client));
+    two.remove_first();
+    until_signed_out(&app, vcx);
+    until_screen(vcx, "the old client is gone", |_| probe.is_closed());
+    assert!(two.cfg().data_dir.exists(), "nothing is deleted yet");
+    assert_eq!(
+        app.read_with(vcx, |a, _| a.unsent().map(str::to_owned))
+            .as_deref(),
+        Some("written meanwhile")
+    );
+    reset_and_expect_forgotten(&app, vcx, &two.root(), two.cfg());
+}
+
+/// Enter empties the field, so until the host has a message it is as unsent as a draft: it keeps the store, and the screen
+/// offers it, oldest first and before what is still in the field.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_sign_out_done_late_keeps_a_message_the_host_never_got(cx: &mut TestAppContext) {
+    let two = TwoDevices::new("qf-late-sent");
+    let (app, vcx) = boot_window(cx, &two.root(), two.ada.kc.clone());
+    let client = online(&app, vcx);
+    client.sign_out_unanswered_for_test();
+    let shell = write_in_general(&app, vcx, &client, &two);
+    // Without a connection a send waits for its channel to open, so the outbox does not hold it yet.
+    client.disconnect();
+    for text in ["sent first", "sent second"] {
+        vcx.simulate_input(text);
+        vcx.simulate_keystrokes("enter");
+        vcx.run_until_parked();
+        assert_eq!(shell.read_with(vcx, |s, cx| s.composer_value(cx)), "");
+    }
+    vcx.simulate_input("still writing");
+    two.remove_first();
+    client.reconnect();
+    drop((shell, client));
+    until_signed_out(&app, vcx);
+    assert!(two.cfg().data_dir.exists(), "nothing is deleted yet");
+    assert_eq!(
+        app.read_with(vcx, |a, _| a.unsent().map(str::to_owned))
+            .as_deref(),
+        Some("sent first\n\nsent second\n\nstill writing")
+    );
+}
+
+/// The texts that `client`'s log of `channel` shows, with whether each still waits.
+fn log_of(
+    client: &dilla_client::Client,
+    channel: dilla_client::state::ChannelId,
+) -> Vec<(String, bool)> {
+    let state = client.state().borrow().clone();
+    let waits = |i: &dilla_client::state::TimelineItem| {
+        i.state == dilla_client::state::TimelineItemState::Pending
+    };
+    let rows = state.log_items(channel).filter(|i| !i.body.is_empty());
+    rows.map(|i| (i.body.clone(), waits(i))).collect()
+}
+
+/// The channel that nothing has opened yet, once the client has no connection: a message to it waits for the opening.
+fn unopened(client: &dilla_client::Client) -> dilla_client::state::ChannelId {
+    client.disconnect();
+    let state = client.state().borrow().clone();
+    let later = state.channels.iter().find(|c| c.name == "later").unwrap();
+    assert!(!state.timelines.contains_key(&later.id));
+    later.id
+}
+
+/// Whether quitting asks first.
+fn guard_asks(
+    client: &std::rc::Rc<dilla_client::Client>,
+    two: &TwoDevices,
+    vcx: &mut VisualTestContext,
+) -> bool {
+    let id = two.cfg().id;
+    vcx.update(|_, cx| dilla_desktop::native::quit::client_guard(id, client, cx).unsaved_draft)
+}
+
+fn press_enter(vcx: &mut VisualTestContext, text: &str) {
+    vcx.simulate_input(text);
+    vcx.simulate_keystrokes("enter");
+    vcx.run_until_parked();
+}
+
+/// Without a connection a message is in the log at once, as one that waits, and quitting asks first. It goes once when the
+/// connection is back, whatever the person did meanwhile.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_message_without_a_connection_waits_in_sight_and_goes_once(cx: &mut TestAppContext) {
+    let two = TwoDevices::new("qf-waits");
+    let (app, vcx) = boot_window(cx, &two.root(), two.ada.kc.clone());
+    let client = online(&app, vcx);
+    let later = unopened(&client);
+    let shell = write_in(&app, vcx, later, &two);
+    assert!(!guard_asks(&client, &two, vcx), "nothing is unsent yet");
+    press_enter(vcx, "only once");
+    until_screen(vcx, "the message waits in the log", |_| {
+        log_of(&client, later) == [("only once".to_owned(), true)]
+    });
+    assert!(guard_asks(&client, &two, vcx));
+    until_screen(vcx, "the row is drawn", |vcx| {
+        vcx.update(|window, _| {
+            window.activate_a11y_for_test();
+            window.refresh();
+        });
+        vcx.run_until_parked();
+        let tree = vcx.update(|window, _| window.a11y_tree_update());
+        let labels = tree.iter().flat_map(|t| &t.nodes);
+        let mut labels = labels.filter_map(|(_, n)| n.label());
+        labels.any(|l| l.contains("only once"))
+    });
+
+    press_enter(vcx, "");
+    shell.update(vcx, |s, cx| {
+        s.navigate(dilla_desktop::router::Route::Activity, cx)
+    });
+    vcx.run_until_parked();
+    write_in(&app, vcx, later, &two);
+    assert_eq!(shell.read_with(vcx, |s, cx| s.composer_value(cx)), "");
+    press_enter(vcx, "");
+
+    client.reconnect();
+    until_screen(vcx, "the message is stored", |_| {
+        log_of(&client, later) == [("only once".to_owned(), false)]
+    });
+    assert!(client.state().borrow().messages.sending.is_empty());
+    assert!(!guard_asks(&client, &two, vcx));
+    assert_eq!(boot::unsent_text(&client.prefs(), &[]), None);
+}
+
+/// The app quits while messages wait: the next start has them as the channel's draft, in their order and before what stood in
+/// the field, and sends nothing by itself.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_message_that_waits_when_the_app_quits_is_a_draft_again(cx: &mut TestAppContext) {
+    let two = TwoDevices::new("qf-quits");
+    let (app, vcx) = boot_window(cx, &two.root(), two.ada.kc.clone());
+    let client = online(&app, vcx);
+    let probe = client.store_probe();
+    let later = unopened(&client);
+    let shell = write_in(&app, vcx, later, &two);
+    press_enter(vcx, "sent first");
+    press_enter(vcx, "sent second");
+    vcx.simulate_input("still writing");
+    shell.update(vcx, |s, cx| s.flush_draft(cx));
+    // The process ends: its windows and its client go, whatever was under way.
+    client.halt();
+    let id = two.cfg().id;
+    vcx.update(|window, cx| {
+        dilla_desktop::release::release_client(&client, cx);
+        dilla_desktop::windows::drop_client(cx, id);
+        window.remove_window();
+    });
+    drop((shell, client, app));
+    until_screen(vcx, "the client is gone", |_| probe.is_closed());
+
+    let (cfg, kc) = (two.cfg().clone(), two.ada.kc.clone());
+    let next = std::thread::spawn(move || dilla_client::Client::start(cfg, kc));
+    let next = next.join().unwrap().expect("the next start");
+    let draft = next
+        .prefs()
+        .get::<String>(&format!("drafts.{}", later.hex()));
+    assert_eq!(
+        draft.as_deref(),
+        Some("sent first\n\nsent second\n\nstill writing")
+    );
+    let mut states = next.state();
+    let online = states.wait_for(|s| {
+        s.connection.status == dilla_client::state::ConnectionStatus::Online
+            && s.timelines.contains_key(&later)
+    });
+    let online = async { tokio::time::timeout(std::time::Duration::from_secs(60), online).await };
+    two.rt
+        .block_on(async { online.await.expect("online").map(drop) })
+        .unwrap();
+    assert_eq!(log_of(&next, later), []);
+    next.stop();
+}
+
+/// A message that is refused before the outbox has it is not lost and not sent: its channel's draft has the text, and in the
+/// field it stands before what was typed since.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_refused_message_is_the_persons_again(cx: &mut TestAppContext) {
+    use dilla_client::features::sending::Post;
+    let two = TwoDevices::new("qf-refused");
+    let (app, vcx) = boot_window(cx, &two.root(), two.ada.kc.clone());
+    let client = online(&app, vcx);
+    let later = unopened(&client);
+    let shell = write_in(&app, vcx, later, &two);
+
+    vcx.simulate_input("typed since");
+    let held = client.messages().hold(&Post {
+        channel: later,
+        typed: "refused",
+        body: "refused",
+        files: &[],
+        reply: None,
+    });
+    let composer = shell.read_with(vcx, |s, _| s.composer());
+    composer.update(vcx, |c, cx| c.take_back(held, cx));
+    vcx.run_until_parked();
+    let whole = "refused\n\ntyped since";
+    assert_eq!(shell.read_with(vcx, |s, cx| s.composer_value(cx)), whole);
+    let draft = |client: &dilla_client::Client| {
+        let key = format!("drafts.{}", later.hex());
+        client.prefs().get::<String>(&key)
+    };
+    assert_eq!(draft(&client).as_deref(), Some(whole));
+
+    // The whole way: the channel is deleted while the message waits for the connection.
+    vcx.simulate_keystrokes("ctrl-a backspace");
+    vcx.run_until_parked();
+    press_enter(vcx, "to a channel that goes");
+    let second = two.second.as_ref().unwrap();
+    let gone = second.server_admin().delete_channel(later);
+    two.rt.block_on(gone.wait()).expect("deleted");
+    client.reconnect();
+    until_screen(vcx, "the text is a draft", |_| {
+        draft(&client).as_deref() == Some("to a channel that goes")
+    });
+    assert_eq!(
+        log_of(&client, later)
+            .iter()
+            .filter(|(_, waits)| !waits)
+            .count(),
+        0
+    );
+}
+
+/// With nothing unsent the late end of that sign-out is what the person asked for: the store goes, then the sign-in.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_sign_out_done_late_with_nothing_unsent_wipes(cx: &mut TestAppContext) {
+    let two = TwoDevices::new("qf-late-empty");
+    let (app, vcx) = boot_window(cx, &two.root(), two.ada.kc.clone());
+    online(&app, vcx).sign_out_unanswered_for_test();
+    two.remove_first();
+    until_screen(vcx, "the sign-in", |vcx| {
+        app.read_with(vcx, |a, _| a.shows_sign_in()) && !two.cfg().data_dir.exists()
+    });
+}
+
 /// What was typed in the moment before the removal is not lost: the screen copies it, and offers it again after a restart.
 #[gpui::test]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 fn a_draft_typed_just_before_the_removal_can_be_copied(cx: &mut TestAppContext) {
-    use dilla_client::state::CommunityId;
     let two = TwoDevices::new("qf-draft");
     let (app, vcx) = boot_window(cx, &two.root(), two.ada.kc.clone());
     let client = online(&app, vcx);
-    let general = client.state().borrow().channels[0].id;
-    let shell = app.read_with(vcx, |a, _| a.shell()).unwrap();
-    shell.update(vcx, |s, cx| {
-        let community = CommunityId(two.community);
-        let channel = Some(general);
-        s.navigate(
-            dilla_desktop::router::Route::Channel { community, channel },
-            cx,
-        );
-    });
-    vcx.run_until_parked();
-    vcx.update(|window, cx| {
-        let field = shell.read(cx).composer_focus(cx);
-        window.focus(&field, cx);
-    });
-    vcx.run_until_parked();
+    let shell = write_in_general(&app, vcx, &client, &two);
     // The window's clock stands still from the last word to the end, so the composer has not written it yet.
     vcx.simulate_input("not sent yet");
     assert_eq!(
@@ -1123,7 +1423,7 @@ fn a_draft_typed_just_before_the_removal_can_be_copied(cx: &mut TestAppContext) 
         "not sent yet"
     );
     let prefs = dilla_client::prefs::Prefs::instance(&two.cfg().data_dir);
-    assert_eq!(dilla_desktop::screens::boot::unsent_text(&prefs), None);
+    assert_eq!(dilla_desktop::screens::boot::unsent_text(&prefs, &[]), None);
     drop(shell);
     two.remove_first();
     let mut states = client.state();

@@ -1096,11 +1096,12 @@ pub fn section(
         t("settingsRedesign.roles.intro"),
     );
     let Some(role) = view.role.clone() else {
-        return Page::new(head)
-            .block(Skeleton::new("roles-loading", 3, t("roles.loading")))
-            .into_div()
-            .id("settings-roles")
-            .into_any_element();
+        let page = Page::new(head);
+        let page = match super::roles_not_loaded("roles-error", w, "people", community, cx) {
+            Some(failed) => page.block(failed),
+            None => page.block(Skeleton::new("roles-loading", 3, t("roles.loading"))),
+        };
+        return page.into_div().id("settings-roles").into_any_element();
     };
 
     // The optimistic change holds while the role is as it was when it was made.

@@ -119,7 +119,8 @@ impl Prefs {
         })
     }
 
-    fn update(&self, f: impl FnOnce(&mut Map<String, Value>)) -> Result<(), PrefsError> {
+    /// One read, change and write of the file.
+    pub(crate) fn update(&self, f: impl FnOnce(&mut Map<String, Value>)) -> Result<(), PrefsError> {
         let _write = WRITE
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);

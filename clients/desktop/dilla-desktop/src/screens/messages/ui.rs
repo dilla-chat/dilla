@@ -13,6 +13,7 @@ use dilla_client::Client;
 use dilla_client::features::moderation::{
     Evidence, Refusal, Removal, RemovalOutcome, removal_reason_ok,
 };
+use dilla_client::features::sending;
 use dilla_client::state::{ChannelId, CommunityId, Member, MessageId, TimelineItem, UserId};
 use gpui::{
     App, AppContext as _, Context, Entity, EntityInputHandler as _, Focusable as _, Subscription,
@@ -628,7 +629,20 @@ impl<K: Copy + PartialEq> LogEntrances<K> {
         }
         let mount = self.mount.as_mut().expect("just mounted");
         let first_paint = std::mem::take(&mut mount.fresh);
-        let seen = if reduced { long_ago } else { now };
+        // A message that was on its way is in the outbox now, under a key of its own: its row goes on, it does not enter
+        // a second time.
+        let queued = self
+            .entrances
+            .keys()
+            .find(|k| sending::is_row(k) && !order.contains(k))
+            .cloned();
+        let since = queued.and_then(|k| Some(self.entrances.of(&k, now)?.0));
+        let entered = since.and_then(|since| now.checked_sub(since));
+        let seen = if reduced {
+            long_ago
+        } else {
+            entered.unwrap_or(now)
+        };
         let rows = self
             .entrances
             .sync(stagger(order, first_paint), seen, token::ENTER);
@@ -1641,6 +1655,27 @@ mod entrance_tests {
         let again = log.enter(a, &rows, later, false);
         assert!(again.remounted && again.running);
         assert_eq!(log.of("k1", later).unwrap().1, token::STAGGER);
+    }
+
+    /// A message on its way enters once: the outbox's row takes its place, and does not fade in again.
+    #[test]
+    fn a_queued_message_goes_on_in_the_row_it_had() {
+        let mut log: LogEntrances<ChannelId> = LogEntrances::default();
+        let channel = ChannelId([1; 16]);
+        let t0 = Instant::now();
+        log.enter(channel, &["s1".into(), "w9".into()], t0, false);
+        let later = t0 + Duration::from_secs(5);
+        log.enter(channel, &["s1".into(), "oab".into()], later, false);
+        let since = |key| log.of(key, later).unwrap().0;
+        assert_eq!(since("oab"), Duration::from_secs(5));
+        let after = later + Duration::from_secs(5);
+        log.enter(
+            channel,
+            &["s1".into(), "oab".into(), "s2".into()],
+            after,
+            false,
+        );
+        assert_eq!(log.of("s2", after).unwrap().0, Duration::ZERO);
     }
 }
 

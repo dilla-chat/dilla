@@ -227,6 +227,8 @@ enum Update {
     Unlisted,
     /// A session established again over HTTP met an instance that fails the signer pin ([`Api::on_pin_refused`]).
     SignerPinRefused,
+    /// The instance refused this device as an HTTP call established its session again ([`Api::on_device_refused`]).
+    DeviceRefused,
     /// Feature `testing` ([`Client::hold_publisher`]): the publisher waits here until the sender answers or drops.
     #[cfg(feature = "testing")]
     Hold(oneshot::Receiver<()>),
@@ -264,6 +266,10 @@ fn client_api(
     ));
     // Final review I1: an HTTP signer-pin refusal fails the account closed.
     api.on_pin_refused(pin_refusal_hook(updates.clone()));
+    let refused_device = updates.clone();
+    api.on_device_refused(Arc::new(move || {
+        let _ = refused_device.send(Update::DeviceRefused);
+    }));
     api
 }
 
@@ -646,6 +652,8 @@ pub(crate) struct Inner {
     /// The channels whose pins were asked while their group could not be read (`features::messages::load_pins`): read
     /// again on a release; and each pins dialog's generation, so a read for a closed dialog publishes nothing.
     pins_waiting: Arc<Mutex<crate::features::messages::PinReads>>,
+    /// The texts of refused messages that the person got back ([`crate::features::sending`]).
+    pub(crate) returned: crate::features::sending::Returned,
     /// The newest message search, so that an older one stops (`features::search`).
     searches: Arc<crate::features::search::Newest>,
     /// The runs that take deleted messages' files off the server (`features::purge`).
@@ -870,6 +878,8 @@ impl Client {
             pre_connect: Some(pin_check(api.clone(), core.clone())),
         });
         let removals = Arc::new(Mutex::new(RemovalGate::with_owed(engine.removals_owed())));
+        let prefs = Prefs::instance(&cfg.data_dir);
+        crate::features::sending::restore(&prefs);
         let inner = Arc::new(Inner {
             removals: removals.clone(),
             link: link.clone(),
@@ -878,7 +888,7 @@ impl Client {
             updates: updates.clone(),
             state: state_rx,
             runtime: runtime.handle().clone(),
-            prefs: Prefs::instance(&cfg.data_dir),
+            prefs,
             upkeep: upkeep.clone(),
             self_removed: self_removed.clone(),
             blobs: Arc::default(),
@@ -891,6 +901,7 @@ impl Client {
             emoji: Arc::default(),
             previews: Arc::default(),
             pins_waiting: Arc::default(),
+            returned: Default::default(),
             searches: Arc::default(),
             purges: crate::features::purge::Runs::default(),
             settled_removals: Default::default(),
@@ -1094,6 +1105,22 @@ impl Client {
     #[cfg(feature = "testing")]
     pub fn fail_for_test(&self) {
         let _ = self.inner.updates.send(Update::Panicked);
+    }
+
+    /// Feature `testing`: the account comes to owe a second factor, as after a refusal that says so.
+    #[cfg(feature = "testing")]
+    pub fn owe_factor_for_test(&self) {
+        let _ = self.inner.updates.send(Update::FactorRequired);
+    }
+
+    /// Feature `testing`: this device was signed out here, and the instance's answer was lost.
+    #[cfg(feature = "testing")]
+    pub fn sign_out_unanswered_for_test(&self) {
+        let patch = |s: &mut AppState| {
+            s.profile.signing_out = true;
+            crate::features::devices::sign_out_unanswered(s);
+        };
+        let _ = self.inner.updates.send(Update::Apply(Box::new(patch)));
     }
 
     /// Feature `testing`: replaces who is told each answered socket request's route pattern (the diagnostics' recorder
@@ -1546,6 +1573,20 @@ impl Inner {
     /// The gateway's request transport (op 59/60) for areas that request over the socket.
     pub(crate) fn socket_requests(&self) -> Arc<SocketRequests> {
         self.link.socket.clone()
+    }
+
+    /// The gateway is made again, so that the socket speaks for the session held now ([`Link::restart`]); answers once it
+    /// is ready. [`ClientError::Network`] when it is not within `patience`.
+    pub(crate) async fn reconnect_on_session(&self, patience: Duration) -> Result<(), ClientError> {
+        let mut states = self.states();
+        let before = states.borrow_and_update().connection.readies;
+        self.link.restart();
+        let ready = states.wait_for(|s| s.connection.readies > before);
+        match tokio::time::timeout(patience, ready).await {
+            Ok(Ok(_)) => Ok(()),
+            Ok(Err(_)) => Err(ClientError::Stopped),
+            Err(_) => Err(ClientError::Network("no ready in time".into())),
+        }
     }
 
     /// A receiver of every published snapshot (coalesced), for an area's own loop.
@@ -2247,7 +2288,8 @@ fn spawn_send_on<T: Send + 'static>(
 ) -> oneshot::Receiver<Result<T, ClientError>> {
     let (tx, rx) = oneshot::channel();
     let f = dialog_scoped(f);
-    rt.spawn(send_task(updates, tx, f));
+    let held = crate::features::sending::starting();
+    rt.spawn(send_task(updates, tx, held, f));
     rx
 }
 
@@ -2255,6 +2297,7 @@ fn spawn_send_on<T: Send + 'static>(
 async fn send_task<T>(
     updates: mpsc::UnboundedSender<Update>,
     tx: oneshot::Sender<Result<T, ClientError>>,
+    held: Option<crate::features::sending::Held>,
     f: impl std::future::Future<Output = Result<T, ClientError>>,
 ) {
     let answer = guarded(f, &updates).await;
@@ -2263,13 +2306,20 @@ async fn send_task<T>(
         tx: Some(tx),
         answer: Some(answer),
     };
-    if queued {
+    if let Some(held) = held.as_ref().filter(|_| queued) {
+        held.queued();
+    }
+    let unshow = move |s: &mut AppState| {
+        if let Some(held) = held {
+            held.unshow(s);
+        }
+    };
+    if !queued {
+        let _ = updates.send(Update::Apply(Box::new(unshow)));
+    } else {
         let (done, published) = oneshot::channel();
         if updates
-            .send(Update::ApplyPublished(
-                Box::new(|_: &mut AppState| {}),
-                done,
-            ))
+            .send(Update::ApplyPublished(Box::new(unshow), done))
             .is_ok()
         {
             let _ = published.await;
@@ -3483,6 +3533,12 @@ impl Publisher {
                     Update::FactorChecked(owed) => self.factor_completed(owed),
                     Update::Panicked => panicked = true,
                     Update::Unlisted => self.sign_out(),
+                    // The gateway says it everywhere else; an account that owes a factor has none.
+                    Update::DeviceRefused => {
+                        if self.state.account.phase == AccountPhase::FactorSetup {
+                            self.renew_session();
+                        }
+                    }
                     Update::SignerPinRefused => self.signer_pin_refused(),
                     Update::RemovalsRead {
                         generation,
@@ -3613,6 +3669,33 @@ impl Publisher {
         self.state.removal_notices.clear();
     }
 
+    /// The instance refused the session: another is asked for, unless one is already ([`RenewGate`]).
+    fn renew_session(&mut self) {
+        match self.renew.refused() {
+            OnRefused::Renew(wait) => {
+                self.state.connection.status = ConnectionStatus::Connecting;
+                let (api, updates) = (self.api.clone(), self.updates.clone());
+                tokio::spawn(async move {
+                    tokio::time::sleep(wait).await;
+                    let outcome =
+                        match renew(|| api.establish(), || api.removal_stands(), renewal_backoff)
+                            .await
+                        {
+                            // The new session is fine, but the account owes a factor: the gateway would refuse it.
+                            Renewal::Renewed if factors_owed(&api).await.unwrap_or(false) => {
+                                Renewal::FactorOwed
+                            }
+                            other => other,
+                        };
+                    let _ = updates.send(Update::Renewed(outcome));
+                });
+            }
+            OnRefused::Wait => {
+                self.state.connection.status = ConnectionStatus::Connecting;
+            }
+        }
+    }
+
     /// Answers whether the structure is to be read again.
     fn on_connection(&mut self, event: ConnectionEvent) -> bool {
         match event {
@@ -3678,32 +3761,7 @@ impl Publisher {
                 if self.ended() {
                     return false;
                 }
-                match self.renew.refused() {
-                    OnRefused::Renew(wait) => {
-                        self.state.connection.status = ConnectionStatus::Connecting;
-                        let (api, updates) = (self.api.clone(), self.updates.clone());
-                        tokio::spawn(async move {
-                            tokio::time::sleep(wait).await;
-                            let outcome = match renew(
-                                || api.establish(),
-                                || api.removal_stands(),
-                                renewal_backoff,
-                            )
-                            .await
-                            {
-                                // The new session is fine, but the account owes a factor: the gateway would refuse it.
-                                Renewal::Renewed if factors_owed(&api).await.unwrap_or(false) => {
-                                    Renewal::FactorOwed
-                                }
-                                other => other,
-                            };
-                            let _ = updates.send(Update::Renewed(outcome));
-                        });
-                    }
-                    OnRefused::Wait => {
-                        self.state.connection.status = ConnectionStatus::Connecting;
-                    }
-                }
+                self.renew_session();
                 false
             }
             // controller.ts `failInstanceSignerPin`: the instance's signer key is no longer the pinned one (or another

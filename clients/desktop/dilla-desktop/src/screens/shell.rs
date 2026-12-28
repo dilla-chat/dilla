@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use dilla_client::Client;
 use dilla_client::features::notify;
+use dilla_client::features::sending::Post;
 use dilla_client::prefs::{LayoutPrefs, Prefs};
 use dilla_client::state::{AppState, Channel, ChannelId, CommunityId, ConnectionStatus};
 use gpui::{
@@ -416,8 +417,8 @@ impl ShellView {
         cx: &mut Context<Self>,
     ) -> Self {
         let composer = cx.new(|cx| Composer::new(window, cx));
-        let sent = cx.subscribe(&composer, |this: &mut Self, _, Sent(text, files), cx| {
-            this.send(text.clone(), files.clone(), cx);
+        let sent = cx.subscribe(&composer, |this: &mut Self, _, sent: &Sent, cx| {
+            this.send(sent, cx);
         });
         let prefs = client.as_ref().map(|c| c.prefs());
         let (widths, collapsed) = match &prefs {
@@ -563,8 +564,8 @@ impl ShellView {
     /// A new state from the client.
     pub fn set_state(&mut self, state: Arc<AppState>, cx: &mut Context<Self>) {
         let grew = self.channel.is_some_and(|c| {
-            state.timelines.get(&c).map(|t| t.items.len())
-                != self.state.timelines.get(&c).map(|t| t.items.len())
+            let rows = |s: &AppState| (s.timelines.contains_key(&c), s.log_items(c).count());
+            rows(&state) != rows(&self.state)
         });
         crate::screens::voice::sync(self.window_id, state.clone(), self.client.as_ref(), cx);
         raise_restore_gaps_toast(&self.state.restore, &state.restore, self.window_id, cx);
@@ -1058,8 +1059,11 @@ impl ShellView {
 
     fn send(
         &mut self,
-        text: String,
-        files: Vec<dilla_client::features::attachments::Descriptor>,
+        Sent {
+            posted,
+            files,
+            typed,
+        }: &Sent,
         cx: &mut Context<Self>,
     ) {
         let (Some(client), Some(channel)) = (&self.client, self.channel) else {
@@ -1073,18 +1077,40 @@ impl ShellView {
         // The previews the composer made ready for this post (taken every time, so none outlives its send); a plain
         // post and a reply carry them (an attachment post does not).
         let previews = crate::screens::messages::previews::take_sent(self.window_id);
-        let queued = if !files.is_empty() {
-            client.attachments().send(channel, text, files, reply)
-        } else if let Some(to) = reply {
-            client
-                .threads()
-                .reply_with_previews(channel, to, text, previews)
-        } else if self.dm_view {
-            client
-                .dms()
-                .send_text_with_previews(channel, text, previews)
-        } else {
-            client.send_text_with_previews(channel, text, previews)
+        // The channel is opened first, which can wait for the connection: until the outbox has the post, it is held.
+        let held = client.messages().hold(&Post {
+            channel,
+            typed,
+            body: posted,
+            files,
+            reply,
+        });
+        let text = posted.clone();
+        let queued = held.run(|| {
+            if !files.is_empty() {
+                client
+                    .attachments()
+                    .send(channel, text, files.clone(), reply)
+            } else if let Some(to) = reply {
+                client
+                    .threads()
+                    .reply_with_previews(channel, to, text, previews)
+            } else if self.dm_view {
+                client
+                    .dms()
+                    .send_text_with_previews(channel, text, previews)
+            } else {
+                client.send_text_with_previews(channel, text, previews)
+            }
+        });
+        let (composer, mut later) = (self.composer.downgrade(), cx.to_async());
+        let queued = async move {
+            let answer = queued.await;
+            // Refused: the person has the text back. Without this shell it stays kept, for the next start.
+            if matches!(answer, Ok(Err(_))) {
+                let _ = composer.update(&mut later, |c, cx| c.take_back(held, cx));
+            }
+            answer
         };
         self.pinned = true;
         // An error before the outbox took the post (too many files, a blob confirm refused, no group) is the command error

@@ -17,6 +17,7 @@
 
 use std::time::Duration;
 
+use dilla_client::features::sending::Held;
 use dilla_client::state::{Channel, ChannelId, Member};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -95,10 +96,12 @@ fn max_rows() -> usize {
 
 /// Emitted when the person sends the draft: its text, as it is posted (mentions encoded, a leading `//` folded), and the
 /// attachments taken from the channel's tray (Task 12's `take_for_send`; empty when there are none).
-pub struct Sent(
-    pub String,
-    pub Vec<dilla_client::features::attachments::Descriptor>,
-);
+pub struct Sent {
+    pub posted: String,
+    pub files: Vec<dilla_client::features::attachments::Descriptor>,
+    /// What stood in the field, which the person gets back if the post is refused.
+    pub typed: String,
+}
 
 pub struct Composer {
     pub input: Entity<TextareaState>,
@@ -712,6 +715,34 @@ impl Composer {
         }
     }
 
+    /// A post of this field was refused before the outbox had it: what was typed comes back, before what is there now. The
+    /// draft has it if the field is another channel's by then.
+    pub fn take_back(&mut self, held: Held, cx: &mut Context<Self>) {
+        if self.loaded != Some(held.channel()) {
+            return held.into_draft();
+        }
+        let (this, window) = (cx.weak_entity(), self.window);
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, window, cx| {
+                this.update(cx, |this, cx| {
+                    if this.loaded != Some(held.channel()) {
+                        return held.into_draft();
+                    }
+                    let Some(whole) = held.typed_before(&this.value(cx)) else {
+                        return;
+                    };
+                    this.previews.sync(&whole);
+                    this.input
+                        .update(cx, |s, cx| s.set_value(whole, window, cx));
+                    this.save = None;
+                    this.write_draft(cx);
+                    held.returned();
+                    cx.notify();
+                })
+            });
+        });
+    }
+
     /// The channel changed: its draft goes to the prefs, the next one is read back into the field.
     fn switch_channel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let next = self.slots.channel;
@@ -956,6 +987,7 @@ impl Composer {
         );
         let chipped = chips.is_some();
         let raw = chips.unwrap_or_else(|| self.input.read(cx).value().to_string());
+        let typed = raw.clone();
         if self.blocked().is_some() {
             return;
         }
@@ -1031,7 +1063,11 @@ impl Composer {
         previews::stash_sent(window.window_handle().window_id(), ready);
         self.previews.clear();
         self.clear_sent(window, cx);
-        cx.emit(Sent(posted, attachments));
+        cx.emit(Sent {
+            posted,
+            files: attachments,
+            typed,
+        });
         cx.notify();
     }
 

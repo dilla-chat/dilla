@@ -39,6 +39,12 @@ impl Client {
 }
 
 impl Members {
+    /// The handle over `inner` alone.
+    #[cfg(test)]
+    pub(crate) fn of(inner: Arc<Inner>) -> Self {
+        Self { inner }
+    }
+
     /// Runs `job` (built from this handle) on the client's runtime; see [`crate::features::moderation::Moderation::run`].
     pub fn run<T: Send + 'static, F, J: FnOnce(Members) -> F>(
         &self,
@@ -61,13 +67,15 @@ impl Members {
     }
 
     /// Everything the members pane and the settings sections of `community` read: the presence, and the caller's access
-    /// with the roles and the overwrites.
+    /// with the roles and the overwrites. A read of any of them that failed is the answer; the others are published.
     pub async fn open(&self, community: CommunityId) -> Result<(), ApiError> {
         let (presence, access) = tokio::join!(
             load_presence(&self.inner, community),
             crate::features::roles::load_access(&self.inner, community)
         );
-        presence.and(access.map(|_| ()))
+        let overwrites =
+            access.and_then(|read| read.map_or(Ok(()), |(_, _, overwrites)| overwrites));
+        presence.and(overwrites)
     }
 }
 

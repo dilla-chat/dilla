@@ -177,8 +177,8 @@
         try {
           if (request.kind !== "get" && request.kind !== "create") throw new Error("Unsupported request");
           result = { response: await (request.kind === "create" ? createPasskey : getPasskey)(request.options) };
-        } catch {
-          result = { error: "Passkey ceremony was cancelled or failed. Try again in Dilla." };
+        } catch (e) {
+          result = { error: `passkey:${e instanceof PasskeyError ? e.kind : "other"}` };
         }
         const finished = await fetch(`${ceremony2}/finish`, { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "same-origin", body: JSON.stringify(result) });
         if (!finished.ok) throw new Error("This request expired. Start again in Dilla.");

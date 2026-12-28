@@ -21,9 +21,9 @@ use zeroize::Zeroizing;
 
 use crate::client::{Client, ClientError, Inner};
 use crate::http::routes::{self as r, NoBody, Raw};
-use crate::state::AccountPhase;
 use crate::state::factors::{FactorState, Factors as FactorsView, PasskeyRow};
-use crate::sync::api::{Api, ApiError};
+use crate::state::{AccountFailure, AccountPhase};
+use crate::sync::api::{Api, ApiError, SessionError};
 
 /// The instance's bounds (internal/api auth.go, routes.ts): backup codes in one answer, passkeys on one account, a
 /// passkey name in bytes and in characters.
@@ -31,6 +31,8 @@ pub const BACKUP_CODES_MAX: usize = 16;
 pub const PASSKEYS_MAX: usize = 1024;
 pub const PASSKEY_NAME_MAX_BYTES: usize = 64;
 pub const PASSKEY_NAME_MAX_CHARS: usize = 64;
+/// How long [`Factors::fresh_session`] waits for the connection on its new session.
+pub(crate) const FRESH_SESSION_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 /// A WebAuthn response the instance takes, in bytes.
 pub const RESPONSE_MAX_BYTES: usize = 65_536;
 
@@ -81,17 +83,27 @@ impl FactorError {
     }
 }
 
+impl From<SessionError> for FactorError {
+    fn from(e: SessionError) -> Self {
+        match e {
+            SessionError::Api(e) => Self::of_api(&e),
+            SessionError::Revoked | SessionError::Scope => Self::new(401, "E_UNAUTHENTICATED"),
+            SessionError::OtherHost => Self::new(0, AccountFailure::OtherHost.code()),
+            SessionError::Restored => Self::new(0, AccountFailure::ServerRestored.code()),
+            SessionError::NoIdentity | SessionError::Core(_) => {
+                Self::new(0, AccountFailure::Broken.code())
+            }
+        }
+    }
+}
+
 impl From<ClientError> for FactorError {
     fn from(e: ClientError) -> Self {
         match e {
             ClientError::Network(_) => Self::new(0, "E_NETWORK"),
             ClientError::Stopped => Self::new(0, "E_STOPPED"),
             ClientError::FactorRequired => Self::new(403, "E_FACTOR_REQUIRED"),
-            ClientError::Sync(code) => Self::new(0, &code),
-            other => Self::new(
-                0,
-                &format!("{other:?}").chars().take(32).collect::<String>(),
-            ),
+            e => Self::new(0, e.code()),
         }
     }
 }
@@ -501,6 +513,12 @@ where
 }
 
 impl Factors {
+    /// The handle over `inner` alone.
+    #[cfg(test)]
+    pub(crate) fn of(inner: Arc<Inner>) -> Self {
+        Self { inner }
+    }
+
     fn run<T: Send + 'static>(
         &self,
         f: impl FnOnce(Arc<Inner>) -> Pin<Box<dyn Future<Output = Result<T, FactorError>> + Send>>,
@@ -837,6 +855,20 @@ impl Factors {
 }
 
 impl Factors {
+    /// A new session for this device, held to the pinned instance ([`Api::establish`]), and the gateway on it. The instance
+    /// takes a first password only on a session of the last five minutes, and it looks at the one the socket identified
+    /// with. A step-up token belongs to the session it was made on, so this comes before the step-up. No connection
+    /// within [`FRESH_SESSION_WAIT`] is `E_NETWORK`.
+    pub fn fresh_session(&self) -> FactorReply<()> {
+        self.run(|inner| {
+            Box::pin(async move {
+                inner.api().establish().await?;
+                inner.reconnect_on_session(FRESH_SESSION_WAIT).await?;
+                Ok(())
+            })
+        })
+    }
+
     /// controller.ts `forgetBrowser`, the server half: a candidate list this device signed and did not publish is
     /// published (best effort: a failure leaves it to the next recovering device), then every session of this device is
     /// ended (`DELETE /v1/devices/{id}/sessions`; a 401 means they are gone already). The caller takes the gateway down
@@ -1060,6 +1092,22 @@ mod tests {
             uri: Zeroizing::new("otpauth://".into()),
         };
         assert_eq!(format!("{key:?}"), "TotpKey(<redacted>)");
+    }
+
+    /// A refusal's code is shown to a person, so an error's own text never becomes one.
+    #[test]
+    fn a_client_errors_own_text_is_no_code() {
+        for (error, code) in [
+            (ClientError::Store("/home/ada".into()), "store"),
+            (ClientError::Runtime("/home/ada".into()), "runtime"),
+            (
+                ClientError::Sync("E_CORE_STATE: ada".into()),
+                "E_CORE_STATE",
+            ),
+            (ClientError::Network("chat.example.org".into()), "E_NETWORK"),
+        ] {
+            assert_eq!(FactorError::from(error), FactorError::new(0, code));
+        }
     }
 
     #[test]
