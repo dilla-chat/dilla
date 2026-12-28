@@ -2130,51 +2130,63 @@ async fn a_failure_names_its_cause() {
     assert_eq!((state.phase, state.failure), (AccountPhase::Revoked, None));
 }
 
+/// How a sign-out made here can go ([`sign_out_marked`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum SignOutCase {
+    WrongKey,
+    RootRefused,
+    StateRefused,
+    ListRefused,
+    /// 409, and the served list still names this device.
+    ListRace,
+    /// 409, but the served list is the one this device sent: its first answer was lost.
+    LostAnswer,
+    /// No answer, and the served list still names this device.
+    NoAnswerListed,
+    /// No answer, and it does not.
+    NoAnswerLanded,
+    /// No answer, and nothing after it says what became of the list.
+    NoAnswer,
+    /// The same, on a gateway that stays up; asked again a while later, the host still lists this device.
+    LaterListed,
+    /// Asked again, it does not.
+    LaterLanded,
+    /// The same, but a ready takes the mark back while the list is read.
+    LaterReady,
+    Done,
+}
+
 /// Signing this device out here removes it at the instance, whose refusal can overtake the answer. The state says that it
 /// is the person's own doing before the instance can know of it, and takes it back on each way the sign-out can fail.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_sign_out_made_here_is_marked_before_the_host_can_answer() {
+    use SignOutCase::*;
+    sign_out_marked(&[
+        WrongKey,
+        RootRefused,
+        StateRefused,
+        ListRefused,
+        ListRace,
+        LostAnswer,
+        NoAnswerListed,
+        NoAnswerLanded,
+        NoAnswer,
+        Done,
+    ])
+    .await;
+}
+
+/// Without an answer the host is asked again until it says what became of the list. One thread: the clock is moved.
+#[tokio::test]
+async fn a_sign_out_without_an_answer_is_asked_after_until_the_host_says() {
+    use SignOutCase::*;
+    sign_out_marked(&[LaterListed, LaterLanded, LaterReady]).await;
+}
+
+async fn sign_out_marked(cases: &[SignOutCase]) {
     const REFUSED: u16 = 403;
-    #[derive(Clone, Copy, Debug, PartialEq)]
-    enum Case {
-        WrongKey,
-        RootRefused,
-        StateRefused,
-        ListRefused,
-        /// 409, and the served list still names this device.
-        ListRace,
-        /// 409, but the served list is the one this device sent: its first answer was lost.
-        LostAnswer,
-        /// No answer, and the served list still names this device.
-        NoAnswerListed,
-        /// No answer, and it does not.
-        NoAnswerLanded,
-        /// No answer, and nothing after it says what became of the list.
-        NoAnswer,
-        /// The same, on a gateway that stays up; asked again a while later, the host still lists this device.
-        LaterListed,
-        /// Asked again, it does not.
-        LaterLanded,
-        /// The same, but a ready takes the mark back while the list is read.
-        LaterReady,
-        Done,
-    }
-    use Case::*;
-    for case in [
-        WrongKey,
-        RootRefused,
-        StateRefused,
-        ListRefused,
-        ListRace,
-        LostAnswer,
-        NoAnswerListed,
-        NoAnswerLanded,
-        NoAnswer,
-        LaterListed,
-        LaterLanded,
-        LaterReady,
-        Done,
-    ] {
+    use SignOutCase::*;
+    for &case in cases {
         // An account signed up on this device, its list published: what the host serves of it.
         let store = Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
         let (key, device, root, sealed, list) = {

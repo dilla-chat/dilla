@@ -707,47 +707,6 @@ struct SigningOut {
     done: bool,
 }
 
-/// Nothing says whether the instance took the list that removes this device
-/// ([`ProfileState::sign_out_unanswered`](crate::state::profile::ProfileState::sign_out_unanswered)). It may have refused
-/// the device for good already: then it did.
-pub(crate) fn sign_out_unanswered(s: &mut crate::state::AppState) {
-    s.profile.sign_out_unanswered = true;
-    s.profile.signed_out |= s.account.phase == crate::state::AccountPhase::Revoked;
-}
-
-impl SigningOut {
-    async fn set(inner: &Arc<Inner>) -> Result<Self, ClientError> {
-        let mark = Self {
-            inner: inner.clone(),
-            done: false,
-        };
-        // Settled: the state holds it before anything is sent.
-        inner
-            .publish_settled(|s| {
-                s.profile.signing_out = true;
-                s.profile.sign_out_unanswered = false;
-            })
-            .await?;
-        Ok(mark)
-    }
-}
-
-impl Drop for SigningOut {
-    fn drop(&mut self) {
-        if !self.done {
-            self.inner.publish(|s| s.profile.signing_out = false);
-        }
-    }
-}
-
-/// [`ProfileState::signing_out`](crate::state::profile::ProfileState::signing_out) while a sign-out runs: published when
-/// this is made, taken back when it drops, on whichever way the sign-out ended without being `done` (or left to the
-/// instance's next word, [`sign_out_unanswered`]).
-struct SigningOut {
-    inner: Arc<Inner>,
-    done: bool,
-}
-
 /// How long after a sign-out without an answer the instance is asked what became of it, and how often until it says.
 pub(crate) const UNANSWERED_ASK: std::time::Duration = std::time::Duration::from_secs(30);
 
