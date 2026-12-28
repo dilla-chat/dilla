@@ -135,9 +135,9 @@ to its own needs, which are the same jobs and `desktop-gpui-ok` itself (`conclus
 `scripts/ci-nightly-issue.mjs`), and `npm run check:ci` holds all three to the same two words. The step reads the
 needs as one JSON object: text that is an array, or two objects, fails it, as it fails in the report script.
 `ci-rerun-starved.yml` re-runs a run whose only damage is jobs that never got a runner, up to attempt 40 (about 10 hours
-when each attempt starves) and within 24 hours; after that the check stays red until someone re-runs the job by hand. The
-tracking issue of a nightly that only starved is opened once, gets no comment while a re-run follows, and says when
-`ci-rerun-starved` has given up. A real failure is commented on as before. The `[release]` run that the release gate dispatches is
+when each attempt starves) and within 24 hours; after that the check stays red until someone re-runs the job by hand. A
+fork's pull request gets one re-run. A nightly that only starved opens no tracking issue and adds no comment while a
+re-run follows; when `ci-rerun-starved` gives up, the issue says so. A real failure is told as before. The `[release]` run that the release gate dispatches is
 not re-run by it, but by the gate itself, for as long as the gate can wait (340 minutes): GitHub starts no workflow when a run that `GITHUB_TOKEN` created ends.
 
 ### A main push that repeats a PR run

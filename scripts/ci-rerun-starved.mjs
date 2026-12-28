@@ -25,18 +25,21 @@ export function starvedJobs(jobs) {
 /** Aggregate jobs fail because a starved job did, so they say nothing about whether the change is broken. */
 export const AGGREGATE_JOBS = ['server-ok', 'desktop-gpui-ok', 'ci-watchdog'];
 
-/** A job that really ran and failed: failure or timeout, or cancelled after it started (a runner or steps). */
-function realFailure(job) {
-  if (AGGREGATE_JOBS.includes(job.name)) return false;
-  if (job.conclusion === 'failure' || job.conclusion === 'timed_out') return true;
-  return job.conclusion === 'cancelled' && !neverStarted(job);
-}
+/** The conclusions that are no failure (ci-watchdog.py's failure_state has the same three). */
+const GOOD = ['success', 'skipped', 'neutral'];
+
+/** A job that really failed: every job but an aggregate and one that never got a runner whose conclusion is not a known good word. */
+const realFailure = (job) => !AGGREGATE_JOBS.includes(job.name) && !neverStarted(job) && !GOOD.includes(job.conclusion);
 
 /**
  * The limits, whichever comes first. An attempt that starves takes about 16 minutes, so 40 of them take some 10 hours.
- * GitHub itself allows 50 re-runs. The age counts from the run's creation, which a re-run does not change.
+ * GitHub itself allows 50 re-runs. The age counts from the run's creation, which a re-run does not change. A run of a
+ * fork's pull request gets one re-run: its author decides what its jobs look like, and the runners are ours.
  */
 export const MAX_ATTEMPTS = 40;
+const MAX_FORK_ATTEMPTS = 2;
+const isOurs = (run, repository) => run?.head_repository?.full_name === repository;
+const attemptLimit = (run, repository) => (isOurs(run, repository) ? MAX_ATTEMPTS : MAX_FORK_ATTEMPTS);
 export const MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 /** Jobs that never got a runner are all that is wrong. */
@@ -71,6 +74,8 @@ export function shouldRerun({ attempt, conclusion, jobs }) {
 export const SIGN_PATH = '.github/workflows/desktop-sign.yml';
 export const SIGN_TITLE = /^desktop sign ((?:desktop-v|desktop-gpui-v)\d+\.\d+\.\d+-alpha\.\d+)$/;
 const RELEASE_RUNS = 'actions/workflows/desktop-release.yml/runs';
+const RELEASE_PATH = '.github/workflows/desktop-release.yml';
+const RELEASE_EVENTS = ['push', 'workflow_dispatch'];
 /** desktop-sign.yml's job that completes the draft; it has no display name, so the API reports it under its key. */
 export const SIGN_ATTACH_JOB = 'attach';
 
@@ -92,20 +97,23 @@ export const SIGN_BUILD_JOBS = ['build-mac', 'build-win'];
 
 /**
  * Whether a cancelled sign run was ended by its watchdog and nothing in it really failed. A run a person cancelled has
- * no succeeded marker step, and is never dispatched afresh: cancelling a release must stop it. When GitHub refused the
- * watchdog's cancel (its step failed), the run went on and a later cancel was not the watchdog's either. Jobs cancelled after they
+ * no succeeded marker step, and is never dispatched afresh: cancelling a release must stop it. The watchdog's own cancel
+ * must have gone through too (its step succeeded). If GitHub refused it, the run went on and a later cancel was a person's;
+ * if the step never ran to its end, a person's cancel came first. Jobs cancelled after they
  * started are the watchdog's doing here, so they do not count as failures, but one with a failed step does.
  */
 export function signStarvedAndStopped(jobs) {
   const ended = (item, ...conclusions) => item?.status === 'completed' && conclusions.includes(item.conclusion);
   const watchdogStep = (name, conclusion) => jobs.some((job) => job?.name === SIGN_WATCHDOG_JOB && job.steps?.some((step) => step?.name === name && ended(step, conclusion)));
-  const marked = watchdogStep(SIGN_STARVED_MARKER, 'success') && !watchdogStep(SIGN_CANCEL_STEP, 'failure');
-  const failed = jobs.some((job) => job?.name !== SIGN_WATCHDOG_JOB && [job, ...(job?.steps ?? [])].some((item) => ended(item, 'failure', 'timed_out')));
+  const marked = watchdogStep(SIGN_STARVED_MARKER, 'success') && watchdogStep(SIGN_CANCEL_STEP, 'success');
+  const failed = jobs.some((job) => job?.name !== SIGN_WATCHDOG_JOB && [job, ...(job?.steps ?? [])].some((item) => item?.status === 'completed' && !ended(item, ...GOOD, 'cancelled')));
   return marked && !failed && jobs.some((job) => SIGN_BUILD_JOBS.includes(job?.name) && neverStarted(job));
 }
 
 /** Fresh sign runs for one tag. A starved one takes some 16 minutes, so 20 of them take about 6 hours. */
 export const MAX_SIGN_DISPATCHES = 20;
+/** The shortest and the longest pause before the second look at the list (dispatchSign). */
+const SECOND_LOOK_MS = [5 * 1000, 65 * 1000];
 
 /** Whether this script dispatched the run: GITHUB_TOKEN acts as this account, and no person can. */
 const byThisScript = (run) => run?.event === 'workflow_dispatch' && run.actor?.login === 'github-actions[bot]';
@@ -157,40 +165,28 @@ async function call({ token, fetchImpl, sleep, path, method = 'GET', body, absen
 }
 
 /**
- * Whether another "desktop sign" run for the tag than `runId` is still queued, in progress or waiting: a person
- * dispatched one meanwhile, or an older one still builds or is held. The gate would refuse a fresh run beside it. One
- * page, newest first, is plenty. A list that cannot be read throws: a wrong second sign run is worse than a late one,
- * so nothing is dispatched and the failed job makes a person look.
- */
-export async function signRunInFlight({ api, repository, tag, runId }) {
-  const runs = await signRunsPage({ api, repository, runId });
-  return runs.some((r) => r.id !== Number(runId) && r.status !== 'completed' && signTagOf(r) === tag);
-}
-const signTagOf = (run) => SIGN_TITLE.exec(run.display_title ?? '')?.[1];
-
-/** One page of the desktop sign runs, newest first; a page that cannot be read throws. */
-async function signRunsPage({ api, repository, runId, page }) {
-  const body = await call({ ...api, path: `/repos/${repository}/actions/workflows/desktop-sign.yml/runs?per_page=${PAGE_SIZE}${page ? `&page=${page}` : ''}` });
-  const runs = body?.workflow_runs;
-  if (!Array.isArray(runs) || !runs.every((r) => Number.isSafeInteger(r?.id) && typeof r.status === 'string')) {
-    throw new Error(`run ${runId}: the list of desktop sign runs is malformed; nothing dispatched (RELEASING.md)`);
-  }
-  return runs;
-}
-
-/**
- * Every desktop sign run of the tag, from GitHub's own list. The limit is counted here and nowhere else: nothing a caller
- * passes on can change it. A list that does not end within SIGN_RUN_PAGES is no count, so it throws.
+ * Every desktop sign run of the tag, from GitHub's own list and nowhere else: nothing a caller passes on can change it.
+ * What it does not show would raise no limit, so a list that is not whole throws, and nothing is dispatched: it must be
+ * readable, end within SIGN_RUN_PAGES, hold as many runs as GitHub says there are, and hold the run being answered.
+ * A pull request can give this workflow file another trigger and any run-name, so only this repository's runs with an
+ * event the workflow really has are taken.
  */
 const SIGN_RUN_PAGES = 30;
+const SIGN_EVENTS = ['workflow_run', 'workflow_dispatch'];
 async function signRunsOfTag({ api, repository, tag, runId }) {
+  const refuse = (why) => new Error(`run ${runId}: the list of desktop sign runs ${why}; nothing dispatched (RELEASING.md)`);
   const found = new Map(); // by id: a run that starts meanwhile moves the others to the next page
   for (let page = 1; page <= SIGN_RUN_PAGES; page++) {
-    const runs = await signRunsPage({ api, repository, runId, page });
-    for (const r of runs) if (signTagOf(r) === tag) found.set(r.id, r);
-    if (runs.length < PAGE_SIZE) return [...found.values()];
+    const body = await call({ ...api, path: `/repos/${repository}/actions/workflows/desktop-sign.yml/runs?per_page=${PAGE_SIZE}&page=${page}` });
+    const runs = body?.workflow_runs;
+    if (!Number.isSafeInteger(body?.total_count) || !Array.isArray(runs) || !runs.every((r) => Number.isSafeInteger(r?.id) && typeof r.status === 'string')) throw refuse('is malformed');
+    for (const r of runs) found.set(r.id, r);
+    if (runs.length === PAGE_SIZE) continue;
+    if (found.size !== body.total_count) throw refuse(`is not whole (${found.size} of ${body.total_count})`);
+    if (!found.has(Number(runId))) throw refuse('does not hold the run itself');
+    return [...found.values()].filter((r) => isOurs(r, repository) && r.path === SIGN_PATH && SIGN_EVENTS.includes(r.event) && SIGN_TITLE.exec(r.display_title ?? '')?.[1] === tag);
   }
-  throw new Error(`run ${runId}: the list of desktop sign runs is too long to count; nothing dispatched (RELEASING.md)`);
+  throw refuse('is too long to count');
 }
 
 /**
@@ -254,7 +250,8 @@ export async function replacedBy({ api, repository, theRun }) {
  * itself and for the nightly report that says whether one follows (`starvation`).
  */
 async function whyNoRerun({ api, repository, theRun, attempt, now }) {
-  if (attempt >= MAX_ATTEMPTS) return `attempt ${MAX_ATTEMPTS} is the last one`;
+  const limit = attemptLimit(theRun, repository);
+  if (attempt >= limit) return `attempt ${limit} is the last one`;
   const created = Date.parse(theRun.created_at);
   if (!Number.isFinite(created)) throw new Error(`run ${theRun.id}: its created_at is malformed; nothing re-run`);
   if (now() - created > MAX_AGE_MS) return `it is more than ${MAX_AGE_MS / 3600000} hours old`;
@@ -284,7 +281,7 @@ export async function starvation({ token, repository, runId, attempt, self, fetc
   return why ? { again: false, why } : { again: true };
 }
 
-export async function run(env, { fetchImpl = fetch, sleep = (ms) => delay(ms), log = (line) => console.log(line), now = Date.now } = {}) {
+export async function run(env, { fetchImpl = fetch, sleep = (ms) => delay(ms), log = (line) => console.log(line), now = Date.now, random = Math.random } = {}) {
   const { GH_TOKEN: token, GITHUB_REPOSITORY: repository } = env;
   const asked = env.GITHUB_EVENT_NAME === 'workflow_dispatch';
   if (!token) throw new Error('GH_TOKEN is required');
@@ -320,36 +317,51 @@ export async function run(env, { fetchImpl = fetch, sleep = (ms) => delay(ms), l
   if (stopped && !signStarvedAndStopped(jobs)) { log(`run ${runId} was cancelled, and not by its own watchdog over a starved build alone; nothing dispatched`); return false; }
   if (!stopped && !starvedAlone(judged)) { log(`run ${runId}: no starved job, or a job really failed; nothing to do`); return false; }
   if (isSign && draftIsComplete(jobs)) { log(`run ${runId}: attach succeeded, so the draft is complete and the gate would refuse a fresh desktop sign run; nothing dispatched, and nothing re-run from here: a person re-runs the failed jobs (RELEASING.md)`); return false; }
-  if (isSign) return dispatchSign({ api, env, repository, runId, theRun, asked, starved, now, log });
+  if (isSign) return dispatchSign({ api, env, repository, runId, theRun, asked, starved, sleep, now, random, log });
   const why = await whyNoRerun({ api, repository, theRun, attempt, now });
   if (why) { log(`run ${runId}: ${starved.length} job(s) never got a runner, but ${why}; a person re-runs it if it is still wanted`); return false; }
   // Job ids, never names: a fork controls names, and a line starting with :: is a workflow command.
-  log(`run ${runId}: ${starved.length} job(s) never got a runner (ids ${starved.map((job) => Number(job.id)).join(', ')}); re-running the failed jobs as attempt ${attempt + 1} of at most ${MAX_ATTEMPTS}`);
+  log(`run ${runId}: ${starved.length} job(s) never got a runner (ids ${starved.map((job) => Number(job.id)).join(', ')}); re-running the failed jobs as attempt ${attempt + 1} of at most ${attemptLimit(theRun, repository)}`);
   await call({ ...api, path: `${base}/rerun-failed-jobs`, method: 'POST' });
   return true;
 }
 
 /** One fresh "desktop sign" run on the default branch for the starved run's tag and its newest green release run. */
-async function dispatchSign({ api, env, repository, runId, theRun, asked, starved, now, log }) {
+async function dispatchSign({ api, env, repository, runId, theRun, asked, starved, sleep, now, random, log }) {
   const tag = signRedispatchTag(theRun, { asked });
   if (!tag) { log(`run ${runId}: a desktop sign run that was dispatched (the automation's own asks for itself), or is not for a desktop release tag; not dispatched again (RELEASING.md)`); return false; }
   const branch = env.DEFAULT_BRANCH ?? '';
   if (!/^[A-Za-z0-9][\w./-]*$/.test(branch)) throw new Error('DEFAULT_BRANCH must be a branch name');
-  const body = await call({ ...api, path: `/repos/${repository}/${RELEASE_RUNS}?branch=${encodeURIComponent(tag)}&status=success&per_page=10` });
-  const green = (Array.isArray(body?.workflow_runs) ? body.workflow_runs : [])
-    .filter((r) => r?.head_branch === tag && Number.isSafeInteger(r?.id) && r.id > 0)
+  // By event, so that no number of pull request runs on a branch named like the tag pushes the real one off the page.
+  const releases = [];
+  for (const event of RELEASE_EVENTS) {
+    const body = await call({ ...api, path: `/repos/${repository}/${RELEASE_RUNS}?branch=${encodeURIComponent(tag)}&event=${event}&status=success&per_page=10` });
+    if (Array.isArray(body?.workflow_runs)) releases.push(...body.workflow_runs);
+  }
+  const green = releases
+    .filter((r) => isOurs(r, repository) && r.path === RELEASE_PATH && RELEASE_EVENTS.includes(r.event) && r.head_branch === tag && Number.isSafeInteger(r.id) && r.id > 0)
     .sort((a, b) => b.id - a.id)[0];
   if (!green) throw new Error(`run ${runId}: no green desktop release run of ${tag}; dispatch desktop sign by hand (RELEASING.md)`);
   // The start of its newest attempt: a release run that a person re-ran the next day counts from then.
   const started = Date.parse(green.run_started_at);
   if (!Number.isFinite(started)) throw new Error(`run ${runId}: run_started_at of release run ${green.id} is malformed; nothing dispatched (RELEASING.md)`);
   if (now() - started > MAX_AGE_MS) { log(`run ${runId}: the green desktop release run ${green.id} is more than ${MAX_AGE_MS / 3600000} hours old; a person dispatches desktop sign (RELEASING.md)`); return false; }
-  const ofTag = await signRunsOfTag({ api, repository, tag, runId });
-  // Asked twice for one run (a person re-ran the workflow that answered): the run after it is the one that counts.
-  if (asked && ofTag.some((r) => r.id > theRun.id)) { log(`run ${runId}: a newer desktop sign run for ${tag} followed it; nothing dispatched`); return false; }
-  const fresh = ofTag.filter(byThisScript).length;
-  if (fresh >= MAX_SIGN_DISPATCHES) { log(`run ${runId}: ${tag} has had ${fresh} fresh desktop sign runs, and the limit is ${MAX_SIGN_DISPATCHES}; a person dispatches the next (RELEASING.md)`); return false; }
-  if (await signRunInFlight({ api, repository, tag, runId })) { log(`run ${runId}: another desktop sign run for ${tag} is queued or in progress; nothing dispatched`); return false; }
+  // Two answers within the same seconds would not see each other, and both fresh runs would fail at their gates. So this
+  // looks, waits a random time, and looks again: a run that started meanwhile, ended or not, is the one that counts.
+  let seen = null;
+  let fresh;
+  for (const pause of [SECOND_LOOK_MS[0] + Math.floor(random() * (SECOND_LOOK_MS[1] - SECOND_LOOK_MS[0])), 0]) {
+    const ofTag = await signRunsOfTag({ api, repository, tag, runId });
+    if (seen && ofTag.some((r) => !seen.has(r.id))) { log(`run ${runId}: another desktop sign run for ${tag} has just started; nothing dispatched`); return false; }
+    seen = new Set(ofTag.map((r) => r.id));
+    // The gate would refuse a fresh run beside an unfinished one: a person's, or an older one that still builds or is held.
+    if (ofTag.some((r) => r.id !== theRun.id && r.status !== 'completed')) { log(`run ${runId}: another desktop sign run for ${tag} is queued or in progress; nothing dispatched`); return false; }
+    // Asked twice for one run (a person re-ran the workflow that answered): the run after it is the one that counts.
+    if (asked && ofTag.some((r) => r.id > theRun.id)) { log(`run ${runId}: a newer desktop sign run for ${tag} followed it; nothing dispatched`); return false; }
+    fresh = ofTag.filter(byThisScript).length;
+    if (fresh >= MAX_SIGN_DISPATCHES) { log(`run ${runId}: ${tag} has had ${fresh} fresh desktop sign runs, and the limit is ${MAX_SIGN_DISPATCHES}; a person dispatches the next (RELEASING.md)`); return false; }
+    if (pause) await sleep(pause);
+  }
   log(`run ${runId}: ${starved.length} job(s) never got a runner; dispatching desktop sign afresh for ${tag} (release run ${green.id}), number ${fresh + 1} of at most ${MAX_SIGN_DISPATCHES}`);
   await call({ ...api, path: `/repos/${repository}/actions/workflows/desktop-sign.yml/dispatches`, method: 'POST', body: { ref: branch, inputs: { tag, release_run: String(green.id) } } });
   return true;

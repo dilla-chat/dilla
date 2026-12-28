@@ -23,6 +23,7 @@ const branchList = (...entries) => ({ total_count: entries.length, branch_polici
 /** The script itself, for the tests that run it as a command. */
 const SCRIPT = fileURLToPath(new URL('./desktop-gpui-gate.mjs', import.meta.url));
 
+const SIGN_RUNS = `/repos/${REPO}/actions/workflows/desktop-sign.yml/runs`;
 /** A consistent world: the draft's files, the API's view of them, git, gh and the attestations. */
 function world(over = {}) {
   const version = over.version ?? VERSION;
@@ -45,9 +46,12 @@ function world(over = {}) {
     [`/repos/${REPO}/releases?per_page=100&page=1`]: over.releases ?? [{ id: 1, tag_name: 'v1.0.0', draft: false }, ...(over.published ?? []), release],
     [`/repos/${REPO}/releases?per_page=100&page=2`]: [],
   };
-  for (const status of ['queued', 'in_progress', 'waiting', 'requested', 'pending']) table[`/repos/${REPO}/actions/workflows/desktop-sign.yml/runs?status=${status}&per_page=100`] = { workflow_runs: signRuns[status] ?? [] };
-  // The newest runs with no status filter (the run itself, unless `over` says otherwise).
-  table[`/repos/${REPO}/actions/workflows/desktop-sign.yml/runs?per_page=100`] = { workflow_runs: over.recentRuns === undefined ? [{ id: 7, status: 'in_progress' }] : over.recentRuns };
+  // The gate asks by event; both answers are the whole list, so the gate's own look at each run is what tells.
+  for (const event of ['workflow_run', 'workflow_dispatch']) {
+    for (const status of ['queued', 'in_progress', 'waiting', 'requested', 'pending']) table[`${SIGN_RUNS}?status=${status}&event=${event}&per_page=100`] = { workflow_runs: signRuns[status] ?? [] };
+    // The newest runs with no status filter (the run itself, unless `over` says otherwise).
+    table[`${SIGN_RUNS}?event=${event}&per_page=100`] = { workflow_runs: over.recentRuns === undefined ? [{ id: 7, status: 'in_progress' }] : over.recentRuns };
+  }
   // The release hold: the desktop-publish environment as the API gives it (none unless `over` has one: a 404), and
   // its branch list (main alone, as RELEASING.md's "Once" block leaves it, unless `over.branches` says otherwise;
   // null is a list that cannot be read).
@@ -418,6 +422,25 @@ test('a_run_waiting_for_its_go_blocks_every_other_sign_run', async () => {
   rmSync(own.dir, { recursive: true, force: true });
 });
 
+// A pull request may give desktop-sign.yml another trigger and any run-name; GitHub lists its run under the same file.
+test('a_forks_run_never_blocks_a_release_and_an_unclear_one_does', async () => {
+  const fork = { head_repository: { full_name: 'fork/r' } };
+  for (const foreign of [{ event: 'pull_request', ...fork }, { event: 'pull_request', head_repository: null }, { event: 'pull_request' }, { event: 'workflow_dispatch', ...fork }]) {
+    for (const over of [{ signRuns: (r) => { r.queued = [{ id: 13, ...foreign }]; } }, { recentRuns: [{ id: 13, status: 'in_progress', ...foreign }] }]) {
+      const w = world(over);
+      await w.gate();
+      rmSync(w.dir, { recursive: true, force: true });
+    }
+  }
+  // Beside a foreign one, ours is still found; and whatever does not say that it is foreign blocks.
+  const ours = { event: 'workflow_run', head_repository: { full_name: REPO } };
+  for (const run0 of [ours, {}, { event: 'workflow_dispatch', head_repository: null }, { event: null, head_repository: {} }]) {
+    await refuses({ signRuns: (r) => { r.queued = [{ id: 13, event: 'pull_request', ...fork }, { id: 14, ...run0 }]; } }, /another desktop-sign run is queued/);
+    await refuses({ recentRuns: [{ id: 13, status: 'queued', event: 'pull_request', ...fork }, { id: 14, status: 'waiting', ...run0 }] }, /another desktop-sign run is waiting/);
+  }
+  await refuses({ recentRuns: [null] }, /another desktop-sign run is not completed/);
+});
+
 // Not confirmed by a real run: that a run waiting for a reviewer lists under status=waiting. A held release must
 // block every other one whatever GitHub calls its state, so the gate also reads the newest runs with no status filter.
 test('a run that has not completed blocks whatever its status is called', async () => {
@@ -432,7 +455,9 @@ test('a run that has not completed blocks whatever its status is called', async 
   // Completed runs and the run itself never block.
   const w = world({ recentRuns: [{ id: 7, status: 'in_progress' }, ...done] });
   await w.gate();
-  assert.ok(w.seen.includes(`/repos/${REPO}/actions/workflows/desktop-sign.yml/runs?per_page=100`));
+  for (const event of ['workflow_run', 'workflow_dispatch']) assert.ok(w.seen.includes(`${SIGN_RUNS}?event=${event}&per_page=100`), event);
+  // Every list is asked for by event: enough runs of pull requests would push one of ours off a page.
+  assert.ok(w.seen.filter((path) => path.startsWith(SIGN_RUNS)).every((path) => /[?&]event=workflow_(run|dispatch)&/.test(path)), w.seen.join('\n'));
   rmSync(w.dir, { recursive: true, force: true });
   // A list the gate cannot read refuses.
   for (const recentRuns of [null, {}, 'none']) await refuses({ recentRuns }, /malformed workflow run list/);

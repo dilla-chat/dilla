@@ -419,9 +419,10 @@ git push origin :refs/tags/desktop-gpui-v0.0.0-alpha.0
   `ask-releases-feed`) may be re-run: [Re-run the jobs after attach](#re-run-the-jobs-after-attach).
 - A job of a "desktop-gpui" or "server" run that never got a runner: `ci-rerun-starved` re-runs it by itself, up to
   attempt 40 and within 24 hours of the run's creation, whichever comes first, unless a job really failed or a newer
-  commit or run replaced the run. So a starved nightly needs you only when its tracking issue says that
-  `ci-rerun-starved` has given up: `gh run rerun <run id> --failed`. The `[release]` run is the
-  exception. The release gate that dispatched it re-runs it, for up to 340 minutes in all (GitHub ends a job after 6
+  commit or run replaced the run. A fork's pull request gets one re-run. A nightly that only starved opens no tracking
+  issue while a re-run follows, so it does not block a release by itself (the gate still needs a green run on the tree).
+  It needs you only when the issue says that `ci-rerun-starved` has given up: `gh run rerun <run id> --failed`. The
+  `[release]` run is the exception. The release gate that dispatched it re-runs it, for up to 340 minutes in all (GitHub ends a job after 6
   hours), then refuses. Re-run the failed "desktop release" run then: its gate waits for the `[release]` run if that is
   still queued or running, takes it if it is green, and dispatches a new one if it ended red.
 - A sign job that never got a runner (GitHub cancels a hosted job it cannot place within about 15 minutes, with
@@ -435,6 +436,9 @@ git push origin :refs/tags/desktop-gpui-v0.0.0-alpha.0
     both builds are done. The step "A build job never got a runner" in that job says it was the watchdog.
   - A sign run that **you** cancel has no such step and is never dispatched afresh: cancelling stops the release.
     To go on, wait until it has ended and dispatch as below (while the draft holds only the five Linux files).
+    One gap: when your cancel comes within the seconds in which the watchdog cancels too, the automation may not be able
+    to tell them apart, and a fresh run can follow. GitHub's job list does not name who cancelled. Look a few minutes
+    later, and cancel the fresh run too if there is one.
   - The fresh run asks for the releases feed itself, in its last job, `ask-releases-feed`: no
     `workflow_run` workflow was seen to start when a run that the automation dispatched ended (three runs, 2026-12-16
     to 2026-12-25). It fits GitHub's rule that events caused by `GITHUB_TOKEN` start no workflow. For the same reason
@@ -445,13 +449,14 @@ git push origin :refs/tags/desktop-gpui-v0.0.0-alpha.0
     run ends **Cancelled**. No fresh run is dispatched then: dispatch it yourself, as below.
   - Never dispatch by hand while a sign run for the tag is queued or running. The automation refuses to add a second
     one, but a hand dispatch does not: the extra run fails at its gate while the first is unfinished, and while it
-    runs the automation sends no fresh one.
+    runs the automation sends no fresh one. It looks twice, up to a minute apart, before it dispatches, so a run you
+    start in that time normally wins; if both start within the same seconds, both gates refuse, and you dispatch again.
   - When it is left to you (the 20 runs or the 24 hours are used up, or a sign run that you dispatched starves), wait
     until the run has ended, then dispatch the next yourself:
     `gh workflow run desktop-sign.yml --ref main -f tag=<tag> -f release_run=<desktop release run id>`. The gate
     refuses it if the draft holds anything but the five Linux files.
-  - If "ci-rerun-starved" itself failed, it dispatched nothing (it could not read the list of sign runs, for example, or
-    the run that asked had not ended within 10 minutes).
+  - If "ci-rerun-starved" itself failed, it dispatched nothing (the list of sign runs could not be read or was not
+    whole, for example, or the run that asked had not ended within 10 minutes).
     Check that no sign run for the tag is unfinished, then dispatch as above.
 - The release is public, but the run is red because only `starved-watchdog` was cancelled (it never got a runner
   itself): "releases feed" then does not sign. Run "releases feed" by hand on `main`
