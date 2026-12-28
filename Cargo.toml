@@ -27,6 +27,15 @@ repository = "https://github.com/dilla-chat/dilla"
 [workspace.lints.rust]
 unsafe_code = "warn"          # dilla-core forbids it outright; the wasi crate opts back in
 
+# Keeps the build output small: file and line numbers for our own code (panics and backtraces stay readable), nothing for
+# the libraries, and no incremental copies.
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
