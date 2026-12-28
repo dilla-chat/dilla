@@ -14,23 +14,34 @@ and the projection is `scripts/count-lines.mjs` over `v1-areas.json`, frozen on 
 
 Limits this plan set itself: b1, b2, b3.
 
-b3 measured on: Linux x64, Linux 7.3.10-1-cachyos, build `40582ab29`. Two runs before it gave no number: the check asked the server to remove
-a message its sweep had already deleted, and was put right (4773ad3c1).
+b3 measured on: Linux x64, Linux 7.3.10-1-cachyos, build `3f9f256aa`.
 
-What that number rests on, and what it does not:
+**The criterion was loosened on 2026-12-26** (`97a8eaa02`, narrowed on 2026-12-28 in `6f7901222`), so a GO from before says something else than one from
+after. The client may lack one message: the one that was sent and deleted by its author while the client was away. From server
+0.6.0 on the desktop has the server drop its copy of such a message too, and whoever comes later learns the place and no id, while the check compares
+ids. The peer knows which message that is by what it did itself, and a result counts it as `gone`. Any other message that is missing fails the
+run, also one a moderator removed after the client had shown it, and one the server calls deleted that nobody deleted.
 
-- It is **one** run, on a computer, with the client awake and its network whole: no sleep, no lost network, no iPhone, no Mac.
-- The program was built from the Swift sources of `acd8265bf`. The build above is the checkout's commit; no Swift source differs between the two.
-- **Before the merge the kill at a random moment was tried after 20 s offline only, never after 600 s:** five runs, four passed. The first ended with
-  `E_NOT_KILLED`, because podman took longer to delete the container than the check waits (mended in 9f442717e). Two of the four hit the middle of
-  the catch-up.
-- **Since main with server 0.6.0 was merged (`1e932aedd`) the check fails with both clients tried.** The Swift client's sources of `697e1254d`, after the review,
-  were run twice with 600 s offline, once with a kill at a random moment: **4 of 6 steps both times, 1 message of 46 missing**, nothing doubled, out of
-  order, stale or unknown. The desktop's own client in the phone's place (`--client peer`, 20 s) ends the same way. It is the message its author
-  deletes while the phone is away: the desktop now has the server drop its copy too (`features/purge.rs`), so whoever comes later gets the place of
-  the message and not its id, and the check wants it by id. The number above is from before the merge. **So b3 has no
-  passing run on the merged code, and by the rule below such a failure is NO-GO.** Whether the client owes that id or the check asks too much is not
-  decided here.
+The runs, all with 600 s offline unless said otherwise. The record is `$M0_OUT/state/check-b-<name>.measurement.json`.
+
+| | client | when | record | build | result |
+|---|---|---|---|---|---|
+| **b3, valid** | Swift on Linux | 2026-12-28 12:21 | `JCX43G` | `3f9f256aa` | 6 of 6, 0. 46 sent, 1 gone, agreed within 1.0 s |
+| b3, before the merge | Swift on Linux | 2026-12-26 04:19 | `Prplg8` | `40582ab29`, sources of `acd8265bf` | 6 of 6, 0 |
+| b3, merged code, old criterion | Swift on Linux | 2026-12-26 07:16 | `d81tdT`; `dEMHWD`, killed at random | sources of `697e1254d` | 4 of 6, twice: the deleted message missing |
+| **b2, before the merge, to be run again** | Android emulator | 2026-12-26 04:47 | `g2yIYg` | `7279aa7a1` | 6 of 6, 0 |
+| no criterion | Kotlin on plain Java | 2026-12-28 12:21 | `6liFls` | `3f9f256aa` | 6 of 6, 0. 46 sent, 1 gone, agreed within 1.0 s |
+
+- **b2 is NOT MEASURED.** Its only runs are from before main with server 0.6.0 was merged (`1e932aedd`, 2026-12-26 04:58) and by the old criterion. The run on
+  plain Java has the same client in it, and nothing of Android.
+- The two runs of 2026-12-28 ran side by side on a busy computer: load 36 at the start, 28 to 39 meanwhile, 20 at the end, on 16
+  processors. No look at the server failed (0 of 539 each), so the load spoiled nothing.
+- **b3 is one run**, on a computer, with the client awake and its network whole: no sleep, no lost network, no iPhone, no Mac.
+- **A kill at a random moment was never tried after 600 s with the merged code and today's criterion.** Before the merge, after 20 s offline on 2026-12-26, five runs
+  of Swift: `u4y41h` ended with `E_NOT_KILLED`, because podman took longer to delete the container than the check waits (mended in 9f442717e);
+  `dbRgNm`, `o7CmOv`, `nz9bju` and `wGb14H` passed. Two of the four hit the middle of the catch-up.
+- **No step tests an author's deletion of a message the phone had shown before it went away.** Both phones go on showing that text, by design of
+  what the server tells (item 2 of "What the real client must do otherwise"). A GO does not cover it.
 
 The projection leaves out screens, calls, notification code and tests, and what is not in v1.
 
@@ -130,12 +141,19 @@ client's. Each item needs a place in the plan of the first native client. Where 
    a text a moderator removed meanwhile is among it.
 5. **Tell an open screen when its group closes.** The client refuses the next read until the feed was read again, but nothing tells a screen that is
    already drawn, and it goes on showing the text.
-6. **Never let one removal close a channel.** The phone cannot check the proof of a moderator who came and went while it was away, since the core has no
-   list of theirs to go on from. The core then hides the message and goes on, and the client must let it. Neither client did until the test
-   `aModeratorWhoHasLeftIsBelieved` was written: the channel could not be read any more. The test also covers a moderator the phone knows, who
-   signed with a newer device.
-7. **Do not wait forever for the list of a known moderator.** While the server refuses it, the channel stays closed. The desktop waits a while and
-   then has the core hide the message (`ingest_unchecked_removal`), which the binding does not pass on.
+6. **An entry that cannot be checked hides what it names and is looked at again when what was missing arrives; it never stops the feed or closes the
+   channel.** That is the rule for both phones. What the Kotlin client does of it:
+   - It waits only while the answer may still come: nobody answered, or a 401, 425, 429 or 5xx, for the list of a moderator the phone knows or of one
+     who is in the group. After three more tries, 10 s or so, it goes on. A refusal, a list that is of no use, and a moderator who
+     came and went while the phone was away are not waited for.
+   - One entry with a fault of its own does not count for the moderator's others: the list is fetched for the first one the core takes.
+   - Whose list is missing matters. Another member's is no reason to wait.
+   - Tests: `noListClosesAChannelForGood`, `norDoOtherPeoplesLists`, `aMembersListIsNotWaitedForForever`, `anEntryWithAFaultCostsItselfOnly`,
+     `aModeratorWhoHasLeftIsBelieved`.
+   - Swift does the same since `3c50ac210`, and waits out a refusal too, 14 s in all.
+7. **"Looked at again" needs the core.** It judges an entry once. Given a stored one again, it marks a member's report as done and nothing else, so a
+   message that was hidden stays hidden, with its text set aside in the store instead of wiped. Neither phone can mend that, and the desktop has it on
+   its list too ("Judging stored unverified removals again is in the backlog"). Until then the short wait in item 6 is what there is.
 
 **Nothing waits forever, and nothing fails unseen.**
 
@@ -144,7 +162,8 @@ client's. Each item needs a place in the plan of the first native client. Where 
 9. **Do not refuse a message for a list that could not be read.** When the answer to a device list is 429, 503 or none at all, the second try refuses the
    message as if the device were bad. Only a verdict of the core on a list it has may do that.
 10. **A lane for each group, and device lists read outside of it.** Today one request that hangs, up to 75 s, or the 5 s after a lost answer hold up
-    every channel. Swift has the lanes, and still takes one frame after another.
+    every channel. Calls make it worse (Kotlin): joining and leaving run under the same lock, with up to 70 s for each request of
+    theirs, so a server that does not answer a call silences the channels too. Swift has the lanes, and still takes one frame after another.
 11. **Try again after a `bringUpToDate` that failed or was cancelled** (Kotlin), and after a feed that was refused with a 4xx.
 12. **Do not ask without end about one message the server answers with 500**, and let the next ones past it. Kotlin asks every 5 s, Swift less and less
     often, up to every 30 s to 60 s.
