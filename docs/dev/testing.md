@@ -270,6 +270,11 @@ counts for a tag when its head commit's tree equals the tagged commit's tree.
    job allows (6 hours), room for some 20 starved attempts, so the limit of 40 attempts is not reached here. It then
    checks the issue again before it passes.
 
+The gate reads the jobs of every attempt of a run, and refuses when it cannot get them all. GitHub needs about 0.15 s a
+job and answers 502 after 10 s, so every script lists jobs through `listJobs` in `scripts/ci-rerun-starved.mjs`: 30 a
+page, then 10 and 5 after a failure, with longer waits in between. `scripts/ci-watchdog.py` cannot import it and has the
+same page sizes. A run of 40 attempts (600 jobs) takes 20 pages, about a minute and a half.
+
 `desktop-sign.yml` re-checks the same rule through `scripts/desktop-gpui-gate.mjs` but has no `RELEASE_TAG`, so it
 never dispatches. It waits for a qualifying run that is queued or in progress only until its own job's 75-minute
 timeout (`timeout-minutes` on the `gate` job); the script's 150-minute bound applies to the release workflow's gate,

@@ -216,21 +216,21 @@ class WatchdogTests(unittest.TestCase):
         self.assertEqual(len(transport.requests), 3)
 
     def test_failure_on_second_page_is_not_missed(self):
-        first = [job("passing") for _ in range(100)]
+        first = [job("passing") for _ in range(30)]
         result, transport, _ = self.watch([
-            {"total_count": 101, "jobs": first},
-            {"total_count": 101, "jobs": [job("native", conclusion="timed_out")]}, {},
+            {"total_count": 31, "jobs": first},
+            {"total_count": 31, "jobs": [job("native", conclusion="timed_out")]}, {},
         ])
         self.assertEqual(result, "cancelled")
         self.assertEqual(transport.requests[0][0].full_url,
-                         "https://api.github.com/repos/owner/repo/actions/runs/123/jobs?filter=latest&per_page=100&page=1")
+                         "https://api.github.com/repos/owner/repo/actions/runs/123/jobs?filter=latest&per_page=30&page=1")
         self.assertTrue(transport.requests[1][0].full_url.endswith("page=2"))
 
     def test_first_page_failure_cancels_before_any_second_page_read_or_recovery(self):
         for failed in [job("native", conclusion="failure"),
                        job("native", "in_progress", None, [{"status": "completed", "conclusion": "failure"}])]:
             with self.subTest(status=failed["status"]):
-                first = [failed] + [job("passing") for _ in range(99)]
+                first = [failed] + [job("passing") for _ in range(29)]
                 next_reads = 0
                 def second(request, _timeout):
                     nonlocal next_reads
@@ -238,10 +238,10 @@ class WatchdogTests(unittest.TestCase):
                         next_reads += 1
                         if next_reads <= 3:
                             return URLError("PRIVATE_SECOND_PAGE_OUTAGE")
-                        return {"total_count": 101, "jobs": [job("passing")]}
+                        return {"total_count": 31, "jobs": [job("passing")]}
                     return {}
                 result, transport, clock = self.watch([
-                    {"total_count": 101, "jobs": first}, second, second, second, second, second])
+                    {"total_count": 31, "jobs": first}, second, second, second, second, second])
                 self.assertEqual(result, "cancelled")
                 self.assertEqual(clock.waits, [] if failed["status"] == "completed" else [3])
                 self.assertEqual(len(transport.requests), 2)
@@ -249,17 +249,27 @@ class WatchdogTests(unittest.TestCase):
 
     def test_first_page_completed_roots_and_ignored_failure_cannot_hide_second_page_work(self):
         first = [job("changes"), job("docs"), job("server-work-complete"), job("ci-watchdog", conclusion="failure")]
-        first += [job("passing") for _ in range(96)]
+        first += [job("passing") for _ in range(26)]
         result, transport, clock = self.watch([
-            {"total_count": 101, "jobs": first},
-            {"total_count": 101, "jobs": [job("native", "in_progress", None)]},
-            {"total_count": 101, "jobs": first},
-            {"total_count": 101, "jobs": [job("native")]},
+            {"total_count": 31, "jobs": first},
+            {"total_count": 31, "jobs": [job("native", "in_progress", None)]},
+            {"total_count": 31, "jobs": first},
+            {"total_count": 31, "jobs": [job("native")]},
         ])
         self.assertEqual(result, "complete")
         self.assertEqual(clock.waits, [5])
         self.assertEqual(len(transport.requests), 4)
         self.assertEqual([r.full_url.rsplit("=", 1)[1] for r, _ in transport.requests], ["1", "2", "1", "2"])
+
+    def test_a_jobs_page_that_fails_is_asked_for_again_smaller(self):
+        error = HTTPError("https://api.github.com", 502, "bad gateway", {}, io.BytesIO(b""))
+        jobs = [job("passing") for _ in range(45)]
+        api, transport, _ = self.client([
+            {"total_count": 45, "jobs": jobs[:30]}, error,
+            {"total_count": 45, "jobs": jobs[30:40]}, {"total_count": 45, "jobs": jobs[40:]}])
+        self.assertEqual(len(api.jobs()), 45)
+        self.assertEqual([r.full_url.split("per_page=")[1] for r, _ in transport.requests],
+                         ["30&page=1", "30&page=2", "10&page=4", "10&page=5"])
 
     def test_incomplete_page_cannot_look_like_finished_ci(self):
         api, _, _ = self.client([{"total_count": 2, "jobs": []}])

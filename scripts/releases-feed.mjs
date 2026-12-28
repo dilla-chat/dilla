@@ -50,6 +50,7 @@ import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { FEED_BASE, canonical, loadTrust, privateKeyFrom } from './desktop-gpui-feed.mjs';
+import { listJobs } from './ci-rerun-starved.mjs';
 import { isGreen, isOwnRun, request } from './server-release-gate.mjs';
 
 export const CHANNEL = 'releases';
@@ -204,8 +205,7 @@ export async function vet({ entry, release }, { repo, api }) {
         if (isGreen(run)) return null;
         continue;
       }
-      const jobs = (await api(`/repos/${repo}/actions/runs/${run.id}/jobs?per_page=100`))?.jobs;
-      if (!Array.isArray(jobs)) throw new Error('malformed job list');
+      const jobs = await listJobs({ api, path: `/repos/${repo}/actions/runs/${run.id}/jobs?filter=latest` });
       if (jobs.some((j) => j?.name === job && j.status === 'completed' && j.conclusion === 'success')) return null;
     }
   }
@@ -311,7 +311,7 @@ const REPO = /^[\w.-]+\/[\w.-]+$/;
  */
 export function githubApi({ token, fetchImpl = fetch, sleep = delay, log = (line) => console.log(line) } = {}) {
   if (!token) throw new Error('GH_TOKEN is required');
-  return (path) => request({ token, fetchImpl, sleep, log, path });
+  return (path, extra) => request({ token, fetchImpl, sleep, log, path, ...extra });
 }
 
 /** Every release of `repo` (owner/name), page by page. */

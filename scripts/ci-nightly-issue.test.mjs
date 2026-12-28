@@ -190,7 +190,7 @@ function starvedNightly({ issues = [], attempt = 1, jobs, api = 200 } = {}) {
     assert.equal(init.method, 'GET');
     if (api !== 200) return json({}, api);
     if (p === '/repos/o/r/actions/runs/42') return json(nightly);
-    if (p === `/repos/o/r/actions/runs/42/attempts/${attempt}/jobs`) return json({ jobs: [...list, { id: 2, name: 'nightly-report', status: 'in_progress', conclusion: null, runner_name: 'r', steps: [] }] });
+    if (p === `/repos/o/r/actions/runs/42/attempts/${attempt}/jobs`) return json({ total_count: list.length + 1, jobs: [...list.map((j, i) => ({ ...j, id: 10 + i })), { id: 2, name: 'nightly-report', status: 'in_progress', conclusion: null, runner_name: 'r', steps: [] }] });
     if (p === '/repos/o/r/actions/workflows/5/runs') return json({ workflow_runs: [nightly] });
     return json({}, 404);
   };

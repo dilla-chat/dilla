@@ -1983,7 +1983,7 @@ const sameTreeRootIf = (root) => (root === 'gpui-linux' ? GPUI_LINUX_IF : gpuiRo
 const ON_MAIN_PUSH = "github.event_name == 'push' && github.ref == 'refs/heads/main'";
 const sameTreeCheckJob = (file) => ({
   'runs-on': 'ubuntu-latest',
-  'timeout-minutes': 5,
+  'timeout-minutes': 10,
   permissions: { actions: 'read', contents: 'read' },
   outputs: { skip: "${{ steps.tree.outputs.skip == 'true' && 'true' || 'false' }}" },
   steps: [

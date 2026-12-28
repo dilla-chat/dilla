@@ -74,11 +74,11 @@ function fakeApi(releases, over = {}) {
       };
       return { workflow_runs: [run] };
     }
-    const jobs = /\/actions\/runs\/(\d+)\/jobs\?per_page=100$/.exec(path);
+    const jobs = /\/actions\/runs\/(\d+)\/jobs\?filter=latest&per_page=30&page=1$/.exec(path);
     if (jobs) {
       const t = releases[Number(jobs[1]) - 100].tag_name;
       const red = over[t]?.run === 'red';
-      return { jobs: [{ name: 'tag', status: 'completed', conclusion: 'success' }, { name: 'release', status: 'completed', conclusion: red ? 'failure' : 'success' }, { name: 'releases-feed', status: 'in_progress', conclusion: null }] };
+      return { total_count: 3, jobs: [{ id: 1, name: 'tag', status: 'completed', conclusion: 'success' }, { id: 2, name: 'release', status: 'completed', conclusion: red ? 'failure' : 'success' }, { id: 3, name: 'releases-feed', status: 'in_progress', conclusion: null }] };
     }
     throw new Error(`GitHub API GET ${path} failed (404)`);
   };

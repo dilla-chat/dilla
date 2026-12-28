@@ -1,17 +1,23 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AGGREGATE_JOBS, draftIsComplete, MAX_AGE_MS, MAX_ATTEMPTS, MAX_SIGN_DISPATCHES, run, starvation, shouldRerun, SIGN_ATTACH_JOB, SIGN_CANCEL_STEP, SIGN_PATH, SIGN_STARVED_MARKER, SIGN_TITLE, SIGN_WATCHDOG_JOB, signRedispatchTag, signStarvedAndStopped, starvedJobs } from './ci-rerun-starved.mjs';
+import { AGGREGATE_JOBS, draftIsComplete, JOB_PAGE_SIZES, JOB_RETRY_DELAYS, listJobs, MAX_AGE_MS, MAX_ATTEMPTS, MAX_SIGN_DISPATCHES, run, starvation, shouldRerun, SIGN_ATTACH_JOB, SIGN_CANCEL_STEP, SIGN_PATH, SIGN_STARVED_MARKER, SIGN_TITLE, SIGN_WATCHDOG_JOB, signRedispatchTag, signStarvedAndStopped, starvedJobs } from './ci-rerun-starved.mjs';
 
 // Same shape as job() in ci-watchdog.test.py.
 function job(name, { status = 'completed', conclusion = 'success', steps = [], runner_name = 'runner-1' } = {}) {
   return { id: 1, name, status, conclusion, runner_name, steps };
 }
 const starved = (name = 'desktop / macos') => job(name, { conclusion: 'cancelled', runner_name: null });
+/** A job list as GitHub answers it: the page asked for, every job with an id of its own, and the count of them all. */
+const listed = (url, jobs) => {
+  const size = Number(url.searchParams.get('per_page'));
+  const from = (Number(url.searchParams.get('page')) - 1) * size;
+  return Response.json({ total_count: jobs.length, jobs: jobs.map((j, i) => ({ ...j, id: j.id === 1 ? 1000 + i : j.id })).slice(from, from + size) });
+};
 const envFor = (over) => ({ GH_TOKEN: 't', GITHUB_REPOSITORY: 'o/r', RUN_ID: '42', RUN_ATTEMPT: '1', RUN_CONCLUSION: 'failure', DEFAULT_BRANCH: 'main', ...over });
 /** The run as GET /repos/{r}/actions/runs/{id} gives it: a CI run unless `over` says otherwise. */
 const SHA = 'a'.repeat(40);
@@ -36,10 +42,10 @@ test('a cancelled job with no runner and no steps triggers one rerun', async () 
   const fetchImpl = async (url, { method }) => {
     calls.push(`${method} ${url.pathname}${url.search}`);
     if (method === 'POST') return new Response(null, { status: 201 });
-    return notReplaced(url) ?? Response.json(isRunRead(url) ? ciRun() : { total_count: 2, jobs });
+    return notReplaced(url) ?? (isRunRead(url) ? Response.json(ciRun()) : listed(url, jobs));
   };
   assert.equal(await run(envFor({}), { fetchImpl, log: () => {} }), true);
-  assert.deepEqual(calls, ['GET /repos/o/r/actions/runs/42', 'GET /repos/o/r/actions/runs/42/attempts/1/jobs?per_page=100&page=1',
+  assert.deepEqual(calls, ['GET /repos/o/r/actions/runs/42', 'GET /repos/o/r/actions/runs/42/attempts/1/jobs?per_page=30&page=1',
     'GET /repos/o/r/actions/workflows/5/runs?branch=main&per_page=100', 'GET /repos/o/r/branches/main', 'POST /repos/o/r/actions/runs/42/rerun-failed-jobs']);
 });
 
@@ -51,7 +57,7 @@ function ciWorld({ attempt = 1, run: over = {}, jobs = [job('node'), starved()],
     calls.push(`${method} ${url.pathname}`);
     if (method === 'POST') return new Response(null, { status: 201 });
     if (isRunRead(url)) return Response.json(ciRun(42, { run_attempt: attempt, ...over }));
-    if (url.pathname === `/repos/o/r/actions/runs/42/attempts/${attempt}/jobs`) return Response.json({ jobs: typeof jobs === 'function' ? jobs() : jobs });
+    if (url.pathname === `/repos/o/r/actions/runs/42/attempts/${attempt}/jobs`) return listed(url, typeof jobs === 'function' ? jobs() : jobs);
     if (url.pathname === '/repos/o/r/actions/workflows/5/runs') return typeof runs === 'function' ? runs() : Response.json({ workflow_runs: runs });
     if (/^\/repos\/[^/]+\/[^/]+\/branches\/[^/]+$/.test(url.pathname)) return branch();
     return new Response('', { status: 404 });
@@ -282,7 +288,7 @@ test('predicate parity with NEVER_STARTED in ci-watchdog.py', () => {
 test('a raw job name never reaches the log', async () => {
   const lines = [];
   const jobs = [{ ...starved('::add-mask::x'), id: 9 }];
-  const fetchImpl = async (url, { method }) => (method === 'POST' ? new Response(null, { status: 201 }) : notReplaced(url) ?? Response.json(isRunRead(url) ? ciRun() : { jobs }));
+  const fetchImpl = async (url, { method }) => (method === 'POST' ? new Response(null, { status: 201 }) : notReplaced(url) ?? (isRunRead(url) ? Response.json(ciRun()) : listed(url, jobs)));
   assert.equal(await run(envFor({}), { fetchImpl, log: (l) => lines.push(l) }), true);
   assert.ok(lines.some((l) => l.includes('9')));
   assert.ok(lines.every((l) => !l.includes('::add-mask::') && !l.includes('add-mask')));
@@ -297,7 +303,7 @@ test('a failed job alone does not trigger a rerun', () => {
 });
 
 test('jobs are paged and a 5xx on the listing is retried', async () => {
-  const page1 = Array.from({ length: 100 }, (_, i) => job(`j${i}`));
+  const jobs = [...Array.from({ length: 40 }, (_, i) => job(`j${i}`)), starved()];
   const seen = [];
   let failedOnce = false;
   const fetchImpl = async (url, { method }) => {
@@ -305,12 +311,101 @@ test('jobs are paged and a 5xx on the listing is retried', async () => {
     if (method === 'POST') return new Response(null, { status: 201 });
     if (isRunRead(url)) return Response.json(ciRun(7));
     if (notReplaced(url)) return notReplaced(url);
-    if (url.searchParams.get('page') === '1' && !failedOnce) { failedOnce = true; return new Response('', { status: 502 }); }
-    return Response.json({ jobs: url.searchParams.get('page') === '1' ? page1 : [starved()] });
+    if (!failedOnce) { failedOnce = true; return new Response('', { status: 502 }); }
+    return listed(url, jobs);
   };
   assert.equal(await run(envFor({ RUN_ID: '7' }), { fetchImpl, sleep: async () => {}, log: () => {} }), true);
   assert.equal(seen.filter((s) => s.startsWith('POST')).length, 1);
-  assert.equal(seen.filter((s) => s.includes('page=2')).length, 1);
+  assert.deepEqual(seen.filter((s) => s.includes('&page=')), ['30&page=1', '10&page=1', '10&page=2', '10&page=3', '10&page=4', '10&page=5'].map((s) => `GET ?per_page=${s}`));
+});
+
+/** listJobs over `answer(size, page)`, which gives a body or throws; records the pages asked for and the waits. */
+function listing(answer) {
+  const asked = [];
+  const waits = [];
+  const lines = [];
+  const api = async (path, extra) => {
+    assert.deepEqual(extra, { delays: [] }, 'one try per call: listJobs does the retrying');
+    const query = new URL(path, 'https://x').searchParams;
+    asked.push(`${query.get('per_page')}/${query.get('page')}`);
+    return answer(Number(query.get('per_page')), Number(query.get('page')), asked.length);
+  };
+  const go = () => listJobs({ api, path: '/repos/o/r/actions/runs/9/jobs?filter=all', sleep: async (ms) => { waits.push(ms); }, log: (l) => lines.push(l) });
+  return { asked, waits, lines, go };
+}
+const failedWith = (status) => Object.assign(new Error(`GitHub API GET /x failed (${status})`), { status });
+const numbered = (n) => Array.from({ length: n }, (_, i) => ({ id: i + 1, name: `j${i}` }));
+const pageOf = (jobs, size, page, total_count = jobs.length) => ({ total_count, jobs: jobs.slice((page - 1) * size, page * size) });
+
+test('a run of 40 attempts of 15 jobs is listed whole, 30 a page', async () => {
+  const jobs = numbered(600);
+  const l = listing((size, page) => pageOf(jobs, size, page));
+  assert.deepEqual(await l.go(), jobs);
+  assert.equal(l.asked.length, 20);
+  assert.deepEqual(l.waits, []);
+});
+
+test('a job page that fails is asked for again smaller, and the list goes on where it was', async () => {
+  // Run 52301644812 (alpha.50): 165 jobs, and every page above a size GitHub could make in 10 s was a 502.
+  const jobs = numbered(165);
+  for (const error of [failedWith(502), new TypeError('fetch failed: secret-token')]) {
+    const l = listing((size, page) => { if (size > 10 && page > 2) throw error; return pageOf(jobs, size, page); });
+    assert.deepEqual(await l.go(), jobs);
+    assert.deepEqual(l.asked.slice(0, 5), ['30/1', '30/2', '30/3', '10/7', '10/8']);
+    assert.deepEqual(l.waits, [JOB_RETRY_DELAYS[0]]);
+    assert.equal(l.lines.length, 1);
+    assert.doesNotMatch(l.lines[0], /secret-token|filter=/);
+  }
+});
+
+test('a job list that stays down is given up after longer waits; a 4xx at once', async () => {
+  const down = listing(() => { throw failedWith(502); });
+  await assert.rejects(down.go(), /failed \(502\)/);
+  assert.deepEqual(down.asked, ['30/1', '10/1', '5/1', '5/1', '5/1']);
+  assert.deepEqual(down.waits, JOB_RETRY_DELAYS);
+  assert.ok(down.waits.reduce((a, b) => a + b) >= 100000 && down.waits.every((ms, i) => i === 0 || ms > down.waits[i - 1]));
+  const denied = listing(() => { throw failedWith(403); });
+  await assert.rejects(denied.go(), /403/);
+  assert.equal(denied.asked.length, 1);
+  // The tries are for the whole list, not for each page.
+  const flapping = listing((size, page, n) => { if (n % 2) throw failedWith(502); return pageOf(numbered(165), size, page); });
+  await assert.rejects(flapping.go(), /failed \(502\)/);
+  assert.equal(flapping.waits.length, JOB_RETRY_DELAYS.length);
+});
+
+test('an incomplete job list is refused, never returned', async () => {
+  const jobs = numbered(45);
+  for (const [name, answer] of [
+    ['a page short', (size, page) => pageOf(jobs.slice(0, 40), size, page, 45)],
+    ['an empty page', (size, page) => (page === 1 ? pageOf(jobs, size, 1) : { total_count: 45, jobs: [] })],
+    ['a job twice in place of another', (size, page) => pageOf([...jobs.slice(0, 44), jobs[0]], size, page)],
+    ['more jobs than the count', (size, page) => pageOf(jobs, size, page, 44)],
+    ['a job without an id', (size, page) => pageOf([...jobs.slice(0, 44), { name: 'x' }], size, page)],
+    ['more jobs than any run has', (size, page) => pageOf(numbered(2001), size, page)],
+  ]) await assert.rejects(listing(answer).go(), /cannot list every job/, name);
+  for (const body of [null, {}, { jobs: [] }, { total_count: 1 }, { total_count: '1', jobs: [{ id: 1 }] }, { total_count: -1, jobs: [] }]) {
+    await assert.rejects(listing(() => body).go(), /malformed job list/, JSON.stringify(body));
+  }
+});
+
+test('a list that moved while it was read is read again from the top', async () => {
+  const before = numbered(45);
+  const after = [{ id: 99, name: 'new' }, ...before];
+  const l = listing((size, page, n) => pageOf(n === 1 ? before : after, size, page));
+  assert.deepEqual(await l.go(), after);
+  assert.deepEqual(l.asked, ['30/1', '30/2', '30/1', '30/2']);
+});
+
+test('ci-watchdog.py, which cannot import listJobs, asks for the same page sizes', () => {
+  const python = readFileSync(new URL('./ci-watchdog.py', import.meta.url), 'utf8');
+  assert.deepEqual(/^JOB_PAGE_SIZES = \((.+)\)$/m.exec(python)?.[1].split(', ').map(Number), JOB_PAGE_SIZES);
+});
+
+test('no script lists the jobs of a run but listJobs and the watchdog', () => {
+  const dir = fileURLToPath(new URL('.', import.meta.url));
+  const own = readdirSync(dir).filter((f) => /\.(mjs|py|sh)$/.test(f) && !/\.test\./.test(f))
+    .filter((f) => /\/jobs\?[^'"`]*per_page=/.test(readFileSync(join(dir, f), 'utf8')));
+  assert.deepEqual(own, ['ci-watchdog.py']);
 });
 
 test('the token never reaches the log or an error', async () => {
@@ -362,7 +457,7 @@ function signWorld({ run: theRun = signRun(), jobs = signJobs(), releaseRuns, si
     if (method === 'POST') { bodies.push(body === undefined ? undefined : JSON.parse(body)); return new Response(null, { status: 204 }); }
     if (isRunRead(url)) return Response.json(typeof theRun === 'function' ? theRun() : theRun);
     if (notReplaced(url)) return notReplaced(url);
-    if (url.pathname.endsWith('/jobs')) return Response.json({ jobs: typeof jobs === 'function' ? jobs() : jobs });
+    if (url.pathname.endsWith('/jobs')) return listed(url, typeof jobs === 'function' ? jobs() : jobs);
     if (url.pathname === '/repos/o/r/actions/workflows/desktop-release.yml/runs') {
       return Response.json({ workflow_runs: (releaseRuns ?? [greenRelease(), greenRelease({ id: 800 })]).filter((r) => r.event === url.searchParams.get('event')) });
     }
@@ -390,7 +485,7 @@ test('a_sign_run_starved_on_build_mac_is_dispatched_afresh_never_rerun', async (
   assert.equal(await run(envFor({}), { fetchImpl: w.fetchImpl, sleep: async () => {}, log: (l) => lines.push(l) }), true);
   assert.deepEqual(w.calls, [
     'GET /repos/o/r/actions/runs/42',
-    'GET /repos/o/r/actions/runs/42/attempts/1/jobs?per_page=100&page=1',
+    'GET /repos/o/r/actions/runs/42/attempts/1/jobs?per_page=30&page=1',
     `GET /repos/o/r/actions/workflows/desktop-release.yml/runs?branch=${SIGN_TAG}&event=push&status=success&per_page=10`,
     `GET /repos/o/r/actions/workflows/desktop-release.yml/runs?branch=${SIGN_TAG}&event=workflow_dispatch&status=success&per_page=10`,
     'GET /repos/o/r/actions/workflows/desktop-sign.yml/runs?per_page=100&page=1',
@@ -482,7 +577,7 @@ test('a_sign_run_whose_draft_is_complete_is_not_dispatched_again', async () => {
     const w = signWorld({ jobs });
     const lines = [];
     assert.equal(await run(envFor({}), { fetchImpl: w.fetchImpl, sleep: async () => {}, log: (l) => lines.push(l) }), false, what);
-    assert.deepEqual(w.calls, ['GET /repos/o/r/actions/runs/42', 'GET /repos/o/r/actions/runs/42/attempts/1/jobs?per_page=100&page=1'], `${what}: nothing is looked up or written`);
+    assert.deepEqual(w.calls, ['GET /repos/o/r/actions/runs/42', 'GET /repos/o/r/actions/runs/42/attempts/1/jobs?per_page=30&page=1'], `${what}: nothing is looked up or written`);
     assert.ok(lines.includes('run 42: attach succeeded, so the draft is complete and the gate would refuse a fresh desktop sign run; nothing dispatched, and nothing re-run from here: a person re-runs the failed jobs (RELEASING.md)'), lines.join('\n'));
     assert.ok(!w.calls.some((c) => c.includes('rerun-failed-jobs')), `${what}: the script never re-runs the jobs after attach`);
   }
@@ -565,7 +660,7 @@ test('a_sign_run_a_person_cancelled_is_never_dispatched_afresh', async () => {
     assert.equal(signStarvedAndStopped(jobs), false, what);
     const w = signWorld({ jobs });
     assert.equal(await run(cancelled, { fetchImpl: w.fetchImpl, sleep: async () => {}, log: () => {} }), false, what);
-    assert.deepEqual(w.calls, ['GET /repos/o/r/actions/runs/42', 'GET /repos/o/r/actions/runs/42/attempts/1/jobs?per_page=100&page=1'], what);
+    assert.deepEqual(w.calls, ['GET /repos/o/r/actions/runs/42', 'GET /repos/o/r/actions/runs/42/attempts/1/jobs?per_page=30&page=1'], what);
   }
 });
 

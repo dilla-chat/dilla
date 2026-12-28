@@ -61,7 +61,7 @@ jobs:
   # unless skip is 'true', also when the check itself failed: a broken check never turns into a skip.
   check-tree:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       actions: read
       contents: read
@@ -947,7 +947,7 @@ jobs:
     needs: [check-tree, same-tree, changes, gpui, gpui-linux, gpui-mac-package, gpui-win-package, desktop-gpui-ok]
     if: "!cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.tier == 'nightly'))"
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     # issues: write is this job's only write; contents: read is the workflow's own, which the checkout needs, and actions:
     # read shows it the run's jobs, to tell a nightly that only starved (ci-rerun-starved re-runs it) from a failed one.
     permissions:

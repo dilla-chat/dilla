@@ -102,8 +102,8 @@ const SHA256 = /^[a-f0-9]{64}$/;
 
 /** A GitHub API GET returning JSON. A 5xx or network error is retried; a 4xx is not; redirects are refused. */
 export function githubApi({ token, fetchImpl = fetch, sleep = (ms) => delay(ms), log = (line) => console.log(line) }) {
-  return async (path) => {
-    const attempts = RETRY_DELAYS.length + 1;
+  return async (path, { delays = RETRY_DELAYS } = {}) => {
+    const attempts = delays.length + 1;
     for (let attempt = 1; ; attempt++) {
       const last = attempt >= attempts;
       let response;
@@ -117,16 +117,16 @@ export function githubApi({ token, fetchImpl = fetch, sleep = (ms) => delay(ms),
       } catch (error) {
         if (last) throw error;
         log(`GitHub API GET ${path.split('?')[0]} network error (${error?.name ?? 'Error'}); retrying`);
-        await sleep(RETRY_DELAYS[attempt - 1]);
+        await sleep(delays[attempt - 1]);
         continue;
       }
       if (response.status >= 500 && !last) {
         await response.body?.cancel();
         log(`GitHub API GET ${path.split('?')[0]} failed (${response.status}); retrying`);
-        await sleep(RETRY_DELAYS[attempt - 1]);
+        await sleep(delays[attempt - 1]);
         continue;
       }
-      if (!response.ok) throw new Error(`GitHub API GET ${path.split('?')[0]} failed (${response.status})`);
+      if (!response.ok) throw Object.assign(new Error(`GitHub API GET ${path.split('?')[0]} failed (${response.status})`), { status: response.status });
       return response.json();
     }
   };

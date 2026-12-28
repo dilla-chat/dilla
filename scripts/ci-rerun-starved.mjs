@@ -145,8 +145,8 @@ const RETRY_DELAYS = [1000, 3000];
 const PAGE_SIZE = 100;
 
 /** One GitHub API call. GETs retry a 5xx or a network error; a write is never retried. A 404 is null when `absent`. The token is never logged. */
-async function call({ token, fetchImpl, sleep, path, method = 'GET', body, absent = false }) {
-  const attempts = method === 'GET' ? RETRY_DELAYS.length + 1 : 1;
+async function call({ token, fetchImpl, sleep, path, method = 'GET', body, absent = false, delays = RETRY_DELAYS }) {
+  const attempts = method === 'GET' ? delays.length + 1 : 1;
   for (let attempt = 1; ; attempt++) {
     let response;
     try {
@@ -162,16 +162,16 @@ async function call({ token, fetchImpl, sleep, path, method = 'GET', body, absen
       });
     } catch (error) {
       if (attempt >= attempts) throw error;
-      await sleep(RETRY_DELAYS[attempt - 1]);
+      await sleep(delays[attempt - 1]);
       continue;
     }
     if (response.status >= 500 && attempt < attempts) {
       await response.body?.cancel();
-      await sleep(RETRY_DELAYS[attempt - 1]);
+      await sleep(delays[attempt - 1]);
       continue;
     }
     if (response.status === 404 && absent) return null;
-    if (!response.ok) throw new Error(`GitHub API ${method} ${path.split('?')[0]} failed (${response.status})`);
+    if (!response.ok) throw Object.assign(new Error(`GitHub API ${method} ${path.split('?')[0]} failed (${response.status})`), { status: response.status });
     return method === 'GET' ? response.json() : null;
   }
 }
@@ -269,15 +269,64 @@ async function whyNoRerun({ api, repository, theRun, attempt, now }) {
   return replacedBy({ api, repository, theRun });
 }
 
-/** Every job of one attempt, the jobs carried over from earlier attempts included. */
-async function jobsOfAttempt({ api, repository, runId, attempt }) {
-  const jobs = [];
-  for (let page = 1; ; page++) {
-    const body = await call({ ...api, path: `/repos/${repository}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=${PAGE_SIZE}&page=${page}` });
-    jobs.push(...body.jobs);
-    if (body.jobs.length < PAGE_SIZE) return jobs;
+/**
+ * How many jobs a page of a job list asks for: GitHub makes the page in about 0.15 s a job and answers 502 after 10 s, so
+ * 100 jobs of a run of many attempts never came (run 52301644812, alpha.50). A page that fails is asked for again at the
+ * next size. Each size divides the one before it, so the list goes on where it was. ci-watchdog.py has the same sizes.
+ */
+export const JOB_PAGE_SIZES = [30, 10, 5];
+/** The waits after a failed page, over the whole list: together below what the jobs that read a list may last. */
+export const JOB_RETRY_DELAYS = [5000, 15000, 30000, 60000];
+/** More jobs than a run can have here (MAX_ATTEMPTS attempts of about 15). */
+const MAX_JOBS = 2000;
+/** How often a list is read from the top when it moved while its pages were read. */
+const LIST_READS = 3;
+
+/**
+ * Every job `path` lists (`.../jobs`, with or without a query), or an error: the one place that lists the jobs of a run.
+ * A list counts only when it holds exactly `total_count` different jobs, by id; one that does not is read again from the
+ * top and then refused. `api(path, { delays: [] })` is one GET, without retries of its own, whose error has the HTTP
+ * `status` if there was one. A 5xx or a network error is tried again, smaller and later; a 4xx is not.
+ */
+export async function listJobs({ api, path, sleep = (ms) => delay(ms), log = () => {} }) {
+  const plain = path.split('?')[0];
+  let size = 0; // an index into JOB_PAGE_SIZES
+  let failures = 0;
+  const pageAfter = async (read) => {
+    for (;;) {
+      const perPage = JOB_PAGE_SIZES[size];
+      try {
+        return await api(`${path}${path.includes('?') ? '&' : '?'}per_page=${perPage}&page=${read / perPage + 1}`, { delays: [] });
+      } catch (error) {
+        if ((error?.status !== undefined && error.status < 500) || failures >= JOB_RETRY_DELAYS.length) throw error;
+        const wait = JOB_RETRY_DELAYS[failures++];
+        size = Math.min(size + 1, JOB_PAGE_SIZES.length - 1);
+        log(`GitHub API GET ${plain} ${error?.status ? `failed (${error.status})` : `network error (${error?.name ?? 'Error'})`}; trying again in ${wait / 1000} s, ${JOB_PAGE_SIZES[size]} jobs a page (attempt ${failures + 1} of ${JOB_RETRY_DELAYS.length + 1})`);
+        await sleep(wait);
+      }
+    }
+  };
+  for (let read = 1; read <= LIST_READS; read++) {
+    const jobs = [];
+    for (;;) {
+      const body = await pageAfter(jobs.length);
+      const total = body?.total_count;
+      if (!Array.isArray(body?.jobs) || !Number.isSafeInteger(total) || total < 0) throw new Error(`GitHub returned a malformed job list for ${plain}`);
+      if (total > MAX_JOBS) throw new Error(`cannot list every job of ${plain}: it has ${total}`);
+      jobs.push(...body.jobs);
+      if (jobs.length < total && body.jobs.length === JOB_PAGE_SIZES[size]) continue;
+      const ids = new Set(jobs.map((job) => job?.id).filter(Number.isSafeInteger));
+      if (jobs.length === total && ids.size === total) return jobs;
+      break;
+    }
   }
+  throw new Error(`cannot list every job of ${plain}: ${LIST_READS} reads did not give as many different jobs as GitHub counts`);
 }
+
+/** Every job of one attempt, the jobs carried over from earlier attempts included. */
+const jobsOfAttempt = ({ api, repository, runId, attempt }) => listJobs({
+  api: (path, extra) => call({ ...api, path, ...extra }), path: `/repos/${repository}/actions/runs/${runId}/attempts/${attempt}/jobs`, sleep: api.sleep, log: api.log,
+});
 
 /**
  * The same, once every job in it (but `self`, by its name) has ended. GitHub's list may lag behind the end of the run by some
