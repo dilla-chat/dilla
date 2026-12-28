@@ -202,7 +202,6 @@ describe('the served page script', () => {
   const PAGE = `/team/desktop-auth/${ID}`;
   const RETURN = 'Return to your Dilla desktop app.';
   const EXPIRED = 'This request expired. Start again in Dilla.';
-  const FAILED = 'Passkey ceremony was cancelled or failed. Try again in Dilla.';
 
   /** Runs the script on a stub page and presses Continue. A route without an answer is a 403. */
   async function press(answers: Record<string, unknown>, credentials: Record<string, unknown> = {}, search = '') {
@@ -248,13 +247,21 @@ describe('the served page script', () => {
   });
   it('posts an error and no response when the ceremony is cancelled', async () => {
     const r = await press({ [`${PAGE}/options`]: { kind: 'get', options: GET }, [`${PAGE}/finish`]: {} }, { get: gets(throws('NotAllowedError')) });
-    assert.deepEqual(finish(r), { error: FAILED });
+    assert.deepEqual(finish(r), { error: 'passkey:cancelled' });
+  });
+  it('posts the kind of the failure, and never the browser\'s own words', async () => {
+    for (const [name, kind] of [['NotAllowedError', 'cancelled'], ['SecurityError', 'wrongAddress'], ['InvalidStateError', 'exists'],
+      ['ConstraintError', 'other']] as const) {
+      const r = await press({ [`${PAGE}/options`]: { kind: 'create', options: CREATE }, [`${PAGE}/finish`]: {} }, { create: creates(throws(name)) });
+      assert.deepEqual(finish(r), { error: `passkey:${kind}` });
+      assert.deepEqual([r.status.textContent, r.button.hidden], [RETURN, true]);
+    }
   });
   it('posts an error without asking the browser when the challenge is missing or the kind is unknown', async () => {
     for (const request of [{ kind: 'get', options: edited(GET, pk => { delete pk.challenge; }) }, { kind: 'other', options: GET }]) {
       const get = gets(() => assertion(null)), create = creates(created);
       const r = await press({ [`${PAGE}/options`]: request, [`${PAGE}/finish`]: {} }, { get, create });
-      assert.deepEqual(finish(r), { error: FAILED });
+      assert.deepEqual(finish(r), { error: 'passkey:other' });
       assert.equal(get.mock.callCount() + create.mock.callCount(), 0);
     }
   });

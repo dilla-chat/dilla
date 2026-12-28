@@ -784,8 +784,14 @@ For an app: "In the app, add an account and scan this code. If you cannot scan i
 **setup key** is the same secret as text, with a **Copy** button. Type the code the app shows now into the six boxes. A wrong one says
 "That code did not match. Type the code the app shows now, and check that your phone sets its clock automatically."
 (a phone whose clock is off by a minute or more makes every code wrong). For a passkey the button is **Add passkey**, which
-opens your system's browser. If no passkey was made there, the app says "That did not work ({code}). Try again." Press
-**Add passkey** again, or use an authenticator app.
+opens your system's browser. If no passkey was made there, the app says why:
+
+| The app shows | What happened |
+|---|---|
+| "No passkey was added. Try again, or use an authenticator app." | The browser's question was closed, or nobody answered it in time |
+| "This passkey is already on your account." | You chose a phone, key or computer that holds a passkey of this account. Choose another one |
+| "Passkeys do not work at this address of {instance}. Use an authenticator app, and tell the operator." | The instance is not set up for this address |
+| "That did not work ({code}). Try again." | Something else went wrong, or the instance is older than this app and does not say what |
 
 ### Backup codes are not the recovery key
 
@@ -822,7 +828,9 @@ factors for new devices." The rows are in two groups, **Password** and **Second 
 Changing any of these asks you to confirm it is you first."):
 
 - **Password**: "Changed" and the date (from the first change after this release; a password set earlier shows no date),
-  with **Change** (or **Set password** when it has none). "Password changed." or "Password set." confirms it.
+  with **Change** (or **Set password** when it has none). "Password changed." or "Password set." confirms it. When you
+  set a first one the app looks at the instance before it says how it went, and "Dilla could not find out whether the
+  password was set" means that it got no answer: press **Set password** again, and the app looks first.
 - **Authenticator app**: "Added {date}" with **Remove**, or **Add authenticator app** when it is not set up.
 - **Passkey**: one row per passkey, its name under it, each with its own **Remove**; then **Passkeys** with **Add passkey**.
 - **Backup codes**: how many are left ("8 of 10 left"), and **New codes**. New codes make the old ones stop working at
@@ -987,8 +995,8 @@ What follows from that:
 - **Signed out by the server.** If the server no longer accepts this device, the app says "This device was signed out".
   Most often another device removed it in Settings → Devices & sync, but a server that was put back to an older copy of
   itself does not know the newest devices either. See [Devices](#7-devices). It says so while you use it too, and
-  leaves the call you are in. **Forget this device** deletes dilla's data for this instance here; if a message field
-  still held text you had not sent, **Copy unsent text** copies it first.
+  leaves the call you are in. **Forget this device** deletes dilla's data for this instance here; if you
+  wrote something that was not sent, **Copy unsent text** copies it first.
 - **The server was restored.** "This host does not know this device" means that the server was put back to an older
   backup, from before you added this device. Nobody need have removed it, and it may hold the only copy of your newer
   messages, so ask the people who run the host first. **Try again** asks the server once more.
@@ -1284,7 +1292,7 @@ the key, a device sees new messages, not what was said before it joined.
 
 | The app shows | What it means and what to do |
 |---|---|
-| "This is not the recovery key of this account. Check every character." | The key is wrong (a typo, or another account's key). Correct it and continue |
+| "This is not the recovery key of this account. Check every character." | The key is wrong (a typo, or another account's key). Correct it and continue. If you are sure of the key, the backup on the instance may be damaged: ask whoever runs it |
 | "Adding this device took longer than 5 minutes, so the sign-in ran out. Sign in again." | The five minutes after the second factor ran out while you read the key. Sign in again from step 1; nothing was used up |
 | "Someone else is signing in to this account. Change your password from a device you still have, or ask the operator." | Another sign-in with your password took this device's place before it was added. If that was not you, someone else has your password: change it in Settings → Sign-in on a device you still have, or tell whoever runs the instance. Meanwhile your other devices keep working, and a device that signed in with the password alone cannot read anything |
 | "The account’s devices changed while you were signing in. Sign in again." | Another of your devices changed the account's devices meanwhile. Start again from **Already have an account? Sign in** |
@@ -1292,6 +1300,7 @@ the key, a device sees new messages, not what was said before it joined.
 | "Too many sign-in attempts. Try again in {seconds} s." | Wait that long, then continue |
 | "This device cannot use passkeys here. Use a backup code instead, or sign in from a device that can." | The account's factor is a passkey and this device cannot use one at this address. Type a backup code, or use another device |
 | "This account has no recovery data on {instance}. It was created before recovery existed, and its first device has not been online since. Open it there first." | Open dilla on the account's first device and let it connect; then sign in here again |
+| "This account’s backup on {instance} is missing or damaged. Your key is not the problem. Open Dilla on the device you added last and let it connect, then try again. If that does not help, ask whoever runs {instance}." | Do what it says, then sign in here again. Only the device that made the last change to the account’s device list can mend a damaged one: that is the device you added last, or, if you removed a device after that, the one you removed it with. If that device signed itself out or is gone, no device can: ask whoever runs the instance |
 | "The connection dropped. Check it and try again." | Check the network and continue |
 
 ## 7. Devices

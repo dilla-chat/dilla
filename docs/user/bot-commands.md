@@ -205,8 +205,8 @@ Anyone who can read the log could post to the channel.
 ## Update dilla to continue
 
 This version changed how the app talks to the server, and older apps cannot connect to it. The desktop app shows
-**Update dilla to continue** with an **Update** button. Press it and the app downloads the new version and restarts.
-If no update is ready yet, it says so; try again in a little while.
+**Update dilla to continue** with an **Update** button. Press it and the app downloads the new version.
+Then press **Restart to update**. If no update is ready yet, the app says so; try again in a little while.
 
 ## Polls
 

@@ -29,7 +29,7 @@
     "check:ci": "node scripts/check-ci-workflow.mjs",
     "check:bot-ops": "node scripts/check-bot-operations.mjs",
     "check:desktop-auth": "node scripts/build-desktop-auth.mjs --check",
-    "test:desktop-auth": "node scripts/run-counted-tests.mjs 35 internal/desktopauth/browser/signin-page.test.ts",
+    "test:desktop-auth": "node scripts/run-counted-tests.mjs 36 internal/desktopauth/browser/signin-page.test.ts",
     "test:bot-ops-check": "node --test scripts/check-bot-operations.test.mjs",
     "check:socket-routes": "node scripts/check-socket-routes.mjs",
     "test:socket-routes-check": "node --test scripts/check-socket-routes.test.mjs",
