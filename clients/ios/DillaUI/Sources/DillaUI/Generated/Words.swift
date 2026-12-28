@@ -269,7 +269,7 @@ public enum Words {
   /// Back to instances
   public static func a2BackToInstances() -> String { Self.text("a2.back_to_instances") }
 
-  /// The connection dropped on your first try, so this code may already be used.
+  /// The connection dropped on an earlier try, so this code may already be used.
   public static func a2CodeMayBeUsed() -> String { Self.text("a2.code_may_be_used") }
 
   /// Continue → in {seconds} s
@@ -370,6 +370,15 @@ public enum Words {
 
   /// If you already added {name}@{instance} to your authenticator app, delete that entry. It no longer works. Add this one.
   public static func a3EarlierEntryIsOver(name: String, instance: String) -> String { Self.text("a3.earlier_entry_is_over", name, instance) }
+
+  /// Forget this sign-up?
+  public static func a3ForgetSignUp() -> String { Self.text("a3.forget_sign_up") }
+
+  /// Dilla does not know whether your account was made. If it was, only this phone can finish it. If you forget it here, nobody can sign in to that account, and its name may stay taken.
+  public static func a3ForgetSignUpText() -> String { Self.text("a3.forget_sign_up_text") }
+
+  /// Keep
+  public static func a3Keep() -> String { Self.text("a3.keep") }
 
   /// Your account was not made. Throw away the recovery key you saved, and open your invite again to start over.
   public static func a3NoAccountStartOver() -> String { Self.text("a3.no_account_start_over") }
@@ -557,7 +566,7 @@ public enum Words {
   /// Passwords
   public static func b1Passwords() -> String { Self.text("b1.passwords") }
 
-  /// The connection dropped on your first try, so this phone may already be one of your devices. Look for it in Settings before you remove another one.
+  /// The connection dropped on an earlier try, so this phone may already be one of your devices. Look for it in Settings before you remove another one.
   public static func b1PhoneMayBeAdded() -> String { Self.text("b1.phone_may_be_added") }
 
   /// Scan text
@@ -607,6 +616,9 @@ public enum Words {
 
   /// Forget this device
   public static func bootRevokedAction() -> String { Self.text("boot.revoked.action") }
+
+  /// Forget
+  public static func bootRevokedConfirmAction() -> String { Self.text("boot.revoked.confirmAction") }
 
   /// Your account no longer accepts this device. Ask the host if you did not expect this. To start over here, forget this device.
   public static func bootRevokedDetail() -> String { Self.text("boot.revoked.detail") }

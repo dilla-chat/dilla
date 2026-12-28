@@ -43,6 +43,7 @@ import chat.dilla.model.Mark
 import chat.dilla.model.Progress
 import chat.dilla.model.SecondFactor
 import chat.dilla.model.Secret
+import chat.dilla.signin.SignInProblem
 import chat.dilla.signin.Unfinished
 
 private val HOST = checkNotNull(Host.of(Cast.Hosts.midgard))
@@ -116,8 +117,10 @@ internal val join = Built(
         joinServer("States-C-6:state=signedout", opensServer.copy(problem = JoinServerProblem.SignedOut)),
         start("Start:state=noaccount", start.copy(unfinished = Unfinished.NoAccount)),
         start("Start:state=unknown", start.copy(unfinished = Unfinished.Unknown(HOST))),
+        start("Start:state=forget", start.copy(unfinished = Unfinished.Unknown(HOST, forgetting = true))),
         start("Start:state=unknowninvite", start.copy(unfinished = Unfinished.Unknown(HOST), invite = Secret(Cast.Invites.raid), inviteHost = HOST)),
         join("Join:state=unknown", opened.copy(problem = InviteProblem.AccountMayExist, leadsBack = true)),
+        signIn("SignIn:state=mayexist", signInForm.copy(name = Cast.mira.handle, problem = SignInProblem.AccountMayExist, accountMayExist = true)),
     ),
     walks = listOf(Walk(1) { JoinWalk() }),
 )

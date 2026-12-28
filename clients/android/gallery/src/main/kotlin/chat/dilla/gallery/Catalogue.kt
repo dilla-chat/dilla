@@ -336,8 +336,7 @@ object Catalogue {
             "Use a backup code",
             "Type one of the backup codes you saved when you added your second factor. Each code works once.",
             "Backup code · 3ORGS-YC5W3-AVG6D-AGHU7-CZ2PE-Q",
-            "The connection dropped on your first try, so this code may already be used.",
-            "That backup code did not work. Try another one.",
+            "The connection dropped on an earlier try, so this code may already be used. · That backup code did not work. Try another one.",
             "A backup code has 26 letters and digits. Hyphens and spaces do not matter.",
             "Use your authenticator app instead",
             "Verify",
@@ -362,7 +361,7 @@ object Catalogue {
             "89AB",
             "CDEF",
             "GHJK",
-            "The connection dropped on your first try, so this phone may already be one of your devices. Look for it in Settings before you remove another one. · This account already has as many devices as chat.midgard.example allows. Remove one in Settings on another device first.",
+            "The connection dropped on an earlier try, so this phone may already be one of your devices. Look for it in Settings before you remove another one. · This account already has as many devices as chat.midgard.example allows. Remove one in Settings on another device first.",
             "Try again",
             "Add device",
             "Back to instances",
@@ -1528,6 +1527,15 @@ object Catalogue {
             "An instance you connect to will appear here.",
             "Connect",
         )),
+        CatalogueEntry("Start:state=forget", "A1 whether to forget a sign-up that may have made an account · no board", Family.Join, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), listOf(
+            "Forget this sign-up?",
+            "Dilla does not know whether your account was made. If it was, only this phone can finish it. If you forget it here, nobody can sign in to that account, and its name may stay taken.",
+            "Keep",
+            "Forget",
+        ),
+            actions = mapOf(
+                "Forget this sign-up?" to listOf("Close"),
+            )),
         CatalogueEntry("Start:state=unknowninvite", "A1 an invite to where the account may be already · no board", Family.Join, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), listOf(
             "Dilla",
             "Your people., Your instance.",
@@ -1555,6 +1563,17 @@ object Catalogue {
             "Dilla does not know yet whether your account was made. Keep your recovery key, and ask chat.midgard.example again.",
             "Already have an account? Sign in",
             "Use another instance",
+        )),
+        CatalogueEntry("SignIn:state=mayexist", "A2 another name signs in where an account may exist · no board", Family.Join, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), listOf(
+            "Back",
+            "Instances",
+            "Sign in · step 1 of 4",
+            "Sign in to chat.midgard.example",
+            "Use your Dilla username and password.",
+            "Username · mira",
+            "Password",
+            "Dilla does not know yet whether your account was made. Keep your recovery key, and ask chat.midgard.example again.",
+            "Continue",
         )),
     )
 

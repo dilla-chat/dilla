@@ -16,7 +16,7 @@ import chat.dilla.model.printed
 // wrong one.
 //
 // What is typed: an edit is answered at once, with a state that holds the text. A new value of a field clears the problem with the old
-// one, whether it was typed or came from a helper (PasteInvite, Use).
+// one, whether it was typed or came from a helper (PasteInvite, Use). Only a wait does not end so: TooManyTries goes when its clock has run out.
 //
 // The way back: `Back` is the arrow of the page and the phone's own way back, and the host sends it for both. Where a page draws no
 // arrow (Start, a second factor to add, "You're in", a sign-in that ran out) nothing leads back. There Android's own way back leaves the
@@ -28,6 +28,7 @@ data class InstanceRow(val id: String, val host: String, val handle: String?) { 
 /**
  * Who has an [invite] can join with it. [checkedHost]: what is being checked, or was: with an invite nobody typed an address. [unfinished]: the app was
  * ended while an account was being made. [inviteHost]: where the invite leads, read from it on this phone; null while it leads nowhere.
+ * Whoever reads it gives every spelling of one instance (capitals, `:443`) the same [Host]: here it is compared as it is.
  */
 data class StartState(
     val invite: Secret,
@@ -49,8 +50,11 @@ data class StartState(
 sealed interface Unfinished {
     /** A recovery key was shown, and for certain no account came of it. */
     data object NoAccount : Unfinished
-    /** The instance was asked for the account, and its answer never came: it may exist. Only a certain answer ends this. [asking]: it is asked again. */
-    data class Unknown(val instance: Host, val asking: Boolean = false) : Unfinished { override fun toString() = printed(instance, asking) }
+    /**
+     * The instance was asked for the account, and its answer never came: it may exist. Only a certain answer ends this, or the person who forgets it. [asking]: it is
+     * asked again. [forgetting]: the person is asked whether to forget it.
+     */
+    data class Unknown(val instance: Host, val asking: Boolean = false, val forgetting: Boolean = false) : Unfinished { override fun toString() = printed(instance, asking, forgetting) }
 }
 enum class StartProblem { CouldNotConnect, BadInvite }
 
@@ -61,15 +65,25 @@ sealed interface StartAction {
     data object Connect : StartAction
     /** Whether the account of [Unfinished.Unknown] is there. */
     data object AskAgain : StartAction
-    /** The keys of [Unfinished.Unknown] go from this phone, whether there is an account or not. Whoever does it asks first. */
+    /** Asks first, with [Unfinished.Unknown.forgetting]. Nothing goes yet. */
     data object ForgetDevice : StartAction
+    /**
+     * The keys of [Unfinished.Unknown] and all that is known of it go from this phone. [StartState.unfinished] is null after it, now and at every next
+     * start, and never [Unfinished.NoAccount]: the account may exist. Only these keys could finish it, and the recovery key opens nothing before that.
+     * An answer that comes after it changes nothing, and it does nothing itself once the instance has answered.
+     */
+    data object ForgetSignUp : StartAction
+    data object KeepSignUp : StartAction
     data class Open(val instanceId: String) : StartAction
 }
 
 /**
  * [name] is only what was typed, which with a passkey is nothing. [atProvider]: the page of the identity provider is open.
  * While that or a passkey is waited for there is no [problem]: the page would not show it. [accountMayExist]: one was asked for here and the answer
- * was lost, so no other can be begun from this page.
+ * was lost, so no other can be begun from this page. Signing in stays open. A sign-in with the name of that sign-up is the certain answer
+ * "made" only if the account has its device or keys, which the instance is asked with the device's own key. Then the sign-up is finished with them, from
+ * the second factor on. If the account has others, this is a sign-in as any other, and the sign-up stays. With another name see
+ * [SignInProblem.AccountMayExist].
  */
 data class SignInState(
     val instance: String,
@@ -94,6 +108,12 @@ sealed interface SignInProblem {
     data class NoSecondFactor(val handle: String) : SignInProblem { override fun toString() = printed(handle) }
     data class NoRecoveryData(val handle: String) : SignInProblem { override fun toString() = printed(handle) }
     data object ConnectionDropped : SignInProblem
+    /**
+     * Somebody else signs in where an account may exist. Said once, before that sign-in goes on: at [SignInAction.SignIn] when the name is another one,
+     * and with a passkey or a provider when the instance has said whose it is. [SignInAction.SignIn] then goes on, on the way that was begun. The sign-up stays
+     * with its keys.
+     */
+    data object AccountMayExist : SignInProblem
 }
 /** [NotPossibleHere] comes on iPhone only. */
 enum class PasskeyWay { Offered, Waiting, NotPossibleHere }
@@ -117,8 +137,8 @@ sealed interface SignInAction {
 
 /**
  * [code] is what was typed, of the [kind] that is asked for. Going from one kind to the other starts with an empty field. [mayHaveArrived]: this very code
- * was sent before and no answer came. A backup code may then be used already, by the person's own first try. It is a fact apart from the last [problem]:
- * no refusal ends it, and another code does.
+ * was sent before and no answer came. A backup code may then be used already, by an earlier try of the person's own. It is a fact apart from the last [problem]:
+ * no refusal ends it, and another code does. Whoever holds it compares with the code that was sent, without dashes and case: typed again, it is the same.
  */
 data class CodeState(
     val instance: String,
@@ -190,8 +210,11 @@ sealed interface KeyProblem {
     data object TooManyDevices : KeyProblem
     /** The key stays, and [AddDeviceAction.Add] tries again. */
     data object ConnectionDropped : KeyProblem
-    /** The key stays. The view-model counts [seconds] down, and takes this away at 0 and not before: an edit does not lift it. */
-    data class TooManyTries(val seconds: Int) : KeyProblem
+    /**
+     * The key stays. The view-model counts [seconds] down, and takes this away at 0 and not before: neither an edit nor [AddDeviceAction.Use] lifts it. Null
+     * where the instance does not say how long: then the person may try.
+     */
+    data class TooManyTries(val seconds: Int?) : KeyProblem
 }
 enum class KeyHelper { Paste, ScanText, Passwords }
 

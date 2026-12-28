@@ -20,6 +20,8 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -71,6 +73,8 @@ import chat.dilla.model.Progress
 import chat.dilla.model.Secret
 import chat.dilla.signin.InstanceRow
 import chat.dilla.signin.PasskeyWay
+import chat.dilla.signin.SignInAction
+import chat.dilla.signin.SignInProblem
 import chat.dilla.signin.SignInScreen
 import chat.dilla.signin.SignInState
 import chat.dilla.signin.StartAction
@@ -320,6 +324,63 @@ class JoinTest : OnPhone(join) {
             tryAgain().assertDoesNotExist()
         }
         show({ StartScreen(DOUBT.copy(unfinished = Unfinished.NoAccount)) {} }) { compose.onNodeWithText("Forget this device").assertDoesNotExist() }
+    }
+
+    /** The recovery key opens nothing here, so it is not named. And the account may exist: nobody is told that none was made, there or after it. */
+    @Test fun forgettingASignUpPromisesNothing() {
+        val question = "Dilla does not know whether your account was made. If it was, only this phone can finish it. If you forget it here, nobody can sign in to that account, and its name may stay taken."
+        fun assertNoKeyIsVoid() = assertFalse("${said()}", said().any { "Throw away" in it || "not made" in it || "No account" in it })
+        open("Start:state=unknown") {
+            button("Forget this device").performScrollTo().performClick()
+            compose.waitForIdle()
+            assertEquals(listOf("Forget this sign-up?", question, "Keep", "Forget"), said())
+            button("Keep").performClick()
+            compose.waitForIdle()
+            assertSaysUnknown()
+            later()
+            button("Forget this device").performScrollTo().performClick()
+            button("Forget").performClick()
+            compose.waitForIdle()
+            compose.onNodeWithText("Forget this device").assertDoesNotExist()
+            assertFalse("${said()}", said().any { plain(it) == UNKNOWN })
+            assertNoKeyIsVoid()
+        }
+        val sent = mutableListOf<StartAction>()
+        show({ StartScreen(DOUBT.copy(unfinished = Unfinished.Unknown(HOST, forgetting = true))) { sent += it } }) {
+            button("Forget").performClick()
+            button("Keep").performClick()
+            assertEquals(listOf(StartAction.ForgetSignUp, StartAction.KeepSignUp), sent)
+            assertNoKeyIsVoid()
+        }
+    }
+
+    /** The answer comes while the question is open. A finger that was on its way to "Forget" finds the sheet leaving. */
+    @Test fun anAnswerIsNotForgotten() {
+        val sent = mutableListOf<StartAction>()
+        var state by mutableStateOf(DOUBT.copy(unfinished = Unfinished.Unknown(HOST, asking = true, forgetting = true)))
+        show({ StartScreen(state) { sent += it } }) {
+            val at = button("Forget").fetchSemanticsNode().boundsInRoot.center
+            compose.mainClock.autoAdvance = false
+            state = state.copy(unfinished = Unfinished.NoAccount)
+            repeat(3) { compose.mainClock.advanceTimeByFrame() }
+            compose.onRoot().performTouchInput { click(at) }
+            compose.mainClock.advanceTimeByFrame()
+            compose.mainClock.autoAdvance = true
+            compose.waitForIdle()
+            assertEquals(emptyList<StartAction>(), sent)
+        }
+    }
+
+    /** Another name than that of the sign-up. The person hears of the first account, and can go on. */
+    @Test fun anotherNameSignsInWhereAnAccountMayBe() {
+        val sent = mutableListOf<SignInAction>()
+        val signIn = SignInState(Cast.Hosts.midgard, Cast.mira.handle, Secret(Cast.Secrets.password), PasskeyWay.Offered, SignInProblem.AccountMayExist, busy = false, accountMayExist = true)
+        show({ SignInScreen(signIn) { sent += it } }) {
+            assertSaysUnknown()
+            button("Continue").performScrollTo().performClick()
+            assertEquals(listOf<SignInAction>(SignInAction.SignIn), sent)
+            compose.onNodeWithText("Have an invite? Create an account").assertDoesNotExist()
+        }
     }
 
     /** A second key would take the place of the first. */

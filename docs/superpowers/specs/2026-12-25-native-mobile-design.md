@@ -973,23 +973,47 @@ the filtering permission; look for the old Android key; create the Apple push ke
     that leads there can be typed and pasted, and then the field says why, and Connect is off. An invite link from outside opens Start with
     the invite filled in, not Join. On Join an invite changed to one that leads there is refused in the same words, with
     signing in and another instance as the ways on. The sign-in page of that instance does not offer to create an account. Open stay: signing in on that
-    instance, everything on other instances, asking again, and "Forget this device", which asks first and then drops
-    the keys of the attempt. It is the way out for a person whose instance is gone for good.
+    instance, everything on other instances, asking again, and "Forget this device".
+  - *"Forget this device"* on Start is the way out for a person whose instance is gone for good. It asks first: "Forget this sign-up?"
+    "Dilla does not know whether your account was made. If it was, only this phone can finish it. If you
+    forget it here, nobody can sign in to that account, and its name may stay taken." "Keep" is the main button, "Forget" the destructive one.
+    - Why: the request for the account carries no recovery data. The sealed root and the device list go up only after the answer, so until
+      then the recovery key opens nothing, and signing in ends at "no recovery data". No screen may promise otherwise.
+    - After "Forget" the engine drops the keys and the mark, and from then on it knows nothing: `unfinished` is null, now and at every
+      next start, and **never `noAccount`**, as the account may exist. An answer that arrives after that changes nothing.
+    - The other way round: the answer may arrive while the question is open. Then the question goes, and `ForgetSignUp` does nothing.
+  - *Signing in where an account may exist* stays open. Requirements of the engine:
+    - The same name (compared as the instance compares names), and the instance accepts the sign-in: that is the certain answer "made" **only
+      if the account has the device or the keys of this sign-up**. The engine asks that with the device's own key, as the desktop does from
+      alpha.51 on (`Signup::prove` in `dilla-client`). Then the sign-up is finished with the keys that were kept and goes on at the
+      second factor, and no device is added. If the account has other keys, somebody had it before: the sign-in goes on as any other, and the
+      sign-up stays as it is, with its keys. If the instance does not say, the sign-up stays too, and nothing is finished.
+    - Another name: the sign-up stays with its keys, and that sign-in goes on beside it. Before it goes on the person is told once, with the
+      sentence of Start's unknown page (`SignInProblem.AccountMayExist`), and "Continue" goes on. With a passkey or a provider the
+      name is known only once the instance has answered, so there it is told then. After that sign-in the person is on Home,
+      and no page there tells of the kept sign-up: it is seen again on Start.
+    - A refused sign-in says nothing about the sign-up, whatever the name.
+    - What stands in the way today: the core refuses it. `enrol_begin` (`core/dilla-core/src/client/identity.rs`) answers
+      "a signup is pending" with `E_CORE_STATE` for every name, as one store holds one identity. The kept sign-up needs a place of its own.
+  - *One form of a host:* the engine gives the same `Host` for every spelling of one instance (capitals, `:443`). The screens compare
+    it as it is.
   - *A lost answer when signing in* is a fact of its own too (`mayHaveArrived`), apart from the last problem:
-    - A backup code works once. If the code of the lost try is refused after that, the person's own first try may have used it.
-      The page says so before "Try another one": "The connection dropped on your first try, so this code may already be used."
-      The fact goes with the code: another code, or the other kind of code, ends it.
+    - A backup code works once. If the code of the lost try is refused after that, an earlier try of the person's own may have used it.
+      The page says so before "Try another one": "The connection dropped on an earlier try, so this code may already be used."
+      One announcement has both sentences, in this order. The fact goes with the code that was sent: another code, or the other kind of code,
+      ends it. The engine compares with the code it sent, hyphens and case aside, so the same code typed again keeps it.
     - The phone may have been added. The client asks for that before it adds the phone again, also after a new sign-in. If the
       instance says that there are too many devices, the page says before "Remove one in Settings": "The connection dropped on
-      your first try, so this phone may already be one of your devices. Look for it in Settings before you remove another one."
+      an earlier try, so this phone may already be one of your devices. Look for it in Settings before you remove another one."
       Only a certain answer ends this fact, and not an edit of the key.
   - *Damaged recovery data* with a whole key: "Add device" stays on, as another device repairs the data and the same key then
     works. The field is not red.
-  - *Too many attempts* while the phone is added: the words of signing in, and the button waits for the clock. The key stays.
+  - *Too many attempts* while the phone is added: the words of signing in, and the button waits for the clock; where the instance names no time, the
+    person may try. Neither an edit nor a pasted key ends the wait. The key stays.
   - *The history card* on "You're in" stays as long as the page does. Only on Home it goes five seconds after the history is
     whole.
   - *The next start,* from what the core has itself: before "I saved it" the start page, with one line if a key was shown; after it
-    and without a certain answer the start page with `Unknown`, until the instance has answered; at
+    and without a certain answer the start page with `Unknown`, until the instance has answered or the person has forgotten it; at
     the second factor or its code the second factor, with a new setup key and `replacesEarlier`; at the backup codes the
     page that asks for the second factor (board M-4.3), as the server wants that proof first, and then new codes with
     `replacesEarlier`. For that the core marks that the box was never ticked.

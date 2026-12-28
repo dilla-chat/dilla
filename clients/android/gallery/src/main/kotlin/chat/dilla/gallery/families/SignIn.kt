@@ -49,6 +49,7 @@ import chat.dilla.signin.StartAction
 import chat.dilla.signin.StartProblem
 import chat.dilla.signin.StartScreen
 import chat.dilla.signin.StartState
+import chat.dilla.signin.Unfinished
 
 private const val HOST = Cast.Hosts.midgard
 private val HANDLE = Cast.ada.handle
@@ -56,7 +57,7 @@ private const val KEY = Cast.Secrets.recoveryKey
 private val backupCode = Cast.backupCodes.first()
 
 internal val start = StartState(invite = Secret(""), address = HOST, instances = emptyList(), checking = false, problem = null)
-private val signInForm = SignInState(HOST, name = HANDLE, password = Secret(Cast.Secrets.password), passkey = PasskeyWay.Offered, problem = null, busy = false)
+internal val signInForm = SignInState(HOST, name = HANDLE, password = Secret(Cast.Secrets.password), passkey = PasskeyWay.Offered, problem = null, busy = false)
 private val code = CodeState(HOST, HANDLE, CodeKind.Authenticator, Secret(Cast.Secrets.signInCode), problem = null, busy = false)
 private val addDevice = AddDeviceState.EnterKey(HOST, HANDLE, key = Secret(KEY.take(22)), helpers = KeyHelper.entries.toSet(), problem = null, adding = false)
 private val added = AddedState(HOST, HANDLE, Cast.Devices.phone, restored = Progress(3, 10))
@@ -83,8 +84,12 @@ private fun typed(state: StartState, action: StartAction) = when (action) {
     is StartAction.EditInvite -> state.copy(invite = action.invite, inviteHost = hostOf(action.invite.text), problem = null)
     is StartAction.EditAddress -> state.copy(address = action.text, problem = null)
     StartAction.PasteInvite -> state.copy(invite = Secret(Cast.Invites.raid), inviteHost = hostOf(Cast.Invites.raid), problem = null)
+    StartAction.ForgetDevice -> state.asking(true)
+    StartAction.KeepSignUp -> state.asking(false)
+    StartAction.ForgetSignUp -> state.copy(unfinished = null)
     else -> state
 }
+private fun StartState.asking(whether: Boolean) = copy(unfinished = (unfinished as? Unfinished.Unknown)?.copy(forgetting = whether) ?: unfinished)
 private fun typed(state: SignInState, action: SignInAction) = when (action) {
     is SignInAction.EditName -> state.copy(name = action.text)
     is SignInAction.EditPassword -> state.copy(password = action.password)
@@ -96,7 +101,7 @@ else if (action is CodeAction.Edit) state.copy(code = action.code, problem = nul
 private fun typed(state: AddDeviceState, action: AddDeviceAction): AddDeviceState = when {
     state !is AddDeviceState.EnterKey -> state
     action is AddDeviceAction.Edit -> state.copy(key = action.key, problem = state.problem.takeIf { it is KeyProblem.TooManyTries })
-    action is AddDeviceAction.Use -> state.copy(key = Secret(KEY), problem = null)
+    action is AddDeviceAction.Use -> state.copy(key = Secret(KEY), problem = state.problem.takeIf { it is KeyProblem.TooManyTries })
     else -> state
 }
 internal fun folded(state: HomeState, action: HomeAction): HomeState {
@@ -106,7 +111,7 @@ internal fun folded(state: HomeState, action: HomeAction): HomeState {
 }
 
 internal fun start(id: String, state: StartState) = fixture(id, state, next = ::typed) { shown, send -> StartScreen(shown, send) }
-private fun signIn(id: String, state: SignInState) = fixture(id, state, next = ::typed) { shown, send -> SignInScreen(shown, send) }
+internal fun signIn(id: String, state: SignInState) = fixture(id, state, next = ::typed) { shown, send -> SignInScreen(shown, send) }
 private fun enterCode(id: String, state: CodeState) = fixture(id, state, next = ::typed) { shown, send -> CodeScreen(shown, send) }
 private fun done(id: String, state: AddedState) = fixture(id, state) { shown, send: (AddedAction) -> Unit -> AddedScreen(shown, send) }
 private fun addDevice(id: String, state: AddDeviceState) = fixture(id, state, next = ::typed) { shown, send -> AddDeviceScreen(shown, send) }
