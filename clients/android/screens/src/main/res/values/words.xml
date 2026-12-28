@@ -118,7 +118,12 @@
     <string name="a2_step_2_digit">Digit</string>
     <string name="a2_step_2_six_digit_code">Six-digit code</string>
     <string name="a2_step_2_your_phone_can_fill_the">Your phone can fill the code in. If the authenticator is another app on this phone, go and fetch it: this step waits for you.</string>
+    <string name="a3_account_is_unknown">Dilla does not know yet whether your account was made. Keep your recovery key, and ask %1$s again.</string>
     <string name="a3_ask_the_person_who_invited">Ask the person who invited you, or the host.</string>
+    <string name="a3_earlier_codes_are_over">The backup codes you saved before for this account no longer work. Save these.</string>
+    <string name="a3_earlier_entry_is_over">If you already added %1$s@%2$s to your authenticator app, delete that entry. It no longer works. Add this one.</string>
+    <string name="a3_no_account_start_over">Your account was not made. Throw away the recovery key you saved, and open your invite again to start over.</string>
+    <string name="a3_no_account_was_made">No account was made. Throw away the recovery key you saved. You will get a new one.</string>
     <string name="a3_nothing_is_lost_your_name">Nothing is lost. Your name, password and recovery key are kept for this sign-up.</string>
     <string name="a3_use_another_instance">Use another instance</string>
     <string name="a3_step_1_already_have_an_account_sign">Already have an account? Sign in</string>
@@ -249,6 +254,7 @@
     <string name="c3_remove">Remove</string>
     <string name="c3_remove_this_instance">Remove this instance?</string>
     <string name="c3_this_phone_signs_out_of">This phone signs out of %1$s. Your account there stays, and so do your other devices.</string>
+    <string name="c4_sign_in">Sign in</string>
     <string name="c4_you_join_as_name_on">You join as @%1$s on %2$s.</string>
     <string name="call_outgoing_declined">%1$s declined.</string>
     <string name="call_outgoing_noAnswer">No answer.</string>
@@ -644,10 +650,12 @@
     <string name="onboarding_done_codesCount">%1$,d backup codes</string>
     <string name="onboarding_done_next">Open Dilla</string>
     <string name="onboarding_done_title">You’re in</string>
+    <string name="onboarding_error_detailsRefused">%1$s did not accept these details. Check the username and the password.</string>
     <string name="onboarding_error_inviteInvalid">This invite is expired, used up or unknown. Ask for a new one.</string>
     <string name="onboarding_error_other">The account could not be created (%1$s). Try again.</string>
     <string name="onboarding_error_passwordShort">Use at least 12 characters.</string>
     <string name="onboarding_error_rateLimited">Too many attempts from this network. Try again in %1$,d s.</string>
+    <string name="onboarding_error_rateLimitedNoWait">Too many attempts from this network. Wait a few minutes, then try again.</string>
     <string name="onboarding_error_usernameRule">Use 3 to 32 characters: a–z, 0–9, dot, underscore or hyphen, with no dot at the start or end.</string>
     <string name="onboarding_error_usernameTaken">That username is taken. Try another.</string>
     <string name="onboarding_identity_password">Password</string>
@@ -657,7 +665,9 @@
     <string name="onboarding_keys_acknowledge">I saved my recovery key somewhere safe</string>
     <string name="onboarding_keys_body">Shown once. You need it to add another device.</string>
     <string name="onboarding_keys_label">Recovery key</string>
+    <string name="onboarding_keys_preparing">Making your keys</string>
     <string name="onboarding_keys_print">Print</string>
+    <string name="onboarding_keys_submitting">Creating account…</string>
     <string name="onboarding_keys_title">Save your recovery key</string>
     <string name="onboarding_step">New account · step %1$,d of %2$,d</string>
     <string name="perm_allow">Allow</string>

@@ -1,5 +1,8 @@
 package chat.dilla.signin
 
+import chat.dilla.model.Host
+import chat.dilla.model.Progress
+import chat.dilla.model.SecondFactor
 import chat.dilla.model.Secret
 import chat.dilla.model.printed
 
@@ -22,7 +25,10 @@ import chat.dilla.model.printed
 /** An instance that this phone knows. [handle] is without the @, and null where nobody is signed in. */
 data class InstanceRow(val id: String, val host: String, val handle: String?) { override fun toString() = printed(host, handle, id = id) }
 
-/** Who has an [invite] can join with it. [checkedHost]: what is being checked, or was: with an invite nobody typed an address. */
+/**
+ * Who has an [invite] can join with it. [checkedHost]: what is being checked, or was: with an invite nobody typed an address. [unfinished]: the app was
+ * ended while an account was being made.
+ */
 data class StartState(
     val invite: Secret,
     val address: String,
@@ -30,8 +36,15 @@ data class StartState(
     val checking: Boolean,
     val problem: StartProblem?,
     val checkedHost: String? = null,
+    val unfinished: Unfinished? = null,
 ) {
-    override fun toString() = printed(invite, address, instances, checking, problem, checkedHost)
+    override fun toString() = printed(invite, address, instances, checking, problem, checkedHost, unfinished)
+}
+sealed interface Unfinished {
+    /** A recovery key was shown, and for certain no account came of it. */
+    data object NoAccount : Unfinished
+    /** The instance was asked for the account, and its answer never came. [asking]: it is asked again. */
+    data class Unknown(val instance: Host, val asking: Boolean = false) : Unfinished { override fun toString() = printed(instance, asking) }
 }
 enum class StartProblem { CouldNotConnect, BadInvite }
 
@@ -40,6 +53,8 @@ sealed interface StartAction {
     data object PasteInvite : StartAction
     data class EditAddress(val text: String) : StartAction { override fun toString() = printed(text) }
     data object Connect : StartAction
+    /** Whether the account of [Unfinished.Unknown] is there. */
+    data object AskAgain : StartAction
     data class Open(val instanceId: String) : StartAction
 }
 
@@ -72,7 +87,6 @@ sealed interface SignInProblem {
 }
 /** [NotPossibleHere] comes on iPhone only. */
 enum class PasskeyWay { Offered, Waiting, NotPossibleHere }
-enum class SecondFactor { AuthenticatorApp, Passkey }
 
 sealed interface SignInAction {
     data class EditName(val text: String) : SignInAction { override fun toString() = printed(text) }
@@ -156,9 +170,6 @@ sealed interface AddDeviceAction {
     data object BackToInstances : AddDeviceAction
     data object Back : AddDeviceAction
 }
-
-/** [done] of [total] parts, which are at least one: from the last one on, everything is there. */
-data class Progress(val done: Int, val total: Int)
 
 /**
  * [restored]: how much of the history is here. Null where there is none to restore, or nothing more to say about it: once all of

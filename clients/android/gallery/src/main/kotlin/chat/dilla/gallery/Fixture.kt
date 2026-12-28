@@ -83,6 +83,14 @@ fun <S, A> fixture(id: String, start: S, sideways: Boolean = false, next: (S, A)
         screen(state, model::send)
     }
 
+/** One step of a walk. Each has a [name], so that what was typed there is still there when a person comes back. */
+@Composable
+fun <S, A> Shown(name: String, start: S, next: (S, A) -> S, screen: @Composable (S, (A) -> Unit) -> Unit) {
+    val model = keptModel(start, name, next)
+    val state by model.state.collectAsState()
+    screen(state, model::send)
+}
+
 /** Someone of the cast as the screens show them. */
 fun CastPerson.person(presence: Presence = Presence.Online, picture: PictureRef? = null) =
     Person(id, name, handle, initialsOf(name), picture, isBot, presence)

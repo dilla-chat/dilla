@@ -356,8 +356,23 @@ public enum Words {
   /// Your phone can fill the code in. If the authenticator is another app on this phone, go and fetch it: this step waits for you.
   public static func a2Step2YourPhoneCanFillThe() -> String { Self.text("a2_step_2.your_phone_can_fill_the") }
 
+  /// Dilla does not know yet whether your account was made. Keep your recovery key, and ask {instance} again.
+  public static func a3AccountIsUnknown(instance: String) -> String { Self.text("a3.account_is_unknown", instance) }
+
   /// Ask the person who invited you, or the host.
   public static func a3AskThePersonWhoInvited() -> String { Self.text("a3.ask_the_person_who_invited") }
+
+  /// The backup codes you saved before for this account no longer work. Save these.
+  public static func a3EarlierCodesAreOver() -> String { Self.text("a3.earlier_codes_are_over") }
+
+  /// If you already added {name}@{instance} to your authenticator app, delete that entry. It no longer works. Add this one.
+  public static func a3EarlierEntryIsOver(name: String, instance: String) -> String { Self.text("a3.earlier_entry_is_over", name, instance) }
+
+  /// Your account was not made. Throw away the recovery key you saved, and open your invite again to start over.
+  public static func a3NoAccountStartOver() -> String { Self.text("a3.no_account_start_over") }
+
+  /// No account was made. Throw away the recovery key you saved. You will get a new one.
+  public static func a3NoAccountWasMade() -> String { Self.text("a3.no_account_was_made") }
 
   /// Nothing is lost. Your name, password and recovery key are kept for this sign-up.
   public static func a3NothingIsLostYourName() -> String { Self.text("a3.nothing_is_lost_your_name") }
@@ -691,6 +706,9 @@ public enum Words {
 
   /// This phone signs out of {instance}. Your account there stays, and so do your other devices.
   public static func c3ThisPhoneSignsOutOf(instance: String) -> String { Self.text("c3.this_phone_signs_out_of", instance) }
+
+  /// Sign in
+  public static func c4SignIn() -> String { Self.text("c4.sign_in") }
 
   /// You join as @{name} on {instance}.
   public static func c4YouJoinAsNameOn(name: String, instance: String) -> String { Self.text("c4.you_join_as_name_on", name, instance) }
@@ -1808,6 +1826,9 @@ public enum Words {
   /// You’re in
   public static func onboardingDoneTitle() -> String { Self.text("onboarding.done.title") }
 
+  /// {instance} did not accept these details. Check the username and the password.
+  public static func onboardingErrorDetailsRefused(instance: String) -> String { Self.text("onboarding.error.detailsRefused", instance) }
+
   /// This invite is expired, used up or unknown. Ask for a new one.
   public static func onboardingErrorInviteInvalid() -> String { Self.text("onboarding.error.inviteInvalid") }
 
@@ -1819,6 +1840,9 @@ public enum Words {
 
   /// Too many attempts from this network. Try again in {seconds} s.
   public static func onboardingErrorRateLimited(seconds: Int) -> String { Self.text("onboarding.error.rateLimited", seconds) }
+
+  /// Too many attempts from this network. Wait a few minutes, then try again.
+  public static func onboardingErrorRateLimitedNoWait() -> String { Self.text("onboarding.error.rateLimitedNoWait") }
 
   /// Use 3 to 32 characters: a–z, 0–9, dot, underscore or hyphen, with no dot at the start or end.
   public static func onboardingErrorUsernameRule() -> String { Self.text("onboarding.error.usernameRule") }
@@ -1847,8 +1871,14 @@ public enum Words {
   /// Recovery key
   public static func onboardingKeysLabel() -> String { Self.text("onboarding.keys.label") }
 
+  /// Making your keys
+  public static func onboardingKeysPreparing() -> String { Self.text("onboarding.keys.preparing") }
+
   /// Print
   public static func onboardingKeysPrint() -> String { Self.text("onboarding.keys.print") }
+
+  /// Creating account…
+  public static func onboardingKeysSubmitting() -> String { Self.text("onboarding.keys.submitting") }
 
   /// Save your recovery key
   public static func onboardingKeysTitle() -> String { Self.text("onboarding.keys.title") }

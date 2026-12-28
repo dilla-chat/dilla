@@ -951,6 +951,27 @@ the filtering permission; look for the old Android key; create the Apple push ke
 - **The owner can try:** the app on their own iPhone against their own server, installed from their own Mac (7.2). Android on
   an emulator, a wave later.
 - **Server and wire:** change 5.
+- **What the finished screens ask of step 1** (each with a test):
+  - *Clipboard:* the setup key and the backup codes are copied with the system's mark for something sensitive
+    (`ClipDescription.EXTRA_IS_SENSITIVE`; on the iPhone a local item that expires). The recovery key is never copied.
+  - *Order:* the account is made by "I saved it", never before. A clear
+    refusal voids the key, and the next try makes a new one (`keyIsVoid`). Too many tries is the one refusal that does not.
+  - *A lost answer:* the account may be there although no answer came. The core writes a mark that lasts before it sends the
+    request, keeps the keys until the instance has answered for certain, and finds out: by signing in with the same name and
+    password, or by a request that the instance knows as the same one. Meanwhile the page says that Dilla does not know yet
+    (`Unknown`). Only a clear refusal, or nothing sent at all, may be shown as "no account was made". Tests: the request
+    arrives and the answer is lost, once with an ended app and once without. The desktop's core drops the keys here (`resume`
+    answers `Fresh`) and needs the same repair.
+  - *The next start,* from what the core has itself: before "I saved it" the start page, with one line if a key was shown; after it
+    and without an answer the start page with `Unknown`, until the instance has answered; at
+    the second factor or its code the second factor, with a new setup key and `replacesEarlier`; at the backup codes the
+    page that asks for the second factor (board M-4.3), as the server wants that proof first, and then new codes with
+    `replacesEarlier`. For that the core marks that the box was never ticked.
+  - *Focus on the way back:* the title remembers that it was shown, in the saved state. A navigation that restores this state
+    must still bring a reader to the title.
+  - *Back on Android below 12:* on the pages where nothing leads back the app goes to the background. The system would end the
+    activity there, and the key with it.
+  - *Too many tries:* only the clock ends the wait, not an edit.
 - **Done when:** all of the kit's text and recovery scenarios pass, the list of behaviours has no empty row for this wave, and
   the owner has used it for a week with no lost or doubled message.
 

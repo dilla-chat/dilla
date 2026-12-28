@@ -87,41 +87,51 @@ private fun ServerName(name: String, modifier: Modifier) = BoxWithConstraints(mo
     DillaText(name, type, Modifier.unspoken(), Colors.text, shorten = Shortening.Header)
 }
 
-/** The name of the server, which opens the others, who is there, and the search. [isOpen]: the list of the others is there, and the name closes it. [loading]: its channels are on their way, and nobody has counted yet. */
+/**
+ * The name of the server, which opens the others, who is there, and the search. [isOpen]: the list of the others is there, and the name closes it.
+ * [loading]: its channels are on their way, and nobody has counted yet. [account]: this phone is in no server, and says whose account it has.
+ */
 @Composable
-fun HomeHeader(server: ServerHead?, loading: Boolean, onServers: () -> Unit, onSearch: () -> Unit, modifier: Modifier = Modifier, isOpen: Boolean = false) {
+fun HomeHeader(server: ServerHead?, loading: Boolean, onServers: () -> Unit, onSearch: () -> Unit, modifier: Modifier = Modifier, isOpen: Boolean = false, account: String? = null) {
     val large = Dilla.look.stacks
     Row(
         modifier.fillMaxWidth().lineBelow(Dilla.colors.hairline).semantics { isTraversalGroup = true }
             .padding(start = Sizes.headerHomePaddingStart, top = if (large) Sizes.listPadding else Sizes.headerHomePaddingTop, end = Sizes.headerHomePaddingEnd, bottom = if (large) Sizes.largestRowPadding else Sizes.headerHomePaddingBottom),
         Arrangement.spacedBy(Sizes.serverSwitchGap, Alignment.End), if (large) Alignment.Top else Alignment.CenterVertically,
     ) {
-        if (server != null) {
-            val name = if (isOpen) Words.c1C3ServerServerCloseTheServerList(server.name) else if (server.mentionsElsewhere == 0) Words.c1HomeServerSwitchServer(server.name) else Words.c1HomeServerSwitchServerNMentions(server.name, server.mentionsElsewhere)
-            Column(Modifier.weight(1f).clickable(null, Touch.raised(Sizes.radiusRow), role = Role.Button, onClick = onServers).semantics { spokenName = name }) {
-                val mark = if (server.mentionsElsewhere == 0) Mark.None else Mark.Mention(server.mentionsElsewhere)
-                Row(horizontalArrangement = Arrangement.spacedBy(Sizes.serverSwitchGap), verticalAlignment = Alignment.CenterVertically) {
-                    ServerName(server.name, Modifier.weight(1f, fill = false))
-                    if (!large) {
-                        val open = if (isOpen) Modifier.background(Colors.tintAccent, CircleShape) else Modifier
-                        Box(Modifier.size(Sizes.serverSwitchMark).then(open).border(1.dp, if (isOpen) Colors.accent else Dilla.colors.controlEdge, CircleShape), Alignment.Center) {
-                            Sign(if (isOpen) Icons.chevronUp else Icons.chevronDown, Sizes.serverSwitchIcon, if (isOpen) Dilla.colors.accentSign else Colors.textStrong)
-                        }
-                        MarkChip(mark)
-                    }
-                }
-                // A stop of its own: the name of the button says where it leads, not who is there.
-                Row(Modifier.padding(top = Sizes.rowPreviewGap).semantics(mergeDescendants = true) {}, Arrangement.spacedBy(Sizes.connectionGap), Alignment.CenterVertically) {
-                    Dot(if (loading) Dilla.colors.textQuiet else Colors.live, Sizes.onlineDot)
-                    DillaText(if (loading) Words.c1LoadingChannels() else "${Words.layoutSidebarOnline(server.online)} · ${Words.layoutSidebarInVoice(server.inVoice)}", Type.`interface`, color = Dilla.colors.textQuiet)
-                }
-                if (large) MarkChip(mark, Modifier.padding(top = Sizes.rowPreviewGap), large = true)
-            }
-        }
-        // After the name also where both begin at the same height.
-        SignButton(Words.signalSettingsKeyboardSearch(), onSearch, Modifier.semantics { traversalIndex = 1f }) {
+        if (server != null) HomeName(
+            server.name, server.mentionsElsewhere, if (loading) Words.c1LoadingChannels() else "${Words.layoutSidebarOnline(server.online)} · ${Words.layoutSidebarInVoice(server.inVoice)}", isLive = !loading, isOpen, onServers, Modifier.weight(1f),
+        ) else if (account != null) HomeName(Words.settingsRedesignAboutGroupDilla(), 0, account, isLive = false, isOpen, onServers, Modifier.weight(1f))
+        // After the name also where both begin at the same height. Without a server there is nothing to search.
+        if (account == null) SignButton(Words.signalSettingsKeyboardSearch(), onSearch, Modifier.semantics { traversalIndex = 1f }) {
             val drawn = if (large) Sizes.touchTarget else Sizes.searchButton
             Box(Modifier.size(drawn).border(1.dp, Dilla.colors.controlEdge, RoundedCornerShape(Sizes.radiusButton)), Alignment.Center) { Sign(Icons.search, if (large) Sizes.tabIcon else Sizes.searchIcon, Colors.text) }
         }
+    }
+}
+
+/** [below]: the line under the name, with a dot that says whether that is [isLive]. */
+@Composable
+private fun HomeName(shown: String, mentionsElsewhere: Int, below: String, isLive: Boolean, isOpen: Boolean, onServers: () -> Unit, modifier: Modifier) {
+    val large = Dilla.look.stacks
+    val name = if (isOpen) Words.c1C3ServerServerCloseTheServerList(shown) else if (mentionsElsewhere == 0) Words.c1HomeServerSwitchServer(shown) else Words.c1HomeServerSwitchServerNMentions(shown, mentionsElsewhere)
+    Column(modifier.clickable(null, Touch.raised(Sizes.radiusRow), role = Role.Button, onClick = onServers).semantics { spokenName = name }) {
+        val mark = if (mentionsElsewhere == 0) Mark.None else Mark.Mention(mentionsElsewhere)
+        Row(horizontalArrangement = Arrangement.spacedBy(Sizes.serverSwitchGap), verticalAlignment = Alignment.CenterVertically) {
+            ServerName(shown, Modifier.weight(1f, fill = false))
+            if (!large) {
+                val open = if (isOpen) Modifier.background(Colors.tintAccent, CircleShape) else Modifier
+                Box(Modifier.size(Sizes.serverSwitchMark).then(open).border(1.dp, if (isOpen) Colors.accent else Dilla.colors.controlEdge, CircleShape), Alignment.Center) {
+                    Sign(if (isOpen) Icons.chevronUp else Icons.chevronDown, Sizes.serverSwitchIcon, if (isOpen) Dilla.colors.accentSign else Colors.textStrong)
+                }
+                MarkChip(mark)
+            }
+        }
+        // A stop of its own: the name of the button says where it leads, not who is there.
+        Row(Modifier.padding(top = Sizes.rowPreviewGap).semantics(mergeDescendants = true) {}, Arrangement.spacedBy(Sizes.connectionGap), Alignment.CenterVertically) {
+            Dot(if (isLive) Colors.live else Dilla.colors.textQuiet, Sizes.onlineDot)
+            DillaText(below, Type.`interface`, color = Dilla.colors.textQuiet)
+        }
+        if (large) MarkChip(mark, Modifier.padding(top = Sizes.rowPreviewGap), large = true)
     }
 }

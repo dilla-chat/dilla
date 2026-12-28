@@ -1288,6 +1288,17 @@
         }
       }
     },
+    "a3.account_is_unknown": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dilla does not know yet whether your account was made. Keep your recovery key, and ask %1$@ again."
+          }
+        }
+      }
+    },
     "a3.ask_the_person_who_invited": {
       "extractionState": "manual",
       "localizations": {
@@ -1295,6 +1306,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "Ask the person who invited you, or the host."
+          }
+        }
+      }
+    },
+    "a3.earlier_codes_are_over": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The backup codes you saved before for this account no longer work. Save these."
+          }
+        }
+      }
+    },
+    "a3.earlier_entry_is_over": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "If you already added %1$@@%2$@ to your authenticator app, delete that entry. It no longer works. Add this one."
+          }
+        }
+      }
+    },
+    "a3.no_account_start_over": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your account was not made. Throw away the recovery key you saved, and open your invite again to start over."
+          }
+        }
+      }
+    },
+    "a3.no_account_was_made": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No account was made. Throw away the recovery key you saved. You will get a new one."
           }
         }
       }
@@ -2560,6 +2615,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "This phone signs out of %1$@. Your account there stays, and so do your other devices."
+          }
+        }
+      }
+    },
+    "c4.sign_in": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign in"
           }
         }
       }
@@ -6854,6 +6920,17 @@
         }
       }
     },
+    "onboarding.error.detailsRefused": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ did not accept these details. Check the username and the password."
+          }
+        }
+      }
+    },
     "onboarding.error.inviteInvalid": {
       "extractionState": "manual",
       "localizations": {
@@ -6894,6 +6971,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Too many attempts from this network. Try again in %1$lld s."
+          }
+        }
+      }
+    },
+    "onboarding.error.rateLimitedNoWait": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Too many attempts from this network. Wait a few minutes, then try again."
           }
         }
       }
@@ -6997,6 +7085,17 @@
         }
       }
     },
+    "onboarding.keys.preparing": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Making your keys"
+          }
+        }
+      }
+    },
     "onboarding.keys.print": {
       "extractionState": "manual",
       "localizations": {
@@ -7004,6 +7103,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Print"
+          }
+        }
+      }
+    },
+    "onboarding.keys.submitting": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Creating account…"
           }
         }
       }

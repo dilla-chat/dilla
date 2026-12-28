@@ -91,8 +91,8 @@ private fun oncePer(state: Any, onClick: () -> Unit): () -> Unit {
     }
 }
 
-/** The kind says what a tap means: Danger cannot be undone, Join goes into a voice channel or a call. */
-enum class ButtonKind { Main, Secondary, Danger, Join }
+/** The kind says what a tap means: Danger cannot be undone, Join goes into a voice channel or a call, and Aside is the way to begin a step whose end is the main one. */
+enum class ButtonKind { Main, Secondary, Aside, Danger, Join }
 
 /**
  * The wide button of a form. While it is off it keeps its place, raised and quiet; the reason stands near it. [busy]: it is off
@@ -105,6 +105,7 @@ fun DillaButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier
     val ink = when {
         !on -> Dilla.colors.textQuiet
         kind == ButtonKind.Secondary -> Colors.text
+        kind == ButtonKind.Aside -> Dilla.colors.accentSign
         else -> Colors.inkOnAccent
     }
     val ground = when {
@@ -116,14 +117,15 @@ fun DillaButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier
     }
     // Off, it has a border only with more contrast, and that in dashes: it is no button to press.
     val dash = Dilla.lengths.offBorder
-    val color = Dilla.colors.controlEdge
-    val edge = if (on && kind == ButtonKind.Secondary) Modifier.border(1.dp, color, RoundedCornerShape(Sizes.radiusButton)) else if (!on && dash != null) Modifier.dashed(dash, color, Sizes.radiusButton) else Modifier
+    val isOutlined = kind == ButtonKind.Secondary || kind == ButtonKind.Aside
+    val color = if (on && kind == ButtonKind.Aside) Colors.accent else Dilla.colors.controlEdge
+    val edge = if (on && isOutlined) Modifier.border(1.dp, color, RoundedCornerShape(Sizes.radiusButton)) else if (!on && dash != null) Modifier.dashed(dash, color, Sizes.radiusButton) else Modifier
     val shape = RoundedCornerShape(Sizes.radiusButton)
-    val type = if (light) Type.body else Type.row.copy(weight = BOLD)
+    val type = if (light) Type.body.copy(weight = if (kind == ButtonKind.Aside) SEMI_BOLD else Type.body.weight) else Type.row.copy(weight = BOLD)
     val waiting = Words.s41CheckingWithTheServer().takeIf { busy && !saysBusy }
     Row(
         modifier.fillMaxWidth().heightIn(min = if (light) Sizes.touchTarget else Sizes.button).clip(shape).background(ground).then(edge)
-            .clickable(null, if (kind == ButtonKind.Secondary) Touch.raised(Sizes.radiusButton) else Touch.filled(Sizes.radiusButton), enabled = on, role = Role.Button, onClick = oncePer(Triple(text, enabled, busy), onClick))
+            .clickable(null, if (isOutlined) Touch.raised(Sizes.radiusButton) else Touch.filled(Sizes.radiusButton), enabled = on, role = Role.Button, onClick = oncePer(Triple(text, enabled, busy), onClick))
             .semantics { if (waiting != null) stateDescription = waiting }
             .padding(horizontal = Sizes.buttonPaddingHorizontal, vertical = Sizes.buttonPaddingVertical),
         Arrangement.spacedBy(Sizes.buttonGap, Alignment.CenterHorizontally), Alignment.CenterVertically,
@@ -153,12 +155,12 @@ fun TextButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier,
     Alignment.Center,
 ) { DillaText(text, Type.body, color = if (!enabled) Dilla.colors.textQuiet else if (quiet) Colors.textStrong else Dilla.colors.accentSign, align = align) }
 
-/** One word that is a button, inside of a card or a line. */
+/** One word that is a button, inside of a card or a line. [name]: what a reader and a voice call it, where the word alone does not say what it does. */
 @Composable
-internal fun WordButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, type: TypeToken = Type.interfaceLarge, color: Color = Dilla.colors.accentSign) = Box(
-    modifier.sizeIn(minWidth = Sizes.touchTarget, minHeight = Sizes.touchTarget).clip(RoundedCornerShape(Sizes.radiusButton)).clickable(null, Touch.raised(Sizes.radiusButton), role = Role.Button, onClick = oncePer(text, onClick)).padding(horizontal = Sizes.toastButtonPadding),
+internal fun WordButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, type: TypeToken = Type.interfaceLarge, color: Color = Dilla.colors.accentSign, name: String? = null) = Box(
+    modifier.sizeIn(minWidth = Sizes.touchTarget, minHeight = Sizes.touchTarget).clip(RoundedCornerShape(Sizes.radiusButton)).clickable(null, Touch.raised(Sizes.radiusButton), role = Role.Button, onClick = oncePer(text, onClick)).semantics { if (name != null) spokenName = name }.padding(horizontal = Sizes.toastButtonPadding),
     Alignment.Center,
-) { DillaText(text, type.copy(weight = SEMI_BOLD), color = color) }
+) { DillaText(text, type.copy(weight = SEMI_BOLD), if (name == null) Modifier else Modifier.unspoken(), color) }
 
 /** It is higher than the line it stands in: [by] of it lies over what is above, and as much over what is below. */
 internal fun Modifier.overlapping(by: Dp): Modifier = layout { measurable, constraints ->

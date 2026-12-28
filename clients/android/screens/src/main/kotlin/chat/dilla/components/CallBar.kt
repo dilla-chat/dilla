@@ -50,7 +50,6 @@ fun CallBarView(bar: CallBar, onAction: (CallBarAction) -> Unit, modifier: Modif
     }
     val time = bar.time
     val second = when {
-        rejoining -> Words.j3ThisCanTakeUpTo()
         place is CallPlace.Room -> "${isolated(where)} · ${isolated(place.server)}"
         time != null -> Words.k3DmDuringCallWithNameTime(isolated(where), time)
         else -> null
@@ -70,7 +69,9 @@ fun CallBarView(bar: CallBar, onAction: (CallBarAction) -> Unit, modifier: Modif
             Column(Modifier.weight(1f), Arrangement.spacedBy(Sizes.textGapSmall)) {
                 val silent = if (name == null) Modifier else Modifier.unspoken()
                 DillaText(if (rejoining) Words.j3RejoiningRoom(isolated(where)) else Words.voiceDockConnected(), Type.interfaceLarge.copy(weight = BOLD), silent, if (rejoining) Colors.warn else Colors.liveText)
-                if (second != null) DillaText(second, Type.extraSmall, silent, Dilla.colors.textQuiet, shorten = Shortening.Preview, maxLines = 1)
+                // A name may end in "…". What we say ourselves is there whole.
+                if (rejoining) DillaText(Words.j3ThisCanTakeUpTo(), Type.extraSmall, silent, Dilla.colors.textQuiet)
+                else if (second != null) DillaText(second, Type.extraSmall, silent, Dilla.colors.textQuiet, shorten = Shortening.Preview, maxLines = 1)
             }
         }
         val muted = bar.state == CallBarState.Muted

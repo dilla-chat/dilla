@@ -578,10 +578,35 @@ object Words {
     fun a2Step2YourPhoneCanFillThe(): String =
         stringResource(R.string.a2_step_2_your_phone_can_fill_the)
 
+    /** Dilla does not know yet whether your account was made. Keep your recovery key, and ask {instance} again. */
+    @Composable
+    fun a3AccountIsUnknown(instance: String): String =
+        stringResource(R.string.a3_account_is_unknown, instance)
+
     /** Ask the person who invited you, or the host. */
     @Composable
     fun a3AskThePersonWhoInvited(): String =
         stringResource(R.string.a3_ask_the_person_who_invited)
+
+    /** The backup codes you saved before for this account no longer work. Save these. */
+    @Composable
+    fun a3EarlierCodesAreOver(): String =
+        stringResource(R.string.a3_earlier_codes_are_over)
+
+    /** If you already added {name}@{instance} to your authenticator app, delete that entry. It no longer works. Add this one. */
+    @Composable
+    fun a3EarlierEntryIsOver(name: String, instance: String): String =
+        stringResource(R.string.a3_earlier_entry_is_over, name, instance)
+
+    /** Your account was not made. Throw away the recovery key you saved, and open your invite again to start over. */
+    @Composable
+    fun a3NoAccountStartOver(): String =
+        stringResource(R.string.a3_no_account_start_over)
+
+    /** No account was made. Throw away the recovery key you saved. You will get a new one. */
+    @Composable
+    fun a3NoAccountWasMade(): String =
+        stringResource(R.string.a3_no_account_was_made)
 
     /** Nothing is lost. Your name, password and recovery key are kept for this sign-up. */
     @Composable
@@ -1202,6 +1227,11 @@ object Words {
     @Composable
     fun c3ThisPhoneSignsOutOf(instance: String): String =
         stringResource(R.string.c3_this_phone_signs_out_of, instance)
+
+    /** Sign in */
+    @Composable
+    fun c4SignIn(): String =
+        stringResource(R.string.c4_sign_in)
 
     /** You join as @{name} on {instance}. */
     @Composable
@@ -3043,6 +3073,11 @@ object Words {
     fun onboardingDoneTitle(): String =
         stringResource(R.string.onboarding_done_title)
 
+    /** {instance} did not accept these details. Check the username and the password. */
+    @Composable
+    fun onboardingErrorDetailsRefused(instance: String): String =
+        stringResource(R.string.onboarding_error_detailsRefused, instance)
+
     /** This invite is expired, used up or unknown. Ask for a new one. */
     @Composable
     fun onboardingErrorInviteInvalid(): String =
@@ -3062,6 +3097,11 @@ object Words {
     @Composable
     fun onboardingErrorRateLimited(seconds: Int): String =
         stringResource(R.string.onboarding_error_rateLimited, seconds)
+
+    /** Too many attempts from this network. Wait a few minutes, then try again. */
+    @Composable
+    fun onboardingErrorRateLimitedNoWait(): String =
+        stringResource(R.string.onboarding_error_rateLimitedNoWait)
 
     /** Use 3 to 32 characters: a–z, 0–9, dot, underscore or hyphen, with no dot at the start or end. */
     @Composable
@@ -3108,10 +3148,20 @@ object Words {
     fun onboardingKeysLabel(): String =
         stringResource(R.string.onboarding_keys_label)
 
+    /** Making your keys */
+    @Composable
+    fun onboardingKeysPreparing(): String =
+        stringResource(R.string.onboarding_keys_preparing)
+
     /** Print */
     @Composable
     fun onboardingKeysPrint(): String =
         stringResource(R.string.onboarding_keys_print)
+
+    /** Creating account… */
+    @Composable
+    fun onboardingKeysSubmitting(): String =
+        stringResource(R.string.onboarding_keys_submitting)
 
     /** Save your recovery key */
     @Composable

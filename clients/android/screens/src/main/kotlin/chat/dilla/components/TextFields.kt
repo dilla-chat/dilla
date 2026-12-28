@@ -68,6 +68,7 @@ import chat.dilla.design.Type
 import chat.dilla.design.TypeToken
 import chat.dilla.design.Words
 import chat.dilla.design.at
+import chat.dilla.design.plain
 import chat.dilla.design.spokenName
 import chat.dilla.design.style
 import kotlin.math.min
@@ -77,7 +78,7 @@ import kotlin.math.min
  * field shows what was typed, knows its own words when they come back, and takes everything else as the new text. What never comes back
  * was refused: it goes when the person leaves the field.
  */
-private class Typing(text: String, selection: TextRange) {
+private class Typing(text: String, selection: TextRange, private val showsStart: Boolean = false) {
     var value by mutableStateOf(TextFieldValue(text, TextRange(selection.start.coerceAtMost(text.length), selection.end.coerceAtMost(text.length))))
         private set
     private var seen = text
@@ -90,7 +91,7 @@ private class Typing(text: String, selection: TextRange) {
         if (own >= 0) repeat(own + 1) { sent.removeFirst() }
         else {
             sent.clear()
-            value = TextFieldValue(text, TextRange(text.length))
+            value = TextFieldValue(text, TextRange(if (showsStart) 0 else text.length))
         }
     }
 
@@ -117,14 +118,14 @@ private class Typing(text: String, selection: TextRange) {
  * The part that both kinds of field share. [clean] leaves out what the field does not take. While it is [busy] it can only be read, but
  * whoever is in it stays there with the keyboard, for the next try: turned off or made to be read only, it would lose them. [onLeft]:
  * the person was in there and has gone. [staysAtEnd]: the cursor goes nowhere else. [isSecret]: not even the cursor is saved, as its place says how
- * long the secret is. [lines]: so many at most, then it scrolls.
+ * long the secret is. [showsStart]: of a text that is put there and is too long for the line, the beginning is in sight. [lines]: so many at most, then it scrolls.
  */
 @Composable
 internal fun Field(
     text: String, onText: (String) -> Unit, modifier: Modifier, busy: Boolean, isSecret: Boolean, type: TypeToken, error: String?, name: String?, state: String?, content: ContentType?, keyboard: KeyboardOptions, onDone: (() -> Unit)?,
-    shown: VisualTransformation = VisualTransformation.None, onLeft: () -> Unit = {}, staysAtEnd: Boolean = false, lines: Int = 1, clean: (String) -> String = { it }, look: @Composable (isFocused: Boolean, inner: @Composable () -> Unit) -> Unit,
+    shown: VisualTransformation = VisualTransformation.None, onLeft: () -> Unit = {}, staysAtEnd: Boolean = false, showsStart: Boolean = false, lines: Int = 1, clean: (String) -> String = { it }, look: @Composable (isFocused: Boolean, inner: @Composable () -> Unit) -> Unit,
 ) {
-    val fresh = { Typing(text, TextRange(text.length)) }
+    val fresh = { Typing(text, TextRange(if (showsStart) 0 else text.length), showsStart) }
     val typing = if (isSecret) remember(calculation = fresh) else rememberSaveable(saver = Typing.saver(text), init = fresh)
     typing.given(text)
     val touches = remember { MutableInteractionSource() }
@@ -184,10 +185,11 @@ internal fun FieldBox(isFocused: Boolean, isWrong: Boolean, high: Dp, around: Dp
 }
 
 /** What the keyboard is for. The password manager and the keyboard's suggestions go by it. */
-enum class FieldKind { Address, Invite, Username, Password, Key, BackupCode }
+enum class FieldKind { Address, Invite, Username, NewUsername, Password, NewPassword, Key, BackupCode }
 /** What is read from paper: in capitals, and in groups. */
 private val FieldKind.isKey get() = this == FieldKind.Key || this == FieldKind.BackupCode
-private val FieldKind.isSecret get() = this == FieldKind.Password || this == FieldKind.Invite || isKey
+private val FieldKind.isPassword get() = this == FieldKind.Password || this == FieldKind.NewPassword
+private val FieldKind.isSecret get() = isPassword || this == FieldKind.Invite || isKey
 /** How much of the text is there. [done]: all of it. */
 class FieldCount(val text: String, val done: Boolean)
 
@@ -195,6 +197,7 @@ class FieldCount(val text: String, val done: Boolean)
  * A field with its [label] above. [spoken] replaces what a screen reader says of it, the text included: a recovery key is read in
  * its groups, not here. [count] stands at the right of the label, and at large text below it. [hint] shows while it is empty. [onDone]: the way on from the
  * keyboard; without it the keyboard leads to the next field. [onLeft]: the person was in the field and has gone.
+ * An invite may be from somebody else: signs that turn letters, and controls, are neither shown nor taken. A password is taken as it is typed.
  */
 @Composable
 fun LabelledField(
@@ -208,11 +211,11 @@ fun LabelledField(
         keyboardType = if (kind.isSecret) KeyboardType.Password else if (kind == FieldKind.Address) KeyboardType.Uri else KeyboardType.Text,
         imeAction = if (onDone == null) ImeAction.Next else ImeAction.Go,
     )
-    val content = when (kind) { FieldKind.Username -> ContentType.Username; FieldKind.Password -> ContentType.Password; else -> null }
+    val content = when (kind) { FieldKind.Username -> ContentType.Username; FieldKind.NewUsername -> ContentType.NewUsername; FieldKind.Password -> ContentType.Password; FieldKind.NewPassword -> ContentType.NewPassword; else -> null }
     val type = if (kind == FieldKind.Key) Type.field.copy(tracking = Type.key.tracking) else Type.field
     Field(
-        text, onText, modifier.fillMaxWidth(), busy, kind.isSecret, type, error, spoken, state = null, content, keyboard, onDone,
-        if (kind == FieldKind.Password) PasswordVisualTransformation() else VisualTransformation.None, onLeft, clean = { typed -> if (kind.isKey) typed.keyLetters() else typed },
+        if (kind.isPassword) text else plain(text), onText, modifier.fillMaxWidth(), busy, kind.isSecret, type, error, spoken, state = null, content, keyboard, onDone,
+        if (kind.isPassword) PasswordVisualTransformation() else VisualTransformation.None, onLeft, showsStart = kind == FieldKind.Invite, clean = { typed -> if (kind.isKey) typed.keyLetters() else if (kind.isPassword) typed else plain(typed) },
     ) { isFocused, inner ->
         // The label lies inside the field, so that a reader says both at one stop and a tap on it opens the keyboard.
         Column {
@@ -234,10 +237,10 @@ private fun Count(count: FieldCount) = DillaText(count.text, Type.`interface`, M
 /** Of a typed or pasted key: its letters and digits, and what people put between its groups. No key holds anything else. */
 private fun String.keyLetters() = map { if (it.isWhitespace()) ' ' else it }.filter { it in '0'..'9' || it in 'A'..'Z' || it in 'a'..'z' || it == ' ' || it == '-' }.joinToString("")
 
-/** What is wrong with the field above it, and in quiet where to look. */
+/** What is wrong with the field above it, and in quiet where to look. [waits]: another one may come at the same time, and is told first and to its end. */
 @Composable
-fun FieldError(text: String, modifier: Modifier = Modifier, look: String? = null) = Column(
-    modifier.padding(top = Sizes.fieldErrorGap).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Assertive }, Arrangement.spacedBy(Sizes.fieldErrorGap),
+fun FieldError(text: String, modifier: Modifier = Modifier, look: String? = null, waits: Boolean = false) = Column(
+    modifier.padding(top = Sizes.fieldErrorGap).semantics(mergeDescendants = true) { liveRegion = if (waits) LiveRegionMode.Polite else LiveRegionMode.Assertive }, Arrangement.spacedBy(Sizes.fieldErrorGap),
 ) {
     Row(horizontalArrangement = Arrangement.spacedBy(Sizes.chipGap)) {
         DillaText("!", Type.`interface`, Modifier.unspoken(), Colors.danger)

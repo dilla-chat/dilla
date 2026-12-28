@@ -2,11 +2,13 @@ package chat.dilla.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -25,12 +27,21 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -43,6 +54,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.semantics.traversalIndex
@@ -69,9 +81,11 @@ internal fun Modifier.glow(glow: GlowToken): Modifier = drawBehind {
 /**
  * A page of the way in. It scrolls as a whole, also behind the keyboard; where there is room, a `Spacer(Modifier.weight(1f))` in
  * [content] pushes what follows it to the lower edge. [place]: where this step belongs. [onBack] is null where no way leads back.
+ *
+ * Another [title] is another page: it stands at its top, a reader is told of it, and is at the title, which [content] draws with [pageTitle].
  */
 @Composable
-fun OnboardingPage(place: String?, onBack: (() -> Unit)?, content: @Composable ColumnScope.() -> Unit) = BoxWithConstraints(Modifier.fillMaxSize().background(Colors.ground).glow(Colors.glowOnboarding).safeDrawingPadding()) {
+fun OnboardingPage(place: String?, onBack: (() -> Unit)?, title: String, content: @Composable ColumnScope.() -> Unit) = key(title) { BoxWithConstraints(Modifier.fillMaxSize().background(Colors.ground).glow(Colors.glowOnboarding).safeDrawingPadding().semantics { paneTitle = title }) {
     // One column for all of it: a weight in a column that scrolls gives what is left of the page and never less than nothing, but a
     // column with a weight inside of it would be pressed into the height of the page.
     Column(Modifier.verticalScroll(rememberScrollState()).heightIn(min = maxHeight).padding(start = Sizes.marginForm, end = Sizes.marginForm, bottom = Sizes.buttonBelow)) {
@@ -82,6 +96,18 @@ fun OnboardingPage(place: String?, onBack: (() -> Unit)?, content: @Composable C
         }
         content()
     }
+} }
+
+/** The title of a page, for a reader. It takes the focus as its page comes; a phone that is turned shows the same page, and moves nobody. */
+@Composable
+internal fun Modifier.pageTitle(): Modifier {
+    val focus = remember { FocusRequester() }
+    var isOld by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (!isOld) focus.requestFocus()
+        isOld = true
+    }
+    return focusRequester(focus).focusable().semantics { heading() }
 }
 
 @Composable
@@ -100,7 +126,7 @@ fun StepLine(step: Int, words: String, steps: Int = 4, modifier: Modifier = Modi
 @Composable
 fun StepTitle(title: String, text: String?) {
     Gap(Sizes.formTitleTop)
-    DillaText(title, Type.heading, Modifier.semantics { heading() }, Colors.text)
+    DillaText(title, Type.heading, Modifier.pageTitle(), Colors.text)
     if (text != null) DillaText(text, Type.body, Modifier.padding(top = Sizes.fieldLabelGap), Dilla.colors.textQuiet)
 }
 
@@ -116,9 +142,9 @@ fun SectionLine(text: String, modifier: Modifier = Modifier, centred: Boolean = 
 private fun RowScope.LineAcross(color: Color) = Box(Modifier.weight(1f).height(1.dp).background(color))
 
 @Composable
-fun Card(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+fun Card(modifier: Modifier = Modifier, around: PaddingValues = PaddingValues(Sizes.cardPadding), content: @Composable ColumnScope.() -> Unit) {
     val shape = RoundedCornerShape(Sizes.radiusCard)
-    Column(modifier.fillMaxWidth().background(Colors.surface, shape).border(1.dp, Dilla.colors.cardEdge, shape).padding(Sizes.cardPadding), content = content)
+    Column(modifier.fillMaxWidth().background(Colors.surface, shape).border(1.dp, Dilla.colors.cardEdge, shape).padding(around), content = content)
 }
 
 /** A card that tells of something that went wrong, with a [text] on what it means. It stays until the person closes it. */

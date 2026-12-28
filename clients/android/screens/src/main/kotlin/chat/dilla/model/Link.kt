@@ -36,6 +36,8 @@ private val UNSEEN = setOf(0x2028, 0x2029, 0x34F, 0x115F, 0x1160, 0x180E, 0x2800
 private val TAGS = 0xE0000..0xE007F
 
 // Both cases are written out. An engine that ignores the case may take a long s and the sign of Kelvin for s and k as well.
+/** What stands between two dots of a host. */
+private const val PART = "[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?"
 private const val HTTP = "[Hh][Tt][Tt][Pp][Ss]?://"
 private val SCHEME = Regex("^$HTTP")
 /**
@@ -45,3 +47,24 @@ private val SCHEME = Regex("^$HTTP")
 private val WEB = Regex("""(?:$HTTP|(?!$HTTP)(?=[0-9.-]*[A-Za-z])(?=[A-Za-z0-9-]+\.))([A-Za-z0-9][A-Za-z0-9.-]*|\[[0-9A-Fa-f:.]+])(?::[0-9]+)?(?:[/?#].*)?""")
 /** One address, whole and in its second group the domain. It holds no percent sign: a mail app reads %2C as a comma, and then there are two. */
 private val LETTER = Regex("""[Mm][Aa][Ii][Ll][Tt][Oo]:([A-Za-z0-9._+-]+@([A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?))""")
+
+/**
+ * The instance that an invite or an address leads to, as a person has to see it before anything is sent there. Its name is drawn in ASCII
+ * alone: one that only looks like another ("аpple.com" with a Cyrillic letter) is there in the form that shows it ("xn--pple-43d.com"),
+ * which the shared core gives. This is no parser: it keeps a phone from ever showing, and so from asking, one that breaks the rule.
+ */
+@JvmInline
+value class Host private constructor(val shown: String) {
+    /** The name alone, as an instance calls itself. */
+    val name: String get() = shown.replace(PORT, "")
+    override fun toString() = "Host(${shown.length})"
+
+    companion object {
+        /** Null for what leads nowhere, or could be taken for another. */
+        fun of(name: String): Host? = HOST.matchEntire(name)?.takeIf { it.groupValues[1].isEmpty() || it.groupValues[1].toIntOrNull() in PORTS }?.let { Host(name) }
+    }
+}
+/** Its first group is the port. */
+private val HOST = Regex("""(?:$PART(?:\.$PART)*|\[[0-9A-Fa-f:.]+])(?::([0-9]+))?""")
+private val PORTS = 1..65535
+private val PORT = Regex(":[0-9]+$")

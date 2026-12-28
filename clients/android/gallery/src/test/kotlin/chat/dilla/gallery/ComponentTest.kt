@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -34,6 +35,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -42,10 +44,12 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.requestFocus
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import chat.dilla.components.BottomSheet
+import chat.dilla.components.CallBarView
 import chat.dilla.components.ChannelRow
 import chat.dilla.components.DillaButton
 import chat.dilla.components.DmRowView
@@ -316,7 +320,7 @@ class ComponentTest : OnStage() {
             "Björn, 19:52 · raid tonight at 20:00?" to of("Björn"), "Björn, 19:52 · last time the troll took everything" to of("Björn"),
             "Björn, 19:52 · raid tonight at 20:00? last time the bridge troll took everything we had · ${reactions.joinToString(" · ")}" to of("Björn", reactions[0], reactions[1], "More emoji", "Who reacted", reactions[2]),
             "Björn, 19:53 · hello??" to of("Björn"), "Mira, 19:53 · @Ada the map from saturday is in #loot · pinned" to of("Mira", "#loot"), "Ada, 19:54 · you · in. I bring the good shields · edited" to yours,
-            "Sam, 19:58 · then thursday it is · reply to Mira: thursday works" to of("Sam", "Go to the original message"), "Rota Bot, 20:00 · rota for the week is up · the original message was deleted" to of("Rota Bot"),
+            "Sam, 19:58 · then thursday it is · reply to Mira: thursday works" to of("Sam", "Go to the original message"), "Rota Bot, bot, 20:00 · rota for the week is up · the original message was deleted" to of("Rota Bot"),
             "Lin, 20:02 · Hidden text. Tap to show loot gg" to of("Lin", "Hidden text. Tap to show"), "Kari, Mon 18:02 · found it, sending the map in a minute · Shared by Mira" to of("Kari"),
             "Ada, 20:14 · you · agreed · sending…" to unsent, "Ada, 20:15 · you · see you at the bridge · Waiting to send · no connection" to unsent, "Ada, 20:16 · you · and bring the rope · not sent" to unsent,
             "message deleted" to emptyList(), "This message could not be read on this device." to emptyList(),             "vex_44, 20:20 · Blocked message · selling raid carries and gold, cheap. message me, or see carry-shop.example" to of("vex_44"),
@@ -534,6 +538,26 @@ class ComponentTest : OnStage() {
             assertEquals("text $factor: $heights", heights[most], heights.last())
             assertEquals("text $factor: every line up to $most makes it higher: $heights", most, heights.drop(1).take(most).distinct().size)
         }
+    }
+
+    /** A program is not taken for a person: its messages have the tag that its row has. */
+    @Test fun aMessageOfABotSaysSo() {
+        var message by mutableStateOf(packing.copy(author = Cast.rota.person()))
+        show { MessageView(message, {}) }
+        fun drawn() = compose.onAllNodesWithText("bot", useUnmergedTree = true).fetchSemanticsNodes().size
+        assertEquals(1, drawn())
+        message = packing
+        compose.waitForIdle()
+        assertEquals(0, drawn())
+    }
+
+    /** A name may be cut. What we say ourselves is there whole on the small phone. */
+    @Test fun theRejoiningBarSaysAllOfItsSentence() {
+        show { Box(Modifier.width(360.dp)) { CallBarView(CallBar(CallPlace.Room(Cast.Rooms.lounge, Cast.midgard.name), null, CallBarState.Rejoining), {}) } }
+        val layouts = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithText("This can take up to 30 seconds", useUnmergedTree = true).fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
+        val layout = layouts.single()
+        assertEquals("lines, cut", 2 to false, layout.lineCount to (layout.hasVisualOverflow || layout.isLineEllipsized(layout.lineCount - 1)))
     }
 
     /** What the phone draws before the app does cannot ask the design, so it is compared with it. */

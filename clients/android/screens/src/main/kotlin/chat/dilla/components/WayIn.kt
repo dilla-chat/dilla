@@ -1,0 +1,116 @@
+package chat.dilla.components
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.VerbatimTtsAnnotation
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withAnnotation
+import androidx.compose.ui.unit.dp
+import chat.dilla.design.Colors
+import chat.dilla.design.Dilla
+import chat.dilla.design.DillaText
+import chat.dilla.design.Sizes
+import chat.dilla.design.Type
+import chat.dilla.design.Words
+import chat.dilla.design.fixedSize
+import chat.dilla.design.isolated
+import chat.dilla.design.style
+import chat.dilla.design.isolated
+import chat.dilla.model.BannerKind
+import chat.dilla.model.Host
+import chat.dilla.model.Progress
+import chat.dilla.model.SecondFactor
+
+// What the pages of signing in and of making an account share.
+
+/** Where a page belongs: the instance, and once it is known whose account it is. */
+internal fun placeOf(instance: Host, handle: String) = placeOf(instance.shown, handle)
+internal fun placeOf(instance: String, handle: String) = "${isolated(instance)} · @${isolated(handle)}"
+@Composable internal fun ColumnScope.Push() = Spacer(Modifier.weight(1f))
+@Composable internal fun Hint(text: String, modifier: Modifier = Modifier) = DillaText(text, Type.`interface`, modifier, Dilla.colors.textQuiet)
+
+/** Where no way leads back, the name of the app stands in the place of the way. */
+@Composable
+internal fun Brand(withCursor: Boolean = false) = Row(Modifier.heightIn(min = Sizes.touchTarget), Arrangement.spacedBy(Sizes.rowGap), Alignment.CenterVertically) {
+    val name = Words.settingsRedesignAboutGroupDilla()
+    // The letter belongs to its tile and does not grow out of it.
+    val letter = Type.interfaceLarge.copy(weight = Type.heading.weight).style(Colors.avatarInitials).copy(fontSize = with(LocalDensity.current) { Type.interfaceLarge.size.dp.toSp() })
+    Box(Modifier.size(Sizes.brandTile).background(Colors.brand, RoundedCornerShape(Sizes.radiusRow)), Alignment.Center) { BasicText(name.take(1), Modifier.fixedSize().unspoken(), letter) }
+    DillaText(name, Type.`interface`.copy(weight = Type.heading.weight, tracking = Type.micro.tracking, capitals = true), color = Colors.text)
+    // Half of the one that stands after the welcome.
+    if (withCursor) Box(Modifier.size(Sizes.startCaretWidth / 2, Sizes.startCaretHeight / 2).background(Colors.brand))
+}
+
+/** The connection was lost on the way. What was typed is still there. */
+@Composable
+internal fun Dropped(onTryAgain: () -> Unit) = BannerBlock(BannerKind.Warning, Words.signinErrorNetwork(), Modifier.padding(top = Sizes.formTitleTop), button = Words.j1TryAgain(), onButton = onTryAgain)
+
+/** Whether an account was made is not known: the answer was lost. [asking]: the instance is asked again. */
+@Composable
+internal fun AccountUnknown(instance: Host, asking: Boolean, modifier: Modifier, onAskAgain: () -> Unit) =
+    BannerBlock(BannerKind.Warning, Words.a3AccountIsUnknown(isolated(instance.shown)), modifier, button = Words.j1TryAgain().takeIf { !asking }, onButton = onAskAgain)
+
+/** The two ways to prove at a new device who it is. */
+@Composable
+internal fun FactorChoice(instance: String, chosen: SecondFactor, onChoose: (SecondFactor) -> Unit, passkeyPossible: Boolean = true) = Column(Modifier.selectableGroup(), Arrangement.spacedBy(Sizes.pickRowGap)) {
+    ChoiceCard(Words.factorChooseApp(), Words.a3Step4ASixDigitCodeThat(), chosen == SecondFactor.AuthenticatorApp, { onChoose(SecondFactor.AuthenticatorApp) })
+    if (passkeyPossible) ChoiceCard(Words.factorChoosePasskey(), Words.a3Step4YourFingerprintYourFaceOr(instance), chosen == SecondFactor.Passkey, { onChoose(SecondFactor.Passkey) })
+}
+
+/** What a reader says of a part of a key or a code: "0123" is no number. */
+internal fun letterByLetter(letters: String): AnnotatedString = buildAnnotatedString { withAnnotation(VerbatimTtsAnnotation(letters)) { append(letters) } }
+
+/** How much of the history is here already. [short]: over a list, which can be used meanwhile. */
+@Composable
+internal fun Restoring(progress: Progress, modifier: Modifier = Modifier, short: Boolean = false) = Card(modifier, if (short) PaddingValues(Sizes.fieldBelow, Sizes.fieldPadding) else PaddingValues(Sizes.cardPadding)) {
+    val isDone = progress.done >= progress.total
+    val counted = Words.d5NOfTotal(progress.done, progress.total)
+    val title = if (short) Type.interfaceLarge.copy(weight = SEMI_BOLD) else Type.body.copy(weight = Type.heading.weight)
+    Column(Modifier.semantics(mergeDescendants = true) { if (isDone) liveRegion = LiveRegionMode.Polite }) {
+        Row(horizontalArrangement = Arrangement.spacedBy(Sizes.rowGap), verticalAlignment = Alignment.CenterVertically) {
+            DillaText(if (isDone) Words.restoreDone() else Words.restoreTitle(), title, Modifier.weight(1f), Colors.text)
+            if (!Dilla.look.stacks) Hint(counted)
+        }
+        if (Dilla.look.stacks) Hint(counted)
+    }
+    Gap(if (short) Sizes.rowGap else Sizes.pickRowGap)
+    val part = if (progress.total == 0) 1f else progress.done.toFloat() / progress.total
+    val name = Words.b1HistoryRestored()
+    // Once it is full it says nothing that the words above it do not.
+    val spoken = if (isDone) Modifier else Modifier.semantics { contentDescription = name; progressBarRangeInfo = ProgressBarRangeInfo(part, 0f..1f) }
+    Box(Modifier.fillMaxWidth().height(Sizes.sliderTrack).background(Dilla.colors.cardEdge, CircleShape).then(spoken)) {
+        Box(Modifier.fillMaxWidth(part).height(Sizes.sliderTrack).background(Colors.accent, CircleShape))
+    }
+    if (!isDone && !short) {
+        Gap(Sizes.pickRowGap)
+        DillaText(Words.b3YouCanStartNowOlder(), Type.interfaceLarge, color = Colors.textStrong)
+    }
+}
