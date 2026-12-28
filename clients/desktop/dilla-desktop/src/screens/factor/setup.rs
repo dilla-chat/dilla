@@ -10,7 +10,9 @@
 use std::rc::Rc;
 
 use dilla_client::Client;
-use dilla_client::features::browser_auth::{BrowserAuth, BrowserAuthError, Cancel, CeremonyKind};
+use dilla_client::features::browser_auth::{
+    BrowserAuth, BrowserAuthError, Cancel, CeremonyKind, PasskeyProblem,
+};
 use dilla_client::features::factors::{
     BackupCodes, FactorError, Factors, InstanceDoc, StepUpToken, TotpKey, is_six_digits,
     passkey_name_fits,
@@ -191,6 +193,12 @@ fn browser_problem(e: &BrowserAuthError, instance: &str) -> String {
     match e {
         BrowserAuthError::Unsupported => t("factor.error.desktopUnsupported").to_owned(),
         BrowserAuthError::RateLimited => t("factor.error.rateLimited").to_owned(),
+        BrowserAuthError::Passkey(problem) => t(match problem {
+            PasskeyProblem::Cancelled => "factor.error.cancelled",
+            PasskeyProblem::WrongAddress => "factor.error.wrongAddress",
+            PasskeyProblem::Exists => "factor.error.exists",
+        })
+        .to_owned(),
         _ => tf("factor.error.other", &[("code", "E_PASSKEY")]),
     }
     .replace("{instance}", instance)
@@ -1287,6 +1295,23 @@ mod step_tests {
 #[cfg(all(test, feature = "automation"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_passkey_reason_has_its_sentence() {
+        let says = |e: BrowserAuthError| browser_problem(&e, "chat.example.org");
+        for (problem, key) in [
+            (PasskeyProblem::Cancelled, "factor.error.cancelled"),
+            (PasskeyProblem::Exists, "factor.error.exists"),
+            (PasskeyProblem::WrongAddress, "factor.error.wrongAddress"),
+        ] {
+            let sentence = tf(key, &[("instance", "chat.example.org")]);
+            assert_eq!(says(BrowserAuthError::Passkey(problem)), sentence);
+            assert!(!sentence.contains('{'));
+        }
+        let generic = tf("factor.error.other", &[("code", "E_PASSKEY")]);
+        let own = BrowserAuthError::Failed("the page's own text".into());
+        assert_eq!(says(own), generic);
+    }
 
     #[test]
     fn a_dialog_says_the_unreachable_copy_for_a_request_that_could_not_be_sent() {

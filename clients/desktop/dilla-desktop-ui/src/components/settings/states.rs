@@ -5,6 +5,7 @@
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
     Animation, AnimationExt, App, ElementId, InteractiveElement, IntoElement, ParentElement,
     RenderOnce, SharedString, Styled, Window, div, px,
@@ -117,6 +118,7 @@ pub struct CouldNotLoad {
     message: SharedString,
     retry_label: SharedString,
     on_retry: RetryHandler,
+    stacked: bool,
 }
 
 impl CouldNotLoad {
@@ -131,7 +133,14 @@ impl CouldNotLoad {
             message: message.into(),
             retry_label: retry_label.into(),
             on_retry: Rc::new(on_retry),
+            stacked: false,
         }
+    }
+
+    /// The button under the sentence instead of beside it, for a narrow column (the member list beside a channel).
+    pub fn stacked(mut self) -> Self {
+        self.stacked = true;
+        self
     }
 }
 
@@ -143,7 +152,10 @@ impl RenderOnce for CouldNotLoad {
             .a11y(Role::Alert, self.message.clone())
             .live(Live::Assertive)
             .flex()
-            .items_center()
+            .map(|body| match self.stacked {
+                true => body.flex_col().items_start(),
+                false => body.items_center(),
+            })
             .gap(settings::TEXT_GAP)
             .min_h(settings::ROW_MIN)
             .px(settings::ROW_PAD_X)

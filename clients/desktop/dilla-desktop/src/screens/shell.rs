@@ -212,6 +212,8 @@ pub struct ShellView {
     heard_call: Option<CallHeard>,
     /// Whether the recovery data that is not this account's has been read out (once, until it is right again).
     heard_root_mismatch: bool,
+    /// The messages the outbox has not taken, oldest first: their channel is being opened, or it refused them.
+    sending: Vec<Rc<(ChannelId, String)>>,
     composer: Entity<Composer>,
     log: ScrollHandle,
     /// The log follows its end (new messages scroll into view) until the person scrolls up.
@@ -285,6 +287,11 @@ impl ShellView {
     pub fn flush_draft(&self, cx: &mut gpui::App) {
         self.composer
             .update(cx, |composer, cx| composer.flush_draft(cx));
+    }
+
+    /// The messages sent here that the outbox has not taken: no timeline shows them.
+    pub fn sending(&self) -> &[Rc<(ChannelId, String)>] {
+        &self.sending
     }
 
     /// Tests: the composer's field (Task 28's cross-area tests type into it as a person does).
@@ -456,6 +463,7 @@ impl ShellView {
             heard: None,
             heard_call: None,
             heard_root_mismatch: false,
+            sending: Vec::new(),
             mic_off: false,
             deaf: false,
             sidebar_splitter: cx.focus_handle().tab_stop(true),
@@ -1073,6 +1081,8 @@ impl ShellView {
         // The previews the composer made ready for this post (taken every time, so none outlives its send); a plain
         // post and a reply carry them (an attachment post does not).
         let previews = crate::screens::messages::previews::take_sent(self.window_id);
+        let sent = Rc::new((channel, text.clone()));
+        self.sending.push(sent.clone());
         let queued = if !files.is_empty() {
             client.attachments().send(channel, text, files, reply)
         } else if let Some(to) = reply {
@@ -1085,6 +1095,16 @@ impl ShellView {
                 .send_text_with_previews(channel, text, previews)
         } else {
             client.send_text_with_previews(channel, text, previews)
+        };
+        let (this, mut later) = (cx.weak_entity(), cx.to_async());
+        let queued = async move {
+            let answer = queued.await;
+            if matches!(answer, Ok(Ok(_))) {
+                let _ = this.update(&mut later, |this, _| {
+                    this.sending.retain(|s| !Rc::ptr_eq(s, &sent));
+                });
+            }
+            answer
         };
         self.pinned = true;
         // An error before the outbox took the post (too many files, a blob confirm refused, no group) is the command error

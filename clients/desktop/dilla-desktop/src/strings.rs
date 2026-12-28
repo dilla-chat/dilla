@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2828] = [
+pub static STRINGS: [(&str, &str); 2832] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -1802,11 +1802,14 @@ pub static STRINGS: [(&str, &str); 2828] = [
     ("settings.password.confirm", "New password again"),
     ("settings.password.confirmChange", "Change password"),
     ("settings.password.confirmSet", "Set password"),
+    ("settings.password.error.already", "Your account has a password already. No new one was set."),
     ("settings.password.error.mismatch", "The two passwords do not match."),
+    ("settings.password.error.noAnswer", "No answer came, and no password is set. Try again."),
     ("settings.password.error.oldRequired", "Type your current password."),
     ("settings.password.error.other", "That did not work ({code}). Try again."),
     ("settings.password.error.short", "Use at least 12 characters."),
     ("settings.password.error.stale", "That took too long. Try again."),
+    ("settings.password.error.unsure", "Dilla could not find out whether the password was set. Try again."),
     ("settings.password.error.wrong", "That password did not work."),
     ("settings.password.new", "New password"),
     ("settings.password.newHint", "At least 12 characters."),
@@ -2148,6 +2151,7 @@ pub static STRINGS: [(&str, &str); 2828] = [
     ("settingsRedesign.signin.passkeyOff", "This Dilla instance doesn’t allow passkeys."),
     ("settingsRedesign.state.couldNotLoad.bans", "Could not load the ban list."),
     ("settingsRedesign.state.couldNotLoad.devices", "Could not load devices."),
+    ("settingsRedesign.state.couldNotLoad.gifs", "Could not load the GIF settings."),
     ("settingsRedesign.state.couldNotLoad.invites", "Could not load invite links."),
     ("settingsRedesign.state.couldNotLoad.log", "Could not load the moderation log."),
     ("settingsRedesign.state.couldNotLoad.members", "Could not load members."),
@@ -2479,7 +2483,7 @@ pub static STRINGS: [(&str, &str); 2828] = [
     ("signin.error.loginFailed", "That username and password did not work."),
     ("signin.error.network", "The connection dropped. Check it and try again."),
     ("signin.error.noBackup", "This account has no recovery data on {instance}. It was created before recovery existed, and its first device has not been online since. Open it there first."),
-    ("signin.error.noBackupState", "This account has no backup to recover from on {instance}. Sign in on a device that still holds this account and open Dilla there; it repairs the backup. Then try again."),
+    ("signin.error.noBackupState", "This account’s backup on {instance} is missing or damaged. Your key is not the problem. Open Dilla on the device you added last and let it connect, then try again. If that does not help, ask whoever runs {instance}."),
     ("signin.error.other", "Signing in did not work ({code}). Try again."),
     ("signin.error.required", "Fill in this field."),
     ("signin.error.tooMany", "Too many sign-in attempts. Try again in {seconds} s."),

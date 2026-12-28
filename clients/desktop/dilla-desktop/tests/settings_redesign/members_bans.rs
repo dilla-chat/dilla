@@ -449,7 +449,7 @@ fn bans_loading_then_could_not_load_with_try_again(cx: &mut TestAppContext) {
     ));
     let w = window_of(vcx);
     vcx.update(|_, cx| {
-        dilla_desktop::screens::members::fail_bans_for_tests(w, COMMUNITY, "E_NETWORK", cx)
+        dilla_desktop::screens::members::fail_read_for_tests(w, "bans", COMMUNITY, "E_NETWORK", cx)
     });
     redraw(vcx);
     let tree = tree_now(vcx);
@@ -459,6 +459,67 @@ fn bans_loading_then_could_not_load_with_try_again(cx: &mut TestAppContext) {
     let tree = tree_now(vcx);
     assert!(!says(&tree, t("settingsRedesign.state.couldNotLoad.bans")));
     assert!(says(&tree, t("settingsRedesign.state.loading.bans")));
+}
+
+/// The members page the same way: only while there is no list to show, and never while the members themselves are still on
+/// their way.
+#[gpui::test]
+fn members_that_cannot_be_read_say_so(cx: &mut TestAppContext) {
+    let failed = t("settingsRedesign.state.couldNotLoad.members");
+    let mut unread = midgard();
+    unread.people.presence.clear();
+    let mut unstructured = unread.clone();
+    unstructured.members.clear();
+    for (state, says_so) in [(unread, true), (unstructured, false), (midgard(), false)] {
+        let vcx = open(cx, ServerSection::Members, state);
+        let w = window_of(vcx);
+        vcx.update(|_, cx| {
+            dilla_desktop::screens::members::fail_read_for_tests(
+                w,
+                "people",
+                COMMUNITY,
+                "E_NETWORK",
+                cx,
+            )
+        });
+        redraw(vcx);
+        assert_eq!(says(&tree_now(vcx), failed), says_so);
+        if says_so {
+            click_node(vcx, "Button", t("settingsRedesign.state.retry"));
+            redraw(vcx);
+            assert!(!says(&tree_now(vcx), failed), "asked again");
+        }
+    }
+}
+
+/// The two roles pages wait for reads of the same kind, so they say it too, with the retry.
+#[gpui::test]
+fn roles_that_cannot_be_read_say_so(cx: &mut TestAppContext) {
+    let failed = tf("roles.error.load", &[("code", "E_NETWORK")]);
+    let mut state = midgard();
+    state.roles.roles.clear();
+    state.roles.self_roles.clear();
+    for (section, what) in [
+        (ServerSection::Roles, "people"),
+        (ServerSection::SelfRoles, "self"),
+    ] {
+        let vcx = open(cx, section, state.clone());
+        let w = window_of(vcx);
+        vcx.update(|_, cx| {
+            dilla_desktop::screens::members::fail_read_for_tests(
+                w,
+                what,
+                COMMUNITY,
+                "E_NETWORK",
+                cx,
+            )
+        });
+        redraw(vcx);
+        assert!(says(&tree_now(vcx), &failed), "{section:?}");
+        click_node(vcx, "Button", t("settingsRedesign.state.retry"));
+        redraw(vcx);
+        assert!(!says(&tree_now(vcx), &failed), "{section:?}");
+    }
 }
 
 /// A ban is a standard row (the name, then who banned, how long and why); Tab reaches Unban, and Enter opens an accent

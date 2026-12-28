@@ -275,7 +275,9 @@ pub struct AppView {
     forget_note: Option<String>,
     /// Package 10d: the failure splash's reset confirmation is open.
     boot_confirming: bool,
-    /// The drafts the failure splash offers to copy, and whether they were copied a moment ago. Only while it shows.
+    /// The messages an ended client still had to send, with its instance: a new client of it can send them again.
+    unsent_messages: Option<(InstanceId, Vec<boot::Unsent>)>,
+    /// The unsent text the failure splash offers to copy, and whether it was copied a moment ago. Only while it shows.
     unsent: Option<String>,
     unsent_copied: bool,
     /// Tests: the next shell waits for its client's ready before it looks at it ([`AppView::hold_shell_until_ready`]).
@@ -300,6 +302,11 @@ async fn let_go<T>(
             .await;
     }
     done()
+}
+
+/// The client of `state` signed this device out, or cannot go on.
+fn over(state: &dilla_client::state::AppState) -> bool {
+    state.profile.signed_out || boot::ended(state).is_some()
 }
 
 /// The server's name for a person.
@@ -366,6 +373,7 @@ impl AppView {
             root_renders: 0,
             forget_note: None,
             boot_confirming: false,
+            unsent_messages: None,
             unsent: None,
             unsent_copied: false,
             #[cfg(feature = "test-hooks")]
@@ -1253,6 +1261,7 @@ impl AppView {
                 return self.show_failure(e, cfg, window, cx);
             }
         };
+        self.unsent_messages = None;
         // The registry keeps the client: closing the window does not stop it (Task 27).
         if let Some(id) = self.instance {
             crate::windows::keep_client(cx, id, client.clone());
@@ -1286,18 +1295,70 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         self.boot_confirming = false;
-        // Forget this device deletes the drafts, so they are offered where it is.
+        // Forget this device deletes what is not sent, so it is offered where that is.
         let forgets = matches!(
             boot::classify(&error),
             boot::StartFailure::Revoked | boot::StartFailure::HostRestored
         );
         self.unsent = forgets
             .then(|| dilla_client::prefs::Prefs::instance(&cfg.data_dir))
-            .and_then(|prefs| boot::unsent_text(&prefs));
+            .and_then(|prefs| {
+                let of_this = self.unsent_messages.iter().filter(|(id, _)| *id == cfg.id);
+                let messages: Vec<_> = of_this.flat_map(|(_, m)| m.clone()).collect();
+                boot::unsent_text(&prefs, &messages)
+            });
         self.unsent_copied = false;
         self.screen = Screen::Fatal(error, cfg);
         self.fit_window(window, cx);
         cx.notify();
+    }
+
+    /// The client of `state` is [`over`]. A device that signed itself out and removed itself (Task 16): its store is
+    /// wiped (the one release path), then the sign-in. Any other end is said. So is a sign-out whose answer was lost and
+    /// that turns out later to be done, if there is unsent text: the person went on writing, and the screen offers it.
+    fn show_end(
+        &mut self,
+        client: Rc<Client>,
+        state: &dilla_client::state::AppState,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if state.profile.signed_out {
+            if state.profile.sign_out_unanswered && self.holds_unsent(&client, state, cx) {
+                self.client_ended(client, ClientError::Revoked, window, cx);
+            } else {
+                self.signed_out(client, window, cx);
+            }
+        } else if let Some(e) = boot::ended(state) {
+            self.client_ended(client, e, window, cx);
+        }
+    }
+
+    /// Whether the person wrote something that `client`'s instance does not hold.
+    fn holds_unsent(
+        &self,
+        client: &Client,
+        state: &dilla_client::state::AppState,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let messages = self.unsent_in(state, cx);
+        boot::unsent_text(&client.prefs(), &messages).is_some()
+    }
+
+    /// The messages that wait in `state` and in this window's shell. The composer's draft is written too: the views drop one
+    /// that is not.
+    fn unsent_in(
+        &self,
+        state: &dilla_client::state::AppState,
+        cx: &mut Context<Self>,
+    ) -> Vec<boot::Unsent> {
+        let sending = self.shell.clone().map(|shell| {
+            shell.update(cx, |shell, cx| {
+                shell.flush_draft(cx);
+                shell.sending().to_vec()
+            })
+        });
+        boot::unsent_messages(state, &sending.unwrap_or_default())
     }
 
     /// The client this window shows ended for good while it ran ([`boot::ended`]): the window shows what its next start
@@ -1318,10 +1379,9 @@ impl AppView {
             "dilla-desktop: the client ended ({})",
             boot::fatal_code(&error)
         );
-        // Before the views go: they drop a draft that is not written yet.
-        if let Some(shell) = self.shell.clone() {
-            shell.update(cx, |shell, cx| shell.flush_draft(cx));
-        }
+        // Before the views go.
+        let messages = self.unsent_in(&client.state().borrow().clone(), cx);
+        self.unsent_messages = Some((cfg.id, messages));
         // Not waited for: the server may never answer. The call's media goes with the views, below.
         drop(crate::screens::voice::leave_call(&client, cx));
         self.release(&client, window, cx);
@@ -1379,9 +1439,11 @@ impl AppView {
                 window.remove_window();
             }
             // The workspace window did not open: this one stays, on the sign-in.
-            Err(e) => {
+            Err(_) => {
+                log::error!("dilla-desktop: the workspace window did not open (E_WINDOW)");
                 self.signup_codes = codes.take();
-                self.show_sign_in(Some(e.to_string()), window, cx);
+                let error = crate::strings::tf("signin.error.other", &[("code", "E_WINDOW")]);
+                self.show_sign_in(Some(error), window, cx);
             }
         }
     }
@@ -1390,6 +1452,11 @@ impl AppView {
     fn show_factor(&mut self, client: Rc<Client>, window: &mut Window, cx: &mut Context<Self>) {
         use crate::screens::factor::forced::{ForcedEvent, ForcedFactorView};
         use crate::screens::factor::setup::Origin;
+        let mut states = client.state();
+        let first = states.borrow_and_update().clone();
+        if over(&first) {
+            return self.show_end(client, &first, window, cx);
+        }
         let cfg = crate::screens::factor::instance_of(&client);
         // A new account's factor is the sign-up's step 4 (Task 25: its step line, dots and codes); any other owed factor
         // is the forced screen.
@@ -1432,6 +1499,28 @@ impl AppView {
         if let Some(note) = self.forget_note.take() {
             view.update(cx, |v, cx| v.forget_failed(note, cx));
         }
+        // While it shows, the client's end is said here too. Held weakly, as the shell's loop does.
+        let (shown, held) = (view.entity_id(), Rc::downgrade(&client));
+        cx.spawn_in(window, async move |this, cx| {
+            while states.changed().await.is_ok() {
+                let next = states.borrow_and_update().clone();
+                let done = this.update_in(cx, |this, window, cx| {
+                    let here = matches!(&this.screen, Screen::Factor(v) if v.entity_id() == shown);
+                    if here
+                        && over(&next)
+                        && let Some(client) = held.upgrade()
+                    {
+                        this.show_end(client, &next, window, cx);
+                        return true;
+                    }
+                    !here
+                });
+                if done.unwrap_or(true) {
+                    break;
+                }
+            }
+        })
+        .detach();
         self.screen = Screen::Factor(view);
         self.fit_window(window, cx);
         cx.notify();
@@ -1643,7 +1732,10 @@ impl AppView {
                 .await;
             gpui::AsyncApp::update(cx, |cx| crate::windows::wipe_end(cx, id));
             let _ = this.update_in(cx, |this, window, cx| match result {
-                Ok(()) => this.show_sign_in(None, window, cx),
+                Ok(()) => {
+                    this.unsent_messages = None;
+                    this.show_sign_in(None, window, cx);
+                }
                 Err(e) => {
                     this.screen = Screen::Fatal(ClientError::Store(e.to_string()), cfg);
                     cx.notify();
@@ -1653,7 +1745,7 @@ impl AppView {
         .detach();
     }
 
-    /// The drafts were copied: the button says so for a moment.
+    /// The unsent text was copied: the button says so for a moment.
     fn note_copied(&mut self, cx: &mut Context<Self>) {
         self.unsent_copied = true;
         cx.notify();
@@ -1667,7 +1759,7 @@ impl AppView {
         .detach();
     }
 
-    /// Tests: the drafts the failure splash offers to copy.
+    /// Tests: the unsent text the failure splash offers to copy.
     #[cfg(feature = "test-hooks")]
     pub fn unsent(&self) -> Option<&str> {
         self.unsent.as_deref()
@@ -1879,11 +1971,8 @@ impl AppView {
         let mut states = client.state();
         let first = states.borrow_and_update().clone();
         // Settled while no window showed it.
-        if first.profile.signed_out {
-            return self.signed_out(client, window, cx);
-        }
-        if let Some(e) = boot::ended(&first) {
-            return self.client_ended(client, e, window, cx);
+        if over(&first) {
+            return self.show_end(client, &first, window, cx);
         }
         crate::density::follow(window, &first, cx);
         crate::motion::follow(&first, cx);
@@ -1901,12 +1990,12 @@ impl AppView {
         cx.spawn_in(window, async move |this, cx| {
             while states.changed().await.is_ok() {
                 let next = states.borrow_and_update().clone();
-                // Task 16: this device signed itself out and removed itself: its store is wiped (the one release
-                // path), then the sign-in.
-                if next.profile.signed_out {
+                // Said at once, under the settings too.
+                if over(&next) {
                     if let Some(client) = factor_client.upgrade() {
-                        let _ = this
-                            .update_in(cx, |this, window, cx| this.signed_out(client, window, cx));
+                        let _ = this.update_in(cx, |this, window, cx| {
+                            this.show_end(client, &next, window, cx)
+                        });
                     }
                     break;
                 }

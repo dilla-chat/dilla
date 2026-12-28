@@ -19,6 +19,7 @@ use dilla_client::features::factors::{InstanceDoc, is_backup_code, normalise_bac
 use dilla_client::instances::Instances;
 use dilla_client::seams::{InstanceConfig, Keychain};
 use dilla_client::signin::{Enrolled, Owed, SignIn, SignInError, normalise_recovery_key};
+use dilla_client::store::StoreError;
 use gpui::{
     AnyElement, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle,
     InteractiveElement, IntoElement, ParentElement, Render, Styled, Subscription, Window, div,
@@ -138,6 +139,10 @@ fn refusal(e: &SignInError, command: Command, instance: &str) -> Refusal {
     match e {
         SignInError::NoBackup => Refusal {
             no_backup: Some("signin.error.noBackup"),
+            ..banner(BannerTone::Danger, String::new())
+        },
+        SignInError::NoBackupState => Refusal {
+            no_backup: Some("signin.error.noBackupState"),
             ..banner(BannerTone::Danger, String::new())
         },
         SignInError::WrongKey => Refusal {
@@ -440,7 +445,7 @@ impl SignInView {
                 let result = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
-                    .map_err(|e| SignInError::Other(e.to_string()))
+                    .map_err(|_| SignInError::Other("E_RUNTIME".into()))
                     .and_then(|rt| step(&mut flow, &rt));
                 let _ = tx.send((flow, result));
             });
@@ -637,7 +642,7 @@ impl SignInView {
             wipe_not_pending(cx, cfg.id)?;
             return match self.flow.take() {
                 Some(flow) => Ok(flow),
-                None => SignIn::new(cfg.clone(), self.keychain.clone()).map_err(|e| e.to_string()),
+                None => new_flow(cfg.clone(), self.keychain.clone()),
             };
         }
         let typed = self.server.read(cx).value().trim().to_owned();
@@ -645,23 +650,20 @@ impl SignInView {
             .ok()
             .filter(|u| u.has_host())
             .or_else(|| url::Url::parse(&format!("https://{typed}")).ok())
-            .ok_or_else(|| tf("signin.error.other", &[("code", "E_SERVER")]))?;
+            .ok_or_else(|| other_error("E_SERVER"))?;
         if let Some(flow) = self.flow.take()
             && flow.config().server == url
         {
             return Ok(flow);
         }
-        let root = self
-            .root
-            .as_deref()
-            .ok_or_else(|| tf("signin.error.other", &[("code", "E_STORE")]))?;
-        let mut instances = Instances::load(root).map_err(|e| e.to_string())?;
+        let root = self.root.as_deref().ok_or_else(|| other_error("E_STORE"))?;
+        let mut instances = Instances::load(root).map_err(|e| list_error(&e))?;
         let cfg = match instances.list().iter().find(|c| c.server == url) {
             Some(cfg) => cfg.clone(),
-            None => instances.add(url).map_err(|e| e.to_string())?,
+            None => instances.add(url).map_err(|e| list_error(&e))?,
         };
         wipe_not_pending(cx, cfg.id)?;
-        SignIn::new(cfg, self.keychain.clone()).map_err(|e| e.to_string())
+        new_flow(cfg, self.keychain.clone())
     }
 
     fn submit_totp(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1359,6 +1361,23 @@ impl SignInView {
     }
 }
 
+/// The sign-in's sentence for a failure that has only its code.
+fn other_error(code: &str) -> String {
+    tf("signin.error.other", &[("code", code)])
+}
+
+/// The instance list could not be read or added to: by its code, never the error's own text.
+fn list_error(e: &StoreError) -> String {
+    other_error(match e {
+        StoreError::InvalidServer => "E_SERVER",
+        _ => "E_STORE",
+    })
+}
+
+fn new_flow(cfg: InstanceConfig, keychain: Arc<dyn Keychain>) -> Result<SignIn, String> {
+    SignIn::new(cfg, keychain).map_err(|e| other_error(&e.code()))
+}
+
 /// Re-review C: a Sign out's wipe of instance `id` is still pending (its old store is open, and the wipe would delete a
 /// new session's store): the sign-in for it waits, saying so (`E_FORGET_STORE`).
 fn wipe_not_pending(cx: &gpui::App, id: dilla_client::seams::InstanceId) -> Result<(), String> {
@@ -1372,6 +1391,7 @@ fn wipe_not_pending(cx: &gpui::App, id: dilla_client::seams::InstanceId) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dilla_client::features::browser_auth::PasskeyProblem;
 
     /// Re-review C: while a Sign out's wipe of an instance is pending, a sign-in for it is refused with the
     /// E_FORGET_STORE notice (both the pinned and the typed-server paths of `flow_for_server` ask this first).
@@ -1392,6 +1412,44 @@ mod tests {
                 "the wipe ended: the sign-in goes on"
             );
         });
+    }
+
+    /// An instance list that cannot be used, and an address that cannot be one, are told by a code. The system's and the
+    /// store's own texts stay out.
+    #[gpui::test]
+    fn a_server_that_cannot_be_added_is_told_by_its_code(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::install);
+        let root = std::env::temp_dir().join(format!("dilla-signin-list-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let (view, vcx) = cx.add_window_view(|window, cx| {
+            SignInView::new(
+                Some(root.clone()),
+                Arc::new(dilla_client::keychain::MemoryKeychain::new()),
+                None,
+                None,
+                window,
+                cx,
+            )
+        });
+        let mut refused = |typed: &str| {
+            vcx.update(|window, cx| {
+                view.update(cx, |v, cx| {
+                    let typed = typed.to_owned();
+                    v.server.update(cx, |s, cx| s.set_value(typed, window, cx));
+                    v.flow_for_server(cx).err()
+                })
+            })
+        };
+        assert_eq!(refused("chat.example.org"), None, "a good list and address");
+        let code = |code| Some(tf("signin.error.other", &[("code", code)]));
+        assert_eq!(refused("ftp://chat.example.org"), code("E_SERVER"));
+        std::fs::write(root.join("instances.json"), b"not a list").unwrap();
+        assert_eq!(refused("chat.example.org"), code("E_STORE"));
+        std::fs::remove_dir_all(&root).unwrap();
+        std::fs::write(&root, b"no folder").unwrap();
+        assert_eq!(refused("chat.example.org"), code("E_STORE"));
+        std::fs::remove_file(&root).unwrap();
     }
 
     /// A code refused for its form turns the boxes red; leaving the code step (back to the login, or to a backup code)
@@ -1517,13 +1575,73 @@ mod tests {
         assert_eq!(r.banner.unwrap().1, t("factorSignin.passkey.failed"));
         let r = refusal(&SignInError::Other("E_X".into()), Command::Login, "Team");
         assert!(r.banner.unwrap().1.contains("E_X"));
-        let r = refusal(&SignInError::NoBackup, Command::Key, "Team");
-        assert_eq!(r.no_backup, Some("signin.error.noBackup"));
+        for (e, text) in [
+            (SignInError::NoBackup, "signin.error.noBackup"),
+            (SignInError::NoBackupState, "signin.error.noBackupState"),
+        ] {
+            let r = refusal(&e, Command::Key, "Team");
+            assert_eq!(r.no_backup, Some(text));
+            assert!(r.field.is_none(), "no key helps");
+            assert!(!r.back_to_login);
+        }
         let r = refusal(
             &SignInError::Browser(BrowserAuthError::Unsupported),
             Command::Oidc,
             "Team",
         );
         assert_eq!(r.banner.unwrap().1, t("factorSignin.oidc.unsupported"));
+    }
+
+    /// Whatever a transport, the core, the store or a browser page says stays out of what a person reads.
+    #[test]
+    fn no_refusal_shows_an_errors_own_text() {
+        const COMMANDS: [Command; 6] = [
+            Command::Login,
+            Command::Totp,
+            Command::Passkey,
+            Command::Oidc,
+            Command::Back,
+            Command::Key,
+        ];
+        let own = || "ClientError { path: /home/ada/x, host: 192.0.2.7 }".to_owned();
+        let all = [
+            SignInError::LoginFailed,
+            SignInError::CodeFailed,
+            SignInError::NoAssertion,
+            SignInError::PasskeyOnly,
+            SignInError::BackupFailed,
+            SignInError::PasskeyUnknown,
+            SignInError::PasskeyOtherAccount,
+            SignInError::Browser(BrowserAuthError::Invalid("{ /home/ada")),
+            SignInError::Browser(BrowserAuthError::Failed(own())),
+            SignInError::Browser(BrowserAuthError::Passkey(PasskeyProblem::Exists)),
+            SignInError::Browser(BrowserAuthError::Network(own())),
+            SignInError::Browser(BrowserAuthError::Opener(own())),
+            SignInError::DeviceCap,
+            SignInError::Expired,
+            SignInError::NoBackup,
+            SignInError::NoBackupState,
+            SignInError::WrongKey,
+            SignInError::KeyLength,
+            SignInError::ListRace,
+            SignInError::Evicted,
+            SignInError::TooMany(None),
+            SignInError::TooMany(Some(1500)),
+            SignInError::Network(own()),
+            SignInError::Store(own()),
+            SignInError::Other(own()),
+        ];
+        for e in &all {
+            for command in COMMANDS {
+                let r = refusal(e, command, "Team");
+                let no_backup = r.no_backup.map(|k| tf(k, &[("instance", "Team")]));
+                let shown = [r.field.map(|f| f.1), r.banner.map(|b| b.1), no_backup];
+                let shown = shown.into_iter().flatten().collect::<Vec<_>>().join(" ");
+                assert!(!shown.is_empty(), "{e:?}: something is said");
+                for part in ["{", "}", "/home", "192.0.2.7", "ClientError"] {
+                    assert!(!shown.contains(part), "{e:?}: {shown}");
+                }
+            }
+        }
     }
 }

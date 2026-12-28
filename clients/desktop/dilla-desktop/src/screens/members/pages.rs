@@ -33,8 +33,8 @@ use dilla_desktop_ui::tokens::{color, settings, text};
 
 use super::{
     ModDialog, ModKind, SlotCx, assign_dialog, ban_details_in, card_overlay, dialog_overlay,
-    ensure_loaded, groups, load_log, log_date, menu_overlay, modlog, person_menu,
-    person_menu_select, request_id, retry_bans, ui, user_of,
+    ensure_loaded, failure, groups, load_log, log_date, members_not_loaded, menu_overlay, modlog,
+    people_failed, person_menu, person_menu_select, request_id, retry, ui, user_of,
 };
 use crate::router::ServerSection;
 use crate::screens::settings_map;
@@ -157,9 +157,13 @@ pub(super) fn members_page(
     let mut section = Section::new(head);
     // Loading while a client reads the members and their presence. Without one (a fixture) nothing is coming: the list
     // is drawn from what the state holds, and the skeleton (which says "Loading members…") never shows.
-    let reading = ctx.client.is_some()
-        && (listed.is_none() || !state.people.presence.contains_key(&community));
+    let unread = listed.is_none() || !state.people.presence.contains_key(&community);
+    let failed = unread && people_failed(w, &state, community, cx);
+    let reading = ctx.client.is_some() && unread;
     match listed.filter(|_| !reading) {
+        _ if failed => {
+            section = section.block(members_not_loaded("members-error", w, community));
+        }
         None if reading => {
             section = section.block(Skeleton::new(
                 "members-loading",
@@ -329,17 +333,14 @@ pub(super) fn bans_page(
         tf("settingsRedesign.bans.intro", &[("server", &server)]),
     );
     let mut section = Section::new(head);
-    let failed = ui(w, cx).bans_error.contains_key(&community);
+    let failed = failure(w, "bans", community, cx).is_some();
     match (failed, state.people.bans.get(&community)) {
         (true, _) => {
             section = section.block(CouldNotLoad::new(
                 "bans-error",
                 t("settingsRedesign.state.couldNotLoad.bans"),
                 t("settingsRedesign.state.retry"),
-                move |_w, cx| {
-                    retry_bans(ui(w, cx), community);
-                    cx.refresh_windows();
-                },
+                move |_w, cx| retry(w, "bans", community, cx),
             ));
         }
         (false, None) => {

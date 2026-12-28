@@ -59,6 +59,7 @@ export const settingsRedesign = {
   'settingsRedesign.state.couldNotLoad.invites': 'Could not load invite links.',
   'settingsRedesign.state.couldNotLoad.log': 'Could not load the moderation log.',
   'settingsRedesign.state.couldNotLoad.welcome': 'Could not load the welcome settings.',
+  'settingsRedesign.state.couldNotLoad.gifs': 'Could not load the GIF settings.',
   'settingsRedesign.state.retry': 'Try again',
   'settingsRedesign.signin.intro': 'Password and second factors for new devices.',
   'settingsRedesign.signin.group.password': 'Password',

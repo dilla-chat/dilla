@@ -96,6 +96,10 @@ pub struct SignInSection {
     new: Entity<InputState>,
     again: Entity<InputState>,
     password_error: Option<String>,
+    /// Why a first password was not set, said in the section: no fresh session, or one that got too old.
+    password_refused: Option<String>,
+    /// A first password waits for its fresh session, or for what became of it: the button says so and takes no press.
+    waiting: bool,
     /// The open modal's subscription (the step-up dialog or the add dialog): one at a time, replaced.
     modal_sub: Option<Subscription>,
     /// Enter in any of the password dialog's fields submits it (README §7 rule 6).
@@ -176,6 +180,8 @@ impl SignInSection {
             status: None,
             codes: Zeroizing::new(Vec::new()),
             password_error: None,
+            password_refused: None,
+            waiting: false,
             modal_sub: None,
         }
     }
@@ -421,15 +427,65 @@ impl SignInSection {
     }
 
     fn ask_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.waiting {
+            return;
+        }
         self.password_error = None;
+        self.password_refused = None;
+        self.status = None;
         for field in [&self.old, &self.new, &self.again] {
             field.update(cx, |s, cx| s.set_value("", window, cx));
         }
-        match &self.factors {
-            Some(f) if !f.has_password && f.holds_factor() => {
-                self.ask(Purpose::FirstPassword, None, window, cx)
-            }
-            _ => self.open_password(window, cx),
+        if self.has_password() {
+            return self.open_password(window, cx);
+        }
+        // A screen fixture has nobody to ask for a session.
+        let Some(factors) = self.client.as_ref().map(|c| c.factors()) else {
+            return self.first_password(window, cx);
+        };
+        let fresh = async move {
+            factors.fresh_session().await?;
+            factors.refresh().await
+        };
+        self.start_first_password(fresh, window, cx);
+    }
+
+    /// The instance takes a first password only on a session of the last few minutes, and a step-up belongs to its session:
+    /// `fresh` comes first. It answers the factors, read again: another device may have set a password.
+    fn start_first_password(
+        &mut self,
+        fresh: impl Future<Output = Result<Option<FactorsView>, FactorError>> + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.waiting = true;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = fresh.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.waiting = false;
+                let read = answer.map(|read| this.factors = read.or(this.factors.take()));
+                match read {
+                    Err(e) => this.password_refused = Some(password_refusal(&e)),
+                    Ok(()) if this.has_password() => {
+                        this.password_refused =
+                            Some(t("settings.password.error.already").to_owned());
+                    }
+                    // The person opened something else meanwhile.
+                    Ok(()) if !matches!(this.modal, Modal::None) => {}
+                    Ok(()) => this.first_password(window, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn first_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.factors.as_ref().is_some_and(FactorsView::holds_factor) {
+            self.ask(Purpose::FirstPassword, None, window, cx);
+        } else {
+            self.open_password(window, cx);
         }
     }
 
@@ -454,7 +510,7 @@ impl SignInSection {
         if self.busy {
             return;
         }
-        let has = self.factors.as_ref().is_none_or(|f| f.has_password);
+        let has = self.has_password();
         let old = Zeroizing::new(self.old.read(cx).value().to_string());
         let new = Zeroizing::new(self.new.read(cx).value().to_string());
         let again = Zeroizing::new(self.again.read(cx).value().to_string());
@@ -488,31 +544,95 @@ impl SignInSection {
         cx.spawn_in(window, async move |this, cx| {
             let answer = reply.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.busy = false;
-                match answer {
-                    Ok(()) => {
-                        this.status = Some(
-                            t(if has {
-                                "settings.password.changed"
-                            } else {
-                                "settings.password.added"
-                            })
-                            .to_owned(),
-                        );
-                        this.end(cx);
-                    }
-                    Err(e) if e.is(403, "E_FORBIDDEN") => {
-                        this.password_error = Some(t("settings.password.error.wrong").to_owned());
-                    }
-                    Err(e) if e.is_step_up() => {
-                        this.ask(Purpose::FirstPassword, Some(Notice::Expired), window, cx)
-                    }
-                    Err(e) => {
-                        this.password_error = Some(dialog_refusal(&e).unwrap_or_else(|| {
-                            tf("settings.password.error.other", &[("code", &e.code)])
-                        }));
-                    }
+                this.password_answered(has, answer, window, cx)
+            });
+        })
+        .detach();
+    }
+
+    /// The instance answered a password change, or a first password (`has` is false: the account had none).
+    fn password_answered(
+        &mut self,
+        has: bool,
+        answer: Result<(), FactorError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.busy = false;
+        match answer {
+            Ok(()) => {
+                self.status = Some(
+                    t(if has {
+                        "settings.password.changed"
+                    } else {
+                        "settings.password.added"
+                    })
+                    .to_owned(),
+                );
+                if let Some(factors) = &mut self.factors {
+                    factors.has_password = true;
                 }
+                self.end(cx);
+                self.refresh(window, cx);
+            }
+            Err(e) if e.is(403, "E_FORBIDDEN") && has => {
+                self.password_error = Some(t("settings.password.error.wrong").to_owned());
+            }
+            // It may have been set all the same.
+            Err(e) if e.is(0, "E_OUTCOME_UNKNOWN") && has => {
+                self.password_error = Some(t("settings.password.error.unsure").to_owned());
+            }
+            // The session got too old while the dialog was open, or there is a password by now; or no answer came. What
+            // the instance holds decides what is said, and the next press starts on a new session.
+            Err(e) if e.is(403, "E_FORBIDDEN") || e.is(0, "E_OUTCOME_UNKNOWN") => {
+                self.end(cx);
+                let read = self.client.as_ref().map(|c| c.factors().refresh());
+                let read = async move {
+                    match read {
+                        Some(read) => read.await,
+                        None => Ok(None),
+                    }
+                };
+                self.look_for_password(e.status == 0, read, window, cx);
+            }
+            Err(e) if e.is_step_up() => {
+                self.ask(Purpose::FirstPassword, Some(Notice::Expired), window, cx)
+            }
+            Err(e) => self.password_error = Some(password_refusal(&e)),
+        }
+        cx.notify();
+    }
+
+    /// Says what became of a first password that the instance refused, or left without an answer (`unanswered`), by the
+    /// factors `read` now.
+    fn look_for_password(
+        &mut self,
+        unanswered: bool,
+        read: impl Future<Output = Result<Option<FactorsView>, FactorError>> + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.waiting = true;
+        cx.spawn_in(window, async move |this, cx| {
+            let read = read.await;
+            let _ = this.update(cx, |this, cx| {
+                this.waiting = false;
+                let there = read.ok().flatten().map(|factors| {
+                    let there = factors.has_password;
+                    this.factors = Some(factors);
+                    there
+                });
+                let says = match (there, unanswered) {
+                    (Some(true), true) => {
+                        this.status = Some(t("settings.password.added").to_owned());
+                        None
+                    }
+                    (Some(true), false) => Some("settings.password.error.already"),
+                    (Some(false), true) => Some("settings.password.error.noAnswer"),
+                    (Some(false), false) => Some("settings.password.error.stale"),
+                    (None, _) => Some("settings.password.error.unsure"),
+                };
+                this.password_refused = says.map(|key| t(key).to_owned());
                 cx.notify();
             });
         })
@@ -548,13 +668,16 @@ impl SignInSection {
                 "signin-password-action",
                 Button::new(
                     "signin-password-action",
-                    t(if f.has_password {
+                    t(if self.waiting {
+                        "factorSettings.stepUp.working"
+                    } else if f.has_password {
                         "settings.password.change"
                     } else {
                         "settings.password.add"
                     }),
                 )
                 .size(ButtonSize::SettingsRow)
+                .disabled(self.waiting)
                 .on_click(
                     cx.listener(|this, _: &ClickEvent, window, cx| this.ask_password(window, cx)),
                 ),
@@ -987,6 +1110,11 @@ impl SignInSection {
     }
 }
 
+/// A password's refusal that has no sentence of its own.
+fn password_refusal(e: &FactorError) -> String {
+    dialog_refusal(e).unwrap_or_else(|| tf("settings.password.error.other", &[("code", &e.code)]))
+}
+
 /// A change's confirm tone (README §7 rule 2): `danger` for anything that removes or cannot be undone. Removing a factor
 /// removes it; New codes ends the old codes (it was `accent` before the redesign).
 fn confirm_tone(purpose: &Purpose) -> Tone {
@@ -1027,6 +1155,13 @@ impl Render for SignInSection {
                     .action(t("factorSettings.retry"), retry),
             );
         }
+        if let Some(e) = self.password_refused.clone() {
+            section = section.block(Banner::new(
+                "signin-password-refused",
+                BannerTone::Danger,
+                e,
+            ));
+        }
         section = section.block(groups);
         if let Some(s) = self.status.clone() {
             section = section.block(div().text_size(dilla_desktop_ui::tokens::text::SM).child(s));
@@ -1055,5 +1190,181 @@ mod tests {
             ..FactorsView::default()
         });
         assert_eq!(factors_of(&state), state.factors.factors);
+    }
+
+    /// The section of an account with an authenticator app, and a password or none, with no client.
+    fn section(
+        cx: &mut gpui::TestAppContext,
+        has_password: bool,
+    ) -> (Entity<SignInSection>, &mut gpui::VisualTestContext) {
+        cx.update(crate::install);
+        let factors = FactorsView {
+            totp: Some(5),
+            has_password,
+            ..FactorsView::default()
+        };
+        let server = url::Url::parse("https://chat.example.org").unwrap();
+        cx.add_window_view(move |window, cx| {
+            SignInSection::build(None, Some(factors), server, window, cx)
+        })
+    }
+
+    /// What the section says of a password over its rows, after a draw.
+    fn refused(view: &Entity<SignInSection>, vcx: &mut gpui::VisualTestContext) -> Option<String> {
+        vcx.run_until_parked();
+        view.read_with(vcx, |v, _| v.password_refused.clone())
+    }
+
+    #[gpui::test]
+    fn a_late_first_password_says_so(cx: &mut gpui::TestAppContext) {
+        let late = || Err(FactorError::new(403, "E_FORBIDDEN"));
+        let (view, vcx) = section(cx, false);
+        view.update_in(vcx, |v, window, cx| {
+            v.open_password(window, cx);
+            v.busy = true;
+            v.password_answered(false, late(), window, cx);
+            assert!(matches!(v.modal, Modal::None), "the dialog closes");
+            assert!(!v.busy && v.password_error.is_none());
+            assert!(v.waiting, "the factors are read before anything is said");
+        });
+        let unsure = t("settings.password.error.unsure");
+        assert_eq!(
+            refused(&view, vcx).as_deref(),
+            Some(unsure),
+            "nobody to ask"
+        );
+        // The next press starts over, and takes the sentence away.
+        view.update_in(vcx, |v, window, cx| v.ask_password(window, cx));
+        assert_eq!(refused(&view, vcx), None);
+        view.update_in(vcx, |v, window, cx| {
+            v.end(cx);
+            v.open_password(window, cx);
+            v.password_answered(true, late(), window, cx);
+            assert!(matches!(v.modal, Modal::Password), "the dialog stays");
+            let wrong = t("settings.password.error.wrong");
+            assert_eq!(v.password_error.as_deref(), Some(wrong));
+        });
+        assert_eq!(refused(&view, vcx), None);
+    }
+
+    /// Whether the password's button says that something is being waited for, and takes no press, after a draw.
+    fn shows_waiting(vcx: &mut gpui::VisualTestContext) -> bool {
+        vcx.update(|window, _| {
+            window.activate_a11y_for_test();
+            window.refresh();
+        });
+        vcx.run_until_parked();
+        vcx.update(|window, _| {
+            let tree = window.a11y_tree_update().expect("accessibility is on");
+            let mut nodes = tree.nodes.iter();
+            nodes.any(|(_, n)| {
+                n.label() == Some(t("factorSettings.stepUp.working")) && n.is_disabled()
+            })
+        })
+    }
+
+    /// What the instance holds decides what is said of a first password it refused or did not answer.
+    #[gpui::test]
+    fn a_first_password_is_looked_for_before_anything_is_said(cx: &mut gpui::TestAppContext) {
+        let (view, vcx) = section(cx, false);
+        let holds = |has_password| {
+            Ok(Some(FactorsView {
+                totp: Some(5),
+                has_password,
+                ..FactorsView::default()
+            }))
+        };
+        let lost = || Err(FactorError::new(0, "E_NETWORK"));
+        for (unanswered, read, says) in [
+            (false, holds(false), Some("settings.password.error.stale")),
+            (true, holds(false), Some("settings.password.error.noAnswer")),
+            (false, lost(), Some("settings.password.error.unsure")),
+            (true, lost(), Some("settings.password.error.unsure")),
+            (false, holds(true), Some("settings.password.error.already")),
+            (true, holds(true), None),
+        ] {
+            let there = matches!(&read, Ok(Some(f)) if f.has_password);
+            let (answer, reply) = tokio::sync::oneshot::channel();
+            view.update_in(vcx, |v, window, cx| {
+                v.status = None;
+                let read = async { reply.await.unwrap() };
+                v.look_for_password(unanswered, read, window, cx);
+            });
+            assert!(shows_waiting(vcx));
+            let _ = answer.send(read);
+            assert_eq!(refused(&view, vcx).as_deref(), says.map(t));
+            assert!(!shows_waiting(vcx));
+            view.read_with(vcx, |v, _| {
+                assert_eq!(v.has_password(), there);
+                let added = says.is_none().then(|| t("settings.password.added"));
+                assert_eq!(v.status.as_deref(), added);
+            });
+        }
+    }
+
+    /// Once set, the row offers a change: a second "Set password" could only be refused.
+    #[gpui::test]
+    fn a_set_password_is_there_to_change(cx: &mut gpui::TestAppContext) {
+        let (view, vcx) = section(cx, false);
+        view.update_in(vcx, |v, window, cx| {
+            v.open_password(window, cx);
+            v.password_answered(false, Ok(()), window, cx);
+            assert!(v.has_password() && matches!(v.modal, Modal::None));
+            assert_eq!(v.status.as_deref(), Some(t("settings.password.added")));
+            // A change without an answer may have been made: the dialog stays and does not claim that it was not.
+            v.open_password(window, cx);
+            let unknown = Err(FactorError::new(0, "E_OUTCOME_UNKNOWN"));
+            v.password_answered(true, unknown, window, cx);
+            let unsure = t("settings.password.error.unsure");
+            assert_eq!(v.password_error.as_deref(), Some(unsure));
+        });
+    }
+
+    #[gpui::test]
+    fn set_password_asks_for_a_fresh_session_first(cx: &mut gpui::TestAppContext) {
+        let (view, vcx) = section(cx, false);
+        let start = |vcx: &mut gpui::VisualTestContext| {
+            let (answer, reply) = tokio::sync::oneshot::channel();
+            view.update_in(vcx, |v, window, cx| {
+                v.start_first_password(async { reply.await.unwrap() }, window, cx)
+            });
+            answer
+        };
+        let asks = |vcx: &mut gpui::VisualTestContext| {
+            vcx.run_until_parked();
+            view.read_with(vcx, |v, _| matches!(v.modal, Modal::StepUp(_)))
+        };
+        let answer = start(vcx);
+        assert!(!asks(vcx), "not before the session");
+        assert!(shows_waiting(vcx));
+        view.update_in(vcx, |v, window, cx| v.ask_password(window, cx));
+        assert!(!asks(vcx), "a second press while it waits does nothing");
+        answer.send(Ok(None)).unwrap();
+        assert!(asks(vcx));
+        view.update(vcx, |v, cx| v.end(cx));
+        for (error, says) in [
+            (
+                FactorError::new(0, "E_CORE_STATE"),
+                tf("settings.password.error.other", &[("code", "E_CORE_STATE")]),
+            ),
+            (
+                FactorError::new(0, "E_NETWORK"),
+                crate::screens::messages::actions::failure_text("E_NETWORK"),
+            ),
+        ] {
+            start(vcx).send(Err(error)).unwrap();
+            assert!(!asks(vcx));
+            assert_eq!(refused(&view, vcx), Some(says));
+        }
+    }
+
+    /// The old password is the proof for a change, so nothing is waited for.
+    #[gpui::test]
+    fn changing_a_known_password_starts_at_once(cx: &mut gpui::TestAppContext) {
+        let (view, vcx) = section(cx, true);
+        view.update_in(vcx, |v, window, cx| {
+            v.ask_password(window, cx);
+            assert!(!v.waiting && matches!(v.modal, Modal::Password));
+        });
     }
 }
