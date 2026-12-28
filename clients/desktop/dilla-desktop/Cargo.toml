@@ -73,7 +73,7 @@ getrandom = "0.3"
 # through the patched webrtc-sys (core/vendor/README.md, "dilla_video_decoder"), already linked for calls, and two
 # pure-Rust demuxers for the web's playable containers (MP4, WebM/Matroska).
 webrtc-sys = "=0.3.54"
-re_mp4 = { version = "=0.5.1", default-features = false }
+re_mp4 = { version = "=0.6.0", default-features = false }
 matroska-demuxer = "=0.8.3"
 
 # The second-launch handover's peer check (native/single_instance.rs: SO_PEERCRED / getpeereid, getuid). Already in the
