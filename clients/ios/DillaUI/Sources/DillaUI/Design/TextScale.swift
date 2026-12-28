@@ -89,8 +89,8 @@ extension TypeToken {
 
 extension View {
   /// For an element whose text the design lets end in "…". The sweep takes a cut text only from elements that carry this.
-  /// A mark on what holds the text does not excuse it.
-  public func mayShorten() -> some View { accessibilityIdentifier(Shortening.identifier) }
+  /// A mark on what holds the text does not excuse it. The tests ask every other text whether it was cut.
+  public func mayShorten() -> some View { accessibilityIdentifier(Shortening.identifier).transformPreference(Text.LayoutKey.self) { $0 = [] } }
 
   /// Hidden from the reader, because another stop says or offers it. A test sees it all the same; by this the sweep leaves it out of
   /// what is read, and still looks at its size and its place.

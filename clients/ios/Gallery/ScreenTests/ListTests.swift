@@ -1,5 +1,6 @@
 import ScreenFixtures
 import ScreenModels
+import SwiftUI
 import Testing
 import UIKit
 
@@ -35,4 +36,27 @@ import UIKit
     #expect(Self.pages.count > 30)
     for entry in Family.allCases.flatMap({ Catalogue.of($0) }) where !entry.heard.isEmpty { #expect(Set(entry.offered.keys).isSubset(of: entry.heard), "\(entry.id)") }
   }
+}
+
+@MainActor @Suite(.serialized) struct CutTextTests {
+  /// The sweep asks the system's audit, which needs lines higher than the design's. A text that is cut only with the design's own
+  /// lines is found here: each is asked itself. A page that is a little too high for the screen is where one gives way, so it is
+  /// looked at in many heights.
+  @Test(arguments: Family.allCases.flatMap { family in Fixtures.of(family).map { ($0.id, [.join, .signin].contains(family)) } }) func noTextIsCutWithTheDesignsLines(id: String, isForm: Bool) async throws {
+    for (text, widths) in [(1, [320.0, 360, 390]), (3.1, [360])] {
+      guard case .found(let screen) = screen(of: try #require(Fixtures.named(id)).model()) else { throw Hosted.NoScreen(id: id) }
+      let texts = Texts()
+      let page = await Hosted(screen.environment(\.scenePhase, .active).onPreferenceChange(Text.LayoutKey.self) { found in
+        MainActor.assumeIsolated { (texts.all, texts.cut) = (found.count, found.filter(\.layout.isTruncated).count) }
+      }, text: text)
+      for width in widths {
+        for height in isForm && text == 1 ? Array(stride(from: 480.0, through: 860, by: 20)) : [568.0, 640, 844] {
+          page.window.frame = CGRect(x: 0, y: 0, width: width, height: height)
+          await page.settle(frames: 1)
+          #expect(texts.all > 0 && texts.cut == 0, "\(id) at \(text), \(Int(width)) x \(Int(height)): \(texts.cut) of \(texts.all)")
+        }
+      }
+    }
+  }
+  private final class Texts { var all = 0, cut = 0 }
 }

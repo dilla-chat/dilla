@@ -14,9 +14,10 @@ struct FormScreen<Content: View, Foot: View>: View {
     GeometryReader { space in
       ScrollView {
         VStack(alignment: .leading, spacing: 0) {
-          content
+          // Each as high as it wants to be: a page a little higher than the screen would else be pressed into it, and a text cut.
+          VStack(alignment: .leading, spacing: 0) { content }.fixedSize(horizontal: false, vertical: true)
           Spacer(minLength: Sizes.formButtonTop)
-          foot.frame(maxWidth: .infinity)
+          VStack(spacing: 0) { foot }.frame(maxWidth: .infinity).fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, Sizes.marginForm).padding(.bottom, Sizes.buttonBelow)
         .frame(maxWidth: .infinity, minHeight: space.size.height, alignment: .topLeading)
