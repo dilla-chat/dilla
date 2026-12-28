@@ -159,7 +159,7 @@ test('a word of our own is in both languages, and takes the place of no other', 
   assert.match(SWIFT.words, /static func a1StartYourPeople\(\) -> String \{ Self\.text\("a1_start\.your_people"\) \}/);
   assert.equal(SWIFT.strings['a1_start.your_people'].localizations.en.stringUnit.value, 'Your people.');
   // Each is drawn where it says, but for a twin that only Android has, two halves of one sentence, and the words that are only said or stand where no board draws them.
-  const elsewhere = new Set(['a3_step_4.your_fingerprint_your_face_or', 'c2.server_is_set_to_all', 'c2.server_is_set_to_nothing', '4_13.category_expanded', '4_13.category_collapsed', 'd4.n_more', 'd2.original_from_blocked', '4_13.member_actions', 'j3_home_during.name_s_camera_live_room', 'a3.no_account_was_made', 'a3.no_account_start_over', 'a3.account_is_unknown', 'a3.earlier_entry_is_over', 'a3.earlier_codes_are_over']);
+  const elsewhere = new Set(['a3_step_4.your_fingerprint_your_face_or', 'c2.server_is_set_to_all', 'c2.server_is_set_to_nothing', '4_13.category_expanded', '4_13.category_collapsed', 'd4.n_more', 'd2.original_from_blocked', '4_13.member_actions', 'j3_home_during.name_s_camera_live_room', 'a3.no_account_was_made', 'a3.no_account_start_over', 'a3.account_is_unknown', 'a3.earlier_entry_is_over', 'a3.earlier_codes_are_over', 'a2.code_may_be_used', 'b1.phone_may_be_added']);
   const plain = (text) => tidy(text).toLowerCase();
   for (const [key, { text, one, where }] of Object.entries(sources.overlay.own)) {
     const html = readFileSync(join(CANVAS, `${where}.dc.html`), 'utf8');
@@ -392,7 +392,7 @@ test('each section of a component sheet is an entry of its own, and the first is
 
 test('what no artboard draws is marked as ours, and says from what it is made', () => {
   const ours = list.filter((entry) => 'ours' in entry);
-  assert.deepEqual(ours.map(({ id }) => id), ['Account:state=void', 'RecoveryKey:state=making', 'RecoveryKey:state=dropped', 'RecoveryKey:state=unknown', 'Code:state=again', 'Done:state=again', 'States-C-6:state=signedout', 'Start:state=noaccount', 'Start:state=unknown']);
+  assert.deepEqual(ours.map(({ id }) => id), ['States-SI-1:state=maybeused', 'States-SI-4:state=maybeadded', 'States-SI-2:state=waiting', 'States-44-5:state=damaged', 'Account:state=void', 'RecoveryKey:state=making', 'RecoveryKey:state=dropped', 'RecoveryKey:state=unknown', 'RecoveryKey:state=unknowndropped', 'RecoveryKey:state=unknownwaiting', 'Code:state=again', 'Done:state=again', 'States-C-6:state=signedout', 'Start:state=noaccount', 'Start:state=unknown', 'Start:state=unknowninvite', 'Join:state=unknown']);
   for (const { id, artboard, kind, title, ours: why } of ours) {
     assert.deepEqual([kind, id.startsWith(`${artboard}:`)], ['screen', true], id);
     assert.match(title, / · no board$/, id);
@@ -522,16 +522,21 @@ test('every family has a large-text look, a small one and a reading order', () =
   const sheets = list.filter((entry) => built(entry) && /^K-[1-5]-\w+(?::part=|$)/.test(entry.id)).map(({ id }) => id);
   const joining = list.filter((entry) => built(entry) && entry.family === 'join').map(({ id }) => id);
   assert.deepEqual(contrast, [...sheets, ...joining, 'Channel:call=none', 'Channel:call=voice', 'Channel:messageType=mono', '414-1.2']);
+  // Both phones are held to the orders of joining, and what one of them says otherwise is one of these.
+  assert.deepEqual(list.filter((entry) => built(entry) && entry.family === 'join' && !entry.spoken).map(({ id }) => id), []);
+  const other = list.filter(({ family }) => family === 'join').flatMap(({ spoken }) => spoken.filter((stop) => typeof stop !== 'string'));
+  assert.deepEqual([...new Set(other.map(({ ios }) => ios))].map((ios) => ios.replace(/ · (On|Off)$/, '')).filter((ios, at, all) => all.indexOf(ios) === at).sort(), ['History restored · 30 %', 'I agree to both', 'I saved my backup codes somewhere safe', 'I saved my recovery key somewhere safe', 'Passkey · Face ID, Touch ID or a security key. Opens chat.midgard.example in a sign-in sheet, then brings you back here.']);
   // What is said is a word of the phones or a text of the cast, part by part.
   // A caption of a drawing (“half”, “later”) is drawn, but no phone has a word for it.
-  const typed = new Set(sources.cast.lists.backupCodes.flatMap(inFours));
+  // Before there is a server, the app's own name stands in the place of the server's.
+  const typed = new Set([...sources.cast.lists.backupCodes.flatMap(inFours), 'Dilla. Switch server']);
   const said = (text) => isValue(text) || typed.has(text) || (sourced(text) && !listed.has(text)) || [...text.matchAll(/ · |, /g)].some(({ 0: between, index }) => said(text.slice(0, index)) && said(text.slice(index + between.length)));
   assert.deepEqual(list.flatMap(({ id, spoken = [] }) => spoken.flatMap(forms).filter((stop) => !said(stop)).map((stop) => `${id}: ${stop}`)), []);
 });
 
 test('a text is stored and said as it is written, and only the small label and the marks draw capitals', () => {
   // A group of a recovery key or of a backup code is no word. AFK is the name of a room, and HTTPS has no other spelling.
-  const groups = new Set([...sources.cast.texts.secrets.recoveryKey.match(/.{4}/g), sources.cast.texts.secrets.refusedBackupCode, ...sources.cast.lists.backupCodes, ...sources.cast.lists.backupCodes.flatMap(inFours)]);
+  const groups = new Set([...sources.cast.texts.secrets.recoveryKey.match(/.{4}/g), sources.cast.texts.secrets.setupKey, sources.cast.texts.secrets.refusedBackupCode, ...sources.cast.lists.backupCodes, ...sources.cast.lists.backupCodes.flatMap(inFours)]);
   const shouted = (stop) => stop.split(' · ').some((text) => (text.match(/\p{Lu}+/gu) ?? []).some((run) => run.length > 2 && !['AFK', 'HTTPS'].includes(run)) && !groups.has(text));
   assert.deepEqual(['APP', 'Mira · LIVE', 'AFK, voice channel', 'GHJK', '25 MB'].filter(shouted), ['APP', 'Mira · LIVE']);
   assert.deepEqual(list.flatMap(({ id, spoken = [] }) => spoken.flatMap(forms).filter(shouted).map((stop) => `${id}: ${stop}`)), []);

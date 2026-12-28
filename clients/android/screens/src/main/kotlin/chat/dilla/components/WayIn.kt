@@ -34,6 +34,7 @@ import androidx.compose.ui.text.VerbatimTtsAnnotation
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withAnnotation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import chat.dilla.design.Colors
 import chat.dilla.design.Dilla
 import chat.dilla.design.DillaText
@@ -69,14 +70,18 @@ internal fun Brand(withCursor: Boolean = false) = Row(Modifier.heightIn(min = Si
     if (withCursor) Box(Modifier.size(Sizes.startCaretWidth / 2, Sizes.startCaretHeight / 2).background(Colors.brand))
 }
 
-/** The connection was lost on the way. What was typed is still there. */
+/** The connection was lost on the way. What was typed is still there. [onTryAgain]: null where a banner below this one has the button. */
 @Composable
-internal fun Dropped(onTryAgain: () -> Unit) = BannerBlock(BannerKind.Warning, Words.signinErrorNetwork(), Modifier.padding(top = Sizes.formTitleTop), button = Words.j1TryAgain(), onButton = onTryAgain)
+internal fun Dropped(onTryAgain: (() -> Unit)?) =
+    BannerBlock(BannerKind.Warning, Words.signinErrorNetwork(), Modifier.padding(top = Sizes.formTitleTop), button = Words.j1TryAgain().takeIf { onTryAgain != null }, onButton = onTryAgain ?: {})
 
-/** Whether an account was made is not known: the answer was lost. [asking]: the instance is asked again. */
 @Composable
-internal fun AccountUnknown(instance: Host, asking: Boolean, modifier: Modifier, onAskAgain: () -> Unit) =
-    BannerBlock(BannerKind.Warning, Words.a3AccountIsUnknown(isolated(instance.shown)), modifier, button = Words.j1TryAgain().takeIf { !asking }, onButton = onAskAgain)
+internal fun accountIsUnknown(instance: Host): String = Words.a3AccountIsUnknown(isolated(instance.shown))
+
+/** Whether an account was made is not known: the answer was lost. [onAskAgain]: null while the instance is asked, or has to wait. */
+@Composable
+internal fun AccountUnknown(instance: Host, modifier: Modifier, onAskAgain: (() -> Unit)?) =
+    BannerBlock(BannerKind.Warning, accountIsUnknown(instance), modifier, button = Words.j1TryAgain().takeIf { onAskAgain != null }, onButton = onAskAgain ?: {})
 
 /** The two ways to prove at a new device who it is. */
 @Composable
@@ -101,13 +106,16 @@ internal fun Restoring(progress: Progress, modifier: Modifier = Modifier, short:
         }
         if (Dilla.look.stacks) Hint(counted)
     }
-    Gap(if (short) Sizes.rowGap else Sizes.pickRowGap)
+    // A finger that looks for the bar gets the height of a target. That lies under the words above and below, which come first where both are.
+    val above = if (short) Sizes.rowGap else Sizes.pickRowGap
     val part = if (progress.total == 0) 1f else progress.done.toFloat() / progress.total
     val name = Words.b1HistoryRestored()
-    // Once it is full it says nothing that the words above it do not.
-    val spoken = if (isDone) Modifier else Modifier.semantics { contentDescription = name; progressBarRangeInfo = ProgressBarRangeInfo(part, 0f..1f) }
-    Box(Modifier.fillMaxWidth().height(Sizes.sliderTrack).background(Dilla.colors.cardEdge, CircleShape).then(spoken)) {
-        Box(Modifier.fillMaxWidth(part).height(Sizes.sliderTrack).background(Colors.accent, CircleShape))
+    // Once it is full it says nothing that the words above it do not. Without the merge Compose leaves it out of what is swiped through.
+    val spoken = if (isDone) Modifier else Modifier.semantics(mergeDescendants = true) { contentDescription = name; progressBarRangeInfo = ProgressBarRangeInfo(part, 0f..1f) }
+    Box(Modifier.padding(top = above).zIndex(-1f).overlapping((Sizes.touchTarget - Sizes.sliderTrack) / 2).fillMaxWidth().height(Sizes.touchTarget).then(spoken), Alignment.CenterStart) {
+        Box(Modifier.fillMaxWidth().height(Sizes.sliderTrack).background(Dilla.colors.cardEdge, CircleShape)) {
+            Box(Modifier.fillMaxWidth(part).height(Sizes.sliderTrack).background(Colors.accent, CircleShape))
+        }
     }
     if (!isDone && !short) {
         Gap(Sizes.pickRowGap)

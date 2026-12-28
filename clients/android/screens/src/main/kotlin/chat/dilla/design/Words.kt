@@ -433,6 +433,11 @@ object Words {
     fun a2BackToInstances(): String =
         stringResource(R.string.a2_back_to_instances)
 
+    /** The connection dropped on your first try, so this code may already be used. */
+    @Composable
+    fun a2CodeMayBeUsed(): String =
+        stringResource(R.string.a2_code_may_be_used)
+
     /** Continue → in {seconds} s */
     @Composable
     fun a2ContinueInSecondsS(seconds: Int): String =
@@ -977,6 +982,11 @@ object Words {
     @Composable
     fun b1Passwords(): String =
         stringResource(R.string.b1_passwords)
+
+    /** The connection dropped on your first try, so this phone may already be one of your devices. Look for it in Settings before you remove another one. */
+    @Composable
+    fun b1PhoneMayBeAdded(): String =
+        stringResource(R.string.b1_phone_may_be_added)
 
     /** Scan text */
     @Composable

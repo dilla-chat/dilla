@@ -29,7 +29,8 @@
  *   kind       screen and component are built; system, web and later say why they are not; a table is only read
  *              "K-2-rows:part=buttons" for a section of a component sheet: the sheet's own id is its first section
  *   spoken     the stops of a screen reader in their order, for the screens whose order is checked: a text, or { ios, android }
- *              where the phones say another one, null for the phone that has no such stop
+ *              where the phones say another one, null for the phone that has no such stop. How a switch stands and how full a bar is,
+ *              the iPhone says as a part of the text ("· On", "· 30 %"), and Android has it from the system.
  *   further    stops that no board draws, of states that the phones' own page shows as well: [{ after: how many of `spoken` stand
  *              before them, stops }]. With them a page is read whole, and a phone that says anything else is wrong.
  *   actions    { stop: [name] }: what a reader is offered at a stop besides a tap, in that order. A name may be { ios, android } too.
@@ -646,7 +647,7 @@ export function buildCatalogue(list) {
   }
   const on = (platform) => (entry) => {
     const read = readOn(platform, entry);
-    const actions = Object.entries(entry.actions ?? {}).filter(([stop]) => read.includes(stop)).map(([stop, names]) => [stop, textsOn(platform, names)]);
+    const actions = Object.entries(entry.actions ?? {}).filter(([stop]) => read.includes(stop)).map(([stop, names]) => [stop, textsOn(platform, names)]).filter(([, names]) => names.length > 0);
     return { ...entry, spoken: textsOn(platform, entry.spoken ?? []), read, actions };
   };
   return Object.fromEntries(PLATFORMS.map((platform) => [platform, new Map(FAMILIES_OF_SCREENS.map((family) => [family, list.filter((entry) => isBuilt(entry) && entry.family === family && entry.platforms.includes(platform)).map(on(platform))]))]));

@@ -269,6 +269,9 @@ public enum Words {
   /// Back to instances
   public static func a2BackToInstances() -> String { Self.text("a2.back_to_instances") }
 
+  /// The connection dropped on your first try, so this code may already be used.
+  public static func a2CodeMayBeUsed() -> String { Self.text("a2.code_may_be_used") }
+
   /// Continue → in {seconds} s
   public static func a2ContinueInSecondsS(seconds: Int) -> String { Self.text("a2.continue_in_seconds_s", seconds) }
 
@@ -553,6 +556,9 @@ public enum Words {
 
   /// Passwords
   public static func b1Passwords() -> String { Self.text("b1.passwords") }
+
+  /// The connection dropped on your first try, so this phone may already be one of your devices. Look for it in Settings before you remove another one.
+  public static func b1PhoneMayBeAdded() -> String { Self.text("b1.phone_may_be_added") }
 
   /// Scan text
   public static func b1ScanText() -> String { Self.text("b1.scan_text") }

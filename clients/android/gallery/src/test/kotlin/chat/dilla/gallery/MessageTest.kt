@@ -196,8 +196,8 @@ class MessageTest : OnStage() {
         val list = Cast.Messages.shortList
         assertEquals(
             listOf(
-                "Mira, 20:11 · $list · reply to vex: Hidden text", "general, channel", "vex: Hidden text", "Sam, Lin · vex: Hidden text",
-                "Mira, 20:11 · $list · the original message is from someone you blocked", "general, channel", "Blocked message", "Sam, Lin · Blocked message", "Blocked message — show",
+                "Mira, 20:11 · $list · reply to vex: Hidden text", "general, channel · vex: Hidden text", "Sam, Lin · vex: Hidden text",
+                "Mira, 20:11 · $list · the original message is from someone you blocked", "general, channel · Blocked message", "Sam, Lin · Blocked message", "Blocked message — show",
             ),
             stops().map { it.speech().joinToString(" · ") },
         )

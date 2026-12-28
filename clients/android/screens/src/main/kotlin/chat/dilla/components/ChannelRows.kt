@@ -70,10 +70,11 @@ fun ChannelRow(row: HomeRow.Channel, onOpen: () -> Unit, onActions: () -> Unit, 
     val mark = if (row.checking || row.muted && row.mark is Mark.New) Mark.None else row.mark
     val isUnread = mark != Mark.None
     val word = if (row.muted) Words.cMuted() else if (row.isSlow) Words.c1Slow() else null
-    val name = listOfNotNull(
-        Words.s413NameChannel(row.name), mark.spoken(), Words.chpermPrivateTag().takeIf { row.isPrivate }, word, Words.s41CheckingWithTheServer().takeIf { row.checking },
-    ).joinToString(" · ")
     val preview = row.last?.run { excerpt.writtenBy(author) }
+    // What is drawn is heard, and a channel stays one swipe: the last message is the last part.
+    val name = listOfNotNull(
+        Words.s413NameChannel(row.name), mark.spoken(), Words.chpermPrivateTag().takeIf { row.isPrivate }, word, Words.s41CheckingWithTheServer().takeIf { row.checking }, preview,
+    ).joinToString(" · ")
     val (openSheet, markRead) = Words.s413ChannelActions() to Words.shellChannelsMarkRead()
     val color = if (row.muted) Dilla.colors.textQuiet else if (isUnread || selected) Colors.text else Colors.textStrong
     SwipeToRead(isUnread, markRead, onRead, modifier, swiped) {
@@ -98,8 +99,7 @@ fun ChannelRow(row: HomeRow.Channel, onOpen: () -> Unit, onActions: () -> Unit, 
             }),
             below = preview?.let {
                 {
-                    // A stop of its own, so that the row itself is said in few words.
-                    DillaText(preview, Type.`interface`, Modifier.semantics(mergeDescendants = true) {}, Dilla.colors.textQuiet, shorten = Shortening.Preview, maxLines = if (large) Shortening.Preview.lines else 1)
+                    DillaText(preview, Type.`interface`, Modifier.unspoken(), Dilla.colors.textQuiet, shorten = Shortening.Preview, maxLines = if (large) Shortening.Preview.lines else 1)
                 }
             },
         )

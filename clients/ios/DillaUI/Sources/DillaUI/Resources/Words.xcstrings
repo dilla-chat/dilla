@@ -969,6 +969,17 @@
         }
       }
     },
+    "a2.code_may_be_used": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The connection dropped on your first try, so this code may already be used."
+          }
+        }
+      }
+    },
     "a2.continue_in_seconds_s": {
       "extractionState": "manual",
       "localizations": {
@@ -2010,6 +2021,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Passwords"
+          }
+        }
+      }
+    },
+    "b1.phone_may_be_added": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The connection dropped on your first try, so this phone may already be one of your devices. Look for it in Settings before you remove another one."
           }
         }
       }

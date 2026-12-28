@@ -14,6 +14,7 @@ import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.runtime.saveable.SaveableStateRegistry
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.autofill.ContentType
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
@@ -41,9 +42,11 @@ import chat.dilla.home.HomeAction
 import chat.dilla.home.HomeRows
 import chat.dilla.home.HomeScreen
 import chat.dilla.join.AccountAction
+import chat.dilla.join.AccountAnswer
 import chat.dilla.join.AccountFailure
 import chat.dilla.join.AccountScreen
 import chat.dilla.join.AccountState
+import chat.dilla.join.AfterKey
 import chat.dilla.join.AuthenticatorAction
 import chat.dilla.join.AuthenticatorScreen
 import chat.dilla.join.AuthenticatorState
@@ -62,11 +65,17 @@ import chat.dilla.join.RecoveryKeyAction
 import chat.dilla.join.RecoveryKeyScreen
 import chat.dilla.join.RecoveryKeyState
 import chat.dilla.join.Terms
+import chat.dilla.join.after
 import chat.dilla.model.Host
 import chat.dilla.model.Progress
 import chat.dilla.model.Secret
+import chat.dilla.signin.InstanceRow
+import chat.dilla.signin.PasskeyWay
+import chat.dilla.signin.SignInScreen
+import chat.dilla.signin.SignInState
 import chat.dilla.signin.StartAction
 import chat.dilla.signin.StartScreen
+import chat.dilla.signin.StartState
 import chat.dilla.signin.Unfinished
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -220,37 +229,158 @@ class JoinTest : OnPhone(join) {
 
     /** An account may be there that only this key opens. So nothing says that there is none, and the key stays in sight. */
     @Test fun aLostAnswerIsNotTakenForNo() {
-        val unknown = "Dilla does not know yet whether your account was made. Keep your recovery key, and ask ${HOST.shown} again."
-        fun saysOnlyThat() {
-            assertTrue("${said()}", said().any { plain(it) == unknown })
-            assertFalse("${said()}", said().any { "Throw away" in it || "not made" in it || "No account" in it })
-        }
         val sent = mutableListOf<RecoveryKeyAction>()
-        var state by mutableStateOf(KEY.copy(saved = true, failure = AccountFailure.Unknown))
+        var state by mutableStateOf(ASKED.then(AccountAnswer.Lost))
         show({ RecoveryKeyScreen(state) { sent += it } }) {
-            saysOnlyThat()
-            assertEquals(Cast.Secrets.recoveryKey.chunked(4), stops().filter { it.isGroup }.map { it.speech().single() })
-            assertTrue(isOff("I saved it"))
-            button("Try again").performClick()
+            assertKeyIsKept()
+            tryAgain().performClick()
             assertEquals(listOf<RecoveryKeyAction>(RecoveryKeyAction.Continue), sent)
             // It is asked for, and not made once more.
             state = state.copy(busy = true)
             compose.waitForIdle()
-            saysOnlyThat()
+            assertKeyIsKept()
             compose.onNodeWithText("Creating account…").assertDoesNotExist()
-            compose.onNodeWithText("Try again").assertDoesNotExist()
+            tryAgain().assertDoesNotExist()
         }
+    }
+
+    @Test fun aConnectionThatDropsAfterALostAnswerIsNoNo() = show({ RecoveryKeyScreen(ASKED.then(AccountAnswer.Lost, AccountAnswer.NotSent)) {} }) {
+        assertKeyIsKept()
+        compose.onNodeWithText("The connection dropped. Check it and try again.").assertExists()
+        // The two banners have one button.
+        tryAgain().assertExists()
+    }
+
+    @Test fun theClockThatRunsOutAfterALostAnswerIsNoNo() {
+        var state by mutableStateOf(ASKED.then(AccountAnswer.Lost, AccountAnswer.TooManyTries(1)))
+        val sent = mutableListOf<RecoveryKeyAction>()
+        show({ RecoveryKeyScreen(state) { sent += it } }) {
+            assertKeyIsKept()
+            compose.onNodeWithText("Too many attempts from this network. Try again in 1 s.").assertExists()
+            tryAgain().assertDoesNotExist()
+            // The clock has run out.
+            state = state.copy(failure = null)
+            compose.waitForIdle()
+            assertKeyIsKept()
+            tryAgain().performClick()
+            assertEquals(listOf<RecoveryKeyAction>(RecoveryKeyAction.Continue), sent)
+            // An instance that does not say how long leaves it to the person.
+            state = ASKED.then(AccountAnswer.Lost, AccountAnswer.TooManyTries(null))
+            compose.waitForIdle()
+            assertKeyIsKept()
+            tryAgain().assertExists()
+        }
+    }
+
+    /** The name may be taken by this very account. */
+    @Test fun aNameThatIsTakenAfterALostAnswerIsNoNo() = show({ RecoveryKeyScreen(ASKED.then(AccountAnswer.Lost, AccountAnswer.Refused)) {} }) {
+        assertKeyIsKept()
+        tryAgain().assertExists()
+    }
+
+    /** It may exist until the instance has said for certain, whatever comes between. */
+    @Test fun onlyTheInstanceEndsTheDoubt() {
+        for (between in listOf(AccountAnswer.NotSent, AccountAnswer.Lost, AccountAnswer.TooManyTries(3), AccountAnswer.TooManyTries(null), AccountAnswer.Refused)) {
+            val doubt = ASKED.then(AccountAnswer.Lost, between)
+            assertTrue("$between", doubt.mayExist && doubt.saved && !doubt.busy)
+            assertEquals("$between", doubt.groups, KEY.groups)
+            assertEquals("$between", AfterKey.Made, doubt.after(AccountAnswer.Made))
+            assertEquals("$between", AfterKey.KeyIsVoid, doubt.after(AccountAnswer.NotMade))
+        }
+        // Without a lost answer a refusal is certain, also after a try that never arrived.
+        for (before in listOf(ASKED, ASKED.then(AccountAnswer.NotSent), ASKED.then(AccountAnswer.TooManyTries(3)))) {
+            assertFalse(before.mayExist)
+            assertEquals(AfterKey.KeyIsVoid, before.after(AccountAnswer.Refused))
+        }
+    }
+
+    private fun assertKeyIsKept() {
+        assertSaysUnknown()
+        assertEquals(Cast.Secrets.recoveryKey.chunked(4), stops().filter { it.isGroup }.map { it.speech().single() })
+        assertTrue("the tick stays", isOff("I saved my recovery key somewhere safe"))
+        assertTrue("the button", isOff("I saved it"))
+    }
+    private fun assertSaysUnknown() {
+        assertEquals("${said()}", 1, said().count { plain(it) == UNKNOWN })
+        assertFalse("${said()}", said().any { "Throw away" in it || "not made" in it || "No account" in it })
+    }
+    private fun tryAgain() = compose.onNode(hasText("Try again") and hasClickAction())
+
+    @Test fun theNextStartAsksAgainOrForgets() {
         val asked = mutableListOf<StartAction>()
-        var start by mutableStateOf(start.copy(unfinished = Unfinished.Unknown(HOST)))
+        var start by mutableStateOf(DOUBT)
         show({ StartScreen(start) { asked += it } }) {
-            saysOnlyThat()
-            button("Try again").performClick()
-            assertEquals(listOf<StartAction>(StartAction.AskAgain), asked)
+            assertSaysUnknown()
+            tryAgain().performClick()
+            button("Forget this device").performClick()
+            assertEquals(listOf(StartAction.AskAgain, StartAction.ForgetDevice), asked)
             start = start.copy(unfinished = Unfinished.Unknown(HOST, asking = true))
             compose.waitForIdle()
-            saysOnlyThat()
-            compose.onNodeWithText("Try again").assertDoesNotExist()
+            assertSaysUnknown()
+            tryAgain().assertDoesNotExist()
         }
+        show({ StartScreen(DOUBT.copy(unfinished = Unfinished.NoAccount)) {} }) { compose.onNodeWithText("Forget this device").assertDoesNotExist() }
+    }
+
+    /** A second key would take the place of the first. */
+    @Test fun noSecondAccountIsBegunWhereOneMayBe() {
+        val sent = mutableListOf<StartAction>()
+        fun assertRefused(state: StartState) = show({ StartScreen(state) { sent += it } }) {
+            // Above for the first account, and at the field for this invite.
+            assertEquals("${said()}", 2, said().count { plain(it) == UNKNOWN })
+            assertTrue(isOff("Connect"))
+            compose.onNode(hasSetTextAction() and hasText("Instance address")).performScrollTo().performClick().performImeAction()
+            assertFalse("$sent", StartAction.Connect in sent)
+        }
+        val invited = DOUBT.copy(invite = Secret(Cast.Invites.raid), inviteHost = HOST, address = Cast.Hosts.midgard)
+        assertRefused(invited)
+        assertRefused(invited.copy(unfinished = Unfinished.Unknown(HOST, asking = true)))
+        fun assertOpen(why: String, state: StartState) = show({ StartScreen(state) { sent += it } }) {
+            sent.clear()
+            button("Connect").performScrollTo().performClick()
+            assertEquals(why, listOf<StartAction>(StartAction.Connect), sent)
+        }
+        assertOpen("an address leads to signing in", DOUBT.copy(address = Cast.Hosts.midgard))
+        assertOpen("another instance", invited.copy(inviteHost = checkNotNull(Host.of("dilla.example"))))
+        assertOpen("for certain there is no account", invited.copy(unfinished = Unfinished.NoAccount))
+        show({ StartScreen(invited.copy(instances = listOf(InstanceRow("m", Cast.Hosts.midgard, Cast.ada.handle)))) { sent += it } }) {
+            sent.clear()
+            button("Paste").performScrollTo().performClick()
+            compose.onNode(hasText(Cast.Hosts.midgard) and hasText("@${Cast.ada.handle}") and hasClickAction()).performScrollTo().performClick()
+            assertEquals(listOf(StartAction.PasteInvite, StartAction.Open("m")), sent)
+        }
+    }
+
+    /** The two other ways to an account there. */
+    @Test fun neitherJoinNorSignInBeginsOne() {
+        val sent = mutableListOf<JoinAction>()
+        show({ JoinScreen(JOIN.copy(problem = InviteProblem.AccountMayExist)) { sent += it } }) {
+            assertSaysUnknown()
+            compose.onNode(hasText("Connect") and hasClickAction()).assertDoesNotExist()
+            compose.onNode(hasSetTextAction()).performClick().performImeAction()
+            button("Already have an account? Sign in").performClick()
+            button("Use another instance").performClick()
+            assertEquals(listOf(JoinAction.SignIn, JoinAction.UseAnotherInstance), sent)
+        }
+        val signIn = SignInState(Cast.Hosts.midgard, "", Secret(""), PasskeyWay.Offered, problem = null, busy = false)
+        show({ SignInScreen(signIn) {} }) { compose.onNodeWithText("Have an invite? Create an account").assertExists() }
+        show({ SignInScreen(signIn.copy(accountMayExist = true)) {} }) {
+            compose.onNodeWithText("Have an invite? Create an account").assertDoesNotExist()
+            button("Continue").assertExists()
+        }
+    }
+
+    /** A finger that looks for the bar finds it, and nothing else has moved for that. */
+    @Test fun theHistoryBarIsAsHighAsAFinger() = open("A-7.2") {
+        val bar = stops().single { SemanticsProperties.ProgressBarRangeInfo in it.config }
+        val words = stops().single { "Restoring your history" in it.speech().joinToString() }
+        assertTrue("${bar.inDp()}", bar.inDp().height >= 48f)
+        // What the board draws: 10 between the words and the bar, 4 for the bar, and the card's padding below.
+        assertEquals("${bar.inDp()}, ${words.inDp()}", words.inDp().bottom + 10f + 2f, bar.inDp().center.y, 1f)
+        fun found(at: Offset) = bar.met(Met.Reader, at * bar.density).last().isIn(setOf(bar.id, words.id))
+        assertEquals("in the middle of the words", words.id, found(words.inDp().center))
+        // The words above and the list below keep what is theirs, and all between them is the bar's.
+        for (beside in listOf(-10f, 10f)) assertEquals("$beside from the bar", bar.id, found(bar.inDp().center + Offset(0f, beside)))
     }
 
     /** The entry has the name that the instance gave it, which holds no port. */
@@ -549,6 +679,12 @@ class JoinTest : OnPhone(join) {
         val JOIN = JoinState(Secret(Cast.Invites.raid), HOST, known = false, problem = null, busy = false)
         val ACCOUNT = AccountState(HOST, Cast.ada.handle, Secret(Cast.Secrets.password), nameProblem = null, passwordTooShort = false, terms = null, failure = null, busy = false)
         val KEY = RecoveryKeyState(HOST, Cast.ada.handle, Cast.Secrets.recoveryKey.chunked(4).map { Secret(it) }, saved = false)
+        /** Once the box is ticked, and the account was asked for. */
+        val ASKED = KEY.copy(saved = true, busy = true)
+        /** What the person sees after these answers, one for each try. None of them leads away from the key. */
+        fun RecoveryKeyState.then(vararg answers: AccountAnswer) = answers.fold(this) { state, answer -> (state.copy(busy = true, failure = null).after(answer) as AfterKey.Stays).state }
+        const val UNKNOWN = "Dilla does not know yet whether your account was made. Keep your recovery key, and ask ${Cast.Hosts.midgard} again."
+        val DOUBT = start.copy(unfinished = Unfinished.Unknown(HOST))
         val AUTHENTICATOR = AuthenticatorState(HOST, Cast.ada.handle, Secret(Cast.Secrets.setupKey), Secret("481204"), problem = null, busy = false)
         val CODES = BackupCodesState(HOST, Cast.ada.handle, Cast.backupCodes.map { Secret(it) }, saved = false)
         val JOIN_SERVER = JoinServerState(Secret(Cast.Invites.vanaheim), HOST, Cast.ada.handle, problem = null, busy = false)

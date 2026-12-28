@@ -89,6 +89,7 @@
     <string name="a1_start_your_instances">Your instances</string>
     <string name="a1_start_your_people">Your people.</string>
     <string name="a2_back_to_instances">Back to instances</string>
+    <string name="a2_code_may_be_used">The connection dropped on your first try, so this code may already be used.</string>
     <string name="a2_continue_in_seconds_s">Continue → in %1$,d s</string>
     <string name="a2_going_back_to_dilla">Going back to Dilla…</string>
     <string name="a2_handle_on_instance">%1$s on %2$s</string>
@@ -198,6 +199,7 @@
     <string name="b1_look_at_group">Look at group %1$s.</string>
     <string name="b1_look_at_groups">Look at groups %1$s.</string>
     <string name="b1_passwords">Passwords</string>
+    <string name="b1_phone_may_be_added">The connection dropped on your first try, so this phone may already be one of your devices. Look for it in Settings before you remove another one.</string>
     <string name="b1_scan_text">Scan text</string>
     <string name="b1_the_key_in_13_groups">The key in 13 groups of four</string>
     <string name="b1_the_key_you_typed_was">The key you typed was not kept. You type it again after signing in.</string>
