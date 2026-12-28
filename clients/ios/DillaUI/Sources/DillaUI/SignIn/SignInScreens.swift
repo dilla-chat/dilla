@@ -271,7 +271,7 @@ struct AddDeviceScreen: View {
     StepPage(place: place, back: { send(.back) }, step: .signIn(3), title: Words.signinKeyTitle(), text: Words.b1ThisPhoneIsNewEnter()) {
       LabelledField(
         label: Words.onboardingKeysLabel(), text: state.key.text, kind: .key, count: (Words.signinKeyHint(n: state.key.text.count), state.isWhole),
-        isWrong: wrong != nil, isOff: state.adding, clean: AddDeviceState.key, submit: { send(.add) }, left: { send(.keyLeft) }
+        isWrong: wrong != nil && state.problem != .damagedData, isOff: state.adding, clean: AddDeviceState.key, submit: { send(.add) }, left: { send(.keyLeft) }
       ) { send(.edit(Secret($0))) }
       .padding(.top, Sizes.formButtonTop)
       // For one device too many the key is right, and there is nothing to fill in.

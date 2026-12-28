@@ -223,6 +223,16 @@ private let largest = 3.1
     #expect(model.sent == [.signInAgain])
   }
 
+  /// The words say that the key is not the problem, so its field does not look like it is.
+  @Test func aFieldIsRedOnlyForWhatIsTypedInIt() async throws {
+    for (id, isRed) in [("44-5.3", false), ("SI-2.2", false), ("SI-4.3", false), ("SI-4.1", true), ("SI-4.2", true)] {
+      guard case .found(let screen) = screen(of: try #require(Fixtures.named(id)).model()) else { throw Hosted.NoScreen(id: id) }
+      let page = await Hosted(screen.environment(\.scenePhase, .active)), field = try #require(page.views(UITextField.self).first)
+      let at = field.convert(field.bounds, to: page.window), box = CGRect(x: 0, y: at.midY - Sizes.fieldHeight / 2 - 1, width: page.window.bounds.width, height: Sizes.fieldHeight + 2)
+      #expect(Picture(page).places(of: Colors.danger, in: box).isEmpty != isRed, "\(id)")
+    }
+  }
+
   @Test func theGapsStayUntilTheyAreClosed() async throws {
     let heard = Heard(), model = Played<AddedState, AddedAction>(AddedState(instance: Cast.midgard.host, handle: "ada", deviceName: "x", restored: Progress(done: 3, total: 10))), page = await Hosted(AddedState.screen(model), heard: heard)
     #expect(page.spoken.contains(Words.b3YouCanStartNowOlder()))
