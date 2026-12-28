@@ -118,13 +118,13 @@ func TestTheClearPasswordRouteTakesThePasswordAndNothingElse(t *testing.T) {
 			t.Fatalf("PutPasswordCredential: %v", err)
 		}
 	}
-	clear := func(name string) int {
+	clearPassword := func(name string) int {
 		return controlPost(t, control.URL, "/debug/clear-password", map[string]string{"username": name})
 	}
-	if status := clear("nobody"); status != http.StatusNotFound {
+	if status := clearPassword("nobody"); status != http.StatusNotFound {
 		t.Fatalf("an unknown username = %d, want 404", status)
 	}
-	if status := clear("alice"); status != http.StatusNoContent {
+	if status := clearPassword("alice"); status != http.StatusNoContent {
 		t.Fatalf("POST /debug/clear-password = %d, want 204", status)
 	}
 	if _, err := repo.GetPasswordCredential(t.Context(), alice); !errors.Is(err, store.ErrNotFound) {
