@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A picture of the emulator's screen, or a recording, in $M0_OUT/shots/<task>/<name>.png or .mp4. Only test data may be on
+# A picture of the emulator's screen (M0_SERIAL, or emulator-5582), or a recording, in $M0_OUT/shots/<task>/<name>.png or .mp4. Only test data may be on
 # the screen.
 # Usage: shot.sh <task> <name> [--record <seconds, at most 20>]
 # Exit: 0 the file is there, 2 usage, else what adb answered.
@@ -12,7 +12,7 @@ if [ $# -eq 4 ]; then
   [[ $seconds =~ ^[0-9]{1,2}$ ]] && [ "$((10#$seconds))" -ge 1 ] && [ "$((10#$seconds))" -le 20 ] || usage
 fi
 . "$(cd "$(dirname "$0")" && pwd)/env.sh"
-adb=(adb -s emulator-5582)
+adb=(adb -s "${M0_SERIAL:-emulator-5582}")
 file="$M0_OUT/shots/$1/$2"
 mkdir -p "$(dirname "$file")"
 if [ -z "$seconds" ]; then

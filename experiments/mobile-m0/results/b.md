@@ -7,12 +7,14 @@ and the projection is `scripts/count-lines.mjs` over `v1-areas.json`, frozen on 
 | id | device | build | measured | n | verdict |
 |---|---|---|---|---|---|
 | b1 | – | – | – count | 0 | NOT MEASURED |
-| b2 | – | – | – count | 0 | NOT MEASURED |
+| b2 | android-emulator | release | 0 count | 1 | GO |
 | b3 | linux | release | 0 count | 1 | GO |
 | b4 | – | – | – lines | 0 | NOT MEASURED |
 | b5 | – | – | – lines | 0 | NOT MEASURED |
 
 Limits this plan set itself: b1, b2, b3.
+
+b2 measured on: Google sdk_gphone64_x86_64, Android 15 (API 35), x86_64, build `0f1df971b`, type measure. Its Kotlin is that of `3f9f256aa`.
 
 b3 measured on: Linux x64, Linux 7.3.10-1-cachyos, build `3f9f256aa`.
 
@@ -31,12 +33,18 @@ The runs, all with 600 s offline unless said otherwise. The record is `$M0_OUT/s
 | b3, killed at random | Swift on Linux | 2026-12-28 12:35 | `8ySaTi` | `4a0b7cc57` | 6 of 6, 0. Killed 29 ms after it was online, with 6 of 46 in the store; agreed within 3.4 s |
 | b3, before the merge | Swift on Linux | 2026-12-26 04:19 | `Prplg8` | `40582ab29`, sources of `acd8265bf` | 6 of 6, 0 |
 | b3, merged code, old criterion | Swift on Linux | 2026-12-26 07:16 | `d81tdT`; `dEMHWD`, killed at random | sources of `697e1254d` | 4 of 6, twice: the deleted message missing |
-| **b2, before the merge, to be run again** | Android emulator | 2026-12-26 04:47 | `g2yIYg` | `7279aa7a1` | 6 of 6, 0 |
+| **b2, valid** | Android emulator | 2026-12-28 13:28 | `vE2Fsy` | `0f1df971b` | 6 of 6, 0. 46 sent, 1 gone, agreed within 0.6 s |
+| b2, again | Android emulator | 2026-12-28 13:40 | `dmiTKM` | `0f1df971b` | 6 of 6, 0. 46 sent, 1 gone, agreed within 1.9 s |
+| b2, before the merge | Android emulator | 2026-12-26 04:47 | `g2yIYg` | `7279aa7a1` | 6 of 6, 0 |
 | no criterion | Kotlin on plain Java | 2026-12-28 12:21 | `6liFls` | `3f9f256aa` | 6 of 6, 0. 46 sent, 1 gone, agreed within 1.0 s |
 
-- **b2 is NOT MEASURED.** Its only runs are from before main with server 0.6.0 was merged (`1e932aedd`, 2026-12-26 04:58) and by the old criterion. The run on
-  plain Java has the same client in it, and nothing of Android.
-- The two runs of 2026-12-28 ran side by side on a busy computer: load 36 at the start, 28 to 39 meanwhile, 20 at the end, on 16
+- The two runs of b2 went one after the other, with builds of others on the computer: load 31 at the start of the first and 13 to 32 during it, 13 at the
+  start of the second and 13 to 31 during it. The emulator did not freeze: asked every 15 s it answered within 0.7 s, its clock stayed within 1 s of the computer's,
+  and none of the 544 and 545 looks at the server failed.
+- **b2 is an emulator on this computer**: x86-64, the screen on and the app in front, no Doze, its network whole. No phone, no arm64. The run before `vE2Fsy`
+  gave no result: another builder stopped the emulator two minutes in, and the check ended with `E_ENDED` (`kg0i1O`, no record).
+- The record of the run on plain Java names no build; that it was `3f9f256aa` is from the report. The check writes it into every record now.
+- The two runs of 2026-12-28 12:21 ran side by side on a busy computer: load 36 at the start, 28 to 39 meanwhile, 20 at the end, on 16
   processors. No look at the server failed (0 of 539 each), so the load spoiled nothing.
 - **b3 is three runs**, one of them with a kill in the middle of the catch-up, on a computer, with the client awake and its network whole: no sleep, no lost network, no iPhone, no Mac.
 - **A kill at a random moment after 600 s was tried once** (`8ySaTi`). Before the merge, after 20 s offline on 2026-12-26, five runs
@@ -143,19 +151,26 @@ client's. Each item needs a place in the plan of the first native client. Where 
    a text a moderator removed meanwhile is among it.
 5. **Tell an open screen when its group closes.** The client refuses the next read until the feed was read again, but nothing tells a screen that is
    already drawn, and it goes on showing the text.
-6. **An entry that cannot be checked hides what it names and is looked at again when what was missing arrives; it never stops the feed or closes the
-   channel.** That is the rule for both phones. What the Kotlin client does of it:
+6. **An entry that cannot be checked hides what it names, and never stops the feed or closes the channel.** That is the rule for both phones, and it
+   promises nothing more: **a phone does not look at such an entry again by itself.** The message stays hidden, with its text set aside in the store instead
+   of wiped, until a later entry for it can be checked, its author deletes it, or the instance says that it is deleted. `protocol/10` rules a second look out
+   today, and no client can ask the core for one. What the Kotlin client does:
    - It waits only while the answer may still come: nobody answered, or a 401, 425, 429 or 5xx, for the list of a moderator the phone knows or of one
      who is in the group. After three more tries, 10 s or so, it goes on. A refusal, a list that is of no use, and a moderator who
      came and went while the phone was away are not waited for.
    - One entry with a fault of its own does not count for the moderator's others: the list is fetched for the first one the core takes.
    - Whose list is missing matters. Another member's is no reason to wait.
    - Tests: `noListClosesAChannelForGood`, `norDoOtherPeoplesLists`, `aMembersListIsNotWaitedForForever`, `anEntryWithAFaultCostsItselfOnly`,
-     `aModeratorWhoHasLeftIsBelieved`.
+     `aModeratorWhoHasLeftIsBelieved`. They check that the message is not shown, and not whether it was hidden or wiped: the binding does not tell.
    - Swift does the same since `3c50ac210`, 14 s in all. For a member of the group it waits out a refusal too.
-7. **"Looked at again" needs the core.** It judges an entry once. Given a stored one again, it marks a member's report as done and nothing else, so a
-   message that was hidden stays hidden, with its text set aside in the store instead of wiped. Neither phone can mend that, and the desktop has it on
-   its list too ("Judging stored unverified removals again is in the backlog"). Until then the short wait in item 6 is what there is.
+7. **For M1: after the wait, judge by no old list.** The protocol waits ten minutes for a signer's list, and then applies the entries
+   as unverified, also when an older list would vouch for the signer. Both phones wait 10 to 14 s, counted for the group and not for the signer, and then judge
+   by the list they have. So a device that was revoked can be believed while the instance withholds the newer list. Needed:
+   - `ingest_unchecked_removal` in the binding. The core has it and the desktop uses it; the binding does not pass it on.
+   - `recheck_removals` in the core, new: once a moderator's list was answered, judge their unverified entries again. With it, two sentences in
+     `protocol/10`, and a short wait does no harm.
+   - Decided on 2026-12-28: a phone's channel never stays closed for ten minutes. After the short wait the entry goes through
+     `ingest_unchecked_removal`, and is never judged by an old list. The protocol has to say that of phones.
 
 **Nothing waits forever, and nothing fails unseen.**
 
@@ -165,7 +180,7 @@ client's. Each item needs a place in the plan of the first native client. Where 
    message as if the device were bad. Only a verdict of the core on a list it has may do that.
 10. **A lane for each group, and device lists read outside of it.** Today one request that hangs, up to 75 s, or the 5 s after a lost answer hold up
     every channel. Calls make it worse (Kotlin): joining and leaving run under the same lock, with up to 70 s for each request of
-    theirs, so a server that does not answer a call silences the channels too. Swift has the lanes, and still takes one frame after another.
+    theirs, and leaving may take two, so a server that does not answer a call silences the channels too. Swift has the lanes, and still takes one frame after another.
 11. **Try again after a `bringUpToDate` that failed or was cancelled** (Kotlin), and after a feed that was refused with a 4xx.
 12. **Do not ask without end about one message the server answers with 500**, and let the next ones past it. Kotlin asks every 5 s, Swift less and less
     often, up to every 30 s to 60 s.

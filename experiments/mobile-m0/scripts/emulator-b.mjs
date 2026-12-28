@@ -2,7 +2,9 @@
 // The Kotlin client in our emulator, as a program check-b.mjs can talk to: it takes the check's JSON lines and has ClientActivity
 // do what they say. An intent carries the operation's name and nothing else. The secrets, the question's id and count go into the
 // app's private folder, over adb's own stream, and the answer comes back the same way.
-// Before: build-android.sh x86_64, m0gradle :spike:assembleMeasure, emulator.sh start.
+// Before: build-android.sh x86_64, m0gradle :spike:assembleMeasure, an emulator that has booted.
+// M0_SERIAL=emulator-<port> names it. It has no default: the app is removed there and installed anew, and another emulator may
+// be somebody's.
 // The first start installs the app anew and the later ones find it with its data. When stdin closes the app is removed.
 // M0_TLS=1 puts TLS before the host (tls-front.mjs), and the app must be built with its certificate: -Pm0.tls.
 // Usage: emulator-b.mjs --secrets <file> --data <dir>     (source env.sh first)
@@ -24,9 +26,13 @@ const run = (what, program, args, input) => new Promise((done, failed) => {
   child.stdin.on('error', () => {});
   child.stdin.end(input ?? '');
 });
-const adb = (what, ...args) => run(what, 'adb', ['-s', 'emulator-5582', ...args]);
+const serial = () => {
+  if (!/^emulator-\d+$/.test(process.env.M0_SERIAL ?? '')) throw new Error('M0_SERIAL names no emulator');
+  return process.env.M0_SERIAL;
+};
+const adb = async (what, ...args) => run(what, 'adb', ['-s', serial(), ...args]);
 const asApp = command => `run-as ${APP} sh -c '${command}'`;
-const put = (name, text) => run(`put ${name}`, 'adb', ['-s', 'emulator-5582', 'shell', '-T', asApp(`umask 077; mkdir -p files; cat > files/${name}`)], text);
+const put = async (name, text) => run(`put ${name}`, 'adb', ['-s', serial(), 'shell', '-T', asApp(`umask 077; mkdir -p files; cat > files/${name}`)], text);
 
 // SIGKILL to every process of the app.
 export const killApp = () => adb('stop the app', 'shell', `am force-stop ${APP}`);

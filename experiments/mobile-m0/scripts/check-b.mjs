@@ -131,7 +131,7 @@ const programs = {
   },
   // Built before: m0gradle :client:installDist. No criterion asks for its number.
   'kotlin-jvm': { command: () => ['nice', '-n', '19', join(process.env.M0_OUT, 'gradle/client/install/client/bin/client')], local: true },
-  // Built before: build-android.sh x86_64, m0gradle :spike:assembleMeasure.
+  // Built before: build-android.sh x86_64, m0gradle :spike:assembleMeasure. M0_SERIAL names the emulator.
   'android-emulator': {
     command: () => [process.execPath, join(m0, 'scripts/emulator-b.mjs')],
     kill: killApp,
@@ -568,6 +568,7 @@ function options() {
   if (!names.includes(name) && !name.startsWith('cheat:')) throw new Error(`--client is one of ${names.join(', ')}`);
   if (name !== 'manual' && !programOf(name)) throw new Error(`the client ${name} is not built yet`);
   const program = programOf(name);
+  if (name === 'android-emulator' && !process.env.M0_SERIAL) throw new Error('M0_SERIAL names the emulator: emulator-<port>');
   if (program && !program.local && !(program.kill && program.alive)) {
     throw new Error(`the client ${name} runs elsewhere and needs both \`kill\` and \`alive\` (or \`local: true\`)`);
   }
@@ -641,7 +642,7 @@ async function main(given) {
     const measures = given.name === 'manual' ? { id: 'b1', device: 'iphone' } : programOf(given.name).measures ?? {};
     const file = `${dir}.measurement.json`;
     writeFileSync(file, `${JSON.stringify({
-      id: measures.id ?? null, device: measures.device ?? null, ...await client.about?.(computer), measured: STEPS - passed, unit: 'count', n: 1,
+      id: measures.id ?? null, device: measures.device ?? null, app_build: computer.app_build, ...await client.about?.(computer), measured: STEPS - passed, unit: 'count', n: 1,
       offline_seconds: run.offlineSeconds, planned_offline_seconds: given.offlineSeconds, client: given.name, kill_at_random: given.killAtRandom,
     })}\n`, { mode: 0o600 });
     say(`for record.mjs: $M0_OUT/state/${basename(file)}`);
