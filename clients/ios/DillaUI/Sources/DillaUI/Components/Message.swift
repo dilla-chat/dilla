@@ -231,7 +231,7 @@ extension MessageRow {
     parts += changes + [sharedBy, answers, state].compactMap(\.self) + (marks.contains(.notSent) ? [Words.shellMessageFailed()] : [])
     if quiet != nil { parts = [] }
     if whole { parts += files.spoken + [preview?.spoken].compactMap(\.self) + reactions.spoken(all: opened.reactions) + [thread?.spoken].compactMap(\.self) }
-    return ((quiet ?? "\(author.name), \(time)").plain, parts.filter { !$0.isEmpty }.joined(separator: " · ").plain)
+    return ((quiet ?? [author.name, author.isBot ? Words.layoutProfileBot() : nil, time].compactMap(\.self).joined(separator: ", ")).plain, parts.filter { !$0.isEmpty }.joined(separator: " · ").plain)
   }
 
   // MARK: What can be pressed in it

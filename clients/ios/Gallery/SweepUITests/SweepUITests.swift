@@ -110,6 +110,8 @@ import XCTest
     XCTAssertEqual(try look("probe-field").unnamed.count, 1, "an empty field with a placeholder and no label: the system's audit lets it pass")
     let row = try look("probe-sideways")
     XCTAssertEqual(row.all, ["too small: Tiny: 30 x 30"], "a row that is moved sideways, wrong at its end")
+    XCTAssertEqual(try look("probe-sideways-wide").beyondTheSides, ["Tile 2 is never seen whole"])
+    XCTAssertEqual(try look("probe-sideways-still").beyondTheSides, (4...8).map { "Tile \($0) is never seen whole" }, "a row that says it is moved, and is not")
     XCTAssertThrowsError(try look("probe-nothing"))
     XCTAssertEqual(try look("probe-only-list").tooSmall, ["Tiny: 30 x 30"], "a page that is a list and nothing else, wrong at its end")
   }
@@ -181,6 +183,7 @@ import XCTest
     var request = look
     request.id = id
     request.turn = UUID().uuidString
+    request.isReadOut = true
     let drawn = desk.appending(path: "drawn"), expected = Data("\(id)\n\(request.turn ?? "")".utf8)
     try JSONEncoder().encode(request).write(to: desk.appending(path: "ask"), options: .atomic)
     let deadline = Date.now.addingTimeInterval(15)
@@ -202,7 +205,7 @@ import XCTest
   private func look(_ id: String, _ audits: XCUIAccessibilityAuditType = [], _ request: OpenRequest = OpenRequest()) throws -> Findings {
     let screen = try open(id, request)
     let bounds = bounds(request)
-    var found = Findings(), covered: [Int: String] = [:], free: Set<Int> = [], seenRows: Set<Int> = []
+    var found = Findings(), covered: [Int: String] = [:], free: Set<Int> = [], aside: [(number: Int, says: String)] = [], whole: Set<Int> = [], seenRows: Set<Int> = []
     func add(_ new: [String], to list: inout [String]) { list += new.filter { !list.contains($0) } }
     func check(_ page: Page) throws {
       guard !page.stops.isEmpty else { throw Failure.empty }
@@ -216,6 +219,10 @@ import XCTest
     }
     func place(_ page: Page) {
       let numbers = found.order.add(page.stops.map { ($0.isHeard ? "" : ReadingOrder.unheard) + $0.spoken })
+      for (at, stop) in page.stops.enumerated() where stop.isSideways {
+        if !aside.contains(where: { $0.number == numbers[at] }) { aside.append((numbers[at], "\(stop.name) is never seen whole")) }
+        if stop.frame.minX >= bounds.minX - 0.5 && stop.frame.maxX <= bounds.maxX + 0.5 { whole.insert(numbers[at]) }
+      }
       for (at, reach) in page.reach {
         switch reach {
         case .free: free.insert(numbers[at])
@@ -225,7 +232,8 @@ import XCTest
       }
     }
 
-    /// To the end of each row that is moved sideways, once all of its height is on the screen.
+    /// To the end of each row that is moved sideways, once all of its height is on the screen. Slowly: it would else go on by itself
+    /// for more than the drag was, and pass a tile that is then never seen whole.
     func moveRows(on page: Page) throws {
       for (at, frame) in page.sideways.enumerated() where !seenRows.contains(at) && !frame.isEmpty && bounds.insetBy(dx: -0.5, dy: -0.5).contains(frame) {
         seenRows.insert(at)
@@ -234,7 +242,7 @@ import XCTest
         for step in 0...20 {
           guard step < 20 else { throw Failure.endless }
           row.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.5))
-            .press(forDuration: 0, thenDragTo: row.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5)), withVelocity: .fast, thenHoldForDuration: 0.1)
+            .press(forDuration: 0, thenDragTo: row.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5)), withVelocity: .slow, thenHoldForDuration: 0.3)
           let now = Page(try screen.snapshot(), in: bounds)
           if now.rests(at: before) { break }
           try check(now)
@@ -272,6 +280,7 @@ import XCTest
         try moveRows(on: page)
       }
     }
+    if passing[id] == nil { found.beyondTheSides += aside.filter { !whole.contains($0.number) }.map(\.says) }
     found.covered = covered.filter { !free.contains($0.key) }.sorted { $0.key < $1.key }.map(\.value)
     return found
   }
@@ -281,7 +290,7 @@ import XCTest
     for _ in 0..<40 {
       // Held at the end, so that it stops there: a fling would pass rows that are never looked at.
       list.coordinate(withNormalizedOffset: CGVector(dx: x, dy: from))
-        .press(forDuration: 0, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: x, dy: to)), withVelocity: .fast, thenHoldForDuration: 0.1)
+        .press(forDuration: 0, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: x, dy: to)), withVelocity: .fast, thenHoldForDuration: 0.3)
       let now = Page(try screen.snapshot(), in: bounds)
       if now.rests(at: before) {
         // A field with more lines than it shows moves these. Beside it the list itself moves, or is at its end.

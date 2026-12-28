@@ -7,6 +7,7 @@ enum Probe: String, View {
   case untouchable = "probe-untouchable", under = "probe-under", end = "probe-end", shortens = "probe-shortens", fixed = "probe-fixed", field = "probe-field"
   case onTop = "probe-on-top", last = "probe-last", sheet = "probe-sheet", stuck = "probe-stuck", inside = "probe-inside", header = "probe-header", away = "probe-away"
   case swiped = "probe-swiped", pulled = "probe-pulled", onlyList = "probe-only-list", unheard = "probe-unheard", sideways = "probe-sideways"
+  case sidewaysWide = "probe-sideways-wide", sidewaysStill = "probe-sideways-still"
 
   var body: some View {
     switch self {
@@ -21,6 +22,10 @@ enum Probe: String, View {
         }
         .accessibilityIdentifier(Sideways.identifier)
       }
+    case .sidewaysWide: // a row that is moved, with a tile that no place of it shows whole
+      row([100, 500, 100])
+    case .sidewaysStill: // says that it is moved, and is not
+      row(Array(repeating: 100, count: 8)).scrollDisabled(true)
     case .cut:
       Text(verbatim: "A sentence that is far too long to stand on one single line of a phone").type(DillaUI.`Type`.body).lineLimit(1)
     case .small:
@@ -124,6 +129,14 @@ enum Probe: String, View {
           .frame(minHeight: Sizes.touchTarget).contentShape(.accessibility, Rectangle())
         Button {} label: { Text(verbatim: "Send").type(DillaUI.`Type`.row).foregroundStyle(Colors.text).frame(maxWidth: .infinity, minHeight: Sizes.touchTarget).contentShape(Rectangle()) }.buttonStyle(.plain)
       }
+    }
+  }
+
+  /// A row that says it is moved sideways, below a text.
+  private func row(_ widths: [CGFloat]) -> some View {
+    VStack {
+      Text(verbatim: "Above").type(DillaUI.`Type`.row).foregroundStyle(Colors.text)
+      ScrollView(.horizontal) { HStack { ForEach(widths.indices, id: \.self) { button("Tile \($0 + 1)", width: widths[$0], height: 60) } } }.accessibilityIdentifier(Sideways.identifier)
     }
   }
 

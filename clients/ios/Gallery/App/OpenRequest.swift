@@ -14,6 +14,8 @@ struct OpenRequest: Hashable, Codable {
   var looseLines: Bool?
   /// Of a page that is longer than the screen: 1 is what one sees first, 2 what lies below that. For pictures.
   var part: Int?
+  /// As if a screen reader ran: some pages have more for someone who listens.
+  var isReadOut: Bool?
   /// Tells two openings of one id apart, for a test that waits for the second.
   var turn: String?
 }

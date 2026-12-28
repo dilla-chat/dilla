@@ -8,7 +8,7 @@ struct StartScreen: View {
   let send: (StartAction) -> Void
 
   var body: some View {
-    FormScreen {
+    FormScreen(title: Words.a1StartYourPeople()) {
       BrandHeader()
       VStack(alignment: .leading, spacing: 0) {
         Text(verbatim: Words.a1StartYourPeople()).type(Type.welcome)
@@ -19,6 +19,11 @@ struct StartScreen: View {
       }
       .foregroundStyle(Colors.text).padding(.top, Sizes.startTitleTop)
       .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+      switch state.unfinished {
+      case .noAccount: BannerView(kind: .warning, text: Words.a3NoAccountStartOver()).padding(.top, Sizes.fieldBelow)
+      case .unknown(let instance, let asking): AccountUnknown(instance: instance, asking: asking) { send(.askAgain) }.padding(.top, Sizes.fieldBelow)
+      case nil: EmptyView()
+      }
       Text(verbatim: Words.a1StartConnectToTheDillaAddress()).type(Type.body).foregroundStyle(look.colors.textQuiet).padding(.top, Sizes.fieldBelow)
 
       LabelledField(
@@ -50,7 +55,7 @@ struct StartScreen: View {
           }
           .buttonStyle(RowStyle()).disabled(state.checking)
         }
-        WideButton(title: state.checking ? Words.a1CheckingHost(host: (state.checkedHost ?? state.address).isolated) : Words.permConnect(), arrow: !state.checking, busy: state.checking) { send(.connect) }
+        WideButton(title: state.checking ? Words.a1CheckingHost(host: (state.checkedHost ?? state.address).isolated) : Words.permConnect(), arrow: !state.checking, busy: state.checking, saysBusy: true) { send(.connect) }
           .padding(.top, Sizes.groupLabelPaddingTop)
       }
     }
@@ -58,15 +63,18 @@ struct StartScreen: View {
 }
 
 /// Blinks after the welcome, as in a terminal.
-private struct Caret: View {
+struct Caret: View {
   @Environment(\.look) private var look
+  /// Beside the app's name it is half as large.
+  var isSmall = false
   @State private var start = Date.now // it begins with the caret shown
 
   var body: some View {
     let turn = Motion.caretBlink.seconds(look)
     TimelineView(.periodic(from: start, by: turn > 0 ? turn / 2 : .greatestFiniteMagnitude)) { time in
       let isShown = turn == 0 || time.date.timeIntervalSince(start).truncatingRemainder(dividingBy: turn) < turn / 2
-      Colors.brand.opacity(isShown ? 1 : 0).frame(width: Sizes.startCaretWidth, height: Sizes.startCaretHeight)
+      let part = isSmall ? 0.5 : 1
+      Colors.brand.opacity(isShown ? 1 : 0).frame(width: Sizes.startCaretWidth * part, height: Sizes.startCaretHeight * part)
     }
     .accessibilityHidden(true)
   }
@@ -91,7 +99,7 @@ struct SignInScreen: View {
   private var instance: String { state.instance.isolated }
 
   private var password: some View {
-    SignInStep(place: Words.a2Step1Instances(), back: { send(.back) }, step: 1, title: state.title, text: Words.signinLoginBody()) {
+    StepPage(place: Words.a2Step1Instances(), back: { send(.back) }, step: .signIn(1), title: state.title, text: Words.signinLoginBody()) {
       LabelledField(label: Words.onboardingIdentityUsername(), text: state.name, kind: .username, isOff: state.busy) { send(.editName($0)) }
         .padding(.top, Sizes.formFieldTop)
       LabelledField(
@@ -128,7 +136,7 @@ struct SignInScreen: View {
 
   /// While the instance's page lies over the app, and after it was closed.
   private func passkey(again: Bool) -> some View {
-    SignInStep(place: Words.a2Step1Instances(), back: { send(.back) }, step: 1, title: state.title, text: Words.a2WithAPasskey()) {
+    StepPage(place: Words.a2Step1Instances(), back: { send(.back) }, step: .signIn(1), title: state.title, text: Words.a2WithAPasskey()) {
       if again {
         BannerView(kind: .news, text: state.problem == .passkeyUnknown ? Words.factorSigninPasskeyUnknown(instance: instance) : Words.a2YouClosedTheSignIn())
           .padding(.top, Sizes.formButtonTop)
@@ -155,16 +163,15 @@ struct SignInScreen: View {
   }
 
   private var secondFactor: some View {
-    SignInStep(place: state.place, step: 2, title: Words.factorChooseTitle(), text: Words.factorChooseRequired(instance: instance)) {
-      ChoiceCard(title: Words.factorChooseApp(), text: Words.a3Step4ASixDigitCodeThat(), isChosen: factor == .authenticatorApp) { factor = .authenticatorApp }.padding(.top, Sizes.fieldPadding)
-      ChoiceCard(title: Words.factorChoosePasskey(), text: Words.a3Step4FaceIdTouchIdOr(instance: instance), isChosen: factor == .passkey) { factor = .passkey }.padding(.top, Sizes.fieldPadding)
+    StepPage(place: state.place, step: .signIn(2), title: Words.factorChooseTitle(), text: Words.factorChooseRequired(instance: instance)) {
+      FactorChoice(instance: instance, chosen: $factor).padding(.top, Sizes.fieldPadding)
     } foot: {
       WideButton(title: Words.a5Continue(), arrow: !state.busy, busy: state.busy) { send(.addSecondFactor(factor)) }
     }
   }
 
   private var noRecoveryData: some View {
-    SignInStep(place: state.place, back: { send(.back) }, step: 3, title: Words.a2ThisAccountCantBeAdded(), text: Words.a2HandleOnInstance(handle: "@\(state.handle ?? state.name)".isolated, instance: instance)) {
+    StepPage(place: state.place, back: { send(.back) }, step: .signIn(3), title: Words.a2ThisAccountCantBeAdded(), text: Words.a2HandleOnInstance(handle: "@\(state.handle ?? state.name)".isolated, instance: instance)) {
       BannerView(kind: .warning, text: Words.signinErrorNoBackup(instance: instance)).padding(.top, Sizes.formButtonTop)
       Text(verbatim: Words.a2NothingOnThisPhoneCan()).type(Type.interface).foregroundStyle(look.colors.textQuiet).padding(.top, Sizes.fieldBelow)
     } foot: {
@@ -181,7 +188,7 @@ struct CodeScreen: View {
   let send: (CodeAction) -> Void
 
   var body: some View {
-    SignInStep(place: Words.a4InstanceName(instance: state.instance.isolated, name: state.handle.isolated), back: { send(.back) }, step: 2, title: Words.signinTotpTitle(), text: Words.signinTotpBody()) {
+    StepPage(place: Words.a4InstanceName(instance: state.instance.isolated, name: state.handle.isolated), back: { send(.back) }, step: .signIn(2), title: Words.signinTotpTitle(), text: Words.signinTotpBody()) {
       CodeField(label: Words.a2Step2SixDigitCode(), digits: state.digits, length: CodeState.length, isWrong: state.wrong, isOff: state.busy, clean: CodeState.digits) { send(.edit($0)) }
         .padding(.top, Sizes.formFieldTop)
       if state.wrong { ProblemLine(text: Words.signinErrorTotpFailed()).padding(.top, Sizes.fieldErrorGap) }
@@ -201,7 +208,7 @@ struct AddDeviceScreen: View {
   let send: (AddDeviceAction) -> Void
 
   var body: some View {
-    SignInStep(place: Words.a4InstanceName(instance: state.instance.isolated, name: state.handle.isolated), back: { send(.back) }, step: 3, title: Words.signinKeyTitle(), text: Words.b1ThisPhoneIsNewEnter()) {
+    StepPage(place: Words.a4InstanceName(instance: state.instance.isolated, name: state.handle.isolated), back: { send(.back) }, step: .signIn(3), title: Words.signinKeyTitle(), text: Words.b1ThisPhoneIsNewEnter()) {
       if state.problem == .signInRanOut {
         BannerView(kind: .warning, text: Words.enrolExpired()).padding(.top, Sizes.formButtonTop)
       } else {
@@ -230,7 +237,7 @@ struct AddDeviceScreen: View {
   }
 
   private var add: some View {
-    WideButton(title: state.adding ? Words.signinKeyWorking() : Words.signinKeySubmit(), arrow: !state.adding, busy: state.adding, off: !state.takes(.add) || state.problem != nil) { send(.add) }
+    WideButton(title: state.adding ? Words.signinKeyWorking() : Words.signinKeySubmit(), arrow: !state.adding, busy: state.adding, saysBusy: true, off: !state.takes(.add) || state.problem != nil) { send(.add) }
   }
 
   private var isWrongKey: Bool { if case .wrongKey = state.problem { true } else { false } }
@@ -319,23 +326,9 @@ struct AddedScreen: View {
   let send: (AddedAction) -> Void
 
   var body: some View {
-    SignInStep(place: Words.a4InstanceName(instance: state.instance.isolated, name: state.handle.isolated), step: 4, title: Words.onboardingDoneTitle(), text: Words.signinDoneBody()) {
+    StepPage(place: Words.a4InstanceName(instance: state.instance.isolated, name: state.handle.isolated), step: .signIn(4), title: Words.onboardingDoneTitle(), text: Words.signinDoneBody()) {
       if let restored = state.restored {
-        Card {
-          VStack(alignment: .leading, spacing: Sizes.fieldPadding) {
-            let layout = look.isLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: Sizes.rowGap))
-            layout {
-              Text(verbatim: Words.restoreTitle()).type(Type.body.bold).foregroundStyle(Colors.text).frame(maxWidth: .infinity, alignment: .leading)
-              Text(verbatim: Words.d5NOfTotal(n: restored.done, total: restored.total)).type(Type.interface).foregroundStyle(look.colors.textQuiet)
-            }
-            .accessibilityElement(children: .combine)
-            GeometryReader { space in
-              Capsule().fill(Colors.accent).frame(width: space.size.width * Double(restored.done) / Double(max(restored.total, 1)))
-            }
-            .frame(height: Sizes.sliderTrack).background(Colors.controlEdge, in: Capsule()).accessibilityHidden(true)
-            Text(verbatim: Words.b3YouCanStartNowOlder()).type(Type.interfaceLarge).foregroundStyle(Colors.textStrong)
-          }
-        }
+        RestoringCard(progress: restored)
         .padding(.top, Sizes.formFieldTop)
       }
       Card {

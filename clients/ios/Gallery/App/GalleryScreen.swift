@@ -21,6 +21,7 @@ struct GalleryScreen: View {
       }
     }
     .environment(\.hasLooseLines, request.looseLines == true)
+    .environment(\.isReadOut, request.isReadOut)
     .task(id: Shown(request: request, look: look)) { [asked = request] in // the binding may hold the next request already
       await Frames.wait(3)
       let goesOn = await LongPage.show(asked.part ?? 1)
@@ -56,7 +57,7 @@ struct GalleryScreen: View {
         NotBuilt(id: id)
       }
     } else if let walk = request.walk {
-      if Walk.paths.contains(walk) { Walk() } else { NotBuilt(id: "walk \(walk)") }
+      if Walk.paths.contains(walk) { Walk(path: walk) } else { NotBuilt(id: "walk \(walk)") }
     } else {
       IdList { request.id = $0 }
     }

@@ -2,7 +2,11 @@ import SwiftUI
 
 /// A whole screen to fill in: it fills the phone, and scrolls as soon as the text or the keyboard needs the room. What is in
 /// `foot` stands at the bottom, and after the rest when there is no room left.
+///
+/// Another `title` is another page: it stands at its top, and a reader is told of it and goes on from its first header.
 struct FormScreen<Content: View, Foot: View>: View {
+  let title: String
+  var back: (() -> Void)?
   @ViewBuilder let content: Content
   @ViewBuilder let foot: Foot
 
@@ -20,8 +24,81 @@ struct FormScreen<Content: View, Foot: View>: View {
       .scrollBounceBehavior(.basedOnSize)
       .scrollDismissesKeyboard(.interactively)
     }
+    .modifier(PageStart())
+    .id(title)
+    .modifier(EdgeBack(back: back))
     .background { Glow(token: Colors.glowOnboarding).ignoresSafeArea() }
     .background { Colors.ground.ignoresSafeArea() }
+  }
+}
+
+/// Tells whoever hears the screen of a new page, and lets them read on from its title. A phone that is turned keeps the page, and
+/// moves nobody.
+private struct PageStart: ViewModifier {
+  @Environment(\.readerFocus) private var reader
+  @Environment(\.isReadOut) private var isReadOut
+  @Environment(\.accessibilityVoiceOverEnabled) private var isVoiceOverOn
+  @State private var anchor = Anchor()
+
+  func body(content: Content) -> some View {
+    content.background { AnchorView(anchor: anchor).accessibilityHidden(true) }
+      .task {
+        guard isReadOut ?? isVoiceOverOn else { return }
+        // The tree for the reader follows a little later: until then the page before may be in it, or nothing.
+        for _ in 0..<30 {
+          try? await Task.sleep(for: .milliseconds(16))
+          guard !Task.isCancelled else { return }
+          if let found = anchor.view?.window?.firstHeader { return reader.move(found) }
+        }
+      }
+  }
+
+  @MainActor final class Anchor { weak var view: UIView? }
+
+  private struct AnchorView: UIViewRepresentable {
+    let anchor: Anchor
+    func makeUIView(context: Context) -> UIView {
+      let view = UIView()
+      anchor.view = view
+      return view
+    }
+    func updateUIView(_ view: UIView, context: Context) {}
+  }
+}
+
+extension NSObject {
+  /// The first header below this in the order of the reader.
+  @MainActor fileprivate var firstHeader: NSObject? {
+    if accessibilityElementsHidden || (self as? UIView)?.isHidden == true { return nil }
+    if isAccessibilityElement { return accessibilityTraits.contains(.header) ? self : nil }
+    let count = accessibilityElementCount()
+    let below = count != NSNotFound && count > 0 ? (0..<count).compactMap { accessibilityElement(at: $0) as? NSObject } : (self as? UIView)?.subviews ?? []
+    return below.lazy.compactMap(\.firstHeader).first
+  }
+}
+
+/// A swipe from the left edge does what the way back in the header does. Where nothing leads back it does nothing, and
+/// it is taken all the same: it would else press a button that it ends on.
+private struct EdgeBack: ViewModifier {
+  let back: (() -> Void)?
+
+  func body(content: Content) -> some View { content.gesture(EdgePan(back: back)) }
+
+  private struct EdgePan: UIGestureRecognizerRepresentable {
+    let back: (() -> Void)?
+
+    func makeUIGestureRecognizer(context: Context) -> UIScreenEdgePanGestureRecognizer {
+      let pan = UIScreenEdgePanGestureRecognizer()
+      pan.edges = .left
+      return pan
+    }
+
+    func handleUIGestureRecognizerAction(_ pan: UIScreenEdgePanGestureRecognizer, context: Context) {
+      guard pan.state == .ended, let page = pan.view else { return }
+      // Pulled or thrown over a third of the page; one that is taken back leaves it.
+      let way = pan.translation(in: page).x, speed = pan.velocity(in: page).x
+      if speed >= 0 && way + speed / 5 > page.bounds.width / 3 { back?() }
+    }
   }
 }
 
@@ -40,21 +117,37 @@ struct Glow: View {
   }
 }
 
-/// A step of signing in: where one is, which step, a title, and what it is about.
-struct SignInStep<Content: View, Foot: View>: View {
+/// Which step of how many this is, in words and in marks.
+struct Step {
+  let text: String
+  let at: Int
+  let of: Int
+
+  static func signIn(_ at: Int) -> Step { Step(text: Words.a2Step1SignInStepNOf(n: at), at: at, of: 4) }
+
+  /// `at` is counted without the terms, which come after the first step where there are any.
+  static func join(_ at: Int, withTerms: Bool, isTerms: Bool = false) -> Step {
+    let all = withTerms ? 7 : 6, at = withTerms && at > 1 && !isTerms ? at + 1 : at
+    return Step(text: Words.onboardingStep(n: at, total: all), at: at, of: all)
+  }
+}
+
+/// A step of signing in or of joining: where one is, which step, a title, and what it is about. Without a `place` the app's own name
+/// stands there.
+struct StepPage<Content: View, Foot: View>: View {
   @Environment(\.look) private var look
-  let place: String
+  let place: String?
   var back: (() -> Void)?
-  let step: Int
+  let step: Step
   let title: String
   let text: String?
   @ViewBuilder let content: Content
   @ViewBuilder let foot: Foot
 
   var body: some View {
-    FormScreen {
-      FormHeader(place: place, back: back)
-      StepLabel(text: Words.a2Step1SignInStepNOf(n: step), step: step, of: 4).padding(.top, Sizes.formButtonTop)
+    FormScreen(title: title, back: back) {
+      if let place { FormHeader(place: place, back: back) } else { BrandHeader(withCaret: true) }
+      StepLabel(text: step.text, step: step.at, of: step.of).padding(.top, Sizes.formButtonTop)
       Text(ours: title).type(Type.heading).foregroundStyle(Colors.text).accessibilityAddTraits(.isHeader).padding(.top, Sizes.formTitleTop)
       if let text { Text(ours: text).type(Type.body).foregroundStyle(look.colors.textQuiet).padding(.top, Sizes.sheetTitleGap) }
       content
@@ -94,6 +187,33 @@ struct Card<Content: View>: View {
     let shape = RoundedRectangle(cornerRadius: Sizes.radiusCard)
     content.padding(Sizes.cardPadding).frame(maxWidth: .infinity, alignment: .leading)
       .background(Colors.surface, in: shape).overlay { shape.strokeBorder(look.colors.cardEdge) }
+  }
+}
+
+/// Something is missing, and it stays said until the person closes it. The way to close it is read after its first line.
+struct WarningCard: View {
+  @Environment(\.look) private var look
+  let title: String
+  let text: String
+  let close: () -> Void
+
+  var body: some View {
+    let shape = RoundedRectangle(cornerRadius: Sizes.radiusCard), line = Type.body.at(look.textFactor).line
+    VStack(alignment: .leading, spacing: Sizes.fieldGap) {
+      HStack(alignment: .top, spacing: 0) {
+        Text(verbatim: title).type(Type.body.bold).foregroundStyle(Colors.text).frame(maxWidth: .infinity, alignment: .leading).announced(title)
+        Button(action: close) {
+          Icons.close.resizable().frame(width: Sizes.searchIcon, height: Sizes.searchIcon).foregroundStyle(Colors.textStrong).frame(width: Sizes.touchTarget, height: Sizes.touchTarget).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).accessibilityLabel(Text(said: Words.shellLightboxClose()))
+        .padding(.vertical, (line - Sizes.touchTarget) / 2).padding(.trailing, -Sizes.cardPadding) // it stands at the height of the first line
+      }
+      Text(verbatim: text).type(Type.interfaceLarge).foregroundStyle(Colors.textStrong)
+    }
+    .padding(Sizes.cardPadding).frame(maxWidth: .infinity, alignment: .leading)
+    .background(Colors.surface)
+    .overlay(alignment: .leading) { Colors.warn.frame(width: Sizes.bannerEdge) }
+    .clipShape(shape).overlay { shape.strokeBorder(look.colors.cardEdge) }
   }
 }
 

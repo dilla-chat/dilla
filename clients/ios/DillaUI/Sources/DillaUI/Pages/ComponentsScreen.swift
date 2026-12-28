@@ -145,7 +145,7 @@ private struct ComponentsScreen: View {
         WideButton(title: Words.bootRevokedAction(), kind: .danger, action: press)
         WideButton(title: Words.callStagePreviewJoin(), kind: .join, action: press)
         TextButton(title: Words.a3Step1AlreadyHaveAnAccountSign(), action: press)
-        WideButton(title: Words.a1CheckingHost(host: host), busy: true, action: press)
+        WideButton(title: Words.a1CheckingHost(host: host), busy: true, saysBusy: true, action: press)
       }
       .padding(.horizontal, Sizes.marginRow)
     case .chips(let few, let thread, let text, let many, let all):

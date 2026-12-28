@@ -36,7 +36,7 @@ struct ToastHost: View {
     .animation(Motion.toast.animation(look), value: showing)
     .onChange(of: showing, initial: true) {
       moved = 0
-      if let toast { announce(toast.says.text.plain) }
+      if let toast { announce(toast.says.text.plain, .usual) }
     }
     .task(id: showing) {
       guard toast != nil else { return }

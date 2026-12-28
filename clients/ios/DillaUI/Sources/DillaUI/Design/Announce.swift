@@ -1,9 +1,24 @@
 import SwiftUI
 import UIKit
 
+/// Which of two sentences is heard, when both come at once.
+public enum Turn: Sendable {
+  case usual
+  /// Nothing talks over it.
+  case first
+  /// It waits until the others are said.
+  case after
+}
+
 extension EnvironmentValues {
   /// Says a sentence to someone who listens to the screen, wherever they are on it. A test listens here instead.
-  @Entry public var announce: @MainActor @Sendable (String) -> Void = { AccessibilityNotification.Announcement($0).post() }
+  @Entry public var announce: @MainActor @Sendable (String, Turn) -> Void = { text, turn in
+    var said = AttributedString(text)
+    said.accessibilitySpeechAnnouncementPriority = switch turn { case .usual: .default; case .first: .high; case .after: .low }
+    AccessibilityNotification.Announcement(said).post()
+  }
+  /// Whether a screen reader reads the screen out; nil: as the phone says. Who steers by voice or by a switch hears nothing of it.
+  @Entry public var isReadOut: Bool?
   /// Where a screen reader is. A test stands in for the reader.
   @Entry public var readerFocus = ReaderFocus()
   /// Lets seconds pass. A test has a clock of its own.
@@ -27,7 +42,7 @@ public struct ReaderFocus: Sendable {
 
 extension View {
   /// Says the text when it comes and when another takes its place. `isCountdown`: another number does not make it another text.
-  func announced(_ text: String, isCountdown: Bool = false) -> some View { modifier(Announced(text: text.plain, isCountdown: isCountdown)) }
+  func announced(_ text: String, isCountdown: Bool = false, turn: Turn = .usual) -> some View { modifier(Announced(text: text.plain, isCountdown: isCountdown, turn: turn)) }
 }
 
 /// Something that a screen reader's list of actions offers.
@@ -49,6 +64,11 @@ private struct Announced: ViewModifier {
   @Environment(\.announce) private var announce
   let text: String
   let isCountdown: Bool
+  let turn: Turn
 
-  func body(content: Content) -> some View { content.onChange(of: isCountdown ? text.filter { !$0.isNumber } : text, initial: true) { announce(text) } }
+  func body(content: Content) -> some View { content.onChange(of: isCountdown ? text.filter { !$0.isNumber } : text, initial: true) {
+      // Two that come at once would else be told from the bottom up, and the later one would be cut short.
+      if turn == .after { Task { announce(text, turn) } } else { announce(text, turn) }
+    }
+  }
 }

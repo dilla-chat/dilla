@@ -22,11 +22,12 @@ import UIKit
   let host: UIHostingController<AnyView>
 
   /// `keyboard` is the height that it takes away from the bottom.
-  init(_ screen: some View, text: Double = 1, size: CGSize = CGSize(width: 390, height: 844), keyboard: CGFloat = 0, reducedMotion: Bool = true, heard: Heard? = nil, reader: Reader? = nil) async {
+  init(_ screen: some View, text: Double = 1, size: CGSize = CGSize(width: 390, height: 844), keyboard: CGFloat = 0, reducedMotion: Bool = true, heard: Heard? = nil, reader: Reader? = nil, isReadOut: Bool = true) async {
     Self.listen
     let look = LookSettings(textFactor: text, contrast: false, reducedMotion: reducedMotion)
     let shown = DillaTheme(look: look, pictures: DrawnPictures()) { screen }
-      .environment(\.announce) { heard?.said.append($0) }
+      .environment(\.announce) { heard?.said.append($0); heard?.turns.append($1) }
+      .environment(\.isReadOut, isReadOut)
       .environment(\.readerFocus, ReaderFocus(current: { reader?.at }, move: { reader?.moves.append($0) }))
     host = UIHostingController(rootView: AnyView(shown))
     window = UIWindow(frame: CGRect(origin: .zero, size: size))
@@ -38,10 +39,10 @@ import UIKit
     await settle()
   }
 
-  static func open(_ id: String, text: Double = 1, size: CGSize = CGSize(width: 390, height: 844), keyboard: CGFloat = 0) async throws -> Hosted {
+  static func open(_ id: String, text: Double = 1, size: CGSize = CGSize(width: 390, height: 844), keyboard: CGFloat = 0, heard: Heard? = nil, reader: Reader? = nil, isReadOut: Bool = true) async throws -> Hosted {
     let fixture = try #require(Fixtures.named(id))
     guard case .found(let screen) = screen(of: fixture.model()) else { throw NoScreen(id: id) }
-    return await Hosted(screen, text: text, size: size, keyboard: keyboard)
+    return await Hosted(screen, text: text, size: size, keyboard: keyboard, heard: heard, reader: reader, isReadOut: isReadOut)
   }
   struct NoScreen: Error { let id: String }
 
@@ -92,6 +93,13 @@ import UIKit
     return ask(host.view)
   }
 
+  /// As a reader presses what it is at.
+  func press(_ label: String) async throws {
+    _ = try stop(label).element.accessibilityActivate()
+    await settle()
+  }
+  func isOff(_ label: String) throws -> Bool { try stop(label).traits.contains(.notEnabled) }
+
   func views<View: UIView>(_ kind: View.Type) -> [View] {
     func all(_ view: UIView) -> [View] { (view as? View).map { [$0] } ?? view.subviews.flatMap(all) }
     return all(host.view)
@@ -100,8 +108,9 @@ import UIKit
   /// What is neither under a bar of the system's nor under the keyboard.
   var free: CGRect { window.bounds.inset(by: host.view.safeAreaInsets) }
 
+  /// In the list that is in front: a sheet lies over the page's.
   func scroll(to frame: CGRect) async throws {
-    let list = try #require(views(UIScrollView.self).first)
+    let list = try #require(views(UIScrollView.self).last)
     list.scrollRectToVisible(list.convert(frame, from: nil), animated: false)
     await settle()
   }
@@ -147,7 +156,10 @@ import UIKit
 }
 
 /// What was announced.
-@MainActor final class Heard { var said: [String] = [] }
+@MainActor final class Heard {
+  var said: [String] = []
+  var turns: [Turn] = []
+}
 
 /// A model whose state a test sets, as the client does when something happens.
 @MainActor @Observable final class Played<State: Equatable & Sendable, Action: Equatable & Sendable>: ScreenModel {

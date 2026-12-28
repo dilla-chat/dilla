@@ -32,6 +32,9 @@ struct TickRow: View {
   @Environment(\.look) private var look
   let title: String
   let isTicked: Bool
+  /// In a form it stands at the margin, in smaller letters.
+  var isInForm = false
+  var isOff = false
   let toggle: () -> Void
 
   var body: some View {
@@ -47,11 +50,11 @@ struct TickRow: View {
           }
         }
         .frame(width: Sizes.checkbox, height: Sizes.checkbox)
-        Text(verbatim: title).type(Type.body).foregroundStyle(Colors.text).multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+        Text(verbatim: title).type(isInForm ? Type.interfaceLarge : Type.body).foregroundStyle(isOff ? look.colors.textQuiet : Colors.text).multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
       }
-      .padding(.horizontal, Sizes.marginRow).padding(.vertical, Sizes.settingsRowPadding).frame(minHeight: Sizes.checkboxRow)
+      .padding(.horizontal, isInForm ? 0 : Sizes.marginRow).padding(.vertical, Sizes.settingsRowPadding).frame(minHeight: Sizes.checkboxRow)
     }
-    .buttonStyle(RowStyle())
+    .buttonStyle(RowStyle()).disabled(isOff)
     .isOneButton()
     .accessibilityLabel(Text(said: title)).accessibilityValue(Text(said: isTicked ? Words.voiceRoomOn() : Words.voiceRoomOff())).accessibilityAddTraits(.isToggle)
   }

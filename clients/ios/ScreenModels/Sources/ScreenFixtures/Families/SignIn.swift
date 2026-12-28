@@ -15,13 +15,13 @@ extension Fixtures {
     Fixture("A-1.3", StartState(invite: Cast.Invites.bad, problem: .badInvite), next: typing),
   ]
 
-  private static func typing(_ state: StartState, _ action: StartAction) -> StartState {
+  static func typing(_ state: StartState, _ action: StartAction) -> StartState {
     var next = state
     switch action {
     case .editInvite(let text): next.invite = text
     case .editAddress(let text): next.address = text
     case .pasteInvite: next.invite = Cast.Invites.raid
-    case .connect, .open: break
+    case .connect, .open, .askAgain: break
     }
     return next
   }
@@ -101,16 +101,16 @@ extension Fixtures {
 
   // MARK: The first look at Home
 
-  private static let marks = TabMarks(messages: .new(2), activity: .mention(3))
+  static let marks = TabMarks(messages: .new(2), activity: .mention(3))
 
   private static let main: [Fixture] = [
     Fixture("Main", HomeState(server: head(mentionsElsewhere: 2), rows: .ready(channels), tabs: marks), next: folding(channels)),
     Fixture("C-1.1", HomeState(server: head(), rows: .loading, tabs: marks), next: folding([])),
-    Fixture("C-1.2", HomeState(server: head(mentionsElsewhere: 2), connection: .offline, rows: .ready(offline), tabs: marks), next: folding(offline)),
+    Fixture("C-1.2", HomeState(server: head(mentionsElsewhere: 2), connection: .offline, rows: .ready(sixRows), tabs: marks), next: folding(sixRows)),
     Fixture("410-1.1", HomeState(server: head(), rows: .ready(fewer.filter { if case .category = $0 { false } else { true } })), next: folding([])),
   ]
 
-  private static func head(mentionsElsewhere: Int = 0) -> ServerHead {
+  static func head(mentionsElsewhere: Int = 0) -> ServerHead {
     ServerHead(name: Cast.midgard.name, online: 4, inVoice: 3, mentionsElsewhere: mentionsElsewhere)
   }
 
@@ -123,14 +123,15 @@ extension Fixtures {
   private static let long = HomeRow.channel(ChannelRow(id: "long", name: Cast.Channels.longName))
 
   private static let fewer: [HomeRow] = [lounge, general, raids, loot, long]
-  private static let offline: [HomeRow] = fewer + [.voice(VoiceRow(id: "harbour", name: Cast.Rooms.harbour))]
+  /// As the boards draw it: fewer channels than there are.
+  static let sixRows: [HomeRow] = fewer + [.voice(VoiceRow(id: "harbour", name: Cast.Rooms.harbour))]
   private static let channels: [HomeRow] = fewer + [
     .channel(ChannelRow(id: "officers", name: Cast.Channels.officers, isPrivate: true)),
     .voice(VoiceRow(id: "harbour", name: Cast.Rooms.harbour)), .voice(VoiceRow(id: "afk", name: Cast.Rooms.afk, isAfk: true)),
   ]
 
   /// Folds a category and opens it again. Folded, it keeps its channels with something new.
-  private static func folding(_ whole: [HomeRow]) -> @Sendable (HomeState, HomeAction) -> HomeState {
+  static func folding(_ whole: [HomeRow]) -> @Sendable (HomeState, HomeAction) -> HomeState {
     { state, action in
       guard case .toggleCategory(let id) = action, case .ready(let rows) = state.rows else { return state }
       let isOpen = rows.contains { if case .category(let category) = $0 { category.id == id && !category.folded } else { false } }

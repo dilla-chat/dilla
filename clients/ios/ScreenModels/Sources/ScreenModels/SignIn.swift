@@ -14,6 +14,14 @@ public struct InstanceRow: Equatable, Identifiable, Sendable, Discreet {
   }
 }
 
+/// The app was ended while an account was being made.
+public enum Unfinished: Equatable, Sendable, Discreet {
+  /// None was made. The recovery key that was shown is over.
+  case noAccount
+  /// The answer was lost, so it may be there. `asking`: the instance is asked again.
+  case unknown(instance: Host, asking: Bool)
+}
+
 public enum StartProblem: Equatable, Sendable, CaseIterable { case couldNotConnect, badInvite }
 
 public struct StartState: Equatable, Sendable, Discreet {
@@ -24,18 +32,23 @@ public struct StartState: Equatable, Sendable, Discreet {
   /// The instance that is checked. An invite or a row leads to one that is not in the address field.
   public var checkedHost: String?
   public var problem: StartProblem?
+  public var unfinished: Unfinished?
 
-  public init(invite: String = "", address: String = "", instances: [InstanceRow] = [], checking: Bool = false, checkedHost: String? = nil, problem: StartProblem? = nil) {
+  public init(invite: String = "", address: String = "", instances: [InstanceRow] = [], checking: Bool = false, checkedHost: String? = nil, problem: StartProblem? = nil, unfinished: Unfinished? = nil) {
     self.invite = invite
     self.address = address
     self.instances = instances
     self.checking = checking
     self.checkedHost = checkedHost?.plain
     self.problem = problem
+    self.unfinished = unfinished
   }
 
   /// Whether the action means anything now. A second tap may come before the screen shows that the first one is under way.
-  public func takes(_ action: StartAction) -> Bool { !checking }
+  public func takes(_ action: StartAction) -> Bool {
+    guard action == .askAgain else { return !checking }
+    return if case .unknown(_, asking: false) = unfinished { !checking } else { false }
+  }
 }
 
 public enum StartAction: Equatable, Sendable, Discreet {
@@ -44,6 +57,8 @@ public enum StartAction: Equatable, Sendable, Discreet {
   case editAddress(String)
   case connect
   case open(instanceId: String)
+  /// Whether the account of `Unfinished.unknown` is there.
+  case askAgain
 }
 
 // MARK: Name and password, or a passkey

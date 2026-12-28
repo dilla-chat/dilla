@@ -2,7 +2,8 @@ import SwiftUI
 
 /// The wide button of a form. One main button per screen.
 struct WideButton: View {
-  enum Kind { case main, secondary, danger, join }
+  /// `aside`: the way to begin a step whose end is the main one.
+  enum Kind { case main, secondary, aside, danger, join }
 
   @Environment(\.look) private var look
   let title: String
@@ -11,7 +12,9 @@ struct WideButton: View {
   var arrow = false
   /// A way beside the others: lower, and in regular letters.
   var isLight = false
+  /// The instance is asked, so it is off. A reader is told, unless the title says so itself.
   var busy = false
+  var saysBusy = false
   var off = false
   let action: () -> Void
 
@@ -19,18 +22,18 @@ struct WideButton: View {
     Button(action: action) {
       HStack(spacing: Sizes.buttonGap) {
         if busy { Spinner() }
-        Text(verbatim: arrow ? "\(title) →" : title).type(isLight ? Type.body : Type.row.bold).multilineTextAlignment(.center)
+        Text(verbatim: arrow ? "\(title) →" : title).type(isLight ? kind == .aside ? Type.body.semibold : Type.body : Type.row.bold).multilineTextAlignment(.center)
       }
       .foregroundStyle(ink)
       .padding(.vertical, Sizes.buttonPaddingVertical).padding(.horizontal, Sizes.buttonPaddingHorizontal)
       .frame(maxWidth: .infinity, minHeight: isLight ? Sizes.touchTarget : Sizes.button)
       .background(ground, in: shape)
-      .overlay { if isOff { if let border = look.lengths.offBorder { shape.strokeBorder(look.colors.controlEdge, style: border) } } else if kind == .secondary { shape.strokeBorder(look.colors.controlEdge) } }
+      .overlay { if isOff { if let border = look.lengths.offBorder { shape.strokeBorder(look.colors.controlEdge, style: border) } } else if kind == .secondary { shape.strokeBorder(look.colors.controlEdge) } else if kind == .aside { shape.strokeBorder(look.colors.accentSign) } }
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
     .disabled(isOff)
-    .accessibilityLabel(Text(said: title.replacing(" →", with: "").plain))
+    .accessibilityLabel(Text(said: title.replacing(" →", with: "").plain)).accessibilityValue(Text(said: busy && !saysBusy ? Words.s41CheckingWithTheServer() : ""))
   }
 
   private var isOff: Bool { off || busy }
@@ -38,14 +41,18 @@ struct WideButton: View {
 
   private var ink: Color {
     if isOff { return look.colors.textQuiet }
-    return kind == .secondary ? Colors.text : Colors.inkOnAccent
+    return switch kind {
+    case .secondary: Colors.text
+    case .aside: look.colors.accentSign
+    default: Colors.inkOnAccent
+    }
   }
 
   private var ground: Color {
     if isOff { return Colors.surfaceHigh }
     return switch kind {
     case .main: Colors.accent
-    case .secondary: .clear
+    case .secondary, .aside: .clear
     case .danger: Colors.danger
     case .join: Colors.live
     }

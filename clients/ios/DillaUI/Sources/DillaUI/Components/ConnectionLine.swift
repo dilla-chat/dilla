@@ -42,8 +42,8 @@ private struct ConnectionAnnounced: ViewModifier {
 
   func body(content: Content) -> some View {
     content.onChange(of: line, initial: true) { before, now in
-      if now == .offline { announce(ConnectionLine.offline.text) }
-      if now == nil && before != nil { announce(Words.s413Connected()) }
+      if now == .offline { announce(ConnectionLine.offline.text, .usual) }
+      if now == nil && before != nil { announce(Words.s413Connected(), .usual) }
     }
   }
 }

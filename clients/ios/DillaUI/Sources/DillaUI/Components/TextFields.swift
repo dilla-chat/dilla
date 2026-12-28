@@ -2,7 +2,12 @@ import SwiftUI
 import UIKit
 
 /// What is typed into a field: chooses the keyboard, what the phone offers to fill in, and what it leaves alone.
-enum FieldKind { case invite, address, username, password, code, key }
+enum FieldKind { case invite, address, username, password, newPassword, code, key }
+
+extension FieldKind {
+  /// A password is what was typed. Everything else is shown and taken without the signs that turn letters.
+  func clean(_ text: String) -> String { self == .password || self == .newPassword ? text : text.plain }
+}
 
 /// A field with its label above and its problem under it. The text is the state's; the field keeps only the cursor and the focus.
 struct LabelledField: View {
@@ -19,7 +24,11 @@ struct LabelledField: View {
   var isWrong = false
   var isOff = false
   var helper: (title: String, action: () -> Void)?
-  var clean: (String) -> String = { $0 }
+  var clean: ((String) -> String)?
+  /// With another number the cursor goes into the field.
+  var called = 0
+  /// Which problem is heard where two come at once.
+  var turn = Turn.usual
   var submit: () -> Void = {}
   let edit: (String) -> Void
 
@@ -34,7 +43,7 @@ struct LabelledField: View {
       .type(Type.interface).foregroundStyle(look.colors.textQuiet).padding(.bottom, Sizes.fieldLabelGap)
       .accessibilityHidden(true)
       HStack(spacing: 0) {
-        TextInput(text: text, label: label, value: count?.text, placeholder: placeholder, kind: kind, token: Type.field, isOff: isOff, clean: clean, submit: submit, focus: { focused = $0 }, edit: edit)
+        TextInput(text: kind.clean(text), label: label, value: count?.text, placeholder: placeholder, kind: kind, token: Type.field, isOff: isOff, called: called, clean: clean ?? kind.clean, submit: submit, focus: { focused = $0 }, edit: edit)
           .frame(maxWidth: .infinity, maxHeight: .infinity)
         if let helper {
           Button(action: helper.action) {
@@ -48,7 +57,7 @@ struct LabelledField: View {
       }
       .frame(height: look.isLarge ? Sizes.largestField : Sizes.fieldHeight)
       .fieldBox(isWrong || problem != nil ? .wrong : focused ? .inUse : .atRest, isInUse: focused)
-      if let problem { ProblemLine(text: problem).padding(.top, Sizes.fieldErrorGap) }
+      if let problem { ProblemLine(text: problem, turn: turn).padding(.top, Sizes.fieldErrorGap) }
     }
   }
 }
@@ -80,16 +89,17 @@ private struct FieldBox: ViewModifier {
 /// What is wrong, in red and with a sign, so that the colour does not say it alone. A screen reader says it when it comes.
 struct ProblemLine: View {
   let text: String
+  var turn = Turn.usual
 
   var body: some View {
     HStack(alignment: .firstTextBaseline, spacing: Sizes.fieldErrorGap) {
       Text(verbatim: "!").accessibilityHidden(true)
-      Text(verbatim: text)
+      Text(ours: text)
     }
     .type(Type.interface).foregroundStyle(Colors.danger)
     .fixedSize(horizontal: false, vertical: true)
     .frame(maxWidth: .infinity, alignment: .leading)
-    .announced(text)
+    .announced(text, turn: turn)
   }
 }
 
@@ -135,6 +145,7 @@ private struct TextInput: UIViewRepresentable {
   let token: TypeToken
   var isDrawn = true
   var isOff = false
+  var called = 0
   let clean: (String) -> String
   let submit: () -> Void
   let focus: (Bool) -> Void
@@ -162,6 +173,7 @@ private struct TextInput: UIViewRepresentable {
     case .address: (field.keyboardType, field.returnKeyType, field.textContentType) = (.URL, .go, .URL)
     case .username: (field.returnKeyType, field.textContentType) = (.next, .username)
     case .password: (field.returnKeyType, field.textContentType, field.isSecureTextEntry) = (.go, .password, true)
+    case .newPassword: (field.returnKeyType, field.textContentType, field.isSecureTextEntry) = (.go, .newPassword, true)
     case .code: (field.keyboardType, field.textContentType) = (.numberPad, .oneTimeCode)
     case .key: (field.keyboardType, field.autocapitalizationType, field.returnKeyType) = (.asciiCapable, .allCharacters, .go)
     }
@@ -186,6 +198,10 @@ private struct TextInput: UIViewRepresentable {
     field.spokenValue = value
     if field.text != text, field.markedTextRange == nil { field.write(text, cursor: text.utf16.count) } // letters that are being composed stay
     context.coordinator.held = text
+    if context.coordinator.called != called {
+      context.coordinator.called = called
+      Task { field.becomeFirstResponder() } // it tells the view, which is being drawn now
+    }
   }
 
   func sizeThatFits(_ proposal: ProposedViewSize, uiView: InsetField, context: Context) -> CGSize? {
@@ -197,10 +213,12 @@ private struct TextInput: UIViewRepresentable {
     var drawn: LookSettings?
     /// What the model has, or was last told: the next update of the view may be a few changes behind.
     var held: String
+    var called: Int
 
     init(_ input: TextInput) {
       self.input = input
       held = input.text
+      called = input.called
     }
 
     /// While something is under way the field stays in use, with its keyboard, and takes nothing. A field that is switched off lets
@@ -278,8 +296,16 @@ final class InsetField: UITextField {
     set { super.accessibilityValue = newValue }
   }
 
+  /// What tells a reader not to say the letters that are typed. The system has no name for it, and drops it from a field that is in
+  /// use when the page changes around that.
+  private static let secretMark: UIAccessibilityTraits = {
+    let secret = UITextField()
+    secret.isSecureTextEntry = true
+    return secret.accessibilityTraits.subtracting(UITextField().accessibilityTraits)
+  }()
+
   override var accessibilityTraits: UIAccessibilityTraits {
-    get { isRefusing ? super.accessibilityTraits.union(.notEnabled) : super.accessibilityTraits }
+    get { super.accessibilityTraits.union(isRefusing ? .notEnabled : []).union(isSecureTextEntry ? Self.secretMark : []) }
     set { super.accessibilityTraits = newValue }
   }
 

@@ -1,3 +1,153 @@
+import ScreenModels
+
 extension Fixtures {
-  static let join: [Fixture] = []
+  static let join: [Fixture] = invite + account + key + factor + code + codes + homes + sheets + starts
+
+  private static let instance: Host = host(Cast.midgard.host)
+  private static let handle = Cast.ada.handle
+
+  private static func host(_ name: String) -> Host {
+    guard let host = Host.of(name) else { preconditionFailure("no host") }
+    return host
+  }
+
+  // MARK: The invite
+
+  private static let invite: [Fixture] = [
+    Fixture("Join", opened(), next: typing),
+    Fixture("A-5.2", opened(problem: .expired, leadsBack: true), next: typing),
+    Fixture("A-6.1", opened(problem: .noNewAccounts, leadsBack: true), next: typing),
+  ]
+
+  private static func opened(problem: InviteProblem? = nil, leadsBack: Bool = false) -> JoinState {
+    JoinState(invite: Secret(Cast.Invites.raid), host: instance, problem: problem, leadsBack: leadsBack)
+  }
+
+  private static func typing(_ state: JoinState, _ action: JoinAction) -> JoinState {
+    guard case .edit(let invite) = action else { return state }
+    var next = state
+    (next.invite, next.problem) = (invite, nil)
+    // Where it leads, as the core would say it.
+    let scheme = "https://"
+    next.host = invite.text.hasPrefix(scheme) ? Host.of(String(invite.text.dropFirst(scheme.count).prefix { $0 != "/" })) : nil
+    return next
+  }
+
+  // MARK: Name and password
+
+  /// The instance takes no shorter one.
+  private static let shortestPassword = 12
+
+  private static let account: [Fixture] = [
+    Fixture("Account", filled(), next: typing),
+    Fixture("A-5.1", filled { $0.terms = Terms(ticked: true) }, next: typing),
+    Fixture("A-5.3", filled { ($0.password, $0.nameProblem, $0.passwordTooShort) = (Secret(String(Cast.Secrets.password.prefix(8))), .taken, true) }, next: typing),
+    Fixture("Account:state=void", filled { ($0.nameProblem, $0.keyIsVoid) = (.taken, true) }, next: typing),
+  ]
+
+  private static func filled(_ change: (inout AccountState) -> Void = { _ in }) -> AccountState {
+    var state = AccountState(instance: instance, name: handle, password: Secret(Cast.Secrets.password))
+    change(&state)
+    return state
+  }
+
+  private static func typing(_ state: AccountState, _ action: AccountAction) -> AccountState {
+    var next = state
+    func lift() { if case .tooManyTries = state.failure {} else { next.failure = nil } }
+    switch action {
+    case .editName(let name): (next.name, next.nameProblem) = (name, nil); lift()
+    case .editPassword(let password): (next.password, next.passwordTooShort) = (password, false); lift()
+    case .tickTerms(let ticked): next.terms?.ticked = ticked
+    case .agree: next.terms?.done = true
+    case .create: next.passwordTooShort = state.password.text.count < shortestPassword
+    default: break
+    }
+    return next
+  }
+
+  // MARK: The recovery key
+
+  private static let key: [Fixture] = [
+    Fixture("RecoveryKey", shown(), next: ticking),
+    Fixture("RecoveryKey:state=making", shown(saved: true, busy: true), next: ticking),
+    Fixture("RecoveryKey:state=dropped", shown(saved: true, failure: .connectionDropped), next: ticking),
+    Fixture("RecoveryKey:state=unknown", shown(saved: true, failure: .unknown), next: ticking),
+  ]
+
+  private static func shown(saved: Bool = false, busy: Bool = false, failure: AccountFailure? = nil) -> RecoveryKeyState {
+    let signs = Array(Cast.Secrets.recoveryKey), length = AddDeviceState.groupLength
+    let groups = stride(from: 0, to: signs.count, by: length).map { Secret(String(signs[$0..<min($0 + length, signs.count)])) }
+    return RecoveryKeyState(instance: instance, handle: handle, groups: groups, saved: saved, busy: busy, failure: failure)
+  }
+
+  private static func ticking(_ state: RecoveryKeyState, _ action: RecoveryKeyAction) -> RecoveryKeyState {
+    var next = state
+    if case .tick(let saved) = action { next.saved = saved }
+    return next
+  }
+
+  // MARK: The second factor
+
+  private static let factor: [Fixture] = [Fixture("SecondFactor", FactorState(instance: instance, handle: handle, passkeyPossible: true), sends: FactorAction.self)]
+
+  private static let code: [Fixture] = [
+    Fixture("Code", setup(), next: typing),
+    Fixture("A-6.2", setup(problem: .connectionDropped), next: typing),
+    Fixture("Code:state=again", setup(digits: "", replacesEarlier: true), next: typing),
+  ]
+
+  private static func setup(digits: String = "481204", problem: DigitsProblem? = nil, replacesEarlier: Bool = false) -> AuthenticatorState {
+    AuthenticatorState(instance: instance, handle: handle, setupKey: Secret(Cast.Secrets.setupKey), digits: Secret(digits), problem: problem, replacesEarlier: replacesEarlier)
+  }
+
+  private static func typing(_ state: AuthenticatorState, _ action: AuthenticatorAction) -> AuthenticatorState {
+    var next = state
+    if case .edit(let digits) = action { (next.digits, next.problem) = (digits, nil) }
+    return next
+  }
+
+  private static let codes: [Fixture] = [false, true].map { again in
+    Fixture(again ? "Done:state=again" : "Done", BackupCodesState(instance: instance, handle: handle, codes: Cast.backupCodes.map(Secret.init), replacesEarlier: again)) { (state: BackupCodesState, action: BackupCodesAction) in
+      var next = state
+      if case .tick(let saved) = action { next.saved = saved }
+      return next
+    }
+  }
+
+  // MARK: Home, and the sheet over it
+
+  private static let homes: [Fixture] = [
+    Fixture("A-7.1", HomeState(server: nil, rows: .noServer(instance: instance, handle: handle)), sends: HomeAction.self),
+    Fixture("A-7.2", behind(restored: Progress(done: 3, total: 10)), next: folding(counted)),
+  ]
+
+  /// Nobody is named in the voice channel here.
+  private static let counted: [HomeRow] = sixRows.map { row in
+    if case .voice(let voice) = row { .voice(VoiceRow(id: voice.id, name: voice.name, count: voice.count)) } else { row }
+  }
+
+  private static func behind(restored: Progress? = nil) -> HomeState {
+    HomeState(server: head(mentionsElsewhere: 2), rows: .ready(counted), tabs: marks, restored: restored)
+  }
+
+  private static let sheets: [Fixture] = [("C-6.1", nil), ("C-6.2", .expired), ("States-C-6:state=signedout", .signedOut)].map { (id: String, problem: JoinServerProblem?) in
+    let invite = JoinServerState(invite: Secret(Cast.Invites.vanaheim), instance: instance, handle: handle, problem: problem)
+    return Fixture(id, InviteOverHome(home: behind(), invite: invite)) { (state: InviteOverHome, action: InviteOverHomeAction) in
+      var next = state
+      switch action {
+      case .invite(.edit(let invite)):
+        next.invite?.invite = invite
+        if state.invite?.problem != .signedOut { next.invite?.problem = nil }
+      case .invite(.cancel): next.invite = nil
+      default: break
+      }
+      return next
+    }
+  }
+
+  // MARK: The next start after the app was ended
+
+  private static let starts: [Fixture] = [("noaccount", Unfinished.noAccount), ("unknown", .unknown(instance: instance, asking: false))].map { name, unfinished in
+    Fixture("Start:state=\(name)", StartState(address: Cast.midgard.host, unfinished: unfinished), next: typing)
+  }
 }

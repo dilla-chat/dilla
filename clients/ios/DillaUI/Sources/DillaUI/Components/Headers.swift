@@ -91,8 +91,10 @@ extension String {
   fileprivate var nonEmpty: String? { isEmpty ? nil : self }
 }
 
-/// Dilla's sign and name on the first screen.
+/// Dilla's sign and name, where no way leads back.
 struct BrandHeader: View {
+  var withCaret = false
+
   var body: some View {
     let name = Words.settingsRedesignAboutGroupDilla()
     HStack(spacing: Sizes.rowGap) {
@@ -100,6 +102,7 @@ struct BrandHeader: View {
         .frame(minWidth: Sizes.brandTile, minHeight: Sizes.brandTile)
         .background(Colors.brand, in: RoundedRectangle(cornerRadius: Sizes.radiusRow))
       Text(verbatim: name).type(Type.interface.bold.inCapitals).foregroundStyle(Colors.text)
+      if withCaret { Caret(isSmall: true) }
     }
     .frame(minHeight: Sizes.touchTarget)
     .accessibilityElement(children: .ignore).accessibilityLabel(Text(said: name))
@@ -150,7 +153,8 @@ struct HomeHeader: View {
   /// The list of the others is there, and the name closes it.
   var isOpen = false
   let openServers: () -> Void
-  let search: () -> Void
+  /// Nil where there is nothing to search.
+  let search: (() -> Void)?
 
   var body: some View {
     HStack(spacing: Sizes.serverSwitchGap) {
@@ -187,13 +191,15 @@ struct HomeHeader: View {
         }
       }
       .accessibilityElement(children: .contain) // both of them before what stands beside them
-      Button(action: search) {
-        Icons.searchHeader.resizable().frame(width: Sizes.searchIcon, height: Sizes.searchIcon).foregroundStyle(Colors.text)
-          .frame(width: Sizes.searchButton, height: Sizes.searchButton)
-          .overlay { RoundedRectangle(cornerRadius: Sizes.radiusButton).strokeBorder(look.colors.controlEdge) }
-          .contentShape(Rectangle())
+      if let search {
+        Button(action: search) {
+          Icons.searchHeader.resizable().frame(width: Sizes.searchIcon, height: Sizes.searchIcon).foregroundStyle(Colors.text)
+            .frame(width: Sizes.searchButton, height: Sizes.searchButton)
+            .overlay { RoundedRectangle(cornerRadius: Sizes.radiusButton).strokeBorder(look.colors.controlEdge) }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).accessibilityLabel(Text(said: Words.signalSettingsKeyboardSearch()))
       }
-      .buttonStyle(.plain).accessibilityLabel(Text(said: Words.signalSettingsKeyboardSearch()))
     }
     .padding(EdgeInsets(top: Sizes.headerHomePaddingTop, leading: Sizes.headerHomePaddingStart, bottom: Sizes.headerHomePaddingBottom, trailing: Sizes.headerHomePaddingEnd))
     .overlay(alignment: .bottom) { look.colors.hairline.frame(height: 1) }

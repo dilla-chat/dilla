@@ -63,9 +63,9 @@ public struct Link: Equatable, Hashable, Sendable, CustomStringConvertible, Cust
 
 // Written out, and no case ignored by an engine: some take U+017F for an s then, and U+212A for a k.
 extension Unicode.Scalar {
-  fileprivate var isDigit: Bool { ("0"..."9").contains(self) }
-  fileprivate var isLetterOrDigit: Bool { isDigit || ("a"..."z").contains(self) || ("A"..."Z").contains(self) }
-  fileprivate var isHexDigit: Bool { isDigit || ("a"..."f").contains(self) || ("A"..."F").contains(self) }
+  var isDigit: Bool { ("0"..."9").contains(self) }
+  var isLetterOrDigit: Bool { isDigit || ("a"..."z").contains(self) || ("A"..."Z").contains(self) }
+  var isHexDigit: Bool { isDigit || ("a"..."f").contains(self) || ("A"..."F").contains(self) }
   fileprivate var isOfHost: Bool { isLetterOrDigit || self == "." || self == "-" }
 }
 

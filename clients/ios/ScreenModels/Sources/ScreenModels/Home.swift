@@ -123,10 +123,12 @@ public enum HomeRow: Equatable, Identifiable, Sendable {
   }
 }
 
-public enum HomeRows: Equatable, Sendable {
+public enum HomeRows: Equatable, Sendable, Discreet {
   case loading
   case failed
   case ready([HomeRow])
+  /// The account is in no server yet.
+  case noServer(instance: Host, handle: String)
 }
 
 public enum HomeNotice: Equatable, Sendable, Discreet {
@@ -143,14 +145,20 @@ public struct HomeState: Equatable, Sendable {
   public var callBar: CallBar?
   public var tabs: TabMarks
   public var notice: HomeNotice?
+  /// How much of the history is there. Once all of it is, the view-model takes this away after a moment.
+  public var restored: Progress?
+  /// Parts of the history could not be restored. Said until the person closes it.
+  public var hasGaps: Bool
 
-  public init(server: ServerHead?, connection: ConnectionLine? = nil, rows: HomeRows, callBar: CallBar? = nil, tabs: TabMarks = TabMarks(), notice: HomeNotice? = nil) {
+  public init(server: ServerHead?, connection: ConnectionLine? = nil, rows: HomeRows, callBar: CallBar? = nil, tabs: TabMarks = TabMarks(), notice: HomeNotice? = nil, restored: Progress? = nil, hasGaps: Bool = false) {
     self.server = server
     self.connection = connection
     self.rows = rows
     self.callBar = callBar
     self.tabs = tabs
     self.notice = notice
+    self.restored = restored
+    self.hasGaps = hasGaps
   }
 }
 
@@ -167,6 +175,8 @@ public enum HomeAction: Equatable, Sendable {
   case toggleMute
   case leaveCall
   case tab(HomeTab)
+  case joinServer
+  case closeHistory
 }
 
 public enum TabsAction: Equatable, Sendable { case tab(HomeTab) }
