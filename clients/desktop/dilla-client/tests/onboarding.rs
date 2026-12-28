@@ -336,7 +336,27 @@ async fn invite_name_written_key_lands_in_server() {
     stop(owner_client).await;
 }
 
-/// The account was made and the answer lost: nothing is sent again and the keys stay. The next start of the app proves with
+/// The account was made and the answer lost, and the app was told that nobody knows it: the second request, with the same
+/// keys and another name, is refused, and the device's key finds the account that the first one made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad"]
+async fn a_second_request_finds_the_account_of_the_first() {
+    let host = tokio::task::spawn_blocking(|| host::start_host("t25-second", "127.0.0.1:0", None))
+        .await
+        .unwrap();
+    let invite = host.invites.last().unwrap().clone();
+    let (cfg, kc, _root) = new_device(&host, "second");
+    let mut signup = Signup::new(cfg, kc).unwrap();
+    signup.begin().await.expect("keys");
+    signup.fail_next_account_decode();
+    let lost = signup.submit(&invite, "first", Some(PASSWORD)).await;
+    assert_eq!(lost, Err(SignupError::Stalled));
+    let found = signup.submit(&invite, "other", Some(PASSWORD)).await;
+    assert_eq!(found.map(|s| s.username), Ok("first".into()));
+    assert!(matches!(signup.resume().await, Ok(Resumed::Done(_))));
+}
+
+/// The account was made and the answer lost: the keys stay. The next start of the app proves with
 /// the device's key that the account is its own and finishes it, and the recovery key that was written down opens it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs dillad"]
@@ -350,12 +370,8 @@ async fn an_account_whose_answer_was_lost_is_finished() {
     let mut signup = Signup::new(cfg.clone(), kc.clone()).unwrap();
     let written = signup.begin().await.expect("keys").hyphenated();
     signup.fail_next_account_decode();
-    for _ in 0..2 {
-        assert_eq!(
-            signup.submit(&invite, "garbled", Some(PASSWORD)).await,
-            Err(SignupError::Stalled)
-        );
-    }
+    let lost = signup.submit(&invite, "garbled", Some(PASSWORD)).await;
+    assert_eq!(lost, Err(SignupError::Stalled));
     let kept = signup.reset();
     assert_eq!(kept, Err(SignupError::Stalled), "the keys are kept");
     drop(signup);
@@ -395,8 +411,8 @@ async fn an_account_whose_answer_was_lost_is_finished() {
     stop(client).await;
 }
 
-/// Another account took the name while the request was lost on its way: this device is not known there, so its keys go and
-/// the person chooses another name.
+/// Another account took the name while the request was lost on its way: it is not taken for one's own, and another name
+/// makes the account with the keys that were shown.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs dillad"]
 async fn a_name_taken_meanwhile_is_not_taken_for_ones_own() {
@@ -420,12 +436,13 @@ async fn a_name_taken_meanwhile_is_not_taken_for_ones_own() {
         .await
         .expect("the other account");
 
-    assert_eq!(signup.resume().await, Ok(Resumed::Fresh));
-    signup.begin().await.expect("new keys");
+    assert_eq!(signup.resume().await, Ok(Resumed::NotKnown));
     assert_eq!(
         signup.submit(&invite, "wanted", Some(PASSWORD)).await,
         Err(SignupError::UsernameTaken)
     );
+    let done = signup.submit(&invite, "another", Some(PASSWORD)).await;
+    assert_eq!(done.map(|s| s.username), Ok("another".into()));
 }
 
 /// Fix round 1 (item 2): a client that starts in FactorSetup after a restart still finds the sign-up's kept join,

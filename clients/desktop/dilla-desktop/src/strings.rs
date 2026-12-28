@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2833] = [
+pub static STRINGS: [(&str, &str); 2841] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -1294,15 +1294,17 @@ pub static STRINGS: [(&str, &str); 2833] = [
     ("onboarding.done.ready", "{server} is waiting in #{channel}."),
     ("onboarding.done.title", "You’re in"),
     ("onboarding.error.detailsRefused", "{instance} did not accept these details. Check the username and the password."),
+    ("onboarding.error.deviceRefused", "This device cannot finish that account. Remove the instance under “Your instances”, then sign in again."),
     ("onboarding.error.inviteInvalid", "This invite is expired, used up or unknown. Ask for a new one."),
     ("onboarding.error.inviteRequired", "Paste the invite you were given."),
     ("onboarding.error.network", "The connection dropped while creating your account. Try again to finish."),
     ("onboarding.error.other", "The account could not be created ({code}). Try again."),
+    ("onboarding.error.otherInstance", "There is another Dilla instance at this address now. The account you started cannot be finished here. If the change is permanent, start over."),
     ("onboarding.error.passwordShort", "Use at least 12 characters."),
     ("onboarding.error.rateLimited", "Too many attempts from this network. Try again in {seconds} s."),
     ("onboarding.error.rateLimitedNoWait", "Too many attempts from this network. Wait a few minutes, then try again."),
     ("onboarding.error.reload", "Try again"),
-    ("onboarding.error.unsure", "Dilla could not find out whether your account was made. Try again."),
+    ("onboarding.error.unsure", "Dilla could not find out whether your account was made. Keep your recovery key and try again. If the instance is gone for good, start over."),
     ("onboarding.error.usernameRule", "Use 3 to 32 characters: a–z, 0–9, dot, underscore or hyphen, with no dot at the start or end."),
     ("onboarding.error.usernameTaken", "That username is taken. Try another."),
     ("onboarding.identity.body", "Pick a username and a password. Your username is how people mention you."),
@@ -1311,6 +1313,8 @@ pub static STRINGS: [(&str, &str); 2833] = [
     ("onboarding.identity.submit", "Create account"),
     ("onboarding.identity.title", "Create your account"),
     ("onboarding.identity.username", "Username"),
+    ("onboarding.kept.notKnown", "{instance} does not know your account yet. Enter a username and a password again. The recovery key you saved stays the same. If you do not have it, start over."),
+    ("onboarding.kept.refused", "The recovery key you saved stays the same. If you do not have it, start over."),
     ("onboarding.keys.ackHint", "Tick the box to continue."),
     ("onboarding.keys.acknowledge", "I saved my recovery key somewhere safe"),
     ("onboarding.keys.body", "Shown once. You need it to add another device."),
@@ -1326,6 +1330,10 @@ pub static STRINGS: [(&str, &str); 2833] = [
     ("onboarding.keys.submitting", "Creating account…"),
     ("onboarding.keys.title", "Save your recovery key"),
     ("onboarding.next", "Continue"),
+    ("onboarding.startOver.body", "Dilla does not know whether your account was made. If it was, only this device can finish it. If you start over, nobody can sign in to that account, and its name may stay taken."),
+    ("onboarding.startOver.confirm", "Start over"),
+    ("onboarding.startOver.keep", "Keep trying"),
+    ("onboarding.startOver.title", "Start over?"),
     ("onboarding.step", "New account · step {n} of {total}"),
     ("pane.resize.aside", "resize the side panel"),
     ("pane.resize.sidebar", "resize the channel list"),
