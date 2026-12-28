@@ -52,6 +52,8 @@ function world(over = {}) {
     // The newest runs with no status filter (the run itself, unless `over` says otherwise).
     table[`${SIGN_RUNS}?event=${event}&per_page=100`] = { workflow_runs: over.recentRuns === undefined ? [{ id: 7, status: 'in_progress' }] : over.recentRuns };
   }
+  // And once with no filter at all.
+  table[`${SIGN_RUNS}?per_page=100`] = { workflow_runs: over.unfilteredRuns ?? over.recentRuns ?? [{ id: 7, status: 'in_progress' }] };
   // The release hold: the desktop-publish environment as the API gives it (none unless `over` has one: a 404), and
   // its branch list (main alone, as RELEASING.md's "Once" block leaves it, unless `over.branches` says otherwise;
   // null is a list that cannot be read).
@@ -422,6 +424,18 @@ test('a_run_waiting_for_its_go_blocks_every_other_sign_run', async () => {
   rmSync(own.dir, { recursive: true, force: true });
 });
 
+// GitHub's event filter could lag or miss a run: the gate does not rest on it alone.
+test('a_run_that_only_the_unfiltered_list_shows_blocks_too', async () => {
+  const own = { id: 7, status: 'in_progress' };
+  for (const run0 of [{ event: 'workflow_run', head_repository: { full_name: REPO } }, {}]) {
+    await refuses({ unfilteredRuns: [own, { id: 15, status: 'waiting', ...run0 }] }, /another desktop-sign run is waiting; one release at a time/);
+  }
+  await refuses({ unfilteredRuns: 'none' }, /malformed workflow run list/);
+  const w = world({ unfilteredRuns: [own, { id: 15, status: 'waiting', event: 'pull_request', head_repository: { full_name: 'fork/r' } }, { id: 5, status: 'completed' }] });
+  await w.gate();
+  rmSync(w.dir, { recursive: true, force: true });
+});
+
 // A pull request may give desktop-sign.yml another trigger and any run-name; GitHub lists its run under the same file.
 test('a_forks_run_never_blocks_a_release_and_an_unclear_one_does', async () => {
   const fork = { head_repository: { full_name: 'fork/r' } };
@@ -456,8 +470,8 @@ test('a run that has not completed blocks whatever its status is called', async 
   const w = world({ recentRuns: [{ id: 7, status: 'in_progress' }, ...done] });
   await w.gate();
   for (const event of ['workflow_run', 'workflow_dispatch']) assert.ok(w.seen.includes(`${SIGN_RUNS}?event=${event}&per_page=100`), event);
-  // Every list is asked for by event: enough runs of pull requests would push one of ours off a page.
-  assert.ok(w.seen.filter((path) => path.startsWith(SIGN_RUNS)).every((path) => /[?&]event=workflow_(run|dispatch)&/.test(path)), w.seen.join('\n'));
+  // Every list but one is asked for by event: enough runs of pull requests would push one of ours off a page.
+  assert.deepEqual(w.seen.filter((path) => path.startsWith(SIGN_RUNS) && !/[?&]event=workflow_(run|dispatch)&/.test(path)), [`${SIGN_RUNS}?per_page=100`]);
   rmSync(w.dir, { recursive: true, force: true });
   // A list the gate cannot read refuses.
   for (const recentRuns of [null, {}, 'none']) await refuses({ recentRuns }, /malformed workflow run list/);

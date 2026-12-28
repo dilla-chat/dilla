@@ -51,7 +51,7 @@ function ciWorld({ attempt = 1, run: over = {}, jobs = [job('node'), starved()],
     calls.push(`${method} ${url.pathname}`);
     if (method === 'POST') return new Response(null, { status: 201 });
     if (isRunRead(url)) return Response.json(ciRun(42, { run_attempt: attempt, ...over }));
-    if (url.pathname === `/repos/o/r/actions/runs/42/attempts/${attempt}/jobs`) return Response.json({ jobs });
+    if (url.pathname === `/repos/o/r/actions/runs/42/attempts/${attempt}/jobs`) return Response.json({ jobs: typeof jobs === 'function' ? jobs() : jobs });
     if (url.pathname === '/repos/o/r/actions/workflows/5/runs') return typeof runs === 'function' ? runs() : Response.json({ workflow_runs: runs });
     if (/^\/repos\/[^/]+\/[^/]+\/branches\/[^/]+$/.test(url.pathname)) return branch();
     return new Response('', { status: 404 });
@@ -59,6 +59,8 @@ function ciWorld({ attempt = 1, run: over = {}, jobs = [job('node'), starved()],
   const go = (env = {}, options = {}) => run(envFor({ RUN_ATTEMPT: String(attempt), ...env }), { fetchImpl, sleep: async () => {}, log: (l) => lines.push(l), ...options });
   return { calls, lines, go, fetchImpl };
 }
+/** A job that GitHub's list still shows as running. */
+const late = (name = 'go') => job(name, { status: 'in_progress', conclusion: null });
 const RERUN_CALL = 'POST /repos/o/r/actions/runs/42/rerun-failed-jobs';
 const written = (w) => w.calls.filter((c) => c.startsWith('POST'));
 
@@ -203,11 +205,15 @@ test('starvation_says_what_the_tool_will_do_with_the_attempt_that_is_ending', as
   assert.deepEqual(await ask({ run: { event: 'schedule', display_title: 'desktop-gpui [nightly]', created_at: new Date(Date.now() - MAX_AGE_MS - 1000).toISOString() } }), { again: false, why: 'it is more than 24 hours old' });
   const nightly = { event: 'schedule', display_title: 'desktop-gpui [nightly]' };
   assert.deepEqual(await ask({ runs: [ciRun(43, nightly)] }), { again: false, why: 'run 43 is newer' });
-  // Not starvation alone: a real failure, nothing starved, or a job that has not ended.
-  for (const jobs of [[starved(), job('go', { conclusion: 'failure' }), self], [job('go', { conclusion: 'failure' }), self], [starved(), job('go', { status: 'in_progress', conclusion: null }), self]]) {
+  // Not starvation alone: a real failure, or nothing starved.
+  for (const jobs of [[starved(), job('go', { conclusion: 'failure' }), self], [job('go', { conclusion: 'failure' }), self]]) {
     assert.equal(await ask({ jobs }), null);
   }
   await assert.rejects(ask({ runs: () => new Response('', { status: 403 }) }), /403/);
+  // A job that has not ended: read again, and unclear when that stays so.
+  await assert.rejects(ask({ jobs: [starved(), late(), self] }), /unclear/);
+  let reads = 0;
+  assert.deepEqual(await ask({ jobs: () => [starved(), ++reads < 3 ? late() : job('go'), self] }), { again: true });
 });
 
 test('a_later_attempt_of_a_sign_run_is_never_answered', async () => {
@@ -356,7 +362,7 @@ function signWorld({ run: theRun = signRun(), jobs = signJobs(), releaseRuns, si
     if (method === 'POST') { bodies.push(body === undefined ? undefined : JSON.parse(body)); return new Response(null, { status: 204 }); }
     if (isRunRead(url)) return Response.json(typeof theRun === 'function' ? theRun() : theRun);
     if (notReplaced(url)) return notReplaced(url);
-    if (url.pathname.endsWith('/jobs')) return Response.json({ jobs });
+    if (url.pathname.endsWith('/jobs')) return Response.json({ jobs: typeof jobs === 'function' ? jobs() : jobs });
     if (url.pathname === '/repos/o/r/actions/workflows/desktop-release.yml/runs') {
       return Response.json({ workflow_runs: (releaseRuns ?? [greenRelease(), greenRelease({ id: 800 })]).filter((r) => r.event === url.searchParams.get('event')) });
     }
@@ -490,8 +496,8 @@ test('a_sign_run_whose_draft_is_complete_is_not_dispatched_again', async () => {
     'attach skipped behind a starved build': [job('gate'), job('build-win'), starved('build-mac'), skipped('sign'), skipped('attach'), skipped('publish'), skipped('feed')],
     'no attach job at all': signJobs().filter((j) => j.name !== 'attach'),
     'a job only named like it': [job('gate'), job('pre-attach'), job('attach (retry)'), starved('build-mac'), skipped('attach')],
-    'attach still running': [job('gate'), starved('build-mac'), job('attach', { status: 'in_progress', conclusion: 'success' })],
   };
+  assert.equal(draftIsComplete([job('gate'), starved('build-mac'), job('attach', { status: 'in_progress', conclusion: 'success' })]), false, 'attach still running');
   for (const [what, jobs] of Object.entries(before)) {
     assert.equal(draftIsComplete(jobs), false, what);
     const w = signWorld({ jobs });
@@ -827,8 +833,8 @@ test('a_forks_runs_are_never_taken_for_ours', async () => {
   // I2: a pull request may give any workflow file another trigger and any run-name.
   const fork = { head_repository: { full_name: 'fork/r' } };
   const foreign = [
-    botRun({ id: 43, event: 'pull_request', ...fork }), botRun({ id: 44, ...fork }), botRun({ id: 45, event: 'workflow_run', head_repository: null }),
-    botRun({ id: 46, event: 'pull_request' }), botRun({ id: 47, path: '.github/workflows/server.yml' }),
+    botRun({ id: 43, event: 'pull_request', ...fork }), botRun({ id: 44, ...fork }),
+    botRun({ id: 45, event: 'pull_request', head_repository: null }), botRun({ id: 46, event: 'pull_request' }),
   ];
   for (const status of ['completed', 'in_progress']) for (const run0 of foreign) {
     const w = askedWorld({ signRuns: [{ ...run0, status }, botRun()] });
@@ -895,4 +901,51 @@ test('a_cancel_that_the_watchdog_did_not_ask_for_is_a_persons', async () => {
     assert.equal((await answer(w)).done, false, what);
     assert.deepEqual(posts(w), [], what);
   }
+});
+
+// ---------------------------------------------------------------- review 2
+test('a_job_that_still_looks_unfinished_is_read_again_before_it_is_judged', async () => {
+  // N2: this starts seconds after the run's end, and the list of jobs may lag.
+  for (const [what, ended, expected] of [['green', job('go'), true], ['a real failure', job('go', { conclusion: 'failure' }), false]]) {
+    let reads = 0;
+    const slept = [];
+    const w = ciWorld({ jobs: () => [starved(), ++reads < 4 ? late() : ended] });
+    assert.equal(await w.go({}, { sleep: async (ms) => { slept.push(ms); } }), expected, what);
+    assert.equal(reads, 4, what);
+    assert.ok(slept.length === 3 && slept.every((ms) => ms >= 5000), slept.join());
+    assert.equal(written(w).length, expected ? 1 : 0, what);
+  }
+  // It stays so: unclear, said aloud (the job is red), and not called a failure. Nothing is written, and it ends.
+  let slept = 0;
+  const w = ciWorld({ jobs: [starved(), late('::error::x')] });
+  await assert.rejects(w.go({}, { sleep: async (ms) => { slept += ms; } }), (error) => /run 42: 1 job\(s\) still look unfinished.*unclear.*nothing re-run or dispatched/.test(error.message) && !error.message.includes('::'));
+  assert.deepEqual(written(w), []);
+  assert.ok(slept > 0 && slept <= 2 * 60000, String(slept));
+  assert.ok(!w.lines.join('\n').includes('really failed'));
+  // A sign run the same.
+  let reads = 0;
+  const sign = askedWorld({ jobs: () => (++reads < 3 ? stoppedJobs({ win: late('build-win') }) : stoppedJobs()) });
+  assert.equal((await answer(sign)).done, true);
+  const stuck = askedWorld({ jobs: stoppedJobs({ win: late('build-win') }) });
+  await assert.rejects(answer(stuck), /unclear/);
+  assert.deepEqual(posts(stuck), []);
+});
+
+test('an_unclear_sign_run_counts_as_it_does_at_the_gate', async () => {
+  // N3: only a run that itself says it is foreign is left out.
+  const unclear = [
+    { event: 'workflow_run', head_repository: null }, { event: null }, { event: undefined, head_repository: undefined }, { head_repository: {} },
+    { display_title: null }, { path: undefined },
+  ];
+  for (const over of unclear) {
+    const older = askedWorld({ signRuns: [botRun(), botRun({ id: 7, status: 'waiting', ...over })] });
+    assert.equal((await answer(older)).done, false, `unfinished ${JSON.stringify(over)}`);
+    const newer = askedWorld({ signRuns: [botRun({ id: 43, ...over }), botRun()] });
+    assert.equal((await answer(newer)).done, false, `newer ${JSON.stringify(over)}`);
+    assert.deepEqual([posts(older), posts(newer)], [[], []]);
+  }
+  // And towards the limit, unless it clearly is a person's or the release's own.
+  const full = (over) => askedWorld({ signRuns: [botRun(), ...Array.from({ length: 19 }, (_, i) => botRun({ id: 41 - i, ...over }))] });
+  for (const over of [{ head_repository: null }, { event: null }, { actor: null }, { actor: {} }]) assert.equal((await answer(full(over))).done, false, JSON.stringify(over));
+  for (const over of [{ actor: { login: 'someone' }, head_repository: null }, { event: 'workflow_run', actor: null }]) assert.equal((await answer(full(over))).done, true, JSON.stringify(over));
 });

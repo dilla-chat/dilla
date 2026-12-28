@@ -61,6 +61,7 @@ import { appendFileSync, readdirSync, readFileSync, mkdirSync, lstatSync, realpa
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { run as greenRunGate } from './server-release-gate.mjs';
+import { isForeignSignRun, SIGN_EVENTS } from './ci-rerun-starved.mjs';
 import { assetNames, loadTrust, verify as verifyFeed } from './desktop-gpui-feed.mjs';
 import { serverLines } from './check-release-notes.mjs';
 import { compareVersions } from './desktop-gpui-release-notes.mjs';
@@ -89,11 +90,6 @@ export const LINUX_SUFFIXES = Object.freeze(['linux-x64.AppImage', 'linux-x64.ta
 export const BOT = 'github-actions[bot]';
 /** A run is active while it is `waiting` too: a held release waits in publish, and no other release may overtake it. */
 export const ACTIVE_STATUSES = Object.freeze(['queued', 'in_progress', 'waiting', 'requested', 'pending']);
-/** What starts desktop-sign.yml. A pull request can give its own copy another trigger, and GitHub lists that run under this file. */
-const SIGN_EVENTS = Object.freeze(['workflow_run', 'workflow_dispatch']);
-/** Whether a listed run says itself that it is not one of ours: another event, or a fork's. One that does not say blocks. */
-const isForeignRun = (run, repo) => (typeof run?.event === 'string' && !SIGN_EVENTS.includes(run.event))
-  || (typeof run?.head_repository?.full_name === 'string' && run.head_repository.full_name !== repo);
 /** The environment desktop-sign.yml's publish job enters. A required reviewer on it holds a release back. */
 export const PUBLISH_ENVIRONMENT = 'desktop-publish';
 export const linuxAssets = (version) => LINUX_SUFFIXES.map((suffix) => `dilla-${version}-${suffix}`);
@@ -310,23 +306,22 @@ export async function runGate({ env, api, git, gh, downloadDir, greenRun = green
   if (!RUN_ID.test(env.GITHUB_RUN_ID ?? '')) throw new Error('invalid GITHUB_RUN_ID');
   if (!env.GITHUB_OUTPUT) throw new Error('GITHUB_OUTPUT is not set');
   if (!env.GH_TOKEN) throw new Error('GH_TOKEN is required');
-  // Asked by event, so that no number of pull request runs pushes one of ours off a page (isForeignRun).
   const others = async (query) => {
-    const found = [];
-    for (const event of SIGN_EVENTS) {
-      const result = await api(`/repos/${repo}/actions/workflows/${SIGN_WORKFLOW.split('/').pop()}/runs?${query}event=${event}&per_page=100`);
-      if (!Array.isArray(result?.workflow_runs)) throw new Error('malformed workflow run list');
-      found.push(...result.workflow_runs.filter((r) => String(r?.id) !== env.GITHUB_RUN_ID && !isForeignRun(r, repo)));
-    }
-    return found;
+    const result = await api(`/repos/${repo}/actions/workflows/${SIGN_WORKFLOW.split('/').pop()}/runs?${query}per_page=100`);
+    if (!Array.isArray(result?.workflow_runs)) throw new Error('malformed workflow run list');
+    return result.workflow_runs.filter((r) => String(r?.id) !== env.GITHUB_RUN_ID && !isForeignSignRun(r, repo));
   };
   for (const status of ACTIVE_STATUSES) {
-    if ((await others(`status=${status}&`)).length > 0) throw new Error(`another desktop-sign run is ${status}; one release at a time`);
+    // Asked by event, so that no number of pull request runs pushes one of ours off a page.
+    for (const event of SIGN_EVENTS) if ((await others(`status=${status}&event=${event}&`)).length > 0) throw new Error(`another desktop-sign run is ${status}; one release at a time`);
   }
   // A held release waits in publish, and no other release may pass it. That a run waiting for a reviewer lists under
   // `waiting` is not confirmed by a real run, so the guard does not rest on the status names alone: among the newest
   // runs, read with no status filter, any other run that has not completed blocks too.
-  const unfinished = (await others('')).find((r) => r?.status !== 'completed');
+  // Once more with no filter at all, so that it does not rest on GitHub's event filter alone either.
+  const recent = [];
+  for (const query of [...SIGN_EVENTS.map((event) => `event=${event}&`), '']) recent.push(...await others(query));
+  const unfinished = recent.find((r) => r?.status !== 'completed');
   if (unfinished !== undefined) throw new Error(`another desktop-sign run is ${typeof unfinished?.status === 'string' && /^[a-z_]+$/.test(unfinished.status) ? unfinished.status : 'not completed'}; one release at a time`);
 
   // 2. The tag hint is a name to look up; its commit comes from the API.

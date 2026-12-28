@@ -421,7 +421,9 @@ git push origin :refs/tags/desktop-gpui-v0.0.0-alpha.0
   attempt 40 and within 24 hours of the run's creation, whichever comes first, unless a job really failed or a newer
   commit or run replaced the run. A fork's pull request gets one re-run. A nightly that only starved opens no tracking
   issue while a re-run follows, so it does not block a release by itself (the gate still needs a green run on the tree).
-  It needs you only when the issue says that `ci-rerun-starved` has given up: `gh run rerun <run id> --failed`. The
+  It needs you only when the issue says that `ci-rerun-starved` has given up: `gh run rerun <run id> --failed`. When a
+  "ci-rerun-starved" run is itself red, it re-ran nothing (its log says why, for example that it stayed unclear whether a
+  job had ended): look at the run it names and re-run that one yourself. The
   `[release]` run is the exception. The release gate that dispatched it re-runs it, for up to 340 minutes in all (GitHub ends a job after 6
   hours), then refuses. Re-run the failed "desktop release" run then: its gate waits for the `[release]` run if that is
   still queued or running, takes it if it is green, and dispatches a new one if it ended red.

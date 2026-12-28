@@ -118,6 +118,18 @@ const SECOND_LOOK_MS = [5 * 1000, 65 * 1000];
 /** Whether this script dispatched the run: GITHUB_TOKEN acts as this account, and no person can. */
 const byThisScript = (run) => run?.event === 'workflow_dispatch' && run.actor?.login === 'github-actions[bot]';
 
+/** The same for the count: what does not clearly say otherwise counts, so an answer with gaps never raises the limit. */
+const maybeByThisScript = (run) => byThisScript({ event: run.event ?? 'workflow_dispatch', actor: { login: run.actor?.login ?? 'github-actions[bot]' } });
+
+/** What starts desktop-sign.yml. A pull request can give its own copy another trigger, and GitHub lists that run under this file. */
+export const SIGN_EVENTS = Object.freeze(['workflow_run', 'workflow_dispatch']);
+/**
+ * Whether a listed desktop sign run says itself that it is not one of ours: another event, or a fork's. One that does not
+ * say blocks. The one rule, for this script and for the sign gate (scripts/desktop-gpui-gate.mjs).
+ */
+export const isForeignSignRun = (run, repository) => (typeof run?.event === 'string' && !SIGN_EVENTS.includes(run.event))
+  || (typeof run?.head_repository?.full_name === 'string' && run.head_repository.full_name !== repository);
+
 /**
  * The tag to dispatch a starved sign run afresh for, or null when the run is not one to dispatch. `asked`: the run's
  * watchdog asked, so it must be one this script dispatched. Otherwise a workflow_run brought it, and it must not be: each
@@ -168,11 +180,10 @@ async function call({ token, fetchImpl, sleep, path, method = 'GET', body, absen
  * Every desktop sign run of the tag, from GitHub's own list and nowhere else: nothing a caller passes on can change it.
  * What it does not show would raise no limit, so a list that is not whole throws, and nothing is dispatched: it must be
  * readable, end within SIGN_RUN_PAGES, hold as many runs as GitHub says there are, and hold the run being answered.
- * A pull request can give this workflow file another trigger and any run-name, so only this repository's runs with an
- * event the workflow really has are taken.
+ * Left out is a run that says itself that it is foreign (isForeignSignRun) or for another tag. One that does not say is
+ * in the way, as it is at the gate.
  */
 const SIGN_RUN_PAGES = 30;
-const SIGN_EVENTS = ['workflow_run', 'workflow_dispatch'];
 async function signRunsOfTag({ api, repository, tag, runId }) {
   const refuse = (why) => new Error(`run ${runId}: the list of desktop sign runs ${why}; nothing dispatched (RELEASING.md)`);
   const found = new Map(); // by id: a run that starts meanwhile moves the others to the next page
@@ -184,7 +195,7 @@ async function signRunsOfTag({ api, repository, tag, runId }) {
     if (runs.length === PAGE_SIZE) continue;
     if (found.size !== body.total_count) throw refuse(`is not whole (${found.size} of ${body.total_count})`);
     if (!found.has(Number(runId))) throw refuse('does not hold the run itself');
-    return [...found.values()].filter((r) => isOurs(r, repository) && r.path === SIGN_PATH && SIGN_EVENTS.includes(r.event) && SIGN_TITLE.exec(r.display_title ?? '')?.[1] === tag);
+    return [...found.values()].filter((r) => !isForeignSignRun(r, repository) && (typeof r.display_title !== 'string' || SIGN_TITLE.exec(r.display_title)?.[1] === tag));
   }
   throw refuse('is too long to count');
 }
@@ -269,14 +280,31 @@ async function jobsOfAttempt({ api, repository, runId, attempt }) {
 }
 
 /**
+ * The same, once every job in it (but `self`, by its name) has ended. GitHub's list may lag behind the end of the run by some
+ * seconds, and a job it still shows as running is neither good nor a failure: this reads again a few times, then throws,
+ * so that nothing is done and a person looks.
+ */
+const UNFINISHED_POLL_MS = 15 * 1000;
+const UNFINISHED_READS = 5;
+async function endedJobsOfAttempt({ api, repository, runId, attempt, self }) {
+  for (let read = 1; ; read++) {
+    const jobs = (await jobsOfAttempt({ api, repository, runId, attempt })).filter((job) => self === undefined || job?.name !== self);
+    const unfinished = jobs.filter((job) => job?.status !== 'completed');
+    if (unfinished.length === 0) return jobs;
+    if (read >= UNFINISHED_READS) throw new Error(`run ${runId}: ${unfinished.length} job(s) still look unfinished after ${read} reads (ids ${unfinished.map((job) => Number(job?.id)).join(', ')}), so it is unclear whether the run only starved; nothing re-run or dispatched, a person looks (RELEASING.md)`);
+    await api.sleep(UNFINISHED_POLL_MS);
+  }
+}
+
+/**
  * For a job of a CI run that is about to end red (`self`, by its name): null when starved jobs are not all that is wrong
  * with this attempt, else whether this script will re-run it (`again`) or `why` it will not. Only reads.
  */
 export async function starvation({ token, repository, runId, attempt, self, fetchImpl = fetch, sleep = (ms) => delay(ms), now = Date.now }) {
   const api = { token, fetchImpl, sleep };
   const theRun = await call({ ...api, path: `/repos/${repository}/actions/runs/${runId}` });
-  const jobs = (await jobsOfAttempt({ api, repository, runId, attempt })).filter((job) => job.name !== self);
-  if (jobs.some((job) => job.status !== 'completed') || !starvedAlone(jobs)) return null;
+  const jobs = await endedJobsOfAttempt({ api, repository, runId, attempt, self });
+  if (!starvedAlone(jobs)) return null;
   const why = await whyNoRerun({ api, repository, theRun, attempt, now });
   return why ? { again: false, why } : { again: true };
 }
@@ -310,7 +338,7 @@ export async function run(env, { fetchImpl = fetch, sleep = (ms) => delay(ms), l
   if (stopped && !isSign) { log(`run ${runId} was cancelled; only a failed run is re-run`); return false; }
   if (isSign && attempt !== 1) { log(`run ${runId} attempt ${attempt}: a desktop sign run is answered on attempt 1 only (RELEASING.md)`); return false; }
   if (theRun.run_attempt > attempt) { log(`run ${runId} attempt ${attempt}: attempt ${Number(theRun.run_attempt)} has begun; nothing to do`); return false; }
-  const jobs = await jobsOfAttempt({ api, repository, runId, attempt });
+  const jobs = await endedJobsOfAttempt({ api, repository, runId, attempt });
   // The sign run's watchdog says nothing about the release, whether it broke or never got a runner itself.
   const judged = isSign ? jobs.filter((job) => job?.name !== SIGN_WATCHDOG_JOB) : jobs;
   const starved = starvedJobs(judged);
@@ -358,7 +386,7 @@ async function dispatchSign({ api, env, repository, runId, theRun, asked, starve
     if (ofTag.some((r) => r.id !== theRun.id && r.status !== 'completed')) { log(`run ${runId}: another desktop sign run for ${tag} is queued or in progress; nothing dispatched`); return false; }
     // Asked twice for one run (a person re-ran the workflow that answered): the run after it is the one that counts.
     if (asked && ofTag.some((r) => r.id > theRun.id)) { log(`run ${runId}: a newer desktop sign run for ${tag} followed it; nothing dispatched`); return false; }
-    fresh = ofTag.filter(byThisScript).length;
+    fresh = ofTag.filter(maybeByThisScript).length;
     if (fresh >= MAX_SIGN_DISPATCHES) { log(`run ${runId}: ${tag} has had ${fresh} fresh desktop sign runs, and the limit is ${MAX_SIGN_DISPATCHES}; a person dispatches the next (RELEASING.md)`); return false; }
     if (pause) await sleep(pause);
   }
