@@ -333,7 +333,8 @@ struct AddDeviceScreen: View {
     } else if state.problem == .connectionDropped {
       Dropped(isBusy: state.adding) { send(.add) }.padding(.top, Sizes.formTitleTop)
     } else if state.problem == .tooManyDevices {
-      BannerView(kind: .warning, text: Words.signinErrorDeviceCap(instance: state.instance.isolated), before: state.mayHaveArrived ? Words.b1PhoneMayBeAdded() : nil, button: (Words.j1TryAgain(), { send(.add) }), isBusy: state.adding).padding(.top, Sizes.formTitleTop)
+      let tooMany = Words.signinErrorDeviceCap(instance: state.instance.isolated)
+      BannerView(kind: .warning, text: state.mayHaveArrived ? Words.b1PhoneMayBeAdded() : tooMany, detail: state.mayHaveArrived ? tooMany : nil, button: (Words.j1TryAgain(), { send(.add) }), isBusy: state.adding).padding(.top, Sizes.formTitleTop)
     } else if case .tooManyTries(let seconds) = state.problem {
       BannerView(kind: .warning, text: Words.signinErrorTooMany(seconds: seconds), isCountdown: true).padding(.top, Sizes.formTitleTop)
     } else {
