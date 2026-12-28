@@ -23,10 +23,12 @@ export const shotFile = ({ id, family }, look) => `${family}/${id.replaceAll(':'
 /** The picture of one part of a page that is longer than the display; the first is the page's own. */
 export const partFile = (file, part) => (part === 1 ? file : file.replace(/\.png$/, `_${part}.png`));
 
-/** The files that hold the same bytes, group by group. */
+/** Pages of which every part shows the same, by their first pictures; and of one page the parts that do. Two long pages may well begin alike. */
 export const samePictures = (files) => {
-  const groups = Map.groupBy(files, (file) => createHash('sha256').update(readFileSync(file)).digest('hex'));
-  return [...groups.values()].filter((group) => group.length > 1);
+  const bytes = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
+  const alike = (all, show) => [...Map.groupBy(all, show).values()].filter((group) => group.length > 1);
+  const pages = [...Map.groupBy(files, (file) => file.replace(/_\d+\.png$/, '.png')).values()];
+  return [...alike(pages, (parts) => parts.map(bytes).join()).map((group) => group.map(([first]) => first)), ...pages.flatMap((parts) => alike(parts, bytes))];
 };
 
 /** The entries that a platform builds, by id, family or `all`, with the picture of each: [{ id, file }]. */

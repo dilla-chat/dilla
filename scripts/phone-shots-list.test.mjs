@@ -37,6 +37,21 @@ test('the command prints an id and a file on each line, and refuses what nobody 
   }
 });
 
+test('long pages may share a part, but no page is another one, and none has a part twice', () => {
+  const folder = mkdtempSync(join(tmpdir(), 'shots-'));
+  try {
+    const put = (name, text) => { const file = join(folder, name); writeFileSync(file, text); return file; };
+    const [a, a2, b, b2] = [put('A@large.png', 'top'), put('A@large_2.png', 'one end'), put('B@large.png', 'top'), put('B@large_2.png', 'another end')];
+    assert.equal(run('--same', a, a2, b, b2).status, 0);
+    const c = [put('C@large.png', 'top'), put('C@large_2.png', 'one end')];
+    const same = run('--same', a, a2, b, b2, ...c);
+    assert.deepEqual([same.status, same.stdout], [1, `the same picture: ${a} ${c[0]}\n`]);
+    // It was not moved before the second was taken.
+    const d = [put('D.png', 'here'), put('D_2.png', 'here')];
+    assert.deepEqual([run('--same', ...d).status, run('--same', ...d).stdout], [1, `the same picture: ${d[0]} ${d[1]}\n`]);
+  } finally { rmSync(folder, { recursive: true }); }
+});
+
 test('two pages with the same picture are named, and that is an error', () => {
   const folder = mkdtempSync(join(tmpdir(), 'shots-'));
   try {
