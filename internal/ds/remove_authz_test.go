@@ -431,38 +431,30 @@ func TestARefusedCommitEvictsNobody(t *testing.T) {
 	}
 }
 
-// m1 of the task-9 review: the watchdog removes its failing candidate BY DEVICE, resolving the leaf
-// under the group lock and checking the device still holds it when the Remove is built. Before, it
-// read the leaf outside the lock and proposed a Remove of whatever device held that index by then,
-// so a leaf reused in between (a Remove and an Add in one commit) redirected the Remove onto the new
-// occupant. The store hook rewrites the leaf's occupant right after the first member read the
-// removal makes, which is that window.
-func TestTheWatchdogNeverRedirectsItsRemoveOntoAReusedLeaf(t *testing.T) {
+// m1 of the task-9 review: a Remove by device (a kick, a fork quorum) resolves the leaf under the group
+// lock and checks that the device still holds it when the Remove is built, so a leaf reused in between
+// (a Remove and an Add in one commit) cannot redirect the Remove onto the new occupant. The store hook
+// rewrites the leaf's occupant right after the first member read the removal makes, which is that window.
+func TestARemoveByDeviceIsNeverRedirectedOntoAReusedLeaf(t *testing.T) {
 	h := newDSHarness(t)
 	ctx := context.Background()
 	g := h.groupWithMembers(t, 1)
-	h.online(g.members[0])
-	h.proposeRemoveOf(t, g, 1) // something to commit, and the first round
-	candidate, leaf := g.members[0], g.leaves[0]
-	newcomer := id.New()
+	device, leaf, newcomer := g.members[0], g.leaves[0], id.New()
 
-	for i := range 3 {
-		round := h.ds.CurrentRound(g.id)
-		if round == 0 {
-			t.Fatal("no election is armed")
-		}
-		if err := h.ds.AckCommitNeeded(ctx, g.id, candidate, round); err != nil {
-			t.Fatalf("AckCommitNeeded: %v", err)
-		}
-		if i == 2 {
-			h.repo.reuseLeafAfterNextRead(t, g.id, leaf, newcomer)
-		}
-		h.clk.Advance(h.policy().WatchdogInterval + time.Second)
-		h.ds.RunWatchdogOnce(ctx)
+	h.repo.reuseLeafAfterNextRead(t, g.id, leaf, newcomer)
+	if err := h.ds.ProposeRemoveDevice(ctx, g.id, device, id.New()); err != nil {
+		t.Fatalf("ProposeRemoveDevice: %v", err)
+	}
+	members, err := h.repo.ListMembers(ctx, g.id)
+	if err != nil {
+		t.Fatalf("ListMembers: %v", err)
+	}
+	if !slices.ContainsFunc(members, func(m store.MemberRow) bool { return m.DeviceID == newcomer && m.LeafIndex == leaf }) {
+		t.Fatal("the leaf was not reused in the window")
 	}
 	for _, r := range h.instanceRemovesOf(t, g.id, leaf) {
 		if r.TargetDevice != nil && *r.TargetDevice == newcomer {
-			t.Fatalf("the watchdog's Remove of its candidate %s landed on %s, which took leaf %d meanwhile", candidate, newcomer, leaf)
+			t.Fatalf("the Remove of one device landed on another, which took leaf %d meanwhile", leaf)
 		}
 	}
 }

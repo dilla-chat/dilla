@@ -146,8 +146,8 @@ func DefaultPolicy() Policy {
 // { Policy = DefaultPolicy() }` — so a partially filled Policy, which is exactly the shape a
 // config-derived one produces, kept every zero it arrived with. A zero `WatchdogInterval` then
 // reached `time.NewTicker` inside Start's goroutine, where the panic it raises is unrecoverable
-// and takes the process down at startup; a zero `MaxLostRounds` would remove the elected committer
-// on its first overdue round.
+// and takes the process down at startup; a zero `MaxLostRounds` would give the elected committer
+// a delay on its first overdue round.
 //
 // Every field of Policy is a positive duration or count, so "unset" is "not positive" and an
 // operator can never mean zero.
@@ -367,8 +367,8 @@ type DS struct {
 	callWorkAfter  id.ID
 
 	// elections is invariant 7's in-flight committer round, one per group. It is in memory on
-	// purpose: an election decided while everybody was away is stale by definition, and the
-	// instance re-elects on the first device that reaches READY.
+	// purpose: an election decided while everybody was away is stale by definition. The first device
+	// that comes online volunteers, and the next proposal elects.
 	elections elections
 	// watchdogMu lets one RunWatchdogOnce run at a time: a pass charges a lost round and then replaces it in
 	// separate steps, and a second pass in between would charge the same round again.

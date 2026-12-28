@@ -703,7 +703,9 @@ func (r *keyPackageHookRepo) LockKeyPackageDevice(ctx context.Context, device id
 	return nil
 }
 
-func newManagedPostgresDS(t *testing.T, dsn string) (store.Repository, store.Repository, *sql.DB, *ds.DS, *mlswasi.Runtime, *clock.Fake) {
+// openMigratedPostgres creates a migrated database of the test's own on the server dsn names, and
+// answers its repository and its URL. The database is dropped when the test ends.
+func openMigratedPostgres(t *testing.T, dsn string) (store.Repository, string) {
 	t.Helper()
 	u, err := url.Parse(dsn)
 	if err != nil {
@@ -738,6 +740,12 @@ func newManagedPostgresDS(t *testing.T, dsn string) (store.Repository, store.Rep
 	}
 	repo := postgres.New(db)
 	t.Cleanup(func() { _ = repo.Close() })
+	return repo, u.String()
+}
+
+func newManagedPostgresDS(t *testing.T, dsn string) (store.Repository, store.Repository, *sql.DB, *ds.DS, *mlswasi.Runtime, *clock.Fake) {
+	t.Helper()
+	repo, dbURL := openMigratedPostgres(t, dsn)
 	// The SQLite leg's clock (nativeBotFixtureNow): the guest validates the native Bot fixture's
 	// KeyPackage lifetimes against it, so it must be a fixed instant inside them, not the wall
 	// clock, under which they expire on a fixed date.
@@ -754,7 +762,7 @@ func newManagedPostgresDS(t *testing.T, dsn string) (store.Repository, store.Rep
 	if err := repo.CreateInstance(context.Background(), store.InstanceRow{InstanceID: keys.InstanceID, ExternalSenderKeyID: keys.ExternalSenderKeyID, KeyHistory: []byte{0x80}, FrankingKeyID: keys.FrankingKeyID, Generation: 1, PolicyVersion: 1, Created: clk.Now().Unix()}); err != nil {
 		t.Fatal(err)
 	}
-	secondDB, err := postgres.Open(u.String(), 4, time.Minute)
+	secondDB, err := postgres.Open(dbURL, 4, time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}

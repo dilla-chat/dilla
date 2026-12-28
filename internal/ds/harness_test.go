@@ -110,16 +110,22 @@ func newDSHarnessWithPool(t *testing.T, maxFrameBytes uint64, poolSize int) *dsH
 // validate the native Bot KeyPackages (nativeBotFixtureNow) start elsewhere than the anchor.
 func newDSHarnessAt(t *testing.T, maxFrameBytes uint64, poolSize int, start time.Time) *dsHarness {
 	t.Helper()
-	ctx := context.Background()
-	clk := clock.NewFake(start)
-
 	// A file, not :memory:: restartDS reopens the same database, and an in-memory database
 	// vanishes with its first connection.
 	path := filepath.Join(t.TempDir(), "dilla.db")
-	base := openMigratedSQLite(t, path)
+	h := newDSHarnessOver(t, openMigratedSQLite(t, path), maxFrameBytes, poolSize, start)
+	h.path = path
+	return h
+}
+
+// newDSHarnessOver builds the harness over an open, migrated and empty database of either engine.
+func newDSHarnessOver(t *testing.T, base store.Repository, maxFrameBytes uint64, poolSize int, start time.Time) *dsHarness {
+	t.Helper()
+	ctx := context.Background()
+	clk := clock.NewFake(start)
 	repo := &failingRepo{Repository: base, welcomeReads: &atomic.Int64{}, calls: &sync.Map{}, communities: &sync.Map{}}
 
-	h := &dsHarness{t: t, path: path, clk: clk, repo: repo, calls: map[string]int64{}}
+	h := &dsHarness{t: t, clk: clk, repo: repo, calls: map[string]int64{}}
 
 	// The `instances` row, which task 27 made load-bearing: invariant 11's generation lives in it,
 	// and `HealStatus` and `OnRestore` both read it. Registration never writes one — `dillad init`

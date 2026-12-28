@@ -1,10 +1,9 @@
 # Invariant 7: mls.commit_needed goes to the lowest-index online device, a 2-second watchdog moves
-# the election on, and a device that ACKNOWLEDGES three rounds and commits none of them is removed
-# by an instance Remove. Alice is the only member online when the instance kicks carol; she acks
-# each round and does nothing, the clock moves 2 s past each deadline, and after the third lost
-# round the instance proposes removing alice. Bob, back online, commits both Removes, and the
-# instance no longer counts alice a member: once she has processed her own removal, even her fork
-# report is answered as a stranger's.
+# the election on, and a device that ACKNOWLEDGES three rounds and commits none of them stays in the
+# group: it is only asked again later. Alice is the only member online when the instance kicks carol;
+# she acks each round and does nothing, and the clock moves 2 s past each deadline. Bob comes back
+# online during the third round, is asked next and commits the one Remove there is, carol's. Alice is
+# still a member: she applies his commit and sends.
 instance dilla
 client alice
 client bob
@@ -20,13 +19,13 @@ ack_commit alice
 advance_clock 2s
 ack_commit alice
 advance_clock 2s
+go_online bob
 ack_commit alice
 advance_clock 2s
-go_online bob
 sync bob
 commit bob
 sync alice
-expect_reject E_NOT_FOUND fork_report alice chat
+send alice chat still a member after three lost rounds
 
 # A sole member with an outstanding Add survives repeated kept cycles and can still commit it.
 client dave
