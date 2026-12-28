@@ -52,8 +52,13 @@ pub type ModelLoader = std::sync::Arc<dyn Fn() -> Result<DfTract, MediaError> + 
 
 /// DeepFilterNet3 with the weights embedded in `deep-filter-rt`.
 pub fn embedded_model() -> Result<DfTract, MediaError> {
-    std::panic::catch_unwind(DfTract::default)
-        .map_err(|_| MediaError::Audio("the DeepFilterNet3 model did not load".into()))
+    let mut model = std::panic::catch_unwind(DfTract::default)
+        .map_err(|_| MediaError::Audio("the DeepFilterNet3 model did not load".into()))?;
+    // The runtime leaves the second stage out where it takes the noise for low (over 20 dB), to save time. The model was
+    // never taught that: in its training the second stage always replaced all below 4.8 kHz, so the first stage's gains
+    // there mean nothing, and a voice in a quiet room dropped by 10 dB for as long as the stage was out.
+    model.max_db_df_thresh = f32::INFINITY;
+    Ok(model)
 }
 
 enum Engine {
@@ -143,5 +148,74 @@ impl NoiseProcessor {
             frame.fill(0);
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The root mean square of `x` in dB.
+    fn db(x: &[f64]) -> f64 {
+        let power = x.iter().map(|s| s * s).sum::<f64>() / x.len() as f64;
+        10.0 * power.max(1e-20).log10()
+    }
+
+    /// A voice in a quiet room, with the noise 20 dB under it, comes through at its own level and does not jump.
+    #[test]
+    fn enhanced_keeps_a_voice_steady_in_a_little_noise() {
+        // DeepFilterNet3's delay.
+        const DELAY: usize = 1440;
+        const LEAD: usize = 100 * FRAME_SAMPLES;
+        // 48 kHz mono 16-bit after a header of 44 bytes.
+        let voice: Vec<f64> = include_bytes!("../tests/data/speech.wav")[44..]
+            .as_chunks()
+            .0
+            .iter()
+            .map(|s| f64::from(i16::from_le_bytes(*s)) * 0.5)
+            .collect();
+        let mut clean = vec![0.0; LEAD];
+        for _ in 0..2 {
+            clean.extend(&voice);
+        }
+        clean.resize(clean.len().next_multiple_of(FRAME_SAMPLES), 0.0);
+
+        // White noise, even over -peak to peak, whose power is a third of the peak's.
+        let peak = 10f64.powf((db(&voice) - 20.0) / 20.0) * 3f64.sqrt();
+        let mut x = 0x2545_f491_u32;
+        let mut noise = || {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            (f64::from(x) / f64::from(u32::MAX) * 2.0 - 1.0) * peak
+        };
+        let mut processor = NoiseProcessor::new(NoiseMode::Enhanced).unwrap();
+        let mut out = Vec::new();
+        for frame in clean.as_chunks::<FRAME_SAMPLES>().0 {
+            let mut frame = frame.map(|s| (s + noise()).round() as i16);
+            processor.process(&mut frame).unwrap();
+            out.extend(frame.map(f64::from));
+        }
+
+        // The voice's frames within 20 dB of the loudest, by windows of 20 ms, and how much each was changed.
+        let window = |x: &[f64], n: usize| db(&x[n * FRAME_SAMPLES..][..2 * FRAME_SAMPLES]);
+        let frames = (out.len() - DELAY) / FRAME_SAMPLES - 1;
+        let levels: Vec<f64> = (0..frames).map(|n| window(&clean, n)).collect();
+        let loudest = levels.iter().copied().fold(f64::MIN, f64::max);
+        let changes: Vec<Option<f64>> = levels
+            .iter()
+            .enumerate()
+            .map(|(n, level)| (*level > loudest - 20.0).then(|| window(&out[DELAY..], n) - level))
+            .collect();
+
+        let heard = LEAD..out.len() - DELAY;
+        let kept = db(&out[DELAY..][heard.clone()]) - db(&clean[heard]);
+        let jump = changes
+            .windows(2)
+            .filter_map(|two| Some((two[1]? - two[0]?).abs()))
+            .fold(0.0, f64::max);
+        println!("level {kept:.1} dB, largest jump {jump:.1} dB");
+        assert!(kept.abs() < 2.0, "the level changed by {kept:.1} dB");
+        assert!(jump < 6.0, "a jump of {jump:.1} dB between two frames");
     }
 }
