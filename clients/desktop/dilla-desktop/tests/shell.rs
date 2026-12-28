@@ -1224,13 +1224,22 @@ fn log_of(
     rows.map(|i| (i.body.clone(), waits(i))).collect()
 }
 
-/// The channel that nothing has opened yet, once the client has no connection: a message to it waits for the opening.
-fn unopened(client: &dilla_client::Client) -> dilla_client::state::ChannelId {
+/// The channel that nothing has opened, once the client has no connection: a message to it waits for the opening. The
+/// window opens the first of the two as it starts, and which one is first is not fixed: that is waited for.
+fn unopened(
+    client: &dilla_client::Client,
+    vcx: &mut VisualTestContext,
+) -> dilla_client::state::ChannelId {
+    let mut closed = Vec::new();
+    until_screen(vcx, "the shown channel is open", |_| {
+        let state = client.state().borrow().clone();
+        let texts = state.channels.iter().filter(|c| c.is_text());
+        let ids = texts.map(|c| c.id);
+        closed = ids.filter(|c| !state.timelines.contains_key(c)).collect();
+        closed.len() == 1
+    });
     client.disconnect();
-    let state = client.state().borrow().clone();
-    let later = state.channels.iter().find(|c| c.name == "later").unwrap();
-    assert!(!state.timelines.contains_key(&later.id));
-    later.id
+    closed[0]
 }
 
 /// Whether quitting asks first.
@@ -1257,7 +1266,7 @@ fn a_message_without_a_connection_waits_in_sight_and_goes_once(cx: &mut TestAppC
     let two = TwoDevices::new("qf-waits");
     let (app, vcx) = boot_window(cx, &two.root(), two.ada.kc.clone());
     let client = online(&app, vcx);
-    let later = unopened(&client);
+    let later = unopened(&client, vcx);
     let shell = write_in(&app, vcx, later, &two);
     assert!(!guard_asks(&client, &two, vcx), "nothing is unsent yet");
     press_enter(vcx, "only once");
@@ -1304,7 +1313,7 @@ fn a_message_that_waits_when_the_app_quits_is_a_draft_again(cx: &mut TestAppCont
     let (app, vcx) = boot_window(cx, &two.root(), two.ada.kc.clone());
     let client = online(&app, vcx);
     let probe = client.store_probe();
-    let later = unopened(&client);
+    let later = unopened(&client, vcx);
     let shell = write_in(&app, vcx, later, &two);
     press_enter(vcx, "sent first");
     press_enter(vcx, "sent second");
@@ -1331,16 +1340,11 @@ fn a_message_that_waits_when_the_app_quits_is_a_draft_again(cx: &mut TestAppCont
         draft.as_deref(),
         Some("sent first\n\nsent second\n\nstill writing")
     );
-    let mut states = next.state();
-    let online = states.wait_for(|s| {
-        s.connection.status == dilla_client::state::ConnectionStatus::Online
-            && s.timelines.contains_key(&later)
-    });
-    let online = async { tokio::time::timeout(std::time::Duration::from_secs(60), online).await };
-    two.rt
-        .block_on(async { online.await.expect("online").map(drop) })
-        .unwrap();
-    assert_eq!(log_of(&next, later), []);
+    let opened = next.open_channel(later);
+    let opened = async { tokio::time::timeout(std::time::Duration::from_secs(60), opened).await };
+    let opened = two.rt.block_on(opened).expect("in time").unwrap();
+    opened.expect("opened");
+    assert_eq!(log_of(&next, later), [], "nothing is sent by itself");
     next.stop();
 }
 
@@ -1353,7 +1357,11 @@ fn a_refused_message_is_the_persons_again(cx: &mut TestAppContext) {
     let two = TwoDevices::new("qf-refused");
     let (app, vcx) = boot_window(cx, &two.root(), two.ada.kc.clone());
     let client = online(&app, vcx);
-    let later = unopened(&client);
+    let later = unopened(&client, vcx);
+    // Deleted before this device opens it. A group that is open already would take the message.
+    let second = two.second.as_ref().unwrap();
+    let gone = second.server_admin().delete_channel(later);
+    two.rt.block_on(gone.wait()).expect("deleted");
     let shell = write_in(&app, vcx, later, &two);
 
     vcx.simulate_input("typed since");
@@ -1375,13 +1383,10 @@ fn a_refused_message_is_the_persons_again(cx: &mut TestAppContext) {
     };
     assert_eq!(draft(&client).as_deref(), Some(whole));
 
-    // The whole way: the channel is deleted while the message waits for the connection.
+    // The whole way: the device does not know yet that the channel is gone.
     vcx.simulate_keystrokes("ctrl-a backspace");
     vcx.run_until_parked();
     press_enter(vcx, "to a channel that goes");
-    let second = two.second.as_ref().unwrap();
-    let gone = second.server_admin().delete_channel(later);
-    two.rt.block_on(gone.wait()).expect("deleted");
     client.reconnect();
     until_screen(vcx, "the text is a draft", |_| {
         draft(&client).as_deref() == Some("to a channel that goes")

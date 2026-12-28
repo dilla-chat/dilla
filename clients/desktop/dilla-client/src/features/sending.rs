@@ -5,7 +5,7 @@
 //! never sent by itself.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -44,33 +44,46 @@ pub struct Held {
     channel: ChannelId,
     prefs: Prefs,
     returned: Returned,
+    /// Whether the client ended. It gives nothing back then: what waited stays kept, and the next start has all of it in
+    /// the order it was written.
+    ended: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
-/// By channel, what the person got back last: the newest message's id, and all of it as it stands before what they wrote.
-/// Messages that wait together are refused together, and are to stand in the order they were written.
+/// By channel, what the person got back, by id, as it stands before what they wrote. Messages that wait together are
+/// refused together, in any order, and are to stand in the order they were written.
 #[derive(Clone, Default)]
-pub(crate) struct Returned(Arc<Mutex<HashMap<ChannelId, (u64, String)>>>);
+pub(crate) struct Returned(Arc<Mutex<HashMap<ChannelId, BTreeMap<u64, String>>>>);
 
 impl Returned {
-    /// `there` with `typed`, message `id` of `channel`, put before it, or after what came back of earlier messages.
+    /// `there` with `typed`, message `id` of `channel`, put before it, or to its place among what came back.
     fn put(&self, channel: ChannelId, id: u64, typed: &str, there: &str) -> String {
-        let mut last = self
+        let mut all = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let earlier = last.get(&channel).filter(|(of, _)| *of < id);
-        let rest = earlier.and_then(|(_, text)| there.strip_prefix(text.as_str()));
-        let (back, whole) = match (earlier, rest) {
-            (Some((_, text)), Some(rest)) => {
-                let back = format!("{text}\n\n{typed}");
-                let whole = format!("{back}{rest}");
-                (back, whole)
+        let back = all.entry(channel).or_default();
+        // The person sent or changed what came back: it is theirs now.
+        let rest = there.strip_prefix(&joined(back));
+        let rest = rest.and_then(|r| {
+            if r.is_empty() {
+                Some(r)
+            } else {
+                r.strip_prefix("\n\n")
             }
-            _ => (typed.to_owned(), before(typed, there)),
-        };
-        last.insert(channel, (id, back));
-        whole
+        });
+        if rest.is_none() {
+            back.clear();
+        }
+        let rest = rest.unwrap_or(there);
+        back.insert(id, typed.to_owned());
+        before(&joined(back), rest)
     }
+}
+
+/// `back`, oldest first, as it stands in a field.
+fn joined(back: &BTreeMap<u64, String>) -> String {
+    let texts: Vec<_> = back.values().map(String::as_str).collect();
+    texts.join("\n\n")
 }
 
 thread_local! {
@@ -102,6 +115,7 @@ impl Messages {
             channel: post.channel,
             prefs: self.inner().prefs().clone(),
             returned: self.inner().returned.clone(),
+            ended: self.inner().ended(),
         };
         if !post.typed.trim().is_empty() {
             let _ = held.prefs.set(&held.key(), &post.typed);
@@ -193,8 +207,11 @@ impl Held {
         self.channel
     }
 
-    /// What was typed, while it is kept, put before `there`, what the person has written since.
+    /// What was typed, while it is kept, put before `there`, what the person has written since. `None` from an ended client.
     pub fn typed_before(&self, there: &str) -> Option<String> {
+        if (self.ended)() {
+            return None;
+        }
         let typed: String = self.prefs.get(&self.key())?;
         Some(self.returned.put(self.channel, self.id, &typed, there))
     }
@@ -204,8 +221,11 @@ impl Held {
         self.queued();
     }
 
-    /// Puts what was typed before its channel's draft.
+    /// Puts what was typed before its channel's draft; an ended client leaves that to the next start.
     pub fn into_draft(&self) {
+        if (self.ended)() {
+            return;
+        }
         let (own, put) = (self.key(), &self.returned);
         to_drafts(
             &self.prefs,
@@ -263,18 +283,23 @@ fn to_drafts(prefs: &Prefs, chosen: impl Fn(&str) -> bool, put: impl Fn(&str, &s
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::AtomicBool;
+
     use super::*;
 
-    /// Refused one after the other, they stand as they were written, before what was typed since.
+    /// Refused in any order, they stand as they were written, before what was typed since.
     #[test]
     fn what_was_refused_comes_back_in_order() {
         let (returned, channel) = (Returned::default(), ChannelId([1; 16]));
-        let field = returned.put(channel, 3, "first", "since");
-        let field = returned.put(channel, 5, "second", &field);
-        assert_eq!(field, "first\n\nsecond\n\nsince");
+        let field = returned.put(channel, 5, "second", "since");
+        let field = returned.put(channel, 3, "first", &field);
+        let field = returned.put(channel, 6, "last", &field);
+        assert_eq!(field, "first\n\nsecond\n\nlast\n\nsince");
         // The person sent it or changed it: the next one stands before all.
         assert_eq!(returned.put(channel, 7, "third", "new"), "third\n\nnew");
         assert_eq!(returned.put(channel, 9, "fourth", ""), "fourth");
+        let field = returned.put(channel, 8, "fifth", "fourth more");
+        assert_eq!(field, "fifth\n\nfourth more");
     }
 
     #[test]
@@ -283,15 +308,18 @@ mod tests {
         let prefs = Prefs::instance(dir.path());
         let (a, b) = (ChannelId([0xa1; 16]), ChannelId([0xb2; 16]));
         let returned = Returned::default();
+        let over = Arc::new(AtomicBool::new(false));
         let hold = |channel, typed: &str| {
             let id = next_id();
             let prefs = prefs.clone();
             let returned = returned.clone();
+            let over = over.clone();
             let held = Held {
                 id,
                 channel,
                 prefs,
                 returned,
+                ended: Arc::new(move || over.load(Ordering::Acquire)),
             };
             held.prefs.set(&held.key(), &typed).unwrap();
             held
@@ -300,7 +328,7 @@ mod tests {
         prefs
             .set(&format!("drafts.{}", a.hex()), &"half a thought")
             .unwrap();
-        let (_first, sent, _third) = (hold(a, "first"), hold(a, "sent"), hold(a, "third"));
+        let (_first, sent, third) = (hold(a, "first"), hold(a, "sent"), hold(a, "third"));
         let other = hold(b, "elsewhere");
         sent.queued();
         assert_eq!(sent.typed_before("since"), None);
@@ -311,6 +339,12 @@ mod tests {
         assert_eq!(draft(b).as_deref(), Some("elsewhere"));
         more.into_draft();
         assert_eq!(draft(b).as_deref(), Some("elsewhere\n\nand more"));
+        assert_eq!(draft(a).as_deref(), Some("half a thought"));
+
+        // The client ends, and refuses one of two that wait: it stays with the other.
+        over.store(true, Ordering::Release);
+        third.into_draft();
+        assert_eq!(third.typed_before("since"), None);
         assert_eq!(draft(a).as_deref(), Some("half a thought"));
 
         restore(&prefs);

@@ -1556,6 +1556,12 @@ impl Inner {
         rx.await.unwrap_or(Err(ClientError::Stopped))
     }
 
+    /// Whether the engine stopped, for what may outlive this client.
+    pub(crate) fn ended(&self) -> Arc<dyn Fn() -> bool + Send + Sync> {
+        let engine = Arc::downgrade(&self.engine);
+        Arc::new(move || engine.upgrade().is_none_or(|e| e.stopped()))
+    }
+
     /// [`Inner::spawn`] for a send: `f` queues it and answers, and the answer comes once it is shown
     /// ([`spawn_send_on`]).
     pub(crate) fn spawn_send<T: Send + 'static>(
