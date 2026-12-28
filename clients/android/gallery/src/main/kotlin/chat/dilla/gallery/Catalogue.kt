@@ -1261,7 +1261,7 @@ object Catalogue {
             "Midgard Crew. Switch server. 2 mentions in other servers",
             "4 online · 3 in voice",
             "Search",
-            "Restoring your history, 3 of 10",
+            "Restoring your history · 3 of 10",
             "History restored",
             "Lounge, voice channel, 3 in voice",
             "general, channel · 3 new · Mira: packing list: rope, torches, snacks for Björn",
@@ -1574,6 +1574,10 @@ object Catalogue {
             "Password",
             "Dilla does not know yet whether your account was made. Keep your recovery key, and ask chat.midgard.example again.",
             "Continue",
+            "Other ways",
+            "Sign in with a passkey",
+            "Sign in with your identity provider",
+            "Both open chat.midgard.example in a sign-in sheet, then bring you back here.",
         )),
     )
 

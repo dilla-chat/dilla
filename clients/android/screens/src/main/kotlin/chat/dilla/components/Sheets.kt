@@ -185,7 +185,7 @@ private class SheetPlace(private val top: Int) {
 
 /**
  * A sheet from the lower edge, inside a [SheetOver]. Pulling it down, a tap beside it and the way back of the phone all ask for [onClose].
- * A keyboard stays in it: beyond its last button there is nothing. It is no window of its own: its height, what lies behind it and how it moves are the design's.
+ * From when it begins to leave it takes no finger any more: what it asked is answered, or is no question now. A keyboard stays in it: beyond its last button there is nothing. It is no window of its own: its height, what lies behind it and how it moves are the design's.
  */
 @Composable
 fun BottomSheet(size: SheetSize, title: String, onClose: () -> Unit, modifier: Modifier = Modifier, look: SheetTitle = SheetTitle.Large, content: @Composable () -> Unit) {
@@ -241,7 +241,9 @@ fun BottomSheet(size: SheetSize, title: String, onClose: () -> Unit, modifier: M
     val aboveFull = with(density) { WindowInsets.statusBars.getTop(this) + Sizes.sheetFullTopBelowStatus.roundToPx() }
     // With large text or on a low phone half of the screen holds too little of a question or its answers.
     val stacks = Dilla.look.stacks
-    val gone = if (turn.isOpen) Modifier else Modifier.clearAndSetSemantics {}
+    // Seen before anything inside, and always there: a finger that lay on a button when the sheet began to leave does not press it either.
+    val gone = Modifier.pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { if (!isOpen) it.consume() } } }
+        .then(if (turn.isOpen) Modifier else Modifier.clearAndSetSemantics {})
     // The finger is followed here and not on the sheet: Compose leaves out a move after which the finger is where it was on what moved with it.
     val pulled = Modifier.draggable(rememberDraggableState { place.follow(it) }, Orientation.Vertical, turn.isOpen, onDragStopped = { letGo(it) })
     Box(modifier.fillMaxSize().then(gone).graphicsLayer { alpha = place.light }.then(pulled)) {

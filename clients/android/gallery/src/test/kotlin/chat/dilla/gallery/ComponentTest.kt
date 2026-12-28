@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.view.inputmethod.InputMethodManager
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -165,6 +166,40 @@ class ComponentTest : OnStage() {
         compose.waitForIdle()
         assertEquals("a tap beside it closes it, and does nothing to the page", false, isOpen)
         assertEquals(listOf("Before", "Opens it"), said())
+    }
+
+    /** What it asked was answered, or is no question any more. Neither a new tap nor a finger that lay on a button when it began to leave does anything. */
+    @Test fun aSheetThatLeavesTakesNoTap() {
+        var size by mutableStateOf(SheetSize.Small)
+        var isOpen by mutableStateOf(false)
+        val done = mutableListOf<String>()
+        show {
+            SheetOver(if (isOpen) ({ BottomSheet(size, "Sheet", { done += "closed" }) { DillaButton("Inside", { done += "inside" }) } }) else null) {
+                Box(Modifier.fillMaxSize().clickable { done += "page" })
+            }
+        }
+        for (each in SheetSize.entries) for (held in listOf(false, true)) for (beside in listOf(false, true)) {
+            size = each
+            isOpen = true
+            done.clear()
+            compose.waitForIdle()
+            val root = compose.onAllNodes(isRoot())[0]
+            val at = if (beside) Offset(40f, 40f) else compose.onNodeWithText("Inside").fetchSemanticsNode().boundsInRoot.center
+            fun frames() = repeat(3) { compose.waitForIdle(); compose.mainClock.advanceTimeByFrame() }
+            compose.mainClock.autoAdvance = false
+            if (held) root.performTouchInput { down(at) }
+            compose.runOnUiThread { isOpen = false }
+            frames()
+            if (held) root.performTouchInput { up() } else root.performTouchInput { click(at) }
+            frames()
+            compose.mainClock.autoAdvance = true
+            compose.waitForIdle()
+            assertEquals("$size, held $held, beside $beside", emptyList<String>(), done)
+            // The page is there again.
+            root.performTouchInput { click(at) }
+            compose.waitForIdle()
+            assertEquals("$size, held $held, beside $beside", listOf("page"), done)
+        }
     }
 
     @Test fun aToastIsSpokenOnce() {

@@ -1,6 +1,7 @@
 package chat.dilla.join
 
 import chat.dilla.model.Host
+import chat.dilla.model.Refusal
 import chat.dilla.model.SecondFactor
 import chat.dilla.model.Secret
 import chat.dilla.model.printed
@@ -11,7 +12,7 @@ import chat.dilla.model.printed
 // The order is the desktop's. Create makes the keys on this phone and nothing else. The account is made by Continue of the recovery key, once the person
 // says that they have kept it: who leaves before that leaves no account.
 //
-// The answer to that can be lost although the account was made. From then on it may exist, which is a fact of its own (`mayExist`), apart from the last
+// The answer to that can be lost although the account was made. Lost is every answer that is not the instance's own word ([AccountAnswer.Lost]). From then on it may exist, which is a fact of its own (`mayExist`), apart from the last
 // failure: the keys stay on this phone, nothing says that there is no account or that the key is over, and the instance is asked again until it has
 // answered for certain about that very account. [after] decides it for the page of the key.
 //
@@ -142,13 +143,16 @@ sealed interface AccountAnswer {
     data object Made : AccountAnswer
     /** The instance was asked about an account that may exist: it does not, and no earlier request can still arrive. */
     data object NotMade : AccountAnswer
-    /** Nothing reached the instance. */
+    /** Nothing reached the instance, for certain. */
     data object NotSent : AccountAnswer
-    /** It was sent, and no answer came. */
+    /**
+     * It was sent, and what came back is not the instance's own word: nothing, half of an answer, a fault of a server (5xx), the page of a proxy, or
+     * something that cannot be read, also where it says that all went well. The account may have been made behind it. Whatever is in doubt is this.
+     */
     data object Lost : AccountAnswer
     data class TooManyTries(val seconds: Int?) : AccountAnswer
-    /** Any other refusal: the name is taken, the invite is used up, the details are refused. */
-    data object Refused : AccountAnswer
+    /** The instance itself said no: the name is taken, the invite is used up, the details are refused. Without a [Refusal] it is [Lost]. */
+    data class Refused(val by: Refusal) : AccountAnswer
 }
 sealed interface AfterKey {
     data class Stays(val state: RecoveryKeyState) : AfterKey
@@ -158,7 +162,7 @@ sealed interface AfterKey {
     data object KeyIsVoid : AfterKey
 }
 /**
- * The one place that decides whether a key is over. A refusal of the first request says that there is no account. A refusal after a lost answer does not:
+ * The one place that decides whether a key is over. A refusal of the first request by the instance itself says that there is no account. A refusal after a lost answer does not:
  * the name may be taken, and the invite used up, by this very account.
  */
 fun RecoveryKeyState.after(answer: AccountAnswer): AfterKey = when (answer) {
@@ -167,7 +171,7 @@ fun RecoveryKeyState.after(answer: AccountAnswer): AfterKey = when (answer) {
     AccountAnswer.NotSent -> AfterKey.Stays(copy(busy = false, failure = AccountFailure.ConnectionDropped))
     AccountAnswer.Lost -> AfterKey.Stays(copy(busy = false, failure = null, mayExist = true))
     is AccountAnswer.TooManyTries -> AfterKey.Stays(copy(busy = false, failure = AccountFailure.TooManyTries(answer.seconds)))
-    AccountAnswer.Refused -> if (mayExist) AfterKey.Stays(copy(busy = false, failure = null)) else AfterKey.KeyIsVoid
+    is AccountAnswer.Refused -> if (mayExist) AfterKey.Stays(copy(busy = false, failure = null)) else AfterKey.KeyIsVoid
 }
 sealed interface RecoveryKeyAction {
     /** By the phone's own page for it. The person chooses the place. */

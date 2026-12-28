@@ -19,7 +19,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -93,15 +92,15 @@ private fun Step(n: Int) {
 
 @Composable
 fun StartScreen(state: StartState, send: (StartAction) -> Unit) {
-    val asks by rememberUpdatedState((state.unfinished as? Unfinished.Unknown)?.forgetting == true)
-    // A sheet that is leaving still takes a finger. When it leaves because the instance has answered, there is nothing to forget any more.
-    SheetOver(if (asks) ({ ForgetSignUp(onForget = { if (asks) send(StartAction.ForgetSignUp) }, onKeep = { send(StartAction.KeepSignUp) }) }) else null) { StartPage(state, send) }
+    val asks = (state.unfinished as? Unfinished.Unknown)?.forgetting == true
+    SheetOver(if (asks) ({ ForgetSignUp(send) }) else null) { StartPage(state, send) }
 }
 
 /** The account may exist, and then it is lost with this. So Keep is the main answer, and nothing here says that there is no account. */
 @Composable
-private fun ForgetSignUp(onForget: () -> Unit, onKeep: () -> Unit) = Question(
-    Words.a3ForgetSignUp(), Words.a3ForgetSignUpText(), SheetAction(Words.a3Keep(), onClick = onKeep), SheetAction(Words.bootRevokedConfirmAction(), danger = true, onClick = onForget), onClose = onKeep,
+private fun ForgetSignUp(send: (StartAction) -> Unit) = Question(
+    Words.a3ForgetSignUp(), Words.a3ForgetSignUpText(),
+    SheetAction(Words.a3Keep()) { send(StartAction.KeepSignUp) }, SheetAction(Words.bootRevokedConfirmAction(), danger = true) { send(StartAction.ForgetSignUp) }, onClose = { send(StartAction.KeepSignUp) },
 )
 
 @Composable
@@ -214,8 +213,8 @@ private fun ColumnScope.NameAndPassword(state: SignInState, send: (SignInAction)
     if (state.problem == SignInProblem.AccountMayExist) AccountUnknown(state.instance, Modifier.padding(top = Sizes.formTitleTop), onAskAgain = null)
     Gap(Sizes.formButtonTop)
     DillaButton(if (wait == null) Words.a5Continue() else Words.a2ContinueInSecondsS(wait), signIn, enabled = wait == null, busy = state.busy, arrow = wait == null)
-    // While something is wrong with this way, the page is about that alone.
-    if (state.problem == null) {
+    // While something is wrong with this way, the page is about that alone. An account that may exist is nothing wrong with it: every way goes on.
+    if (state.problem == null || state.problem == SignInProblem.AccountMayExist) {
         Gap(Sizes.formFieldTop)
         SectionLine(Words.a2Step1OtherWays())
         Gap(Sizes.fieldBelow)

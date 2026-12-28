@@ -413,7 +413,7 @@ class SignInTest : OnPhone(signIn) {
         val maybe = "The connection dropped on an earlier try, so this code may already be used."
         val refused = "That backup code did not work. Try another one."
         val code = CODE.copy(kind = CodeKind.Backup, code = Secret(BACKUP_CODE), problem = CodeProblem.Wrong)
-        var state by mutableStateOf(code.copy(mayHaveArrived = true))
+        var state by mutableStateOf(code.copy(unanswered = code.code))
         // What is announced, each part once, with how it is said. Two announcements at once are said in the order of their haste and not of the page.
         fun announced() = parts().filter { SemanticsProperties.LiveRegion in it.config && it.speech().isNotEmpty() }.map { it.config[SemanticsProperties.LiveRegion] to it.speech() }
         show({ CodeScreen(state) {} }) {
@@ -422,12 +422,25 @@ class SignInTest : OnPhone(signIn) {
             compose.waitForIdle()
             assertEquals(listOf(LiveRegionMode.Assertive to listOf(refused)), announced())
             // While nobody was refused there is nothing to explain, and a code of the app is over after half a minute anyway.
-            for (other in listOf(code.copy(problem = CodeProblem.ConnectionDropped, mayHaveArrived = true), CODE.copy(problem = CodeProblem.Wrong, mayHaveArrived = true))) {
+            for (other in listOf(code.copy(problem = CodeProblem.ConnectionDropped, unanswered = code.code), CODE.copy(problem = CodeProblem.Wrong, unanswered = CODE.code))) {
                 state = other
                 compose.waitForIdle()
                 assertFalse("${said()}", said().any { maybe in it })
             }
         }
+    }
+
+    /** What is known goes with the code that was sent, and not with what the field held since. */
+    @Test fun aLetterOutAndInAgainIsTheSameCode() {
+        val sent = CODE.copy(kind = CodeKind.Backup, code = Secret(BACKUP_CODE), problem = CodeProblem.Wrong, unanswered = Secret(BACKUP_CODE))
+        fun CodeState.edit(text: String) = copy(code = Secret(text), problem = null)
+        assertTrue(sent.mayHaveArrived)
+        assertFalse(sent.edit(BACKUP_CODE.dropLast(1)).mayHaveArrived)
+        for (same in listOf(BACKUP_CODE, BACKUP_CODE.replace("-", ""), BACKUP_CODE.lowercase(), " " + BACKUP_CODE.replace("-", " "))) assertTrue(same, sent.edit(BACKUP_CODE.dropLast(1)).edit(same).mayHaveArrived)
+        assertFalse(sent.edit(BACKUP_CODE.dropLast(1) + "R").mayHaveArrived)
+        assertFalse(sent.edit("").mayHaveArrived)
+        assertFalse(sent.copy(unanswered = null).mayHaveArrived)
+        assertFalse(sent.copy(kind = CodeKind.Authenticator).mayHaveArrived)
     }
 
     /** This phone may be the one that is too many. Nobody removes another device before they know. */

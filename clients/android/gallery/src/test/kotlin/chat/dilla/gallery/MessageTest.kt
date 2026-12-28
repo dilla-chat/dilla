@@ -279,7 +279,7 @@ class MessageTest : OnStage() {
         val models = Regex("chat/dilla/(model|[a-z]+)/([A-Za-z]+)(\\$[A-Za-z]+)*\\.class")
         // Beside each model lie its screens, whose classes are made by the compiler and hold a state, not a text of their own.
         val names = files.filter { models.matches(it) && !it.startsWith("chat/dilla/components/") && !it.startsWith("chat/dilla/design/") }.map { it.removeSuffix(".class").replace('/', '.') }
-        return names.map { Class.forName(it, false, javaClass.classLoader) }.filter { type -> !type.isInterface && !type.isEnum && !type.isAnonymousClass && type.simpleName !in setOf("Companion", "WhenMappings", "Secret", "Link", "Host") && type.declaredMethods.any { it.name == "toString" && it.parameterCount == 0 } }
+        return names.map { Class.forName(it, false, javaClass.classLoader) }.filter { type -> !type.isInterface && !type.isEnum && !type.isAnonymousClass && type.simpleName !in setOf("Companion", "WhenMappings", "Secret", "Link", "Host", "Refusal") && type.declaredMethods.any { it.name == "toString" && it.parameterCount == 0 } }
     }
     /** One of each kind of [type], with [text] wherever a text goes. An interface has its kinds inside it. */
     private fun filled(type: Class<*>, text: String): List<Any> = when {
@@ -296,7 +296,7 @@ class MessageTest : OnStage() {
         type == PictureRef::class.java -> listOf(PictureRef("picture"))
         type.isInterface -> type.declaredClasses.filter { type.isAssignableFrom(it) }.flatMap { filled(it, text) }
         else -> type.declaredFields.firstOrNull { it.name == "INSTANCE" }?.let { listOf(it.get(null)) } ?: run {
-            // A link and a host are texts to Java: the way to one that takes it is hidden, and has a mark behind the others.
+            // A link, a host and a refusal are texts to Java: the way to one that takes it is hidden, and has a mark behind the others.
             val build = type.declaredConstructors.filterNot { it.parameterTypes.any { each -> each == Int::class.javaPrimitiveType && it.isSynthetic } }.maxBy { it.parameterCount }
             build.isAccessible = true
             val names = type.declaredFields.filterNot { java.lang.reflect.Modifier.isStatic(it.modifiers) }.map { it.name }
