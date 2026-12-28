@@ -23,18 +23,21 @@ struct FactorChoice: View {
 /// The connection was lost on the way. What was typed is still there.
 struct Dropped: View {
   var isBusy = false
-  let tryAgain: () -> Void
+  /// Nil where a banner below this one has the button.
+  let tryAgain: (() -> Void)?
 
-  var body: some View { BannerView(kind: .warning, text: Words.signinErrorNetwork(), button: (Words.j1TryAgain(), tryAgain), isBusy: isBusy) }
+  var body: some View { BannerView(kind: .warning, text: Words.signinErrorNetwork(), button: tryAgain.map { (Words.j1TryAgain(), $0) }, isBusy: isBusy) }
 }
 
 /// Whether an account was made is not known: the answer was lost. `asking`: the instance is asked again.
 struct AccountUnknown: View {
   let instance: Host
-  let asking: Bool
-  let askAgain: () -> Void
+  /// Nil while the instance is asked, or has to wait.
+  let askAgain: (() -> Void)?
 
-  var body: some View { BannerView(kind: .warning, text: Words.a3AccountIsUnknown(instance: instance.shown.isolated), button: asking ? nil : (Words.j1TryAgain(), askAgain)) }
+  static func words(_ instance: Host) -> String { Words.a3AccountIsUnknown(instance: instance.shown.isolated) }
+
+  var body: some View { BannerView(kind: .warning, text: Self.words(instance), button: askAgain.map { (Words.j1TryAgain(), $0) }) }
 }
 
 /// How much of the history is here already. `isShort`: over a list, which can be used meanwhile.

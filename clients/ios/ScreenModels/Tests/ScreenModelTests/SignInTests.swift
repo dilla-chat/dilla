@@ -41,7 +41,7 @@ import ScreenModels
     #expect(!CodeState(instance: "", handle: "", code: Secret("12345")).takes(.verify) && !AddDeviceState(instance: "", handle: "", key: Secret("0123")).takes(.add))
     #expect(!SignInState(instance: "", problem: .tooManyTries(seconds: 3)).takes(.signIn))
     let whole = String(repeating: "A", count: AddDeviceState.length)
-    #expect(!AddDeviceState(instance: "", handle: "", key: Secret(whole), problem: .damagedData).takes(.add), "the same key once more changes nothing")
+    #expect(AddDeviceState(instance: "", handle: "", key: Secret(whole), problem: .damagedData).takes(.add), "another device repairs the data, and then the same key works")
     #expect(AddDeviceState(instance: "", handle: "", key: Secret(whole), problem: .tooManyDevices).takes(.add), "another device may have been taken away since")
   }
 
@@ -66,10 +66,39 @@ import ScreenModels
     func takes(_ problem: CodeProblem?) -> Bool { CodeState(instance: "", handle: "", code: Secret("481204"), problem: problem).takes(.verify) }
     #expect(takes(nil) && takes(.wrong) && takes(.connectionDropped) && !takes(.tooManyTries(seconds: 42)))
     let key = Secret(String(repeating: "A", count: AddDeviceState.length))
-    for (problem, may) in [(KeyProblem.connectionDropped, true), (.tooManyDevices, true), (.wrongKey(wrongGroups: []), false), (.backupCodeTyped, false), (.signInRanOut, false)] {
+    for (problem, may) in [(KeyProblem.connectionDropped, true), (.tooManyDevices, true), (.damagedData, true), (.tooManyTries(seconds: 42), false), (.wrongKey(wrongGroups: []), false), (.backupCodeTyped, false), (.signInRanOut, false)] {
       #expect(AddDeviceState(instance: "", handle: "", key: key, problem: problem).takes(.add) == may, "\(problem)")
     }
     #expect(SignInState(instance: "", busy: true, atProvider: true).takes(.cancelProvider))
+  }
+
+  /// A backup code works once, and the lost try may have used it. That is known of this code alone.
+  @Test func whatIsKnownOfACodeGoesWithIt() {
+    let code = CodeState(instance: "", handle: "", kind: .backup, code: Secret("MBM77-4G7OW"), problem: .wrong, mayHaveArrived: true)
+    #expect(code.with(Secret("mbm77 4g7ow")).mayHaveArrived && code.with(Secret("mbm77 4g7ow")).problem == nil)
+    #expect(!code.with(Secret("MBM77-4G7O")).mayHaveArrived && !code.with(.authenticator).mayHaveArrived)
+    var waiting = code
+    waiting.problem = .tooManyTries(seconds: 42)
+    #expect(waiting.with(Secret("x")).problem == waiting.problem && waiting.with(.authenticator).problem == waiting.problem, "only the clock ends it")
+  }
+
+  @Test func whatIsKnownOfTheKeyAndThePhone() {
+    let whole = Secret(Cast.Secrets.recoveryKey)
+    var state = AddDeviceState(instance: "", handle: "", key: whole, problem: .tooManyDevices, mayHaveArrived: true)
+    #expect(state.with(Secret("0")).mayHaveArrived && state.with(Secret("0")).problem == nil, "an edit does not say whether the phone was added")
+    state.problem = .tooManyTries(seconds: 42)
+    #expect(state.with(whole).problem == state.problem && state.key == whole)
+    state.problem = .signInRanOut
+    #expect(state.key.isEmpty && AddDeviceState(instance: "", handle: "", key: whole, problem: .signInRanOut).key.isEmpty, "the page says that the key was not kept")
+  }
+
+  /// A key or a backup code stays as it was written down, and counts the same.
+  @Test func theKeyIsKeptAsItWasTyped() {
+    let state = AddDeviceState(instance: "", handle: "", key: Secret("MBM77-4G7OW"))
+    #expect(state.signs == "MBM774G7OW" && state.groups.prefix(3) == ["MBM7", "74G7", "OW"])
+    #expect(AddDeviceState.typed(in: "mbm77-4g7 ow\u{202E}ß_") .hasPrefix("MBM77-4G7 OW"))
+    let whole = Cast.Secrets.recoveryKey
+    #expect(AddDeviceState.typed(in: whole + "-Z") == whole && AddDeviceState(instance: "", handle: "", key: Secret(AddDeviceState.typed(in: "0123-" + whole.dropFirst(4)))).isWhole)
   }
 
   /// The two kinds have nothing in common but the page.

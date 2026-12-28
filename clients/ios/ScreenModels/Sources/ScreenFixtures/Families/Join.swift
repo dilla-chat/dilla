@@ -17,6 +17,7 @@ extension Fixtures {
     Fixture("Join", opened(), next: typing),
     Fixture("A-5.2", opened(problem: .expired, leadsBack: true), next: typing),
     Fixture("A-6.1", opened(problem: .noNewAccounts, leadsBack: true), next: typing),
+    Fixture("Join:state=unknown", opened(problem: .accountMayExist, leadsBack: true), next: typing),
   ]
 
   private static func opened(problem: InviteProblem? = nil, leadsBack: Bool = false) -> JoinState {
@@ -27,10 +28,14 @@ extension Fixtures {
     guard case .edit(let invite) = action else { return state }
     var next = state
     (next.invite, next.problem) = (invite, nil)
-    // Where it leads, as the core would say it.
-    let scheme = "https://"
-    next.host = invite.text.hasPrefix(scheme) ? Host.of(String(invite.text.dropFirst(scheme.count).prefix { $0 != "/" })) : nil
+    next.host = whereto(invite)
     return next
+  }
+
+  /// Where an invite leads, as the core would say it.
+  static func whereto(_ invite: Secret) -> Host? {
+    let scheme = "https://"
+    return invite.text.hasPrefix(scheme) ? Host.of(String(invite.text.dropFirst(scheme.count).prefix { $0 != "/" })) : nil
   }
 
   // MARK: Name and password
@@ -71,13 +76,15 @@ extension Fixtures {
     Fixture("RecoveryKey", shown(), next: ticking),
     Fixture("RecoveryKey:state=making", shown(saved: true, busy: true), next: ticking),
     Fixture("RecoveryKey:state=dropped", shown(saved: true, failure: .connectionDropped), next: ticking),
-    Fixture("RecoveryKey:state=unknown", shown(saved: true, failure: .unknown), next: ticking),
+    Fixture("RecoveryKey:state=unknown", shown(saved: true, mayExist: true), next: ticking),
+    Fixture("RecoveryKey:state=unknowndropped", shown(saved: true, failure: .connectionDropped, mayExist: true), next: ticking),
+    Fixture("RecoveryKey:state=unknownwaiting", shown(saved: true, failure: .tooManyTries(seconds: 42), mayExist: true), next: ticking),
   ]
 
-  private static func shown(saved: Bool = false, busy: Bool = false, failure: AccountFailure? = nil) -> RecoveryKeyState {
+  private static func shown(saved: Bool = false, busy: Bool = false, failure: AccountFailure? = nil, mayExist: Bool = false) -> RecoveryKeyState {
     let signs = Array(Cast.Secrets.recoveryKey), length = AddDeviceState.groupLength
     let groups = stride(from: 0, to: signs.count, by: length).map { Secret(String(signs[$0..<min($0 + length, signs.count)])) }
-    return RecoveryKeyState(instance: instance, handle: handle, groups: groups, saved: saved, busy: busy, failure: failure)
+    return RecoveryKeyState(instance: instance, handle: handle, groups: groups, saved: saved, busy: busy, failure: failure, mayExist: mayExist)
   }
 
   private static func ticking(_ state: RecoveryKeyState, _ action: RecoveryKeyAction) -> RecoveryKeyState {
@@ -146,7 +153,9 @@ extension Fixtures {
 
   // MARK: The next start after the app was ended
 
-  private static let starts: [Fixture] = [("noaccount", Unfinished.noAccount), ("unknown", .unknown(instance: instance, asking: false))].map { name, unfinished in
-    Fixture("Start:state=\(name)", StartState(address: Cast.midgard.host, unfinished: unfinished), next: typing)
-  }
+  private static let starts: [Fixture] = [
+    Fixture("Start:state=noaccount", StartState(address: Cast.midgard.host, unfinished: .noAccount), next: typing),
+    Fixture("Start:state=unknown", StartState(address: Cast.midgard.host, unfinished: .unknown(instance: instance, asking: false)), next: typing),
+    Fixture("Start:state=unknowninvite", StartState(invite: Secret(Cast.Invites.raid), address: Cast.midgard.host, unfinished: .unknown(instance: instance, asking: false), inviteHost: instance), next: typing),
+  ]
 }

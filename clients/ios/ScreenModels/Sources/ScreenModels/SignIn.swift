@@ -18,7 +18,7 @@ public struct InstanceRow: Equatable, Identifiable, Sendable, Discreet {
 public enum Unfinished: Equatable, Sendable, Discreet {
   /// None was made. The recovery key that was shown is over.
   case noAccount
-  /// The answer was lost, so it may be there. `asking`: the instance is asked again.
+  /// The answer was lost, so it may be there. Only a certain answer ends this. `asking`: the instance is asked again.
   case unknown(instance: Host, asking: Bool)
 }
 
@@ -33,8 +33,10 @@ public struct StartState: Equatable, Sendable, Discreet {
   public var checkedHost: String?
   public var problem: StartProblem?
   public var unfinished: Unfinished?
+  /// Where the invite leads, read from it on this phone. Nil while it leads nowhere.
+  public var inviteHost: Host?
 
-  public init(invite: Secret = Secret(""), address: String = "", instances: [InstanceRow] = [], checking: Bool = false, checkedHost: String? = nil, problem: StartProblem? = nil, unfinished: Unfinished? = nil) {
+  public init(invite: Secret = Secret(""), address: String = "", instances: [InstanceRow] = [], checking: Bool = false, checkedHost: String? = nil, problem: StartProblem? = nil, unfinished: Unfinished? = nil, inviteHost: Host? = nil) {
     self.invite = invite
     self.address = address
     self.instances = instances
@@ -42,12 +44,21 @@ public struct StartState: Equatable, Sendable, Discreet {
     self.checkedHost = checkedHost?.plain
     self.problem = problem
     self.unfinished = unfinished
+    self.inviteHost = inviteHost
   }
+
+  /// The invite leads to where an account may be already, so it is not used: a second key would take the place of the first. An
+  /// address leads to signing in, and an invite to another instance to an account there: both stay open.
+  public var isRefused: Bool { if case .unknown(let instance, _) = unfinished { inviteHost == instance } else { false } }
 
   /// Whether the action means anything now. A second tap may come before the screen shows that the first one is under way.
   public func takes(_ action: StartAction) -> Bool {
-    guard action == .askAgain else { return !checking }
-    return if case .unknown(_, asking: false) = unfinished { !checking } else { false }
+    switch (action, unfinished) {
+    case (.askAgain, .unknown(_, asking: false)), (.forgetDevice, .unknown): !checking
+    case (.askAgain, _), (.forgetDevice, _): false
+    case (.connect, _): !checking && !isRefused
+    default: !checking
+    }
   }
 }
 
@@ -59,6 +70,8 @@ public enum StartAction: Equatable, Sendable, Discreet {
   case open(instanceId: String)
   /// Whether the account of `Unfinished.unknown` is there.
   case askAgain
+  /// The keys of `Unfinished.unknown` go from this phone, whether there is an account or not. Whoever does it asks first.
+  case forgetDevice
 }
 
 // MARK: Name and password, or a passkey
@@ -96,8 +109,10 @@ public struct SignInState: Equatable, Sendable, Discreet {
   public var busy: Bool
   /// The page of the identity provider is open. While that or a passkey is waited for there is no problem: the page would not show it.
   public var atProvider: Bool
+  /// One was asked for here and the answer was lost, so no other can be begun from this page.
+  public var accountMayExist: Bool
 
-  public init(instance: String, name: String = "", handle: String? = nil, password: Secret = Secret(""), passkey: PasskeyWay = .offered, problem: SignInProblem? = nil, busy: Bool = false, atProvider: Bool = false) {
+  public init(instance: String, name: String = "", handle: String? = nil, password: Secret = Secret(""), passkey: PasskeyWay = .offered, problem: SignInProblem? = nil, busy: Bool = false, atProvider: Bool = false, accountMayExist: Bool = false) {
     self.instance = instance.plain
     self.name = name
     self.handle = handle?.plain
@@ -106,6 +121,7 @@ public struct SignInState: Equatable, Sendable, Discreet {
     self.problem = problem
     self.busy = busy
     self.atProvider = atProvider
+    self.accountMayExist = accountMayExist
   }
 
   /// Whether the action means anything now: see `StartState`.
@@ -113,6 +129,7 @@ public struct SignInState: Equatable, Sendable, Discreet {
     switch action {
     case .back, .backToInstances, .useAnotherAccount, .cancelPasskey, .cancelProvider, .openPageAgain: true
     case .signIn: if case .tooManyTries = problem { false } else { !busy }
+    case .createAccount: !busy && !accountMayExist
     default: !busy
     }
   }
@@ -164,14 +181,36 @@ public struct CodeState: Equatable, Sendable, Discreet {
   public var code: Secret
   public var problem: CodeProblem?
   public var busy: Bool
+  /// The answer to a try with this very code was lost. A backup code works once, so that try may have used it up. It goes with the
+  /// code: see `with`.
+  public var mayHaveArrived: Bool
 
-  public init(instance: String, handle: String, kind: CodeKind = .authenticator, code: Secret = Secret(""), problem: CodeProblem? = nil, busy: Bool = false) {
+  public init(instance: String, handle: String, kind: CodeKind = .authenticator, code: Secret = Secret(""), problem: CodeProblem? = nil, busy: Bool = false, mayHaveArrived: Bool = false) {
     self.instance = instance.plain
     self.handle = handle.plain
     self.kind = kind
     self.code = code
     self.problem = problem
     self.busy = busy
+    self.mayHaveArrived = mayHaveArrived
+  }
+
+  /// With what is typed now, and nothing wrong with it. A wait ends only with the clock. A dash more or a small letter does not make
+  /// it another code.
+  public func with(_ typed: Secret) -> CodeState {
+    func signs(_ code: Secret) -> [Unicode.Scalar] { code.text.uppercased().unicodeScalars.filter(\.isLetterOrDigit) }
+    var next = self
+    next.code = typed
+    if case .tooManyTries = problem {} else { next.problem = nil }
+    next.mayHaveArrived = mayHaveArrived && signs(typed) == signs(code)
+    return next
+  }
+
+  /// The other kind of code starts empty, and with nothing known of it but a wait.
+  public func with(_ kind: CodeKind) -> CodeState {
+    var next = with(Secret(""))
+    next.kind = kind
+    return next
   }
 
   /// With or without the dashes between its groups, a backup code is the same code.
@@ -212,6 +251,7 @@ public enum KeyHelper: Equatable, Hashable, Sendable, CaseIterable { case paste,
 public enum KeyProblem: Equatable, Sendable {
   /// Counted from 1, as they are said; empty when only the whole key is known to be wrong.
   case wrongKey(wrongGroups: [Int])
+  /// The key is not the problem: another device repairs the data, and then the same key works.
   case damagedData
   case tooShort
   /// Half of a key is as long as a backup code, so this does not come while a person types: only after a helper, many letters at
@@ -220,8 +260,10 @@ public enum KeyProblem: Equatable, Sendable {
   case tooManyDevices
   /// The key stays, and `add` tries again.
   case connectionDropped
-  /// The sign-in is only good for a while. The key went with it.
+  /// The sign-in is only good for a while. The key goes with it: the state drops it.
   case signInRanOut
+  /// The key stays. Only the clock ends it, and not an edit.
+  case tooManyTries(seconds: Int)
 }
 
 public struct AddDeviceState: Equatable, Sendable, Discreet {
@@ -230,40 +272,68 @@ public struct AddDeviceState: Equatable, Sendable, Discreet {
 
   public var instance: String
   public var handle: String
+  /// As it was typed: `signs` is what counts of it.
   public var key: Secret
   public var helpers: Set<KeyHelper>
-  public var problem: KeyProblem?
+  public var problem: KeyProblem? { didSet { if problem == .signInRanOut { key = Secret("") } } }
   public var adding: Bool
+  /// The answer to a try was lost, so this phone may be one of the devices already. Only a certain answer ends it, and not an edit.
+  public var mayHaveArrived: Bool
 
-  public init(instance: String, handle: String, key: Secret = Secret(""), helpers: Set<KeyHelper> = Set(KeyHelper.allCases), problem: KeyProblem? = nil, adding: Bool = false) {
+  public init(instance: String, handle: String, key: Secret = Secret(""), helpers: Set<KeyHelper> = Set(KeyHelper.allCases), problem: KeyProblem? = nil, adding: Bool = false, mayHaveArrived: Bool = false) {
     self.instance = instance.plain
     self.handle = handle.plain
-    self.key = key
+    self.key = problem == .signInRanOut ? Secret("") : key
+    self.mayHaveArrived = mayHaveArrived
     self.helpers = helpers
     self.problem = problem
     self.adding = adding
   }
 
-  public var isWhole: Bool { key.text.count == Self.length }
+  /// The letters and digits of what was typed.
+  public var signs: String { Self.key(in: key.text) }
 
-  /// Whether the action means anything now: see `StartState`. A key that was refused has to be changed first; for one device too
-  /// many, and after a lost connection, it may be tried again.
+  public var isWhole: Bool { signs.count == Self.length }
+
+  /// With what is typed now. An edit lifts what is wrong with the key, and no wait.
+  public func with(_ typed: Secret) -> AddDeviceState {
+    var next = self
+    next.key = typed
+    if case .tooManyTries = problem {} else { next.problem = nil }
+    return next
+  }
+
+  /// Whether the action means anything now: see `StartState`. A key that was refused has to be changed first. For one device too
+  /// many, for damaged data and after a lost connection the same one may be tried again.
   public func takes(_ action: AddDeviceAction) -> Bool {
     switch action {
     case .back, .backToInstances: true
-    case .add: !adding && isWhole && (problem == nil || problem == .tooManyDevices || problem == .connectionDropped)
+    case .add: !adding && isWhole && [nil, .tooManyDevices, .damagedData, .connectionDropped].contains(problem)
     case .edit, .use, .keyLeft, .signInAgain: !adding
     }
   }
 
   /// The characters of a key, without the spaces, dashes and small letters it may have been written down with.
   public static func key(in text: String) -> String {
-    String(text.uppercased().filter { $0.isASCII && ($0.isLetter || $0.isNumber) }.prefix(length))
+    String(text.uppercased().filter(isSign).prefix(length))
+  }
+
+  private static func isSign(_ letter: Character) -> Bool { letter.isASCII && (letter.isLetter || letter.isNumber) }
+
+  /// What the field keeps of what was typed: the dashes and spaces that it was written down with stay, and nothing after a whole key.
+  public static func typed(in text: String) -> String {
+    var kept = "", count = 0
+    for letter in text.uppercased() where isSign(letter) || (letter == "-" || letter == " ") {
+      if count == length { break }
+      kept.append(letter)
+      if isSign(letter) { count += 1 }
+    }
+    return kept
   }
 
   /// The key's 13 groups of four; those not typed yet are shorter or empty.
   public var groups: [String] {
-    let all = Array(key.text)
+    let all = Array(signs)
     return stride(from: 0, to: Self.length, by: Self.groupLength).map { from in
       String(all[min(from, all.count)..<min(from + Self.groupLength, all.count)])
     }
@@ -287,7 +357,8 @@ public struct AddedState: Equatable, Sendable, Discreet {
   public var instance: String
   public var handle: String
   public var deviceName: String
-  /// How much of the history is here. Nothing where there is none to restore, and once there is nothing more to say about it.
+  /// How much of the history is here. Nothing where there is none to restore. The card stays as long as this step does, also once all of
+  /// it is here; only on Home it goes away by itself.
   public var restored: Progress?
   /// Some of it could not be restored. That stays said until the person closes it.
   public var hasGaps: Bool

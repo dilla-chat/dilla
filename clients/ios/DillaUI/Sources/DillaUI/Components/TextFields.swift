@@ -20,6 +20,8 @@ struct LabelledField: View {
   /// At the right of the label, and what a screen reader hears as the field's value.
   var count: (text: String, isWhole: Bool)?
   var problem: String?
+  /// What has to be known before the problem.
+  var before: String?
   /// Marks the field when the problem is told elsewhere.
   var isWrong = false
   var isOff = false
@@ -62,7 +64,10 @@ struct LabelledField: View {
       }
       .frame(height: look.isLarge ? Sizes.largestField : Sizes.fieldHeight)
       .fieldBox(isWrong || problem != nil ? .wrong : focused ? .inUse : .atRest, isInUse: focused)
-      if let problem { ProblemLine(text: problem, turn: turn).padding(.top, Sizes.fieldErrorGap) }
+      if let problem {
+        if let before { Text(ours: before).type(Type.interface).foregroundStyle(Colors.textStrong).padding(.top, Sizes.fieldErrorGap).announced(before) }
+        ProblemLine(text: problem, turn: before == nil ? turn : .after).padding(.top, Sizes.fieldErrorGap)
+      }
     }
   }
 }

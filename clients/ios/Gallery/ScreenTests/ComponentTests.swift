@@ -238,7 +238,7 @@ import UIKit
       let group = DmRow(id: "1", people: [person(Cast.mira), person(Cast.sam)], title: "Crew", preview: .fromMember(name: "Vex", excerpt), time: "20:14")
       #expect(await Hosted(DmRowView(row: group, open: {}, actions: {}, markRead: {})).spoken == ["Crew · \(words) · 20:14"])
       let channel = ChannelRow(id: "1", name: "general", last: LastMessage(author: "Vex", excerpt), mark: .new(1))
-      #expect(await Hosted(ChannelRowView(row: channel, open: {}, actions: {}, markRead: {})).stops.first?.element.accessibilityHint == words)
+      #expect(await Hosted(ChannelRowView(row: channel, open: {}, actions: {}, markRead: {})).stops.first?.value == "1 new · \(words)")
     }
     let answer = MessageRow(id: "1", author: person(Cast.mira), time: "20:14", body: .text([.plain("no")]), replyTo: .to(author: "Vex", blocked))
     let said = await Hosted(VStack { MessageView(message: answer, onAction: { _ in }) }).spoken.first ?? ""

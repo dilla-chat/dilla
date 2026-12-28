@@ -70,11 +70,11 @@ private let largest = 3.1
       #expect(hosted.spoken.contains(words), "\(String(describing: problem)) is not shown")
       try check("\(String(describing: problem))")
     }
-    // There is nothing to type into then. The text is still there for afterwards.
+    // The page says that the key was not kept, and so it is.
     model.state.problem = .signInRanOut
     await hosted.settle()
-    #expect(hosted.spoken.contains(Words.enrolExpired()) && model.state.key.text == typed)
-    model.state.problem = nil
+    #expect(hosted.spoken.contains(Words.enrolExpired()) && model.state.key.isEmpty)
+    (model.state.problem, model.state.key) = (nil, Secret(typed))
     await hosted.settle()
     #expect(hosted.views(UITextField.self).first?.text == typed)
     field = try #require(hosted.views(UITextField.self).first)
@@ -210,13 +210,18 @@ private let largest = 3.1
       let state = try #require(Fixtures.named(id)?.model().anyState as? AddDeviceState), model = Played<AddDeviceState, AddDeviceAction>(state)
       return (model, await Hosted(AddDeviceState.screen(model)))
     }
-    for id in ["SI-2.2", "SI-4.3"] {
+    for id in ["SI-2.2", "SI-4.3", "States-SI-4:state=maybeadded"] {
       let (model, page) = try await open(id)
       #expect(try page.isOff("Add device"), "\(id)")
       #expect(page.spoken.contains("Paste") == (id == "SI-2.2"), "a key that is right needs no help")
       try await page.press("Try again")
       #expect(model.sent == [.add], "\(id)")
     }
+    let (damaged, repaired) = try await open("States-44-5:state=damaged")
+    try await repaired.press("Add device")
+    #expect(damaged.sent == [.add], "the same key works once another device has repaired the data")
+    let (waits, clock) = try await open("States-SI-2:state=waiting")
+    #expect(try clock.isOff("Add device") && !clock.spoken.contains("Try again") && waits.state.isWhole)
     let (model, page) = try await open("SI-2.3")
     #expect(page.views(UITextField.self).isEmpty && !page.spoken.contains("Back"))
     try await page.press("Sign in again")
@@ -225,12 +230,37 @@ private let largest = 3.1
 
   /// The words say that the key is not the problem, so its field does not look like it is.
   @Test func aFieldIsRedOnlyForWhatIsTypedInIt() async throws {
-    for (id, isRed) in [("44-5.3", false), ("SI-2.2", false), ("SI-4.3", false), ("SI-4.1", true), ("SI-4.2", true)] {
+    for (id, isRed) in [("44-5.3", true), ("SI-2.2", false), ("SI-4.3", false), ("States-44-5:state=damaged", false), ("States-SI-2:state=waiting", false), ("SI-4.1", true), ("SI-4.2", true)] {
       guard case .found(let screen) = screen(of: try #require(Fixtures.named(id)).model()) else { throw Hosted.NoScreen(id: id) }
       let page = await Hosted(screen.environment(\.scenePhase, .active)), field = try #require(page.views(UITextField.self).first)
       let at = field.convert(field.bounds, to: page.window), box = CGRect(x: 0, y: at.midY - Sizes.fieldHeight / 2 - 1, width: page.window.bounds.width, height: Sizes.fieldHeight + 2)
       #expect(Picture(page).places(of: Colors.danger, in: box).isEmpty != isRed, "\(id)")
     }
+  }
+
+  /// What was written down with dashes is shown with them, and is the same code.
+  @Test func aBackupCodeInTheFieldOfTheKeyStaysAsItIs() async throws {
+    let state = AddDeviceState(instance: Cast.midgard.host, handle: "ada"), model = Played(state) { (state: AddDeviceState, action: AddDeviceAction) in
+      if case .edit(let key) = action { state.with(key) } else { state }
+    }
+    let page = await Hosted(AddDeviceState.screen(model)), field = try #require(page.views(UITextField.self).first)
+    field.becomeFirstResponder()
+    field.insertText(Cast.backupCodes[0].lowercased())
+    await page.settle()
+    #expect(field.text == Cast.backupCodes[0] && model.state.key.text == Cast.backupCodes[0] && page.spoken.contains("Recovery key · 26 of 52 characters"))
+  }
+
+  /// "Try another one" alone would send somebody to their next code, although the first try may have worked.
+  @Test func aCodeThatMayBeUsedIsSaidToBeSo() async throws {
+    let used = "The connection dropped on your first try, so this code may already be used."
+    let heard = Heard(), model = Played<CodeState, CodeAction>(CodeState(instance: Cast.midgard.host, handle: "ada", kind: .backup, code: Secret(Cast.Secrets.refusedBackupCode), mayHaveArrived: true)), page = await Hosted(CodeState.screen(model), heard: heard)
+    #expect(!page.spoken.contains(used), "it is not said before it matters")
+    model.state.problem = .wrong
+    await page.settle()
+    #expect(page.spoken.contains(used) && heard.said == [used, Words.a2BackupCodeThatBackupCodeDidNot()], "\(heard.said)")
+    model.state.mayHaveArrived = false
+    await page.settle()
+    #expect(!page.spoken.contains(used))
   }
 
   @Test func theGapsStayUntilTheyAreClosed() async throws {

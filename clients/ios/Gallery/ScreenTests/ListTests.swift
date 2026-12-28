@@ -19,7 +19,7 @@ import UIKit
     let page = try await Hosted.open(id, size: CGSize(width: 390, height: 4000))
     #expect(page.spoken == entry.heard)
     for stop in page.stops {
-      #expect(stop.element.accessibilityCustomActions?.map(\.name) ?? [] == entry.offered[stop.spoken] ?? [], "\(stop.spoken)")
+      #expect(stop.element.accessibilityCustomActions?.map(\.name) ?? [] == entry.actions[stop.spoken] ?? [], "\(stop.spoken)")
     }
   }
 
@@ -34,7 +34,7 @@ import UIKit
 
   @Test func theListHasActionsOnlyForWhatItReads() {
     #expect(Self.pages.count > 30)
-    for entry in Family.allCases.flatMap({ Catalogue.of($0) }) where !entry.heard.isEmpty { #expect(Set(entry.offered.keys).isSubset(of: entry.heard), "\(entry.id)") }
+    for entry in Family.allCases.flatMap({ Catalogue.of($0) }) where !entry.heard.isEmpty { #expect(Set(entry.actions.keys).isSubset(of: entry.heard), "\(entry.id)") }
   }
 }
 

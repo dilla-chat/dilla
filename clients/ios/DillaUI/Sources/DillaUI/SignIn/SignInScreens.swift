@@ -21,14 +21,16 @@ struct StartScreen: View {
       .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
       switch state.unfinished {
       case .noAccount: BannerView(kind: .warning, text: Words.a3NoAccountStartOver()).padding(.top, Sizes.fieldBelow)
-      case .unknown(let instance, let asking): AccountUnknown(instance: instance, asking: asking) { send(.askAgain) }.padding(.top, Sizes.fieldBelow)
+      case .unknown(let instance, let asking):
+        AccountUnknown(instance: instance, askAgain: asking ? nil : { send(.askAgain) }).padding(.top, Sizes.fieldBelow)
+        TextButton(title: Words.bootRevokedAction(), quiet: true) { send(.forgetDevice) }.disabled(state.checking).frame(maxWidth: .infinity)
       case nil: EmptyView()
       }
       Text(verbatim: Words.a1StartConnectToTheDillaAddress()).type(Type.body).foregroundStyle(look.colors.textQuiet).padding(.top, Sizes.fieldBelow)
 
       LabelledField(
         label: Words.onboardingConnectInvite(), text: state.invite.text, kind: .invite, placeholder: Words.a1StartHttps(),
-        problem: state.problem == .badInvite ? Words.a1CouldNotJoinPasteA() : nil, isOff: state.checking,
+        problem: inviteProblem, isOff: state.checking,
         helper: (Words.a1StartPaste(), { send(.pasteInvite) }), submit: { send(.connect) }
       ) { send(.editInvite(Secret($0))) }
       .padding(.top, Sizes.formFieldTop)
@@ -55,10 +57,15 @@ struct StartScreen: View {
           }
           .buttonStyle(RowStyle()).disabled(state.checking)
         }
-        WideButton(title: state.checking ? Words.a1CheckingHost(host: (state.checkedHost ?? state.address).isolated) : Words.permConnect(), arrow: !state.checking, busy: state.checking, saysBusy: true) { send(.connect) }
+        WideButton(title: state.checking ? Words.a1CheckingHost(host: (state.checkedHost ?? state.address).isolated) : Words.permConnect(), arrow: !state.checking, busy: state.checking, saysBusy: true, off: state.isRefused) { send(.connect) }
           .padding(.top, Sizes.groupLabelPaddingTop)
       }
     }
+  }
+
+  private var inviteProblem: String? {
+    if state.isRefused, let host = state.inviteHost { return AccountUnknown.words(host) }
+    return state.problem == .badInvite ? Words.a1CouldNotJoinPasteA() : nil
   }
 }
 
@@ -130,7 +137,7 @@ struct SignInScreen: View {
       WideButton(title: Words.factorSigninOidcSubmit(), kind: .secondary, isLight: true, off: state.busy) { send(.useIdentityProvider) }
       Text(ours: Words.a2Step1BothOpenInstanceInA(instance: instance)).type(Type.interface).foregroundStyle(look.colors.textQuiet).padding(.top, Sizes.rowGap)
     } foot: {
-      TextButton(title: Words.a2Step1HaveAnInviteCreateAn()) { send(.createAccount) }.disabled(state.busy)
+      if !state.accountMayExist { TextButton(title: Words.a2Step1HaveAnInviteCreateAn()) { send(.createAccount) }.disabled(state.busy) }
     }
   }
 
@@ -225,7 +232,7 @@ struct CodeScreen: View {
 
   @ViewBuilder private var backupCode: some View {
     LabelledField(
-      label: Words.a2BackupCodeBackupCode(), text: state.code.text, kind: .backupCode, problem: state.problem == .wrong ? Words.a2BackupCodeThatBackupCodeDidNot() : nil, isOff: state.busy,
+      label: Words.a2BackupCodeBackupCode(), text: state.code.text, kind: .backupCode, problem: state.problem == .wrong ? Words.a2BackupCodeThatBackupCodeDidNot() : nil, before: state.mayHaveArrived ? Words.a2CodeMayBeUsed() : nil, isOff: state.busy,
       submit: { if state.takes(.verify) { send(.verify) } }
     ) { send(.edit(Secret($0))) }
     .padding(.top, Sizes.formFieldTop)
@@ -270,13 +277,13 @@ struct AddDeviceScreen: View {
   private var form: some View {
     StepPage(place: place, back: { send(.back) }, step: .signIn(3), title: Words.signinKeyTitle(), text: Words.b1ThisPhoneIsNewEnter()) {
       LabelledField(
-        label: Words.onboardingKeysLabel(), text: state.key.text, kind: .key, count: (Words.signinKeyHint(n: state.key.text.count), state.isWhole),
-        isWrong: wrong != nil && state.problem != .damagedData, isOff: state.adding, clean: AddDeviceState.key, submit: { send(.add) }, left: { send(.keyLeft) }
+        label: Words.onboardingKeysLabel(), text: state.key.text, kind: .key, count: (Words.signinKeyHint(n: state.signs.count), state.isWhole),
+        isWrong: wrong != nil && state.problem != .damagedData, isOff: state.adding, clean: AddDeviceState.typed, submit: { send(.add) }, left: { send(.keyLeft) }
       ) { send(.edit(Secret($0))) }
       .padding(.top, Sizes.formButtonTop)
       // For one device too many the key is right, and there is nothing to fill in.
       if state.problem != .tooManyDevices { helpers.padding(.top, Sizes.buttonGap) }
-      KeyGrid(groups: state.groups, typed: state.key.text.count, wrong: wrongGroups).padding(.top, Sizes.fieldPadding)
+      KeyGrid(groups: state.groups, typed: state.signs.count, wrong: wrongGroups).padding(.top, Sizes.fieldPadding)
       note
     } foot: {
       add
@@ -285,7 +292,7 @@ struct AddDeviceScreen: View {
   }
 
   private var add: some View {
-    WideButton(title: state.adding ? Words.signinKeyWorking() : Words.signinKeySubmit(), arrow: !state.adding, busy: state.adding, saysBusy: true, off: !state.takes(.add) || state.problem != nil) { send(.add) }
+    WideButton(title: state.adding ? Words.signinKeyWorking() : Words.signinKeySubmit(), arrow: !state.adding, busy: state.adding, saysBusy: true, off: !state.takes(.add) || state.problem == .tooManyDevices || state.problem == .connectionDropped) { send(.add) }
   }
 
   private var wrongGroups: [Int] { if case .wrongKey(let groups) = state.problem { groups } else { [] } }
@@ -297,7 +304,7 @@ struct AddDeviceScreen: View {
     case .damagedData: Words.s46B1TheRecoveryDataStoredFor()
     case .tooShort: Words.signinErrorKeyLength()
     case .backupCodeTyped: Words.signInKeyIsBackupCode()
-    case .tooManyDevices, .connectionDropped, .signInRanOut, nil: nil
+    case .tooManyDevices, .connectionDropped, .signInRanOut, .tooManyTries, nil: nil
     }
   }
 
@@ -326,7 +333,9 @@ struct AddDeviceScreen: View {
     } else if state.problem == .connectionDropped {
       Dropped(isBusy: state.adding) { send(.add) }.padding(.top, Sizes.formTitleTop)
     } else if state.problem == .tooManyDevices {
-      BannerView(kind: .warning, text: Words.signinErrorDeviceCap(instance: state.instance.isolated), button: (Words.j1TryAgain(), { send(.add) }), isBusy: state.adding).padding(.top, Sizes.formTitleTop)
+      BannerView(kind: .warning, text: Words.signinErrorDeviceCap(instance: state.instance.isolated), before: state.mayHaveArrived ? Words.b1PhoneMayBeAdded() : nil, button: (Words.j1TryAgain(), { send(.add) }), isBusy: state.adding).padding(.top, Sizes.formTitleTop)
+    } else if case .tooManyTries(let seconds) = state.problem {
+      BannerView(kind: .warning, text: Words.signinErrorTooMany(seconds: seconds), isCountdown: true).padding(.top, Sizes.formTitleTop)
     } else {
       Text(verbatim: Words.b1ItIsThe52Characters()).type(Type.interface).foregroundStyle(look.colors.textQuiet).padding(.top, Sizes.fieldPadding)
     }

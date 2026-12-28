@@ -18,9 +18,10 @@ extension Fixtures {
   static func typing(_ state: StartState, _ action: StartAction) -> StartState {
     var next = state
     switch action {
-    case .editInvite(let text): next.invite = text
+    case .editInvite(let text): (next.invite, next.inviteHost) = (text, whereto(text))
     case .editAddress(let text): next.address = text
-    case .pasteInvite: next.invite = Secret(Cast.Invites.raid)
+    case .pasteInvite: (next.invite, next.inviteHost) = (Secret(Cast.Invites.raid), whereto(Secret(Cast.Invites.raid)))
+    case .forgetDevice: next.unfinished = nil
     case .connect, .open, .askAgain: break
     }
     return next
@@ -67,22 +68,21 @@ extension Fixtures {
     Fixture("SI-1.2", asked("4812"), next: typing),
     Fixture("SI-1.3", asked(Cast.backupCodes[0], .backup), next: typing),
     Fixture("SI-1.4", asked(Cast.Secrets.refusedBackupCode, .backup, problem: .wrong), next: typing),
+    Fixture("States-SI-1:state=maybeused", asked(Cast.Secrets.refusedBackupCode, .backup, problem: .wrong, mayHaveArrived: true), next: typing),
     Fixture("SI-2.1", asked(Cast.Secrets.signInCode, problem: .connectionDropped), next: typing),
   ]
 
-  private static func asked(_ code: String, _ kind: CodeKind = .authenticator, problem: CodeProblem? = nil) -> CodeState {
-    CodeState(instance: instance, handle: handle, kind: kind, code: Secret(code), problem: problem)
+  private static func asked(_ code: String, _ kind: CodeKind = .authenticator, problem: CodeProblem? = nil, mayHaveArrived: Bool = false) -> CodeState {
+    CodeState(instance: instance, handle: handle, kind: kind, code: Secret(code), problem: problem, mayHaveArrived: mayHaveArrived)
   }
 
   private static func typing(_ state: CodeState, _ action: CodeAction) -> CodeState {
-    var next = state
     switch action {
-    case .edit(let code): next.code = code; next.problem = nil
-    case .useBackupCode: (next.kind, next.code, next.problem) = (.backup, Secret(""), nil)
-    case .useAuthenticatorApp: (next.kind, next.code, next.problem) = (.authenticator, Secret(""), nil)
-    case .verify, .back: break
+    case .edit(let code): state.with(code)
+    case .useBackupCode: state.with(.backup)
+    case .useAuthenticatorApp: state.with(.authenticator)
+    case .verify, .back: state
     }
-    return next
   }
 
   // MARK: The recovery key
@@ -94,9 +94,12 @@ extension Fixtures {
     Fixture("SI-2.2", adding(Cast.Secrets.recoveryKey, problem: .connectionDropped), next: typing),
     Fixture("SI-2.3", adding("", problem: .signInRanOut), next: typing),
     Fixture("SI-4.1", adding(String(Cast.Secrets.recoveryKey.prefix(44)), problem: .tooShort), next: typing),
-    Fixture("SI-4.2", adding(AddDeviceState.key(in: Cast.backupCodes[0]), problem: .backupCodeTyped), next: typing),
+    Fixture("SI-4.2", adding(Cast.backupCodes[0], problem: .backupCodeTyped), next: typing),
     Fixture("SI-4.3", adding(Cast.Secrets.recoveryKey, problem: .tooManyDevices), next: typing),
-    Fixture("44-5.3", adding(Cast.Secrets.recoveryKey, problem: .damagedData), next: typing),
+    Fixture("States-SI-4:state=maybeadded", adding(Cast.Secrets.recoveryKey, problem: .tooManyDevices, mayHaveArrived: true), next: typing),
+    Fixture("States-SI-2:state=waiting", adding(Cast.Secrets.recoveryKey, problem: .tooManyTries(seconds: 42)), next: typing),
+    Fixture("States-44-5:state=damaged", adding(Cast.Secrets.recoveryKey, problem: .damagedData), next: typing),
+    Fixture("44-5.3", adding(Cast.Secrets.recoveryKey, problem: .wrongKey(wrongGroups: [])), next: typing),
   ]
 
   /// The sixth group reads MNPO where the key has MNPQ.
@@ -106,18 +109,16 @@ extension Fixtures {
     return String(letters)
   }()
 
-  private static func adding(_ key: String, problem: KeyProblem? = nil, busy: Bool = false) -> AddDeviceState {
-    AddDeviceState(instance: instance, handle: handle, key: Secret(key), problem: problem, adding: busy)
+  private static func adding(_ key: String, problem: KeyProblem? = nil, busy: Bool = false, mayHaveArrived: Bool = false) -> AddDeviceState {
+    AddDeviceState(instance: instance, handle: handle, key: Secret(key), problem: problem, adding: busy, mayHaveArrived: mayHaveArrived)
   }
 
   private static func typing(_ state: AddDeviceState, _ action: AddDeviceAction) -> AddDeviceState {
-    var next = state
     switch action {
-    case .edit(let key): next.key = key; next.problem = nil
-    case .use: next.key = Secret(Cast.Secrets.recoveryKey); next.problem = nil
-    default: break
+    case .edit(let key): state.with(key)
+    case .use: state.with(Secret(Cast.Secrets.recoveryKey))
+    default: state
     }
-    return next
   }
 
   // MARK: Done

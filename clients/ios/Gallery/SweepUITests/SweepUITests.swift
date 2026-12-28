@@ -9,7 +9,7 @@ import XCTest
 @MainActor final class SweepUITests: XCTestCase {
   private let app = XCUIApplication()
 
-  /// The issues of the system's audit that are meant, by id and kind, without an id on every page. Each has its reason. A text that the design lets end in
+  /// The issues of the system's audit that are meant, by id and kind; without an id a text of any page, but no button. Each has its reason. A text that the design lets end in
   /// "…" is not listed here: its component says so with `mayShorten()`.
   private let excused: [(id: String?, kind: XCUIAccessibilityAuditType, text: String?, why: String)] = [
     (nil, .sufficientElementDescription, Cast.midgard.host, "an instance is called by its host, and a person has to see and hear just that"),
@@ -139,6 +139,7 @@ import XCTest
   // MARK: How
 
   private let smallPhone = CGSize(width: 360, height: 640)
+  private lazy var screenWidth = XCUIScreen.main.screenshot().image.size.width
   private lazy var desk = FileManager.default.temporaryDirectory.appending(path: "desk-\(UUID().uuidString)", directoryHint: .isDirectory)
 
   private func start() {
@@ -193,6 +194,12 @@ import XCTest
       RunLoop.current.run(until: .now.addingTimeInterval(0.02))
     }
     guard !app.descendants(matching: .any)["not built"].exists else { throw Failure.notBuilt }
+    // Right after the start the window may still be opening, and is smaller than the phone: the sides would then be somewhere else for
+    // as long as this page is looked at.
+    while abs(app.windows.firstMatch.frame.width - screenWidth) > 1 {
+      guard Date.now < deadline else { throw Failure.notDrawn }
+      RunLoop.current.run(until: .now.addingTimeInterval(0.02))
+    }
     return app.descendants(matching: .any)["page"].firstMatch
   }
 
@@ -328,7 +335,7 @@ import XCTest
   private func audit(_ id: String, _ kinds: XCUIAccessibilityAuditType) throws -> (named: [String], nameless: Int) {
     var issues: [String] = [], nameless = 0
     try app.performAccessibilityAudit(for: kinds) { issue in
-      let isExcused = self.excused.contains { ($0.id == nil || $0.id == id) && $0.kind == issue.auditType && ($0.text == nil || $0.text == issue.element?.label) }
+      let isExcused = self.excused.contains { ($0.id == nil || $0.id == id) && $0.kind == issue.auditType && ($0.text == nil || $0.text == issue.element?.label) && ($0.id != nil || issue.element?.elementType == .staticText) }
         || (issue.auditType == .textClipped && issue.element?.identifier == Shortening.identifier)
       if issue.auditType == .textClipped, issue.element == nil {
         nameless += 1

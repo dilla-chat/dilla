@@ -28,11 +28,11 @@ struct JoinScreen: View {
     ) {
       LabelledField(label: Words.onboardingConnectInvite(), text: state.invite.text, kind: .invite, placeholder: Words.a1StartHttps(), problem: wrong, isOff: state.busy, submit: { send(.connect) }) { send(.edit(Secret($0))) }
         .padding(.top, Sizes.formFieldTop)
-      if let host = state.host, !state.known, wrong == nil, !isClosed { connect(to: host).padding(.top, Sizes.formTitleTop) }
-      if isClosed { BannerView(kind: .warning, text: Words.onboardingClosedTitle(instance: (state.host?.shown ?? "").isolated), detail: Words.a3AskThePersonWhoInvited()).padding(.top, Sizes.formTitleTop) }
+      if let host = state.host, !state.known, wrong == nil, state.problem != .noNewAccounts { connect(to: host).padding(.top, Sizes.formTitleTop) }
+      if state.problem == .noNewAccounts { BannerView(kind: .warning, text: Words.onboardingClosedTitle(instance: (state.host?.shown ?? "").isolated), detail: Words.a3AskThePersonWhoInvited()).padding(.top, Sizes.formTitleTop) }
       if state.problem == .failed { Dropped(isBusy: state.busy) { send(.connect) }.padding(.top, Sizes.formTitleTop) }
     } foot: {
-      if isClosed {
+      if state.problem == .noNewAccounts || state.problem == .accountMayExist {
         WideButton(title: Words.a3Step1AlreadyHaveAnAccountSign(), kind: .secondary, off: state.busy) { send(.signIn) }
         TextButton(title: Words.a3UseAnotherInstance(), quiet: true) { send(.useAnotherInstance) }.padding(.top, Sizes.buttonBelow)
       } else {
@@ -42,11 +42,11 @@ struct JoinScreen: View {
     }
   }
 
-  private var isClosed: Bool { state.problem == .noNewAccounts }
   private var wrong: String? {
     switch state.problem {
     case .notAnInvite: Words.a1CouldNotJoinPasteA()
     case .expired: Words.onboardingErrorInviteInvalid()
+    case .accountMayExist: state.host.map(AccountUnknown.words)
     case .noNewAccounts, .failed, nil: nil
     }
   }
@@ -156,17 +156,17 @@ private struct ToRead: View {
   }
 }
 
-/// Why there is no account, or why nobody knows yet.
+/// Why the last try came to nothing.
 private struct NotMade: View {
   let failure: AccountFailure
   let instance: Host
   let busy: Bool
-  let tryAgain: () -> Void
+  /// Nil where a banner below this one has the button.
+  let tryAgain: (() -> Void)?
 
   var body: some View {
     switch failure {
     case .connectionDropped: Dropped(isBusy: busy, tryAgain: tryAgain)
-    case .unknown: AccountUnknown(instance: instance, asking: busy, askAgain: tryAgain)
     case .tooManyTries(let seconds): BannerView(kind: .warning, text: seconds.map { Words.onboardingErrorRateLimited(seconds: $0) } ?? Words.onboardingErrorRateLimitedNoWait(), isCountdown: seconds != nil)
     case .detailsRefused: BannerView(kind: .error, text: Words.onboardingErrorDetailsRefused(instance: instance.shown.isolated))
     case .refused(let code): BannerView(kind: .error, text: Words.onboardingErrorOther(code: code.isolated))
@@ -192,15 +192,17 @@ struct RecoveryKeyScreen: View {
   let send: (RecoveryKeyAction) -> Void
 
   var body: some View {
-    let isMade = state.busy && state.failure != .unknown
+    let isMade = state.busy && !state.mayExist, tryAgain = { send(.continue) }
     StepPage(place: place(state.instance, state.handle), step: .join(3, withTerms: state.withTerms), title: Words.onboardingKeysTitle(), text: Words.onboardingKeysBody()) {
       KeyCard(groups: state.groups).padding(.top, Sizes.formButtonTop)
       Beside(first: Words.a3Step3SaveToFiles(), second: Words.onboardingKeysPrint(), doFirst: { send(.saveToFiles) }, doSecond: { send(.print) }).padding(.top, Sizes.fieldPadding)
       Hint(text: Words.a3Step3DillaNeverKeepsThisKey()).padding(.top, Sizes.fieldPadding)
-      if let failure = state.failure { NotMade(failure: failure, instance: state.instance, busy: state.busy) { send(.continue) }.padding(.top, Sizes.formTitleTop) }
+      if let failure = state.failure { NotMade(failure: failure, instance: state.instance, busy: state.busy, tryAgain: state.mayExist ? nil : tryAgain).padding(.top, Sizes.formTitleTop) }
+      // Said until the instance has answered, whatever went wrong since. Then the way on is in its banner.
+      if state.mayExist { AccountUnknown(instance: state.instance, askAgain: state.takes(.continue) ? tryAgain : nil).padding(.top, Sizes.formTitleTop) }
     } foot: {
       Kept(text: Words.onboardingKeysAcknowledge(), isKept: state.saved, isOff: state.isAsked) { send(.tick(!state.saved)) }
-      WideButton(title: isMade ? Words.onboardingKeysSubmitting() : Words.a3Step3ISavedIt(), arrow: !state.busy, busy: state.busy, saysBusy: isMade, off: !state.saved || !state.failure.leavesTheButton) { send(.continue) }
+      WideButton(title: isMade ? Words.onboardingKeysSubmitting() : Words.a3Step3ISavedIt(), arrow: !state.busy, busy: state.busy, saysBusy: isMade, off: !state.saved || state.mayExist || !state.failure.leavesTheButton) { send(.continue) }
     }
     .secret()
   }
@@ -286,7 +288,7 @@ struct AuthenticatorScreen: View {
   var body: some View {
     let isDropped = state.problem == .connectionDropped
     StepPage(
-      place: place(state.instance, state.handle), back: { send(.back) }, step: .join(5, withTerms: state.withTerms), title: Words.signinTotpTitle(),
+      place: place(state.instance, state.handle), back: { send(.back) }, isBackOff: state.busy, step: .join(5, withTerms: state.withTerms), title: Words.signinTotpTitle(),
       text: isDropped ? Words.signinTotpBody() : Words.a3Step5AddDillaToYourAuthenticator()
     ) {
       // With the digits typed the key is in the app already, and the page is about the connection.

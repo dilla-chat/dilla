@@ -25,7 +25,7 @@ struct FormScreen<Content: View, Foot: View>: View {
       .scrollBounceBehavior(.basedOnSize)
       .scrollDismissesKeyboard(.interactively)
     }
-    .modifier(PageStart())
+    .modifier(PageStart(title: title))
     .id(title)
     .modifier(EdgeBack(back: back))
     .background { Glow(token: Colors.glowOnboarding).ignoresSafeArea() }
@@ -40,16 +40,20 @@ private struct PageStart: ViewModifier {
   @Environment(\.isReadOut) private var isReadOut
   @Environment(\.accessibilityVoiceOverEnabled) private var isVoiceOverOn
   @State private var anchor = Anchor()
+  let title: String
 
   func body(content: Content) -> some View {
     content.background { AnchorView(anchor: anchor).accessibilityHidden(true) }
       .task {
         guard isReadOut ?? isVoiceOverOn else { return }
-        // The tree for the reader follows a little later: until then the page before may be in it, or nothing.
-        for _ in 0..<30 {
-          try? await Task.sleep(for: .milliseconds(16))
+        // The tree for the reader follows a little later: until then the page before may be in it, or nothing. It is looked at until
+        // the title is there or the page is gone, and less and less often.
+        var pause = Duration.milliseconds(16)
+        while true {
+          try? await Task.sleep(for: pause)
           guard !Task.isCancelled else { return }
-          if let found = anchor.view?.window?.firstHeader { return reader.move(found) }
+          if let found = anchor.view?.window?.firstHeader, found.accessibilityLabel?.plain.hasPrefix(title.plain) == true { return reader.move(found) }
+          pause = min(pause * 1.25, .milliseconds(250))
         }
       }
   }
@@ -139,6 +143,8 @@ struct StepPage<Content: View, Foot: View>: View {
   @Environment(\.look) private var look
   let place: String?
   var back: (() -> Void)?
+  /// The way back is there, and has to wait.
+  var isBackOff = false
   let step: Step
   let title: String
   let text: String?
@@ -147,7 +153,7 @@ struct StepPage<Content: View, Foot: View>: View {
 
   var body: some View {
     FormScreen(title: title, back: back) {
-      if let place { FormHeader(place: place, back: back) } else { BrandHeader(withCaret: true) }
+      if let place { FormHeader(place: place, back: back).disabled(isBackOff) } else { BrandHeader(withCaret: true) }
       StepLabel(text: step.text, step: step.at, of: step.of).padding(.top, Sizes.formButtonTop)
       Text(ours: title).type(Type.heading).foregroundStyle(Colors.text).accessibilityAddTraits(.isHeader).padding(.top, Sizes.formTitleTop)
       if let text { Text(ours: text).type(Type.body).foregroundStyle(look.colors.textQuiet).padding(.top, Sizes.sheetTitleGap) }

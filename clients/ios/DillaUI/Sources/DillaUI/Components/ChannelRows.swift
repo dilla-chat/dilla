@@ -79,8 +79,7 @@ struct ChannelRowView: View {
     .highPriorityGesture(LongPressGesture().onEnded { _ in actions() })
     .isOneButton()
     .accessibilityLabel(Text(said: Words.s413NameChannel(name: row.name))).accessibilityAddTraits(isSelected ? .isSelected : [])
-    .accessibilityValue(Text(said: [mark.spoken, row.isPrivate ? Words.chpermPrivateTag() : "", note ?? "", row.checking ? Words.s41CheckingWithTheServer() : ""].filter { !$0.isEmpty }.joined(separator: " · ")))
-    .accessibilityHint(Text(verbatim: last?.plain ?? ""))
+    .accessibilityValue(Text(said: [mark.spoken, row.isPrivate ? Words.chpermPrivateTag() : "", note ?? "", row.checking ? Words.s41CheckingWithTheServer() : "", last ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")))
     .offers([ReaderAction(Words.s413ChannelActions(), actions)] + (mark == .none ? [] : [ReaderAction(Words.shellChannelsMarkRead(), markRead)]))
     .swipe(Swipe(toTheRight: false), title: Words.shellChannelsMarkRead(), held: swiped, action: mark == .none ? nil : markRead)
   }

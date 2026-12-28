@@ -4,8 +4,13 @@
 // The order is the desktop's. "Create account" makes the keys on this phone and nothing else. The account is made by going on from
 // the recovery key, once the person says that they have kept it: who leaves before that leaves no account.
 //
-// The answer to that can be lost although the account was made. Then nobody knows (`unknown`): nothing says that there is no account,
-// and the instance is asked again until it has answered. Only a clear refusal, or nothing sent at all, means that none was made.
+// The answer to that can be lost although the account was made. From then on it may exist, which is a fact of its own (`mayExist`),
+// apart from the last failure: the keys stay on this phone, nothing says that there is no account or that the key is over, and the
+// instance is asked again until it has answered for certain about that very account. `after` decides it for the page of the key.
+//
+// As long as it holds, no new account can be begun on that instance: not from Start (`StartState.isRefused`), not from Join
+// (`InviteProblem.accountMayExist`) and not from the page of signing in (`SignInState.accountMayExist`). An invite from outside that
+// leads there opens Start with the invite filled in, and not Join. Signing in, other instances and forgetting the attempt stay open.
 //
 // `withTerms`: this build of the app has terms to agree to, which make one step more.
 
@@ -19,6 +24,8 @@ public enum InviteProblem: Equatable, Sendable, CaseIterable {
   case noNewAccounts
   /// The connection was lost, or the instance does not answer. The invite stays.
   case failed
+  /// The invite was changed here to one that leads to where an account may be already. Start is the page to ask from.
+  case accountMayExist
 }
 
 public struct JoinState: Equatable, Sendable, Discreet {
@@ -66,10 +73,8 @@ public enum NameProblem: Equatable, Sendable, CaseIterable {
 }
 
 public enum AccountFailure: Equatable, Sendable, Discreet {
-  /// Nothing reached the instance, so nothing was made.
+  /// Nothing of this try reached the instance.
   case connectionDropped
-  /// Only at the key. It was sent, and no answer came: the account may be there. To try again asks the instance, and never makes a second one.
-  case unknown
   /// The view-model counts down and takes this away at 0, not before. Nil where the instance does not say how long: then the person may try.
   case tooManyTries(seconds: Int?)
   /// The instance did not take the name or the password, and does not say which.
@@ -77,14 +82,14 @@ public enum AccountFailure: Equatable, Sendable, Discreet {
   case refused(code: String)
 
   /// Only the clock ends this wait.
-  var isWait: Bool { if case .tooManyTries(.some) = self { true } else { false } }
+  public var isWait: Bool { if case .tooManyTries(.some) = self { true } else { false } }
 }
 
 extension AccountFailure? {
-  /// A lost connection and a lost answer have a button of their own to try again, and a wait has none.
+  /// A lost connection has a button of its own to try again, and a wait has none.
   public var leavesTheButton: Bool {
     switch self {
-    case .connectionDropped, .unknown, .tooManyTries(.some): false
+    case .connectionDropped, .tooManyTries(.some): false
     default: true
     }
   }
@@ -152,19 +157,21 @@ public struct RecoveryKeyState: Equatable, Sendable, Discreet {
   /// The 13 groups of four.
   public var groups: [Secret]
   public var saved: Bool
-  /// The account is being made, or with `unknown` asked for.
+  /// The account is being made, or with `mayExist` asked for.
   public var busy: Bool
-  /// What keeps the key: a connection, an answer that was lost, and too many tries. Every other refusal made none, and leads back.
+  /// Why the last try came to nothing, and no more than that: a connection, or too many tries.
   public var failure: AccountFailure?
   public var withTerms: Bool
+  /// An answer was lost, so the account may be there. To try again asks the instance, and never makes a second one.
+  public var mayExist: Bool
 
-  public init(instance: Host, handle: String, groups: [Secret], saved: Bool = false, busy: Bool = false, failure: AccountFailure? = nil, withTerms: Bool = false) {
+  public init(instance: Host, handle: String, groups: [Secret], saved: Bool = false, busy: Bool = false, failure: AccountFailure? = nil, withTerms: Bool = false, mayExist: Bool = false) {
     (self.instance, self.handle, self.groups, self.saved) = (instance, handle.plain, groups, saved)
-    (self.busy, self.failure, self.withTerms) = (busy, failure, withTerms)
+    (self.busy, self.failure, self.withTerms, self.mayExist) = (busy, failure, withTerms, mayExist)
   }
 
   /// The box is for the key alone. Once the account was asked for, nobody takes it back.
-  public var isAsked: Bool { busy || failure != nil }
+  public var isAsked: Bool { busy || failure != nil || mayExist }
 
   /// Whether the action means anything now: see `StartState`.
   public func takes(_ action: RecoveryKeyAction) -> Bool {
@@ -177,6 +184,48 @@ public struct RecoveryKeyState: Equatable, Sendable, Discreet {
 }
 
 /// There is none to copy the key: what is copied, other apps can read.
+/// What came of `RecoveryKeyAction.continue`.
+public enum AccountAnswer: Equatable, Sendable, CaseIterable {
+  case made
+  /// The instance was asked about an account that may exist: it does not, and no earlier request can still arrive.
+  case notMade
+  /// Nothing reached the instance.
+  case notSent
+  /// It was sent, and no answer came.
+  case lost
+  case tooManyTries(seconds: Int?)
+  /// Any other refusal: the name is taken, the invite is used up, the details are refused.
+  case refused
+
+  public static let allCases: [AccountAnswer] = [.made, .notMade, .notSent, .lost, .tooManyTries(seconds: nil), .tooManyTries(seconds: 42), .refused]
+}
+
+public enum AfterKey: Equatable, Sendable {
+  case stays(RecoveryKeyState)
+  /// To the second factor.
+  case made
+  /// For certain there is no account. Back to the account with `AccountState.keyIsVoid`, or to the invite if that was refused.
+  case keyIsVoid
+}
+
+extension RecoveryKeyState {
+  /// The one place that decides whether a key is over. A refusal of the first request says that there is no account. A refusal after
+  /// a lost answer does not: the name may be taken, and the invite used up, by this very account.
+  public func after(_ answer: AccountAnswer) -> AfterKey {
+    var next = self
+    (next.busy, next.failure) = (false, nil)
+    switch answer {
+    case .made: return .made
+    case .notMade: return .keyIsVoid
+    case .refused: if !mayExist { return .keyIsVoid }
+    case .notSent: next.failure = .connectionDropped
+    case .lost: next.mayExist = true
+    case .tooManyTries(let seconds): next.failure = .tooManyTries(seconds: seconds)
+    }
+    return .stays(next)
+  }
+}
+
 public enum RecoveryKeyAction: Equatable, Sendable {
   case saveToFiles
   case print
@@ -240,7 +289,8 @@ public struct AuthenticatorState: Equatable, Sendable, Discreet {
   /// Whether the action means anything now: see `StartState`.
   public func takes(_ action: AuthenticatorAction) -> Bool {
     switch action {
-    case .back: true
+    // Verifying shows the backup codes, once: nobody may be elsewhere when they come.
+    case .back: !busy
     case .verify: !busy && digits.text.count == CodeState.length
     case .edit, .openApp, .copySetupKey: !busy
     }
@@ -302,7 +352,7 @@ public enum JoinServerProblem: Equatable, Sendable, Discreet {
   case failed(code: String)
 }
 
-/// The sheet of an invite that was opened while this phone has an account at its instance.
+/// The sheet of an invite that was opened while this phone has an account at its instance. It lies over Home: see `InviteOverHome`.
 public struct JoinServerState: Equatable, Sendable, Discreet {
   public var invite: Secret
   public var instance: Host
@@ -336,7 +386,7 @@ public enum JoinServerAction: Equatable, Sendable {
   case cancel
 }
 
-/// Home with the sheet over it: the invite comes from outside, so it finds the app wherever it is, and Home is where it begins.
+/// Home with the sheet over it. The invite comes from outside; wherever the app was, it goes to Home first, and the sheet lies over that.
 public struct InviteOverHome: Equatable, Sendable, Discreet {
   public var home: HomeState
   /// Nil once the sheet is closed.

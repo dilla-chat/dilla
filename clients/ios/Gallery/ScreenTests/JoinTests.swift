@@ -44,7 +44,7 @@ private let small = CGSize(width: 360, height: 640)
     #expect(try reader.moves.last??.accessibilityFrame == page.stop("Create your account").frame, "the title that is on the screen")
   }
 
-  @Test(arguments: ["Join", "Account", "RecoveryKey", "SecondFactor", "Code", "Done", "Start", "SignIn", "SignInCode", "AddDevice", "Added", "A-3.3"]) func everyPageIsReadFromItsTitle(id: String) async throws {
+  @Test(arguments: (Fixtures.of(.join) + Fixtures.of(.signin)).map(\.id).filter { id in !["A-7", "C-6", "States-C-6", "Main", "Tabs", "410", "C-1"].contains { id.hasPrefix($0) } }) func everyPageIsReadFromItsTitle(id: String) async throws {
     let reader = Reader(), page = try await Hosted.open(id, reader: reader), title = try #require(page.stops.first { $0.traits.contains(.header) }).label
     #expect(reader.moves.map { $0?.accessibilityLabel } == [title])
   }
@@ -248,12 +248,8 @@ private let small = CGSize(width: 360, height: 640)
 
   /// An account may be there that only this key opens. So nothing says that there is none, and the key stays in sight.
   @Test func aLostAnswerIsNotTakenForNo() async throws {
-    func saysOnlyThat(_ page: Hosted) {
-      #expect(page.spoken.contains(unknown), "\(page.spoken)")
-      #expect(!page.spoken.contains { $0.contains("Throw away") || $0.contains("not made") || $0.contains("No account") }, "\(page.spoken)")
-    }
     var state = shown
-    state.failure = .unknown
+    state.mayExist = true
     let model = played(state), page = await Hosted(RecoveryKeyState.screen(model))
     saysOnlyThat(page)
     #expect(page.spoken.filter { $0.count == 4 } == groups)
@@ -275,6 +271,85 @@ private let small = CGSize(width: 360, height: 640)
     await first.settle()
     saysOnlyThat(first)
     #expect(!first.spoken.contains("Try again"))
+    start.state.unfinished = .unknown(instance: host, asking: false)
+    await first.settle()
+    try await first.press("Forget this device")
+    #expect(start.sent == [.askAgain, .forgetDevice])
+    #expect(try await !Hosted.open("Start:state=noaccount").spoken.contains("Forget this device"))
+  }
+
+  private func saysOnlyThat(_ page: Hosted, times: Int = 1) {
+    #expect(page.spoken.filter { $0 == unknown }.count == times, "\(page.spoken)")
+    #expect(!page.spoken.contains { $0.contains("Throw away") || $0.contains("not made") || $0.contains("No account") }, "\(page.spoken)")
+  }
+
+  /// A connection that drops on the next try, too many tries and their clock, and a name that is taken now: none of them says that the
+  /// first try made no account.
+  @Test func whatGoesWrongAfterALostAnswerIsNoNo() async throws {
+    var asked = shown
+    asked.busy = true
+    func after(_ next: AccountAnswer?) throws -> RecoveryKeyState {
+      var state = asked
+      for answer in [.lost, next].compactMap(\.self) { if case .stays(let kept) = state.after(answer) { state = kept } else { Issue.record("\(answer) left the page") } }
+      return state
+    }
+    let cases: [(AccountAnswer?, String?, Bool)] = [
+      (.notSent, "The connection dropped. Check it and try again.", true), (.tooManyTries(seconds: 1), "Too many attempts from this network. Try again in 1 s.", false),
+      (.tooManyTries(seconds: nil), "Too many attempts from this network. Wait a few minutes, then try again.", true), (.refused, nil, true),
+    ]
+    for (answer, words, mayTry) in cases {
+      let model = played(try after(answer)), page = await Hosted(RecoveryKeyState.screen(model))
+      saysOnlyThat(page)
+      #expect(page.spoken.filter { $0.count == 4 } == groups, "the key stays in sight")
+      #expect(try page.isOff(keepIt) && page.stop(keepIt).value == "On" && page.isOff("I saved it"), "\(String(describing: answer))")
+      if let words { #expect(page.spoken.contains(words), "\(page.spoken)") }
+      #expect(page.spoken.filter { $0 == "Try again" }.count == (mayTry ? 1 : 0), "\(String(describing: answer))")
+      // The clock has run out.
+      model.state.failure = nil
+      await page.settle()
+      saysOnlyThat(page)
+      try await page.press("Try again")
+      #expect(model.sent == [.continue])
+    }
+  }
+
+  /// A second key would take the place of the first.
+  @Test func noOtherPageBeginsASecondAccount() async throws {
+    let start = played(StartState(invite: Secret(Cast.Invites.raid), address: host.shown, unfinished: .unknown(instance: host, asking: false), inviteHost: host)), first = await Hosted(StartState.screen(start))
+    saysOnlyThat(first, times: 2)
+    #expect(try first.isOff("Connect"))
+    for field in first.views(UITextField.self) { _ = field.delegate?.textFieldShouldReturn?(field) }
+    #expect(start.sent.isEmpty)
+    start.state.inviteHost = Host.of("dilla.example")
+    await first.settle()
+    saysOnlyThat(first)
+    try await first.press("Connect")
+    #expect(start.sent == [.connect])
+
+    let join = played(JoinState(invite: Secret(Cast.Invites.raid), host: host, problem: .accountMayExist)), page = await Hosted(JoinState.screen(join))
+    saysOnlyThat(page)
+    #expect(!page.spoken.contains("Connect"))
+    try await page.press("Already have an account? Sign in")
+    try await page.press("Use another instance")
+    #expect(join.sent == [.signIn, .useAnotherInstance])
+
+    let signIn = played(SignInState(instance: host.shown)), second = await Hosted(SignInState.screen(signIn)), create = "Have an invite? Create an account"
+    #expect(second.spoken.contains(create))
+    signIn.state.accountMayExist = true
+    await second.settle()
+    #expect(try !second.spoken.contains(create) && !second.isOff("Continue"))
+  }
+
+  /// The backup codes come once, with the answer: whoever has gone back by then never sees them.
+  @Test func nothingLeadsBackWhileTheCodeIsChecked() async throws {
+    var state = setup
+    state.busy = true
+    let model = played(state), page = await Hosted(AuthenticatorState.screen(model))
+    #expect(try page.isOff("Back"))
+    model.state.busy = false
+    await page.settle()
+    try await page.press("Back")
+    #expect(model.sent == [.back])
   }
 
   @Test func theNextStepWaitsForTheTick() async throws {
@@ -448,9 +523,10 @@ private let small = CGSize(width: 360, height: 640)
   @Test(arguments: [
     ("Join", "Connect"), ("Account", "Create account"), ("RecoveryKey", "I saved it"), ("SecondFactor", "Continue"), ("Code", "Verify"), ("Done", "Open Dilla"), ("A-5.1", "Continue"), ("A-5.2", "Connect"), ("A-5.3", "Create account"),
     ("A-6.1", "Already have an account? Sign in"), ("A-6.2", "Verify"), ("A-7.1", "Join a server"), ("C-6.1", "Join"), ("C-6.2", "Join"), ("Account:state=void", "Create account"), ("RecoveryKey:state=dropped", "Try again"),
-    ("RecoveryKey:state=unknown", "Try again"), ("Code:state=again", "Verify"), ("Done:state=again", "Open Dilla"), ("States-C-6:state=signedout", "Sign in"), ("Start:state=unknown", "Connect"),
+    ("RecoveryKey:state=unknown", "Try again"), ("Code:state=again", "Verify"), ("Done:state=again", "Open Dilla"), ("States-C-6:state=signedout", "Sign in"), ("Start:state=unknown", "Connect"), ("Start:state=unknowninvite", "Forget this device"), ("Join:state=unknown", "Use another instance"), ("RecoveryKey:state=unknowndropped", "Try again"), ("RecoveryKey:state=unknownwaiting", "I saved it"),
     ("SI-1.1", "Verify"), ("SI-1.3", "Verify"), ("SI-1.4", "Use your authenticator app instead"), ("SI-2.1", "Try again"), ("SI-2.2", "Try again"), ("SI-2.3", "Sign in again"), ("SI-3.1", "Cancel"), ("SI-3.2", "Use username and password"),
     ("SI-4.1", "Add device"), ("SI-4.2", "Add device"), ("SI-4.3", "Back to instances"), ("SI-5.1", "Open Dilla"), ("SI-5.2", "Open Dilla"),
+    ("States-SI-1:state=maybeused", "Verify"), ("States-SI-4:state=maybeadded", "Try again"), ("States-SI-2:state=waiting", "Add device"), ("States-44-5:state=damaged", "Add device"),
   ]) func theMainButtonIsReachableAtTheWorst(id: String, button: String) async throws {
     for (size, keyboard) in [(small, 236.0), (CGSize(width: 640, height: 360), 0)] {
       let hasKeyboard = try await !Hosted.open(id).views(UITextField.self).isEmpty
@@ -480,7 +556,7 @@ private let small = CGSize(width: 360, height: 640)
     try await press(terms)
     var key = shown
     try await press(key, ["Read the recovery key aloud"])
-    key.failure = .unknown
+    key.mayExist = true
     try await press(key, ["Read the recovery key aloud"])
     try await press(FactorState(instance: host, handle: handle, passkeyPossible: true), ["Authenticator app", "Passkey"])
     try await press(setup)
