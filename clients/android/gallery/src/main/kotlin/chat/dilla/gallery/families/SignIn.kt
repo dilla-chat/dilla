@@ -80,9 +80,9 @@ internal val main = HomeState(
 
 /** What is typed stays; everything else stands still, as on the board. */
 private fun typed(state: StartState, action: StartAction) = when (action) {
-    is StartAction.EditInvite -> state.copy(invite = action.invite, problem = null)
+    is StartAction.EditInvite -> state.copy(invite = action.invite, inviteHost = hostOf(action.invite.text), problem = null)
     is StartAction.EditAddress -> state.copy(address = action.text, problem = null)
-    StartAction.PasteInvite -> state.copy(invite = Secret(Cast.Invites.raid), problem = null)
+    StartAction.PasteInvite -> state.copy(invite = Secret(Cast.Invites.raid), inviteHost = hostOf(Cast.Invites.raid), problem = null)
     else -> state
 }
 private fun typed(state: SignInState, action: SignInAction) = when (action) {

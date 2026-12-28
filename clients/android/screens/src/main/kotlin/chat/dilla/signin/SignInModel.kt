@@ -27,7 +27,7 @@ data class InstanceRow(val id: String, val host: String, val handle: String?) { 
 
 /**
  * Who has an [invite] can join with it. [checkedHost]: what is being checked, or was: with an invite nobody typed an address. [unfinished]: the app was
- * ended while an account was being made.
+ * ended while an account was being made. [inviteHost]: where the invite leads, read from it on this phone; null while it leads nowhere.
  */
 data class StartState(
     val invite: Secret,
@@ -37,13 +37,19 @@ data class StartState(
     val problem: StartProblem?,
     val checkedHost: String? = null,
     val unfinished: Unfinished? = null,
+    val inviteHost: Host? = null,
 ) {
-    override fun toString() = printed(invite, address, instances, checking, problem, checkedHost, unfinished)
+    /**
+     * The invite leads to where an account may be already, so it is not used: a second key would take the place of the first. [StartAction.Connect] is
+     * ignored then. An address leads to signing in, and an invite to another instance to an account there: both stay open.
+     */
+    val isRefused: Boolean get() = unfinished is Unfinished.Unknown && inviteHost == unfinished.instance
+    override fun toString() = printed(invite, address, instances, checking, problem, checkedHost, unfinished, inviteHost)
 }
 sealed interface Unfinished {
     /** A recovery key was shown, and for certain no account came of it. */
     data object NoAccount : Unfinished
-    /** The instance was asked for the account, and its answer never came. [asking]: it is asked again. */
+    /** The instance was asked for the account, and its answer never came: it may exist. Only a certain answer ends this. [asking]: it is asked again. */
     data class Unknown(val instance: Host, val asking: Boolean = false) : Unfinished { override fun toString() = printed(instance, asking) }
 }
 enum class StartProblem { CouldNotConnect, BadInvite }
@@ -55,12 +61,15 @@ sealed interface StartAction {
     data object Connect : StartAction
     /** Whether the account of [Unfinished.Unknown] is there. */
     data object AskAgain : StartAction
+    /** The keys of [Unfinished.Unknown] go from this phone, whether there is an account or not. Whoever does it asks first. */
+    data object ForgetDevice : StartAction
     data class Open(val instanceId: String) : StartAction
 }
 
 /**
  * [name] is only what was typed, which with a passkey is nothing. [atProvider]: the page of the identity provider is open.
- * While that or a passkey is waited for there is no [problem]: the page would not show it.
+ * While that or a passkey is waited for there is no [problem]: the page would not show it. [accountMayExist]: one was asked for here and the answer
+ * was lost, so no other can be begun from this page.
  */
 data class SignInState(
     val instance: String,
@@ -70,8 +79,9 @@ data class SignInState(
     val problem: SignInProblem?,
     val busy: Boolean,
     val atProvider: Boolean = false,
+    val accountMayExist: Boolean = false,
 ) {
-    override fun toString() = printed(instance, name, password, passkey, problem, busy, atProvider)
+    override fun toString() = printed(instance, name, password, passkey, problem, busy, atProvider, accountMayExist)
 }
 sealed interface SignInProblem {
     data object WrongPassword : SignInProblem

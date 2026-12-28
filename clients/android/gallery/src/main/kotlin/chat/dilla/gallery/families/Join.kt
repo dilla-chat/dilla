@@ -58,7 +58,7 @@ private val authenticator = AuthenticatorState(HOST, HANDLE, Secret(Cast.Secrets
 private val backupCodes = BackupCodesState(HOST, HANDLE, Cast.backupCodes.map { Secret(it) }, saved = false)
 
 /** Where an invite leads, as the core would say it. */
-private fun hostOf(invite: String) = Host.of(invite.substringAfter("https://", "").substringBefore('/'))
+internal fun hostOf(invite: String) = Host.of(invite.substringAfter("https://", "").substringBefore('/'))
 private fun typed(state: JoinState, action: JoinAction) = if (action is JoinAction.Edit) state.copy(invite = action.invite, host = hostOf(action.invite.text), problem = null) else state
 internal fun typed(state: AccountState, action: AccountAction) = when (action) {
     is AccountAction.EditName -> state.copy(name = action.text, nameProblem = null, failure = state.failure.afterAnEdit)
@@ -108,12 +108,16 @@ internal val join = Built(
         account("Account:state=void", account.copy(nameProblem = NameProblem.Taken, keyIsVoid = true)),
         recoveryKey("RecoveryKey:state=making", recoveryKey.copy(saved = true, busy = true)),
         recoveryKey("RecoveryKey:state=dropped", recoveryKey.copy(saved = true, failure = AccountFailure.ConnectionDropped)),
-        recoveryKey("RecoveryKey:state=unknown", recoveryKey.copy(saved = true, failure = AccountFailure.Unknown)),
+        recoveryKey("RecoveryKey:state=unknown", recoveryKey.copy(saved = true, mayExist = true)),
+        recoveryKey("RecoveryKey:state=unknowndropped", recoveryKey.copy(saved = true, failure = AccountFailure.ConnectionDropped, mayExist = true)),
+        recoveryKey("RecoveryKey:state=unknownwaiting", recoveryKey.copy(saved = true, failure = AccountFailure.TooManyTries(42), mayExist = true)),
         authenticator("Code:state=again", authenticator.copy(digits = Secret(""), replacesEarlier = true)),
         backupCodes("Done:state=again", backupCodes.copy(replacesEarlier = true)),
         joinServer("States-C-6:state=signedout", opensServer.copy(problem = JoinServerProblem.SignedOut)),
         start("Start:state=noaccount", start.copy(unfinished = Unfinished.NoAccount)),
         start("Start:state=unknown", start.copy(unfinished = Unfinished.Unknown(HOST))),
+        start("Start:state=unknowninvite", start.copy(unfinished = Unfinished.Unknown(HOST), invite = Secret(Cast.Invites.raid), inviteHost = HOST)),
+        join("Join:state=unknown", opened.copy(problem = InviteProblem.AccountMayExist, leadsBack = true)),
     ),
     walks = listOf(Walk(1) { JoinWalk() }),
 )

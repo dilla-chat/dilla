@@ -42,6 +42,7 @@ import androidx.compose.ui.semantics.traversalIndex
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import chat.dilla.components.AccountUnknown
+import chat.dilla.components.accountIsUnknown
 import chat.dilla.components.BannerBlock
 import chat.dilla.components.BottomSheet
 import chat.dilla.components.Brand
@@ -109,6 +110,7 @@ fun JoinScreen(state: JoinState, send: (JoinAction) -> Unit) = OnboardingPage(
     val host = state.host?.shown
     val wrong = when (state.problem) {
         null, InviteProblem.NoNewAccounts, InviteProblem.Failed -> null
+        InviteProblem.AccountMayExist -> state.host?.let { accountIsUnknown(it) }
         InviteProblem.NotAnInvite -> Words.a1CouldNotJoinPasteA()
         InviteProblem.Expired -> Words.onboardingErrorInviteInvalid()
     }
@@ -126,7 +128,7 @@ fun JoinScreen(state: JoinState, send: (JoinAction) -> Unit) = OnboardingPage(
     if (state.problem == InviteProblem.Failed) Dropped { send(JoinAction.Connect) }
     Push()
     Gap(Sizes.formButtonTop)
-    if (isClosed) {
+    if (isClosed || state.problem == InviteProblem.AccountMayExist) {
         DillaButton(Words.a3Step1AlreadyHaveAnAccountSign(), { send(JoinAction.SignIn) }, kind = ButtonKind.Secondary)
         TextButton(Words.a3UseAnotherInstance(), { send(JoinAction.UseAnotherInstance) }, Modifier.fillMaxWidth().padding(top = Sizes.buttonBelow), quiet = true)
     } else {
@@ -182,7 +184,7 @@ private fun ColumnScope.NewAccount(state: AccountState, send: (AccountAction) ->
     Gap(Sizes.formTitleTop)
     LabelledField(Words.onboardingIdentityPassword(), state.password.text, { send(AccountAction.EditPassword(Secret(it))) }, FieldKind.NewPassword, Modifier.focusRequester(passwordField), busy = state.busy, error = short, onDone = { if (canCreate) create() })
     if (short != null) FieldError(short, waits = true) else Hint(Words.a3Step2AtLeast12CharactersYour(), Modifier.padding(top = Sizes.fieldLabelGap))
-    NotMade(state.failure, state.instance, state.busy, create)
+    NotMade(state.failure, state.instance, create)
     Push()
     Gap(Sizes.formButtonTop)
     DillaButton(if (state.busy) Words.onboardingKeysPreparing() else Words.onboardingIdentitySubmit(), create, enabled = canCreate, busy = state.busy, saysBusy = true, arrow = !state.busy)
@@ -190,21 +192,21 @@ private fun ColumnScope.NewAccount(state: AccountState, send: (AccountAction) ->
     if (!isWrong && state.failure == null) SignInInstead(enabled = !state.busy) { send(AccountAction.SignIn) }
 }
 
-/** Why there is no account, or why nobody knows yet. */
+/** Why the last try came to nothing. [onTryAgain]: null where a banner below this one has the button. */
 @Composable
-private fun NotMade(failure: AccountFailure?, instance: Host, busy: Boolean, onTryAgain: () -> Unit) {
+private fun NotMade(failure: AccountFailure?, instance: Host, onTryAgain: (() -> Unit)?) {
     val top = Modifier.padding(top = Sizes.formTitleTop)
     when (failure) {
         null -> Unit
         AccountFailure.ConnectionDropped -> Dropped(onTryAgain)
-        AccountFailure.Unknown -> AccountUnknown(instance, busy, top, onTryAgain)
         is AccountFailure.TooManyTries -> BannerBlock(BannerKind.Warning, if (failure.seconds == null) Words.onboardingErrorRateLimitedNoWait() else Words.onboardingErrorRateLimited(failure.seconds), top, counts = true)
         AccountFailure.DetailsRefused -> BannerBlock(BannerKind.Error, Words.onboardingErrorDetailsRefused(isolated(instance.shown)), top)
         is AccountFailure.Refused -> BannerBlock(BannerKind.Error, Words.onboardingErrorOther(plain(failure.code)), top)
     }
 }
-/** A lost connection and a lost answer have their own button to try again, and too many tries have to wait where it is known how long. */
-private val AccountFailure?.leavesTheButton get() = this != AccountFailure.ConnectionDropped && this != AccountFailure.Unknown && (this as? AccountFailure.TooManyTries)?.seconds == null
+private val AccountFailure?.hasToWait get() = (this as? AccountFailure.TooManyTries)?.seconds != null
+/** A lost connection has its own button to try again. */
+private val AccountFailure?.leavesTheButton get() = this != AccountFailure.ConnectionDropped && !hasToWait
 
 @Composable
 private fun ColumnScope.AgreeToTerms(instance: String, terms: Terms, busy: Boolean, send: (AccountAction) -> Unit) {
@@ -253,13 +255,16 @@ fun RecoveryKeyScreen(state: RecoveryKeyState, send: (RecoveryKeyAction) -> Unit
     Key(state.groups)
     Beside(Words.a3Step3SaveToFiles(), { send(RecoveryKeyAction.SaveToFiles) }, Words.onboardingKeysPrint(), { send(RecoveryKeyAction.Print) })
     Hint(Words.a3Step3DillaNeverKeepsThisKey(), Modifier.padding(top = Sizes.fieldPadding))
-    NotMade(state.failure, state.instance, state.busy) { send(RecoveryKeyAction.Continue) }
+    val tryAgain = { send(RecoveryKeyAction.Continue) }
+    NotMade(state.failure, state.instance, tryAgain.takeIf { !state.mayExist })
+    // Said until the instance has answered, whatever went wrong since. Then the way on is in its banner.
+    if (state.mayExist) AccountUnknown(state.instance, Modifier.padding(top = Sizes.formTitleTop), tryAgain.takeIf { !state.busy && !state.failure.hasToWait })
     // The box is for the key alone. Once the account was asked for, nobody takes it back.
-    val isAsked = state.busy || state.failure != null
-    val isMade = state.busy && state.failure != AccountFailure.Unknown
+    val isAsked = state.busy || state.failure != null || state.mayExist
+    val isMade = state.busy && !state.mayExist
     Ticked(
         Words.onboardingKeysAcknowledge(), state.saved, { send(RecoveryKeyAction.Tick(it)) }, if (isMade) Words.onboardingKeysSubmitting() else Words.a3Step3ISavedIt(), { send(RecoveryKeyAction.Continue) },
-        canTick = !isAsked, canGoOn = state.failure.leavesTheButton, busy = state.busy, saysBusy = isMade,
+        canTick = !isAsked, canGoOn = state.failure.leavesTheButton && !state.mayExist, busy = state.busy, saysBusy = isMade,
     )
 }
 

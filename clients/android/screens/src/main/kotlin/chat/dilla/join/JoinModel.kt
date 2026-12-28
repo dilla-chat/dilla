@@ -11,8 +11,13 @@ import chat.dilla.model.printed
 // The order is the desktop's. Create makes the keys on this phone and nothing else. The account is made by Continue of the recovery key, once the person
 // says that they have kept it: who leaves before that leaves no account.
 //
-// The answer to that can be lost although the account was made. Then nobody knows (`Unknown`): the keys stay on this phone, nothing says that there is no
-// account, and the instance is asked again until it has answered. Only a clear refusal, or nothing sent at all, means that no account was made.
+// The answer to that can be lost although the account was made. From then on it may exist, which is a fact of its own (`mayExist`), apart from the last
+// failure: the keys stay on this phone, nothing says that there is no account or that the key is over, and the instance is asked again until it has
+// answered for certain about that very account. [after] decides it for the page of the key.
+//
+// As long as it holds, no new account can be begun on that instance: not from Start (`StartState.isRefused`), not from Join
+// (`InviteProblem.AccountMayExist`) and not from the page of signing in (`SignInState.accountMayExist`). An invite link from outside that leads there
+// opens Start with the invite filled in, and not Join. Signing in and other instances stay open, and so does to forget the attempt.
 //
 // The actions that ask the instance are Connect, Continue of the key, Continue of a factor, Verify and Join. The view-model ignores the next one of
 // these until the answer is there: an account would else be made twice.
@@ -54,6 +59,8 @@ enum class InviteProblem {
     NoNewAccounts,
     /** The connection was lost, or the instance does not answer. The invite stays. */
     Failed,
+    /** The invite was changed here to one that leads to where an account may be already. Start is the page to ask from. */
+    AccountMayExist,
 }
 
 sealed interface JoinAction {
@@ -88,10 +95,8 @@ enum class NameProblem {
     AgainstTheRule,
 }
 sealed interface AccountFailure {
-    /** Nothing reached the instance, so nothing was made. */
+    /** Nothing of this try reached the instance. */
     data object ConnectionDropped : AccountFailure
-    /** Only at the key. It was sent, and no answer came: the account may be there. To try again asks the instance, and never makes a second one. */
-    data object Unknown : AccountFailure
     /** The view-model counts [seconds] down, and takes this away at 0 and not before: an edit does not lift it. Null where the instance does not say how long: then the person may try. */
     data class TooManyTries(val seconds: Int?) : AccountFailure
     /** The instance did not take the name or the password, and does not say which. */
@@ -115,12 +120,53 @@ sealed interface AccountAction {
 
 /**
  * Step 3. [groups]: the 13 groups of four. There is no way to copy it: what is copied, other apps can read. There is no account yet; [busy]: it is being
- * made, or with [AccountFailure.Unknown] asked for. [failure] is here for what keeps the key: a connection, an answer that was lost, and too many tries.
- * [RecoveryKeyAction.Continue] tries again. Every other refusal made none: the key is over then, and the view-model goes back to the account, or to the
- * invite if that was refused.
+ * made, or with [mayExist] asked for, and then there is no [failure]. [mayExist]: an answer was lost, so the account may be there. [failure]: why the last
+ * try came to nothing, and no more than that: a connection or too many tries. [RecoveryKeyAction.Continue] tries again, and never makes a second account.
  */
-data class RecoveryKeyState(val instance: Host, val handle: String, val groups: List<Secret>, val saved: Boolean, val busy: Boolean = false, val failure: AccountFailure? = null, val withTerms: Boolean = false) {
-    override fun toString() = printed(instance, handle, groups, saved, busy, failure, withTerms)
+data class RecoveryKeyState(
+    val instance: Host,
+    val handle: String,
+    val groups: List<Secret>,
+    val saved: Boolean,
+    val busy: Boolean = false,
+    val failure: AccountFailure? = null,
+    val withTerms: Boolean = false,
+    val mayExist: Boolean = false,
+) {
+    override fun toString() = printed(instance, handle, groups, saved, busy, failure, withTerms, mayExist)
+}
+
+/** What came of [RecoveryKeyAction.Continue]. */
+sealed interface AccountAnswer {
+    data object Made : AccountAnswer
+    /** The instance was asked about an account that may exist: it does not, and no earlier request can still arrive. */
+    data object NotMade : AccountAnswer
+    /** Nothing reached the instance. */
+    data object NotSent : AccountAnswer
+    /** It was sent, and no answer came. */
+    data object Lost : AccountAnswer
+    data class TooManyTries(val seconds: Int?) : AccountAnswer
+    /** Any other refusal: the name is taken, the invite is used up, the details are refused. */
+    data object Refused : AccountAnswer
+}
+sealed interface AfterKey {
+    data class Stays(val state: RecoveryKeyState) : AfterKey
+    /** To the second factor. */
+    data object Made : AfterKey
+    /** For certain there is no account. Back to the account with [AccountState.keyIsVoid], or to the invite if that was refused. */
+    data object KeyIsVoid : AfterKey
+}
+/**
+ * The one place that decides whether a key is over. A refusal of the first request says that there is no account. A refusal after a lost answer does not:
+ * the name may be taken, and the invite used up, by this very account.
+ */
+fun RecoveryKeyState.after(answer: AccountAnswer): AfterKey = when (answer) {
+    AccountAnswer.Made -> AfterKey.Made
+    AccountAnswer.NotMade -> AfterKey.KeyIsVoid
+    AccountAnswer.NotSent -> AfterKey.Stays(copy(busy = false, failure = AccountFailure.ConnectionDropped))
+    AccountAnswer.Lost -> AfterKey.Stays(copy(busy = false, failure = null, mayExist = true))
+    is AccountAnswer.TooManyTries -> AfterKey.Stays(copy(busy = false, failure = AccountFailure.TooManyTries(answer.seconds)))
+    AccountAnswer.Refused -> if (mayExist) AfterKey.Stays(copy(busy = false, failure = null)) else AfterKey.KeyIsVoid
 }
 sealed interface RecoveryKeyAction {
     /** By the phone's own page for it. The person chooses the place. */

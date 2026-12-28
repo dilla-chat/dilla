@@ -32,6 +32,7 @@ import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import chat.dilla.components.AccountUnknown
+import chat.dilla.components.accountIsUnknown
 import chat.dilla.components.BannerBlock
 import chat.dilla.components.Brand
 import chat.dilla.components.ButtonKind
@@ -94,12 +95,16 @@ fun StartScreen(state: StartState, send: (StartAction) -> Unit) = OnboardingPage
     when (val unfinished = state.unfinished) {
         null -> Unit
         Unfinished.NoAccount -> BannerBlock(BannerKind.Warning, Words.a3NoAccountStartOver(), under)
-        is Unfinished.Unknown -> AccountUnknown(unfinished.instance, unfinished.asking, under) { send(StartAction.AskAgain) }
+        is Unfinished.Unknown -> {
+            AccountUnknown(unfinished.instance, under, onAskAgain = if (unfinished.asking) null else ({ send(StartAction.AskAgain) }))
+            TextButton(Words.bootRevokedAction(), { send(StartAction.ForgetDevice) }, Modifier.fillMaxWidth(), quiet = true)
+        }
     }
     // While something is checked or wrong, the page is about that alone.
     if (atRest) DillaText(Words.a1StartConnectToTheDillaAddress(), Type.body, Modifier.padding(top = Sizes.fieldBelow), Dilla.colors.textQuiet)
     Gap(Sizes.formFieldTop)
-    val inviteProblem = Words.a1CouldNotJoinPasteA().takeIf { state.problem == StartProblem.BadInvite }
+    val inviteProblem = if (state.isRefused) accountIsUnknown(checkNotNull(state.inviteHost)) else Words.a1CouldNotJoinPasteA().takeIf { state.problem == StartProblem.BadInvite }
+    val connect = { if (!state.isRefused) send(StartAction.Connect) }
     LabelledField(
         Words.onboardingConnectInvite(), state.invite.text, { send(StartAction.EditInvite(Secret(it))) }, FieldKind.Invite, busy = state.checking, hint = Words.a1StartHttps(), error = inviteProblem,
         helper = { SmallButton(Words.a1StartPaste(), { send(StartAction.PasteInvite) }, enabled = !state.checking, filled = true) },
@@ -110,7 +115,7 @@ fun StartScreen(state: StartState, send: (StartAction) -> Unit) = OnboardingPage
     val addressProblem = Words.a1CouldNotConnectEnterA().takeIf { state.problem == StartProblem.CouldNotConnect }
     LabelledField(
         Words.a1StartInstanceAddress(), state.address, { send(StartAction.EditAddress(it)) }, FieldKind.Address, busy = state.checking, hint = if (inviteProblem == null) Words.a1StartHttps() else "", error = addressProblem,
-        onDone = { send(StartAction.Connect) },
+        onDone = connect,
     )
     if (addressProblem != null) FieldError(addressProblem)
     Push()
@@ -123,7 +128,7 @@ fun StartScreen(state: StartState, send: (StartAction) -> Unit) = OnboardingPage
         Gap(Sizes.groupLabelPaddingTop)
     }
     val checked = state.checkedHost ?: state.address
-    DillaButton(if (state.checking) Words.a1CheckingHost(checked) else Words.permConnect(), { send(StartAction.Connect) }, busy = state.checking, saysBusy = true, arrow = !state.checking)
+    DillaButton(if (state.checking) Words.a1CheckingHost(checked) else Words.permConnect(), connect, enabled = !state.isRefused, busy = state.checking, saysBusy = true, arrow = !state.checking)
 }
 
 @Composable
@@ -202,7 +207,7 @@ private fun ColumnScope.NameAndPassword(state: SignInState, send: (SignInAction)
         Hint(Words.a2Step1BothOpenInstanceInA(state.instance), Modifier.padding(top = Sizes.rowGap))
     }
     Push()
-    if (state.problem == null) TextButton(Words.a2Step1HaveAnInviteCreateAn(), { send(SignInAction.CreateAccount) }, Modifier.fillMaxWidth(), enabled = !state.busy)
+    if (state.problem == null && !state.accountMayExist) TextButton(Words.a2Step1HaveAnInviteCreateAn(), { send(SignInAction.CreateAccount) }, Modifier.fillMaxWidth(), enabled = !state.busy)
 }
 
 @Composable
