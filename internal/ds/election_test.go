@@ -6,8 +6,6 @@ import (
 	"testing"
 	"time"
 
-	dto "github.com/prometheus/client_model/go"
-
 	"github.com/dilla-chat/dilla/internal/ds"
 	"github.com/dilla-chat/dilla/internal/id"
 	"github.com/dilla-chat/dilla/internal/store"
@@ -131,38 +129,32 @@ func TestTheDeadlineIsRebasedAtTheWriter(t *testing.T) {
 	}
 }
 
-// An UNacknowledged round does not count against a device; three acknowledged-and-lost rounds do.
+// An UNacknowledged round does not count against a device; three acknowledged-and-lost rounds do,
+// once another device is online that has not been asked and could take over.
 // The rounds are read back from the delivery service, never counted by the test: every
 // RequestCommit — including the ones RunWatchdogOnce triggers — increments the round, so by the
 // second loop the live round is well past 3 and acking 1, 2, 3 acks nothing at all.
 func TestOnlyAcknowledgedRoundsCountAgainstADevice(t *testing.T) {
 	h := newDSHarness(t)
-	g := h.groupWithMembers(t, 1)
+	g := h.groupWithMembers(t, 3)
 	h.online(g.members[0])
-	h.proposeRemoveOf(t, g, 1) // something to commit, and the first round
+	h.proposeRemoveOf(t, g, g.leafOf(2)) // something to commit, and the first round
 
 	for range 5 {
 		h.clk.Advance(h.policy().WatchdogInterval + time.Second)
 		h.ds.RunWatchdogOnce(context.Background())
 	}
-	if h.removedLeaves(t, g) != 0 {
+	if h.removedLeaves(t, g) != 1 {
 		t.Fatal("unacknowledged rounds must only advance the election, never remove a device")
 	}
 
-	for range 3 {
-		round := h.ds.CurrentRound(g.id)
-		if round == 0 {
-			t.Fatal("no election is armed; RequestCommit found no outstanding proposal")
-		}
-		if err := h.ds.AckCommitNeeded(context.Background(), g.id, g.members[0], round); err != nil {
-			t.Fatalf("AckCommitNeeded: %v", err)
-		}
-		h.clk.Advance(h.policy().WatchdogInterval + time.Second)
-		h.ds.RunWatchdogOnce(context.Background())
-	}
-	if h.removedLeaves(t, g) != 1 {
+	h.failRounds(t, g, g.members[0], h.policy().MaxLostRounds-1)
+	h.online(g.members[1]) // it comes online while the third round runs
+	h.failRounds(t, g, g.members[0], 1)
+	if h.removedLeaves(t, g) != 2 {
 		t.Fatal("three acknowledged-and-lost rounds must remove the device by an instance Remove")
 	}
+	h.expectDeviceFrames(t, g.members[1], "mls.commit_needed")
 }
 
 // Two watchdog passes at once, the ticker's and the test host's advance_clock, charge one lost round
@@ -294,17 +286,102 @@ func TestTheWatchdogNeverRemovesTheLastMemberThatCouldCommit(t *testing.T) {
 	}
 }
 
-func TestTheWatchdogRemovesAFailingDeviceWithAnOfflineMember(t *testing.T) {
+// A Remove that nobody online can commit helps nobody: the group stays frozen, and the device is out
+// once a member comes back. So a device that is online alone is kept, whoever is offline. The member
+// that comes back is asked at the next tick, though the kept device's delay is still running, and the
+// device it takes over from stays in the group.
+func TestTheWatchdogKeepsAFailingDeviceWhileTheOthersAreOffline(t *testing.T) {
+	onEachEngine(t, func(t *testing.T, h *dsHarness) {
+		ctx := context.Background()
+		g := h.groupWithMembers(t, 2)
+		h.online(g.members[0])
+		if err := h.ds.RequestCommit(ctx, g.id); err != nil {
+			t.Fatal(err)
+		}
+		for _, delay := range []time.Duration{2 * time.Second, 4 * time.Second} {
+			h.failRounds(t, g, g.members[0], h.policy().MaxLostRounds)
+			h.clk.Advance(delay)
+			h.ds.RunWatchdogOnce(ctx)
+		}
+		h.failRounds(t, g, g.members[0], h.policy().MaxLostRounds) // kept for 8 s now
+		if n := h.removedLeaves(t, g); n != 0 {
+			t.Fatalf("%d Removes of the only device online, want none", n)
+		}
+
+		h.online(g.members[1])
+		h.clk.Advance(h.policy().WatchdogInterval)
+		h.ds.RunWatchdogOnce(ctx)
+		h.expectDeviceFrames(t, g.members[1], "mls.commit_needed")
+		if n := h.removedLeaves(t, g); n != 0 {
+			t.Fatalf("%d Removes once the other member took over, want none", n)
+		}
+	})
+}
+
+// Two devices online, and neither commits in time: each would be put out on the other's account, and
+// then nobody is left. Neither is, and each keeps being asked, however often the other was kept.
+func TestTheWatchdogKeepsEveryDeviceWhenAllOnlineAreSlow(t *testing.T) {
+	for _, other := range []string{"acknowledges and loses", "never acknowledges"} {
+		t.Run(other, func(t *testing.T) {
+			onEachEngine(t, func(t *testing.T, h *dsHarness) {
+				ctx := context.Background()
+				g := h.groupWithMembers(t, 2)
+				h.online(g.members[0], g.members[1])
+				if err := h.ds.RequestCommit(ctx, g.id); err != nil {
+					t.Fatal(err)
+				}
+				for range 60 {
+					// Only the device the round asked is heard; an acknowledgement of the other is stale.
+					round := h.ds.CurrentRound(g.id)
+					for i, device := range g.members {
+						if i == 1 && other == "never acknowledges" {
+							continue
+						}
+						if err := h.ds.AckCommitNeeded(ctx, g.id, device, round); err != nil {
+							t.Fatal(err)
+						}
+					}
+					h.clk.Advance(h.policy().WatchdogInterval)
+					h.ds.RunWatchdogOnce(ctx)
+				}
+				if n := h.removedLeaves(t, g); n != 0 {
+					t.Fatalf("%d of the two devices online were put out, want none", n)
+				}
+				// Two minutes at 2 s a tick. Each is asked 3 times between two delays of 2 to 32 s.
+				for i, device := range g.members {
+					if n := h.commitNeededFrames(t, device); n < 10 {
+						t.Fatalf("device %d was asked %d times in two minutes", i, n)
+					}
+				}
+			})
+		})
+	}
+}
+
+// While a kept device's delay runs, the others are asked as ever.
+func TestAKeptDeviceDoesNotDelayTheOthers(t *testing.T) {
 	h := newDSHarness(t)
+	ctx := context.Background()
 	g := h.groupWithMembers(t, 2)
-	h.keepOnlyMembers(t, g, 0, 1)
+	h.setLeaves(g, map[int]uint32{0: g.leafOf(0), 1: g.leafOf(1)})
 	h.online(g.members[0])
-	if err := h.ds.RequestCommit(context.Background(), g.id); err != nil {
+	if err := h.ds.RequestCommit(ctx, g.id); err != nil {
 		t.Fatal(err)
 	}
-	h.failRounds(t, g, g.members[0], h.policy().MaxLostRounds)
-	if n := h.removedLeaves(t, g); n != 1 {
-		t.Fatalf("%d Removes, want the failing device removed while the other member is offline", n)
+	h.failRounds(t, g, g.members[0], h.policy().MaxLostRounds) // kept: not asked again for 2 s
+	h.commitNeededFrames(t, g.members[0])
+
+	h.online(g.members[1])
+	round := h.ds.CurrentRound(g.id)
+	if err := h.ds.RequestCommit(ctx, g.id); err != nil { // a new proposal, say
+		t.Fatal(err)
+	}
+	if got := h.ds.CurrentRound(g.id); got != round+1 {
+		t.Fatalf("round %d, want %d: the device that came online is asked at once", got, round+1)
+	}
+	h.expectDeviceFrames(t, g.members[1], "mls.commit_needed")
+	if n := h.commitNeededFrames(t, g.members[0]); n != 0 {
+		t.Fatalf("the kept device was asked %d times during its delay", n)
 	}
 }
 
@@ -329,7 +406,9 @@ func TestTheWatchdogKeepsTheLastUnbarredMember(t *testing.T) {
 			if err := h.ds.RequestCommit(ctx, g.id); err != nil {
 				t.Fatal(err)
 			}
-			h.failRounds(t, g, g.members[0], h.policy().MaxLostRounds)
+			h.failRounds(t, g, g.members[0], h.policy().MaxLostRounds-1)
+			h.online(g.members[1]) // online and never asked, but barred
+			h.failRounds(t, g, g.members[0], 1)
 			if n := h.removedLeaves(t, g); n != 0 {
 				t.Fatalf("the watchdog removed the last unbarred member (%d Removes)", n)
 			}
@@ -359,11 +438,7 @@ func TestKeptCommitterBackoffDoublesAndCaps(t *testing.T) {
 		if got := h.ds.CurrentRound(g.id); got != round {
 			t.Fatalf("kept cycle %d re-elected immediately: round %d, want %d", i, got, round)
 		}
-		var metric dto.Metric
-		if err := h.metrics.ElectionRounds.WithLabelValues("kept").Write(&metric); err != nil {
-			t.Fatal(err)
-		}
-		if got := metric.GetCounter().GetValue(); got != float64(i+1) {
+		if got := h.electionRounds(t, "kept"); got != float64(i+1) {
 			t.Fatalf("kept rounds = %v, want %d", got, i+1)
 		}
 		h.clk.Advance(delay - time.Nanosecond)

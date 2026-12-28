@@ -367,8 +367,8 @@ type DS struct {
 	callWorkAfter  id.ID
 
 	// elections is invariant 7's in-flight committer round, one per group. It is in memory on
-	// purpose: an election decided while everybody was away is stale by definition, and the
-	// instance re-elects on the first device that reaches READY.
+	// purpose: an election decided while everybody was away is stale by definition. The first device
+	// that comes online volunteers, and the next proposal elects.
 	elections elections
 	// watchdogMu lets one RunWatchdogOnce run at a time: a pass charges a lost round and then replaces it in
 	// separate steps, and a second pass in between would charge the same round again.

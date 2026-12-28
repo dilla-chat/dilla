@@ -1046,18 +1046,19 @@ Each invariant has a chaos scenario in `dilla-testkit` named after it.
    connection and is therefore not online.
 7. **Committer election.** `mls.commit_needed` goes to the lowest-index online device, bot devices
    first; other devices back off `300 ms + random(0..300 ms)`; a 2-second watchdog nudges the next
-   candidate; after three lost rounds the failing device is removed by a DS Remove. A lost round
-   counts against a device only if that device acknowledged the task — the frame reaching the
-   connection's writer is not an acknowledgement. The acknowledgement is the `commit_ack` frame
-   (opcode 12), group-scoped, whose payload echoes the `round` of the `mls.commit_needed` it
-   answers. Three acknowledged-and-lost rounds remove the device; unacknowledged rounds only
-   advance the election. For a kept device, the delay before re-election doubles on each kept
-   cycle: 2 s, 4 s, 8 s, up to 60 s. It resets when the group's epoch advances or the device
-   acknowledges and commits. The exception to removal is the group's last member that could
-   commit: when every other current member is barred (quarantined or revoked) or already targeted
-   by an outstanding non-void DS `Remove`, the device is kept and its lost rounds are reset. It is
-   elected again when it is online and work remains, with the backoff above. Removing it would
-   leave nobody able to commit, and the group would stay frozen until its proposals expire. A
+   candidate, the one asked longest ago. A lost round counts against a device only if that device
+   acknowledged the task — the frame reaching the connection's writer is not an acknowledgement. The
+   acknowledgement is the `commit_ack` frame (opcode 12), group-scoped, whose payload echoes the
+   `round` of the `mls.commit_needed` it answers. Unacknowledged rounds only advance the election. After three acknowledged-and-lost
+   rounds in one epoch the device is removed by a DS `Remove` if another device that is online could
+   take over: one that has not been asked in this epoch, is not barred (quarantined or revoked), and
+   is not targeted by an outstanding non-void DS `Remove`. Otherwise the device is **kept**, whichever
+   members are offline: nobody online could commit its removal any better than the work that waits,
+   the group would stay frozen, and a device that was only slow would lose its place. A kept
+   device's lost rounds are reset, and it is not asked again before a delay is over: 2 s, then 4 s,
+   8 s, up to 60 s, doubled each time it is kept, and reset when the group's epoch advances. The
+   delay is the device's own. The other online devices are asked meanwhile, and one that comes online
+   is asked next, within two watchdog intervals. A kept device may commit at any time, asked or not. A
    device that an outstanding non-void DS `Remove` is removing is never elected — it cannot commit
    its own removal — and when it is the only candidate online nobody is elected.
 

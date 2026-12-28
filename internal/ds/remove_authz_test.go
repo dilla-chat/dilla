@@ -440,9 +440,9 @@ func TestARefusedCommitEvictsNobody(t *testing.T) {
 func TestTheWatchdogNeverRedirectsItsRemoveOntoAReusedLeaf(t *testing.T) {
 	h := newDSHarness(t)
 	ctx := context.Background()
-	g := h.groupWithMembers(t, 1)
+	g := h.groupWithMembers(t, 2)
 	h.online(g.members[0])
-	h.proposeRemoveOf(t, g, 1) // something to commit, and the first round
+	h.proposeRemoveOf(t, g, 9) // something to commit, and the first round
 	candidate, leaf := g.members[0], g.leaves[0]
 	newcomer := id.New()
 
@@ -455,10 +455,14 @@ func TestTheWatchdogNeverRedirectsItsRemoveOntoAReusedLeaf(t *testing.T) {
 			t.Fatalf("AckCommitNeeded: %v", err)
 		}
 		if i == 2 {
+			h.online(g.members[1]) // somebody who could take over: the candidate is not kept
 			h.repo.reuseLeafAfterNextRead(t, g.id, leaf, newcomer)
 		}
 		h.clk.Advance(h.policy().WatchdogInterval + time.Second)
 		h.ds.RunWatchdogOnce(ctx)
+	}
+	if got := h.electionRounds(t, "removed"); got != 1 {
+		t.Fatalf("the watchdog removed its candidate %v times, want once", got)
 	}
 	for _, r := range h.instanceRemovesOf(t, g.id, leaf) {
 		if r.TargetDevice != nil && *r.TargetDevice == newcomer {
