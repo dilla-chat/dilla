@@ -128,7 +128,7 @@ block2 = "0.6.2"
 # GPUI parity Package 5: the tray (NSStatusItem on macOS, Shell_NotifyIcon on Windows) with muda menus, without its
 # Linux backends (Linux uses ksni above).
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
-tray-icon = { version = "0.26.1", default-features = false }
+tray-icon = { version = "0.29.0", default-features = false }
 # The window's NSView (src/native/window_buttons.rs: the traffic lights per window mode) and its HWND
 # (src/native/popup_menu.rs: the title bar's native menu) from GPUI's window handle. Already in the lock (through GPUI's
 # platforms).

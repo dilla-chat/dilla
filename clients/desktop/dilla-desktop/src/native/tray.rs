@@ -653,7 +653,7 @@ mod os {
             }
         }));
         let chosen = paths.clone();
-        MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+        MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
             // muda has one handler per process: the title bar's popup menu takes its own rows.
             if crate::native::popup_menu::route(event.id().as_ref()) {
                 return;
@@ -666,7 +666,7 @@ mod os {
             if let Some((generation, path)) = found {
                 let _ = tx.send(TrayEvent::Choose { generation, path });
             }
-        }));
+        })));
         let icon = TrayIconBuilder::new()
             .with_icon(icon)
             .with_tooltip(super::TOOLTIP)
