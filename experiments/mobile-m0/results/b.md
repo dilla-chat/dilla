@@ -30,7 +30,7 @@ The runs, all with 600 s offline unless said otherwise. The record is `$M0_OUT/s
 |---|---|---|---|---|---|
 | **b3, valid** | Swift on Linux | 2026-12-28 12:21 | `JCX43G` | `3f9f256aa` | 6 of 6, 0. 46 sent, 1 gone, agreed within 1.0 s |
 | b3, again | Swift on Linux | 2026-12-28 12:24 | `IwpvBP` | `3f9f256aa` | 6 of 6, 0. 46 sent, 1 gone, agreed within 0.7 s |
-| b3, killed at random | Swift on Linux | 2026-12-28 12:35 | `8ySaTi` | `4a0b7cc57` | 6 of 6, 0. Killed 29 ms after it was online, with 6 of 46 in the store; agreed within 3.4 s |
+| b3, killed at random | Swift on Linux | 2026-12-28 12:35 | `8ySaTi` | `eb95873cf` | 6 of 6, 0. Killed 29 ms after it was online, with 6 of 46 in the store; agreed within 3.4 s |
 | b3, before the merge | Swift on Linux | 2026-12-26 04:19 | `Prplg8` | `40582ab29`, sources of `acd8265bf` | 6 of 6, 0 |
 | b3, merged code, old criterion | Swift on Linux | 2026-12-26 07:16 | `d81tdT`; `dEMHWD`, killed at random | sources of `697e1254d` | 4 of 6, twice: the deleted message missing |
 | **b2, valid** | Android emulator | 2026-12-28 13:28 | `vE2Fsy` | `0f1df971b` | 6 of 6, 0. 46 sent, 1 gone, agreed within 0.6 s |
