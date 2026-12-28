@@ -17,12 +17,14 @@ data class Person(
     val picture: PictureRef?,
     val isBot: Boolean,
     val presence: Presence,
-)
+) {
+    override fun toString() = printed(name, handle, picture, isBot, presence, id = id)
+}
 
 /** The line under the status bar. There is none while all is well. */
 sealed interface ConnectionLine {
     data object Offline : ConnectionLine
-    data class Connecting(val node: String) : ConnectionLine
+    data class Connecting(val node: String) : ConnectionLine { override fun toString() = printed(node) }
     data object CatchingUp : ConnectionLine
 }
 
@@ -42,13 +44,13 @@ sealed interface Mark {
 }
 
 /** The call that goes on while another screen is open. [time] is there in a DM call only. */
-data class CallBar(val place: CallPlace, val time: String?, val state: CallBarState)
+data class CallBar(val place: CallPlace, val time: String?, val state: CallBarState) { override fun toString() = printed(place, time, state) }
 enum class CallBarState { Connected, Muted, Rejoining }
 /** Open leads back to the call. */
 enum class CallBarAction { Open, Mute, Unmute, Leave }
 sealed interface CallPlace {
-    data class Room(val name: String, val server: String) : CallPlace
-    data class Dm(val title: String) : CallPlace
+    data class Room(val name: String, val server: String) : CallPlace { override fun toString() = printed(name, server) }
+    data class Dm(val title: String) : CallPlace { override fun toString() = printed(title) }
 }
 
 /** A list that comes from the instance. */
@@ -65,7 +67,7 @@ enum class Trust { FirstSeen, NotCompared, Verified, Changed }
 
 /** Why nothing is sent until a person has looked. */
 sealed interface TrustStop {
-    data class PersonChanged(val name: String) : TrustStop
+    data class PersonChanged(val name: String) : TrustStop { override fun toString() = printed(name) }
     data object UnknownDevice : TrustStop
     data object OtherIdentity : TrustStop
     data object NothingToCompare : TrustStop

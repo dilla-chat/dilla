@@ -458,6 +458,9 @@ public enum Words {
   /// Join one with an invite someone sent you.
   public static func a4JoinOneWithAnInvite() -> String { Self.text("a4.join_one_with_an_invite") }
 
+  /// A new server is made in the desktop app.
+  public static func a4NewServerInTheDesktopApp() -> String { Self.text("a4.new_server_in_the_desktop_app") }
+
   /// Continue
   public static func a5Continue() -> String { Self.text("a5.continue") }
 
@@ -1406,11 +1409,26 @@ public enum Words {
   /// Voice connected in {room}. Return to the call
   public static func j3HomeDuringVoiceConnectedInRoomReturn(room: String) -> String { Self.text("j3_home_during.voice_connected_in_room_return", room) }
 
+  /// This server does not let your account join.
+  public static func joinErrorForbidden() -> String { Self.text("join.error.forbidden") }
+
   /// This invite is expired, used up or unknown.
   public static func joinErrorInvalid() -> String { Self.text("join.error.invalid") }
 
+  /// That is not an invite code.
+  public static func joinErrorMalformed() -> String { Self.text("join.error.malformed") }
+
+  /// This invite is for the instance, not for a server. Ask for a server invite.
+  public static func joinErrorNotCommunity() -> String { Self.text("join.error.notCommunity") }
+
+  /// Could not join ({code}). Try again.
+  public static func joinErrorOther(code: String) -> String { Self.text("join.error.other", code) }
+
   /// A server invite, as a code or a link.
   public static func joinInviteHint() -> String { Self.text("join.inviteHint") }
+
+  /// Joining…
+  public static func joinJoining() -> String { Self.text("join.joining") }
 
   /// Join
   public static func joinSubmit() -> String { Self.text("join.submit") }
@@ -1793,8 +1811,17 @@ public enum Words {
   /// This invite is expired, used up or unknown. Ask for a new one.
   public static func onboardingErrorInviteInvalid() -> String { Self.text("onboarding.error.inviteInvalid") }
 
+  /// The account could not be created ({code}). Try again.
+  public static func onboardingErrorOther(code: String) -> String { Self.text("onboarding.error.other", code) }
+
   /// Use at least 12 characters.
   public static func onboardingErrorPasswordShort() -> String { Self.text("onboarding.error.passwordShort") }
+
+  /// Too many attempts from this network. Try again in {seconds} s.
+  public static func onboardingErrorRateLimited(seconds: Int) -> String { Self.text("onboarding.error.rateLimited", seconds) }
+
+  /// Use 3 to 32 characters: a–z, 0–9, dot, underscore or hyphen, with no dot at the start or end.
+  public static func onboardingErrorUsernameRule() -> String { Self.text("onboarding.error.usernameRule") }
 
   /// That username is taken. Try another.
   public static func onboardingErrorUsernameTaken() -> String { Self.text("onboarding.error.usernameTaken") }

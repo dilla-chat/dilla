@@ -152,6 +152,7 @@
     <string name="a3_terms_store_agree_to_the_terms">Agree to the terms</string>
     <string name="a4_instance_name">%1$s · @%2$s</string>
     <string name="a4_join_one_with_an_invite">Join one with an invite someone sent you.</string>
+    <string name="a4_new_server_in_the_desktop_app">A new server is made in the desktop app.</string>
     <string name="a5_continue">Continue</string>
     <string name="a5_not_now">Not now</string>
     <string name="a5_microphone_dilla_uses_the_microphone_only">Dilla uses the microphone only while you are in a voice channel or a call, and never while you are muted. You can join and listen without it.</string>
@@ -508,8 +509,13 @@
     <string name="j3_home_during_name_s_screen_live_dilla">%1$s’s screen, live. Back to Dilla</string>
     <string name="j3_home_during_name_s_screen_live_room">%1$s’s screen, live. Back to the room</string>
     <string name="j3_home_during_voice_connected_in_room_return">Voice connected in %1$s. Return to the call</string>
+    <string name="join_error_forbidden">This server does not let your account join.</string>
     <string name="join_error_invalid">This invite is expired, used up or unknown.</string>
+    <string name="join_error_malformed">That is not an invite code.</string>
+    <string name="join_error_notCommunity">This invite is for the instance, not for a server. Ask for a server invite.</string>
+    <string name="join_error_other">Could not join (%1$s). Try again.</string>
     <string name="join_inviteHint">A server invite, as a code or a link.</string>
+    <string name="join_joining">Joining…</string>
     <string name="join_submit">Join</string>
     <string name="join_title">Join a server</string>
     <string name="k_call_again">Call again</string>
@@ -639,7 +645,10 @@
     <string name="onboarding_done_next">Open Dilla</string>
     <string name="onboarding_done_title">You’re in</string>
     <string name="onboarding_error_inviteInvalid">This invite is expired, used up or unknown. Ask for a new one.</string>
+    <string name="onboarding_error_other">The account could not be created (%1$s). Try again.</string>
     <string name="onboarding_error_passwordShort">Use at least 12 characters.</string>
+    <string name="onboarding_error_rateLimited">Too many attempts from this network. Try again in %1$,d s.</string>
+    <string name="onboarding_error_usernameRule">Use 3 to 32 characters: a–z, 0–9, dot, underscore or hyphen, with no dot at the start or end.</string>
     <string name="onboarding_error_usernameTaken">That username is taken. Try another.</string>
     <string name="onboarding_identity_password">Password</string>
     <string name="onboarding_identity_submit">Create account</string>

@@ -748,6 +748,11 @@ object Words {
     fun a4JoinOneWithAnInvite(): String =
         stringResource(R.string.a4_join_one_with_an_invite)
 
+    /** A new server is made in the desktop app. */
+    @Composable
+    fun a4NewServerInTheDesktopApp(): String =
+        stringResource(R.string.a4_new_server_in_the_desktop_app)
+
     /** Continue */
     @Composable
     fun a5Continue(): String =
@@ -2378,15 +2383,40 @@ object Words {
     fun j3HomeDuringVoiceConnectedInRoomReturn(room: String): String =
         stringResource(R.string.j3_home_during_voice_connected_in_room_return, room)
 
+    /** This server does not let your account join. */
+    @Composable
+    fun joinErrorForbidden(): String =
+        stringResource(R.string.join_error_forbidden)
+
     /** This invite is expired, used up or unknown. */
     @Composable
     fun joinErrorInvalid(): String =
         stringResource(R.string.join_error_invalid)
 
+    /** That is not an invite code. */
+    @Composable
+    fun joinErrorMalformed(): String =
+        stringResource(R.string.join_error_malformed)
+
+    /** This invite is for the instance, not for a server. Ask for a server invite. */
+    @Composable
+    fun joinErrorNotCommunity(): String =
+        stringResource(R.string.join_error_notCommunity)
+
+    /** Could not join ({code}). Try again. */
+    @Composable
+    fun joinErrorOther(code: String): String =
+        stringResource(R.string.join_error_other, code)
+
     /** A server invite, as a code or a link. */
     @Composable
     fun joinInviteHint(): String =
         stringResource(R.string.join_inviteHint)
+
+    /** Joining… */
+    @Composable
+    fun joinJoining(): String =
+        stringResource(R.string.join_joining)
 
     /** Join */
     @Composable
@@ -3018,10 +3048,25 @@ object Words {
     fun onboardingErrorInviteInvalid(): String =
         stringResource(R.string.onboarding_error_inviteInvalid)
 
+    /** The account could not be created ({code}). Try again. */
+    @Composable
+    fun onboardingErrorOther(code: String): String =
+        stringResource(R.string.onboarding_error_other, code)
+
     /** Use at least 12 characters. */
     @Composable
     fun onboardingErrorPasswordShort(): String =
         stringResource(R.string.onboarding_error_passwordShort)
+
+    /** Too many attempts from this network. Try again in {seconds} s. */
+    @Composable
+    fun onboardingErrorRateLimited(seconds: Int): String =
+        stringResource(R.string.onboarding_error_rateLimited, seconds)
+
+    /** Use 3 to 32 characters: a–z, 0–9, dot, underscore or hyphen, with no dot at the start or end. */
+    @Composable
+    fun onboardingErrorUsernameRule(): String =
+        stringResource(R.string.onboarding_error_usernameRule)
 
     /** That username is taken. Try another. */
     @Composable

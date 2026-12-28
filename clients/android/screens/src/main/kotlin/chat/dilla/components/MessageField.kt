@@ -63,7 +63,7 @@ import kotlin.math.min
 fun MessageField(state: FieldState, onAction: (FieldAction) -> Unit, modifier: Modifier = Modifier) {
     when (state) {
         is FieldState.Closed -> FieldNotice(state.reason.words(), modifier)
-        is FieldState.Open -> if (state.slowFor != null) FieldNotice(Words.slowWait(state.slowFor), modifier) else OpenField(state, onAction, modifier)
+        is FieldState.Open -> OpenField(state, onAction, modifier)
     }
 }
 
@@ -108,6 +108,7 @@ private fun OpenField(state: FieldState.Open, onAction: (FieldAction) -> Unit, m
         if (left < 0) Words.e1NCharactersTooMany(-left) else Words.e1NCharactersLeft(left), Type.extraSmall, Modifier.fillMaxWidth().padding(start = Sizes.marginRow, end = Sizes.marginRow, bottom = Sizes.rowPreviewGap),
         if (left < 0) Colors.danger else Dilla.colors.textQuiet, TextAlign.End,
     )
+    if (state.waits) FieldNotice(Words.slowWait(state.slowFor.orEmpty()), Modifier)
     FieldRow(state, onAction)
 }
 

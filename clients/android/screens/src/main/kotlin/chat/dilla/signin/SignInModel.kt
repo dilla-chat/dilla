@@ -1,6 +1,7 @@
 package chat.dilla.signin
 
 import chat.dilla.model.Secret
+import chat.dilla.model.printed
 
 // What the screens of signing in show, and what a person can do there. Every failure is a case by name; the screen has the words.
 //
@@ -19,7 +20,7 @@ import chat.dilla.model.Secret
 // app, as from any first page, and sends nothing; on the iPhone there is no gesture.
 
 /** An instance that this phone knows. [handle] is without the @, and null where nobody is signed in. */
-data class InstanceRow(val id: String, val host: String, val handle: String?)
+data class InstanceRow(val id: String, val host: String, val handle: String?) { override fun toString() = printed(host, handle, id = id) }
 
 /** Who has an [invite] can join with it. [checkedHost]: what is being checked, or was: with an invite nobody typed an address. */
 data class StartState(
@@ -29,13 +30,15 @@ data class StartState(
     val checking: Boolean,
     val problem: StartProblem?,
     val checkedHost: String? = null,
-)
+) {
+    override fun toString() = printed(invite, address, instances, checking, problem, checkedHost)
+}
 enum class StartProblem { CouldNotConnect, BadInvite }
 
 sealed interface StartAction {
     data class EditInvite(val invite: Secret) : StartAction
     data object PasteInvite : StartAction
-    data class EditAddress(val text: String) : StartAction
+    data class EditAddress(val text: String) : StartAction { override fun toString() = printed(text) }
     data object Connect : StartAction
     data class Open(val instanceId: String) : StartAction
 }
@@ -52,7 +55,9 @@ data class SignInState(
     val problem: SignInProblem?,
     val busy: Boolean,
     val atProvider: Boolean = false,
-)
+) {
+    override fun toString() = printed(instance, name, password, passkey, problem, busy, atProvider)
+}
 sealed interface SignInProblem {
     data object WrongPassword : SignInProblem
     data class TooManyTries(val seconds: Int) : SignInProblem
@@ -61,8 +66,8 @@ sealed interface SignInProblem {
     /** It is one that the instance knows, but not of the account that is signing in. */
     data object PasskeyOfAnotherAccount : SignInProblem
     /** [handle]: whose account it is, as the instance says. */
-    data class NoSecondFactor(val handle: String) : SignInProblem
-    data class NoRecoveryData(val handle: String) : SignInProblem
+    data class NoSecondFactor(val handle: String) : SignInProblem { override fun toString() = printed(handle) }
+    data class NoRecoveryData(val handle: String) : SignInProblem { override fun toString() = printed(handle) }
     data object ConnectionDropped : SignInProblem
 }
 /** [NotPossibleHere] comes on iPhone only. */
@@ -70,7 +75,7 @@ enum class PasskeyWay { Offered, Waiting, NotPossibleHere }
 enum class SecondFactor { AuthenticatorApp, Passkey }
 
 sealed interface SignInAction {
-    data class EditName(val text: String) : SignInAction
+    data class EditName(val text: String) : SignInAction { override fun toString() = printed(text) }
     data class EditPassword(val password: Secret) : SignInAction
     data object SignIn : SignInAction
     data object UsePasskey : SignInAction
@@ -87,7 +92,7 @@ sealed interface SignInAction {
 }
 
 /** [code] is what was typed, of the [kind] that is asked for. Going from one kind to the other starts with an empty field. */
-data class CodeState(val instance: String, val handle: String, val kind: CodeKind, val code: Secret, val problem: CodeProblem?, val busy: Boolean)
+data class CodeState(val instance: String, val handle: String, val kind: CodeKind, val code: Secret, val problem: CodeProblem?, val busy: Boolean) { override fun toString() = printed(instance, handle, kind, code, problem, busy) }
 /** A code of the authenticator app has six digits, a backup code 26 letters and digits. */
 enum class CodeKind { Authenticator, Backup }
 sealed interface CodeProblem {
@@ -121,10 +126,12 @@ sealed interface AddDeviceState {
      */
     data class EnterKey(
         override val instance: String, override val handle: String, val key: Secret, val helpers: Set<KeyHelper>, val problem: KeyProblem?, val adding: Boolean,
-    ) : AddDeviceState
+    ) : AddDeviceState {
+        override fun toString() = printed(instance, handle, key, helpers, problem, adding)
+    }
 
     /** The sign-in is only good for a while. The key went with it, so there is none here. */
-    data class SignInRanOut(override val instance: String, override val handle: String) : AddDeviceState
+    data class SignInRanOut(override val instance: String, override val handle: String) : AddDeviceState { override fun toString() = printed(instance, handle) }
 }
 sealed interface KeyProblem {
     /** [wrongGroups] counts from 1 to 13, each once. It is empty where the instance only says that the key is wrong. */
@@ -157,7 +164,7 @@ data class Progress(val done: Int, val total: Int)
  * [restored]: how much of the history is here. Null where there is none to restore, or nothing more to say about it: once all of
  * it is here, the view-model takes it away after five seconds. [hasGaps]: some of it could not be restored, until the person closes that.
  */
-data class AddedState(val instance: String, val handle: String, val deviceName: String, val restored: Progress?, val hasGaps: Boolean = false)
+data class AddedState(val instance: String, val handle: String, val deviceName: String, val restored: Progress?, val hasGaps: Boolean = false) { override fun toString() = printed(instance, handle, deviceName, restored, hasGaps) }
 
 sealed interface AddedAction {
     data object OpenDilla : AddedAction
