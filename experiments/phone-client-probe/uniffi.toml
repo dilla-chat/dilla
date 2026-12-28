@@ -1,0 +1,5 @@
+[bindings.kotlin]
+omit_checksums = true
+
+[bindings.swift]
+omit_checksums = true

@@ -1,0 +1,41 @@
+# Throwaway: the desktop's whole client behind UniFFI, to measure what it would cost on a phone (shared-client.md).
+# A workspace of its own with its own lock, never merged and never shipped.
+[workspace]
+resolver = "3"
+members = [".", "seed", "bindgen"]
+
+[package]
+name = "phone-client-probe"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["lib", "cdylib", "staticlib"]
+
+[features]
+# Reaches what a first real phone app would call beside the six of the brief: without it the linker drops that code and
+# the size is too small to be fair.
+wide = []
+
+[dependencies]
+dilla-client = { path = "../../clients/desktop/dilla-client", default-features = false }
+uniffi = "=0.33.0"
+tokio = { version = "1", features = ["rt", "time", "sync"] }
+url = "2"
+zeroize = "1"
+rustls-native-certs = "0.8"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+# The root Cargo.toml's patches, for the crates this workspace reaches; the reasons are there.
+[patch.crates-io]
+libsqlite3-sys = { path = "../../core/vendor/libsqlite3-sys" }
+openmls = { git = "https://github.com/openmls/openmls", rev = "e0b21a70a55a9014b8de2772b36bf3d638adad51" }
+openmls_traits = { git = "https://github.com/openmls/openmls", rev = "e0b21a70a55a9014b8de2772b36bf3d638adad51" }
+openmls_memory_storage = { git = "https://github.com/openmls/openmls", rev = "e0b21a70a55a9014b8de2772b36bf3d638adad51" }
+openmls_serialization_helpers = { git = "https://github.com/openmls/openmls", rev = "e0b21a70a55a9014b8de2772b36bf3d638adad51" }
+openmls_rust_crypto = { git = "https://github.com/openmls/openmls", rev = "e0b21a70a55a9014b8de2772b36bf3d638adad51" }
+openmls_basic_credential = { git = "https://github.com/openmls/openmls", rev = "e0b21a70a55a9014b8de2772b36bf3d638adad51" }

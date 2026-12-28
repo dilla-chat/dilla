@@ -1,0 +1,11 @@
+[package]
+name = "probe-seed"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+dilla-client = { path = "../../../clients/desktop/dilla-client", features = ["testing", "testing-host"] }
+dilla-core = { path = "../../../core/dilla-core" }
+dilla-testkit = { path = "../../../testkit" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
