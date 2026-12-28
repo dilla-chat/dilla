@@ -10,6 +10,8 @@ public actor CoreActor {
   private let core: M0Core
   /// From then on no call is begun. One that runs finishes: the core has no half ones.
   private var end: ContinuousClock.Instant?
+  /// The longest call of each function that made one. While one runs, nobody can close the store.
+  private(set) var slowest: [String: Duration] = [:]
 
   /// Opens the store at `path`; the app makes an empty one, with a new key in `keys`, when there is none. The lock is taken
   /// before the store opens and freed after it closes, so a second program gets `E_STORE_LOCKED`. An erase that was cut
@@ -50,8 +52,13 @@ public actor CoreActor {
   }
 
   /// Runs `body` on the core. What it throws comes out as a code.
-  public func run<T: Sendable>(_ body: @Sendable (M0Core) throws -> T) throws -> T {
+  public func run<T: Sendable>(for name: String = #function, _ body: @Sendable (M0Core) throws -> T) throws -> T {
     if let end, ContinuousClock.now >= end { throw DillaError(.deadline) }
+    let began = ContinuousClock.now
+    defer {
+      let took = ContinuousClock.now - began
+      if took > slowest[name, default: .zero] { slowest[name] = took }
+    }
     return try DillaError.wrap(.core) { try body(core) }
   }
 

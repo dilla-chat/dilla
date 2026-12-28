@@ -10,6 +10,7 @@
 //   m0-wake --data <dir> --memory           what is in memory after each step, without a server
 import DillaClient
 import Foundation
+import Synchronization
 import m0_core_ffi
 
 /// Reads what the seeder wrote. A wake makes no key and removes none.
@@ -79,7 +80,11 @@ private func run(_ folder: URL, _ rest: [String]) async throws {
     let closing = ContinuousClock.now
     await app.disconnect()
     _ = await connecting.result
-    try say(["openMs": ms(since: began) - ms(since: closing), "closeMs": ms(since: closing)])
+    let (steps, calls) = await app.lastClose
+    try say([
+      "openMs": ms(since: began) - ms(since: closing), "closeMs": ms(since: closing),
+      "steps": Dictionary(uniqueKeysWithValues: steps.map { ($0.name, $0.ms) }), "calls": calls,
+    ])
   default:
     let decoder = JSONDecoder()
     decoder.dataDecodingStrategy = .custom {
@@ -88,11 +93,17 @@ private func run(_ folder: URL, _ rest: [String]) async throws {
       guard text.count == 2 * bytes.count else { throw DillaError(code: "E_PUSH") }
       return Data(bytes)
     }
+    let made = Mutex<DillaClient?>(nil)
     let push = try decoder.decode(PushRecord.self, from: Data((readLine() ?? "").utf8))
     let seconds = rest.first == "--deadline" ? Int(rest.last ?? "") ?? 25 : 25
-    let (outcome, report) = await Wake.run(push: push, client: { client(.notification) }, deadline: .seconds(seconds))
+    let (outcome, report) = await Wake.run(push: push, client: {
+      let client = client(.notification)
+      made.withLock { $0 = client }
+      return client
+    }, deadline: .seconds(seconds))
     guard var line = try JSONSerialization.jsonObject(with: JSONEncoder().encode(report)) as? [String: Any] else { return }
     line["ownBytes"] = try memory()["own"]
+    line["calls"] = await made.withLock({ $0 })?.lastClose.calls
     if case .generic("E_STORE_LOCKED") = outcome {
       let began = ContinuousClock.now
       while true {

@@ -67,6 +67,47 @@ extension SyncTests {
       #expect(other == .generic(reason: "E_OTHER_SENDER"))
     }
 
+    /// The phone has an older list of the sender's, by which the message is good. That is not enough: the device may be revoked since.
+    @Test(arguments: [DillaError(.instance, "E_INTERNAL", status: 503), DillaError(.network), .decode])
+    func withoutTheSendersListNothingIsAnnounced(fault: DillaError) async throws {
+      let phone = try await Phone.online()
+      let push = try await phone.mentioned()
+      let sender = push.sender.hex
+      phone.web.begin { $0 == sender ? fault : nil }
+      let (outcome, _) = await phone.wakes(push)
+      phone.web.begin { _ in nil }
+      #expect(outcome == .generic(reason: fault.code))
+      // The message is in the store since, and is announced once the list was read.
+      let (_, second) = await phone.wakes(push)
+      #expect(second.outcome == "mention")
+    }
+
+    /// What the wake stores of others stays, so their lists are read as well, and nobody else's.
+    @Test func theListsOfWhoeverWroteAreRead() async throws {
+      let phone = try await Phone.online()
+      await phone.client.disconnect()
+      try await World.peer("send", ["n": 1, "other": true])
+      let push = try await phone.mentioned()
+      phone.web.begin { _ in nil }
+      let (_, report) = await phone.wakes(push)
+      #expect(report.outcome == "mention")
+      let asked = Set(phone.web.users())
+      let rows = try await phone.client.timeline(of: push.channel, limit: 2)
+      #expect(rows.count == 2 && asked.count == 2)
+      #expect(asked == Set(rows.compactMap { $0.senderUser?.hex }))
+
+      // Without the other's list the mention still stands.
+      try await phone.client.connect()
+      await phone.client.disconnect()
+      try await World.peer("send", ["n": 1, "other": true])
+      let next = try await phone.mentioned()
+      let sender = next.sender.hex
+      phone.web.begin { $0 == sender ? nil : DillaError(.instance, "E_INTERNAL", status: 503) }
+      let (_, without) = await phone.wakes(next)
+      phone.web.begin { _ in nil }
+      #expect(without.outcome == "mention")
+    }
+
     @Test func anExpiredSessionIsRenewedOnce() async throws {
       let phone = try await Phone.online()
       let push = try await phone.mentioned()

@@ -86,7 +86,7 @@ async fn rounds(options: &Options<'_>) -> Result<(), String> {
     );
     let members = left["members"].as_array().ok_or("E_FILE")?;
     let members = members.iter().map(|m| id(m).map(UserId));
-    let members: Vec<UserId> = members.collect::<Result<_, _>>()?;
+    let mut members: Vec<UserId> = members.collect::<Result<_, _>>()?;
 
     let people = folder.join("people");
     let desktop = Someone::read(&people, &left["desktop"])?;
@@ -96,6 +96,10 @@ async fn rounds(options: &Options<'_>) -> Result<(), String> {
     let group = open(&desk, big).await?.group_id;
     let writer = friend.start(&server).await?;
     online(&writer).await?;
+    // They stay in the channel, and write there too: a wake stores what others wrote before the mention.
+    members.retain(|m| *m != friend.user);
+    allow(&desk, community, big, friend.user, true).await?;
+    open(&writer, big).await?;
     let dm = called!(writer.dms().open_dm(phone))?;
     called!(writer.dms().open(dm))?;
     // Either may be asked to commit, and has two seconds for it. Building screens nobody looks at took longer than that.
@@ -129,9 +133,12 @@ async fn rounds(options: &Options<'_>) -> Result<(), String> {
                 settled(&desk, big).await?;
             }
             let plain = usize::from(random::<1>()?[0]) % 6;
-            for _ in 0..plain {
-                say(&desk, big, group, false, "something else").await?;
+            for n in 0..plain {
+                let who = if n % 2 == 0 { &writer } else { &desk };
+                say(who, big, group, false, "something else").await?;
             }
+            // Each says where its own message stands, and the desktop's has to stand behind all of them.
+            settled(&desk, big).await?;
             let text = format!("<@{}> are you coming?", hex(&phone.0));
             let seq = say(&desk, big, group, false, &text).await?;
             let epochs = joined(&desk, big).await?.epoch - before;

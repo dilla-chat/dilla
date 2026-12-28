@@ -253,16 +253,31 @@ public actor DillaClient {
       let working = engine
       (core, engine) = (nil, nil)
       closing = Task {
+        var (times, last) = ([(String, Duration)](), ContinuousClock.now)
+        func passed(_ step: String) {
+          times.append((step, ContinuousClock.now - last))
+          last = .now
+        }
         // Before the task that follows the connection is let go: whoever stops following forgets the connection.
         await working?.rest()
+        passed("rest")
         link?.stay.cancel()
         _ = try? await link?.first.value
+        passed("first")
         await link?.stay.value
+        passed("stay")
         await working?.leave()  // The last thing: whoever was at work has the pages from before.
+        passed("leave")
         await open.shut()
+        passed("shut")
+        await closed(times, open.slowest)
       }
     }
     await closing?.value
+  }
+
+  private func closed(_ steps: [(String, Duration)], _ calls: [String: Duration]) {
+    lastClose = (steps.map { ($0.0, $0.1.ms) }, calls.mapValues(\.ms))
   }
 
   /// The store, and the engine on it. Without `create` a phone that has none gets none made for the question.
@@ -353,6 +368,9 @@ public actor DillaClient {
       throw error
     }
   }
+
+  /// What the last closing took in ms, step by step, and the longest call of the core's while the store was open, by who made it.
+  public private(set) var lastClose: (steps: [(name: String, ms: Int)], calls: [String: Int]) = ([], [:])
 
   // MARK: a notification
 

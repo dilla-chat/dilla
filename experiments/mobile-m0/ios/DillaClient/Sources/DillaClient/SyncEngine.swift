@@ -37,8 +37,10 @@ actor SyncEngine {
   /// How often in a row somebody's list could not be read or did not vouch for them.
   private var doubts: [Data: Int] = [:]
   private var judged: Set<Trust.Leaf> = []
-  /// Of whom alone a list that the core has is read again. Without one, of everybody.
-  private var sender: Data?
+  /// For a notification: whose list could not be read or did not vouch for them, and why.
+  private var unvouched: [Data: DillaError] = [:]
+  /// Everybody whose list the core has is read again, or for a notification, which has no time for that, only these.
+  private var authors: Set<Data>?
   /// The epoch whose people were judged.
   private var peopled: [Data: UInt64] = [:]
   private var lanes: [Data: [(turn: UInt64, begin: CheckedContinuation<Void, any Error>)]] = [:]
@@ -84,7 +86,7 @@ actor SyncEngine {
     }
     for group in channels.keys { await tend(group) }
     if let ended = await gateway.ended { throw ended }
-    isLive = true
+    isLive = !resting
   }
 
   private func take(_ gateway: Gateway) async throws {
@@ -130,25 +132,66 @@ actor SyncEngine {
     if self.gateway === gateway { (self.gateway, isLive) = (nil, false) }
   }
 
-  /// Only for `group`, and nothing after it. With `sender`, only what a message of theirs needs.
-  func bringUpToDate(_ group: Data, _ gateway: Gateway, for sender: Data? = nil) async throws {
-    self.sender = sender
+  /// Only for `group`, and nothing after it.
+  func bringUpToDate(_ group: Data, _ gateway: Gateway) async throws {
     try await take(gateway)
     try await loadServers()
     guard channels[group] != nil else { throw DillaError(.unknownChannel) }
     try await lane(group) { try await self.upToDate(group) }
   }
 
+  /// The same, for a message of `sender`'s that is to be announced. It reads the lists of those who wrote what this stores, and throws
+  /// when it could not read the sender's: by an older one a device may still be good that its owner revoked.
+  func bringUpToDate(_ group: Data, _ gateway: Gateway, for sender: Data) async throws {
+    authors = [sender]
+    let from = try await row(group)?.nextSeq ?? 0
+    try await bringUpToDate(group, gateway)
+    if let error = unvouched[sender] { throw error }
+    guard judged.contains(where: { $0.group == group && $0.user == sender }) else { throw Trust.stale }
+    // The rows are stored already, and good until the core knows better. Without an answer the app asks again.
+    let wrote = try await writers(group, from: from).subtracting([sender])
+    guard !wrote.isEmpty else { return }
+    authors = wrote
+    try await lane(group) { try await self.judge(group) }
+  }
+
+  /// Who wrote or changed something at or after `from`. Not whoever reacted, and not who changed what lies further back than the page
+  /// that has `from`.
+  private func writers(_ group: Data, from: UInt64) async throws -> Set<Data> {
+    var (writers, before) = (Set<Data>(), UInt64(0))
+    while true {
+      let (seq, limit) = (before, UInt32(50))
+      let rows = try await core.run { try $0.timeline(group: group, beforeSeq: seq, limit: limit) }
+      for row in rows where max(row.seq, row.editedSeq) >= from {
+        if let user = row.senderUser { writers.insert(user) }
+      }
+      guard let first = rows.first?.seq, first > from, rows.count == limit else { return writers }
+      before = first
+    }
+  }
+
+  /// Reads the lists that are due in `group`, and answers whether anything is left to try again.
+  @discardableResult private func judge(_ group: Data) async throws -> Bool {
+    let (new, left) = try await trust.settle(group, known: judged, again: authors)
+    judged.formUnion(new)
+    if authors != nil { unvouched = left }
+    return !left.isEmpty
+  }
+
   /// Says how far this phone is and lets the connection go. What is on its way ends with an error, and the core keeps what it has.
-  /// It takes three seconds at the most, whatever a server does: iOS ends an app that is suspended with an open store.
+  /// No server can make it last longer than a second: iOS ends an app that is suspended with an open store. A call of the core's that
+  /// runs is waited for, however long it takes.
   func rest() async {
     (resting, isLive) = (true, false)
+    // First of all, since a group may be waiting for one list after another. Whoever is still at work, also for a caller nobody can
+    // stop, gets no more answers over HTTP either.
+    trust.requests.end()
     for timer in timers.values { timer.cancel() }
     timers = [:]
     if let gateway {
       let telling = Task { for group in channels.keys { try? await lane(group) { try await self.tellCursor(group) } } }
       let late = Task {
-        do { try await Task.sleep(for: .seconds(3)) } catch { return }
+        do { try await Task.sleep(for: .seconds(1)) } catch { return }
         telling.cancel()  // It may wait for a turn that does not come,
         await gateway.close()  // or for an answer.
       }
@@ -157,8 +200,6 @@ actor SyncEngine {
       await gateway.close()
       self.gateway = nil
     }
-    // Whoever is still at work, also for a caller nobody can stop, gets no more answers over HTTP either.
-    trust.requests.end()
     changed.finish()
   }
 
@@ -269,6 +310,7 @@ actor SyncEngine {
 
   /// Brings a group up to date and sends what waits, now and if need be again and again, more and more seldom.
   func tend(_ group: Data) async {
+    guard !resting else { return }
     do {
       try await lane(group) {
         try await self.upToDate(group)
@@ -363,9 +405,7 @@ actor SyncEngine {
   private func settle(_ group: Data) async throws {
     guard let row = try await row(group), row.state == 2 else { throw DillaError(.outOfGroup) }
     if peopled[group] != row.epoch {
-      let (new, left) = try await trust.settle(group, known: judged, again: sender)
-      judged.formUnion(new)
-      if left {
+      if try await judge(group) {
         doubts[group, default: 0] += 1
         later("trust " + group.hex, .seconds(min(300, 5 << min(doubts[group] ?? 1, 7) / 2))) { await self.settleAgain(group) }
       } else {

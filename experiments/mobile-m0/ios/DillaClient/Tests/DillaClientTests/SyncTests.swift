@@ -275,7 +275,7 @@ private typealias Wire = SyncWire
     try await Task.sleep(for: .milliseconds(200))
     let began = ContinuousClock.now
     await phone.client.disconnect()
-    #expect(ContinuousClock.now - began < .seconds(5))
+    #expect(ContinuousClock.now - began < .milliseconds(1_500))
     #expect(phone.web.users().count == 1)
     // It may end well: what is left to do after the lists needs only the store. The list itself would hang for 30 s.
     _ = await judging.result

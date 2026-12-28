@@ -20,7 +20,7 @@ struct Trust: Sendable {
   /// The core's verdicts that say a device is off its account's list, or not the one it was.
   static let verdicts: Set<String> = ["E_DEVICE_UNLISTED", "E_DEVICE_REVOKED", "E_CREDENTIAL", "E_TIER_MISMATCH"]
 
-  private static let stale = DillaError(.listStale)
+  static let stale = DillaError(.listStale)
   /// Errors of the core's that are no word about a list.
   private static let ofTheStore: Set<String> = ["E_CORE_STORAGE", "E_CORE_RELOAD", "E_CORE_SHUT"]
 
@@ -118,16 +118,16 @@ struct Trust: Sendable {
   }
 
   /// Reads the list of every account the core asks about in `group`, but for the devices in `known`, and lets go the messages
-  /// that waited for one. Answers what was judged, and whether anything is left to try again. What is wrong with one account's list
-  /// costs that account only. When the network gives no answer to one, the others are not asked for: the group waits for this.
+  /// that waited for one. Answers what was judged, and by account what is left to try again and why. What is wrong with one account's
+  /// list costs that account only. When the network gives no answer to one, the others are not asked for: the group waits for this.
   ///
   /// The core also names everybody whose list it has, to be read again on every connection. In a channel of 200 that is most of the
-  /// time and memory of a notification, so with `again` it is done for this one person.
-  func settle(_ group: Data, known: Set<Leaf>, again: Data? = nil) async throws -> (judged: Set<Leaf>, left: Bool) {
+  /// time and memory of a notification, so with `again` it is done for these people only.
+  func settle(_ group: Data, known: Set<Leaf>, again: Set<Data>? = nil) async throws -> (judged: Set<Leaf>, left: [Data: DillaError]) {
     let leaves = try await pending().filter {
-      $0.group == group && !known.contains($0) && (again == nil || again == $0.user || $0.reason != "ready-refresh")
+      $0.group == group && !known.contains($0) && (again?.contains($0.user) != false || $0.reason != "ready-refresh")
     }
-    var (judged, left) = (Set<Leaf>(), false)
+    var (judged, left) = (Set<Leaf>(), [Data: DillaError]())
     for (user, leaves) in Dictionary(grouping: leaves, by: \.user) {
       do {
         var (head, rows) = try await history(user, from: leaves.map(\.cached).min() ?? 0)
@@ -146,11 +146,11 @@ struct Trust: Sendable {
             let rest = try rows.filter { try $0.array(1)[0].uint() >= version }
             if !rest.isEmpty { rows = rest }
           } catch let error as DillaError where error.origin == .core {
-            left = true  // This device stays blocked, and says nothing about the account's others.
+            left[user] = error  // This device stays blocked, and says nothing about the account's others.
           }
         }
       } catch let error as DillaError where error != DillaError(.core, "E_CORE_SHUT") {
-        left = true
+        left[user] = error
         if error == DillaError(.network) || error == DillaError(.timeout) { break }
       }
     }
