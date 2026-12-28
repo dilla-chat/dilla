@@ -407,6 +407,66 @@ class SignInTest : OnPhone(signIn) {
         }
     }
 
+    /** A backup code works once, and the first try of the person may be the one that used it. Nobody is told to take the next one without that. */
+    @Test fun aBackupCodeThatMayHaveArrivedMayBeUsed() {
+        val maybe = "The connection dropped on your first try, so this code may already be used."
+        val refused = "That backup code did not work. Try another one."
+        val code = CODE.copy(kind = CodeKind.Backup, code = Secret(BACKUP_CODE), problem = CodeProblem.Wrong)
+        var state by mutableStateOf(code.copy(mayHaveArrived = true))
+        show({ CodeScreen(state) {} }) {
+            assertEquals("${said()}", listOf(maybe, refused), said().filter { it == maybe || it == refused })
+            // While nobody was refused there is nothing to explain.
+            state = code.copy(problem = CodeProblem.ConnectionDropped, mayHaveArrived = true)
+            compose.waitForIdle()
+            assertFalse("${said()}", maybe in said())
+            state = code
+            compose.waitForIdle()
+            assertFalse("${said()}", maybe in said())
+            // A code of the app is over after half a minute, and the next one costs nothing.
+            state = CODE.copy(problem = CodeProblem.Wrong, mayHaveArrived = true)
+            compose.waitForIdle()
+            assertFalse("${said()}", maybe in said())
+        }
+    }
+
+    /** This phone may be the one that is too many. Nobody removes another device before they know. */
+    @Test fun aPhoneThatMayBeAddedIsLookedForFirst() {
+        val maybe = "so this phone may already be one of your devices. Look for it in Settings before you remove another one."
+        var state by mutableStateOf(WHOLE_KEY.copy(problem = KeyProblem.TooManyDevices, mayHaveArrived = true))
+        show({ AddDeviceScreen(state) {} }) {
+            val stop = said().single { "Remove one in Settings" in it }
+            assertTrue(stop, maybe in stop && stop.indexOf(maybe) < stop.indexOf("Remove one"))
+            compose.onNodeWithText("Try again").assertExists()
+            state = state.copy(mayHaveArrived = false)
+            compose.waitForIdle()
+            assertFalse("${said()}", said().any { maybe in it })
+        }
+    }
+
+    /** Red says that the field is wrong, and here the words say that the key is right. */
+    @Test fun aRightKeyIsNotRed() {
+        var state by mutableStateOf(WHOLE_KEY.copy(problem = KeyProblem.DamagedData))
+        fun isRed() = SemanticsProperties.Error in field().fetchSemanticsNode().config
+        show({ AddDeviceScreen(state) {} }) {
+            assertFalse(isRed())
+            state = WHOLE_KEY.copy(problem = KeyProblem.WrongKey(emptyList()))
+            compose.waitForIdle()
+            assertTrue(isRed())
+        }
+    }
+
+    @Test fun tooManyTriesWaitWithTheKeyInTheField() = show({ AddDeviceScreen(WHOLE_KEY.copy(problem = KeyProblem.TooManyTries(42))) {} }) {
+        compose.onNodeWithText("Too many sign-in attempts. Try again in 42 s.").assertExists()
+        assertTrue(SemanticsProperties.Disabled in compose.onNode(hasText("Add device") and hasClickAction()).fetchSemanticsNode().config)
+        assertTyped("waiting", Cast.Secrets.recoveryKey, TextRange(52))
+    }
+
+    /** The words above it say the same. Over Home it is a stop: there the words are short. */
+    @Test fun theBarOfTheHistoryIsNoStopOfItsOwnHere() = open("Added") {
+        assertTrue("${said()}", said().any { "3 of 10" in it })
+        assertFalse("${said()}", "History restored" in said())
+    }
+
     @Test fun everyProblemOfTheKeyHasItsWordsAndItsWayOut() {
         var state: AddDeviceState by mutableStateOf(WHOLE_KEY)
         val sent = mutableListOf<AddDeviceAction>()

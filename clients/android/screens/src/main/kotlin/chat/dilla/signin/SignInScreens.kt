@@ -27,6 +27,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.style.TextAlign
@@ -310,6 +312,8 @@ private fun ColumnScope.BackupCode(state: CodeState, send: (CodeAction) -> Unit)
     LabelledField(
         Words.a2BackupCodeBackupCode(), state.code.text, { send(CodeAction.Edit(Secret(it))) }, FieldKind.BackupCode, busy = state.busy, error = wrong, onDone = { if (canSend) send(CodeAction.Verify) },
     )
+    // The person's own first try may have used it. That comes before another one is asked for.
+    if (wrong != null && state.mayHaveArrived) DillaText(Words.a2CodeMayBeUsed(), Type.interfaceLarge, Modifier.padding(top = Sizes.fieldErrorGap).semantics { liveRegion = LiveRegionMode.Polite }, Colors.textStrong)
     if (wrong != null) FieldError(wrong)
     if (state.problem == CodeProblem.ConnectionDropped) Dropped { send(CodeAction.Verify) } else if (state.problem is CodeProblem.TooManyTries) TooMany(state.problem.seconds)
     Hint(Words.a2BackupCodeABackupCodeHas26(), Modifier.padding(top = Sizes.fieldErrorGap))
@@ -362,7 +366,7 @@ private fun ColumnScope.KeyForm(state: AddDeviceState.EnterKey, send: (AddDevice
         // The same key would only be wrong again.
         is KeyProblem.WrongKey, KeyProblem.TooShort, KeyProblem.BackupCodeTyped -> false
         // "Try again" stands in the banner.
-        KeyProblem.TooManyDevices, KeyProblem.ConnectionDropped -> false
+        KeyProblem.TooManyDevices, KeyProblem.ConnectionDropped, is KeyProblem.TooManyTries -> false
     }
     val wrongGroups = (state.problem as? KeyProblem.WrongKey)?.wrongGroups.orEmpty()
     val look = when (wrongGroups.size) { 0 -> null; 1 -> Words.b1LookAtGroup("${wrongGroups.single()}"); else -> Words.b1LookAtGroups(wrongGroups.joinToString()) }
@@ -371,13 +375,15 @@ private fun ColumnScope.KeyForm(state: AddDeviceState.EnterKey, send: (AddDevice
         KeyProblem.DamagedData -> Words.s46B1TheRecoveryDataStoredFor()
         KeyProblem.TooShort -> Words.signinErrorKeyLength()
         KeyProblem.BackupCodeTyped -> Words.signInKeyIsBackupCode()
-        KeyProblem.TooManyDevices, KeyProblem.ConnectionDropped -> null
+        KeyProblem.TooManyDevices, KeyProblem.ConnectionDropped, is KeyProblem.TooManyTries -> null
         null -> Words.signinErrorKeyLength().takeIf { key.length > KEY_LENGTH }
     }
     Gap(Sizes.formButtonTop)
     val count = Words.signinKeyHint(key.length)
     LabelledField(
-        Words.onboardingKeysLabel(), state.key.text, { send(AddDeviceAction.Edit(Secret(it))) }, FieldKind.Key, busy = state.adding, error = wrong,
+        Words.onboardingKeysLabel(), state.key.text, { send(AddDeviceAction.Edit(Secret(it))) }, FieldKind.Key, busy = state.adding,
+        // Red says that the field is wrong, and for damaged data the words say that the key is right.
+        error = wrong.takeIf { state.problem != KeyProblem.DamagedData },
         spoken = "${Words.onboardingKeysLabel()} · $count", onDone = { if (canAdd) send(AddDeviceAction.Add) }, onLeft = { send(AddDeviceAction.KeyLeft) },
         count = FieldCount(count, done = isWhole),
     )
@@ -387,7 +393,13 @@ private fun ColumnScope.KeyForm(state: AddDeviceState.EnterKey, send: (AddDevice
     KeyGroups(key, wrongGroups, isTyping = !isWhole && !state.adding && state.problem == null)
     if (wrong != null) FieldError(wrong, Modifier.padding(top = Sizes.fieldErrorGap), look) else if (state.problem == null) Hint(Words.b1ItIsThe52Characters(), Modifier.padding(top = Sizes.pickRowGap))
     if (state.problem == KeyProblem.ConnectionDropped) Dropped { send(AddDeviceAction.Add) }
-    if (tooMany) BannerBlock(BannerKind.Warning, Words.signinErrorDeviceCap(state.instance), Modifier.padding(top = Sizes.formTitleTop), button = Words.j1TryAgain(), onButton = { send(AddDeviceAction.Add) })
+    if (state.problem is KeyProblem.TooManyTries) TooMany(state.problem.seconds)
+    if (tooMany) {
+        // This phone may itself be the last one that fits. That comes before anything about removing one.
+        val full = Words.signinErrorDeviceCap(state.instance)
+        val maybe = Words.b1PhoneMayBeAdded().takeIf { state.mayHaveArrived }
+        BannerBlock(BannerKind.Warning, maybe ?: full, Modifier.padding(top = Sizes.formTitleTop), second = full.takeIf { maybe != null }, button = Words.j1TryAgain(), onButton = { send(AddDeviceAction.Add) })
+    }
     Push()
     Gap(Sizes.formButtonTop)
     DillaButton(if (state.adding) Words.signinKeyWorking() else Words.signinKeySubmit(), { send(AddDeviceAction.Add) }, enabled = canAdd, busy = state.adding, saysBusy = true, arrow = !state.adding)

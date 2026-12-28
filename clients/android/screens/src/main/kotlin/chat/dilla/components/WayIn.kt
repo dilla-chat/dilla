@@ -110,8 +110,8 @@ internal fun Restoring(progress: Progress, modifier: Modifier = Modifier, short:
     val above = if (short) Sizes.rowGap else Sizes.pickRowGap
     val part = if (progress.total == 0) 1f else progress.done.toFloat() / progress.total
     val name = Words.b1HistoryRestored()
-    // Once it is full it says nothing that the words above it do not. Without the merge Compose leaves it out of what is swiped through.
-    val spoken = if (isDone) Modifier else Modifier.semantics(mergeDescendants = true) { contentDescription = name; progressBarRangeInfo = ProgressBarRangeInfo(part, 0f..1f) }
+    // On a page of its own, and once it is full, it says nothing that the words above it do not. Without the merge Compose leaves it out of what is swiped through.
+    val spoken = if (isDone || !short) Modifier else Modifier.semantics(mergeDescendants = true) { contentDescription = name; progressBarRangeInfo = ProgressBarRangeInfo(part, 0f..1f) }
     Box(Modifier.padding(top = above).zIndex(-1f).overlapping((Sizes.touchTarget - Sizes.sliderTrack) / 2).fillMaxWidth().height(Sizes.touchTarget).then(spoken), Alignment.CenterStart) {
         Box(Modifier.fillMaxWidth().height(Sizes.sliderTrack).background(Dilla.colors.cardEdge, CircleShape)) {
             Box(Modifier.fillMaxWidth(part).height(Sizes.sliderTrack).background(Colors.accent, CircleShape))

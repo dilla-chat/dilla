@@ -115,8 +115,22 @@ sealed interface SignInAction {
     data object Back : SignInAction
 }
 
-/** [code] is what was typed, of the [kind] that is asked for. Going from one kind to the other starts with an empty field. */
-data class CodeState(val instance: String, val handle: String, val kind: CodeKind, val code: Secret, val problem: CodeProblem?, val busy: Boolean) { override fun toString() = printed(instance, handle, kind, code, problem, busy) }
+/**
+ * [code] is what was typed, of the [kind] that is asked for. Going from one kind to the other starts with an empty field. [mayHaveArrived]: this very code
+ * was sent before and no answer came. A backup code may then be used already, by the person's own first try. It is a fact apart from the last [problem]:
+ * no refusal ends it, and another code does.
+ */
+data class CodeState(
+    val instance: String,
+    val handle: String,
+    val kind: CodeKind,
+    val code: Secret,
+    val problem: CodeProblem?,
+    val busy: Boolean,
+    val mayHaveArrived: Boolean = false,
+) {
+    override fun toString() = printed(instance, handle, kind, code, problem, busy, mayHaveArrived)
+}
 /** A code of the authenticator app has six digits, a backup code 26 letters and digits. */
 enum class CodeKind { Authenticator, Backup }
 sealed interface CodeProblem {
@@ -147,11 +161,19 @@ sealed interface AddDeviceState {
     /**
      * [key] is what was typed, as it was typed: the screen makes its groups.
      * [helpers] are those that work on this phone; [KeyHelper.Paste] always does. While [adding], the phone may be one of the devices already.
+     * [mayHaveArrived]: so it may be after an answer that was lost. That is a fact apart from the last [problem], and only a certain answer of the
+     * instance ends it, not an edit. Until then whoever adds the phone asks first whether it is there, also after a new sign-in.
      */
     data class EnterKey(
-        override val instance: String, override val handle: String, val key: Secret, val helpers: Set<KeyHelper>, val problem: KeyProblem?, val adding: Boolean,
+        override val instance: String,
+        override val handle: String,
+        val key: Secret,
+        val helpers: Set<KeyHelper>,
+        val problem: KeyProblem?,
+        val adding: Boolean,
+        val mayHaveArrived: Boolean = false,
     ) : AddDeviceState {
-        override fun toString() = printed(instance, handle, key, helpers, problem, adding)
+        override fun toString() = printed(instance, handle, key, helpers, problem, adding, mayHaveArrived)
     }
 
     /** The sign-in is only good for a while. The key went with it, so there is none here. */
@@ -160,6 +182,7 @@ sealed interface AddDeviceState {
 sealed interface KeyProblem {
     /** [wrongGroups] counts from 1 to 13, each once. It is empty where the instance only says that the key is wrong. */
     data class WrongKey(val wrongGroups: List<Int>) : KeyProblem
+    /** The key is right. Another device repairs the data, and then the same key works: so [AddDeviceAction.Add] stays possible. */
     data object DamagedData : KeyProblem
     data object TooShort : KeyProblem
     /** Half of a key is as long as a backup code, so this may not come while a person types: only after [AddDeviceAction.Use], many letters at once, or [AddDeviceAction.KeyLeft]. */
@@ -167,6 +190,8 @@ sealed interface KeyProblem {
     data object TooManyDevices : KeyProblem
     /** The key stays, and [AddDeviceAction.Add] tries again. */
     data object ConnectionDropped : KeyProblem
+    /** The key stays. The view-model counts [seconds] down, and takes this away at 0 and not before: an edit does not lift it. */
+    data class TooManyTries(val seconds: Int) : KeyProblem
 }
 enum class KeyHelper { Paste, ScanText, Passwords }
 
@@ -182,8 +207,8 @@ sealed interface AddDeviceAction {
 }
 
 /**
- * [restored]: how much of the history is here. Null where there is none to restore, or nothing more to say about it: once all of
- * it is here, the view-model takes it away after five seconds. [hasGaps]: some of it could not be restored, until the person closes that.
+ * [restored]: how much of the history is here. Null where there is none to restore. Once all of it is here, that stays said as long as this step is
+ * open; only on Home it goes, after five seconds. [hasGaps]: some of it could not be restored, until the person closes that.
  */
 data class AddedState(val instance: String, val handle: String, val deviceName: String, val restored: Progress?, val hasGaps: Boolean = false) { override fun toString() = printed(instance, handle, deviceName, restored, hasGaps) }
 
