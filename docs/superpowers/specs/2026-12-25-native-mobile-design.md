@@ -975,6 +975,19 @@ the filtering permission; look for the old Android key; create the Apple push ke
     signing in and another instance as the ways on. The sign-in page of that instance does not offer to create an account. Open stay: signing in on that
     instance, everything on other instances, asking again, and "Forget this device", which asks first and then drops
     the keys of the attempt. It is the way out for a person whose instance is gone for good.
+  - *A lost answer when signing in* is a fact of its own too (`mayHaveArrived`), apart from the last problem:
+    - A backup code works once. If the code of the lost try is refused after that, the person's own first try may have used it.
+      The page says so before "Try another one": "The connection dropped on your first try, so this code may already be used."
+      The fact goes with the code: another code, or the other kind of code, ends it.
+    - The phone may have been added. The client asks for that before it adds the phone again, also after a new sign-in. If the
+      instance says that there are too many devices, the page says before "Remove one in Settings": "The connection dropped on
+      your first try, so this phone may already be one of your devices. Look for it in Settings before you remove another one."
+      Only a certain answer ends this fact, and not an edit of the key.
+  - *Damaged recovery data* with a whole key: "Add device" stays on, as another device repairs the data and the same key then
+    works. The field is not red.
+  - *Too many attempts* while the phone is added: the words of signing in, and the button waits for the clock. The key stays.
+  - *The history card* on "You're in" stays as long as the page does. Only on Home it goes five seconds after the history is
+    whole.
   - *The next start,* from what the core has itself: before "I saved it" the start page, with one line if a key was shown; after it
     and without a certain answer the start page with `Unknown`, until the instance has answered; at
     the second factor or its code the second factor, with a new setup key and `replacesEarlier`; at the backup codes the

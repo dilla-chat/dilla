@@ -362,6 +362,8 @@
     "a3.no_account_was_made": { "text": "No account was made. Throw away the recovery key you saved. You will get a new one.", "where": "RecoveryKey" },
     "a3.earlier_entry_is_over": { "text": "If you already added {name}@{instance} to your authenticator app, delete that entry. It no longer works. Add this one.", "where": "Code" },
     "a3.earlier_codes_are_over": { "text": "The backup codes you saved before for this account no longer work. Save these.", "where": "Done" },
+    "a2.code_may_be_used": { "text": "The connection dropped on your first try, so this code may already be used.", "where": "SignInCode" },
+    "b1.phone_may_be_added": { "text": "The connection dropped on your first try, so this phone may already be one of your devices. Look for it in Settings before you remove another one.", "where": "AddDevice" },
     "a4.new_server_in_the_desktop_app": { "text": "A new server is made in the desktop app.", "where": "States-A-7" },
     "c4.sign_in": { "text": "Sign in", "where": "T-C" },
     "b1.scan_text": { "text": "Scan text", "where": "AddDevice" },
