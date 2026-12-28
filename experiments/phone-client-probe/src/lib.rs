@@ -287,14 +287,37 @@ impl PhoneClient {
     }
 }
 
-/// How many files under `dir` this process holds open (Linux and Android).
+/// How many files under `dir` this process holds open.
 fn open_files(dir: &Path) -> usize {
     let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_owned());
+    open_paths().filter(|to| to.starts_with(&dir)).count()
+}
+
+/// The path of each open file, as the system lists them.
+#[cfg(not(target_vendor = "apple"))]
+fn open_paths() -> impl Iterator<Item = PathBuf> {
     let list = std::fs::read_dir("/proc/self/fd").into_iter().flatten();
     list.flatten()
         .filter_map(|e| std::fs::read_link(e.path()).ok())
-        .filter(|to| to.starts_with(&dir))
-        .count()
+}
+
+/// The path of each open file. Apple's systems have no list of them, so every descriptor that this process may have is asked.
+#[cfg(target_vendor = "apple")]
+fn open_paths() -> impl Iterator<Item = PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    // SAFETY: only reads a limit of this process.
+    let most = unsafe { libc::getdtablesize() };
+    (0..most).filter_map(|fd| {
+        let mut path = [0u8; libc::PATH_MAX as usize];
+        // SAFETY: `F_GETPATH` writes a text of at most `PATH_MAX` bytes with its end into `path`, which is as long. A number
+        // that is no open file is answered with an error.
+        let answer = unsafe { libc::fcntl(fd, libc::F_GETPATH, path.as_mut_ptr()) };
+        if answer == -1 {
+            return None; // not open, or no file: a socket, a pipe
+        }
+        let text = std::ffi::CStr::from_bytes_until_nul(&path).ok()?;
+        Some(PathBuf::from(std::ffi::OsStr::from_bytes(text.to_bytes())))
+    })
 }
 
 /// The system's certificates that the gateway and the link previews find with `rustls-native-certs`.
@@ -345,4 +368,30 @@ pub fn trust(der: Vec<Vec<u8>>) {
     dilla_client::tls::set_roots(der);
     #[cfg(not(target_os = "android"))]
     drop(der);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::open_files;
+
+    /// `stop` waits for this to be nothing: a count that sees no open file would let it pass at once.
+    #[test]
+    fn an_open_file_is_seen_until_it_is_closed() {
+        let dir = std::env::temp_dir().join(format!("probe-open-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("in")).unwrap();
+        assert_eq!(open_files(&dir), 0);
+        let one = std::fs::File::create(dir.join("one")).unwrap();
+        let two = std::fs::File::create(dir.join("in/two")).unwrap();
+        // Beside the folder, with a name that begins alike.
+        let beside = dir.with_extension("beside");
+        let other = std::fs::File::create(&beside).unwrap();
+        assert_eq!(open_files(&dir), 2);
+        drop(one);
+        assert_eq!(open_files(&dir), 1);
+        drop(two);
+        assert_eq!(open_files(&dir), 0);
+        drop(other);
+        std::fs::remove_file(beside).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

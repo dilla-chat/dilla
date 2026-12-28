@@ -82,6 +82,9 @@ secret-service = { version = "5.2.0", features = ["crypto-rust"] }
 # The system judges a certificate (tls.rs). Already in the lock through reqwest.
 [target.'cfg(target_os = "ios")'.dependencies]
 rustls-platform-verifier = "0.7"
+# `keyring` brings this crate without the feature that it refuses to build without on iOS. It finds no store there all the
+# same (`OsKeychain` answers an error): the app hands in a `Keychain` of its own.
+apple-native-keyring-store = { version = "1", features = ["protected"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3.7.0"

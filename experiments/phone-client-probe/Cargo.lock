@@ -903,6 +903,7 @@ dependencies = [
 name = "dilla-client"
 version = "0.1.0"
 dependencies = [
+ "apple-native-keyring-store",
  "async-trait",
  "ciborium",
  "dilla-core",
@@ -2709,6 +2710,7 @@ name = "phone-client-probe"
 version = "0.0.0"
 dependencies = [
  "dilla-client",
+ "libc",
  "rustls-native-certs",
  "tokio",
  "uniffi",
