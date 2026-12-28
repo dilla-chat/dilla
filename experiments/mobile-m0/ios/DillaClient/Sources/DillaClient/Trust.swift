@@ -21,6 +21,8 @@ struct Trust: Sendable {
   static let verdicts: Set<String> = ["E_DEVICE_UNLISTED", "E_DEVICE_REVOKED", "E_CREDENTIAL", "E_TIER_MISMATCH"]
 
   private static let stale = DillaError(.listStale)
+  /// Errors of the core's that are no word about a list.
+  private static let ofTheStore: Set<String> = ["E_CORE_STORAGE", "E_CORE_RELOAD", "E_CORE_SHUT"]
 
   private func get(_ path: String, _ token: String, ok: Set<Int> = [200]) async throws -> (status: Int, body: Data) {
     try await requests.run { try await http.call("GET", path, token: token, ok: ok) }
@@ -175,30 +177,47 @@ struct Trust: Sendable {
     }
   }
 
-  /// Before a page of the removal feed: the lists of those who removed something. They may have left the group since. The core has no
-  /// list to go on from of somebody who came and went while the phone was away. It cannot check that proof, and hides the message; no
-  /// removal may close a channel for good.
-  func judgeRemovers(_ group: Data, _ entries: [RemovalEntry]) async throws {
-    var seen = Set<Data>()
+  /// Before a page of the removal feed: the lists of those who removed something. They may have left the group since.
+  ///
+  /// No entry may stop the feed for good, since that closes the channel. What the core cannot check it hides, and no more, and it never
+  /// looks at an entry again. So this throws while a list may still come: when nobody answered, or not now, about a moderator the core
+  /// knows, and when one who is in the group is not among `judged`. With `isOver` it waits for nothing. A list that came and is of no
+  /// use, and a refusal for good, change nothing: the core judges by the list it has.
+  func judgeRemovers(_ group: Data, _ entries: [RemovalEntry], judged: Set<Leaf>, isOver: Bool) async throws {
+    var byActor: [Data: [RemovalEntry]] = [:]
     for entry in entries {
       let proof = try Cbor(decoding: entry.proof).array(8)
-      let actor = try proof[2].bytes(16)
       guard try proof[5].bytes(16) == group else { throw DillaError.decode }
-      guard seen.insert(actor).inserted else { continue }
-      let cached: UInt64
-      do {
-        cached = try await core.run { try $0.removalActorHistoryVersion(group: group, entry: entry) }
-      } catch let error as DillaError where error == DillaError(.core, "E_CORE_INPUT") {
-        // Of somebody who is still in the group the list can be had, and was not read yet.
-        let isMember = try await pending().contains { $0.group == group && $0.user == actor }
-        guard !isMember else { throw Trust.stale }
+      try byActor[proof[2].bytes(16), default: []].append(entry)
+    }
+    for (actor, entries) in byActor {
+      // An entry with a fault of its own says nothing about the moderator's others.
+      var known: (entry: RemovalEntry, version: UInt64)?
+      for entry in entries where known == nil {
+        do {
+          known = try await (entry, core.run { try $0.removalActorHistoryVersion(group: group, entry: entry) })
+        } catch let error as DillaError where error == DillaError(.core, "E_CORE_INPUT") {}
+      }
+      guard let known else {
+        let comes = try await pending().contains { $0.group == group && $0.user == actor && !judged.contains($0) }
+        guard !comes || isOver else { throw Trust.stale }
         continue
       }
-      let (head, rows) = try await history(actor, from: cached)
-      await attested(actor, head)
-      let (list, signed) = try (head[1].bytes(), Cbor.array(rows).encoded)
-      _ = try await core.run {
-        try $0.refreshRemovalActorHistory(group: group, entry: entry, historyBody: signed, headList: list)
+      do {
+        let (head, rows) = try await history(actor, from: known.version)
+        await attested(actor, head)
+        let (list, signed) = try (head[1].bytes(), Cbor.array(rows).encoded)
+        _ = try await core.run {
+          try $0.refreshRemovalActorHistory(group: group, entry: known.entry, historyBody: signed, headList: list)
+        }
+      } catch let error as DillaError {
+        let status = error.status ?? 0
+        let isUnanswered = status >= 500 || [401, 425, 429].contains(status) || [DillaError(.network), DillaError(.timeout)].contains(error)
+        let isUseless =
+          error.origin == .core
+          ? !Trust.ofTheStore.contains(error.code)
+          : (error.status != nil && !isUnanswered) || [.decode, Trust.stale, DillaError(.tooLarge)].contains(error)
+        guard isUseless || (isUnanswered && isOver) else { throw error }
       }
     }
   }

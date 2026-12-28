@@ -17,6 +17,8 @@ actor SyncEngine {
 
   /// The most rows the server gives at once (protocol/09): messages, twice as many handshakes, and removals.
   static let mostRows = 256, mostRemovals = 250
+  /// How often in a row a group waits for the list of somebody who removed something, 14 s in all.
+  static let patience = 3
 
   let core: CoreActor
   private let rows: Int
@@ -453,7 +455,7 @@ actor SyncEngine {
       guard entries.count <= SyncEngine.mostRemovals, entries.enumerated().allSatisfy({ $1.revision == after + UInt64($0) + 1 }),
         try answer[1].uint() == after + UInt64(entries.count)
       else { throw DillaError.decode }
-      try await trust.judgeRemovers(group, entries)
+      try await trust.judgeRemovers(group, entries, judged: judged, isOver: failures[group, default: 0] >= SyncEngine.patience)
       for entry in entries {
         guard try await core.run({ try $0.ingestRemovals(group: group, entries: [entry]) }) == entry.revision else { throw DillaError.decode }
         after = entry.revision

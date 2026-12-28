@@ -376,6 +376,85 @@ private typealias Wire = SyncWire
     #expect(try await phone.agrees() == sent + 1)
   }
 
+  /// Nor does a moderator's list decide whether the channel opens. `code` is what goes wrong with everybody's lists, and `times` for how many
+  /// requests each. A list that came and is of no use, or that is refused for good; a moderator the phone never saw, while others' lists are
+  /// refused; and one that comes in the end, which is waited for.
+  @Test(arguments: [
+    (true, "E_DEVICE_LIST_STALE", nil, Int.max), (true, "E_INTERNAL", 500, Int.max), (false, "E_NOT_FOUND", 403, Int.max),
+    (true, "E_NOT_FOUND", 403, Int.max), (true, "E_INTERNAL", 500, 1),
+  ] as [(Bool, String, Int?, Int)])
+  func noListClosesAChannelForGood(isKnown: Bool, code: String, status: Int?, times: Int) async throws {
+    let phone = try await Phone.online()
+    let name = "lists\(isKnown)\(status ?? 0)\(times == 1)"
+    if !isKnown { await phone.client.disconnect() }
+    try await World.peer("moderator", ["name": name])
+    if isKnown {
+      try await World.peer("send", ["n": 1])
+      try await phone.agrees()
+      await phone.client.disconnect()
+    }
+    let last = try #require(await phone.client.timeline(of: phone.client.storedChannels()[0], limit: 1).last).seq
+    try await World.peer("remove", ["by": name, "device": isKnown ? "new" : "same"])
+    let refused = Shared([String: Int]())
+    phone.web.begin { user in
+      let before = refused.get()[user, default: 0]
+      guard before < times else { return nil }
+      refused.set(refused.get().merging([user: before + 1]) { $1 })
+      return status.map { DillaError(.instance, code, status: $0) } ?? DillaError(.listStale)
+    }
+    let entries = phone.readsRemovals()
+    try await phone.client.connect()
+    // Only an answer that may still come is worth waiting for.
+    let waits = isKnown && status == 500
+    let (channel, end) = (try await phone.channel(), ContinuousClock.now + .seconds(waits ? 40 : 1))
+    func newest() async throws -> TimelineRow? { try await phone.client.timeline(of: channel, limit: 1).last { $0.seq > last } }
+    while (try? await newest()) == nil, ContinuousClock.now < end { try await Task.sleep(for: .milliseconds(50)) }
+    let isHidden = try await newest().map { $0.status == 2 && $0.body.isEmpty } ?? false
+    #expect(isHidden)
+    if times == 1 {
+      let (group, entry) = (try await phone.group(), try #require(entries.get().last))
+      #expect(try await phone.client.opened().run { try $0.removalActorHistoryVersion(group: group, entry: entry) } == 2)
+    }
+    phone.web.begin { _ in nil }
+    await phone.client.disconnect()
+    try await phone.client.connect()
+    try await phone.agrees()
+  }
+
+  /// The answer to a text is lost, the look for it fails, and somebody deletes an older message meanwhile. That has the phone do
+  /// something in the group once more, and it is still no reason to send the text again.
+  @Test func aNoticeDuringAFailedLookSendsNothingTwice() async throws {
+    let phone = try await Phone.online()
+    let channel = try await phone.channel()
+    try await World.peer("send", ["n": 1])
+    try await phone.agrees()
+    let (posts, looks, isFailing) = (Shared(0), Shared(0), Shared(true))
+    phone.wire.rule {
+      switch $0 {
+      case .asks(let line, _) where line.hasPrefix("POST") && line.hasSuffix("/message"):
+        posts.set(posts.get() + 1)
+        return .pass
+      case .answer(let line, _) where line.hasPrefix("POST") && line.hasSuffix("/message"):
+        return posts.get() == 1 ? .cut : .pass
+      case .answer(let line, let frame) where line.contains("/messages?") && posts.get() > 0 && isFailing.get():
+        looks.set(looks.get() + 1)
+        let refusal = Cbor.bytes(Cbor.array([.text("E_UNAVAILABLE"), .text(""), .null]).encoded)
+        return .instead([Frame(Frame.Op.response, [frame.payload[0], .uint(503), refusal])])
+      default: return .pass
+      }
+    }
+    let sending = Task { try await phone.client.send("once", to: channel) }
+    try await eventually(within: .seconds(20)) { looks.get() > 0 ? true : nil }
+    try await World.peer("delete", ["which": "newest"])
+    try await Task.sleep(for: .seconds(12))  // Longer than the wait before a second look.
+    #expect(posts.get() == 1)
+    isFailing.set(false)
+    try await sending.value
+    try await phone.agrees()
+    #expect(posts.get() == 1)
+    #expect(try await phone.outbox(phone.group()).filter { $0 != 2 }.isEmpty)
+  }
+
   /// Two moderators who have left when the phone reads what they removed. One it had seen, and that one signs with a device made since,
   /// so the newer list has to be asked for. The other came and went meanwhile: nothing can be checked, and the message is hidden anyway.
   @Test(arguments: [true, false]) func aModeratorWhoHasLeftIsBelieved(isKnown: Bool) async throws {
@@ -390,16 +469,7 @@ private typealias Wire = SyncWire
     }
     let last = try #require(await phone.client.timeline(of: phone.client.storedChannels()[0], limit: 1).last).seq
     try await World.peer("remove", ["by": name, "device": isKnown ? "new" : "same"])
-    let entries = Shared([RemovalEntry]())
-    phone.wire.rule {
-      guard case .answer(let line, let frame) = $0, line.contains("/moderation/removals") else { return .pass }
-      let rows = try? Cbor(decoding: frame.payload[2].bytes()).array(2)[0].array(0).map {
-        let row = try $0.array(4)
-        return try RemovalEntry(revision: row[0].uint(), proof: row[1].bytes(), signature: row[2].bytes(64), acceptedAt: row[3].uint())
-      }
-      entries.set(entries.get() + (rows ?? []))
-      return .pass
-    }
+    let entries = phone.readsRemovals()
     try await phone.client.connect()
     let row = try #require(await phone.client.timeline(of: phone.channel(), limit: 1).last)
     let isHidden = row.seq > last && row.status == 2 && row.body.isEmpty
@@ -727,6 +797,21 @@ struct SyncPhone {
   /// The states of the phone's own messages that did not go out: 0 to be sent, 1 on its way, 2 given up.
   func outbox(_ group: Data) async throws -> [UInt64] {
     try await Cbor(decoding: client.opened().run { try $0.outbox(group: group) }).array(0).map { try $0.array(2)[1].uint() }
+  }
+
+  /// The entries of the removal feed that come from here on.
+  func readsRemovals() -> Shared<[RemovalEntry]> {
+    let entries = Shared([RemovalEntry]())
+    wire.rule {
+      guard case .answer(let line, let frame) = $0, line.contains("/moderation/removals") else { return .pass }
+      let rows = try? Cbor(decoding: frame.payload[2].bytes()).array(2)[0].array(0).map {
+        let row = try $0.array(4)
+        return try RemovalEntry(revision: row[0].uint(), proof: row[1].bytes(), signature: row[2].bytes(64), acceptedAt: row[3].uint())
+      }
+      entries.set(entries.get() + (rows ?? []))
+      return .pass
+    }
+    return entries
   }
 
   /// The server takes no message from here on: it never sees one, and is asked for something else in its place. Counts how many.
