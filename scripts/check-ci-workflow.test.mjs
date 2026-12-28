@@ -1962,6 +1962,8 @@ test('each pinned property of the re-run-starved workflow is enforced', () => {
     'job write-all': [edit((doc) => { doc.jobs.rerun.permissions = 'write-all'; }), 'only actions: write and contents: read'],
     'attempt guard removed': [edit((doc) => { doc.jobs.rerun.if = "github.event.workflow_run.conclusion != 'success'"; }), 'run_attempt == 1'],
     'conclusion guard loosened': [edit((doc) => { doc.jobs.rerun.if = "github.event.workflow_run.run_attempt == 1 && github.event.workflow_run.conclusion != 'success'"; }), 'must be exactly'],
+    'attempt 1 only again': [edit((doc) => { doc.jobs.rerun.if = `github.event.workflow_run.run_attempt == 1 && (${doc.jobs.rerun.if})`; }), 'must be exactly'],
+    'a later attempt of a sign run let through': [edit((doc) => { doc.jobs.rerun.if = doc.jobs.rerun.if.replace("github.event.workflow_run.run_attempt == 1 || github.event.workflow.path != '.github/workflows/desktop-sign.yml'", 'true'); }), 'must be exactly'],
     'if with an or': [edit((doc) => { doc.jobs.rerun.if += ' || always()'; }), 'must be exactly'],
     'a cancelled CI run let through': [edit((doc) => { doc.jobs.rerun.if = doc.jobs.rerun.if.replace(" && github.event.workflow.path == '.github/workflows/desktop-sign.yml'", ''); }), 'must be exactly'],
     "the sign run known by its title": [edit((doc) => { doc.jobs.rerun.if = doc.jobs.rerun.if.replace("github.event.workflow.path == '.github/workflows/desktop-sign.yml'", "github.event.workflow_run.name == 'desktop sign'"); }), 'must be exactly'],
@@ -3637,7 +3639,7 @@ test('a failed store-submit leaves the desktop sign run green, so releases-feed 
   // (The small evaluator reads no number literals: the attempt is compared as a string.)
   for (const job of Object.values(rerunIf)) {
     if (typeof job.if !== 'string') continue;
-    const expr = job.if.replace('run_attempt == 1', "run_attempt == '1'");
+    const expr = job.if.replaceAll('run_attempt == 1', "run_attempt == '1'");
     assert.equal(evalExpression(expr, ctx(['store-submit'])), false, 'ci-rerun-starved ignores a Store failure');
     assert.equal(evalExpression(expr, ctx(['publish'])), true, 'and still reacts to a failed publish');
   }
@@ -3749,16 +3751,17 @@ test('a_sign_run_the_automation_dispatched_asks_for_the_releases_feed_itself', (
 });
 
 test('the re-run-starved workflow lets a cancelled desktop sign run through, and no other cancelled run', () => {
-  const rule = yaml.load(readFileSync(join(REPO_ROOT, RERUN), 'utf8')).jobs.rerun.if.replace('run_attempt == 1', "run_attempt == '1'");
+  const rule = yaml.load(readFileSync(join(REPO_ROOT, RERUN), 'utf8')).jobs.rerun.if.replaceAll('run_attempt == 1', "run_attempt == '1'");
   const passes = (conclusion, path, attempt = '1') => evalExpression(rule, { github: { event: { workflow: { path }, workflow_run: { conclusion, run_attempt: attempt } } } });
   const [sign, server, gpui] = ['desktop-sign', 'server', 'desktop-gpui'].map((name) => `.github/workflows/${name}.yml`);
   for (const path of [sign, server, gpui]) {
     assert.equal(passes('failure', path), true, path);
     assert.equal(passes('success', path), false, path);
-    assert.equal(passes('failure', path, '2'), false, path);
   }
+  // A CI run that starves again is answered again (the script holds the limits); a sign run on its first attempt only.
+  for (const attempt of ['2', '11']) assert.deepEqual([sign, server, gpui].map((path) => passes('failure', path, attempt)), [false, true, true], attempt);
   assert.deepEqual([sign, server, gpui].map((path) => passes('cancelled', path)), [true, false, false]);
-  assert.equal(passes('cancelled', sign, '2'), false);
+  assert.deepEqual([sign, server, gpui].map((path) => passes('cancelled', path, '2')), [false, false, false]);
 });
 
 test('the MSIX is never a release asset, in SHA256SUMS or in the feed', () => {
@@ -3989,7 +3992,7 @@ test('publish_rechecks_the_draft_after_the_wait_and_publishes_last', () => {
 
 // The security review of the rewrite: an expression, a secret or the triggering run that the readers above did not see.
 test('the triggering run is refused outside an expression too, and so is the whole event', () => {
-  const RERUN_IF = "    if: github.event.workflow_run.run_attempt == 1";
+  const RERUN_IF = "    if: (github.event.workflow_run.conclusion == 'failure'";
   for (const member of ['head_sha', 'head_branch', 'head_repository', 'head_commit', 'pull_requests']) {
     for (const spelled of [`github.event.workflow_run.${member}`, `GITHUB.EVENT.WORKFLOW_RUN.${member.toUpperCase()}`, `github.event.workflow_run['${member}']`, `github['event']['workflow_run']['${member}']`]) {
       // A bare `if:` needs no ${{ }}, and a script line is not an expression at all.

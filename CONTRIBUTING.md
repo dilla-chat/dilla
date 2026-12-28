@@ -174,11 +174,12 @@ It wraps `go mod download` in every Go job (`server-release.yml` included) and t
 desktop build (a retry notarizes again, so only the Apple service errors qualify). Evidence uploads run only when the
 evidence exists.
 
-`ci-rerun-starved.yml` re-runs the failed jobs of a `server` or `desktop-gpui` run once. It acts only on attempt 1 of a run
-that concluded `failure`, when at least one job never got a runner and no job really failed. A run with a real failure
-is never re-run. A starved "desktop sign" run is not re-run but dispatched afresh, once
-([RELEASING.md](RELEASING.md#when-a-desktop-run-fails)). A job that never got a runner fails the workflow's required
-check, so when the job starves in the re-run too, the check stays red until you re-run the job by hand.
+`ci-rerun-starved.yml` re-runs the starved jobs of a `server` or `desktop-gpui` run, again after each attempt that starves,
+up to attempt 12 and within 24 hours of the run's creation. It acts only on a run that concluded `failure`, when at least
+one job never got a runner and no job really failed. A run with a real failure is never re-run, nor is one that a newer
+commit or run has replaced, nor one whose branch is gone. A starved "desktop sign" run is not re-run but dispatched
+afresh, once ([RELEASING.md](RELEASING.md#when-a-desktop-run-fails)). A job that never got a runner fails the workflow's required
+check, so the check is red between two attempts, and stays red after the last one until you re-run the job by hand.
 
 ### Dependency updates
 

@@ -3725,13 +3725,14 @@ export function checkReleasesFeedWorkflow(root) {
  * ci-rerun-starved.yml holds `actions: write` on a workflow_run event, so it is pinned as a privileged workflow:
  * it fires only on a completed server, desktop-gpui or desktop sign run (a starved sign run is dispatched afresh on
  * the default branch, never re-run), its sole permission is actions: write (contents: read at most), it
- * re-runs attempt 1 only, checks out the default branch and never the triggering run's code, and takes the
- * run's id and attempt through env rather than inline in a command.
+ * answers every failed attempt of a CI run (the script holds the limits) but only attempt 1 of a sign run, checks out
+ * the default branch and never the triggering run's code, and takes the run's id and attempt through env rather than
+ * inline in a command.
  *
- * Its if: lets a failed run through, and a cancelled one of desktop sign only (its starved-watchdog cancels its own run;
- * the script asks for that job's marker step). The workflow is named by its path: workflow_run.name is the run's title.
+ * Its if: lets a failed run through (of desktop sign its first attempt only), and a cancelled one of desktop sign only
+ * (its starved-watchdog cancels its own run; the script asks for that job's marker step). The workflow is named by its path: workflow_run.name is the run's title.
  */
-const RERUN_STARVED_IF = "github.event.workflow_run.run_attempt == 1 && (github.event.workflow_run.conclusion == 'failure' || (github.event.workflow_run.conclusion == 'cancelled' && github.event.workflow.path == '.github/workflows/desktop-sign.yml'))";
+const RERUN_STARVED_IF = "(github.event.workflow_run.conclusion == 'failure' && (github.event.workflow_run.run_attempt == 1 || github.event.workflow.path != '.github/workflows/desktop-sign.yml')) || (github.event.workflow_run.conclusion == 'cancelled' && github.event.workflow_run.run_attempt == 1 && github.event.workflow.path == '.github/workflows/desktop-sign.yml')";
 const RERUN_STARVED_ENV = { RUN_ID: '${{ github.event.workflow_run.id }}', RUN_ATTEMPT: '${{ github.event.workflow_run.run_attempt }}', RUN_CONCLUSION: '${{ github.event.workflow_run.conclusion }}' };
 /** The branch a starved desktop sign run is dispatched afresh on (alpha.33 Task 2): the repository's, never the run's. */
 const RERUN_STARVED_DEFAULT_BRANCH = '${{ github.event.repository.default_branch }}';

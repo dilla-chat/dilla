@@ -5,7 +5,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AGGREGATE_JOBS, draftIsComplete, run, shouldRerun, SIGN_ATTACH_JOB, SIGN_CANCEL_STEP, SIGN_PATH, SIGN_STARVED_MARKER, SIGN_TITLE, SIGN_WATCHDOG_JOB, signRedispatchTag, signRunInFlight, signStarvedAndStopped, starvedJobs } from './ci-rerun-starved.mjs';
+import { AGGREGATE_JOBS, draftIsComplete, MAX_AGE_MS, MAX_ATTEMPTS, run, shouldRerun, SIGN_ATTACH_JOB, SIGN_CANCEL_STEP, SIGN_PATH, SIGN_STARVED_MARKER, SIGN_TITLE, SIGN_WATCHDOG_JOB, signRedispatchTag, signRunInFlight, signStarvedAndStopped, starvedJobs } from './ci-rerun-starved.mjs';
 
 // Same shape as job() in ci-watchdog.test.py.
 function job(name, { status = 'completed', conclusion = 'success', steps = [], runner_name = 'runner-1' } = {}) {
@@ -14,8 +14,18 @@ function job(name, { status = 'completed', conclusion = 'success', steps = [], r
 const starved = (name = 'desktop / macos') => job(name, { conclusion: 'cancelled', runner_name: null });
 const envFor = (over) => ({ GH_TOKEN: 't', GITHUB_REPOSITORY: 'o/r', RUN_ID: '42', RUN_ATTEMPT: '1', RUN_CONCLUSION: 'failure', DEFAULT_BRANCH: 'main', ...over });
 /** The run as GET /repos/{r}/actions/runs/{id} gives it: a CI run unless `over` says otherwise. */
-const ciRun = (id = 42, over = {}) => ({ id, path: '.github/workflows/server.yml', event: 'push', display_title: 'server', repository: { full_name: 'o/r' }, ...over });
+const SHA = 'a'.repeat(40);
+const ciRun = (id = 42, over = {}) => ({
+  id, path: '.github/workflows/server.yml', event: 'push', display_title: 'server', repository: { full_name: 'o/r' },
+  workflow_id: 5, run_attempt: 1, created_at: new Date(Date.now() - 3600000).toISOString(), head_branch: 'main', head_sha: SHA, head_repository: { full_name: 'o/r' }, ...over,
+});
 const isRunRead = (url) => /^\/repos\/o\/r\/actions\/runs\/\d+$/.test(url.pathname);
+/** What the script reads to see whether a newer run or push replaced a CI run: by default nothing did. Null for any other call. */
+const notReplaced = (url) => {
+  if (url.pathname === '/repos/o/r/actions/workflows/5/runs') return Response.json({ workflow_runs: [] });
+  if (url.pathname === '/repos/o/r/branches/main') return Response.json({ commit: { sha: SHA } });
+  return null;
+};
 
 test('a cancelled job with no runner and no steps triggers one rerun', async () => {
   const jobs = [job('node'), starved()];
@@ -26,16 +36,162 @@ test('a cancelled job with no runner and no steps triggers one rerun', async () 
   const fetchImpl = async (url, { method }) => {
     calls.push(`${method} ${url.pathname}${url.search}`);
     if (method === 'POST') return new Response(null, { status: 201 });
-    return Response.json(isRunRead(url) ? ciRun() : { total_count: 2, jobs });
+    return notReplaced(url) ?? Response.json(isRunRead(url) ? ciRun() : { total_count: 2, jobs });
   };
   assert.equal(await run(envFor({}), { fetchImpl, log: () => {} }), true);
-  assert.deepEqual(calls, ['GET /repos/o/r/actions/runs/42', 'GET /repos/o/r/actions/runs/42/attempts/1/jobs?per_page=100&page=1', 'POST /repos/o/r/actions/runs/42/rerun-failed-jobs']);
+  assert.deepEqual(calls, ['GET /repos/o/r/actions/runs/42', 'GET /repos/o/r/actions/runs/42/attempts/1/jobs?per_page=100&page=1',
+    'GET /repos/o/r/actions/workflows/5/runs?branch=main&per_page=100', 'GET /repos/o/r/branches/main', 'POST /repos/o/r/actions/runs/42/rerun-failed-jobs']);
 });
 
-test('attempt 2 never reruns', async () => {
-  assert.equal(shouldRerun({ attempt: 2, conclusion: 'failure', jobs: [starved()] }), false);
-  const fetchImpl = async () => assert.fail('attempt 2 must not call the API');
-  assert.equal(await run(envFor({ RUN_ATTEMPT: '2', RUN_CONCLUSION: 'failure' }), { fetchImpl, log: () => {} }), false);
+/** A fake API for a CI run on attempt `attempt`: serves the run, that attempt's jobs, the workflow's runs and the branch. */
+function ciWorld({ attempt = 1, run: over = {}, jobs = [job('node'), starved()], runs = [], branch = () => Response.json({ commit: { sha: SHA } }) } = {}) {
+  const calls = [];
+  const lines = [];
+  const fetchImpl = async (url, { method }) => {
+    calls.push(`${method} ${url.pathname}`);
+    if (method === 'POST') return new Response(null, { status: 201 });
+    if (isRunRead(url)) return Response.json(ciRun(42, { run_attempt: attempt, ...over }));
+    if (url.pathname === `/repos/o/r/actions/runs/42/attempts/${attempt}/jobs`) return Response.json({ jobs });
+    if (url.pathname === '/repos/o/r/actions/workflows/5/runs') return typeof runs === 'function' ? runs() : Response.json({ workflow_runs: runs });
+    if (/^\/repos\/[^/]+\/[^/]+\/branches\/[^/]+$/.test(url.pathname)) return branch();
+    return new Response('', { status: 404 });
+  };
+  const go = (env = {}, options = {}) => run(envFor({ RUN_ATTEMPT: String(attempt), ...env }), { fetchImpl, sleep: async () => {}, log: (l) => lines.push(l), ...options });
+  return { calls, lines, go };
+}
+const RERUN_CALL = 'POST /repos/o/r/actions/runs/42/rerun-failed-jobs';
+const written = (w) => w.calls.filter((c) => c.startsWith('POST'));
+
+test('a_run_that_starves_again_is_rerun_until_the_attempt_limit', async () => {
+  // Nightly 52301644812: gpui-mac-package got no runner in attempts 1 and 3 to 7, and only attempt 1 was answered.
+  assert.equal(MAX_ATTEMPTS, 12);
+  for (const attempt of [1, 2, 3, 7, MAX_ATTEMPTS - 1]) {
+    const w = ciWorld({ attempt });
+    assert.equal(await w.go(), true, `attempt ${attempt}`);
+    assert.deepEqual(written(w), [RERUN_CALL], `attempt ${attempt}`);
+    assert.ok(w.lines.some((l) => l.includes(`attempt ${attempt + 1} of at most ${MAX_ATTEMPTS}`)), w.lines.join('\n'));
+  }
+  for (const attempt of [MAX_ATTEMPTS, MAX_ATTEMPTS + 1]) {
+    assert.equal(shouldRerun({ attempt, conclusion: 'failure', jobs: [starved()] }), false);
+    const w = ciWorld({ attempt });
+    assert.equal(await w.go(), false, `attempt ${attempt}`);
+    assert.deepEqual(written(w), []);
+    assert.match(w.lines.at(-1), /the limit is attempt 12; a person re-runs it/);
+  }
+});
+
+test('a_run_older_than_a_day_is_not_rerun', async () => {
+  assert.equal(MAX_AGE_MS, 24 * 60 * 60 * 1000);
+  const created = Date.parse('2026-12-28T13:09:05Z');
+  const over = { created_at: '2026-12-28T13:09:05Z' };
+  const inTime = ciWorld({ attempt: 3, run: over });
+  assert.equal(await inTime.go({}, { now: () => created + MAX_AGE_MS }), true);
+  const late = ciWorld({ attempt: 3, run: over });
+  assert.equal(await late.go({}, { now: () => created + MAX_AGE_MS + 1 }), false);
+  assert.deepEqual(written(late), []);
+  assert.match(late.lines.at(-1), /more than 24 hours old/);
+  for (const created_at of [undefined, 'yesterday']) {
+    const w = ciWorld({ run: { created_at } });
+    await assert.rejects(w.go(), /created_at/);
+    assert.deepEqual(written(w), []);
+  }
+});
+
+test('a_real_failure_on_a_later_attempt_stops_the_reruns', async () => {
+  // Attempt N lists the jobs carried over from the attempts before it as well, so an old failure counts too.
+  for (const bad of [job('go', { conclusion: 'failure' }), job('go', { conclusion: 'timed_out' }), job('go', { conclusion: 'cancelled' })]) {
+    const w = ciWorld({ attempt: 4, jobs: [bad, starved()] });
+    assert.equal(await w.go(), false, bad.conclusion);
+    assert.deepEqual(written(w), []);
+  }
+});
+
+test('an_attempt_that_is_no_longer_the_newest_is_left_alone', async () => {
+  const w = ciWorld({ attempt: 3, run: { run_attempt: 4 } });
+  assert.equal(await w.go(), false, 'a person re-ran it meanwhile');
+  assert.deepEqual(w.calls, ['GET /repos/o/r/actions/runs/42']);
+  assert.match(w.lines[0], /attempt 4 has begun/);
+});
+
+test('an invalid attempt is refused', async () => {
+  for (const attempt of ['', '0', 'x', '1.5', undefined]) {
+    await assert.rejects(run(envFor({ RUN_ATTEMPT: attempt }), { fetchImpl: async () => assert.fail('no call'), log: () => {} }), /RUN_ATTEMPT/, String(attempt));
+  }
+});
+
+test('a_run_a_newer_run_replaced_is_not_rerun', async () => {
+  const NIGHTLY = 'desktop-gpui [nightly]';
+  const nightly = { event: 'schedule', display_title: NIGHTLY };
+  for (const [what, over, newer] of [
+    ['a newer push to main', {}, ciRun(43)],
+    ['a newer push to the pull request', { event: 'pull_request', head_branch: 'fix/x' }, ciRun(43, { event: 'pull_request', head_branch: 'fix/x' })],
+    ['a nightly started by hand after the scheduled one', nightly, ciRun(43, { ...nightly, event: 'workflow_dispatch' })],
+  ]) {
+    const w = ciWorld({ attempt: 2, run: over, runs: [newer, ciRun(42, over)] });
+    assert.equal(await w.go(), false, what);
+    assert.deepEqual(written(w), [], what);
+    assert.match(w.lines.at(-1), /run 43 is newer/, what);
+  }
+  for (const [what, over, others] of [
+    ['only itself and older runs', {}, [ciRun(42), ciRun(41)]],
+    ['a release run beside a nightly', nightly, [ciRun(43, { event: 'workflow_dispatch', display_title: 'desktop-gpui [release]' })]],
+    ['a push beside a nightly', nightly, [ciRun(43)]],
+    ["a fork's branch of the same name", {}, [ciRun(43, { head_repository: { full_name: 'fork/r' } })]],
+    ['a pull request from a branch of that name', {}, [ciRun(43, { event: 'pull_request' })]],
+  ]) {
+    const w = ciWorld({ attempt: 2, run: over, runs: others });
+    assert.equal(await w.go(), true, what);
+    assert.deepEqual(written(w), [RERUN_CALL], what);
+  }
+});
+
+test('a_run_whose_branch_moved_on_or_is_gone_is_not_rerun', async () => {
+  // A newer push whose run is not listed yet, and a merged pull request, whose branch is deleted.
+  for (const [what, branch, message] of [
+    ['a newer commit', () => Response.json({ commit: { sha: 'b'.repeat(40) } }), /branch has a newer commit/],
+    ['a deleted branch', () => new Response('', { status: 404 }), /branch is gone/],
+  ]) {
+    for (const event of ['push', 'pull_request']) {
+      const w = ciWorld({ run: { event, head_branch: 'fix/x' }, branch });
+      assert.equal(await w.go(), false, what);
+      assert.deepEqual(written(w), [], what);
+      assert.match(w.lines.at(-1), message);
+      assert.ok(w.calls.includes('GET /repos/o/r/branches/fix%2Fx'), w.calls.join('\n'));
+    }
+    // A nightly proves main as it was that night: a later commit does not replace it, only a later nightly does.
+    const night = ciWorld({ run: { event: 'schedule', display_title: 'desktop-gpui [nightly]' }, branch });
+    assert.equal(await night.go(), true, what);
+    assert.ok(!night.calls.some((c) => c.includes('/branches/')));
+  }
+  // A fork's branch is asked for in the fork; a deleted fork has none.
+  const fork = ciWorld({ run: { event: 'pull_request', head_repository: { full_name: 'fork/r' } } });
+  assert.equal(await fork.go(), true);
+  assert.ok(fork.calls.includes('GET /repos/fork/r/branches/main'));
+  const gone = ciWorld({ run: { event: 'pull_request', head_repository: null } });
+  assert.equal(await gone.go(), false);
+  assert.deepEqual(written(gone), []);
+});
+
+test('when_it_cannot_tell_whether_a_run_was_replaced_nothing_is_rerun_and_the_job_fails', async () => {
+  for (const [what, world, message] of [
+    ['the list is refused', { runs: () => new Response('', { status: 403 }) }, /failed \(403\)/],
+    ['the list is malformed', { runs: () => Response.json({ message: 'x' }) }, /list of newer runs/],
+    ['the branch is down', { branch: () => new Response('', { status: 502 }) }, /failed \(502\)/],
+    ['the branch is malformed', { branch: () => Response.json({}) }, /branch/],
+    ['the workflow is not a number', { run: { workflow_id: '5/x' } }, /workflow/],
+  ]) {
+    const w = ciWorld(world);
+    await assert.rejects(w.go(), message, what);
+    assert.deepEqual(written(w), [], what);
+  }
+});
+
+test('a_later_attempt_of_a_sign_run_is_never_answered', async () => {
+  for (const attempt of [2, 5]) {
+    const w = ciWorld({ attempt, run: { path: SIGN_PATH, event: 'workflow_run', display_title: 'desktop sign desktop-v0.2.0-alpha.33' }, jobs: [job('gate'), starved('build-mac')] });
+    assert.equal(await w.go(), false);
+    assert.deepEqual(w.calls, ['GET /repos/o/r/actions/runs/42']);
+  }
 });
 
 test('a cancelled job that ran steps does not count', () => {
@@ -96,7 +252,7 @@ test('predicate parity with NEVER_STARTED in ci-watchdog.py', () => {
 test('a raw job name never reaches the log', async () => {
   const lines = [];
   const jobs = [{ ...starved('::add-mask::x'), id: 9 }];
-  const fetchImpl = async (url, { method }) => (method === 'POST' ? new Response(null, { status: 201 }) : Response.json(isRunRead(url) ? ciRun() : { jobs }));
+  const fetchImpl = async (url, { method }) => (method === 'POST' ? new Response(null, { status: 201 }) : notReplaced(url) ?? Response.json(isRunRead(url) ? ciRun() : { jobs }));
   assert.equal(await run(envFor({}), { fetchImpl, log: (l) => lines.push(l) }), true);
   assert.ok(lines.some((l) => l.includes('9')));
   assert.ok(lines.every((l) => !l.includes('::add-mask::') && !l.includes('add-mask')));
@@ -118,6 +274,7 @@ test('jobs are paged and a 5xx on the listing is retried', async () => {
     seen.push(`${method} ${url.search}`);
     if (method === 'POST') return new Response(null, { status: 201 });
     if (isRunRead(url)) return Response.json(ciRun(7));
+    if (notReplaced(url)) return notReplaced(url);
     if (url.searchParams.get('page') === '1' && !failedOnce) { failedOnce = true; return new Response('', { status: 502 }); }
     return Response.json({ jobs: url.searchParams.get('page') === '1' ? page1 : [starved()] });
   };
@@ -170,6 +327,7 @@ function signWorld({ run: theRun = signRun(), jobs = signJobs(), releaseRuns, si
     calls.push(`${method} ${url.pathname}${url.search}`);
     if (method === 'POST') { bodies.push(body === undefined ? undefined : JSON.parse(body)); return new Response(null, { status: 204 }); }
     if (isRunRead(url)) return Response.json(theRun);
+    if (notReplaced(url)) return notReplaced(url);
     if (url.pathname.endsWith('/jobs')) return Response.json({ jobs });
     if (url.pathname === '/repos/o/r/actions/workflows/desktop-release.yml/runs') {
       return Response.json({ workflow_runs: releaseRuns ?? [{ id: 900, head_branch: SIGN_TAG, conclusion: 'success' }, { id: 800, head_branch: SIGN_TAG, conclusion: 'success' }] });

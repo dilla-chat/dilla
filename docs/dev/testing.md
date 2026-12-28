@@ -134,8 +134,10 @@ Both workflows carry the rule as the same step (jq over `toJSON(needs)`, no chec
 to its own needs, which are the same jobs and `desktop-gpui-ok` itself (`conclusionOf` in
 `scripts/ci-nightly-issue.mjs`), and `npm run check:ci` holds all three to the same two words. The step reads the
 needs as one JSON object: text that is an array, or two objects, fails it, as it fails in the report script.
-`ci-rerun-starved.yml` re-runs a run once when its only damage is jobs that never got a runner; if a job starves in the
-re-run too, the check stays red until someone re-runs the job by hand.
+`ci-rerun-starved.yml` re-runs a run whose only damage is jobs that never got a runner, up to attempt 12 (about 3 hours when
+each attempt starves) and within 24 hours; after that the check stays red until someone re-runs the job by hand. A red
+nightly adds a comment to its tracking issue at every attempt. The `[release]` run that the release gate dispatches is
+not re-run by it, but once by the gate itself: GitHub starts no workflow when a run that `GITHUB_TOKEN` created ends.
 
 ### A main push that repeats a PR run
 
@@ -295,10 +297,11 @@ starts and ends `cancelled`.
   `bot=true`. When main's Bot jobs are already listed, their run has started and the next merge leaves it alone.
 - **Server:** the gate needs the tagged commit's own `server` run. It waits while that run waits, and refuses when a later
   merge replaced it. So merge nothing between the tag and the start of that run (`RELEASING.md`, "Cut a release").
-- **A re-run counts as a push.** A re-run of an older `main` run, by hand or by `ci-rerun-starved` (one whose job never got a
-  runner), joins as the newest waiting run and replaces a newer commit's run that waits. Before you re-run one, check
-  that no `main` run of that workflow is `pending`. If the automation replaced the tagged commit's `server` run, re-run
-  that run. This follows from GitHub's rule for the group; nobody has seen it happen.
+- **A re-run counts as a push.** A re-run of an older `main` run by hand joins as the newest waiting run and replaces a
+  newer commit's run that waits. Before you re-run one, check that no `main` run of that workflow is `pending`. This
+  follows from GitHub's rule for the group; nobody has seen it happen. `ci-rerun-starved` leaves a run alone once `main`
+  has a newer commit or run. So when the tagged commit's `server` run starved and something was merged after it, re-run
+  that run yourself.
 
 The cost: a run that a later merge used to cancel now runs to its end, so a merge right after another waits for it, often
 an hour or more. It never starts more than one push run's Mac jobs at a time.

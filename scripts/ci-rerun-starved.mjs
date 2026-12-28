@@ -3,9 +3,16 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 /**
- * Re-runs, once, the jobs of a CI run that GitHub never gave a runner. Such a job waits for a runner until
- * GitHub gives up and reports it cancelled, with no runner and no steps: a capacity problem, not a defect in
- * the change. The same predicate is NEVER_STARTED in scripts/ci-watchdog.py (Python cannot be imported here).
+ * Re-runs the jobs of a CI run that GitHub never gave a runner, again and again within two limits. Such a job waits
+ * about 15 minutes for a runner until GitHub gives up and reports it cancelled, with no runner and no steps: a capacity
+ * problem, not a defect in the change. The same predicate is NEVER_STARTED in scripts/ci-watchdog.py (Python cannot be
+ * imported here).
+ *
+ * The end of a re-run this script started starts it again. GitHub raises no event for what GITHUB_TOKEN does, but it goes
+ * by who created the run, not by who re-ran it: when the token re-ran a run that a person, Dependabot or the schedule
+ * had created, its end was always followed (35 re-runs, 2026-11-23 to 2026-12-28, each one attempt 2); the end of a run
+ * that the token itself had created was not. So the [release] runs the release gate dispatches are never seen here
+ * (server-release-gate.mjs re-runs those itself, once).
  */
 export function neverStarted(job) {
   return job.status === 'completed' && job.conclusion === 'cancelled' && !job.runner_name && !(job.steps?.length > 0);
@@ -26,13 +33,20 @@ function realFailure(job) {
 }
 
 /**
+ * The limits. An attempt that starves takes about 16 minutes, so attempt 12 ends some 3 hours after the first one that
+ * starved alone. GitHub itself allows 50 re-runs. The age counts from the run's creation, which a re-run does not change.
+ */
+export const MAX_ATTEMPTS = 12;
+export const MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+/**
  * rerun-failed-jobs re-runs every failed job too, so a real failure must never get a free second try: only a
  * failed run whose sole damage is jobs that never got a runner is re-run. A cancelled run (watchdog after a real
  * failure, fail-fast siblings, supersede, user cancel) also leaves never-started jobs behind and is never re-run.
  * (One cancelled run is answered, with a fresh dispatch: signStarvedAndStopped.)
  */
 export function shouldRerun({ attempt, conclusion, jobs }) {
-  return attempt === 1 && conclusion === 'failure' && starvedJobs(jobs).length > 0 && !jobs.some(realFailure);
+  return attempt >= 1 && attempt < MAX_ATTEMPTS && conclusion === 'failure' && starvedJobs(jobs).length > 0 && !jobs.some(realFailure);
 }
 
 /**
@@ -96,8 +110,8 @@ const API_ORIGIN = 'https://api.github.com';
 const RETRY_DELAYS = [1000, 3000];
 const PAGE_SIZE = 100;
 
-/** One GitHub API call. GETs retry a 5xx or a network error; a write is never retried. The token is never logged. */
-async function call({ token, fetchImpl, sleep, path, method = 'GET', body }) {
+/** One GitHub API call. GETs retry a 5xx or a network error; a write is never retried. A 404 is null when `absent`. The token is never logged. */
+async function call({ token, fetchImpl, sleep, path, method = 'GET', body, absent = false }) {
   const attempts = method === 'GET' ? RETRY_DELAYS.length + 1 : 1;
   for (let attempt = 1; ; attempt++) {
     let response;
@@ -122,6 +136,7 @@ async function call({ token, fetchImpl, sleep, path, method = 'GET', body }) {
       await sleep(RETRY_DELAYS[attempt - 1]);
       continue;
     }
+    if (response.status === 404 && absent) return null;
     if (!response.ok) throw new Error(`GitHub API ${method} ${path.split('?')[0]} failed (${response.status})`);
     return method === 'GET' ? response.json() : null;
   }
@@ -142,14 +157,50 @@ export async function signRunInFlight({ api, repository, tag, runId }) {
   return runs.some((r) => r.id !== Number(runId) && r.status !== 'completed' && SIGN_TITLE.exec(r.display_title ?? '')?.[1] === tag);
 }
 
-export async function run(env, { fetchImpl = fetch, sleep = (ms) => delay(ms), log = (line) => console.log(line) } = {}) {
-  const { GH_TOKEN: token, GITHUB_REPOSITORY: repository, RUN_ID: runId, RUN_ATTEMPT: attempt, RUN_CONCLUSION: conclusion } = env;
+/**
+ * What a CI run stands for, so that a newer run of the same lane replaces it (the workflows' concurrency groups draw the
+ * same line). A nightly or a release run is known by its title (`desktop-gpui [nightly]`), scheduled or started by hand;
+ * a push or a pull request by its event.
+ */
+const byTitle = (run) => run.event === 'schedule' || run.event === 'workflow_dispatch';
+const laneOf = (run) => JSON.stringify([run.head_repository?.full_name, run.head_branch, byTitle(run) ? run.display_title : run.event]);
+
+/**
+ * Why a CI run is no longer worth a runner, or null: a newer run of its lane exists, or, for a push or a pull request,
+ * its branch has a newer commit or is gone (a merged pull request). A Mac is scarce, and a re-run joins the concurrency
+ * group as its newest run, so it could throw out the newer commit's waiting run. An answer that cannot be read throws:
+ * nothing is re-run then, and the failed job makes a person look. The run's head is only compared, never run.
+ */
+export async function replacedBy({ api, repository, theRun }) {
+  const { id, workflow_id: workflow, head_branch: branch, head_sha: sha } = theRun;
+  if (!Number.isSafeInteger(workflow)) throw new Error(`run ${id}: its workflow id is malformed; nothing re-run`);
+  const head = theRun.head_repository?.full_name;
+  if (!head || !branch) return 'its branch is gone';
+  if (!/^[\w.-]+\/[\w.-]+$/.test(head)) throw new Error(`run ${id}: its head repository is malformed; nothing re-run`);
+  const name = encodeURIComponent(branch);
+  const runs = (await call({ ...api, path: `/repos/${repository}/actions/workflows/${workflow}/runs?branch=${name}&per_page=${PAGE_SIZE}` }))?.workflow_runs;
+  if (!Array.isArray(runs) || !runs.every((r) => Number.isSafeInteger(r?.id))) throw new Error(`run ${id}: the list of newer runs is malformed; nothing re-run`);
+  const newer = runs.find((r) => r.id > id && laneOf(r) === laneOf(theRun));
+  if (newer) return `run ${newer.id} is newer`;
+  if (byTitle(theRun)) return null;
+  const tip = await call({ ...api, path: `/repos/${head}/branches/${name}`, absent: true });
+  if (tip === null) return 'its branch is gone';
+  if (typeof tip?.commit?.sha !== 'string') throw new Error(`run ${id}: the answer about its branch is malformed; nothing re-run`);
+  return tip.commit.sha === sha ? null : 'its branch has a newer commit';
+}
+
+export async function run(env, { fetchImpl = fetch, sleep = (ms) => delay(ms), log = (line) => console.log(line), now = Date.now } = {}) {
+  const { GH_TOKEN: token, GITHUB_REPOSITORY: repository, RUN_ID: runId, RUN_ATTEMPT: attemptText, RUN_CONCLUSION: conclusion } = env;
   if (!token) throw new Error('GH_TOKEN is required');
   if (!/^[\w.-]+\/[\w.-]+$/.test(repository ?? '')) throw new Error('GITHUB_REPOSITORY must be owner/name');
   if (!/^[1-9]\d*$/.test(runId ?? '')) throw new Error('RUN_ID must be a run number');
-  if (Number(attempt) !== 1) { log(`run ${runId} attempt ${attempt}: only attempt 1 is re-run`); return false; }
+  if (!/^[1-9]\d*$/.test(attemptText ?? '')) throw new Error('RUN_ATTEMPT must be an attempt number');
+  const attempt = Number(attemptText);
   if (!/^[a-z_]+$/.test(conclusion ?? '')) throw new Error('RUN_CONCLUSION must be a run conclusion');
   if (conclusion !== 'failure' && conclusion !== 'cancelled') { log(`run ${runId} concluded ${conclusion}; only a failed run is re-run`); return false; }
+
+  // Only a sign run's cancel is ever answered, and a sign run on its first attempt only.
+  if (conclusion === 'cancelled' && attempt !== 1) { log(`run ${runId} attempt ${attempt} was cancelled; nothing to do`); return false; }
 
   const api = { token, fetchImpl, sleep };
   const base = `/repos/${repository}/actions/runs/${runId}`;
@@ -158,9 +209,11 @@ export async function run(env, { fetchImpl = fetch, sleep = (ms) => delay(ms), l
   const isSign = theRun.path === SIGN_PATH;
   const stopped = conclusion === 'cancelled';
   if (stopped && !isSign) { log(`run ${runId} was cancelled; only a failed run is re-run`); return false; }
+  if (isSign && attempt !== 1) { log(`run ${runId} attempt ${attempt}: a desktop sign run is answered on attempt 1 only (RELEASING.md)`); return false; }
+  if (theRun.run_attempt > attempt) { log(`run ${runId} attempt ${attempt}: attempt ${Number(theRun.run_attempt)} has begun; nothing to do`); return false; }
   const jobs = [];
   for (let page = 1; ; page++) {
-    const body = await call({ ...api, path: `${base}/attempts/1/jobs?per_page=${PAGE_SIZE}&page=${page}` });
+    const body = await call({ ...api, path: `${base}/attempts/${attempt}/jobs?per_page=${PAGE_SIZE}&page=${page}` });
     jobs.push(...body.jobs);
     if (body.jobs.length < PAGE_SIZE) break;
   }
@@ -168,11 +221,17 @@ export async function run(env, { fetchImpl = fetch, sleep = (ms) => delay(ms), l
   const judged = isSign ? jobs.filter((job) => job?.name !== SIGN_WATCHDOG_JOB) : jobs;
   const starved = starvedJobs(judged);
   if (stopped && !signStarvedAndStopped(jobs)) { log(`run ${runId} was cancelled, and not by its own watchdog over a starved build alone; nothing dispatched`); return false; }
-  if (!stopped && !shouldRerun({ attempt: 1, conclusion, jobs: judged })) { log(`run ${runId}: no starved job, or a job really failed; nothing to do`); return false; }
+  if (!isSign && attempt >= MAX_ATTEMPTS && starved.length > 0) { log(`run ${runId}: ${starved.length} job(s) never got a runner in attempt ${attempt}, and the limit is attempt ${MAX_ATTEMPTS}; a person re-runs it`); return false; }
+  if (!stopped && !shouldRerun({ attempt, conclusion, jobs: judged })) { log(`run ${runId}: no starved job, or a job really failed; nothing to do`); return false; }
   if (isSign && draftIsComplete(jobs)) { log(`run ${runId}: attach succeeded, so the draft is complete and the gate would refuse a fresh desktop sign run; nothing dispatched, and nothing re-run from here: a person re-runs the failed jobs (RELEASING.md)`); return false; }
   if (isSign) return dispatchSign({ api, env, repository, runId, theRun, starved, log });
+  const created = Date.parse(theRun.created_at);
+  if (!Number.isFinite(created)) throw new Error(`run ${runId}: its created_at is malformed; nothing re-run`);
+  if (now() - created > MAX_AGE_MS) { log(`run ${runId} is more than ${MAX_AGE_MS / 3600000} hours old; a person re-runs it`); return false; }
+  const replaced = await replacedBy({ api, repository, theRun });
+  if (replaced) { log(`run ${runId}: ${replaced}, so this run is not re-run`); return false; }
   // Job ids, never names: a fork controls names, and a line starting with :: is a workflow command.
-  log(`run ${runId}: ${starved.length} job(s) never got a runner (ids ${starved.map((job) => Number(job.id)).join(', ')}); re-running failed jobs once`);
+  log(`run ${runId}: ${starved.length} job(s) never got a runner (ids ${starved.map((job) => Number(job.id)).join(', ')}); re-running the failed jobs as attempt ${attempt + 1} of at most ${MAX_ATTEMPTS}`);
   await call({ ...api, path: `${base}/rerun-failed-jobs`, method: 'POST' });
   return true;
 }
