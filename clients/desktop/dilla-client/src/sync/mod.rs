@@ -107,6 +107,8 @@ pub const JOIN_ALL_RETRY: Duration = Duration::from_millis(60_000);
 pub const HELD_MAX: usize = 512;
 /// How many groups' backlogs are retried at once ([`Engine::retry_backlog`]): an outage fails many together.
 const BACKLOG_RETRIES: usize = 4;
+/// How long one of them keeps its turn at most: a retry that only waits (for its lane, or for an answer) goes on without.
+const BACKLOG_TURN: Duration = Duration::from_secs(10);
 
 /// errors.ts `LEAF_VERDICTS`: one list, the trust refresh's.
 use trust::LEAF_VERDICTS;
@@ -543,7 +545,7 @@ pub struct Engine {
     /// The single-flight trust refresh and its revision (Task 13, `trust::TrustPass`).
     trust_pass: trust::TrustPass,
     gateway: Mutex<Option<Arc<WsGateway>>>,
-    /// The turns of the backlog retries ([`BACKLOG_RETRIES`]).
+    /// The turns of the backlog retries ([`BACKLOG_RETRIES`], [`BACKLOG_TURN`]).
     backlog_turns: Arc<tokio::sync::Semaphore>,
     /// How many sends a leaf verdict refused and [`Engine::send_with_trust_retry`] queued again (tests read it).
     trust_retries: std::sync::atomic::AtomicU64,
@@ -1308,16 +1310,24 @@ impl Engine {
             requests::spread(Duration::from_millis(wait_ms))
         };
         let handle = self.arm(wait, move |this| async move {
-            // Waited for before the lane is taken: a group that waits for its turn holds none of its frames back.
-            let Ok(turn) = Arc::clone(&this.backlog_turns).acquire_owned().await else {
-                return;
-            };
+            let (running, ended) = tokio::sync::oneshot::channel::<()>();
+            // A call waits for no other group: its people do not hear each other meanwhile.
+            if this.row(g).await.is_none_or(|r| r.kind != 1) {
+                // Waited for before the lane is taken: a group that waits for its turn holds none of its frames back.
+                let Ok(turn) = Arc::clone(&this.backlog_turns).acquire_owned().await else {
+                    return;
+                };
+                this.spawn_watched(async move {
+                    let _turn = turn;
+                    let _ = tokio::time::timeout(BACKLOG_TURN, ended).await;
+                });
+            }
             if let Some(owed) = this.st().backlog_owed.get_mut(&g) {
                 owed.timer = None;
             }
             let t = Arc::clone(&this);
             this.lane_coalesce(&key(&g), "backlog", async move {
-                let _turn = turn;
+                let _running = running;
                 t.backlog_retry(g).await;
             });
         });

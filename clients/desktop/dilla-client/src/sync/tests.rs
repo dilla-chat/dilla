@@ -1659,6 +1659,49 @@ async fn caught_up_engine() -> (Arc<Engine>, Arc<Backlog>) {
     (engine, sink)
 }
 
+/// The device holds one more active group, a call's or a channel's.
+fn hold_group(engine: &Engine, g: [u8; 16], call: bool) {
+    let mut signer = [0x66; 32];
+    signer[0] = 0x58;
+    let mut core = engine.core.lock().unwrap();
+    if call {
+        core.call_group_create(&g, Some(&[8; 16]), &g, 1, &signer)
+    } else {
+        core.group_create(&g, Some(&[8; 16]), &g, 1, &signer)
+    }
+    .unwrap();
+    core.group_registered(&g, 1).unwrap();
+}
+
+/// Four channels that failed together and hold every turn of the retries: two of them ask and are never answered, two
+/// wait for their lane.
+async fn four_stuck_groups(engine: &Arc<Engine>, sink: &Backlog) {
+    let stuck = [[100; 16], [101; 16], [102; 16], [103; 16]];
+    sink.message_fails.store(stuck.len(), Ordering::Release);
+    for g in stuck {
+        hold_group(engine, g, false);
+        frame_past_a_gap(engine, g).await;
+    }
+    assert!(
+        eventually(Duration::from_secs(1), || message_reads(sink)
+            == stuck.len())
+        .await
+    );
+    for g in &stuck[2..] {
+        engine.lane_spawn(&super::key(g), std::future::pending());
+    }
+    *sink.message_takes.lock().unwrap() = Duration::from_secs(3600);
+    assert!(
+        eventually(Duration::from_secs(7), || {
+            engine.backlog_turns.available_permits() == 0 && message_reads(sink) == stuck.len() + 2
+        })
+        .await,
+        "every turn is held"
+    );
+    *sink.message_takes.lock().unwrap() = Duration::ZERO;
+    sink.message_reads.store(0, Ordering::Release);
+}
+
 /// A live frame of `group` with a gap before it reaches its lane.
 async fn frame_past_a_gap(engine: &Arc<Engine>, group: [u8; 16]) {
     let seq = engine.row(group).await.expect("the group").next_seq + 1;
@@ -1819,12 +1862,8 @@ async fn a_group_left_after_a_failed_catch_up_is_not_read_again() {
 async fn many_failed_catch_ups_are_tried_again_a_few_at_a_time() {
     let (engine, sink) = caught_up_engine().await;
     let groups: Vec<[u8; 16]> = (0..40).map(|i| [100 + i; 16]).collect();
-    let mut signer = [0x66; 32];
-    signer[0] = 0x58;
     for g in &groups {
-        let mut core = engine.core.lock().unwrap();
-        core.group_create(g, Some(&[8; 16]), g, 1, &signer).unwrap();
-        core.group_registered(g, 1).unwrap();
+        hold_group(&engine, *g, false);
     }
     sink.message_fails.store(groups.len(), Ordering::Release);
     for g in &groups {
@@ -1847,6 +1886,38 @@ async fn many_failed_catch_ups_are_tried_again_a_few_at_a_time() {
     // A number of its own, not the constant: that is what this holds.
     let at_once = sink.messages_at_once.load(Ordering::Acquire);
     assert!(at_once <= 4, "{at_once} groups read at once");
+    engine.stop();
+}
+
+/// A call takes no turn: the people in it do not hear each other while its device is behind.
+#[tokio::test(start_paused = true)]
+async fn a_call_s_failed_catch_up_waits_for_no_other_group() {
+    let (engine, sink) = caught_up_engine().await;
+    let call = [0xCA; 16];
+    hold_group(&engine, call, true);
+    four_stuck_groups(&engine, &sink).await;
+    sink.message_fails.store(1, Ordering::Release);
+    frame_past_a_gap(&engine, call).await;
+    assert!(eventually(Duration::from_secs(1), || message_reads(&sink) == 1).await);
+    assert!(
+        eventually(Duration::from_secs(7), || message_reads(&sink) == 2).await,
+        "read again within the first backoff"
+    );
+    engine.stop();
+}
+
+/// A group whose retry hangs gives its turn on, long before its request is given up.
+#[tokio::test(start_paused = true)]
+async fn stuck_groups_do_not_keep_the_turns_of_the_retries() {
+    let (engine, sink) = caught_up_engine().await;
+    four_stuck_groups(&engine, &sink).await;
+    sink.message_fails.store(1, Ordering::Release);
+    frame_past_a_gap(&engine, G).await;
+    assert!(eventually(Duration::from_secs(1), || message_reads(&sink) == 1).await);
+    assert!(
+        eventually(Duration::from_secs(15), || message_reads(&sink) == 2).await,
+        "read again once a turn is given on"
+    );
     engine.stop();
 }
 

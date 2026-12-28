@@ -328,6 +328,8 @@ pub trait CallCatchUp: Send + Sync {
     /// (confirmed), and another member's commit of that epoch clears it. Answers how it ended: read
     /// to the end, refused because this device holds no leaf of the group, or otherwise.
     async fn catch_up(&self, group: &[u8; 16]) -> CatchUpEnd;
+    /// Asks for a catch-up the caller does not wait for. The engine tries it again until it succeeds.
+    fn catch_up_later(&self, group: &[u8; 16]);
 }
 
 /// [`CallRoutes`] over the client's gateway socket ([`SocketHttp`]: every call route is a socket
