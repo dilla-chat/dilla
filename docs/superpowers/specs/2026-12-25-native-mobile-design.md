@@ -958,12 +958,25 @@ the filtering permission; look for the old Android key; create the Apple push ke
     refusal voids the key, and the next try makes a new one (`keyIsVoid`). Too many tries is the one refusal that does not.
   - *A lost answer:* the account may be there although no answer came. The core writes a mark that lasts before it sends the
     request, keeps the keys until the instance has answered for certain, and finds out: by signing in with the same name and
-    password, or by a request that the instance knows as the same one. Meanwhile the page says that Dilla does not know yet
-    (`Unknown`). Only a clear refusal, or nothing sent at all, may be shown as "no account was made". Tests: the request
+    password, or by a request that the instance knows as the same one. Tests: the request
     arrives and the answer is lost, once with an ended app and once without. The desktop's core drops the keys here (`resume`
     answers `Fresh`) and needs the same repair.
+  - *"The account may exist"* (`mayExist`) is a fact of its own, apart from the last failure. It begins when an answer is lost.
+    Only the instance ends it, with one of two answers about that very account: it was made, or it was not made and no
+    earlier request can still arrive. Nothing else does: not a connection that drops on the next try, not too many tries or the end of
+    their clock, and no refusal of a repeated request. "Username taken" may be the person's own account, and an invite may be
+    used up by it. While it holds, the page of the key says that Dilla does not know yet, together with what went wrong last; the
+    key stays in sight and the tick stays as it is; and nothing says that no account was made or that the key is to be thrown away
+    (`keyIsVoid`, `noAccount`). Both phones have one function that decides this from the answer (`after` in `JoinModel.kt`),
+    with a test each for the dropped connection, the clock that ran out and the taken name.
+  - *No second account meanwhile:* while the account may exist, none can be begun on that instance. On Start an invite
+    that leads there can be typed and pasted, and then the field says why, and Connect is off. An invite link from outside opens Start with
+    the invite filled in, not Join. On Join an invite changed to one that leads there is refused in the same words, with
+    signing in and another instance as the ways on. The sign-in page of that instance does not offer to create an account. Open stay: signing in on that
+    instance, everything on other instances, asking again, and "Forget this device", which asks first and then drops
+    the keys of the attempt. It is the way out for a person whose instance is gone for good.
   - *The next start,* from what the core has itself: before "I saved it" the start page, with one line if a key was shown; after it
-    and without an answer the start page with `Unknown`, until the instance has answered; at
+    and without a certain answer the start page with `Unknown`, until the instance has answered; at
     the second factor or its code the second factor, with a new setup key and `replacesEarlier`; at the backup codes the
     page that asks for the second factor (board M-4.3), as the server wants that proof first, and then new codes with
     `replacesEarlier`. For that the core marks that the box was never ticked.
