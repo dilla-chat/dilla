@@ -1925,8 +1925,8 @@ function gpuiTierProblems(text, file) {
 
 /**
  * The nightly-report job (CI speed plan, Task 4): a red nightly opens the tracking issue, a green one closes it. It runs only in the
- * nightly tier on main (a branch dispatch must not open or close the issue), !cancelled() (so a failed job reports, a cancelled run does not), after every other job, with issues: write as its one grant (plus the contents: read
- * the workflow already has, which its checkout needs). The job `if` cannot read `env`, so it repeats the tier's own test.
+ * nightly tier on main (a branch dispatch must not open or close the issue), !cancelled() (so a failed job reports, a cancelled run does not), after every other job, with issues: write as its one write (plus the contents: read
+ * its checkout needs, and actions: read for its own run's jobs). The job `if` cannot read `env`, so it repeats the tier's own test.
  */
 export const GPUI_NIGHTLY_REPORT_IF = "!cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.tier == 'nightly'))";
 /**
@@ -1939,6 +1939,8 @@ export const GPUI_NIGHTLY_REPORT_STEP = {
   env: { GH_TOKEN: '${{ github.token }}', NEEDS: OK_NEEDS_STEP.env.NEEDS, RUN_URL: '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}' },
   run: 'node scripts/ci-nightly-issue.mjs --needs "$NEEDS" -- "$RUN_URL"',
 };
+/** The report script and ci-rerun-starved.mjs, which it asks whether a starved nightly is re-run. */
+const GPUI_NIGHTLY_REPORT_FILES = 'scripts/ci-nightly-issue.mjs\nscripts/ci-rerun-starved.mjs\n';
 function gpuiNightlyReportProblems(text, file) {
   let doc;
   try { doc = yaml.load(text); } catch { return []; }
@@ -1951,7 +1953,9 @@ function gpuiNightlyReportProblems(text, file) {
   const missing = others.filter((name) => !needs.includes(name));
   if (missing.length || needs.some((name) => !others.includes(name))) problems.push(`${file}: nightly-report must need every other job (missing: ${missing.join(', ') || 'none'})`);
   const permissions = job.permissions ?? {};
-  if (permissions.issues !== 'write' || Object.entries(permissions).some(([scope, level]) => scope !== 'issues' && !(scope === 'contents' && level === 'read'))) problems.push(`${file}: nightly-report's permissions must be issues: write and nothing broader (contents: read only)`);
+  if (!drSame(permissions, { actions: 'read', contents: 'read', issues: 'write' })) problems.push(`${file}: nightly-report's permissions must be issues: write and nothing broader (actions: read and contents: read)`);
+  const checkouts = (Array.isArray(job.steps) ? job.steps : []).filter(isCheckout).map((step) => step.with?.['sparse-checkout']);
+  if (!drSame(checkouts, [GPUI_NIGHTLY_REPORT_FILES])) problems.push(`${file}: nightly-report must check out exactly the report script and the one it imports: ${GPUI_NIGHTLY_REPORT_FILES.trim().split('\n').join(', ')}`);
   // One step runs the script, the pinned one: no second call, and no other way for the results to reach it.
   const steps = Array.isArray(job.steps) ? job.steps : [];
   if (!drSame(steps.filter((step) => JSON.stringify(step ?? {}).includes('ci-nightly-issue.mjs') && !isCheckout(step)), [GPUI_NIGHTLY_REPORT_STEP])) {

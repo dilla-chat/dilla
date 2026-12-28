@@ -5,7 +5,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AGGREGATE_JOBS, draftIsComplete, MAX_AGE_MS, MAX_ATTEMPTS, run, shouldRerun, SIGN_ATTACH_JOB, SIGN_CANCEL_STEP, SIGN_PATH, SIGN_STARVED_MARKER, SIGN_TITLE, SIGN_WATCHDOG_JOB, signRedispatchTag, signRunInFlight, signStarvedAndStopped, starvedJobs } from './ci-rerun-starved.mjs';
+import { AGGREGATE_JOBS, draftIsComplete, MAX_AGE_MS, MAX_ATTEMPTS, run, starvation, shouldRerun, SIGN_ATTACH_JOB, SIGN_CANCEL_STEP, SIGN_PATH, SIGN_STARVED_MARKER, SIGN_TITLE, SIGN_WATCHDOG_JOB, signRedispatchTag, signRunInFlight, signStarvedAndStopped, starvedJobs } from './ci-rerun-starved.mjs';
 
 // Same shape as job() in ci-watchdog.test.py.
 function job(name, { status = 'completed', conclusion = 'success', steps = [], runner_name = 'runner-1' } = {}) {
@@ -57,15 +57,15 @@ function ciWorld({ attempt = 1, run: over = {}, jobs = [job('node'), starved()],
     return new Response('', { status: 404 });
   };
   const go = (env = {}, options = {}) => run(envFor({ RUN_ATTEMPT: String(attempt), ...env }), { fetchImpl, sleep: async () => {}, log: (l) => lines.push(l), ...options });
-  return { calls, lines, go };
+  return { calls, lines, go, fetchImpl };
 }
 const RERUN_CALL = 'POST /repos/o/r/actions/runs/42/rerun-failed-jobs';
 const written = (w) => w.calls.filter((c) => c.startsWith('POST'));
 
 test('a_run_that_starves_again_is_rerun_until_the_attempt_limit', async () => {
   // Nightly 52301644812: gpui-mac-package got no runner in attempts 1 and 3 to 7, and only attempt 1 was answered.
-  assert.equal(MAX_ATTEMPTS, 12);
-  for (const attempt of [1, 2, 3, 7, MAX_ATTEMPTS - 1]) {
+  assert.equal(MAX_ATTEMPTS, 40);
+  for (const attempt of [1, 2, 3, 12, MAX_ATTEMPTS - 1]) {
     const w = ciWorld({ attempt });
     assert.equal(await w.go(), true, `attempt ${attempt}`);
     assert.deepEqual(written(w), [RERUN_CALL], `attempt ${attempt}`);
@@ -76,7 +76,7 @@ test('a_run_that_starves_again_is_rerun_until_the_attempt_limit', async () => {
     const w = ciWorld({ attempt });
     assert.equal(await w.go(), false, `attempt ${attempt}`);
     assert.deepEqual(written(w), []);
-    assert.match(w.lines.at(-1), /the limit is attempt 12; a person re-runs it/);
+    assert.match(w.lines.at(-1), /attempt 40 is the last one; a person re-runs it/);
   }
 });
 
@@ -89,7 +89,7 @@ test('a_run_older_than_a_day_is_not_rerun', async () => {
   const late = ciWorld({ attempt: 3, run: over });
   assert.equal(await late.go({}, { now: () => created + MAX_AGE_MS + 1 }), false);
   assert.deepEqual(written(late), []);
-  assert.match(late.lines.at(-1), /more than 24 hours old/);
+  assert.match(late.lines.at(-1), /it is more than 24 hours old; a person re-runs it/);
   for (const created_at of [undefined, 'yesterday']) {
     const w = ciWorld({ run: { created_at } });
     await assert.rejects(w.go(), /created_at/);
@@ -184,6 +184,29 @@ test('when_it_cannot_tell_whether_a_run_was_replaced_nothing_is_rerun_and_the_jo
     await assert.rejects(w.go(), message, what);
     assert.deepEqual(written(w), [], what);
   }
+});
+
+// The nightly's report asks the same question while its own run still runs (scripts/ci-nightly-issue.mjs).
+test('starvation_says_what_the_tool_will_do_with_the_attempt_that_is_ending', async () => {
+  const self = job('nightly-report', { status: 'in_progress', conclusion: null });
+  const aggregate = job('desktop-gpui-ok', { conclusion: 'failure' });
+  const ask = async (world) => {
+    const w = ciWorld({ run: { event: 'schedule', display_title: 'desktop-gpui [nightly]' }, jobs: [job('gpui'), starved(), aggregate, self], ...world });
+    const answer = await starvation({ token: 't', repository: 'o/r', runId: '42', attempt: world.attempt ?? 1, self: 'nightly-report', fetchImpl: w.fetchImpl, sleep: async () => {} });
+    assert.deepEqual(written(w), [], 'it only reads');
+    return answer;
+  };
+  assert.deepEqual(await ask({}), { again: true });
+  assert.deepEqual(await ask({ attempt: MAX_ATTEMPTS - 1 }), { again: true });
+  assert.deepEqual(await ask({ attempt: MAX_ATTEMPTS }), { again: false, why: 'attempt 40 is the last one' });
+  assert.deepEqual(await ask({ run: { event: 'schedule', display_title: 'desktop-gpui [nightly]', created_at: new Date(Date.now() - MAX_AGE_MS - 1000).toISOString() } }), { again: false, why: 'it is more than 24 hours old' });
+  const nightly = { event: 'schedule', display_title: 'desktop-gpui [nightly]' };
+  assert.deepEqual(await ask({ runs: [ciRun(43, nightly)] }), { again: false, why: 'run 43 is newer' });
+  // Not starvation alone: a real failure, nothing starved, or a job that has not ended.
+  for (const jobs of [[starved(), job('go', { conclusion: 'failure' }), self], [job('go', { conclusion: 'failure' }), self], [starved(), job('go', { status: 'in_progress', conclusion: null }), self]]) {
+    assert.equal(await ask({ jobs }), null);
+  }
+  await assert.rejects(ask({ runs: () => new Response('', { status: 403 }) }), /403/);
 });
 
 test('a_later_attempt_of_a_sign_run_is_never_answered', async () => {

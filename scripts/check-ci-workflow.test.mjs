@@ -2830,6 +2830,13 @@ test('desktop-gpui nightly-report is pinned: main nightly tier, !cancelled(), ne
   assert.ok(needs.some((p) => p.includes('must need every other job')), needs.join('\n'));
   const wide = gpuiProblems((text) => text.replace('      issues: write\n', '      issues: write\n      pull-requests: write\n'));
   assert.ok(wide.some((p) => p.includes('nothing broader')), wide.join('\n'));
+  // It reads its own run's jobs, to tell a nightly that is only starved from one that failed; it can re-run nothing.
+  const rerun = gpuiProblems(inJob('nightly-report', '      actions: read\n', '      actions: write\n'));
+  assert.ok(rerun.some((p) => p.includes('nothing broader')), rerun.join('\n'));
+  const blind = gpuiProblems(inJob('nightly-report', '      actions: read\n', ''));
+  assert.ok(blind.some((p) => p.includes('nothing broader')), blind.join('\n'));
+  const lone = gpuiProblems(inJob('nightly-report', '            scripts/ci-rerun-starved.mjs\n', ''));
+  assert.ok(lone.some((p) => p.includes('nightly-report must check out exactly')), lone.join('\n'));
   const none = gpuiProblems((text) => text.replace('      issues: write\n', ''));
   assert.ok(none.some((p) => p.includes('nothing broader')), none.join('\n'));
   // The report reads the needs as the ok jobs do: the whole context, in one quoted argument. A list the shell splits

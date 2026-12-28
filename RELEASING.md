@@ -418,8 +418,9 @@ git push origin :refs/tags/desktop-gpui-v0.0.0-alpha.0
   fresh dispatch is the retry (below). The jobs after `attach` (`publish`, `store-submit`, `feed` and
   `ask-releases-feed`) may be re-run: [Re-run the jobs after attach](#re-run-the-jobs-after-attach).
 - A job of a "desktop-gpui" or "server" run that never got a runner: `ci-rerun-starved` re-runs it by itself, up to
-  attempt 12 and within 24 hours of the run's creation, unless a job really failed or a newer commit or run replaced the
-  run. So a starved nightly needs you only after attempt 12: `gh run rerun <run id> --failed`. The `[release]` run is the
+  attempt 40 and within 24 hours of the run's creation, whichever comes first, unless a job really failed or a newer
+  commit or run replaced the run. So a starved nightly needs you only when its tracking issue says that
+  `ci-rerun-starved` has given up: `gh run rerun <run id> --failed`. The `[release]` run is the
   exception. The release gate that dispatched it re-runs it once and refuses when that attempt starves too: run
   "desktop release" by hand from the tag.
 - A sign job that never got a runner (GitHub cancels a hosted job it cannot place within about 15 minutes, with

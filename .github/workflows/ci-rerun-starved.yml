@@ -1,6 +1,6 @@
 name: ci-rerun-starved
 # Re-runs the jobs of a server or desktop-gpui CI run that GitHub never gave a runner (mostly macOS jobs that queue
-# until they are cancelled), again after every attempt that starves: up to attempt 12, within 24 hours of the run's
+# until they are cancelled), again after every attempt that starves: up to attempt 40, within 24 hours of the run's
 # creation, never when a job really failed, and never once a newer run or commit replaced it (the script's
 # MAX_ATTEMPTS, MAX_AGE_MS and replacedBy). Each re-run's end starts this workflow again, although GITHUB_TOKEN asked
 # for it: GitHub goes by who created the run (the script's first comment). A "desktop sign" run is never re-run from here. Its gate and the jobs that build,

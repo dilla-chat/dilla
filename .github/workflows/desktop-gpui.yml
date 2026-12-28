@@ -938,7 +938,8 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
         run: jq -es 'length == 1 and (.[0] | type == "object" and all(.[]; .result == "success" or .result == "skipped") and any(.[]; .result == "success"))' <<<"$NEEDS"
       - run: echo ok
-  # A red nightly opens the one tracking issue (a second comments on it), a green one closes it; the release gate refuses while it is open.
+  # A red nightly opens the one tracking issue (a second comments on it, but not while a starved one is re-run), a green
+  # one closes it; the release gate refuses while it is open.
   # It runs only in the nightly tier (the job `if` cannot read `env`, so it repeats TIER's schedule/dispatch test) and after every other job.
   # It reads the needs as desktop-gpui-ok does: the whole context, in one quoted argument, so no shell splits the results
   # and an empty one reaches conclusionOf (a list of words lost it, and the run counted as green).
@@ -947,14 +948,18 @@ jobs:
     if: "!cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.tier == 'nightly'))"
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    # issues: write is this job's only grant; contents: read is the workflow's own, which the checkout needs.
+    # issues: write is this job's only write; contents: read is the workflow's own, which the checkout needs, and actions:
+    # read shows it the run's jobs, to tell a nightly that only starved (ci-rerun-starved re-runs it) from a failed one.
     permissions:
+      actions: read
       contents: read
       issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          sparse-checkout: scripts/ci-nightly-issue.mjs
+          sparse-checkout: |
+            scripts/ci-nightly-issue.mjs
+            scripts/ci-rerun-starved.mjs
           sparse-checkout-cone-mode: false
       - name: Open, update or close the tracking issue
         env:

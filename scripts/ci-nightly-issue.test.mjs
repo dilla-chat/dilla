@@ -172,3 +172,68 @@ test('an_empty_result_on_the_command_line_makes_the_nightly_red', async () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// A nightly that is red only because GitHub gave a job no runner: ci-rerun-starved.yml re-runs it by itself, so its issue
+// is opened once and then left alone until that has given up.
+/** GitHub for a starved nightly: the issue calls of `fake`, and the reads that decide whether a re-run follows. */
+function starvedNightly({ issues = [], attempt = 1, jobs, api = 200 } = {}) {
+  const f = fake({ issues });
+  const nightly = {
+    id: 42, workflow_id: 5, run_attempt: attempt, event: 'schedule', display_title: 'desktop-gpui [nightly]', head_branch: 'main', head_sha: 'a'.repeat(40),
+    created_at: new Date(Date.now() - 3600000).toISOString(), repository: { full_name: 'o/r' }, head_repository: { full_name: 'o/r' },
+  };
+  const ended = (name, conclusion, runner_name = 'r') => ({ id: 1, name, status: 'completed', conclusion, runner_name, steps: [] });
+  const list = jobs ?? [ended('gpui', 'success'), ended('gpui-mac-package', 'cancelled', null), ended('desktop-gpui-ok', 'failure')];
+  const fetchImpl = async (url, init) => {
+    const p = new URL(url).pathname;
+    if (!p.startsWith('/repos/o/r/actions/')) return f.fetchImpl(url, init);
+    assert.equal(init.method, 'GET');
+    if (api !== 200) return json({}, api);
+    if (p === '/repos/o/r/actions/runs/42') return json(nightly);
+    if (p === `/repos/o/r/actions/runs/42/attempts/${attempt}/jobs`) return json({ jobs: [...list, { id: 2, name: 'nightly-report', status: 'in_progress', conclusion: null, runner_name: 'r', steps: [] }] });
+    if (p === '/repos/o/r/actions/workflows/5/runs') return json({ workflow_runs: [nightly] });
+    return json({}, 404);
+  };
+  const env = { ...ENV, GITHUB_RUN_ID: '42', GITHUB_RUN_ATTEMPT: String(attempt) };
+  return { calls: f.calls, go: (results = ['success', 'abandoned', 'failure']) => main(['--needs', needsJson(results), '--', RUN], env, fetchImpl) };
+}
+const writes = (f) => f.calls.filter((c) => c.method !== 'GET');
+
+test('a_starved_nightly_opens_the_issue_once_and_then_adds_nothing_while_it_is_rerun', async () => {
+  const first = starvedNightly();
+  assert.equal(await first.go(), 'opened');
+  const body = writes(first).at(-1).body.body;
+  assert.ok(body.includes(RUN));
+  assert.match(body, /up to attempt 40 and within 24 hours/);
+  assert.match(body, /closes itself when a nightly goes green/);
+  for (const attempt of [2, 12, 39]) {
+    const f = starvedNightly({ issues: open, attempt });
+    assert.equal(await f.go(), 'quiet', `attempt ${attempt}`);
+    assert.deepEqual(writes(f), []);
+  }
+});
+
+test('the_issue_says_when_the_reruns_have_ended', async () => {
+  const f = starvedNightly({ issues: open, attempt: 40 });
+  assert.equal(await f.go(), 'commented');
+  assert.equal(writes(f).length, 1);
+  assert.equal(writes(f)[0].path, '/repos/o/r/issues/7/comments');
+  assert.match(writes(f)[0].body.body, /has given up on .*runs\/42: attempt 40 is the last one\. .*gh run rerun 42 --failed/);
+  // With no issue open (somebody closed it) the new one says so too.
+  const alone = starvedNightly({ attempt: 40 });
+  assert.equal(await alone.go(), 'opened');
+  assert.match(writes(alone).at(-1).body.body, /has given up/);
+});
+
+test('a_real_failure_and_an_answer_that_cannot_be_read_are_told_as_before', async () => {
+  const failed = { id: 1, name: 'gpui', status: 'completed', conclusion: 'failure', runner_name: 'r', steps: [] };
+  const unplaced = { ...failed, name: 'gpui-mac-package', conclusion: 'cancelled', runner_name: null };
+  for (const options of [{ jobs: [failed] }, { jobs: [failed, unplaced] }, { api: 403 }]) {
+    const f = starvedNightly({ issues: open, attempt: 3, ...options });
+    assert.equal(await f.go(), 'commented', JSON.stringify(options));
+    assert.equal(writes(f)[0].body.body, `The nightly is still red: ${RUN}`);
+  }
+  // A green one asks nothing about runners.
+  const green = starvedNightly({ issues: open, attempt: 3, api: 403 });
+  assert.equal(await green.go(['success', 'skipped']), 'closed');
+});

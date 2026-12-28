@@ -33,11 +33,14 @@ function realFailure(job) {
 }
 
 /**
- * The limits. An attempt that starves takes about 16 minutes, so attempt 12 ends some 3 hours after the first one that
- * starved alone. GitHub itself allows 50 re-runs. The age counts from the run's creation, which a re-run does not change.
+ * The limits, whichever comes first. An attempt that starves takes about 16 minutes, so 40 of them take some 10 hours.
+ * GitHub itself allows 50 re-runs. The age counts from the run's creation, which a re-run does not change.
  */
-export const MAX_ATTEMPTS = 12;
+export const MAX_ATTEMPTS = 40;
 export const MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+/** Jobs that never got a runner are all that is wrong. */
+const starvedAlone = (jobs) => starvedJobs(jobs).length > 0 && !jobs.some(realFailure);
 
 /**
  * rerun-failed-jobs re-runs every failed job too, so a real failure must never get a free second try: only a
@@ -46,7 +49,7 @@ export const MAX_AGE_MS = 24 * 60 * 60 * 1000;
  * (One cancelled run is answered, with a fresh dispatch: signStarvedAndStopped.)
  */
 export function shouldRerun({ attempt, conclusion, jobs }) {
-  return attempt >= 1 && attempt < MAX_ATTEMPTS && conclusion === 'failure' && starvedJobs(jobs).length > 0 && !jobs.some(realFailure);
+  return attempt >= 1 && attempt < MAX_ATTEMPTS && conclusion === 'failure' && starvedAlone(jobs);
 }
 
 /**
@@ -189,6 +192,41 @@ export async function replacedBy({ api, repository, theRun }) {
   return tip.commit.sha === sha ? null : 'its branch has a newer commit';
 }
 
+/**
+ * Why a CI run that only starved is not re-run after this attempt, or null when it is. The one decision, for the re-run
+ * itself and for the nightly report that says whether one follows (`starvation`).
+ */
+async function whyNoRerun({ api, repository, theRun, attempt, now }) {
+  if (attempt >= MAX_ATTEMPTS) return `attempt ${MAX_ATTEMPTS} is the last one`;
+  const created = Date.parse(theRun.created_at);
+  if (!Number.isFinite(created)) throw new Error(`run ${theRun.id}: its created_at is malformed; nothing re-run`);
+  if (now() - created > MAX_AGE_MS) return `it is more than ${MAX_AGE_MS / 3600000} hours old`;
+  return replacedBy({ api, repository, theRun });
+}
+
+/** Every job of one attempt, the jobs carried over from earlier attempts included. */
+async function jobsOfAttempt({ api, repository, runId, attempt }) {
+  const jobs = [];
+  for (let page = 1; ; page++) {
+    const body = await call({ ...api, path: `/repos/${repository}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=${PAGE_SIZE}&page=${page}` });
+    jobs.push(...body.jobs);
+    if (body.jobs.length < PAGE_SIZE) return jobs;
+  }
+}
+
+/**
+ * For a job of a CI run that is about to end red (`self`, by its name): null when starved jobs are not all that is wrong
+ * with this attempt, else whether this script will re-run it (`again`) or `why` it will not. Only reads.
+ */
+export async function starvation({ token, repository, runId, attempt, self, fetchImpl = fetch, sleep = (ms) => delay(ms), now = Date.now }) {
+  const api = { token, fetchImpl, sleep };
+  const theRun = await call({ ...api, path: `/repos/${repository}/actions/runs/${runId}` });
+  const jobs = (await jobsOfAttempt({ api, repository, runId, attempt })).filter((job) => job.name !== self);
+  if (jobs.some((job) => job.status !== 'completed') || !starvedAlone(jobs)) return null;
+  const why = await whyNoRerun({ api, repository, theRun, attempt, now });
+  return why ? { again: false, why } : { again: true };
+}
+
 export async function run(env, { fetchImpl = fetch, sleep = (ms) => delay(ms), log = (line) => console.log(line), now = Date.now } = {}) {
   const { GH_TOKEN: token, GITHUB_REPOSITORY: repository, RUN_ID: runId, RUN_ATTEMPT: attemptText, RUN_CONCLUSION: conclusion } = env;
   if (!token) throw new Error('GH_TOKEN is required');
@@ -211,25 +249,16 @@ export async function run(env, { fetchImpl = fetch, sleep = (ms) => delay(ms), l
   if (stopped && !isSign) { log(`run ${runId} was cancelled; only a failed run is re-run`); return false; }
   if (isSign && attempt !== 1) { log(`run ${runId} attempt ${attempt}: a desktop sign run is answered on attempt 1 only (RELEASING.md)`); return false; }
   if (theRun.run_attempt > attempt) { log(`run ${runId} attempt ${attempt}: attempt ${Number(theRun.run_attempt)} has begun; nothing to do`); return false; }
-  const jobs = [];
-  for (let page = 1; ; page++) {
-    const body = await call({ ...api, path: `${base}/attempts/${attempt}/jobs?per_page=${PAGE_SIZE}&page=${page}` });
-    jobs.push(...body.jobs);
-    if (body.jobs.length < PAGE_SIZE) break;
-  }
+  const jobs = await jobsOfAttempt({ api, repository, runId, attempt });
   // The sign run's watchdog says nothing about the release, whether it broke or never got a runner itself.
   const judged = isSign ? jobs.filter((job) => job?.name !== SIGN_WATCHDOG_JOB) : jobs;
   const starved = starvedJobs(judged);
   if (stopped && !signStarvedAndStopped(jobs)) { log(`run ${runId} was cancelled, and not by its own watchdog over a starved build alone; nothing dispatched`); return false; }
-  if (!isSign && attempt >= MAX_ATTEMPTS && starved.length > 0) { log(`run ${runId}: ${starved.length} job(s) never got a runner in attempt ${attempt}, and the limit is attempt ${MAX_ATTEMPTS}; a person re-runs it`); return false; }
-  if (!stopped && !shouldRerun({ attempt, conclusion, jobs: judged })) { log(`run ${runId}: no starved job, or a job really failed; nothing to do`); return false; }
+  if (!stopped && !starvedAlone(judged)) { log(`run ${runId}: no starved job, or a job really failed; nothing to do`); return false; }
   if (isSign && draftIsComplete(jobs)) { log(`run ${runId}: attach succeeded, so the draft is complete and the gate would refuse a fresh desktop sign run; nothing dispatched, and nothing re-run from here: a person re-runs the failed jobs (RELEASING.md)`); return false; }
   if (isSign) return dispatchSign({ api, env, repository, runId, theRun, starved, log });
-  const created = Date.parse(theRun.created_at);
-  if (!Number.isFinite(created)) throw new Error(`run ${runId}: its created_at is malformed; nothing re-run`);
-  if (now() - created > MAX_AGE_MS) { log(`run ${runId} is more than ${MAX_AGE_MS / 3600000} hours old; a person re-runs it`); return false; }
-  const replaced = await replacedBy({ api, repository, theRun });
-  if (replaced) { log(`run ${runId}: ${replaced}, so this run is not re-run`); return false; }
+  const why = await whyNoRerun({ api, repository, theRun, attempt, now });
+  if (why) { log(`run ${runId}: ${starved.length} job(s) never got a runner, but ${why}; a person re-runs it if it is still wanted`); return false; }
   // Job ids, never names: a fork controls names, and a line starting with :: is a workflow command.
   log(`run ${runId}: ${starved.length} job(s) never got a runner (ids ${starved.map((job) => Number(job.id)).join(', ')}); re-running the failed jobs as attempt ${attempt + 1} of at most ${MAX_ATTEMPTS}`);
   await call({ ...api, path: `${base}/rerun-failed-jobs`, method: 'POST' });

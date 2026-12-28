@@ -175,7 +175,7 @@ desktop build (a retry notarizes again, so only the Apple service errors qualify
 evidence exists.
 
 `ci-rerun-starved.yml` re-runs the starved jobs of a `server` or `desktop-gpui` run, again after each attempt that starves,
-up to attempt 12 and within 24 hours of the run's creation. It acts only on a run that concluded `failure`, when at least
+up to attempt 40 and within 24 hours of the run's creation. It acts only on a run that concluded `failure`, when at least
 one job never got a runner and no job really failed. A run with a real failure is never re-run, nor is one that a newer
 commit or run has replaced, nor one whose branch is gone. A starved "desktop sign" run is not re-run but dispatched
 afresh, once ([RELEASING.md](RELEASING.md#when-a-desktop-run-fails)). A job that never got a runner fails the workflow's required
