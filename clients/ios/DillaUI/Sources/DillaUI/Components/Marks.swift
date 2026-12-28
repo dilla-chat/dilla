@@ -81,7 +81,7 @@ struct TagView: View {
       .padding(.horizontal, isLive ? Sizes.markTagPaddingSide : Sizes.markTagPaddingSideWithBorder).frame(minHeight: look.isLarge && !isFixed ? Sizes.markTagHeightLargestText : Sizes.markTagHeight)
       .background { if isLive { shape.fill(Colors.danger) } else { shape.strokeBorder(look.colors.controlEdge) } }
       .fixedSize()
-      .accessibilityElement(children: .ignore).accessibilityLabel(Text(verbatim: tag.words.spoken)).accessibilityAddTraits(.isStaticText)
+      .accessibilityElement(children: .ignore).accessibilityLabel(Text(said: tag.words.spoken)).accessibilityAddTraits(.isStaticText)
   }
 
   @ViewBuilder private var text: some View {

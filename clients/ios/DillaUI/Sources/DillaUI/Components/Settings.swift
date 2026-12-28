@@ -38,7 +38,7 @@ struct SettingsRow: View {
     }
     .buttonStyle(RowStyle())
     .isOneButton()
-    .accessibilityLabel(Text(verbatim: title)).accessibilityValue(Text(verbatim: [detail, value].compactMap(\.self).joined(separator: " · ")))
+    .accessibilityLabel(Text(said: title)).accessibilityValue(Text(said: [detail, value].compactMap(\.self).joined(separator: " · ")))
   }
 }
 
@@ -60,7 +60,7 @@ struct SwitchRow: View {
     }
     .contentShape(Rectangle())
     .accessibilityElement(children: .ignore)
-    .accessibilityLabel(Text(verbatim: title)).accessibilityValue(Text(verbatim: [detail, word].compactMap(\.self).joined(separator: " · ")))
+    .accessibilityLabel(Text(said: title)).accessibilityValue(Text(said: [detail, word].compactMap(\.self).joined(separator: " · ")))
     .accessibilityAddTraits(.isToggle)
     .accessibilityAction { set(!isOn) }
     .disabled(isOff)

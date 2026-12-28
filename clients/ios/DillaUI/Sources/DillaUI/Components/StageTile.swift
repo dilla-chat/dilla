@@ -17,12 +17,12 @@ struct StageTile: View {
       .overlay { if controls { words.allowsHitTesting(false).unheard() } }
       .overlay {
         Button { onAction(.toggleControls) } label: { Color.clear.overlay { PhaseWord(phase: tile.phase) }.contentShape(Rectangle()) }
-          .buttonStyle(.plain).accessibilityLabel(Text(verbatim: Words.voiceRoomShowOrHideTheControls())).accessibilitySortPriority(1)
+          .buttonStyle(.plain).accessibilityLabel(Text(said: Words.voiceRoomShowOrHideTheControls())).accessibilitySortPriority(1)
       }
       // Read first, and found by a finger where the name is drawn. A tap there goes through it.
       .overlay(alignment: .top) {
         Color.clear.frame(height: Sizes.touchTarget)
-          .accessibilityElement().accessibilityLabel(Text(verbatim: tile.spokenName)).accessibilityValue(Text(verbatim: said)).accessibilityAddTraits(.isImage).accessibilitySortPriority(2)
+          .accessibilityElement().accessibilityLabel(Text(said: tile.spokenName)).accessibilityValue(Text(said: said)).accessibilityAddTraits(.isImage).accessibilitySortPriority(2)
           .allowsHitTesting(false)
       }
       .overlay(alignment: .bottomTrailing) {
@@ -60,7 +60,7 @@ struct StageTile: View {
       icon.resizable().frame(width: Sizes.callBarIcon, height: Sizes.callBarIcon).foregroundStyle(Colors.text).frame(width: Sizes.stageButton, height: Sizes.stageButton)
         .onPicture(look).contentShape(Rectangle())
     }
-    .buttonStyle(.plain).accessibilityLabel(Text(verbatim: name))
+    .buttonStyle(.plain).accessibilityLabel(Text(said: name))
   }
 }
 
@@ -75,10 +75,13 @@ struct StageControls: View {
   var body: some View {
     let layout = look.isLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: Sizes.stageInset)) : AnyLayout(HStackLayout(spacing: Sizes.stageInset))
     layout {
-      if tile.hasSound {
-        ValueSlider(title: Words.callStageMenuStreamVolume(), value: volume, range: 0...100, quiet: true) { onAction(.volume($0)) }
-      } else {
-        Text(verbatim: tile.isCamera ? Words.voiceRoomACameraHasNoSound() : Words.voiceRoomThisShareHasNoSound()).type(Type.extraSmall).foregroundStyle(look.colors.textQuiet).frame(maxWidth: .infinity, alignment: .leading)
+      HStack(spacing: Sizes.stageInset) {
+        (tile.hasSound ? Icons.speaker : Icons.soundOff).resizable().frame(width: Sizes.callBarIcon, height: Sizes.callBarIcon).foregroundStyle(Colors.textStrong).accessibilityHidden(true)
+        if tile.hasSound {
+          ValueSlider(title: Words.callStageMenuStreamVolume(), value: volume, range: 0...100, quiet: true) { onAction(.volume($0)) }
+        } else {
+          Text(verbatim: tile.isCamera ? Words.voiceRoomACameraHasNoSound() : Words.voiceRoomThisShareHasNoSound()).type(Type.extraSmall).foregroundStyle(look.colors.textQuiet).frame(maxWidth: .infinity, alignment: .leading)
+        }
       }
       SmallButton(title: Words.voiceRoomStopWatching()) { onAction(.stopWatching) }
     }

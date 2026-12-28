@@ -13,6 +13,8 @@ import XCTest
     /// Moves with a list. What does not is on every part of the screen.
     let isInList: Bool
     var isBoxed = false
+    /// In a row that is moved sideways.
+    var isSideways = false
     /// Not `unheard()`.
     var isHeard = true
   }
@@ -20,18 +22,28 @@ import XCTest
   /// Where the screen lies: the whole phone, or the small one drawn inside it.
   let bounds: CGRect
   let stops: [Stop]
+  /// Where the rows are that are moved sideways, from the top down.
+  let sideways: [CGRect]
   /// The lists in which something is found.
   private let filled: [CGRect]
+  /// Whether nothing has moved since those stops were read. A page that springs back is still less than a point off for a while.
+  func rests(at old: [Stop]) -> Bool {
+    stops.count == old.count && zip(stops, old).allSatisfy { now, old in
+      now.name == old.name && now.spoken == old.spoken && now.type == old.type
+        && abs(now.frame.minX - old.frame.minX) < 1 && abs(now.frame.minY - old.frame.minY) < 1
+        && abs(now.frame.maxX - old.frame.maxX) < 1 && abs(now.frame.maxY - old.frame.maxY) < 1
+    }
+  }
   func isFilled(_ list: CGRect) -> Bool { filled.contains { $0.insetBy(dx: -0.5, dy: -0.5).contains(list) } }
 
   init(_ screen: XCUIElementSnapshot, in bounds: CGRect) {
     self.bounds = bounds
-    var stops: [Stop] = [], filled: [CGRect] = []
+    var stops: [Stop] = [], filled: [CGRect] = [], sideways: [CGRect] = []
     // A page may be a list and nothing else: then all of it moves.
     let isList = Page.lists.contains(screen.elementType)
-    Page.collect(screen.children, inList: isList, into: &stops, &filled)
+    Page.collect(screen.children, inList: isList, into: &stops, &filled, &sideways)
     if isList && !stops.isEmpty { filled.append(screen.frame) }
-    (self.stops, self.filled) = (stops, filled)
+    (self.stops, self.filled, self.sideways) = (stops, filled, sideways)
   }
 
   private static let controls: Set<XCUIElement.ElementType> = [
@@ -50,17 +62,19 @@ import XCTest
 
   /// A control is one stop, whatever is inside it, and so is anything that says something itself: the test also sees the parts of
   /// a text that a screen reader hears as one. A `NamedGroup` is none.
-  private static func collect(_ nodes: [XCUIElementSnapshot], inList: Bool, into found: inout [Stop], _ filled: inout [CGRect]) {
+  private static func collect(_ nodes: [XCUIElementSnapshot], inList: Bool, isSideways: Bool = false, into found: inout [Stop], _ filled: inout [CGRect], _ sideways: inout [CGRect]) {
     for node in nodes {
       let isControl = controls.contains(node.elementType)
       if node.label.hasPrefix("Vertical scroll bar") || node.label.hasPrefix("Horizontal scroll bar") { continue }
       let value = spokenValue(of: node)
       let parts = [node.label, value].filter { !$0.isEmpty }
       if isControl || (!lists.contains(node.elementType) && node.identifier != NamedGroup.identifier && !parts.isEmpty) {
-        found.append(Stop(spoken: parts.joined(separator: " · "), isControl: isControl, name: node.label, frame: node.frame, type: node.elementType, isInList: inList, isBoxed: node.identifier == BoxedField.identifier, isHeard: node.identifier != Unheard.identifier))
+        found.append(Stop(spoken: parts.joined(separator: " · "), isControl: isControl, name: node.label, frame: node.frame, type: node.elementType, isInList: inList, isBoxed: node.identifier == BoxedField.identifier, isSideways: isSideways, isHeard: node.identifier != Unheard.identifier))
       } else {
         let isList = lists.contains(node.elementType), before = found.count
-        collect(node.children, inList: inList || isList, into: &found, &filled)
+        let isRow = isList && node.identifier == Sideways.identifier
+        if isRow { sideways.append(node.frame) }
+        collect(node.children, inList: inList || isList, isSideways: isSideways || isRow, into: &found, &filled, &sideways)
         if isList && found.count > before { filled.append(node.frame) }
       }
     }
@@ -112,7 +126,7 @@ import XCTest
 
   /// A field that has left the screen in a list has no place and no size: it is not beyond anything.
   var beyondTheSides: [String] {
-    stops.filter { !$0.frame.isEmpty && ($0.frame.minX < bounds.minX - 0.5 || $0.frame.maxX > bounds.maxX + 0.5) }
+    stops.filter { !$0.frame.isEmpty && !$0.isSideways && ($0.frame.minX < bounds.minX - 0.5 || $0.frame.maxX > bounds.maxX + 0.5) }
       .map { "\($0.spoken): \(Int($0.frame.minX - bounds.minX)) to \(Int($0.frame.maxX - bounds.minX)) of \(Int(bounds.width))" }
   }
 }

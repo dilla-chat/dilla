@@ -22,7 +22,7 @@ struct PickRow: View {
     }
     .buttonStyle(RowStyle())
     .isOneButton()
-    .accessibilityLabel(Text(verbatim: title)).accessibilityValue(Text(verbatim: detail ?? "")).accessibilityAddTraits(isChosen ? .isSelected : [])
+    .accessibilityLabel(Text(said: title)).accessibilityValue(Text(said: detail ?? "")).accessibilityAddTraits(isChosen ? .isSelected : [])
     .overlay(alignment: .bottom) { look.colors.hairline.frame(height: 1) }
   }
 }
@@ -53,7 +53,7 @@ struct TickRow: View {
     }
     .buttonStyle(RowStyle())
     .isOneButton()
-    .accessibilityLabel(Text(verbatim: title)).accessibilityValue(Text(verbatim: isTicked ? Words.voiceRoomOn() : Words.voiceRoomOff())).accessibilityAddTraits(.isToggle)
+    .accessibilityLabel(Text(said: title)).accessibilityValue(Text(said: isTicked ? Words.voiceRoomOn() : Words.voiceRoomOff())).accessibilityAddTraits(.isToggle)
   }
 }
 
@@ -90,7 +90,7 @@ struct ValueSlider: View {
       .frame(height: Sizes.touchTarget)
     }
     .accessibilityElement(children: .ignore)
-    .accessibilityLabel(Text(verbatim: title)).accessibilityValue(Text(verbatim: Words.voiceVolumeValue(n: value)))
+    .accessibilityLabel(Text(said: title)).accessibilityValue(Text(said: Words.voiceVolumeValue(n: value)))
     .accessibilityAdjustableAction { direction in
       let step = max((range.count - 1) / 20, 1)
       switch direction {

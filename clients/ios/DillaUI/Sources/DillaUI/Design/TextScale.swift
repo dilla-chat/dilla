@@ -47,7 +47,10 @@ public enum Typefaces {
 
 extension View {
   /// Draws text in a style of the design, at the size the look asks for.
-  public func type(_ token: TypeToken) -> some View { modifier(TypeStyle(token: token)) }
+  public func type(_ token: TypeToken) -> some View { modifier(TypeStyle(token: token, isSlanted: false)) }
+
+  /// The same, leaning. The family has no italics, and SwiftUI's `italic()` does nothing for a font without them.
+  func slanted(_ token: TypeToken) -> some View { modifier(TypeStyle(token: token, isSlanted: true)) }
 }
 
 /// A text that the design draws in capitals. A screen reader gets it as it is written: it may spell out capitals.
@@ -105,6 +108,9 @@ public enum Shortening { public static let identifier = String(describing: Short
 /// The mark of a field that takes a tap anywhere in the box around its text.
 public enum BoxedField { public static let identifier = String(describing: BoxedField.self) }
 
+/// The mark of a row that is moved sideways: what is in it may pass the sides of the screen, and the sweep brings it there.
+public enum Sideways { public static let identifier = String(describing: Sideways.self) }
+
 /// The mark of what a test sees and a reader does not hear: see `unheard()`.
 public enum Unheard { public static let identifier = String(describing: Unheard.self) }
 
@@ -114,19 +120,26 @@ public enum NamedGroup { public static let identifier = String(describing: Named
 private struct TypeStyle: ViewModifier {
   @Environment(\.look) private var look
   let token: TypeToken
+  let isSlanted: Bool
 
-  init(token: TypeToken) {
+  init(token: TypeToken, isSlanted: Bool) {
     Typefaces.register() // a preview or a test may have no theme
     self.token = token
+    self.isSlanted = isSlanted
   }
 
   func body(content: Content) -> some View {
     let scaled = token.at(look.textFactor)
     content
-      .font(Font.custom(token.typeface, fixedSize: scaled.size)) // fixed: the size has grown already
+      .font(isSlanted ? slanted(scaled.size) : Font.custom(token.typeface, fixedSize: scaled.size)) // fixed: the size has grown already
       .tracking(token.tracking * scaled.size)
       .textCase(token.capitals ? .uppercase : nil)
       .modifier(LineBox(typeface: token.typeface, scaled: scaled))
+  }
+
+  /// As far as a browser leans it, a quarter to the side.
+  private func slanted(_ size: CGFloat) -> Font {
+    Font(CTFontCreateWithName(token.typeface as CFString, size, [CGAffineTransform(a: 1, b: 0, c: 1 / 4, d: 1, tx: 0, ty: 0)]))
   }
 }
 
@@ -157,7 +170,11 @@ private struct LineBox: ViewModifier {
 
 extension Text {
   /// A line of ours with something in it that somebody has written, each such piece `isolated`. A reader hears it without those signs.
-  init(ours line: String) { self = Text(verbatim: line).accessibilityLabel(Text(verbatim: line.plain)) }
+  init(ours line: String) { self = Text(verbatim: line).accessibilityLabel(Text(said: line)) }
+
+  /// What only a reader hears. Every label, value and action is made with this: the system itself puts signs around a name that
+  /// runs from right to left when it stands in one of our words.
+  init(said line: String) { self = Text(verbatim: line.plain) }
 }
 
 /// What somebody wrote, with who it was in front: each runs in its own direction.

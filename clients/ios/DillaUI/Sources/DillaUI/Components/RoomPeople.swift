@@ -9,12 +9,12 @@ struct RoomPerson: View {
 
   var body: some View {
     VStack(spacing: Sizes.dockDiscGap) {
-      Avatar(person: person.person, size: size, speaking: person.speaking)
+      RoomAvatar(person: person, size: size)
       Text(verbatim: person.person.name).type(Type.interface).foregroundStyle(Colors.text).lineLimit(1).mayShorten()
       if let word = person.word { Text(verbatim: word).type(Type.extraSmall).foregroundStyle(person.speaking ? Colors.liveText : look.colors.textQuiet) }
     }
     .accessibilityElement(children: .ignore)
-    .accessibilityLabel(Text(verbatim: person.person.name)).accessibilityValue(Text(verbatim: person.word ?? ""))
+    .accessibilityLabel(Text(said: person.person.name)).accessibilityValue(Text(said: person.word ?? ""))
   }
 
   static func size(among count: Int) -> CGFloat {
@@ -25,6 +25,24 @@ struct RoomPerson: View {
   }
 }
 
+/// The face with a small disc at its lower right for who is muted, deafened or idle. The word beside it says the same.
+private struct RoomAvatar: View {
+  let person: VoicePerson
+  let size: CGFloat
+
+  var body: some View {
+    let disc = max(Sizes.serverSwitchMark, size / 4), sign = max(Sizes.serverSwitchIcon, size / 8)
+    Avatar(person: person.person, size: size, speaking: person.speaking)
+      .overlay(alignment: .bottomTrailing) {
+        if let icon = person.voice.icon {
+          icon.resizable().frame(width: sign, height: sign).foregroundStyle(person.voice == .idle ? Colors.textStrong : Colors.danger)
+            .frame(width: disc, height: disc).background(Colors.ground2, in: Circle()).overlay { Circle().strokeBorder(Colors.ground, lineWidth: Sizes.statusDotEdge) }
+            .offset(x: Sizes.speakingRingGap, y: Sizes.speakingRingGap).accessibilityHidden(true)
+        }
+      }
+  }
+}
+
 /// The same person in the list that the room becomes at a large text.
 struct RoomPersonRow: View {
   @Environment(\.look) private var look
@@ -32,7 +50,7 @@ struct RoomPersonRow: View {
 
   var body: some View {
     HStack(alignment: .top, spacing: Sizes.memberRowGap) {
-      Avatar(person: person.person, size: Sizes.largestAvatar, speaking: person.speaking)
+      RoomAvatar(person: person, size: Sizes.largestAvatar)
       VStack(alignment: .leading, spacing: Sizes.textGapSmall) {
         Text(verbatim: person.person.name).type(Type.row).foregroundStyle(Colors.text)
         if let word = person.word { Text(verbatim: word).type(Type.interface).foregroundStyle(person.speaking ? Colors.liveText : look.colors.textQuiet) }
@@ -41,7 +59,7 @@ struct RoomPersonRow: View {
     }
     .padding(.horizontal, Sizes.marginRow).padding(.vertical, Sizes.largestRowPadding)
     .accessibilityElement(children: .ignore)
-    .accessibilityLabel(Text(verbatim: person.person.name)).accessibilityValue(Text(verbatim: person.word ?? ""))
+    .accessibilityLabel(Text(said: person.person.name)).accessibilityValue(Text(said: person.word ?? ""))
   }
 }
 

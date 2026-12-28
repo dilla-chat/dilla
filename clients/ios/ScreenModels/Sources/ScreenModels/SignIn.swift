@@ -9,8 +9,8 @@ public struct InstanceRow: Equatable, Identifiable, Sendable, Discreet {
 
   public init(id: String, host: String, handle: String) {
     self.id = id
-    self.host = host
-    self.handle = handle
+    self.host = host.plain
+    self.handle = handle.plain
   }
 }
 
@@ -30,9 +30,12 @@ public struct StartState: Equatable, Sendable, Discreet {
     self.address = address
     self.instances = instances
     self.checking = checking
-    self.checkedHost = checkedHost
+    self.checkedHost = checkedHost?.plain
     self.problem = problem
   }
+
+  /// Whether the action means anything now. A second tap may come before the screen shows that the first one is under way.
+  public func takes(_ action: StartAction) -> Bool { !checking }
 }
 
 public enum StartAction: Equatable, Sendable, Discreet {
@@ -76,13 +79,22 @@ public struct SignInState: Equatable, Sendable, Discreet {
   public var busy: Bool
 
   public init(instance: String, name: String = "", handle: String? = nil, password: String = "", passkey: PasskeyWay = .offered, problem: SignInProblem? = nil, busy: Bool = false) {
-    self.instance = instance
+    self.instance = instance.plain
     self.name = name
-    self.handle = handle
+    self.handle = handle?.plain
     self.password = password
     self.passkey = passkey
     self.problem = problem
     self.busy = busy
+  }
+
+  /// Whether the action means anything now: see `StartState`.
+  public func takes(_ action: SignInAction) -> Bool {
+    switch action {
+    case .back, .backToInstances, .useAnotherAccount, .cancelPasskey, .openPageAgain: true
+    case .signIn: if case .tooManyTries = problem { false } else { !busy }
+    default: !busy
+    }
   }
 }
 
@@ -116,11 +128,20 @@ public struct CodeState: Equatable, Sendable, Discreet {
   public var busy: Bool
 
   public init(instance: String, handle: String, digits: String = "", wrong: Bool = false, busy: Bool = false) {
-    self.instance = instance
-    self.handle = handle
+    self.instance = instance.plain
+    self.handle = handle.plain
     self.digits = digits
     self.wrong = wrong
     self.busy = busy
+  }
+
+  /// Whether the action means anything now: see `StartState`.
+  public func takes(_ action: CodeAction) -> Bool {
+    switch action {
+    case .back: true
+    case .verify: !busy && digits.count == Self.length
+    case .edit, .useBackupCode: !busy
+    }
   }
 
   /// The digits of what was typed or pasted: "123 456" is a code too.
@@ -162,12 +183,24 @@ public struct AddDeviceState: Equatable, Sendable, Discreet {
   public var adding: Bool
 
   public init(instance: String, handle: String, key: String = "", helpers: Set<KeyHelper> = Set(KeyHelper.allCases), problem: KeyProblem? = nil, adding: Bool = false) {
-    self.instance = instance
-    self.handle = handle
+    self.instance = instance.plain
+    self.handle = handle.plain
     self.key = key
     self.helpers = helpers
     self.problem = problem
     self.adding = adding
+  }
+
+  public var isWhole: Bool { key.count == Self.length }
+
+  /// Whether the action means anything now: see `StartState`. A key that was refused has to be changed first; for one device too
+  /// many it may be tried again.
+  public func takes(_ action: AddDeviceAction) -> Bool {
+    switch action {
+    case .back, .backToInstances: true
+    case .add: !adding && isWhole && (problem == nil || problem == .tooManyDevices)
+    case .edit, .use, .signInAgain: !adding
+    }
   }
 
   /// The characters of a key, without the spaces, dashes and small letters it may have been written down with.
@@ -203,9 +236,9 @@ public struct AddedState: Equatable, Sendable, Discreet {
   public var restored: Progress?
 
   public init(instance: String, handle: String, deviceName: String, restored: Progress? = nil) {
-    self.instance = instance
-    self.handle = handle
-    self.deviceName = deviceName
+    self.instance = instance.plain
+    self.handle = handle.plain
+    self.deviceName = deviceName.plain
     self.restored = restored
   }
 }

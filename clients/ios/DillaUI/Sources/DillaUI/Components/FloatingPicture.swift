@@ -26,10 +26,10 @@ struct FloatingPicture: View {
         .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
-    .accessibilityLabel(Text(verbatim: spoken)).accessibilitySortPriority(1)
+    .accessibilityLabel(Text(said: spoken)).accessibilitySortPriority(1)
     .overlay(alignment: .topTrailing) {
       Button(action: stop) { CloseMark(size: Sizes.floatingPictureClose).frame(width: Sizes.touchTarget, height: Sizes.touchTarget).contentShape(Rectangle()) }
-        .buttonStyle(.plain).accessibilityLabel(Text(verbatim: Words.voiceRoomStopWatchingTheCallGoes()))
+        .buttonStyle(.plain).accessibilityLabel(Text(said: Words.voiceRoomStopWatchingTheCallGoes()))
     }
     .accessibilityElement(children: .contain)
     .shadow(color: Colors.inkOnAccent.opacity(Double(Sizes.shadowFloatingOpacity) / 100), radius: Sizes.shadowFloatingBlur / 2, y: Sizes.shadowFloatingY)
@@ -59,6 +59,6 @@ struct OwnCamera: View {
     pictures.picture(picture).frame(width: Sizes.pictureTile, height: Sizes.pictureTile * 4 / 3)
       .overlay(alignment: .bottomLeading) { OnPicture { Text(verbatim: Words.workspaceGroupYou()).type(Type.dockLabel) }.padding(Sizes.floatingPictureInset) }
       .clipShape(shape).overlay { shape.strokeBorder(look.colors.controlEdge) }
-      .accessibilityElement(children: .ignore).accessibilityLabel(Text(verbatim: "\(Words.workspaceGroupYou()), \(Words.callStageBarCamera())"))
+      .accessibilityElement(children: .ignore).accessibilityLabel(Text(said: "\(Words.workspaceGroupYou()), \(Words.callStageBarCamera())"))
   }
 }

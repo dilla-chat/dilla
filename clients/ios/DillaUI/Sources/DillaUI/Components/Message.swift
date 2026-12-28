@@ -49,7 +49,7 @@ struct MessageView: View {
 
   @ViewBuilder private var told: some View {
     if let quiet = message.quiet {
-      Text(verbatim: quiet).italic().type(Type.interface).foregroundStyle(look.colors.textQuiet).frame(maxWidth: .infinity, alignment: .leading)
+      QuietText(text: quiet).frame(maxWidth: .infinity, alignment: .leading)
     } else {
       VStack(alignment: .leading, spacing: 0) {
         if let reply = message.replyTo {
@@ -83,15 +83,15 @@ struct MessageView: View {
   private var notSent: some View {
     Flow(gap: Sizes.connectionGap) {
       Text(verbatim: "\(Words.shellMessageFailed()) ·").foregroundStyle(Colors.danger).frame(minHeight: Sizes.touchTarget).unheard()
-      if message.actions.contains(.retry) { word(Words.shellMessageRetry(), .retry) }
-      if message.actions.contains(.discard) { word(Words.shellMessageDiscard(), .discard) }
+      if message.actions.contains(.retry) { word(Words.shellMessageRetry(), look.colors.accentSign, .retry) }
+      if message.actions.contains(.discard) { word(Words.shellMessageDiscard(), Colors.textStrong, .discard) }
     }
     .type(Type.extraSmall)
   }
 
-  private func word(_ text: String, _ kind: MessageActionKind) -> some View {
+  private func word(_ text: String, _ ink: Color, _ kind: MessageActionKind) -> some View {
     Button { onAction(.act(kind)) } label: {
-      Text(verbatim: text).foregroundStyle(look.colors.accentSign).frame(minWidth: Sizes.touchTarget, minHeight: Sizes.touchTarget, alignment: .leading).contentShape(Rectangle())
+      Text(verbatim: text).foregroundStyle(ink).frame(minWidth: Sizes.touchTarget, minHeight: Sizes.touchTarget, alignment: .leading).contentShape(Rectangle())
     }
     .buttonStyle(.plain)
   }
@@ -100,6 +100,13 @@ struct MessageView: View {
 extension StrokeStyle {
   /// The border of what can be added or shown.
   static var dashes: StrokeStyle { StrokeStyle(lineWidth: 1, dash: [Sizes.dash, Sizes.dashGap]) }
+}
+
+/// For what is no text of anybody.
+struct QuietText: View {
+  @Environment(\.look) private var look
+  let text: String
+  var body: some View { Text(verbatim: text).slanted(Type.interface).foregroundStyle(look.colors.textQuiet) }
 }
 
 /// Who and when. At a large text the time goes under the name, and the face grows with it.
@@ -112,7 +119,7 @@ private struct MessageHead: View {
     HStack(spacing: Sizes.messageAvatarGap) {
       Avatar(person: message.author, size: look.isLarge ? Sizes.avatarDmRow : Sizes.avatarMessage)
       layout {
-        Text(verbatim: message.author.name).type(Type.interfaceLarge.bold).foregroundStyle(Colors.text).lineLimit(look.isLarge ? 2 : 1).mayShorten()
+        Text(verbatim: message.author.name).type(Type.interfaceLarge.bold).foregroundStyle(Colors.text).lineLimit(look.isLarge ? 3 : 1).mayShorten()
         if message.author.isBot { TagView(tag: .bot) }
         Text(verbatim: ([message.time] + message.notes).joined(separator: " · ")).type(Type.extraSmall).foregroundStyle(look.colors.textQuiet).fixedSize(horizontal: !look.isLarge, vertical: false)
       }
@@ -132,8 +139,8 @@ private struct ReplyLineView: View {
       case .to(let name, let excerpt) where excerpt.kind != .blocked:
         Text(verbatim: name.isolated).type(Type.interface.semibold).foregroundStyle(Colors.textStrong).lineLimit(1).mayShorten().layoutPriority(1)
         Text(verbatim: excerpt.words.isolated).lineLimit(1).mayShorten()
-      case .to: Text(verbatim: Words.d2OriginalFromBlocked()).lineLimit(look.isLarge ? 2 : 1).mayShorten()
-      case .deleted: Text(verbatim: Words.shellMessageReplyDeleted()).lineLimit(look.isLarge ? 2 : 1).mayShorten()
+      case .to: Text(verbatim: Words.d2OriginalFromBlocked()) // a sentence of ours is never cut
+      case .deleted: Text(verbatim: Words.shellMessageReplyDeleted())
       }
     }
     .type(Type.interface).foregroundStyle(look.colors.textQuiet)
@@ -153,7 +160,7 @@ private struct PieceStops: View {
           // The line above an answer is no piece of the text: it stands at the top.
           let piece = pieces[index], place = piece.at.flatMap { self.place(of: $0, in: space) } ?? CGRect(x: 0, y: 0, width: space.size.width, height: Type.interface.line)
           Color.clear.frame(width: place.width, height: place.height)
-            .accessibilityElement().accessibilityLabel(Text(verbatim: piece.part.title.plain)).accessibilityAddTraits(piece.part.does.isLink ? .isLink : .isButton)
+            .accessibilityElement().accessibilityLabel(Text(said: piece.part.title)).accessibilityAddTraits(piece.part.does.isLink ? .isLink : .isButton)
             .accessibilityAction { onAction(piece.part.does) }
             .offset(x: place.minX, y: place.minY)
         }
@@ -260,7 +267,7 @@ extension View {
     if !message.reactions.isEmpty { offers.append(MessagePart(title: Words.d4WhoReacted(), does: .whoReacted(nil))) }
     offers += (parts ?? []).filter { $0.does == .openThread } // it stands below the reactions
     return accessibilityElement(children: .ignore)
-      .accessibilityLabel(Text(verbatim: spoken.label)).accessibilityValue(Text(verbatim: spoken.value)).accessibilitySortPriority(1)
+      .accessibilityLabel(Text(said: spoken.label)).accessibilityValue(Text(said: spoken.value)).accessibilitySortPriority(1)
       .accessibilityAddTraits(message.quiet == nil ? [] : .isStaticText) // one low line, with nothing in it to press
       .offers(offers.map { part in ReaderAction(part.title.plain) { onAction(part.does) } })
   }
@@ -301,9 +308,9 @@ struct MessageActions: View {
       if message.canReact {
         Flow(gap: Sizes.chipRowGap) {
           ForEach(recent.prefix(Sizes.recentEmoji), id: \.self) { emoji in
-            Button { onAction(.react(emoji)) } label: { SignView(emoji: emoji, size: Sizes.emojiSize).disc() }.buttonStyle(.plain).accessibilityLabel(Text(verbatim: Words.dEAReactWithEmoji(emoji: emoji.name)))
+            Button { onAction(.react(emoji)) } label: { SignView(emoji: emoji, size: Sizes.emojiSize).disc() }.buttonStyle(.plain).accessibilityLabel(Text(said: Words.dEAReactWithEmoji(emoji: emoji.name)))
           }
-          Button { onAction(.moreEmoji) } label: { Text(verbatim: "+").type(Type.medium.regular).foregroundStyle(Colors.textStrong).disc() }.buttonStyle(.plain).accessibilityLabel(Text(verbatim: Words.dEAMoreEmoji()))
+          Button { onAction(.moreEmoji) } label: { Text(verbatim: "+").type(Type.medium.regular).foregroundStyle(Colors.textStrong).disc() }.buttonStyle(.plain).accessibilityLabel(Text(said: Words.dEAMoreEmoji()))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(EdgeInsets(top: 0, leading: Sizes.sheetRowPadding, bottom: Sizes.fieldPadding, trailing: Sizes.sheetRowPadding))

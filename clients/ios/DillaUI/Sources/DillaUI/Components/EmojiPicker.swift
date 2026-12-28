@@ -16,7 +16,7 @@ struct EmojiPicker: View {
           Icons.search.resizable().frame(width: Sizes.rowIcon, height: Sizes.rowIcon).foregroundStyle(look.colors.textQuiet)
           TextField(text: Binding(get: { state.query }, set: { if $0 != state.query { onAction(.search($0)) } })) { EmptyView() }
             .type(Type.body).foregroundStyle(Colors.text).focused($isInUse).autocorrectionDisabled().textInputAutocapitalization(.never)
-            .hint(Words.e2SearchEmoji(), isShown: state.query.isEmpty, Type.body).frame(minHeight: Sizes.touchTarget).accessibilityLabel(Text(verbatim: Words.e2SearchEmoji()))
+            .hint(Words.e2SearchEmoji(), isShown: state.query.isEmpty, Type.body).frame(minHeight: Sizes.touchTarget).accessibilityLabel(Text(said: Words.e2SearchEmoji()))
         }
         .padding(.horizontal, Sizes.fieldPadding).contentShape(Rectangle())
         // no role: the space around the text belongs to the field, which has the role.
@@ -32,7 +32,7 @@ struct EmojiPicker: View {
             Section {
               ForEach(state.groups[at].emoji, id: \.self) { emoji in
                 Button { onAction(.choose(emoji)) } label: { SignView(emoji: emoji, size: Sizes.emojiGridSize).frame(maxWidth: .infinity, minHeight: Sizes.emojiButton).contentShape(Rectangle()) }
-                  .buttonStyle(.plain).accessibilityLabel(Text(verbatim: emoji.name))
+                  .buttonStyle(.plain).accessibilityLabel(Text(said: emoji.name))
               }
             } header: {
               if let title = state.groups[at].title.flatMap(name) { Capitals(text: title).foregroundStyle(look.colors.textQuiet).frame(maxWidth: .infinity, alignment: .leading).padding(.top, Sizes.rowGap).accessibilityAddTraits(.isHeader) }

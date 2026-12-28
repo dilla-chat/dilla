@@ -117,7 +117,7 @@ struct NewsLineView: View {
         if let person { Avatar(person: person, size: Sizes.avatarMessage) }
         VStack(alignment: .leading, spacing: 0) {
           Text(verbatim: name).type(Type.interfaceLarge.bold).foregroundStyle(Colors.text)
-          Text(verbatim: place).type(Type.extraSmall).foregroundStyle(look.colors.textQuiet)
+          Text(ours: place).type(Type.extraSmall).foregroundStyle(look.colors.textQuiet)
         }
         .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
       }
@@ -128,19 +128,19 @@ struct NewsLineView: View {
     }
     .buttonStyle(.plain)
     .isOneButton()
-    .accessibilityLabel(Text(verbatim: name)).accessibilityValue(Text(verbatim: place))
+    .accessibilityLabel(Text(said: name)).accessibilityValue(Text(said: place))
     .padding(.horizontal, Sizes.marginBanner)
   }
 
   private var name: String {
     switch news {
-    case .direct(let person), .mention(let person, _, _): person
+    case .direct(let person), .mention(let person, _, _): person.plain
     }
   }
-  private var place: String {
+  var place: String {
     switch news {
     case .direct: Words.i3DirectMessage()
-    case .mention(_, let channel, let server): Words.iMentionedYouChannelServer(channel: channel, server: server)
+    case .mention(_, let channel, let server): Words.iMentionedYouChannelServer(channel: channel.isolated, server: server.isolated)
     }
   }
 }

@@ -123,16 +123,14 @@ public struct VoicePerson: Equatable, Identifiable, Sendable {
   public let speaking: Bool
   public let voice: VoiceMark
   public let sharing: Bool
-  public let camera: Bool
   public var id: String { person.id }
 
-  public init(person: Person, you: Bool = false, speaking: Bool = false, voice: VoiceMark = .none, sharing: Bool = false, camera: Bool = false) {
+  public init(person: Person, you: Bool = false, speaking: Bool = false, voice: VoiceMark = .none, sharing: Bool = false) {
     self.person = person
     self.you = you
     self.speaking = speaking
     self.voice = voice
     self.sharing = sharing
-    self.camera = camera
   }
 }
 

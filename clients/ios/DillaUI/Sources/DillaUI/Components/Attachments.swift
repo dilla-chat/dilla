@@ -164,7 +164,7 @@ private struct PictureTile: View {
     }
     .buttonStyle(.plain)
     .isOneButton()
-    .accessibilityLabel(Text(verbatim: tile.name)).accessibilityValue(Text(verbatim: tile.value))
+    .accessibilityLabel(Text(said: tile.name)).accessibilityValue(Text(said: tile.value))
   }
 }
 
@@ -195,7 +195,7 @@ private struct CardRow<Buttons: View>: View {
         .frame(maxWidth: .infinity, alignment: .leading)
       }
       .padding(.vertical, Sizes.dropdownPadding).frame(minHeight: Sizes.fileCard)
-      .accessibilityElement(children: .ignore).accessibilityLabel(Text(verbatim: name)).accessibilityValue(Text(verbatim: about))
+      .accessibilityElement(children: .ignore).accessibilityLabel(Text(said: name)).accessibilityValue(Text(said: about))
       HStack(spacing: 0) { buttons }
     }
     .padding(.horizontal, Sizes.fieldPadding)
@@ -239,7 +239,7 @@ private struct UploadRow: View {
       Button(action: remove) {
         Icons.close.resizable().frame(width: Sizes.rowIcon, height: Sizes.rowIcon).foregroundStyle(Colors.textStrong).frame(width: Sizes.touchTarget, height: Sizes.touchTarget).contentShape(Rectangle())
       }
-      .buttonStyle(.plain).accessibilityLabel(Text(verbatim: Words.shellTrayRemove(name: name)))
+      .buttonStyle(.plain).accessibilityLabel(Text(said: Words.shellTrayRemove(name: name)))
     }
     .progress(step).clipShape(RoundedRectangle(cornerRadius: Sizes.radiusCard))
   }
@@ -257,8 +257,8 @@ struct LinkPreviewView: View {
       HStack(alignment: .top, spacing: Sizes.fileCardGap) {
         VStack(alignment: .leading, spacing: Sizes.textGapSmall) {
           Text(verbatim: preview.link.host).type(Type.extraSmall).foregroundStyle(look.colors.textQuiet)
-          Text(verbatim: preview.title).type(Type.body.semibold).foregroundStyle(look.colors.accentSign)
-          if let text = preview.text { Text(verbatim: text).type(Type.interface).foregroundStyle(Colors.textStrong) }
+          Text(verbatim: preview.title).type(Type.body.semibold).foregroundStyle(look.colors.accentSign).lineLimit(2).mayShorten()
+          if let text = preview.text { Text(verbatim: text).type(Type.interface).foregroundStyle(Colors.textStrong).lineLimit(1).mayShorten() }
         }
         .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
         if let picture = preview.picture, !look.isLarge { pictures.picture(picture).frame(width: Sizes.previewPicture, height: Sizes.previewPicture).clipShape(RoundedRectangle(cornerRadius: Sizes.radiusButton)) }
@@ -267,7 +267,7 @@ struct LinkPreviewView: View {
     }
     .buttonStyle(.plain)
     .isOneButton()
-    .accessibilityLabel(Text(verbatim: preview.spoken)).accessibilityAddTraits(.isLink)
+    .accessibilityLabel(Text(said: preview.spoken)).accessibilityAddTraits(.isLink)
   }
 }
 
@@ -311,7 +311,8 @@ struct FileTray: View {
         if look.isLarge {
           ForEach(uploads) { file in UploadRow(name: file.name, step: file.step) { retry(file.id) } remove: { remove(file.id) } }
         } else {
-          LazyVGrid(columns: [GridItem(.adaptive(minimum: Sizes.trayTileWidth, maximum: Sizes.trayTileWidth), spacing: Sizes.bannerGap, alignment: .topLeading)], alignment: .leading, spacing: Sizes.bannerGap) { ForEach(uploads, content: tile) }
+          ScrollView(.horizontal) { HStack(alignment: .top, spacing: Sizes.bannerGap) { ForEach(uploads, content: tile) } }
+            .scrollIndicators(.hidden).scrollBounceBehavior(.basedOnSize, axes: .horizontal).accessibilityIdentifier(Sideways.identifier)
         }
         if uploads.contains(where: { $0.picture != nil }) { Text(verbatim: Words.dEAThePlaceItWasTaken()).type(Type.extraSmall).foregroundStyle(look.colors.textQuiet) }
       }
@@ -325,14 +326,14 @@ struct FileTray: View {
       TrayPicture(picture: file.picture, step: file.step)
         .overlay(alignment: .topTrailing) {
           Button { remove(file.id) } label: { CloseMark(size: Sizes.floatingPictureClose).frame(width: Sizes.touchTarget, height: Sizes.touchTarget).contentShape(Rectangle()) }
-            .buttonStyle(.plain).accessibilityLabel(Text(verbatim: Words.shellTrayRemove(name: file.name)))
+            .buttonStyle(.plain).accessibilityLabel(Text(said: Words.shellTrayRemove(name: file.name)))
         }
       VStack(alignment: .leading, spacing: 0) {
         FileName(name: file.name).foregroundStyle(Colors.textStrong)
         Text(verbatim: file.step.words).foregroundStyle(file.step.isWrong ? Colors.danger : look.colors.textQuiet)
       }
       .type(Type.extraSmall).padding(.top, Sizes.composerGap)
-      .accessibilityElement(children: .ignore).accessibilityLabel(Text(verbatim: file.name)).accessibilityValue(Text(verbatim: file.step.words)).accessibilitySortPriority(2)
+      .accessibilityElement(children: .ignore).accessibilityLabel(Text(said: file.name)).accessibilityValue(Text(said: file.step.words)).accessibilitySortPriority(2)
       if file.step.hasFailed {
         Button { retry(file.id) } label: {
           Text(verbatim: Words.shellMessageRetry()).type(Type.extraSmall).foregroundStyle(look.colors.accentSign).frame(minWidth: Sizes.touchTarget, minHeight: Sizes.touchTarget, alignment: .leading).contentShape(Rectangle())

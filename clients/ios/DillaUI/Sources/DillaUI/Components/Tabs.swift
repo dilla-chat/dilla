@@ -34,8 +34,8 @@ struct TabsBar: View {
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
-    .accessibilityLabel(Text(verbatim: name(tab)))
-    .accessibilityValue(Text(verbatim: said(mark)))
+    .accessibilityLabel(Text(said: name(tab)))
+    .accessibilityValue(Text(said: said(mark)))
     .accessibilityAddTraits(isActive ? .isSelected : [])
     .accessibilityShowsLargeContentViewer { Label { Text(verbatim: name(tab)) } icon: { icon(tab) } }
   }

@@ -64,12 +64,12 @@ private struct OpenFieldView: View {
         Button { onAction(.attach) } label: {
           Text(verbatim: "+").type(Type.heading.regular).foregroundStyle(Colors.textStrong).frame(width: Sizes.attachButtonWidth, height: height).contentShape(Rectangle())
         }
-        .buttonStyle(.plain).accessibilityLabel(Text(verbatim: Words.dAChannelAttachAPhotoOrFile()))
+        .buttonStyle(.plain).accessibilityLabel(Text(said: Words.dAChannelAttachAPhotoOrFile()))
         HStack(alignment: .top, spacing: Sizes.fieldGap) {
           Text(verbatim: "›").type(Type.field.bold).foregroundStyle(look.colors.accentSign).accessibilityHidden(true)
           TextField(text: Binding(get: { field.text }, set: { if $0 != field.text { onAction(.edit($0)) } }), axis: .vertical) { EmptyView() }
             .lineLimit(1...(look.isLarge ? Sizes.largestMessageFieldMaxLines : Sizes.messageFieldMaxLines)).type(Type.field).foregroundStyle(look.colors.textBody).focused($isInUse)
-            .accessibilityLabel(Text(verbatim: name.plain)).accessibilityIdentifier(BoxedField.identifier)
+            .accessibilityLabel(Text(said: name)).accessibilityIdentifier(BoxedField.identifier)
             .hint(look.isLarge ? Words.dmCallMessage() : name, isShown: field.text.isEmpty, Type.field)
         }
         .padding(.horizontal, Sizes.fieldPadding).padding(.vertical, Sizes.composerPaddingVertical - 1).frame(minHeight: height)
@@ -129,7 +129,7 @@ private struct SendButton: View {
         .frame(width: size, height: size).background(isOff ? Colors.surfaceHigh : Colors.accent, in: RoundedRectangle(cornerRadius: Sizes.radiusButton))
         .overlay { if isOff, let border = look.lengths.offBorder { RoundedRectangle(cornerRadius: Sizes.radiusButton).strokeBorder(look.colors.controlEdge, style: border) } }.contentShape(Rectangle())
     }
-    .buttonStyle(.plain).disabled(isOff).accessibilityLabel(Text(verbatim: Words.shellComposerSend()))
+    .buttonStyle(.plain).disabled(isOff).accessibilityLabel(Text(said: Words.shellComposerSend()))
   }
 }
 
@@ -142,7 +142,7 @@ private struct FieldStrip: View {
 
   var body: some View {
     HStack(spacing: Sizes.fieldGap) {
-      Text(marked).type(Type.interface).foregroundStyle(look.colors.textQuiet).frame(maxWidth: .infinity, alignment: .leading).accessibilityLabel(Text(verbatim: text.plain))
+      Text(marked).type(Type.interface).foregroundStyle(look.colors.textQuiet).frame(maxWidth: .infinity, alignment: .leading).accessibilityLabel(Text(said: text))
       StripCross(title: cancelTitle, action: cancel).padding(.vertical, (Sizes.replyStrip - Sizes.touchTarget) / 2)
     }
     .padding(.leading, Sizes.fieldPadding).frame(minHeight: Sizes.replyStrip)
@@ -169,7 +169,7 @@ private struct StripCross: View {
     Button(action: action) {
       Icons.close.resizable().frame(width: Sizes.serverSwitchIcon, height: Sizes.serverSwitchIcon).foregroundStyle(look.colors.textQuiet).frame(width: Sizes.touchTarget, height: Sizes.touchTarget).contentShape(Rectangle())
     }
-    .buttonStyle(.plain).accessibilityLabel(Text(verbatim: title))
+    .buttonStyle(.plain).accessibilityLabel(Text(said: title))
   }
 }
 
@@ -212,7 +212,7 @@ private struct SuggestionList: View {
           HStack(spacing: Sizes.rowGap) { row(suggestions[at]) }
             .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, Sizes.fieldPadding).padding(.vertical, look.isLarge ? Sizes.rowPreviewGap : 0).frame(minHeight: Sizes.touchTarget)
         }
-        .buttonStyle(RowStyle()).isOneButton().accessibilityLabel(Text(verbatim: spoken(suggestions[at]).plain))
+        .buttonStyle(RowStyle()).isOneButton().accessibilityLabel(Text(said: spoken(suggestions[at]).plain))
       }
     }
   }

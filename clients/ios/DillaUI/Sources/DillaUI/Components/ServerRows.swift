@@ -20,9 +20,12 @@ struct ServersDropdown: View {
     .padding(.horizontal, Sizes.dropdownMargin).padding(.vertical, Sizes.dropdownRowPadding)
   }
 
+  /// "midgard.example · @ada"
+  static func line(of group: InstanceGroup) -> String { "\(group.host.isolated) · \("@\(group.handle)".isolated)" }
+
   private func instance(_ group: InstanceGroup) -> some View {
     VStack(alignment: .leading, spacing: Sizes.textGapSmall) {
-      Text(verbatim: "\(group.host) · @\(group.handle)")
+      Text(ours: Self.line(of: group))
       if !group.reachable { Text(verbatim: Words.c3CantBeReachedRightNow(time: group.lastSeen ?? "")).foregroundStyle(Colors.warn) }
     }
     .type(Type.extraSmall).foregroundStyle(look.colors.textQuiet)
@@ -61,7 +64,7 @@ struct ServerRowView: View {
     // no role: "Server actions" in the list of the row.
     .highPriorityGesture(LongPressGesture().onEnded { _ in actions() })
     .isOneButton()
-    .accessibilityLabel(Text(verbatim: row.name)).accessibilityValue(Text(verbatim: [row.isOpen ? Words.c1C3ServerOpenNow() : "", row.mark.spoken, count ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")))
+    .accessibilityLabel(Text(said: row.name)).accessibilityValue(Text(said: [row.isOpen ? Words.c1C3ServerOpenNow() : "", row.mark.spoken, count ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")))
     .offers([ReaderAction(Words.createActions(), actions)])
   }
 

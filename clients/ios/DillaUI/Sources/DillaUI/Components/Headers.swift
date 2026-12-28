@@ -10,7 +10,7 @@ struct FormHeader: View {
   var body: some View {
     HStack(spacing: 0) {
       if let back { BackButton(action: back).padding(.leading, -Sizes.fieldPadding) }
-      Text(verbatim: place).type(Type.interface).foregroundStyle(look.colors.textQuiet)
+      Text(ours: place).type(Type.interface).foregroundStyle(look.colors.textQuiet)
       Spacer(minLength: 0)
     }
     .frame(minHeight: Sizes.touchTarget)
@@ -27,7 +27,7 @@ struct BackButton: View {
       Text(verbatim: "‹").type(Type.heading.regular).foregroundStyle(look.colors.accentSign)
         .frame(minWidth: Sizes.touchTarget, minHeight: Sizes.touchTarget).contentShape(Rectangle())
     }
-    .buttonStyle(.plain).accessibilityLabel(Text(verbatim: name ?? Words.factorBack()))
+    .buttonStyle(.plain).accessibilityLabel(Text(said: name ?? Words.factorBack()))
   }
 }
 
@@ -68,23 +68,23 @@ struct PhoneHeader: View {
           if state.isChannel { Text(verbatim: "# ").type(Type.row).foregroundStyle(look.colors.textQuiet) }
           Text(verbatim: state.title).type(Type.row.bold).foregroundStyle(Colors.text).lineLimit(1).mayShorten()
         }
-        if let line, !look.isLarge { Text(verbatim: line).type(Type.extraSmall).foregroundStyle(look.colors.textQuiet).lineLimit(1).mayShorten() }
+        if let line, !look.isLarge { Text(ours: line).type(Type.extraSmall).foregroundStyle(look.colors.textQuiet).lineLimit(1).mayShorten() }
       }
       .frame(maxWidth: .infinity, minHeight: Sizes.touchTarget, alignment: .leading)
-      .accessibilityElement(children: .ignore)
-      .accessibilityLabel(Text(verbatim: state.title)).accessibilityValue(Text(verbatim: line ?? "")).accessibilityAddTraits(.isHeader)
+      .accessibilityElement(children: .combine) // with the texts left out, the audit finds a cut one that is not there
+      .accessibilityLabel(Text(said: state.title)).accessibilityValue(Text(said: line?.plain ?? "")).accessibilityAddTraits(.isHeader)
       ForEach(state.buttons, id: \.self) { button in
         Button { press(button) } label: {
           button.icon.resizable().frame(width: Sizes.headerIcon, height: Sizes.headerIcon).foregroundStyle(Colors.textStrong).frame(width: Sizes.touchTarget, height: Sizes.touchTarget).contentShape(Rectangle())
         }
-        .buttonStyle(.plain).accessibilityLabel(Text(verbatim: button.name))
+        .buttonStyle(.plain).accessibilityLabel(Text(said: button.name))
       }
     }
     .padding(.horizontal, Sizes.headerPadding).frame(height: look.isLarge ? Sizes.largestHeader : Sizes.header)
     .overlay(alignment: .bottom) { look.colors.hairline.frame(height: 1) }
   }
 
-  private var line: String? { state.person.map { "@\($0.handle) · \($0.presence.word)" } ?? [state.line, state.members.map { Words.settingsRedesignMembersCountOther(n: $0) }].compactMap(\.self).joined(separator: " · ").nonEmpty }
+  var line: String? { state.person.map { "\("@\($0.handle)".isolated) · \($0.presence.word)" } ?? [state.line.map(\.isolated), state.members.map { Words.settingsRedesignMembersCountOther(n: $0) }].compactMap(\.self).joined(separator: " · ").nonEmpty }
 }
 
 extension String {
@@ -102,7 +102,7 @@ struct BrandHeader: View {
       Text(verbatim: name).type(Type.interface.bold.inCapitals).foregroundStyle(Colors.text)
     }
     .frame(minHeight: Sizes.touchTarget)
-    .accessibilityElement(children: .ignore).accessibilityLabel(Text(verbatim: name))
+    .accessibilityElement(children: .ignore).accessibilityLabel(Text(said: name))
   }
 }
 
@@ -173,14 +173,14 @@ struct HomeHeader: View {
       }
       .buttonStyle(.plain)
       .isOneButton()
-      .accessibilityLabel(Text(verbatim: spoken)).accessibilityAddTraits(.isHeader)
+      .accessibilityLabel(Text(said: spoken)).accessibilityAddTraits(.isHeader)
       // A stop of its own: the name says where it leads, not who is there. A finger goes through it.
       .overlayPreferenceValue(LinePlace.self) { place in
         if let place, let line {
           GeometryReader { space in
             // The middle of the button is the name's, also where a large line reaches over it.
             let top = max(space[place].minY, space.size.height / 2 + 1)
-            Color.clear.accessibilityElement().accessibilityLabel(Text(verbatim: line.plain)).accessibilityAddTraits(.isStaticText)
+            Color.clear.accessibilityElement().accessibilityLabel(Text(said: line)).accessibilityAddTraits(.isStaticText)
               .frame(width: space[place].width, height: max(space[place].maxY - top, 1)).offset(x: space[place].minX, y: top)
           }
           .allowsHitTesting(false)
@@ -193,7 +193,7 @@ struct HomeHeader: View {
           .overlay { RoundedRectangle(cornerRadius: Sizes.radiusButton).strokeBorder(look.colors.controlEdge) }
           .contentShape(Rectangle())
       }
-      .buttonStyle(.plain).accessibilityLabel(Text(verbatim: Words.signalSettingsKeyboardSearch()))
+      .buttonStyle(.plain).accessibilityLabel(Text(said: Words.signalSettingsKeyboardSearch()))
     }
     .padding(EdgeInsets(top: Sizes.headerHomePaddingTop, leading: Sizes.headerHomePaddingStart, bottom: Sizes.headerHomePaddingBottom, trailing: Sizes.headerHomePaddingEnd))
     .overlay(alignment: .bottom) { look.colors.hairline.frame(height: 1) }

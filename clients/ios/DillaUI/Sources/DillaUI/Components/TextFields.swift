@@ -154,6 +154,8 @@ private struct TextInput: UIViewRepresentable {
     field.autocapitalizationType = .none
     field.spellCheckingType = .no
     field.smartInsertDeleteType = .no
+    field.inlinePredictionType = .no
+    field.writingToolsBehavior = .none
     field.keyboardAppearance = .dark
     switch kind {
     case .invite: (field.keyboardType, field.returnKeyType) = (.URL, .go)
@@ -179,7 +181,7 @@ private struct TextInput: UIViewRepresentable {
       field.attributedPlaceholder = NSAttributedString(string: placeholder, attributes: style)
       field.tintColor = isDrawn ? look.colors.accentSign.forTheSystem : .clear
     }
-    if field.isEnabled == isOff { field.isEnabled = !isOff }
+    field.isRefusing = isOff
     field.accessibilityLabel = label
     field.spokenValue = value
     if field.text != text, field.markedTextRange == nil { field.write(text, cursor: text.utf16.count) } // letters that are being composed stay
@@ -201,7 +203,13 @@ private struct TextInput: UIViewRepresentable {
       held = input.text
     }
 
+    /// While something is under way the field stays in use, with its keyboard, and takes nothing. A field that is switched off lets
+    /// go of the keyboard and does not get it back.
+    func textField(_ field: UITextField, shouldChangeCharactersIn range: NSRange, replacementString string: String) -> Bool { !input.isOff }
+    func textFieldShouldBeginEditing(_ field: UITextField) -> Bool { !input.isOff }
+
     @objc func changed(_ field: InsetField) {
+      if input.isOff { return field.text == held ? () : field.write(held, cursor: held.utf16.count) }
       let typed = field.text ?? "", kept = input.clean(typed)
       if field.markedTextRange != nil {
         if kept == typed { tell(kept) }
@@ -249,6 +257,8 @@ final class InsetField: UITextField {
   var inset: CGFloat = 0
   /// Its cursor is not drawn, so it may not be anywhere else.
   var staysAtEnd = false
+  /// It takes nothing now, and says so.
+  var isRefusing = false
   /// Said in place of the text, such as how much of a key is there.
   var spokenValue: String?
 
@@ -266,6 +276,11 @@ final class InsetField: UITextField {
     // Of a password not even how long it is. Told nothing, the system would count its letters.
     get { isSecureTextEntry ? "" : spokenValue ?? super.accessibilityValue }
     set { super.accessibilityValue = newValue }
+  }
+
+  override var accessibilityTraits: UIAccessibilityTraits {
+    get { isRefusing ? super.accessibilityTraits.union(.notEnabled) : super.accessibilityTraits }
+    set { super.accessibilityTraits = newValue }
   }
 
   func write(_ new: String, cursor: Int) {

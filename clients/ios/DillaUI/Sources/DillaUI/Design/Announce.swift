@@ -26,8 +26,8 @@ public struct ReaderFocus: Sendable {
 }
 
 extension View {
-  /// Says the text when it comes and when another takes its place. A number that counts down does not make it another text.
-  func announced(_ text: String) -> some View { modifier(Announced(text: text)) }
+  /// Says the text when it comes and when another takes its place. `isCountdown`: another number does not make it another text.
+  func announced(_ text: String, isCountdown: Bool = false) -> some View { modifier(Announced(text: text.plain, isCountdown: isCountdown)) }
 }
 
 /// Something that a screen reader's list of actions offers.
@@ -41,13 +41,14 @@ extension View {
   /// What a swipe, a long press or a part of the view does, for someone who hears the screen: read in this order.
   func offers(_ actions: [ReaderAction]) -> some View {
     // SwiftUI hands the system the last one first.
-    accessibilityActions { ForEach(actions.indices.reversed(), id: \.self) { at in Button(action: actions[at].does) { Text(verbatim: actions[at].title) } } }
+    accessibilityActions { ForEach(actions.indices.reversed(), id: \.self) { at in Button(action: actions[at].does) { Text(said: actions[at].title) } } }
   }
 }
 
 private struct Announced: ViewModifier {
   @Environment(\.announce) private var announce
   let text: String
+  let isCountdown: Bool
 
-  func body(content: Content) -> some View { content.onChange(of: text.filter { !$0.isNumber }, initial: true) { announce(text) } }
+  func body(content: Content) -> some View { content.onChange(of: isCountdown ? text.filter { !$0.isNumber } : text, initial: true) { announce(text) } }
 }

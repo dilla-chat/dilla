@@ -14,7 +14,7 @@ struct HomeScreen: View {
         HomeHeader(name: server.name, mentionsElsewhere: server.mentionsElsewhere, line: line(of: server), isLive: state.rows != .loading, openServers: { send(.openServers) }, search: { send(.search) })
       }
       if case .channelGone(let channel) = state.notice {
-        BannerView(kind: .news, text: Words.cYouCanNoLongerSee(channel: channel)).padding(.top, Sizes.bannerMarginTop).padding(.horizontal, Sizes.marginBanner)
+        BannerView(kind: .news, text: Words.cYouCanNoLongerSee(channel: channel.isolated)).padding(.top, Sizes.bannerMarginTop).padding(.horizontal, Sizes.marginBanner)
       }
       list.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
       if let bar = state.callBar { CallBarView(bar: bar) { send(.openCall) } mute: { send(.toggleMute) } leave: { send(.leaveCall) }.transition(look.reducedMotion ? .identity : .move(edge: .bottom)) }

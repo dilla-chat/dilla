@@ -43,7 +43,7 @@ private struct ComponentsScreen: View {
     case .question: Question(title: Words.shellDeleteTitle(), text: Words.shellDeleteBody(), main: SheetAction(title: Words.shellDeleteConfirm(), isDanger: true, action: press), onCancel: press)
     case .explainer(let room):
       Explainer(
-        icon: Icons.microphone, title: Words.a5MicrophoneTalkInLounge(room: room), text: Words.a5MicrophoneDillaUsesTheMicrophoneOnly(),
+        icon: Icons.microphone, title: Words.a5MicrophoneTalkInLounge(room: room.isolated), text: Words.a5MicrophoneDillaUsesTheMicrophoneOnly(),
         main: SheetAction(title: Words.a5Continue(), action: press), other: SheetAction(title: Words.a5MicrophoneJoinAndListenOnly(), action: press), onClose: press)
     case .outputs(let state): OutputSheet(state: state, choose: { send(.output(id: $0)) }, more: press, onClose: press)
     default: EmptyView()
@@ -79,8 +79,8 @@ private struct ComponentsScreen: View {
         Group {
           switch banner {
           case .messageGone: BannerView(kind: banner.kind, text: Words.searchUnavailable())
-          case .numberChanged: BannerView(kind: banner.kind, text: Words.privacyChangedAlert(name: name), button: (Words.settingsRedesignSafetyCompare(), press))
-          case .reportRefused: BannerView(kind: banner.kind, text: Words.h2H3ReportTheReportWasNotAccepted(), detail: Words.h2H3ReportInstanceRefusedItCode(instance: instance, code: code))
+          case .numberChanged: BannerView(kind: banner.kind, text: Words.privacyChangedAlert(name: name.isolated), button: (Words.settingsRedesignSafetyCompare(), press))
+          case .reportRefused: BannerView(kind: banner.kind, text: Words.h2H3ReportTheReportWasNotAccepted(), detail: Words.h2H3ReportInstanceRefusedItCode(instance: instance.isolated, code: code))
           }
         }
         .padding(.top, Sizes.bannerMarginTop).padding(.horizontal, Sizes.marginBanner)
@@ -154,7 +154,7 @@ private struct ComponentsScreen: View {
         ReactionChips(reactions: few, onAction: act)
         ThreadChipView(thread: thread, open: press)
         // In a message its text is a part of one stop; alone it has to be made one.
-        MessageText(spans: text, onAction: act).accessibilityElement(children: .ignore).accessibilityLabel(Text(verbatim: text.spoken()))
+        MessageText(spans: text, onAction: act).accessibilityElement(children: .ignore).accessibilityLabel(Text(said: text.spoken()))
         HStack(spacing: Sizes.listPadding) { ForEach(Tag.allCases, id: \.self) { TagView(tag: $0) } }
         ReactionChips(reactions: many, canReact: false, all: all, onAction: act)
       }
@@ -272,6 +272,6 @@ private struct ComponentsScreen: View {
   private var icon: some View {
     HStack(spacing: Sizes.roomGap) { ForEach(BrandMark.Version.allCases, id: \.self) { BrandMark($0, size: Sizes.roomAvatar3To6) } }
       .frame(maxWidth: .infinity)
-      .accessibilityElement(children: .ignore).accessibilityLabel(Text(verbatim: Words.settingsRedesignAboutGroupDilla()))
+      .accessibilityElement(children: .ignore).accessibilityLabel(Text(said: Words.settingsRedesignAboutGroupDilla()))
   }
 }

@@ -55,7 +55,7 @@ struct RowSkeleton: View {
     }
     .loadingPulse()
     .accessibilityElement(children: .ignore)
-    .accessibilityLabel(Text(verbatim: label ?? "")).accessibilityHidden(label == nil)
+    .accessibilityLabel(Text(said: label ?? "")).accessibilityHidden(label == nil)
   }
 }
 

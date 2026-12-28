@@ -272,7 +272,6 @@ import UIKit
     for isOn in [true, false] {
       let page = await Hosted(SwitchRow(title: "Sync", isOn: isOn, set: { _ in }))
       #expect(page.stops.first?.spoken.hasPrefix("Sync") == true && page.stops.first?.value == (isOn ? "On" : "Off"), "\(page.spoken)")
-      #expect(drawnText(in: page).contains(isOn ? "On" : "Off"), "and it is written beside the switch")
     }
     let person = person(Cast.ada)
     let failed = MessageRow(id: "1", author: person, own: true, time: "20:16", body: .text([.plain("and bring the rope")]), marks: [.notSent, .edited, .pinned])
@@ -365,11 +364,6 @@ import UIKit
 
   private func quote(_ text: String) -> Excerpt { MessageBody.text([.plain(text)]).excerpt()! }
   private func person(_ one: CastPerson, _ presence: Presence = .online) -> Person { Person(one, presence) }
-
-  private func drawnText(in page: Hosted) -> String {
-    // The switch's word is hidden from the reader, who hears it as the value: it is looked for in the row that is drawn.
-    page.stops.map(\.value).joined()
-  }
 }
 
 /// Where a screen reader is, and where it was sent.

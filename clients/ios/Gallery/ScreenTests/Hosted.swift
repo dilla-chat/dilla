@@ -107,6 +107,45 @@ import UIKit
   }
 }
 
+/// The pixels of a hosted view, two for each point of the screen's.
+@MainActor struct Picture {
+  private static let scale = 2
+  private let pixels: [UInt8], wide: Int, high: Int
+
+  init(_ page: Hosted) {
+    let size = page.window.bounds.size, format = UIGraphicsImageRendererFormat()
+    format.scale = CGFloat(Self.scale)
+    let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in page.window.drawHierarchy(in: page.window.bounds, afterScreenUpdates: true) }
+    (wide, high) = (Int(size.width) * Self.scale, Int(size.height) * Self.scale)
+    var pixels = [UInt8](repeating: 0, count: wide * high * 4)
+    let context = CGContext(data: &pixels, width: wide, height: high, bitsPerComponent: 8, bytesPerRow: wide * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+    if let drawn = image.cgImage { context?.draw(drawn, in: CGRect(x: 0, y: 0, width: wide, height: high)) }
+    self.pixels = pixels
+  }
+
+  /// Where the colour is, give or take what the drawing rounds.
+  func places(of color: Color, in area: CGRect? = nil, within: Int = 6) -> [CGPoint] {
+    var (red, green, blue): (CGFloat, CGFloat, CGFloat) = (0, 0, 0)
+    UIColor(color).getRed(&red, green: &green, blue: &blue, alpha: nil)
+    let parts = [red, green, blue].map { Int(($0 * 255).rounded()) }
+    let whole = CGRect(x: 0, y: 0, width: wide / Self.scale, height: high / Self.scale), area = area.map(whole.intersection) ?? whole
+    var found: [CGPoint] = []
+    for y in Int(area.minY) * Self.scale..<Int(area.maxY) * Self.scale {
+      for x in Int(area.minX) * Self.scale..<Int(area.maxX) * Self.scale {
+        let at = (y * wide + x) * 4
+        if abs(Int(pixels[at]) - parts[0]) <= within, abs(Int(pixels[at + 1]) - parts[1]) <= within, abs(Int(pixels[at + 2]) - parts[2]) <= within {
+          found.append(CGPoint(x: CGFloat(x) / CGFloat(Self.scale), y: CGFloat(y) / CGFloat(Self.scale)))
+        }
+      }
+    }
+    return found
+  }
+
+  var colours: Int { Set(stride(from: 0, to: pixels.count, by: 4).map { [pixels[$0], pixels[$0 + 1], pixels[$0 + 2]] }).count }
+
+  func isLike(_ other: Picture) -> Bool { pixels == other.pixels }
+}
+
 /// What was announced.
 @MainActor final class Heard { var said: [String] = [] }
 

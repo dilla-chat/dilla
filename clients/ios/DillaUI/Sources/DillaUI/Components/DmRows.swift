@@ -81,7 +81,7 @@ struct DmRowView: View {
     // no role: "Conversation actions" in the list of the row.
     .highPriorityGesture(LongPressGesture().onEnded { _ in actions() })
     .isOneButton()
-    .accessibilityLabel(Text(verbatim: row.title)).accessibilityValue(Text(verbatim: spoken(mark)))
+    .accessibilityLabel(Text(said: row.title)).accessibilityValue(Text(said: spoken(mark)))
     .offers([ReaderAction(Words.s413ConversationActions(), actions)] + (isNew ? [ReaderAction(Words.shellChannelsMarkRead(), markRead)] : []))
     .swipe(Swipe(toTheRight: false), title: Words.shellChannelsMarkRead(), held: swiped, action: isNew ? markRead : nil)
   }

@@ -55,8 +55,8 @@ struct SignInStep<Content: View, Foot: View>: View {
     FormScreen {
       FormHeader(place: place, back: back)
       StepLabel(text: Words.a2Step1SignInStepNOf(n: step), step: step, of: 4).padding(.top, Sizes.formButtonTop)
-      Text(verbatim: title).type(Type.heading).foregroundStyle(Colors.text).accessibilityAddTraits(.isHeader).padding(.top, Sizes.formTitleTop)
-      if let text { Text(verbatim: text).type(Type.body).foregroundStyle(look.colors.textQuiet).padding(.top, Sizes.sheetTitleGap) }
+      Text(ours: title).type(Type.heading).foregroundStyle(Colors.text).accessibilityAddTraits(.isHeader).padding(.top, Sizes.formTitleTop)
+      if let text { Text(ours: text).type(Type.body).foregroundStyle(look.colors.textQuiet).padding(.top, Sizes.sheetTitleGap) }
       content
     } foot: {
       foot
@@ -112,7 +112,7 @@ struct ChoiceCard: View {
         Circle().strokeBorder(isChosen ? look.colors.accentSign : look.colors.controlEdge, lineWidth: isChosen ? Sizes.radioRing : 1).frame(width: Sizes.radio, height: Sizes.radio)
         VStack(alignment: .leading, spacing: Sizes.rowPreviewGap) {
           Text(verbatim: title).type(Type.body.semibold).foregroundStyle(Colors.text)
-          Text(verbatim: text).type(Type.interface).foregroundStyle(Colors.textStrong)
+          Text(ours: text).type(Type.interface).foregroundStyle(Colors.textStrong)
         }
         .multilineTextAlignment(.leading)
       }
@@ -123,7 +123,7 @@ struct ChoiceCard: View {
     }
     .buttonStyle(.plain)
     .isOneButton()
-    .accessibilityLabel(Text(verbatim: title)).accessibilityValue(Text(verbatim: text))
+    .accessibilityLabel(Text(said: title)).accessibilityValue(Text(said: text))
     .accessibilityAddTraits(isChosen ? .isSelected : [])
   }
 }

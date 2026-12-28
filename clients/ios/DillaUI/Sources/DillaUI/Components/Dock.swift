@@ -27,7 +27,7 @@ struct DockButton: View {
       .frame(minWidth: Sizes.dockDiscWidth).contentShape(Rectangle())
     }
     .buttonStyle(.plain).disabled(isOff)
-    .accessibilityLabel(Text(verbatim: spoken ?? title))
+    .accessibilityLabel(Text(said: spoken ?? title))
     .accessibilityShowsLargeContentViewer { Label { Text(verbatim: title) } icon: { icon } }
   }
 
@@ -102,10 +102,10 @@ struct OutputButton: View {
     case .headset: Words.voiceRoomHeadset()
     }
   }
-  private var icon: Image {
+  var icon: Image {
     switch output {
     case .speaker: Icons.speaker
-    case .earpiece: Icons.devicePhone
+    case .earpiece: Icons.call
     case .headset: Icons.headset
     }
   }
@@ -143,13 +143,13 @@ struct OutputSheet: View {
           Text(verbatim: detail).type(Type.extraSmall).foregroundStyle(look.colors.textQuiet)
         }
         .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
-        if output.inUse { Text(verbatim: Words.voiceRoomInUse()).type(Type.interface).foregroundStyle(look.colors.accentSign) }
+        if output.inUse { Text(verbatim: "✓ \(Words.voiceRoomInUse())").type(Type.interface).foregroundStyle(look.colors.accentSign) }
       }
       .padding(.horizontal, Sizes.sheetRowPadding).padding(.vertical, Sizes.dropdownPadding).frame(minHeight: Sizes.outputRow)
     }
     .buttonStyle(RowStyle())
     .isOneButton()
-    .accessibilityLabel(Text(verbatim: name.plain)).accessibilityValue(Text(verbatim: output.inUse ? "\(detail) · \(Words.voiceRoomInUse())" : detail)).accessibilityAddTraits(output.inUse ? .isSelected : [])
+    .accessibilityLabel(Text(said: name)).accessibilityValue(Text(said: output.inUse ? "\(detail) · \(Words.voiceRoomInUse())" : detail)).accessibilityAddTraits(output.inUse ? .isSelected : [])
     .overlay(alignment: .top) { look.colors.hairline.frame(height: 1) }
   }
 }
@@ -159,7 +159,7 @@ extension Output.Way {
     switch self {
     case .speaker: (Words.voiceRoomSpeaker(), Words.voiceRoomThisIphone())
     case .earpiece: (Words.voiceRoomEarpiece(), Words.voiceRoomHeldToTheEar())
-    case .bluetooth(let name): (name, Words.voiceRoomBluetooth())
+    case .bluetooth(let name): (name.plain, Words.voiceRoomBluetooth())
     case .wired: (Words.voiceRoomWiredHeadset(), Words.voiceRoomPluggedIn())
     }
   }

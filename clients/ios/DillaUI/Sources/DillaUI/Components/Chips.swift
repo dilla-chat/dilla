@@ -32,10 +32,10 @@ struct ReactionChips: View {
         Button { onAction(reaction.tapped(canReact: canReact)) } label: { ReactionChip(reaction: reaction) }.buttonStyle(.plain)
           // no role: a reader has "Who reacted" in the message's list. It takes the finger before the message's own long press.
           .highPriorityGesture(LongPressGesture().onEnded { _ in onAction(.whoReacted(reaction.emoji)) })
-          .accessibilityLabel(Text(verbatim: reaction.spoken))
+          .accessibilityLabel(Text(said: reaction.spoken))
       }
-      if more > 0 { Button { onAction(.showReactions) } label: { DashedChip(sign: Words.d4N(n: more)) }.buttonStyle(.plain).accessibilityLabel(Text(verbatim: Words.d4NMore(n: more))) }
-      if canReact { Button { onAction(.moreEmoji) } label: { DashedChip(sign: "+") }.buttonStyle(.plain).accessibilityLabel(Text(verbatim: Words.dEAMoreEmoji())) }
+      if more > 0 { Button { onAction(.showReactions) } label: { DashedChip(sign: Words.d4N(n: more)) }.buttonStyle(.plain).accessibilityLabel(Text(said: Words.d4NMore(n: more))) }
+      if canReact { Button { onAction(.moreEmoji) } label: { DashedChip(sign: "+") }.buttonStyle(.plain).accessibilityLabel(Text(said: Words.dEAMoreEmoji())) }
     }
     .unheard(if: silent)
   }
@@ -115,7 +115,7 @@ struct ThreadChipView: View {
       .padding(.vertical, (Sizes.touchTarget - Sizes.threadChip) / 2).contentShape(Rectangle())
     }
     .buttonStyle(.plain)
-    .isOneButton().accessibilityLabel(Text(verbatim: thread.spoken))
+    .isOneButton().accessibilityLabel(Text(said: thread.spoken))
   }
 }
 

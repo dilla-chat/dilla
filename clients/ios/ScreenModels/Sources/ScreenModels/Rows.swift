@@ -88,10 +88,10 @@ public struct InstanceGroup: Equatable, Identifiable, Sendable, Discreet {
   public var id: String { "\(handle) \(host)" }
 
   public init(host: String, handle: String, reachable: Bool = true, lastSeen: String? = nil, servers: [ServerRow]) {
-    self.host = host
-    self.handle = handle
+    self.host = host.plain
+    self.handle = handle.plain
     self.reachable = reachable
-    self.lastSeen = lastSeen
+    self.lastSeen = lastSeen?.plain
     self.servers = servers
   }
 }

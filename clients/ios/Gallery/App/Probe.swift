@@ -6,10 +6,21 @@ enum Probe: String, View {
   case cut = "probe-cut", small = "probe-small", unnamed = "probe-unnamed", wide = "probe-wide", order = "probe-order", right = "probe-right"
   case untouchable = "probe-untouchable", under = "probe-under", end = "probe-end", shortens = "probe-shortens", fixed = "probe-fixed", field = "probe-field"
   case onTop = "probe-on-top", last = "probe-last", sheet = "probe-sheet", stuck = "probe-stuck", inside = "probe-inside", header = "probe-header", away = "probe-away"
-  case swiped = "probe-swiped", pulled = "probe-pulled", onlyList = "probe-only-list", unheard = "probe-unheard"
+  case swiped = "probe-swiped", pulled = "probe-pulled", onlyList = "probe-only-list", unheard = "probe-unheard", sideways = "probe-sideways"
 
   var body: some View {
     switch self {
+    case .sideways: // a row that goes on beyond the side, wrong at its end
+      VStack {
+        Text(verbatim: "Above").type(DillaUI.`Type`.row).foregroundStyle(Colors.text)
+        ScrollView(.horizontal) {
+          HStack {
+            ForEach(1...8, id: \.self) { at in Button {} label: { Text(verbatim: "Tile \(at)").type(DillaUI.`Type`.row).frame(width: 100, height: 60).contentShape(Rectangle()) }.buttonStyle(.plain) }
+            Button {} label: { Text(verbatim: "Tiny").type(DillaUI.`Type`.tabLabel).fixedSize().frame(width: 30, height: 30).contentShape(Rectangle()) }.buttonStyle(.plain)
+          }
+        }
+        .accessibilityIdentifier(Sideways.identifier)
+      }
     case .cut:
       Text(verbatim: "A sentence that is far too long to stand on one single line of a phone").type(DillaUI.`Type`.body).lineLimit(1)
     case .small:

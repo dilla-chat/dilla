@@ -9,7 +9,7 @@ struct ConnectionLineView: View {
   var body: some View {
     HStack(spacing: Sizes.connectionGap) {
       Circle().fill(Colors.warn).frame(width: Sizes.connectionDot, height: Sizes.connectionDot)
-      Text(verbatim: text).type(Type.extraSmall).foregroundStyle(look.colors.textQuiet).multilineTextAlignment(.center)
+      Text(ours: text).type(Type.extraSmall).foregroundStyle(look.colors.textQuiet).multilineTextAlignment(.center)
     }
     .frame(maxWidth: .infinity, minHeight: Sizes.connectionLine)
     .background(Colors.ground2)
@@ -25,7 +25,7 @@ extension ConnectionLine {
   fileprivate var text: String {
     switch self {
     case .offline: Words.navLinkOffline()
-    case .connecting(let node): Words.navLinkConnecting(node: node)
+    case .connecting(let node): Words.navLinkConnecting(node: node.isolated)
     case .catchingUp: Words.s42CatchingUp()
     }
   }

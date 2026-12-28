@@ -22,6 +22,12 @@ import UIKit
     }
   }
 
+  /// Without this a page that nobody has built would be left out above without a word.
+  @Test func everyListedPageOfABegunFamilyIsBuilt() {
+    let missing = Family.allCases.filter { !Fixtures.of($0).isEmpty }.flatMap { Catalogue.of($0) }.filter { !$0.read.isEmpty && Fixtures.named($0.id) == nil }.map(\.id)
+    #expect(missing == [], "listed, but there is no fixture")
+  }
+
   @Test func theListHasActionsOnlyForWhatItReads() {
     #expect(Self.pages.count > 30)
     for entry in Family.allCases.flatMap({ Catalogue.of($0) }) where !entry.read.isEmpty { #expect(Set(entry.actions.keys).isSubset(of: entry.read), "\(entry.id)") }

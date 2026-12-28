@@ -1,10 +1,10 @@
-import DillaUI
 import ScreenFixtures
 import ScreenModels
 import SwiftUI
 import Testing
 import UIKit
 
+@testable import DillaUI
 @testable import Gallery
 
 private let largest = 3.1
@@ -155,6 +155,12 @@ private let largest = 3.1
     #expect(fields.last?.isFirstResponder == true)
   }
 
+  /// The third way in is quieter than the others, and on one line as it is drawn.
+  @Test func theIdentityProvidersButtonHasOneLine() async throws {
+    let hosted = try await Hosted.open("SignIn")
+    #expect(try hosted.stop(Words.factorSigninOidcSubmit()).frame.height == Sizes.touchTarget)
+  }
+
   /// While something is under way nothing else can be started, not even the same thing again.
   @Test func whileBusyNothingElseStarts() async throws {
     let host = Cast.midgard.host
@@ -166,6 +172,67 @@ private let largest = 3.1
       #expect(!left.contains(Words.a5Continue()) && !left.contains(Words.j1TryAgain()) && !left.contains(Words.factorSigninUsePasskey()), "\(problem): \(left)")
     }
     #expect(!on(await Hosted(CodeState.screen(Played<CodeState, CodeAction>(CodeState(instance: host, handle: "ada", busy: true))))).contains(Words.factorSigninUseBackup()))
+  }
+
+  /// "Verify" waits for the last digit, and a tap that comes while the code is on its way sends it only once.
+  @Test func verifyWaitsForSixDigitsAndIsSentOnce() async throws {
+    let model = Played(CodeState(instance: Cast.midgard.host, handle: "ada", digits: "12345")) { (state: CodeState, action: CodeAction) in
+      var next = state
+      if action == .verify { next.busy = true }
+      return next
+    }
+    let hosted = await Hosted(CodeState.screen(model))
+    #expect(try hosted.stop(Words.signinTotpSubmit()).traits.contains(.notEnabled))
+    model.state.digits = "123456"
+    await hosted.settle()
+    let button = try hosted.stop(Words.signinTotpSubmit())
+    #expect(!button.traits.contains(.notEnabled))
+    _ = button.element.accessibilityActivate()
+    _ = button.element.accessibilityActivate() // before the screen is drawn again
+    #expect(model.sent == [.verify])
+  }
+
+  /// The keyboard stays while something is under way: the field is still in use afterwards, and takes nothing in between.
+  @Test func aFieldInUseStaysInUseWhileBusy() async throws {
+    let model = Played(CodeState(instance: Cast.midgard.host, handle: "ada", digits: "123456")) { (state: CodeState, action: CodeAction) in
+      var next = state
+      if case .edit(let digits) = action { next.digits = digits }
+      return next
+    }
+    let hosted = await Hosted(CodeState.screen(model)), field = try #require(hosted.views(UITextField.self).first)
+    field.becomeFirstResponder()
+    await hosted.settle()
+    model.state.busy = true
+    await hosted.settle()
+    #expect(field.isFirstResponder, "while busy")
+    field.deleteBackward()
+    await hosted.settle()
+    #expect(field.text == "123456" && model.sent.isEmpty, "\(field.text ?? "") \(model.sent)")
+    #expect(field.accessibilityTraits.contains(.notEnabled), "it is said to take nothing")
+    model.state.busy = false
+    await hosted.settle()
+    #expect(field.isFirstResponder, "afterwards")
+    field.deleteBackward()
+    #expect(model.state.digits == "12345")
+  }
+
+  /// In the app switcher and on a screen that is recorded or mirrored, nobody reads the code or the key.
+  @Test func aPageWithASecretIsCovered() async throws {
+    func view(_ id: String, _ phase: ScenePhase, captured: Bool) async throws -> Picture {
+      guard case .found(let screen) = screen(of: try #require(Fixtures.named(id)).model()) else { throw Hosted.NoScreen(id: id) }
+      return Picture(await Hosted(screen.environment(\.scenePhase, phase).environment(\.isSceneCaptured, captured)))
+    }
+    for id in ["SignInCode", "AddDevice"] {
+      #expect(try await view(id, .active, captured: false).colours > 20, "\(id) is seen")
+      for (phase, captured) in [(ScenePhase.inactive, false), (.background, false), (.active, true)] {
+        #expect(try await view(id, phase, captured: captured).colours == 1, "\(id) \(phase) \(captured)")
+      }
+    }
+  }
+
+  @Test func theKeyboardLearnsNothingOfAKey() async throws {
+    let field = try #require(try await Hosted.open("AddDevice").views(UITextField.self).first)
+    #expect(field.inlinePredictionType == .no && field.writingToolsBehavior == .none && field.autocorrectionType == .no)
   }
 
   @Test func theInstanceAndTheAccountAreNamedWithoutBeingTyped() async throws {

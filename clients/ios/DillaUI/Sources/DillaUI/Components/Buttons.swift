@@ -9,6 +9,8 @@ struct WideButton: View {
   var kind = Kind.main
   /// Drawn after the title; not said.
   var arrow = false
+  /// A way beside the others: lower, and in regular letters.
+  var isLight = false
   var busy = false
   var off = false
   let action: () -> Void
@@ -17,18 +19,18 @@ struct WideButton: View {
     Button(action: action) {
       HStack(spacing: Sizes.buttonGap) {
         if busy { Spinner() }
-        Text(verbatim: arrow ? "\(title) →" : title).type(Type.row.bold).multilineTextAlignment(.center)
+        Text(verbatim: arrow ? "\(title) →" : title).type(isLight ? Type.body : Type.row.bold).multilineTextAlignment(.center)
       }
       .foregroundStyle(ink)
       .padding(.vertical, Sizes.buttonPaddingVertical).padding(.horizontal, Sizes.buttonPaddingHorizontal)
-      .frame(maxWidth: .infinity, minHeight: Sizes.button)
+      .frame(maxWidth: .infinity, minHeight: isLight ? Sizes.touchTarget : Sizes.button)
       .background(ground, in: shape)
       .overlay { if isOff { if let border = look.lengths.offBorder { shape.strokeBorder(look.colors.controlEdge, style: border) } } else if kind == .secondary { shape.strokeBorder(look.colors.controlEdge) } }
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
     .disabled(isOff)
-    .accessibilityLabel(Text(verbatim: title.replacing(" →", with: "").plain))
+    .accessibilityLabel(Text(said: title.replacing(" →", with: "").plain))
   }
 
   private var isOff: Bool { off || busy }
@@ -59,7 +61,7 @@ struct SmallButton: View {
 
   var body: some View {
     Button(action: action) {
-      Text(verbatim: title).type(Type.interfaceLarge.semibold).foregroundStyle(Colors.text).multilineTextAlignment(.center)
+      Text(ours: title).type(Type.interfaceLarge.semibold).foregroundStyle(Colors.text).multilineTextAlignment(.center)
         .fixedSize(horizontal: wide, vertical: false) // the longest of a row takes from the others what it needs
         .padding(.horizontal, wide ? 0 : Sizes.bannerButtonPadding)
         .frame(maxWidth: wide ? .infinity : nil, minHeight: Sizes.buttonSmall)
@@ -79,7 +81,7 @@ struct TextButton: View {
 
   var body: some View {
     Button(action: action) {
-      Text(verbatim: title).type(Type.body).foregroundStyle(quiet ? Colors.textStrong : look.colors.accentSign).multilineTextAlignment(.center)
+      Text(ours: title).type(Type.body).foregroundStyle(quiet ? Colors.textStrong : look.colors.accentSign).multilineTextAlignment(.center)
         .frame(minHeight: Sizes.buttonSmall).contentShape(Rectangle())
     }
     .buttonStyle(.plain)

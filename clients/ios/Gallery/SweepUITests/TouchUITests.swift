@@ -43,7 +43,7 @@ import XCTest
     XCTAssertTrue(chip.waitForExistence(timeout: 5))
     let at = CGPoint(x: chip.frame.midX, y: chip.frame.midY)
     point(x: at.x, y: at.y).press(forDuration: 1)
-    XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'whoReacted'")).firstMatch.waitForExistence(timeout: 5))
+    XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'whoReacted'")).firstMatch.waitForExistence(timeout: 5), "holding a reaction does not tell who reacted; the message's own actions: \(app.staticTexts["openActions"].exists)")
     point(x: at.x, y: at.y).tap()
     XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'react('")).firstMatch.waitForExistence(timeout: 5), "a tap is a reaction")
   }
@@ -59,6 +59,18 @@ import XCTest
       point(x: at.midX, y: at.midY).press(forDuration: 1)
       XCTAssertTrue(app.staticTexts["openActions"].waitForExistence(timeout: 5), "a long press is still the message's")
     }
+  }
+
+  /// How a switch stands is also written, for who does not see its colour. The reader hears it as the value, so only a test sees the
+  /// word itself.
+  func testASwitchHasItsWordBesideIt() {
+    open("K-2-rows:part=settings")
+    let word = { (text: String) in self.app.staticTexts.matching(NSPredicate(format: "label == %@", text)) }
+    XCTAssertTrue(word("On").firstMatch.waitForExistence(timeout: 5))
+    let before = (word("On").count, word("Off").count)
+    app.descendants(matching: .any).matching(NSPredicate(format: "label == %@ AND value ENDSWITH 'On'", "Sync")).firstMatch.tap()
+    XCTAssertTrue(word("Off").element(boundBy: before.1).waitForExistence(timeout: 5), "one more is off")
+    XCTAssertEqual(word("On").count, before.0 - 1)
   }
 
   func testAFingerPullsASheetAway() {

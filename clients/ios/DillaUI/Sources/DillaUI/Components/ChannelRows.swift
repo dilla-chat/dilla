@@ -78,8 +78,8 @@ struct ChannelRowView: View {
     // no role: "Channel actions" in the list of the row.
     .highPriorityGesture(LongPressGesture().onEnded { _ in actions() })
     .isOneButton()
-    .accessibilityLabel(Text(verbatim: Words.s413NameChannel(name: row.name))).accessibilityAddTraits(isSelected ? .isSelected : [])
-    .accessibilityValue(Text(verbatim: [mark.spoken, row.isPrivate ? Words.chpermPrivateTag() : "", note ?? "", row.checking ? Words.s41CheckingWithTheServer() : ""].filter { !$0.isEmpty }.joined(separator: " · ")))
+    .accessibilityLabel(Text(said: Words.s413NameChannel(name: row.name))).accessibilityAddTraits(isSelected ? .isSelected : [])
+    .accessibilityValue(Text(said: [mark.spoken, row.isPrivate ? Words.chpermPrivateTag() : "", note ?? "", row.checking ? Words.s41CheckingWithTheServer() : ""].filter { !$0.isEmpty }.joined(separator: " · ")))
     .accessibilityHint(Text(verbatim: last?.plain ?? ""))
     .offers([ReaderAction(Words.s413ChannelActions(), actions)] + (mark == .none ? [] : [ReaderAction(Words.shellChannelsMarkRead(), markRead)]))
     .swipe(Swipe(toTheRight: false), title: Words.shellChannelsMarkRead(), held: swiped, action: mark == .none ? nil : markRead)
@@ -92,7 +92,7 @@ struct ChannelRowView: View {
 struct VoiceRowView: View {
   @Environment(\.look) private var look
   let row: VoiceRow
-  /// Not live: the count is what was last known, and nobody is said to speak or share now.
+  /// Not live: the count is what was last known, and nobody is said to speak or share now. Green is only what has people to show.
   let isLive: Bool
   let open: () -> Void
   let actions: () -> Void
@@ -103,9 +103,9 @@ struct VoiceRowView: View {
       VStack(spacing: 0) {
         ListRow(name: row.name, strong: false, isClosed: people.isEmpty) {
           let side = look.isLarge ? Sizes.largestRowSign : Sizes.rowIcon
-          (row.isAfk ? Icons.moonAfk : Icons.voice).resizable().frame(width: side, height: side)
+          (row.isAfk ? Icons.moonAfk : Icons.voice).resizable().frame(width: side, height: side).foregroundStyle(people.isEmpty ? look.colors.textQuiet : Colors.live)
         } side: {
-          if row.count > 0 { Text(verbatim: Words.layoutSidebarInVoice(n: row.count)).type(Type.interface).foregroundStyle(isLive ? Colors.liveText : look.colors.textQuiet) }
+          if row.count > 0 { Text(verbatim: Words.layoutSidebarInVoice(n: row.count)).type(Type.interface).foregroundStyle(people.isEmpty ? look.colors.textQuiet : Colors.liveText) }
         }
         ForEach(people) { VoicePersonRow(person: $0) }
       }
@@ -116,8 +116,8 @@ struct VoiceRowView: View {
     // no role: "Channel actions" in the list of the row.
     .highPriorityGesture(LongPressGesture().onEnded { _ in actions() })
     .isOneButton()
-    .accessibilityLabel(Text(verbatim: Words.s413NameVoiceChannelNIn(name: row.name, n: row.count)))
-    .accessibilityValue(Text(verbatim: people.map(\.spoken).joined(separator: " · ")))
+    .accessibilityLabel(Text(said: Words.s413NameVoiceChannelNIn(name: row.name, n: row.count)))
+    .accessibilityValue(Text(said: people.map(\.spoken).joined(separator: " · ")))
     .offers([ReaderAction(Words.s413ChannelActions(), actions)])
   }
 }
@@ -156,7 +156,7 @@ struct VoicePersonRow: View {
 }
 
 extension VoiceMark {
-  fileprivate var icon: Image? {
+  var icon: Image? {
     switch self {
     case .none: nil
     case .muted, .mutedByModerator: Icons.microphoneOff
@@ -194,8 +194,8 @@ struct CategoryRowView: View {
     .buttonStyle(RowStyle())
     .isOneButton()
     .accessibilityAddTraits(.isHeader)
-    .accessibilityLabel(Text(verbatim: text.plain))
-    .accessibilityValue(Text(verbatim: row.folded ? Words.s413CategoryCollapsed() : Words.s413CategoryExpanded()))
+    .accessibilityLabel(Text(said: text))
+    .accessibilityValue(Text(said: row.folded ? Words.s413CategoryCollapsed() : Words.s413CategoryExpanded()))
   }
 }
 
@@ -219,6 +219,6 @@ struct ChannelSkeleton: View {
     }
     .loadingPulse()
     .accessibilityElement(children: .ignore)
-    .accessibilityLabel(Text(verbatim: Words.c1LoadingChannels()))
+    .accessibilityLabel(Text(said: Words.c1LoadingChannels()))
   }
 }

@@ -63,8 +63,8 @@ struct BottomSheet<Content: View>: View {
     VStack(spacing: 0) {
       Capsule().fill(Colors.controlEdge).frame(width: Sizes.sheetHandleWidth, height: Sizes.sheetHandleHeight)
       switch titled {
-      case .heading: Text(verbatim: title).type(Type.large).foregroundStyle(Colors.text).padding(EdgeInsets(top: Sizes.sheetTitleGap, leading: Sizes.sheetRowPadding, bottom: Sizes.sheetTitleGap, trailing: Sizes.sheetRowPadding)).frame(maxWidth: .infinity, alignment: .leading)
-      case .label: Text(verbatim: title).type(Type.micro).foregroundStyle(look.colors.textQuiet).padding(EdgeInsets(top: Sizes.sheetTitleGap, leading: Sizes.sheetRowPadding, bottom: Sizes.sheetTitleGap, trailing: Sizes.sheetRowPadding)).frame(maxWidth: .infinity, alignment: .leading)
+      case .heading: Text(ours: title).type(Type.large).foregroundStyle(Colors.text).padding(EdgeInsets(top: Sizes.sheetTitleGap, leading: Sizes.sheetRowPadding, bottom: Sizes.sheetTitleGap, trailing: Sizes.sheetRowPadding)).frame(maxWidth: .infinity, alignment: .leading)
+      case .label: Text(ours: title).type(Type.micro).foregroundStyle(look.colors.textQuiet).padding(EdgeInsets(top: Sizes.sheetTitleGap, leading: Sizes.sheetRowPadding, bottom: Sizes.sheetTitleGap, trailing: Sizes.sheetRowPadding)).frame(maxWidth: .infinity, alignment: .leading)
       case .spoken: Color.clear.frame(height: Sizes.sheetTitleGap)
       }
     }
@@ -72,7 +72,7 @@ struct BottomSheet<Content: View>: View {
     .frame(minHeight: titled == .spoken ? Sizes.touchTarget : nil, alignment: .bottom)
     .contentShape(Rectangle())
     .accessibilityElement(children: .ignore)
-    .accessibilityLabel(Text(verbatim: title)).accessibilityAddTraits(.isHeader)
+    .accessibilityLabel(Text(said: title)).accessibilityAddTraits(.isHeader)
     .padding(.top, titled == .spoken ? Sizes.sheetHandleHeight + Sizes.sheetTitleGap - Sizes.touchTarget : 0)
   }
 }
@@ -188,7 +188,7 @@ struct SheetRow: View {
     }
     .buttonStyle(RowStyle())
     .isOneButton()
-    .accessibilityLabel(Text(verbatim: row.title.plain)).accessibilityValue(Text(verbatim: row.detail ?? ""))
+    .accessibilityLabel(Text(said: row.title)).accessibilityValue(Text(said: row.detail ?? ""))
     .overlay(alignment: .top) { look.colors.hairline.frame(height: 1) }
   }
 }
@@ -227,7 +227,7 @@ struct Question: View {
   var body: some View {
     BottomSheet(size: .small, title: title, mayGrow: true, onClose: onCancel) {
       VStack(spacing: Sizes.composerGap) {
-        Text(verbatim: text).type(Type.interfaceLarge).foregroundStyle(look.colors.textQuiet).frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, Sizes.sheetPaddingBottom)
+        Text(ours: text).type(Type.interfaceLarge).foregroundStyle(look.colors.textQuiet).frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, Sizes.sheetPaddingBottom)
         WideButton(title: main.title, kind: main.isDanger ? .danger : .main, action: main.action)
         TextButton(title: Words.adminCancel(), quiet: true, action: onCancel)
       }
@@ -251,7 +251,7 @@ struct Explainer: View {
       VStack(spacing: 0) {
         RoundMark(icon: icon, ink: look.colors.accentSign).padding(.bottom, Sizes.formTitleTop)
         Text(verbatim: title).type(Type.large).foregroundStyle(Colors.text).accessibilityHidden(true) // the sheet has said it
-        Text(verbatim: text).type(Type.interfaceLarge).foregroundStyle(Colors.textStrong).padding(.top, Sizes.sheetTitleGap).padding(.bottom, Sizes.formTitleTop)
+        Text(ours: text).type(Type.interfaceLarge).foregroundStyle(Colors.textStrong).padding(.top, Sizes.sheetTitleGap).padding(.bottom, Sizes.formTitleTop)
         WideButton(title: main.title, action: main.action)
         TextButton(title: other.title, quiet: true, action: other.action).padding(.top, Sizes.composerGap)
       }

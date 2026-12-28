@@ -17,16 +17,17 @@ import XCTest
     ("K-3-messages:part=field", .sufficientElementDescription, nil, "a file is called by its name, as somebody gave it"),
   ]
 
-  /// Cut texts that the audit reports without saying which element it means: how many it finds on a page, in one look. Each was
-  /// looked at. One more, or one less, fails: then somebody has to look again.
-  private let nameless = ["Main", "C-1.2", "410-1.1"].map { Nameless(id: $0, look: "small", count: 2, why: "the preview of general and the long channel name, each on one line") } + [
-    Nameless(id: "K-1-navigation:part=headers", look: "small", count: 2, why: "the long channel name, and a line that is whole in the picture"),
-    Nameless(id: "K-2-rows", look: "small", count: 2, why: "the preview of general and the long channel name"),
-    Nameless(id: "K-2-rows:part=dms", look: "small", count: 2, why: "a preview and the long name"),
-    Nameless(id: "K-2-rows:part=swipes", look: "small", count: 1, why: "the preview of general"),
-    Nameless(id: "K-3-messages", look: "small", count: 1, why: "the line about the deleted message: whole here, on one line"),
+  /// Cut texts that the audit reports without saying which element it means: how many it finds on each part of a page, from the top
+  /// down, in one look. Each was looked at. One more or one less on any part fails: then somebody has to look again. To find out
+  /// which one it is, open the page without `looseLines`: then the audit has its name.
+  private let nameless = [("Main", [2, 2]), ("C-1.2", [2]), ("410-1.1", [2])].map { Nameless(id: $0, look: "small", counts: $1, why: "the preview of general and the long channel name, each on one line") } + [
+    Nameless(id: "K-1-navigation:part=headers", look: "small", counts: [1], why: "the long channel name"),
+    Nameless(id: "K-2-rows", look: "small", counts: [2], why: "the preview of general and the long channel name"),
+    Nameless(id: "K-2-rows:part=dms", look: "small", counts: [2], why: "a preview and the long name"),
+    Nameless(id: "K-2-rows:part=swipes", look: "small", counts: [1], why: "the preview of general"),
+    Nameless(id: "K-3-messages:part=cards", look: "small", counts: [1, 1], why: "the text of a preview, which has one line"),
   ]
-  private struct Nameless { let id: String, look: String, count: Int, why: String }
+  private struct Nameless { let id: String, look: String, counts: [Int], why: String }
 
   /// Pages on which something passes the sides, and why.
   private let passing = ["K-2-rows:part=swipes": "two rows as a finger holds them, in the middle of a swipe"]
@@ -107,6 +108,8 @@ import XCTest
     XCTAssertFalse(try look("probe-fixed", .textClipped).issues.isEmpty, "a text cut by its height, without …")
     XCTAssertFalse(try look("probe-fixed", .textClipped, OpenRequest(text: 3.1, looseLines: true)).issues.isEmpty, "a text cut by its height at the largest size")
     XCTAssertEqual(try look("probe-field").unnamed.count, 1, "an empty field with a placeholder and no label: the system's audit lets it pass")
+    let row = try look("probe-sideways")
+    XCTAssertEqual(row.all, ["too small: Tiny: 30 x 30"], "a row that is moved sideways, wrong at its end")
     XCTAssertThrowsError(try look("probe-nothing"))
     XCTAssertEqual(try look("probe-only-list").tooSmall, ["Tiny: 30 x 30"], "a page that is a list and nothing else, wrong at its end")
   }
@@ -144,8 +147,8 @@ import XCTest
   /// What was found on all parts of one id, each thing once.
   private struct Findings {
     var tooSmall: [String] = [], unnamed: [String] = [], beyondTheSides: [String] = [], covered: [String] = [], gone: [String] = [], issues: [String] = []
-    /// The most on one part of the page: the same one is found again on the next part.
-    var nameless = 0
+    /// For each part of the page. One that is on two parts is counted on both.
+    var nameless: [Int] = []
     var order = ReadingOrder()
 
     var all: [String] {
@@ -161,7 +164,7 @@ import XCTest
       do {
         let found = try look(entry.id, audits, request)
         XCTAssertEqual(found.all, [], entry.id)
-        let noted = nameless.first { $0.id == entry.id && $0.look == size }?.count ?? 0
+        let noted = nameless.first { $0.id == entry.id && $0.look == size }?.counts ?? found.nameless.map { _ in 0 }
         XCTAssertEqual(found.nameless, noted, "\(entry.id), \(size): cut texts that the audit does not name")
         more(entry, found)
       } catch {
@@ -199,7 +202,7 @@ import XCTest
   private func look(_ id: String, _ audits: XCUIAccessibilityAuditType = [], _ request: OpenRequest = OpenRequest()) throws -> Findings {
     let screen = try open(id, request)
     let bounds = bounds(request)
-    var found = Findings(), covered: [Int: String] = [:], free: Set<Int> = []
+    var found = Findings(), covered: [Int: String] = [:], free: Set<Int> = [], seenRows: Set<Int> = []
     func add(_ new: [String], to list: inout [String]) { list += new.filter { !list.contains($0) } }
     func check(_ page: Page) throws {
       guard !page.stops.isEmpty else { throw Failure.empty }
@@ -209,7 +212,7 @@ import XCTest
       guard !audits.isEmpty else { return }
       let (named, nameless) = try issues(id, audits)
       add(named, to: &found.issues)
-      found.nameless = max(found.nameless, nameless)
+      found.nameless.append(nameless)
     }
     func place(_ page: Page) {
       let numbers = found.order.add(page.stops.map { ($0.isHeard ? "" : ReadingOrder.unheard) + $0.spoken })
@@ -222,11 +225,30 @@ import XCTest
       }
     }
 
+    /// To the end of each row that is moved sideways, once all of its height is on the screen.
+    func moveRows(on page: Page) throws {
+      for (at, frame) in page.sideways.enumerated() where !seenRows.contains(at) && !frame.isEmpty && bounds.insetBy(dx: -0.5, dy: -0.5).contains(frame) {
+        seenRows.insert(at)
+        let row = screen.scrollViews.matching(identifier: Sideways.identifier).element(boundBy: at)
+        var before = page.stops
+        for step in 0...20 {
+          guard step < 20 else { throw Failure.endless }
+          row.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.5))
+            .press(forDuration: 0, thenDragTo: row.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5)), withVelocity: .fast, thenHoldForDuration: 0.1)
+          let now = Page(try screen.snapshot(), in: bounds)
+          if now.rests(at: before) { break }
+          try check(now)
+          place(now)
+          before = now.stops
+        }
+      }
+    }
+
     // Once before the first touch: a pull may close what is on the screen.
     let first = Page(try screen.snapshot(), in: bounds)
     try check(first)
     // The page may be a list itself.
-    let all = ([.scrollView, .collectionView].contains(screen.elementType) ? [screen] : []) + screen.scrollViews.allElementsBoundByIndex + screen.collectionViews.allElementsBoundByIndex, lists = all.filter { $0.isHittable && first.isFree($0.frame) }
+    let all = (([.scrollView, .collectionView].contains(screen.elementType) ? [screen] : []) + screen.scrollViews.allElementsBoundByIndex + screen.collectionViews.allElementsBoundByIndex).filter { $0.identifier != Sideways.identifier }, lists = all.filter { $0.isHittable && first.isFree($0.frame) }
     // One that only comes onto the screen when another is moved is looked at with that one. And one in which nothing is found is
     // hidden from the reader, as the page behind a sheet is.
     let left = all.filter { !lists.contains($0) }.map(\.frame)
@@ -239,12 +261,15 @@ import XCTest
         }
       }
     } catch Failure.closed { return found }
-    place(lists.isEmpty ? first : Page(try screen.snapshot(), in: bounds))
+    let top = lists.isEmpty ? first : Page(try screen.snapshot(), in: bounds)
+    place(top)
+    try moveRows(on: top)
     // Every part of the page, down to the end of each list. A row on its way behind a bar is covered on one part and free on the next.
     for list in lists {
       try move(list, on: screen, in: bounds, from: 0.85, to: 0.25) { page in
         try check(page)
         place(page)
+        try moveRows(on: page)
       }
     }
     found.covered = covered.filter { !free.contains($0.key) }.sorted { $0.key < $1.key }.map(\.value)
@@ -258,7 +283,7 @@ import XCTest
       list.coordinate(withNormalizedOffset: CGVector(dx: x, dy: from))
         .press(forDuration: 0, thenDragTo: list.coordinate(withNormalizedOffset: CGVector(dx: x, dy: to)), withVelocity: .fast, thenHoldForDuration: 0.1)
       let now = Page(try screen.snapshot(), in: bounds)
-      if now.stops == before {
+      if now.rests(at: before) {
         // A field with more lines than it shows moves these. Beside it the list itself moves, or is at its end.
         if x < 0.5 { return }
         x = 0.02

@@ -23,7 +23,7 @@ struct MemberRowView: View {
           if !person.isBot { // a program is there or it is not a member
             HStack(alignment: .firstTextBaseline, spacing: Sizes.fieldErrorGap) {
               if person.presence != .offline { PresenceDot(presence: person.presence, size: Sizes.memberStatusDot) }
-              Text(verbatim: line).type(Type.extraSmall).foregroundStyle(look.colors.textQuiet)
+              Text(ours: line).type(Type.extraSmall).foregroundStyle(look.colors.textQuiet)
             }
           }
         }
@@ -35,11 +35,11 @@ struct MemberRowView: View {
     // no role: "Member actions" in the list of the row.
     .highPriorityGesture(LongPressGesture().onEnded { _ in actions() })
     .isOneButton()
-    .accessibilityLabel(Text(verbatim: person.name))
-    .accessibilityValue(Text(verbatim: person.isBot ? Words.layoutProfileBot() : [row.isOwner ? Words.layoutProfileOwner() : "", line].filter { !$0.isEmpty }.joined(separator: " · ")))
+    .accessibilityLabel(Text(said: person.name))
+    .accessibilityValue(Text(said: person.isBot ? Words.layoutProfileBot() : [row.isOwner ? Words.layoutProfileOwner() : "", line].filter { !$0.isEmpty }.joined(separator: " · ").plain))
     .offers([ReaderAction(Words.s413MemberActions(), actions)])
   }
 
   /// "do not disturb · @sam"
-  private var line: String { [row.person.presence.word, "@\(row.person.handle)", row.you ? Words.voiceRoomYou() : ""].filter { !$0.isEmpty }.joined(separator: " · ") }
+  var line: String { [row.person.presence.word, "@\(row.person.handle)".isolated, row.you ? Words.voiceRoomYou() : ""].filter { !$0.isEmpty }.joined(separator: " · ") }
 }
