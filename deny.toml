@@ -222,6 +222,10 @@ crate = "itertools@0.14.0"
 reason = "itertools 0.14.0 comes from gpui-pre, gpui-pre-macos, gpui-pre-wgpu, gpui-pre-windows, pbjson-build and others; the rest of the graph uses 0.15.0. Collapses when those upgrade."
 
 [[bans.skip]]
+crate = "itertools@0.15.0"
+reason = "itertools 0.15.0 is what the graph used before deep-filter-rt 0.2.1 moved to 0.16.0. Collapses when the others upgrade."
+
+[[bans.skip]]
 crate = "bit-set@0.10.0"
 reason = "bit-set 0.10.0 comes from naga, wgpu-core, wgpu-hal; the rest of the graph uses 0.11.1. Collapses when those upgrade."
 
