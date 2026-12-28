@@ -178,7 +178,7 @@ evidence exists.
 up to attempt 40 and within 24 hours of the run's creation. It acts only on a run that concluded `failure`, when at least
 one job never got a runner and no job really failed. A run with a real failure is never re-run, nor is one that a newer
 commit or run has replaced, nor one whose branch is gone. A starved "desktop sign" run is not re-run but dispatched
-afresh, once ([RELEASING.md](RELEASING.md#when-a-desktop-run-fails)). A job that never got a runner fails the workflow's required
+afresh, at most 20 times for a tag ([RELEASING.md](RELEASING.md#when-a-desktop-run-fails)). A job that never got a runner fails the workflow's required
 check, so the check is red between two attempts, and stays red after the last one until you re-run the job by hand.
 
 ### Dependency updates

@@ -1952,6 +1952,13 @@ test('the re-run-starved workflow is reported when it is missing', () => {
 test('each pinned property of the re-run-starved workflow is enforced', () => {
   const mutations = {
     'another trigger': [edit((doc) => { doc.on.pull_request = {}; }), 'must trigger only on workflow_run'],
+    'the asked run no longer an input': [edit((doc) => { delete doc.on.workflow_dispatch; }), 'must trigger only on workflow_run'],
+    'another input': [edit((doc) => { doc.on.workflow_dispatch.inputs.count = { type: 'string' }; }), 'must trigger only on workflow_run'],
+    'a person may ask': [edit((doc) => { doc.jobs.rerun.if = doc.jobs.rerun.if.replace(" && github.actor == 'github-actions[bot]'", ''); }), 'must be exactly'],
+    'asked on another branch': [edit((doc) => { doc.jobs.rerun.if = doc.jobs.rerun.if.replace(" && github.ref == 'refs/heads/main'", ''); }), 'must be exactly'],
+    'ASKED_RUN_ID removed': [edit((doc) => { delete step(doc, 'rerun', 'node scripts').env.ASKED_RUN_ID; }), 'ASKED_RUN_ID'],
+    'the input inline': [edit((doc) => { step(doc, 'rerun', 'node scripts').run = 'node scripts/ci-rerun-starved.mjs ${{ inputs.run_id }}'; }), 'interpolated inline'],
+    'the event name from elsewhere': [edit((doc) => { step(doc, 'rerun', 'node scripts').env.GITHUB_EVENT_NAME = 'workflow_dispatch'; }), 'must pass exactly'],
     'another upstream workflow': [edit((doc) => { doc.on.workflow_run.workflows = ['desktop-release']; }), 'must trigger only on workflow_run'],
     'only one CI workflow': [edit((doc) => { doc.on.workflow_run.workflows = ['server']; }), 'must trigger only on workflow_run of "server" and "desktop-gpui"'],
     'the deleted desktop workflow': [edit((doc) => { doc.on.workflow_run.workflows = ['server', 'desktop', 'desktop-gpui']; }), 'must trigger only on workflow_run of "server" and "desktop-gpui"'],
@@ -3668,8 +3675,22 @@ test('starved_watchdog_is_pinned_whole_and_nothing_waits_for_it', () => {
   assert.deepEqual(job.permissions, { actions: 'write', contents: 'read' });
   assert.ok(!('environment' in job) && !/secrets/.test(JSON.stringify(job)));
   for (const [name, other] of Object.entries(jobs)) assert.ok(![other.needs ?? []].flat().includes('starved-watchdog'), name);
-  // The marker is an own step before the cancel, and the cancel is last.
-  assert.deepEqual(job.steps.slice(-2).map((step) => step.name), [SIGN_STARVED_MARKER, SIGN_CANCEL_STEP]);
+  // The marker is an own step, and the cancel is last: nothing after it is sure to run.
+  assert.deepEqual(job.steps.slice(-3).map((step) => step.name), [SIGN_STARVED_MARKER, 'Ask for the answer', SIGN_CANCEL_STEP]);
+  // Only a run the automation dispatched asks (the end of any other raises a workflow_run by itself), and a refused ask
+  // never keeps the run from being cancelled.
+  const ask = job.steps.at(-2);
+  assert.equal(ask.if, "steps.watch.outputs.starved == 'true' && github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]'");
+  const dir = mkdtempSync(join(tmpdir(), 'dilla-ask-'));
+  try {
+    writeFileSync(join(dir, 'gh'), '#!/bin/sh\nprintf \'%s\\n\' "$@" > "$ARGS_FILE"\nexit 1\n', { mode: 0o755 });
+    const ran = spawnSync('bash', ['--noprofile', '--norc', '-e', '-c', ask.run], { encoding: 'utf8', env: { PATH: `${dir}:${process.env.PATH}`, ARGS_FILE: join(dir, 'args'), GITHUB_REPOSITORY: 'o/r', GITHUB_RUN_ID: '42' } });
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.match(ran.stdout, /^::warning/);
+    assert.deepEqual(readFileSync(join(dir, 'args'), 'utf8').trim().split('\n'), ['api', '--silent', '-X', 'POST', 'repos/o/r/actions/workflows/ci-rerun-starved.yml/dispatches', '-f', 'ref=main', '-f', 'inputs[run_id]=42']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
   // ci-rerun-starved.mjs reads the jobs by name: they run under their own keys, with no display name over them.
   assert.deepEqual([SIGN_WATCHDOG_JOB, SIGN_BUILD_JOBS], ['starved-watchdog', ['build-mac', 'build-win']]);
   for (const name of [SIGN_WATCHDOG_JOB, ...SIGN_BUILD_JOBS]) assert.ok(jobs[name] && !('name' in jobs[name]), name);
@@ -3695,6 +3716,10 @@ test('starved_watchdog_is_pinned_whole_and_nothing_waits_for_it', () => {
     [`      - name: ${SIGN_STARVED_MARKER}\n        if: steps.watch.outputs.starved == 'true'\n`, `      - name: ${SIGN_STARVED_MARKER}\n`],
     ["      - name: Cancel this run\n        if: steps.watch.outputs.starved == 'true'\n", '      - name: Cancel this run\n        if: always()\n'],
     ['sign-cancel\n', 'sign-cancel || true\n'],
+    [" && github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]'", ''],
+    ['ci-rerun-starved.yml/dispatches', 'desktop-sign.yml/dispatches'],
+    ['-f ref=main', '-f ref=other'],
+    ['inputs[run_id]=$GITHUB_RUN_ID', 'inputs[run_id]=1'],
   ]) assertReported(watch(from, to), whole);
   // No job may wait for it.
   assertReported(gpuiSignProblems(inJob('publish', '    needs: [gate, attach]\n', '    needs: [gate, attach, starved-watchdog]\n')), 'job "publish" must need exactly gate, attach');
@@ -3769,6 +3794,15 @@ test('the re-run-starved workflow lets a cancelled desktop sign run through, and
   for (const attempt of ['2', '11']) assert.deepEqual([sign, server, gpui].map((path) => passes('failure', path, attempt)), [false, true, true], attempt);
   assert.deepEqual([sign, server, gpui].map((path) => passes('cancelled', path)), [true, false, false]);
   assert.deepEqual([sign, server, gpui].map((path) => passes('cancelled', path, '2')), [false, false, false]);
+});
+
+test('the re-run-starved workflow is started by hand only by the automation, on main', () => {
+  const rule = yaml.load(readFileSync(join(REPO_ROOT, RERUN), 'utf8')).jobs.rerun.if.replaceAll('run_attempt == 1', "run_attempt == '1'");
+  const passes = (github) => evalExpression(rule, { github: { event_name: 'workflow_dispatch', ref: 'refs/heads/main', actor: 'github-actions[bot]', event: {}, ...github } });
+  assert.equal(passes({}), true);
+  assert.equal(passes({ actor: 'someone' }), false);
+  assert.equal(passes({ ref: 'refs/heads/feature' }), false);
+  assert.equal(passes({ event_name: 'workflow_run' }), false);
 });
 
 test('the MSIX is never a release asset, in SHA256SUMS or in the feed', () => {

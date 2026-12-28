@@ -427,6 +427,9 @@ git push origin :refs/tags/desktop-gpui-v0.0.0-alpha.0
 - A sign job that never got a runner (GitHub cancels a hosted job it cannot place within about 15 minutes, with
   "The job was not acquired by Runner of type hosted"): ci-rerun-starved dispatches one fresh "desktop sign" on
   `main` for the same tag and release run, by itself. The draft stays; do not delete it.
+  - When a build of that fresh run starves too, the next one follows, and so on: at most 20 fresh runs for a tag, and
+    none later than 24 hours after the green "desktop release" run started. Then it is left to you, as below. To stop
+    this earlier, cancel the sign run that is unfinished.
   - When the job was `build-mac` or `build-win`, the run does not wait for the other build: its `starved-watchdog` job
     asks GitHub to cancel it, so it usually ends **Cancelled** within a minute or two. That is safe, since nothing touches the draft before
     both builds are done. The step "A build job never got a runner" in that job says it was the watchdog.
@@ -434,17 +437,21 @@ git push origin :refs/tags/desktop-gpui-v0.0.0-alpha.0
     To go on, wait until it has ended and dispatch as below (while the draft holds only the five Linux files).
   - The fresh run asks for the releases feed itself, in its last job, `ask-releases-feed`: no
     `workflow_run` workflow was seen to start when a run that the automation dispatched ended (three runs, 2026-12-16
-    to 2026-12-25). It fits GitHub's rule that events caused by `GITHUB_TOKEN` start no workflow. For the same reason,
-    expect nothing to follow that run when it starves.
+    to 2026-12-25). It fits GitHub's rule that events caused by `GITHUB_TOKEN` start no workflow. For the same reason
+    its `starved-watchdog` starts "ci-rerun-starved" itself, in the step "Ask for the answer", before it cancels the run.
+    Only a starved `build-mac` or `build-win` is answered this way: when another job of a fresh run never got a runner,
+    dispatch yourself.
   - If GitHub accepted the watchdog's cancel but its answer was lost, the step "Cancel this run" can fail although the
     run ends **Cancelled**. No fresh run is dispatched then: dispatch it yourself, as below.
   - Never dispatch by hand while a sign run for the tag is queued or running. The automation refuses to add a second
     one, but a hand dispatch does not: the extra run fails at its gate while the first is unfinished, and while it
     runs the automation sends no fresh one.
-  - If the fresh run starves too, it is left to you. Wait until it has ended, then dispatch it yourself:
+  - When it is left to you (the 20 runs or the 24 hours are used up, or a sign run that you dispatched starves), wait
+    until the run has ended, then dispatch the next yourself:
     `gh workflow run desktop-sign.yml --ref main -f tag=<tag> -f release_run=<desktop release run id>`. The gate
     refuses it if the draft holds anything but the five Linux files.
-  - If "ci-rerun-starved" itself failed, it dispatched nothing (it could not read the list of sign runs, for example).
+  - If "ci-rerun-starved" itself failed, it dispatched nothing (it could not read the list of sign runs, for example, or
+    the run that asked had not ended within 10 minutes).
     Check that no sign run for the tag is unfinished, then dispatch as above.
 - The release is public, but the run is red because only `starved-watchdog` was cancelled (it never got a runner
   itself): "releases feed" then does not sign. Run "releases feed" by hand on `main`
