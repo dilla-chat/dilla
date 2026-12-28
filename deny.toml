@@ -12,6 +12,10 @@ ignore = [
   # wayland-backend), so dropping our direct use would not remove it. Follow-up: move
   # dilla-desktop-ui's glyph-coverage check to skrifa; lift this when GPUI moves off ttf-parser.
   { id = "RUSTSEC-2026-0192", reason = "transitively required by GPUI's text stack (fontdb, rustybuzz)" },
+  # zbus 5.19.1 (28 December 2026) has the fix, backported from 6.9.0: its source ignores a header field with an unknown
+  # code. The advisory names only 6.9.0 and newer. Both copies in the lock are fixed ones (5.19.1, 6.9.0). Remove this
+  # line when cargo-deny says that it matches nothing: then the advisory knows 5.19.1.
+  { id = "RUSTSEC-2026-0724", reason = "fixed in zbus 5.19.1, which the advisory does not list yet" },
 ]
 
 [licenses]
@@ -246,12 +250,12 @@ crate = "skrifa@0.40.0"
 reason = "skrifa 0.40.0 comes from cosmic-text; the rest of the graph uses 0.44.0. Collapses when those upgrade."
 
 [[bans.skip]]
-crate = "zbus@5.19.0"
-reason = "zbus 5.19.0 comes from accesskit_unix, ashpd, atspi-common, atspi-proxies, oo7 and others; the rest of the graph uses 6.2.1. Collapses when those upgrade."
+crate = "zbus@5.19.1"
+reason = "zbus 5.19.1 comes from accesskit_unix, ashpd, atspi-common, atspi-proxies, oo7 and others; the rest of the graph uses 6.9.0. Collapses when those upgrade."
 
 [[bans.skip]]
-crate = "zbus_macros@5.19.0"
-reason = "zbus_macros 5.19.0 comes from oo7, zbus; the rest of the graph uses 6.2.1. Collapses when those upgrade."
+crate = "zbus_macros@5.19.1"
+reason = "zbus_macros 5.19.1 comes from oo7, zbus; the rest of the graph uses 6.9.0. Collapses when those upgrade."
 
 [[bans.skip]]
 crate = "aes@0.8.4"
