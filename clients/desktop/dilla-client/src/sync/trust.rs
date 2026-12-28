@@ -354,6 +354,8 @@ pub struct Annotations {
 struct Retry {
     delay_ms: u64,
     due: tokio::time::Instant,
+    /// The end of the wait the instance asked for itself (the time of the failure when it asked for none).
+    asked: tokio::time::Instant,
     /// The last failure's outcome code: a failure is logged only when it is new for the leaf.
     code: String,
 }
@@ -419,15 +421,17 @@ impl TrustMemory {
         } else {
             RETRY_MAX_MS
         };
+        let asked_ms = retry_after_ms.unwrap_or(0).min(RETRY_AFTER_MAX_MS);
         let delay_ms = previous
             .saturating_mul(2)
             .clamp(RETRY_MIN_MS, cap)
-            .max(retry_after_ms.unwrap_or(0).min(RETRY_AFTER_MAX_MS));
+            .max(asked_ms);
         self.retry.insert(
             key,
             Retry {
                 delay_ms,
                 due: now + std::time::Duration::from_millis(delay_ms),
+                asked: now + std::time::Duration::from_millis(asked_ms),
                 code: code.to_owned(),
             },
         );
@@ -498,6 +502,19 @@ impl TrustMemory {
             wait.waited += by;
         }
         !self.list_waits.is_empty()
+    }
+
+    /// The failed leaves of `group` are read by the next pass, for a person who waits for them: this device's own backoff
+    /// is left out, a wait the instance asked for is not. Leaves read already are not read again.
+    pub(super) fn ask_again_for(&mut self, group: &[u8; 16]) {
+        let prefix = format!("{}:", crate::state::hex(group));
+        for (_, retry) in self
+            .retry
+            .iter_mut()
+            .filter(|(k, _)| k.starts_with(&prefix))
+        {
+            retry.due = retry.asked;
+        }
     }
 
     /// When the earliest failed leaf is due again, if any.
@@ -779,6 +796,9 @@ pub async fn refresh_once(
         // instead.
         let verdict = match verdict {
             Ok(v) => v,
+            // The group went while its list was read (a call was left): no failure of the list, and nothing to try again.
+            // A join of the same call would have the same leaf, and wait for its backoff.
+            Err(e) if e.code == "E_CORE_NOT_FOUND" => continue,
             Err(e) => {
                 let mut m = memory.lock().await;
                 if LEAF_VERDICTS.contains(&e.code) {
@@ -1391,6 +1411,22 @@ mod tests {
         m.forget_group(&[1; 16]);
         assert!(m.due(&key, t0));
         assert_eq!(m.next_retry(), None);
+
+        // A join reads it at once too, but not before the instance's own wait is over, and no other group's leaves.
+        let mut m = TrustMemory::default();
+        m.failed(key.clone(), t0, None, NET);
+        m.ask_again_for(&[2; 16]);
+        assert!(!m.due(&key, t0), "another group's join");
+        m.ask_again_for(&[1; 16]);
+        assert!(m.due(&key, t0));
+        assert_eq!(m.failed(key.clone(), t0, None, NET).0, 10_000);
+        m.failed(key.clone(), t0, Some(60_000), "E_RATE_LIMITED");
+        m.ask_again_for(&[1; 16]);
+        assert!(!m.due(&key, t0 + s(59)), "the instance asked to wait");
+        assert!(m.due(&key, t0 + s(60)));
+        m.settled(key.clone());
+        m.ask_again_for(&[1; 16]);
+        assert!(!m.due(&key, t0 + s(60)), "read already");
     }
 
     /// A feed waits ten minutes of tries for a moderator's list, from the first try that met them, and then no more until the

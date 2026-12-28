@@ -175,8 +175,8 @@ impl JoinHooks for Hooks {
         id
     }
 
-    async fn refresh_leaves(&self, _group: &[u8; 16]) {
-        let _ = tokio::time::timeout(WAIT_LIST, self.engine.refresh_trust()).await;
+    async fn refresh_leaves(&self, group: &[u8; 16]) {
+        let _ = tokio::time::timeout(WAIT_LIST, self.engine.refresh_joining_trust(*group)).await;
     }
 
     fn cancelled(&self) -> bool {
