@@ -1009,6 +1009,7 @@ the filtering permission; look for the old Android key; create the Apple push ke
       The page says so before "Try another one": "The connection dropped on an earlier try, so this code may already be used."
       One announcement has both sentences, in this order. The fact goes with the code that was sent: another code, or the other kind of code,
       ends it. The engine compares with the code it sent, hyphens and case aside, so the same code typed again keeps it.
+      On both phones the state holds the code that was sent (`unanswered`), and works the fact out from it: there is no mark to take away.
     - The phone may have been added. The client asks for that before it adds the phone again, also after a new sign-in. If the
       instance says that there are too many devices, the page says before "Remove one in Settings": "The connection dropped on
       an earlier try, so this phone may already be one of your devices. Look for it in Settings before you remove another one."

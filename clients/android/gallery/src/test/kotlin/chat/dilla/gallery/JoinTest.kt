@@ -64,12 +64,12 @@ import chat.dilla.join.JoinServerState
 import chat.dilla.join.JoinState
 import chat.dilla.join.NameProblem
 import chat.dilla.join.RecoveryKeyAction
-import chat.dilla.join.Refusal
 import chat.dilla.join.RecoveryKeyScreen
 import chat.dilla.join.RecoveryKeyState
 import chat.dilla.join.Terms
 import chat.dilla.join.after
 import chat.dilla.model.Host
+import chat.dilla.model.Refusal
 import chat.dilla.model.Progress
 import chat.dilla.model.Secret
 import chat.dilla.signin.InstanceRow
@@ -387,8 +387,8 @@ class JoinTest : OnPhone(join) {
         val signIn = SignInState(Cast.Hosts.midgard, Cast.mira.handle, Secret(Cast.Secrets.password), PasskeyWay.Offered, SignInProblem.AccountMayExist, busy = false, accountMayExist = true)
         show({ SignInScreen(signIn) { sent += it } }) {
             assertSaysUnknown()
-            button("Continue").performScrollTo().performClick()
-            assertEquals(listOf<SignInAction>(SignInAction.SignIn), sent)
+            for (way in listOf("Continue", "Sign in with a passkey", "Sign in with your identity provider")) button(way).performScrollTo().performClick()
+            assertEquals(listOf(SignInAction.SignIn, SignInAction.UsePasskey, SignInAction.UseIdentityProvider), sent)
             compose.onNodeWithText("Have an invite? Create an account").assertDoesNotExist()
         }
     }

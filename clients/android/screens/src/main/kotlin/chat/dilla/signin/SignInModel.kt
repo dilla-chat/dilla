@@ -136,9 +136,8 @@ sealed interface SignInAction {
 }
 
 /**
- * [code] is what was typed, of the [kind] that is asked for. Going from one kind to the other starts with an empty field. [mayHaveArrived]: this very code
- * was sent before and no answer came. A backup code may then be used already, by an earlier try of the person's own. It is a fact apart from the last [problem]:
- * no refusal ends it, and another code does. Whoever holds it compares with the code that was sent, without dashes and case: typed again, it is the same.
+ * [code] is what was typed, of the [kind] that is asked for. Going from one kind to the other starts with an empty field. [unanswered]: the last code that
+ * was sent and got no answer of the instance, as it was sent. It stays through every refusal and every edit.
  */
 data class CodeState(
     val instance: String,
@@ -147,10 +146,17 @@ data class CodeState(
     val code: Secret,
     val problem: CodeProblem?,
     val busy: Boolean,
-    val mayHaveArrived: Boolean = false,
+    val unanswered: Secret? = null,
 ) {
-    override fun toString() = printed(instance, handle, kind, code, problem, busy, mayHaveArrived)
+    /**
+     * A backup code works once, and this very one may be used already, by an earlier try of the person's own. It is worked out from what was sent and
+     * is no mark that somebody has to take away: one letter out and in again, it is the same code. A code of the app is over after half a minute anyway.
+     */
+    val mayHaveArrived: Boolean get() = kind == CodeKind.Backup && unanswered != null && unanswered.signs() == code.signs()
+    override fun toString() = printed(instance, handle, kind, code, problem, busy, unanswered)
 }
+/** Neither the dashes, the spaces nor the case of a backup code make it another one. */
+private fun Secret.signs() = text.filter { it.isLetterOrDigit() }.uppercase()
 /** A code of the authenticator app has six digits, a backup code 26 letters and digits. */
 enum class CodeKind { Authenticator, Backup }
 sealed interface CodeProblem {

@@ -97,7 +97,7 @@ private fun typed(state: SignInState, action: SignInAction) = when (action) {
 }
 private fun typed(state: CodeState, action: CodeAction) = if (action == CodeAction.UseBackupCode) state.copy(kind = CodeKind.Backup, code = Secret(""), problem = null)
 else if (action == CodeAction.UseAuthenticatorApp) state.copy(kind = CodeKind.Authenticator, code = Secret(""), problem = null)
-else if (action is CodeAction.Edit) state.copy(code = action.code, problem = null, mayHaveArrived = false) else state
+else if (action is CodeAction.Edit) state.copy(code = action.code, problem = null) else state
 private fun typed(state: AddDeviceState, action: AddDeviceAction): AddDeviceState = when {
     state !is AddDeviceState.EnterKey -> state
     action is AddDeviceAction.Edit -> state.copy(key = action.key, problem = state.problem.takeIf { it is KeyProblem.TooManyTries })
@@ -154,7 +154,7 @@ internal val signIn = Built(
         done("Added", added),
         done("SI-5.1", added.copy(restored = Progress(10, 10))),
         done("SI-5.2", added.copy(hasGaps = true)),
-        enterCode("States-SI-1:state=maybeused", code.copy(kind = CodeKind.Backup, code = Secret(Cast.Secrets.refusedBackupCode), problem = CodeProblem.Wrong, mayHaveArrived = true)),
+        enterCode("States-SI-1:state=maybeused", code.copy(kind = CodeKind.Backup, code = Secret(Cast.Secrets.refusedBackupCode), problem = CodeProblem.Wrong, unanswered = Secret(Cast.Secrets.refusedBackupCode))),
         addDevice("States-SI-4:state=maybeadded", addDevice.copy(key = Secret(KEY), problem = KeyProblem.TooManyDevices, mayHaveArrived = true)),
         addDevice("States-SI-2:state=waiting", addDevice.copy(key = Secret(KEY), problem = KeyProblem.TooManyTries(42))),
         addDevice("States-44-5:state=damaged", addDevice.copy(key = Secret(KEY), problem = KeyProblem.DamagedData)),

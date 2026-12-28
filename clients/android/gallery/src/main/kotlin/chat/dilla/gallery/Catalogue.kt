@@ -1574,6 +1574,10 @@ object Catalogue {
             "Password",
             "Dilla does not know yet whether your account was made. Keep your recovery key, and ask chat.midgard.example again.",
             "Continue",
+            "Other ways",
+            "Sign in with a passkey",
+            "Sign in with your identity provider",
+            "Both open chat.midgard.example in a sign-in sheet, then bring you back here.",
         )),
     )
 

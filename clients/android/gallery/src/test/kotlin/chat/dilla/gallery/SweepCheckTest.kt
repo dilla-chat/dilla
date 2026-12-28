@@ -394,6 +394,16 @@ class SweepCheckTest {
         for (wrong in listOf(offered(), offered("Reply"), offered("Copy text", "Reply"), offered("Reply", "Copy text", "Edit"))) assertTrue("$wrong", wrong.first().contains("offers [Reply, Copy text]"))
     }
 
+    /** A list that stops too early is wrong as well: what a page says beyond it is found, also where only scrolling gets there. */
+    @Test fun aPageSaysNoMoreThanItsList() {
+        screenReaderOn(RuntimeEnvironment.getApplication())
+        fun problems(vararg wanted: String) = readingProblems(Fixture("bad") { Column(Modifier.verticalScroll(rememberScrollState())) { Say("one"); Say("two", Modifier.height(2000.dp)); Say("three"); Say("four") } }, wanted.toList())
+        assertEquals(emptyList<String>(), problems("one", "two", "three", "four"))
+        assertTrue(problems("one", "two").first().endsWith("\"three\" is read, and the list does not have it"))
+        assertTrue(problems("one", "two", "three").first().endsWith("\"four\" is read, and the list does not have it"))
+        assertTrue(problems("two", "three", "four").first().endsWith("\"one\" is read, and the list does not have it"))
+    }
+
     @Test fun aTextThatIsReadTwiceIsWantedTwice() {
         screenReaderOn(RuntimeEnvironment.getApplication())
         fun problems(vararg rows: String) = readingProblems(Fixture("bad") { Column { rows.forEach { Say(it) } } }, listOf("general", "loot", "general"))

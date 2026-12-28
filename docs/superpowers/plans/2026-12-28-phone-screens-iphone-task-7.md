@@ -24,7 +24,7 @@ Read `2026-12-25-phone-screens-iphone-after-task-6.md` first: all of its rules h
 | `JoinServerState` | invite (secret), instance, handle, problem?, busy | `problem`: expired, notAnInvite, notForAServer, notAccepted, signedOut, failed(code) |
 | `StartState` (task 5) | also `unfinished?`: noAccount, unknown(instance, asking, forgetting); `inviteHost?`; `isRefused` from both | a warning under the welcome; actions `askAgain`, `forgetDevice`, `forgetSignUp`, `keepSignUp` (rule 18) |
 | `SignInState` (task 5) | also `accountMayExist`; `SignInProblem` also accountMayExist | rule 18 |
-| `CodeState` (task 5) | also `mayHaveArrived` | rule 21 |
+| `CodeState` (task 5) | also `unanswered?` (secret): the last code that was sent and got no answer | `mayHaveArrived` is worked out from it and the field, rule 21 |
 | `AddDeviceState`, the key page (task 5) | also `mayHaveArrived`; `KeyProblem` also tooManyTries(seconds?) | rule 21. A sign-in that ran out is a state of its own without a key |
 | `HomeState` | also `restored: Progress?`, `hasGaps`; rows can be `noServer(instance, handle)` | in place of `WelcomeState`: it is Home |
 
@@ -78,7 +78,7 @@ Actions: Join {edit, connect, signIn, useAnotherInstance, back}; Account {editNa
 
     - **No second account meanwhile** (7C, ruled in I2). `StartState` has `inviteHost?` and `isRefused` = `unfinished` is unknown and `inviteHost` is its instance. Then the invite field has the unknown sentence as its error, "Connect" is off and the keyboard's Go does nothing. Paste, an address, another instance's invite and the known instances stay open.
     - Join: a problem `accountMayExist` for an invite that was changed there: the same sentence at the field, no card, "Already have an account? Sign in" and "Use another instance" as on A-6.1. A link from outside to that instance opens Start with the invite filled in.
-    - Sign-in: `accountMayExist` takes "Have an invite? Create an account" away. Signing in stays open. The name of the sign-up, accepted by the instance, is the answer "made" only if the account has the device or the keys of this sign-up, which the engine asks with the device's own key: then its second factor is next. If it has other keys, the sign-in goes on as any other, and the sign-up stays. With another name the problem `accountMayExist` comes once before the sign-in goes on: the unknown sentence in a warning banner without a button, "Continue" stays on and goes on (`signIn`). The sign-up stays. State `SignIn:state=mayexist`.
+    - Sign-in: `accountMayExist` takes "Have an invite? Create an account" away. Signing in stays open. The name of the sign-up, accepted by the instance, is the answer "made" only if the account has the device or the keys of this sign-up, which the engine asks with the device's own key: then its second factor is next. If it has other keys, the sign-in goes on as any other, and the sign-up stays. With another name the problem `accountMayExist` comes once before the sign-in goes on: the unknown sentence in a warning banner without a button, "Continue" and the other ways stay on and go on; only "Have an invite? Create an account" is gone. The sign-up stays. State `SignIn:state=mayexist`.
     - **The question** (`forgetting`, state `Start:state=forget`): the sheet of K-4 with "Forget this sign-up?", its text, then "Keep" as the main button (`keepSignUp`, also for a pull down, a tap beside it and the way back), and below it "Forget" as a text button in the red of a danger (`forgetSignUp`). The recovery key is not named: it does not bring back an account whose answer was lost. If the answer arrives while the question is open, the question goes, and "Forget" on the sheet that is leaving sends nothing. After "Forget" `unfinished` is nil. No word there or after it says that the account was not made.
 19. **The passkey's text** on the iPhone is the board's (Face ID, Touch ID). Android's differs (`a3_step_4.your_fingerprint_your_face_or`), so do not take it from there.
 20. **Names in our sentences** (`onboarding.closed.title`, "Rules of…", "You join as…", details refused, "Sign in to…") are isolated, as in task 6.
@@ -122,7 +122,7 @@ Actions: Join {edit, connect, signIn, useAnotherInstance, back}; Account {editNa
 | Start:state=unknowninvite | unknown, and the raid invite with its host: Connect is off |
 | Join:state=unknown | with back, `accountMayExist` |
 | SignIn:state=mayexist | "mira", a password, `accountMayExist` as fact and as problem |
-| States-SI-1:state=maybeused | SI-1.4 and `mayHaveArrived` |
+| States-SI-1:state=maybeused | SI-1.4, and `unanswered` is the code in the field |
 | States-SI-4:state=maybeadded | SI-4.3 and `mayHaveArrived` |
 | States-SI-2:state=waiting | a whole key, tooManyTries(42) |
 | States-44-5:state=damaged | a whole key, damagedData: button on, field not red |

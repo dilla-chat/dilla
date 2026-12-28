@@ -1,6 +1,7 @@
 package chat.dilla.join
 
 import chat.dilla.model.Host
+import chat.dilla.model.Refusal
 import chat.dilla.model.SecondFactor
 import chat.dilla.model.Secret
 import chat.dilla.model.printed
@@ -153,23 +154,6 @@ sealed interface AccountAnswer {
     /** The instance itself said no: the name is taken, the invite is used up, the details are refused. Without a [Refusal] it is [Lost]. */
     data class Refused(val by: Refusal) : AccountAnswer
 }
-/**
- * A refusal in the instance's own form, with the code that it gave. There is no other way to one than [of], so that neither a fault of a server nor the
- * page of a proxy is ever taken for a no: a key would be called over while its account may exist.
- */
-@JvmInline
-value class Refusal private constructor(val code: String) {
-    override fun toString() = "Refusal(${code.length})"
-
-    companion object {
-        /** Null for every answer that is no refusal of the instance itself. [code]: from the instance's form of an error, null where the answer has not that form. */
-        fun of(status: Int, code: String?): Refusal? = if (status in REFUSALS && status != TOO_MANY && code != null && CODE.matches(code)) Refusal(code) else null
-    }
-}
-private val REFUSALS = 400..499
-/** Has an answer of its own, [AccountAnswer.TooManyTries], and says nothing about the account. */
-private const val TOO_MANY = 429
-private val CODE = Regex("E_[A-Z][A-Z0-9_]*")
 sealed interface AfterKey {
     data class Stays(val state: RecoveryKeyState) : AfterKey
     /** To the second factor. */
