@@ -23,8 +23,9 @@ longer each would have had to wait.
    memory breaks it.
 2. **The app closes the store before it is suspended.** By the rules of `flock` a suspended holder keeps the lock, and iOS ends an app that
    is suspended with a lock in a shared folder (`0xdead10cc`, from Apple's papers, not tried).
-3. **A wake reads only the lists it needs**: those that are unknown or changed, and the sender's. It then checks that the message is
-   the sender's. See "What the wake costs".
+3. **A wake reads the lists it needs, and announces nothing without the sender's.** It needs those that are unknown or changed, the sender's, and those of whoever wrote
+   what it stores on the way. A sender's list that was refused, did not come or is of no use means the general text. It then checks that the message is
+   the sender's. Until `4bb8c13cb` it did not notice when the list was not read. See "What the wake costs".
 
 ## Not the verdict
 
@@ -90,8 +91,7 @@ channels, 40 for the messages, 11 for the phone to catch up. The phone's store h
   to `instances`, and the host reads one without saying which (`LIMIT 1` without an order). SQLite gives the first, so it works, by luck.
 - Seeding was fast enough only without `fsync` and with copy-on-write off for the folder. On a Mac that will differ: keep
   `$M0_OUT/state/host-d`, `d` and `d-phone`.
-- **No more than five members change at once in these rounds.** With ten to twenty, the server took the desktop's own device out of the channel (see
-  "Seen on the way").
+- **No more than five members change at once in these rounds**, and the desktops draw no screens (see "Seen on the way").
 
 ### Two programs on one store
 
@@ -118,7 +118,12 @@ What these numbers do not say:
 ### Seen on the way
 
 - **A client that is slow to commit is taken out of its channel.** The server gives two seconds for a commit and removes a device that lost three
-  (`internal/ds/watchdog.go`). With ten to twenty changes at once in the channel of 200 it took out both desktops that were
-  connected, and then nobody was left who committed: 22 changes waited until the phone came and made them in one commit. The desktop's client
-  reads a page of the timeline for each message, also of a channel nobody looks at. With that held back and five changes at a time it kept up.
+  (`internal/ds/watchdog.go`). In the channel of 200 with two desktops online, 22 changes came **one after another within 46 s**. The first desktop was to be removed
+  after 14 s, with five people waiting to be let in, the second after 35 s. Then nobody online was left who could commit, until the phone came and made all of it in
+  one commit. It is a fault of the released server, not of this rig. The rounds got by after **two** changes made together: the desktops drew no screens, and
+  five members changed at a time. Which of them helped is not known.
+- **What a phone should do when it is asked to commit: say yes when the commit begins, not when the question comes.** The Swift client answers at once (`took`, `commitNeeded`)
+  and then waits for its turn in the group, which may be behind the lists of 200 people. Three such rounds and the server puts the phone out. Without an
+  answer the server asks the next device and holds nothing against this one. So: take the group's turn first, answer then, commit at once. If the turn does
+  not come within the two seconds, say nothing. A phone that is about to close its store does not answer either. The Kotlin client does it in that order.
 - Not tried: a wake while changes still wait for somebody to commit them. In these rounds all were done before the push.
