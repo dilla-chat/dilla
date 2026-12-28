@@ -5,13 +5,13 @@
 //! | `setup` | the accounts, a server with one channel, and the phone's secrets file |
 //! | `send` `n` | sends n messages; answers when the server has them. `other`: true lets another member send them |
 //! | `wait` `n` | waits until n more messages of other people are shown than earlier waits counted |
-//! | `edit` `which`, `delete` `which` | changes its own `oldest` or `newest` message that nothing has changed yet |
+//! | `edit` `which`, `delete` `which` | changes its own `oldest` or `newest` message that nothing has changed yet. `untold`: true, and `compare` hears nothing of the deletion |
 //! | `remove` `which` | as a moderator, removes the `oldest` or `newest` message of somebody else that is not deleted yet |
 //! | `moderator` `name` | somebody new joins with that name and gets the right to remove |
 //! | `remove` `by` | that moderator removes a new message of an ordinary member's and is put out; with `device`: `new` from a second device |
 //! | `add_member`, `remove_member` | one joins, another is removed; answers when the group's epoch has moved |
 //! | `ledger` | `entries`: what it shows |
-//! | `compare` `shown` | its ledger against the client's: the verdict |
+//! | `compare` `shown` | its ledger against the client's: the verdict. What was sent and deleted in one watch may be missing |
 //! | `present`, `absent` | waits until the server lists the phone's account as connected, or as not |
 //! | `watch` | `absent`, and from then on asks the server every second |
 //! | `sighted` | `at`: when the watch first saw the phone connected, in Unix milliseconds, or null |
@@ -22,7 +22,7 @@
 //! The phone's account has one running device, the client under test, so the account's presence is that device's. It is
 //! the presence of a gateway connection: who only fetches over HTTP, or has set the account invisible, reads as absent.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -67,6 +67,10 @@ struct Set {
     moderators: HashMap<String, (Person, Device)>,
     /// The desktop's own messages that nothing has changed yet, oldest first.
     own: VecDeque<MessageId>,
+    /// The hashes of the desktop's messages that were sent in the watch that runs. The client is away for as long as it does.
+    sent_away: HashSet<[u8; 8]>,
+    /// Of these, the ones deleted in the same watch. No client can know them by id.
+    never_seen: HashSet<[u8; 8]>,
     /// The messages of others that earlier waits counted.
     waited: usize,
     #[cfg(feature = "calls")]
@@ -136,12 +140,13 @@ impl Peer {
             }
             // One that names everybody.
             "send" if line["mention"] == true => {
-                set.own
-                    .push_back(set.desk.say("<@everyone> it is done").await?);
+                let id = set.desk.say("<@everyone> it is done").await?;
+                set.sent(vec![id]);
                 Ok(json!({}))
             }
             "send" => {
-                set.own.extend(set.desk.send(n()?).await?);
+                let ids = set.desk.send(n()?).await?;
+                set.sent(ids);
                 Ok(json!({}))
             }
             "wait" => set.wait(n()? as usize).await,
@@ -151,8 +156,13 @@ impl Peer {
                     Some("newest") => set.own.pop_back(),
                     _ => return Err("E_BAD_LINE".to_owned()),
                 };
-                set.change(id.ok_or("E_NOTHING_TO_CHANGE")?, op == "edit")
-                    .await
+                let id = id.ok_or("E_NOTHING_TO_CHANGE")?;
+                set.change(id, op == "edit").await?;
+                // With `untold` it is as if the server had deleted it by itself.
+                if op == "delete" && line["untold"] != true {
+                    set.deleted(id);
+                }
+                Ok(json!({}))
             }
             "moderator" => {
                 let name = line["name"].as_str().ok_or("E_BAD_LINE")?;
@@ -195,7 +205,7 @@ impl Peer {
             "compare" => {
                 let shown = ledger::from_json(&line["shown"]).ok_or("E_BAD_LEDGER")?;
                 let sent = set.desk.ledger().await?;
-                let v = ledger::compare(&sent, &shown);
+                let v = ledger::compare(&sent, &shown, &set.never_seen);
                 Ok(json!({
                     "sent": sent.len(), "missing": v.missing, "gone": v.gone, "doubled": v.doubled, "out_of_order": v.out_of_order,
                     "stale": v.stale, "unknown": v.unknown, "clean": v.clean(),
@@ -255,6 +265,8 @@ impl Peer {
             joined: None,
             moderators: HashMap::new(),
             own: VecDeque::new(),
+            sent_away: HashSet::new(),
+            never_seen: HashSet::new(),
             waited: 0,
             #[cfg(feature = "calls")]
             voice,
@@ -361,6 +373,7 @@ impl Set {
             return Err("E_WATCHING_ALREADY".to_owned());
         }
         self.until_presence(false).await?;
+        self.sent_away.clear();
         let (stop, mut stopped) = oneshot::channel();
         let (desk, community, phone) = (self.members(), self.community, self.phone);
         let watched = Arc::new(Mutex::new(Watched {
@@ -399,6 +412,21 @@ impl Set {
         until(&self.desk.client, |s| others(s) >= want).await?;
         self.waited = want;
         Ok(json!({}))
+    }
+
+    fn sent(&mut self, ids: Vec<MessageId>) {
+        if self.watch.is_some() {
+            let hashes = ids.iter().map(|id| ledger::short_hash(&id.0));
+            self.sent_away.extend(hashes);
+        }
+        self.own.extend(ids);
+    }
+
+    fn deleted(&mut self, id: MessageId) {
+        let hash = ledger::short_hash(&id.0);
+        if self.watch.is_some() && self.sent_away.contains(&hash) {
+            self.never_seen.insert(hash);
+        }
     }
 
     /// Edits or deletes its own message `id`, and waits until it shows the change as the server's.

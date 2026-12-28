@@ -1,6 +1,13 @@
 //! The control runs of spike (b): a counter that cannot see a loss, a double or a swap would pass any client.
 
-use m0_peer::ledger::{Entry, State, compare, short_hash};
+use std::collections::HashSet;
+
+use m0_peer::ledger::{Entry, State, Verdict, short_hash};
+
+/// Nothing may be missing.
+fn compare(sent: &[Entry], shown: &[Entry]) -> Verdict {
+    m0_peer::ledger::compare(sent, shown, &HashSet::new())
+}
 
 fn ten() -> Vec<Entry> {
     (0..10u8)
@@ -94,16 +101,43 @@ fn an_empty_ledger_is_not_clean() {
     assert!(!compare(&[], &[]).clean());
 }
 
-/// It may have been away from before the message was sent until after it was deleted.
+/// Two are deleted: the sixth was sent and deleted while the other side was away, and the third was not.
+fn two_deleted() -> (Vec<Entry>, HashSet<[u8; 8]>) {
+    let mut all = changed();
+    all[2].2 = State::Deleted;
+    let away = HashSet::from([all[5].1]);
+    (all, away)
+}
+
+fn without(all: &[Entry], places: &[u64]) -> Vec<Entry> {
+    let kept = |e: &&Entry| !places.contains(&e.0);
+    all.iter().filter(kept).copied().collect()
+}
+
 #[test]
-fn a_deleted_message_may_be_left_out() {
-    let sent = changed();
-    let (deleted, live): (Vec<Entry>, Vec<Entry>) =
-        sent.iter().partition(|e| e.2 == State::Deleted);
-    let v = compare(&sent, &live);
-    assert_eq!((v.missing, v.gone), (deleted.len(), deleted.len()));
-    assert!(!deleted.is_empty() && v.clean());
-    let v = compare(&sent, &live[1..]);
-    assert_eq!((v.missing, v.gone), (deleted.len() + 1, deleted.len()));
+fn a_message_deleted_while_the_client_was_away_may_be_left_out() {
+    let (sent, away) = two_deleted();
+    let v = m0_peer::ledger::compare(&sent, &without(&sent, &[6]), &away);
+    assert_eq!((v.missing, v.gone), (1, 1));
+    assert!(v.clean());
+}
+
+/// The client had shown it, and a moderator removed it. Or the server calls a message deleted that nobody deleted, and the desktop
+/// believes it: the two look the same from here.
+#[test]
+fn any_other_deleted_message_is_missed() {
+    let (sent, away) = two_deleted();
+    let v = m0_peer::ledger::compare(&sent, &without(&sent, &[3, 6]), &away);
+    assert_eq!((v.missing, v.gone), (2, 1));
+    assert!(!v.clean());
+}
+
+/// The desktop still shows it, so it was not deleted after all.
+#[test]
+fn a_live_message_is_missed_whatever_was_done_to_it() {
+    let (mut sent, away) = two_deleted();
+    sent[5].2 = State::Live;
+    let v = m0_peer::ledger::compare(&sent, &without(&sent, &[6]), &away);
+    assert_eq!((v.missing, v.gone), (1, 0));
     assert!(!v.clean());
 }

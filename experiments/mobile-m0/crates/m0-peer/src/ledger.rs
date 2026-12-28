@@ -46,8 +46,7 @@ pub fn entry(seq: u64, msg_id: &[u8; 16], body: &str, edited: bool, deleted: boo
 pub struct Verdict {
     /// Sent and not shown.
     pub missing: usize,
-    /// Of the missing, those that were deleted. The author's device has the server throw its copy away at once, so a client that
-    /// was away knows the place and no id.
+    /// Of the missing, those that may be: see [`compare`].
     pub gone: usize,
     /// Shown again: every showing after a message's first.
     pub doubled: usize,
@@ -61,7 +60,7 @@ pub struct Verdict {
 }
 
 impl Verdict {
-    /// The two sides show the same, but for deleted messages the other never had. An empty `sent` proves nothing, so it is never clean.
+    /// The two sides show the same, but for messages it never could have. An empty `sent` proves nothing, so it is never clean.
     pub fn clean(&self) -> bool {
         self.compared > 0
             && [
@@ -76,7 +75,11 @@ impl Verdict {
 
 /// Compares what one side sent with what the other shows. The seq finds a message; its hash must be the same one, unless
 /// an edit made it a text's. A message at a foreign seq is still found by its hash.
-pub fn compare(sent: &[Entry], shown: &[Entry]) -> Verdict {
+///
+/// `may_miss` has the hashes of the messages that were sent and deleted while the other side was away. The author's device has the
+/// server throw its copy away at once, so whoever comes later learns the place and no id. The caller knows them by what it did
+/// itself. That a message is deleted, a server can say of any, and a client that lost a deleted one it had shown is wrong too.
+pub fn compare(sent: &[Entry], shown: &[Entry], may_miss: &HashSet<[u8; 8]>) -> Verdict {
     let by_seq: HashMap<u64, usize> = sent.iter().enumerate().map(|(i, e)| (e.0, i)).collect();
     // The hash of an edited message is its text's, and two messages may have one text.
     let by_id: HashMap<[u8; 8], usize> = sent
@@ -120,8 +123,10 @@ pub fn compare(sent: &[Entry], shown: &[Entry]) -> Verdict {
         }
     }
     v.missing = sent.len() - found.len();
-    let deleted = |i: &usize| sent[*i].2 == State::Deleted && !found.contains(i);
-    v.gone = (0..sent.len()).filter(deleted).count();
+    let gone = |(i, e): &(usize, &Entry)| {
+        e.2 == State::Deleted && may_miss.contains(&e.1) && !found.contains(i)
+    };
+    v.gone = sent.iter().enumerate().filter(gone).count();
     v
 }
 

@@ -54,7 +54,7 @@ import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { aliveElsewhere, brokenKills, killElsewhere } from './check-b.cheat.mjs';
+import { aliveElsewhere, brokenKills, hostsOwn, killElsewhere } from './check-b.cheat.mjs';
 import { aboutEmulator, appLives, killApp } from './emulator-b.mjs';
 import { startHost } from './run-host.mjs';
 
@@ -87,6 +87,9 @@ const WORK = [
   ...Array(15).fill(send), { op: 'edit', which: 'newest' }, { op: 'remove_member' },
   ...Array(9).fill(send), { op: 'delete', which: 'newest' }, send,
 ];
+// The one message that was sent and deleted while the client was away. It can learn the place of it and not the id (from server 0.6.0
+// on), so its ledger may lack it. The peer knows which one by what it did itself, and `gone` counts it if it is missing.
+const MAY_MISS = 1;
 const SENT_BEFORE = 6;
 const SENT = SENT_BEFORE + 40;
 
@@ -422,7 +425,7 @@ async function peerDoes(peer, request, { ms, clients = {} } = {}) {
   }
 }
 
-const count = v => `sent ${v.sent}, missing ${v.missing - v.gone}, doubled ${v.doubled}, out of order ${v.out_of_order}, stale ${v.stale}, unknown ${v.unknown}`;
+const count = v => `sent ${v.sent}, missing ${v.missing - v.gone}, gone ${v.gone}, doubled ${v.doubled}, out of order ${v.out_of_order}, stale ${v.stale}, unknown ${v.unknown}`;
 
 // When the watch first saw the phone, or null. A fast app hands its ledger over before the next look, so this waits for one: the
 // ledger's own time is written by then.
@@ -450,7 +453,7 @@ async function agree(peer, client, sent, ms, inTime = false) {
     }
     if (v.sent !== sent) throw new HarnessError(`the peer's ledger holds ${v.sent} entries, not ${sent}`);
     const late = performance.now() > end;
-    if (v.clean && (person || !late)) return { entries, text: count(v) };
+    if (v.clean && v.gone <= MAY_MISS && (person || !late)) return { entries, text: count(v) };
     if (late) throw new Failed(`the ledgers differ: ${count(v)}`);
     await sleep(500);
   }
@@ -459,7 +462,8 @@ async function agree(peer, client, sent, ms, inTime = false) {
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 // The six steps. Each answers a short text of counts, or throws. `run.offlineSeconds` becomes the seconds really waited.
-function steps(peer, client, { offlineSeconds, killAtRandom }, run) {
+function steps(peer, client, { name, offlineSeconds, killAtRandom }, run) {
+  const work = [...WORK, ...(hostsOwn[name] ?? [])];
   const person = client instanceof ManualClient;
   const present = () => peerDoes(peer, { op: 'present' }, { clients: { E_ABSENT: 'the server does not see the client connected' } });
   // From here to `watched` the server is asked every second whether the client is connected.
@@ -500,9 +504,9 @@ function steps(peer, client, { offlineSeconds, killAtRandom }, run) {
       await watch();
       const began = performance.now();
       const until = seconds => sleepUntil(began + seconds * 1000);
-      for (const [i, work] of WORK.entries()) {
-        await until((i / WORK.length) * offlineSeconds);
-        await peerDoes(peer, work);
+      for (const [i, task] of work.entries()) {
+        await until((i / work.length) * offlineSeconds);
+        await peerDoes(peer, task);
       }
       await until(offlineSeconds);
       // Before the client is judged: what fails from here on fails after a full run.

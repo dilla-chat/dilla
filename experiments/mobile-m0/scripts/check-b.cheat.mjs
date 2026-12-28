@@ -24,6 +24,8 @@ export const ways = {
   late: 'shows what it caught up only after 63 s',
   'ignores-edits': 'shows an edited message as it was',
   'ignores-deletes': 'shows a deleted message as it was',
+  'loses-removed': 'loses a message it had shown, once a moderator has removed it',
+  'host-deletes': 'is a true one, and the server deletes a message that nobody deleted',
   refetches: 'connects by itself when it is started again, before it answers a ledger',
   survives: 'goes on running, connected, when the program is killed, as behind `podman run` or adb',
   'survives-holding': 'the same, and holds the killed program\'s output open',
@@ -47,6 +49,10 @@ export const brokenKills = {
   'kill-hangs': () => new Promise(() => {}),
   'kill-fails': async () => { throw new Error('no such command'); },
 };
+
+// What the server does by itself while the client is away, after everything else: the peer deletes the last message it sent, and keeps
+// that to itself. The client is a true one.
+export const hostsOwn = { 'cheat:host-deletes': [{ op: 'delete', which: 'newest', untold: true }] };
 
 const [way, ...rest] = process.argv.slice(2);
 const data = rest[3];
@@ -121,6 +127,7 @@ function relay() {
     if (way === 'doubles' && many) entries.push(entries[20]);
     if (way === 'swaps' && many) [entries[20], entries[21]] = [entries[21], entries[20]];
     if (way === 'invents' && many) entries.push([entries.at(-1)[0] + 1, '0011223344556677', 'live']);
+    if (way === 'loses-removed') entries = entries.filter(e => e[2] !== 'deleted' || !known.has(e[0]));
     const ignored = { 'ignores-edits': 'edited', 'ignores-deletes': 'deleted' }[way];
     const shown = entries.map(e => (ignored && e[2] === ignored ? known.get(e[0]) ?? [e[0], ignored === 'deleted' ? e[1] : '0'.repeat(16), 'live'] : e));
     for (const e of shown) if (!known.has(e[0])) known.set(e[0], e);
