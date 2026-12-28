@@ -248,6 +248,9 @@ impl CallCatchUp for NoCatchUp {
     async fn catch_up(&self, _group: &[u8; 16]) -> CatchUpEnd {
         panic!("no catch-up expected")
     }
+    fn catch_up_later(&self, _group: &[u8; 16]) {
+        panic!("no later catch-up expected")
+    }
 }
 
 #[derive(Default)]
@@ -791,6 +794,9 @@ impl CallCatchUp for AppliesCommits<'_> {
         }
         CatchUpEnd::Read
     }
+    fn catch_up_later(&self, _group: &[u8; 16]) {
+        panic!("no later catch-up expected")
+    }
 }
 
 /// The removal flake (2026-11-22): a leave right after another device joined built its self-Remove on the epoch before
@@ -957,6 +963,9 @@ impl CallCatchUp for NotAMember {
     async fn catch_up(&self, _group: &[u8; 16]) -> CatchUpEnd {
         CatchUpEnd::NotMember
     }
+    fn catch_up_later(&self, _group: &[u8; 16]) {
+        panic!("no later catch-up expected")
+    }
 }
 
 /// #238 (the nightly of 2026-12-07): the leave cut the media first, the instance proposed the Remove of this leaf from
@@ -1009,6 +1018,9 @@ struct Hangs;
 impl CallCatchUp for Hangs {
     async fn catch_up(&self, _group: &[u8; 16]) -> CatchUpEnd {
         std::future::pending().await
+    }
+    fn catch_up_later(&self, _group: &[u8; 16]) {
+        panic!("no later catch-up expected")
     }
 }
 
