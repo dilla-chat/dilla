@@ -146,8 +146,8 @@ func DefaultPolicy() Policy {
 // { Policy = DefaultPolicy() }` — so a partially filled Policy, which is exactly the shape a
 // config-derived one produces, kept every zero it arrived with. A zero `WatchdogInterval` then
 // reached `time.NewTicker` inside Start's goroutine, where the panic it raises is unrecoverable
-// and takes the process down at startup; a zero `MaxLostRounds` would remove the elected committer
-// on its first overdue round.
+// and takes the process down at startup; a zero `MaxLostRounds` would give the elected committer
+// a delay on its first overdue round.
 //
 // Every field of Policy is a positive duration or count, so "unset" is "not positive" and an
 // operator can never mean zero.

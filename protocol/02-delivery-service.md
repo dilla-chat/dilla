@@ -1003,12 +1003,11 @@ Each invariant has a chaos scenario in `dilla-testkit` named after it.
    proposal — the external sender's signature is deterministic, so its bytes and its reference are
    the voided one's — and is re-armed (no longer void, issued now with a fresh TTL, its original
    `action_id` kept), not duplicated; a re-issue that fails leaves the voided proposal as it was. A
-   DS `Remove` that names a device rather
-   than a leaf (a device that left a call, a kick, or the committer election's removal of a
-   candidate) resolves the leaf under the group lock and is
-   dropped when the device holds no leaf or when a non-void DS `Remove` of that leaf is already
-   outstanding. A DS `Remove` that names a leaf is likewise dropped while a non-void DS `Remove` of
-   that leaf is outstanding; one whose leaf was read before the group lock (the inactivity sweep's,
+   DS `Remove` that names a device rather than a leaf (a device that left a call, a kick, or a
+   committer that fork reports quarantined) resolves the leaf under the group lock and is dropped
+   when the device holds no leaf or when a non-void DS `Remove` of that leaf is already outstanding.
+   A DS `Remove` that names a leaf is likewise dropped while a non-void DS `Remove` of that leaf is
+   outstanding; one whose leaf was read before the group lock (the inactivity sweep's,
    a text-group kick's) names the device it expects too, and is refused like a `Remove` of a leaf
    that is gone when another device holds the leaf by then. The DS also offers a `Remove` bound to
    one membership — the device and the epoch at which it took the leaf — which is refused as well
@@ -1049,16 +1048,21 @@ Each invariant has a chaos scenario in `dilla-testkit` named after it.
    candidate, the one asked longest ago. A lost round counts against a device only if that device
    acknowledged the task — the frame reaching the connection's writer is not an acknowledgement. The
    acknowledgement is the `commit_ack` frame (opcode 12), group-scoped, whose payload echoes the
-   `round` of the `mls.commit_needed` it answers. Unacknowledged rounds only advance the election. After three acknowledged-and-lost
-   rounds in one epoch the device is removed by a DS `Remove` if another device that is online could
-   take over: one that has not been asked in this epoch, is not barred (quarantined or revoked), and
-   is not targeted by an outstanding non-void DS `Remove`. Otherwise the device is **kept**, whichever
-   members are offline: nobody online could commit its removal any better than the work that waits,
-   the group would stay frozen, and a device that was only slow would lose its place. A kept
-   device's lost rounds are reset, and it is not asked again before a delay is over: 2 s, then 4 s,
-   8 s, up to 60 s, doubled each time it is kept, and reset when the group's epoch advances. The
-   delay is the device's own. The other online devices are asked meanwhile, and one that comes online
-   is asked next, within two watchdog intervals. A kept device may commit at any time, asked or not. A
+   `round` of the `mls.commit_needed` it answers. Unacknowledged rounds only advance the election.
+   After three acknowledged-and-lost rounds a device's count starts again and it is not asked before
+   a delay of its own is over: 2 s, then 4 s, 8 s, up to 60 s, doubled each time. The other online
+   devices are asked meanwhile, and while nobody can be asked the watchdog looks again on every tick.
+   While an election runs, a device that comes online and has not been asked in this epoch goes
+   before those that have; otherwise it volunteers as above. Counts, delays and the order belong to
+   the election and end with it: when the group's epoch advances, when a look finds no candidate
+   online, and when the instance restarts. A device's delay ends too when its commit is refused only
+   because it leaves out an outstanding DS proposal (`422 E_COMMIT_INVALID`, `rule =
+   "outstanding_proposals"`): it did commit, for a state that was out of date by then. It is asked at
+   the next tick, and its next delay is 2 s again. A device may commit at any time, asked or not.
+
+   A device is never removed for losing rounds. A `Remove` has to be committed by another device just
+   as the waiting work has, so it would gain the group nothing and cost a slow device its place. A
+   device whose group state is broken does not acknowledge, and returns by a resync of its own. A
    device that an outstanding non-void DS `Remove` is removing is never elected — it cannot commit
    its own removal — and when it is the only candidate online nobody is elected.
 

@@ -2,6 +2,7 @@ package ds_test
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -129,8 +130,9 @@ func TestTheDeadlineIsRebasedAtTheWriter(t *testing.T) {
 	}
 }
 
-// An UNacknowledged round does not count against a device; three acknowledged-and-lost rounds do,
-// once another device is online that has not been asked and could take over.
+// An UNacknowledged round does not count against a device; after three acknowledged-and-lost rounds it
+// is given a delay. It is never removed, not even for a device that comes online while the third round
+// runs: that one is asked next, and commits the work as well as it would have committed a Remove.
 // The rounds are read back from the delivery service, never counted by the test: every
 // RequestCommit — including the ones RunWatchdogOnce triggers — increments the round, so by the
 // second loop the live round is well past 3 and acking 1, 2, 3 acks nothing at all.
@@ -144,15 +146,18 @@ func TestOnlyAcknowledgedRoundsCountAgainstADevice(t *testing.T) {
 		h.clk.Advance(h.policy().WatchdogInterval + time.Second)
 		h.ds.RunWatchdogOnce(context.Background())
 	}
-	if h.removedLeaves(t, g) != 1 {
-		t.Fatal("unacknowledged rounds must only advance the election, never remove a device")
+	if n := h.electionRounds(t, "kept"); n != 0 {
+		t.Fatalf("%v delays after unacknowledged rounds, which must only advance the election", n)
 	}
 
 	h.failRounds(t, g, g.members[0], h.policy().MaxLostRounds-1)
-	h.online(g.members[1]) // it comes online while the third round runs
+	h.online(g.members[1])
 	h.failRounds(t, g, g.members[0], 1)
-	if h.removedLeaves(t, g) != 2 {
-		t.Fatal("three acknowledged-and-lost rounds must remove the device by an instance Remove")
+	if n := h.electionRounds(t, "kept"); n != 1 {
+		t.Fatalf("%v delays after three acknowledged-and-lost rounds, want 1", n)
+	}
+	if n := h.removedLeaves(t, g); n != 1 {
+		t.Fatalf("%d Removes of the group's members, want 1 (the one this test proposed)", n)
 	}
 	h.expectDeviceFrames(t, g.members[1], "mls.commit_needed")
 }
@@ -244,52 +249,8 @@ func (h *dsHarness) keepOnlyMembers(t *testing.T, g *dsGroup, keep ...int) {
 	}
 }
 
-// The watchdog's Remove exists so that ANOTHER member can commit what the failing device did not.
-// When the failing device is the group's only member — a channel its creator just registered, whose
-// Adds (the community Bot's, say) are the work outstanding — no other member exists: the Remove
-// could only be committed by the device it removes, which OpenMLS refuses and the election never
-// asks for, so it froze the group for good and every later joiner got 425 E_COMMIT_REQUIRED. The
-// sole member is kept and asked again.
-func TestTheWatchdogNeverRemovesTheGroupsLastMember(t *testing.T) {
-	h := newDSHarness(t)
-	g := h.groupWithMembers(t, 1)
-	h.keepOnlyMembers(t, g, 0)
-	h.online(g.members[0])
-	if err := h.ds.RequestCommit(context.Background(), g.id); err != nil {
-		t.Fatalf("RequestCommit: %v", err)
-	}
-
-	h.failRounds(t, g, g.members[0], h.policy().MaxLostRounds)
-
-	if n := h.removedLeaves(t, g); n != 0 {
-		t.Fatalf("the watchdog proposed removing the group's only member (%d Removes)", n)
-	}
-	if h.ds.CurrentRound(g.id) == 0 {
-		t.Fatal("the only member must stay elected while work is outstanding")
-	}
-}
-
-// The same holds when the other members are all leaving: a device an outstanding instance Remove
-// is taking out can commit nothing (it is never elected), so removing the last member that is NOT
-// leaving would again leave nobody who can commit either Remove.
-func TestTheWatchdogNeverRemovesTheLastMemberThatCouldCommit(t *testing.T) {
-	h := newDSHarness(t)
-	g := h.groupWithMembers(t, 2)
-	h.keepOnlyMembers(t, g, 0, 1)
-	h.online(g.members[0], g.members[1])
-	h.proposeRemoveOf(t, g, g.leafOf(1)) // members[1] is leaving; members[0] is elected
-
-	h.failRounds(t, g, g.members[0], h.policy().MaxLostRounds)
-
-	if n := h.removedLeaves(t, g); n != 1 {
-		t.Fatalf("%d Removes of the group's members, want 1 (members[1]'s own)", n)
-	}
-}
-
-// A Remove that nobody online can commit helps nobody: the group stays frozen, and the device is out
-// once a member comes back. So a device that is online alone is kept, whoever is offline. The member
-// that comes back is asked at the next tick, though the kept device's delay is still running, and the
-// device it takes over from stays in the group.
+// A device that is online alone and slow stays in the group and is asked again. The member that comes
+// back is asked at the next tick, though the slow device's delay is still running.
 func TestTheWatchdogKeepsAFailingDeviceWhileTheOthersAreOffline(t *testing.T) {
 	onEachEngine(t, func(t *testing.T, h *dsHarness) {
 		ctx := context.Background()
@@ -303,7 +264,7 @@ func TestTheWatchdogKeepsAFailingDeviceWhileTheOthersAreOffline(t *testing.T) {
 			h.clk.Advance(delay)
 			h.ds.RunWatchdogOnce(ctx)
 		}
-		h.failRounds(t, g, g.members[0], h.policy().MaxLostRounds) // kept for 8 s now
+		h.failRounds(t, g, g.members[0], h.policy().MaxLostRounds) // a delay of 8 s now
 		if n := h.removedLeaves(t, g); n != 0 {
 			t.Fatalf("%d Removes of the only device online, want none", n)
 		}
@@ -318,8 +279,8 @@ func TestTheWatchdogKeepsAFailingDeviceWhileTheOthersAreOffline(t *testing.T) {
 	})
 }
 
-// Two devices online, and neither commits in time: each would be put out on the other's account, and
-// then nobody is left. Neither is, and each keeps being asked, however often the other was kept.
+// Two devices online, and neither commits in time: both stay in the group, and each keeps being asked,
+// whatever delay the other has.
 func TestTheWatchdogKeepsEveryDeviceWhenAllOnlineAreSlow(t *testing.T) {
 	for _, other := range []string{"acknowledges and loses", "never acknowledges"} {
 		t.Run(other, func(t *testing.T) {
@@ -385,35 +346,77 @@ func TestAKeptDeviceDoesNotDelayTheOthers(t *testing.T) {
 	}
 }
 
-func TestTheWatchdogKeepsTheLastUnbarredMember(t *testing.T) {
-	for _, reason := range []string{"quarantined", "revoked"} {
-		t.Run(reason, func(t *testing.T) {
-			h := newDSHarness(t)
-			g := h.groupWithMembers(t, 2)
-			h.keepOnlyMembers(t, g, 0, 1)
-			ctx := context.Background()
-			h.account(t, h.sessions[g.members[1]].UserID, g.members[1])
-			var err error
-			if reason == "quarantined" {
-				err = h.repo.QuarantineDevice(ctx, g.members[1], h.clk.Now().Unix(), "fork quorum")
-			} else {
-				err = h.repo.RevokeDevice(ctx, g.members[1], h.clk.Now().Unix())
+// A commit refused only because it leaves out a newer proposal is an answer: the device committed, for a
+// state that is out of date by now. Its delay ends, and the next one is a first one again. Any other
+// refusal ends nothing.
+func TestAnOutdatedCommitEndsTheCommittersDelay(t *testing.T) {
+	onEachEngine(t, func(t *testing.T, h *dsHarness) {
+		ctx := context.Background()
+		g := h.groupWithMembers(t, 1)
+		device := g.members[0]
+		h.online(device)
+		if err := h.ds.RequestCommit(ctx, g.id); err != nil {
+			t.Fatal(err)
+		}
+		commit := func(blob []byte, rule string) {
+			t.Helper()
+			_, err := h.ds.Commit(ctx, h.sessions[device], g.id, ds.CommitRequest{
+				Epoch: 6, Commit: blob, GroupInfo: dsFixture(t).groupInfo,
+			})
+			var dsErr *ds.Error
+			if !errors.As(err, &dsErr) || (rule != "" && dsErr.Rule != rule) {
+				t.Fatalf("the commit: got %v, want a refusal (rule %q)", err, rule)
 			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			h.online(g.members[0])
-			if err := h.ds.RequestCommit(ctx, g.id); err != nil {
-				t.Fatal(err)
-			}
-			h.failRounds(t, g, g.members[0], h.policy().MaxLostRounds-1)
-			h.online(g.members[1]) // online and never asked, but barred
-			h.failRounds(t, g, g.members[0], 1)
-			if n := h.removedLeaves(t, g); n != 0 {
-				t.Fatalf("the watchdog removed the last unbarred member (%d Removes)", n)
-			}
-		})
+		}
+		h.failRounds(t, g, device, h.policy().MaxLostRounds)
+		h.clk.Advance(2 * time.Second)
+		h.ds.RunWatchdogOnce(ctx)
+		h.failRounds(t, g, device, h.policy().MaxLostRounds) // a delay of 4 s now
+		round := h.ds.CurrentRound(g.id)
+
+		commit([]byte("no commit"), "")
+		h.ds.RunWatchdogOnce(ctx)
+		if got := h.ds.CurrentRound(g.id); got != round {
+			t.Fatalf("round %d, want %d: a commit that is none ended the delay", got, round)
+		}
+
+		// commits/08 is leaf 0's own, and names no instance proposal: the group's seed Remove is left out.
+		commit(fixtureFile(t, "commits/08.mls"), "outstanding_proposals")
+		h.ds.RunWatchdogOnce(ctx)
+		if got := h.ds.CurrentRound(g.id); got != round+1 {
+			t.Fatalf("round %d, want %d: the device is asked at the next tick", got, round+1)
+		}
+		h.failRounds(t, g, device, h.policy().MaxLostRounds)
+		round = h.ds.CurrentRound(g.id)
+		h.clk.Advance(2 * time.Second)
+		h.ds.RunWatchdogOnce(ctx)
+		if got := h.ds.CurrentRound(g.id); got != round+1 {
+			t.Fatalf("round %d, want %d: the delay begins at 2 s again", got, round+1)
+		}
+	})
+}
+
+// The delay of a device that was online alone goes with the election when a tick finds nobody online.
+// Back online it is asked by the next proposal, at once.
+func TestADelayEndsWhenNobodyIsOnline(t *testing.T) {
+	h := newDSHarness(t)
+	ctx := context.Background()
+	g := h.groupWithMembers(t, 1)
+	h.online(g.members[0])
+	if err := h.ds.RequestCommit(ctx, g.id); err != nil {
+		t.Fatal(err)
 	}
+	h.failRounds(t, g, g.members[0], h.policy().MaxLostRounds)
+	h.offline(g.members[0])
+	h.ds.RunWatchdogOnce(ctx)
+	if n := h.armedElections(); n != 0 {
+		t.Fatalf("%d elections armed with nobody online, want 0", n)
+	}
+	h.online(g.members[0])
+	if err := h.ds.RequestCommit(ctx, g.id); err != nil {
+		t.Fatal(err)
+	}
+	h.expectDeviceFrames(t, g.members[0], "mls.commit_needed")
 }
 
 func TestKeptCommitterBackoffDoublesAndCaps(t *testing.T) {
@@ -608,9 +611,8 @@ func TestProposeAddBatchElectsOnceForTheWholeBatch(t *testing.T) {
 
 // ------------------------------------------------- a round that was WON is not a round lost
 
-// A device whose commit was ACCEPTED is never charged a lost round. Three charged rounds remove a
-// device from the group by an instance Remove, so a stale charge against the one device that did
-// exactly what it was told removes the group's best committer.
+// A device whose commit was ACCEPTED is never charged a lost round. After three the device is not
+// asked for a while, so a stale charge would delay the one device that did exactly what it was told.
 //
 // The accepted commit is staged as the epoch move it leaves behind: no commit in this package can
 // be accepted (the fixture ships one GroupInfo, at epoch 6, and invariant 4 wants epoch n+1 — the

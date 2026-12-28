@@ -32,8 +32,8 @@ type election struct {
 	// asked is the last round each device was the candidate of. The next round goes to the one asked
 	// longest ago, so a device that has just come online is next.
 	asked map[id.ID]uint64
-	// kept is the devices keepCommitter did not remove. It survives lost-count resets until the epoch
-	// advances or a commit clears the election.
+	// kept is the delay of each device that lost its rounds (keepCommitter). It survives lost-count
+	// resets until the epoch advances, a commit clears the election or the device answers (endDelay).
 	kept map[id.ID]keptDevice
 	// resting says that no round runs: every candidate online is a kept device whose delay is not over.
 	resting bool
@@ -122,8 +122,7 @@ func (d *DS) RequestCommit(ctx context.Context, groupID id.ID) error {
 // leaving is the devices (and, for a Remove that recorded none, the leaves) an outstanding
 // instance Remove among rows is taking out. Such a device can never commit its own removal —
 // OpenMLS refuses a commit that removes the committer — so electing it only wastes a round, and
-// charges it a lost one if it acks (DS-5 of the server-half review); and it is no device the
-// watchdog can hand the group to (canTakeOver).
+// charges it a lost one if it acks (DS-5 of the server-half review).
 func leaving(rows []store.ProposalRow) (devices map[id.ID]bool, leaves map[uint32]bool) {
 	devices, leaves = map[id.ID]bool{}, map[uint32]bool{}
 	for _, r := range rows {
