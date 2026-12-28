@@ -19,7 +19,7 @@ private let small = CGSize(width: 360, height: 640)
   private var shown: RecoveryKeyState { RecoveryKeyState(instance: host, handle: handle, groups: groups.map(Secret.init), saved: true) }
   private var setup: AuthenticatorState { AuthenticatorState(instance: host, handle: handle, setupKey: Secret(Cast.Secrets.setupKey), digits: Secret("481204")) }
   private var sheet: JoinServerState { JoinServerState(invite: Secret(Cast.Invites.vanaheim), instance: host, handle: handle) }
-  private var groups: [String] { AddDeviceState(instance: "", handle: "", key: Cast.Secrets.recoveryKey).groups }
+  private var groups: [String] { AddDeviceState(instance: "", handle: "", key: Secret(Cast.Secrets.recoveryKey)).groups }
 
   private let keepIt = "I saved my recovery key somewhere safe", unknown = "Dilla does not know yet whether your account was made. Keep your recovery key, and ask chat.midgard.example again."
 
@@ -195,7 +195,7 @@ private let small = CGSize(width: 360, height: 640)
         return next
       }))
     } else {
-      page = await Hosted(SignInState.screen(Played(SignInState(instance: Cast.midgard.host, handle: "ada", password: "short")) { (state: SignInState, action: SignInAction) in
+      page = await Hosted(SignInState.screen(Played(SignInState(instance: Cast.midgard.host, handle: "ada", password: Secret("short"))) { (state: SignInState, action: SignInAction) in
         var next = state
         if action == .signIn { next.problem = .wrongPassword }
         return next
@@ -334,11 +334,11 @@ private let small = CGSize(width: 360, height: 640)
       guard case .found(let screen) = screen(of: try #require(Fixtures.named(id)).model()) else { throw Hosted.NoScreen(id: id) }
       return Picture(await Hosted(screen.environment(\.scenePhase, phase).environment(\.isSceneCaptured, captured))).colours
     }
-    for id in ["RecoveryKey", "RecoveryKey:state=dropped", "RecoveryKey:state=unknown", "Code", "A-6.2", "Done"] {
+    for id in ["RecoveryKey", "RecoveryKey:state=dropped", "RecoveryKey:state=unknown", "Code", "A-6.2", "Done", "SI-1.3", "SI-2.2"] {
       let seen = try await colours(id, .active), away = try await colours(id, .inactive), recorded = try await colours(id, .active, captured: true)
       #expect(seen > 20 && away == 1 && recorded == 1, "\(id): \(seen), \(away), \(recorded)")
     }
-    for id in ["Join", "Account", "SecondFactor", "A-5.1", "C-6.1"] { #expect(try await colours(id, .inactive) > 20, "\(id)") }
+    for id in ["Join", "Account", "SecondFactor", "A-5.1", "C-6.1", "SI-2.3"] { #expect(try await colours(id, .inactive) > 20, "\(id)") }
   }
 
   // MARK: The factor and the code
@@ -429,7 +429,7 @@ private let small = CGSize(width: 360, height: 640)
   @Test func theHistoryComesOverAListThatWorks() async throws {
     let heard = Heard(), rows = HomeRows.ready([.channel(ChannelRow(id: "a", name: "general"))])
     let model = played(HomeState(server: ServerHead(name: "Midgard", online: 1, inVoice: 0), rows: rows, restored: Progress(done: 3, total: 10))), page = await Hosted(HomeState.screen(model), heard: heard)
-    #expect(page.spoken.contains("Restoring your history, 3 of 10") && page.spoken.contains("History restored · 30 %"), "\(page.spoken)")
+    #expect(page.spoken.contains("Restoring your history · 3 of 10") && page.spoken.contains("History restored · 30 %"), "\(page.spoken)")
     try await page.press("general, channel")
     #expect(model.sent == [.openChannel(id: "a")])
     model.state.restored = Progress(done: 10, total: 10)
@@ -449,6 +449,8 @@ private let small = CGSize(width: 360, height: 640)
     ("Join", "Connect"), ("Account", "Create account"), ("RecoveryKey", "I saved it"), ("SecondFactor", "Continue"), ("Code", "Verify"), ("Done", "Open Dilla"), ("A-5.1", "Continue"), ("A-5.2", "Connect"), ("A-5.3", "Create account"),
     ("A-6.1", "Already have an account? Sign in"), ("A-6.2", "Verify"), ("A-7.1", "Join a server"), ("C-6.1", "Join"), ("C-6.2", "Join"), ("Account:state=void", "Create account"), ("RecoveryKey:state=dropped", "Try again"),
     ("RecoveryKey:state=unknown", "Try again"), ("Code:state=again", "Verify"), ("Done:state=again", "Open Dilla"), ("States-C-6:state=signedout", "Sign in"), ("Start:state=unknown", "Connect"),
+    ("SI-1.1", "Verify"), ("SI-1.3", "Verify"), ("SI-1.4", "Use your authenticator app instead"), ("SI-2.1", "Try again"), ("SI-2.2", "Try again"), ("SI-2.3", "Sign in again"), ("SI-3.1", "Cancel"), ("SI-3.2", "Use username and password"),
+    ("SI-4.1", "Add device"), ("SI-4.2", "Add device"), ("SI-4.3", "Back to instances"), ("SI-5.1", "Open Dilla"), ("SI-5.2", "Open Dilla"),
   ]) func theMainButtonIsReachableAtTheWorst(id: String, button: String) async throws {
     for (size, keyboard) in [(small, 236.0), (CGSize(width: 640, height: 360), 0)] {
       let hasKeyboard = try await !Hosted.open(id).views(UITextField.self).isEmpty

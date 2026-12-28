@@ -52,7 +52,8 @@ struct RestoringCard: View {
         title(isDone).type(isShort ? Type.interfaceLarge.semibold : Type.body.bold).foregroundStyle(Colors.text).frame(maxWidth: .infinity, alignment: .leading)
         Text(verbatim: Words.d5NOfTotal(n: progress.done, total: progress.total)).type(Type.interface).foregroundStyle(look.colors.textQuiet)
       }
-      .accessibilityElement(children: .combine)
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel(Text(ours: isDone ? Words.restoreDone() : Words.restoreTitle())).accessibilityValue(Text(ours: Words.d5NOfTotal(n: progress.done, total: progress.total)))
       GeometryReader { space in Capsule().fill(Colors.accent).frame(width: space.size.width * share) }
         .frame(height: Sizes.sliderTrack).background(Colors.controlEdge, in: Capsule())
         .frame(height: Sizes.touchTarget).contentShape(Rectangle()) // as high as a finger that explores the screen needs
@@ -60,7 +61,7 @@ struct RestoringCard: View {
         .accessibilityLabel(Text(said: Words.b1HistoryRestored())).accessibilityValue(Text(said: Words.voiceVolumeValue(n: Int((share * 100).rounded()))))
         .accessibilityHidden(isDone || !isShort) // the words above it say it
         .padding(.vertical, (Sizes.sliderTrack - Sizes.touchTarget) / 2)
-      if !isShort { Text(verbatim: Words.b3YouCanStartNowOlder()).type(Type.interfaceLarge).foregroundStyle(Colors.textStrong) }
+      if !isShort && !isDone { Text(verbatim: Words.b3YouCanStartNowOlder()).type(Type.interfaceLarge).foregroundStyle(Colors.textStrong) }
     }
     .padding(.horizontal, isShort ? Sizes.fieldBelow : Sizes.cardPadding).padding(.vertical, isShort ? Sizes.fieldPadding : Sizes.cardPadding)
     .frame(maxWidth: .infinity, alignment: .leading)

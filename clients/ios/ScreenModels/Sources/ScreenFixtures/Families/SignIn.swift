@@ -12,7 +12,7 @@ extension Fixtures {
     Fixture("Start", StartState(address: instance), next: typing),
     Fixture("A-1.1", StartState(address: instance, checking: true), next: typing),
     Fixture("A-1.2", StartState(address: Cast.Invites.badAddress, problem: .couldNotConnect), next: typing),
-    Fixture("A-1.3", StartState(invite: Cast.Invites.bad, problem: .badInvite), next: typing),
+    Fixture("A-1.3", StartState(invite: Secret(Cast.Invites.bad), problem: .badInvite), next: typing),
   ]
 
   static func typing(_ state: StartState, _ action: StartAction) -> StartState {
@@ -20,7 +20,7 @@ extension Fixtures {
     switch action {
     case .editInvite(let text): next.invite = text
     case .editAddress(let text): next.address = text
-    case .pasteInvite: next.invite = Cast.Invites.raid
+    case .pasteInvite: next.invite = Secret(Cast.Invites.raid)
     case .connect, .open, .askAgain: break
     }
     return next
@@ -36,10 +36,12 @@ extension Fixtures {
     Fixture("A-3.2", signedOut(problem: .passkeyClosed), next: typing),
     Fixture("A-3.3", signedOut(problem: .noSecondFactor), next: typing),
     Fixture("A-4.1", signedOut(problem: .noRecoveryData), next: typing),
+    Fixture("SI-3.1", SignInState(instance: instance, atProvider: true), next: typing),
+    Fixture("SI-3.2", SignInState(instance: instance, problem: .passkeyOfAnotherAccount), next: typing),
   ]
 
   private static func signedOut(passkey: PasskeyWay = .offered, problem: SignInProblem? = nil) -> SignInState {
-    SignInState(instance: instance, name: handle, password: Cast.Secrets.password, passkey: passkey, problem: problem)
+    SignInState(instance: instance, name: handle, password: Secret(Cast.Secrets.password), passkey: passkey, problem: problem)
   }
 
   private static func typing(_ state: SignInState, _ action: SignInAction) -> SignInState {
@@ -47,8 +49,10 @@ extension Fixtures {
     switch action {
     case .editName(let text): next.name = text
     case .editPassword(let text): next.password = text
-    case .usePasskey, .openPageAgain: next.passkey = .waiting; next.problem = nil
+    case .usePasskey: next.passkey = .waiting; next.problem = nil
     case .cancelPasskey: next.passkey = .offered; next.problem = .passkeyClosed
+    case .useIdentityProvider: next.atProvider = true; next.problem = nil
+    case .cancelProvider: next.atProvider = false
     case .usePassword: next.problem = nil
     default: break
     }
@@ -57,11 +61,29 @@ extension Fixtures {
 
   // MARK: The code
 
-  private static let code: [Fixture] = [Fixture("SignInCode", CodeState(instance: instance, handle: handle, digits: Cast.Secrets.signInCode)) { (state: CodeState, action: CodeAction) in
+  private static let code: [Fixture] = [
+    Fixture("SignInCode", asked(Cast.Secrets.signInCode), next: typing),
+    Fixture("SI-1.1", asked("", problem: .wrong), next: typing),
+    Fixture("SI-1.2", asked("4812"), next: typing),
+    Fixture("SI-1.3", asked(Cast.backupCodes[0], .backup), next: typing),
+    Fixture("SI-1.4", asked(Cast.Secrets.refusedBackupCode, .backup, problem: .wrong), next: typing),
+    Fixture("SI-2.1", asked(Cast.Secrets.signInCode, problem: .connectionDropped), next: typing),
+  ]
+
+  private static func asked(_ code: String, _ kind: CodeKind = .authenticator, problem: CodeProblem? = nil) -> CodeState {
+    CodeState(instance: instance, handle: handle, kind: kind, code: Secret(code), problem: problem)
+  }
+
+  private static func typing(_ state: CodeState, _ action: CodeAction) -> CodeState {
     var next = state
-    if case .edit(let digits) = action { next.digits = digits }
+    switch action {
+    case .edit(let code): next.code = code; next.problem = nil
+    case .useBackupCode: (next.kind, next.code, next.problem) = (.backup, Secret(""), nil)
+    case .useAuthenticatorApp: (next.kind, next.code, next.problem) = (.authenticator, Secret(""), nil)
+    case .verify, .back: break
+    }
     return next
-  }]
+  }
 
   // MARK: The recovery key
 
@@ -69,6 +91,11 @@ extension Fixtures {
     Fixture("AddDevice", adding(String(Cast.Secrets.recoveryKey.prefix(22))), next: typing),
     Fixture("B-1.1", adding(oneWrongLetter, problem: .wrongKey(wrongGroups: [6])), next: typing),
     Fixture("B-1.2", adding(Cast.Secrets.recoveryKey, busy: true), next: typing),
+    Fixture("SI-2.2", adding(Cast.Secrets.recoveryKey, problem: .connectionDropped), next: typing),
+    Fixture("SI-2.3", adding("", problem: .signInRanOut), next: typing),
+    Fixture("SI-4.1", adding(String(Cast.Secrets.recoveryKey.prefix(44)), problem: .tooShort), next: typing),
+    Fixture("SI-4.2", adding(AddDeviceState.key(in: Cast.backupCodes[0]), problem: .backupCodeTyped), next: typing),
+    Fixture("SI-4.3", adding(Cast.Secrets.recoveryKey, problem: .tooManyDevices), next: typing),
     Fixture("44-5.3", adding(Cast.Secrets.recoveryKey, problem: .damagedData), next: typing),
   ]
 
@@ -80,14 +107,14 @@ extension Fixtures {
   }()
 
   private static func adding(_ key: String, problem: KeyProblem? = nil, busy: Bool = false) -> AddDeviceState {
-    AddDeviceState(instance: instance, handle: handle, key: key, problem: problem, adding: busy)
+    AddDeviceState(instance: instance, handle: handle, key: Secret(key), problem: problem, adding: busy)
   }
 
   private static func typing(_ state: AddDeviceState, _ action: AddDeviceAction) -> AddDeviceState {
     var next = state
     switch action {
     case .edit(let key): next.key = key; next.problem = nil
-    case .use: next.key = Cast.Secrets.recoveryKey; next.problem = nil
+    case .use: next.key = Secret(Cast.Secrets.recoveryKey); next.problem = nil
     default: break
     }
     return next
@@ -96,8 +123,20 @@ extension Fixtures {
   // MARK: Done
 
   private static let done: [Fixture] = [
-    Fixture("Added", AddedState(instance: instance, handle: handle, deviceName: Cast.Devices.phone, restored: Progress(done: 3, total: 10)), sends: AddedAction.self),
+    Fixture("Added", added(3), next: closing),
+    Fixture("SI-5.1", added(10), next: closing),
+    Fixture("SI-5.2", added(3, hasGaps: true), next: closing),
   ]
+
+  private static func added(_ done: Int, hasGaps: Bool = false) -> AddedState {
+    AddedState(instance: instance, handle: handle, deviceName: Cast.Devices.phone, restored: Progress(done: done, total: 10), hasGaps: hasGaps)
+  }
+
+  private static func closing(_ state: AddedState, _ action: AddedAction) -> AddedState {
+    var next = state
+    if action == .closeHistory { (next.restored, next.hasGaps) = (nil, false) }
+    return next
+  }
 
   // MARK: The first look at Home
 

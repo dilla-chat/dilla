@@ -31,8 +31,8 @@ import ScreenModels
   }
 
   @MainActor @Test func noSecretIsPrinted() throws {
-    let secrets = [Cast.Invites.raid, Cast.Invites.vanaheim, Cast.Secrets.password, Cast.Secrets.setupKey, "481204", "WXYZ", Cast.midgard.host] + Cast.backupCodes
-    for id in ["Join", "Account", "RecoveryKey", "Code", "Done", "C-6.1"] {
+    let secrets = [Cast.Invites.bad, Cast.Secrets.signInCode, Cast.Secrets.refusedBackupCode, String(Cast.Secrets.recoveryKey.prefix(22)), Cast.Invites.raid, Cast.Invites.vanaheim, Cast.Secrets.password, Cast.Secrets.setupKey, "481204", "WXYZ", Cast.midgard.host] + Cast.backupCodes
+    for id in ["Join", "Account", "RecoveryKey", "Code", "Done", "C-6.1", "A-1.3", "SignIn", "SignInCode", "SI-1.3", "SI-1.4", "AddDevice", "SI-4.2"] {
       let state = try #require(Fixtures.named(id)).model().anyState
       for printed in ["\(state)", String(reflecting: state)] {
         #expect(printed.contains("•••"), "\(id): \(printed)")

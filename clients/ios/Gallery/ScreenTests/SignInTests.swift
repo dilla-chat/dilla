@@ -47,7 +47,7 @@ private let largest = 3.1
     field.becomeFirstResponder()
     field.insertText("0123456789abcdefghjkmnpqrs")
     let half = "0123456789ABCDEFGHJKMNPQRS"
-    #expect(model.state.key == half, "small letters become the key's")
+    #expect(model.state.key.text == half, "small letters become the key's")
     // In the middle: a field that is written anew would leave the cursor at its end.
     try put(5, in: field)
     field.insertText("z")
@@ -73,7 +73,7 @@ private let largest = 3.1
     // There is nothing to type into then. The text is still there for afterwards.
     model.state.problem = .signInRanOut
     await hosted.settle()
-    #expect(hosted.spoken.contains(Words.enrolExpired()) && model.state.key == typed)
+    #expect(hosted.spoken.contains(Words.enrolExpired()) && model.state.key.text == typed)
     model.state.problem = nil
     await hosted.settle()
     #expect(hosted.views(UITextField.self).first?.text == typed)
@@ -102,7 +102,7 @@ private let largest = 3.1
   @Test func theCodeFieldTakesAPastedCode() async throws {
     let model = Played(CodeState(instance: Cast.midgard.host, handle: "ada")) { (state: CodeState, action: CodeAction) in
       var next = state
-      if case .edit(let digits) = action { next.digits = digits }
+      if case .edit(let code) = action { next.code = code }
       return next
     }
     let hosted = await Hosted(CodeState.screen(model))
@@ -111,12 +111,129 @@ private let largest = 3.1
     field.becomeFirstResponder()
     field.insertText("123 456")
     await hosted.settle()
-    #expect(model.sent == [.edit("123456")])
+    #expect(model.sent == [.edit(Secret("123456"))])
     #expect(field.text == "123456")
     // Its cursor is not drawn, so a tap may not put it in front of the digits.
     try put(0, in: field)
     field.deleteBackward()
-    #expect(model.state.digits == "12345")
+    #expect(model.state.code.text == "12345")
+  }
+
+  // MARK: A backup code, and what else may come between
+
+  /// Another title is another page: a reader is told, and the digits are gone.
+  @Test func aBackupCodeHasAPageOfItsOwn() async throws {
+    let reader = Reader(), model = Played(CodeState(instance: Cast.midgard.host, handle: "ada", code: Secret("4812"))) { (state: CodeState, action: CodeAction) in
+      var next = state
+      switch action {
+      case .useBackupCode: (next.kind, next.code) = (.backup, Secret(""))
+      case .useAuthenticatorApp: (next.kind, next.code) = (.authenticator, Secret(""))
+      case .edit(let code): next.code = code
+      default: break
+      }
+      return next
+    }
+    let page = await Hosted(CodeState.screen(model), reader: reader)
+    await page.settle(frames: 12)
+    try await page.press("Use a backup code")
+    await page.settle(frames: 12)
+    #expect(reader.moves.map { $0?.accessibilityLabel } == ["Enter your code", "Use a backup code"])
+    let field = try #require(page.views(UITextField.self).first)
+    #expect(field.text == "" && field.textContentType != .oneTimeCode && field.autocorrectionType == .no && field.spellCheckingType == .no)
+    #expect(try page.isOff("Verify"))
+    field.becomeFirstResponder()
+    field.insertText("mbm77 4g7ow kl4iq vpi7a wecf4 h")
+    await page.settle()
+    #expect(model.state.code.text == "mbm77 4g7ow kl4iq vpi7a wecf4 h", "it stays as it was typed")
+    #expect(try !page.isOff("Verify"))
+    _ = field.delegate?.textFieldShouldReturn?(field)
+    #expect(model.sent.last == .verify)
+    try await page.press("Use your authenticator app instead")
+    await page.settle(frames: 12)
+    #expect(page.spoken.contains("Six-digit code · 0 of 6 digits"), "\(page.spoken)")
+  }
+
+  @Test func aCodeThatDidNotArriveIsTriedAgainFromTheBanner() async throws {
+    for (id, stays) in [("SI-2.1", Words.a2CodeStepYourDigitsAreStillHere()), ("SI-1.3", Words.a2BackupCodeABackupCodeHas26())] {
+      guard let start = Fixtures.named(id)?.model().anyState as? CodeState else { Issue.record("no \(id)"); continue }
+      var state = start
+      state.problem = .connectionDropped
+      let model = Played<CodeState, CodeAction>(state), page = await Hosted(CodeState.screen(model))
+      #expect(try page.spoken.contains(stays) && page.isOff("Verify"), "\(id): \(page.spoken)")
+      try await page.press("Try again")
+      #expect(model.sent == [.verify], "\(id)")
+    }
+  }
+
+  @Test func afterTooManyCodesOnlyTheClockHelps() async throws {
+    for kind in CodeKind.allCases {
+      let heard = Heard(), code = kind == .backup ? Cast.backupCodes[0] : "481204"
+      let model = Played<CodeState, CodeAction>(CodeState(instance: Cast.midgard.host, handle: "ada", kind: kind, code: Secret(code), problem: .tooManyTries(seconds: 42))), page = await Hosted(CodeState.screen(model), heard: heard)
+      #expect(try page.isOff("Verify") && page.spoken.contains(Words.signinErrorTooMany(seconds: 42)), "\(page.spoken)")
+      model.state.problem = .tooManyTries(seconds: 41)
+      await page.settle()
+      #expect(heard.said == [Words.signinErrorTooMany(seconds: 42)])
+    }
+  }
+
+  @Test func theProvidersPageCanBeOpenedAgainAndLeft() async throws {
+    let model = Played<SignInState, SignInAction>(SignInState(instance: Cast.midgard.host, atProvider: true)), page = await Hosted(SignInState.screen(model))
+    #expect(page.views(UITextField.self).isEmpty)
+    try await page.press(Words.a2OpenTheSignInPage())
+    try await page.press("Cancel")
+    #expect(model.sent == [.openPageAgain, .cancelProvider])
+  }
+
+  /// Which account it belongs to is not said.
+  @Test func anotherAccountsPasskeyLeavesBothWays() async throws {
+    let model = Played<SignInState, SignInAction>(SignInState(instance: Cast.midgard.host, problem: .passkeyOfAnotherAccount)), page = await Hosted(SignInState.screen(model))
+    #expect(page.spoken.contains(Words.factorSigninPasskeyOtherAccount()))
+    try await page.press(Words.factorSigninUsePasskey())
+    try await page.press(Words.a2UseUsernameAndPassword())
+    #expect(model.sent == [.usePasskey, .usePassword])
+  }
+
+  /// What is in the field is meant once the person leaves it, and not before: half of a key is as long as a backup code.
+  @Test func leavingTheKeySaysSo() async throws {
+    let model = Played<AddDeviceState, AddDeviceAction>(AddDeviceState(instance: Cast.midgard.host, handle: "ada", key: Secret("0123"))), page = await Hosted(AddDeviceState.screen(model))
+    let field = try #require(page.views(UITextField.self).first)
+    field.becomeFirstResponder()
+    await page.settle()
+    #expect(model.sent.isEmpty)
+    field.resignFirstResponder()
+    await page.settle()
+    #expect(model.sent == [.keyLeft])
+  }
+
+  @Test func whatStandsInTheWayOfTheKey() async throws {
+    func open(_ id: String) async throws -> (Played<AddDeviceState, AddDeviceAction>, Hosted) {
+      let state = try #require(Fixtures.named(id)?.model().anyState as? AddDeviceState), model = Played<AddDeviceState, AddDeviceAction>(state)
+      return (model, await Hosted(AddDeviceState.screen(model)))
+    }
+    for id in ["SI-2.2", "SI-4.3"] {
+      let (model, page) = try await open(id)
+      #expect(try page.isOff("Add device"), "\(id)")
+      #expect(page.spoken.contains("Paste") == (id == "SI-2.2"), "a key that is right needs no help")
+      try await page.press("Try again")
+      #expect(model.sent == [.add], "\(id)")
+    }
+    let (model, page) = try await open("SI-2.3")
+    #expect(page.views(UITextField.self).isEmpty && !page.spoken.contains("Back"))
+    try await page.press("Sign in again")
+    #expect(model.sent == [.signInAgain])
+  }
+
+  @Test func theGapsStayUntilTheyAreClosed() async throws {
+    let heard = Heard(), model = Played<AddedState, AddedAction>(AddedState(instance: Cast.midgard.host, handle: "ada", deviceName: "x", restored: Progress(done: 3, total: 10))), page = await Hosted(AddedState.screen(model), heard: heard)
+    #expect(page.spoken.contains(Words.b3YouCanStartNowOlder()))
+    model.state.restored = Progress(done: 10, total: 10)
+    await page.settle()
+    #expect(!page.spoken.contains(Words.b3YouCanStartNowOlder()), "all of it is here")
+    (model.state.restored, model.state.hasGaps) = (nil, true)
+    await page.settle()
+    #expect(heard.said == [Words.restoreDone(), Words.restoreGaps()])
+    try await page.press("Close")
+    #expect(model.sent == [.closeHistory])
   }
 
   private func put(_ cursor: Int, in field: UITextField) throws {
@@ -126,7 +243,7 @@ private let largest = 3.1
 
   /// "Look at group 6": whoever types the right letter before taking the wrong one out may not lose the end of the key.
   @Test func aWholeKeyTakesNoMore() async throws {
-    let whole = Cast.Secrets.recoveryKey, model = Played(AddDeviceState(instance: Cast.midgard.host, handle: "ada", key: whole)) { (state: AddDeviceState, action: AddDeviceAction) in
+    let whole = Cast.Secrets.recoveryKey, model = Played(AddDeviceState(instance: Cast.midgard.host, handle: "ada", key: Secret(whole))) { (state: AddDeviceState, action: AddDeviceAction) in
       var next = state
       if case .edit(let key) = action { next.key = key }
       return next
@@ -144,7 +261,7 @@ private let largest = 3.1
     try put(whole.count, in: field)
     field.deleteBackward()
     field.insertText(String(whole.suffix(1)))
-    #expect(model.state.key == whole && model.sent.count == 2)
+    #expect(model.state.key.text == whole && model.sent.count == 2)
   }
 
   @Test func nextGoesFromTheNameToThePassword() async throws {
@@ -176,14 +293,14 @@ private let largest = 3.1
 
   /// "Verify" waits for the last digit, and a tap that comes while the code is on its way sends it only once.
   @Test func verifyWaitsForSixDigitsAndIsSentOnce() async throws {
-    let model = Played(CodeState(instance: Cast.midgard.host, handle: "ada", digits: "12345")) { (state: CodeState, action: CodeAction) in
+    let model = Played(CodeState(instance: Cast.midgard.host, handle: "ada", code: Secret("12345"))) { (state: CodeState, action: CodeAction) in
       var next = state
       if action == .verify { next.busy = true }
       return next
     }
     let hosted = await Hosted(CodeState.screen(model))
     #expect(try hosted.stop(Words.signinTotpSubmit()).traits.contains(.notEnabled))
-    model.state.digits = "123456"
+    model.state.code = Secret("123456")
     await hosted.settle()
     let button = try hosted.stop(Words.signinTotpSubmit())
     #expect(!button.traits.contains(.notEnabled))
@@ -194,9 +311,9 @@ private let largest = 3.1
 
   /// The keyboard stays while something is under way: the field is still in use afterwards, and takes nothing in between.
   @Test func aFieldInUseStaysInUseWhileBusy() async throws {
-    let model = Played(CodeState(instance: Cast.midgard.host, handle: "ada", digits: "123456")) { (state: CodeState, action: CodeAction) in
+    let model = Played(CodeState(instance: Cast.midgard.host, handle: "ada", code: Secret("123456"))) { (state: CodeState, action: CodeAction) in
       var next = state
-      if case .edit(let digits) = action { next.digits = digits }
+      if case .edit(let code) = action { next.code = code }
       return next
     }
     let hosted = await Hosted(CodeState.screen(model)), field = try #require(hosted.views(UITextField.self).first)
@@ -213,7 +330,7 @@ private let largest = 3.1
     await hosted.settle()
     #expect(field.isFirstResponder, "afterwards")
     field.deleteBackward()
-    #expect(model.state.digits == "12345")
+    #expect(model.state.code.text == "12345")
   }
 
   /// In the app switcher and on a screen that is recorded or mirrored, nobody reads the code or the key.
@@ -237,7 +354,7 @@ private let largest = 3.1
 
   @Test func theInstanceAndTheAccountAreNamedWithoutBeingTyped() async throws {
     let host = Cast.midgard.host
-    #expect(await Hosted(StartState.screen(Played<StartState, StartAction>(StartState(invite: "x", checking: true, checkedHost: host)))).spoken.contains(Words.a1CheckingHost(host: host)))
+    #expect(await Hosted(StartState.screen(Played<StartState, StartAction>(StartState(invite: Secret("x"), checking: true, checkedHost: host)))).spoken.contains(Words.a1CheckingHost(host: host)))
     let spoken = await Hosted(SignInState.screen(Played<SignInState, SignInAction>(SignInState(instance: host, handle: "ada", problem: .noRecoveryData)))).spoken
     #expect(spoken.contains(Words.a2HandleOnInstance(handle: "@ada", instance: host)), "\(spoken)")
   }
@@ -288,7 +405,7 @@ private let largest = 3.1
     #expect(signIn.views(UITextField.self).last?.isSecureTextEntry == true)
   }
 
-  @Test(arguments: [SignInProblem.wrongPassword, .tooManyTries(seconds: 42), .passkeyClosed, .passkeyUnknown, .noSecondFactor, .noRecoveryData, .connectionDropped])
+  @Test(arguments: [SignInProblem.wrongPassword, .tooManyTries(seconds: 42), .passkeyClosed, .passkeyUnknown, .passkeyOfAnotherAccount, .noSecondFactor, .noRecoveryData, .connectionDropped])
   func everyProblemIsSaidInWords(problem: SignInProblem) async throws {
     let host = Cast.midgard.host
     let words = switch problem {
@@ -296,6 +413,7 @@ private let largest = 3.1
     case .tooManyTries(let seconds): Words.signinErrorTooMany(seconds: seconds)
     case .passkeyClosed: Words.a2YouClosedTheSignIn()
     case .passkeyUnknown: Words.factorSigninPasskeyUnknown(instance: host)
+    case .passkeyOfAnotherAccount: Words.factorSigninPasskeyOtherAccount()
     case .noSecondFactor: Words.factorChooseRequired(instance: host)
     case .noRecoveryData: Words.signinErrorNoBackup(instance: host)
     case .connectionDropped: Words.signinErrorNetwork()
@@ -307,7 +425,7 @@ private let largest = 3.1
   // MARK: The recovery key
 
   private func key(_ key: String = Cast.Secrets.recoveryKey, _ problem: KeyProblem? = nil) async -> Hosted {
-    await Hosted(AddDeviceState.screen(Played<AddDeviceState, AddDeviceAction>(AddDeviceState(instance: Cast.midgard.host, handle: "ada", key: key, problem: problem))))
+    await Hosted(AddDeviceState.screen(Played<AddDeviceState, AddDeviceAction>(AddDeviceState(instance: Cast.midgard.host, handle: "ada", key: Secret(key), problem: problem))))
   }
 
   /// Capitals would be spelled out, so what is drawn in them is spoken as it is written.
@@ -317,7 +435,7 @@ private let largest = 3.1
   }
 
   @Test func theKeyIsReadGroupByGroup() async throws {
-    let groups = AddDeviceState(instance: "", handle: "", key: Cast.Secrets.recoveryKey).groups
+    let groups = AddDeviceState(instance: "", handle: "", key: Secret(Cast.Secrets.recoveryKey)).groups
     let spoken = await key().spoken
     let first = try #require(spoken.firstIndex(of: groups[0]))
     #expect(Array(spoken[first..<min(first + 13, spoken.count)]) == groups)

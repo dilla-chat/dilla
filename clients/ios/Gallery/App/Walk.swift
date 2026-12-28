@@ -57,7 +57,7 @@ private struct SignInWalk: View {
   @State private var place = Place.start
   @State private var start = Relay<StartState, StartAction>("Start")
   @State private var signIn = Relay<SignInState, SignInAction>("SignIn")
-  @State private var code = Relay<CodeState, CodeAction>("SignInCode", first: .edit(""))
+  @State private var code = Relay<CodeState, CodeAction>("SignInCode", first: .edit(Secret("")))
   @State private var addDevice = Relay<AddDeviceState, AddDeviceAction>("AddDevice")
   @State private var added = Relay<AddedState, AddedAction>("Added")
   @State private var main = Relay<HomeState, HomeAction>("Main")

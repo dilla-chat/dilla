@@ -117,8 +117,8 @@ private let whole = ["שָׁלוֹם מי בא?", "مرحبا.pdf", "👩‍👩
       rows, dms, DmRow(id: "id", people: [somebody], title: secret, preview: .noMessages, time: ""), MemberRow(person: somebody), server, ServersState(groups: [InstanceGroup(host: secret, handle: secret, servers: [server])]),
       ServerHead(name: secret, online: 1, inVoice: 1), HeaderState(title: secret, line: secret), CallBar(place: .room(name: secret, server: secret), state: .muted), CallBar(place: .dm(title: secret), state: .muted),
       share, Output.Way.bluetooth(name: secret), Toast(id: "id", says: .blocked(name: secret)), Toast(id: "id", says: .noLongerInRoom(secret)), NewsLine.direct(person: secret), NewsLine.mention(person: secret, channel: secret, server: secret),
-      SignInState(instance: secret, name: secret, password: secret), SignInAction.editPassword(secret), CodeState(instance: secret, handle: secret), StartState(invite: secret, address: secret), StartAction.editInvite(secret),
-      AddDeviceState(instance: secret, handle: secret, key: secret), AddDeviceAction.edit(secret), CodeAction.edit(secret),
+      SignInState(instance: secret, name: secret, password: Secret(secret)), SignInAction.editPassword(Secret(secret)), CodeState(instance: secret, handle: secret), StartState(invite: Secret(secret), address: secret), StartAction.editInvite(Secret(secret)),
+      AddDeviceState(instance: secret, handle: secret, key: Secret(secret)), AddDeviceAction.edit(Secret(secret)), CodeAction.edit(Secret(secret)),
     ]
     for each in everything {
       let printed = "\(each)" + String(reflecting: each)

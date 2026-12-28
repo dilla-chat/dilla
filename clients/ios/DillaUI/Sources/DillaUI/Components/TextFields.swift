@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 /// What is typed into a field: chooses the keyboard, what the phone offers to fill in, and what it leaves alone.
-enum FieldKind { case invite, address, username, password, newPassword, code, key }
+enum FieldKind { case invite, address, username, password, newPassword, code, backupCode, key }
 
 extension FieldKind {
   /// A password is what was typed. Everything else is shown and taken without the signs that turn letters.
@@ -30,6 +30,8 @@ struct LabelledField: View {
   /// Which problem is heard where two come at once.
   var turn = Turn.usual
   var submit: () -> Void = {}
+  /// The person has gone on from the field.
+  var left: () -> Void = {}
   let edit: (String) -> Void
 
   var body: some View {
@@ -43,7 +45,10 @@ struct LabelledField: View {
       .type(Type.interface).foregroundStyle(look.colors.textQuiet).padding(.bottom, Sizes.fieldLabelGap)
       .accessibilityHidden(true)
       HStack(spacing: 0) {
-        TextInput(text: kind.clean(text), label: label, value: count?.text, placeholder: placeholder, kind: kind, token: Type.field, isOff: isOff, called: called, clean: clean ?? kind.clean, submit: submit, focus: { focused = $0 }, edit: edit)
+        TextInput(text: kind.clean(text), label: label, value: count?.text, placeholder: placeholder, kind: kind, token: Type.field, isOff: isOff, called: called, clean: clean ?? kind.clean, submit: submit, focus: { isIn in
+          if focused && !isIn { left() }
+          focused = isIn
+        }, edit: edit)
           .frame(maxWidth: .infinity, maxHeight: .infinity)
         if let helper {
           Button(action: helper.action) {
@@ -175,7 +180,7 @@ private struct TextInput: UIViewRepresentable {
     case .password: (field.returnKeyType, field.textContentType, field.isSecureTextEntry) = (.go, .password, true)
     case .newPassword: (field.returnKeyType, field.textContentType, field.isSecureTextEntry) = (.go, .newPassword, true)
     case .code: (field.keyboardType, field.textContentType) = (.numberPad, .oneTimeCode)
-    case .key: (field.keyboardType, field.autocapitalizationType, field.returnKeyType) = (.asciiCapable, .allCharacters, .go)
+    case .backupCode, .key: (field.keyboardType, field.autocapitalizationType, field.returnKeyType) = (.asciiCapable, .allCharacters, .go)
     }
     return field
   }
