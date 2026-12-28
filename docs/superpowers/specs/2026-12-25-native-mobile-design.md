@@ -951,6 +951,17 @@ the filtering permission; look for the old Android key; create the Apple push ke
 - **The owner can try:** the app on their own iPhone against their own server, installed from their own Mac (7.2). Android on
   an emulator, a wave later.
 - **Server and wire:** change 5.
+- **What the finished screens ask of step 1** (each with a test):
+  - *Clipboard:* the setup key and the backup codes are copied with the system's mark for something sensitive
+    (`ClipDescription.EXTRA_IS_SENSITIVE`; on the iPhone a local item that expires). The recovery key is never copied.
+  - *Order:* the account is made by "I saved it", never before. A lost connection there is finished by the core, and never
+    leads to a second account. A refusal voids the key, and the next try makes a new one (`keyIsVoid`).
+  - *The next start,* from what the core has itself: before "I saved it" the start page, with one line if a key was shown; at
+    the second factor or its code the second factor, with a new setup key and `replacesEarlier`; at the backup codes new ones,
+    with `replacesEarlier`. Not checked yet: whether new backup codes ask for the factor again.
+  - *Back on Android below 12:* on the pages where nothing leads back the app goes to the background. The system would end the
+    activity there, and the key with it.
+  - *Too many tries:* only the clock ends the wait, not an edit.
 - **Done when:** all of the kit's text and recovery scenarios pass, the list of behaviours has no empty row for this wave, and
   the owner has used it for a week with no lost or doubled message.
 
