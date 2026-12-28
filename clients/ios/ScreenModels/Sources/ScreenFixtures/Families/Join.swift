@@ -138,7 +138,6 @@ extension Fixtures {
       case .invite(.edit(let invite)):
         next.invite?.invite = invite
         if state.invite?.problem != .signedOut { next.invite?.problem = nil }
-      case .invite(.cancel): next.invite = nil
       default: break
       }
       return next

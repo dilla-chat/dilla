@@ -50,7 +50,7 @@ struct TickRow: View {
           }
         }
         .frame(width: Sizes.checkbox, height: Sizes.checkbox)
-        Text(verbatim: title).type(isInForm ? Type.interfaceLarge : Type.body).foregroundStyle(isOff ? look.colors.textQuiet : Colors.text).multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+        Text(verbatim: title).type(isInForm ? Type.interfaceLarge : Type.body).foregroundStyle(isOff ? look.colors.textQuiet : Colors.text).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
       }
       .padding(.horizontal, isInForm ? 0 : Sizes.marginRow).padding(.vertical, Sizes.settingsRowPadding).frame(minHeight: Sizes.checkboxRow)
     }

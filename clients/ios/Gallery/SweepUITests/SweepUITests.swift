@@ -9,9 +9,10 @@ import XCTest
 @MainActor final class SweepUITests: XCTestCase {
   private let app = XCUIApplication()
 
-  /// The issues of the system's audit that are meant, by id and kind. Each has its reason. A text that the design lets end in
+  /// The issues of the system's audit that are meant, by id and kind, without an id on every page. Each has its reason. A text that the design lets end in
   /// "…" is not listed here: its component says so with `mayShorten()`.
-  private let excused: [(id: String, kind: XCUIAccessibilityAuditType, text: String?, why: String)] = [
+  private let excused: [(id: String?, kind: XCUIAccessibilityAuditType, text: String?, why: String)] = [
+    (nil, .sufficientElementDescription, Cast.midgard.host, "an instance is called by its host, and a person has to see and hear just that"),
     ("K-3-messages:part=cards", .sufficientElementDescription, nil, "a file is called by its name, as somebody gave it"),
     ("K-3-messages:part=field", .textClipped, "Over 25 MB", "it is drawn whole, and goes on in a second line at a larger text"),
     ("K-3-messages:part=field", .sufficientElementDescription, nil, "a file is called by its name, as somebody gave it"),
@@ -20,7 +21,7 @@ import XCTest
   /// Cut texts that the audit reports without saying which element it means: how many it finds on each part of a page, from the top
   /// down, in one look. Each was looked at. One more or one less on any part fails: then somebody has to look again. To find out
   /// which one it is, open the page without `looseLines`: then the audit has its name.
-  private let nameless = [("Main", [2, 2]), ("C-1.2", [2]), ("410-1.1", [2])].map { Nameless(id: $0, look: "small", counts: $1, why: "the preview of general and the long channel name, each on one line") } + [
+  private let nameless = [("Main", [2, 2]), ("C-1.2", [2]), ("410-1.1", [2]), ("A-7.2", [2])].map { Nameless(id: $0, look: "small", counts: $1, why: "the preview of general and the long channel name, each on one line") } + [
     Nameless(id: "K-1-navigation:part=headers", look: "small", counts: [1], why: "the long channel name"),
     Nameless(id: "K-2-rows", look: "small", counts: [2], why: "the preview of general and the long channel name"),
     Nameless(id: "K-2-rows:part=dms", look: "small", counts: [2], why: "a preview and the long name"),
@@ -239,15 +240,20 @@ import XCTest
         seenRows.insert(at)
         let row = screen.scrollViews.matching(identifier: Sideways.identifier).element(boundBy: at)
         var before = page.stops
-        for step in 0...20 {
-          guard step < 20 else { throw Failure.endless }
+        func pull() {
           row.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.5))
             .press(forDuration: 0, thenDragTo: row.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5)), withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
+        for step in 0...20 {
+          guard step < 20 else { throw Failure.endless }
+          pull()
           let now = Page(try screen.snapshot(), in: bounds)
           if now.rests(at: before) { break }
           try check(now)
           place(now)
           before = now.stops
+          // The system's audit of cut texts lets a row go back to its beginning.
+          if !audits.isEmpty, Page(try screen.snapshot(), in: bounds).rests(at: now.stops) == false { for _ in 0...step { pull() } }
         }
       }
     }
@@ -322,7 +328,7 @@ import XCTest
   private func audit(_ id: String, _ kinds: XCUIAccessibilityAuditType) throws -> (named: [String], nameless: Int) {
     var issues: [String] = [], nameless = 0
     try app.performAccessibilityAudit(for: kinds) { issue in
-      let isExcused = self.excused.contains { $0.id == id && $0.kind == issue.auditType && ($0.text == nil || $0.text == issue.element?.label) }
+      let isExcused = self.excused.contains { ($0.id == nil || $0.id == id) && $0.kind == issue.auditType && ($0.text == nil || $0.text == issue.element?.label) }
         || (issue.auditType == .textClipped && issue.element?.identifier == Shortening.identifier)
       if issue.auditType == .textClipped, issue.element == nil {
         nameless += 1

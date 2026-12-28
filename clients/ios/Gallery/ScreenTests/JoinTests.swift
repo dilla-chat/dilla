@@ -408,9 +408,12 @@ private let small = CGSize(width: 360, height: 640)
   }
 
   @Test func theSheetCanBeLeft() async throws {
-    let page = try await Hosted.open("C-6.1")
+    let state = try #require(Fixtures.named("C-6.1")?.model().anyState as? InviteOverHome), model = played(state), page = await Hosted(InviteOverHome.screen(model))
     #expect(!page.spoken.contains("Search"), "the page behind it is not read")
     try await page.press("Cancel")
+    #expect(model.sent == [.invite(.cancel)])
+    model.state.invite = nil
+    await page.settle()
     #expect(page.spoken.contains("Search") && !page.spoken.contains("Join a server"))
   }
 

@@ -55,9 +55,11 @@ struct RestoringCard: View {
       .accessibilityElement(children: .combine)
       GeometryReader { space in Capsule().fill(Colors.accent).frame(width: space.size.width * share) }
         .frame(height: Sizes.sliderTrack).background(Colors.controlEdge, in: Capsule())
+        .frame(height: Sizes.touchTarget).contentShape(Rectangle()) // as high as a finger that explores the screen needs
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(said: Words.b1HistoryRestored())).accessibilityValue(Text(said: Words.voiceVolumeValue(n: Int((share * 100).rounded()))))
         .accessibilityHidden(isDone || !isShort) // the words above it say it
+        .padding(.vertical, (Sizes.sliderTrack - Sizes.touchTarget) / 2)
       if !isShort { Text(verbatim: Words.b3YouCanStartNowOlder()).type(Type.interfaceLarge).foregroundStyle(Colors.textStrong) }
     }
     .padding(.horizontal, isShort ? Sizes.fieldBelow : Sizes.cardPadding).padding(.vertical, isShort ? Sizes.fieldPadding : Sizes.cardPadding)
