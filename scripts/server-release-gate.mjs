@@ -131,9 +131,9 @@ const runsOf = (result) => (Array.isArray(result?.workflow_runs) ? result.workfl
 /**
  * Every job of run `r`, of every attempt: both rules that read it (no job is SKIPPED_JOB; a Bot job green in any attempt)
  * are about all of them, so the last attempt alone would not do. `api(path, extra)` is a bound `request`. Throws when the
- * list is incomplete (listJobs).
+ * list is incomplete, or empty though the run has ended (listJobs).
  */
-export const runJobs = (api, repository, r, options) => listJobs({ api, path: `/repos/${repository}/actions/runs/${r.id}/jobs?filter=all`, ...options });
+export const runJobs = (api, repository, r, options) => listJobs({ api, path: `/repos/${repository}/actions/runs/${r.id}/jobs?filter=all`, mayBeEmpty: r.status !== 'completed', ...options });
 
 /**
  * The state of the BOT_JOBS among `jobs` (every attempt). Of one job: 'success' when any attempt completed green, else

@@ -50,8 +50,7 @@ import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { FEED_BASE, canonical, loadTrust, privateKeyFrom } from './desktop-gpui-feed.mjs';
-import { listJobs } from './ci-rerun-starved.mjs';
-import { isGreen, isOwnRun, request } from './server-release-gate.mjs';
+import { isGreen, isOwnRun, request, runJobs } from './server-release-gate.mjs';
 
 export const CHANNEL = 'releases';
 export const FEED_NAME = 'releases.json';
@@ -174,7 +173,7 @@ const COMMIT = /^[a-f0-9]{40}$/;
  * Why a candidate may not be listed, or null when it may. `api(path)` GETs the GitHub API and returns parsed JSON; a
  * failure other than a missing tag throws, so a flaky API never shortens the list silently.
  */
-export async function vet({ entry, release }, { repo, api }) {
+export async function vet({ entry, release }, { repo, api, sleep }) {
   if (release.author?.login !== RELEASE_AUTHOR || release.author?.type !== 'Bot') return `not made by ${RELEASE_AUTHOR}`;
   let commit;
   try {
@@ -205,7 +204,9 @@ export async function vet({ entry, release }, { repo, api }) {
         if (isGreen(run)) return null;
         continue;
       }
-      const jobs = await listJobs({ api, path: `/repos/${repo}/actions/runs/${run.id}/jobs?filter=latest` });
+      // Of every attempt: while the run is run again, its last attempt has no green release job yet, but the release is there.
+      // The run made a release, so an empty list is an error whatever the run's status, and the feed is not built.
+      const jobs = await runJobs(api, repo, run, { mayBeEmpty: false, ...(sleep ? { sleep } : {}) });
       if (jobs.some((j) => j?.name === job && j.status === 'completed' && j.conclusion === 'success')) return null;
     }
   }
@@ -214,11 +215,11 @@ export async function vet({ entry, release }, { repo, api }) {
 }
 
 /** The newest 20 vetted entries, newest first. `warn` gets one line per skipped candidate, naming only its tag. */
-export async function vetReleases(releases, { repo, api, warn = () => {} }) {
+export async function vetReleases(releases, { repo, api, warn = () => {}, sleep }) {
   const accepted = [];
   for (const candidate of candidatesFrom(releases)) {
     if (accepted.length === MAX_RELEASES) break;
-    const reason = await vet(candidate, { repo, api });
+    const reason = await vet(candidate, { repo, api, sleep });
     if (reason) warn(`skipping ${candidate.entry.tag}: ${reason}`);
     else accepted.push(candidate.entry);
   }

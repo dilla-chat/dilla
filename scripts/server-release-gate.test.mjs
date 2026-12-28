@@ -207,6 +207,15 @@ test('a run of 11 attempts whose long pages are a 502 is still judged by every j
   await assert.rejects(listing(names, 166), /cannot list every job of .*runs\/77\/jobs/);
 });
 
+test('a finished run whose job list is empty is refused by both gates, never green', async () => {
+  const gh = fakeGithub({ runs: [serverRun()], jobs: { 77: [] } });
+  await assert.rejects(run(envFor({}), SHA, clocked(gh).options), /cannot list every job/);
+  // Not even with main's push proof beside it, and nothing is dispatched on a list that is nonsense.
+  const dgh = fakeGithub({ runs: [gpuiRun({ id: 91 })], jobs: { 91: [] } });
+  await assert.rejects(run(desktopEnv({}), SHA, desktop(clocked(dgh).options)), /cannot list every job/);
+  assert.equal(dgh.dispatches.length, 0);
+});
+
 test('the server gate refuses a tree without a green server run', async () => {
   await assert.rejects(run(envFor({}), SHA, clocked(fakeGithub()).options), /no green server run on the tree/);
   for (const bad of [{ conclusion: 'failure' }, { conclusion: 'cancelled' }]) {

@@ -5,7 +5,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AGGREGATE_JOBS, draftIsComplete, JOB_PAGE_SIZES, JOB_RETRY_DELAYS, listJobs, MAX_AGE_MS, MAX_ATTEMPTS, MAX_SIGN_DISPATCHES, run, starvation, shouldRerun, SIGN_ATTACH_JOB, SIGN_CANCEL_STEP, SIGN_PATH, SIGN_STARVED_MARKER, SIGN_TITLE, SIGN_WATCHDOG_JOB, signRedispatchTag, signStarvedAndStopped, starvedJobs } from './ci-rerun-starved.mjs';
+import { AGGREGATE_JOBS, draftIsComplete, JOB_PAGE_SIZES, JOB_RETRY_DELAYS, LIST_REREAD_MS, listJobs, MAX_AGE_MS, MAX_ATTEMPTS, MAX_SIGN_DISPATCHES, run, starvation, shouldRerun, SIGN_ATTACH_JOB, SIGN_CANCEL_STEP, SIGN_PATH, SIGN_STARVED_MARKER, SIGN_TITLE, SIGN_WATCHDOG_JOB, signRedispatchTag, signStarvedAndStopped, starvedJobs } from './ci-rerun-starved.mjs';
 
 // Same shape as job() in ci-watchdog.test.py.
 function job(name, { status = 'completed', conclusion = 'success', steps = [], runner_name = 'runner-1' } = {}) {
@@ -320,7 +320,7 @@ test('jobs are paged and a 5xx on the listing is retried', async () => {
 });
 
 /** listJobs over `answer(size, page)`, which gives a body or throws; records the pages asked for and the waits. */
-function listing(answer) {
+function listing(answer, options = {}) {
   const asked = [];
   const waits = [];
   const lines = [];
@@ -330,7 +330,7 @@ function listing(answer) {
     asked.push(`${query.get('per_page')}/${query.get('page')}`);
     return answer(Number(query.get('per_page')), Number(query.get('page')), asked.length);
   };
-  const go = () => listJobs({ api, path: '/repos/o/r/actions/runs/9/jobs?filter=all', sleep: async (ms) => { waits.push(ms); }, log: (l) => lines.push(l) });
+  const go = () => listJobs({ api, path: '/repos/o/r/actions/runs/9/jobs?filter=all', sleep: async (ms) => { waits.push(ms); }, log: (l) => lines.push(l), ...options });
   return { asked, waits, lines, go };
 }
 const failedWith = (status) => Object.assign(new Error(`GitHub API GET /x failed (${status})`), { status });
@@ -394,11 +394,33 @@ test('a list that moved while it was read is read again from the top', async () 
   const l = listing((size, page, n) => pageOf(n === 1 ? before : after, size, page));
   assert.deepEqual(await l.go(), after);
   assert.deepEqual(l.asked, ['30/1', '30/2', '30/1', '30/2']);
+  // GitHub's count and its rows may disagree for some seconds after a run ends: not three reads in one second.
+  assert.deepEqual(l.waits, [LIST_REREAD_MS]);
+  assert.ok(LIST_REREAD_MS >= 5000 && LIST_REREAD_MS <= 10000);
+  const never = listing((size, page) => pageOf(before, size, page, 46));
+  await assert.rejects(never.go(), /cannot list every job/);
+  assert.deepEqual(never.waits, [LIST_REREAD_MS, LIST_REREAD_MS]);
 });
 
-test('ci-watchdog.py, which cannot import listJobs, asks for the same page sizes', () => {
+test('an empty job list is refused unless the caller says the run may have no jobs yet', async () => {
+  const none = () => ({ total_count: 0, jobs: [] });
+  await assert.rejects(listing(none).go(), /cannot list every job/);
+  assert.deepEqual(await listing(none, { mayBeEmpty: true }).go(), []);
+  const late = listing((size, page, n) => (n === 1 ? none() : pageOf(numbered(2), size, page)));
+  assert.equal((await late.go()).length, 2);
+  // The restart tool may meet a run that has only just been queued: nothing starved in it, nothing is done.
+  const w = ciWorld({ jobs: [] });
+  assert.equal(await w.go(), false);
+  assert.ok(!w.calls.some((c) => c.startsWith('POST')));
+});
+
+// The watchdog looks at a running run every few seconds and must see it in one answer: a server run has 33 jobs, so 30 would
+// split it over two pages that may not fit together. It reads the last attempt only, so its list does not grow with the
+// attempts, and 50 jobs still take GitHub less than its 10 s. After a failed page both go on with the same sizes.
+test('ci-watchdog.py, which cannot import listJobs, starts at 50 a page and then asks for the same sizes', () => {
   const python = readFileSync(new URL('./ci-watchdog.py', import.meta.url), 'utf8');
-  assert.deepEqual(/^JOB_PAGE_SIZES = \((.+)\)$/m.exec(python)?.[1].split(', ').map(Number), JOB_PAGE_SIZES);
+  assert.deepEqual(/^JOB_PAGE_SIZES = \((.+)\)$/m.exec(python)?.[1].split(', ').map(Number), [50, ...JOB_PAGE_SIZES.slice(1)]);
+  for (const sizes of [JOB_PAGE_SIZES, [50, ...JOB_PAGE_SIZES.slice(1)]]) assert.ok(sizes.every((n, i) => i === 0 || sizes[i - 1] % n === 0));
 });
 
 test('no script lists the jobs of a run but listJobs and the watchdog', () => {

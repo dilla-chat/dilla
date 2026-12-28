@@ -272,7 +272,7 @@ async function whyNoRerun({ api, repository, theRun, attempt, now }) {
 /**
  * How many jobs a page of a job list asks for: GitHub makes the page in about 0.15 s a job and answers 502 after 10 s, so
  * 100 jobs of a run of many attempts never came (run 52301644812, alpha.50). A page that fails is asked for again at the
- * next size. Each size divides the one before it, so the list goes on where it was. ci-watchdog.py has the same sizes.
+ * next size. Each size divides the one before it, so the list goes on where it was. ci-watchdog.py starts at 50 instead.
  */
 export const JOB_PAGE_SIZES = [30, 10, 5];
 /** The waits after a failed page, over the whole list: together below what the jobs that read a list may last. */
@@ -281,14 +281,17 @@ export const JOB_RETRY_DELAYS = [5000, 15000, 30000, 60000];
 const MAX_JOBS = 2000;
 /** How often a list is read from the top when it moved while its pages were read. */
 const LIST_READS = 3;
+/** The wait before it is read again: GitHub's count and its rows may disagree for some seconds after a run ends. */
+export const LIST_REREAD_MS = 8000;
 
 /**
  * Every job `path` lists (`.../jobs`, with or without a query), or an error: the one place that lists the jobs of a run.
  * A list counts only when it holds exactly `total_count` different jobs, by id; one that does not is read again from the
- * top and then refused. `api(path, { delays: [] })` is one GET, without retries of its own, whose error has the HTTP
+ * top, after a pause, and then refused. So is an empty list: a run that has ended, or made a release, has jobs, and no rule
+ * may be read off a list without any. Only a caller that may meet a run just queued says `mayBeEmpty`. `api(path, { delays: [] })` is one GET, without retries of its own, whose error has the HTTP
  * `status` if there was one. A 5xx or a network error is tried again, smaller and later; a 4xx is not.
  */
-export async function listJobs({ api, path, sleep = (ms) => delay(ms), log = () => {} }) {
+export async function listJobs({ api, path, sleep = (ms) => delay(ms), log = () => {}, mayBeEmpty = false }) {
   const plain = path.split('?')[0];
   let size = 0; // an index into JOB_PAGE_SIZES
   let failures = 0;
@@ -307,6 +310,7 @@ export async function listJobs({ api, path, sleep = (ms) => delay(ms), log = () 
     }
   };
   for (let read = 1; read <= LIST_READS; read++) {
+    if (read > 1) await sleep(LIST_REREAD_MS);
     const jobs = [];
     for (;;) {
       const body = await pageAfter(jobs.length);
@@ -316,16 +320,16 @@ export async function listJobs({ api, path, sleep = (ms) => delay(ms), log = () 
       jobs.push(...body.jobs);
       if (jobs.length < total && body.jobs.length === JOB_PAGE_SIZES[size]) continue;
       const ids = new Set(jobs.map((job) => job?.id).filter(Number.isSafeInteger));
-      if (jobs.length === total && ids.size === total) return jobs;
+      if (jobs.length === total && ids.size === total && (total > 0 || mayBeEmpty)) return jobs;
       break;
     }
   }
-  throw new Error(`cannot list every job of ${plain}: ${LIST_READS} reads did not give as many different jobs as GitHub counts`);
+  throw new Error(`cannot list every job of ${plain}: ${LIST_READS} reads gave no jobs, or not as many different ones as GitHub counts`);
 }
 
-/** Every job of one attempt, the jobs carried over from earlier attempts included. */
+/** Every job of one attempt, the jobs carried over from earlier attempts included; none for a run that has just been queued. */
 const jobsOfAttempt = ({ api, repository, runId, attempt }) => listJobs({
-  api: (path, extra) => call({ ...api, path, ...extra }), path: `/repos/${repository}/actions/runs/${runId}/attempts/${attempt}/jobs`, sleep: api.sleep, log: api.log,
+  api: (path, extra) => call({ ...api, path, ...extra }), path: `/repos/${repository}/actions/runs/${runId}/attempts/${attempt}/jobs`, sleep: api.sleep, log: api.log, mayBeEmpty: true,
 });
 
 /**

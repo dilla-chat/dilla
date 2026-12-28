@@ -25,8 +25,10 @@ JOBS_REQUEST_TIMEOUT = 30
 JOBS_READ_BUDGET = 300
 OTHER_REQUEST_TIMEOUT = 8
 # GitHub answers 502 when a page of jobs takes it over 10 s. A page that fails is asked for again at the next size; each
-# divides the one before, so the list goes on where it was. The same as JOB_PAGE_SIZES in ci-rerun-starved.mjs.
-JOB_PAGE_SIZES = (30, 10, 5)
+# divides the one before, so the list goes on where it was. ci-rerun-starved.mjs starts at 30: it reads every attempt.
+# This reads the last one, 33 jobs in a server run, and must see them in one answer: two pages of a running run may not
+# fit together. 50 jobs take GitHub about 7 s.
+JOB_PAGE_SIZES = (50, 10, 5)
 
 
 class NoRedirect(HTTPRedirectHandler):
