@@ -1299,6 +1299,39 @@
         }
       }
     },
+    "a3.earlier_codes_are_over": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Backup codes you saved before no longer work. Save these."
+          }
+        }
+      }
+    },
+    "a3.earlier_entry_is_over": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "If you added Dilla to your authenticator app before, that entry no longer works and can be deleted. Add this one."
+          }
+        }
+      }
+    },
+    "a3.no_account_was_made": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No account was made yet. The recovery key you saw no longer counts. You will get a new one."
+          }
+        }
+      }
+    },
     "a3.nothing_is_lost_your_name": {
       "extractionState": "manual",
       "localizations": {
@@ -2560,6 +2593,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "This phone signs out of %1$@. Your account there stays, and so do your other devices."
+          }
+        }
+      }
+    },
+    "c4.sign_in": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign in"
           }
         }
       }
@@ -6854,6 +6898,17 @@
         }
       }
     },
+    "onboarding.error.detailsRefused": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ did not accept these details. Check the username and the password."
+          }
+        }
+      }
+    },
     "onboarding.error.inviteInvalid": {
       "extractionState": "manual",
       "localizations": {
@@ -6894,6 +6949,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Too many attempts from this network. Try again in %1$lld s."
+          }
+        }
+      }
+    },
+    "onboarding.error.rateLimitedNoWait": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Too many attempts from this network. Wait a few minutes, then try again."
           }
         }
       }
@@ -6997,6 +7063,17 @@
         }
       }
     },
+    "onboarding.keys.preparing": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Making your keys"
+          }
+        }
+      }
+    },
     "onboarding.keys.print": {
       "extractionState": "manual",
       "localizations": {
@@ -7004,6 +7081,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Print"
+          }
+        }
+      }
+    },
+    "onboarding.keys.submitting": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Creating account…"
           }
         }
       }
