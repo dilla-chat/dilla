@@ -1844,7 +1844,9 @@ async fn many_failed_catch_ups_are_tried_again_a_few_at_a_time() {
         .await,
         "every group is read again"
     );
-    assert!(sink.messages_at_once.load(Ordering::Acquire) <= super::BACKLOG_RETRIES);
+    // A number of its own, not the constant: that is what this holds.
+    let at_once = sink.messages_at_once.load(Ordering::Acquire);
+    assert!(at_once <= 4, "{at_once} groups read at once");
     engine.stop();
 }
 
