@@ -423,11 +423,11 @@ class Reading {
 }
 private fun String.spokenAlike() = replace(" · ", ", ")
 
-/** The stops of a page come in the order of [wanted] and offer what [actions] has, for the ids that have an order. It needs [screenReaderOn]. */
+/** The stops of a page come in the order of [wanted] and offer what [actions] has. A page without an order is at fault: it could say anything. It needs [screenReaderOn]. */
 fun readInOrder(actions: (String) -> Map<String, List<String>>? = { null }, wanted: (Page) -> List<String>?): Check {
     var anyHadOne = false
     val without = mutableSetOf<String>()
-    return Check(atEnd = { shown -> wanted(shown.page)?.let { shown.page.reading.problems(it, actions(shown.page.id)) }.orEmpty() }) { shown ->
+    return Check(atEnd = { shown -> wanted(shown.page)?.let { shown.page.reading.problems(it, actions(shown.page.id)) } ?: listOf("the list has no order for it") }) { shown ->
         if (shown.opening) return@Check emptyList()
         val read = shown.readAloud()
         if (read != null) {

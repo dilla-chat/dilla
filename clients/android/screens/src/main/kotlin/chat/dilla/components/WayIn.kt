@@ -83,11 +83,11 @@ internal fun accountIsUnknown(instance: String): String = Words.a3AccountIsUnkno
 internal fun AccountUnknown(instance: String, modifier: Modifier, onAskAgain: (() -> Unit)?) =
     BannerBlock(BannerKind.Warning, accountIsUnknown(instance), modifier, button = Words.j1TryAgain().takeIf { onAskAgain != null }, onButton = onAskAgain ?: {})
 
-/** The two ways to prove at a new device who it is. */
+/** The two ways to prove at a new device who it is. [passkey]: what the page says of that way. */
 @Composable
-internal fun FactorChoice(instance: String, chosen: SecondFactor, onChoose: (SecondFactor) -> Unit, passkeyPossible: Boolean = true) = Column(Modifier.selectableGroup(), Arrangement.spacedBy(Sizes.pickRowGap)) {
+internal fun FactorChoice(passkey: String, chosen: SecondFactor, onChoose: (SecondFactor) -> Unit, passkeyPossible: Boolean = true) = Column(Modifier.selectableGroup(), Arrangement.spacedBy(Sizes.pickRowGap)) {
     ChoiceCard(Words.factorChooseApp(), Words.a3Step4ASixDigitCodeThat(), chosen == SecondFactor.AuthenticatorApp, { onChoose(SecondFactor.AuthenticatorApp) })
-    if (passkeyPossible) ChoiceCard(Words.factorChoosePasskey(), Words.a3Step4YourFingerprintYourFaceOr(instance), chosen == SecondFactor.Passkey, { onChoose(SecondFactor.Passkey) })
+    if (passkeyPossible) ChoiceCard(Words.factorChoosePasskey(), passkey, chosen == SecondFactor.Passkey, { onChoose(SecondFactor.Passkey) })
 }
 
 /** What a reader says of a part of a key or a code: "0123" is no number. */

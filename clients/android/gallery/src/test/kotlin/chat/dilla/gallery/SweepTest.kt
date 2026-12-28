@@ -1,6 +1,5 @@
 package chat.dilla.gallery
 
-import chat.dilla.design.initialsOf
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -52,21 +51,23 @@ class SweepTest {
         val BY_PLACE = setOf(nothingLeavesTheSides, noTextIsCut, everyTextIsSeen)
 
         /** By id, the texts that keep their size at every text size, such as initials: what a view marks with fixedSize(). */
-        val DO_NOT_GROW: Map<String, Set<String>> = listOf("Start", "A-1.1", "A-1.2", "A-1.3", "Join", "Start:state=noaccount", "Start:state=unknown", "Start:state=unknowninvite", "Start:state=forget").associateWith { setOf("D") } + listOf("Main", "410-1.1").associateWith { setOf("MI", "SA", "BJ") } + mapOf(
+        val DO_NOT_GROW: Map<String, Set<String>> = listOf("Start", "A-1.1", "A-1.2", "A-1.3", "Join", "Start:state=noaccount", "Start:state=unknown", "Start:state=unknowninvite", "Start:state=forget").associateWith { setOf("D") } + mapOf(
+            "Main" to setOf("MI", "SA", "BJ"),
             "K-1-navigation:part=headers" to setOf("MI"), "K-1-navigation:part=servers" to setOf("MC", "VA", "BW"),
             "K-2-rows:part=categories" to setOf("MI", "SA", "BJ", "LI", "AD"), "K-2-rows:part=dms" to setOf("MI", "BJ", "KA", "SA", "LI", "MV"),
             "K-2-rows:part=members" to setOf("SA", "RB", "MI", "BJ", "AD", "LI"), "K-2-rows:part=swipes" to setOf("MI"),
             "K-3-messages" to setOf("BJ", "AD", "MI", "LI", "RB", "VE", "SA", "KA"), "K-3-messages:part=cards" to setOf("MI", "RB"), "K-3-messages:part=field" to setOf("MI"), "K-3-messages:part=actions" to setOf("MI"),
             "K-5-calls:part=people" to setOf("AD", "MI", "SA", "BJ", "LI", "KA", "TO", "ED", "FI"),
-        ) + listOf("K-4-sheets:part=half", "K-4-sheets:part=full").associateWith { Cast.people.map { initialsOf(it.name) }.toSet() }
+            "K-4-sheets:part=half" to setOf("MI", "BJ", "SA", "AD", "LI", "KA", "RB"),
+        )
 
         val families = familiesToSweep(System.getProperty("dilla.family").orEmpty())
         val likeness = Likeness()
         val fixed = FixedSizes()
         val spoken = Catalogue.entries.filter { it.read.isNotEmpty() }.associateBy { it.id }
         val order = readInOrder({ spoken[it]?.actions }) { page ->
-            // A half sheet is a whole one at the largest text, and has no other size to go to.
-            spoken[page.id]?.read?.filterNot { page.factor > 1f && it.startsWith("Sheet size · ") }
+            // The emoji picker is a whole sheet at the largest text, and has no other size to go to.
+            spoken[page.id]?.read?.filterNot { page.id == "K-3-messages:part=emoji" && page.factor > 1f && it.startsWith("Sheet size · ") }
         }
 
         /** One walk through every page for all the tests: opening a page costs more than looking at it. */

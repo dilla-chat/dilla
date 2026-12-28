@@ -355,6 +355,8 @@
     "a2_step_2.six_digit_code": { "text": "Six-digit code", "where": "SignInCode" },
     "a2_step_2.digit": { "text": "Digit", "where": "SignInCode" },
     "a3_step_1.connect_to_instance": { "text": "Connect to {instance}?", "where": "Join" },
+    "a2.face_id_touch_id_or_a": { "text": "Face ID, Touch ID or a security key.", "where": "States-A-3", "platforms": ["ios"] },
+    "a2.your_fingerprint_your_face_or": { "text": "Your fingerprint, your face or a security key.", "where": "States-A-3", "platforms": ["android"] },
     "a3_step_4.face_id_touch_id_or": { "text": "Face ID, Touch ID or a security key. Opens {instance} in a sign-in sheet, then brings you back here.", "where": "SecondFactor", "platforms": ["ios"] },
     "a3_step_4.your_fingerprint_your_face_or": { "text": "Your fingerprint, your face or a security key. Opens {instance} in a sign-in sheet, then brings you back here.", "where": "SecondFactor", "platforms": ["android"] },
     "a3_terms.read": { "text": "Read", "where": "States-A-5" },

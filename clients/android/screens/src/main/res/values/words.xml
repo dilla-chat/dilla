@@ -103,6 +103,7 @@
     <string name="a2_with_a_passkey">With a passkey.</string>
     <string name="a2_with_your_identity_provider">With your identity provider.</string>
     <string name="a2_you_closed_the_sign_in">You closed the sign-in page. Nothing was changed.</string>
+    <string name="a2_your_fingerprint_your_face_or">Your fingerprint, your face or a security key.</string>
     <string name="a2_youre_signed_in">You’re signed in</string>
     <string name="a2_backup_code_a_backup_code_has_26">A backup code has 26 letters and digits. Hyphens and spaces do not matter.</string>
     <string name="a2_backup_code_backup_code">Backup code</string>

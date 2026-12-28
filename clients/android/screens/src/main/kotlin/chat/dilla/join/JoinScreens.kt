@@ -339,7 +339,7 @@ fun FactorScreen(state: FactorState, send: (FactorAction) -> Unit) = OnboardingP
     Step(4, state.withTerms)
     StepTitle(Words.factorChooseTitle(), Words.a3Step4RequiredForSigningInOn())
     Gap(Sizes.formFieldTop)
-    FactorChoice(state.instance.shown, factor, { chosen = it }, state.passkeyPossible)
+    FactorChoice(Words.a3Step4YourFingerprintYourFaceOr(state.instance.shown), factor, { chosen = it }, state.passkeyPossible)
     Push()
     Gap(Sizes.formButtonTop)
     DillaButton(Words.a5Continue(), { send(FactorAction.Continue(factor)) }, busy = state.busy, arrow = true)

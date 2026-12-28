@@ -991,6 +991,17 @@
         }
       }
     },
+    "a2.face_id_touch_id_or_a": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Face ID, Touch ID or a security key."
+          }
+        }
+      }
+    },
     "a2.going_back_to_dilla": {
       "extractionState": "manual",
       "localizations": {

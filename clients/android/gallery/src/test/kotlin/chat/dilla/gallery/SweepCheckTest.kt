@@ -394,6 +394,13 @@ class SweepCheckTest {
         for (wrong in listOf(offered(), offered("Reply"), offered("Copy text", "Reply"), offered("Reply", "Copy text", "Edit"))) assertTrue("$wrong", wrong.first().contains("offers [Reply, Copy text]"))
     }
 
+    /** Nobody would hear of what such a page says. */
+    @Test fun aPageWithoutAnOrderIsAtFault() {
+        screenReaderOn(RuntimeEnvironment.getApplication())
+        val found = Sweep().run(listOf(Fixture("new") { Say("one") }), check = readInOrder { null })
+        assertTrue("$found", found.isNotEmpty() && found.all { it.endsWith("the list has no order for it") })
+    }
+
     /** A list that stops too early is wrong as well: what a page says beyond it is found, also where only scrolling gets there. */
     @Test fun aPageSaysNoMoreThanItsList() {
         screenReaderOn(RuntimeEnvironment.getApplication())
