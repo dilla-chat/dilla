@@ -51,6 +51,22 @@ extension SyncTests {
       #expect(hidden == .generic(reason: "E_INTERNAL"))
     }
 
+    /// The core has the lists of the others. In a channel of 200 people reading them again took 18 s.
+    @Test func onlyTheSendersListIsReadAgain() async throws {
+      let phone = try await Phone.online()
+      var push = try await phone.mentioned()
+      let others = try await phone.client.opened().run { try Set(Cbor(decoding: $0.pendingLeaves()).array(0).map { try $0.array(5)[2].bytes(16) }) }
+      #expect(others.count > 1)
+      await phone.client.disconnect()
+      phone.web.begin { _ in nil }
+      let (_, report) = await phone.wakes(push)
+      #expect(report.outcome == "mention")
+      #expect(Set(phone.web.users()) == [push.sender.hex])
+      push.sender = try #require(others.first { $0 != push.sender })
+      let (other, _) = await phone.wakes(push)
+      #expect(other == .generic(reason: "E_OTHER_SENDER"))
+    }
+
     @Test func anExpiredSessionIsRenewedOnce() async throws {
       let phone = try await Phone.online()
       let push = try await phone.mentioned()
@@ -178,11 +194,13 @@ extension Phone {
   /// Closes the app, and answers the push for a message that names everybody.
   fileprivate func mentioned() async throws -> PushRecord {
     let channel = try #require(await client.storedChannels().first)
+    let me = try await client.opened().run { try $0.identity().userId }
+    let desktop = try #require(await client.timeline(of: channel, limit: 200).compactMap(\.senderUser).last { $0 != me })
     await client.disconnect()
     try await World.peer("send", ["mention": true])
     let entries = try #require(await World.peer("ledger")["entries"] as? [[Any]])
     let seq = try #require(entries.last?.first as? NSNumber).uint64Value
-    return PushRecord(kind: .channel, channel: channel, server: Data(count: 16), sender: Data(count: 16), position: seq)
+    return PushRecord(kind: .channel, channel: channel, server: Data(count: 16), sender: desktop, position: seq)
   }
 
   fileprivate func wakes(_ push: PushRecord, within deadline: Duration = .seconds(20)) async -> (WakeOutcome, WakeReport) {

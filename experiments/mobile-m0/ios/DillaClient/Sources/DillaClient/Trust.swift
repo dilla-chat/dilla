@@ -120,8 +120,13 @@ struct Trust: Sendable {
   /// Reads the list of every account the core asks about in `group`, but for the devices in `known`, and lets go the messages
   /// that waited for one. Answers what was judged, and whether anything is left to try again. What is wrong with one account's list
   /// costs that account only. When the network gives no answer to one, the others are not asked for: the group waits for this.
-  func settle(_ group: Data, known: Set<Leaf>) async throws -> (judged: Set<Leaf>, left: Bool) {
-    let leaves = try await pending().filter { $0.group == group && !known.contains($0) }
+  ///
+  /// The core also names everybody whose list it has, to be read again on every connection. In a channel of 200 that is most of the
+  /// time and memory of a notification, so with `again` it is done for this one person.
+  func settle(_ group: Data, known: Set<Leaf>, again: Data? = nil) async throws -> (judged: Set<Leaf>, left: Bool) {
+    let leaves = try await pending().filter {
+      $0.group == group && !known.contains($0) && (again == nil || again == $0.user || $0.reason != "ready-refresh")
+    }
     var (judged, left) = (Set<Leaf>(), false)
     for (user, leaves) in Dictionary(grouping: leaves, by: \.user) {
       do {

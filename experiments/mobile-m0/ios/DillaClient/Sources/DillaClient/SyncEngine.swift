@@ -37,6 +37,8 @@ actor SyncEngine {
   /// How often in a row somebody's list could not be read or did not vouch for them.
   private var doubts: [Data: Int] = [:]
   private var judged: Set<Trust.Leaf> = []
+  /// Of whom alone a list that the core has is read again. Without one, of everybody.
+  private var sender: Data?
   /// The epoch whose people were judged.
   private var peopled: [Data: UInt64] = [:]
   private var lanes: [Data: [(turn: UInt64, begin: CheckedContinuation<Void, any Error>)]] = [:]
@@ -128,8 +130,9 @@ actor SyncEngine {
     if self.gateway === gateway { (self.gateway, isLive) = (nil, false) }
   }
 
-  /// Only for `group`, and nothing after it.
-  func bringUpToDate(_ group: Data, _ gateway: Gateway) async throws {
+  /// Only for `group`, and nothing after it. With `sender`, only what a message of theirs needs.
+  func bringUpToDate(_ group: Data, _ gateway: Gateway, for sender: Data? = nil) async throws {
+    self.sender = sender
     try await take(gateway)
     try await loadServers()
     guard channels[group] != nil else { throw DillaError(.unknownChannel) }
@@ -360,7 +363,7 @@ actor SyncEngine {
   private func settle(_ group: Data) async throws {
     guard let row = try await row(group), row.state == 2 else { throw DillaError(.outOfGroup) }
     if peopled[group] != row.epoch {
-      let (new, left) = try await trust.settle(group, known: judged)
+      let (new, left) = try await trust.settle(group, known: judged, again: sender)
       judged.formUnion(new)
       if left {
         doubts[group, default: 0] += 1

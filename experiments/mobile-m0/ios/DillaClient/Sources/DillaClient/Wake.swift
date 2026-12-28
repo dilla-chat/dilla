@@ -35,7 +35,7 @@ public struct WakeReport: Codable, Sendable {
   /// `text`, `mention`, or the code of a generic text.
   public var outcome = ""
   /// Waiting for the store's lock, opening the store, the session that was refused and its renewal, the feed of removals, and the
-  /// rest: connecting, the group's messages and changes, and the lists of its people.
+  /// rest: connecting, the group's messages and changes, and the lists of whoever is new in it and of the sender.
   public var totalMs = 0, lockMs = 0, openMs = 0, sessionMs = 0, feedMs = 0, readMs = 0
   /// Over the gateway and over HTTP.
   public var requests = 0
@@ -146,11 +146,13 @@ extension DillaClient {
   private func look(at push: PushRecord, _ core: CoreActor) async throws {
     // The push names a channel. Its group is the one the store has for it, as everywhere.
     guard let group = try await core.run({ try $0.groups().group(of: push.channel) }) else { throw DillaError(.unknownChannel) }
-    try await read(group.groupId, core)
+    try await read(group.groupId, for: push.sender, core)
     // The removals are read, or this throws.
     let rows = try await engine?.timeline(group.groupId, before: push.position &+ 1, limit: 1) ?? []
     guard let row = rows.last, row.seq == push.position else { throw DillaError(code: "E_NO_MESSAGE") }
     guard row.status == 0 else { throw DillaError(code: row.status == 2 ? "E_MESSAGE_DELETED" : "E_MESSAGE_UNREADABLE") }
+    // The server says who wrote, and theirs is the list that was read.
+    guard row.senderUser == push.sender else { throw DillaError(code: "E_OTHER_SENDER") }
     guard row.mention != 0 else { throw DillaError(code: "E_NO_MENTION") }
   }
 }

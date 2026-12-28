@@ -166,7 +166,7 @@ async fn joined_within(
 
 /// Opens a channel that a client may not have heard of yet, and waits until it is in its group. Several people who join at once are
 /// in each other's way, and the ones who lose try again, as somebody who opens the channel once more does.
-async fn open(client: &Client, channel: ChannelId) -> Result<GroupRow, String> {
+pub async fn open(client: &Client, channel: ChannelId) -> Result<GroupRow, String> {
     until(client, |s| s.channels.iter().any(|c| c.id == channel)).await?;
     let mut last: Result<(), String> = Err("E_NOT_JOINED".to_owned());
     for wait in 1..=TRIES {

@@ -356,12 +356,13 @@ public actor DillaClient {
 
   // MARK: a notification
 
-  /// One group's messages, lists and removals, on a store that was just opened. The caller ends the connection.
-  func read(_ group: Data, _ core: CoreActor) async throws {
+  /// One group's messages and removals, and the lists that a message of `sender`'s needs, on a store that was just opened. The caller
+  /// ends the connection.
+  func read(_ group: Data, for sender: Data, _ core: CoreActor) async throws {
     guard link == nil, let engine else { throw DillaError(.notConnected) }
     let gateway = try await dial(core)
     unread.mark([group])
-    try await engine.bringUpToDate(group, gateway)
+    try await engine.bringUpToDate(group, gateway, for: sender)
   }
 
   func halt() async {

@@ -18,13 +18,15 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 
-use crate::device::{Device, called, online};
-use crate::seed_host::{Someone, hex, joined, random, settled, until_sent};
+use crate::device::{called, online};
+use crate::seed_host::{Someone, hex, joined, open, random, settled, until_sent};
 use crate::{code, read_json};
 
 const USAGE: &str = "usage: m0-peer rounds --world <file> --phone <dir> --n <rounds> --membership <changes> [--app <ms>] -- <command>";
 /// The longest a wake or an app may take, containers and all.
 const LIMIT: Duration = Duration::from_secs(120);
+/// Changes of the members that are made at once.
+const TOGETHER: usize = 5;
 
 struct Options<'a> {
     world: &'a Path,
@@ -89,16 +91,15 @@ async fn rounds(options: &Options<'_>) -> Result<(), String> {
     let people = folder.join("people");
     let desktop = Someone::read(&people, &left["desktop"])?;
     let friend = Someone::read(&people, &left["friend"])?;
-    let desk = Device {
-        client: desktop.start(&server).await?,
-        channel: big,
-    };
-    online(&desk.client).await?;
-    desk.client.open_page(big);
+    let desk = desktop.start(&server).await?;
+    online(&desk).await?;
+    let group = open(&desk, big).await?.group_id;
     let writer = friend.start(&server).await?;
     online(&writer).await?;
     let dm = called!(writer.dms().open_dm(phone))?;
     called!(writer.dms().open(dm))?;
+    // Either may be asked to commit, and has two seconds for it. Building screens nobody looks at took longer than that.
+    let _quiet = (desk.hold_publisher(), writer.hold_publisher());
 
     // Who is out of the channel now. Each round lets the ones of the last round in again and puts as many others out.
     let mut out: Vec<UserId> = Vec::new();
@@ -107,39 +108,33 @@ async fn rounds(options: &Options<'_>) -> Result<(), String> {
         let began = Instant::now();
         let mut line = json!({ "round": round });
         let push = if round % 4 == 3 {
-            let group = joined(&writer, dm).await?;
-            called!(writer.dms().send_text(dm, "see you there".to_owned()))?;
-            until_sent(&writer, group.group_id, 0).await?;
-            let seq = joined(&writer, dm).await?.next_seq - 1;
+            let group = joined(&writer, dm).await?.group_id;
+            let seq = say(&writer, dm, group, true, "see you there").await?;
             push("dm", dm, None, friend.user, seq)
         } else {
-            let before = joined(&desk.client, big).await?.epoch;
+            let before = joined(&desk, big).await?.epoch;
             let back = std::mem::take(&mut out);
             let changes = options.membership.saturating_sub(back.len());
-            for who in back.iter().copied() {
-                allow(&desk.client, community, big, who, true).await?;
-            }
             for _ in 0..changes.min(options.membership.div_ceil(2)) {
-                let who = members[next % members.len()];
+                out.push(members[next % members.len()]);
                 next += 1;
-                allow(&desk.client, community, big, who, false).await?;
-                out.push(who);
             }
-            settled(&desk.client, big).await?;
+            let all = back.iter().map(|w| (*w, true));
+            let all: Vec<_> = all.chain(out.iter().map(|w| (*w, false))).collect();
+            // The server takes a device out of the group that lost three such commits, and one is lost when more changes come meanwhile.
+            for some in all.chunks(TOGETHER) {
+                for (who, may) in some {
+                    allow(&desk, community, big, *who, *may).await?;
+                }
+                settled(&desk, big).await?;
+            }
             let plain = usize::from(random::<1>()?[0]) % 6;
-            desk.send(plain as u64).await?;
+            for _ in 0..plain {
+                say(&desk, big, group, false, "something else").await?;
+            }
             let text = format!("<@{}> are you coming?", hex(&phone.0));
-            let message = called!(desk.client.send_text(big, text))?;
-            desk.item(message, |i| i.seq.is_some()).await?;
-            let state = desk.client.state();
-            let state = state.borrow();
-            let item = desk
-                .items(&state)
-                .iter()
-                .find(|i| i.msg_id == Some(message));
-            let seq = item.and_then(|i| i.seq).ok_or("E_NO_MESSAGE")?;
-            drop(state);
-            let epochs = joined(&desk.client, big).await?.epoch - before;
+            let seq = say(&desk, big, group, false, &text).await?;
+            let epochs = joined(&desk, big).await?.epoch - before;
             line["changes"] = json!(back.len() + out.len());
             line["epochs"] = json!(epochs);
             line["plain"] = json!(plain);
@@ -166,9 +161,38 @@ async fn rounds(options: &Options<'_>) -> Result<(), String> {
         reports.push((push["kind"] == "dm", report));
     }
     println!("{}", summary(&reports, sent.len()));
-    desk.client.stop();
+    desk.stop();
     writer.stop();
     Ok(())
+}
+
+/// Sends a text into a group that stands still, and answers its place there.
+async fn say(
+    client: &Client,
+    channel: ChannelId,
+    group: [u8; 16],
+    is_dm: bool,
+    text: &str,
+) -> Result<u64, String> {
+    let before = joined(client, channel).await?.next_seq;
+    // The answer comes when a screen shows it, and there is none.
+    if is_dm {
+        drop(client.dms().send_text(channel, text.to_owned()));
+    } else {
+        drop(client.send_text(channel, text.to_owned()));
+    }
+    let end = Instant::now() + LIMIT;
+    loop {
+        until_sent(client, group, 0).await?;
+        let next = joined(client, channel).await?.next_seq;
+        if next > before {
+            return Ok(next - 1);
+        }
+        if Instant::now() > end {
+            return Err("E_NOT_SENT".to_owned());
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 /// Whether somebody may see the channel that everybody may see. Either changes the members of its group.
