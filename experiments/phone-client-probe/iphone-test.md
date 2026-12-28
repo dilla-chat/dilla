@@ -1,7 +1,7 @@
 # The test on the owner's iPhone
 
 The phones share `dilla-client` if this passes. The limits were set on 2026-12-28, before anything ran on an iPhone, and do not move.
-**Pass:** every row holds, on the phone, in one build. A row not run is NOT MEASURED, and the test has not passed. A miss may be repaired once; then the whole table runs again.
+**Pass:** every row of a part holds, on the phone, in one build. A row not run is NOT MEASURED, and the part has not passed. A miss may be repaired once; then the whole table runs again.
 
 ## What the Mac builds, without the owner. Stop and report at the first step that fails
 
@@ -48,6 +48,11 @@ If only W1 misses, the app stays on `dilla-client` and the helper goes to the sm
 3. Automatic lock to 5 minutes. Then row 10: Wi-Fi off and on, twice, when the screen says so. (7 min)
 4. Leave the phone on the cable, untouched, for about four hours. The driver does the rest. The pushes come last: the empty app lets go, and the phone locks itself.
 
-**To decide before the sitting:** mobile data cannot reach the Mac. Row 10 needs a throwaway test server on a public address for a quarter of an hour, or the owner says now that Wi-Fi off and on is enough.
+## Two parts (decided 2026-12-28)
+
+**Part 1: is the shared engine fit?** Rows 1 to 9, 13 and 14 (app alone, 18 MB; with a helper, 25 MB), and row 10 as Wi-Fi off and on. It needs no push key: of the owner's list only points 2 to 4. If every row
+of part 1 holds, the app is built on `dilla-client`.
+**Part 2: the push.** Rows 11, 12 and row 10 over mobile data, against a test server on a public address, when the owner makes the push key. It decides whether the helper runs on `dilla-client` or on the small core;
+it does not take part 1 back. Until then mobile data and pushes are NOT MEASURED, and no one but the owner gets the app.
 
 **Not covered:** calls; the deeper sleep of a phone without a cable; real use, which is a week afterwards. **Not known yet:** whether `devicectl` can do every step on this version of iOS, and whether the helper may use the local network.
