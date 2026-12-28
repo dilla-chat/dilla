@@ -1662,6 +1662,17 @@
         }
       }
     },
+    "a4.new_server_in_the_desktop_app": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A new server is made in the desktop app."
+          }
+        }
+      }
+    },
     "a5.continue": {
       "extractionState": "manual",
       "localizations": {
@@ -5358,6 +5369,17 @@
         }
       }
     },
+    "join.error.forbidden": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This server does not let your account join."
+          }
+        }
+      }
+    },
     "join.error.invalid": {
       "extractionState": "manual",
       "localizations": {
@@ -5369,6 +5391,39 @@
         }
       }
     },
+    "join.error.malformed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "That is not an invite code."
+          }
+        }
+      }
+    },
+    "join.error.notCommunity": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This invite is for the instance, not for a server. Ask for a server invite."
+          }
+        }
+      }
+    },
+    "join.error.other": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not join (%1$@). Try again."
+          }
+        }
+      }
+    },
     "join.inviteHint": {
       "extractionState": "manual",
       "localizations": {
@@ -5376,6 +5431,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "A server invite, as a code or a link."
+          }
+        }
+      }
+    },
+    "join.joining": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Joining…"
           }
         }
       }
@@ -6799,6 +6865,17 @@
         }
       }
     },
+    "onboarding.error.other": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The account could not be created (%1$@). Try again."
+          }
+        }
+      }
+    },
     "onboarding.error.passwordShort": {
       "extractionState": "manual",
       "localizations": {
@@ -6806,6 +6883,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "Use at least 12 characters."
+          }
+        }
+      }
+    },
+    "onboarding.error.rateLimited": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Too many attempts from this network. Try again in %1$lld s."
+          }
+        }
+      }
+    },
+    "onboarding.error.usernameRule": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use 3 to 32 characters: a–z, 0–9, dot, underscore or hyphen, with no dot at the start or end."
           }
         }
       }
