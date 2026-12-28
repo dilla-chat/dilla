@@ -79,6 +79,10 @@ libc = "0.2"
 [target.'cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))'.dependencies]
 secret-service = { version = "5.2.0", features = ["crypto-rust"] }
 
+# The system judges a certificate (tls.rs). Already in the lock through reqwest.
+[target.'cfg(target_os = "ios")'.dependencies]
+rustls-platform-verifier = "0.7"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3.7.0"
 

@@ -14,6 +14,7 @@ pub mod gateway;
 pub mod http;
 pub mod instances;
 pub mod keychain;
+mod kept;
 pub mod prefs;
 mod read_order;
 pub mod seams;
@@ -23,6 +24,8 @@ pub mod store;
 pub mod sync;
 #[cfg(feature = "testing")]
 pub mod testing;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub mod tls;
 
 pub use client::{Client, ClientError, StoreProbe, waited};
 pub use features::Area;

@@ -190,7 +190,12 @@ impl ReqwestHttp {
 
     /// A transport for the instance at `base`. It fails only when the TLS backend cannot start.
     pub fn new(base: Url, auth: AuthToken) -> Result<Self, HttpError> {
-        let client = reqwest::Client::builder()
+        let builder = reqwest::Client::builder();
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        let builder = builder.tls_backend_preconfigured(
+            crate::tls::config().map_err(|e| HttpError::Transport(e.to_string()))?,
+        );
+        let client = builder
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(15))
             .build()

@@ -35,10 +35,19 @@ pub(crate) struct TlsRoots(Arc<rustls::ClientConfig>);
 impl TlsRoots {
     /// The platform's trusted roots; a certificate rustls cannot parse is skipped, as the gateway skips it.
     pub(crate) fn platform() -> Result<TlsRoots, rustls::Error> {
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        {
+            let mut config = crate::tls::config()?;
+            config.alpn_protocols = vec![b"http/1.1".to_vec()];
+            return Ok(TlsRoots(Arc::new(config)));
+        }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
         let mut roots = rustls::RootCertStore::empty();
         let (_added, _skipped) =
             roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
         Self::with(roots)
+        }
     }
 
     /// Exactly `certs` as the roots (the unit tests, and the end-to-end tests' loopback double).

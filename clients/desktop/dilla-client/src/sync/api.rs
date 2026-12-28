@@ -274,6 +274,7 @@ pub struct Api {
     establishing: tokio::sync::Mutex<Option<Established>>,
     /// How many establishments ended: a caller that waited sees by it that one did.
     established: std::sync::atomic::AtomicU64,
+    kept: std::sync::OnceLock<crate::kept::Kept>,
 }
 
 fn jitter(max: u64) -> u64 {
@@ -329,7 +330,28 @@ impl Api {
             pin_refused: std::sync::OnceLock::new(),
             establishing: tokio::sync::Mutex::new(None),
             established: std::sync::atomic::AtomicU64::new(0),
+            kept: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Where the answers a start without a connection needs are kept (set once).
+    pub(crate) fn keep_in(&self, kept: crate::kept::Kept) {
+        let _ = self.kept.set(kept);
+    }
+
+    pub(crate) fn kept(&self, k: &str) -> Option<Vec<u8>> {
+        self.kept.get()?.get(k)
+    }
+
+    pub(crate) fn keep(&self, k: &str, v: &[u8]) {
+        if let Some(kept) = self.kept.get() {
+            kept.put(k, v);
+        }
+    }
+
+    /// The instance as it last described itself.
+    pub(crate) fn kept_instance(&self) -> Option<InstanceInfo> {
+        decode_instance(&self.kept("instance")?).ok()
     }
 
     /// What runs when a session established again over HTTP fails the instance signer pin (set once; a later call is
@@ -806,7 +828,9 @@ impl Api {
     /// routes.ts `getInstance`: `[.., .., .., instance_id, generation, name, mode, methods, policy_version, .., external_sender_pub]`.
     pub async fn get_instance(&self) -> Result<InstanceInfo, ApiError> {
         let Raw(raw) = self.http_call::<r::GetInstance>(&[], NoBody, true).await?;
-        self.decode_checked(&raw)
+        let instance = self.decode_checked(&raw)?;
+        self.keep("instance", &raw);
+        Ok(instance)
     }
 
     /// [`decode_instance`] of the document a pin check reads. One that does not decode leaves the instance unchecked, so
@@ -1112,17 +1136,19 @@ impl Api {
     // ---- socket routes ----
 
     pub async fn list_communities(&self) -> Result<Vec<u8>, ApiError> {
-        Ok(self
-            .socket_call::<r::ListCommunities>(&[], None, None, true)
-            .await?
-            .body)
+        let call = self.socket_call::<r::ListCommunities>(&[], None, None, true);
+        let body = call.await?.body;
+        self.keep("communities", &body);
+        Ok(body)
     }
 
     pub async fn list_channels(&self, community: &[u8; 16]) -> Result<Vec<u8>, ApiError> {
-        Ok(self
-            .socket_call::<r::ListChannels>(&[&hex(community)], None, None, true)
-            .await?
-            .body)
+        let id = hex(community);
+        let args = [id.as_str()];
+        let call = self.socket_call::<r::ListChannels>(&args, None, None, true);
+        let body = call.await?.body;
+        self.keep(&format!("channels/{id}"), &body);
+        Ok(body)
     }
 
     /// routes.ts `listMembers`: every page, as one list of raw pages.
@@ -1152,6 +1178,7 @@ impl Api {
                 ),
                 None => None,
             };
+            self.keep(&format!("members/{c}/{}", pages.len()), &body);
             pages.push(body);
             if n < crate::state::members::MEMBERS_PAGE {
                 return Ok(pages);

@@ -351,7 +351,20 @@ pub(crate) async fn reload(inner: &Arc<Inner>) -> Result<(), ClientError> {
             &answer.body,
         )));
     }
-    let rows = decode_dms(&answer.body).map_err(|e| ClientError::Sync(e.to_string()))?;
+    inner.api().keep("dms", &answer.body);
+    take_list(inner, &answer.body).await
+}
+
+/// The list as the instance last answered it, for a start without a connection.
+pub(crate) async fn show_kept(inner: &Arc<Inner>) {
+    if let Some(raw) = inner.api().kept("dms") {
+        let _ = take_list(inner, &raw).await;
+    }
+}
+
+async fn take_list(inner: &Arc<Inner>, raw: &[u8]) -> Result<(), ClientError> {
+    let rows = decode_dms(raw).map_err(|e| ClientError::Sync(e.to_string()))?;
+    let held = inner.engine().groups().await;
     let memory = memory(inner);
     let before = memory.lock().await.dms.clone();
     let mut next = Vec::with_capacity(rows.len());
@@ -359,7 +372,11 @@ pub(crate) async fn reload(inner: &Arc<Inner>) -> Result<(), ClientError> {
         let mut group = before
             .iter()
             .find(|d| d.channel == row.channel_id)
-            .and_then(|d| d.group);
+            .and_then(|d| d.group)
+            .or_else(|| {
+                let of = |g: &&crate::sync::GroupRow| g.kind == 0 && g.target_id == row.channel_id;
+                held.iter().find(of).map(|g| g.group_id)
+            });
         let now = std::time::Instant::now();
         let last = memory.lock().await.looked_up.get(&row.channel_id).copied();
         if group.is_none() && should_look_up(last, now) {

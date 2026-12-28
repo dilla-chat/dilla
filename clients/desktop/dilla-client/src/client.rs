@@ -809,6 +809,14 @@ impl Client {
         let socket = SocketRequests::new();
         let (updates, updates_rx) = mpsc::unbounded_channel();
         let api = client_api(http, socket.clone(), auth.clone(), core.clone(), &updates);
+        if let Ok(conn) = crate::store::open_side_connection(&cfg, kc.as_ref())
+            && let Ok(kept) = crate::kept::Kept::open(conn)
+        {
+            api.keep_in(kept);
+        }
+        // Without an answer the client starts on what the instance last said of itself: the gateway's own check
+        // ([`pin_check`]) asks for the session and holds the instance to its pin before anything connects.
+        let mut without = false;
         // On a thread of its own, outside any runtime context the caller may be in (see `start`).
         let instance = std::thread::scope(|s| {
             s.spawn(|| {
@@ -816,8 +824,16 @@ impl Client {
             })
             .join()
         })
-        .map_err(|_| ClientError::Runtime("the start thread panicked".into()))??;
+        .map_err(|_| ClientError::Runtime("the start thread panicked".into()))?;
+        let instance = match (instance, api.kept_instance()) {
+            (Err(ClientError::Network(_)), Some(kept)) => {
+                without = true;
+                (kept, false)
+            }
+            (instance, _) => instance?,
+        };
         let (instance, owed) = instance;
+        let kept = without.then(|| kept_structure(&api)).flatten();
 
         let area_inner = Arc::new(OnceLock::new());
         let hooks = Arc::new(Hooks {
@@ -918,7 +934,7 @@ impl Client {
                     crate::features::diagnostics::Diagnostics::of(inner).record_route(pattern, ms);
                 }
             })));
-        let publisher = Publisher {
+        let mut publisher = Publisher {
             state: initial,
             tx: state_tx,
             core,
@@ -954,7 +970,17 @@ impl Client {
             publisher.core.clone(),
             publisher.updates.clone(),
         ));
+        if let Some(kept) = kept {
+            let seq = publisher.structure.start();
+            let _ = publisher
+                .updates
+                .send(Update::Loaded(seq, Box::new(kept)));
+        }
         runtime.spawn(publisher.run(updates_rx));
+        if without {
+            let inner = inner.clone();
+            runtime.spawn(async move { crate::features::dms::show_kept(&inner).await });
+        }
         // The sync engine's status in the app state (ruling R22), on every change of it, while the client lives.
         let synced = Arc::downgrade(&inner);
         runtime.spawn(crate::account::publish_sync(
@@ -2165,6 +2191,36 @@ async fn read_structure(
         private,
         unread,
         due: privacy.cloned(),
+    })
+}
+
+/// The structure as the instance last answered it ([`crate::kept`]), for a start without a connection.
+fn kept_structure(api: &Api) -> Option<Loaded> {
+    let communities = decode_communities(&api.kept("communities")?).ok()?;
+    let (mut channels, mut members) = (Vec::new(), HashMap::new());
+    for c in &communities {
+        let id = c.id.hex();
+        let mut list = decode_channels(c.id, &api.kept(&format!("channels/{id}"))?).ok()?;
+        list.sort_by_key(|ch| ch.position);
+        channels.extend(list);
+        let mut all = Vec::new();
+        while let Some(page) = api.kept(&format!("members/{id}/{}", all.len() / crate::state::members::MEMBERS_PAGE)) {
+            let page = decode_members(&page).ok()?;
+            let last = page.len() < crate::state::members::MEMBERS_PAGE;
+            all.extend(page);
+            if last {
+                break;
+            }
+        }
+        members.insert(c.id, all);
+    }
+    Some(Loaded {
+        communities,
+        channels,
+        members,
+        private: HashMap::new(),
+        unread: HashSet::new(),
+        due: Some(HashSet::new()),
     })
 }
 

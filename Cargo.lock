@@ -2145,6 +2145,7 @@ dependencies = [
  "rusqlite",
  "rustls",
  "rustls-native-certs",
+ "rustls-platform-verifier",
  "secret-service",
  "security-framework",
  "serde",
