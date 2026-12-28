@@ -675,6 +675,7 @@ impl Devices {
                         Err(_) => {
                             mark.done = true;
                             inner.publish(sign_out_unanswered);
+                            settle_unanswered(&inner);
                         }
                     }
                 }
@@ -712,6 +713,93 @@ struct SigningOut {
 pub(crate) fn sign_out_unanswered(s: &mut crate::state::AppState) {
     s.profile.sign_out_unanswered = true;
     s.profile.signed_out |= s.account.phase == crate::state::AccountPhase::Revoked;
+}
+
+impl SigningOut {
+    async fn set(inner: &Arc<Inner>) -> Result<Self, ClientError> {
+        let mark = Self {
+            inner: inner.clone(),
+            done: false,
+        };
+        // Settled: the state holds it before anything is sent.
+        inner
+            .publish_settled(|s| {
+                s.profile.signing_out = true;
+                s.profile.sign_out_unanswered = false;
+            })
+            .await?;
+        Ok(mark)
+    }
+}
+
+impl Drop for SigningOut {
+    fn drop(&mut self) {
+        if !self.done {
+            self.inner.publish(|s| s.profile.signing_out = false);
+        }
+    }
+}
+
+/// [`ProfileState::signing_out`](crate::state::profile::ProfileState::signing_out) while a sign-out runs: published when
+/// this is made, taken back when it drops, on whichever way the sign-out ended without being `done` (or left to the
+/// instance's next word, [`sign_out_unanswered`]).
+struct SigningOut {
+    inner: Arc<Inner>,
+    done: bool,
+}
+
+/// How long after a sign-out without an answer the instance is asked what became of it, and how often until it says.
+pub(crate) const UNANSWERED_ASK: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Nothing says whether the instance took the list that removes this device
+/// ([`ProfileState::sign_out_unanswered`](crate::state::profile::ProfileState::sign_out_unanswered)). It may have refused
+/// the device for good already: then it did.
+pub(crate) fn sign_out_unanswered(s: &mut crate::state::AppState) {
+    s.profile.sign_out_unanswered = true;
+    s.profile.signed_out |= s.account.phase == crate::state::AccountPhase::Revoked;
+}
+
+/// Asks the instance, every [`UNANSWERED_ASK`], what became of the list that removes this device, until the mark is gone:
+/// a gateway that stayed up through the lost answer brings no ready to take it back, and a removal by another device
+/// later would be taken for this sign-out.
+fn settle_unanswered(inner: &Arc<Inner>) {
+    let weak = Arc::downgrade(inner);
+    drop(inner.spawn(async move {
+        loop {
+            tokio::time::sleep(UNANSWERED_ASK).await;
+            // Not held while it waits: a client that ends lets go of its store at once.
+            let Some(inner) = weak.upgrade() else {
+                return Ok(());
+            };
+            let open =
+                |s: &crate::state::AppState| s.profile.sign_out_unanswered && !s.profile.signed_out;
+            if inner.engine().stopped() || !open(&inner.snapshot()) {
+                return Ok(());
+            }
+            let Ok(listed) = inner.own_listing().await else {
+                continue;
+            };
+            if !listed {
+                // A ready may have taken the mark back while the list was read: that client goes on.
+                if !open(&inner.snapshot()) {
+                    return Ok(());
+                }
+                inner.engine().stop();
+            }
+            inner.publish(move |s| {
+                if !open(s) {
+                    return;
+                }
+                if listed {
+                    s.profile.signing_out = false;
+                    s.profile.sign_out_unanswered = false;
+                } else {
+                    s.profile.signed_out = true;
+                }
+            });
+            return Ok(());
+        }
+    }));
 }
 
 impl SigningOut {

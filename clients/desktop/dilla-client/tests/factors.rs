@@ -185,6 +185,68 @@ async fn step_up_backup_codes_remove_and_password() {
     world::stop(client).await;
 }
 
+/// An account with a second factor and no password (one that signed up through OIDC): the instance takes a first password
+/// only on a session of the last five minutes, and a new step-up on the old one does not help. A fresh session does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_first_password_after_the_window_needs_a_fresh_session() {
+    let host = tokio::task::spawn_blocking(|| h::start_host("qf-first-pw", "127.0.0.1:0", None))
+        .await
+        .unwrap();
+    let invite = host.invites.last().unwrap().clone();
+    let mut ada = h::sign_up(&host, &invite, "ada", "Ada", "qf-first-pw").await;
+    h::clear_session(&ada);
+    let client = h::start(&ada).await;
+    h::wait_for(&client, Duration::from_secs(30), "ready and online", online).await;
+    clear_password(&host, "ada").await;
+    let factors = client.factors();
+    let f = factors.refresh().await.unwrap().unwrap();
+    assert!(!f.has_password && f.holds_factor());
+
+    h::advance_clock(&host, 301);
+    let next = || z("a first password 1");
+    let code = z(&ada.next_code(&host));
+    let token = factors.step_up(StepUpMethod::Totp, code).await.unwrap();
+    let e = factors
+        .change_password(None, next(), Some(token))
+        .await
+        .unwrap_err();
+    assert!(e.is(403, "E_FORBIDDEN"), "{e:?}");
+
+    let before = client.state().borrow().connection.readies;
+    factors.fresh_session().await.unwrap();
+    assert!(client.state().borrow().connection.readies > before);
+    let code = z(&ada.next_code(&host));
+    let token = factors.step_up(StepUpMethod::Totp, code).await.unwrap();
+    factors
+        .change_password(None, next(), Some(token))
+        .await
+        .unwrap();
+
+    let root = h::repo_root().join(format!("target/qf-first-pw-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let cfg = Instances::load(&root)
+        .unwrap()
+        .add(url::Url::parse(&host.public).unwrap())
+        .unwrap();
+    let mut flow = SignIn::new(cfg, Arc::new(MemoryKeychain::new())).unwrap();
+    assert_eq!(flow.login("ada", &next()).await.unwrap(), Owed::Code);
+    let _ = std::fs::remove_dir_all(&root);
+    world::stop(client).await;
+}
+
+/// The account called `username` has no password from here on.
+async fn clear_password(host: &h::Host, username: &str) {
+    let answer = reqwest::Client::new()
+        .post(format!("{}/debug/clear-password", host.control))
+        .header("content-type", "application/json")
+        .body(format!(r#"{{"username":"{username}"}}"#))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answer.status().as_u16(), 204, "clear-password");
+}
+
 /// signin-order.spec.ts (the client half): a new device logs in, gives its code (step 2), then the key (step 3); a wrong
 /// key keeps the registration, so the right one finishes without a new login. A third device takes the backup-code
 /// path: the code waits until the key is given, so the account still holds its codes until then; afterwards one fewer.

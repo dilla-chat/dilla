@@ -103,7 +103,8 @@ pub struct ProfileState {
     /// back when the sign-out fails, kept once it is done.
     pub signing_out: bool,
     /// The list that removes this device was sent and no answer came. `signing_out` stays then, until the instance says
-    /// more: refused for good, the sign-out is done; connected again, the list never arrived.
+    /// more: refused for good, the sign-out is done; connected again, the list never arrived. It is asked for its list
+    /// meanwhile, which says it too.
     pub sign_out_unanswered: bool,
     /// The browser this device is in a drawn fixture ("Chrome"): the web reference's viewer is the shooter's Chromium,
     /// so the fixture's own device is that browser, named from it and with no platform tag. Set only by the automation

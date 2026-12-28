@@ -103,6 +103,41 @@ func TestTheClockRouteAnswersTheHostClockAndMovesWithTheAdvance(t *testing.T) {
 	}
 }
 
+// TestTheClearPasswordRouteTakesThePasswordAndNothingElse: an account whose sign-in is OIDC's or a
+// passkey's holds no password, which no seeded one is.
+func TestTheClearPasswordRouteTakesThePasswordAndNothingElse(t *testing.T) {
+	h := sfuHost(t, false)
+	control := httptest.NewServer(ControlHandler(h))
+	t.Cleanup(control.Close)
+	alice, _, aliceTok := seedPerson(t, h, "alice")
+	bob, _, _ := seedPerson(t, h, "bob")
+	repo := h.Server().Repo()
+	now := h.Clock().Now().Unix()
+	for _, u := range []id.ID{alice, bob} {
+		if err := repo.PutPasswordCredential(t.Context(), u, "phc", now); err != nil {
+			t.Fatalf("PutPasswordCredential: %v", err)
+		}
+	}
+	clear := func(name string) int {
+		return controlPost(t, control.URL, "/debug/clear-password", map[string]string{"username": name})
+	}
+	if status := clear("nobody"); status != http.StatusNotFound {
+		t.Fatalf("an unknown username = %d, want 404", status)
+	}
+	if status := clear("alice"); status != http.StatusNoContent {
+		t.Fatalf("POST /debug/clear-password = %d, want 204", status)
+	}
+	if _, err := repo.GetPasswordCredential(t.Context(), alice); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("alice's password survived: %v", err)
+	}
+	if _, err := repo.GetSessionByHash(t.Context(), auth.TokenHash(aliceTok), now); err != nil {
+		t.Errorf("alice's session did not survive: %v", err)
+	}
+	if _, err := repo.GetPasswordCredential(t.Context(), bob); err != nil {
+		t.Errorf("bob's password went too: %v", err)
+	}
+}
+
 func TestTheResetRouteRemovesTheFactorsKeepsTheSessionAndRefusesAnUnknownName(t *testing.T) {
 	h := sfuHost(t, false)
 	control := httptest.NewServer(ControlHandler(h))
