@@ -29,7 +29,7 @@ sha2        = "0.11"
 hmac        = "0.13"
 sha1        = "0.11"
 tls_codec   = { version = "0.5.0", features = ["derive", "serde", "mls"] }
-rand_chacha = "0.3"     # preserve deterministic fixture streams and published vectors
+rand_chacha = "0.10"     # preserve deterministic fixture streams and published vectors
 # The seeded MLS signature keypair: `SignatureKeyPair::new` draws from the OS RNG, so the testkit
 # derives the Ed25519 key itself. Keep this on the OpenMLS crypto provider's major version.
 ed25519-dalek = { version = "3.0", default-features = false, features = ["zeroize"] }
