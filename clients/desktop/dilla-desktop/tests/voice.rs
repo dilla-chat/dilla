@@ -4335,7 +4335,7 @@ fn a_removed_device_in_a_call_closes_its_microphone(cx: &mut TestAppContext) {
     let mut ada = rt.block_on(world::sign_up(&host, &invite, "ada", "Ada", tag));
     world::community_with(&host, &ada, "Call", &[], &[(1, "room", None)]);
     world::clear_session(&ada);
-    let (second, second_root) = rt.block_on(world::second_device(&host, &mut ada, tag));
+    let second = rt.block_on(world::second_device(&host, &mut ada, tag));
     cx.executor().allow_parking();
     cx.update(dilla_desktop::install);
     let root = ada.cfg.data_dir.ancestors().nth(2).unwrap().to_path_buf();
@@ -4388,7 +4388,6 @@ fn a_removed_device_in_a_call_closes_its_microphone(cx: &mut TestAppContext) {
     reached.expect("the leave ran").unwrap();
     drop(release);
     second.stop();
-    let _ = std::fs::remove_dir_all(second_root);
 }
 
 /// Re-review N1: removing an instance from the manager while its window is in a call leaves the call first, as Forget

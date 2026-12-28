@@ -986,7 +986,6 @@ struct TwoDevices {
     community: [u8; 16],
     /// Until the drop.
     second: Option<dilla_client::Client>,
-    second_root: PathBuf,
 }
 
 impl TwoDevices {
@@ -1001,14 +1000,13 @@ impl TwoDevices {
         let mut ada = rt.block_on(world::sign_up(&host, &invite, "ada", "Ada", tag));
         let community = world::community(&host, &ada, "Two devices", &[]);
         world::clear_session(&ada);
-        let (second, second_root) = rt.block_on(world::second_device(&host, &mut ada, tag));
+        let second = rt.block_on(world::second_device(&host, &mut ada, tag));
         Self {
             rt,
             host,
             ada,
             community,
             second: Some(second),
-            second_root,
         }
     }
 
@@ -1043,7 +1041,6 @@ impl Drop for TwoDevices {
         if let Some(second) = self.second.take() {
             second.stop();
         }
-        let _ = std::fs::remove_dir_all(&self.second_root);
     }
 }
 
