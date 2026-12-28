@@ -85,7 +85,7 @@ internal class Unread {
  * was away heard of none of it, and still holds the texts, so this is read before the group is shown.
  */
 internal class Removals(private val core: CoreDispatcher, private val connection: Connection, private val trust: Trust) {
-    suspend fun read(group: Id) {
+    suspend fun read(group: Id, patient: Boolean) {
         var cursor = core.run { it.ingestRemovals(group.bytes, emptyList()) }
         val moderators = HashSet<Id>()
         repeat(MOST_PAGES) {
@@ -97,9 +97,8 @@ internal class Removals(private val core: CoreDispatcher, private val connection
                 RemovalEntry(revision.uint(), proof.bytes(), signature.bytes(64), accepted.uint())
             }
             // The proof is signed by a device, and the core believes the moderator's lists only.
-            for (entry in entries) {
-                val moderator = Id(Cbor.decode(entry.proof).items(8)[2].bytes(16))
-                if (moderators.add(moderator)) look(group, entry, moderator)
+            for ((moderator, theirs) in entries.groupBy { Id(Cbor.decode(it.proof).items(8)[2].bytes(16)) }) {
+                if (moderators.add(moderator)) look(group, moderator, theirs, patient)
             }
             if (entries.isNotEmpty()) cursor = core.run { it.ingestRemovals(group.bytes, entries) }
             if (entries.size < PAGE) return
@@ -108,23 +107,37 @@ internal class Removals(private val core: CoreDispatcher, private val connection
     }
 
     /**
-     * Has the core know the moderator's newest list. It has none to go on from of somebody who came and went while the phone was
-     * away. Then it cannot check the proof, and only hides the message.
+     * Has the core know the moderator's newest list. What it cannot check it hides, and no more, and it never looks at an entry
+     * again. So this throws while the list may still come, and only as long as the group is `patient`. Everything else the core
+     * judges by what it has: no removal closes a channel for good.
      */
-    private suspend fun look(group: Id, entry: RemovalEntry, moderator: Id) {
-        val version = try {
-            core.run { it.removalActorHistoryVersion(group.bytes, entry) }
-        } catch (e: DillaError) {
-            if (e != UNKNOWN) throw e
-            trust.trouble?.let { throw it } // It may be a member whose list could not be read yet.
+    private suspend fun look(group: Id, moderator: Id, entries: List<RemovalEntry>, patient: Boolean) {
+        val (entry, version) = entries.firstNotNullOfOrNull { entry -> version(group, entry)?.let { entry to it } } ?: run {
+            // It has none to go on from of somebody who came and went while the phone was away. A member's was not read yet.
+            if (patient && trust.awaits(group, moderator)) throw DillaError("E_REMOVALS_UNREAD")
             return
         }
-        val lists = trust.lists(moderator, version)
-        core.run { it.refreshRemovalActorHistory(group.bytes, entry, lists.since(version), lists.newest) }
+        try {
+            val lists = trust.lists(moderator, version)
+            core.run { it.refreshRemovalActorHistory(group.bytes, entry, lists.since(version), lists.newest) }
+        } catch (e: DillaError) {
+            if (e in STORE || patient && e.passes) throw e
+        }
+    }
+
+    /** Of the moderator's list the core has. Null: it has none, or the entry has a fault of its own. */
+    private suspend fun version(group: Id, entry: RemovalEntry): ULong? = try {
+        core.run { it.removalActorHistoryVersion(group.bytes, entry) }
+    } catch (e: DillaError) {
+        if (e != UNKNOWN) throw e
+        null
     }
 
     private companion object {
         val UNKNOWN = DillaError(Origin.CORE, "E_CORE_INPUT")
+
+        /** The store's trouble, which is no word about a list. */
+        val STORE = listOf("E_CORE_STORAGE", "E_CORE_RELOAD", "E_CORE_SHUT").map { DillaError(Origin.CORE, it) }.toSet()
         const val PAGE = 250
         const val MOST_PAGES = 8
     }

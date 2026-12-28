@@ -190,6 +190,41 @@ class SyncTest {
         }
     }
 
+    /** Somebody deletes older messages while the look for a text fails. That has the group settled, and is no reason to send. */
+    @Test fun aNoticeDuringAFailedLookSendsNothingTwice(): Unit = runBlocking {
+        desktopSends(3)
+        agreesSoon()
+        val before = shown().size
+        script.patience = Patience(echo = 100, first = 50)
+        phone.restart()
+        phone.client.connect()
+        script.asked.clear()
+        var lost = false
+        var fails = true
+        script.incoming = { frame, route ->
+            when {
+                route?.endsWith("/message") == true && !lost -> { lost = true; script.cut(); emptyList() }
+                route?.contains("/messages?") == true && lost && fails -> listOf(script.refusal(frame, 503))
+                else -> listOf(frame)
+            }
+        }
+        val sending = launch(Dispatchers.Default) { failure { phone.client.send("once", channel) } }
+        eventually { lost && askedFor("/messages?") > 0 }
+        repeat(3) {
+            val (feeds, looks) = askedFor(feed) to askedFor("/messages?")
+            world.desktop("""{"op":"delete","which":"newest"}""")
+            // The notice was followed, and the wait for an echo is over.
+            eventually { askedFor(feed) > feeds && askedFor("/messages?") > looks + 1 }
+        }
+        assertEquals("posts while the look fails", 1, posts())
+        fails = false
+        sending.join()
+        agreesSoon()
+        assertEquals(1, posts())
+        eventually { failure { shown() } == null } // A look may still be under way, and hides the group.
+        assertEquals(before + 1, shown().size)
+    }
+
     /** The server never had it. It is looked for, and then sent again. */
     @Test fun aSendThatNeverArrivedIsSentAgain(): Unit = runBlocking {
         for (cut in listOf(true, false)) {
@@ -351,6 +386,97 @@ class SyncTest {
             val version = suspend { phone.core { it.removalActorHistoryVersion(group, entries.last()) } }
             if (seen) assertEquals(2uL, version()) else assertEquals(DillaError(Origin.CORE, "E_CORE_INPUT"), failure { version() })
         }
+    }
+
+    /**
+     * Whatever the server says about a moderator's list, the channel opens, and what they removed is not shown. It waits a little
+     * for an answer that may still come. `known`: the phone has a list of theirs, and they signed with a newer device.
+     */
+    @Test fun noListClosesAChannelForGood() = opensWhatever(
+        true, Wire.Fault.Failed(DillaError("E_DEVICE_LIST_STALE")) to 200, Wire.refused(503) to 200, Wire.refused(503) to 1,
+    )
+
+    @Test fun norDoOtherPeoplesLists() = opensWhatever(false, Wire.refused(404) to 200, Wire.refused(503) to 200)
+
+    private fun opensWhatever(known: Boolean, vararg cases: Pair<Wire.Fault, Int>): Unit = runBlocking {
+        for ((case, which) in cases.withIndex()) {
+            val (fault, times) = which
+            val n = "$known$case"
+            script.patience = Patience(first = 50)
+            phone.restart()
+            if (known) phone.client.connect()
+            world.desktop("""{"op":"moderator","name":"lists$n"}""")
+            if (known) {
+                desktopSends()
+                agreesSoon()
+                phone.client.disconnect()
+            }
+            var entry: RemovalEntry? = null
+            script.incoming = { frame, route ->
+                if (route?.contains(feed) == true) Cbor.decode(frame.payload[2].bytes()).items(2)[0].items().lastOrNull()?.let {
+                    val (revision, proof, signature, accepted) = it.items(4)
+                    // One refusal, and of the list that is asked for because of this entry.
+                    if (times == 1 && entry == null) phone.wire.faults.add("GET /v1/users/" to fault)
+                    entry = RemovalEntry(revision.uint(), proof.bytes(), signature.bytes(64), accepted.uint())
+                }
+                listOf(frame)
+            }
+            world.desktop("""{"op":"remove","by":"lists$n","device":"${if (known) "new" else "same"}"}""")
+            if (times > 1) phone.wire.faults.addAll(List(times) { "GET /v1/users/" to fault })
+            phone.client.connect()
+            eventually { failure { shown() } == null }
+            assertEquals("case $n", 2uL, phone.client.timeline(group).last().status)
+            if (times == 1) assertEquals(2uL, phone.core { it.removalActorHistoryVersion(group, entry!!) }) // It was waited for.
+            phone.wire.faults.clear()
+            script.incoming = { frame, _ -> listOf(frame) }
+            phone.restart()
+            phone.client.connect()
+            agreesSoon()
+        }
+    }
+
+    /** The phone is new, and who removed something is in the group. Their list may still come, and is waited for a little. */
+    @Test fun aMembersListIsNotWaitedForForever(): Unit = runBlocking {
+        phone.client.send("removed", channel)
+        agreesSoon()
+        world.desktop("""{"op":"remove","which":"newest"}""")
+        val new = Phone(world.secret("server"), world).also { it.signIn() }
+        try {
+            new.wire.faults.addAll(List(500) { "GET /v1/users/" to Wire.refused(503) })
+            new.client.connect()
+            assertEquals(DillaError("E_REMOVALS_UNREAD"), failure { new.client.timeline(group) })
+            eventually { failure { new.client.timeline(group) } == null }
+        } finally {
+            new.client.disconnect()
+        }
+    }
+
+    /** The first entry of a page cannot be checked, for a reason of its own. The moderator's list is fetched for the next one. */
+    @Test fun anEntryWithAFaultCostsItselfOnly(): Unit = runBlocking {
+        repeat(2) { phone.client.send("removed $it", channel) }
+        agreesSoon()
+        var notices = 0
+        var entries = 0
+        script.incoming = { frame, route ->
+            when {
+                frame.op == Frame.DELETED && notices++ == 0 -> emptyList()
+                route?.contains(feed) == true -> {
+                    val (rows, last) = Cbor.decode(frame.payload[2].bytes()).items(2)
+                    entries = rows.items().size
+                    // Accepted after it had run out.
+                    val changed = rows.items().mapIndexed { i, row -> if (i == 0) Cbor.Items(row.items().take(3) + Cbor.Uint(1uL shl 62)) else row }
+                    listOf(script.answer(frame, 200, Cbor.of(Cbor.Items(changed), last)))
+                }
+                else -> listOf(frame)
+            }
+        }
+        world.desktop("""{"op":"remove","which":"newest"}""")
+        eventually { notices == 1 }
+        phone.wire.seen.clear()
+        world.desktop("""{"op":"remove","which":"newest"}""")
+        eventually { entries == 2 && failure { shown() } == null }
+        assertEquals(listOf(2uL, 2uL), phone.client.timeline(group).takeLast(2).map { it.status })
+        assertTrue(phone.wire.seen.any { it.contains("/device-list") })
     }
 
     /** The message itself got lost on the way, so there is nothing to delete yet. */

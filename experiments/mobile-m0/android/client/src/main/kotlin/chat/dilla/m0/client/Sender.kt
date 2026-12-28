@@ -77,8 +77,11 @@ internal class Sender(
             val onItsWay = rows.firstOrNull { it.state == 1uL }
             if (onItsWay != null) {
                 if (lookedFor.add(onItsWay.id)) return pause(group, patience.echo)
+                // The second look, here and not at whoever called: it may be long since they looked, or that failed. If this one
+                // fails, nothing is sent.
+                catchUp(group)
                 lookedFor.remove(onItsWay.id)
-                core.run { it.sendRequeue(onItsWay.id.bytes) }
+                if (core.outbox(group).any { it.id == onItsWay.id && it.state == 1uL }) requeue(onItsWay.id)
                 continue
             }
             post(group, rows.firstOrNull { it.state == 0uL }?.id ?: return)

@@ -142,6 +142,56 @@ class CallsTest {
         eventually { desktop("epoch")["people"].asInt == 1 }
     }
 
+    /**
+     * The phone's commit tells the others that it is there, so it knows first who they are. This one is new, and nobody's list can
+     * be read.
+     */
+    @Test fun nobodyIsJoinedWhomTheCoreDoesNotKnow(): Unit = runBlocking {
+        call()
+        val new = Phone(world.secret("server"), world).also { it.signIn() }
+        try {
+            new.wire.faults.addAll(List(500) { "GET /v1/users/" to Wire.refused(403) })
+            new.client.connect()
+            new.script.asked.clear()
+            val why = failure { new.client.joinCall(voice) }
+            assertTrue("$why", why is DillaError && why.origin == Origin.CORE)
+            assertFalse(new.script.asked.any { it.endsWith(ENTER) })
+            assertEquals(0, new.core { it.groups() }.count { it.kind == 1uL && it.state < 4uL })
+        } finally {
+            new.client.disconnect()
+        }
+    }
+
+    /** The keys are the group's, and the token is the room's. The sound server is asked over TLS if the server is, and over WebSocket. */
+    @Test fun aTokenForAnotherRoomIsRefused(): Unit = runBlocking {
+        call()
+        for ((place, other, code) in listOf(
+            Triple(1, Cbor.Bytes(ByteArray(16) { 7 }), "E_OTHER_GROUP"), Triple(2, Cbor.Text("http://127.0.0.1:1"), "E_INSECURE"),
+        )) {
+            script.incoming = { frame, asked ->
+                val changed = if (asked?.endsWith("/calls") != true) null else
+                    Cbor.decode(frame.payload[2].bytes()).items(4).mapIndexed { i, was -> if (i == place) other else was }
+                listOf(changed?.let { script.answer(frame, 200, Cbor.Items(it)) } ?: frame)
+            }
+            assertEquals(DillaError(code), failure { join() })
+            assertEquals(0, calls().size)
+        }
+        script.incoming = { frame, _ -> listOf(frame) }
+        eventually { desktop("epoch")["people"].asInt == 1 }
+    }
+
+    /** The server did not end the call, and did not say why. The phone goes all the same, and the others stop writing to it. */
+    @Test fun aLeaveTheServerFailedAtTakesThePhoneOut(): Unit = runBlocking {
+        call()
+        val seat = join()
+        agree(seat, 2)
+        script.incoming = { frame, asked -> listOf(if (asked?.startsWith("DELETE /v1/calls/") == true) script.refusal(frame, 500) else frame) }
+        assertEquals(DillaError(Origin.INSTANCE, "E_TEST"), failure { client.leaveCall(seat) })
+        assertTrue(script.asked.any { it.endsWith("/proposal") })
+        assertEquals(0, calls().size)
+        eventually { desktop("epoch")["people"].asInt == 1 }
+    }
+
     @Test fun aCallGoesOnOverANewConnection(): Unit = runBlocking {
         call()
         val seat = join()

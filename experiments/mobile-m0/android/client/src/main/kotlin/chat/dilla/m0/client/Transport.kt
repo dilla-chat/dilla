@@ -27,10 +27,21 @@ class DillaError(
     constructor(code: String, status: Int? = null, onlyStartOverHelps: Boolean = false) :
         this(Origin.CLIENT, code, status, onlyStartOverHelps = onlyStartOverHelps)
 
+    /** The instance said no, and it will again. It did not say that its session is over, or to come back later. */
+    val isRefusal get() = status in 400..499 && status !in setOf(401, 425, 429)
+
+    /** Nobody answered, or the instance has trouble that passes. */
+    val passes get() = if (status == null) this in NO_ANSWER else !isRefusal
+
     /** Origin and code are the failure; the rest only says what to do about it. */
     override fun equals(other: Any?) = other is DillaError && origin == other.origin && code == other.code
     override fun hashCode() = 31 * origin.hashCode() + code.hashCode()
     override fun toString() = "$origin $code"
+
+    internal companion object {
+        /** The network's trouble. It is the same for the next request. */
+        val NO_ANSWER = listOf("E_NETWORK", "E_TIMEOUT").map(::DillaError).toSet()
+    }
 }
 
 /** One WebSocket to the instance's gateway: a binary message holds one frame. */
@@ -78,6 +89,8 @@ internal class Patience(
     val frozen: Long = 2_000,
     /** Until the server is told how far a group was read. */
     val cursor: Long = 30_000,
+    /** How often a group is tried again for the list of somebody who removed something in it: 10 s or so in all. */
+    val lists: Int = 3,
     private val first: Long = 500,
 ) {
     /** Longer after each failure up to half a minute, and not the same for two phones. */

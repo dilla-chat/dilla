@@ -67,6 +67,12 @@ internal class Trust(private val core: CoreDispatcher, private val http: Http, p
     var trouble: DillaError? = null
         private set
 
+    /** The groups and people of the devices whose list may still come. */
+    private val awaited = HashSet<Pair<Id, Id>>()
+
+    /** Whether a member's list is not known only because there was no answer yet. */
+    fun awaits(group: Id, user: Id) = (group to user) in awaited
+
     suspend fun lists(user: Id, from: ULong): DeviceLists {
         val lists = DeviceLists.read(http, token, user, from)
         val attestation = lists.attestation ?: return lists
@@ -85,6 +91,7 @@ internal class Trust(private val core: CoreDispatcher, private val http: Http, p
      */
     suspend fun judge(again: Boolean = false) {
         trouble = null
+        awaited.clear()
         val now = core.run { it.groups() }.associate { Id(it.groupId) to it.epoch }
         judged.removeAll { again || now[it.group] != epochs[it.group] }
         epochs = now
@@ -105,8 +112,9 @@ internal class Trust(private val core: CoreDispatcher, private val http: Http, p
                 if (e == CoreDispatcher.SHUT) throw e
                 // The server's trouble passes, and so does the network's. A list that is no list, or contradicts itself, is as
                 // good as refused, for all devices of the person.
-                if (e.status == null && e !in NO_ANSWER) judged.addAll(leaves.filter { it.user == leaf.user }) else trouble = e
-                if (e in NO_ANSWER) return
+                if (e.status == null && !e.passes) judged.addAll(leaves.filter { it.user == leaf.user }) else trouble = e
+                if (e.passes) leaves.filter { it.user == leaf.user || e in DillaError.NO_ANSWER && it.user !in read }.mapTo(awaited) { it.group to it.user }
+                if (e in DillaError.NO_ANSWER) return
                 broken.add(leaf.user)
                 continue
             }
@@ -142,7 +150,6 @@ internal class Trust(private val core: CoreDispatcher, private val http: Http, p
     companion object {
         /** What the core says about a device, and not about the lack of a list. */
         val VERDICTS = listOf("E_DEVICE_UNLISTED", "E_DEVICE_REVOKED", "E_CREDENTIAL", "E_TIER_MISMATCH").map { DillaError(Origin.CORE, it) }.toSet()
-        private val NO_ANSWER = listOf("E_NETWORK", "E_TIMEOUT").map(::DillaError).toSet()
         private val UMK_CHANGED = DillaError(Origin.CORE, "E_UMK_CHANGED")
 
         /** Seconds, as the core and the pages count. */

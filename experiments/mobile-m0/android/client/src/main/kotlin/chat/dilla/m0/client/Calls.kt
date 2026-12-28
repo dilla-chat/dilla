@@ -60,7 +60,7 @@ internal class Seats {
     /** `judged`: the core knows of every member whether to trust it, or it is no use to ask again. */
     fun take(row: GroupRow, judged: Boolean) { told[Id(row.groupId)] = State(row.epoch, row.state, judged) }
 
-    /** A call that lost its row or its membership is told of too: the core then refuses the key. */
+    /** A phone that is no member any more is told of too: the core then refuses the key. Of a call without a row it is not. */
     fun tell(rows: List<GroupRow>, judged: Boolean) {
         for (row in rows) {
             val now = State(row.epoch, row.state, judged)
@@ -169,15 +169,16 @@ internal class Calls(
         val row = row(group) ?: return
         try {
             // It ends only when nobody else has a leaf in it, which the server looks at under the lock every commit takes.
-            val over = try {
+            val why = try {
                 connection.ask("DELETE", "/v1/calls/${call.hex}?if_alone=1")
-                true
+                return
             } catch (e: DillaError) {
-                if (e != OTHERS) throw e
-                false
+                e
             }
-            // Nobody can take out its own leaf: it asks, and another member commits it.
-            if (!over && row.state == ACTIVE) propose(group)
+            // Nobody can take out its own leaf: it asks, and another member commits it. Whatever kept the call from ending: the
+            // others would go on writing to a device that is gone.
+            if (row.state == ACTIVE) propose(group)
+            if (why != OTHERS) throw why
         } finally {
             withContext(NonCancellable) { drop(row) }
         }

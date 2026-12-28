@@ -147,7 +147,7 @@ internal class SyncEngine(
             refused.remove(group)
         } catch (e: DillaError) {
             if (connection.isOver || e == CoreDispatcher.SHUT) throw e
-            if (e.status in 400..499 && e.status !in setOf(401, 425, 429)) {
+            if (e.isRefusal) {
                 failures.remove(group)
                 refused.add(group)
                 return
@@ -230,7 +230,7 @@ internal class SyncEngine(
         delete(group)
         // The feed has what moderators removed. What else was deleted while the phone was away it cannot learn yet: from server
         // 0.7.0 on, it asks for that here too.
-        unread.reading(group) { removals.read(group) }
+        unread.reading(group) { removals.read(group, patient = (failures[group] ?: 0) < patience.lists) }
     }
 
     private suspend fun reread(group: Id) {
