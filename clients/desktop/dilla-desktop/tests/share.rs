@@ -251,7 +251,9 @@ async fn until(
             return s;
         }
         let left = deadline.saturating_duration_since(Instant::now());
-        assert!(!left.is_zero(), "{what}: never; voice {:?}", s.voice);
+        if left.is_zero() {
+            call_world::never(client, what);
+        }
         let _ = tokio::time::timeout(left.min(Duration::from_millis(500)), rx.changed()).await;
     }
 }
@@ -374,11 +376,9 @@ fn pump(
             resync(cx, window, &w.alice);
             return s;
         }
-        assert!(
-            Instant::now() < deadline,
-            "{what}: never; voice {:?}",
-            s.voice
-        );
+        if Instant::now() >= deadline {
+            call_world::never(&w.alice, what);
+        }
         resync(cx, window, &w.alice);
         cx.run_until_parked();
         std::thread::sleep(Duration::from_millis(30));
