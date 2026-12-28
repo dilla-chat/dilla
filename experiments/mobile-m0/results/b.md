@@ -27,6 +27,8 @@ The runs, all with 600 s offline unless said otherwise. The record is `$M0_OUT/s
 | | client | when | record | build | result |
 |---|---|---|---|---|---|
 | **b3, valid** | Swift on Linux | 2026-12-28 12:21 | `JCX43G` | `3f9f256aa` | 6 of 6, 0. 46 sent, 1 gone, agreed within 1.0 s |
+| b3, again | Swift on Linux | 2026-12-28 12:24 | `IwpvBP` | `3f9f256aa` | 6 of 6, 0. 46 sent, 1 gone, agreed within 0.7 s |
+| b3, killed at random | Swift on Linux | 2026-12-28 12:35 | `8ySaTi` | `4a0b7cc57` | 6 of 6, 0. Killed 29 ms after it was online, with 6 of 46 in the store; agreed within 3.4 s |
 | b3, before the merge | Swift on Linux | 2026-12-26 04:19 | `Prplg8` | `40582ab29`, sources of `acd8265bf` | 6 of 6, 0 |
 | b3, merged code, old criterion | Swift on Linux | 2026-12-26 07:16 | `d81tdT`; `dEMHWD`, killed at random | sources of `697e1254d` | 4 of 6, twice: the deleted message missing |
 | **b2, before the merge, to be run again** | Android emulator | 2026-12-26 04:47 | `g2yIYg` | `7279aa7a1` | 6 of 6, 0 |
@@ -36,8 +38,8 @@ The runs, all with 600 s offline unless said otherwise. The record is `$M0_OUT/s
   plain Java has the same client in it, and nothing of Android.
 - The two runs of 2026-12-28 ran side by side on a busy computer: load 36 at the start, 28 to 39 meanwhile, 20 at the end, on 16
   processors. No look at the server failed (0 of 539 each), so the load spoiled nothing.
-- **b3 is one run**, on a computer, with the client awake and its network whole: no sleep, no lost network, no iPhone, no Mac.
-- **A kill at a random moment was never tried after 600 s with the merged code and today's criterion.** Before the merge, after 20 s offline on 2026-12-26, five runs
+- **b3 is three runs**, one of them with a kill in the middle of the catch-up, on a computer, with the client awake and its network whole: no sleep, no lost network, no iPhone, no Mac.
+- **A kill at a random moment after 600 s was tried once** (`8ySaTi`). Before the merge, after 20 s offline on 2026-12-26, five runs
   of Swift: `u4y41h` ended with `E_NOT_KILLED`, because podman took longer to delete the container than the check waits (mended in 9f442717e);
   `dbRgNm`, `o7CmOv`, `nz9bju` and `wGb14H` passed. Two of the four hit the middle of the catch-up.
 - **No step tests an author's deletion of a message the phone had shown before it went away.** Both phones go on showing that text, by design of
@@ -150,7 +152,7 @@ client's. Each item needs a place in the plan of the first native client. Where 
    - Whose list is missing matters. Another member's is no reason to wait.
    - Tests: `noListClosesAChannelForGood`, `norDoOtherPeoplesLists`, `aMembersListIsNotWaitedForForever`, `anEntryWithAFaultCostsItselfOnly`,
      `aModeratorWhoHasLeftIsBelieved`.
-   - Swift does the same since `3c50ac210`, and waits out a refusal too, 14 s in all.
+   - Swift does the same since `3c50ac210`, 14 s in all. For a member of the group it waits out a refusal too.
 7. **"Looked at again" needs the core.** It judges an entry once. Given a stored one again, it marks a member's report as done and nothing else, so a
    message that was hidden stays hidden, with its text set aside in the store instead of wiped. Neither phone can mend that, and the desktop has it on
    its list too ("Judging stored unverified removals again is in the backlog"). Until then the short wait in item 6 is what there is.
