@@ -1,11 +1,13 @@
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { MAX_AGE_MS, MAX_ATTEMPTS, starvation } from './ci-rerun-starved.mjs';
+import { starvation } from './ci-rerun-starved.mjs';
 
 /**
  * desktop-gpui's nightly report: a red nightly opens (or comments on) one tracking issue, a green one comments and closes
- * it. A nightly that is red only because GitHub gave a job no runner is re-run by ci-rerun-starved.yml: its issue is
- * opened once, gets no comment while a re-run follows, and says when none follows any more. The release gate (CI speed plan, Task 5) refuses while an open issue with this title and label exists.
+ * it. A nightly that is red only because GitHub gave a job no runner is re-run by ci-rerun-starved.yml: while a re-run
+ * follows this opens no issue and adds no comment, and it says so when none follows any more. The release gate (CI speed
+ * plan, Task 5) refuses while an open issue with this title and label exists; without one it still needs a green run on
+ * the tree, so a starved nightly lets nothing through.
  *
  * Usage: GH_TOKEN=... GITHUB_REPOSITORY=owner/name node scripts/ci-nightly-issue.mjs <success|failure|cancelled> <run url>
  *        GH_TOKEN=... GITHUB_REPOSITORY=owner/name node scripts/ci-nightly-issue.mjs --needs <toJSON(needs)> -- <run url>
@@ -72,13 +74,12 @@ export async function report({ conclusion, runUrl, token, repo, starved = null, 
     return 'closed';
   }
   const gaveUp = starved?.again === false ? `ci-rerun-starved has given up on ${runUrl}: ${starved.why}. Some of its jobs never got a runner and nothing else failed, so \`gh run rerun ${runUrl.split('/').at(-1)} --failed\` tries again.` : null;
+  if (starved?.again) return 'quiet';
   if (existing) {
-    if (starved?.again) return 'quiet';
     await api({ method: 'POST', path: `/repos/${repo}/issues/${existing.number}/comments`, body: { body: gaveUp ?? `The nightly is still red: ${runUrl}` } });
     return 'commented';
   }
-  const follows = starved?.again ? `Some of its jobs never got a runner and nothing else failed. ci-rerun-starved re-runs them by itself, up to attempt ${MAX_ATTEMPTS} and within ${MAX_AGE_MS / 3600000} hours of the run's creation; a comment here says when it gives up.` : null;
-  const note = gaveUp || follows ? `${gaveUp ?? follows}\n\n` : '';
+  const note = gaveUp ? `${gaveUp}\n\n` : '';
   // The first red nightly must not fail on a missing label; 422 is "already_exists".
   await api({ method: 'POST', path: `/repos/${repo}/labels`, body: { name: ISSUE_LABEL, color: 'b60205', description: 'desktop-gpui nightly failed' }, tolerate: [422] });
   await api({ method: 'POST', path: `/repos/${repo}/issues`, body: { title: ISSUE_TITLE, labels: [ISSUE_LABEL], body: `The desktop-gpui nightly is red: ${runUrl}\n\n${note}This issue closes itself when a nightly goes green. While it is open, the desktop-gpui release gate refuses.` } });

@@ -938,7 +938,7 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
         run: jq -es 'length == 1 and (.[0] | type == "object" and all(.[]; .result == "success" or .result == "skipped") and any(.[]; .result == "success"))' <<<"$NEEDS"
       - run: echo ok
-  # A red nightly opens the one tracking issue (a second comments on it, but not while a starved one is re-run), a green
+  # A red nightly opens the one tracking issue (a second comments on it), but not while a starved one is re-run; a green
   # one closes it; the release gate refuses while it is open.
   # It runs only in the nightly tier (the job `if` cannot read `env`, so it repeats TIER's schedule/dispatch test) and after every other job.
   # It reads the needs as desktop-gpui-ok does: the whole context, in one quoted argument, so no shell splits the results

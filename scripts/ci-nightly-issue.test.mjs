@@ -199,15 +199,10 @@ function starvedNightly({ issues = [], attempt = 1, jobs, api = 200 } = {}) {
 }
 const writes = (f) => f.calls.filter((c) => c.method !== 'GET');
 
-test('a_starved_nightly_opens_the_issue_once_and_then_adds_nothing_while_it_is_rerun', async () => {
-  const first = starvedNightly();
-  assert.equal(await first.go(), 'opened');
-  const body = writes(first).at(-1).body.body;
-  assert.ok(body.includes(RUN));
-  assert.match(body, /up to attempt 40 and within 24 hours/);
-  assert.match(body, /closes itself when a nightly goes green/);
-  for (const attempt of [2, 12, 39]) {
-    const f = starvedNightly({ issues: open, attempt });
+test('a_starved_nightly_opens_no_issue_and_adds_nothing_while_it_is_rerun', async () => {
+  // An open issue blocks the release gate, which needs a green run on the tree anyway.
+  for (const attempt of [1, 2, 12, 39]) for (const issues of [[], open]) {
+    const f = starvedNightly({ issues, attempt });
     assert.equal(await f.go(), 'quiet', `attempt ${attempt}`);
     assert.deepEqual(writes(f), []);
   }
@@ -219,7 +214,7 @@ test('the_issue_says_when_the_reruns_have_ended', async () => {
   assert.equal(writes(f).length, 1);
   assert.equal(writes(f)[0].path, '/repos/o/r/issues/7/comments');
   assert.match(writes(f)[0].body.body, /has given up on .*runs\/42: attempt 40 is the last one\. .*gh run rerun 42 --failed/);
-  // With no issue open (somebody closed it) the new one says so too.
+  // As a rule none is open yet, and the new one says so.
   const alone = starvedNightly({ attempt: 40 });
   assert.equal(await alone.go(), 'opened');
   assert.match(writes(alone).at(-1).body.body, /has given up/);
@@ -233,6 +228,8 @@ test('a_real_failure_and_an_answer_that_cannot_be_read_are_told_as_before', asyn
     assert.equal(await f.go(), 'commented', JSON.stringify(options));
     assert.equal(writes(f)[0].body.body, `The nightly is still red: ${RUN}`);
   }
+  const first = starvedNightly({ jobs: [failed, unplaced] });
+  assert.equal(await first.go(), 'opened');
   // A green one asks nothing about runners.
   const green = starvedNightly({ issues: open, attempt: 3, api: 403 });
   assert.equal(await green.go(['success', 'skipped']), 'closed');
