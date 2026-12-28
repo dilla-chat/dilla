@@ -421,8 +421,9 @@ git push origin :refs/tags/desktop-gpui-v0.0.0-alpha.0
   attempt 40 and within 24 hours of the run's creation, whichever comes first, unless a job really failed or a newer
   commit or run replaced the run. So a starved nightly needs you only when its tracking issue says that
   `ci-rerun-starved` has given up: `gh run rerun <run id> --failed`. The `[release]` run is the
-  exception. The release gate that dispatched it re-runs it once and refuses when that attempt starves too: run
-  "desktop release" by hand from the tag.
+  exception. The release gate that dispatched it re-runs it, for up to 340 minutes in all (GitHub ends a job after 6
+  hours), then refuses. Re-run the failed "desktop release" run then: its gate waits for the `[release]` run if that is
+  still queued or running, takes it if it is green, and dispatches a new one if it ended red.
 - A sign job that never got a runner (GitHub cancels a hosted job it cannot place within about 15 minutes, with
   "The job was not acquired by Runner of type hosted"): ci-rerun-starved dispatches one fresh "desktop sign" on
   `main` for the same tag and release run, by itself. The draft stays; do not delete it.

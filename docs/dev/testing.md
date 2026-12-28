@@ -138,7 +138,7 @@ needs as one JSON object: text that is an array, or two objects, fails it, as it
 when each attempt starves) and within 24 hours; after that the check stays red until someone re-runs the job by hand. The
 tracking issue of a nightly that only starved is opened once, gets no comment while a re-run follows, and says when
 `ci-rerun-starved` has given up. A real failure is commented on as before. The `[release]` run that the release gate dispatches is
-not re-run by it, but once by the gate itself: GitHub starts no workflow when a run that `GITHUB_TOKEN` created ends.
+not re-run by it, but by the gate itself, for as long as the gate can wait (340 minutes): GitHub starts no workflow when a run that `GITHUB_TOKEN` created ends.
 
 ### A main push that repeats a PR run
 
@@ -262,12 +262,12 @@ counts for a tag when its head commit's tree equals the tagged commit's tree.
    `bot=false` while main's push run on the tree has both Bot jobs green or running, so the release run skips the Bot
    shards, and `bot=true` otherwise. A release run green without the Bot shards then needs main's two push Bot jobs to
    go green; if one goes red, the gate refuses, and you run `desktop-release.yml` by hand from the tag, whose dispatch
-   then runs both Bot shards itself. The one exception to "anything else refuses" is a run whose attempt 1 failed only
+   then runs both Bot shards itself. The one exception to "anything else refuses" is a run that failed only
    because a job never got a runner (no runner, no steps, cancelled; the rule is `scripts/ci-rerun-starved.mjs`): the
-   gate re-runs the failed jobs once, keeps following the same run and waits up to 120 minutes more. A second red or
-   starved attempt, or any real failure, refuses.
-4. It waits at most 150 minutes in total (the bound grows by 120 minutes, once, when the gate re-runs a starved
-   run), and checks the issue again before it passes.
+   gate re-runs the failed jobs, keeps following the same run and does so again after every attempt that only starved. Any
+   real failure refuses.
+4. It waits at most 150 minutes in total, or 340 once it has re-run a starved run. That is the most one GitHub-hosted
+   job allows (6 hours), room for some 20 starved attempts, so the limit of 40 attempts is not reached here. It then checks the issue again before it passes.
 
 `desktop-sign.yml` re-checks the same rule through `scripts/desktop-gpui-gate.mjs` but has no `RELEASE_TAG`, so it
 never dispatches. It waits for a qualifying run that is queued or in progress only until its own job's 75-minute
@@ -312,8 +312,8 @@ an hour or more. It never starts more than one push run's Mac jobs at a time.
 | Refusal | What to do |
 |---|---|
 | an open `ci-nightly` issue | fix the nightly, or run `desktop-gpui` with `tier=nightly` by hand on `main` and let it go green; the issue closes |
-| the dispatched `[release]` run failed or was cancelled, so the release workflow's `tag` job refused | a re-run only helps for a flake (a job that never got a runner is already re-run once by the gate): run `desktop-release.yml` again by hand (`workflow_dispatch`, "Use workflow from" the tag itself, and the `tag` input set to the same tag; the input is required), which dispatches a new `[release]` run. A real fix is a new commit, so it needs a new tag |
-| the 150-minute bound expired | desktop: re-run `desktop-release.yml` on the tag; it finds the in-progress or green `[release]` run. Server: when the tagged commit's `server` run is green, re-run the failed jobs of "server release". The 150 minutes include the time that run waited for the one before it |
+| the dispatched `[release]` run failed or was cancelled, so the release workflow's `tag` job refused | a re-run only helps for a flake (a job that never got a runner is already re-run by the gate, for up to 340 minutes): run `desktop-release.yml` again by hand (`workflow_dispatch`, "Use workflow from" the tag itself, and the `tag` input set to the same tag; the input is required), which dispatches a new `[release]` run. A real fix is a new commit, so it needs a new tag |
+| the 150-minute bound (340 after a starved run) expired | desktop: re-run `desktop-release.yml` on the tag; it finds the in-progress or green `[release]` run. Server: when the tagged commit's `server` run is green, re-run the failed jobs of "server release". The 150 minutes include the time that run waited for the one before it |
 | the sign workflow's gate found no qualifying run (a release run made a draft, but the tree has no green nightly or release run, or the nightly turned red meanwhile) | the sign gate refuses a re-run (attempt 1 only). Green the tree first (fix the nightly, or run `desktop-gpui` with `tier=release` on the tag), then dispatch desktop sign on main for the same tag and release run (`gh workflow run desktop-sign.yml --ref main -f tag=<tag> -f release_run=<desktop release run id>`); the draft stays. Deleting the draft (`gh release delete <tag> --yes`, keeping the tag) and running `desktop-release.yml` by hand as in the row above also works: its success starts a fresh sign run (`RELEASING.md`, "When a desktop run fails") |
 | a "desktop sign" job never got a runner ("The job was not acquired by Runner of type hosted") | nothing at first, while the run's `attach` job has not succeeded: ci-rerun-starved dispatches one fresh "desktop sign" on `main` for the same tag and release run, and the draft stays. When the job was a build, the run's `starved-watchdog` job cancels the run, usually within a minute or two, so the fresh one need not wait for the other build. Dispatch nothing by hand while a sign run for the tag is unfinished. If the fresh run starves too: `gh workflow run desktop-sign.yml --ref main -f tag=<tag> -f release_run=<desktop release run id>`. Once `attach` has succeeded (the starved job is `publish`, `store-submit` or `feed`) ci-rerun-starved dispatches nothing and re-runs nothing: re-run the failed jobs yourself, `gh run rerun <desktop sign run id> --failed`, never all jobs (`RELEASING.md`, "When a desktop run fails") |
 | a server tag on a `main` commit whose `server` run was cancelled | first see why. A run that `ci-watchdog` stops after a failed job also ends `cancelled`, and `gh run view` marks a failed job and a cancelled one alike, so list the jobs that really failed: `gh run view <run id> --json jobs --jq '.jobs[] \| select(.name != "server-ok") \| select(.conclusion == "failure" or any(.steps[]; .conclusion == "failure")) \| .name'`. If it prints a name, treat the run as a failure, not as a cancelled run. A real one needs a new commit and the next version. If nothing failed (a later merge replaced the run while it waited, or someone cancelled it), re-run that commit's `server` run (`gh run rerun <run id>`), wait until it is green, then re-run the failed jobs of "server release". A re-run waits its turn like a push, and the next merge can replace it again. Untried for a run replaced before it started |
