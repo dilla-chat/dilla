@@ -161,6 +161,12 @@ pub struct Messages {
     inner: Arc<Inner>,
 }
 
+impl Messages {
+    pub(super) fn inner(&self) -> &Arc<Inner> {
+        &self.inner
+    }
+}
+
 impl Client {
     /// The [`Messages`] handle.
     pub fn messages(&self) -> Messages {

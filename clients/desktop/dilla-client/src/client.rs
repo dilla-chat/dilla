@@ -652,6 +652,8 @@ pub(crate) struct Inner {
     /// The channels whose pins were asked while their group could not be read (`features::messages::load_pins`): read
     /// again on a release; and each pins dialog's generation, so a read for a closed dialog publishes nothing.
     pins_waiting: Arc<Mutex<crate::features::messages::PinReads>>,
+    /// The texts of refused messages that the person got back ([`crate::features::sending`]).
+    pub(crate) returned: crate::features::sending::Returned,
     /// The newest message search, so that an older one stops (`features::search`).
     searches: Arc<crate::features::search::Newest>,
     /// The runs that take deleted messages' files off the server (`features::purge`).
@@ -873,6 +875,8 @@ impl Client {
             pre_connect: Some(pin_check(api.clone(), core.clone())),
         });
         let removals = Arc::new(Mutex::new(RemovalGate::with_owed(engine.removals_owed())));
+        let prefs = Prefs::instance(&cfg.data_dir);
+        crate::features::sending::restore(&prefs);
         let inner = Arc::new(Inner {
             removals: removals.clone(),
             link: link.clone(),
@@ -881,7 +885,7 @@ impl Client {
             updates: updates.clone(),
             state: state_rx,
             runtime: runtime.handle().clone(),
-            prefs: Prefs::instance(&cfg.data_dir),
+            prefs,
             upkeep: upkeep.clone(),
             self_removed: self_removed.clone(),
             blobs: Arc::default(),
@@ -894,6 +898,7 @@ impl Client {
             emoji: Arc::default(),
             previews: Arc::default(),
             pins_waiting: Arc::default(),
+            returned: Default::default(),
             searches: Arc::default(),
             purges: crate::features::purge::Runs::default(),
             settled_removals: Default::default(),
@@ -2241,7 +2246,8 @@ fn spawn_send_on<T: Send + 'static>(
 ) -> oneshot::Receiver<Result<T, ClientError>> {
     let (tx, rx) = oneshot::channel();
     let f = dialog_scoped(f);
-    rt.spawn(send_task(updates, tx, f));
+    let held = crate::features::sending::starting();
+    rt.spawn(send_task(updates, tx, held, f));
     rx
 }
 
@@ -2249,6 +2255,7 @@ fn spawn_send_on<T: Send + 'static>(
 async fn send_task<T>(
     updates: mpsc::UnboundedSender<Update>,
     tx: oneshot::Sender<Result<T, ClientError>>,
+    held: Option<crate::features::sending::Held>,
     f: impl std::future::Future<Output = Result<T, ClientError>>,
 ) {
     let answer = guarded(f, &updates).await;
@@ -2257,13 +2264,20 @@ async fn send_task<T>(
         tx: Some(tx),
         answer: Some(answer),
     };
-    if queued {
+    if let Some(held) = held.as_ref().filter(|_| queued) {
+        held.queued();
+    }
+    let unshow = move |s: &mut AppState| {
+        if let Some(held) = held {
+            held.unshow(s);
+        }
+    };
+    if !queued {
+        let _ = updates.send(Update::Apply(Box::new(unshow)));
+    } else {
         let (done, published) = oneshot::channel();
         if updates
-            .send(Update::ApplyPublished(
-                Box::new(|_: &mut AppState| {}),
-                done,
-            ))
+            .send(Update::ApplyPublished(Box::new(unshow), done))
             .is_ok()
         {
             let _ = published.await;

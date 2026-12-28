@@ -1342,23 +1342,22 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> bool {
         let messages = self.unsent_in(state, cx);
-        boot::unsent_text(&client.prefs(), &messages).is_some()
+        // One of files alone has no text to offer, but it is as unsent.
+        !messages.is_empty()
+            || !state.messages.sending.is_empty()
+            || boot::unsent_text(&client.prefs(), &messages).is_some()
     }
 
-    /// The messages that wait in `state` and in this window's shell. The composer's draft is written too: the views drop one
-    /// that is not.
+    /// The messages that wait in `state`. The composer's draft is written too: the views drop one that is not.
     fn unsent_in(
         &self,
         state: &dilla_client::state::AppState,
         cx: &mut Context<Self>,
     ) -> Vec<boot::Unsent> {
-        let sending = self.shell.clone().map(|shell| {
-            shell.update(cx, |shell, cx| {
-                shell.flush_draft(cx);
-                shell.sending().to_vec()
-            })
-        });
-        boot::unsent_messages(state, &sending.unwrap_or_default())
+        if let Some(shell) = &self.shell {
+            shell.update(cx, |shell, cx| shell.flush_draft(cx));
+        }
+        boot::unsent_messages(state)
     }
 
     /// The client this window shows ended for good while it ran ([`boot::ended`]): the window shows what its next start
@@ -2528,8 +2527,11 @@ impl AppView {
                         }),
                         // "Switch instance": back to the sign-in screen, which lists the instances.
                         on_sign_in: Rc::new(move |window, cx| {
-                            let _ =
-                                sign_in.update(cx, |this, cx| this.show_sign_in(None, window, cx));
+                            let _ = sign_in.update(cx, |this, cx| {
+                                this.unsent = None;
+                                this.unsent_messages = None;
+                                this.show_sign_in(None, window, cx)
+                            });
                         }),
                         on_confirming: Rc::new(move |open, _, cx| {
                             let _ = confirming.update(cx, |this, cx| {

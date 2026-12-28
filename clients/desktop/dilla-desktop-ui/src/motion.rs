@@ -1176,6 +1176,11 @@ impl<K: std::hash::Hash + Eq + Clone> Entrances<K> {
             .map(|(at, delay)| (now.saturating_duration_since(*at), *delay))
     }
 
+    /// The keys the list holds.
+    pub fn keys(&self) -> impl Iterator<Item = &K> {
+        self.entered.keys()
+    }
+
     /// How many keys are remembered.
     pub fn len(&self) -> usize {
         self.entered.len()

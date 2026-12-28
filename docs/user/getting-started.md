@@ -1028,7 +1028,9 @@ From left to right:
   ("message #general") with **send**. Each message shows the author's display name, and the time. Click the author's name or
   avatar to open their profile card ([Members](#members)). A message is at most 4000 bytes; in the last 400 the field shows
   how many are left. While a message is on its way it shows "sending…"; one that could not be sent shows "not sent" with
-  **retry** and **discard**.
+  **retry** and **discard**. You can also send without a connection: the message goes when the connection is back. If you
+  quit Dilla while it still waits for its channel, Dilla asks first, and the text is in that channel's message field the
+  next time.
 - **The side panel.** The member list, a thread or the pins, in a column on the right while the window is wide.
 - **There is no status bar.** The instance, the connection and the generation number are in [Settings →
   Diagnostics](#diagnostics). When the connection drops, a line at the top of the app says "Offline. Reconnecting…",

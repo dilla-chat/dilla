@@ -2423,11 +2423,7 @@ pub fn render(
     memo.begin(channel.id);
     let zone = zone_for(clock);
     let live = ctx.client.is_some();
-    let items: Vec<&TimelineItem> = state
-        .timelines
-        .get(&channel.id)
-        .map(|t| t.items.iter().collect())
-        .unwrap_or_default();
+    let items: Vec<&TimelineItem> = state.log_items(channel.id).collect();
     let body_width = width - CONTENT_X - ROW_RIGHT;
     let editing_key = ui.read(cx).editing.as_ref().map(|e| e.key.clone());
     // Task 20's private results: the rows only this device shows, after the conversation's last message. They are rows
@@ -3173,11 +3169,7 @@ fn copy_log_selection(copier: &Copier, window: &mut Window, cx: &mut App) -> boo
             .and_then(|s| {
                 let order = g.pane(Pane::Log)?.order.clone();
                 let book = author_book(state, channel);
-                let items: Vec<&TimelineItem> = state
-                    .timelines
-                    .get(&channel.id)
-                    .map(|t| t.items.iter().collect())
-                    .unwrap_or_default();
+                let items: Vec<&TimelineItem> = state.log_items(channel.id).collect();
                 selection_text(
                     s,
                     &order,

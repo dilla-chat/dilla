@@ -286,6 +286,17 @@ impl AppState {
         self.channels.iter().find(|c| c.id == id)
     }
 
+    /// What the log of `channel` shows, oldest first: its timeline, then the messages that are still on their way to the
+    /// outbox.
+    pub fn log_items(&self, channel: ChannelId) -> impl Iterator<Item = &TimelineItem> {
+        let stored = self.timelines.get(&channel).into_iter();
+        let sending = self.messages.sending.iter();
+        let sending = sending.filter(move |s| s.channel == channel);
+        stored
+            .flat_map(|t| &t.items)
+            .chain(sending.map(|s| &s.item))
+    }
+
     /// The channel named `name` in community `community`.
     pub fn channel_named(&self, community: CommunityId, name: &str) -> Option<&Channel> {
         self.channels

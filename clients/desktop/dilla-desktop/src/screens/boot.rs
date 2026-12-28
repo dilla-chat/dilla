@@ -27,6 +27,7 @@ use std::rc::Rc;
 
 use dilla_client::ClientError;
 use dilla_client::features::diagnostics::stable_code;
+use dilla_client::features::sending;
 use dilla_client::prefs::Prefs;
 use dilla_client::state::{
     AccountFailure, AccountPhase, AppState, ChannelId, MessageId, TimelineItem, TimelineItemState,
@@ -201,7 +202,7 @@ pub struct Unsent {
     place: String,
     step: Step,
     /// Its place among those of its step.
-    at: usize,
+    at: u64,
     text: String,
 }
 
@@ -214,11 +215,11 @@ enum Step {
     Draft,
 }
 
-/// The messages of a client in `state` that its instance has not stored, with `sending`, those the outbox does not hold yet.
-/// A mention reads as its name.
-pub fn unsent_messages(state: &AppState, sending: &[Rc<(ChannelId, String)>]) -> Vec<Unsent> {
+/// The messages in the outbox of a client in `state` that its instance has not stored. A mention reads as its name. Those
+/// the outbox does not hold yet are in the prefs ([`unsent_text`]).
+pub fn unsent_messages(state: &AppState) -> Vec<Unsent> {
     use crate::screens::messages::mentions::{SpoilerMode, body_text_spoilers};
-    let message = |channel, thread: Option<MessageId>, step, at, body: &str| {
+    let message = |channel, thread: Option<MessageId>, step, at: usize, body: &str| {
         let spoilers = dilla_client::features::notify::spoiler_spans(body).len();
         let shown = (0..=u16::MAX).take(spoilers).collect();
         let mode = SpoilerMode::Copy(&shown);
@@ -226,7 +227,7 @@ pub fn unsent_messages(state: &AppState, sending: &[Rc<(ChannelId, String)>]) ->
             thread: thread.is_some(),
             place: thread.map_or_else(|| ChannelId::hex(&channel), |root| root.hex()),
             step,
-            at,
+            at: at as u64,
             text: body_text_spoilers(state, Some(channel), None, body, &mode).0,
         }
     };
@@ -256,30 +257,30 @@ pub fn unsent_messages(state: &AppState, sending: &[Rc<(ChannelId, String)>]) ->
             }
         }
     }
-    for (at, sent) in sending.iter().enumerate() {
-        found.push(message(sent.0, None, Step::Sending, at, &sent.1));
-    }
     found
 }
 
-/// `messages` ([`unsent_messages`]) and every draft an instance's `prefs` keep, with a blank line between; `None` when there
-/// is none.
+/// `messages` ([`unsent_messages`]) and what an instance's `prefs` keep, every draft and every message that was on its way
+/// to the outbox, with a blank line between; `None` when there is none.
 pub fn unsent_text(prefs: &Prefs, messages: &[Unsent]) -> Option<String> {
-    let drafts = prefs.text_values().into_iter().filter_map(|(key, text)| {
-        let channel = key.strip_prefix("drafts.").map(|place| (false, place));
-        let (thread, place) = channel.or_else(|| {
-            key.strip_prefix("threads.draft.")
-                .map(|place| (true, place))
-        })?;
+    let kept = prefs.text_values().into_iter().filter_map(|(key, text)| {
+        let (thread, place, step, at) = if let Some(place) = key.strip_prefix("drafts.") {
+            (false, place, Step::Draft, 0)
+        } else if let Some(place) = key.strip_prefix("threads.draft.") {
+            (true, place, Step::Draft, 0)
+        } else {
+            let (channel, at) = sending::place(&key)?;
+            (false, channel, Step::Sending, at)
+        };
         Some(Unsent {
             thread,
             place: place.to_owned(),
-            step: Step::Draft,
-            at: 0,
+            step,
+            at,
             text,
         })
     });
-    let mut all: Vec<Unsent> = messages.iter().cloned().chain(drafts).collect();
+    let mut all: Vec<Unsent> = messages.iter().cloned().chain(kept).collect();
     all.retain(|u| !u.text.trim().is_empty());
     all.sort();
     let text: Vec<String> = all.into_iter().map(|u| u.text).collect();
@@ -809,28 +810,32 @@ mod tests {
         prefs.set(&draft, &"a draft").unwrap();
         let draft = format!("threads.draft.{}", root.hex());
         prefs.set(&draft, &"a reply's draft").unwrap();
-        let sending = [Rc::new((channel, "still on its way".to_owned()))];
-        let text = unsent_text(&prefs, &unsent_messages(&s, &sending)).unwrap();
+        for (id, text) in [("0b", "still on its way"), ("0a", "on its way")] {
+            let key = format!("{}{}.{id}", sending::PREFIX, channel.hex());
+            prefs.set(&key, &text).unwrap();
+        }
+        let text = unsent_text(&prefs, &unsent_messages(&s)).unwrap();
         let told: Vec<&str> = text.split("\n\n").collect();
-        let direct = told[4];
+        let direct = told[5];
         assert!(
             direct.starts_with("hi @") && direct.ends_with(" ||secret||"),
             "{direct}"
         );
         assert!(!text.contains(&nobody), "never an id");
-        let rest = [&told[..4], &told[5..]].concat();
+        let rest = [&told[..5], &told[6..]].concat();
         assert_eq!(
             rest,
             [
                 "z first",
                 "a second",
+                "on its way",
                 "still on its way",
                 "a draft",
                 "in the thread",
                 "a reply's draft"
             ]
         );
-        assert!(unsent_messages(&AppState::default(), &[]).is_empty());
+        assert!(unsent_messages(&AppState::default()).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
