@@ -1058,13 +1058,16 @@ Each invariant has a chaos scenario in `dilla-testkit` named after it.
    online, and when the instance restarts. A device's delay ends too when its commit is refused only
    because it leaves out an outstanding DS proposal (`422 E_COMMIT_INVALID`, `rule =
    "outstanding_proposals"`): it did commit, for a state that was out of date by then. It is asked at
-   the next tick, and its next delay is 2 s again. A device may commit at any time, asked or not.
+   the next tick, and its next delay is 2 s again. Each proposal does this once for a device, so one
+   that leaves out the same proposal every time keeps its delays. A device may commit at any time,
+   asked or not.
 
    A device is never removed for losing rounds. A `Remove` has to be committed by another device just
    as the waiting work has, so it would gain the group nothing and cost a slow device its place. A
-   device whose group state is broken does not acknowledge, and returns by a resync of its own. A
-   device that an outstanding non-void DS `Remove` is removing is never elected — it cannot commit
-   its own removal — and when it is the only candidate online nobody is elected.
+   device that knows its group state is broken does not acknowledge, and returns by a resync of its
+   own; one that does not know it finds out at the next commit of another. A device that an
+   outstanding non-void DS `Remove` is removing is never elected — it cannot commit its own removal —
+   and when it is the only candidate online nobody is elected.
 
    The member list an election walks is also the list every group-scoped frame (`message.ct`,
    `message.deleted`, `mls.handshake`) fans out to. The instance holds it, with each device's leaf

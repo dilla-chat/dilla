@@ -104,9 +104,10 @@ func (d *DS) RunWatchdogOnce(ctx context.Context) {
 			lost = d.chargeLostRound(o.groupID, o.candidate, o.round)
 		}
 		if o.acked && lost >= d.opts.Policy.MaxLostRounds {
-			// A device is never put out of the group for this, for slow is all it is known to be: one
-			// whose state is broken does not acknowledge, and resyncs by itself. It is asked again
-			// after a delay, and the others online are asked meanwhile.
+			// A device is never put out of the group for this, for slow is all it is known to be. One
+			// that knows its state is broken does not acknowledge and resyncs by itself, and one that
+			// does not know it finds out at the next commit of another. It is asked again after a
+			// delay, and the others online are asked meanwhile.
 			if !d.keepCommitter(o.groupID, o.candidate, o.round, now) {
 				continue // a commit or a newer round has replaced this one
 			}
@@ -173,14 +174,22 @@ func (d *DS) lostRounds(groupID, deviceID id.ID) int {
 	return 0
 }
 
-// endDelay ends a kept device's delay: the device did commit, only for proposals that are out of date by
-// now. It is asked again at the next tick, and its next delay is a first one.
-func (d *DS) endDelay(groupID, deviceID id.ID) {
+// endDelay ends a kept device's delay when its commit left out the proposal ref: the device did commit,
+// only for proposals that are out of date by now. It is asked again at the next tick, and its next delay
+// is a first one. A proposal does this once for a device: one that leaves out the same proposal every
+// time, because its own check refuses it, would otherwise be asked every few seconds until it expires.
+func (d *DS) endDelay(groupID, deviceID id.ID, ref []byte) {
 	d.elections.mu.Lock()
 	defer d.elections.mu.Unlock()
-	if e, ok := d.elections.m[groupID]; ok {
-		delete(e.kept, deviceID)
+	e, ok := d.elections.m[groupID]
+	if !ok || e.missed[deviceID][string(ref)] {
+		return
 	}
+	if e.missed[deviceID] == nil {
+		e.missed[deviceID] = map[string]bool{}
+	}
+	e.missed[deviceID][string(ref)] = true
+	delete(e.kept, deviceID)
 }
 
 // runSweeper voids expired proposals and prunes retention on one ticker: both are lazy evaluations

@@ -35,6 +35,9 @@ type election struct {
 	// kept is the delay of each device that lost its rounds (keepCommitter). It survives lost-count
 	// resets until the epoch advances, a commit clears the election or the device answers (endDelay).
 	kept map[id.ID]keptDevice
+	// missed is the proposals, by ref, that each device's refused commits left out: each of them ends
+	// the device's delay once.
+	missed map[id.ID]map[string]bool
 	// resting says that no round runs: every candidate online is a kept device whose delay is not over.
 	resting bool
 }
@@ -174,7 +177,10 @@ func (d *DS) beginRound(groupID id.ID, candidates []gateway.OnlineDevice, now ti
 	defer d.elections.mu.Unlock()
 	e, ok := d.elections.m[groupID]
 	if !ok || e.epoch != epoch {
-		e = &election{epoch: epoch, lost: map[id.ID]int{}, asked: map[id.ID]uint64{}, kept: map[id.ID]keptDevice{}}
+		e = &election{
+			epoch: epoch, lost: map[id.ID]int{}, asked: map[id.ID]uint64{},
+			kept: map[id.ID]keptDevice{}, missed: map[id.ID]map[string]bool{},
+		}
 		d.elections.m[groupID] = e
 	}
 	for _, c := range candidates {

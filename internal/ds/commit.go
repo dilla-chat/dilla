@@ -638,7 +638,7 @@ func (d *DS) checkAppliedProposals(ctx context.Context, g DeviceListVerifier, gr
 		}
 		if !ok {
 			if !o.external {
-				d.endDelay(groupID, s.DeviceID)
+				d.endDelay(groupID, s.DeviceID, pending.Ref)
 			}
 			return nil, errCommitInvalid("outstanding_proposals",
 				fmt.Sprintf("the commit does not reference the outstanding proposal %x", pending.Ref))

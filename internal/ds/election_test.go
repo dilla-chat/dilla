@@ -347,8 +347,8 @@ func TestAKeptDeviceDoesNotDelayTheOthers(t *testing.T) {
 }
 
 // A commit refused only because it leaves out a newer proposal is an answer: the device committed, for a
-// state that is out of date by now. Its delay ends, and the next one is a first one again. Any other
-// refusal ends nothing.
+// state that is out of date by now. Its delay ends, and the next one is a first one again. Each proposal
+// does that once for a device, and any other refusal ends nothing.
 func TestAnOutdatedCommitEndsTheCommittersDelay(t *testing.T) {
 	onEachEngine(t, func(t *testing.T, h *dsHarness) {
 		ctx := context.Background()
@@ -392,6 +392,31 @@ func TestAnOutdatedCommitEndsTheCommittersDelay(t *testing.T) {
 		h.ds.RunWatchdogOnce(ctx)
 		if got := h.ds.CurrentRound(g.id); got != round+1 {
 			t.Fatalf("round %d, want %d: the delay begins at 2 s again", got, round+1)
+		}
+
+		// The same proposal left out again is no news: a device that leaves it out on purpose would
+		// otherwise never have a delay longer than 2 s.
+		h.failRounds(t, g, device, h.policy().MaxLostRounds) // 4 s
+		round = h.ds.CurrentRound(g.id)
+		commit(fixtureFile(t, "commits/08.mls"), "outstanding_proposals")
+		h.ds.RunWatchdogOnce(ctx)
+		if got := h.ds.CurrentRound(g.id); got != round {
+			t.Fatalf("round %d, want %d: one proposal ended the delay twice", got, round)
+		}
+
+		// Another one left out ends it again.
+		rows, err := h.ds.Outstanding(ctx, g.id)
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("%d proposals outstanding (%v), want the seed Remove alone", len(rows), err)
+		}
+		h.putDSProposal(t, g.id, 6, false)
+		if err := h.ds.Void(ctx, g.id, rows[0].Ref); err != nil {
+			t.Fatal(err)
+		}
+		commit(fixtureFile(t, "commits/08.mls"), "outstanding_proposals")
+		h.ds.RunWatchdogOnce(ctx)
+		if got := h.ds.CurrentRound(g.id); got != round+1 {
+			t.Fatalf("round %d, want %d: a newer proposal left out ends the delay", got, round+1)
 		}
 	})
 }

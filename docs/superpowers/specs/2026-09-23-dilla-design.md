@@ -607,7 +607,7 @@ Every failure below has a defined recovery, a reason code shown in the UI, and a
 - Void proposal: a DS proposal past its TTL or found invalid is voided; commits omitting it are accepted; the underlying action (kick, add) is re-attempted with a fresh KeyPackage or skipped if the leaf is gone.
 - External commit during freeze: refused unless no member is online; then accepted, proposals re-issued, `commit_needed` to the joiner.
 - Fork (accepted by DS, rejected by members): reporter resyncs to head by external commit; three reports quarantine the committer.
-- Lost commit rounds: watchdog removes the device after three misses; the device resyncs on return.
+- Lost commit rounds: after three misses the watchdog asks the device again only after a delay; it stays in the group (2026-12-28).
 - Stale device (behind retention or past-epoch window): resync by own-leaf external commit; missed messages are labelled "undecryptable (too old)" rather than silently dropped.
 - Post-removal upload: rejected (leaf not current); the client explains "you are no longer a member".
 - KeyPackage exhaustion: the last-resort package is used; the joining device sends an Update immediately; READY reports the refill threshold (< 8).
