@@ -51,7 +51,7 @@ pub fn install(cx: &mut App) {
 /// midnight. Its date is the seasonal date while no [`DateOverride`] has one. Test builds only, like the override.
 #[cfg(any(test, feature = "test-hooks"))]
 pub struct TestClock {
-    pub at: jiff::Zoned,
+    pub at: jiff::ZonedDateTime,
     pub since: std::time::Instant,
 }
 
@@ -61,14 +61,14 @@ impl Global for TestClock {}
 /// Tests: now is `at`, from this instant of the executor's clock on. Set it before `crate::install`: the midnight
 /// wake-up reads its first wait at install, so a clock set later is first read up to `midnight::POLL` after.
 #[cfg(any(test, feature = "test-hooks"))]
-pub fn set_clock(at: jiff::Zoned, cx: &mut App) {
+pub fn set_clock(at: jiff::ZonedDateTime, cx: &mut App) {
     let since = cx.background_executor().now();
     cx.set_global(TestClock { at, since });
 }
 
 /// The test clock's now, if a test set one.
 #[cfg(any(test, feature = "test-hooks"))]
-pub fn clock_now(cx: &App) -> Option<jiff::Zoned> {
+pub fn clock_now(cx: &App) -> Option<jiff::ZonedDateTime> {
     let clock = cx.try_global::<TestClock>()?;
     let run = cx
         .background_executor()
@@ -87,7 +87,7 @@ pub fn date_override(cx: &App) -> Option<Date> {
 
 /// Today: the override, else the local date.
 pub fn today(cx: &App) -> Date {
-    date_override(cx).unwrap_or_else(|| jiff::Zoned::now().date())
+    date_override(cx).unwrap_or_else(|| jiff::ZonedDateTime::now().date())
 }
 
 /// The date the seasonal sets and toasts resolve on: the override; else `None` in a test build; else today.
@@ -128,9 +128,9 @@ mod tests {
             assert_eq!(date_override(cx), None);
             assert_eq!(active_date(cx), None);
             assert_eq!(current_set(cx), None);
-            let before = jiff::Zoned::now().date();
+            let before = jiff::ZonedDateTime::now().date();
             let real = today(cx);
-            let after = jiff::Zoned::now().date();
+            let after = jiff::ZonedDateTime::now().date();
             assert!(real == before || real == after, "today is the real date");
         });
     }
