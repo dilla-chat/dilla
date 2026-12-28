@@ -55,6 +55,8 @@ private val LETTER = Regex("""[Mm][Aa][Ii][Ll][Tt][Oo]:([A-Za-z0-9._+-]+@([A-Za-
  */
 @JvmInline
 value class Host private constructor(val shown: String) {
+    /** The name alone, as an instance calls itself. */
+    val name: String get() = shown.replace(PORT, "")
     override fun toString() = "Host(${shown.length})"
 
     companion object {
@@ -65,3 +67,4 @@ value class Host private constructor(val shown: String) {
 /** Its first group is the port. */
 private val HOST = Regex("""(?:$PART(?:\.$PART)*|\[[0-9A-Fa-f:.]+])(?::([0-9]+))?""")
 private val PORTS = 1..65535
+private val PORT = Regex(":[0-9]+$")

@@ -65,6 +65,9 @@ import chat.dilla.join.Terms
 import chat.dilla.model.Host
 import chat.dilla.model.Progress
 import chat.dilla.model.Secret
+import chat.dilla.signin.StartAction
+import chat.dilla.signin.StartScreen
+import chat.dilla.signin.Unfinished
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -215,13 +218,53 @@ class JoinTest : OnPhone(join) {
         }
     }
 
+    /** An account may be there that only this key opens. So nothing says that there is none, and the key stays in sight. */
+    @Test fun aLostAnswerIsNotTakenForNo() {
+        val unknown = "Dilla does not know yet whether your account was made. Keep your recovery key, and ask ${HOST.shown} again."
+        fun saysOnlyThat() {
+            assertTrue("${said()}", said().any { plain(it) == unknown })
+            assertFalse("${said()}", said().any { "Throw away" in it || "not made" in it || "No account" in it })
+        }
+        val sent = mutableListOf<RecoveryKeyAction>()
+        var state by mutableStateOf(KEY.copy(saved = true, failure = AccountFailure.Unknown))
+        show({ RecoveryKeyScreen(state) { sent += it } }) {
+            saysOnlyThat()
+            assertEquals(Cast.Secrets.recoveryKey.chunked(4), stops().filter { it.isGroup }.map { it.speech().single() })
+            assertTrue(isOff("I saved it"))
+            button("Try again").performClick()
+            assertEquals(listOf<RecoveryKeyAction>(RecoveryKeyAction.Continue), sent)
+            // It is asked for, and not made once more.
+            state = state.copy(busy = true)
+            compose.waitForIdle()
+            saysOnlyThat()
+            compose.onNodeWithText("Creating account…").assertDoesNotExist()
+            compose.onNodeWithText("Try again").assertDoesNotExist()
+        }
+        val asked = mutableListOf<StartAction>()
+        var start by mutableStateOf(start.copy(unfinished = Unfinished.Unknown(HOST)))
+        show({ StartScreen(start) { asked += it } }) {
+            saysOnlyThat()
+            button("Try again").performClick()
+            assertEquals(listOf<StartAction>(StartAction.AskAgain), asked)
+            start = start.copy(unfinished = Unfinished.Unknown(HOST, asking = true))
+            compose.waitForIdle()
+            saysOnlyThat()
+            compose.onNodeWithText("Try again").assertDoesNotExist()
+        }
+    }
+
+    /** The entry has the name that the instance gave it, which holds no port. */
+    @Test fun theEntryIsNamedAsTheInstanceNamedIt() = show({ AuthenticatorScreen(AUTHENTICATOR.copy(instance = checkNotNull(Host.of("chat.example:8443")), replacesEarlier = true)) {} }) {
+        assertTrue("${said()}", said().any { "added ada@chat.example to" in plain(it) })
+    }
+
     /** What a person kept from before and can no longer use is named. */
     @Test fun whatIsOverIsSaid() {
         for ((id, words) in listOf(
-            "Account:state=void" to VOID, "Start:state=noaccount" to VOID,
-            "Code:state=again" to "If you added Dilla to your authenticator app before, that entry no longer works and can be deleted. Add this one.",
-            "Done:state=again" to "Backup codes you saved before no longer work. Save these.",
-        )) open(id) { compose.onNodeWithText(words).assertExists() }
+            "Account:state=void" to VOID, "Start:state=noaccount" to "Your account was not made. Throw away the recovery key you saved, and open your invite again to start over.",
+            "Code:state=again" to "If you already added ada@${HOST.shown} to your authenticator app, delete that entry. It no longer works. Add this one.",
+            "Done:state=again" to "The backup codes you saved before for this account no longer work. Save these.",
+        )) open(id) { assertTrue("$id: ${said()}", said().any { plain(it) == words }) }
         for (id in listOf("Account", "Code", "Done")) open(id) { assertFalse("${said()}", said().any { "no longer" in it }) }
     }
 
@@ -364,7 +407,7 @@ class JoinTest : OnPhone(join) {
     }
 
     @Test fun aPageWithASecretIsCoveredAndNoOther() {
-        for (id in listOf("RecoveryKey", "Code", "Done", "A-6.2", "RecoveryKey:state=dropped")) assertTrue(id, isCovered("id" to id))
+        for (id in listOf("RecoveryKey", "Code", "Done", "A-6.2", "RecoveryKey:state=dropped", "RecoveryKey:state=unknown")) assertTrue(id, isCovered("id" to id))
         for (id in listOf("Join", "Account", "SecondFactor", "A-5.1", "A-7.1")) assertFalse(id, isCovered("id" to id))
     }
 
@@ -435,7 +478,7 @@ class JoinTest : OnPhone(join) {
         for ((id, button) in listOf(
             "Join" to "Connect", "Account" to "Create account", "RecoveryKey" to "I saved it", "SecondFactor" to "Continue", "Code" to "Verify", "Done" to "Open Dilla",
             "A-5.1" to "Continue", "A-5.2" to "Connect", "A-5.3" to "Create account", "A-6.2" to "Verify", "A-7.1" to "Join a server", "C-6.1" to "Join", "C-6.2" to "Join",
-            "RecoveryKey:state=dropped" to "Try again", "Code:state=again" to "Verify", "Done:state=again" to "Open Dilla", "States-C-6:state=signedout" to "Sign in", "Account:state=void" to "Create account",
+            "RecoveryKey:state=dropped" to "Try again", "RecoveryKey:state=unknown" to "Try again", "Start:state=unknown" to "Connect", "Code:state=again" to "Verify", "Done:state=again" to "Open Dilla", "States-C-6:state=signedout" to "Sign in", "Account:state=void" to "Create account",
         )) assertReachable(id, button)
     }
 
@@ -501,7 +544,7 @@ class JoinTest : OnPhone(join) {
     private val SemanticsNode.isGroup get() = speech().singleOrNull()?.matches(Regex("[0-9A-Z]{4}")) == true
 
     private companion object {
-        const val VOID = "No account was made yet. The recovery key you saw no longer counts. You will get a new one."
+        const val VOID = "No account was made. Throw away the recovery key you saved. You will get a new one."
         val HOST = checkNotNull(Host.of(Cast.Hosts.midgard))
         val JOIN = JoinState(Secret(Cast.Invites.raid), HOST, known = false, problem = null, busy = false)
         val ACCOUNT = AccountState(HOST, Cast.ada.handle, Secret(Cast.Secrets.password), nameProblem = null, passwordTooShort = false, terms = null, failure = null, busy = false)

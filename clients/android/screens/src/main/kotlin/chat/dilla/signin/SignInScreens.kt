@@ -31,6 +31,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import chat.dilla.components.AccountUnknown
 import chat.dilla.components.BannerBlock
 import chat.dilla.components.Brand
 import chat.dilla.components.ButtonKind
@@ -89,7 +90,12 @@ fun StartScreen(state: StartState, send: (StartAction) -> Unit) = OnboardingPage
     Brand()
     Gap(Sizes.startTitleTop)
     Welcome(withCursor = atRest)
-    if (state.noAccountMade) BannerBlock(BannerKind.Warning, Words.a3NoAccountWasMade(), Modifier.padding(top = Sizes.fieldBelow))
+    val under = Modifier.padding(top = Sizes.fieldBelow)
+    when (val unfinished = state.unfinished) {
+        null -> Unit
+        Unfinished.NoAccount -> BannerBlock(BannerKind.Warning, Words.a3NoAccountStartOver(), under)
+        is Unfinished.Unknown -> AccountUnknown(unfinished.instance, unfinished.asking, under) { send(StartAction.AskAgain) }
+    }
     // While something is checked or wrong, the page is about that alone.
     if (atRest) DillaText(Words.a1StartConnectToTheDillaAddress(), Type.body, Modifier.padding(top = Sizes.fieldBelow), Dilla.colors.textQuiet)
     Gap(Sizes.formFieldTop)

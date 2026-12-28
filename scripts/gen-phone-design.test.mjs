@@ -159,7 +159,7 @@ test('a word of our own is in both languages, and takes the place of no other', 
   assert.match(SWIFT.words, /static func a1StartYourPeople\(\) -> String \{ Self\.text\("a1_start\.your_people"\) \}/);
   assert.equal(SWIFT.strings['a1_start.your_people'].localizations.en.stringUnit.value, 'Your people.');
   // Each is drawn where it says, but for a twin that only Android has, two halves of one sentence, and the words that are only said or stand where no board draws them.
-  const elsewhere = new Set(['a3_step_4.your_fingerprint_your_face_or', 'c2.server_is_set_to_all', 'c2.server_is_set_to_nothing', '4_13.category_expanded', '4_13.category_collapsed', 'd4.n_more', 'd2.original_from_blocked', '4_13.member_actions', 'j3_home_during.name_s_camera_live_room', 'a3.no_account_was_made', 'a3.earlier_entry_is_over', 'a3.earlier_codes_are_over']);
+  const elsewhere = new Set(['a3_step_4.your_fingerprint_your_face_or', 'c2.server_is_set_to_all', 'c2.server_is_set_to_nothing', '4_13.category_expanded', '4_13.category_collapsed', 'd4.n_more', 'd2.original_from_blocked', '4_13.member_actions', 'j3_home_during.name_s_camera_live_room', 'a3.no_account_was_made', 'a3.no_account_start_over', 'a3.account_is_unknown', 'a3.earlier_entry_is_over', 'a3.earlier_codes_are_over']);
   const plain = (text) => tidy(text).toLowerCase();
   for (const [key, { text, one, where }] of Object.entries(sources.overlay.own)) {
     const html = readFileSync(join(CANVAS, `${where}.dc.html`), 'utf8');
@@ -392,7 +392,7 @@ test('each section of a component sheet is an entry of its own, and the first is
 
 test('what no artboard draws is marked as ours, and says from what it is made', () => {
   const ours = list.filter((entry) => 'ours' in entry);
-  assert.deepEqual(ours.map(({ id }) => id), ['Account:state=void', 'RecoveryKey:state=making', 'RecoveryKey:state=dropped', 'Code:state=again', 'Done:state=again', 'States-C-6:state=signedout', 'Start:state=noaccount']);
+  assert.deepEqual(ours.map(({ id }) => id), ['Account:state=void', 'RecoveryKey:state=making', 'RecoveryKey:state=dropped', 'RecoveryKey:state=unknown', 'Code:state=again', 'Done:state=again', 'States-C-6:state=signedout', 'Start:state=noaccount', 'Start:state=unknown']);
   for (const { id, artboard, kind, title, ours: why } of ours) {
     assert.deepEqual([kind, id.startsWith(`${artboard}:`)], ['screen', true], id);
     assert.match(title, / · no board$/, id);

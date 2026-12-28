@@ -43,6 +43,7 @@ import chat.dilla.model.Mark
 import chat.dilla.model.Progress
 import chat.dilla.model.SecondFactor
 import chat.dilla.model.Secret
+import chat.dilla.signin.Unfinished
 
 private val HOST = checkNotNull(Host.of(Cast.Hosts.midgard))
 private val HANDLE = Cast.ada.handle
@@ -107,10 +108,12 @@ internal val join = Built(
         account("Account:state=void", account.copy(nameProblem = NameProblem.Taken, keyIsVoid = true)),
         recoveryKey("RecoveryKey:state=making", recoveryKey.copy(saved = true, busy = true)),
         recoveryKey("RecoveryKey:state=dropped", recoveryKey.copy(saved = true, failure = AccountFailure.ConnectionDropped)),
+        recoveryKey("RecoveryKey:state=unknown", recoveryKey.copy(saved = true, failure = AccountFailure.Unknown)),
         authenticator("Code:state=again", authenticator.copy(digits = Secret(""), replacesEarlier = true)),
         backupCodes("Done:state=again", backupCodes.copy(replacesEarlier = true)),
         joinServer("States-C-6:state=signedout", opensServer.copy(problem = JoinServerProblem.SignedOut)),
-        start("Start:state=noaccount", start.copy(noAccountMade = true)),
+        start("Start:state=noaccount", start.copy(unfinished = Unfinished.NoAccount)),
+        start("Start:state=unknown", start.copy(unfinished = Unfinished.Unknown(HOST))),
     ),
     walks = listOf(Walk(1) { JoinWalk() }),
 )

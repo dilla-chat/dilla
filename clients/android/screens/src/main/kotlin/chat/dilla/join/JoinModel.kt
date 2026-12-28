@@ -11,6 +11,9 @@ import chat.dilla.model.printed
 // The order is the desktop's. Create makes the keys on this phone and nothing else. The account is made by Continue of the recovery key, once the person
 // says that they have kept it: who leaves before that leaves no account.
 //
+// The answer to that can be lost although the account was made. Then nobody knows (`Unknown`): the keys stay on this phone, nothing says that there is no
+// account, and the instance is asked again until it has answered. Only a clear refusal, or nothing sent at all, means that no account was made.
+//
 // The actions that ask the instance are Connect, Continue of the key, Continue of a factor, Verify and Join. The view-model ignores the next one of
 // these until the answer is there: an account would else be made twice.
 //
@@ -18,10 +21,10 @@ import chat.dilla.model.printed
 // key is written to the phone's storage. What a person meets at the next start is the core's to say, from what it has itself:
 //
 //   ended at the invite, the terms or the account   Start, as at first
-//   at the key, before Continue                     Start with `noAccountMade`
-//   at the key, after Continue, answer unknown      the core finishes the account, then the second factor; or no account was made, and it is as above
+//   at the key, before Continue                     Start with `NoAccount`
+//   at the key, after Continue, answer unknown      Start with `Unknown`, until the instance has answered: then the second factor, or `NoAccount`
 //   at the second factor or its code                the second factor; its code then comes with a new setup key and `replacesEarlier`
-//   at the backup codes                             the backup codes again: new ones, with `replacesEarlier`
+//   at the backup codes                             the second factor is asked for (board M-4.3), then new backup codes with `replacesEarlier`
 //
 // The key, the setup key and the backup codes are shown and not kept: the view-model holds them while their step is open, also behind another app.
 //
@@ -64,7 +67,7 @@ sealed interface JoinAction {
 /**
  * Step 2, and with [terms] the one before it. [nameProblem] and [passwordTooShort] can both be there. An edit of the one field takes away what is
  * wrong with that field only. [failure]: the account was not made, for a reason that no field has. All fields stay, and [AccountAction.Create] tries again.
- * [keyIsVoid]: the person has seen a recovery key, and the instance then refused the account. That key is over, and Create makes a new one.
+ * [keyIsVoid]: the person has seen a recovery key, and the instance then clearly refused the account. That key is over, and Create makes a new one.
  */
 data class AccountState(
     val instance: Host,
@@ -85,8 +88,10 @@ enum class NameProblem {
     AgainstTheRule,
 }
 sealed interface AccountFailure {
-    /** On the page of the key it is not known whether the account is there: to try again asks for it, and never makes a second one. */
+    /** Nothing reached the instance, so nothing was made. */
     data object ConnectionDropped : AccountFailure
+    /** Only at the key. It was sent, and no answer came: the account may be there. To try again asks the instance, and never makes a second one. */
+    data object Unknown : AccountFailure
     /** The view-model counts [seconds] down, and takes this away at 0 and not before: an edit does not lift it. Null where the instance does not say how long: then the person may try. */
     data class TooManyTries(val seconds: Int?) : AccountFailure
     /** The instance did not take the name or the password, and does not say which. */
@@ -110,8 +115,9 @@ sealed interface AccountAction {
 
 /**
  * Step 3. [groups]: the 13 groups of four. There is no way to copy it: what is copied, other apps can read. There is no account yet; [busy]: it is being
- * made. [failure] is here only while the account may be there, and [RecoveryKeyAction.Continue] tries again. Every other refusal made none: the key is
- * over then, and the view-model goes back to the account, or to the invite if that was refused.
+ * made, or with [AccountFailure.Unknown] asked for. [failure] is here for what keeps the key: a connection, an answer that was lost, and too many tries.
+ * [RecoveryKeyAction.Continue] tries again. Every other refusal made none: the key is over then, and the view-model goes back to the account, or to the
+ * invite if that was refused.
  */
 data class RecoveryKeyState(val instance: Host, val handle: String, val groups: List<Secret>, val saved: Boolean, val busy: Boolean = false, val failure: AccountFailure? = null, val withTerms: Boolean = false) {
     override fun toString() = printed(instance, handle, groups, saved, busy, failure, withTerms)

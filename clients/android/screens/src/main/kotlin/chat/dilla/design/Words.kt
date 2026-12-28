@@ -578,22 +578,32 @@ object Words {
     fun a2Step2YourPhoneCanFillThe(): String =
         stringResource(R.string.a2_step_2_your_phone_can_fill_the)
 
+    /** Dilla does not know yet whether your account was made. Keep your recovery key, and ask {instance} again. */
+    @Composable
+    fun a3AccountIsUnknown(instance: String): String =
+        stringResource(R.string.a3_account_is_unknown, instance)
+
     /** Ask the person who invited you, or the host. */
     @Composable
     fun a3AskThePersonWhoInvited(): String =
         stringResource(R.string.a3_ask_the_person_who_invited)
 
-    /** Backup codes you saved before no longer work. Save these. */
+    /** The backup codes you saved before for this account no longer work. Save these. */
     @Composable
     fun a3EarlierCodesAreOver(): String =
         stringResource(R.string.a3_earlier_codes_are_over)
 
-    /** If you added Dilla to your authenticator app before, that entry no longer works and can be deleted. Add this one. */
+    /** If you already added {name}@{instance} to your authenticator app, delete that entry. It no longer works. Add this one. */
     @Composable
-    fun a3EarlierEntryIsOver(): String =
-        stringResource(R.string.a3_earlier_entry_is_over)
+    fun a3EarlierEntryIsOver(name: String, instance: String): String =
+        stringResource(R.string.a3_earlier_entry_is_over, name, instance)
 
-    /** No account was made yet. The recovery key you saw no longer counts. You will get a new one. */
+    /** Your account was not made. Throw away the recovery key you saved, and open your invite again to start over. */
+    @Composable
+    fun a3NoAccountStartOver(): String =
+        stringResource(R.string.a3_no_account_start_over)
+
+    /** No account was made. Throw away the recovery key you saved. You will get a new one. */
     @Composable
     fun a3NoAccountWasMade(): String =
         stringResource(R.string.a3_no_account_was_made)

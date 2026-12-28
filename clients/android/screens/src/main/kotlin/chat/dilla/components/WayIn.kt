@@ -43,6 +43,7 @@ import chat.dilla.design.Words
 import chat.dilla.design.fixedSize
 import chat.dilla.design.isolated
 import chat.dilla.design.style
+import chat.dilla.design.isolated
 import chat.dilla.model.BannerKind
 import chat.dilla.model.Host
 import chat.dilla.model.Progress
@@ -71,6 +72,11 @@ internal fun Brand(withCursor: Boolean = false) = Row(Modifier.heightIn(min = Si
 /** The connection was lost on the way. What was typed is still there. */
 @Composable
 internal fun Dropped(onTryAgain: () -> Unit) = BannerBlock(BannerKind.Warning, Words.signinErrorNetwork(), Modifier.padding(top = Sizes.formTitleTop), button = Words.j1TryAgain(), onButton = onTryAgain)
+
+/** Whether an account was made is not known: the answer was lost. [asking]: the instance is asked again. */
+@Composable
+internal fun AccountUnknown(instance: Host, asking: Boolean, modifier: Modifier, onAskAgain: () -> Unit) =
+    BannerBlock(BannerKind.Warning, Words.a3AccountIsUnknown(isolated(instance.shown)), modifier, button = Words.j1TryAgain().takeIf { !asking }, onButton = onAskAgain)
 
 /** The two ways to prove at a new device who it is. */
 @Composable

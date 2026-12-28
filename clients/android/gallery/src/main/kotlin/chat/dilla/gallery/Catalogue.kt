@@ -1061,10 +1061,12 @@ object Catalogue {
         CatalogueEntry("Account:state=void", "A3 Step 2 · the name was taken after the key was shown · no board", Family.Join, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), emptyList()),
         CatalogueEntry("RecoveryKey:state=making", "A3 Step 3 · the account is being made · no board", Family.Join, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), emptyList()),
         CatalogueEntry("RecoveryKey:state=dropped", "A3 Step 3 · the connection dropped while the account was made · no board", Family.Join, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), emptyList()),
+        CatalogueEntry("RecoveryKey:state=unknown", "A3 Step 3 · the answer was lost, so the account may be there · no board", Family.Join, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), emptyList()),
         CatalogueEntry("Code:state=again", "A3 Step 5 · a new setup key · no board", Family.Join, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), emptyList()),
         CatalogueEntry("Done:state=again", "A3 Step 6 · new backup codes · no board", Family.Join, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), emptyList()),
         CatalogueEntry("States-C-6:state=signedout", "C4 signed out of that instance · no board", Family.Join, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), emptyList()),
         CatalogueEntry("Start:state=noaccount", "A1 the app was ended while a recovery key was shown · no board", Family.Join, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), emptyList()),
+        CatalogueEntry("Start:state=unknown", "A1 the app was ended before the answer about the account came · no board", Family.Join, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), emptyList()),
     )
 
     private val home: List<CatalogueEntry> = listOf(

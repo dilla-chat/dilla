@@ -1334,10 +1334,12 @@ public enum Catalogue {
     CatalogueEntry(id: "Account:state=void", title: "A3 Step 2 · the name was taken after the key was shown · no board", family: .join, looks: [.normal, .large, .small, .contrast], spoken: [], read: [], actions: [:]),
     CatalogueEntry(id: "RecoveryKey:state=making", title: "A3 Step 3 · the account is being made · no board", family: .join, looks: [.normal, .large, .small, .contrast], spoken: [], read: [], actions: [:]),
     CatalogueEntry(id: "RecoveryKey:state=dropped", title: "A3 Step 3 · the connection dropped while the account was made · no board", family: .join, looks: [.normal, .large, .small, .contrast], spoken: [], read: [], actions: [:]),
+    CatalogueEntry(id: "RecoveryKey:state=unknown", title: "A3 Step 3 · the answer was lost, so the account may be there · no board", family: .join, looks: [.normal, .large, .small, .contrast], spoken: [], read: [], actions: [:]),
     CatalogueEntry(id: "Code:state=again", title: "A3 Step 5 · a new setup key · no board", family: .join, looks: [.normal, .large, .small, .contrast], spoken: [], read: [], actions: [:]),
     CatalogueEntry(id: "Done:state=again", title: "A3 Step 6 · new backup codes · no board", family: .join, looks: [.normal, .large, .small, .contrast], spoken: [], read: [], actions: [:]),
     CatalogueEntry(id: "States-C-6:state=signedout", title: "C4 signed out of that instance · no board", family: .join, looks: [.normal, .large, .small, .contrast], spoken: [], read: [], actions: [:]),
     CatalogueEntry(id: "Start:state=noaccount", title: "A1 the app was ended while a recovery key was shown · no board", family: .join, looks: [.normal, .large, .small, .contrast], spoken: [], read: [], actions: [:]),
+    CatalogueEntry(id: "Start:state=unknown", title: "A1 the app was ended before the answer about the account came · no board", family: .join, looks: [.normal, .large, .small, .contrast], spoken: [], read: [], actions: [:]),
   ]
 
   private static let home: [CatalogueEntry] = [

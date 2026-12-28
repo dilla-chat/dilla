@@ -118,10 +118,12 @@
     <string name="a2_step_2_digit">Digit</string>
     <string name="a2_step_2_six_digit_code">Six-digit code</string>
     <string name="a2_step_2_your_phone_can_fill_the">Your phone can fill the code in. If the authenticator is another app on this phone, go and fetch it: this step waits for you.</string>
+    <string name="a3_account_is_unknown">Dilla does not know yet whether your account was made. Keep your recovery key, and ask %1$s again.</string>
     <string name="a3_ask_the_person_who_invited">Ask the person who invited you, or the host.</string>
-    <string name="a3_earlier_codes_are_over">Backup codes you saved before no longer work. Save these.</string>
-    <string name="a3_earlier_entry_is_over">If you added Dilla to your authenticator app before, that entry no longer works and can be deleted. Add this one.</string>
-    <string name="a3_no_account_was_made">No account was made yet. The recovery key you saw no longer counts. You will get a new one.</string>
+    <string name="a3_earlier_codes_are_over">The backup codes you saved before for this account no longer work. Save these.</string>
+    <string name="a3_earlier_entry_is_over">If you already added %1$s@%2$s to your authenticator app, delete that entry. It no longer works. Add this one.</string>
+    <string name="a3_no_account_start_over">Your account was not made. Throw away the recovery key you saved, and open your invite again to start over.</string>
+    <string name="a3_no_account_was_made">No account was made. Throw away the recovery key you saved. You will get a new one.</string>
     <string name="a3_nothing_is_lost_your_name">Nothing is lost. Your name, password and recovery key are kept for this sign-up.</string>
     <string name="a3_use_another_instance">Use another instance</string>
     <string name="a3_step_1_already_have_an_account_sign">Already have an account? Sign in</string>

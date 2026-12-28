@@ -1288,6 +1288,17 @@
         }
       }
     },
+    "a3.account_is_unknown": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dilla does not know yet whether your account was made. Keep your recovery key, and ask %1$@ again."
+          }
+        }
+      }
+    },
     "a3.ask_the_person_who_invited": {
       "extractionState": "manual",
       "localizations": {
@@ -1305,7 +1316,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Backup codes you saved before no longer work. Save these."
+            "value": "The backup codes you saved before for this account no longer work. Save these."
           }
         }
       }
@@ -1316,7 +1327,18 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "If you added Dilla to your authenticator app before, that entry no longer works and can be deleted. Add this one."
+            "value": "If you already added %1$@@%2$@ to your authenticator app, delete that entry. It no longer works. Add this one."
+          }
+        }
+      }
+    },
+    "a3.no_account_start_over": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your account was not made. Throw away the recovery key you saved, and open your invite again to start over."
           }
         }
       }
@@ -1327,7 +1349,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "No account was made yet. The recovery key you saw no longer counts. You will get a new one."
+            "value": "No account was made. Throw away the recovery key you saved. You will get a new one."
           }
         }
       }

@@ -1,5 +1,6 @@
 package chat.dilla.signin
 
+import chat.dilla.model.Host
 import chat.dilla.model.Progress
 import chat.dilla.model.SecondFactor
 import chat.dilla.model.Secret
@@ -25,8 +26,8 @@ import chat.dilla.model.printed
 data class InstanceRow(val id: String, val host: String, val handle: String?) { override fun toString() = printed(host, handle, id = id) }
 
 /**
- * Who has an [invite] can join with it. [checkedHost]: what is being checked, or was: with an invite nobody typed an address. [noAccountMade]: the app was
- * ended while a recovery key was shown, and no account came of it.
+ * Who has an [invite] can join with it. [checkedHost]: what is being checked, or was: with an invite nobody typed an address. [unfinished]: the app was
+ * ended while an account was being made.
  */
 data class StartState(
     val invite: Secret,
@@ -35,9 +36,15 @@ data class StartState(
     val checking: Boolean,
     val problem: StartProblem?,
     val checkedHost: String? = null,
-    val noAccountMade: Boolean = false,
+    val unfinished: Unfinished? = null,
 ) {
-    override fun toString() = printed(invite, address, instances, checking, problem, checkedHost, noAccountMade)
+    override fun toString() = printed(invite, address, instances, checking, problem, checkedHost, unfinished)
+}
+sealed interface Unfinished {
+    /** A recovery key was shown, and for certain no account came of it. */
+    data object NoAccount : Unfinished
+    /** The instance was asked for the account, and its answer never came. [asking]: it is asked again. */
+    data class Unknown(val instance: Host, val asking: Boolean = false) : Unfinished { override fun toString() = printed(instance, asking) }
 }
 enum class StartProblem { CouldNotConnect, BadInvite }
 
@@ -46,6 +53,8 @@ sealed interface StartAction {
     data object PasteInvite : StartAction
     data class EditAddress(val text: String) : StartAction { override fun toString() = printed(text) }
     data object Connect : StartAction
+    /** Whether the account of [Unfinished.Unknown] is there. */
+    data object AskAgain : StartAction
     data class Open(val instanceId: String) : StartAction
 }
 

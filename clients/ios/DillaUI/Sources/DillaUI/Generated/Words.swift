@@ -356,16 +356,22 @@ public enum Words {
   /// Your phone can fill the code in. If the authenticator is another app on this phone, go and fetch it: this step waits for you.
   public static func a2Step2YourPhoneCanFillThe() -> String { Self.text("a2_step_2.your_phone_can_fill_the") }
 
+  /// Dilla does not know yet whether your account was made. Keep your recovery key, and ask {instance} again.
+  public static func a3AccountIsUnknown(instance: String) -> String { Self.text("a3.account_is_unknown", instance) }
+
   /// Ask the person who invited you, or the host.
   public static func a3AskThePersonWhoInvited() -> String { Self.text("a3.ask_the_person_who_invited") }
 
-  /// Backup codes you saved before no longer work. Save these.
+  /// The backup codes you saved before for this account no longer work. Save these.
   public static func a3EarlierCodesAreOver() -> String { Self.text("a3.earlier_codes_are_over") }
 
-  /// If you added Dilla to your authenticator app before, that entry no longer works and can be deleted. Add this one.
-  public static func a3EarlierEntryIsOver() -> String { Self.text("a3.earlier_entry_is_over") }
+  /// If you already added {name}@{instance} to your authenticator app, delete that entry. It no longer works. Add this one.
+  public static func a3EarlierEntryIsOver(name: String, instance: String) -> String { Self.text("a3.earlier_entry_is_over", name, instance) }
 
-  /// No account was made yet. The recovery key you saw no longer counts. You will get a new one.
+  /// Your account was not made. Throw away the recovery key you saved, and open your invite again to start over.
+  public static func a3NoAccountStartOver() -> String { Self.text("a3.no_account_start_over") }
+
+  /// No account was made. Throw away the recovery key you saved. You will get a new one.
   public static func a3NoAccountWasMade() -> String { Self.text("a3.no_account_was_made") }
 
   /// Nothing is lost. Your name, password and recovery key are kept for this sign-up.

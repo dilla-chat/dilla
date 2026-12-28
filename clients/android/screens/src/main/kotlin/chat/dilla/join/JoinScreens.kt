@@ -41,6 +41,7 @@ import androidx.compose.ui.semantics.text
 import androidx.compose.ui.semantics.traversalIndex
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import chat.dilla.components.AccountUnknown
 import chat.dilla.components.BannerBlock
 import chat.dilla.components.BottomSheet
 import chat.dilla.components.Brand
@@ -181,7 +182,7 @@ private fun ColumnScope.NewAccount(state: AccountState, send: (AccountAction) ->
     Gap(Sizes.formTitleTop)
     LabelledField(Words.onboardingIdentityPassword(), state.password.text, { send(AccountAction.EditPassword(Secret(it))) }, FieldKind.NewPassword, Modifier.focusRequester(passwordField), busy = state.busy, error = short, onDone = { if (canCreate) create() })
     if (short != null) FieldError(short, waits = true) else Hint(Words.a3Step2AtLeast12CharactersYour(), Modifier.padding(top = Sizes.fieldLabelGap))
-    NotMade(state.failure, state.instance, create)
+    NotMade(state.failure, state.instance, state.busy, create)
     Push()
     Gap(Sizes.formButtonTop)
     DillaButton(if (state.busy) Words.onboardingKeysPreparing() else Words.onboardingIdentitySubmit(), create, enabled = canCreate, busy = state.busy, saysBusy = true, arrow = !state.busy)
@@ -191,18 +192,19 @@ private fun ColumnScope.NewAccount(state: AccountState, send: (AccountAction) ->
 
 /** Why there is no account, or why nobody knows yet. */
 @Composable
-private fun NotMade(failure: AccountFailure?, instance: Host, onTryAgain: () -> Unit) {
+private fun NotMade(failure: AccountFailure?, instance: Host, busy: Boolean, onTryAgain: () -> Unit) {
     val top = Modifier.padding(top = Sizes.formTitleTop)
     when (failure) {
         null -> Unit
         AccountFailure.ConnectionDropped -> Dropped(onTryAgain)
+        AccountFailure.Unknown -> AccountUnknown(instance, busy, top, onTryAgain)
         is AccountFailure.TooManyTries -> BannerBlock(BannerKind.Warning, if (failure.seconds == null) Words.onboardingErrorRateLimitedNoWait() else Words.onboardingErrorRateLimited(failure.seconds), top, counts = true)
         AccountFailure.DetailsRefused -> BannerBlock(BannerKind.Error, Words.onboardingErrorDetailsRefused(isolated(instance.shown)), top)
         is AccountFailure.Refused -> BannerBlock(BannerKind.Error, Words.onboardingErrorOther(plain(failure.code)), top)
     }
 }
-/** A lost connection has its own button to try again, and too many tries have to wait where it is known how long. */
-private val AccountFailure?.leavesTheButton get() = this != AccountFailure.ConnectionDropped && (this as? AccountFailure.TooManyTries)?.seconds == null
+/** A lost connection and a lost answer have their own button to try again, and too many tries have to wait where it is known how long. */
+private val AccountFailure?.leavesTheButton get() = this != AccountFailure.ConnectionDropped && this != AccountFailure.Unknown && (this as? AccountFailure.TooManyTries)?.seconds == null
 
 @Composable
 private fun ColumnScope.AgreeToTerms(instance: String, terms: Terms, busy: Boolean, send: (AccountAction) -> Unit) {
@@ -251,12 +253,13 @@ fun RecoveryKeyScreen(state: RecoveryKeyState, send: (RecoveryKeyAction) -> Unit
     Key(state.groups)
     Beside(Words.a3Step3SaveToFiles(), { send(RecoveryKeyAction.SaveToFiles) }, Words.onboardingKeysPrint(), { send(RecoveryKeyAction.Print) })
     Hint(Words.a3Step3DillaNeverKeepsThisKey(), Modifier.padding(top = Sizes.fieldPadding))
-    NotMade(state.failure, state.instance) { send(RecoveryKeyAction.Continue) }
+    NotMade(state.failure, state.instance, state.busy) { send(RecoveryKeyAction.Continue) }
     // The box is for the key alone. Once the account was asked for, nobody takes it back.
     val isAsked = state.busy || state.failure != null
+    val isMade = state.busy && state.failure != AccountFailure.Unknown
     Ticked(
-        Words.onboardingKeysAcknowledge(), state.saved, { send(RecoveryKeyAction.Tick(it)) }, if (state.busy) Words.onboardingKeysSubmitting() else Words.a3Step3ISavedIt(), { send(RecoveryKeyAction.Continue) },
-        canTick = !isAsked, canGoOn = state.failure.leavesTheButton, busy = state.busy,
+        Words.onboardingKeysAcknowledge(), state.saved, { send(RecoveryKeyAction.Tick(it)) }, if (isMade) Words.onboardingKeysSubmitting() else Words.a3Step3ISavedIt(), { send(RecoveryKeyAction.Continue) },
+        canTick = !isAsked, canGoOn = state.failure.leavesTheButton, busy = state.busy, saysBusy = isMade,
     )
 }
 
@@ -314,12 +317,12 @@ private fun Beside(first: String, onFirst: () -> Unit, second: String, onSecond:
 
 /** The way on waits until the person says that they have kept it. */
 @Composable
-private fun ColumnScope.Ticked(text: String, ticked: Boolean, onTick: (Boolean) -> Unit, next: String, onNext: () -> Unit, canTick: Boolean = true, canGoOn: Boolean = true, busy: Boolean = false) {
+private fun ColumnScope.Ticked(text: String, ticked: Boolean, onTick: (Boolean) -> Unit, next: String, onNext: () -> Unit, canTick: Boolean = true, canGoOn: Boolean = true, busy: Boolean = false, saysBusy: Boolean = false) {
     Push()
     Gap(Sizes.formButtonTop)
     CheckRow(text, ticked, onTick, inForm = true, enabled = canTick)
     Gap(Sizes.fieldPadding)
-    DillaButton(next, onNext, enabled = ticked && canGoOn, busy = busy, saysBusy = true, arrow = !busy)
+    DillaButton(next, onNext, enabled = ticked && canGoOn, busy = busy, saysBusy = saysBusy, arrow = !busy)
 }
 
 // Step 4
@@ -348,7 +351,7 @@ fun AuthenticatorScreen(state: AuthenticatorState, send: (AuthenticatorAction) -
     StepTitle(Words.signinTotpTitle(), if (dropped) Words.signinTotpBody() else Words.a3Step5AddDillaToYourAuthenticator())
     // With the digits typed the key is in the app already, and the page is about the connection.
     if (!dropped) {
-        if (state.replacesEarlier) BannerBlock(BannerKind.Warning, Words.a3EarlierEntryIsOver(), Modifier.padding(top = Sizes.formTitleTop))
+        if (state.replacesEarlier) BannerBlock(BannerKind.Warning, Words.a3EarlierEntryIsOver(isolated(state.handle), isolated(state.instance.name)), Modifier.padding(top = Sizes.formTitleTop))
         Gap(Sizes.formButtonTop)
         SetupKey(state.setupKey, enabled = !state.busy, send)
         Gap(Sizes.formFieldTop)
