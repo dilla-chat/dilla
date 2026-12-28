@@ -2776,6 +2776,43 @@ async fn the_call_creator_follows_a_join_after_its_own() {
     drop(w);
 }
 
+/// Alice misses the frame of a commit in the call, and the read that the next one asks for fails once. The call is quiet
+/// from there on; her keys reach the others' epoch all the same, or she and they stop hearing each other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_gap_in_a_quiet_call_is_closed_after_a_failed_read() {
+    use dilla_client::client::read_faults;
+    let w = two_in_voice("gap-call").await;
+    let a_calls = w.a_client.calls();
+    let b_calls = w.b_client.calls();
+    let first = a_calls
+        .join(w.target.clone())
+        .outcome()
+        .await
+        .expect("alice's client")
+        .expect("alice joins");
+    let group = first.group_id;
+    let _second = b_calls
+        .join(w.target.clone())
+        .outcome()
+        .await
+        .expect("bob's client")
+        .expect("bob joins");
+    assert_eq!(epoch_reached(&a_calls, &group, 1).await, Some(1));
+    let alice = w._people.0.device_id;
+    read_faults::lose_next_frame(alice, group);
+    read_faults::fail_next_catch_up(alice, group, 1);
+    for _ in 0..2 {
+        b_calls
+            .rotate(group)
+            .await
+            .unwrap()
+            .expect("bob's client")
+            .expect("bob rotates");
+    }
+    assert_eq!(epoch_reached(&a_calls, &group, 3).await, Some(3));
+}
+
 /// A leave that lands while the call's start is in flight: the start succeeded, so the device is admitted; the join
 /// leaves at once (its self-Remove and the forget) and ends cancelled, never handing out the call.
 #[tokio::test]

@@ -1981,14 +1981,23 @@ pub mod read_faults {
         pass((Point::Drain, device, group), 1).await;
     }
 
+    /// The group `client` holds for `channel`, unless it is gone.
+    pub async fn group_of(
+        client: &super::Client,
+        channel: crate::state::ChannelId,
+    ) -> Option<[u8; 16]> {
+        let rows = client.inner.engine.groups().await;
+        crate::state::channels::channel_group(channel, &rows)
+            .filter(|g| g.state != 4)
+            .map(|g| g.group_id)
+    }
+
     /// Whether `client`'s engine still waits for `channel`'s backlog (the last ready's catch-up of its group); a
     /// channel whose group it does not hold answers no.
     pub async fn backlog_pending(client: &super::Client, channel: crate::state::ChannelId) -> bool {
-        let engine = &client.inner.engine;
-        let rows = engine.groups().await;
-        crate::state::channels::channel_group(channel, &rows)
-            .filter(|g| g.state != 4)
-            .is_some_and(|g| engine.backlog_pending(g.group_id))
+        group_of(client, channel)
+            .await
+            .is_some_and(|g| client.inner.engine.backlog_pending(g))
     }
 
     /// `client`'s removal feeds have waited `by` longer for each device list they wait for. Answers whether any does.
@@ -2009,36 +2018,57 @@ pub mod read_faults {
         pass((Point::Resync, device, [0; 16]), 1).await;
     }
 
-    /// How many catch-ups still fail, by device and group ([`fail_next_catch_up`]).
-    type Failing = HashMap<([u8; 16], [u8; 16]), u32>;
-    static FAILING: Mutex<Option<Failing>> = Mutex::new(None);
+    /// How often a fault still strikes, by device and group.
+    type Left = Mutex<Option<HashMap<([u8; 16], [u8; 16]), u32>>>;
+    static FAILING: Left = Mutex::new(None);
+    static LOST: Left = Mutex::new(None);
 
-    /// The next `n` catch-ups of `group` by `device`'s engine fail before they read anything, as a 503 `E_UNAVAILABLE`
-    /// answer to their first page would (the ready's catch-up of a locked channel that failed, history.md § 4).
-    pub fn fail_next_catch_up(device: [u8; 16], group: [u8; 16], n: u32) {
+    fn arm(fault: &Left, device: [u8; 16], group: [u8; 16], n: u32) {
         if n == 0 {
             return;
         }
-        FAILING
+        fault
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get_or_insert_with(HashMap::new)
             .insert((device, group), n);
     }
 
-    /// Whether this catch-up of `group` by `device` is to fail ([`fail_next_catch_up`]); takes one off the count.
-    pub(crate) fn catch_up_fails(device: [u8; 16], group: [u8; 16]) -> bool {
-        let mut failing = FAILING
+    /// Whether `fault` strikes now; takes one off its count.
+    fn strikes(fault: &Left, device: [u8; 16], group: [u8; 16]) -> bool {
+        let mut fault = fault
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(left) = failing.as_mut().and_then(|m| m.get_mut(&(device, group))) else {
+        let Some(left) = fault.as_mut().and_then(|m| m.get_mut(&(device, group))) else {
             return false;
         };
         *left -= 1;
         if *left == 0 {
-            failing.as_mut().map(|m| m.remove(&(device, group)));
+            fault.as_mut().map(|m| m.remove(&(device, group)));
         }
         true
+    }
+
+    /// The next `n` catch-ups of `group` by `device`'s engine fail before they read anything, as a 503 `E_UNAVAILABLE`
+    /// answer to their first page would (the ready's catch-up of a locked channel that failed, history.md § 4).
+    pub fn fail_next_catch_up(device: [u8; 16], group: [u8; 16], n: u32) {
+        arm(&FAILING, device, group, n);
+    }
+
+    /// Whether this catch-up of `group` by `device` is to fail ([`fail_next_catch_up`]).
+    pub(crate) fn catch_up_fails(device: [u8; 16], group: [u8; 16]) -> bool {
+        strikes(&FAILING, device, group)
+    }
+
+    /// The next message or handshake frame of `group` never reaches `device`'s engine: the one after it comes with a gap
+    /// before it.
+    pub fn lose_next_frame(device: [u8; 16], group: [u8; 16]) {
+        arm(&LOST, device, group, 1);
+    }
+
+    /// Whether this frame of `group` to `device` is to be lost ([`lose_next_frame`]).
+    pub(crate) fn frame_lost(device: [u8; 16], group: [u8; 16]) -> bool {
+        strikes(&LOST, device, group)
     }
 }
 

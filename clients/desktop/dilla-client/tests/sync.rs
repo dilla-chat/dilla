@@ -535,3 +535,33 @@ async fn a_locked_channel_backlog_shows_after_restart_when_its_feed_failed() {
     let b = start(&pb).await;
     backlog_shows(&b, pa.user_id, channels, &want).await;
 }
+
+/// b misses a's first message, and the read that the second one asks for fails once. The channel is quiet from there on;
+/// both messages are shown all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_gap_in_a_quiet_channel_is_closed_after_a_failed_read() {
+    use dilla_client::client::read_faults;
+    let (_host, pa, pb, c) = two_people("gap-channel").await;
+    let a = start(&pa).await;
+    let b = start(&pb).await;
+    let channel = general(&a, c).await;
+    general(&b, c).await;
+    both_in(&a, &b, channel).await;
+    let group = read_faults::group_of(&b, channel).await.expect("b's group");
+    // Let the join's own reads end: the one that fails below is the gap's.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    read_faults::lose_next_frame(pb.device_id, group);
+    read_faults::fail_next_catch_up(pb.device_id, group, 1);
+    let want = ["lost on its way", "with a gap before it"];
+    for text in want {
+        a.send_text(channel, text.into())
+            .await
+            .unwrap()
+            .expect("queued");
+    }
+    wait_for(&b, Duration::from_secs(20), "both messages", |s| {
+        bodies_from(s, channel, pa.user_id) == want
+    })
+    .await;
+}
