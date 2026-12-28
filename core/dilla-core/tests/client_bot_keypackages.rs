@@ -248,7 +248,7 @@ fn obsolete_batch_keeps_private_keys_and_joins_a_late_welcome() {
     assert_eq!(bot.group(&GROUP).expect("joined group").state, 2);
     client_support::ingest_core_list(&mut bot, &relay, &inviter);
 
-    inviter.send(
+    let (sent, _) = inviter.send(
         &mut relay,
         &GROUP,
         "late welcome recovered the private key",
@@ -259,7 +259,7 @@ fn obsolete_batch_keeps_private_keys_and_joins_a_late_welcome() {
     assert!(
         timeline
             .iter()
-            .any(|row| row.body == "late welcome recovered the private key"),
+            .any(|row| row.status == 0 && row.msg_id == Some(sent)),
         "inviter message should decrypt after the late Welcome; rows: {timeline:?}"
     );
 

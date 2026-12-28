@@ -8,8 +8,10 @@
 //! its store and queues the type 7 that points at it. Task 24: the joiner opens the bundle and
 //! imports only the entries that match the instance's fingerprint rows, as shared history.
 
+mod archive_support;
 mod client_support;
 
+use archive_support::archives;
 use client_support::*;
 use dilla_core::attachment::open_blob;
 use dilla_core::bot::RemovalProof;
@@ -1058,6 +1060,144 @@ fn edits_and_deletes_travel_as_their_own_entries() {
     assert_eq!((b.lo, b.hi), (at[0], at[5]));
 }
 
+const FIRST: [u8; 16] = [0x51; 16];
+
+/// What a bundle of GROUP carries, newest first.
+fn carried(me: &mut Core, depth_days: i64, max_part: u64) -> Vec<u64> {
+    let b = try_build(me, &[GROUP], depth_days, max_part).expect("history_bundle_build");
+    let seqs: Vec<u64> = bundle(&b).2.iter().map(|e| e.seq).collect();
+    let ends = (seqs.iter().min().copied(), seqs.iter().max().copied());
+    assert_eq!((Some(b.lo), Some(b.hi)), ends);
+    assert_eq!(b.entries, seqs.len() as u64);
+    seqs
+}
+
+/// A message with `body`, an edit of it, and a later message; `me` has read none of them yet.
+fn edited(body: &str) -> (Relay, Core, RawPeer, [u64; 3]) {
+    let (_i, mut relay, me, mut peer) = start();
+    let sent = [
+        (fold_envelope(FIRST, EnvelopeType::Message, None, body), 0),
+        (
+            fold_envelope([0x52; 16], EnvelopeType::Edit, Some(FIRST), "second words"),
+            1,
+        ),
+        (
+            fold_envelope([0x53; 16], EnvelopeType::Message, None, "still here"),
+            0,
+        ),
+    ];
+    let seqs = sent.map(|(env, class)| post(&mut peer, &mut relay, &env, class));
+    (relay, me, peer, seqs)
+}
+
+/// The instance removed the message before this device read it: the edit is stored, with its text, and stays here.
+#[test]
+fn an_edit_of_a_message_this_device_never_had_is_not_shared() {
+    let (mut relay, mut me, _peer, [message, edit, later]) = edited("first words");
+    relay.delete_message(message);
+    me.sync(&relay);
+    assert_eq!(stored(&me, edit), (0, String::new(), Some(1)));
+    let body: String = me
+        .probe
+        .lock()
+        .expect("lock")
+        .query_row(
+            "SELECT body FROM app_messages WHERE seq = ?1",
+            [edit as i64],
+            |r| r.get(0),
+        )
+        .expect("the edit");
+    assert_eq!(body, "second words", "the device holds the text");
+    assert_eq!(carried(&mut me, -1, 1 << 20), vec![later]);
+}
+
+/// The message is shown here but does not go: it is older than the depth, or the next one past the size cap.
+#[test]
+fn an_edit_goes_only_in_the_bundle_that_carries_its_message() {
+    let (relay, mut me, _peer, [message, edit, later]) = edited("first words");
+    me.sync(&relay);
+    assert_eq!(carried(&mut me, 7, 1 << 20), vec![later, edit, message]);
+    me.probe
+        .lock()
+        .expect("lock")
+        .execute(
+            "UPDATE app_messages SET recv_ts = ?2 WHERE seq = ?1",
+            rusqlite::params![message as i64, (NOW - 8 * DAY) as i64],
+        )
+        .expect("an old message");
+    assert_eq!(carried(&mut me, 7, 1 << 20), vec![later]);
+
+    // The edit is the newest row, so what stays lies after it in the walk.
+    me.probe
+        .lock()
+        .expect("lock")
+        .execute(
+            "UPDATE app_messages SET recv_ts = ?2 WHERE seq = ?1",
+            rusqlite::params![edit as i64, (NOW + 100) as i64],
+        )
+        .expect("a new edit");
+    assert_eq!(carried(&mut me, 7, 1 << 20), vec![later]);
+    let b = try_build(&mut me, &[GROUP], 7, 1 << 20).expect("history_bundle_build");
+    let kept = Envelope::decode(&bundle(&b).2[0].envelope).expect("the original envelope");
+    assert_eq!(kept.body, "still here");
+
+    // The channel's group before this one (state 4) has a row at the message's seq, inside the depth.
+    {
+        let c = me.probe.lock().expect("lock");
+        c.execute(
+            "INSERT INTO app_groups (group_id, kind, target_id, state) VALUES (?1, 0, ?2, 4)",
+            rusqlite::params![B_GROUP.as_slice(), CHANNEL.as_slice()],
+        )
+        .expect("group row");
+        c.execute(
+            "INSERT INTO app_messages (group_id, seq, epoch, recv_ts, status, sender_user, \
+             sender_device, msg_id, type, envelope, franking_tag) SELECT ?1, ?2, epoch, ?3, status, \
+             sender_user, sender_device, msg_id, type, envelope, franking_tag FROM app_messages \
+             WHERE seq = ?4",
+            rusqlite::params![B_GROUP.as_slice(), message as i64, NOW as i64, later as i64],
+        )
+        .expect("message row");
+    }
+    let b = try_build(&mut me, &[GROUP, B_GROUP], 7, 1 << 20).expect("history_bundle_build");
+    let got: Vec<([u8; 16], u64)> = bundle(&b).2.iter().map(|e| (e.group_id, e.seq)).collect();
+    assert_eq!(got, vec![(GROUP, later), (B_GROUP, message)]);
+
+    me.probe
+        .lock()
+        .expect("lock")
+        .execute(
+            "UPDATE app_messages SET recv_ts = ?2 WHERE seq = ?1",
+            rusqlite::params![later as i64, (NOW - 8 * DAY) as i64],
+        )
+        .expect("an old message");
+    assert_eq!(
+        code(try_build(&mut me, &[GROUP], 7, 1 << 20).map(|_| ())),
+        "E_CORE_NOT_FOUND",
+        "the edit alone is no bundle"
+    );
+
+    let (relay, mut me, _peer, [_, _, later]) = edited(&"a".repeat(3_000));
+    me.sync(&relay);
+    // Ten parts of 100 bytes: room for the two short entries, not for the long one.
+    assert_eq!(carried(&mut me, -1, 116), vec![later]);
+}
+
+/// Another member's edit never counts, so nobody sees that it travels: it does not.
+#[test]
+fn someone_elses_edit_of_a_shown_message_is_not_shared() {
+    let (relay, mut me, _peer, [message, edit, later]) = edited("first words");
+    me.sync(&relay);
+    me.probe
+        .lock()
+        .expect("lock")
+        .execute(
+            "UPDATE app_messages SET sender_user = ?2 WHERE seq = ?1",
+            rusqlite::params![edit as i64, me.user.as_slice()],
+        )
+        .expect("another author");
+    assert_eq!(carried(&mut me, -1, 1 << 20), vec![later, message]);
+}
+
 /// A row this device holds as shared history keeps its original sharer; a live row and a row
 /// restored from its own archive go as live (0). A shared row with no sharer stops the build.
 #[test]
@@ -1765,6 +1905,98 @@ impl Share {
     }
 }
 
+/// A shared copy of a message whose answer never came shows that the instance has it. Its outbox entry goes, whether the
+/// message is still there or was deleted.
+#[test]
+fn a_shared_copy_settles_its_upload() {
+    for deleted in [false, true] {
+        let mut s = joined(2);
+        let (user, device) = (s.joiner.user, s.joiner.device);
+        let mut prints = s.prints(&s.posts);
+        for (m, print) in (0..).zip(&mut prints) {
+            // The posts were this device's, from before it had to join again.
+            (print.user, print.device) = (user, device);
+            s.tamper(print.seq, "sender_user", &user.as_slice());
+            s.tamper(print.seq, "sender_device", &device.as_slice());
+            let sent = fold_envelope([0x40 + m; 16], EnvelopeType::Message, None, &said(m));
+            s.joiner.sent_without_an_answer(&GROUP, &sent);
+        }
+        let b = s.build(&[GROUP]);
+        s.send(&b);
+        if deleted {
+            s.joiner
+                .core
+                .message_deleted(&GROUP, s.posts[0])
+                .expect("op 21");
+        }
+        s.import(&b, &[(GROUP, prints)]);
+        assert!(s.joiner.outbox(&GROUP).is_empty(), "deleted {deleted}");
+        let want = if deleted { &s.posts[1..] } else { &s.posts[..] };
+        assert_eq!(s.shown_seqs(), want);
+    }
+}
+
+/// The peer received a message of this device whose answer never came here, uploaded the same envelope as their own,
+/// deleted that, and has it shared. It says nothing of this device's message, which keeps its entry and its files.
+#[test]
+fn another_members_upload_of_the_same_envelope_settles_nothing() {
+    let mut sent = fold_envelope([0x40; 16], EnvelopeType::Message, None, "two files");
+    sent.attachments = vec![attachment(0x41), attachment(0x42)];
+    for deleted in [false, true] {
+        let mut s = joined_after(RawPeer::new(0xe5, 0xe6), std::slice::from_ref(&sent), None);
+        let b = s.build(&[GROUP]);
+        s.send(&b);
+        s.joiner.sent_without_an_answer(&GROUP, &sent);
+        let theirs = s.posts[0];
+        if deleted {
+            s.joiner
+                .core
+                .message_deleted(&GROUP, theirs)
+                .expect("op 21");
+        }
+        let prints = s.prints(&s.posts);
+        s.import(&b, &[(GROUP, prints)]);
+        assert_eq!(s.joiner.outbox(&GROUP).len(), 1, "deleted {deleted}");
+        assert!(s.joiner.purges().is_empty(), "deleted {deleted}");
+
+        the_own_row_settles(&mut s, &sent);
+    }
+}
+
+/// The same attack without a bundle: the peer's row is served to this device, as it was sent or as deleted.
+#[test]
+fn another_members_row_of_the_same_envelope_settles_nothing() {
+    let mut sent = fold_envelope([0x40; 16], EnvelopeType::Message, None, "two files");
+    sent.attachments = vec![attachment(0x41), attachment(0x42)];
+    for deleted in [false, true] {
+        let mut s = joined(1);
+        s.joiner.sent_without_an_answer(&GROUP, &sent);
+        let theirs = post(&mut s.peer, &mut s.relay, &sent, 0);
+        if deleted {
+            s.relay.delete_message(theirs);
+        }
+        s.joiner.sync(&s.relay);
+        let status = if deleted { 2 } else { 0 };
+        assert_eq!(s.joiner.row_at(&GROUP, theirs).status, status);
+        assert_eq!(s.joiner.outbox(&GROUP).len(), 1, "deleted {deleted}");
+        assert!(s.joiner.purges().is_empty(), "deleted {deleted}");
+        the_own_row_settles(&mut s, &sent);
+    }
+}
+
+/// The server's row of `sent`, an upload of the joiner, takes its entry out of the outbox and shows the message.
+fn the_own_row_settles(s: &mut Share, sent: &Envelope) {
+    let epoch = s.joiner.group(&GROUP).expect("the group").epoch;
+    let answer = s.relay.push_message(s.joiner.device, epoch, None, false);
+    s.relay.messages.last_mut().expect("the row").commitment =
+        Some(sent.commitment().expect("a commitment"));
+    s.joiner.sync(&s.relay);
+    assert!(s.joiner.outbox(&GROUP).is_empty());
+    let mine = s.joiner.row_at(&GROUP, seq_of_answer(&answer));
+    assert_eq!((mine.status, mine.body.as_str()), (0, "two files"));
+    assert!(s.joiner.purges().is_empty());
+}
+
 /// The happy path: every entry matches its fingerprint and is stored as shared history (provenance
 /// 2, shared by the sharer), although the sharer sent it as live (0). It is history, not news:
 /// nothing unread, no mention. `history_offer` describes the held type 7 before any download.
@@ -2058,6 +2290,60 @@ fn a_shared_copy_never_takes_a_live_messages_place() {
     );
 }
 
+/// Whether a bundle of GROUP or the next archive chunk that `me` builds has `text`.
+fn leaves(me: &mut Core, text: &str) -> bool {
+    let b = try_build(me, &[GROUP], -1, 1 << 20).expect("history_bundle_build");
+    has_text(&plaintext(&b), text) || archives(me, text)
+}
+
+/// `message.deleted` comes while only a copy that another member shared is held, and then a page that was fetched before
+/// the deletion brings the live row. The message stays deleted, and no table, bundle or chunk has its text. A bundle can
+/// name a group whose catch-up is behind; here one page leaves the row out, and the next one starts at it.
+#[test]
+fn a_late_live_row_does_not_bring_a_deleted_shared_copy_back() {
+    let mut s = joined(1);
+    let late = fold_envelope([0x4f; 16], EnvelopeType::Message, None, "zebra crossing");
+    let late = post(&mut s.peer, &mut s.relay, &late, 0);
+    s.sharer.sync(&s.relay);
+    let b = s.build(&[GROUP]);
+    let prints = s.prints(&[s.posts[0], late]);
+    let at = s.relay.messages.iter().position(|m| m.seq == late);
+    let row = s.relay.messages.remove(at.expect("the late row"));
+    s.send(&b);
+    assert_eq!(s.import(&b, &[(GROUP, prints)]), (2, 0, vec![]));
+    assert_eq!(s.shown_seqs(), [s.posts[0], late]);
+    s.joiner.core.message_deleted(&GROUP, late).expect("op 21");
+    let from = format!("UPDATE app_groups SET next_seq = {late} WHERE group_id = ?1");
+    joiner_sql(&s, &from, &GROUP);
+    s.joiner
+        .core
+        .group_apply(&GROUP, &[0x80], &encode_messages(&[&row]), late)
+        .expect("the late page");
+    let row = s.joiner.row_at(&GROUP, late);
+    assert_eq!((row.status, row.body.as_str()), (2, ""));
+    assert_eq!(s.joiner.places("zebra crossing"), [""; 0]);
+    assert!(!leaves(&mut s.joiner, "zebra crossing"));
+}
+
+/// The first entry of the removal feed, for the message at `target_seq`, by a signer this device does not know.
+fn unchecked_removal(target_seq: u64) -> RemovalFeedEntry {
+    let proof = RemovalProof {
+        request_id: MsgId::from_bytes([0xd1; 16]),
+        actor_user: UserId::from_bytes([0xd2; 16]),
+        actor_device: DeviceId::from_bytes([0xd3; 16]),
+        community_id: CommunityId::from_bytes(COMMUNITY),
+        group_id: MsgId::from_bytes(GROUP),
+        target_seq,
+        expires: NOW + 30,
+    };
+    RemovalFeedEntry {
+        revision: 1,
+        proof: proof.encode().expect("proof"),
+        signature: [7; 64],
+        accepted_at: NOW + 1,
+    }
+}
+
 /// A newcomer reads the removal feed before a member's bundle comes. An entry it cannot check names the author's delete,
 /// or their edit: the row is still imported and still counts, so the deleted message is not shown and the old text of
 /// the edited one is not back.
@@ -2075,21 +2361,7 @@ fn an_unverified_removal_does_not_undo_a_shared_delete_or_edit() {
         let envelope = message.encode().expect("envelope");
         s.tamper(s.posts[0], "status", &0);
         s.tamper(s.posts[0], "envelope", &envelope);
-        let proof = RemovalProof {
-            request_id: MsgId::from_bytes([0xd1; 16]),
-            actor_user: UserId::from_bytes([0xd2; 16]),
-            actor_device: DeviceId::from_bytes([0xd3; 16]),
-            community_id: CommunityId::from_bytes(COMMUNITY),
-            group_id: MsgId::from_bytes(GROUP),
-            target_seq: s.posts[1],
-            expires: NOW + 30,
-        };
-        let entry = RemovalFeedEntry {
-            revision: 1,
-            proof: proof.encode().expect("proof"),
-            signature: [7; 64],
-            accepted_at: NOW + 1,
-        };
+        let entry = unchecked_removal(s.posts[1]);
         let read = s.joiner.core.ingest_removals(&GROUP, &[entry]);
         assert_eq!(read.expect("the feed moves on"), 1);
         let b = s.build(&[GROUP]);
@@ -2153,6 +2425,64 @@ fn withheld_messages_become_a_gap() {
         .expect("app_history_gaps");
     assert_eq!(stored_gaps, 1);
     assert_eq!(mine(&s.joiner).unread, 0, "a gap is not news");
+}
+
+/// A message with `body`, an edit of it and a later message, which a joiner has not read.
+fn edited_history(peer: RawPeer, body: &str, peer_kind: Option<u8>) -> Share {
+    let sent = [
+        fold_envelope(FIRST, EnvelopeType::Message, None, body),
+        fold_envelope([0x52; 16], EnvelopeType::Edit, Some(FIRST), "second words"),
+        fold_envelope([0x53; 16], EnvelopeType::Message, None, "still here"),
+    ];
+    joined_after(peer, &sent, peer_kind)
+}
+
+/// A sharer on an older client sends an edit whose message the joiner does not take. The edit is not kept, and its seq
+/// is a gap. A later import that brings the message brings the edit too.
+#[test]
+fn an_imported_edit_without_its_message_is_not_kept() {
+    let mut s = edited_history(RawPeer::new(0xe5, 0xe6), "first words", None);
+    let [message, edit, later] = s.posts[..] else {
+        panic!("three posts")
+    };
+    let b = s.build(&[GROUP]);
+    s.send(&b);
+    // Without its fingerprint the message is dropped, as if the bundle had never carried it.
+    let prints = s.prints(&[edit, later]);
+    assert_eq!(
+        s.import(&b, &[(GROUP, prints)]),
+        (1, 2, vec![(GROUP, edit, edit)])
+    );
+    assert!(!stored_at(&s.joiner, edit));
+    assert_eq!(s.shown_seqs(), vec![later]);
+
+    let prints = s.prints(&[message, edit, later]);
+    assert_eq!(s.import(&b, &[(GROUP, prints)]), (2, 0, vec![]));
+    let bodies: Vec<String> = s.shown().into_iter().map(|r| r.1).collect();
+    assert_eq!(bodies, ["second words", "still here"]);
+}
+
+/// The message of a bundle was removed here before, and its edit does not stay without it. Nothing of the bundle is left,
+/// and yet it was imported: it is not fetched again.
+#[test]
+fn a_bundle_of_which_nothing_stays_was_imported() {
+    let sent = [
+        fold_envelope(FIRST, EnvelopeType::Message, None, "first words"),
+        fold_envelope([0x52; 16], EnvelopeType::Edit, Some(FIRST), "second words"),
+    ];
+    let mut s = joined_after(RawPeer::new(0xe5, 0xe6), &sent, None);
+    s.joiner
+        .core
+        .message_deleted(&GROUP, s.posts[0])
+        .expect("deleted");
+    let b = s.build(&[GROUP]);
+    s.send(&b);
+    assert_eq!(held(&s.joiner)[0].4, 0);
+    let prints = s.prints(&s.posts);
+    let (imported, dropped, _) = s.import(&b, &[(GROUP, prints)]);
+    assert_eq!((imported, dropped), (0, 1));
+    assert!(s.shown().is_empty());
+    assert_eq!(held(&s.joiner)[0].4, 1);
 }
 
 /// A second bundle for the same request (a replacement claimant's) fills what the first left out:
@@ -2831,12 +3161,10 @@ fn a_shared_long_post_released_after_its_group_is_forgotten_is_dropped() {
     assert_eq!(awaiting(&s.joiner), 0);
 }
 
-/// Fix round 2 (R1): the release runs the import's list check again. A signed list that revokes
-/// the sender's device between the wait and the attestation drops the post.
-#[test]
-fn a_shared_long_post_from_a_device_refused_meanwhile_is_dropped() {
-    let mut s = waiting_bot_post();
-    // The peer's second device joins, and its list v2 revokes the first, the post's sender.
+const SECOND_DEVICE: [u8; 16] = [0xd4; 16];
+
+/// The peer's second device joins, and its list v2 revokes the first, the sender of every post.
+fn revoke_first_device(s: &mut Share) {
     let ssk = s.peer.user[0].wrapping_add(0x40);
     let mut second = RawPeer::new_with_keys(s.peer.user[0], 0xd4, s.peer.user[0], ssk);
     second.join_external(&mut s.relay);
@@ -2846,7 +3174,17 @@ fn a_shared_long_post_from_a_device_refused_meanwhile_is_dropped() {
     revoked.revoked_at = Some(NOW + 4);
     let v2 = sec_next(&v1, vec![revoked, sec_entry(&second)], ssk);
     let peer = s.peer.user;
+    assert_eq!(second.device, SECOND_DEVICE);
     sec_ingest(&mut s.joiner, &s.relay, &peer, second.device, &[&v1, &v2]);
+}
+
+/// Fix round 2 (R1): the release runs the import's list check again. A signed list that revokes
+/// the sender's device between the wait and the attestation drops the post.
+#[test]
+fn a_shared_long_post_from_a_device_refused_meanwhile_is_dropped() {
+    let mut s = waiting_bot_post();
+    revoke_first_device(&mut s);
+    let peer = s.peer.user;
     s.joiner
         .core
         .account_kind_ingest(&peer, &account_kind_attestation(&peer, 1))
@@ -2871,4 +3209,231 @@ fn a_shared_post_deleted_while_it_waits_is_never_shown() {
         .expect("attested");
     assert_eq!(s.shown_seqs(), vec![s.posts[0]], "never shown");
     assert_eq!(awaiting(&s.joiner), 0);
+}
+
+/// `edited_history` of a Bot's long post, imported by a joiner that holds no attestation for the Bot: the post waits and
+/// the edit is stored.
+fn waiting_edited_post() -> Share {
+    let long = "a".repeat(16_000);
+    let mut s = edited_history(RawPeer::new_bot(0xe5, 0xe6), &long, Some(1));
+    let [message, edit, _] = s.posts[..] else {
+        panic!("three posts")
+    };
+    joiner_sql(
+        &s,
+        "DELETE FROM app_account_kinds WHERE user_id = ?1",
+        &s.peer.user,
+    );
+    let b = s.build(&[GROUP]);
+    s.send(&b);
+    let prints = s.prints(&s.posts);
+    assert_eq!(
+        s.import(&b, &[(GROUP, prints)]),
+        (2, 0, vec![(GROUP, message, message)])
+    );
+    assert_eq!(awaiting(&s.joiner), 1);
+    assert!(stored_at(&s.joiner, edit));
+    s
+}
+
+/// Changes one row of the joiner's store; `sql` names `value` as `?1`.
+fn joiner_sql(s: &Share, sql: &str, value: &[u8]) {
+    let c = s.joiner.probe.lock().expect("lock");
+    assert_eq!(c.execute(sql, [value]).expect(sql), 1, "{sql}");
+}
+
+fn attest_peer(s: &mut Share, kind: u8) {
+    let peer = s.peer.user;
+    s.joiner
+        .core
+        .account_kind_ingest(&peer, &account_kind_attestation(&peer, kind))
+        .expect("attested");
+    assert_eq!(awaiting(&s.joiner), 0);
+}
+
+/// The message waits for its sender's attestation: the edit stays with it, and shares its fate.
+#[test]
+fn an_edit_of_a_waiting_message_shares_its_fate() {
+    for (kind, kept) in [(1, true), (0, false)] {
+        let mut s = waiting_edited_post();
+        let [message, edit, later] = s.posts[..] else {
+            panic!("three posts")
+        };
+        attest_peer(&mut s, kind);
+        assert_eq!(stored_at(&s.joiner, edit), kept);
+        assert_eq!(
+            s.shown_seqs(),
+            if kept {
+                vec![message, later]
+            } else {
+                vec![later]
+            }
+        );
+        if kept {
+            assert_eq!(s.shown()[0].1, "second words");
+        }
+    }
+}
+
+/// The live row of the post comes while its shared copy waits. The release does not store the copy, but the message is
+/// shown, so its edit stays.
+#[test]
+fn an_edit_stays_when_the_release_finds_its_message_shown() {
+    let mut s = waiting_edited_post();
+    let [message, edit, later] = s.posts[..] else {
+        panic!("three posts")
+    };
+    let env = fold_envelope(FIRST, EnvelopeType::Message, None, &"a".repeat(16_000));
+    s.joiner
+        .probe
+        .lock()
+        .expect("lock")
+        .execute(
+            "INSERT INTO app_messages (group_id, seq, epoch, recv_ts, status, sender_user, sender_device, msg_id, type, body, \
+             envelope, franking_tag) VALUES (?1, ?2, 1, 1, 0, ?3, ?4, ?5, 0, ?6, ?7, zeroblob(32))",
+            rusqlite::params![
+                GROUP.as_slice(),
+                message as i64,
+                s.peer.user.as_slice(),
+                s.peer.device.as_slice(),
+                FIRST.as_slice(),
+                env.body,
+                env.encode().expect("envelope"),
+            ],
+        )
+        .expect("the live row");
+    attest_peer(&mut s, 1);
+    assert!(stored_at(&s.joiner, edit));
+    assert_eq!(s.shown_seqs(), vec![message, later]);
+}
+
+/// The post is not stored although its sender is a Bot after all: the edit goes with it on every way out of the release.
+/// Only an entry that cannot be read, or whose envelope cannot, names no message: its edit stays.
+#[test]
+fn an_edit_goes_with_a_waiting_message_that_the_release_drops() {
+    let entry = |s: &Share| -> Vec<u8> {
+        let c = s.joiner.probe.lock().expect("lock");
+        c.query_row("SELECT entry FROM app_awaiting_kind", [], |r| r.get(0))
+            .expect("the waiting entry")
+    };
+    let put = |s: &Share, bytes: &[u8]| {
+        joiner_sql(s, "UPDATE app_awaiting_kind SET entry = ?1", bytes);
+    };
+    type Change<'a> = &'a dyn Fn(&mut Share);
+    let cases: [(&str, bool, Change<'_>); 7] = [
+        ("a byte too many", false, &|s| {
+            let mut bytes = entry(s);
+            bytes.push(0);
+            put(s, &bytes);
+        }),
+        ("no sharer", false, &|s| {
+            let sharer = s.sharer.user;
+            joiner_sql(
+                s,
+                "UPDATE app_awaiting_kind SET sharer = NULL WHERE sharer = ?1",
+                &sharer,
+            );
+        }),
+        ("no tag", false, &|s| {
+            let sharer = s.sharer.user;
+            joiner_sql(
+                s,
+                "UPDATE app_awaiting_kind SET tag = NULL WHERE sharer = ?1",
+                &sharer,
+            );
+        }),
+        ("a forgotten group", false, &|s| {
+            joiner_sql(s, "DELETE FROM app_groups WHERE group_id = ?1", &GROUP);
+        }),
+        // An entry this device cannot check keeps the post out, and shows nothing of it.
+        ("a removal", false, &|s| {
+            let target = s.posts[0];
+            let read = s
+                .joiner
+                .core
+                .ingest_removals(&GROUP, &[unchecked_removal(target)]);
+            assert_eq!(read.expect("the feed moves on"), 1);
+        }),
+        ("no sender", true, &|s| {
+            let bytes = entry(s);
+            let user = [&[0x50][..], &s.peer.user].concat();
+            let at = bytes
+                .windows(user.len())
+                .position(|w| w == user)
+                .expect("the sender");
+            put(
+                s,
+                &[&bytes[..at], &[0xf6], &bytes[at + user.len()..]].concat(),
+            );
+        }),
+        ("an unreadable envelope", true, &|s| {
+            let mut bytes = entry(s);
+            bytes[8_000] = 0xff;
+            put(s, &bytes);
+        }),
+    ];
+    for (what, kept, change) in cases {
+        let mut s = waiting_edited_post();
+        let [message, edit, later] = s.posts[..] else {
+            panic!("three posts")
+        };
+        change(&mut s);
+        attest_peer(&mut s, 1);
+        assert!(!stored_at(&s.joiner, message), "{what}");
+        assert_eq!(stored_at(&s.joiner, edit), kept, "{what}");
+        assert!(stored_at(&s.joiner, later), "{what}");
+    }
+}
+
+/// The post's device was revoked while it waited. Its edit, which another device of the author sent, goes with it.
+#[test]
+fn an_edit_goes_with_a_waiting_message_of_a_refused_device() {
+    let mut s = waiting_edited_post();
+    let [message, edit, _] = s.posts[..] else {
+        panic!("three posts")
+    };
+    joiner_sql(
+        &s,
+        "UPDATE app_messages SET sender_device = ?1 WHERE type = 1",
+        &SECOND_DEVICE,
+    );
+    revoke_first_device(&mut s);
+    assert_eq!(stored(&s.joiner, edit).0, 0, "the edit is not refused");
+    attest_peer(&mut s, 1);
+    assert!(!stored_at(&s.joiner, message));
+    assert!(!stored_at(&s.joiner, edit));
+}
+
+/// The post is deleted while it waits for its sender's attestation, by the instance's word or by a removal this device
+/// checked. No release runs for it any more, and its edit goes with it: no table, bundle or chunk has the edit's text.
+#[test]
+fn an_edit_goes_with_a_waiting_message_that_is_deleted() {
+    for removed in [false, true] {
+        let mut s = waiting_edited_post();
+        let [message, edit, later] = s.posts[..] else {
+            panic!("three posts")
+        };
+        if removed {
+            let entry = signed_removal(&mut s.sharer, &GROUP, 1, message);
+            let checked = s.joiner.core.removal_verifies(&GROUP, &entry);
+            assert!(checked.expect("the entry"));
+            let read = s.joiner.core.ingest_removals(&GROUP, &[entry]);
+            assert_eq!(read.expect("the removal"), 1);
+        } else {
+            s.joiner
+                .core
+                .message_deleted(&GROUP, message)
+                .expect("op 21");
+        }
+        assert_eq!(awaiting(&s.joiner), 0);
+        assert_eq!(
+            s.joiner.places("second words"),
+            [""; 0],
+            "removed {removed}"
+        );
+        assert!(!leaves(&mut s.joiner, "second words"), "removed {removed}");
+        assert!(!stored_at(&s.joiner, edit), "removed {removed}");
+        attest_peer(&mut s, 1);
+        assert_eq!(s.shown_seqs(), [later], "removed {removed}");
+    }
 }

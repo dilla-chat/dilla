@@ -102,10 +102,25 @@ What the GitHub release shows:
    and that the tree has a green `server` run on `main` (never a pull request run; the gate waits up to 150 minutes for
    one that is still running: `scripts/server-release-gate.mjs`). The build jobs make `dillad` and `dillabot` for
    amd64 and arm64, the Bot's native helper and the wasm core. The `release` job stamps the tag into
-   `install.sh` and `install-bot.sh`, writes `SHA256SUMS` over the nine files, builds the notes and creates the
-   release in one step, so an incomplete release is never public.
+   `install.sh` and `install-bot.sh`, writes `SHA256SUMS` over the nine files, builds the notes, attests all ten files
+   (a signed statement of which workflow and commit built them, with one retry when Sigstore answers an error) and
+   creates the release in one step, so an incomplete release is never public. Without the attestations there is no
+   release: re-run the failed job.
 4. When it succeeds, "releases feed" starts by itself and lists the new release (below).
-5. Tell the person who runs production to upgrade: `install.sh --upgrade` and then `install-bot.sh --upgrade` of the
+5. Check the published release, every file of it (`gh attestation verify` takes one file at a time):
+
+   ```sh
+   gh release download server-v0.6.1 --dir check && cd check
+   sha256sum --check --strict SHA256SUMS
+   for file in *; do
+     gh attestation verify "$file" --repo dilla-chat/dilla \
+       --signer-workflow dilla-chat/dilla/.github/workflows/server-release.yml \
+       --source-ref refs/tags/server-v0.6.1 || { echo "NOT VERIFIED: $file"; break; }
+   done
+   ```
+
+   Releases before `server-v0.6.1` have no attestations.
+6. Tell the person who runs production to upgrade: `install.sh --upgrade` and then `install-bot.sh --upgrade` of the
    same release, as `docs/deploy/README.md` describes.
 
 Nothing in a server release changes the desktop app, and no desktop workflow runs.

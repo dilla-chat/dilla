@@ -138,18 +138,17 @@ type PendingHistoryRow = (
     [u8; 16],
     [u8; 16],
 );
-/// An outbox row: its `msg_id`, the stored envelope bytes and the envelope they decode to.
-type OutboxEntry = ([u8; 16], Vec<u8>, Envelope);
-/// The group's unresolved outbox row (in any state: in flight, failed after a lost answer, or
-/// queued again after an echo wait) whose envelope commitment `C` is `served`: the served row is
-/// that row's upload, which the server stored. `C` is keyed by the envelope's random `k_f`, so it
-/// names one envelope; adopting it is what keeps a stored upload from being sent again.
-fn unresolved_with(
+/// Takes the group's outbox entry (in any state: in flight, failed after a lost answer, or queued
+/// again after an echo wait) whose envelope commitment `C` is `served` out of the outbox, and
+/// answers its stored envelope: the served row, or a copy of it, is that entry's upload, which the
+/// server stored, so it is never sent again. `C` is keyed by the envelope's random `k_f`, so it
+/// names one envelope.
+pub(super) fn settle_sent(
     c: &rusqlite::Connection,
     id: &[u8; 16],
     served: &[u8; 32],
-) -> Result<Option<OutboxEntry>, StorageError> {
-    let mut stmt = c.prepare(
+) -> Result<Option<(Vec<u8>, Envelope)>, StorageError> {
+    let mut stmt = c.prepare_cached(
         "SELECT msg_id,envelope FROM app_outbox WHERE group_id=?1 ORDER BY queue_seq,created,msg_id",
     )?;
     let rows = stmt
@@ -164,10 +163,47 @@ fn unresolved_with(
             .commitment()
             .map_err(|_| StorageError::Sqlite("outbox envelope has no commitment".into()))?;
         if &commitment == served {
-            return Ok(Some((msg_id, bytes, env)));
+            c.execute(
+                "DELETE FROM app_outbox WHERE msg_id=?1",
+                [msg_id.as_slice()],
+            )?;
+            return Ok(Some((bytes, env)));
         }
     }
     Ok(None)
+}
+/// [`settle_sent`] for a copy that the archive or another member brings, when it names this device of `user` as the
+/// sender: anybody who received the envelope can upload it again as their own, and that says nothing of this device's
+/// upload. Of a message that was removed the copy is the last this device hears.
+pub(super) fn settle_copy(
+    c: &rusqlite::Connection,
+    user: &[u8; 16],
+    device: &[u8; 16],
+    entry: &super::archive::Entry<'_>,
+) -> Result<(), StorageError> {
+    if entry.sender_user != Some(*user) || entry.sender_device != *device {
+        return Ok(());
+    }
+    let commitment = entry
+        .envelope
+        .and_then(|bytes| Envelope::decode(bytes).ok())
+        .and_then(|env| env.commitment().ok());
+    if let Some(commitment) = commitment
+        && let Some((_, env)) = settle_sent(c, &entry.group_id, &commitment)?
+        && super::removals::is_removed(c, &entry.group_id, entry.seq)?
+    {
+        fold::record_sent_purge(c, &entry.group_id, entry.seq, user, &env)?;
+    }
+    Ok(())
+}
+/// The envelope commitment a served row carries: its field and the ciphertext's authenticated data,
+/// which must agree when both are there.
+fn served_commitment(row: &wire::MessageRow) -> Option<[u8; 32]> {
+    let carried = row.blob.as_deref().and_then(wire::blob_commitment);
+    match (row.commitment, carried) {
+        (Some(field), Some(blob)) if field != blob => None,
+        (field, blob) => field.or(blob),
+    }
 }
 fn apply_message(
     c: &rusqlite::Connection,
@@ -176,119 +212,92 @@ fn apply_message(
     own: &Own,
     group: &DillaGroup,
 ) -> Result<(bool, bool), StorageError> {
-    if row.deleted {
-        // A sender's deletion wins over any provenance, as `message_deleted` (op 21) does
-        // (protocol/04, "Delete wins").
-        if super::removals::delete_checked(c, id, row.seq, &own.user_id, Edits::Authors)?.is_some()
-        {
-            return Ok((true, false));
+    // The upload of an outbox entry (in flight, failed or queued again): its commitment survives a deletion.
+    let sent = match served_commitment(row) {
+        Some(served) if row.uploader_device == own.device_id => settle_sent(c, id, &served)?,
+        _ => None,
+    };
+    let settled = sent.is_some();
+    // A sender's deletion wins over any provenance, as `message_deleted` (op 21) does
+    // (protocol/04, "Delete wins").
+    if row.deleted
+        && super::removals::delete_checked(c, id, row.seq, &own.user_id, Edits::Authors)?.is_some()
+    {
+        if let Some((_, env)) = &sent {
+            fold::record_sent_purge(c, id, row.seq, &own.user_id, env)?;
         }
-        // The deleted upload of an unresolved outbox row (its commitment survives the deletion): the
-        // server stored it, so the outbox row is done and never resent.
-        if row.uploader_device == own.device_id
-            && let Some(served) = row.commitment.as_ref()
-            && let Some((msg_id, _, env)) = unresolved_with(c, id, served)?
-        {
-            let marker = StoredMessage {
-                status: STATUS_DELETED,
-                sender_user: Some(&own.user_id),
-                sender_device: &own.device_id,
-                sender_leaf: Some(group.own_leaf_index().u32()),
-                sender_kind: Some(own.kind),
-                sender_tier: Some(own.tier),
-                msg_id: Some(env.msg_id.as_bytes()),
-                ty: Some(env.kind.as_u8()),
-                reply_to: env.reply_to.as_ref().map(MsgId::as_bytes),
-                thread_id: env.thread_id.as_ref().map(MsgId::as_bytes),
-                ..empty_message(id, row, STATUS_DELETED, "")
-            };
-            insert_message(c, &marker)?;
-            if let Some(target) = fold::target_of(
-                Some(i64::from(env.kind.as_u8())),
-                Some(*env.msg_id.as_bytes()),
-                env.reply_to.as_ref().map(|r| *r.as_bytes()),
-            ) {
-                fold::refold(
-                    c,
-                    id,
-                    &target,
-                    &fold::scope_of(
-                        Some(i64::from(env.kind.as_u8())),
-                        Some(own.user_id),
-                        &env.body,
-                    ),
-                    None,
-                    None,
-                )?;
-            }
-            c.execute(
-                "DELETE FROM app_outbox WHERE msg_id=?1",
-                [msg_id.as_slice()],
-            )?;
-            return Ok((true, true));
-        }
-        insert_message(c, &empty_message(id, row, STATUS_DELETED, ""))?;
-        return Ok((true, false));
+        return Ok((true, settled));
     }
     // MLS application still happened before this storage step. A moderation tombstone only
     // suppresses presentation and retained plaintext; it is never treated as an MLS envelope.
-    if super::removals::is_removed(c, id, row.seq)? {
-        insert_message(c, &empty_message(id, row, STATUS_DELETED, ""))?;
-        return Ok((true, false));
-    }
-    if row.blob.is_none() {
-        insert_message(
-            c,
-            &empty_message(id, row, STATUS_CANNOT_DECRYPT, REASON_PRUNED),
-        )?;
-        return Ok((true, false));
-    }
-    if row.uploader_device == own.device_id {
-        if message_stored(c, id, row.seq)? {
-            return Ok((false, false));
-        }
-        // Adopted only as the upload of the outbox row (in flight, failed or queued again) whose
-        // envelope commitment the row carries (the served field and the ciphertext's
-        // authenticated data, which must agree when both are there). Anything else is an own
-        // upload this device cannot place.
-        let carried = row.blob.as_deref().and_then(wire::blob_commitment);
-        let served = match (row.commitment, carried) {
-            (Some(field), Some(blob)) if field != blob => None,
-            (field, blob) => field.or(blob),
+    if row.deleted || super::removals::is_removed(c, id, row.seq)? {
+        let Some((_, env)) = sent else {
+            insert_message(c, &empty_message(id, row, STATUS_DELETED, ""))?;
+            return Ok((true, false));
         };
-        let adopt = match served {
-            Some(served) => unresolved_with(c, id, &served)?,
-            None => None,
+        let marker = StoredMessage {
+            status: STATUS_DELETED,
+            sender_user: Some(&own.user_id),
+            sender_device: &own.device_id,
+            sender_leaf: Some(group.own_leaf_index().u32()),
+            sender_kind: Some(own.kind),
+            sender_tier: Some(own.tier),
+            msg_id: Some(env.msg_id.as_bytes()),
+            ty: Some(env.kind.as_u8()),
+            reply_to: env.reply_to.as_ref().map(MsgId::as_bytes),
+            thread_id: env.thread_id.as_ref().map(MsgId::as_bytes),
+            ..empty_message(id, row, STATUS_DELETED, "")
         };
-        if let Some((msg_id, bytes, env)) = adopt {
-            insert_message(
-                c,
-                &own_message(id, row, own, &env, &bytes, group.own_leaf_index().u32()),
-            )?;
-            refold_insert(
+        insert_message(c, &marker)?;
+        if let Some(target) = fold::target_of(
+            Some(i64::from(env.kind.as_u8())),
+            Some(*env.msg_id.as_bytes()),
+            env.reply_to.as_ref().map(|r| *r.as_bytes()),
+        ) {
+            fold::refold(
                 c,
                 id,
-                row.seq,
-                &env,
-                &own.user_id,
-                &own.device_id,
-                Some(own),
+                &target,
+                &fold::scope_of(
+                    Some(i64::from(env.kind.as_u8())),
+                    Some(own.user_id),
+                    &env.body,
+                ),
+                None,
+                None,
             )?;
-            c.execute(
-                "DELETE FROM app_outbox WHERE msg_id=?1",
-                [msg_id.as_slice()],
-            )?;
-            return Ok((true, true));
         }
+        fold::record_sent_purge(c, id, row.seq, &own.user_id, &env)?;
+        return Ok((true, true));
+    }
+    if let Some((bytes, env)) = sent {
         insert_message(
             c,
-            &empty_message(id, row, STATUS_CANNOT_DECRYPT, REASON_OWN_UNKNOWN),
+            &own_message(id, row, own, &env, &bytes, group.own_leaf_index().u32()),
         )?;
-        return Ok((true, false));
+        refold_insert(
+            c,
+            id,
+            row.seq,
+            &env,
+            &own.user_id,
+            &own.device_id,
+            Some(own),
+        )?;
+        return Ok((true, true));
     }
-    Err(StorageError::Sqlite(
-        "message branch was not selected".into(),
-    ))
+    let reason = if row.blob.is_none() {
+        REASON_PRUNED
+    } else if row.uploader_device == own.device_id {
+        // An own upload this device cannot place.
+        REASON_OWN_UNKNOWN
+    } else {
+        return Err(StorageError::Sqlite(
+            "message branch was not selected".into(),
+        ));
+    };
+    insert_message(c, &empty_message(id, row, STATUS_CANNOT_DECRYPT, reason))?;
+    Ok((true, false))
 }
 
 impl ClientCore {
@@ -361,6 +370,7 @@ impl ClientCore {
                                 c.execute("UPDATE app_messages SET reason=?3 WHERE group_id=?1 AND seq=?2 AND status=1",
                                     params![id.as_slice(), *seq as i64, ProtocolError::EnvelopeLimit.code()])?;
                                 c.execute("DELETE FROM app_pending_history WHERE group_id=?1 AND seq=?2", params![id.as_slice(), *seq as i64])?;
+                                super::unlinked::owe(c)?;
                                 return Ok(());
                             }
                             let roles = own_roles_of(c, id)?;
@@ -381,13 +391,6 @@ impl ClientCore {
                                     && (mentions_me_gated(&envelope.body, &own.user_id, &roles, &mentionable, broadcast)
                                         || replies_to_me(c, id, envelope.reply_to.as_ref().map(MsgId::as_bytes), &own.user_id)?),
                             })?;
-                            super::bot_events::record_accepted(
-                                c, &group, id, *seq, &own,
-                                &sender, *leaf, &member.signature_key, *epoch, *recv_ts,
-                                envelope.msg_id.as_bytes(), envelope.kind.as_u8(), &envelope.body,
-                                envelope.reply_to.as_ref().map(|v| v.as_bytes()),
-                                envelope.thread_id.as_ref().map(|v| v.as_bytes()),
-                            )?;
                             refold_insert(c, id, *seq, &envelope, sender.user_id.as_bytes(),
                                 sender.device_id.as_bytes(), Some(&own))?;
                             // Wire 9, as on a live row: a released type 9 in a DM is judged now. A
@@ -714,9 +717,7 @@ impl ClientCore {
         }
         let (changed, proposals): (bool, i64) = self.write(|_, u| {
             Ok(u.with_conn(|c| {
-                let changed =
-                    super::removals::delete_checked(c, id, seq, &own.user_id, Edits::Authors)?
-                        == Some(true);
+                let changed = super::removals::instance_deleted(c, id, seq, &own.user_id)?;
                 let proposals = c.query_row(
                     "SELECT COUNT(*) FROM app_proposals WHERE group_id=?1",
                     [id.as_slice()],
@@ -885,7 +886,7 @@ impl ClientCore {
                                                     "UPDATE app_groups SET state=4,next_seq=?2,epoch=0,pending_commit=0 WHERE group_id=?1",
                                                     params![id.as_slice(), seq as i64 + 1],
                                                 )?;
-                                                Ok(())
+                                                super::bot_intents::drop_left_posts(c, id)
                                             })?;
                                             epoch_changed = true;
                                             return Ok(true);
@@ -1146,18 +1147,6 @@ impl ClientCore {
                                                     || replies_to_me(c, id, r.envelope.reply_to.as_ref().map(MsgId::as_bytes), &own.user_id)?),
                                         };
                                         insert_message(c, &msg)?;
-                                        if status == STATUS_OK
-                                            && let Some(member) = sender_member.as_ref()
-                                        {
-                                            super::bot_events::record_accepted(
-                                                c, &group, id, m.seq, &own,
-                                                &r.sender, r.sender_leaf, &member.signature_key,
-                                                r.epoch, m.recv_ts, r.envelope.msg_id.as_bytes(),
-                                                r.envelope.kind.as_u8(), &r.envelope.body,
-                                                r.envelope.reply_to.as_ref().map(|v| v.as_bytes()),
-                                                r.envelope.thread_id.as_ref().map(|v| v.as_bytes()),
-                                            )?;
-                                        }
                                         refold_insert(c, id, m.seq, &r.envelope, r.sender.user_id.as_bytes(), r.sender.device_id.as_bytes(), Some(&own))?;
                                         // Wire 9: an accepted type 9 in a DM carries its sender's
                                         // profile-picture record; it is stored out of sight above.
@@ -1175,9 +1164,11 @@ impl ClientCore {
                                         }
                                         // A row held for its sender's list that a restored copy
                                         // kept out leaves no evidence behind: the copy stays the
-                                        // row (fix round 1 #4; protocol/06 § Restore).
+                                        // row (fix round 1 #4; protocol/06 § Restore). A Bot
+                                        // keeps none: the row stays refused, without its text.
                                         if insert_message(c, &empty)?
                                             && let Some(r) = pending_application.as_ref()
+                                            && !super::bot_identity::is_bot_store(c)?
                                         {
                                             c.execute("INSERT INTO app_pending_history(group_id,user_id,device_id,seq,ciphertext,envelope,sender_leaf,sender_credential) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
                                                 params![id.as_slice(),r.sender.user_id.as_bytes(),r.sender.device_id.as_bytes(),m.seq as i64,m.blob.as_deref().unwrap_or_default(),

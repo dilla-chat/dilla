@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use dilla_client::Client;
-use dilla_client::features::voice::{MediaLink, Voice};
+use dilla_client::features::voice::{MediaLink, MicAsk, Voice};
 use dilla_client::features::voice_prefs::values::{InputMode, NoisePreference, VoiceValues};
 use dilla_client::features::voice_prefs::volume::{GainState, gain_of};
 use dilla_client::state::voice::{CameraStart, LocalShare, SfuRemote, ShareSetting, VoiceNotice};
@@ -22,9 +22,10 @@ use dilla_media::devices::AudioHost;
 use dilla_media::noise::NoiseMode;
 use dilla_media::sources::OpenError;
 use dilla_media::sources::desktop::{self, DesktopSource};
+use dilla_media::stop::{StopTicket, Stoppable, Stops, Stream};
 use dilla_media::{
     Call, CallOptions, CaptureSource, EpochFeed, IceServer, LiveKitToken, LocalVideos, MediaEvent,
-    Mic, RemoteVideos, ShareKind, ShareOptions, Side,
+    Mic, MuteSwitch, RemoteVideos, ShareKind, ShareOptions, Side,
 };
 use tokio::sync::{mpsc, watch};
 use zeroize::Zeroizing;
@@ -181,8 +182,6 @@ pub type SpeakerSwitchTask = std::pin::Pin<
 
 /// The microphone controls of a call the loop uses ([`Call`]'s; a fake in tests).
 pub trait CallMic {
-    fn set_muted(&self, muted: bool);
-    fn set_deafened(&self, on: bool);
     fn set_apm_flags(&self, flags: ApmFlags);
     fn set_input(&self, input: dilla_media::gate::InputConfig);
     /// The noise mode the device microphone runs; `None` without one.
@@ -197,12 +196,6 @@ pub trait CallMic {
 }
 
 impl CallMic for Call {
-    fn set_muted(&self, muted: bool) {
-        Call::set_muted(self, muted);
-    }
-    fn set_deafened(&self, on: bool) {
-        Call::set_deafened(self, on);
-    }
     fn set_apm_flags(&self, flags: ApmFlags) {
         Call::set_apm_flags(self, flags);
     }
@@ -229,19 +222,16 @@ impl CallMic for Call {
     }
 }
 
-/// What the call's loop applied to the microphone: the mute and deafen, and the voice settings.
+/// The voice settings the call's loop applied to the microphone. The mute and the deafen are not the loop's
+/// ([`follow_mute`]).
 pub struct MicApplied {
-    want: Option<(bool, bool)>,
     settings: MicSettings,
 }
 
 impl MicApplied {
     /// The settings the call joined with.
     pub fn new(settings: MicSettings) -> Self {
-        Self {
-            want: None,
-            settings,
-        }
+        Self { settings }
     }
 
     /// The settings applied last.
@@ -249,21 +239,15 @@ impl MicApplied {
         &self.settings
     }
 
-    /// One pass of the loop: the mute and deafen `want` first, then whatever changed in `now`. A device or noise switch
-    /// waits for the device (and the enhanced model), so it runs as a task of its own and its outcome reaches `switched`:
-    /// the pass never waits for it, so a mute, a key, a leave never wait behind a device that is slow or hangs.
+    /// One pass of the loop: whatever changed in `now`. A device or noise switch waits for the device (and the enhanced
+    /// model), so it runs as a task of its own and its outcome reaches `switched`: the pass never waits for it, so a
+    /// leave never waits behind a device that is slow or hangs.
     pub async fn pass(
         &mut self,
         call: &impl CallMic,
-        want: (bool, bool),
         now: MicSettings,
         switched: &mpsc::UnboundedSender<Result<NoiseMode, dilla_media::MediaError>>,
     ) {
-        if self.want != Some(want) {
-            call.set_muted(want.0);
-            call.set_deafened(want.1);
-            self.want = Some(want);
-        }
         let changes = self.settings.changes(&now);
         if !changes.any() {
             return;
@@ -307,20 +291,144 @@ impl MicApplied {
     }
 }
 
-/// The microphone is live: not muted or deafened, and in push-to-talk mode only while the key is held.
-/// What the call's microphone should be now, `(muted, deafened)`, from the settings as they are now (review I2: the mode
-/// is read on every pass, so a switch to push to talk mid-call applies at once, as session.ts `setMode` does).
-pub fn mic_want(prefs: &dilla_client::prefs::Prefs, s: &AppState) -> (bool, bool) {
+/// The person's own switches as the published state has them.
+fn published(s: &AppState) -> MicAsk {
+    MicAsk {
+        muted: s.voice.self_mute,
+        deafened: s.voice.self_deaf,
+        ptt_held: s.voice.ptt_held,
+    }
+}
+
+/// The person's own switches as they count now, for the microphone and for what is drawn alike: each is closed when the
+/// published state or what was last asked closes it, and open only when both are open. So a press that closes counts at
+/// once, and one that opens counts when the state says so too. A deafened device is muted. A moderator's mute is not in it.
+pub fn own_switches(s: &AppState, ask: MicAsk) -> MicAsk {
+    let state = published(s);
+    let deafened = state.deafened || ask.deafened;
+    MicAsk {
+        muted: state.muted || ask.muted || deafened,
+        deafened,
+        ptt_held: state.ptt_held && ask.ptt_held,
+    }
+}
+
+/// What the call's microphone should be now, `(muted, deafened)`, from the state and the ask ([`own_switches`]) and the
+/// settings as they are now (review I2: the mode is read on every change of the state, so a switch to push to talk
+/// mid-call applies at once, as session.ts `setMode` does). A moderator's mute closes it whatever is asked.
+pub fn mic_want(prefs: &dilla_client::prefs::Prefs, s: &AppState, ask: MicAsk) -> (bool, bool) {
     let ptt = VoiceValues::read(prefs).mode == InputMode::Ptt;
     let (_, server_deaf) = dilla_client::features::voice_moderation::own_locked(s);
-    (!mic_open(s, ptt), s.voice.self_deaf || server_deaf)
+    let own = own_switches(s, ask);
+    (!opens(s, own, ptt), own.deafened || server_deaf)
+}
+
+/// Applies `(muted, deafened)` ([`mic_want`]) as it is now and on every change of the state or the ask, and awaits nothing
+/// else: nothing the call's loop or the client's publisher waits for can hold a mute back. Once no state can come any more
+/// it applies `(true, true)` and returns; ended from outside (the call is over) or by a panic it applies the same as it
+/// goes, also when it never ran. Nothing starts it again: a microphone whose follower is gone stays closed for the rest of its call. The ask's
+/// sender says nothing of an end: it may outlive the client, and once it is gone the last ask stands.
+fn follow_mute<F: FnMut((bool, bool))>(
+    mut states: watch::Receiver<Arc<AppState>>,
+    mut asks: watch::Receiver<MicAsk>,
+    prefs: dilla_client::prefs::Prefs,
+    apply: F,
+) -> impl std::future::Future<Output = ()> + use<F> {
+    let mut apply = EndsClosed(apply);
+    async move {
+        let mut applied = None;
+        let mut asking = true;
+        loop {
+            // The ask last: it is the newer of the two.
+            let s = states.borrow_and_update().clone();
+            let ask = *asks.borrow_and_update();
+            let want = mic_want(&prefs, &s, ask);
+            if applied != Some(want) {
+                (apply.0)(want);
+                applied = Some(want);
+            }
+            tokio::select! {
+                r = states.changed() => if r.is_err() { return },
+                r = asks.changed(), if asking => asking = r.is_ok(),
+            }
+        }
+    }
+}
+
+/// [`follow_mute`]'s end, whichever way it comes: the last thing applied is `(true, true)`.
+struct EndsClosed<F: FnMut((bool, bool))>(F);
+
+impl<F: FnMut((bool, bool))> Drop for EndsClosed<F> {
+    fn drop(&mut self) {
+        // Also when a panic ended it. A second panic, here, may not leave this drop: it would end the process.
+        let close = std::panic::AssertUnwindSafe(|| (self.0)((true, true)));
+        let _ = std::panic::catch_unwind(close);
+    }
+}
+
+/// [`follow_mute`] for one call's `switch`, until `link`'s join is over ([`superseded`]): a leave or a move closes the
+/// switch at once, also while the call still joins. The call's loop ends on the same condition ([`until_over`]), so a rejoin
+/// of the same call gets a switch and a follower of its own.
+fn follow_call(
+    states: watch::Receiver<Arc<AppState>>,
+    asks: watch::Receiver<MicAsk>,
+    prefs: dilla_client::prefs::Prefs,
+    links: watch::Receiver<Option<Arc<MediaLink>>>,
+    link: Arc<MediaLink>,
+    switch: MuteSwitch,
+) -> impl std::future::Future<Output = ()> {
+    let mute = follow_mute(
+        states,
+        asks,
+        prefs,
+        drive(switch, links.clone(), link.clone()),
+    );
+    async move {
+        tokio::select! {
+            biased;
+            () = superseded(links, &link) => {}
+            () = mute => {}
+        }
+    }
+}
+
+/// Runs a call's `follower` as a task of its own, ended when the set is dropped. It has run once when this returns: a task
+/// that was only spawned waits until the caller does, and a join opens its devices first.
+async fn follow_apart(
+    follower: impl std::future::Future<Output = ()> + Send + 'static,
+) -> tokio::task::JoinSet<()> {
+    let mut set = tokio::task::JoinSet::new();
+    set.spawn(follower);
+    tokio::task::yield_now().await;
+    set
+}
+
+/// What [`follow_call`] applies to: the call's own switch. The check here is for a leave or a move that lands after
+/// [`follow_call`] looked at the link and before [`follow_mute`] reads the state, in one poll: that state has lost the call,
+/// and with it a moderator's mute, and may not open the switch. (The client takes the link away before it publishes it.)
+fn drive(
+    switch: MuteSwitch,
+    links: watch::Receiver<Option<Arc<MediaLink>>>,
+    link: Arc<MediaLink>,
+) -> impl FnMut((bool, bool)) {
+    move |(muted, deafened)| {
+        let over = !is_current(&links, &link);
+        // The mute first: it is the one that may not wait.
+        switch.set_muted(muted || over);
+        switch.set_deafened(deafened || over);
+    }
 }
 
 /// The microphone is open: not muted or deafened by this person or by a moderator (the call's community), and in
 /// push-to-talk mode only while the key is held.
 pub fn mic_open(s: &AppState, ptt_mode: bool) -> bool {
+    opens(s, published(s), ptt_mode)
+}
+
+/// [`mic_open`] with the person's own switches as `own` has them.
+fn opens(s: &AppState, own: MicAsk, ptt_mode: bool) -> bool {
     let (server_mute, _) = dilla_client::features::voice_moderation::own_locked(s);
-    !(s.voice.self_mute || s.voice.self_deaf || server_mute) && (!ptt_mode || s.voice.ptt_held)
+    !(own.muted || own.deafened || server_mute) && (!ptt_mode || own.ptt_held)
 }
 
 /// stats.ts `LINK_EVERY_MS`: how often the link's ping is read.
@@ -335,10 +443,19 @@ const LINK_STALL: std::time::Duration = std::time::Duration::from_millis(1_500);
 /// a start that reaches it before it has taken up that call's media link, and runs it once it has; one for another call
 /// never carries into this one ([`Pending`]). A stop is never kept or dropped: it applies at once to whatever share runs,
 /// and cancels every kept start of its kind.
+///
+/// A start carries the ticket it took at its press ([`Stops`]): the stream stops itself at the press of its stop, so the
+/// stop's command only does what is left of it (the slot, the sound's books).
 pub enum Command {
     /// A camera share starts or stops, or the screen share stops (a screen share starts with [`Command::ShareScreen`]).
-    /// A start names its call; a stop may name none (it applies whatever call runs).
-    Share(ShareKind, bool, ShareOptions, Option<[u8; 16]>),
+    /// A start names its call; a stop may name none (it applies whatever call runs), and has no ticket.
+    Share(
+        ShareKind,
+        bool,
+        ShareOptions,
+        Option<[u8; 16]>,
+        Option<StopTicket>,
+    ),
     /// A screen share starts, together with its sound, in one command (Task 44 fix round 4), so no order of the loop's
     /// arms can see the start without it.
     ShareScreen {
@@ -352,16 +469,19 @@ pub enum Command {
         /// The sound section's state when the share started: the person's choice, or `Unset` (the window's own
         /// application, once found).
         sound: crate::screens::voice::ShareSound,
+        ticket: StopTicket,
+        /// The ticket of `sound`, which "No sound" stops without the share.
+        sound_ticket: StopTicket,
     },
     /// The application the shared window of the start `u64` plays, once found. It only ever reaches the share that start
     /// brought up, and never one whose sound the person chose.
-    WindowSound(u64, Option<dilla_media::app_audio::AppSource>),
+    WindowSound(u64, Option<AppSound>),
     /// The stream quality changed while sharing in the call `[u8; 16]`: the running screen share goes on at it (the same
     /// source).
     Quality(ShareOptions, [u8; 16]),
     /// The person's own choice in the call it names: the running screen share carries the sound of this application from
     /// now on (`None`: no sound, a stop, which may name no call), and so does a share still opening.
-    AppAudio(Option<dilla_media::app_audio::AppSource>, Option<[u8; 16]>),
+    AppAudio(Option<AppSound>, Option<[u8; 16]>),
     /// The window's call ended (the person left, or was taken out): no start kept from before runs any more, not even in
     /// a rejoin of the same call id.
     Forget,
@@ -374,6 +494,9 @@ pub enum Command {
     /// nothing, in this call or the next.
     Sound(SoundCommand),
 }
+
+/// An application's sound for the screen share, and the ticket of the press that asked for it.
+pub type AppSound = (dilla_media::app_audio::AppSource, StopTicket);
 
 /// What the soundboard's player asks of the call's speaker mix ([`Command::Sound`]). Each sound is a source of the
 /// call's own `PlayoutSink`, so it goes out through the output stream the call already has and never reaches the call
@@ -775,7 +898,7 @@ impl Command {
     /// stop that names no call, and for [`Command::Forget`].
     fn call(&self) -> Option<[u8; 16]> {
         match self {
-            Command::Share(_, _, _, call) | Command::AppAudio(_, call) => *call,
+            Command::Share(_, _, _, call, _) | Command::AppAudio(_, call) => *call,
             Command::ShareScreen { call, .. } | Command::Quality(_, call) => Some(*call),
             Command::WindowSound(..)
             | Command::Forget
@@ -1053,13 +1176,18 @@ pub struct MediaSession {
     screen_sound: Arc<Mutex<BTreeSet<String>>>,
     /// The application the running screen share publishes the sound of ([`MediaSession::app_sound`]).
     app_sound: Arc<Mutex<Option<dilla_media::app_audio::AppSource>>>,
-    /// Set by a camera stop the moment it is pressed ([`CameraStop`]).
-    camera_stop: CameraStop,
+    /// The stops pressed so far: each press stops what was started before it, whatever the call's loop awaits.
+    stops: Stops,
+    /// Where a stop shows at its press; `None` for a recording session.
+    voice: Option<Voice>,
     /// The connection statistics' latest snapshot ([`MediaSession::conn_snapshot`]).
     conn: super::conn::ConnSlot,
     /// Test hook: while it holds, [`run`] waits before it takes up a call's media link ([`MediaSession::hold_pickup`]).
     #[cfg(feature = "test-hooks")]
     hold: watch::Sender<bool>,
+    /// Test hook: the switch of the current call's microphone, or the last call's ([`MediaSession::mic_muted`]).
+    #[cfg(feature = "test-hooks")]
+    mic_switch: Arc<Mutex<Option<MuteSwitch>>>,
     /// Test hook: a recording session's commands, kept instead of run ([`MediaSession::recording`]).
     #[cfg(feature = "test-hooks")]
     recorded: Option<Mutex<mpsc::UnboundedReceiver<Command>>>,
@@ -1225,11 +1353,12 @@ impl MediaSession {
         let feed = FrameFeed::on(runtime.handle().clone());
         let screen_sound = Arc::new(Mutex::new(BTreeSet::new()));
         let app_sound = Arc::new(Mutex::new(None));
-        let camera_stop = CameraStop::default();
         let health = Arc::new(Mutex::new(super::conn::LinkHealth::default()));
         let conn = super::conn::ConnSlot::default();
         #[cfg(feature = "test-hooks")]
         let (hold, held) = watch::channel(false);
+        #[cfg(feature = "test-hooks")]
+        let mic_switch = Arc::new(Mutex::new(None));
         let ctx = Ctx {
             voice: client.voice(),
             states: client.state(),
@@ -1239,7 +1368,7 @@ impl MediaSession {
             feed: feed.clone(),
             screen_sound: screen_sound.clone(),
             app_sound: app_sound.clone(),
-            camera_stop: camera_stop.clone(),
+            starts: Mutex::default(),
             health,
             conn: conn.clone(),
             sources,
@@ -1250,6 +1379,8 @@ impl MediaSession {
             speaking_sent: Mutex::new(None),
             #[cfg(feature = "test-hooks")]
             held,
+            #[cfg(feature = "test-hooks")]
+            mic_switch: mic_switch.clone(),
             #[cfg(feature = "testing")]
             sound_sink,
         };
@@ -1265,10 +1396,13 @@ impl MediaSession {
             feed,
             screen_sound,
             app_sound,
-            camera_stop,
+            stops: Stops::default(),
+            voice: Some(client.voice()),
             conn,
             #[cfg(feature = "test-hooks")]
             hold,
+            #[cfg(feature = "test-hooks")]
+            mic_switch,
             #[cfg(feature = "test-hooks")]
             recorded: None,
         })
@@ -1291,9 +1425,11 @@ impl MediaSession {
             feed: FrameFeed::inline(),
             screen_sound: Arc::new(Mutex::new(BTreeSet::new())),
             app_sound: Arc::new(Mutex::new(None)),
-            camera_stop: CameraStop::default(),
+            stops: Stops::default(),
+            voice: None,
             conn: super::conn::ConnSlot::default(),
             hold,
+            mic_switch: Arc::new(Mutex::new(None)),
             recorded: Some(Mutex::new(rx)),
         }
     }
@@ -1338,6 +1474,28 @@ impl MediaSession {
         self.hold.send_replace(hold);
     }
 
+    /// Test hook: whether the call's microphone is muted at the audio path (what its feeder obeys), not what the state
+    /// says. After a call it is that call's; `None` before the first.
+    #[cfg(feature = "test-hooks")]
+    pub fn mic_muted(&self) -> Option<bool> {
+        self.mic_switch().map(|s| s.is_muted())
+    }
+
+    /// Test hook: the switch [`mic_muted`](MediaSession::mic_muted) reads, for a test that watches it past its call.
+    #[cfg(feature = "test-hooks")]
+    pub fn mic_switch(&self) -> Option<MuteSwitch> {
+        self.mic_switch
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    /// Test hook: as [`mic_muted`](MediaSession::mic_muted), whether the call's speaker is deafened.
+    #[cfg(feature = "test-hooks")]
+    pub fn speaker_deafened(&self) -> Option<bool> {
+        self.mic_switch().map(|s| s.is_deafened())
+    }
+
     fn send(&self, command: Command) {
         if let Some(commands) = &self.commands {
             let _ = commands.send(command);
@@ -1361,15 +1519,30 @@ impl MediaSession {
     }
 
     /// Starts or stops the camera, or stops the screen share ([`MediaSession::share_screen`] starts one). A start runs in
-    /// the call `call` (one the session has not taken up yet runs once it has; a start with no call never runs); a stop
-    /// applies at once to whatever share runs.
+    /// the call `call` (one the session has not taken up yet runs once it has; a start with no call never runs). A stop
+    /// takes effect here and now, on what runs and on what is still starting, and shows as off.
     pub fn share(&self, kind: ShareKind, on: bool, options: ShareOptions, call: Option<[u8; 16]>) {
-        if kind == ShareKind::Camera && !on {
-            // Seen by a camera start whose slot or publish is in flight, before its next step (the stop itself waits
-            // in the queue behind it).
-            self.camera_stop.press();
+        let stream = match kind {
+            ShareKind::Camera => Stream::Camera,
+            ShareKind::Screen => Stream::Screen,
+        };
+        if !on {
+            self.stops.press(stream);
+            if kind == ShareKind::Screen {
+                self.stop_app_sound();
+            }
+            if let Some(voice) = &self.voice {
+                voice.share_stopped(kind == ShareKind::Screen);
+            }
         }
-        self.send(Command::Share(kind, on, options, call));
+        let ticket = on.then(|| self.stops.ticket(stream));
+        self.send(Command::Share(kind, on, options, call, ticket));
+    }
+
+    /// The application's sound started before now stops, and the sound row says so.
+    fn stop_app_sound(&self) {
+        self.stops.press(Stream::AppSound);
+        *self.app_sound.lock().unwrap_or_else(|p| p.into_inner()) = None;
     }
 
     /// Starts a screen share of `source` (`None`: the system's own dialog chooses) with the sound section's state
@@ -1388,6 +1561,8 @@ impl MediaSession {
             options,
             token,
             sound,
+            ticket: self.stops.ticket(Stream::Screen),
+            sound_ticket: self.stops.ticket(Stream::AppSound),
         });
     }
 
@@ -1395,6 +1570,7 @@ impl MediaSession {
     /// the start is up it plays at once; a start that failed or was replaced drops it, and so does the person's own
     /// choice.
     pub fn window_sound(&self, token: u64, app: Option<dilla_media::app_audio::AppSource>) {
+        let app = app.map(|app| (app, self.stops.ticket(Stream::AppSound)));
         self.send(Command::WindowSound(token, app));
     }
 
@@ -1406,13 +1582,15 @@ impl MediaSession {
             .clone()
     }
 
-    /// The person's choice: shares the sound of `source` with the running screen share (`None` stops it) at once, and
-    /// with a screen share still opening once it is up.
+    /// The person's choice: shares the sound of `source` with the running screen share (`None`: no sound), and with a
+    /// screen share still opening once it is up. The sound there was stops here and now.
     pub fn app_audio(
         &self,
         source: Option<dilla_media::app_audio::AppSource>,
         call: Option<[u8; 16]>,
     ) {
+        self.stop_app_sound();
+        let source = source.map(|app| (app, self.stops.ticket(Stream::AppSound)));
         self.send(Command::AppAudio(source, call));
     }
 
@@ -1579,8 +1757,8 @@ struct Ctx {
     local_videos: Arc<Mutex<LocalVideos>>,
     feed: Arc<FrameFeed>,
     screen_sound: Arc<Mutex<BTreeSet<String>>>,
-    /// Set by a camera stop the moment it is pressed ([`CameraStop`]).
-    camera_stop: CameraStop,
+    /// The ticket of each kind's newest start that opened: what shows as off already ([`set_share`]).
+    starts: Mutex<HashMap<ShareKind, StopTicket>>,
     /// The call's reconnects, fed by [`in_call`] (connection statistics, Decision 5).
     health: Arc<Mutex<super::conn::LinkHealth>>,
     /// The connection statistics' latest snapshot while they are open ([`MediaSession::conn_snapshot`]).
@@ -1598,6 +1776,9 @@ struct Ctx {
     /// Test hook ([`MediaSession::hold_pickup`]).
     #[cfg(feature = "test-hooks")]
     held: watch::Receiver<bool>,
+    /// Test hook ([`MediaSession::mic_muted`], [`MediaSession::speaker_deafened`]).
+    #[cfg(feature = "test-hooks")]
+    mic_switch: Arc<Mutex<Option<MuteSwitch>>>,
     /// Tests (the `testing` feature): the sink every call's sounds go to instead of the call's own speaker
     /// ([`MediaSession::start_with_sink`]).
     #[cfg(feature = "testing")]
@@ -1750,7 +1931,7 @@ async fn run(ctx: Ctx, mut commands: mpsc::UnboundedReceiver<Command>) {
         }
         let link = links.borrow_and_update().clone();
         if let Some(link) = link {
-            in_call(&ctx, &link, &mut links, &mut commands, &mut pending).await;
+            in_call(&ctx, &link, &links, &mut commands, &mut pending).await;
             // A state published while the call ran (a leave's Idle) counts now: the `continue` below skips the idle
             // wait when the next link is already here, and a rejoin of the same channel is then a new call.
             catch_up_call_state(&mut states, &ctx.health);
@@ -1760,16 +1941,17 @@ async fn run(ctx: Ctx, mut commands: mpsc::UnboundedReceiver<Command>) {
                 pending.keep(c);
             }
             pending.forget(link.call_id);
-            // A move replaces the link while the old call runs (its loop saw the change and left): the new call's link
-            // is already here, so it is joined now, not after some later change.
+            // A move replaces the link while the old call runs, which ends it: the new call's link is already here, so it
+            // is joined now, not after some later change.
             // A dropped session (its commands channel closed) joins nothing more, a move's next call included.
             if commands.is_closed() {
                 return;
             }
+            // So is a rejoin's of the same call, a link of its own.
             if links
                 .borrow()
                 .as_ref()
-                .is_some_and(|l| l.call_id != link.call_id)
+                .is_some_and(|l| !same_join(l, &link))
             {
                 continue;
             }
@@ -1953,8 +2135,8 @@ pub fn apply_epoch(
 
 async fn in_call(
     ctx: &Ctx,
-    link: &MediaLink,
-    links: &mut watch::Receiver<Option<Arc<MediaLink>>>,
+    link: &Arc<MediaLink>,
+    links: &watch::Receiver<Option<Arc<MediaLink>>>,
     commands: &mut mpsc::UnboundedReceiver<Command>,
     pending: &mut Pending,
 ) {
@@ -1974,16 +2156,37 @@ async fn in_call(
     if denied {
         ctx.voice.set_notice(Some(VoiceNotice::MicDenied));
     }
+    // The call's one mute and deafen: every join of this call below is given it, one after the other.
+    let asks = ctx.voice.mic_ask();
+    let now = ctx.states.borrow().clone();
+    let ask = *asks.borrow();
+    let (muted, deafened) = mic_want(&ctx.prefs, &now, ask);
+    let switch = MuteSwitch::new(muted, deafened);
+    #[cfg(feature = "test-hooks")]
+    {
+        *ctx.mic_switch.lock().unwrap_or_else(|p| p.into_inner()) = Some(switch.clone());
+    }
+    // From before the join until this call's end, and beside everything it awaits below. A task of this runtime: the
+    // SDK spawns one for a track's mute. Dropping the set ends the follower, on every way out of here.
+    let follower = follow_apart(follow_call(
+        ctx.states.clone(),
+        asks,
+        ctx.prefs.clone(),
+        links.clone(),
+        link.clone(),
+        switch.clone(),
+    ))
+    .await;
     let options = |withheld: bool| {
         if denied {
             CallOptions {
                 mic: Mic::None,
-                muted: true,
+                switch: switch.clone(),
                 ..ctx.options_for(link)
             }
         } else {
             CallOptions {
-                muted: !mic_open(&ctx.states.borrow(), ctx.ptt_mode()),
+                switch: switch.clone(),
                 mic_withheld: withheld,
                 ..ctx.options_for(link)
             }
@@ -2013,16 +2216,17 @@ async fn in_call(
             feeder.abort();
             return;
         }
+        // Before the join: one that was left already opens no microphone.
+        () = superseded(links.clone(), link) => {
+            feeder.abort();
+            return;
+        }
         r = join_withholding(
             withheld,
             !denied,
             |w| Call::join_on(token_of(link), feed.clone(), options(w), ctx.host.clone()),
             muted_now,
         ) => r,
-        () = superseded(links.clone(), link.call_id) => {
-            feeder.abort();
-            return;
-        }
     };
     let (joined, withheld) = joined;
     let call = match joined {
@@ -2034,7 +2238,7 @@ async fn in_call(
             ctx.voice.set_notice(Some(VoiceNotice::MicLost));
             let listen = CallOptions {
                 mic: Mic::None,
-                muted: true,
+                switch: switch.clone(),
                 ..ctx.options_for(link)
             };
             let joined = tokio::select! {
@@ -2044,17 +2248,17 @@ async fn in_call(
                     return;
                 }
                 r = Call::join_on(token_of(link), feed, listen, ctx.host.clone()) => r,
-                () = superseded(links.clone(), link.call_id) => {
+                () = superseded(links.clone(), link) => {
                     feeder.abort();
                     return;
                 }
             };
             match joined {
                 Ok(call) => call,
-                Err(e) => return failed(ctx, links, link.call_id, feeder, &e),
+                Err(e) => return failed(ctx, links, link, feeder, &e),
             }
         }
-        Err(e) => return failed(ctx, links, link.call_id, feeder, &e),
+        Err(e) => return failed(ctx, links, link, feeder, &e),
     };
     let _ = slot.set(call.media());
     log::info!("{}", mic_applied.settings().log_line(call.mic_mode()));
@@ -2065,7 +2269,6 @@ async fn in_call(
     let mut states = ctx.states.clone();
     let mut levels = call.remote_audio_levels();
     let mut videos = call.remote_videos();
-    let mut local_videos = call.local_videos();
     let mut remotes = call.remote_participants();
     let mut events = call.events();
     // The call's media started: a rejoin of the same channel counts as a reconnect, another channel starts over.
@@ -2075,7 +2278,6 @@ async fn in_call(
         .joined(link.channel);
     let mut ended = call.shares_ended();
     let mut app_ended = call.app_audio_ended();
-    let mut room_end = call.ended();
     // The remote devices (hex) whose ring the call lit: it follows the audio the speaker plays (dilla-media
     // `speaking`). This device's own ring follows what its microphone sends, drawn only while the microphone sends.
     let mut rings = call.remote_speaking();
@@ -2133,9 +2335,8 @@ async fn in_call(
     // The devices whose sound plays (their ring lights for the clip's length), and when the first of those ends.
     let mut sound_lit: BTreeSet<DeviceId> = BTreeSet::new();
     let mut sound_ends: Option<Instant> = None;
-    // The loop is cancelled outright when the session is dropped: whatever an arm was awaiting (a share being
-    // published, an answer from the client) is let go, as a dropped runtime let it go, and the call's media ends at
-    // once below.
+    // The loop is cancelled outright once the call is over ([`until_over`]) or the session is dropped: whatever an arm was
+    // awaiting (a share being published, an answer from the client) is let go, and the call's media ends at once below.
     let session = async {
         for c in kept {
             handle_command(ctx, &call, &mut opens, &opened_tx, &mut sound, c).await;
@@ -2145,13 +2346,12 @@ async fn in_call(
             // The settings are read on every pass: a mode switch publishes the voice values, which wakes this loop.
             // Settings -> Voice changed during the call (the device, noise suppression, echo and gain control, the
             // input volume, the sensitivity, the mode): it applies now, not at the next join; a device switch runs
-            // apart, so this loop goes on.
-            let want = mic_want(&ctx.prefs, &s);
+            // apart, so this loop goes on. The mute and the deafen are not applied here: `follow_mute` does.
             mic_applied
-                .pass(&call, want, MicSettings::of(&ctx.values()), &switched_tx)
+                .pass(&call, MicSettings::of(&ctx.values()), &switched_tx)
                 .await;
             // A moderator's mute was lifted: the SFU unpublished the microphone with the grant, so it is published
-            // again (the mute above is applied first: the new track starts as the person left it).
+            // again (the new track follows the call's switch, so it is as the person left it, or leaves it meanwhile).
             // A republish that fails stays owed for the next pass; the last failure tells the person (T12).
             let server_muted = dilla_client::features::voice_moderation::own_locked(&s).0;
             if regrant.due(server_muted) {
@@ -2167,7 +2367,9 @@ async fn in_call(
                 }
             }
             // Task 5: this device speaks only while its microphone sends; a mute, deafen, pause or released key takes
-            // its speaking away at once, not at the next level.
+            // its speaking away on this pass, not at the next level. The microphone itself closed before
+            // (`follow_mute`): while this loop awaits something, a ring that was lit stays lit, and the AFK clock goes on
+            // counting it as speech.
             own_sending = own_gate(&s, ctx.ptt_mode());
             let (lit, ends) = sound_ring(&s, Instant::now());
             sound_ends = ends;
@@ -2211,28 +2413,12 @@ async fn in_call(
                 }
             }
             tokio::select! {
-                r = links.changed() => {
-                    if r.is_err() || links.borrow().as_ref().is_none_or(|l| l.call_id != link.call_id) {
-                        break;
-                    }
-                }
                 r = states.changed() => if r.is_err() { break },
                 // A microphone switch finished: the chain that runs now, or why the old one stays.
                 Some(done) = switched.recv() => match done {
                     Ok(_) => log::info!("{}", mic_applied.settings().log_line(call.mic_mode())),
                     Err(e) => log::warn!("voice: the microphone could not switch ({})", e.code()),
                 },
-                // session.ts `onRoomEnd` → `leave('lost')`: the room ended on its own (a newer device took voice over,
-                // the room closed, the connection gave up). The call ends, saying why, and the takeover notice shows.
-                r = room_end.changed() => {
-                    let end = *room_end.borrow_and_update();
-                    if r.is_err() || end.is_some() {
-                        let code = end.map_or("E_DISCONNECTED", dilla_media::RoomEnd::code);
-                        log::warn!("voice: the call's room ended on its own ({code})");
-                        drop(ctx.voice.lost(link.call_id, code));
-                        break;
-                    }
-                }
                 r = levels.changed() => {
                     if r.is_ok() {
                         let heard = levels.borrow_and_update().clone();
@@ -2285,11 +2471,6 @@ async fn in_call(
                         *ctx.videos.lock().unwrap_or_else(|p| p.into_inner()) = next;
                     }
                 }
-                r = local_videos.changed() => {
-                    if r.is_ok() {
-                        mirror_own_tiles(ctx, &mut local_videos);
-                    }
-                }
                 Some(e) = async { match events.as_mut() { Some(rx) => rx.recv().await, None => std::future::pending().await } } => {
                     ctx.health.lock().unwrap_or_else(|p| p.into_inner()).event(&e);
                     if let Some(notice) = notice_of(e) {
@@ -2309,16 +2490,20 @@ async fn in_call(
                         // reaches the ended share.
                         perform(ctx, &call, sound.ended()).await;
                     }
-                    let mut share = ctx.states.borrow().voice.share;
+                    let mut share = ctx.voice.share();
                     set_kind(&mut share, kind, false);
-                    let _ = ctx.voice.set_share(share).await;
+                    let _ = set_share(ctx, share).await;
                 }
                 Some(()) = async { match app_ended.as_mut() { Some(rx) => rx.recv().await, None => std::future::pending().await } } => {
+                    // Another sound plays by now, or the person stopped this one: its end is no news.
+                    let ended = ctx.app_sound.lock().unwrap_or_else(|p| p.into_inner()).take_if(|_| !call.app_audio_live());
+                    if ended.is_none() {
+                        continue;
+                    }
                     // The application went away: the share goes on without sound, and says so.
-                    let mut share = ctx.states.borrow().voice.share;
+                    let mut share = ctx.voice.share();
                     share.screen_audio = false;
-                    *ctx.app_sound.lock().unwrap_or_else(|p| p.into_inner()) = None;
-                    let _ = ctx.voice.set_share(share).await;
+                    let _ = set_share(ctx, share).await;
                     ctx.voice.set_notice(Some(VoiceNotice::ShareWithoutSound));
                 }
                 // `None`: the session was dropped (`Drop for MediaSession`), and the call is left below.
@@ -2380,13 +2565,12 @@ async fn in_call(
                 },
                 Some(done) = opened.recv() => {
                     if let Some(result) = opens.finish(done.kind, done.generation, done.result) {
-                        // The own tile follows the preview while the slot and the publish are awaited.
-                        let outcome = with_own_tiles(
-                            ctx,
-                            &mut local_videos,
-                            publish_share(ctx, &call, done.kind, result, done.options),
-                        )
-                        .await;
+                        ctx.starts
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .insert(done.kind, done.ticket.clone());
+                        let steps = LiveSteps { ctx, call: &call, kind: done.kind, ticket: done.ticket };
+                        let outcome = publish_share(&steps, result, done.options).await;
                         if done.kind == ShareKind::Screen {
                             let act = match outcome {
                                 Published::Up => sound.opened(done.token),
@@ -2451,10 +2635,32 @@ async fn in_call(
             }
         }
     };
-    tokio::select! {
-        biased;
-        () = session_closed(ctx.closed.clone()) => {}
-        () = session => {}
+    let session = async {
+        tokio::select! {
+            () = session => {}
+            () = follow_own_tiles(ctx, call.local_videos()) => {}
+        }
+    };
+    let over = until_over(
+        ctx.closed.clone(),
+        links.clone(),
+        link,
+        call.ended(),
+        session,
+    )
+    .await;
+    // The microphone first. The follower goes with it, and what it applies as it ends opens nothing.
+    switch.close();
+    drop(follower);
+    if let CallOver::Room(end) = over {
+        // session.ts `onRoomEnd` → `leave('lost')`: a newer device took voice over, the room closed, the connection gave
+        // up. The call ends, saying why, and the takeover notice shows.
+        let code = end.map_or("E_DISCONNECTED", dilla_media::RoomEnd::code);
+        log::warn!("voice: the call's room ended on its own ({code})");
+        // The call may have been left just now, perhaps for a rejoin under the same id, which goes on.
+        if is_current(links, link) {
+            drop(ctx.voice.lost(link.call_id, code));
+        }
     }
     // Every sound stops with the call, and its feeder goes: none outlives the call or reaches the next one.
     if let Some(feeder) = sounds.take() {
@@ -2474,6 +2680,8 @@ async fn in_call(
     // The call's end stops every share and the application sound with them (`Call::end_media`): none is published.
     *ctx.app_sound.lock().unwrap_or_else(|p| p.into_inner()) = None;
     ctx.voice.set_speaking(BTreeSet::new());
+    // The loop may have said that a camera is on its way after the leave took that back: the next call starts without.
+    ctx.voice.set_camera_start(CameraStart::Idle, || true);
     feeder.abort();
     drop(ping);
     // The call ended: its statistics go with it (a rejoin's loop reads afresh while they stay open).
@@ -2496,40 +2704,48 @@ async fn handle_command(
     command: Command,
 ) {
     match command {
-        Command::Share(kind, false, _, _) => {
+        // Stopped before this took it up: nothing opens, and its stop is behind it in the queue.
+        Command::Share(_, _, _, _, Some(ticket)) | Command::ShareScreen { ticket, .. }
+            if ticket.stopped() => {}
+        Command::Share(kind, _, _, _, None) => {
             if kind == ShareKind::Screen {
                 sound.stopped();
             }
             stop_share(ctx, call, opens, kind).await;
         }
-        Command::Share(kind, true, options, _) => {
+        Command::Share(kind, _, options, _, Some(ticket)) => {
             // Not sent for a screen (`share_screen` is); one would start without any sound.
             if kind == ShareKind::Screen {
-                sound.started(NO_TOKEN, &crate::screens::voice::ShareSound::Person(None));
+                let none = crate::screens::voice::ShareSound::Person(None);
+                sound.started(NO_TOKEN, &none, ticket.clone());
             }
             if kind == ShareKind::Camera {
                 // The button answers the press at once; a second press now stops the camera.
-                ctx.voice.set_camera_start(CameraStart::Opening);
-                ctx.camera_stop.clear();
+                let ticket = ticket.clone();
+                ctx.voice
+                    .set_camera_start(CameraStart::Opening, move || !ticket.stopped());
             }
-            opens.start(&ctx.sources, opened_tx, kind, None, options, NO_TOKEN);
+            opens.start(
+                &ctx.sources,
+                opened_tx,
+                (kind, None),
+                options,
+                NO_TOKEN,
+                ticket,
+            );
         }
         Command::ShareScreen {
             source,
             options,
             token,
             sound: chosen,
+            ticket,
+            sound_ticket,
             ..
         } => {
-            sound.started(token, &chosen);
-            opens.start(
-                &ctx.sources,
-                opened_tx,
-                ShareKind::Screen,
-                source,
-                options,
-                token,
-            );
+            sound.started(token, &chosen, sound_ticket);
+            let chosen = (ShareKind::Screen, source);
+            opens.start(&ctx.sources, opened_tx, chosen, options, token, ticket);
         }
         Command::AppAudio(source, _) => perform(ctx, call, sound.asked(source)).await,
         Command::WindowSound(token, app) => {
@@ -2539,7 +2755,7 @@ async fn handle_command(
         // The call's loop takes these itself.
         Command::Forget | Command::Sound(_) | Command::ConnStats(_) => {}
         Command::Quality(options, _) => {
-            if ctx.states.borrow().voice.share.screen
+            if ctx.voice.share().screen
                 && let Err(e) = call.configure_video(ShareKind::Screen, options).await
             {
                 log::warn!("voice: the new stream quality did not apply ({})", e.code());
@@ -2548,23 +2764,58 @@ async fn handle_command(
     }
 }
 
-/// Whether `call_id` is still the call this device's media should be in.
-fn is_current(links: &watch::Receiver<Option<Arc<MediaLink>>>, call_id: [u8; 16]) -> bool {
-    links
-        .borrow()
-        .as_ref()
-        .is_some_and(|l| l.call_id == call_id)
+/// Whether two links are of one join. The call's id does not say: a rejoin within the seconds a call outlives its last
+/// member is the same call. The epochs do: each join hands on a channel of its own, and a link renewed within a join (a
+/// new token) could only go on with that one.
+fn same_join(a: &MediaLink, b: &MediaLink) -> bool {
+    a.call_id == b.call_id && a.epochs.same_channel(&b.epochs)
 }
 
-/// Resolves once `call_id` is no longer the current media link (left, or replaced by another call's).
-async fn superseded(mut links: watch::Receiver<Option<Arc<MediaLink>>>, call_id: [u8; 16]) {
+/// Whether `link`'s join is still what this device's media should be in.
+fn is_current(links: &watch::Receiver<Option<Arc<MediaLink>>>, link: &MediaLink) -> bool {
+    links.borrow().as_ref().is_some_and(|l| same_join(l, link))
+}
+
+/// Resolves once `link`'s join is no longer the current one (left, or replaced by another call's or a rejoin's).
+async fn superseded(mut links: watch::Receiver<Option<Arc<MediaLink>>>, link: &MediaLink) {
     loop {
-        if !is_current(&links, call_id) {
+        if !is_current(&links, link) {
             return;
         }
         if links.changed().await.is_err() {
             return;
         }
+    }
+}
+
+/// Why a call's loop ended.
+#[derive(Debug, PartialEq, Eq)]
+enum CallOver {
+    /// The session was dropped.
+    SessionClosed,
+    /// The person left, moved, or left and came back: the client has done all of that call's end.
+    Superseded,
+    /// The room ended on its own (`None`: its events stopped with no reason).
+    Room(Option<dilla_media::RoomEnd>),
+    /// The loop itself: nothing can reach it any more.
+    Loop,
+}
+
+/// Runs `session`, the loop of `link`'s join, until the call is over, and drops it then with whatever it awaits: no answer
+/// it waits for holds an end back. Of ends that come together the first in [`CallOver`]'s order counts.
+async fn until_over(
+    closed: watch::Receiver<()>,
+    links: watch::Receiver<Option<Arc<MediaLink>>>,
+    link: &MediaLink,
+    mut room_end: watch::Receiver<Option<dilla_media::RoomEnd>>,
+    session: impl std::future::Future<Output = ()>,
+) -> CallOver {
+    tokio::select! {
+        biased;
+        () = session_closed(closed) => CallOver::SessionClosed,
+        () = superseded(links, link) => CallOver::Superseded,
+        end = async { room_end.wait_for(Option::is_some).await.map_or(None, |end| *end) } => CallOver::Room(end),
+        () = session => CallOver::Loop,
     }
 }
 
@@ -2695,7 +2946,7 @@ fn on_videos(
 fn failed(
     ctx: &Ctx,
     links: &watch::Receiver<Option<Arc<MediaLink>>>,
-    call_id: [u8; 16],
+    link: &MediaLink,
     feeder: tokio::task::JoinHandle<()>,
     e: &dilla_media::MediaError,
 ) {
@@ -2703,7 +2954,7 @@ fn failed(
     feeder.abort();
     // A join that failed because the person moved on (the instance dropped this device from the old call) says nothing
     // and leaves nothing: the leave would end the call that replaced it.
-    if !is_current(links, call_id) {
+    if !is_current(links, link) {
         return;
     }
     ctx.voice.set_notice(Some(VoiceNotice::MediaFailed));
@@ -2736,7 +2987,9 @@ struct Opened {
     /// The UI's token of the start ([`Command::ShareScreen`]); [`NO_TOKEN`] for a camera.
     token: u64,
     options: ShareOptions,
-    result: Result<Box<dyn CaptureSource>, OpenError>,
+    ticket: StopTicket,
+    /// It obeys `ticket`: a source that nothing stops at the press has no way into the call from here.
+    result: Result<Stoppable, OpenError>,
 }
 
 /// Sets its flag when dropped: a selection whose waiting task goes away (the call's runtime shutting down with its
@@ -2758,15 +3011,16 @@ struct Opens {
 }
 
 impl Opens {
-    /// Asks the factory for a source off the call's loop; its answer comes back on `done`.
+    /// Asks the factory for a source off the call's loop; its answer comes back on `done`. A stop's press withdraws it too,
+    /// whatever the loop awaits.
     fn start(
         &mut self,
         factory: &SourceFactory,
         done: &mpsc::UnboundedSender<Opened>,
-        kind: ShareKind,
-        source: Option<DesktopSource>,
+        (kind, source): (ShareKind, Option<DesktopSource>),
         options: ShareOptions,
         token: u64,
+        ticket: StopTicket,
     ) {
         self.withdraw(kind);
         self.next += 1;
@@ -2781,15 +3035,26 @@ impl Opens {
         };
         let (factory, done) = (factory.clone(), done.clone());
         tokio::spawn(async move {
-            let _withdraw = CancelOnDrop(cancel);
-            let result = tokio::task::spawn_blocking(move || factory(&request))
-                .await
-                .unwrap_or_else(|e| Err(OpenError::Unavailable(e.to_string())));
+            let withdraw = CancelOnDrop(cancel);
+            let mut opening = tokio::task::spawn_blocking(move || factory(&request));
+            let opened = tokio::select! {
+                opened = &mut opening => opened,
+                () = ticket.pressed() => {
+                    drop(withdraw);
+                    opening.await
+                }
+            };
+            let result = opened
+                .unwrap_or_else(|e| Err(OpenError::Unavailable(e.to_string())))
+                .map(|source| {
+                    Stoppable::new(source, ticket.clone(), &tokio::runtime::Handle::current())
+                });
             let _ = done.send(Opened {
                 kind,
                 generation,
                 token,
                 options,
+                ticket,
                 result,
             });
         });
@@ -2814,11 +3079,20 @@ impl Opens {
     }
 }
 
+impl Drop for Opens {
+    /// The call is over: a system picker still open closes, and no source that opens late is kept.
+    fn drop(&mut self) {
+        for (_, cancel) in self.pending.values() {
+            cancel.store(true, Ordering::Release);
+        }
+    }
+}
+
 /// What the loop does with the screen share's application sound.
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 enum Act {
     Nothing,
-    Publish(dilla_media::app_audio::AppSource),
+    Publish(AppSound),
     Unpublish,
 }
 
@@ -2848,18 +3122,23 @@ struct AppSoundSlot {
 #[derive(Clone)]
 struct StartSound {
     token: u64,
-    sound: Option<dilla_media::app_audio::AppSource>,
+    sound: Option<AppSound>,
     /// The person chose `sound`: a window's application no longer applies.
     person: bool,
 }
 
 impl AppSoundSlot {
-    /// A screen share starts (`token`: the UI's; `chosen`: the sound section's state then). The running share keeps its
-    /// sound until this one is up.
-    fn started(&mut self, token: u64, chosen: &crate::screens::voice::ShareSound) {
+    /// A screen share starts (`token`: the UI's; `chosen`: the sound section's state then, `ticket` its own). The running
+    /// share keeps its sound until this one is up.
+    fn started(
+        &mut self,
+        token: u64,
+        chosen: &crate::screens::voice::ShareSound,
+        ticket: StopTicket,
+    ) {
         use crate::screens::voice::ShareSound;
         let (sound, person) = match chosen {
-            ShareSound::Person(app) => (app.clone(), true),
+            ShareSound::Person(app) => (app.clone().map(|app| (app, ticket)), true),
             // A share starts with no window's application of its own (`ShareSound::on_share`): it is looked up anew.
             ShareSound::Unset | ShareSound::Window(_) => (None, false),
         };
@@ -2872,7 +3151,7 @@ impl AppSoundSlot {
 
     /// `Command::AppAudio(source)`: the person's choice (`None`: no sound). Switching off always unpublishes whatever is
     /// published, with or without a share that is up.
-    fn asked(&mut self, source: Option<dilla_media::app_audio::AppSource>) -> Act {
+    fn asked(&mut self, source: Option<AppSound>) -> Act {
         if let Some(opening) = &mut self.opening {
             opening.sound = source.clone();
             opening.person = true;
@@ -2889,7 +3168,7 @@ impl AppSoundSlot {
     }
 
     /// `Command::WindowSound`: the shared window's application, for the start `token`.
-    fn window_found(&mut self, token: u64, app: Option<dilla_media::app_audio::AppSource>) -> Act {
+    fn window_found(&mut self, token: u64, app: Option<AppSound>) -> Act {
         let Some(app) = app else {
             return Act::Nothing;
         };
@@ -2913,7 +3192,8 @@ impl AppSoundSlot {
         Act::Nothing
     }
 
-    /// The start `token` opened: its share is up (replacing the old one, if any) with exactly its own sound.
+    /// The start `token` opened: its share is up (replacing the old one, if any) with exactly its own sound, or none if
+    /// that was stopped meanwhile.
     fn opened(&mut self, token: u64) -> Act {
         let start = match self.opening.take() {
             Some(start) if start.token == token => start,
@@ -2928,7 +3208,8 @@ impl AppSoundSlot {
                 }
             }
         };
-        let act = start.sound.clone().map_or(Act::Unpublish, Act::Publish);
+        let sound = start.sound.clone().filter(|(_, ticket)| !ticket.stopped());
+        let act = sound.map_or(Act::Unpublish, Act::Publish);
         self.live = Some(start);
         act
     }
@@ -2948,8 +3229,12 @@ impl AppSoundSlot {
         Act::Unpublish
     }
 
-    /// The screen share's source ended by itself: the share is over, and its sound goes with it.
+    /// The screen share's source ended by itself: the share is over, and its sound goes with it. With none up, that share
+    /// was stopped before its end was read: the end says nothing of the start that opens now.
     fn ended(&mut self) -> Act {
+        if self.live.is_none() {
+            return Act::Nothing;
+        }
         self.stopped();
         Act::Unpublish
     }
@@ -2972,75 +3257,79 @@ async fn perform(ctx: &Ctx, call: &Call, act: Act) {
 
 /// Starts or stops the screen share's application sound (parity plan Package 3). Only with a running screen share; the
 /// instance's sharing slot says whether the share carries sound. A capture that cannot start leaves the share silent and
-/// says so.
-async fn app_audio(ctx: &Ctx, call: &Call, source: Option<dilla_media::app_audio::AppSource>) {
-    let mut share = ctx.states.borrow().voice.share;
-    let Some(source) = source.filter(|_| share.screen) else {
+/// says so; one that was stopped is silent too, whatever its publish answered, and says nothing.
+async fn app_audio(ctx: &Ctx, call: &Call, source: Option<AppSound>) {
+    let source = source.filter(|_| ctx.voice.share().screen);
+    let mut on = false;
+    if let Some((app, ticket)) = source {
+        let published = call.publish_app_audio(&app, ticket.clone()).await;
+        let mut shown = ctx.app_sound.lock().unwrap_or_else(|p| p.into_inner());
+        // Under the lock a press takes to clear it: one that comes now clears it after this.
+        if !ticket.stopped() {
+            match published {
+                Ok(_) => {
+                    *shown = Some(app);
+                    on = true;
+                    ctx.voice.set_notice(None);
+                }
+                Err(e) => {
+                    log::warn!("voice: the application sound did not start ({})", e.code());
+                    ctx.voice.set_notice(Some(VoiceNotice::ShareWithoutSound));
+                }
+            }
+        }
+    }
+    if !on {
         *ctx.app_sound.lock().unwrap_or_else(|p| p.into_inner()) = None;
         call.unpublish_app_audio().await;
-        if share.screen_audio {
-            share.screen_audio = false;
-            let _ = ctx.voice.set_share(share).await;
+    }
+    let mut share = ctx.voice.share();
+    if share.screen_audio != on {
+        share.screen_audio = on;
+        let _ = set_share(ctx, share).await;
+    }
+}
+
+/// Tells the client what this device shares now; a refusal's stable code. What the person stopped meanwhile showed as off at
+/// the press ([`MediaSession::share`]), and stays so.
+async fn set_share(ctx: &Ctx, share: LocalShare) -> Result<(), String> {
+    let starts = ctx.starts.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    let stopped = move |share: &mut LocalShare| {
+        for (kind, ticket) in starts {
+            if ticket.stopped() {
+                set_kind(share, kind, false);
+            }
         }
-        return;
     };
-    match call.publish_app_audio(&source).await {
-        Ok(_) => {
-            *ctx.app_sound.lock().unwrap_or_else(|p| p.into_inner()) = Some(source);
-            share.screen_audio = true;
-            let _ = ctx.voice.set_share(share).await;
-            ctx.voice.set_notice(None);
-        }
-        Err(e) => {
-            *ctx.app_sound.lock().unwrap_or_else(|p| p.into_inner()) = None;
-            log::warn!("voice: the application sound did not start ({})", e.code());
-            ctx.voice.set_notice(Some(VoiceNotice::ShareWithoutSound));
-        }
+    match ctx.voice.set_share_unless(share, stopped).await {
+        Ok(set) => set.map_err(|e| e.code().to_owned()),
+        Err(_) => Err("stopped".to_owned()),
     }
 }
 
-/// Hands the call's newest own frames ([`dilla_media::Call::local_videos`]) to the window's own tiles.
-fn mirror_own_tiles(ctx: &Ctx, local: &mut watch::Receiver<LocalVideos>) {
-    let next = local.borrow_and_update().clone();
-    ctx.feed.set_local(&next);
-    *ctx.local_videos.lock().unwrap_or_else(|p| p.into_inner()) = next;
-}
-
-/// Runs `work` in the call's loop while the own tiles keep following the call's own frames: a camera's preview shows
-/// while its slot and publish are awaited ("camera on takes forever", 2026-12-12), not only once they are done.
-async fn with_own_tiles<F: std::future::Future>(
-    ctx: &Ctx,
-    local: &mut watch::Receiver<LocalVideos>,
-    work: F,
-) -> F::Output {
-    let mut work = std::pin::pin!(work);
-    loop {
-        tokio::select! {
-            out = &mut work => return out,
-            r = local.changed() => match r {
-                Ok(()) => mirror_own_tiles(ctx, local),
-                Err(_) => return work.await,
-            },
-        }
+/// Hands the call's newest own frames ([`dilla_media::Call::local_videos`]) to the window's own tiles, beside the call's
+/// loop: a picture comes and goes there while the loop awaits a slot or a publish. Never returns.
+async fn follow_own_tiles(ctx: &Ctx, mut local: watch::Receiver<LocalVideos>) {
+    while local.changed().await.is_ok() {
+        let next = local.borrow_and_update().clone();
+        ctx.feed.set_local(&next);
+        *ctx.local_videos.lock().unwrap_or_else(|p| p.into_inner()) = next;
     }
+    std::future::pending().await
 }
 
-/// Stops a share: a selection in flight is withdrawn, the track is unpublished (its source let go) and the instance's
-/// sharing slot is freed.
+/// What is left of a stop, whose stream ended at the press: a selection in flight is withdrawn, the track is unpublished
+/// and the instance's sharing slot is freed.
 async fn stop_share(ctx: &Ctx, call: &Call, opens: &mut Opens, kind: ShareKind) {
     opens.withdraw(kind);
-    if kind == ShareKind::Camera {
-        ctx.voice.set_camera_start(CameraStart::Idle);
-    }
-    let mut next = ctx.states.borrow().voice.share;
     call.unpublish_video(kind).await;
     if kind == ShareKind::Screen {
         // The share's sound goes with it.
-        *ctx.app_sound.lock().unwrap_or_else(|p| p.into_inner()) = None;
         call.unpublish_app_audio().await;
     }
+    let mut next = ctx.voice.share();
     set_kind(&mut next, kind, false);
-    let _ = ctx.voice.set_share(next).await;
+    let _ = set_share(ctx, next).await;
 }
 
 /// The notice for a sharing slot the instance refused with `code`: all the call's sharers taken says so, any other
@@ -3051,60 +3340,6 @@ fn refused_notice(code: &str) -> VoiceNotice {
     } else {
         VoiceNotice::ShareCancelled
     }
-}
-
-/// Publishes an opened source: the instance's sharing slot first, then the track. A selection that gave no source (the
-/// person cancelled it, the source was unavailable) publishes nothing and says so.
-async fn publish_share(
-    ctx: &Ctx,
-    call: &Call,
-    kind: ShareKind,
-    result: Result<Box<dyn CaptureSource>, OpenError>,
-    options: ShareOptions,
-) -> Published {
-    if kind == ShareKind::Camera {
-        return publish_camera(&LiveSteps { ctx, call }, result, options).await;
-    }
-    let source = match result {
-        Ok(source) => source,
-        Err(e) => {
-            // A picker the person dismissed is their own choice: nothing is said.
-            if let Some(notice) = open_failure(kind, &e) {
-                ctx.voice.set_notice(Some(notice));
-            }
-            return Published::Kept;
-        }
-    };
-    let mut next = ctx.states.borrow().voice.share;
-    let audio = source.has_audio();
-    set_kind(&mut next, kind, true);
-    if kind == ShareKind::Screen {
-        next.screen_audio = audio;
-    }
-    match ctx.voice.set_share(next).await {
-        Ok(Ok(())) => {}
-        refused => {
-            // The instance refused the sharing slot (all sharers taken, not in the call's room, ...): nothing is
-            // published, and the person is told the share did not start.
-            let code = match &refused {
-                Ok(Err(e)) => e.code(),
-                _ => "stopped",
-            };
-            log::warn!("voice: the {kind:?} share's slot was refused ({code})");
-            ctx.voice.set_notice(Some(refused_notice(code)));
-            return Published::Kept;
-        }
-    }
-    if let Err(e) = call.publish_video_with(source, options).await {
-        log::warn!("voice: the share did not start ({})", e.code());
-        set_kind(&mut next, kind, false);
-        let _ = ctx.voice.set_share(next).await;
-        return Published::Down;
-    }
-    if kind == ShareKind::Screen && !audio {
-        ctx.voice.set_notice(Some(VoiceNotice::ShareWithoutSound));
-    }
-    Published::Up
 }
 
 /// Whether a press of the camera button starts the camera: only when it is off and not on its way up. A press while it
@@ -3122,164 +3357,212 @@ pub fn camera_button(share: &LocalShare, start: CameraStart) -> (bool, bool) {
     )
 }
 
-/// A camera stop pressed while the camera is on its way up (fix round 1 of "camera on takes forever"): the stop command
-/// waits in the loop's queue while the loop awaits the start's slot or publish, so the press also sets this at once, and
-/// the start checks it between its steps. Nothing that the person switched off is published, or it is unpublished as
-/// soon as its publish returns. A start clears it when the loop takes the start up.
-#[derive(Clone, Default)]
-struct CameraStop(Arc<AtomicBool>);
-
-impl CameraStop {
-    fn press(&self) {
-        self.0.store(true, Ordering::Release);
-    }
-    fn clear(&self) {
-        self.0.store(false, Ordering::Release);
-    }
-    fn pressed(&self) -> bool {
-        self.0.load(Ordering::Acquire)
-    }
-}
-
-/// The steps of the camera's way up after its first frame ([`publish_camera`]): the call's and the client's
-/// ([`LiveSteps`]); the tests record them.
-trait CameraSteps {
+/// The steps of a share's way up once its source opened ([`publish_share`]): the call's and the client's ([`LiveSteps`]);
+/// the tests record them.
+trait ShareSteps {
     type Preview;
+    fn kind(&self) -> ShareKind;
     /// What this device shares now.
     fn share(&self) -> LocalShare;
-    /// The camera on the own tile only ([`dilla_media::Preview`]): dropped, it stops.
-    fn preview(&self, source: Box<dyn CaptureSource>) -> Self::Preview;
-    /// Asks the instance for `share` (a sharing slot when one is new); a refusal's stable code.
+    /// Holds the source until it is published; a camera shows on the own tile meanwhile ([`dilla_media::Preview`]).
+    /// Dropped, it stops.
+    fn preview(&self, source: Stoppable) -> Self::Preview;
+    /// Shows `share` as on, once the instance gave a sharing slot for it when none is held; a refusal's stable code.
     async fn slot(&self, share: LocalShare) -> Result<(), String>;
-    /// Publishes the previewed camera; a failure's stable code (never the error's text, which may carry an address).
+    /// Whether a sharing slot is held already.
+    async fn holds_slot(&self) -> bool;
+    /// Whether a camera or a screen is being sent.
+    fn sharing(&self) -> bool;
+    /// Waits, for a bounded time, until the instance took back the slot of the share that stopped.
+    async fn slot_withdrawn(&self);
+    /// Shows this share as off again.
+    fn take_out(&self);
+    /// Publishes what is held; a failure's stable code (never the error's text, which may carry an address).
     async fn publish(&self, preview: Self::Preview, options: ShareOptions) -> Result<(), String>;
-    /// Unpublishes the camera (its track and its source).
+    /// Unpublishes the share (its track and its source).
     async fn unpublish(&self);
-    /// Whether the person pressed the camera off since this start was taken up ([`CameraStop`]).
+    /// Whether the person stopped this start: what its ticket says.
     fn stopped(&self) -> bool;
+    /// The camera button's state; nothing for a screen, and nothing once stopped (the press showed that).
     fn start(&self, start: CameraStart);
     fn notice(&self, notice: VoiceNotice);
 }
 
-/// The real [`CameraSteps`].
+/// The real [`ShareSteps`].
 struct LiveSteps<'a> {
     ctx: &'a Ctx,
     call: &'a Call,
+    kind: ShareKind,
+    ticket: StopTicket,
 }
 
-impl CameraSteps for LiveSteps<'_> {
-    type Preview = dilla_media::Preview;
+/// A source on its way up: the camera on the own tile, the screen nowhere yet.
+enum Held {
+    Camera(dilla_media::Preview),
+    Screen(Stoppable),
+}
+
+impl ShareSteps for LiveSteps<'_> {
+    type Preview = Held;
+    fn kind(&self) -> ShareKind {
+        self.kind
+    }
     fn share(&self) -> LocalShare {
-        self.ctx.states.borrow().voice.share
+        self.ctx.voice.share()
     }
-    fn preview(&self, source: Box<dyn CaptureSource>) -> Self::Preview {
-        self.call.preview_video(source)
-    }
-    async fn slot(&self, share: LocalShare) -> Result<(), String> {
-        match self.ctx.voice.set_share(share).await {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(e)) => Err(e.code().to_owned()),
-            Err(_) => Err("stopped".to_owned()),
+    fn preview(&self, source: Stoppable) -> Held {
+        match self.kind {
+            ShareKind::Camera => Held::Camera(self.call.preview_video(Box::new(source))),
+            ShareKind::Screen => Held::Screen(source),
         }
     }
-    async fn publish(&self, preview: Self::Preview, options: ShareOptions) -> Result<(), String> {
-        self.call
-            .publish_preview(preview, options)
-            .await
-            .map_err(|e| e.code().to_owned())
+    async fn slot(&self, share: LocalShare) -> Result<(), String> {
+        set_share(self.ctx, share).await
+    }
+    async fn holds_slot(&self) -> bool {
+        self.ctx.voice.holds_share_slot().await
+    }
+    fn sharing(&self) -> bool {
+        self.call.sharing()
+    }
+    async fn slot_withdrawn(&self) {
+        self.call.share_withdrawn().await;
+        self.ctx.voice.share_slot_withdrawn().await;
+    }
+    fn take_out(&self) {
+        self.ctx.voice.share_stopped(self.kind == ShareKind::Screen);
+    }
+    async fn publish(&self, preview: Held, options: ShareOptions) -> Result<(), String> {
+        match preview {
+            Held::Camera(preview) => self.call.publish_preview(preview, options).await,
+            Held::Screen(source) => {
+                self.call
+                    .publish_video_with(Box::new(source), options)
+                    .await
+            }
+        }
+        .map_err(|e| e.code().to_owned())
     }
     async fn unpublish(&self) {
-        self.call.unpublish_video(ShareKind::Camera).await;
+        self.call.unpublish_video(self.kind).await;
     }
     fn stopped(&self) -> bool {
-        self.ctx.camera_stop.pressed()
+        self.ticket.stopped()
     }
     fn start(&self, start: CameraStart) {
-        self.ctx.voice.set_camera_start(start);
+        if self.kind == ShareKind::Camera {
+            let ticket = self.ticket.clone();
+            self.ctx
+                .voice
+                .set_camera_start(start, move || !ticket.stopped());
+        }
     }
     fn notice(&self, notice: VoiceNotice) {
         self.ctx.voice.set_notice(Some(notice));
     }
 }
 
-/// The camera's way up once it opened ("camera on takes forever", 2026-12-12): its picture goes on the own tile at once
-/// (a preview, which never leaves the device), then the instance's sharing slot is asked for, then the track is
-/// published. A refused slot stops the preview and says the share did not start; a publish that fails frees the slot.
-async fn publish_camera<S: CameraSteps>(
+/// Takes the sharing slot for `share`, which has this start's kind on. A slot that was held for a share which stopped
+/// meanwhile is none: the instance takes it back with that share's track. So that is waited for and the slot asked for
+/// again, and until it is given this share is only starting, not on.
+async fn take_slot<S: ShareSteps>(steps: &S, share: LocalShare) -> Result<(), String> {
+    let held = steps.holds_slot().await;
+    steps.slot(share).await?;
+    if held && !steps.stopped() && !steps.sharing() {
+        steps.take_out();
+        steps.start(CameraStart::Preview);
+        steps.slot_withdrawn().await;
+        if !steps.stopped() {
+            steps.slot(share).await?;
+        }
+    }
+    Ok(())
+}
+
+/// A share's way up once its source opened, or did not: the instance's sharing slot first, then the track. A camera's
+/// picture goes on the own tile before both ("camera on takes forever", 2026-12-12): a preview, which never leaves the
+/// device. A source that did not open, and a refused slot, publish nothing and say so; a publish that fails frees the slot
+/// and says so too.
+///
+/// A start that was stopped publishes nothing more and says nothing. Its ticket decides that, not what a step answered: a
+/// stopped publish may answer anything. Its slot is always freed here, for nobody reports a stopped stream's end.
+async fn publish_share<S: ShareSteps>(
     steps: &S,
-    result: Result<Box<dyn CaptureSource>, OpenError>,
+    result: Result<Stoppable, OpenError>,
     options: ShareOptions,
 ) -> Published {
+    let kind = steps.kind();
+    // Stopped before its first frame came: nothing is asked for.
+    if steps.stopped() {
+        steps.start(CameraStart::Idle);
+        return Published::Kept;
+    }
     let source = match result {
         Ok(source) => source,
         Err(e) => {
-            let notice = open_failure(ShareKind::Camera, &e);
             steps.start(CameraStart::Idle);
-            if let Some(notice) = notice {
+            // A picker the person dismissed is their own choice: nothing is said.
+            if let Some(notice) = open_failure(kind, &e) {
                 steps.notice(notice);
             }
             return Published::Kept;
         }
     };
-    // Pressed off before its first frame came: nothing is asked for.
-    if steps.stopped() {
-        drop(source);
-        steps.start(CameraStart::Idle);
-        return Published::Kept;
-    }
+    let audio = source.has_audio();
     let preview = steps.preview(source);
     steps.start(CameraStart::Preview);
     let mut next = steps.share();
-    next.camera = true;
+    set_kind(&mut next, kind, true);
+    if kind == ShareKind::Screen {
+        next.screen_audio = audio;
+    }
     let asked = Instant::now();
-    if let Err(code) = steps.slot(next).await {
+    if let Err(code) = take_slot(steps, next).await {
         // All sharers taken, not in the call's room, ...: nothing is published, the own tile's picture goes.
-        log::warn!("voice: the camera's slot was refused ({code})");
+        log::warn!("voice: the {kind:?} share's slot was refused ({code})");
         drop(preview);
         steps.start(CameraStart::Idle);
-        // Pressed off meanwhile: the person turned the camera off, so nothing says it did not start.
         if !steps.stopped() {
             steps.notice(refused_notice(&code));
         }
         return Published::Kept;
     }
     let slot = asked.elapsed();
-    // Pressed off while the slot was asked for (fix round 1, privacy): the request was let finish, so no second share
-    // request ran beside it; now nothing is published and the slot is released in line, as the stop does.
+    // Stopped while the slot was asked for: the request was let finish, so no second share request ran beside it.
     if steps.stopped() {
         drop(preview);
-        release_camera_slot(steps).await;
+        release_slot(steps).await;
         return Published::Down;
     }
     let publishing = Instant::now();
-    if let Err(code) = steps.publish(preview, options).await {
-        log::warn!("voice: the camera did not start ({code})");
-        let mut off = steps.share();
-        off.camera = false;
-        let _ = steps.slot(off).await;
-        steps.start(CameraStart::Idle);
+    let published = steps.publish(preview, options).await;
+    if steps.stopped() {
+        steps.unpublish().await;
+        release_slot(steps).await;
+        return Published::Down;
+    }
+    if let Err(code) = published {
+        log::warn!("voice: the {kind:?} share did not start ({code})");
+        release_slot(steps).await;
+        steps.notice(VoiceNotice::ShareCancelled);
         return Published::Down;
     }
     log::debug!(
-        "camera publish: slot {}ms publish {}ms",
+        "{kind:?} publish: slot {}ms publish {}ms",
         slot.as_millis(),
         publishing.elapsed().as_millis()
     );
-    // Pressed off while the track was being published: it goes again at once. This window stays: the others may get
-    // the camera for at most the one publish round trip the press landed in.
-    if steps.stopped() {
-        steps.unpublish().await;
-        release_camera_slot(steps).await;
-        return Published::Down;
-    }
     steps.start(CameraStart::Idle);
+    if kind == ShareKind::Screen && !audio {
+        steps.notice(VoiceNotice::ShareWithoutSound);
+    }
     Published::Up
 }
 
-/// The camera's slot goes back to the instance (the camera is off) and the camera is no longer starting.
-async fn release_camera_slot<S: CameraSteps>(steps: &S) {
+/// The share's slot goes back to the instance (the share is off), and a camera is no longer starting.
+async fn release_slot<S: ShareSteps>(steps: &S) {
     let mut off = steps.share();
-    off.camera = false;
+    set_kind(&mut off, steps.kind(), false);
     let _ = steps.slot(off).await;
     steps.start(CameraStart::Idle);
 }
@@ -3715,6 +3998,11 @@ mod tests {
         fps: 15,
     };
 
+    /// A ticket that nothing stops.
+    fn a_ticket() -> StopTicket {
+        Stops::default().ticket(Stream::Camera)
+    }
+
     fn start(token: u64, call: [u8; 16]) -> Command {
         Command::ShareScreen {
             call,
@@ -3722,6 +4010,8 @@ mod tests {
             options: OPTIONS,
             token,
             sound: crate::screens::voice::ShareSound::Unset,
+            ticket: a_ticket(),
+            sound_ticket: a_ticket(),
         }
     }
 
@@ -3732,8 +4022,8 @@ mod tests {
             .iter()
             .map(|c| match c {
                 Command::ShareScreen { token, .. } => ("start", *token),
-                Command::Share(ShareKind::Screen, _, _, call) => ("screen", byte(call)),
-                Command::Share(ShareKind::Camera, _, _, call) => ("camera", byte(call)),
+                Command::Share(ShareKind::Screen, _, _, call, _) => ("screen", byte(call)),
+                Command::Share(ShareKind::Camera, _, _, call, _) => ("camera", byte(call)),
                 Command::Quality(_, call) => ("quality", u64::from(call[0])),
                 Command::AppAudio(_, call) => ("sound", byte(call)),
                 Command::WindowSound(token, _) => ("window", *token),
@@ -3745,7 +4035,7 @@ mod tests {
     }
 
     fn camera(on: bool, call: Option<[u8; 16]>) -> Command {
-        Command::Share(ShareKind::Camera, on, OPTIONS, call)
+        Command::Share(ShareKind::Camera, on, OPTIONS, call, on.then(a_ticket))
     }
 
     /// Share-drop flake: a share made for a call before the session took it up runs in that call, the newest of each
@@ -3783,6 +4073,7 @@ mod tests {
             false,
             OPTIONS,
             Some(CALL_A),
+            None,
         ));
         assert!(
             p.0.is_empty(),
@@ -3811,7 +4102,13 @@ mod tests {
             "the replaced start's sound went"
         );
         p.keep(Command::WindowSound(2, None));
-        p.keep(Command::Share(ShareKind::Screen, false, OPTIONS, None));
+        p.keep(Command::Share(
+            ShareKind::Screen,
+            false,
+            OPTIONS,
+            None,
+            None,
+        ));
         assert!(p.0.is_empty(), "a stop takes the start and its sound");
     }
 
@@ -3901,7 +4198,7 @@ mod tests {
         fn run(&mut self, act: Act) {
             match act {
                 Act::Nothing => {}
-                Act::Publish(app) => self.published = self.live.then_some(app),
+                Act::Publish((app, _)) => self.published = self.live.then_some(app),
                 Act::Unpublish => self.published = None,
             }
         }
@@ -3910,7 +4207,7 @@ mod tests {
         /// section's state. What was sent before the start is handled before it.
         fn start(&mut self, token: u64, sound: &crate::screens::voice::ShareSound) {
             self.deliver();
-            self.slot.started(token, sound);
+            self.slot.started(token, sound, a_ticket());
             self.opening = Some(token);
         }
 
@@ -3928,8 +4225,10 @@ mod tests {
         fn deliver(&mut self) {
             while let Some(q) = self.queue.pop_front() {
                 let act = match q {
-                    Queued::Ask(source) => self.slot.asked(source),
-                    Queued::Found(token, app) => self.slot.window_found(token, app),
+                    Queued::Ask(source) => self.slot.asked(source.map(|a| (a, a_ticket()))),
+                    Queued::Found(token, app) => {
+                        self.slot.window_found(token, app.map(|a| (a, a_ticket())))
+                    }
                 };
                 self.run(act);
             }
@@ -4710,18 +5009,13 @@ mod tests {
         );
     }
 
-    /// A call whose device switch never finishes (a device that hangs on open), recording what the loop applied.
+    /// A call whose device switch never finishes (a device that hangs on open), counting the switches asked of it.
     #[derive(Default)]
     struct HangingMic {
-        muted: Mutex<Vec<bool>>,
         switches: std::sync::atomic::AtomicU64,
     }
 
     impl CallMic for HangingMic {
-        fn set_muted(&self, muted: bool) {
-            self.muted.lock().unwrap().push(muted);
-        }
-        fn set_deafened(&self, _: bool) {}
         fn set_apm_flags(&self, _: ApmFlags) {}
         fn set_input(&self, _: dilla_media::gate::InputConfig) {}
         fn mic_mode(&self) -> Option<NoiseMode> {
@@ -4737,10 +5031,10 @@ mod tests {
     }
 
     /// Task 7 fix round 1 (review I1): a device or noise switch runs apart from the call's loop. While one hangs, the
-    /// loop's next pass still applies a mute at once ("mute wins"), and leaving (the loop's state dropped) waits for
-    /// nothing.
+    /// loop's passes go on, and leaving (the loop's state dropped) waits for nothing. (A mute waits for no pass at all:
+    /// `the_follower_applies_every_mute`.)
     #[tokio::test(start_paused = true)]
-    async fn a_pending_microphone_switch_never_holds_a_mute_or_a_leave() {
+    async fn a_pending_microphone_switch_never_holds_a_leave() {
         let call = HangingMic::default();
         let (switched_tx, mut switched) = mpsc::unbounded_channel();
         let mut mic = MicApplied::new(MicSettings::of(&VoiceValues::default()));
@@ -4749,21 +5043,12 @@ mod tests {
             ..VoiceValues::default()
         });
         let bound = std::time::Duration::from_secs(5);
-        tokio::time::timeout(
-            bound,
-            mic.pass(&call, (false, false), enhanced.clone(), &switched_tx),
-        )
-        .await
-        .expect("the pass does not wait for the switch");
+        for _ in 0..2 {
+            tokio::time::timeout(bound, mic.pass(&call, enhanced.clone(), &switched_tx))
+                .await
+                .expect("the pass does not wait for the switch");
+        }
         assert_eq!(call.switches.load(Ordering::SeqCst), 1);
-        // The person mutes while the switch hangs: applied on the next pass, at once.
-        tokio::time::timeout(
-            bound,
-            mic.pass(&call, (true, false), enhanced, &switched_tx),
-        )
-        .await
-        .expect("the mute does not wait for the switch");
-        assert_eq!(*call.muted.lock().unwrap(), vec![false, true]);
         assert!(switched.try_recv().is_err(), "the switch is still pending");
         // The leave: the loop's microphone state goes without waiting for the switch.
         drop(mic);
@@ -4777,8 +5062,6 @@ mod tests {
     }
 
     impl CallMic for OrderedMic {
-        fn set_muted(&self, _: bool) {}
-        fn set_deafened(&self, _: bool) {}
         fn set_apm_flags(&self, _: ApmFlags) {}
         fn set_input(&self, _: dilla_media::gate::InputConfig) {}
         fn mic_mode(&self) -> Option<NoiseMode> {
@@ -4808,10 +5091,8 @@ mod tests {
                 ..VoiceValues::default()
             })
         };
-        mic.pass(&call, (false, false), on("usb"), &switched_tx)
-            .await;
-        mic.pass(&call, (false, false), on("builtin"), &switched_tx)
-            .await;
+        mic.pass(&call, on("usb"), &switched_tx).await;
+        mic.pass(&call, on("builtin"), &switched_tx).await;
         assert_eq!(
             *call.asked.lock().unwrap(),
             vec![Some("usb".to_owned()), Some("builtin".to_owned())]
@@ -4838,13 +5119,8 @@ mod tests {
         let (switched_tx, _switched) = mpsc::unbounded_channel();
         let mut mic = MicApplied::new(MicSettings::of(&VoiceValues::default()));
         for device in [Some("headset"), Some("speakers"), Some("speakers"), None] {
-            mic.pass(
-                &call,
-                (false, false),
-                MicSettings::of(&on(device)),
-                &switched_tx,
-            )
-            .await;
+            mic.pass(&call, MicSettings::of(&on(device)), &switched_tx)
+                .await;
         }
         assert_eq!(
             *call.speakers.lock().unwrap(),
@@ -4861,9 +5137,9 @@ mod tests {
         assert_eq!(mic.settings().output, None);
     }
 
-    /// Review I2 (session.ts `setMode` applies live): what the call's mic does is read from the settings on every pass
-    /// of the loop, so switching to push to talk mid-call mutes it at once (the switch publishes the voice values,
-    /// which wakes the loop).
+    /// Review I2 (session.ts `setMode` applies live): what the call's mic does is read from the settings on every change
+    /// of the state, so switching to push to talk mid-call mutes it at once (the switch publishes the voice values,
+    /// which wakes the follower).
     #[test]
     fn a_mode_switch_mid_call_is_applied() {
         let dir = std::env::temp_dir().join(format!("dilla-i2-{}", std::process::id()));
@@ -4871,14 +5147,608 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let prefs = dilla_client::prefs::Prefs::instance(&dir);
         let s = AppState::default();
-        assert_eq!(mic_want(&prefs, &s), (false, false), "voice activity: open");
+        let ask = MicAsk::default();
+        assert_eq!(
+            mic_want(&prefs, &s, ask),
+            (false, false),
+            "voice activity: open"
+        );
         prefs.set("voice.mode", &"ptt").unwrap();
         assert_eq!(
-            mic_want(&prefs, &s),
+            mic_want(&prefs, &s, ask),
             (true, false),
             "push to talk, key up: muted"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// [`follow_mute`] polled by hand, once after each change, so a test sees what every single change applied.
+    struct Followed {
+        states: watch::Sender<Arc<AppState>>,
+        asks: watch::Sender<MicAsk>,
+        prefs: dilla_client::prefs::Prefs,
+        follower: std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>,
+        applied: std::sync::mpsc::Receiver<(bool, bool)>,
+        dir: std::path::PathBuf,
+    }
+
+    impl Followed {
+        /// In push-to-talk mode, the key held in the state and in the ask.
+        fn start(tag: &str) -> Self {
+            Self::applying(tag, |_| {})
+        }
+
+        /// As [`start`](Followed::start), where `apply` gets each value once it is recorded.
+        fn applying(tag: &str, mut apply: impl FnMut((bool, bool)) + 'static) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("dilla-follow-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let prefs = dilla_client::prefs::Prefs::instance(&dir);
+            prefs.set("voice.mode", &"ptt").unwrap();
+            let mut s = AppState::default();
+            s.voice.ptt_held = true;
+            s.voice.call.community = Some(COMMUNITY);
+            s.account.user_id = Some(ME);
+            let (states, rx) = watch::channel(Arc::new(s));
+            let (asks, asked) = watch::channel(HELD);
+            let (tx, applied) = std::sync::mpsc::channel();
+            let follower = Box::pin(follow_mute(rx, asked, prefs.clone(), move |want| {
+                let _ = tx.send(want);
+                apply(want);
+            }));
+            Self {
+                states,
+                asks,
+                prefs,
+                follower,
+                applied,
+                dir,
+            }
+        }
+
+        /// Runs the follower until it waits again; whether it returned.
+        fn poll(&mut self) -> bool {
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            self.follower.as_mut().poll(&mut cx).is_ready()
+        }
+
+        /// One change of the state, and what the follower applied for it.
+        fn change(&mut self, change: impl FnOnce(&mut AppState)) -> Vec<(bool, bool)> {
+            self.states.send_modify(|s| change(Arc::make_mut(s)));
+            assert!(!self.poll(), "it follows on");
+            self.applied.try_iter().collect()
+        }
+
+        /// As [`change`](Followed::change), of the ask alone.
+        fn ask(&mut self, ask: MicAsk) -> Vec<(bool, bool)> {
+            self.asks.send_replace(ask);
+            assert!(!self.poll(), "it follows on");
+            self.applied.try_iter().collect()
+        }
+    }
+
+    impl Drop for Followed {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// Nothing asked closed, the push-to-talk key held.
+    const HELD: MicAsk = MicAsk {
+        muted: false,
+        deafened: false,
+        ptt_held: true,
+    };
+    const COMMUNITY: dilla_client::state::CommunityId = dilla_client::state::CommunityId([9; 16]);
+    const ME: dilla_client::state::UserId = dilla_client::state::UserId([5; 16]);
+
+    fn moderate(s: &mut AppState, bits: u8) {
+        s.voice
+            .moderation
+            .insert(COMMUNITY, [(ME, bits)].into_iter().collect());
+    }
+
+    /// Every way a microphone closes reaches the call's switch with the change that made it, and so does the opening
+    /// again.
+    #[test]
+    fn the_follower_applies_every_mute() {
+        const OPEN: (bool, bool) = (false, false);
+        let mut f = Followed::start("every");
+        assert_eq!(f.change(|_| {}), vec![OPEN], "as it is at the start");
+        assert_eq!(f.change(|s| s.voice.self_mute = true), vec![(true, false)]);
+        assert_eq!(f.change(|s| s.voice.self_mute = false), vec![OPEN]);
+        assert_eq!(f.change(|s| s.voice.self_deaf = true), vec![(true, true)]);
+        assert_eq!(f.change(|s| s.voice.self_deaf = false), vec![OPEN]);
+        assert_eq!(
+            f.change(|s| s.voice.ptt_held = false),
+            vec![(true, false)],
+            "the key is let go"
+        );
+        assert_eq!(f.change(|s| s.voice.ptt_held = true), vec![OPEN]);
+        assert_eq!(
+            f.change(|s| moderate(s, 1)),
+            vec![(true, false)],
+            "muted by a moderator"
+        );
+        assert_eq!(
+            f.change(|s| moderate(s, 2)),
+            vec![(true, true)],
+            "deafened by one"
+        );
+        assert_eq!(f.change(|s| moderate(s, 0)), vec![OPEN]);
+        // The mode is read with each change (the switch in Settings publishes the voice values).
+        f.prefs.set("voice.mode", &"vad").unwrap();
+        assert_eq!(
+            f.change(|s| s.voice.ptt_held = false),
+            vec![],
+            "no key needed"
+        );
+        f.prefs.set("voice.mode", &"ptt").unwrap();
+        assert_eq!(
+            f.change(|_| {}),
+            vec![(true, false)],
+            "back to push to talk"
+        );
+    }
+
+    /// Review Focus 2: the person's own unmute never opens the microphone under a moderator's mute.
+    #[test]
+    fn a_local_unmute_does_not_open_a_moderators_mute() {
+        let mut f = Followed::start("moderator");
+        let mut applied = f.change(|s| {
+            s.voice.self_mute = true;
+            moderate(s, 1);
+        });
+        applied.extend(f.change(|s| s.voice.self_mute = false));
+        applied.extend(f.change(|s| s.voice.self_deaf = true));
+        assert_eq!(applied.last(), Some(&(true, true)), "the deafen is applied");
+        assert!(applied.iter().all(|(muted, _)| *muted), "{applied:?}");
+    }
+
+    /// The published state is behind (the client's publisher is busy): each press that closes reaches the switch by the ask
+    /// alone.
+    #[test]
+    fn an_ask_closes_the_microphone_before_the_state_says_so() {
+        for (ask, want) in [
+            (
+                MicAsk {
+                    muted: true,
+                    ..HELD
+                },
+                (true, false),
+            ),
+            (
+                MicAsk {
+                    deafened: true,
+                    ..HELD
+                },
+                (true, true),
+            ),
+            (
+                MicAsk {
+                    ptt_held: false,
+                    ..HELD
+                },
+                (true, false),
+            ),
+        ] {
+            let mut f = Followed::start("asked");
+            assert_eq!(f.change(|_| {}), vec![(false, false)], "open");
+            assert_eq!(f.ask(ask), vec![want], "{ask:?}");
+        }
+    }
+
+    /// The ask only closes: an unmute opens nothing until the state says it too.
+    #[test]
+    fn an_unmute_waits_for_the_state() {
+        let mut f = Followed::start("unmuted");
+        f.ask(MicAsk {
+            muted: true,
+            ..HELD
+        });
+        f.change(|s| s.voice.self_mute = true);
+        assert_eq!(f.ask(HELD), vec![], "the state is still muted");
+        assert_eq!(
+            f.change(|s| s.voice.self_mute = false),
+            vec![(false, false)],
+            "it opens with the state"
+        );
+        // A second press before the first is published: the state that opens comes while a mute is asked.
+        f.change(|s| s.voice.self_mute = true);
+        f.applied.try_iter().for_each(drop);
+        assert_eq!(
+            f.ask(MicAsk {
+                muted: true,
+                ..HELD
+            }),
+            vec![]
+        );
+        assert_eq!(f.change(|s| s.voice.self_mute = false), vec![]);
+    }
+
+    /// Review Focus 2, with the ask: whatever the person asks, a moderator's mute stays closed.
+    #[test]
+    fn an_ask_never_opens_a_moderators_mute() {
+        let mut f = Followed::start("ask-moderator");
+        let mut applied = f.change(|s| moderate(s, 1));
+        applied.extend(f.ask(MicAsk {
+            deafened: true,
+            ..HELD
+        }));
+        applied.extend(f.ask(HELD));
+        assert_eq!(applied.last(), Some(&(true, false)), "the ask is all open");
+        assert!(applied.iter().all(|(muted, _)| *muted), "{applied:?}");
+    }
+
+    /// The ask's sender is kept apart from the client's end: gone, it ends nothing and the state is followed on; alive, it
+    /// keeps nothing up once the states end.
+    #[test]
+    fn the_follower_ends_with_the_states_not_with_the_ask() {
+        let mut f = Followed::start("ask-gone");
+        f.change(|_| {});
+        f.asks = watch::channel(HELD).0;
+        assert!(!f.poll(), "the ask's sender is gone, the states are not");
+        assert_eq!(f.change(|s| s.voice.self_mute = true), vec![(true, false)]);
+
+        let mut f = Followed::start("ask-kept");
+        f.change(|_| {});
+        f.states = watch::channel(Arc::new(AppState::default())).0;
+        assert!(f.poll(), "the states are gone, the ask's sender is not");
+        assert_eq!(f.applied.try_iter().last(), Some((true, true)));
+    }
+
+    /// No state can come any more, so no mute can either: the microphone closes.
+    #[test]
+    fn the_follower_ends_closed() {
+        let mut f = Followed::start("ends");
+        assert_eq!(f.change(|_| {}), vec![(false, false)]);
+        f.states = watch::channel(Arc::new(AppState::default())).0;
+        assert!(f.poll(), "it returns once the states' sender is gone");
+        assert_eq!(f.applied.try_iter().last(), Some((true, true)));
+    }
+
+    /// The call ends while the follower waits (its task is aborted): the microphone closes as well.
+    #[test]
+    fn a_follower_ended_with_its_call_ends_closed() {
+        let mut f = Followed::start("aborted");
+        assert_eq!(f.change(|_| {}), vec![(false, false)]);
+        f.follower = Box::pin(std::future::pending());
+        assert_eq!(f.applied.try_iter().last(), Some((true, true)));
+    }
+
+    /// A panic ends the follower and nothing starts it again: the microphone it had opened is closed, and stays closed.
+    /// Also when closing it panics too.
+    #[test]
+    fn a_follower_that_panics_closes_the_microphone() {
+        for again in [false, true] {
+            let switch = MuteSwitch::new(true, true);
+            let driven = switch.clone();
+            let mut f = Followed::applying("panics", move |(muted, deafened)| {
+                driven.set_muted(muted);
+                driven.set_deafened(deafened);
+                assert!(muted && !again, "a panic of the test's own");
+            });
+            // As a runtime runs a task: the panic is caught and the future dropped.
+            let polled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f.poll()));
+            assert!(polled.is_err(), "it panicked");
+            f.follower = Box::pin(std::future::pending());
+            assert_eq!(
+                f.applied.try_iter().collect::<Vec<_>>(),
+                vec![(false, false), (true, true)],
+                "opened, then closed; again: {again}"
+            );
+            assert!(switch.is_muted() && switch.is_deafened());
+        }
+    }
+
+    /// The call `call_id` as the client hands it to the media layer.
+    fn media_link(call_id: [u8; 16]) -> Arc<MediaLink> {
+        Arc::new(MediaLink {
+            channel: dilla_client::state::ChannelId([1; 16]),
+            call_id,
+            group_id: [3; 16],
+            url: String::new(),
+            token: Zeroizing::new(String::new()),
+            ice_servers: Vec::new(),
+            max_share_bitrate_bps: None,
+            epochs: watch::channel(None).1,
+        })
+    }
+
+    /// `link` again with a new token, within the same join.
+    fn renewed(link: &MediaLink) -> Arc<MediaLink> {
+        Arc::new(MediaLink {
+            channel: link.channel,
+            call_id: link.call_id,
+            group_id: link.group_id,
+            url: link.url.clone(),
+            token: Zeroizing::new("renewed".to_owned()),
+            ice_servers: Vec::new(),
+            max_share_bitrate_bps: None,
+            epochs: link.epochs.clone(),
+        })
+    }
+
+    /// Both halves of what the follower applies reach the call's switch.
+    #[test]
+    fn a_mute_and_a_deafen_both_reach_the_calls_switch() {
+        let link = media_link([2; 16]);
+        let (_links, rx) = watch::channel(Some(link.clone()));
+        let switch = MuteSwitch::new(false, false);
+        let mut f = Followed::applying("both", drive(switch.clone(), rx, link));
+        let now = || (switch.is_muted(), switch.is_deafened());
+        f.change(|s| s.voice.self_mute = true);
+        assert_eq!(now(), (true, false));
+        f.change(|s| s.voice.self_deaf = true);
+        assert_eq!(now(), (true, true));
+        f.change(|s| {
+            s.voice.self_mute = false;
+            s.voice.self_deaf = false;
+        });
+        assert_eq!(now(), (false, false));
+    }
+
+    /// Only a moderator muted this member. A leave or a move takes the call, and so that mute, out of the state while the
+    /// old call still ends: the old call's switch never opens.
+    #[test]
+    fn a_call_that_was_left_never_opens_a_moderators_mute() {
+        for next in [None, Some([4; 16])] {
+            let link = media_link([2; 16]);
+            let (links, rx) = watch::channel(Some(link.clone()));
+            let switch = MuteSwitch::new(true, false);
+            let mut f = Followed::applying("left", drive(switch.clone(), rx, link));
+            f.change(|s| moderate(s, 1));
+            assert!(switch.is_muted(), "muted by a moderator");
+            // As the client does both: the link first, then the state.
+            links.send_replace(next.map(media_link));
+            let applied = f.change(|s| s.voice.call = Default::default());
+            assert_eq!(applied, vec![(false, false)], "the state says open");
+            assert!(switch.is_muted(), "left for {next:?}");
+        }
+    }
+
+    /// A leave, a move, and a leave with a rejoin of the same call seen as one change: each closes the microphone of an
+    /// unmuted person with no change of the state at all, and the follower is done: nothing opens that switch again.
+    #[test]
+    fn a_call_that_is_left_closes_an_open_microphone() {
+        for next in [None, Some([4; 16]), Some([2; 16])] {
+            let link = media_link([2; 16]);
+            let (links, rx) = watch::channel(Some(link.clone()));
+            let switch = MuteSwitch::new(false, false);
+            let mut f = Followed::start("over");
+            f.follower = Box::pin(follow_call(
+                f.states.subscribe(),
+                f.asks.subscribe(),
+                f.prefs.clone(),
+                rx,
+                link,
+                switch.clone(),
+            ));
+            assert!(!f.poll() && !switch.is_muted(), "open in the call");
+            links.send_replace(next.map(media_link));
+            assert!(f.poll(), "it ends with its call, left for {next:?}");
+            assert!(switch.is_muted() && switch.is_deafened());
+        }
+    }
+
+    /// Left before its follower ever ran, on a busy machine or while the join opens its devices: the switch closes all the
+    /// same, whether the follower still gets a turn or is dropped with the join.
+    #[test]
+    fn a_call_left_before_its_follower_began_is_closed_too() {
+        for runs in [true, false] {
+            let link = media_link([2; 16]);
+            let (links, rx) = watch::channel(Some(link.clone()));
+            let switch = MuteSwitch::new(false, false);
+            let mut f = Followed::start("unbegun");
+            f.follower = Box::pin(follow_call(
+                f.states.subscribe(),
+                f.asks.subscribe(),
+                f.prefs.clone(),
+                rx,
+                link,
+                switch.clone(),
+            ));
+            links.send_replace(None);
+            if runs {
+                assert!(f.poll(), "it ends with its call");
+            }
+            f.follower = Box::pin(std::future::pending());
+            assert!(switch.is_muted() && switch.is_deafened(), "ran: {runs}");
+        }
+    }
+
+    /// The same call's link comes again (a new token): the microphone stays open, and is followed on.
+    #[test]
+    fn a_link_renewed_for_the_same_call_keeps_the_microphone_open() {
+        let link = media_link([2; 16]);
+        let (links, rx) = watch::channel(Some(link.clone()));
+        let switch = MuteSwitch::new(false, false);
+        let mut f = Followed::start("renewed");
+        f.follower = Box::pin(follow_call(
+            f.states.subscribe(),
+            f.asks.subscribe(),
+            f.prefs.clone(),
+            rx,
+            link.clone(),
+            switch.clone(),
+        ));
+        assert!(!f.poll() && !switch.is_muted(), "open in the call");
+        links.send_replace(Some(renewed(&link)));
+        assert!(!f.poll() && !switch.is_muted(), "still open");
+        f.change(|s| s.voice.self_mute = true);
+        assert!(switch.is_muted(), "a mute still reaches it");
+    }
+
+    /// A mute pressed as the call starts, while the join opens its devices: it holds its worker without a wait, and what was
+    /// only queued on that worker would not run before the join first waits.
+    #[test]
+    fn a_mute_pressed_as_the_call_starts_is_heard_before_the_joins_first_wait() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let link = media_link([2; 16]);
+        let (_links, rx) = watch::channel(Some(link.clone()));
+        let switch = MuteSwitch::new(false, false);
+        let f = Followed::start("starts");
+        let follower = follow_call(
+            f.states.subscribe(),
+            f.asks.subscribe(),
+            f.prefs.clone(),
+            rx,
+            link,
+            switch.clone(),
+        );
+        let (opening, opens) = std::sync::mpsc::channel();
+        let (heard, hears) = std::sync::mpsc::channel::<()>();
+        let join = rt.spawn(async move {
+            let _follower = follow_apart(follower).await;
+            let _ = opening.send(());
+            // The devices open: no wait of the runtime's.
+            let _ = hears.recv();
+        });
+        opens.recv().unwrap();
+        // From the interface's thread.
+        f.asks.send_replace(MicAsk {
+            muted: true,
+            ..HELD
+        });
+        let end = Instant::now() + std::time::Duration::from_secs(5);
+        while !switch.is_muted() && Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let muted = switch.is_muted();
+        drop(heard);
+        rt.block_on(join).unwrap();
+        assert!(muted, "heard while the devices open");
+    }
+
+    /// Told when it is dropped: what the call's loop awaited was let go.
+    struct LetGo(Arc<AtomicBool>);
+
+    impl Drop for LetGo {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Something the call's loop awaits that never answers, and whether it was let go.
+    fn held() -> (impl std::future::Future<Output = ()>, Arc<AtomicBool>) {
+        let gone = Arc::new(AtomicBool::new(false));
+        let guard = LetGo(gone.clone());
+        let session = async move {
+            let _guard = guard;
+            std::future::pending().await
+        };
+        (session, gone)
+    }
+
+    /// Whatever the call's loop awaits, a leave, a move, a rejoin of the same call, the room's own end and the session's end
+    /// each end it at once and let that go.
+    #[test]
+    fn a_leave_a_move_and_a_room_end_cancel_what_the_loop_awaits() {
+        let removed = dilla_media::RoomEnd::Removed;
+        type Change = Box<dyn FnOnce(&mut Ends)>;
+        struct Ends {
+            links: watch::Sender<Option<Arc<MediaLink>>>,
+            room: Option<watch::Sender<Option<dilla_media::RoomEnd>>>,
+            closed: Option<watch::Sender<()>>,
+        }
+        let to = |next: Option<[u8; 16]>| -> Change {
+            Box::new(move |e: &mut Ends| drop(e.links.send_replace(next.map(media_link))))
+        };
+        let cases: [(&str, Change, CallOver); 6] = [
+            ("a leave", to(None), CallOver::Superseded),
+            ("a move", to(Some([4; 16])), CallOver::Superseded),
+            ("a rejoin", to(Some([2; 16])), CallOver::Superseded),
+            (
+                "the room's end",
+                Box::new(move |e: &mut Ends| {
+                    e.room.as_ref().unwrap().send_replace(Some(removed));
+                }),
+                CallOver::Room(Some(removed)),
+            ),
+            (
+                "the room's events stop",
+                Box::new(|e: &mut Ends| e.room = None),
+                CallOver::Room(None),
+            ),
+            (
+                "the session's end",
+                Box::new(|e: &mut Ends| e.closed = None),
+                CallOver::SessionClosed,
+            ),
+        ];
+        for (what, change, over) in cases {
+            let link = media_link([2; 16]);
+            let (links, links_rx) = watch::channel(Some(link.clone()));
+            let (room, room_rx) = watch::channel(None);
+            let (closed, closed_rx) = watch::channel(());
+            let mut ends = Ends {
+                links,
+                room: Some(room),
+                closed: Some(closed),
+            };
+            let (session, gone) = held();
+            let mut until = Box::pin(until_over(closed_rx, links_rx, &link, room_rx, session));
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(until.as_mut().poll(&mut cx).is_pending(), "{what}");
+            ends.links.send_replace(Some(renewed(&link)));
+            assert!(until.as_mut().poll(&mut cx).is_pending(), "renewed: {what}");
+            assert!(!gone.load(Ordering::SeqCst), "{what}");
+            change(&mut ends);
+            assert_eq!(until.as_mut().poll(&mut cx), std::task::Poll::Ready(over));
+            drop(until);
+            assert!(gone.load(Ordering::SeqCst), "let go: {what}");
+        }
+    }
+
+    /// The person is back in the same call, and the left join's room says it ended, both seen at once: the old room's end
+    /// is no end of the new join.
+    #[test]
+    fn a_rejoin_counts_before_the_old_rooms_end() {
+        let link = media_link([2; 16]);
+        let (_links, links) = watch::channel(Some(media_link(link.call_id)));
+        let (_room, room) = watch::channel(Some(dilla_media::RoomEnd::Removed));
+        let (_closed, closed) = watch::channel(());
+        let mut until = Box::pin(until_over(
+            closed,
+            links,
+            &link,
+            room,
+            std::future::ready(()),
+        ));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert_eq!(
+            until.as_mut().poll(&mut cx),
+            std::task::Poll::Ready(CallOver::Superseded)
+        );
+    }
+
+    /// The call ends while a source still opens (the system's own picker, a camera that takes its time): it is told to give
+    /// up.
+    #[tokio::test]
+    async fn a_dropped_opens_withdraws_every_open() {
+        let (told, mut tells) = mpsc::unbounded_channel();
+        let factory: SourceFactory = Arc::new(move |r: &ShareRequest| {
+            let end = Instant::now() + std::time::Duration::from_secs(5);
+            while !r.cancelled() && Instant::now() < end {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let _ = told.send(r.cancelled());
+            Err(OpenError::Cancelled)
+        });
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut opens = Opens::default();
+        for kind in [ShareKind::Camera, ShareKind::Screen] {
+            opens.start(&factory, &tx, (kind, None), OPTIONS, NO_TOKEN, a_ticket());
+        }
+        drop(opens);
+        for _ in 0..2 {
+            assert_eq!(tells.recv().await, Some(true), "told to give up");
+        }
     }
 
     /// Records what the loop hands the call's input stage.
@@ -4888,8 +5758,6 @@ mod tests {
     }
 
     impl CallMic for StageMic {
-        fn set_muted(&self, _: bool) {}
-        fn set_deafened(&self, _: bool) {}
         fn set_apm_flags(&self, _: ApmFlags) {}
         fn set_input(&self, input: dilla_media::gate::InputConfig) {
             self.inputs.lock().unwrap().push(input);
@@ -4945,9 +5813,9 @@ mod tests {
         let (switched_tx, _switched) = mpsc::unbounded_channel();
         let mut mic = MicApplied::new(read());
         VoiceValues::apply(&prefs, &Setting::SensitivityAuto(false)).unwrap();
-        mic.pass(&call, (false, false), read(), &switched_tx).await;
+        mic.pass(&call, read(), &switched_tx).await;
         VoiceValues::apply(&prefs, &Setting::Sensitivity(-22)).unwrap();
-        mic.pass(&call, (false, false), read(), &switched_tx).await;
+        mic.pass(&call, read(), &switched_tx).await;
         let applied = *call
             .inputs
             .lock()
@@ -5028,22 +5896,28 @@ mod tests {
         Preview,
         PreviewStopped,
         Slot(bool),
+        TakenOut,
+        Withdrawn,
         Published,
         Unpublished,
         Start(CameraStart),
         Notice(VoiceNotice),
     }
 
-    /// Recorded [`CameraSteps`]: the slot is granted unless `refuse`, the publish succeeds unless `fail`.
-    #[derive(Default)]
+    /// Recorded [`ShareSteps`]: the slot is granted unless `refuse`, the publish succeeds unless `fail`.
     struct Steps {
+        kind: ShareKind,
         log: std::rc::Rc<std::cell::RefCell<Vec<Ev>>>,
         share: std::cell::Cell<LocalShare>,
         refuse: bool,
         fail: bool,
-        /// The person's camera stop ([`CameraStop`]).
-        stop: CameraStop,
-        /// When set, the slot (`.0`) or the publish (`.1`) answers only once notified: a request in flight.
+        /// The slot is held for a share that stopped, and whether it is given again.
+        again: Option<bool>,
+        /// The person's stop.
+        stops: Stops,
+        ticket: StopTicket,
+        /// When set, the slot, or with `again` its way back to the instance (`.0`), or the publish (`.1`) answers only
+        /// once notified: a request in flight.
         hold: (
             Option<std::rc::Rc<tokio::sync::Notify>>,
             Option<std::rc::Rc<tokio::sync::Notify>>,
@@ -5053,10 +5927,41 @@ mod tests {
     }
 
     impl Steps {
+        fn of(kind: ShareKind) -> Self {
+            let stops = Stops::default();
+            Self {
+                kind,
+                log: Default::default(),
+                share: Default::default(),
+                refuse: false,
+                fail: false,
+                again: None,
+                ticket: stops.ticket(Stream::Camera),
+                stops,
+                hold: (None, None),
+                asked: Default::default(),
+            }
+        }
+
         fn log(&self) -> Vec<Ev> {
             self.log.borrow().clone()
         }
+
+        fn stop(&self) {
+            self.stops.press(Stream::Camera);
+        }
+
+        /// Whether `share` has this kind on.
+        fn on(&self, share: LocalShare) -> bool {
+            match self.kind {
+                ShareKind::Camera => share.camera,
+                ShareKind::Screen => share.screen,
+            }
+        }
     }
+
+    /// The two kinds go up the same way, and stop the same way.
+    const KINDS: [ShareKind; 2] = [ShareKind::Camera, ShareKind::Screen];
 
     /// The fake preview: dropped unpublished, it stops.
     struct FakePreview {
@@ -5072,12 +5977,15 @@ mod tests {
         }
     }
 
-    impl CameraSteps for Steps {
+    impl ShareSteps for Steps {
         type Preview = FakePreview;
+        fn kind(&self) -> ShareKind {
+            self.kind
+        }
         fn share(&self) -> LocalShare {
             self.share.get()
         }
-        fn preview(&self, _source: Box<dyn CaptureSource>) -> FakePreview {
+        fn preview(&self, _source: Stoppable) -> FakePreview {
             self.log.borrow_mut().push(Ev::Preview);
             FakePreview {
                 log: self.log.clone(),
@@ -5085,38 +5993,55 @@ mod tests {
             }
         }
         async fn slot(&self, share: LocalShare) -> Result<(), String> {
-            self.log.borrow_mut().push(Ev::Slot(share.camera));
-            if let (Some(held), true) = (&self.hold.0, share.camera) {
+            let on = self.on(share);
+            self.log.borrow_mut().push(Ev::Slot(on));
+            if let (Some(held), true, None) = (&self.hold.0, on, self.again) {
                 self.asked.notify_one();
                 held.notified().await;
             }
-            if self.refuse && share.camera {
+            let asked_again = self.log.borrow().contains(&Ev::Withdrawn);
+            if on && (self.refuse || asked_again && self.again == Some(false)) {
                 return Err("E_CALL_SHARERS_FULL".to_owned());
             }
             self.share.set(share);
             Ok(())
         }
-        async fn publish(&self, mut preview: FakePreview, _: ShareOptions) -> Result<(), String> {
-            if self.fail {
-                return Err("no".to_owned());
+        async fn holds_slot(&self) -> bool {
+            self.again.is_some()
+        }
+        fn sharing(&self) -> bool {
+            self.again.is_none()
+        }
+        async fn slot_withdrawn(&self) {
+            if let Some(held) = &self.hold.0 {
+                self.asked.notify_one();
+                held.notified().await;
             }
+            self.log.borrow_mut().push(Ev::Withdrawn);
+        }
+        fn take_out(&self) {
+            self.log.borrow_mut().push(Ev::TakenOut);
+            let mut off = self.share.get();
+            set_kind(&mut off, self.kind, false);
+            self.share.set(off);
+        }
+        async fn publish(&self, mut preview: FakePreview, _: ShareOptions) -> Result<(), String> {
             if let Some(held) = &self.hold.1 {
                 self.asked.notify_one();
                 held.notified().await;
             }
+            if self.fail {
+                return Err("no".to_owned());
+            }
             preview.live = false;
             self.log.borrow_mut().push(Ev::Published);
-            self.share.set(LocalShare {
-                camera: true,
-                ..self.share.get()
-            });
             Ok(())
         }
         async fn unpublish(&self) {
             self.log.borrow_mut().push(Ev::Unpublished);
         }
         fn stopped(&self) -> bool {
-            self.stop.pressed()
+            self.ticket.stopped()
         }
         fn start(&self, start: CameraStart) {
             self.log.borrow_mut().push(Ev::Start(start));
@@ -5126,8 +6051,14 @@ mod tests {
         }
     }
 
-    fn a_camera() -> Result<Box<dyn CaptureSource>, OpenError> {
-        Ok(test_pattern(ShareKind::Camera, OPTIONS))
+    fn a_source(kind: ShareKind) -> Result<Stoppable, OpenError> {
+        let source = test_pattern(kind, OPTIONS);
+        let runtime = tokio::runtime::Handle::current();
+        Ok(Stoppable::new(source, a_ticket(), &runtime))
+    }
+
+    fn a_camera() -> Result<Stoppable, OpenError> {
+        a_source(ShareKind::Camera)
     }
 
     /// "Camera on takes forever" (2026-12-12): a press while the camera opens is a stop, never a second open. The stop
@@ -5169,7 +6100,8 @@ mod tests {
         });
         let (tx, mut rx) = mpsc::unbounded_channel();
         let mut opens = Opens::default();
-        opens.start(&factory, &tx, ShareKind::Camera, None, OPTIONS, NO_TOKEN);
+        let camera = (ShareKind::Camera, None);
+        opens.start(&factory, &tx, camera, OPTIONS, NO_TOKEN, a_ticket());
         // The second press: `stop_share` withdraws it.
         opens.withdraw(ShareKind::Camera);
         let done = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
@@ -5213,9 +6145,9 @@ mod tests {
         assert_eq!(camera_button(&up, CameraStart::Preview), (true, false));
         assert_eq!(camera_button(&up, CameraStart::Idle), (true, false), "up");
         // The open's answer (its first frame) is what ends "opening": nothing changes the start before it.
-        let steps = Steps::default();
+        let steps = Steps::of(ShareKind::Camera);
         assert!(matches!(
-            publish_camera(&steps, a_camera(), OPTIONS).await,
+            publish_share(&steps, a_camera(), OPTIONS).await,
             Published::Up
         ));
         let log = steps.log();
@@ -5224,8 +6156,8 @@ mod tests {
         assert_eq!(log.last(), Some(&Ev::Start(CameraStart::Idle)));
         assert!(steps.share().camera, "the camera is up");
         // An open that fails ends "opening" too, and says so.
-        let steps = Steps::default();
-        let failed = publish_camera(&steps, Err(OpenError::Timeout), OPTIONS).await;
+        let steps = Steps::of(ShareKind::Camera);
+        let failed = publish_share(&steps, Err(OpenError::Timeout), OPTIONS).await;
         assert!(matches!(failed, Published::Kept));
         assert_eq!(
             steps.log(),
@@ -5240,8 +6172,8 @@ mod tests {
     /// and the track is published (from the same preview) only once the slot is granted.
     #[tokio::test]
     async fn the_self_view_shows_before_the_slot_is_granted() {
-        let steps = Steps::default();
-        let up = publish_camera(&steps, a_camera(), OPTIONS).await;
+        let steps = Steps::of(ShareKind::Camera);
+        let up = publish_share(&steps, a_camera(), OPTIONS).await;
         assert!(matches!(up, Published::Up));
         assert_eq!(
             steps.log(),
@@ -5261,9 +6193,9 @@ mod tests {
     async fn a_refused_slot_stops_the_preview_and_says_sharers_full() {
         let steps = Steps {
             refuse: true,
-            ..Steps::default()
+            ..Steps::of(ShareKind::Camera)
         };
-        let kept = publish_camera(&steps, a_camera(), OPTIONS).await;
+        let kept = publish_share(&steps, a_camera(), OPTIONS).await;
         assert!(matches!(kept, Published::Kept));
         assert_eq!(
             steps.log(),
@@ -5277,22 +6209,98 @@ mod tests {
             ]
         );
         assert!(!steps.share().camera);
-        // A publish that fails after the slot frees it again.
+        // A publish that fails after the slot frees it again, and says so too.
         let steps = Steps {
             fail: true,
-            ..Steps::default()
+            ..Steps::of(ShareKind::Camera)
         };
         assert!(matches!(
-            publish_camera(&steps, a_camera(), OPTIONS).await,
+            publish_share(&steps, a_camera(), OPTIONS).await,
             Published::Down
         ));
         let log = steps.log();
         assert!(log.contains(&Ev::PreviewStopped), "{log:?}");
         assert_eq!(
-            log[log.len() - 2..],
-            [Ev::Slot(false), Ev::Start(CameraStart::Idle)]
+            log[log.len() - 3..],
+            [
+                Ev::Slot(false),
+                Ev::Start(CameraStart::Idle),
+                Ev::Notice(VoiceNotice::ShareCancelled),
+            ]
         );
         assert!(!steps.share().camera);
+    }
+
+    /// The slot was held for a share that stopped meanwhile, so it is asked for once more. The wait for that says only
+    /// that the share starts, not that it is on; and an answer of "no" ends it as any refused slot does.
+    #[tokio::test]
+    async fn a_slot_asked_for_again_is_not_on_until_it_is_given() {
+        for (kind, given) in KINDS.into_iter().flat_map(|k| [(k, true), (k, false)]) {
+            let held = std::rc::Rc::new(tokio::sync::Notify::new());
+            let steps = Steps {
+                again: Some(given),
+                hold: (Some(held.clone()), None),
+                ..Steps::of(kind)
+            };
+            let during = async {
+                steps.asked.notified().await;
+                assert!(!steps.on(steps.share()), "{kind:?}: not on while it waits");
+                let last = steps.log().pop();
+                assert_eq!(last, Some(Ev::Start(CameraStart::Preview)), "{kind:?}");
+                held.notify_one();
+            };
+            let (outcome, ()) =
+                tokio::join!(publish_share(&steps, a_source(kind), OPTIONS), during);
+            assert_eq!(matches!(outcome, Published::Up), given, "{kind:?}");
+            assert_eq!(steps.on(steps.share()), given, "{kind:?}");
+            let start = [
+                Ev::Preview,
+                Ev::Start(CameraStart::Preview),
+                Ev::Slot(true),
+                Ev::TakenOut,
+                Ev::Start(CameraStart::Preview),
+                Ev::Withdrawn,
+                Ev::Slot(true),
+            ];
+            let log = steps.log();
+            assert_eq!(log[..start.len()], start, "{kind:?}");
+            if !given {
+                assert_eq!(
+                    log[start.len()..],
+                    [
+                        Ev::PreviewStopped,
+                        Ev::Start(CameraStart::Idle),
+                        Ev::Notice(VoiceNotice::ShareSlotsFull),
+                    ],
+                    "{kind:?}"
+                );
+            }
+        }
+    }
+
+    /// Stopped while that wait lasts: no slot is asked for again, and nothing is published or said.
+    #[tokio::test]
+    async fn a_stop_while_the_old_slot_goes_back_asks_for_no_other() {
+        for kind in KINDS {
+            let held = std::rc::Rc::new(tokio::sync::Notify::new());
+            let steps = Steps {
+                again: Some(true),
+                hold: (Some(held.clone()), None),
+                ..Steps::of(kind)
+            };
+            let outcome = stopped_while_held(&steps, &held, a_source(kind)).await;
+            assert!(matches!(outcome, Published::Down), "{kind:?}");
+            assert_eq!(
+                steps.log()[5..],
+                [
+                    Ev::Withdrawn,
+                    Ev::PreviewStopped,
+                    Ev::Slot(false),
+                    Ev::Start(CameraStart::Idle),
+                ],
+                "{kind:?}"
+            );
+        }
     }
 
     /// Only a full call is "sharers full"; any other refusal says the share did not start.
@@ -5328,125 +6336,285 @@ mod tests {
     /// did not start.
     #[tokio::test]
     async fn a_cancelled_picker_says_nothing() {
-        let steps = Steps::default();
-        let kept = publish_camera(&steps, Err(OpenError::Cancelled), OPTIONS).await;
+        let steps = Steps::of(ShareKind::Camera);
+        let kept = publish_share(&steps, Err(OpenError::Cancelled), OPTIONS).await;
         assert!(matches!(kept, Published::Kept));
         let log = steps.log();
         assert_eq!(log, [Ev::Start(CameraStart::Idle)], "{log:?}");
         assert!(!log.iter().any(|e| matches!(e, Ev::Notice(_))), "{log:?}");
     }
 
-    /// Fix round 1 (privacy): the camera pressed off while the instance is still asked for its slot is never published.
-    /// The slot request is not dropped mid-way (no second share request runs beside it); once it answers, the preview
-    /// stops, the slot is released in line and the camera is off.
-    #[tokio::test]
-    async fn a_camera_stop_while_the_slot_is_asked_publishes_nothing() {
-        let held = std::rc::Rc::new(tokio::sync::Notify::new());
-        let steps = Steps {
-            hold: (Some(held.clone()), None),
-            ..Steps::default()
-        };
+    /// Presses the stop once the held request of `steps` has started, then lets it answer.
+    async fn stopped_while_held(
+        steps: &Steps,
+        held: &tokio::sync::Notify,
+        source: Result<Stoppable, OpenError>,
+    ) -> Published {
         let press = async {
             steps.asked.notified().await;
-            steps.stop.press();
+            steps.stop();
             held.notify_one();
         };
-        let (outcome, ()) = tokio::join!(publish_camera(&steps, a_camera(), OPTIONS), press);
-        assert!(matches!(outcome, Published::Down));
-        let log = steps.log();
-        assert!(!log.contains(&Ev::Published), "never published: {log:?}");
-        assert_eq!(
-            log,
-            [
-                Ev::Preview,
-                Ev::Start(CameraStart::Preview),
-                Ev::Slot(true),
-                Ev::PreviewStopped,
-                Ev::Slot(false),
-                Ev::Start(CameraStart::Idle),
-            ],
-            "the slot is released"
-        );
-        assert!(!steps.share().camera, "the camera is off");
+        tokio::join!(publish_share(steps, source, OPTIONS), press).0
     }
 
-    /// Final review of the alpha.36 batch, #7: the camera pressed off while its slot is asked for, and the slot then
-    /// refused: nothing is published and the camera is off, but no "not available here" notice shows, for the person
-    /// turned the camera off.
+    /// Fix round 1 (privacy): a share stopped while the instance is still asked for its slot is never published. The slot
+    /// request is not dropped mid-way (no second share request runs beside it); once it answers, the preview stops, the
+    /// slot is released in line and the share is off.
     #[tokio::test]
-    async fn a_camera_stop_before_a_refused_slot_shows_no_notice() {
-        let held = std::rc::Rc::new(tokio::sync::Notify::new());
-        let steps = Steps {
-            refuse: true,
-            hold: (Some(held.clone()), None),
-            ..Steps::default()
-        };
-        let press = async {
-            steps.asked.notified().await;
-            steps.stop.press();
-            held.notify_one();
-        };
-        let (outcome, ()) = tokio::join!(publish_camera(&steps, a_camera(), OPTIONS), press);
-        assert!(matches!(outcome, Published::Kept));
-        assert_eq!(
-            steps.log(),
-            [
-                Ev::Preview,
-                Ev::Start(CameraStart::Preview),
-                Ev::Slot(true),
-                Ev::PreviewStopped,
-                Ev::Start(CameraStart::Idle),
-            ],
-            "no notice"
-        );
-        assert!(!steps.share().camera, "the camera is off");
+    async fn a_stop_while_the_slot_is_asked_publishes_nothing() {
+        for kind in KINDS {
+            let held = std::rc::Rc::new(tokio::sync::Notify::new());
+            let steps = Steps {
+                hold: (Some(held.clone()), None),
+                ..Steps::of(kind)
+            };
+            let outcome = stopped_while_held(&steps, &held, a_source(kind)).await;
+            assert!(matches!(outcome, Published::Down), "{kind:?}");
+            assert_eq!(
+                steps.log(),
+                [
+                    Ev::Preview,
+                    Ev::Start(CameraStart::Preview),
+                    Ev::Slot(true),
+                    Ev::PreviewStopped,
+                    Ev::Slot(false),
+                    Ev::Start(CameraStart::Idle),
+                ],
+                "{kind:?}: never published, and the slot is released"
+            );
+            assert!(!steps.on(steps.share()), "{kind:?} is off");
+        }
     }
 
-    /// Fix round 1: the camera pressed off while its publish is in flight is unpublished as soon as the publish returns
-    /// (the window that stays: one publish round trip), and its slot is released.
+    /// Final review of the alpha.36 batch, #7: a share stopped while its slot is asked for, and the slot then refused:
+    /// nothing is published and it is off, but no "not available here" notice shows, for the person turned it off.
     #[tokio::test]
-    async fn a_camera_stop_while_it_publishes_unpublishes_it_at_once() {
-        let held = std::rc::Rc::new(tokio::sync::Notify::new());
-        let steps = Steps {
-            hold: (None, Some(held.clone())),
-            ..Steps::default()
-        };
-        let press = async {
-            steps.asked.notified().await;
-            steps.stop.press();
-            held.notify_one();
-        };
-        let (outcome, ()) = tokio::join!(publish_camera(&steps, a_camera(), OPTIONS), press);
-        assert!(matches!(outcome, Published::Down));
-        let log = steps.log();
-        assert_eq!(
-            log[log.len() - 4..],
-            [
-                Ev::Published,
-                Ev::Unpublished,
-                Ev::Slot(false),
-                Ev::Start(CameraStart::Idle),
-            ],
-            "{log:?}"
-        );
-        assert!(!steps.share().camera, "the camera is off");
+    async fn a_stop_before_a_refused_slot_shows_no_notice() {
+        for kind in KINDS {
+            let held = std::rc::Rc::new(tokio::sync::Notify::new());
+            let steps = Steps {
+                refuse: true,
+                hold: (Some(held.clone()), None),
+                ..Steps::of(kind)
+            };
+            let outcome = stopped_while_held(&steps, &held, a_source(kind)).await;
+            assert!(matches!(outcome, Published::Kept), "{kind:?}");
+            assert_eq!(
+                steps.log(),
+                [
+                    Ev::Preview,
+                    Ev::Start(CameraStart::Preview),
+                    Ev::Slot(true),
+                    Ev::PreviewStopped,
+                    Ev::Start(CameraStart::Idle),
+                ],
+                "{kind:?}: no notice"
+            );
+            assert!(!steps.on(steps.share()), "{kind:?} is off");
+        }
     }
 
-    /// A stop pressed before the camera's first frame came is seen before the slot is even asked for.
+    /// Fix round 1: a share stopped while its publish is in flight is unpublished as soon as the publish returns, whatever
+    /// that answers, and its slot is released. Nothing is said of a publish that failed because of the stop.
     #[tokio::test]
-    async fn a_camera_stopped_before_its_first_frame_asks_for_no_slot() {
-        let steps = Steps::default();
-        steps.stop.press();
-        assert!(matches!(
-            publish_camera(&steps, a_camera(), OPTIONS).await,
-            Published::Kept
-        ));
-        let log = steps.log();
-        assert!(
-            !log.iter().any(|e| matches!(e, Ev::Slot(_) | Ev::Published)),
-            "{log:?}"
+    async fn a_stop_while_it_publishes_unpublishes_it_at_once() {
+        for (kind, fail) in KINDS.into_iter().flat_map(|k| [(k, false), (k, true)]) {
+            let held = std::rc::Rc::new(tokio::sync::Notify::new());
+            let steps = Steps {
+                fail,
+                hold: (None, Some(held.clone())),
+                ..Steps::of(kind)
+            };
+            let outcome = stopped_while_held(&steps, &held, a_source(kind)).await;
+            assert!(matches!(outcome, Published::Down), "{kind:?}");
+            assert_eq!(
+                steps.log()[3..],
+                [
+                    if fail {
+                        Ev::PreviewStopped
+                    } else {
+                        Ev::Published
+                    },
+                    Ev::Unpublished,
+                    Ev::Slot(false),
+                    Ev::Start(CameraStart::Idle),
+                ],
+                "{kind:?}, fails: {fail}"
+            );
+            assert!(!steps.on(steps.share()), "{kind:?} is off");
+        }
+    }
+
+    /// A stop pressed before the first frame came is seen before the slot is even asked for, and an open that fails after it
+    /// says nothing.
+    #[tokio::test]
+    async fn a_start_stopped_before_its_first_frame_asks_for_no_slot() {
+        for kind in KINDS {
+            for opened in [a_source(kind), Err(OpenError::Timeout)] {
+                let steps = Steps::of(kind);
+                steps.stop();
+                let outcome = publish_share(&steps, opened, OPTIONS).await;
+                assert!(matches!(outcome, Published::Kept));
+                assert_eq!(steps.log(), [Ev::Start(CameraStart::Idle)], "{kind:?}");
+            }
+        }
+    }
+
+    /// A screen goes up as a camera does, and says when it carries no sound.
+    #[tokio::test]
+    async fn a_screen_without_sound_says_so_once_it_is_up() {
+        let steps = Steps::of(ShareKind::Screen);
+        let up = publish_share(&steps, a_source(ShareKind::Screen), OPTIONS).await;
+        assert!(matches!(up, Published::Up));
+        assert_eq!(
+            steps.log().last(),
+            Some(&Ev::Notice(VoiceNotice::ShareWithoutSound))
         );
-        assert_eq!(log.last(), Some(&Ev::Start(CameraStart::Idle)));
+        assert!(steps.share().screen && !steps.share().camera);
+    }
+
+    /// A stop pressed before the session's task ever ran: the start it is for is stopped already, a later one is not, and a
+    /// stop of the screen stops its sound with it.
+    #[cfg(feature = "test-hooks")]
+    #[test]
+    fn a_stop_sent_before_its_start_was_taken_up_still_stops_it() {
+        let session = MediaSession::recording();
+        let sound = || ShareSound::Person(Some(music()));
+        for on in [true, false, true] {
+            session.share(ShareKind::Camera, on, OPTIONS, Some(CALL_A));
+        }
+        session.share_screen(None, OPTIONS, 1, sound(), CALL_A);
+        session.window_sound(1, Some(music()));
+        session.share(ShareKind::Screen, false, OPTIONS, None);
+        session.share_screen(None, OPTIONS, 2, sound(), CALL_A);
+        let stopped: Vec<Vec<bool>> = session
+            .sent()
+            .iter()
+            .map(|c| match c {
+                Command::Share(_, _, _, _, ticket) => ticket.iter().map(|t| t.stopped()).collect(),
+                Command::ShareScreen {
+                    ticket,
+                    sound_ticket,
+                    ..
+                } => vec![ticket.stopped(), sound_ticket.stopped()],
+                Command::WindowSound(_, app) => app.iter().map(|(_, t)| t.stopped()).collect(),
+                _ => panic!("not sent here"),
+            })
+            .collect();
+        let expected: [&[bool]; 7] = [
+            &[true],
+            &[],
+            &[false],
+            &[true, true],
+            &[true],
+            &[],
+            &[false, false],
+        ];
+        assert_eq!(stopped, expected);
+    }
+
+    /// "No sound", and another application's: the sound there was stops at the press, the new one is not stopped by it, and
+    /// the share goes on.
+    #[cfg(feature = "test-hooks")]
+    #[test]
+    fn a_new_sound_stops_the_one_before_it_and_not_the_share() {
+        let session = MediaSession::recording();
+        *session.app_sound.lock().unwrap() = Some(music());
+        session.share_screen(None, OPTIONS, 1, ShareSound::Unset, CALL_A);
+        session.app_audio(Some(music()), Some(CALL_A));
+        assert_eq!(session.app_sound(), None, "the sound row follows the press");
+        let sent = session.sent();
+        let [
+            Command::ShareScreen {
+                ticket,
+                sound_ticket,
+                ..
+            },
+            Command::AppAudio(Some((_, chosen)), _),
+        ] = &sent[..]
+        else {
+            panic!("a start and a sound");
+        };
+        assert!(sound_ticket.stopped() && !chosen.stopped() && !ticket.stopped());
+        session.app_audio(None, Some(CALL_A));
+        assert!(chosen.stopped() && !ticket.stopped());
+    }
+
+    /// The loop awaits something else and never hears the stop's command: the open gives up at the press all the same, and
+    /// a source that opens in spite of it is let go without anyone looking at it.
+    #[tokio::test]
+    async fn a_stop_withdraws_an_open_while_the_loop_is_busy() {
+        struct Gone(Box<dyn CaptureSource>, mpsc::UnboundedSender<()>);
+        impl Drop for Gone {
+            fn drop(&mut self) {
+                let _ = self.1.send(());
+            }
+        }
+        impl CaptureSource for Gone {
+            fn kind(&self) -> ShareKind {
+                self.0.kind()
+            }
+            fn size(&self) -> (u32, u32) {
+                self.0.size()
+            }
+            fn fps(&self) -> u32 {
+                self.0.fps()
+            }
+            fn pull(&mut self) -> dilla_media::Pull {
+                self.0.pull()
+            }
+        }
+        let (gone, mut went) = mpsc::unbounded_channel();
+        let factory: SourceFactory = Arc::new(move |r: &ShareRequest| {
+            let end = Instant::now() + std::time::Duration::from_secs(20);
+            while !r.cancelled() {
+                assert!(Instant::now() < end, "told to give up");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Ok(Box::new(Gone(
+                test_pattern(r.kind, r.options),
+                gone.clone(),
+            )))
+        });
+        let stops = Stops::default();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut opens = Opens::default();
+        let ticket = stops.ticket(Stream::Screen);
+        let screen = (ShareKind::Screen, None);
+        opens.start(&factory, &tx, screen, OPTIONS, NO_TOKEN, ticket);
+        stops.press(Stream::Screen);
+        let done = rx.recv().await.expect("its answer");
+        assert!(done.ticket.stopped());
+        let source = done.result.expect("it opened in spite of the stop");
+        went.recv().await.expect("the capture goes");
+        drop(source);
+    }
+
+    /// "No sound" pressed while the share it goes with opens: the share comes up without it, though the loop has not read
+    /// that press yet.
+    #[test]
+    fn no_sound_pressed_while_the_share_opens_publishes_none() {
+        let stops = Stops::default();
+        let mut slot = AppSoundSlot::default();
+        let chosen = ShareSound::Person(Some(music()));
+        slot.started(1, &chosen, stops.ticket(Stream::AppSound));
+        stops.press(Stream::AppSound);
+        assert!(matches!(slot.opened(1), Act::Unpublish));
+    }
+
+    /// A share ends by itself, the person stops it before that is read, and shares again: the late end leaves the new start's
+    /// sound alone.
+    #[test]
+    fn an_end_read_after_its_stop_leaves_the_next_starts_sound() {
+        let mut slot = AppSoundSlot::default();
+        slot.started(1, &ShareSound::Unset, a_ticket());
+        slot.opened(1);
+        slot.stopped();
+        let chosen = ShareSound::Person(Some(music()));
+        slot.started(2, &chosen, a_ticket());
+        assert!(matches!(slot.ended(), Act::Nothing));
+        assert!(matches!(slot.opened(2), Act::Publish((app, _)) if app == music()));
     }
 }
 

@@ -284,6 +284,9 @@ func (e *sealedEntry) newHealthMonitor(musicP95 func() time.Duration, clk clock.
 			return errSealedNotConfigured
 		}
 		report := client.HealthReport{ProbeOK: r.ProbeOK, ProbeAt: r.ProbeAt, QueueDepth: r.QueueDepth, OldestWaitMS: r.OldestWaitMS, MusicStartP95: r.MusicStartP95, FailingSince: r.FailingSince, FailedCommands: r.FailedCommands}
+		if h, ok := e.helperNow().(storedTextHelper); ok {
+			report.StoredTextKept = h.StoredTextKept()
+		}
 		return session.ReportHealth(reportCtx, report)
 	})
 	monitor := health.New(health.ProberFunc(e.Probe), reporter, clk)

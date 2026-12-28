@@ -168,6 +168,12 @@ fn lock(m: &Mutex<Inner>) -> std::sync::MutexGuard<'_, Inner> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// `wait` and up to a quarter of it more, at random: devices an instance turned away together do not come back together.
+pub(crate) fn spread(wait: std::time::Duration) -> std::time::Duration {
+    let quarter = u64::try_from(wait.as_millis() / 4).unwrap_or(0);
+    wait + std::time::Duration::from_millis(jitter(quarter + 1))
+}
+
 /// A random wait of `0..max` ms for another module's backoff.
 pub(crate) fn jitter_ms(max: u64) -> u64 {
     jitter(max)

@@ -857,6 +857,7 @@ fn open_creates_app_schema_v13_and_reopens_idempotently() {
             "app_messages_by_recency",
             "app_messages_by_reply",
             "app_messages_by_thread",
+            "app_messages_edits",
             "app_messages_legacy_sender",
             "app_messages_live_by_sig",
             "app_messages_mentions",
@@ -2812,6 +2813,12 @@ fn an_enrolled_browser_pins_only_authenticated_discovery_for_its_instance() {
     b.core
         .instance_signer_key_matches(&INSTANCE_SIGNER_PUB)
         .expect("a failed discovery does not change the stored pin");
+
+    assert_eq!(b.core.instance_generation().unwrap(), None);
+    for generation in [3, 3, u64::MAX] {
+        b.core.instance_generation_put(generation).unwrap();
+        assert_eq!(b.core.instance_generation().unwrap(), Some(generation));
+    }
 }
 
 #[test]

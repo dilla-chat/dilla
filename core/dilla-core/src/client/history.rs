@@ -20,9 +20,10 @@ use super::archive::{
 use super::error::{
     E_CORE_INPUT, E_CORE_LIMIT, E_CORE_MLS, E_CORE_NOT_FOUND, E_CORE_STATE, E_CORE_STORAGE,
 };
-use super::groups::{STATE_ACTIVE, checked, group_row};
+use super::groups::{STATE_ACTIVE, checked, group_row, hex};
 use super::identity::malformed;
 use super::messages::{STATUS_OK, StoredMessage, insert_message, refold_insert};
+use super::unlinked::{drop_among, shown_target};
 use super::{ClientCore, ClientError, schema};
 use crate::attachment::{TAG_LEN, blob_id, open_blob, seal_blob};
 use crate::cbor::{CborError, Decoder, Encoder, decode_strict};
@@ -35,6 +36,8 @@ use crate::mls::{StorageError, UnitScope};
 use openmls_traits::OpenMlsProvider;
 use openmls_traits::random::OpenMlsRand;
 use rusqlite::{OptionalExtension, params, params_from_iter};
+use std::collections::BTreeSet;
+use std::ops::Range;
 use zeroize::{Zeroize, Zeroizing};
 
 /// The most entries a bundle carries (spec decision 1).
@@ -74,16 +77,30 @@ struct Taken {
     hi: u64,
 }
 
+/// A row that `take` measured against the caps.
+struct Walked {
+    /// Its entry, in the concatenated entries.
+    entry: Range<usize>,
+    group_id: [u8; 16],
+    seq: u64,
+    /// For an edit, the seq of its message.
+    message: Option<u64>,
+}
+
 /// The rows of `groups` received at or after `since`, newest first (`recv_ts`, then `seq`,
 /// descending), each as one archive-layout entry, until `BUNDLE_MAX_ENTRIES` or the next entry
-/// would take the plaintext past `budget`: the bundle stops at its first entry that does not fit,
-/// so it is one unbroken run of the newest rows. Only a readable row (status ok, an envelope, a
+/// would take the plaintext past `budget`: the walk stops at its first entry that does not fit, and
+/// no older row takes its place. Only a readable row (status ok, an envelope, a
 /// sender user, type 0 to 6) goes: a deleted, purged (`app_purges`), held or refused row never
 /// does, nor a history envelope or opt-in (types 7 and 8). Edits, deletes, reactions and pins
 /// are rows of their own and go as their own entries. A row this device holds as shared history
 /// keeps its provenance (2) and original `shared_by`; a live row or one restored from this
 /// account's archive (1) goes as live (0). A shared row with no sharer stops the build (fail
 /// closed). `Ok(None)` when a row is inside the depth but the newest does not fit `budget`.
+///
+/// An edit goes only with its message. One whose message is not shown here (`shown_target`) is
+/// passed over; one whose message the walk did not reach is left out after it, and has used its
+/// room. A delete goes without its message: it blanks the edits the newcomer has.
 fn take(
     c: &rusqlite::Connection,
     groups: &[[u8; 16]],
@@ -96,8 +113,8 @@ fn take(
         .join(",");
     let mut stmt = c.prepare(&format!(
         "SELECT m.group_id, g.target_id, m.epoch, m.seq, m.sender_user, m.sender_device, \
-         m.recv_ts, m.envelope, m.provenance, m.shared_by FROM app_messages m \
-         JOIN app_groups g ON g.group_id = m.group_id \
+         m.recv_ts, m.envelope, m.provenance, m.shared_by, m.type, m.reply_to \
+         FROM app_messages m JOIN app_groups g ON g.group_id = m.group_id \
          WHERE m.group_id IN ({marks}) AND m.recv_ts >= ?1 AND m.seq > 0 AND m.status = 0 \
          AND m.envelope IS NOT NULL AND m.sender_user IS NOT NULL AND m.type BETWEEN 0 AND 6 \
          AND NOT EXISTS (SELECT 1 FROM app_purges p WHERE p.group_id = m.group_id \
@@ -111,10 +128,9 @@ fn take(
     );
     let mut rows = stmt.query(params_from_iter(args))?;
     let mut entries = Zeroizing::new(Vec::new());
-    let (mut count, mut lo, mut hi) = (0usize, u64::MAX, 0u64);
-    let mut used = FRAME;
+    let mut walked: Vec<Walked> = Vec::new();
     while let Some(r) = rows.next()? {
-        if count == BUNDLE_MAX_ENTRIES {
+        if walked.len() == BUNDLE_MAX_ENTRIES {
             break;
         }
         let get = |i: usize| r.get::<_, Option<Vec<u8>>>(i);
@@ -140,6 +156,21 @@ fn take(
             (2, Ok(Some(sharer))) => (2, Some(sharer)),
             _ => return Ok(Err(broken())),
         };
+        let message = if r.get::<_, i64>(10)? == i64::from(EnvelopeType::Edit.as_u8()) {
+            let Ok(target) = blob16(get(11)?) else {
+                return Ok(Err(broken()));
+            };
+            let shown = match target {
+                Some(target) => shown_target(c, &group_id, seq, &user, &target)?,
+                None => None,
+            };
+            if shown.is_none() {
+                continue;
+            }
+            shown
+        } else {
+            None
+        };
         let entry = encode_entry(&EntryFields {
             group_id: &group_id,
             channel_id: &channel_id,
@@ -152,18 +183,33 @@ fn take(
             provenance,
             shared_by: shared_by.as_ref(),
         });
-        if used.saturating_add(entry.len()) > budget {
-            if count == 0 {
+        let start = entries.len();
+        if (FRAME + start).saturating_add(entry.len()) > budget {
+            if walked.is_empty() {
                 return Ok(Ok(None));
             }
             break;
         }
-        used += entry.len();
         entries.extend_from_slice(&entry);
-        count += 1;
-        lo = lo.min(seq);
-        hi = hi.max(seq);
+        walked.push(Walked {
+            entry: start..entries.len(),
+            group_id,
+            seq,
+            message,
+        });
     }
+    let reached: BTreeSet<_> = walked.iter().map(|w| (w.group_id, w.seq)).collect();
+    walked.retain(|w| w.message.is_none_or(|m| reached.contains(&(w.group_id, m))));
+    // What stays moves up in place: a second copy could take another 64 MiB.
+    let (mut len, mut lo, mut hi) = (0, u64::MAX, 0u64);
+    for w in &walked {
+        entries.copy_within(w.entry.clone(), len);
+        len += w.entry.len();
+        lo = lo.min(w.seq);
+        hi = hi.max(w.seq);
+    }
+    entries.truncate(len);
+    let count = walked.len();
     if count == 0 {
         return Ok(Err(ClientError::new(
             E_CORE_NOT_FOUND,
@@ -176,6 +222,22 @@ fn take(
         lo,
         hi,
     })))
+}
+
+/// The seqs that a bundle of all of `group` carries, newest first.
+#[cfg(test)]
+pub(super) fn bundle_seqs(c: &rusqlite::Connection, group: &[u8; 16]) -> Vec<u64> {
+    let taken = match take(c, &[*group], 0, BUNDLE_MAX_PLAINTEXT).expect("take") {
+        Ok(taken) => taken.expect("the newest entry fits"),
+        Err(e) if e.code == E_CORE_NOT_FOUND => return Vec::new(),
+        Err(e) => panic!("take: {}", e.code),
+    };
+    let mut d = Decoder::new(&taken.entries);
+    let seqs = (0..taken.count)
+        .map(|_| decode_entry(&mut d).expect("an entry").seq)
+        .collect();
+    d.finish().expect("nothing after the last entry");
+    seqs
 }
 
 /// The groups a caller names, `[group_id…]`: 1 to `MAX_CHANNEL_GROUPS`, none twice.
@@ -319,8 +381,9 @@ impl ClientCore {
     /// channel's depth (ruling R72): -1 takes every row, a positive count the rows received at or
     /// after `now − days`; 0 (sharing off) and any other negative are `E_CORE_INPUT`: the caller
     /// never builds for a channel that shares nothing. The rows are taken newest first and stop
-    /// at 10 000 entries or 64 MiB of plaintext (`take`); a joiner never receives an empty
-    /// bundle, so a depth holding no row is `E_CORE_NOT_FOUND`.
+    /// at 10 000 entries or 64 MiB of plaintext (`take`). An edit goes only when its message, by the
+    /// same author, is shown here and goes in the same bundle. A joiner never receives an empty
+    /// bundle, so a depth holding no row that goes is `E_CORE_NOT_FOUND`.
     ///
     /// The plaintext `[v = 1, request_id, channel_id, entries]` is cut into consecutive slices of
     /// at most `max_part − 16` bytes, each sealed as an attachment (`04` § Attachments) under its
@@ -577,9 +640,9 @@ impl ClientCore {
     /// names this device as the joiner and the group they came in (Task 26, the joiner's trigger):
     /// `[[seq, request_id, sender_user, sender_device, imported]…]`, by seq. The sender is the
     /// MLS-authenticated one the row was stored under; `imported` is 1 when the group holds a row
-    /// that sender shared (provenance 2) inside the type 7's `[lo, hi]`, so an import that already
-    /// ran is not fetched again after a restart. Only stored bodies are read: no envelope, no part
-    /// key.
+    /// that sender shared (provenance 2) inside the type 7's `[lo, hi]`, or held one that did not
+    /// stay ([`emptied`]), so an import that already ran is not fetched again after a restart. Only
+    /// stored bodies are read: no envelope, no part key.
     pub fn history_held(&self, group_id: &[u8; 16]) -> Result<Vec<u8>, ClientError> {
         let own = self.own()?;
         type Row = (i64, String, Option<Vec<u8>>, Option<Vec<u8>>);
@@ -620,9 +683,12 @@ impl ClientCore {
                     |_| Ok(()),
                 )
                 .optional()
-                .map_err(Into::into)
+                .map_err(StorageError::from)
+                .and_then(|row| {
+                    Ok(row.is_some() || schema::meta_has(c, &emptied(&body.request_id, &user))?)
+                })
             })?;
-            held.push((seq, body.request_id, user, device, imported.is_some()));
+            held.push((seq, body.request_id, user, device, imported));
         }
         let mut e = Encoder::new();
         e.array(held.len());
@@ -671,6 +737,11 @@ impl ClientCore {
     /// `account_kind_ingest` learns the kind.
     /// It never replaces a held row of any rank (live and restored outrank shared; a removal or
     /// deletion always wins), so an entry at a seq already held counts as neither.
+    ///
+    /// After the last entry, a stored edit whose message is neither shown here nor waiting (for its
+    /// sender's attestation or signed list) is removed again and counted as dropped, its seq a gap:
+    /// an older sharer sends such an edit, and its message may have been removed. The edit of a post
+    /// that waits for the attestation goes when `account_kind_ingest` does not store the post.
     ///
     /// Gaps are per group: a fingerprint row of a group, inside the seq range of that group's own
     /// entries (and the type 7's `[lo, hi]`), at a seq this device holds nothing for, is missing.
@@ -732,7 +803,9 @@ impl ClientCore {
         drop(built);
         let raw = split_entries(&plain)?;
         let imp = Import {
+            request: request_id,
             own_user: &own.user_id,
+            own_device: &own.device_id,
             sharer: sharer_user,
             channel: &channel,
             prints: &prints,
@@ -1130,7 +1203,9 @@ fn split_entries(plain: &[u8]) -> Result<Vec<&[u8]>, ClientError> {
 
 /// What one import checks its entries against.
 struct Import<'a> {
+    request: &'a [u8; 16],
     own_user: &'a [u8; 16],
+    own_device: &'a [u8; 16],
     sharer: &'a [u8; 16],
     channel: &'a [u8; 16],
     prints: &'a Prints,
@@ -1138,10 +1213,16 @@ struct Import<'a> {
     hi: u64,
 }
 
+/// `app_meta`: the bundle of this request from this sharer was imported, and nothing of it stayed but edits that had no
+/// message, so no row tells it.
+fn emptied(request: &[u8; 16], sharer: &[u8; 16]) -> String {
+    format!("history_emptied:{}{}", hex(request), hex(sharer))
+}
+
 /// What became of one entry.
 enum Fate {
-    /// Verified and stored as shared history.
-    Imported,
+    /// Verified and stored as shared history, an envelope of this kind.
+    Imported(EnvelopeType),
     /// Verified, but its seq is held already (a row of any rank, or a removal): nothing changes.
     Held,
     /// A check failed: never stored.
@@ -1151,8 +1232,8 @@ enum Fate {
     Awaiting,
 }
 
-/// Judges and stores the entries in the caller's write unit, then works out each group's gaps;
-/// answers `[imported, dropped, [[group_id, lo, hi]…]]`.
+/// Judges and stores the entries in the caller's write unit, removes the edits that came without their message, then
+/// works out each group's gaps; answers `[imported, dropped, [[group_id, lo, hi]…]]`.
 fn import_entries(
     c: &rusqlite::Connection,
     imp: &Import<'_>,
@@ -1160,6 +1241,7 @@ fn import_entries(
     raw: &[&[u8]],
 ) -> Result<Vec<u8>, StorageError> {
     let (mut imported, mut dropped) = (0u64, 0u64);
+    let mut edits = Vec::new();
     // Each group's own entry range: gaps are never judged against another group's range.
     let mut ranges: std::collections::BTreeMap<[u8; 16], (u64, u64)> =
         std::collections::BTreeMap::new();
@@ -1180,10 +1262,22 @@ fn import_entries(
             r.1 = r.1.max(entry.seq);
         }
         match import_entry(c, imp, own_list, &entry)? {
-            Fate::Imported => imported += 1,
+            Fate::Imported(kind) => {
+                imported += 1;
+                if kind == EnvelopeType::Edit {
+                    edits.push((entry.group_id, entry.seq));
+                }
+            }
             Fate::Held | Fate::Awaiting => {}
             Fate::Dropped => dropped += 1,
         }
+    }
+    // A bundle is newest first, so an edit comes before its message: only now is it known to have none.
+    let unlinked = drop_among(c, &edits)?;
+    imported -= unlinked;
+    dropped += unlinked;
+    if unlinked > 0 && imported == 0 {
+        schema::meta_put(c, &emptied(imp.request, imp.sharer), &[1])?;
     }
     if imported > 0 {
         // A later list ingest retracts the shared rows of a device the list refuses.
@@ -1279,6 +1373,7 @@ fn import_entry(
     if !listed {
         return Ok(Fate::Dropped);
     }
+    super::sync::settle_copy(c, imp.own_user, imp.own_device, entry)?;
     // protocol/04 § Envelope limits: an entry carries no credential, so a type-0 body over 4 000
     // bytes needs the instance's attestation that its sender is a Bot. Without one yet, the
     // verified entry waits unseen for it (`account_kind_ingest` settles it, `release_shared`);
@@ -1396,14 +1491,14 @@ fn store_shared(
         &entry.sender_device,
         None,
     )?;
-    Ok(Fate::Imported)
+    Ok(Fate::Imported(env.kind))
 }
 
 /// Settles the shared entries that waited for their sender's kind (`Fate::Awaiting`), in the
 /// caller's write unit, now that `account_kind_ingest` stored it. Every check passed at the
 /// import; those that can change while it waits run again (the group still held as its text
 /// group, the sender's device still listed), then the sender rule and the rank rule. A stored
-/// entry leaves its gap; any other is dropped.
+/// entry leaves its gap; any other is dropped, and the shared edits of its message with it.
 pub(super) fn release_shared(
     u: &UnitScope<'_>,
     rows: &[super::account_kind::AwaitingRow],
@@ -1421,11 +1516,17 @@ fn release_shared_rows(
     rows: &[super::account_kind::AwaitingRow],
 ) -> Result<(), StorageError> {
     let mut imported = false;
+    let mut named = BTreeSet::new();
     for (_, bytes, sharer, tag) in rows {
         let mut d = Decoder::new(bytes);
         let Ok(entry) = decode_entry(&mut d) else {
             continue;
         };
+        let Some(Ok(env)) = entry.envelope.map(Envelope::decode) else {
+            continue;
+        };
+        // Whatever becomes of it, it waits no longer.
+        named.insert((entry.group_id, *env.msg_id.as_bytes()));
         if d.finish().is_err() {
             continue;
         }
@@ -1436,9 +1537,6 @@ fn release_shared_rows(
             blob16(sharer.clone()),
             tag.as_deref().map(<[u8; 32]>::try_from),
         ) else {
-            continue;
-        };
-        let Ok(env) = Envelope::decode(envelope) else {
             continue;
         };
         // The import's checks that can change while the entry waits, run again: the group is
@@ -1462,7 +1560,7 @@ fn release_shared_rows(
             };
         // Stored now, or held meanwhile (a live copy or a removal arrived): no longer a gap.
         match fate {
-            Fate::Imported => {
+            Fate::Imported(_) => {
                 imported = true;
                 close_gap(c, &entry.group_id, entry.seq)?;
             }
@@ -1470,6 +1568,7 @@ fn release_shared_rows(
             Fate::Dropped | Fate::Awaiting => {}
         }
     }
+    super::unlinked::drop_shared_edits(c, &named)?;
     if imported {
         schema::meta_put(c, RESTORED, &[1])?;
     }

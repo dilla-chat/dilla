@@ -324,6 +324,32 @@ async fn a_missing_chunk_is_reported_as_a_gap() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// A device that owes no restore removes the copied edits without a message at its first ready, and at no later one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_ready_with_no_restore_owed_settles_the_edits_once() {
+    let tag = "archive-edits";
+    let (_host, ada, _c) = ada_alone(host(tag).await, tag).await;
+    let a = start(&ada).await;
+    let mut archive = a.archive_reports();
+    tokio::time::timeout(WAIT, archive.wait_for(|r| r.edit_passes >= 1))
+        .await
+        .expect("the first ready settles the edits")
+        .unwrap();
+    tokio::time::timeout(WAIT, a.sync_reports().wait_for(|r| r.readies >= 1))
+        .await
+        .expect("the first ready ended")
+        .unwrap();
+    a.disconnect();
+    a.reconnect();
+    tokio::time::timeout(WAIT, a.sync_reports().wait_for(|r| r.readies >= 2))
+        .await
+        .expect("the second ready ended")
+        .unwrap();
+    assert_eq!(a.archive_reports().borrow().edit_passes, 1);
+    a.halt();
+}
+
 /// Fix round 1 (2): a restore fails closed. The archive's manifest was written by a device the account has since
 /// revoked (and the revoking device never wrote its rewrite): a new device signed in with the recovery key cannot take
 /// it, so its restore ends the attempt as `Idle`, never `Done`, and still owes the restore.

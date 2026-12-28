@@ -2,6 +2,7 @@
 //! muted is never sent, wherever it waited when the mute ended. A fake host and clock, the real capture worker, feeder
 //! and audio source; what is sent is read from the published track's own source.
 
+use std::sync::RwLock;
 use std::sync::atomic::AtomicU32;
 
 use super::*;
@@ -20,27 +21,44 @@ const NO_FLAGS: ApmFlags = ApmFlags {
     agc: false,
 };
 
-/// A microphone whose samples and clock the test gives. While `held` is locked the capture worker waits before it looks
-/// at its ring (it reads the stream's latency first), while `closed` is, nothing opens.
+/// A microphone whose samples and clock the test gives. While `held` is taken for writing the capture worker waits before
+/// it looks at its ring (it reads the stream's latency first), while `closed` is locked, nothing opens.
 struct Desk {
     clock: Mutex<Instant>,
     sink: Mutex<Option<TimedInputSink>>,
     lost: Mutex<Option<OnLost>>,
     /// Streams opened so far.
     opened: AtomicU32,
-    held: Arc<Mutex<()>>,
+    held: Arc<RwLock<()>>,
+    /// How often the worker looked at its ring.
+    looks: Arc<AtomicU32>,
     closed: Mutex<()>,
     /// What each delivery says of its age, and what the stream says when it is asked.
     latency: AtomicU32,
     reported: Arc<AtomicU32>,
+    /// Told of each stream that closed.
+    gone: std::sync::mpsc::Sender<()>,
+    went: Mutex<std::sync::mpsc::Receiver<()>>,
 }
 
-struct Open(Arc<Mutex<()>>, Arc<AtomicU32>);
+struct Open {
+    held: Arc<RwLock<()>>,
+    looks: Arc<AtomicU32>,
+    reported: Arc<AtomicU32>,
+    gone: std::sync::mpsc::Sender<()>,
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        let _ = self.gone.send(());
+    }
+}
 
 impl Running for Open {
     fn latency_ms(&self) -> u32 {
-        drop(self.0.lock().unwrap());
-        self.1.load(Ordering::SeqCst)
+        drop(self.held.read().unwrap());
+        self.looks.fetch_add(1, Ordering::SeqCst);
+        self.reported.load(Ordering::SeqCst)
     }
 }
 
@@ -68,7 +86,12 @@ impl AudioHost for Desk {
         *self.sink.lock().unwrap() = Some(sink);
         *self.lost.lock().unwrap() = Some(on_lost);
         self.opened.fetch_add(1, Ordering::SeqCst);
-        Ok(Box::new(Open(self.held.clone(), self.reported.clone())))
+        Ok(Box::new(Open {
+            held: self.held.clone(),
+            looks: self.looks.clone(),
+            reported: self.reported.clone(),
+            gone: self.gone.clone(),
+        }))
     }
 
     fn open_output(
@@ -87,12 +110,16 @@ impl AudioHost for Desk {
 
 impl Desk {
     fn new(latency: u32) -> Arc<Self> {
+        let (gone, went) = std::sync::mpsc::channel();
         Arc::new(Self {
+            gone,
+            went: Mutex::new(went),
             clock: Mutex::new(Instant::now()),
             sink: Mutex::default(),
             lost: Mutex::default(),
             opened: AtomicU32::new(0),
             held: Arc::default(),
+            looks: Arc::default(),
             closed: Mutex::default(),
             latency: AtomicU32::new(latency),
             reported: Arc::new(AtomicU32::new(latency)),
@@ -135,12 +162,34 @@ impl Desk {
         }
     }
 
-    /// `frames` of 10 ms of the tone as they are captured, at real time's pace.
+    /// Waits until the worker has taken all that was delivered so far, unless the test holds it: however busy the machine
+    /// is, it falls behind only where a test says so. Its second look from here on comes after the drain of the first,
+    /// which found the delivery.
+    fn taken(&self) {
+        let before = self.looks.load(Ordering::SeqCst);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while self.held.try_read().is_ok()
+            && self.looks.load(Ordering::SeqCst).wrapping_sub(before) < 2
+        {
+            assert!(Instant::now() < deadline, "the worker does not look");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// 10 ms go by, `deliver` hands over what was captured in them, and the worker takes it: at real time's pace, or slower
+    /// when the worker is.
+    fn live(&self, deliver: impl FnOnce()) {
+        let next = Instant::now() + Duration::from_millis(10);
+        self.pass(10);
+        deliver();
+        self.taken();
+        std::thread::sleep(next.saturating_duration_since(Instant::now()));
+    }
+
+    /// `frames` of 10 ms of the tone as they are captured.
     fn say(&self, peak: f32, frames: usize) {
         for _ in 0..frames {
-            std::thread::sleep(Duration::from_millis(10));
-            self.pass(10);
-            self.hand_over(peak, FRAME_SAMPLES);
+            self.live(|| self.hand_over(peak, FRAME_SAMPLES));
         }
     }
 }
@@ -205,6 +254,19 @@ impl Sent {
     fn rest(self) -> Vec<i16> {
         self.rt.block_on(self.feed).unwrap();
         std::thread::sleep(Duration::from_millis(400));
+        // Every test says something quiet at the end: on a busy machine it may take longer to come out.
+        let quiet = |s: &i16| (2_000..HEARD).contains(s);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline
+            && !self
+                .heard
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(_, f)| f.iter().any(quiet))
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let heard = std::mem::take(&mut *self.heard.lock().unwrap());
         heard.into_iter().flat_map(|(_, s)| s).collect()
     }
@@ -256,7 +318,7 @@ fn nothing_captured_while_muted_is_sent_after_the_unmute() {
     desk.pass(5);
     desk.hand_over(MUTED, FRAME_SAMPLES / 2);
     waiting(&frames, 10);
-    std::thread::sleep(Duration::from_millis(50));
+    desk.taken();
     mute.set(false, desk.now());
     let sent = Sent::new(frames, mute);
     desk.say(OPEN, 30);
@@ -267,7 +329,7 @@ fn nothing_captured_while_muted_is_sent_after_the_unmute() {
     let (mic, frames) = desk.mic();
     let sent = Sent::new(frames, mute.clone());
     desk.say(MUTED, 10);
-    let held = desk.held.lock().unwrap();
+    let held = desk.held.write().unwrap();
     desk.say(MUTED, 10);
     mute.set(false, desk.now());
     desk.say(OPEN, 5);
@@ -441,12 +503,11 @@ impl Speaker {
         self.desk.deliver(&samples);
     }
 
-    /// `ms` of the voice at real time's pace.
+    /// `ms` of the voice as it is captured.
     fn say(&mut self, gain: f32, ms: usize) {
+        let desk = self.desk.clone();
         for _ in 0..ms / 10 {
-            std::thread::sleep(Duration::from_millis(10));
-            self.desk.pass(10);
-            self.hand_over(gain, 10);
+            desk.live(|| self.hand_over(gain, 10));
         }
     }
 
@@ -543,7 +604,7 @@ fn an_unmute_during_a_stall_sends_nothing_from_before_it() {
         |s, _, _| {
             s.say(LOUD, 200);
             let desk = s.desk.clone();
-            let held = desk.held.lock().unwrap();
+            let held = desk.held.write().unwrap();
             s.say(LOUD, 100);
             s.set(false);
             s.say(LOUD, 10);
@@ -651,7 +712,7 @@ fn a_streams_first_delivery_may_be_late() {
             for _ in 0..11 {
                 s.hand_over(LOUD, 10);
                 // The worker takes each part before the next.
-                std::thread::sleep(Duration::from_millis(12));
+                s.desk.taken();
             }
             s.hand_over(QUIET, 40);
         },
@@ -665,7 +726,7 @@ fn a_streams_first_delivery_may_be_late() {
             s.desk.pass(240);
             for n in 0..30 {
                 s.hand_over(if n < 7 { LOUD } else { QUIET }, 10);
-                std::thread::sleep(Duration::from_millis(12));
+                s.desk.taken();
             }
         },
     ));
@@ -676,20 +737,18 @@ fn a_streams_first_delivery_may_be_late() {
 #[test]
 fn a_part_of_a_backlog_is_not_taken_for_prompt() {
     let wrong = never_sends_the_muted_part("two stalls of 6 s", 10, |s, _, _| {
-        // The worker takes each part before the next.
-        let taken = || std::thread::sleep(Duration::from_millis(15));
         s.say(LOUD, 200);
         s.desk.pass(3_000);
         s.set(false);
         s.desk.pass(3_000);
         s.hand_over(LOUD, 20);
-        taken();
+        s.desk.taken();
         s.desk.pass(6_000);
         s.hand_over(LOUD, 100);
-        taken();
+        s.desk.taken();
         s.hand_over(LOUD, 2_890);
         s.hand_over(QUIET, 8_990);
-        taken();
+        s.desk.taken();
     });
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
@@ -704,7 +763,7 @@ fn a_changing_latency_makes_no_sample_newer() {
         |s, _, _| {
             s.say(LOUD, 200);
             let desk = s.desk.clone();
-            let held = desk.held.lock().unwrap();
+            let held = desk.held.write().unwrap();
             s.set(false);
             s.say(LOUD, 80);
             desk.latency.store(15, Ordering::SeqCst);
@@ -755,7 +814,7 @@ fn a_true_latency_of_a_second_makes_no_sample_newer() {
                 // The worker takes each before the next, so none is a backlog to throw away.
                 s.desk.latency.store(1_000 - part * 100, Ordering::SeqCst);
                 s.hand_over(if part < 6 { LOUD } else { QUIET }, 100);
-                std::thread::sleep(Duration::from_millis(30));
+                s.desk.taken();
             }
             s.desk.latency.store(10, Ordering::SeqCst);
         },
@@ -1025,4 +1084,23 @@ fn a_stall_leaves_no_delay_in_the_call() {
         after <= block_ms.max(10.0) + 5.0,
         "{after} ms later than before the stall"
     );
+}
+
+/// A stop closes the device at once, though a switch of the microphone still holds the capture; one asked for after it
+/// opens nothing.
+#[test]
+fn a_stopped_microphone_closes_its_stream_while_another_holder_lives() {
+    let desk = Desk::new(0);
+    let (mic, _frames) = desk.mic();
+    let mic = Arc::new(mic);
+    let other = mic.clone();
+    let went = || {
+        let went = desk.went.lock().unwrap();
+        went.recv_timeout(Duration::from_secs(5))
+    };
+    assert_eq!(desk.opened.load(Ordering::SeqCst), 1);
+    mic.stop();
+    went().expect("the stream closes");
+    assert!(other.switch(None, NoiseMode::Off).is_err());
+    assert_eq!(desk.opened.load(Ordering::SeqCst), 1, "nothing opens again");
 }

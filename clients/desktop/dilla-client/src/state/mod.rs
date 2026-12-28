@@ -150,9 +150,33 @@ pub enum AccountPhase {
     /// The instance refused this client's version (close 4006): `upgrade` when this client must update; `instance` when
     /// the instance is the older side (controller.ts `reason: 'instance'`).
     VersionRefused { upgrade: bool, instance: bool },
-    /// The local store's core panicked mid-call (its lock is poisoned): it may be inconsistent, so the client stopped
-    /// syncing. Restart the client (the store reopens from disk).
+    /// The client stopped for good and nothing on this device was changed: [`AccountState::failure`] says why. Restart the
+    /// client (the store reopens from disk, and the instance is held to its pin again).
     Failed,
+}
+
+/// Why the account is [`AccountPhase::Failed`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountFailure {
+    /// The local store's core or a job panicked, so what it holds may be inconsistent, or the store has no identity any
+    /// more to sign in with.
+    Broken,
+    /// The instance's signer key is not the one this device pinned, or another instance answers.
+    OtherHost,
+    /// The server was restored from a backup and does not know this device. Nobody removed the device, and this store can
+    /// hold the only copy of what came after the backup.
+    ServerRestored,
+}
+
+impl AccountFailure {
+    /// The code the screen names: for a changed or a restored host the one its next start reports.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Broken => "E_CORE_STORAGE",
+            Self::OtherHost => "E_CORE_STATE",
+            Self::ServerRestored => "E_SERVER_RESTORED",
+        }
+    }
 }
 
 /// `AccountState`, the part a running client knows.
@@ -164,6 +188,8 @@ pub struct AccountState {
     pub username: String,
     /// The account record's sync on this device ([`account::SyncState`]).
     pub sync: account::SyncState,
+    /// Why the phase is [`AccountPhase::Failed`]; `None` in every other phase.
+    pub failure: Option<AccountFailure>,
 }
 
 /// The whole observable state. Every value is immutable; the client replaces the snapshot on each change.

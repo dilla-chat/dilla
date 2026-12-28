@@ -125,16 +125,9 @@ func TestCompiledHelperNativeGroupsIntegration(t *testing.T) {
 	if _, err = encodeExpected([]GroupExpected{{Group: groupID, Community: integrationID(88), Channel: channelID}}, binding.Community); err == nil {
 		t.Fatal("foreign community accepted in expected-group input")
 	}
-	page, err := c.ReadGroupEvents(ctx, 0, 10)
-	if err != nil || len(page.Events) != 0 {
-		t.Fatalf("event journal read: %#v %v", page, err)
-	}
-	if err = c.AcknowledgeGroupEvents(ctx, page.Next); err != nil {
-		t.Fatalf("event journal ack: %v", err)
-	}
 }
 
-func TestCompiledHelperWithRealRustPeerExternalJoinTrustAndJournal(t *testing.T) {
+func TestCompiledHelperWithRealRustPeerExternalJoinAndTrust(t *testing.T) {
 	binary := os.Getenv("DILLA_BOT_HELPER_BIN")
 	if binary == "" || os.Getenv("DILLA_BOT_HELPER_INTEGRATION") != "1" {
 		t.Skip("set DILLA_BOT_HELPER_BIN and DILLA_BOT_HELPER_INTEGRATION=1 to run native integration")
@@ -212,23 +205,12 @@ func TestCompiledHelperWithRealRustPeerExternalJoinTrustAndJournal(t *testing.T)
 		t.Fatalf("trust real peer: %#v %v", verdict, err)
 	}
 	recovered, err := c.RevalidateGroup(ctx, group, leaf, 1)
-	if err != nil || recovered != 2 {
-		t.Fatalf("revalidate real peer messages: count=%d err=%v", recovered, err)
-	}
-	page, err := c.ReadGroupEvents(ctx, 0, 10)
-	if err != nil || len(page.Events) < 2 {
-		t.Fatalf("nonempty real peer journal: events=%d err=%v", len(page.Events), err)
-	}
-	if err = c.AcknowledgeGroupEvents(ctx, page.Next); err != nil {
-		t.Fatalf("ack real peer journal: %v", err)
-	}
-	remaining, err := c.ReadGroupEvents(ctx, page.Next, 10)
-	if err != nil || len(remaining.Events) != 0 {
-		t.Fatalf("journal after ack: %#v %v", remaining, err)
+	if err != nil || recovered != 0 {
+		t.Fatalf("revalidate real peer messages: count=%d err=%v; want them refused for good, since the Bot keeps none to wait", recovered, err)
 	}
 
 	// Part C wave 4 (Task 22b): a history envelope (type 7, class 2) and an opt-in (type 8, class 1) from the
-	// trusted peer, then a post. The Bot applies all three, stays usable, and journals only the post.
+	// trusted peer, then a post. The Bot applies all three and stays usable.
 	response = peer.Exchange(t, mustCBOR(t, []any{uint64(4), mustBytesCBOR(t, nil)}))
 	if err = cborx.Unmarshal(response, &delivery); err != nil || len(delivery) != 4 {
 		t.Fatalf("peer history delivery shape: %v", err)
@@ -239,13 +221,6 @@ func TestCompiledHelperWithRealRustPeerExternalJoinTrustAndJournal(t *testing.T)
 	}
 	if _, err = c.ApplyGroup(ctx, group, delivery[0].([]byte), delivery[1].([]byte), delivery[2].(uint64)); err != nil || !c.Usable() {
 		t.Fatalf("apply a history envelope, an opt-in and a post: usable=%v err=%v", c.Usable(), err)
-	}
-	afterHistory, err := c.ReadGroupEvents(ctx, page.Next, 10)
-	if err != nil || len(afterHistory.Events) != 1 || afterHistory.Events[0].EnvelopeType != 0 || afterHistory.Events[0].Body == nil || *afterHistory.Events[0].Body != "native peer message three" {
-		t.Fatalf("journal after a history envelope and an opt-in: events=%d err=%v", len(afterHistory.Events), err)
-	}
-	if err = c.AcknowledgeGroupEvents(ctx, afterHistory.Next); err != nil {
-		t.Fatalf("ack the post after history: %v", err)
 	}
 
 	// Publish one real helper KeyPackage to a second Rust peer and apply its MLS Welcome.

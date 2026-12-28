@@ -31,6 +31,7 @@ pub fn failure_code<T, E>(r: &Result<Result<T, dilla_client::ClientError>, E>) -
         Ok(Err(dilla_client::ClientError::Network(_))) => Some("E_NETWORK".to_owned()),
         Ok(Err(dilla_client::ClientError::Stopped)) => Some("E_STOPPED".to_owned()),
         Ok(Err(dilla_client::ClientError::Revoked)) => Some("E_REVOKED".to_owned()),
+        Ok(Err(dilla_client::ClientError::ServerRestored)) => Some("E_SERVER_RESTORED".to_owned()),
         Ok(Err(dilla_client::ClientError::FactorRequired)) => Some("E_FACTOR_REQUIRED".to_owned()),
         Ok(Err(dilla_client::ClientError::NoIdentity)) => Some("E_NO_IDENTITY".to_owned()),
         Ok(Err(dilla_client::ClientError::UnknownChannel)) => Some("E_UNKNOWN_CHANNEL".to_owned()),

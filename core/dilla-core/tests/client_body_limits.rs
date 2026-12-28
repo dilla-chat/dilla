@@ -22,7 +22,7 @@ fn body(len: usize) -> String {
     "a".repeat(len)
 }
 
-/// A managed Bot, as `client_bot_events.rs`'s `ready_bot()` builds one, holding one registered
+/// A managed Bot, as `client_bot_store.rs`'s `ready_bot()` builds one, holding one registered
 /// text group of its community.
 fn ready_bot() -> (ClientCore, ConnHandle) {
     let connection = memory();

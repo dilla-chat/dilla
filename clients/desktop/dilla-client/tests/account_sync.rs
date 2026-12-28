@@ -1453,6 +1453,46 @@ async fn turning_sync_on_with_a_wrong_key_says_so_and_stays_off() {
     );
 }
 
+/// A stored root that is not this account's does not stop turning sync on: that opens the state object, which the
+/// devices keep right. The desktop's "Turn on sync" dialog asks for the key on this ground.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_foreign_root_does_not_stop_turning_sync_on() {
+    let (_host, ada, bjorn, _c) = people("sync-root").await;
+    // Björn's root object stands where Ada's was; her state object is untouched.
+    let db = dilla_client::testing::host::repo_root().join(format!(
+        "target/slice-test-host-sync-root-{}/dilla.db",
+        std::process::id()
+    ));
+    let (to, from) = (ada.user_id, bjorn.user_id);
+    let swapped = tokio::task::spawn_blocking(move || {
+        let db = rusqlite::Connection::open(db).unwrap();
+        db.busy_timeout(Duration::from_secs(10)).unwrap();
+        db.execute(
+            "UPDATE backups SET blob_id = (SELECT blob_id FROM backups WHERE kind = 0 AND user_id = ?2) \
+             WHERE kind = 0 AND user_id = ?1",
+            rusqlite::params![to.as_slice(), from.as_slice()],
+        )
+        .unwrap()
+    })
+    .await
+    .unwrap();
+    assert_eq!(swapped, 1, "Ada's root row");
+    forget_k_backup(&ada);
+    let a = start(&ada).await;
+    wait_for(&a, WAIT, "the mismatch published", |s| {
+        s.profile.root_mismatch
+    })
+    .await;
+    assert_eq!(a.sync().status(), SyncStatus::Off);
+    a.sync()
+        .turn_on(&ada.recovery_key)
+        .await
+        .unwrap()
+        .expect("the right key turns sync on");
+    assert!(a.backup_root_mismatch(), "with the root still foreign");
+}
+
 /// A device without K_backup turns sync on with the recovery key: the account's record is fetched at once (no nudge,
 /// no tick) and applied, the account's newer settings win over the ones this device held, and a setting only this
 /// device held joins the record.

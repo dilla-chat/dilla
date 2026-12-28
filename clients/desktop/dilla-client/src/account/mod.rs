@@ -11,9 +11,10 @@
 pub mod archive;
 pub mod backups;
 pub mod keypackages;
+pub mod search_index;
 pub mod sync;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -86,6 +87,13 @@ pub(crate) struct Upkeep {
     /// A ready was seen: a later one is a reconnect, whose key-package count is read from the server (controller.ts
     /// `keyPackagesRecheck`).
     seen_ready: AtomicBool,
+    /// The sign-outs that are under way, or done ([`Upkeep::signing_out`]).
+    sign_outs: Ongoing,
+    search: search_index::SearchIndex,
+    /// A ready asked for the store to be tidied.
+    tidy: AtomicBool,
+    /// The task that removes copied edits without a message ([`Upkeep::tidy_store`]).
+    tidying: Mutex<Option<AbortHandle>>,
     /// The account record's sync engine (Part C wave 2), started by the first ready pass of a device that holds
     /// K_backup; `None` on a device without it (sync off).
     sync: Mutex<Option<SyncEngine>>,
@@ -97,7 +105,7 @@ pub(crate) struct Upkeep {
     restore: Mutex<Option<(tokio::sync::mpsc::UnboundedSender<()>, AbortHandle)>>,
     /// The instance's data directory, where an owed restore's marker lives (`None`: a client's own tests).
     data_dir: Mutex<Option<std::path::PathBuf>>,
-    /// The archive writer's clock (and its test hooks), shared by every writer this upkeep starts.
+    /// The wall clock (and its test hooks) of every archive writer that this upkeep starts, and of the search index.
     archive_cadence: Arc<archive::Cadence>,
     /// Attempts at a whole restore that ended, finished or failed (tests wait on it).
     restore_runs: tokio::sync::watch::Sender<u64>,
@@ -111,6 +119,33 @@ fn now_s() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
+}
+
+/// The pause between two steps of [`Upkeep::tidy_store`]: the index of a large store is done within a minute.
+const STEP_PAUSE: Duration = Duration::from_millis(250);
+
+/// How many of something are under way.
+#[derive(Clone, Default)]
+pub struct Ongoing(Arc<AtomicUsize>);
+
+/// One of them, until it is dropped, by a panic too.
+pub struct OngoingOne(Arc<AtomicUsize>);
+
+impl Ongoing {
+    pub fn begin(&self) -> OngoingOne {
+        self.0.fetch_add(1, Ordering::AcqRel);
+        OngoingOne(self.0.clone())
+    }
+
+    fn any(&self) -> bool {
+        self.0.load(Ordering::Acquire) > 0
+    }
+}
+
+impl Drop for OngoingOne {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 impl Upkeep {
@@ -135,6 +170,10 @@ impl Upkeep {
             confirmed_root: Mutex::default(),
             root_mismatch: AtomicBool::new(false),
             seen_ready: AtomicBool::new(false),
+            sign_outs: Default::default(),
+            search: Default::default(),
+            tidy: AtomicBool::new(false),
+            tidying: Mutex::default(),
             sync: Mutex::default(),
             sync_report: tokio::sync::watch::channel(SyncReport::default()).0,
             archive_report: tokio::sync::watch::channel(ArchiveReport::default()).0,
@@ -240,13 +279,19 @@ impl Upkeep {
             return;
         }
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        let task = self.runtime.spawn(archive::run_restore(
+        let me = self.me.clone();
+        let run = archive::run_restore(
             self.core.clone(),
             Arc::new(self.live()),
             dir,
             sink,
             rx,
-        ));
+            self.archive_report.clone(),
+            self.imports().clone(),
+            move || me.upgrade().is_none_or(|upkeep| upkeep.leaving()),
+        );
+        // What it leaves of the edits is done at the next ready.
+        let task = self.runtime.spawn(run);
         *slot = Some((tx, task.abort_handle()));
     }
 
@@ -268,6 +313,8 @@ impl Upkeep {
         let port = self.live();
         let pass = backups::after_ready(&port, &self.confirmed_root).await;
         if matches!(pass.outcome, Ok(AfterReady::Listed { .. })) {
+            // A device that does not sync can hold shared copies too.
+            self.tidy_store();
             self.sync_after_ready(sink).await;
             if lock(&self.sync).is_some() {
                 self.restore_after_ready(restore);
@@ -287,6 +334,74 @@ impl Upkeep {
             refresh_error: pass.outcome.as_ref().err().map(ToString::to_string),
         };
         pass.outcome
+    }
+
+    /// Removes, in the background, what an older version or an import left in the store: the copied edits without a
+    /// message, when the core says that a pass over them is owed, and the words of deleted messages in the search index
+    /// ([`search_index`]). Both go a small step at a time, with a pause after each, so the store stays free, and the core
+    /// knows where the last step stopped: what fails, or is cut off, goes on at the next ready, or once a sign-out was
+    /// refused. Neither keeps the other from being done.
+    ///
+    /// The edits wait while a restore runs or is owed, since their messages may still come; its end removes them. The
+    /// words wait only while its chunks come in: a restore that waits for a group this device never holds again is owed
+    /// for good.
+    fn tidy_store(&self) {
+        self.tidy.store(true, Ordering::Release);
+        self.keep_search_index();
+        let mut tidying = lock(&self.tidying);
+        if self.leaving() || tidying.as_ref().is_some_and(|task| !task.is_finished()) {
+            return;
+        }
+        let restoring = lock(&self.restore)
+            .as_ref()
+            .is_some_and(|(_, task)| !task.is_finished());
+        let owed = lock(&self.data_dir)
+            .as_deref()
+            .is_none_or(archive::restore_owed);
+        let me = self.me.clone();
+        let report = self.archive_report.clone();
+        let task = self.runtime.spawn(async move {
+            // Held only for a step: a client that is closed is not kept.
+            let store = || {
+                let upkeep = me.upgrade().filter(|upkeep| !upkeep.leaving())?;
+                Some(upkeep.core.clone())
+            };
+            if !restoring && !owed {
+                archive::settle_edits(store, &report).await;
+            }
+        });
+        *tidying = Some(task.abort_handle());
+    }
+
+    /// Runs a sign-out of this device. The store is not tidied meanwhile, nor after one that succeeds: it is to be wiped.
+    /// After one that is refused the tidying goes on.
+    pub(crate) async fn signing_out<T, E>(
+        self: Arc<Self>,
+        work: impl Future<Output = Result<T, E>>,
+    ) -> Result<T, E> {
+        let hold = self.sign_outs.begin();
+        let out = work.await;
+        if out.is_ok() {
+            // Never lifted.
+            std::mem::forget(hold);
+            return out;
+        }
+        drop(hold);
+        if self.tidy.load(Ordering::Acquire) {
+            // A task that is just ending for the sign-out must not count as one under way.
+            for task in [&self.tidying, &self.search.task] {
+                if let Some(task) = lock(task).take() {
+                    task.abort();
+                }
+            }
+            self.tidy_store();
+        }
+        out
+    }
+
+    /// A sign-out is under way or done, or the client stops: the store is left as it is.
+    fn leaving(&self) -> bool {
+        self.sign_outs.any() || self.stopped()
     }
 
     fn live(&self) -> Live {
@@ -606,13 +721,16 @@ mod tests {
         assert_eq!(out.recv().await, None, "nothing after the report ends");
     }
 
-    /// A panic inside a refill attempt resets `busy` (and is recorded and retried), so later publishes still run.
-    #[tokio::test]
-    async fn a_panicking_refill_resets_busy() {
-        let conn = rusqlite::Connection::open_in_memory().unwrap();
+    /// An upkeep over an empty store (and that store), for an instance that does not answer.
+    fn upkeep() -> (Arc<Upkeep>, dilla_core::mls::ConnHandle) {
+        let conn = Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
         let core: CoreHandle = Arc::new(Mutex::new(
-            dilla_core::client::ClientCore::open(Arc::new(Mutex::new(conn))).unwrap(),
+            dilla_core::client::ClientCore::open(conn.clone()).unwrap(),
         ));
+        (upkeep_of(core), conn)
+    }
+
+    fn upkeep_of(core: CoreHandle) -> Arc<Upkeep> {
         let auth = crate::auth::AuthToken::new("token");
         let http = crate::http::ReqwestHttp::new(
             url::Url::parse("http://127.0.0.1:9").unwrap(),
@@ -626,13 +744,331 @@ mod tests {
             core.clone(),
             Arc::new(|_: &str| {}),
         ));
-        let upkeep = Upkeep::new(
-            core,
-            api,
-            tokio::runtime::Handle::current(),
-            [1; 16],
-            [2; 16],
+        let runtime = tokio::runtime::Handle::current();
+        Upkeep::new(core, api, runtime, [1; 16], [2; 16])
+    }
+
+    /// A store of an older version: the search index has a deleted word, and there is a copied edit without its message.
+    pub(super) struct Older {
+        pub(super) upkeep: Arc<Upkeep>,
+        conn: dilla_core::mls::ConnHandle,
+        dir: tempfile::TempDir,
+    }
+
+    impl Older {
+        pub(super) fn new() -> Self {
+            let (upkeep, conn) = upkeep();
+            let dir = tempfile::tempdir().unwrap();
+            upkeep.set_data_dir(dir.path().to_owned());
+            lock(&conn)
+                .execute_batch(
+                    "INSERT INTO app_search(app_search,rank) VALUES('secure-delete',0);
+                     DELETE FROM app_meta WHERE k='search_owed';
+                     INSERT INTO app_search_rows(group_id,seq,user_id,device_id,body,terms) VALUES
+                       (zeroblob(16),1,zeroblob(16),zeroblob(16),'lantern',' lantern'),
+                       (zeroblob(16),2,zeroblob(16),zeroblob(16),'comet',' comet');
+                     DELETE FROM app_search_rows WHERE seq=1;
+                     INSERT INTO app_groups(group_id,kind,target_id,state) VALUES(zeroblob(16),1,zeroblob(16),1);
+                     INSERT INTO app_messages(group_id,seq,epoch,recv_ts,status,sender_user,sender_device,msg_id,
+                         reply_to,type,body,envelope,franking_tag,provenance)
+                       VALUES(zeroblob(16),3,1,1,0,zeroblob(16),zeroblob(16),x'03030303030303030303030303030303',
+                         x'09090909090909090909090909090909',1,'comet',x'00',x'00',1);",
+                )
+                .unwrap();
+            Self { upkeep, conn, dir }
+        }
+
+        /// `more` other copied edits without their message.
+        fn with_edits(self, more: i64) -> Self {
+            lock(&self.conn)
+                .execute(
+                    "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?1)
+                     INSERT INTO app_messages(group_id,seq,epoch,recv_ts,status,sender_user,sender_device,msg_id,
+                         reply_to,type,body,envelope,franking_tag,provenance)
+                       SELECT zeroblob(16),100+i,1,1,0,zeroblob(16),zeroblob(16),randomblob(16),randomblob(16),1,'comet',
+                         x'00',x'00',1 FROM n",
+                    [more],
+                )
+                .unwrap();
+            self
+        }
+
+        pub(super) fn sql(&self, sql: &str) {
+            lock(&self.conn).execute_batch(sql).unwrap();
+        }
+
+        fn count(&self, sql: &str) -> i64 {
+            lock(&self.conn).query_row(sql, [], |r| r.get(0)).unwrap()
+        }
+
+        pub(super) fn word(&self) -> bool {
+            self.count(
+                "SELECT count(*) FROM app_search_data WHERE instr(block,CAST('lantern' AS BLOB))",
+            ) > 0
+        }
+
+        fn edits(&self) -> i64 {
+            self.count("SELECT count(*) FROM app_messages WHERE type=1")
+        }
+
+        fn edit_passes(&self) -> u64 {
+            self.upkeep.archive_report.borrow().edit_passes
+        }
+
+        /// Nothing was done, and nothing is under way.
+        fn untouched(&self) {
+            assert_eq!(self.edits(), 1);
+            assert_eq!(self.edit_passes(), 0);
+            assert!(self.word() && !self.is_cleaned());
+            assert!(!self.cleaning());
+        }
+
+        fn cleaning(&self) -> bool {
+            [&self.upkeep.tidying, &self.upkeep.search.task]
+                .into_iter()
+                .any(|task| lock(task).as_ref().is_some_and(|task| !task.is_finished()))
+        }
+
+        fn is_cleaned(&self) -> bool {
+            self.count("SELECT count(*) FROM app_meta WHERE k='search_owed' AND v=x'00'") == 1
+        }
+
+        /// The cleaning under way ends, done or not; that of the index then waits for the next time.
+        async fn cleaning_ends(&self) {
+            tokio::time::timeout(Duration::from_secs(120), async {
+                while self.cleaning() && !(self.is_cleaned() && self.edits_are_done()) {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("the cleaning ends");
+        }
+
+        fn edits_are_done(&self) -> bool {
+            lock(&self.upkeep.tidying)
+                .as_ref()
+                .is_none_or(|task| task.is_finished())
+        }
+
+        async fn cleaned(&self) {
+            self.cleaning_ends().await;
+            assert!(self.is_cleaned());
+            assert!(!self.word(), "the word is gone");
+        }
+    }
+
+    impl Drop for Older {
+        fn drop(&mut self) {
+            self.upkeep.stop();
+        }
+    }
+
+    /// Both passes over a store of an older version run once a start.
+    #[tokio::test]
+    async fn a_store_is_tidied_once_a_start() {
+        let o = Older::new();
+        o.upkeep.tidy_store();
+        assert!(o.cleaning() && !o.is_cleaned(), "it is under way");
+        assert_eq!((o.edits(), o.edit_passes()), (1, 0), "no ready waits");
+        o.cleaned().await;
+        assert_eq!((o.edits(), o.edit_passes()), (0, 1));
+        o.upkeep.tidy_store();
+        o.cleaning_ends().await;
+        assert_eq!(o.edit_passes(), 1);
+    }
+
+    /// The store remembers that no pass is owed: the next start does none.
+    #[tokio::test]
+    async fn a_second_start_does_not_look_at_the_edits() {
+        let o = Older::new();
+        o.upkeep.tidy_store();
+        o.cleaned().await;
+        let core = dilla_core::client::ClientCore::open(o.conn.clone()).unwrap();
+        let again = upkeep_of(Arc::new(Mutex::new(core)));
+        again.set_data_dir(o.dir.path().to_owned());
+        again.tidy_store();
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while !lock(&again.tidying).as_ref().unwrap().is_finished() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the second start's look at the store ends");
+        assert_eq!(again.archive_report.borrow().edit_passes, 0);
+        again.stop();
+    }
+
+    /// A pass over many edits is made in steps. A sign-out ends it between two; when it fails, the pass goes on by itself.
+    #[tokio::test(start_paused = true)]
+    async fn a_sign_out_stops_the_pass_over_the_edits_and_one_that_fails_lets_it_go_on() {
+        let o = Older::new().with_edits(200);
+        o.upkeep.tidy_store();
+        let refused = o.upkeep.clone().signing_out(async {
+            tokio::time::sleep(Duration::from_secs(90)).await;
+            assert!(o.edits_are_done());
+            let left = o.edits();
+            assert!(0 < left && left < 201, "{left} edits are left");
+            assert_eq!(o.edit_passes(), 0);
+            // A ready meanwhile changes nothing.
+            o.upkeep.tidy_store();
+            assert!(o.edits_are_done());
+            Err::<(), ()>(())
+        });
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while o.edits() == 201 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("a step");
+        refused.await.unwrap_err();
+        o.cleaned().await;
+        assert_eq!((o.edits(), o.edit_passes()), (0, 1));
+    }
+
+    /// A restore can wait for a group that this device never holds again. The edits wait with it, because their messages
+    /// may still come; the words of deleted messages do not.
+    #[tokio::test]
+    async fn the_index_is_cleaned_while_a_restore_waits_for_a_group() {
+        let o = Older::new();
+        let waiting = archive::encode_chunks(&[([3; 16], 4, [5; 32])]);
+        std::fs::write(o.dir.path().join(archive::RESTORE_MARKER), waiting).unwrap();
+        o.upkeep.tidy_store();
+        o.cleaned().await;
+        assert_eq!((o.edits(), o.edit_passes()), (1, 0), "the edit waits");
+        std::fs::remove_file(o.dir.path().join(archive::RESTORE_MARKER)).unwrap();
+        o.upkeep.tidy_store();
+        o.cleaning_ends().await;
+        assert_eq!((o.edits(), o.edit_passes()), (0, 1));
+    }
+
+    /// The same while the restore runs. Its end removes the edits itself, and no ready does it again.
+    #[tokio::test]
+    async fn the_index_is_cleaned_while_a_restore_runs() {
+        let o = Older::new();
+        let run = o.upkeep.runtime.spawn(std::future::pending::<()>());
+        let (nudge, _nudges) = tokio::sync::mpsc::unbounded_channel();
+        *lock(&o.upkeep.restore) = Some((nudge, run.abort_handle()));
+        o.upkeep.tidy_store();
+        o.cleaned().await;
+        assert_eq!((o.edits(), o.edit_passes()), (1, 0));
+        // As the restore's task does at its end.
+        assert!(
+            archive::settle_edits(|| Some(o.upkeep.core.clone()), &o.upkeep.archive_report).await
         );
+        assert_eq!((o.edits(), o.edit_passes()), (0, 1));
+        run.abort();
+        let _ = run.await;
+        o.upkeep.tidy_store();
+        o.cleaning_ends().await;
+        assert_eq!(o.edit_passes(), 1, "the restore did it");
+    }
+
+    /// A sign-out stops the cleaning between two steps. After one that fails it goes on by itself.
+    #[tokio::test(start_paused = true)]
+    async fn a_sign_out_stops_the_cleaning_and_one_that_fails_lets_it_go_on() {
+        let o = Older::new();
+        o.upkeep.tidy_store();
+        let upkeep = o.upkeep.clone();
+        let refused = upkeep.signing_out(async {
+            tokio::time::sleep(Duration::from_secs(150)).await;
+            assert!(o.word() && !o.is_cleaned(), "the cleaning was not done");
+            Err::<(), ()>(())
+        });
+        refused.await.unwrap_err();
+        o.cleaned().await;
+        o.cleaning_ends().await;
+        assert_eq!(o.edits(), 0);
+    }
+
+    /// Of two sign-outs the one that fails lets nothing go on while the other runs. One that panics does not keep the
+    /// store untidied.
+    #[tokio::test]
+    async fn the_store_waits_for_every_sign_out_and_for_none_that_panicked() {
+        let o = Older::new();
+        let first = o.upkeep.clone().signing_out(async {
+            let second = o.upkeep.clone().signing_out(async { Err::<(), ()>(()) });
+            second.await.unwrap_err();
+            assert!(o.upkeep.leaving());
+            Err::<(), ()>(())
+        });
+        first.await.unwrap_err();
+        assert!(!o.upkeep.leaving());
+        assert!(!o.cleaning(), "no ready asked for it yet");
+        let work = async { panic!("a sign-out") };
+        let panicked = tokio::spawn(o.upkeep.clone().signing_out::<(), ()>(work));
+        assert!(panicked.await.is_err());
+        assert!(!o.upkeep.leaving());
+    }
+
+    /// A sign-out that is done, and a client that stops, leave the store as it is; and a ready that did not find the device listed may end in one.
+    #[tokio::test]
+    async fn a_store_is_left_alone_when_a_sign_out_is_under_way() {
+        struct NoRestore;
+        #[async_trait::async_trait]
+        impl archive::RestoreSink for NoRestore {
+            async fn groups(&self) -> std::collections::BTreeSet<[u8; 16]> {
+                Default::default()
+            }
+            async fn restored(&self) {}
+            fn publish(&self, _state: crate::state::restore::RestoreState) {}
+        }
+        let o = Older::new();
+        let ready = o
+            .upkeep
+            .ready_pass(Arc::new(sync::NoSink), Arc::new(NoRestore));
+        assert!(ready.await.is_err(), "the instance does not answer");
+        o.untouched();
+        let signed_out = o.upkeep.clone().signing_out(async { Ok::<(), ()>(()) });
+        signed_out.await.unwrap();
+        o.upkeep.tidy_store();
+        o.untouched();
+        o.upkeep.sign_outs.0.store(0, Ordering::Release);
+        o.upkeep.stop();
+        o.upkeep.tidy_store();
+        o.untouched();
+    }
+
+    /// The edits' pass fails: the index is cleaned all the same, and the next ready tries the edits again.
+    #[tokio::test]
+    async fn a_failed_pass_holds_up_nothing_and_is_tried_at_the_next_ready() {
+        let o = Older::new();
+        lock(&o.conn)
+            .execute_batch(
+                "CREATE TRIGGER fail BEFORE DELETE ON app_messages BEGIN SELECT RAISE(ABORT,'no'); END",
+            )
+            .unwrap();
+        o.upkeep.tidy_store();
+        o.cleaned().await;
+        assert_eq!((o.edits(), o.edit_passes()), (1, 0));
+        lock(&o.conn).execute_batch("DROP TRIGGER fail").unwrap();
+        o.upkeep.tidy_store();
+        o.cleaning_ends().await;
+        assert_eq!((o.edits(), o.edit_passes()), (0, 1));
+    }
+
+    /// The index is tried again an hour later, with a ready or without.
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_cleaning_of_the_index_is_tried_again_an_hour_later() {
+        let o = Older::new();
+        lock(&o.conn)
+            .execute_batch(
+                "CREATE TRIGGER fail BEFORE INSERT ON app_meta WHEN new.k='search_owed' BEGIN SELECT RAISE(ABORT,'no'); END",
+            )
+            .unwrap();
+        o.upkeep.tidy_store();
+        tokio::time::sleep(Duration::from_secs(59 * 60)).await;
+        assert!(o.word() && !o.is_cleaned());
+        lock(&o.conn).execute_batch("DROP TRIGGER fail").unwrap();
+        tokio::time::sleep(Duration::from_secs(3 * 60)).await;
+        assert!(o.is_cleaned() && !o.word());
+        assert_eq!(o.edit_passes(), 1);
+    }
+
+    /// A panic inside a refill attempt resets `busy` (and is recorded and retried), so later publishes still run.
+    #[tokio::test]
+    async fn a_panicking_refill_resets_busy() {
+        let (upkeep, _) = upkeep();
         upkeep.panic_next.store(true, Ordering::Release);
         upkeep.refill(0, false);
         tokio::time::timeout(Duration::from_secs(5), async {

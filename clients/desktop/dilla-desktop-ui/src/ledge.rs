@@ -98,6 +98,14 @@ pub struct LedgeRect {
     pub room: Pixels,
     /// 0 in the tree; the deferred priority of the dialog or popover that holds it.
     pub layer: usize,
+    /// How strongly the host is drawn, 0 to 1: what the effects layer paints on it is as faint. It is read at the ledge's
+    /// prepaint, so under a cached view whose ancestor fades without that view drawing again (on hover, on drag-over) it
+    /// would keep an old value; no host does that today.
+    ///
+    /// Always 1 for a layer above 0, whose ledge paints its things itself, under whatever fade it sits in. Most sit inside
+    /// their overlay's entrance and come in with it. The GIF picker's, the reminders' and the profile card's sit outside
+    /// it: what is on them does not fade in with the overlay.
+    pub opacity: f32,
 }
 
 struct Occluder {
@@ -498,6 +506,12 @@ pub fn ledge_outset(
                 // host's own overflow box (a card that clips its picture), which says nothing of the room above.
                 // (Within half a pixel counts as at the edge: at a fractional scale the clip is an ulp off.)
                 let room = room_under_clip(room, bounds.origin.y - clip.origin.y, clip, bounds);
+                // An overlay's ledge paints its things in its own paint, which already has the overlay's fade.
+                let opacity = if layer == 0 {
+                    window.painting_opacity()
+                } else {
+                    1.0
+                };
                 window.with_global_id("ledge".into(), |gid, _| {
                     let mut key = key_of(owner, gid, kind);
                     while !s.keys.insert(key) {
@@ -514,6 +528,7 @@ pub fn ledge_outset(
                             clip,
                             room,
                             layer,
+                            opacity,
                         },
                     ));
                 });

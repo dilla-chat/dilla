@@ -7,6 +7,7 @@
 //! On macOS a camera the person denied (or a policy restricts) opens nothing at once ([`OpenError::Unavailable`]); one
 //! not asked about yet asks the system once (its prompt is the person's) and waits for the answer.
 
+use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use webrtc_sys::dilla_camera::{DillaCameraSink, I420View, ffi};
@@ -47,6 +48,53 @@ pub struct Camera {
     latest: Latest,
     size: (u32, u32),
     timings: OpenTimings,
+    /// Last: given up once the device is closed.
+    _turn: Turn,
+}
+
+/// The process's camera, one at a time (it has one call at most). Closing a camera takes a while, on a thread of its own:
+/// one turned off and on again at once would find its device still busy, so the next open waits for the close.
+static CAMERA: Turns = Turns {
+    taken: Mutex::new(0),
+    given: Condvar::new(),
+};
+
+struct Turns {
+    taken: Mutex<usize>,
+    given: Condvar,
+}
+
+/// The camera's device is this one's until it is dropped.
+struct Turn(&'static Turns);
+
+impl Turns {
+    /// Waits until every earlier [`Turn`] is given up, for `wait` at most: after that the device itself says whether it is
+    /// free. Looks at `cancel` every 50 ms.
+    fn take(&'static self, wait: Duration, cancel: &dyn Fn() -> bool) -> Result<Turn, OpenError> {
+        let deadline = Instant::now() + wait;
+        let mut taken = self.taken.lock().unwrap_or_else(|p| p.into_inner());
+        while *taken > 0 {
+            if cancel() {
+                return Err(OpenError::Cancelled);
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            let step = left.min(Duration::from_millis(50));
+            let woken = self.given.wait_timeout(taken, step);
+            taken = woken.unwrap_or_else(|p| p.into_inner()).0;
+        }
+        *taken += 1;
+        Ok(Turn(self))
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        *self.0.taken.lock().unwrap_or_else(|p| p.into_inner()) -= 1;
+        self.0.given.notify_all();
+    }
 }
 
 /// How long each phase of [`open`] took ("camera on takes forever", 2026-12-12): durations only, never a device.
@@ -99,12 +147,15 @@ pub fn pack(v: &I420View<'_>) -> Option<Frame> {
     })
 }
 
-/// Opens `device` (the first camera when `None`) and waits for its first frame (`wait` at most, or until `cancel`).
+/// Opens `device` (the first camera when `None`) and waits for its first frame (`wait` at most, or until `cancel`). A
+/// camera of this process that is still open or closing is waited for first (`wait` at most, too).
 pub fn open(
     device: Option<&str>,
     wait: Duration,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Camera, OpenError> {
+    // Before the device, so it outlives it on every way out.
+    let turn = CAMERA.take(wait, cancel)?;
     let mut timings = OpenTimings::default();
     let t = Instant::now();
     let id = match device {
@@ -148,6 +199,7 @@ pub fn open(
         latest,
         size: (0, 0),
         timings,
+        _turn: turn,
     };
     let t = Instant::now();
     camera.size = camera.latest.first(wait, cancel)?;
@@ -190,6 +242,39 @@ impl CaptureSource for Camera {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Off and on again at once: the second open waits until the first camera is closed, not for ever, and gives up when it
+    /// is turned off itself.
+    #[test]
+    fn an_open_waits_for_the_camera_before_it_to_close() {
+        const LONG: Duration = Duration::from_secs(20);
+        static CAMERA: Turns = Turns {
+            taken: Mutex::new(0),
+            given: Condvar::new(),
+        };
+        let first = CAMERA.take(LONG, &|| false).expect("it is free");
+        assert!(matches!(
+            CAMERA.take(LONG, &|| true),
+            Err(OpenError::Cancelled)
+        ));
+        let (asked, waiting) = std::sync::mpsc::channel();
+        let second = std::thread::spawn(move || {
+            let cancel = || {
+                let _ = asked.send(());
+                false
+            };
+            let turn = CAMERA.take(LONG, &cancel);
+            turn.map(|_turn| *CAMERA.taken.lock().unwrap()).ok()
+        });
+        waiting.recv_timeout(LONG).expect("it waits");
+        assert_eq!(*CAMERA.taken.lock().unwrap(), 1, "only the first has it");
+        drop(first);
+        assert_eq!(second.join().unwrap(), Some(1), "after the first is gone");
+
+        // One that never closes is no reason to wait for ever.
+        let _stuck = CAMERA.take(LONG, &|| false).expect("it is free");
+        assert!(CAMERA.take(Duration::ZERO, &|| false).is_ok());
+    }
 
     #[test]
     fn a_camera_frame_is_packed_plane_by_plane_without_its_padding() {

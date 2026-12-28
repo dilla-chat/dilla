@@ -58,7 +58,7 @@ impl std::fmt::Debug for BotArg {
     }
 }
 
-/// Review A M1: an argument's text and bytes (a removal's reason and excerpt, a music search, a poll's choice) are wiped
+/// Review A M1: an argument's text and bytes (a removal's reason, a music search, a poll's choice) are wiped
 /// as it goes, so a [`SealedCommand`], a sealed `Submit` and every clone of them leave no plaintext behind.
 impl Drop for BotArg {
     fn drop(&mut self) {
@@ -1480,7 +1480,7 @@ mod tests {
     use std::sync::Mutex as StdMutex;
 
     /// Review A M1 (central zeroizing of the sealed Bot path): a sealed command's text and byte arguments (a removal's
-    /// reason and excerpt, a search, a poll's choice) are wiped as an argument goes, so `SealedCommand`, `Submit` and every
+    /// reason, a search, a poll's choice) are wiped as an argument goes, so `SealedCommand`, `Submit` and every
     /// clone of them leave no plaintext behind; the CBOR the core seals is encoded once into a wiped buffer, and the
     /// `Value` it was built from is wiped.
     #[test]

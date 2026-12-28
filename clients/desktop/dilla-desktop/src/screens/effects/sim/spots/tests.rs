@@ -11,6 +11,7 @@ fn spot(key: u64, w: f32, outline: Outline, role: Role) -> Spot {
         outline,
         role,
         layer: 0,
+        opacity: 1.0,
     }
 }
 
@@ -71,6 +72,7 @@ fn wide(key: u64, x: f32, w: f32) -> Spot {
         outline: Outline::Rounded(8.0),
         role: Role::Other,
         layer: 0,
+        opacity: 1.0,
     }
 }
 

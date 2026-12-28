@@ -146,8 +146,8 @@ pub async fn after_ready(port: &dyn ReadyPort, confirmed: &Mutex<Option<Vec<u8>>
     let outcome = async {
         let own = match port.refresh_own_list().await {
             Ok(own) => own,
-            // controller.ts enterReady (requirement 12): a pending scope or an unlisted answer for a device the own list
-            // names is a revocation, not a failure to retry. The steps around the refresh (ensure, repair) never reach
+            // controller.ts enterReady (requirement 12): a verified list without this device is a revocation, not a
+            // failure to retry. The steps around the refresh (ensure, repair) never reach
             // that catch in TS: their wrappers swallow every error (controller.ts `ensureBackups`,
             // `repairBackupState`), and so do these (the pass records them).
             Err(e) if revokes(&e) && port.identity_ready().await => {
@@ -165,18 +165,11 @@ pub async fn after_ready(port: &dyn ReadyPort, confirmed: &Mutex<Option<Vec<u8>>
     ReadyPass { ensured, outcome }
 }
 
-/// controller.ts' `isCode(e, 'E_SESSION_SCOPE') || isCode(e, 'E_DEVICE_UNLISTED')`: the own-list refresh's answers
-/// that revoke this device. Both are client-side codes in TS (a session answer of the wrong scope, a list that leaves
-/// the device out); here the core's `E_DEVICE_UNLISTED` and either code on an instance answer.
-// E_ code: until Task 3's `HttpError::Status` carries the instance's body, an HTTP refusal reaches here as `E_HTTP`
-// with its status only, so neither code can come from the instance yet; the core's code does.
+/// Whether the own-list refresh failed because this device is not on the list: the core's word only, which verified it. An
+/// instance's answer verifies nothing whatever code it carries; what the instance itself thinks of this device is asked
+/// with the device's key (`settle_session` in client.rs).
 pub fn revokes(e: &BackupError) -> bool {
-    const REVOKING: [&str; 2] = ["E_SESSION_SCOPE", "E_DEVICE_UNLISTED"];
-    match e {
-        BackupError::Api(a) => REVOKING.contains(&a.code.as_str()),
-        BackupError::Core(code) => REVOKING.iter().any(|c| code.starts_with(c)),
-        BackupError::RootMismatch => false,
-    }
+    matches!(e, BackupError::Core(code) if code.starts_with("E_DEVICE_UNLISTED"))
 }
 
 /// enrol.ts `ensureBackups`. `confirmed` is the root this device already compared with the instance's (enrol.ts
@@ -827,11 +820,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_refresh_answering_session_scope_or_device_unlisted_revokes() {
-        for e in [
-            BackupError::Api(ApiError::local(403, "E_SESSION_SCOPE", "")),
-            BackupError::Api(ApiError::local(403, "E_DEVICE_UNLISTED", "")),
-            BackupError::Core("E_DEVICE_UNLISTED".into()),
+    async fn only_the_verified_list_revokes_at_a_refresh() {
+        for (e, revoked) in [
+            (BackupError::Core("E_DEVICE_UNLISTED".into()), true),
+            // The same words from the instance: nothing was verified.
+            (
+                BackupError::Api(ApiError::local(403, "E_SESSION_SCOPE", "")),
+                false,
+            ),
+            (
+                BackupError::Api(ApiError::local(403, "E_DEVICE_UNLISTED", "")),
+                false,
+            ),
         ] {
             let r = ready(Ok(OwnList {
                 version: 1,
@@ -839,7 +839,12 @@ mod tests {
             }));
             *lock(&r.failure) = Some(e.clone());
             let pass = after_ready(&r, &confirmed()).await;
-            assert_eq!(pass.outcome.unwrap(), AfterReady::Unlisted, "{e:?}");
+            assert_eq!(
+                matches!(pass.outcome, Ok(AfterReady::Unlisted)),
+                revoked,
+                "{e:?}: {:?}",
+                pass.outcome
+            );
             let paths = r.backups.paths();
             assert!(
                 !paths.iter().any(|p| p.contains("/v1/backups/1/0")),

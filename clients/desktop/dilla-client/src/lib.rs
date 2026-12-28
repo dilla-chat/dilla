@@ -24,6 +24,6 @@ pub mod sync;
 #[cfg(feature = "testing")]
 pub mod testing;
 
-pub use client::{Client, ClientError, waited};
+pub use client::{Client, ClientError, StoreProbe, waited};
 pub use features::Area;
 pub use prefs::{Prefs, PrefsError};

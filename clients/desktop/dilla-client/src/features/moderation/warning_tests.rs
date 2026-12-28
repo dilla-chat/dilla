@@ -1,4 +1,4 @@
-//! A warning and its case, through the whole of [`Moderation::warn`] and the resume after a ready: a scripted socket is
+//! A warning or a removal and its case, through the whole of [`Moderation::warn`] and the resume after a ready: a scripted socket is
 //! the instance, and the sealed path runs against a fake Bot.
 
 use std::time::Duration;
@@ -32,6 +32,9 @@ struct World {
     fake: Arc<Fake>,
     sealed: Arc<Sealed>,
     says: Arc<Mutex<Says>>,
+    store: Arc<Mutex<rusqlite::Connection>>,
+    /// The seeded message.
+    root: [u8; 16],
     _keep: (Published, tempfile::TempDir),
 }
 
@@ -66,8 +69,8 @@ async fn world(catalog: Vec<u8>, says: Says) -> World {
 
 /// [`world`], before the client read the catalog.
 async fn unread(catalog: Vec<u8>, says: Says) -> World {
-    let (store, _) = seeded_community_store();
-    let (inner, published, dir) = offline_inner(store, seeded_state());
+    let (store, root) = seeded_community_store();
+    let (inner, published, dir) = offline_inner(store.clone(), seeded_state());
     let script = Arc::new(Script::default());
     let socket = inner.api().socket();
     socket.attach_sink(Some(script.clone()));
@@ -84,6 +87,8 @@ async fn unread(catalog: Vec<u8>, says: Says) -> World {
         fake,
         sealed,
         says,
+        store,
+        root,
         _keep: (published, dir),
     }
 }
@@ -547,7 +552,8 @@ async fn a_locked_out_device_warns_again_after_a_ready() {
 
 /// Final review CLIENT-MOD-M3: the Bot keys a removal's evidence by its proof and refuses the same proof with
 /// another reason for good. "Retry evidence" therefore sends what the core holds for it, not what the dialog
-/// holds, and the core lets the row go once it is stored.
+/// holds, and the core lets the row go once it is stored. A version up to alpha.49 kept an excerpt of the message in
+/// the row: it is not sent either.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_retry_of_a_removals_evidence_sends_the_reason_it_was_filed_with() {
     use crate::client::tests::{SEED_CHANNEL, SEED_GROUP};
@@ -564,7 +570,6 @@ async fn a_retry_of_a_removals_evidence_sends_the_reason_it_was_filed_with() {
             &[6; 16],
             1,
             "spam",
-            "buy now",
             now,
             now + PROOF_LIFETIME_S,
             now,
@@ -574,12 +579,14 @@ async fn a_retry_of_a_removals_evidence_sends_the_reason_it_was_filed_with() {
     })
     .await
     .unwrap();
+    let kept = "UPDATE app_manual_removal_evidence SET excerpt='buy now'";
+    assert_eq!(w.store.lock().unwrap().execute(kept, []).unwrap(), 1);
     let moderation = Moderation::of(&w.inner);
     // Asked again once it is stored (the resume may have filed it behind the dialog), it is stored, and nothing is sent:
     // the core holds no row any more, and the Bot refuses the dialog's own reason.
     for _ in 0..2 {
         let (_, evidence) = moderation
-            .send_removal_evidence(COMMUNITY, proof, "rude", "other")
+            .send_removal_evidence(COMMUNITY, proof, "rude")
             .await;
         assert_eq!(evidence, Evidence::Accepted);
         assert!(removal_ids(&w.inner).await.unwrap().is_empty());
@@ -591,7 +598,48 @@ async fn a_retry_of_a_removals_evidence_sends_the_reason_it_was_filed_with() {
         [
             Value::Bytes(proof.to_vec()),
             Value::Text("spam".into()),
-            Value::Text("buy now".into()),
+            Value::Text(String::new()),
         ]
     );
+}
+
+/// protocol/10, operation 61: the Bot is told which removal and why, and none of the message's words.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_removals_evidence_holds_none_of_the_messages_words() {
+    use crate::client::tests::SEED_CHANNEL;
+    let w = world(with_bot(), Says::Stored).await;
+    let (moderation, root) = (Moderation::of(&w.inner), w.root);
+    let n = w.script.written();
+    let removing = tokio::spawn(async move {
+        moderation
+            .remove_message(ChannelId(SEED_CHANNEL), MessageId(root), 1, "spam")
+            .await
+    });
+    let (id, _) = w.script.request(n).await;
+    assert!(w.script.route(n).ends_with("/moderation/removals"));
+    w.inner
+        .api()
+        .socket()
+        .on_response(&response(id, 200, &Value::Null.encode()));
+    let outcome = removing.await.unwrap().unwrap();
+    assert_eq!(
+        (outcome.removal, outcome.evidence),
+        (Removal::Accepted, Evidence::Accepted)
+    );
+    let cases = w.cases();
+    assert_eq!(cases.len(), 1);
+    assert_eq!(cases[0].1, 161);
+    assert_eq!(
+        cases[0].2,
+        [
+            Value::Uint(0),
+            Value::Bytes(outcome.proof_request_id.to_vec()),
+            Value::Text("spam".into()),
+            Value::Text(String::new()),
+        ]
+    );
+    let sent = String::from_utf8_lossy(&w.fake.posted.lock().unwrap()[0]).into_owned();
+    for word in ["the root message", "root", "message"] {
+        assert!(!sent.contains(word), "the message's words are not sent");
+    }
 }

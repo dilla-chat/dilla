@@ -2,14 +2,8 @@ package native
 
 import (
 	"context"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
-	"fmt"
-	"os"
-	"path/filepath"
 	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/dilla-chat/dilla/internal/bot/helper"
@@ -89,9 +83,6 @@ func TestNativeGroupRequestsValidateLocallyAndUseExactSuboperations(t *testing.T
 	}
 	if _, e := c.ProposedAdds(context.Background(), g, []byte{0x18, 0x01}); e == nil {
 		t.Fatal("noncanonical proposals body accepted")
-	}
-	if e := c.AcknowledgeGroupEvents(context.Background(), uint64(1)<<63); e == nil {
-		t.Fatal("out of range ack accepted")
 	}
 	if len(f.calls) != 0 || f.groupApplies != 0 {
 		t.Fatalf("invalid local requests dispatched: calls=%v staged=%d", f.calls, f.groupApplies)
@@ -203,152 +194,6 @@ func TestNativeGroupWelcomesAllowMultipleDeliveriesPerExpectedGroup(t *testing.T
 	}
 }
 
-func TestNativeGroupEventPageValidatesAndRedactsBodies(t *testing.T) {
-	b := testBinding()
-	g := testID(21)
-	body := "private event text"
-	row := []any{uint64(2), g, b.Community, testID(22), uint64(4), uint64(5), uint64(6), testID(23), testID(24), uint64(0), uint64(0), uint64(1), testID(25), uint64(0), body, nil, nil}
-	page, _ := cborx.Marshal([]any{[]any{row}, uint64(2), uint64(3)})
-	f := &fakeTransport{responses: [][]any{{page}}}
-	c := newFakeClient(t, f)
-	got, e := c.ReadGroupEvents(context.Background(), 1, 10)
-	if e != nil || len(got.Events) != 1 || got.Next != 2 || got.Events[0].Body == nil {
-		t.Fatalf("events %#v %v", got, e)
-	}
-	for _, formatted := range []string{fmt.Sprintf("%v", got.Events[0]), fmt.Sprintf("%#v", got.Events[0]), fmt.Sprintf("%+v", got), fmt.Sprintf("%#v", got)} {
-		if strings.Contains(formatted, body) {
-			t.Fatalf("plaintext event leaked: %s", formatted)
-		}
-	}
-	badRow := append([]any(nil), row...)
-	badRow[2] = testID(99)
-	bad, _ := cborx.Marshal([]any{[]any{badRow}, uint64(2), uint64(3)})
-	f = &fakeTransport{responses: [][]any{{bad}}}
-	c = newFakeClient(t, f)
-	// The read's only core write is the idempotent redaction of rows that fail rechecks, so a page Go refuses leaves
-	// no unknown outcome: the poll fails with a fixed detail token and the helper stays up.
-	if _, e = c.ReadGroupEvents(context.Background(), 1, 10); e == nil || errors.Is(e, ErrOutcomeUnknown) || f.closed != 0 || !c.Usable() || DecodeDetail(e) != EventsPageInvalid {
-		t.Fatalf("refused event page: %v detail=%q closes=%d usable=%v", e, DecodeDetail(e), f.closed, c.Usable())
-	}
-}
-
-// protocol/04 § Envelope limits: a type-0 body may hold 16 000 bytes when its sender is a Bot (the
-// core accepted the row only then), and 4 000 from anyone else.
-func TestABotEventBodyMayHold16000BytesFromABotOnly(t *testing.T) {
-	b := testBinding()
-	page := func(senderKind uint64, n int) []byte {
-		row := []any{uint64(2), testID(21), b.Community, testID(22), uint64(4), uint64(5), uint64(6), testID(23), testID(24), senderKind, uint64(0), uint64(1), testID(25), uint64(0), strings.Repeat("a", n), nil, nil}
-		p, _ := cborx.Marshal([]any{[]any{row}, uint64(2), uint64(3)})
-		return p
-	}
-	for _, tc := range []struct {
-		senderKind uint64
-		n          int
-		ok         bool
-	}{{0, 4000, true}, {0, 4001, false}, {1, 16000, true}, {1, 16001, false}} {
-		_, err := decodeGroupEvents(page(tc.senderKind, tc.n), b, 1)
-		if (err == nil) != tc.ok {
-			t.Fatalf("sender kind %d, %d bytes: err = %v, want accepted %v", tc.senderKind, tc.n, err, tc.ok)
-		}
-	}
-}
-
-// The helper event page vectors of protocol/vectors/bot.json are the pages dilla-core produces (its
-// tests/client_bot_events.rs reads the same file); Go decodes each accept and refuses each reject.
-func TestHelperEventPageVectors(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "protocol", "vectors", "bot.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	type pageCase struct {
-		Name      string  `json:"name"`
-		Hex       string  `json:"hex"`
-		Next      *uint64 `json:"next"`
-		HighWater *uint64 `json:"high_water"`
-		Error     string  `json:"error"`
-	}
-	var doc struct {
-		Pages *struct {
-			Accepts []pageCase `json:"accepts"`
-			Rejects []pageCase `json:"rejects"`
-		} `json:"helper_event_pages"`
-	}
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		t.Fatal(err)
-	}
-	if doc.Pages == nil || len(doc.Pages.Accepts) == 0 || len(doc.Pages.Rejects) == 0 {
-		t.Fatal("bot.json carries no helper_event_pages")
-	}
-	for _, tc := range doc.Pages.Accepts {
-		body, err := hex.DecodeString(tc.Hex)
-		if err != nil || tc.Next == nil || tc.HighWater == nil {
-			t.Fatalf("%s: malformed vector", tc.Name)
-		}
-		v, err := decodeGroupEvents(body, testBinding(), 0)
-		if err != nil {
-			t.Fatalf("%s: refused: %v", tc.Name, err)
-		}
-		page := v.(GroupEventPage)
-		if len(page.Events) != 0 || page.Next != *tc.Next || page.HighWater != *tc.HighWater {
-			t.Fatalf("%s: decoded %#v", tc.Name, page)
-		}
-	}
-	for _, tc := range doc.Pages.Rejects {
-		body, err := hex.DecodeString(tc.Hex)
-		if err != nil || tc.Error == "" {
-			t.Fatalf("%s: malformed vector", tc.Name)
-		}
-		if _, err := decodeGroupEvents(body, testBinding(), 0); err == nil || !strings.Contains(err.Error(), tc.Error) {
-			t.Fatalf("%s: err = %v, want %q", tc.Name, err, tc.Error)
-		}
-	}
-}
-
-// A page whose next is above its high water (what dilla-core produced after Bot v2 deleted a v1 journal's newest
-// rows) fails the read alone: no outcome is unknown, the helper is not closed, and the detail is a fixed token.
-func TestReadGroupEventsIsNotAMutation(t *testing.T) {
-	page, err := hex.DecodeString("83800503")
-	if err != nil {
-		t.Fatal(err)
-	}
-	rt := &reasonTransport{fakeTransport: fakeTransport{responses: [][]any{{page}}}}
-	c, err := newClient(rt, testBinding())
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = c.ReadGroupEvents(context.Background(), 0, 100)
-	if err == nil || errors.Is(err, ErrOutcomeUnknown) {
-		t.Fatalf("malformed page: %v", err)
-	}
-	if got := DecodeDetail(err); got != EventsCursorAboveHighWater {
-		t.Fatalf("detail = %q", got)
-	}
-	if !c.Usable() || len(rt.reasons) != 0 || rt.closed != 0 {
-		t.Fatalf("read closed the helper: usable=%v reasons=%v closes=%d", c.Usable(), rt.reasons, rt.closed)
-	}
-}
-
-// A detail token can only ever print as one of the fixed words: a value outside the constants falls back to
-// events.page_invalid, and an error without a detail has none.
-func TestDetailTokenIsAlwaysAFixedWord(t *testing.T) {
-	if EventsCursorAboveHighWater.String() != "events.cursor_above_high_water" || EventsPageInvalid.String() != "events.page_invalid" {
-		t.Fatalf("tokens = %q %q", EventsCursorAboveHighWater, EventsPageInvalid)
-	}
-	cause := errors.New("cause")
-	if got := DecodeDetail(NewDetailError(DetailToken(200), cause)); got != EventsPageInvalid {
-		t.Fatalf("unknown token decoded as %q", got)
-	}
-	if got := DecodeDetail(fmt.Errorf("wrapped: %w", NewDetailError(EventsCursorAboveHighWater, cause))); got != EventsCursorAboveHighWater {
-		t.Fatalf("wrapped token = %q", got)
-	}
-	if got := DecodeDetail(cause); got != 0 || got.String() != "" {
-		t.Fatalf("plain error detail = %q", got)
-	}
-	if err := NewDetailError(EventsPageInvalid, cause); !errors.Is(err, cause) {
-		t.Fatalf("detail error lost its cause: %v", err)
-	}
-}
-
 // A group mutation whose result does not decode still closes the helper, and the one close line names the group
 // sub-op: every group sub-op travels as HelperGroupApply, so "operation=group_apply" alone cannot tell them apart.
 func TestGroupMutationDecodeCloseNamesTheSubOp(t *testing.T) {
@@ -357,13 +202,13 @@ func TestGroupMutationDecodeCloseNamesTheSubOp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := c.AcknowledgeGroupEvents(context.Background(), 5); !errors.Is(err, ErrOutcomeUnknown) {
-		t.Fatalf("malformed ack result: %v", err)
+	if err := c.DiscardGroup(context.Background(), testID(80), testID(81)); !errors.Is(err, ErrOutcomeUnknown) {
+		t.Fatalf("malformed discard result: %v", err)
 	}
 	if len(rt.reasons) != 1 || rt.reasons[0] != helper.ReasonInvalidatedDecode || rt.ops[0] != protocol.HelperGroupApply || rt.kinds[0] != "result_decode" {
 		t.Fatalf("close carried reasons=%v ops=%v kinds=%v", rt.reasons, rt.ops, rt.kinds)
 	}
-	if !reflect.DeepEqual(rt.extras[0], []any{"sub_op", uint64(19)}) {
+	if !reflect.DeepEqual(rt.extras[0], []any{"sub_op", uint64(4)}) {
 		t.Fatalf("close extras = %v", rt.extras[0])
 	}
 }
@@ -442,7 +287,6 @@ func TestNativeGroupValidResponseShapeMatrixAllSuboperations(t *testing.T) {
 	g, channel, user := testID(70), testID(71), testID(72)
 	bindingBody, _ := cborx.Marshal([]any{uint64(1), binding.Instance, binding.Community, channel, uint64(0), uint64(1), uint64(1), uint64(0)})
 	groupRow := groupRowForTest(g, binding)
-	event := []any{uint64(1), g, binding.Community, channel, uint64(1), uint64(1), uint64(100), user, testID(73), uint64(0), uint64(0), uint64(0), testID(74), uint64(0), "event", nil, nil}
 	commitResult, _ := cborx.Marshal([]any{uint64(0), []byte{1}, []byte{2}, []any{}, nil})
 	createResult, _ := cborx.Marshal([]any{g, bindingBody, []byte{1}, []byte{2}})
 	checks := []struct {
@@ -501,8 +345,7 @@ func TestNativeGroupValidResponseShapeMatrixAllSuboperations(t *testing.T) {
 			}
 			return nil
 		}},
-		{18, mustBody(t, []any{[]any{event}, uint64(1), uint64(1)}), func(b []byte) error { _, e := decodeGroupEvents(b, binding, 0); return e }},
-		{19, nil, func([]byte) error { _, e := voidResult(nil); return e }},
+		// 18 and 19 are reserved: the queue of messages they read is gone.
 		{20, mustBody(t, []any{nil}), func(b []byte) error {
 			v, e := groupBodyArray(b)
 			if e != nil {
@@ -514,7 +357,7 @@ func TestNativeGroupValidResponseShapeMatrixAllSuboperations(t *testing.T) {
 			return nil
 		}},
 	}
-	if len(checks) != 21 {
+	if len(checks) != 19 {
 		t.Fatalf("matrix has %d suboperations", len(checks))
 	}
 	for _, check := range checks {

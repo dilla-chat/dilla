@@ -5,8 +5,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, Styled, Subscription, Window, div,
+    AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Window, div,
 };
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use zeroize::Zeroizing;
@@ -32,14 +32,17 @@ use dilla_desktop_ui::tokens::{color, text};
 
 use super::device_row::DeviceRow;
 use super::devices::{
-    KeyEntry, RowAction, action_of, can_rename, client_gone_line, meta_of, ordered, refusal_line,
-    rename_label, rename_start, root_mismatch_line, short_id, title_of,
+    KeyDialogBody, KeyEntry, RowAction, action_of, can_rename, client_gone_line, key_dialog_body,
+    meta_of, ordered, refusal_line, rename_label, rename_start, root_mismatch_line, short_id,
+    title_of,
 };
 use super::draft::{Fields, ProfileDraft};
 use crate::router::UserSection;
 use crate::slots::SlotCx;
 use crate::strings::{t, tf};
 
+/// The gap a key dialog's body keeps around the box that says no key can work (board S09).
+const BOX_AIR: f32 = 12.0;
 /// `.d-recovery-key-field__input`: the recovery-key field's 40px input (2.5rem).
 const KEY_FIELD: Frame = Frame {
     height: 40.0,
@@ -96,6 +99,10 @@ pub struct UserSettings {
     /// The recovery-key field of whichever key dialog is open (Devices' or Sync's): emptied whenever a dialog closes.
     pub(super) key: Entity<InputState>,
     pub(super) key_entry: KeyEntry,
+    /// The open key dialog shows that no key can work, in place of the field.
+    key_dead: bool,
+    /// The Close button of the key dialogs.
+    key_close: FocusHandle,
     rename_error: Option<String>,
     rename_busy: bool,
     plain_busy: bool,
@@ -245,6 +252,8 @@ impl UserSettings {
             rename,
             key,
             key_entry: KeyEntry::default(),
+            key_dead: false,
+            key_close: cx.focus_handle().tab_stop(true),
             rename_error: None,
             rename_busy: false,
             plain_busy: false,
@@ -595,19 +604,74 @@ impl UserSettings {
         );
     }
 
-    /// A removal with the recovery key was refused with `code`. A key that did not open the stored root says so, unless
-    /// that root is known not to be this account's: then no key opens it, and the dialog says that instead.
+    /// A removal with the recovery key was refused with `code`. Where the stored root turns out not to be this
+    /// account's, the next draw puts the reason in the field's place ([`Self::follow_key_dialog`]).
     fn key_refused(&mut self, code: &str, window: &mut Window, cx: &mut Context<Self>) {
-        match root_mismatch_line(&self.ctx.state) {
-            Some(line) if code == "E_RECOVERY_KEY" => self.key_entry.refused_for_root(line),
-            _ => self.key_entry.refused(code),
-        }
+        self.key_entry.refused(code);
         self.read_out_refusal(window, cx);
+    }
+
+    /// Whether the open key dialog opens the recovery root. Turning sync on opens the state object only: the right key
+    /// works whatever root the instance holds.
+    fn needs_root(&self) -> bool {
+        matches!(
+            self.dialog,
+            Some(SettingsDialog::Revoke(_) | SettingsDialog::SignOut)
+        )
+    }
+
+    /// Keeps the open key dialog to [`key_dialog_body`] as the state changes under it, but not while a request is out:
+    /// that one is answered first. When the key can no longer work, what was typed is dropped and Close takes the focus;
+    /// when it can again, the field does.
+    fn follow_key_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let asks = matches!(
+            self.dialog,
+            Some(SettingsDialog::Revoke(_) | SettingsDialog::SignOut | SettingsDialog::SyncKey)
+        );
+        let dead = self.needs_root()
+            && !self.key_entry.busy
+            && matches!(
+                key_dialog_body(&self.ctx.state),
+                KeyDialogBody::CannotWork(_)
+            );
+        if dead == self.key_dead {
+            return;
+        }
+        self.key_dead = dead;
+        let focus = if dead {
+            self.key.update(cx, |s, cx| s.set_value("", window, cx));
+            self.key_entry = KeyEntry::default();
+            self.key_close.clone()
+        } else if asks {
+            self.key.read(cx).focus_handle(cx)
+        } else {
+            return;
+        };
+        // The reason is read once, by the window's announcer: the box is silent. Not while this view draws.
+        let reason = match key_dialog_body(&self.ctx.state) {
+            KeyDialogBody::CannotWork(line) if dead => Some(line),
+            _ => None,
+        };
+        window.defer(cx, move |window, cx| {
+            focus.focus(window, cx);
+            if let Some(line) = reason {
+                dilla_desktop_ui::a11y::announce_once(line, window, cx);
+            }
+        });
     }
 
     /// Reads the open key dialog's new banner out, once: the banner is silent. A refusal at the field is the field's own
     /// alert.
     pub(super) fn read_out_refusal(&self, window: &mut Window, cx: &mut Context<Self>) {
+        // A dialog that can take no key any more shows the reason for that, not this refusal.
+        if self.needs_root()
+            && matches!(
+                key_dialog_body(&self.ctx.state),
+                KeyDialogBody::CannotWork(_)
+            )
+        {
+            return;
+        }
         if let Some(line) = &self.key_entry.banner {
             dilla_desktop_ui::a11y::announce_once(line.clone(), window, cx);
         }
@@ -617,6 +681,10 @@ impl UserSettings {
         let Some(dialog) = self.dialog.clone() else {
             return;
         };
+        // The unavailable button still takes a press; it sends nothing.
+        if self.key_dead {
+            return;
+        }
         if dialog == SettingsDialog::SyncKey {
             self.confirm_sync_key(window, cx);
             return;
@@ -643,9 +711,10 @@ impl UserSettings {
                 // A call this device is in is left first (re-review M3): its self-Remove reaches the server while the
                 // device is still listed; then the device signs itself out and removes itself.
                 let (tx, rx) = tokio::sync::oneshot::channel();
-                let (voice, devices) = (client.voice(), client.devices());
+                let devices = client.devices();
+                let left = crate::screens::voice::leave_call(&client, cx);
                 cx.spawn(async move |_, _| {
-                    let _ = voice.leave().await;
+                    let _ = left.await;
                     // Only the removal is the dialog's request: leaving the call above is not, and stays outside.
                     let removal = dilla_client::waited(|| devices.sign_out_and_remove(key));
                     if let Ok(r) = removal.await {
@@ -1043,7 +1112,7 @@ impl UserSettings {
                 t("devices.confirmRevoke"),
             ),
         };
-        let subject = self.subject(subject_id);
+        let subject = subject_id.map(|id| self.subject(Some(id)));
         out.push(self.recovery_key_dialog(
             window,
             KeyDialog {
@@ -1054,7 +1123,7 @@ impl UserSettings {
                     "devices-key-confirm",
                 ],
                 open: open_key,
-                subject: Some(subject),
+                subject,
                 title,
                 body,
                 confirm,
@@ -1108,30 +1177,51 @@ impl UserSettings {
     ) -> AnyElement {
         let this = cx.entity();
         let [dialog_id, field_id, banner_id, confirm_id] = d.ids;
-        let mut key_field = TextField::new(field_id, t("devices.keyLabel"), &self.key)
-            .frame(KEY_FIELD)
-            .hint(self.key_entry.hint())
-            .hint_width(DialogKind::Confirm.body_width(f32::from(window.viewport_size().width)));
-        if let Some(e) = self.key_entry.field_error {
-            key_field = key_field.error(t(e));
-        }
+        // While the key cannot work the reason stands where the field was, and the confirming button is unavailable.
+        let cannot = match key_dialog_body(&self.ctx.state) {
+            KeyDialogBody::CannotWork(line) if self.key_dead => Some(line),
+            _ => None,
+        };
         let mut fields = div().flex().flex_col();
         if let Some(subject) = d.subject {
-            fields = fields.child(subject);
+            // Air under the device's line, before the box.
+            let air = if cannot.is_some() { BOX_AIR } else { 0.0 };
+            fields = fields.child(div().mb(gpui::px(air)).child(subject));
         }
-        fields = fields.child(flow_paragraph(
-            d.body.to_owned(),
-            text::UI,
-            dilla_desktop_ui::text::root_line_height(text::UI),
-            color::FG_2,
-        ));
-        if let Some(banner) = &self.key_entry.banner {
-            fields =
-                fields.child(Banner::new(banner_id, BannerTone::Danger, banner.clone()).wrapped());
+        if let Some(line) = &cannot {
+            fields = fields.child(
+                group::Banner::new(banner_id, group::BannerTone::Danger, line.clone())
+                    .flush()
+                    .silent(),
+            );
+        } else {
+            let mut key_field = TextField::new(field_id, t("devices.keyLabel"), &self.key)
+                .frame(KEY_FIELD)
+                .hint(self.key_entry.hint())
+                .hint_width(
+                    DialogKind::Confirm.body_width(f32::from(window.viewport_size().width)),
+                );
+            if let Some(e) = self.key_entry.field_error {
+                key_field = key_field.error(t(e));
+            }
+            fields = fields.child(flow_paragraph(
+                d.body.to_owned(),
+                text::UI,
+                dilla_desktop_ui::text::root_line_height(text::UI),
+                color::FG_2,
+            ));
+            if let Some(banner) = &self.key_entry.banner {
+                fields = fields
+                    .child(Banner::new(banner_id, BannerTone::Danger, banner.clone()).wrapped());
+            }
+            // 12px of air over the label, and one length helper: the field's own count ("n of 52"), not a second line.
+            fields = fields.child(div().mt(gpui::px(FIELD_AIR)).child(key_field));
         }
-        // 12px of air over the label, and one length helper: the field's own count ("n of 52"), not a second line.
-        fields = fields.child(div().mt(gpui::px(FIELD_AIR)).child(key_field));
-        let first = self.key.read(cx).focus_handle(cx);
+        let first = if cannot.is_some() {
+            InitialFocus::Close
+        } else {
+            InitialFocus::Handle(self.key.read(cx).focus_handle(cx))
+        };
         let confirm_button = {
             let this = this.clone();
             Button::new(
@@ -1144,7 +1234,7 @@ impl UserSettings {
             )
             .variant(d.variant)
             .size(ButtonSize::Dialog)
-            .blocked(self.key_entry.short() || self.key_entry.busy)
+            .blocked(cannot.is_some() || self.key_entry.short() || self.key_entry.busy)
             .on_click(move |_, window, cx| {
                 this.update(cx, |v, cx| v.confirm_key(window, cx));
             })
@@ -1152,7 +1242,8 @@ impl UserSettings {
         Dialog::new(dialog_id, d.title, t("dialog.close"))
             .open(d.open)
             .can_close(!self.key_entry.busy)
-            .initial_focus(InitialFocus::Handle(first))
+            .initial_focus(first)
+            .close_handle(&self.key_close)
             .body(fields)
             .footer(confirm_button)
             .on_close(move |window, cx| {
@@ -1181,6 +1272,7 @@ impl Render for UserSettings {
             UserSection::Appearance => self.appearance_view(window, cx),
             _ => div().into_any_element(),
         };
+        self.follow_key_dialog(window, cx);
         let dialogs = match self.which {
             UserSection::Devices => {
                 let mut all = self.dialogs(window, cx);
@@ -1203,77 +1295,6 @@ mod tests {
     use super::*;
     use crate::screens::testing;
 
-    /// While the instance stores recovery data that is not this account's, the right key is refused as a wrong one: the
-    /// dialog says what is wrong instead of blaming the key. Any other refusal, and a wrong key while the roots match,
-    /// read as before.
-    #[gpui::test]
-    fn a_refused_key_blames_the_recovery_data_when_it_is_not_this_accounts(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        cx.update(crate::install);
-        let (view, vcx) = cx.add_window_view(UserSettings::new);
-        view.update_in(vcx, |v, window, cx| {
-            v.key_refused("E_RECOVERY_KEY", window, cx);
-            assert_eq!(v.key_entry.field_error, Some("devices.error.wrongKey"));
-            assert_eq!(v.key_entry.banner, None);
-
-            v.key_entry = KeyEntry::default();
-            v.key_entry.busy = true;
-            let mut state = dilla_client::state::AppState::default();
-            state.profile.root_mismatch = true;
-            state.diagnostics.instance_name = Some("home".into());
-            v.ctx.state = std::sync::Arc::new(state);
-            v.key_refused("E_RECOVERY_KEY", window, cx);
-            assert_eq!(v.key_entry.field_error, None, "the key is not blamed");
-            assert_eq!(
-                v.key_entry.banner,
-                Some(tf("devices.rootMismatch", &[("instance", "home")]))
-            );
-            assert!(!v.key_entry.busy);
-            v.key_refused("E_NETWORK", window, cx);
-            assert_eq!(v.key_entry.banner, Some(refusal_line("E_NETWORK")));
-        });
-    }
-
-    /// In the key dialog `dialog`, on an instance whose recovery data is not this account's, `refuse` shows `line`, which
-    /// is read out once, and again when the person tried again and was refused again.
-    fn refusal_is_read_out(
-        cx: &mut gpui::TestAppContext,
-        dialog: SettingsDialog,
-        line: &str,
-        refuse: impl Fn(&mut UserSettings, &mut Window, &mut Context<UserSettings>),
-    ) {
-        cx.update(crate::install);
-        cx.update(|cx| cx.set_reduce_motion(true));
-        let (host, vcx) = cx.add_window_view(|window, cx| {
-            testing::Host(cx.new(|cx| UserSettings::new(window, cx)))
-        });
-        let view = host.read_with(vcx, |h, _| h.0.clone());
-        view.update_in(vcx, |v, window, cx| {
-            v.which = UserSection::Devices;
-            let mut state = dilla_client::state::AppState::default();
-            state.profile.root_mismatch = true;
-            state.diagnostics.instance_name = Some("home".into());
-            v.ctx.state = std::sync::Arc::new(state);
-            v.open_dialog(dialog, window, cx);
-        });
-        let mut read = testing::ReadOut::new(vcx);
-        for _ in 0..2 {
-            view.update_in(vcx, |v, window, cx| {
-                v.key_entry.typed(&"A".repeat(52));
-                assert!(v.key_entry.submit());
-                refuse(v, window, cx);
-                assert_eq!(v.key_entry.banner.as_deref(), Some(line), "shown");
-                cx.notify();
-            });
-            read.once(line, vcx);
-            assert!(
-                dialog_paragraphs(vcx).iter().any(|text| text == line),
-                "still there for the reader's cursor"
-            );
-        }
-    }
-
     /// The paragraphs inside the open dialog, as last drawn.
     fn dialog_paragraphs(vcx: &mut gpui::VisualTestContext) -> Vec<String> {
         use gpui::accesskit::Role;
@@ -1283,48 +1304,184 @@ mod tests {
         let nodes: std::collections::HashMap<_, _> = tree.nodes.into_iter().collect();
         let mut under: Vec<_> = nodes
             .values()
-            .filter(|n| n.role() == Role::Dialog)
-            .flat_map(|n| n.children().to_vec())
-            .collect();
-        let mut texts = Vec::new();
-        while let Some(node) = under.pop().and_then(|id| nodes.get(&id)) {
+            .find(|n| matches!(n.role(), Role::Dialog | Role::AlertDialog))
+            .expect("the dialog")
+            .children()
+            .to_vec();
+        let mut found = Vec::new();
+        while let Some(id) = under.pop() {
+            let Some(node) = nodes.get(&id) else { continue };
+            under.extend_from_slice(node.children());
             if node.role() == Role::Paragraph {
-                texts.extend(node.label().map(str::to_owned));
+                found.extend(node.label().map(str::to_owned));
             }
-            under.extend(node.children());
         }
-        texts
+        found
     }
 
-    fn mismatch() -> String {
-        tf("devices.rootMismatch", &[("instance", "home")])
-    }
-
-    #[gpui::test]
-    fn the_remove_dialog_reads_the_recovery_data_refusal_out_once(cx: &mut gpui::TestAppContext) {
-        let dialog = SettingsDialog::Revoke(DeviceId([7; 16]));
-        refusal_is_read_out(cx, dialog, &mismatch(), |v, window, cx| {
-            v.key_refused("E_RECOVERY_KEY", window, cx);
-        });
-    }
-
-    #[gpui::test]
-    fn the_sign_out_dialog_reads_the_recovery_data_refusal_out_once(cx: &mut gpui::TestAppContext) {
-        refusal_is_read_out(cx, SettingsDialog::SignOut, &mismatch(), |v, window, cx| {
-            v.key_refused("E_RECOVERY_KEY", window, cx)
-        });
-    }
-
-    /// Turning sync on opens the synced state, not the root: its banner says the other refusals.
+    /// Turning sync on opens the synced state, not the root: its banner says the other refusals. Such a line is read
+    /// out once, and again when the person tried again and was refused again.
     #[gpui::test]
     fn the_turn_on_sync_dialog_reads_its_refusal_out_once(cx: &mut gpui::TestAppContext) {
         use dilla_client::features::sync::SyncError;
-        refusal_is_read_out(
-            cx,
-            SettingsDialog::SyncKey,
-            &refusal_line("E_NETWORK"),
-            |v, window, cx| v.sync_turned_on(Ok(Err(SyncError::Network)), window, cx),
-        );
+        cx.update(crate::install);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (host, vcx) = cx.add_window_view(|window, cx| {
+            testing::Host(cx.new(|cx| UserSettings::new(window, cx)))
+        });
+        let view = host.read_with(vcx, |h, _| h.0.clone());
+        view.update_in(vcx, |v, window, cx| {
+            v.which = UserSection::Devices;
+            v.open_dialog(SettingsDialog::SyncKey, window, cx);
+        });
+        let line = refusal_line("E_NETWORK");
+        let mut read = testing::ReadOut::new(vcx);
+        for _ in 0..2 {
+            view.update_in(vcx, |v, window, cx| {
+                v.key_entry.typed(&"A".repeat(52));
+                assert!(v.key_entry.submit());
+                v.sync_turned_on(Ok(Err(SyncError::Network)), window, cx);
+                assert_eq!(v.key_entry.banner.as_deref(), Some(line.as_str()), "shown");
+                cx.notify();
+            });
+            read.once(&line, vcx);
+            assert!(
+                dialog_paragraphs(vcx).contains(&line),
+                "still there for the reader's cursor"
+            );
+        }
+    }
+
+    /// A state whose recovery data is, or is not, this account's.
+    fn rooted(mismatched: bool) -> std::sync::Arc<dilla_client::state::AppState> {
+        let mut state = dilla_client::state::AppState::default();
+        state.profile.root_mismatch = mismatched;
+        state.diagnostics.instance_name = Some("home".into());
+        std::sync::Arc::new(state)
+    }
+
+    /// The reason in a dialog that can take no key is read out once by the window's announcer, whether the dialog opens
+    /// on it or the state turns under it; a refusal that arrives then is not read before it.
+    #[gpui::test]
+    fn the_reason_no_key_can_work_is_read_out_once(cx: &mut gpui::TestAppContext) {
+        use crate::screens::user_settings::devices::root_mismatch_line;
+        cx.update(crate::install);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let line = root_mismatch_line(&rooted(true)).expect("a line");
+        let revoke = SettingsDialog::Revoke(dilla_client::state::DeviceId([1; 16]));
+        for dialog in [SettingsDialog::SignOut, revoke] {
+            let (host, vcx) = cx.add_window_view(|window, cx| {
+                testing::Host(cx.new(|cx| UserSettings::new(window, cx)))
+            });
+            let view = host.read_with(vcx, |h, _| h.0.clone());
+            let mut read = testing::ReadOut::new(vcx);
+            let set = |mismatched: bool, vcx: &mut gpui::VisualTestContext| {
+                view.update(vcx, |v, cx| {
+                    v.ctx.state = rooted(mismatched);
+                    cx.notify();
+                });
+                vcx.run_until_parked();
+            };
+            // Opened on it.
+            view.update_in(vcx, |v, window, cx| {
+                v.which = UserSection::Devices;
+                v.ctx.state = rooted(true);
+                v.open_dialog(dialog.clone(), window, cx);
+                cx.notify();
+            });
+            read.once(&line, vcx);
+            // Turned under the open dialog, with a request's refusal arriving after the turn.
+            set(false, vcx);
+            view.update_in(vcx, |v, window, cx| {
+                v.ctx.state = rooted(true);
+                v.key_refused("E_NETWORK", window, cx);
+                cx.notify();
+            });
+            read.once(&line, vcx);
+        }
+    }
+
+    /// A key that does not open the account's data is said at the field, in words that claim no more than that.
+    #[gpui::test]
+    fn a_wrong_key_says_only_what_is_known(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::install);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (host, vcx) = cx.add_window_view(|window, cx| {
+            testing::Host(cx.new(|cx| UserSettings::new(window, cx)))
+        });
+        let view = host.read_with(vcx, |h, _| h.0.clone());
+        view.update_in(vcx, |v, window, cx| {
+            v.which = UserSection::Devices;
+            v.open_dialog(SettingsDialog::SyncKey, window, cx);
+            v.key_refused("E_RECOVERY_KEY", window, cx);
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        let said = "This key does not open this account’s recovery data. Check every character.";
+        vcx.update(|window, cx| {
+            window.activate_a11y_for_test();
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let tree = window.a11y_tree_update().expect("a tree");
+            assert!(
+                tree.nodes
+                    .iter()
+                    .any(|(_, n)| n.label() == Some(said) || n.value() == Some(said)),
+                "at the field"
+            );
+        });
+    }
+
+    /// A refused key is the field's error; any other refusal is the banner.
+    #[gpui::test]
+    fn a_refused_key_is_the_fields_error(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::install);
+        let (view, vcx) = cx.add_window_view(UserSettings::new);
+        view.update_in(vcx, |v, window, cx| {
+            v.key_refused("E_RECOVERY_KEY", window, cx);
+            assert_eq!(v.key_entry.field_error, Some("devices.error.wrongKey"));
+            assert_eq!(v.key_entry.banner, None);
+            v.key_refused("E_NETWORK", window, cx);
+            assert_eq!(v.key_entry.banner, Some(refusal_line("E_NETWORK")));
+        });
+    }
+
+    /// The recovery data can turn out wrong while the key is on its way (the request's own answer): the request is
+    /// answered first, then the reason stands in the field's place and the typed key is gone.
+    #[gpui::test]
+    fn a_key_on_its_way_keeps_its_dialog_until_it_is_answered(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::install);
+        let (host, vcx) = cx.add_window_view(|window, cx| {
+            testing::Host(cx.new(|cx| UserSettings::new(window, cx)))
+        });
+        let view = host.read_with(vcx, |h, _| h.0.clone());
+        view.update_in(vcx, |v, window, cx| {
+            v.which = UserSection::Devices;
+            v.open_dialog(SettingsDialog::SignOut, window, cx);
+            v.key
+                .update(cx, |s, cx| s.set_value("A".repeat(52), window, cx));
+            v.key_entry.typed(&"A".repeat(52));
+            assert!(v.key_entry.submit());
+            let mut state = dilla_client::state::AppState::default();
+            state.profile.root_mismatch = true;
+            v.ctx.state = std::sync::Arc::new(state);
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        view.read_with(vcx, |v, cx| {
+            assert!(!v.key_dead, "still asking: the request is out");
+            assert_eq!(v.key.read(cx).value().len(), 52);
+        });
+        view.update_in(vcx, |v, window, cx| {
+            v.key_refused("E_RECOVERY_KEY", window, cx);
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        view.read_with(vcx, |v, cx| {
+            assert!(v.key_dead);
+            assert_eq!(v.key_entry.field_error, None, "the key is not blamed");
+            assert_eq!(v.key.read(cx).value().as_ref(), "", "the typed key is gone");
+        });
     }
 
     /// A Profile (or Appearance) read the instance refused is the section's `load_error`, shown in its banner, as the

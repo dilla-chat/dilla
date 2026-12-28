@@ -199,7 +199,7 @@ fn missing() -> ClientError {
 fn state(n: i64) -> ClientError {
     ClientError::new(E_CORE_STATE, format!("group state {n}"))
 }
-fn hex(b: &[u8]) -> String {
+pub(super) fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 fn group_info(bytes: &[u8]) -> Result<VerifiableGroupInfo, ClientError> {
@@ -560,6 +560,7 @@ impl ClientCore {
                     for table in [
                         "app_handshake_tail",
                         "app_messages",
+                        "app_search_rows",
                         "app_outbox",
                         "app_read_state",
                         "app_thread_read_state",
@@ -569,9 +570,8 @@ impl ClientCore {
                         "app_authority_known",
                         "app_authority_mentionable",
                         "app_awaiting_kind",
-                        // All five or none: a tombstone without its unverified mark reads as a checked one.
+                        // With the feed's tombstones, all or none: one without its unverified mark reads as a checked one.
                         "app_removal_cursor",
-                        "app_removal_tombstones",
                         "app_removal_entries",
                         "app_removal_unverified",
                         "app_removal_held",
@@ -581,6 +581,11 @@ impl ClientCore {
                             [id.as_slice()],
                         )?;
                     }
+                    // The feed is read again. What the instance said once stays known.
+                    c.execute(
+                        "DELETE FROM app_removal_tombstones WHERE group_id=?1 AND revision<>?2",
+                        params![id.as_slice(), super::removals::NO_REVISION],
+                    )?;
                     c.execute("DELETE FROM app_groups WHERE group_id=?1", [id.as_slice()])?;
                 }
                 Ok(())

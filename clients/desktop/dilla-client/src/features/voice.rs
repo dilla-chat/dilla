@@ -83,6 +83,17 @@ pub struct CallStatsReport {
     pub frames_encrypted: u64,
 }
 
+/// What the person last asked of the microphone, told the moment they ask.
+///
+/// The published state says the same a moment later: it goes through the client's publisher, which may be busy with
+/// core reads first. It knows nothing of a moderator's mute, so an open ask alone never opens the microphone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MicAsk {
+    pub muted: bool,
+    pub deafened: bool,
+    pub ptt_held: bool,
+}
+
 /// A snapshot read in flight (voice.ts `Read`): the frames that arrived meanwhile, applied again after its snapshot.
 struct Read {
     id: u64,
@@ -115,8 +126,17 @@ struct Runtime {
     /// A test's hold on the next leave with a call: it says when it got there, then waits to be let go.
     #[cfg(feature = "testing")]
     leave_hold: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
+    /// As `leave_hold`, on the next [`Voice::set_share`].
+    #[cfg(feature = "testing")]
+    share_hold: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
     live: Option<Live>,
+    /// The state does not say whether a slot is held: a camera shows as off from the press on ([`Voice::share_stopped`]).
+    share_slot: ShareSlot,
+    /// What this device shares, and in which join (`generation`): the state shows it a moment later ([`Voice::share`]).
+    share: (u64, LocalShare),
     link: watch::Sender<Option<Arc<MediaLink>>>,
+    /// What was last asked of the microphone ([`press`] is its only writer).
+    mic_ask: watch::Sender<MicAsk>,
     /// The last `voice_self` sent: `(call, flags)`.
     last_self: Option<([u8; 16], u8)>,
     own_in_call: HashSet<[u8; 16]>,
@@ -130,6 +150,18 @@ struct Runtime {
     moved_seq: std::collections::HashMap<CommunityId, u64>,
 }
 
+impl Runtime {
+    /// What this device shares in the join it is in.
+    fn share(&self) -> LocalShare {
+        let (join, share) = self.share;
+        if join == self.generation {
+            share
+        } else {
+            LocalShare::default()
+        }
+    }
+}
+
 impl Default for Runtime {
     fn default() -> Self {
         Self {
@@ -141,8 +173,13 @@ impl Default for Runtime {
             leave_done: None,
             #[cfg(feature = "testing")]
             leave_hold: None,
+            #[cfg(feature = "testing")]
+            share_hold: None,
             live: None,
+            share_slot: ShareSlot::default(),
+            share: Default::default(),
             link: watch::channel(None).0,
+            mic_ask: watch::channel(MicAsk::default()).0,
             last_self: None,
             own_in_call: HashSet::new(),
             resends: None,
@@ -367,6 +404,204 @@ pub fn mute_after_toggle(
     Ok(!(self_mute || self_deaf))
 }
 
+/// A press on the microphone's switches: told at once to whoever listens ([`Voice::mic_ask`]), and applied to the state
+/// by the publisher when it gets to it. `ask` starts from what was asked before it, so a toggle turns the last press
+/// around, published or not; it answers what `apply` puts in the state, or refuses, and then nothing is asked. The ask and
+/// the queueing are one step under one lock, so two presses made at once end the same way in both. A moderator's mute is
+/// read from the snapshot before that lock: one that lands in between does not refuse the press, but the state still
+/// closes the microphone.
+fn press<T: Send + 'static, E>(
+    inner: &Arc<Inner>,
+    ask: impl FnOnce(&mut MicAsk) -> Result<T, E>,
+    apply: impl FnOnce(&mut AppState, T) + Send + 'static,
+) -> Result<(), E> {
+    let rt = runtime(inner);
+    let r = lock(&rt);
+    let mut asked = *r.mic_ask.borrow();
+    let to = ask(&mut asked)?;
+    r.mic_ask.send_replace(asked);
+    inner.publish(move |s| apply(s, to));
+    Ok(())
+}
+
+/// [`Voice::mic_ask`].
+fn mic_asks(inner: &Arc<Inner>) -> watch::Receiver<MicAsk> {
+    lock(&runtime(inner)).mic_ask.subscribe()
+}
+
+/// Asks for the mute that `to` makes of the last ask, or refuses as `to` does. Unmuting undeafens too.
+fn press_muted(
+    inner: &Arc<Inner>,
+    to: impl FnOnce(MicAsk) -> Result<bool, ClientError>,
+) -> Result<(), ClientError> {
+    press(
+        inner,
+        |a| {
+            a.muted = to(*a)?;
+            a.deafened &= a.muted;
+            Ok(a.muted)
+        },
+        |s, muted| {
+            s.voice.self_mute = muted;
+            s.voice.self_deaf &= muted;
+        },
+    )
+}
+
+/// [`Voice::set_muted`] without telling the call; `false`: refused, and nothing was asked.
+fn ask_muted(inner: &Arc<Inner>, muted: bool) -> bool {
+    if !muted && crate::features::voice_moderation::own_locked(&inner.snapshot()).0 {
+        return false;
+    }
+    press_muted(inner, |_| Ok(muted)).is_ok()
+}
+
+/// [`Voice::toggle_mute`] without telling the call.
+fn ask_toggle_mute(inner: &Arc<Inner>) -> Result<(), ClientError> {
+    let locked = crate::features::voice_moderation::own_locked(&inner.snapshot()).0;
+    press_muted(inner, |a| mute_after_toggle(a.muted, a.deafened, locked))
+}
+
+/// Asks for the deafen that `to` makes of the last ask; `false`: refused, and nothing was asked.
+fn press_deafened(inner: &Arc<Inner>, to: impl FnOnce(MicAsk) -> bool) -> bool {
+    let locked = crate::features::voice_moderation::own_locked(&inner.snapshot()).1;
+    press(
+        inner,
+        |a| {
+            a.deafened = to(*a);
+            // A server-deafened user cannot undeafen: the instance holds the speaker closed.
+            if locked && !a.deafened {
+                return Err(());
+            }
+            Ok(a.deafened)
+        },
+        |s, deafened| s.voice.self_deaf = deafened,
+    )
+    .is_ok()
+}
+
+/// [`Voice::set_deafened`] without telling the call; `false`: refused, and nothing was asked.
+fn ask_deafened(inner: &Arc<Inner>, deafened: bool) -> bool {
+    press_deafened(inner, |_| deafened)
+}
+
+/// [`Voice::toggle_deafen`] without telling the call; `false`: refused, and nothing was asked.
+fn ask_toggle_deafen(inner: &Arc<Inner>) -> bool {
+    press_deafened(inner, |a| !a.deafened)
+}
+
+/// [`Voice::set_ptt_held`].
+fn ask_ptt_held(inner: &Arc<Inner>, held: bool) {
+    let _ = press(
+        inner,
+        |a| {
+            a.ptt_held = held;
+            Ok::<_, std::convert::Infallible>(held)
+        },
+        |s, held| s.voice.ptt_held = held,
+    );
+}
+
+/// The join (its `generation`) in which this device was last given its sharing slot of a call, until it gave it back.
+/// Locked for a request until its answer is in, so the requests keep their order over a rejoin of the same call too: a
+/// late return of the join before never takes the slot, and with it the camera, of the join after.
+type ShareSlot = Arc<tokio::sync::Mutex<Option<u64>>>;
+
+/// Shares in the join `join`: asks for the slot (`ask(true)`) unless that join holds it, then shows the share (`place`,
+/// which answers whether the join goes on). A slot for a join that was left meanwhile goes back at once. `hold` is a
+/// test's.
+async fn take_slot<A: Future<Output = Result<(), ClientError>>>(
+    slot: &ShareSlot,
+    join: u64,
+    hold: impl Future<Output = ()>,
+    ask: impl Fn(bool) -> A,
+    place: impl FnOnce() -> bool,
+) -> Result<bool, ClientError> {
+    let mut slot = slot.lock().await;
+    hold.await;
+    if *slot != Some(join) {
+        ask(true).await?;
+        *slot = Some(join);
+    }
+    let placed = place();
+    if !placed {
+        let _ = ask(false).await;
+        *slot = None;
+    }
+    Ok(placed)
+}
+
+/// Gives back the slot the join `join` holds, if it does.
+async fn return_slot<A: Future<Output = Result<(), ClientError>>>(
+    slot: &ShareSlot,
+    join: u64,
+    hold: impl Future<Output = ()>,
+    ask: impl Fn(bool) -> A,
+) {
+    let mut slot = slot.lock().await;
+    hold.await;
+    if *slot == Some(join) {
+        let _ = ask(false).await;
+        *slot = None;
+    }
+}
+
+/// Shows `share` as what this device publishes now.
+fn show_share(s: &mut AppState, share: LocalShare) {
+    // Share quality badge Task 3: the own share that ended leaves every watched set once it has been gone
+    // more than 2 s; a quick restart keeps its watchers.
+    if let Some(own) = s.account.device_id {
+        let at = std::time::Instant::now();
+        if s.voice.share.screen && !share.screen {
+            crate::features::watching::stream_stopped(&mut s.voice, own, at);
+        } else if !s.voice.share.screen && share.screen {
+            crate::features::watching::stream_started(&mut s.voice, own, at);
+        }
+    }
+    s.voice.share = share;
+}
+
+/// Places a share, only while this device is still in the join it was asked in (`generation`); whether it was placed.
+/// `stopped` takes out what was stopped meanwhile. A leave counts itself first and resets the share after, so queued under
+/// the same lock this comes before that reset, or not at all.
+fn place_share(
+    inner: &Arc<Inner>,
+    generation: u64,
+    mut share: LocalShare,
+    stopped: impl FnOnce(&mut LocalShare),
+) -> bool {
+    let rt = runtime(inner);
+    let mut r = lock(&rt);
+    if r.generation != generation {
+        return false;
+    }
+    // Under the lock that a stop takes after its press: one that is not seen here comes after this.
+    stopped(&mut share);
+    r.share = (generation, share);
+    inner.publish(move |s| show_share(s, share));
+    true
+}
+
+/// Takes the camera, or (`screen`) the screen share, out of what this device shares.
+fn stop_share(inner: &Arc<Inner>, screen: bool) {
+    let rt = runtime(inner);
+    let mut r = lock(&rt);
+    let mut share = r.share();
+    if screen {
+        share.screen = false;
+        share.screen_audio = false;
+    } else {
+        share.camera = false;
+    }
+    r.share = (r.generation, share);
+    inner.publish(move |s| {
+        if !screen {
+            s.voice.camera_start = CameraStart::Idle;
+        }
+        show_share(s, share);
+    });
+}
+
 impl Voice {
     fn rt(&self) -> Arc<Mutex<Runtime>> {
         runtime(&self.inner)
@@ -552,10 +787,34 @@ impl Voice {
         lock(&self.rt()).link.subscribe()
     }
 
+    /// What the person last asked of this device's microphone ([`Voice::set_muted`], [`Voice::toggle_mute`],
+    /// [`Voice::set_deafened`], [`Voice::toggle_deafen`], [`Voice::set_ptt_held`]), told at the press: the published state
+    /// follows once the publisher gets to it. A press that is refused asks nothing.
+    ///
+    /// Copy the value out in a statement of its own, `let ask = *voice.mic_ask().borrow();`. The borrow holds the channel,
+    /// and each of those calls waits for it with the area's lock held: one made while a borrow lives, also a borrow in
+    /// its own argument, waits for ever, and on the UI thread that is the whole window.
+    ///
+    /// The sender may outlive the client: `changed()` can wait for ever after the last ask, so whoever follows it ends
+    /// with something else (the states, or the call).
+    pub fn mic_ask(&self) -> watch::Receiver<MicAsk> {
+        mic_asks(&self.inner)
+    }
+
     /// Joins a voice channel's call (a channel of the published list: its community binds the call group). Leaves the
     /// call this device is in first. The phase moves in `AppState::voice.call` as the join goes ([`CallPhase`]); the
     /// answer comes once it has joined or ended without a call (its `E_*` code then also in `call.error`).
     pub fn join(&self, channel: ChannelId) -> oneshot::Receiver<Result<(), ClientError>> {
+        self.join_after(channel, None)
+    }
+
+    /// [`Voice::join`]; with `ended`, as what follows by itself on the end of the call that was numbered so: a press on
+    /// Leave or Join since then is the person's word, and this is `E_CANCELLED`.
+    fn join_after(
+        &self,
+        channel: ChannelId,
+        ended: Option<u64>,
+    ) -> oneshot::Receiver<Result<(), ClientError>> {
         let this = self.clone();
         let (done_tx, done_rx) = oneshot::channel::<()>();
         self.inner.spawn_holding(done_tx, async move {
@@ -565,7 +824,7 @@ impl Voice {
                 .channel(channel)
                 .map(|c| c.community_id)
                 .ok_or(ClientError::UnknownChannel)?;
-            this.join_inner(channel, Some(community), None, done_rx)
+            this.join_inner(channel, Some(community), None, done_rx, ended)
                 .await
         })
     }
@@ -575,7 +834,7 @@ impl Voice {
         let this = self.clone();
         let (done_tx, done_rx) = oneshot::channel::<()>();
         self.inner.spawn_holding(done_tx, async move {
-            this.join_inner(channel, None, None, done_rx).await
+            this.join_inner(channel, None, None, done_rx, None).await
         })
     }
 
@@ -592,7 +851,7 @@ impl Voice {
         let this = self.clone();
         let (done_tx, done_rx) = oneshot::channel::<()>();
         self.inner.spawn_holding(done_tx, async move {
-            this.join_inner(channel, community, Some(join), done_rx)
+            this.join_inner(channel, community, Some(join), done_rx, None)
                 .await
         })
     }
@@ -609,27 +868,37 @@ impl Voice {
         community: Option<CommunityId>,
         given: Option<GatedJoin>,
         done_rx: oneshot::Receiver<()>,
+        ended: Option<u64>,
     ) -> Result<(), ClientError> {
+        let rt = self.rt();
+        let still = |r: &Runtime| match ended {
+            Some(g) if g != r.generation => Err(ClientError::Sync("E_CANCELLED".into())),
+            _ => Ok(()),
+        };
         let snap = self.inner.snapshot();
-        if snap.voice.call.channel == Some(channel) && snap.voice.in_call() {
+        // The state still shows a call that was left just now: whether there is one is asked of the area itself.
+        let in_call = {
+            let r = lock(&rt);
+            still(&r)?;
+            snap.voice.in_call() && (r.live.is_some() || r.joining.is_some())
+        };
+        if in_call && snap.voice.call.channel == Some(channel) {
             // Already in it: a handed-over join is dropped, which cancels it.
             drop(given);
             return Ok(());
         }
-        if snap.voice.in_call()
-            && let Err(e) = self.leave_inner(Some(channel)).await
-        {
+        if in_call && let Err(e) = self.leave_inner(Some(channel)).await {
             // The join never starts: the move is over, and the leave sounds.
             self.settle_move();
             return Err(e);
         }
-        let rt = self.rt();
         let (abort_tx, mut abort_rx) = oneshot::channel::<()>();
         // `done_rx` closes once this join has answered (its sender is held by the spawned task until the answer is sent:
         // [`Inner::spawn_holding`]): a leave meanwhile waits for it (controller.ts `joining.done`), so the cancelled
         // join's answer is in before the leave's.
         let generation = {
             let mut r = lock(&rt);
+            still(&r)?;
             r.generation += 1;
             r.joining = Some(abort_tx);
             r.join_done = Some(done_rx);
@@ -1002,6 +1271,17 @@ impl Voice {
         (reached, release)
     }
 
+    /// Holds the next [`Voice::set_share`] of a call, just before its request for or return of a sharing slot (it may need
+    /// neither: a camera beside a screen share does not): the first receiver fires when it gets there, and it goes on once
+    /// the sender is used or dropped. Never in a shipping build.
+    #[cfg(feature = "testing")]
+    pub fn hold_next_share(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (reached_tx, reached) = oneshot::channel();
+        let (release, release_rx) = oneshot::channel();
+        lock(&self.rt()).share_hold = Some((reached_tx, release_rx));
+        (reached, release)
+    }
+
     /// [`Voice::leave`] for a caller that moves on whatever the instance answered (a join's own leave, a trust block,
     /// a lost room).
     async fn leave_inner(&self, next: Option<ChannelId>) -> Result<(), ClientError> {
@@ -1120,13 +1400,15 @@ impl Voice {
         let this = self.clone();
         let code = code.to_owned();
         self.inner.spawn(async move {
-            let current = lock(&this.rt())
-                .live
-                .as_ref()
-                .is_some_and(|l| l.call_id == call);
-            if !current {
-                return Ok(());
-            }
+            let ended = {
+                let rt = this.rt();
+                let r = lock(&rt);
+                if r.live.as_ref().is_none_or(|l| l.call_id != call) {
+                    return Ok(());
+                }
+                // The leave below is the next.
+                r.generation + 1
+            };
             let snap = this.inner.snapshot();
             let (community, channel) = (snap.voice.call.community, snap.voice.call.channel);
             // A given-up room may start the call again: the leave is a move until the rejoin decision below. Any other
@@ -1151,13 +1433,13 @@ impl Voice {
                     let _ = tx.send(rejoin_after_give_up(s, community));
                 });
                 if rx.await.unwrap_or(false) {
-                    let _ = this.join(channel).await;
+                    let _ = this.join_after(channel, Some(ended)).await;
                     return Ok(());
                 }
             }
             // No rejoin: the call is over for good, and it sounds as a leave now, not after the reads below.
             this.settle_move();
-            this.after_end(community, Some(code)).await;
+            this.after_end(community, Some(code), ended).await;
             Ok(())
         })
     }
@@ -1166,13 +1448,14 @@ impl Voice {
     /// the call ends with no self-Remove: the media's link goes, the group is forgotten, the own entry leaves the room,
     /// and the AFK snapshot is read again (a takeover's notice).
     async fn removed(&self, generation: u64, live: Live) {
+        let ended = generation + 1;
         {
             let rt = self.rt();
             let mut r = lock(&rt);
             if r.generation != generation {
                 return;
             }
-            r.generation += 1;
+            r.generation = ended;
             r.link.send_replace(None);
             r.live = None;
             r.last_self = None;
@@ -1185,12 +1468,13 @@ impl Voice {
         let (own, community) = (snap.account.device_id, snap.voice.call.community);
         self.inner
             .publish(move |s| ended_removed(s, live.channel, own));
-        self.after_end(community, None).await;
+        self.after_end(community, None, ended).await;
     }
 
     /// After a call ended on its own: its reason stands in `call.error` (unless a newer call started meanwhile), and the
-    /// community's AFK snapshot is read again, so the takeover or AFK move it announces shows.
-    async fn after_end(&self, community: Option<CommunityId>, error: Option<String>) {
+    /// community's AFK snapshot is read again, so the takeover or AFK move it announces shows. `ended`: see
+    /// [`Voice::join_after`].
+    async fn after_end(&self, community: Option<CommunityId>, error: Option<String>, ended: u64) {
         if error.is_some() {
             self.inner.publish(move |s| {
                 if s.voice.call.phase == CallPhase::Idle {
@@ -1200,7 +1484,7 @@ impl Voice {
         }
         if let Some(c) = community {
             let _ = self.ring().load_afk(c).await;
-            self.follow_move(c).await;
+            self.follow_move(c, ended).await;
         }
         // No join followed: the call is over for good, and it sounds as a leave.
         self.inner.publish(|s| {
@@ -1213,7 +1497,7 @@ impl Voice {
     /// A moderator moved this device (AFK reason 4 with `moved_to`): the call it left ended, so it joins the destination,
     /// once per landed read (as Move to does). The device sees the same pending entry in every community's snapshot, so
     /// only the call's own community is read, and only a destination in it counts. Reason 5 (disconnected) joins nothing.
-    async fn follow_move(&self, community: CommunityId) {
+    async fn follow_move(&self, community: CommunityId, ended: u64) {
         let seen = lock(&self.rt()).moved_seq.get(&community).copied();
         // The read's snapshot is placed by the publisher, after `load_afk` answered: it is read there.
         let (tx, rx) = oneshot::channel();
@@ -1224,7 +1508,7 @@ impl Voice {
             return;
         };
         lock(&self.rt()).moved_seq.insert(community, seq);
-        let _ = self.join(to).await;
+        let _ = self.join_after(to, Some(ended)).await;
     }
 
     /// controller.ts `voiceSelf`: kept as the last one for the call (before the online check, so the re-send rule
@@ -1283,48 +1567,39 @@ impl Voice {
     /// While a moderator muted or deafened this user in the call's community the toggle changes nothing
     /// ([`Voice::toggle_mute`] says why).
     pub fn set_muted(&self, muted: bool) {
-        if !muted && self.moderator_muted() {
-            return;
+        if ask_muted(&self.inner, muted) {
+            self.self_changed();
         }
-        self.inner.publish(move |s| {
-            s.voice.self_mute = muted;
-            if !muted {
-                s.voice.self_deaf = false;
-            }
-        });
-        self.self_changed();
-    }
-
-    fn moderator_muted(&self) -> bool {
-        crate::features::voice_moderation::own_locked(&self.inner.snapshot()).0
     }
 
     /// Flips this device's microphone mute. While a moderator muted (or deafened) this user it answers
-    /// `E_MODERATOR_MUTED` and `self_mute` stays as it is.
+    /// `E_MODERATOR_MUTED` and `self_mute` stays as it is. It turns around what was last asked ([`Voice::mic_ask`]), not
+    /// what is published yet: unmute and mute pressed one after the other end muted.
     pub fn toggle_mute(&self) -> Result<(), ClientError> {
-        let s = self.inner.snapshot();
-        let target =
-            mute_after_toggle(s.voice.self_mute, s.voice.self_deaf, self.moderator_muted())?;
-        self.set_muted(target);
+        ask_toggle_mute(&self.inner)?;
+        self.self_changed();
         Ok(())
     }
 
     /// Deafens or undeafens this device. A deafened device is muted too; undeafening restores the mute it had before
     /// (session.ts `setDeafened`). The user panel (Task 8) calls it.
     pub fn set_deafened(&self, deafened: bool) {
-        // A server-deafened user cannot undeafen: the instance holds the speaker closed.
-        if !deafened && crate::features::voice_moderation::own_locked(&self.inner.snapshot()).1 {
-            return;
+        if ask_deafened(&self.inner, deafened) {
+            self.self_changed();
         }
-        self.inner.publish(move |s| {
-            s.voice.self_deaf = deafened;
-        });
-        self.self_changed();
+    }
+
+    /// Flips this device's deafen, from what was last asked as [`Voice::toggle_mute`] does. While a moderator deafened
+    /// this user it never undeafens.
+    pub fn toggle_deafen(&self) {
+        if ask_toggle_deafen(&self.inner) {
+            self.self_changed();
+        }
     }
 
     /// Push to talk is held (`true`) or released.
     pub fn set_ptt_held(&self, held: bool) {
-        self.inner.publish(move |s| s.voice.ptt_held = held);
+        ask_ptt_held(&self.inner, held);
     }
 
     /// The devices heard speaking now (the media layer's speaking detector).
@@ -1420,48 +1695,115 @@ impl Voice {
         self.inner.publish(move |s| s.voice.notice = notice);
     }
 
-    /// The camera on its way up ([`CameraStart`]), for the camera button.
-    pub fn set_camera_start(&self, start: CameraStart) {
-        self.inner.publish(move |s| s.voice.camera_start = start);
+    /// The camera on its way up ([`CameraStart`]), for the camera button; nothing when `still` says no as it is published
+    /// (the camera was stopped meanwhile, which showed already).
+    pub fn set_camera_start(
+        &self,
+        start: CameraStart,
+        still: impl FnOnce() -> bool + Send + 'static,
+    ) {
+        self.inner.publish(move |s| {
+            if still() {
+                s.voice.camera_start = start;
+            }
+        });
+    }
+
+    /// The person stopped the camera, or (`screen`) the screen share: it shows as off from the press on, whatever the call
+    /// waits for. The [`Voice::set_share`] that follows gives the sharing slot back.
+    pub fn share_stopped(&self, screen: bool) {
+        stop_share(&self.inner, screen);
+    }
+
+    /// What this device shares now, with what the state does not show yet: whoever changes a part of it starts from this,
+    /// or the change takes back what was placed just before.
+    pub fn share(&self) -> LocalShare {
+        lock(&self.rt()).share()
     }
 
     /// What this device publishes besides its microphone. Starting a camera or screen share asks the instance for a
-    /// sharing slot first (`POST /v1/calls/{id}/share`); stopping the last one frees it.
+    /// sharing slot first (`POST /v1/calls/{id}/share`); stopping the last one shows it as off, then frees the slot. An
+    /// answer that comes once this device has left that join is `E_NO_CALL` and changes nothing here, not even after a
+    /// rejoin of the same call, and a slot it grants goes back.
     pub fn set_share(&self, share: LocalShare) -> oneshot::Receiver<Result<(), ClientError>> {
+        self.set_share_unless(share, |_| {})
+    }
+
+    /// [`Voice::set_share`], where `stopped` takes out what the person stopped meanwhile, as `share` is placed: it
+    /// showed as off at the press ([`Voice::share_stopped`]) and stays so.
+    pub fn set_share_unless(
+        &self,
+        share: LocalShare,
+        stopped: impl FnOnce(&mut LocalShare) + Send + 'static,
+    ) -> oneshot::Receiver<Result<(), ClientError>> {
         let this = self.clone();
         self.inner.spawn(async move {
             use crate::http::routes::{NoBody, Raw, ShareCall, UnshareCall};
-            let call = lock(&this.rt()).live.as_ref().map(|l| l.call_id);
-            let Some(call) = call else {
-                return Err(ClientError::Sync("E_NO_CALL".into()));
+            let no_call = || Err(ClientError::Sync("E_NO_CALL".into()));
+            let (call, generation, slot) = {
+                let rt = this.rt();
+                let r = lock(&rt);
+                let Some(live) = &r.live else {
+                    return no_call();
+                };
+                (live.call_id, r.generation, r.share_slot.clone())
             };
-            let before = this.inner.snapshot().voice.share;
-            let was = before.camera || before.screen;
-            let now = share.camera || share.screen;
-            let http = &this.calls.routes().0;
             let hex = crate::state::hex(&call);
-            if now && !was {
-                http.call::<ShareCall>(&[&hex], Raw(vec![0x80]))
-                    .await
-                    .map_err(|e| ClientError::Sync(code_of(&e)))?;
-            } else if !now && was {
-                let _ = http.call::<UnshareCall>(&[&hex], NoBody).await;
-            }
-            this.inner.publish(move |s| {
-                // Share quality badge Task 3: the own share that ended leaves every watched set once it has been gone
-                // more than 2 s; a quick restart keeps its watchers.
-                if let Some(own) = s.account.device_id {
-                    let at = std::time::Instant::now();
-                    if s.voice.share.screen && !share.screen {
-                        crate::features::watching::stream_stopped(&mut s.voice, own, at);
-                    } else if !s.voice.share.screen && share.screen {
-                        crate::features::watching::stream_started(&mut s.voice, own, at);
-                    }
+            let ask = |on: bool| {
+                let (calls, hex) = (this.calls.clone(), hex.clone());
+                async move {
+                    let http = &calls.routes().0;
+                    let answer = if on {
+                        let asked = http.call::<ShareCall>(&[&hex], Raw(vec![0x80])).await;
+                        asked.map(drop)
+                    } else {
+                        http.call::<UnshareCall>(&[&hex], NoBody).await.map(drop)
+                    };
+                    answer.map_err(|e| ClientError::Sync(code_of(&e)))
                 }
-                s.voice.share = share;
-            });
-            Ok(())
+            };
+            let place = || place_share(&this.inner, generation, share, stopped);
+            #[cfg(feature = "testing")]
+            let hold = this.held_share();
+            #[cfg(not(feature = "testing"))]
+            let hold = std::future::ready(());
+            let placed = if share.camera || share.screen {
+                take_slot(&slot, generation, hold, ask, place).await?
+            } else {
+                let placed = place();
+                return_slot(&slot, generation, hold, ask).await;
+                placed
+            };
+            if placed { Ok(()) } else { no_call() }
         })
+    }
+
+    /// Whether this device holds a sharing slot of its call, as far as it was told.
+    pub async fn holds_share_slot(&self) -> bool {
+        let (slot, generation) = self.share_slot();
+        *slot.lock().await == Some(generation)
+    }
+
+    /// The instance took the sharing slot back by itself (this device's last camera or screen track went): the next
+    /// [`Voice::set_share`] asks for one again.
+    pub async fn share_slot_withdrawn(&self) {
+        *self.share_slot().0.lock().await = None;
+    }
+
+    fn share_slot(&self) -> (ShareSlot, u64) {
+        let rt = self.rt();
+        let r = lock(&rt);
+        (r.share_slot.clone(), r.generation)
+    }
+
+    /// Waits where [`Voice::hold_next_share`] holds.
+    #[cfg(feature = "testing")]
+    async fn held_share(&self) {
+        let hold = lock(&self.rt()).share_hold.take();
+        if let Some((reached, release)) = hold {
+            let _ = reached.send(());
+            let _ = release.await;
+        }
     }
 
     /// controller.ts `rtt` (Signal task 8c): this device's RTT to the SFU in ms (0..=5000, clamped), or `None` to clear it,
@@ -1871,6 +2213,91 @@ mod tests {
         );
     }
 
+    /// A call that ended may go on somewhere: where a moderator moved this device, or in a new room after the old one
+    /// gave up. A press on Leave while that is being read is the last word, and nothing is joined.
+    #[tokio::test]
+    async fn a_leave_while_an_ended_call_moves_on_joins_nothing() {
+        use crate::state::ring::AfkSnapshot;
+        let (user, device) = (UserId([2; 16]), DeviceId([7; 16]));
+        let (here, to, community) = (ChannelId([1; 16]), ChannelId([4; 16]), CommunityId([1; 16]));
+        for (moved, leaves) in [(true, false), (true, true), (false, false), (false, true)] {
+            let mut state = state_with_channel(to.0);
+            let mut channel = state.channels[0].clone();
+            channel.id = here;
+            state.channels.push(channel);
+            state.account.user_id = Some(user);
+            state.account.device_id = Some(device);
+            state.voice.call = OwnCall {
+                phase: CallPhase::In,
+                channel: Some(here),
+                community: Some(community),
+                ..OwnCall::default()
+            };
+            if moved {
+                let read = AfkSnapshot {
+                    pending: true,
+                    pending_reason: 4,
+                    moved_to: Some(to),
+                    seq: 1,
+                    ..AfkSnapshot::default()
+                };
+                state.ring.afk.insert(community, read);
+            } else {
+                let deafened = crate::state::voice::moderation::DEAFENED;
+                let of_community = state.voice.moderation.entry(community).or_default();
+                of_community.insert(user, deafened);
+            }
+            let (inner, mut published, _dir) = busy_client(state.clone());
+            // The reads fail at once: the state holds what they would have brought.
+            inner.socket_requests().close();
+            let voice = Voice {
+                calls: Calls::offline(inner.clone()),
+                states: watch::channel(Arc::default()).1,
+                inner: inner.clone(),
+            };
+            let live = Live {
+                channel: here,
+                call_id: [2; 16],
+                group_id: [3; 16],
+            };
+            let rt = runtime(&inner);
+            {
+                let mut r = lock(&rt);
+                r.generation = 1;
+                r.live = Some(live.clone());
+            }
+            let ended = tokio::spawn({
+                let voice = voice.clone();
+                async move {
+                    if moved {
+                        voice.removed(1, live).await;
+                    } else {
+                        let _ = voice.lost([2; 16], "E_DISCONNECTED").await;
+                    }
+                }
+            });
+            // The end of the call is known here; what comes after it waits for the publisher.
+            while lock(&rt).live.is_some() {
+                tokio::task::yield_now().await;
+            }
+            if leaves {
+                let _ = voice.leave().await;
+            }
+            let mut joined = false;
+            loop {
+                let over = ended.is_finished();
+                published.apply_each(&mut state, |s| {
+                    joined |= s.voice.call.phase == CallPhase::Joining;
+                });
+                if over {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(joined, !leaves, "moved {moved}, a leave pressed {leaves}");
+        }
+    }
+
     /// Final review M1 (ruling R30): a deafened member's call the room gave up on is started again only when nothing
     /// cut it on purpose. A pending AFK entry of this device (a moderator's disconnect or move, a takeover, an AFK cut)
     /// says why it left: joining again would undo the cut.
@@ -2175,6 +2602,348 @@ mod tests {
             "the same epoch after a refusal resumes"
         );
         assert!(!hands_on(3, 4, true), "an older one never");
+    }
+
+    /// An offline client whose snapshot is `initial`, and what it published. Its publisher is busy until the test
+    /// applies that ([`crate::client::tests::Published::apply`]). Call it inside a tokio runtime.
+    fn busy_client(
+        initial: AppState,
+    ) -> (
+        Arc<Inner>,
+        crate::client::tests::Published,
+        tempfile::TempDir,
+    ) {
+        let store = Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
+        crate::client::tests::offline_inner(store, initial)
+    }
+
+    /// The three switches of `s`, as an ask has them.
+    fn switches(s: &AppState) -> MicAsk {
+        MicAsk {
+            muted: s.voice.self_mute,
+            deafened: s.voice.self_deaf,
+            ptt_held: s.voice.ptt_held,
+        }
+    }
+
+    /// A share the instance answered late is placed only in the join it was asked in: not after a leave, not in another call,
+    /// and not after a rejoin of the same call. A leave behind it in the queue still takes it away.
+    #[tokio::test]
+    async fn a_share_answered_after_the_leave_changes_nothing() {
+        let (inner, mut published, _dir) = busy_client(AppState::default());
+        let live = |call: u8| Live {
+            channel: ChannelId([1; 16]),
+            call_id: [call; 16],
+            group_id: [3; 16],
+        };
+        let share = LocalShare {
+            screen: true,
+            ..LocalShare::default()
+        };
+        let own = DeviceId([7; 16]);
+        let mut state = AppState::default();
+        state.account.device_id = Some(own);
+        let rt = runtime(&inner);
+        let asked_in = {
+            let mut r = lock(&rt);
+            r.generation += 1;
+            r.live = Some(live(2));
+            r.generation
+        };
+        assert!(
+            place_share(&inner, asked_in, share, |_| {}),
+            "in its own join"
+        );
+        published.apply(&mut state);
+        assert_eq!(state.voice.share, share);
+
+        for (now, what) in [
+            (None, "left"),
+            (Some(live(4)), "in another call"),
+            (Some(live(2)), "in the same call again"),
+        ] {
+            let mut state = AppState::default();
+            state.account.device_id = Some(own);
+            {
+                let mut r = lock(&rt);
+                r.generation += 1;
+                r.live = now;
+            }
+            assert!(!place_share(&inner, asked_in, share, |_| {}), "{what}");
+            published.apply(&mut state);
+            assert_eq!(state.voice.share, LocalShare::default(), "{what}");
+        }
+    }
+
+    /// What this device shares is known before the state shows it: a stop of the screen leaves a camera placed just before
+    /// it, and a leave ends both at once.
+    #[tokio::test]
+    async fn what_is_shared_is_known_before_the_state_shows_it() {
+        let (inner, mut published, _dir) = busy_client(AppState::default());
+        let rt = runtime(&inner);
+        let shared = || lock(&rt).share();
+        let mut both = LocalShare {
+            camera: true,
+            screen: true,
+            screen_audio: true,
+        };
+        let join = lock(&rt).generation;
+        assert!(place_share(&inner, join, both, |_| {}));
+        assert_eq!(shared(), both);
+        stop_share(&inner, true);
+        both.screen = false;
+        both.screen_audio = false;
+        assert_eq!(shared(), both, "the camera stays");
+        let mut state = AppState::default();
+        published.apply(&mut state);
+        assert_eq!(state.voice.share, both);
+
+        lock(&rt).generation += 1;
+        assert_eq!(shared(), LocalShare::default(), "left");
+    }
+
+    /// Whether `work`, polled once, is not done.
+    async fn waits<F: Future>(work: &mut std::pin::Pin<&mut F>) -> bool {
+        std::future::poll_fn(|cx| std::task::Poll::Ready(work.as_mut().poll(cx).is_pending())).await
+    }
+
+    /// The requests for the sharing slot, in the order they went out; the first waits for its answer until it is let go.
+    struct SlowSlot {
+        asked: Mutex<Vec<&'static str>>,
+        first: Mutex<Option<oneshot::Receiver<()>>>,
+    }
+
+    impl SlowSlot {
+        fn new() -> (Self, oneshot::Sender<()>) {
+            let (release, first) = oneshot::channel();
+            let slow = Self {
+                asked: Mutex::default(),
+                first: Mutex::new(Some(first)),
+            };
+            (slow, release)
+        }
+
+        async fn ask(&self, on: bool) -> Result<(), ClientError> {
+            let first = self.first.lock().unwrap().take();
+            if let Some(first) = first {
+                let _ = first.await;
+            }
+            // In the order they reach the instance.
+            self.asked
+                .lock()
+                .unwrap()
+                .push(if on { "take" } else { "return" });
+            Ok(())
+        }
+    }
+
+    /// Camera off, leave, a rejoin of the same call, camera on: the return of the first join is answered late, and the new
+    /// join asks only after it, so the instance does not take the new camera's slot.
+    #[tokio::test]
+    async fn a_late_return_of_the_join_before_never_takes_the_new_slot() {
+        let slot = ShareSlot::default();
+        *slot.lock().await = Some(1);
+        let (instance, release) = SlowSlot::new();
+        let ask = |on: bool| instance.ask(on);
+        let none = || std::future::ready(());
+        let mut old = std::pin::pin!(return_slot(&slot, 1, none(), ask));
+        let mut new = std::pin::pin!(take_slot(&slot, 2, none(), ask, || true));
+        assert!(waits(&mut old).await, "it waits");
+        assert!(waits(&mut new).await, "so does the new one");
+        assert!(instance.asked.lock().unwrap().is_empty());
+        let _ = release.send(());
+        let ((), new) = tokio::join!(old, new);
+        assert!(new.expect("a slot"), "the new camera shows");
+        assert_eq!(*instance.asked.lock().unwrap(), ["return", "take"]);
+        assert_eq!(*slot.lock().await, Some(2));
+        // Another late one of the first join returns nothing: the slot is not its own.
+        return_slot(&slot, 1, none(), ask).await;
+        assert_eq!(instance.asked.lock().unwrap().len(), 2);
+    }
+
+    /// The slot is granted after the join that asked was left: it goes back, and the next join asks for its own.
+    #[tokio::test]
+    async fn a_slot_granted_after_the_leave_goes_back() {
+        let slot = ShareSlot::default();
+        let (instance, release) = SlowSlot::new();
+        let ask = |on: bool| instance.ask(on);
+        let none = || std::future::ready(());
+        let mut old = std::pin::pin!(take_slot(&slot, 1, none(), ask, || false));
+        assert!(waits(&mut old).await, "it waits");
+        let _ = release.send(());
+        assert!(!old.await.expect("granted"), "shown nowhere");
+        assert_eq!(*instance.asked.lock().unwrap(), ["take", "return"]);
+        assert_eq!(*slot.lock().await, None);
+        assert!(take_slot(&slot, 2, none(), ask, || true).await.unwrap());
+        assert_eq!(*instance.asked.lock().unwrap(), ["take", "return", "take"]);
+    }
+
+    /// The publisher may be busy with core reads for a while: the call hears the press all the same, and the state says
+    /// the same once the publisher gets to it.
+    #[tokio::test]
+    async fn a_mute_is_asked_while_the_publisher_is_busy() {
+        let (inner, mut published, _dir) = busy_client(AppState::default());
+        let mut asks = mic_asks(&inner);
+        let mut state = AppState::default();
+        assert_eq!(*asks.borrow_and_update(), MicAsk::default());
+        type Press = fn(&Arc<Inner>);
+        let presses: [(Press, MicAsk); 6] = [
+            (
+                |i| assert!(ask_muted(i, true)),
+                MicAsk {
+                    muted: true,
+                    ..MicAsk::default()
+                },
+            ),
+            (
+                |i| assert!(ask_deafened(i, true)),
+                MicAsk {
+                    muted: true,
+                    deafened: true,
+                    ptt_held: false,
+                },
+            ),
+            (
+                |i| ask_ptt_held(i, true),
+                MicAsk {
+                    muted: true,
+                    deafened: true,
+                    ptt_held: true,
+                },
+            ),
+            (
+                |i| ask_ptt_held(i, false),
+                MicAsk {
+                    muted: true,
+                    deafened: true,
+                    ptt_held: false,
+                },
+            ),
+            // Undeafening keeps the mute it had; unmuting a deafened device undeafens it too.
+            (
+                |i| assert!(ask_deafened(i, false)),
+                MicAsk {
+                    muted: true,
+                    ..MicAsk::default()
+                },
+            ),
+            (
+                |i| assert!(ask_deafened(i, true) && ask_muted(i, false)),
+                MicAsk::default(),
+            ),
+        ];
+        for (press, want) in presses {
+            let before = switches(&state);
+            press(&inner);
+            assert!(asks.has_changed().unwrap(), "the press wakes who listens");
+            assert_eq!(*asks.borrow_and_update(), want, "asked at the press");
+            assert_eq!(*mic_asks(&inner).borrow(), want, "a later listener too");
+            assert_eq!(switches(&state), before, "the state is still behind");
+            assert_eq!(
+                switches(&inner.snapshot()),
+                MicAsk::default(),
+                "nothing is published yet"
+            );
+            published.apply(&mut state);
+            assert_eq!(switches(&state), want, "the state follows");
+        }
+    }
+
+    /// A local unmute (or undeafen) never opens what a moderator closed, so it is not asked either.
+    #[tokio::test]
+    async fn a_refused_unmute_asks_nothing() {
+        use crate::state::voice::moderation::{DEAFENED, MUTED};
+        let (community, own) = (CommunityId([1; 16]), UserId([9; 16]));
+        let mut s = AppState::default();
+        s.account.user_id = Some(own);
+        s.voice.call.community = Some(community);
+        s.voice
+            .moderation
+            .insert(community, [(own, MUTED | DEAFENED)].into_iter().collect());
+        let mut state = s.clone();
+        let (inner, mut published, _dir) = busy_client(s);
+        assert!(ask_muted(&inner, true) && ask_deafened(&inner, true));
+        let mut asks = mic_asks(&inner);
+        let asked = MicAsk {
+            muted: true,
+            deafened: true,
+            ptt_held: false,
+        };
+        assert_eq!(*asks.borrow_and_update(), asked);
+        assert!(!ask_muted(&inner, false), "the unmute is refused");
+        assert!(!ask_deafened(&inner, false), "and the undeafen");
+        assert!(!asks.has_changed().unwrap(), "nothing is asked");
+        assert_eq!(*asks.borrow(), asked);
+        published.apply(&mut state);
+        assert_eq!(switches(&state), asked, "nor published");
+    }
+
+    /// A second press made before the first is published turns the first around: unmute, then mute, ends muted.
+    #[tokio::test]
+    async fn a_mute_toggled_twice_while_the_publisher_is_busy_ends_muted() {
+        let mut state = AppState::default();
+        state.voice.self_mute = true;
+        let (inner, mut published, _dir) = busy_client(state.clone());
+        assert!(ask_muted(&inner, true), "the ask starts as the state is");
+        let asks = mic_asks(&inner);
+        ask_toggle_mute(&inner).unwrap();
+        assert!(!asks.borrow().muted, "the first press unmutes");
+        ask_toggle_mute(&inner).unwrap();
+        assert!(asks.borrow().muted, "the second mutes again");
+        published.apply(&mut state);
+        assert!(state.voice.self_mute, "and the state ends muted");
+    }
+
+    /// The same for the deafen, and across the two: a mute toggle after a deafen that is not published yet unmutes and
+    /// undeafens, as it does once it is.
+    #[tokio::test]
+    async fn a_deafen_toggled_twice_while_the_publisher_is_busy_ends_deafened() {
+        let mut state = AppState::default();
+        state.voice.self_deaf = true;
+        let (inner, mut published, _dir) = busy_client(state.clone());
+        assert!(ask_deafened(&inner, true), "the ask starts as the state is");
+        let asks = mic_asks(&inner);
+        assert!(ask_toggle_deafen(&inner));
+        assert!(!asks.borrow().deafened, "the first press undeafens");
+        assert!(ask_toggle_deafen(&inner));
+        assert!(asks.borrow().deafened, "the second deafens again");
+        published.apply(&mut state);
+        assert!(state.voice.self_deaf, "and the state ends deafened");
+        ask_toggle_mute(&inner).unwrap();
+        assert_eq!(*asks.borrow(), MicAsk::default());
+        published.apply(&mut state);
+        assert_eq!(switches(&state), MicAsk::default());
+    }
+
+    /// A toggle under a moderator's mute and deafen opens nothing: the mute's with the ask open and closed, the deafen's
+    /// with it closed (with it open that toggle deafens).
+    #[tokio::test]
+    async fn a_toggle_under_a_moderators_mute_opens_nothing() {
+        use crate::state::voice::moderation::{DEAFENED, MUTED};
+        let (community, own) = (CommunityId([1; 16]), UserId([9; 16]));
+        let mut s = AppState::default();
+        s.account.user_id = Some(own);
+        s.voice.call.community = Some(community);
+        s.voice
+            .moderation
+            .insert(community, [(own, MUTED | DEAFENED)].into_iter().collect());
+        let mut state = s.clone();
+        let (inner, mut published, _dir) = busy_client(s);
+        let mut asks = mic_asks(&inner);
+        for muted in [false, true] {
+            if muted {
+                assert!(ask_muted(&inner, true) && ask_deafened(&inner, true));
+                asks.mark_unchanged();
+                assert!(!ask_toggle_deafen(&inner), "the undeafen is refused");
+            }
+            match ask_toggle_mute(&inner) {
+                Err(ClientError::Sync(c)) => assert_eq!(c, "E_MODERATOR_MUTED"),
+                other => panic!("{other:?}"),
+            }
+            assert!(!asks.has_changed().unwrap(), "nothing is asked");
+        }
+        published.apply(&mut state);
+        assert!(state.voice.self_mute && state.voice.self_deaf, "nor opened");
     }
 
     #[test]

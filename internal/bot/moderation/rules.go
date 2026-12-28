@@ -8,7 +8,7 @@ import "time"
 const (
 	// MaxTimeout bounds a stored timeout action.
 	MaxTimeout = 28 * 24 * time.Hour
-	// ExcerptMaxBytes bounds a stored message excerpt.
+	// ExcerptMaxBytes bounds the excerpt an older app sends and an earlier version stored. Neither is kept or served.
 	ExcerptMaxBytes = 512
 )
 

@@ -979,6 +979,377 @@ fn revoked_device_boot_explains_and_resets(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(second_root);
 }
 
+/// An account with two devices on a real host: a window runs the first one, the second removes it.
+struct TwoDevices {
+    rt: tokio::runtime::Runtime,
+    host: world::Host,
+    ada: world::Person,
+    community: [u8; 16],
+    /// Until the drop.
+    second: Option<dilla_client::Client>,
+    second_root: PathBuf,
+}
+
+impl TwoDevices {
+    fn new(tag: &str) -> Self {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let host = world::start_host(tag, "127.0.0.1:0", None);
+        let invite = host.invites.last().unwrap().clone();
+        let mut ada = rt.block_on(world::sign_up(&host, &invite, "ada", "Ada", tag));
+        let community = world::community(&host, &ada, "Two devices", &[]);
+        world::clear_session(&ada);
+        let (second, second_root) = rt.block_on(world::second_device(&host, &mut ada, tag));
+        Self {
+            rt,
+            host,
+            ada,
+            community,
+            second: Some(second),
+            second_root,
+        }
+    }
+
+    fn cfg(&self) -> &dilla_client::seams::InstanceConfig {
+        &self.ada.cfg
+    }
+
+    /// The data root of the first device.
+    fn root(&self) -> PathBuf {
+        let mut up = self.cfg().data_dir.ancestors();
+        up.nth(2).unwrap().to_path_buf()
+    }
+
+    fn remove_first(&self) {
+        let first = dilla_client::state::DeviceId(self.ada.device_id);
+        let key = zeroize::Zeroizing::new(self.ada.recovery_key.clone());
+        let removed = self
+            .second
+            .as_ref()
+            .unwrap()
+            .devices()
+            .revoke(first, Some(key));
+        self.rt
+            .block_on(removed)
+            .expect("the client answers")
+            .expect("the second device removes the first");
+    }
+}
+
+impl Drop for TwoDevices {
+    fn drop(&mut self) {
+        if let Some(second) = self.second.take() {
+            second.stop();
+        }
+        let _ = std::fs::remove_dir_all(&self.second_root);
+    }
+}
+
+type App = gpui::Entity<dilla_desktop::app::AppView>;
+
+/// Waits for the shell and a client that is online; answers the client.
+fn online(app: &App, vcx: &mut VisualTestContext) -> std::rc::Rc<dilla_client::Client> {
+    let mut found = None;
+    until_screen(vcx, "the shell, online", |vcx| {
+        let shell = app.read_with(vcx, |a, _| a.shell());
+        found = shell.and_then(|s| s.read_with(vcx, |s, _| s.client().cloned()));
+        found.as_ref().is_some_and(|c| {
+            let states = c.state();
+            let s = states.borrow();
+            s.connection.status == dilla_client::state::ConnectionStatus::Online
+                && !s.channels.is_empty()
+        })
+    });
+    found.unwrap()
+}
+
+fn boot_of(app: &App, vcx: &mut VisualTestContext) -> Option<dilla_desktop::screens::boot::Boot> {
+    app.read_with(vcx, |a, _| a.failure_boot())
+}
+
+fn until_signed_out(app: &App, vcx: &mut VisualTestContext) {
+    until_screen(vcx, "the signed-out screen", |vcx| {
+        boot_of(app, vcx) == Some(dilla_desktop::screens::boot::Boot::Revoked)
+    });
+}
+
+/// The person at the first device sees at once that it was removed, without a restart. Nothing is deleted before they
+/// confirm it, and then everything is.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_device_removed_while_it_runs_shows_the_signed_out_screen(cx: &mut TestAppContext) {
+    let two = TwoDevices::new("qf-removed");
+    let (app, vcx) = boot_window(cx, &two.root(), two.ada.kc.clone());
+    let probe = online(&app, vcx).store_probe();
+    two.remove_first();
+    until_signed_out(&app, vcx);
+    assert!(app.read_with(vcx, |a, _| a.shell().is_none()));
+    until_screen(vcx, "the old client is gone", |_| probe.is_closed());
+    assert!(two.cfg().data_dir.exists(), "nothing is deleted yet");
+    assert_eq!(
+        app.read_with(vcx, |a, _| a.unsent().map(str::to_owned)),
+        None
+    );
+    reset_and_expect_forgotten(&app, vcx, &two.root(), two.cfg());
+}
+
+/// What was typed in the moment before the removal is not lost: the screen copies it, and offers it again after a restart.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_draft_typed_just_before_the_removal_can_be_copied(cx: &mut TestAppContext) {
+    use dilla_client::state::CommunityId;
+    let two = TwoDevices::new("qf-draft");
+    let (app, vcx) = boot_window(cx, &two.root(), two.ada.kc.clone());
+    let client = online(&app, vcx);
+    let general = client.state().borrow().channels[0].id;
+    let shell = app.read_with(vcx, |a, _| a.shell()).unwrap();
+    shell.update(vcx, |s, cx| {
+        let community = CommunityId(two.community);
+        let channel = Some(general);
+        s.navigate(
+            dilla_desktop::router::Route::Channel { community, channel },
+            cx,
+        );
+    });
+    vcx.run_until_parked();
+    vcx.update(|window, cx| {
+        let field = shell.read(cx).composer_focus(cx);
+        window.focus(&field, cx);
+    });
+    vcx.run_until_parked();
+    // The window's clock stands still from the last word to the end, so the composer has not written it yet.
+    vcx.simulate_input("not sent yet");
+    assert_eq!(
+        shell.read_with(vcx, |s, cx| s.composer_value(cx)),
+        "not sent yet"
+    );
+    let prefs = dilla_client::prefs::Prefs::instance(&two.cfg().data_dir);
+    assert_eq!(dilla_desktop::screens::boot::unsent_text(&prefs), None);
+    drop(shell);
+    two.remove_first();
+    let mut states = client.state();
+    let refused = async {
+        let phase = dilla_client::state::AccountPhase::Revoked;
+        states
+            .wait_for(|s| s.account.phase == phase)
+            .await
+            .map(|_| ())
+    };
+    let refused = async { tokio::time::timeout(std::time::Duration::from_secs(60), refused).await };
+    two.rt.block_on(refused).expect("refused").unwrap();
+    drop(client);
+    until_signed_out(&app, vcx);
+    let unsent = |app: &App, vcx: &mut VisualTestContext| {
+        app.read_with(vcx, |a, _| a.unsent().map(str::to_owned))
+    };
+    assert_eq!(unsent(&app, vcx).as_deref(), Some("not sent yet"));
+    vcx.update(|window, _| window.refresh());
+    vcx.run_until_parked();
+    let button = vcx.debug_bounds("boot-copy").expect("the button is drawn");
+    vcx.simulate_click(button.center(), gpui::Modifiers::none());
+    let copied = vcx.read_from_clipboard().and_then(|c| c.text());
+    assert_eq!(copied.as_deref(), Some("not sent yet"));
+    // The next start finds the same screen and the same text.
+    app.update_in(vcx, |a, window, cx| a.retry_boot(window, cx));
+    until_screen(vcx, "the start", |vcx| boot_of(&app, vcx).is_none());
+    until_signed_out(&app, vcx);
+    assert_eq!(unsent(&app, vcx).as_deref(), Some("not sent yet"));
+}
+
+/// A host that goes away and comes back is no removal: the shell stays all the while, and is online again.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_restarted_host_shows_no_signed_out_screen(cx: &mut TestAppContext) {
+    let mut two = TwoDevices::new("qf-restart");
+    let (app, vcx) = boot_window(cx, &two.root(), two.ada.kc.clone());
+    let client = online(&app, vcx);
+    let ready = client.state().borrow().connection.readies;
+    two.host.kill();
+    until_screen(vcx, "the client is offline", |vcx| {
+        assert_eq!(boot_of(&app, vcx), None);
+        let status = client.state().borrow().connection.status;
+        status != dilla_client::state::ConnectionStatus::Online
+    });
+    two.host.start_again();
+    until_screen(vcx, "online again", |vcx| {
+        assert_eq!(boot_of(&app, vcx), None);
+        assert_eq!(app.read_with(vcx, |a, _| a.screen_name()), "shell");
+        let states = client.state();
+        let s = states.borrow();
+        s.connection.readies > ready
+            && s.connection.status == dilla_client::state::ConnectionStatus::Online
+    });
+}
+
+/// The window that shows the instance `id`.
+fn window_of(
+    cx: &mut TestAppContext,
+    id: dilla_client::seams::InstanceId,
+) -> Option<gpui::WindowHandle<dilla_desktop::app::AppView>> {
+    let windows = cx.windows();
+    let mut views = windows.iter().filter_map(|w| w.downcast());
+    views.find(|w: &gpui::WindowHandle<dilla_desktop::app::AppView>| {
+        w.read_with(cx, |a, _| a.instance() == Some(id))
+            .unwrap_or(false)
+    })
+}
+
+/// [`until_screen`] over every window.
+fn until_all(
+    cx: &mut TestAppContext,
+    what: &str,
+    mut done: impl FnMut(&mut TestAppContext) -> bool,
+) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !done(cx) {
+        assert!(std::time::Instant::now() < deadline, "timed out: {what}");
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(20));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+fn shows(cx: &mut TestAppContext, id: dilla_client::seams::InstanceId, screen: &str) -> bool {
+    window_of(cx, id).is_some_and(|w| w.read_with(cx, |a, _| a.screen_name()).unwrap() == screen)
+}
+
+/// A removal is one account's: the window of another host goes on as it was, on the same client.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn another_hosts_window_stays(cx: &mut TestAppContext) {
+    use dilla_desktop::{app::Launch, windows};
+    let two = TwoDevices::new("qf-other-a");
+    let other = world::start_host("qf-other-b", "127.0.0.1:0", None);
+    let invite = other.invites.last().unwrap().clone();
+    let root = two.root();
+    let bea = two.rt.block_on(world::sign_up_at(
+        &other.public,
+        &other.control,
+        &root,
+        &invite,
+        "bea",
+        "Bea",
+    ));
+    world::community(&other, &bea, "Elsewhere", &[]);
+    world::clear_session(&bea);
+    cx.executor().allow_parking();
+    cx.update(dilla_desktop::install);
+    for person in [&two.ada, &bea] {
+        let mut launch = Launch::live(Some(root.clone()), person.kc.clone());
+        launch.shipping = false;
+        cx.update(|cx| windows::open_instance(cx, &launch, person.cfg.clone(), None, true))
+            .expect("the window opens");
+    }
+    let (ada, bea) = (two.cfg().id, bea.cfg.id);
+    assert_ne!(ada, bea);
+    until_all(cx, "both shells", |cx| {
+        shows(cx, ada, "shell") && shows(cx, bea, "shell")
+    });
+    let running = |cx: &mut TestAppContext| cx.update(|cx| windows::running_client(cx, bea));
+    let before = running(cx).expect("it runs");
+    two.remove_first();
+    until_all(cx, "the signed-out screen", |cx| shows(cx, ada, "fatal"));
+    assert!(shows(cx, bea, "shell"));
+    assert!(std::rc::Rc::ptr_eq(&before, &running(cx).unwrap()));
+    assert!(cx.update(|cx| windows::running_client(cx, ada)).is_none());
+}
+
+/// A client whose window is closed ends as well. The window opened on it next says so, and never shows its shell.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_window_opened_on_an_ended_client_shows_the_screen(cx: &mut TestAppContext) {
+    use dilla_desktop::{app::Launch, windows};
+    let two = TwoDevices::new("qf-closed");
+    cx.executor().allow_parking();
+    cx.update(dilla_desktop::install);
+    let mut launch = Launch::live(Some(two.root()), two.ada.kc.clone());
+    launch.shipping = false;
+    let id = two.cfg().id;
+    let open = |cx: &mut TestAppContext| {
+        cx.update(|cx| windows::open_instance(cx, &launch, two.cfg().clone(), None, true))
+            .expect("the window opens");
+    };
+    open(cx);
+    until_all(cx, "the shell", |cx| shows(cx, id, "shell"));
+    let window = window_of(cx, id).unwrap();
+    window
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+    let client = cx.update(|cx| windows::running_client(cx, id));
+    let client = client.expect("it runs on without its window");
+    two.remove_first();
+    until_all(cx, "the client ends", |_| {
+        client.state().borrow().account.phase == dilla_client::state::AccountPhase::Revoked
+    });
+    drop(client);
+    open(cx);
+    until_all(cx, "the signed-out screen", |cx| {
+        assert!(!shows(cx, id, "shell"), "the shell of an ended client");
+        shows(cx, id, "fatal")
+    });
+}
+
+/// Something still holds the ended client when Forget is pressed: nothing is deleted until its store is closed.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn forget_waits_for_the_old_clients_store(cx: &mut TestAppContext) {
+    let two = TwoDevices::new("qf-forget");
+    let (app, vcx) = boot_window(cx, &two.root(), two.ada.kc.clone());
+    let held = online(&app, vcx);
+    two.remove_first();
+    until_signed_out(&app, vcx);
+    app.update_in(vcx, |a, window, cx| a.confirm_boot_reset(window, cx));
+    for _ in 0..50 {
+        vcx.run_until_parked();
+        vcx.executor()
+            .advance_clock(std::time::Duration::from_millis(20));
+        assert_eq!(app.read_with(vcx, |a, _| a.screen_name()), "resetting");
+        assert!(two.cfg().data_dir.exists(), "the store is open");
+    }
+    // Longer than it waits: the screen is back, with nothing deleted, and its button works again.
+    vcx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    until_signed_out(&app, vcx);
+    assert!(two.cfg().data_dir.exists());
+    drop(held);
+    reset_and_expect_forgotten(&app, vcx, &two.root(), two.cfg());
+}
+
+/// A client that cannot go on is started again by the button, and only once the old one let go of the store.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn reload_after_a_failure_starts_a_new_client(cx: &mut TestAppContext) {
+    let two = TwoDevices::new("qf-reload");
+    let (app, vcx) = boot_window(cx, &two.root(), two.ada.kc.clone());
+    let held = online(&app, vcx);
+    held.fail_for_test();
+    until_screen(vcx, "the failure screen", |vcx| {
+        matches!(
+            boot_of(&app, vcx),
+            Some(dilla_desktop::screens::boot::Boot::Fatal { .. })
+        )
+    });
+    app.update_in(vcx, |a, window, cx| a.retry_boot(window, cx));
+    // In real time, long enough for a start that does not wait to end, well or not.
+    for _ in 0..200 {
+        vcx.run_until_parked();
+        vcx.executor()
+            .advance_clock(std::time::Duration::from_millis(20));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert_eq!(app.read_with(vcx, |a, _| a.screen_name()), "starting");
+    }
+    let old = std::rc::Rc::downgrade(&held);
+    drop(held);
+    let new = online(&app, vcx);
+    assert!(old.upgrade().is_none(), "one client runs");
+    drop(new);
+}
+
 /// Package 10d: the revoked device's and the lost store's boot splashes (Boot.tsx), against their GPUI goldens.
 #[test]
 #[cfg_attr(

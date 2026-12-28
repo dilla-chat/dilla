@@ -760,7 +760,10 @@ impl ClientCore {
     fn forget_group_row(&mut self, id: &[u8; 16], row: &GroupRow) -> Result<(), ClientError> {
         if row.state == STATE_GONE {
             return self.write(|_, u| {
-                u.with_conn(|c| super::bot_intents::discard_pending_for_forgotten_group(c, id))?;
+                u.with_conn(|c| {
+                    super::bot_intents::discard_pending_for_forgotten_group(c, id)?;
+                    super::bot_intents::drop_left_posts(c, id)
+                })?;
                 Ok(())
             });
         }
@@ -771,6 +774,7 @@ impl ClientCore {
             }
             u.with_conn(|c| {
                 super::bot_intents::discard_pending_for_forgotten_group(c, id)?;
+                super::bot_intents::drop_left_posts(c, id)?;
                 c.execute(
                     "DELETE FROM app_proposals WHERE group_id=?1",
                     [id.as_slice()],

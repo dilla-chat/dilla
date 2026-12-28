@@ -2586,7 +2586,7 @@ mod removal {
         bits_until(&a, c, ch, |b| b & MANAGE != 0).await;
         let mut removed = a
             .moderation()
-            .remove_message(ch, msg, seq, REASON, BODY)
+            .remove_message(ch, msg, seq, REASON)
             .await
             .expect("an answer");
         still_reads(&b, ch, "after the first try").await;
@@ -2601,7 +2601,7 @@ mod removal {
             tokio::time::sleep(Duration::from_secs(2)).await;
             removed = a
                 .moderation()
-                .remove_message(ch, msg, seq, REASON, BODY)
+                .remove_message(ch, msg, seq, REASON)
                 .await
                 .expect("an answer");
         }
@@ -2633,7 +2633,7 @@ mod removal {
             let (msg, seq) = stored_after(&a, ch, after).await;
             after = seq;
             let remove = async || {
-                let outcome = mo.remove_message(ch, msg, seq, REASON, BODY).await;
+                let outcome = mo.remove_message(ch, msg, seq, REASON).await;
                 outcome.expect("an answer").removal
             };
             mo.set_server_ahead_s(3600);
@@ -2666,7 +2666,7 @@ mod removal {
         bits_until(&a, c, ch, |b| b & MANAGE != 0).await;
         let mo = a.moderation();
         mo.set_server_ahead_s(-3600);
-        let outcome = mo.remove_message(ch, msg, seq, REASON, BODY).await;
+        let outcome = mo.remove_message(ch, msg, seq, REASON).await;
         assert_eq!(outcome.expect("an answer").removal, Removal::Accepted);
         removed_for(&b, ch, seq, "bea").await;
     }
@@ -2715,7 +2715,7 @@ mod removal {
         second.moderation().pin_server_ahead_s(HALF as i64);
         let removed = second
             .moderation()
-            .remove_message(ch, msg, seq, REASON, BODY)
+            .remove_message(ch, msg, seq, REASON)
             .await
             .expect("an answer");
         assert_eq!(removed.removal, Removal::Accepted, "{removed:?}");
@@ -2774,7 +2774,7 @@ mod removal {
     /// e2e/web/moderation-removal-recovery.spec.ts with e2e/web/moderation-evidence.spec.ts's read-back: Cato's message is
     /// removed by Bea (manage_messages by a role) with a reason; Dara (no right) is not offered it and is refused before
     /// any request; Ada, Cato and Dara see the tombstone with no plaintext left; the Bot stored the evidence, which the
-    /// owner (view_audit_log) reads back with its reason and excerpt, and which Bea, Cato and Dara may not read.
+    /// owner (view_audit_log) reads back with its reason and no text of the message, and which Bea, Cato and Dara may not read.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     #[ignore = "needs dillad with its Bot: target/dilla-testhost, target/dillabot, dilla-bot-core and the wasi core"]
     async fn a_moderator_removes_a_message_with_evidence_the_owner_reads() {
@@ -2808,7 +2808,7 @@ mod removal {
         assert!(!may_remove_for_everyone(false, true, Some(dara_bits)));
         let refused = dara
             .moderation()
-            .remove_message(ch, msg, seq, REASON, BODY)
+            .remove_message(ch, msg, seq, REASON)
             .await
             .expect("an answer");
         let not_allowed = Removal::Rejected(Refusal::NotAllowed);
@@ -2825,14 +2825,14 @@ mod removal {
         // A blank reason is refused before anything is signed.
         let blank = bea
             .moderation()
-            .remove_message(ch, msg, seq, "  ", BODY)
+            .remove_message(ch, msg, seq, "  ")
             .await
             .unwrap_err();
         assert_eq!(blank.code, "E_BAD_INPUT");
 
         let outcome = bea
             .moderation()
-            .remove_message(ch, msg, seq, REASON, BODY)
+            .remove_message(ch, msg, seq, REASON)
             .await
             .expect("the removal");
         assert_eq!(outcome.removal, Removal::Accepted, "{outcome:?}");
@@ -2851,7 +2851,7 @@ mod removal {
         // Asked again for the message it took away, she hears that verdict; nothing new is signed.
         let again = bea
             .moderation()
-            .remove_message(ch, msg, seq, REASON, BODY)
+            .remove_message(ch, msg, seq, REASON)
             .await
             .expect("an answer");
         assert_eq!(again.removal, Removal::Accepted, "{again:?}");
@@ -2872,7 +2872,7 @@ mod removal {
                 rows[0].reason.as_str(),
                 rows[0].excerpt.as_str()
             ),
-            ("remove", REASON, BODY)
+            ("remove", REASON, "")
         );
         for (client, who) in [(&bea, "bea"), (&cato, "cato"), (&dara, "dara")] {
             assert!(
@@ -2909,7 +2909,7 @@ mod removal {
 
         let outcome = bea
             .moderation()
-            .remove_message(ch, msg, seq, REASON, BODY)
+            .remove_message(ch, msg, seq, REASON)
             .await
             .expect("the removal");
         assert_eq!(outcome.removal, Removal::Accepted, "{outcome:?}");
@@ -2948,7 +2948,7 @@ mod removal {
                 rows[0].reason.as_str(),
                 rows[0].excerpt.as_str()
             ),
-            ("remove", REASON, BODY)
+            ("remove", REASON, "")
         );
         // And the person who checks now hears that it is done.
         wait_settled(&bea, outcome.proof_request_id).await;
@@ -3236,7 +3236,7 @@ mod removal {
             let (msg, seq) = stored(&m, ch).await;
             bits_until(&m, c, ch, |b| b & MANAGE != 0).await;
             let moderation = m.moderation();
-            let removed = moderation.remove_message(ch, msg, seq, REASON, BODY).await;
+            let removed = moderation.remove_message(ch, msg, seq, REASON).await;
             let removed = removed.expect("an answer");
             assert_eq!(removed.removal, Removal::Accepted, "{removed:?}");
             removed_for(&a, ch, seq, "ada").await;
@@ -3411,7 +3411,7 @@ mod removal {
             let (msg, seq) = stored(&m, ch).await;
             bits_until(&m, c, ch, |b| b & MANAGE != 0).await;
             let moderation = m.moderation();
-            let removed = moderation.remove_message(ch, msg, seq, REASON, BODY).await;
+            let removed = moderation.remove_message(ch, msg, seq, REASON).await;
             let removed = removed.expect("an answer");
             assert_eq!(removed.removal, Removal::Accepted, "{removed:?}");
             removed_for(&a, ch, seq, "ada").await;
@@ -3592,10 +3592,7 @@ mod removal {
                 assert_eq!(stored(&a, ch).await, (msg, seq));
                 stop(b).await;
                 bits_until(&a, c, ch, |b| b & MANAGE != 0).await;
-                let removed = a
-                    .moderation()
-                    .remove_message(ch, msg, seq, REASON, BODY)
-                    .await;
+                let removed = a.moderation().remove_message(ch, msg, seq, REASON).await;
                 assert_eq!(removed.expect("an answer").removal, Removal::Accepted);
                 waits_ten_minutes(&bea, ada.user_id, c, (ch, seq), answered).await;
                 stop(a).await;
@@ -3630,9 +3627,9 @@ mod removal {
             }
             let remove = async |n: usize| {
                 b.disconnect();
-                let (msg, seq, body) = &notes[n];
+                let (msg, seq, _) = &notes[n];
                 let mo = a.moderation();
-                let removed = mo.remove_message(ch, *msg, *seq, REASON, body).await;
+                let removed = mo.remove_message(ch, *msg, *seq, REASON).await;
                 let removed = removed.expect("an answer");
                 assert_eq!(removed.removal, Removal::Accepted, "{n}");
             };

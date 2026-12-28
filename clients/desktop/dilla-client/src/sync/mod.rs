@@ -3590,6 +3590,13 @@ impl Engine {
         self.arm_trust_retry(Some(due));
     }
 
+    /// [`Engine::refresh_trust`] for a join of `g` that a leaf without a list holds up: a read of the group's leaves that
+    /// failed before is tried again now, unless the instance asked to wait.
+    pub(crate) async fn refresh_joining_trust(&self, g: Gid) {
+        self.trust.lock().await.ask_again_for(&g);
+        self.refresh_trust().await;
+    }
+
     /// controller.ts `refreshGroupTrust`: forgets which leaves of `g` were already fetched and waits for a trust pass
     /// that reads them again. A pass already running (it may have taken those leaves and not ingested them yet) is
     /// waited out first, so this never returns before the group's leaves were read after the call.

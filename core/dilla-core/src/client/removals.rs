@@ -1,7 +1,8 @@
 //! Durable server-authoritative moderation removals.
 
-use super::error::{E_CORE_INPUT, E_CORE_NOT_FOUND};
-use super::fold;
+use super::error::{E_CORE_INPUT, E_CORE_NO_IDENTITY, E_CORE_NOT_FOUND};
+use super::fold::{self, FoldScope, FoldTrigger};
+use super::unlinked::{self, Wait};
 use super::{ClientCore, ClientError};
 use crate::bot::RemovalProof;
 use crate::envelope::EnvelopeType;
@@ -10,6 +11,9 @@ use crate::ids::UserId;
 use crate::mls::StorageError;
 use ed25519_dalek::{Signature, VerifyingKey};
 use rusqlite::{OptionalExtension, params};
+
+/// The revision of a tombstone that no feed entry made. Nothing reads a tombstone's revision; the column wants one above 0.
+pub(super) const NO_REVISION: i64 = i64::MAX;
 
 type CachedActorList = (i64, Vec<u8>, Option<Vec<u8>>);
 
@@ -290,7 +294,8 @@ pub(super) fn ingest(
 }
 
 /// Applies the feed's entry `revision` for the message at `seq`. A later revision may repeat a target: the first tombstone
-/// stays the authoritative one, and only a verified entry for a target hidden without a check still has something to do.
+/// stays the authoritative one, and an entry that cannot be checked has nothing to add to it. A verified one always
+/// deletes: the message may only be hidden, and the instance's own word on it left other members' edits.
 fn apply_removal(
     c: &rusqlite::Connection,
     group_id: &[u8; 16],
@@ -310,9 +315,8 @@ fn apply_removal(
             Ok(())
         };
     }
-    if first || forget_unverified(c, group_id, seq)? {
-        delete_checked(c, group_id, seq, own_user, Edits::Anyones)?;
-    }
+    forget_unverified(c, group_id, seq)?;
+    delete_checked(c, group_id, seq, own_user, Edits::Anyones)?;
     Ok(())
 }
 
@@ -347,14 +351,18 @@ pub(super) fn delete_checked(
     // Before the row is blanked: it names the files.
     fold::record_own_purge(c, group_id, seq, own_user)?;
     drop_waiting(c, group_id, seq)?;
-    let Some(row) = stored_target(c, group_id, seq)? else {
+    let Some(before) = stored_target(c, group_id, seq)? else {
         return Ok(None);
     };
+    let held = before.status != 2;
     // The deletions travel in the archive (ruling R55): a row that held anything is archived again.
     c.execute(
         "UPDATE app_messages SET archived=0 WHERE group_id=?1 AND seq=?2 AND status<>2",
         at,
     )?;
+    wipe(c, group_id, seq)?;
+    // Read again: a message that waited for its sender's list has its id only now.
+    let row = stored_target(c, group_id, seq)?.unwrap_or(before);
     if let Some(id) = row.message(c, group_id, seq)? {
         let author = (edits == Edits::Authors).then_some(row.sender).flatten();
         c.execute(
@@ -369,10 +377,37 @@ pub(super) fn delete_checked(
         )?;
         drop_held_edits(c, group_id, &id, author.as_ref(), i64::MIN, 0)?;
     }
-    wipe(c, group_id, seq)?;
     row.refold(c, group_id)?;
     super::search::index_fold(c, group_id, seq)?;
-    Ok(Some(row.status != 2))
+    Ok(Some(held))
+}
+
+/// The instance's `message.deleted` for `seq`: [`delete_checked`] of the row. Unless that row is a live one, which nothing
+/// replaces, the seq is remembered: neither a copy from the archive or from another member, nor a live row that comes late,
+/// brings the message back. Answers whether a row held anything.
+///
+/// Accepted: an instance that is restored from a backup can use the seq again, and this device then hides that message.
+pub(super) fn instance_deleted(
+    c: &rusqlite::Connection,
+    group_id: &[u8; 16],
+    seq: u64,
+    own_user: &[u8; 16],
+) -> Result<bool, StorageError> {
+    let held = delete_checked(c, group_id, seq, own_user, Edits::Authors)?;
+    let at = params![group_id.as_slice(), seq as i64];
+    let live: bool = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM app_messages WHERE group_id=?1 AND seq=?2 AND provenance=0)",
+        at,
+        |r| r.get(0),
+    )?;
+    if !live {
+        forget_unverified(c, group_id, seq)?;
+        c.execute(
+            "INSERT OR REPLACE INTO app_removal_tombstones(group_id,seq,revision) VALUES(?1,?2,?3)",
+            params![group_id.as_slice(), seq as i64, NO_REVISION],
+        )?;
+    }
+    Ok(held == Some(true))
 }
 
 /// Drops the copy of the deleted message at `seq` that waits for its sender's attested kind: it holds the decrypted
@@ -382,15 +417,11 @@ pub(super) fn drop_waiting(
     group_id: &[u8; 16],
     seq: u64,
 ) -> Result<(), StorageError> {
-    c.execute(
-        "DELETE FROM app_awaiting_kind WHERE group_id=?1 AND seq=?2",
-        params![group_id.as_slice(), seq as i64],
-    )?;
-    Ok(())
+    unlinked::end_wait(c, Wait::Kind, group_id, seq)
 }
 
 /// The one place that wipes a deleted message: the row at `seq` becomes a deleted one, and no text of it or of its
-/// author's edits of it is left, in the rows, in a Bot's queue, set aside or waiting for the sender's list.
+/// author's edits of it is left, in the rows, set aside or waiting for the sender's list.
 pub(super) fn wipe(
     c: &rusqlite::Connection,
     group_id: &[u8; 16],
@@ -400,16 +431,11 @@ pub(super) fn wipe(
         "UPDATE app_messages SET status=2,body='',envelope=NULL,reason='',edit_body=NULL,edit_seq=0 WHERE group_id=?1 AND seq=?2",
         params![group_id.as_slice(), seq as i64],
     )?;
-    c.execute(
-        "DELETE FROM app_pending_history WHERE group_id=?1 AND seq=?2",
-        params![group_id.as_slice(), seq as i64],
-    )?;
-    super::bot_events::suppress_source(c, group_id, seq as i64)?;
+    unlinked::end_wait(c, Wait::List, group_id, seq)?;
     if let Some(row) = stored_target(c, group_id, seq)?
         && let Some(id) = row.message(c, group_id, seq)?
         && let Some(author) = row.sender
     {
-        super::bot_events::suppress_edits_of(c, group_id, &id, &author, Some(seq as i64))?;
         c.execute(
             fold::BLANK_EDITS,
             params![
@@ -600,7 +626,6 @@ pub(super) fn set_row_aside(
              WHERE group_id=?1 AND seq=?2 AND status<>2",
             params![group_id.as_slice(), row],
         )?;
-    super::bot_events::suppress_source(c, group_id, row)?;
     Ok(())
 }
 
@@ -678,6 +703,53 @@ pub(super) fn authors_delete(
     Ok(true)
 }
 
+/// At open: a delete that the author sent of a message which an unverified removal hides, and that an older client only
+/// stored, is folded again. The fold decides whether it counts, and deletes the message as it does when the delete comes.
+/// Nothing else ends an unverified removal here.
+pub(super) fn settle_hidden(core: &mut ClientCore) -> Result<(), ClientError> {
+    /// The group and the seq of the message, its id, and the delete.
+    type Stored = ([u8; 16], i64, [u8; 16], FoldTrigger);
+    let deletes: Vec<Stored> = core.read(|c| {
+        let mut q = c.prepare(
+            "SELECT m.group_id,m.seq,m.msg_id,d.seq,d.sender_user,d.sender_device FROM app_removal_unverified u \
+             CROSS JOIN app_messages m ON m.group_id=u.group_id AND m.seq=u.seq AND m.type=0 \
+             CROSS JOIN app_messages d INDEXED BY app_messages_by_reply ON d.group_id=m.group_id AND d.reply_to=m.msg_id \
+             AND d.type=2 AND d.sender_user=m.sender_user AND d.status=0 ORDER BY m.group_id,m.seq,d.seq",
+        )?;
+        let rows = q.query_map([], |r| {
+            let delete = FoldTrigger {
+                seq: r.get::<_, i64>(3)? as u64,
+                ty: 2,
+                sender_user: r.get(4)?,
+                sender_device: r.get(5)?,
+            };
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, delete))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    })?;
+    if deletes.is_empty() {
+        return Ok(());
+    }
+    let own = match core.own() {
+        Err(e) if e.code == E_CORE_NO_IDENTITY => return Ok(()),
+        own => own?,
+    };
+    for of_one in deletes.chunk_by(|a, b| (a.0, a.1) == (b.0, b.1)) {
+        core.write(|_, u| -> Result<(), ClientError> {
+            Ok(u.with_conn(|c| {
+                for (group, _, id, delete) in of_one {
+                    let scope = FoldScope::Delete {
+                        user: delete.sender_user,
+                    };
+                    fold::refold(c, group, id, &scope, Some(delete), Some(&own))?;
+                }
+                Ok(())
+            })?)
+        })?;
+    }
+    Ok(())
+}
+
 /// Whether the removal of `seq` is one this device could not check.
 pub(super) fn is_unverified(
     c: &rusqlite::Connection,
@@ -705,7 +777,7 @@ pub(super) fn is_removed(
     Ok(is_tombstoned(c, group_id, seq)? && !is_unverified(c, group_id, seq)?)
 }
 
-fn exists(
+pub(super) fn exists(
     c: &rusqlite::Connection,
     table: &str,
     group_id: &[u8; 16],
@@ -753,9 +825,10 @@ pub(super) fn is_tombstoned(
 
 #[cfg(test)]
 mod tests {
-    use super::super::archive::{Entry, restore_entry};
+    use super::super::archive::{Entry, content_seqs, restore_entry};
     use super::super::messages::{
-        STATUS_DELETED, STATUS_OK, StoredMessage, insert_message, refold_insert,
+        STATUS_CANNOT_DECRYPT, STATUS_DELETED, STATUS_OK, StoredMessage, insert_message,
+        refold_insert,
     };
 
     use super::*;
@@ -917,7 +990,7 @@ mod tests {
                 Frame => {
                     self.deleted = true;
                     write(&mut self.core, |c| {
-                        delete_checked(c, &G, T, &ME, Edits::Authors).map(|_| ())
+                        instance_deleted(c, &G, T, &ME).map(|_| ())
                     });
                 }
                 DeletedRow => {
@@ -930,6 +1003,27 @@ mod tests {
                     });
                 }
             }
+        }
+
+        /// The live message is one whose sender's device list has not come yet.
+        fn wait_for_list(&mut self) {
+            write(&mut self.core, |c| {
+                c.execute(
+                    "INSERT INTO app_pending_history(group_id,user_id,device_id,seq,ciphertext,envelope,sender_leaf,sender_credential) \
+                     SELECT group_id,sender_user,sender_device,seq,x'00',envelope,1,x'00' FROM app_messages WHERE seq=10",
+                    [],
+                )?;
+                c.execute("DELETE FROM app_messages WHERE seq=10", [])?;
+                insert_message(
+                    c,
+                    &StoredMessage {
+                        status: STATUS_CANNOT_DECRYPT,
+                        reason: "E_DEVICE_LIST_STALE",
+                        ..nothing_of(T)
+                    },
+                )?;
+                Ok(())
+            });
         }
 
         fn count(&self, sql: &str) -> i64 {
@@ -1001,6 +1095,17 @@ mod tests {
         }
     }
 
+    /// Whether a bundle or the archive takes the edit: unless the message is shown, neither does.
+    fn leaves(store: &Store) -> bool {
+        store
+            .core
+            .read(|c| {
+                Ok(super::super::history::bundle_seqs(c, &G).contains(&E)
+                    || content_seqs(c).contains(&E))
+            })
+            .expect("read")
+    }
+
     fn orders(events: &[Event]) -> Vec<Vec<Event>> {
         if events.is_empty() {
             return vec![vec![]];
@@ -1021,15 +1126,12 @@ mod tests {
     /// names the message, the edit or the author's delete; by each of the four deletions, and with the message and the
     /// rows that name it live or restored. No text is left, and nothing shows the message again.
     ///
-    /// Two kinds of order are excepted, each because the device does not know:
-    /// - `unheard`: `message.deleted` names a message that is not held, which leaves no trace. A copy the archive brings
-    ///   later is then a message like any other, until a removal in the feed or the author's own delete names it.
-    /// - `nameless`: the message's id is not stored, so nothing says whose edit the edit is, and the edit's text stays in the
-    ///   store. Nothing shows it. Either the instance deleted the message before the device had it, and serves no
-    ///   content of a deleted message; or the message was removed or deleted here before the archive brought its copy,
-    ///   which is then skipped whole. That copy does have the id, but it may be a repeat of a message that is not
-    ///   restored yet, and to act on its id would take that message's edits
-    ///   (`an_archive_entry_for_a_deleted_row_changes_no_other_message`).
+    /// One kind of order is excepted, because the device does not know: in a `nameless` one the message's id is not
+    /// stored, so nothing says whose edit the edit is, and the edit's text stays in the store. Nothing shows it. Either
+    /// the instance deleted the message before the device had it, and serves no content of a deleted message; or the
+    /// message was removed or deleted here before the archive brought its copy, which is then skipped whole. That copy
+    /// does have the id, but it may be a repeat of a message that is not restored yet, and to act on its id would take
+    /// that message's edits (`an_archive_entry_for_a_deleted_row_changes_no_other_message`).
     #[test]
     fn a_checked_deletion_leaves_no_text_in_any_order() {
         let (mut runs, mut without_id, mut without_id_unmixed) = (0, 0, 0);
@@ -1046,7 +1148,6 @@ mod tests {
                 for order in orders(&[Message, Edit, Unverified(named), deletion]) {
                     let at = |e| order.iter().position(|x| *x == e).unwrap();
                     let deleted_first = at(deletion) < at(Message);
-                    let unheard = restored.0 && deletion == Frame && deleted_first;
                     let hidden_first = named == T && at(Unverified(T)) < at(Message);
                     let nameless = match deletion {
                         // It names the message by its id itself.
@@ -1059,14 +1160,15 @@ mod tests {
                     let mut gone = false;
                     for event in &order {
                         store.run(*event);
-                        gone |= *event == Unverified(T) || *event == deletion && !unheard;
+                        assert!(
+                            store.message() == 0 || !leaves(&store),
+                            "{order:?} after {event:?}"
+                        );
+                        gone |= *event == Unverified(T) || *event == deletion;
                         if gone {
                             assert_ne!(store.message(), 0, "{order:?} after {event:?}");
                             assert_eq!(store.found(), 0, "{order:?} after {event:?}");
                         }
-                    }
-                    if unheard {
-                        continue;
                     }
                     let what = format!("{order:?} restored {restored:?}");
                     let left = store.texts("app_messages");
@@ -1077,10 +1179,183 @@ mod tests {
                     if named == T && restored.0 == restored.1 {
                         without_id_unmixed += i64::from(nameless);
                     }
+                    store.core.drop_unlinked();
+                    // Only a live edit whose message's id never came is left.
+                    assert_eq!(
+                        store.texts("app_messages"),
+                        i64::from(nameless && !restored.1),
+                        "{what}"
+                    );
                 }
             }
         }
-        assert_eq!((runs, without_id, without_id_unmixed), (744, 216, 60));
+        assert_eq!((runs, without_id, without_id_unmixed), (792, 264, 72));
+    }
+
+    /// The same orders, with the edits that are owed a pass removed after every event: whatever leaves a copied edit without
+    /// its message owes the pass that takes it, also when the last pass found nothing.
+    #[test]
+    fn every_order_that_leaves_a_copied_edit_owes_its_removal() {
+        for restored in [(true, true), (true, false), (false, true)] {
+            for (named, deletion) in [T, E]
+                .into_iter()
+                .flat_map(|n| [Verified, AuthorsDelete, Frame, DeletedRow].map(|d| (n, d)))
+                .chain([(D, AuthorsDelete)])
+            {
+                for order in orders(&[Message, Edit, Unverified(named), deletion]) {
+                    let mut store = Store::from(restored);
+                    for event in &order {
+                        store.run(*event);
+                        store.core.drop_unlinked();
+                        let owed = store.core.drop_unlinked_step().expect("step");
+                        assert_eq!(owed, None, "{order:?} after {event:?}");
+                        let what = format!("{order:?} restored {restored:?} after {event:?}");
+                        assert_eq!(copies_without_message(&store), 0, "{what}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The copied edits with a text whose message this device does not show.
+    fn copies_without_message(store: &Store) -> i64 {
+        store
+            .core
+            .read(|c| {
+                let mut q = c.prepare(
+                    "SELECT group_id,seq,sender_user,reply_to FROM app_messages \
+                     WHERE type=1 AND status=0 AND provenance<>0 AND envelope IS NOT NULL",
+                )?;
+                let mut rows = q.query([])?;
+                let mut found = 0;
+                while let Some(r) = rows.next()? {
+                    let seq = r.get::<_, i64>(1)? as u64;
+                    let target =
+                        unlinked::shown_target(c, &r.get(0)?, seq, &r.get(2)?, &r.get(3)?)?;
+                    found += i64::from(target.is_none());
+                }
+                Ok(found)
+            })
+            .expect("read")
+    }
+
+    /// The instance deleted an edit that an entry nobody could check names too, and this device holds neither. An unchecked
+    /// entry alone lets a copy of an edit in; the instance's word keeps it out.
+    #[test]
+    fn the_instances_word_on_an_unheld_row_outranks_an_unchecked_entry() {
+        let mut store = Store::new(true);
+        store.run(Message);
+        store.run(Unverified(E));
+        write(&mut store.core, |c| {
+            instance_deleted(c, &G, E, &ME).map(|_| ())
+        });
+        store.run(Edit);
+        assert_eq!(store.message(), 0);
+        assert_eq!(
+            store.count("SELECT status FROM app_messages WHERE seq=11"),
+            2,
+            "only the deletion, for the archive"
+        );
+        assert_eq!(
+            store.count("SELECT COUNT(*) FROM app_messages WHERE body='zebra finch' OR edit_body='zebra finch'"),
+            0
+        );
+    }
+
+    /// The instance deleted a copy that an entry nobody could check had hidden, and then the live row comes: it is a
+    /// deleted message, not one that is only hidden, so its text is not set aside either.
+    #[test]
+    fn a_live_row_after_the_instances_word_on_a_hidden_copy_leaves_no_text() {
+        let mut store = Store::from((true, false));
+        for event in [Message, Edit, Unverified(T), Frame] {
+            store.run(event);
+        }
+        store.restored.0 = false;
+        store.arrive(T, EnvelopeType::Message, TEXT);
+        assert_eq!(store.message(), 2);
+        let left = store.texts("app_messages") + store.texts("app_removal_held");
+        assert_eq!(left, 0);
+    }
+
+    /// The instance's word on a message takes its author's edits. A verified removal that comes after it takes everyone's,
+    /// whether the message was live or a copy.
+    #[test]
+    fn a_verified_removal_after_the_instances_word_takes_everyones_edits() {
+        for restored in [false, true] {
+            let mut store = Store::new(restored);
+            store.run(Message);
+            store.sender = ME;
+            store.run(Edit);
+            store.sender = AUTHOR;
+            store.run(Frame);
+            store.run(Verified);
+            assert_eq!(store.message(), 2);
+            assert_eq!(store.texts("app_messages"), 0, "restored {restored}");
+        }
+    }
+
+    /// A live message that waits for its sender's list is deleted. The edit of it that another member shared has no message
+    /// then, and goes too.
+    #[test]
+    fn a_shared_edit_goes_with_a_message_that_waits_for_its_list() {
+        for deletion in [Frame, Verified] {
+            let mut store = Store::new(false);
+            store.run(Message);
+            store.run(Edit);
+            write(&mut store.core, |c| {
+                c.execute("UPDATE app_messages SET provenance=2,shared_by=x'77777777777777777777777777777777' WHERE seq=11", [])?;
+                Ok(())
+            });
+            store.wait_for_list();
+            store.run(deletion);
+            assert_eq!(store.message(), 2);
+            assert_eq!(store.texts("app_messages"), 0, "{deletion:?}");
+            assert_eq!(
+                store.count("SELECT COUNT(*) FROM app_messages WHERE seq=11"),
+                0,
+                "{deletion:?}"
+            );
+        }
+    }
+
+    /// The same with the author's live edit, whether it was there or comes after the deletion: the row is kept, its text is
+    /// not.
+    #[test]
+    fn a_live_edit_loses_its_text_with_a_message_that_waits_for_its_list() {
+        for deletion in [Frame, Verified] {
+            for late in [false, true] {
+                let mut store = Store::new(false);
+                store.run(Message);
+                if !late {
+                    store.run(Edit);
+                }
+                store.wait_for_list();
+                store.run(deletion);
+                if late {
+                    store.run(Edit);
+                }
+                assert_eq!(store.message(), 2);
+                let text = store.texts("app_messages");
+                assert_eq!(text, 0, "{deletion:?}, late {late}");
+                assert_eq!(
+                    store.count("SELECT COUNT(*) FROM app_messages WHERE seq=11"),
+                    1
+                );
+            }
+        }
+    }
+
+    /// A verified removal takes everyone's edits, also of a message that waits for its list.
+    #[test]
+    fn a_verified_removal_takes_another_members_edit_of_a_waiting_message() {
+        let mut store = Store::new(false);
+        store.run(Message);
+        store.sender = ME;
+        store.run(Edit);
+        store.wait_for_list();
+        store.run(Verified);
+        assert_eq!(store.message(), 2);
+        assert_eq!(store.texts("app_messages"), 0);
     }
 
     /// The archive holds an entry for a row that is deleted here, and the entry has the id of another message: the author's
@@ -1350,6 +1625,10 @@ mod tests {
                 let mut hidden = false;
                 for event in &order {
                     store.run(*event);
+                    assert!(
+                        store.message() == 0 || !leaves(&store),
+                        "{order:?} after {event:?}"
+                    );
                     hidden |= *event == Unverified(T);
                     if hidden {
                         assert_ne!(store.message(), 0, "{order:?} after {event:?}");

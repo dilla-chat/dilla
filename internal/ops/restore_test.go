@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/dilla-chat/dilla/internal/blob"
+	"github.com/dilla-chat/dilla/internal/clock"
 	"github.com/dilla-chat/dilla/internal/ds"
 	"github.com/dilla-chat/dilla/internal/exit"
 	"github.com/dilla-chat/dilla/internal/id"
@@ -302,11 +303,13 @@ func TestAnInterruptedSwapIsRefused(t *testing.T) {
 }
 
 // The generation never walks backwards: restoring a backup taken at
-// generation 1 onto an instance already at 5 lands on 6, so no resume token
-// minted at 2..5 is valid against the restored state.
+// generation 1 onto an instance already at 5 lands above 5, so no resume token
+// minted at 2..5 is valid against the restored state. The clock stands at 0
+// here, as on a machine that lost its time: counting on is enough.
 func TestRestoreNeverWalksTheGenerationBackwards(t *testing.T) {
 	h := newOpsHarness(t)
 	archive := h.backup(t)
+	h.Clock = clock.NewFake(time.Unix(0, 0))
 	for range 4 {
 		if _, err := h.Repo.BumpGeneration(t.Context()); err != nil {
 			t.Fatalf("BumpGeneration: %v", err)
@@ -423,6 +426,32 @@ func TestRestoreRefusesAnEngineMismatch(t *testing.T) {
 	}
 }
 
+// One archive restored onto two fresh hosts, or twice onto one that was
+// emptied in between, is two generations: a client that saw the first can tell
+// that the second is another one.
+func TestTwoRestoresOfOneArchiveAreTwoGenerations(t *testing.T) {
+	h := newOpsHarness(t)
+	archive := h.backup(t)
+	seen := map[uint64]bool{}
+	for range 2 {
+		fresh := *h.Cfg
+		dir := filepath.Join(t.TempDir(), "fresh")
+		fresh.Instance.DataDir = dir
+		fresh.DB.Path = filepath.Join(dir, "dilla.db")
+		fresh.Blobs.Dir = filepath.Join(dir, "blobs")
+		fresh.TLS.StorageDir = filepath.Join(dir, "certmagic")
+		plan, err := ops.Restore(t.Context(), &fresh, ops.RestoreOptions{From: bytes.NewReader(archive), Clock: h.Clock})
+		if err != nil {
+			t.Fatalf("Restore: %v", err)
+		}
+		if seen[plan.GenerationNew] {
+			t.Fatalf("generation %d came twice", plan.GenerationNew)
+		}
+		seen[plan.GenerationNew] = true
+		h.Clock.Advance(time.Second)
+	}
+}
+
 // The restore also runs on a fresh host: no data directory at all.
 func TestRestoreOntoAnEmptyDataDirectory(t *testing.T) {
 	h := newOpsHarness(t)
@@ -438,8 +467,8 @@ func TestRestoreOntoAnEmptyDataDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Restore: %v", err)
 	}
-	if plan.GenerationOld != 1 || plan.GenerationNew != 2 {
-		t.Fatalf("plan generations = %d -> %d, want 1 -> 2", plan.GenerationOld, plan.GenerationNew)
+	if want := uint64(h.Clock.Now().Unix()); plan.GenerationOld != 1 || plan.GenerationNew != want {
+		t.Fatalf("plan generations = %d -> %d, want 1 -> %d", plan.GenerationOld, plan.GenerationNew, want)
 	}
 	read, err := sqlite.OpenRead(fresh.DB.Path)
 	if err != nil {

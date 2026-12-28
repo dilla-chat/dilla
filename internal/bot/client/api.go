@@ -703,49 +703,6 @@ func (s *Session) OwnDeviceList(ctx context.Context, user id.ID) ([]byte, error)
 	return encode(a[:4])
 }
 
-func (s *Session) DeviceListHistory(ctx context.Context, user id.ID, after uint64) ([][]any, error) {
-	u, e := pathID(user)
-	if e != nil {
-		return nil, e
-	}
-	if after > maxStoredSequence {
-		return nil, ErrInvalidConfig
-	}
-	q := url.Values{}
-	qnum(q, "after", after)
-	raw, _, e := s.do(ctx, http.MethodGet, "users/"+u+"/device-list", q, nil, MaxBody, false)
-	if e != nil {
-		return nil, e
-	}
-	a, e := decode(raw, -1)
-	if e != nil || len(a) > 64 {
-		return nil, ErrProtocol
-	}
-	rows := make([][]any, len(a))
-	var last uint64
-	for i, value := range a {
-		row, ok := value.([]any)
-		if !ok || len(row) != 4 {
-			return nil, ErrProtocol
-		}
-		version, ok := asUint(row[0])
-		if !ok || version <= after || i > 0 && version <= last {
-			return nil, ErrProtocol
-		}
-		if _, ok := asBytes(row[1], -1); !ok {
-			return nil, ErrProtocol
-		}
-		if _, ok := asBytes(row[2], 64); !ok {
-			return nil, ErrProtocol
-		}
-		if _, ok := asBytes(row[3], 32); !ok {
-			return nil, ErrProtocol
-		}
-		last, rows[i] = version, row
-	}
-	return rows, nil
-}
-
 func (s *Session) KeyPackage(ctx context.Context, device id.ID) ([]byte, error) {
 	d, e := pathID(device)
 	if e != nil {

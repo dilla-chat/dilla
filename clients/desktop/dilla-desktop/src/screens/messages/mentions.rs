@@ -1012,15 +1012,6 @@ fn named(
     )
 }
 
-/// The first `max` characters of `value`, line breaks as spaces (`excerpt`).
-pub fn excerpt(value: &str, max: usize) -> String {
-    value
-        .chars()
-        .map(|c| if c == '\r' || c == '\n' { ' ' } else { c })
-        .take(max)
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1595,11 +1586,6 @@ mod tests {
         assert!(!text.contains("0202"));
         let back = encode_channels(&text, &[("general".to_owned(), visible)]);
         assert_eq!(back, body);
-    }
-
-    #[test]
-    fn excerpts_flatten_lines() {
-        assert_eq!(excerpt("a\nb\r\nc", 4), "a b ");
     }
 }
 

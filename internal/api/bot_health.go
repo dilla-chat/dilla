@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -15,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/fxamacker/cbor/v2"
 
 	"github.com/dilla-chat/dilla/internal/clock"
 	"github.com/dilla-chat/dilla/internal/id"
@@ -29,6 +32,8 @@ import (
 //     oldest waiting command has waited over 10 s, or queue_depth rose across every report of the last 60 s;
 //   - degraded at once by a report whose optional seventh element, failed_commands (v0.1.0-bot2.2), is above zero, and
 //     until a report with none and a passing probe (a report with six elements has none);
+//   - not degraded by an optional eighth element, stored_text_kept: 1 says that text an older Bot stored could not all
+//     be cleared. dillad keeps it in BotHealthFile for doctor;
 //   - offline when no report came for 150 s (counted from dillad's start for a Bot that never reported);
 //   - ready otherwise.
 //
@@ -67,6 +72,8 @@ type BotHealthReport struct {
 	FailingSince    *uint64
 	// FailedCommands is the commands that failed since the previous report (v0.1.0-bot2.2; absent from older Bots' reports: 0).
 	FailedCommands uint64
+	// StoredTextKept is set when text that an older Bot stored of its channels' messages could not all be cleared.
+	StoredTextKept bool
 }
 
 type depthSample struct {
@@ -100,8 +107,10 @@ type BotHealth struct {
 	failing map[id.ID]time.Time
 	// failedCount is the failed commands counted while each community's Bot was degraded; the file keeps it for doctor.
 	failedCount map[id.ID]uint64
-	file        string
-	log         *slog.Logger
+	// textKept is the communities whose Bot's last report said that old text is left; the file keeps them for doctor.
+	textKept map[id.ID]bool
+	file     string
+	log      *slog.Logger
 	// onChange hears a report that changed the judged state: dillad sends op 54, so members re-read the catalog's
 	// status instead of keeping the one they read before (the picker would show the Bot offline until a reload).
 	onChange func(community id.ID)
@@ -120,20 +129,20 @@ func NewBotHealth(clk clock.Clock) *BotHealth {
 	if clk == nil {
 		clk = clock.System()
 	}
-	return &BotHealth{clk: clk, start: clk.Now(), state: map[id.ID]*botHealthState{}, failing: map[id.ID]time.Time{}, failedCount: map[id.ID]uint64{}, wake: make(chan struct{}, 1)}
+	return &BotHealth{clk: clk, start: clk.Now(), state: map[id.ID]*botHealthState{}, failing: map[id.ID]time.Time{}, failedCount: map[id.ID]uint64{}, textKept: map[id.ID]bool{}, wake: make(chan struct{}, 1)}
 }
 
 // Persist keeps the failing-since times in path (0600, written whole on every change) and reads back what a previous
 // run left there: a community whose Bot is judged degraded again keeps its time; one judged ready drops it. A missing
 // file is an empty one; an unreadable one is logged and replaced on the next change.
 func (h *BotHealth) Persist(path string, log *slog.Logger) {
-	failing, err := ReadBotHealthStates(path)
+	failing, textKept, err := readBotHealth(path)
 	if err != nil && log != nil {
 		log.Warn("bot health: the failing-since file is unreadable; it is rewritten on the next change", "error", err.Error())
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.file, h.log = path, log
+	h.file, h.log, h.textKept = path, log, textKept
 	for community, state := range failing {
 		h.failing[community] = state.Since
 		if state.FailedCommands > 0 {
@@ -163,37 +172,56 @@ func ReadBotHealthFile(path string) (map[id.ID]time.Time, error) {
 
 // ReadBotHealthStates is ReadBotHealthFile with each community's failed-command count (0 on a line without one).
 func ReadBotHealthStates(path string) (map[id.ID]BotHealthFailing, error) {
-	out := map[id.ID]BotHealthFailing{}
+	out, _, err := readBotHealth(path)
+	return out, err
+}
+
+// ReadBotTextKept reads from the same file the communities whose Bot could not clear all the text an older one stored:
+// one "<community hex> stored_text_kept" line each.
+func ReadBotTextKept(path string) (map[id.ID]bool, error) {
+	_, kept, err := readBotHealth(path)
+	return kept, err
+}
+
+// botTextKeptWord stands in a line of the file where a failing community has its time.
+const botTextKeptWord = "stored_text_kept"
+
+func readBotHealth(path string) (out map[id.ID]BotHealthFailing, kept map[id.ID]bool, err error) {
+	out, kept = map[id.ID]BotHealthFailing{}, map[id.ID]bool{}
 	raw, err := os.ReadFile(path) //nolint:gosec // G304: dillad's own data directory joined with a constant name
 	if errors.Is(err, fs.ErrNotExist) {
-		return out, nil
+		return out, kept, nil
 	}
 	if err != nil {
-		return out, err
+		return out, kept, err
 	}
 	scanner := bufio.NewScanner(bytes.NewReader(raw))
 	for scanner.Scan() {
 		fields := strings.Fields(scanner.Text())
 		if len(fields) < 2 || len(fields) > 3 {
-			return out, fmt.Errorf("%s: malformed line", path)
+			return out, kept, fmt.Errorf("%s: malformed line", path)
 		}
 		cid, err := id.Parse(fields[0])
 		if err != nil || cid.IsZero() {
-			return out, fmt.Errorf("%s: malformed community id", path)
+			return out, kept, fmt.Errorf("%s: malformed community id", path)
+		}
+		if len(fields) == 2 && fields[1] == botTextKeptWord {
+			kept[cid] = true
+			continue
 		}
 		seconds, err := strconv.ParseInt(fields[1], 10, 64)
 		if err != nil || seconds <= 0 {
-			return out, fmt.Errorf("%s: malformed time", path)
+			return out, kept, fmt.Errorf("%s: malformed time", path)
 		}
 		state := BotHealthFailing{Since: time.Unix(seconds, 0).UTC()}
 		if len(fields) == 3 {
 			if state.FailedCommands, err = strconv.ParseUint(fields[2], 10, 64); err != nil {
-				return out, fmt.Errorf("%s: malformed count", path)
+				return out, kept, fmt.Errorf("%s: malformed count", path)
 			}
 		}
 		out[cid] = state
 	}
-	return out, scanner.Err()
+	return out, kept, scanner.Err()
 }
 
 // writeLocked replaces the file with the failing set (h.mu held). A failure is logged: doctor then reads the last
@@ -202,13 +230,12 @@ func (h *BotHealth) writeLocked() {
 	if h.file == "" {
 		return
 	}
-	ids := make([]id.ID, 0, len(h.failing))
-	for community := range h.failing {
-		ids = append(ids, community)
-	}
-	slices.SortFunc(ids, func(a, b id.ID) int { return bytes.Compare(a[:], b[:]) })
+	inOrder := func(a, b id.ID) int { return bytes.Compare(a[:], b[:]) }
 	var b strings.Builder
-	for _, community := range ids {
+	for _, community := range slices.SortedFunc(maps.Keys(h.textKept), inOrder) {
+		fmt.Fprintf(&b, "%s %s\n", community.String(), botTextKeptWord)
+	}
+	for _, community := range slices.SortedFunc(maps.Keys(h.failing), inOrder) {
 		fmt.Fprintf(&b, "%s %d", community.String(), h.failing[community].Unix())
 		if n := h.failedCount[community]; n > 0 {
 			fmt.Fprintf(&b, " %d", n)
@@ -270,6 +297,14 @@ func (h *BotHealth) Record(community id.ID, r BotHealthReport) {
 	}
 	st.lastReport = now
 	st.offlineTold = false
+	if r.StoredTextKept != h.textKept[community] {
+		if r.StoredTextKept {
+			h.textKept[community] = true
+		} else {
+			delete(h.textKept, community)
+		}
+		h.writeLocked()
+	}
 	if r.ProbeAt != st.lastProbe {
 		// A new probe: a failure counts once however many reports repeat it.
 		st.lastProbe = r.ProbeAt
@@ -465,11 +500,13 @@ func (d Deps) PutBotRuntimeHealth(w http.ResponseWriter, r *http.Request) {
 		server.WriteError(w, err)
 		return
 	}
-	invalid := server.Errorf(server.CodeInvalidRequest, "a health report is 6 or 7 elements: [probe_ok(0|1), probe_at, queue_depth, oldest_wait_ms, music_start_p95_ms, failing_since|null], then optionally failed_commands")
-	// Six elements, or seven when the Bot (v0.1.0-bot2.2) has commands that failed to report: failed_commands.
-	elems, ok := rawArrayOf(body, 6)
-	if !ok {
-		elems, ok = rawArrayOf(body, 7)
+	invalid := server.Errorf(server.CodeInvalidRequest, "a health report is 6 to 8 elements: [probe_ok(0|1), probe_at, queue_depth, oldest_wait_ms, music_start_p95_ms, failing_since|null], then optionally failed_commands and stored_text_kept(0|1)")
+	// Six elements, seven when the Bot (v0.1.0-bot2.2) has commands that failed to report (failed_commands), or eight
+	// when text that an older Bot stored is left (stored_text_kept).
+	var elems []cbor.RawMessage
+	ok := false
+	for n := 6; n <= 8 && !ok; n++ {
+		elems, ok = rawArrayOf(body, n)
 	}
 	if !ok {
 		server.WriteError(w, invalid)
@@ -495,11 +532,19 @@ func (d Deps) PutBotRuntimeHealth(w http.ResponseWriter, r *http.Request) {
 		}
 		report.FailingSince = &since
 	}
-	if len(elems) == 7 {
+	if len(elems) > 6 {
 		if report.FailedCommands, ok = rawUintOf(elems[6]); !ok {
 			server.WriteError(w, invalid)
 			return
 		}
+	}
+	if len(elems) > 7 {
+		kept, ok := rawUintOf(elems[7])
+		if !ok || kept > 1 {
+			server.WriteError(w, invalid)
+			return
+		}
+		report.StoredTextKept = kept == 1
 	}
 	d.BotHealth.Record(installation.CommunityID, report)
 	w.WriteHeader(http.StatusNoContent)

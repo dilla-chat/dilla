@@ -848,7 +848,8 @@ impl Factors {
     /// leaves its call before calling this.
     pub fn sign_out_device(&self) -> FactorReply<()> {
         self.run(|inner| {
-            Box::pin(async move {
+            let upkeep = inner.upkeep().clone();
+            Box::pin(upkeep.signing_out(async move {
                 let core = inner.engine().core().clone();
                 let identity = crate::sync::api::try_core(&core, |c| c.identity())
                     .await
@@ -890,7 +891,7 @@ impl Factors {
                     Err(e) if e.status == 401 => Ok(()),
                     Err(e) => Err(FactorError::of_api(&e)),
                 }
-            })
+            }))
         })
     }
 }

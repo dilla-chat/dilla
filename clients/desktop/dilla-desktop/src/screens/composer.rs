@@ -127,6 +127,8 @@ pub struct Composer {
     tick: Option<Task<()>>,
     /// The draft's links that get a link preview card, asked for 600 ms after typing stops (or at once on a paste).
     previews: DraftPreviews,
+    /// The composer's inner width as last laid out: the draft's link cards are wrapped for it.
+    column: Option<gpui::Pixels>,
     /// Whether the typing sweep was drawn when the field last drew, and the timer that ends its fade-out.
     sweep_on: bool,
     sweep_out: Option<Task<()>>,
@@ -554,6 +556,30 @@ impl MentionPicker {
     }
 }
 
+/// A line of no height across the composer that tells it its inner width when that is not `known`.
+fn column_probe(composer: gpui::WeakEntity<Composer>, known: Option<gpui::Pixels>) -> gpui::Div {
+    div().w_full().relative().child(
+        gpui::canvas(
+            move |bounds, _, cx| {
+                // Down to a whole pixel: these bounds are snapped to the device's grid, and a line that only just fits
+                // the rounded-up width would end in "…".
+                let width = bounds.size.width.floor();
+                if known != Some(width) {
+                    cx.defer(move |cx| {
+                        let _ = composer.update(cx, |this, cx| {
+                            this.column = Some(width);
+                            cx.notify();
+                        });
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full(),
+    )
+}
+
 /// Sets `input`'s text and, when asked, the caret (in characters).
 fn set_input_text(
     input: &Entity<TextareaState>,
@@ -612,6 +638,7 @@ impl Composer {
             save: None,
             tick: None,
             previews: DraftPreviews::default(),
+            column: None,
             sweep_on: false,
             sweep_out: None,
             window: window.window_handle(),
@@ -675,6 +702,14 @@ impl Composer {
         } else {
             prefs.set(&key, &value.to_string())
         };
+    }
+
+    /// Writes the draft now instead of [`DRAFT_DELAY`] after the last key: the client is about to be let go, which drops
+    /// what is not written ([`Composer::let_go`]).
+    pub fn flush_draft(&mut self, cx: &gpui::App) {
+        if self.save.take().is_some() {
+            self.write_draft(cx);
+        }
     }
 
     /// The channel changed: its draft goes to the prefs, the next one is read back into the field.
@@ -827,6 +862,19 @@ impl Composer {
         };
         let this = cx.weak_entity();
         self.previews.analyse(&draft, source, this, cx);
+        cx.notify();
+    }
+
+    /// The x of a draft card: the card goes and the removal is read out. When the keyboard was in that card, it
+    /// moves to the next card's x, or to the field.
+    fn drop_preview(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let had_focus = self.previews.card_focused(url, window);
+        let next = self.previews.drop_card(url);
+        dilla_desktop_ui::a11y::announce(t("previews.dismissed"), window, cx);
+        if had_focus {
+            next.unwrap_or_else(|| self.input.read(cx).focus_handle(cx))
+                .focus(window, cx);
+        }
         cx.notify();
     }
 
@@ -1403,14 +1451,11 @@ impl Render for Composer {
             let me = cx.weak_entity();
             let enabled =
                 previews::source_for(self.slots.client.as_ref()).is_some_and(|s| s.enabled());
-            self.previews.cards(enabled, &|url| {
+            self.previews.cards(enabled, self.column, &|url| {
                 let me = me.clone();
                 std::rc::Rc::new(
-                    move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut gpui::App| {
-                        let _ = me.update(cx, |this, cx| {
-                            this.previews.drop_card(&url);
-                            cx.notify();
-                        });
+                    move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut gpui::App| {
+                        let _ = me.update(cx, |this, cx| this.drop_preview(&url, window, cx));
                     },
                 )
             })
@@ -1711,11 +1756,18 @@ impl Render for Composer {
                     cx.stop_propagation();
                 }
             }))
+            .debug_selector(|| "composer-area".to_owned())
             .relative()
             .w_full()
             .bg(color::BG)
             .px(len(AREA_PAD_X))
             .pb(len(14.))
+            // Notices stand above this box.
+            .child(dilla_desktop_ui::components::toast::notice_column(
+                gpui::Focusable::focus_handle(self, cx),
+            ))
+            // Measures the column: a card's lines are cut when it is built, so its width is needed a frame early.
+            .child(column_probe(cx.weak_entity(), self.column))
             // ComposerArea.tsx `top`: the command's bar, then the reply bar and the tray.
             .children(chips_bar)
             .children(reply_bar)

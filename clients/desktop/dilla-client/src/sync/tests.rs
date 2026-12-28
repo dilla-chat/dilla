@@ -215,6 +215,7 @@ fn engine_and_store(
     ));
     let instance = InstanceInfo {
         instance_id: [1; 16],
+        generation: 1,
         policy_version: 1,
         external_sender_pub: [0; 32],
     };

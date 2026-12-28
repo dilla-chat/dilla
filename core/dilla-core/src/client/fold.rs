@@ -3,6 +3,7 @@
 
 use super::wire;
 use crate::cbor::{CborError, decode_strict};
+use crate::envelope::{Envelope, EnvelopeType};
 use crate::mls::StorageError;
 use rusqlite::{OptionalExtension, params};
 use std::sync::LazyLock;
@@ -43,10 +44,8 @@ pub(super) fn resolve(
     group_id: &[u8; 16],
     msg_id: &[u8; 16],
 ) -> Result<Option<Target>, StorageError> {
-    c.query_row(
-        RESOLVE_SQL,
-        params![group_id.as_slice(), msg_id.as_slice()],
-        |r| {
+    c.prepare_cached(RESOLVE_SQL)?
+        .query_row(params![group_id.as_slice(), msg_id.as_slice()], |r| {
             Ok(Target {
                 seq: r.get::<_, i64>(0)? as u64,
                 status: r.get(1)?,
@@ -54,10 +53,9 @@ pub(super) fn resolve(
                 shown_body: r.get(3)?,
                 provenance: r.get(4)?,
             })
-        },
-    )
-    .optional()
-    .map_err(Into::into)
+        })
+        .optional()
+        .map_err(Into::into)
 }
 
 /// The blob ids of a stored envelope's attachments, by structural walk (L-CORE-33 step 2,
@@ -91,11 +89,28 @@ fn stored_blob_ids(envelope: &[u8]) -> Vec<[u8; 32]> {
 }
 
 /// Records the purge of the message at `seq`: the blob ids come from its stored envelope, so this runs before the
-/// envelope is blanked, in the same unit. A row already recorded stays as it is. `keep` are the files it leaves out.
+/// envelope is blanked, in the same unit. `keep` are the files it leaves out.
 fn record_purge(
     c: &rusqlite::Connection,
     group_id: &[u8; 16],
     seq: u64,
+    keep: &[[u8; 32]],
+) -> Result<(), StorageError> {
+    let envelope: Option<Vec<u8>> = c.query_row(
+        "SELECT envelope FROM app_messages WHERE group_id = ?1 AND seq = ?2",
+        params![group_id.as_slice(), seq as i64],
+        |r| r.get(0),
+    )?;
+    let ids = envelope.as_deref().map(stored_blob_ids).unwrap_or_default();
+    queue_purge(c, group_id, seq, ids, keep)
+}
+
+/// Queues the deletion of the files `ids` of the message at `seq`. A row already recorded stays as it is.
+fn queue_purge(
+    c: &rusqlite::Connection,
+    group_id: &[u8; 16],
+    seq: u64,
+    mut ids: Vec<[u8; 32]>,
     keep: &[[u8; 32]],
 ) -> Result<(), StorageError> {
     let g = group_id.as_slice();
@@ -107,12 +122,6 @@ fn record_purge(
         )
         .optional()?
         .ok_or_else(|| StorageError::Sqlite("app_groups row missing".into()))?;
-    let envelope: Option<Vec<u8>> = c.query_row(
-        "SELECT envelope FROM app_messages WHERE group_id = ?1 AND seq = ?2",
-        params![g, seq as i64],
-        |r| r.get(0),
-    )?;
-    let mut ids = envelope.as_deref().map(stored_blob_ids).unwrap_or_default();
     ids.retain(|id| !keep.contains(id));
     c.execute(
         "INSERT OR IGNORE INTO app_purges (group_id, seq, channel_id, blob_ids) VALUES (?1, ?2, ?3, ?4)",
@@ -121,22 +130,27 @@ fn record_purge(
     Ok(())
 }
 
-/// The files that the other shown rows with the author and the message id of the row at `seq` name: one envelope stored
+/// The files that the shown rows of `user` with the message id `msg_id`, but for the one at `seq`, name: one envelope stored
 /// twice is shown twice. A row that an unverified removal only hides counts as shown: it deletes no files.
 fn files_of_repeats(
     c: &rusqlite::Connection,
     group_id: &[u8; 16],
     seq: u64,
+    msg_id: &[u8],
+    user: &[u8; 16],
 ) -> Result<Vec<[u8; 32]>, StorageError> {
     let mut others = c.prepare_cached(
-        "SELECT COALESCE(o.envelope, h.envelope) FROM app_messages AS m JOIN app_messages AS o INDEXED BY app_messages_by_msg \
-         ON o.group_id = m.group_id AND o.msg_id = m.msg_id AND o.seq <> m.seq AND o.type = 0 \
-         AND o.sender_user = m.sender_user \
+        "SELECT COALESCE(o.envelope, h.envelope) FROM app_messages AS o INDEXED BY app_messages_by_msg \
          LEFT JOIN app_removal_held AS h ON h.group_id = o.group_id AND h.seq = o.seq \
-         WHERE m.group_id = ?1 AND m.seq = ?2 AND COALESCE(h.status, o.status) = 0 \
-         AND COALESCE(o.envelope, h.envelope) IS NOT NULL",
+         WHERE o.group_id = ?1 AND o.msg_id = ?3 AND o.seq <> ?2 AND o.type = 0 AND o.sender_user = ?4 \
+         AND COALESCE(h.status, o.status) = 0 AND COALESCE(o.envelope, h.envelope) IS NOT NULL",
     )?;
-    let mut rows = others.query(params![group_id.as_slice(), seq as i64])?;
+    let mut rows = others.query(params![
+        group_id.as_slice(),
+        seq as i64,
+        msg_id,
+        user.as_slice()
+    ])?;
     let mut files = Vec::new();
     while let Some(row) = rows.next()? {
         files.extend(stored_blob_ids(&row.get::<_, Vec<u8>>(0)?));
@@ -159,20 +173,39 @@ pub(super) fn record_own_purge(
     seq: u64,
     user: &[u8; 16],
 ) -> Result<(), StorageError> {
-    let own = c
+    let own: Option<Option<Vec<u8>>> = c
         .query_row(
-            "SELECT 1 FROM app_messages WHERE group_id = ?1 AND seq = ?2 AND type = 0 AND status = 0 \
+            "SELECT msg_id FROM app_messages WHERE group_id = ?1 AND seq = ?2 AND type = 0 AND status = 0 \
              AND sender_user = ?3",
             params![group_id.as_slice(), seq as i64, user.as_slice()],
-            |_| Ok(()),
+            |r| r.get(0),
         )
-        .optional()?
-        .is_some();
-    if own {
-        let keep = files_of_repeats(c, group_id, seq)?;
+        .optional()?;
+    if let Some(msg_id) = own {
+        let keep = match msg_id {
+            Some(msg_id) => files_of_repeats(c, group_id, seq, &msg_id, user)?,
+            None => Vec::new(),
+        };
         record_purge(c, group_id, seq, &keep)?;
     }
     Ok(())
+}
+
+/// The same for a message `env` that `user` sent from this device and that was deleted at `seq` before this device had
+/// stored it there: the outbox has the only list of its files.
+pub(super) fn record_sent_purge(
+    c: &rusqlite::Connection,
+    group_id: &[u8; 16],
+    seq: u64,
+    user: &[u8; 16],
+    env: &Envelope,
+) -> Result<(), StorageError> {
+    if env.kind != EnvelopeType::Message {
+        return Ok(());
+    }
+    let keep = files_of_repeats(c, group_id, seq, env.msg_id.as_bytes(), user)?;
+    let ids = env.attachments.iter().map(|a| a.blob_id).collect();
+    queue_purge(c, group_id, seq, ids, &keep)
 }
 
 /// The provenance of the row at `seq` (0 live, 1 restored, 2 shared); 0 when none is held.
@@ -297,7 +330,6 @@ pub(super) fn refold(
                     .is_some();
                 if deleted {
                     c.execute("UPDATE app_messages SET body = '', envelope = NULL WHERE group_id = ?1 AND seq = ?2", params![g, tr.seq as i64])?;
-                    super::bot_events::suppress_source(c, group_id, tr.seq as i64)?;
                 }
             }
             (FoldScope::Delete { user }, Some(tr)) => {
@@ -311,7 +343,6 @@ pub(super) fn refold(
                     .optional()?;
                 if first == Some(tr.seq as i64) {
                     c.execute(BLANK_EDITS_OF, params![g, id, user.as_slice(), rank])?;
-                    super::bot_events::suppress_edits_of(c, group_id, target, user, None)?;
                     super::removals::drop_held_edits(
                         c,
                         group_id,
@@ -332,7 +363,6 @@ pub(super) fn refold(
                 };
                 for (user, rank) in users {
                     c.execute(BLANK_EDITS_OF, params![g, id, user.as_slice(), rank])?;
-                    super::bot_events::suppress_edits_of(c, group_id, id, &user, None)?;
                     super::removals::drop_held_edits(
                         c,
                         group_id,
@@ -345,7 +375,7 @@ pub(super) fn refold(
             }
             _ => {}
         }
-        return Ok(());
+        return super::unlinked::owe_for(c, group_id, target, None);
     };
     // A trigger sequenced before the target is no fold of it, and a type 0 other than the target
     // is a repeat: neither changes the target.
@@ -389,7 +419,6 @@ pub(super) fn refold(
                 super::removals::set_row_aside(c, group_id, tr.seq as i64, t.seq)?;
             } else {
                 c.execute("UPDATE app_messages SET body = '', envelope = NULL WHERE group_id = ?1 AND seq = ?2", params![g, tr.seq as i64])?;
-                super::bot_events::suppress_source(c, group_id, tr.seq as i64)?;
             }
         }
         return Ok(());
@@ -441,6 +470,7 @@ pub(super) fn refold(
     }
     match scope {
         FoldScope::Full => {
+            super::unlinked::owe_for(c, group_id, target, Some(&t))?;
             c.execute(
                 "DELETE FROM app_reactions WHERE group_id = ?1 AND target = ?2",
                 params![g, id],
@@ -652,7 +682,6 @@ mod tests {
             super::super::schema::APP_SCHEMA_V4,
             super::super::schema::APP_INDEXES_V3,
             super::super::schema::APP_AUTHORITY,
-            super::super::schema::APP_BOT_EVENTS,
         ] {
             c.execute_batch(sql).expect("schema");
         }
@@ -831,8 +860,6 @@ mod tests {
             .expect("indexes");
         c.execute_batch(super::super::schema::APP_AUTHORITY)
             .expect("authority");
-        c.execute_batch(super::super::schema::APP_BOT_EVENTS)
-            .expect("Bot event journal");
         let g = [1u8; 16];
         let x = [2u8; 16];
         let alice = [3u8; 16];

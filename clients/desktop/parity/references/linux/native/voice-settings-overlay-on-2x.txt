@@ -43,7 +43,7 @@ Ring for calls
 Silent while your status is do not disturb
 Diagnostics
 Seasonal sounds
-Dilla 0.2.0-alpha.49
+Dilla 0.2.0-alpha.50
 Holiday versions of the call sounds on a few days a year. Turning	them off lasts one holiday.
 Seasonal effects
 Winter: 1 December – 6 January.

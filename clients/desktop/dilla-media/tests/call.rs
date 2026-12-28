@@ -1206,12 +1206,7 @@ fn seat_alice_with_bob_sending(
         dilla_media::gate::InputConfig::OPEN,
         NoiseMode::Off,
         move |n| match alice_tone {
-            Some(hz) => (0..FRAME_SAMPLES)
-                .map(|i| {
-                    let t = (n * FRAME_SAMPLES + i) as f64 / f64::from(RATE);
-                    ((t * hz * std::f64::consts::TAU).sin() * 8000.0) as i16
-                })
-                .collect(),
+            Some(hz) => sine(hz, n),
             None => vec![0; FRAME_SAMPLES],
         },
     )
@@ -1224,7 +1219,7 @@ fn seat_alice_with_bob_from(
     room_closes: dilla_media::RoomCloses,
     input: dilla_media::gate::InputConfig,
     noise: NoiseMode,
-    mut source: impl FnMut(usize) -> Vec<i16> + Send + 'static,
+    source: impl FnMut(usize) -> Vec<i16> + Send + 'static,
 ) -> (dilla_media::Call, support::live::Peer, support::live::Host) {
     let host = support::live::start_host();
     let (_group, alice, bob, _) = call_raw_bob();
@@ -1237,7 +1232,36 @@ fn seat_alice_with_bob_from(
 
     let feed = EpochFeed::new();
     feed.publish(alice_epoch(&alice));
-    let call = rt.block_on(async {
+    let options = dilla_media::CallOptions {
+        room_closes,
+        input,
+        ..dilla_media::CallOptions::default()
+    };
+    let call = alice_joins(rt, (url, a_token), feed, options, noise, source).expect("Alice joins");
+    bob_peer.next("connected", Duration::from_secs(30));
+    let mut levels = call.remote_audio_levels();
+    rt.block_on(async {
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            levels.wait_for(|l| l.contains_key(&b_dev)),
+        )
+        .await
+        .expect("Alice hears Bob within 30 s")
+        .expect("the call is live");
+    });
+    (call, bob_peer, host)
+}
+
+/// Alice's join: no speaker, and a microphone that sends frame `n` of `source` at the `n`th 10 ms tick.
+fn alice_joins(
+    rt: &tokio::runtime::Runtime,
+    (url, token): (String, String),
+    feed: std::sync::Arc<EpochFeed>,
+    options: dilla_media::CallOptions,
+    noise: NoiseMode,
+    mut source: impl FnMut(usize) -> Vec<i16> + Send + 'static,
+) -> Result<dilla_media::Call, dilla_media::MediaError> {
+    rt.block_on(async {
         let (tx, frames) = tokio::sync::mpsc::channel::<Vec<i16>>(50);
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_millis(10));
@@ -1257,7 +1281,7 @@ fn seat_alice_with_bob_from(
         dilla_media::Call::join_with(
             dilla_media::LiveKitToken {
                 url,
-                token: zeroize::Zeroizing::new(a_token),
+                token: zeroize::Zeroizing::new(token),
                 ice_servers: Vec::new(),
             },
             feed as std::sync::Arc<dyn EpochKeys>,
@@ -1265,26 +1289,59 @@ fn seat_alice_with_bob_from(
                 mic: dilla_media::Mic::Pcm { frames, noise },
                 playout: false,
                 key_timeout: Duration::from_secs(30),
-                room_closes,
-                input,
-                ..dilla_media::CallOptions::default()
+                ..options
             },
         )
         .await
-        .expect("Alice joins")
-    });
-    bob_peer.next("connected", Duration::from_secs(30));
-    let mut levels = call.remote_audio_levels();
-    rt.block_on(async {
-        tokio::time::timeout(
-            Duration::from_secs(30),
-            levels.wait_for(|l| l.contains_key(&b_dev)),
-        )
-        .await
-        .expect("Alice hears Bob within 30 s")
-        .expect("the call is live");
-    });
-    (call, bob_peer, host)
+    })
+}
+
+/// Frame `n` of a sine at `hz`.
+fn sine(hz: f64, n: usize) -> Vec<i16> {
+    (0..FRAME_SAMPLES)
+        .map(|i| {
+            let t = (n * FRAME_SAMPLES + i) as f64 / f64::from(RATE);
+            ((t * hz * std::f64::consts::TAU).sin() * 8000.0) as i16
+        })
+        .collect()
+}
+
+/// The person was muted by a moderator while they joined: the SFU refuses the microphone and the join fails. The app joins
+/// again with the same switch, whose mute the failed join must not leave shut: once they may speak, they are heard.
+#[test]
+#[ignore = "needs dillad with its SFU: target/dilla-testhost and the wasi core"]
+fn a_join_whose_microphone_was_refused_leaves_the_switch_to_the_next() {
+    let _serial = serial();
+    let rt = call_runtime();
+    let host = support::live::start_host();
+    let (_group, alice, bob, _) = call_raw_bob();
+    let (a_dev, room) = (hex(&alice.device), hex(&CALL));
+    let (url, b_token) = support::live::token(&host.control, &room, &hex(&bob.device));
+    let mut bob_peer = support::live::Peer::start(&url, &b_token, 660);
+    bob_peer.epoch(&support::live::bob_epoch(&bob));
+    let feed = EpochFeed::new();
+    feed.publish(alice_epoch(&alice));
+    let switch = dilla_media::MuteSwitch::new(false, false);
+    let join = |token| {
+        let options = dilla_media::CallOptions {
+            switch: switch.clone(),
+            ..dilla_media::CallOptions::default()
+        };
+        let tone = |n| sine(440.0, n);
+        alice_joins(&rt, token, feed.clone(), options, NoiseMode::Off, tone)
+    };
+
+    let refused = join(support::live::token_without_publish(
+        &host.control,
+        &room,
+        &a_dev,
+    ));
+    assert!(matches!(refused, Err(dilla_media::MediaError::Room(_))));
+
+    let call = join(support::live::token(&host.control, &room, &a_dev)).expect("Alice joins");
+    assert!(!call.is_muted() && !switch.is_muted());
+    support::live::hears(&mut bob_peer, &a_dev, 440.0, Duration::from_secs(20));
+    rt.block_on(call.leave());
 }
 
 /// Polls every 50 ms, for at most 5 s, until no frame transformer is alive in this process; the count left otherwise.
@@ -1404,6 +1461,96 @@ fn a_revoked_and_restored_microphone_is_published_again() {
         std::thread::sleep(Duration::from_millis(100));
     }
     rt.block_on(call.leave());
+}
+
+/// A mute made while the call publishes its microphone again (a lifted server mute, refused until the grant is back) takes
+/// effect at once and is on the new track: Bob hears nothing of Alice until she unmutes, and then he does. Only the
+/// call's audio edges are read, never the audio.
+///
+/// What it cannot show: a mute that lands inside the publish that succeeds (this one most likely lands before it), a
+/// sound before Bob's record starts over that has ended by then, and a track left open behind the feeder's silence. The
+/// unit tests in src/room/switch_tests.rs cover the first and the last.
+#[test]
+#[ignore = "needs dillad with its SFU: target/dilla-testhost and the wasi core"]
+fn a_mute_during_a_pending_republish_is_on_the_new_track() {
+    use std::future::{Future, poll_fn};
+    use std::task::Poll;
+    let _serial = serial();
+    let rt = call_runtime();
+    let (call, mut bob, host) =
+        seat_alice_with_bob_sending(&rt, dilla_media::RoomCloses::default(), Some(440.0));
+    let a_dev = call.identity();
+    support::live::hears(&mut bob, &a_dev, 440.0, Duration::from_secs(20));
+    let permission =
+        |speak: bool| support::live::set_permission(&host.control, &hex(&CALL), &a_dev, speak);
+    permission(false);
+    edges_until(&mut bob, "the revoked microphone goes quiet", |edges| {
+        edges["heard"]
+            .as_array()
+            .and_then(|h| h.last())
+            .is_some_and(|e| e["audible"] == false)
+    });
+
+    rt.block_on(async {
+        let mut republish = std::pin::pin!(call.republish_microphone());
+        let mut pending =
+            async || poll_fn(|cx| Poll::Ready(republish.as_mut().poll(cx).is_pending())).await;
+        assert!(pending().await, "no grant: the republish waits");
+        call.set_muted(true);
+        assert!(call.is_muted());
+        assert!(pending().await, "muted while the republish still waits");
+        permission(true);
+        // The SFU does not answer a publish without the grant, so this republish may give up; one made with the grant
+        // is answered.
+        if republish.await.is_err() {
+            call.republish_microphone()
+                .await
+                .expect("the microphone is published again");
+        }
+    });
+    assert!(call.is_muted());
+
+    // Bob's record starts over: a stream audible now would start it with an edge at this moment, before the unmute.
+    bob.send("listen");
+    bob.next("listening", Duration::from_secs(5));
+    let unmuted = wall_ms();
+    {
+        let _in = rt.enter();
+        call.set_muted(false);
+    }
+    let from_alice = |edges: &serde_json::Value| -> Vec<f64> {
+        edges["edges"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|e| e["device"] == a_dev.as_str() && e["audible"] == true)
+            .map(|e| e["t"].as_f64().expect("a time"))
+            .collect()
+    };
+    let edges = edges_until(&mut bob, "Bob hears Alice again", |e| {
+        !from_alice(e).is_empty()
+    });
+    let early = from_alice(&edges).iter().filter(|t| **t < unmuted).count();
+    assert_eq!(early, 0, "heard before the unmute");
+    rt.block_on(call.leave());
+}
+
+/// Bob's audio edges (`edges`) once `done` says so, asked for every 100 ms for at most 5 s.
+fn edges_until(
+    bob: &mut support::live::Peer,
+    what: &str,
+    done: impl Fn(&serde_json::Value) -> bool,
+) -> serde_json::Value {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        bob.send("edges");
+        let edges = bob.next("edges", Duration::from_secs(5));
+        if done(&edges) {
+            return edges;
+        }
+        assert!(Instant::now() < deadline, "not within 5 s: {what}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// A call left while its publisher renegotiates (a camera published just now: its offer goes out, and the room closes
@@ -1637,6 +1784,127 @@ fn the_local_tap_yields_the_sent_frames_while_publishing_and_none_after() {
         assert!(local.borrow().is_empty());
         call.leave().await;
     });
+}
+
+/// A camera ends at the press of its stop, with nobody unpublishing it: the viewer's picture of it goes, also when the
+/// press lands in its publish. The call's owner is told of no end, and the camera started after the stop is untouched.
+#[test]
+#[ignore = "needs dillad with its SFU: target/dilla-testhost and the wasi core"]
+fn a_stopped_camera_ends_itself_and_the_next_one_stays() {
+    use dilla_media::stop::{Stoppable, Stops, Stream};
+    const CAMERA: dilla_media::ShareKind = dilla_media::ShareKind::Camera;
+    let _serial = serial();
+    let rt = call_runtime();
+    let (call, mut bob, _host) = seat_alice_with_bob(&rt);
+    let mut ended = call.shares_ended().expect("taken once");
+    let stops = Stops::default();
+    let camera = || {
+        let pattern = dilla_media::TestPattern::new(CAMERA, 320, 240, 15);
+        let ticket = stops.ticket(Stream::Camera);
+        Box::new(Stoppable::new(Box::new(pattern), ticket, rt.handle()))
+    };
+    let mut bob_sees = |on: bool| sees_camera(&mut bob, on);
+
+    rt.block_on(call.publish_video(camera())).expect("it is up");
+    bob_sees(true);
+    stops.press(Stream::Camera);
+    bob_sees(false);
+    assert_eq!(call.share_frames(CAMERA), None);
+
+    let during = rt.block_on(async {
+        // The publish has asked the SFU for its track when the press comes.
+        tokio::join!(call.publish_video(camera()), async {
+            stops.press(Stream::Camera);
+        })
+        .0
+    });
+    assert!(matches!(during, Err(dilla_media::MediaError::Closed)));
+    assert_eq!(call.share_frames(CAMERA), None);
+    assert!(ended.try_recv().is_err(), "a stop is no end of its own");
+
+    rt.block_on(call.publish_video(camera())).expect("it is up");
+    bob_sees(true);
+    assert!(call.share_frames(CAMERA).is_some());
+    rt.block_on(call.leave());
+}
+
+/// Until Bob sees a camera (`on`), or none, for at most 20 s.
+fn sees_camera(bob: &mut support::live::Peer, on: bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        bob.send("videos");
+        let v = bob.next("videos", Duration::from_secs(5));
+        let frames = v["videos"].as_object().is_some_and(|m| {
+            m.iter()
+                .any(|(k, f)| k.ends_with(":Camera") && f["frames"].as_u64() > Some(3))
+        });
+        if frames == on {
+            return;
+        }
+        assert!(Instant::now() < deadline, "the camera at Bob: not {on}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// After a full reconnect the SDK has published the camera again under a new id. However it is stopped then, it goes at
+/// Bob: by its press, by its owner, as the call is just publishing it again, and for a new quality, which leaves one.
+#[test]
+#[ignore = "needs dillad with its SFU: target/dilla-testhost and the wasi core"]
+fn a_camera_stopped_after_a_full_reconnect_goes_at_the_others() {
+    use dilla_media::stop::{Stoppable, Stops, Stream};
+    const CAMERA: dilla_media::ShareKind = dilla_media::ShareKind::Camera;
+    let _serial = serial();
+    let rt = call_runtime();
+    let (call, mut bob, _host) = seat_alice_with_bob(&rt);
+    let stops = Stops::default();
+    let start = || {
+        let pattern = dilla_media::TestPattern::new(CAMERA, 320, 240, 15);
+        let ticket = stops.ticket(Stream::Camera);
+        let camera = Stoppable::new(Box::new(pattern), ticket, rt.handle());
+        rt.block_on(call.publish_video(Box::new(camera)))
+            .expect("it is up");
+    };
+    let reconnect = |unpublish: bool| {
+        let meanwhile = async {
+            if unpublish {
+                call.unpublish_video(CAMERA).await;
+            }
+        };
+        rt.block_on(async {
+            tokio::time::timeout(Duration::from_secs(30), call.reconnect_fully(meanwhile))
+                .await
+                .expect("connected again within 30 s")
+                .expect("the call goes on");
+        });
+    };
+
+    start();
+    sees_camera(&mut bob, true);
+    reconnect(false);
+    sees_camera(&mut bob, true);
+    stops.press(Stream::Camera);
+    sees_camera(&mut bob, false);
+
+    start();
+    sees_camera(&mut bob, true);
+    reconnect(false);
+    rt.block_on(call.configure_video(CAMERA, dilla_media::ShareOptions::default()))
+        .expect("the new quality");
+    sees_camera(&mut bob, true);
+    rt.block_on(call.unpublish_video(CAMERA));
+    sees_camera(&mut bob, false);
+
+    start();
+    sees_camera(&mut bob, true);
+    reconnect(true);
+    sees_camera(&mut bob, false);
+    // Bob lists no stream before its first picture, and this one has none: what the room lists tells.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while call.published_videos() > 0 {
+        assert!(Instant::now() < deadline, "published again, and it stays");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    rt.block_on(call.leave());
 }
 
 /// Jonas 2026-11-29 (macOS, Retina/5K at the `source` quality): a screen over 4K was sent at its own size, and every

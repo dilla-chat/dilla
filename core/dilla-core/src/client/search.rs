@@ -1,6 +1,7 @@
 //! Local search over displayable folded text.
 
 use super::error::E_CORE_INPUT;
+use super::search_refill::has_index;
 use super::{ClientCore, ClientError};
 use crate::cbor::Encoder;
 use crate::mls::StorageError;
@@ -116,7 +117,9 @@ pub(super) fn index_fold(
         let terms = tokenize(&body);
         if !terms.is_empty() {
             let terms = format!(" {}", terms.join(" "));
-            c.execute("INSERT INTO app_search_rows(group_id,seq,user_id,device_id,body,terms) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(group_id,seq) DO UPDATE SET user_id=excluded.user_id,device_id=excluded.device_id,body=excluded.body,terms=excluded.terms",params![group_id.as_slice(),seq as i64,user.as_slice(),device.as_slice(),body,terms])?;
+            // A row that says the same already is left alone: a reaction folds the message again, and changes no word.
+            c.execute("INSERT INTO app_search_rows(group_id,seq,user_id,device_id,body,terms) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(group_id,seq) DO UPDATE SET user_id=excluded.user_id,device_id=excluded.device_id,body=excluded.body,terms=excluded.terms \
+                WHERE body<>excluded.body OR user_id<>excluded.user_id OR device_id<>excluded.device_id",params![group_id.as_slice(),seq as i64,user.as_slice(),device.as_slice(),body,terms])?;
             return Ok(());
         }
     }
@@ -125,6 +128,33 @@ pub(super) fn index_fold(
         params![group_id.as_slice(), seq as i64],
     )?;
     Ok(())
+}
+
+/// Empties the full-text index of a store that has no search row left. The index only marks what is deleted from it: the
+/// words stay in its pages until it happens to merge them.
+pub(super) fn drop_words(c: &rusqlite::Connection) -> Result<(), StorageError> {
+    if holds_words(c)? {
+        c.execute(
+            "INSERT INTO app_search(app_search) VALUES('delete-all')",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) fn holds_words(c: &rusqlite::Connection) -> Result<bool, StorageError> {
+    let indexed: bool = c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='app_search_data')",
+        [],
+        |r| r.get(0),
+    )?;
+    // Ids up to 10 are the index's own two records (its averages and its structure); every page of words is above them.
+    Ok(indexed
+        && c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM app_search_data WHERE id>10)",
+            [],
+            |r| r.get(0),
+        )?)
 }
 
 /// Up to this many occurrences of its rarest word, a search reads that word's matches and sorts them; above it, it reads
@@ -226,12 +256,7 @@ fn rare_term<'t>(
     c: &rusqlite::Connection,
     terms: &'t [String],
 ) -> Result<Option<&'t String>, StorageError> {
-    let fts: Option<Vec<u8>> = c
-        .query_row("SELECT v FROM app_meta WHERE k='search_fts5'", [], |r| {
-            r.get(0)
-        })
-        .optional()?;
-    if fts.as_deref() != Some(&[1]) {
+    if !has_index(c)? {
         return Ok(None);
     }
     c.execute_batch(OCCURRENCES)?;

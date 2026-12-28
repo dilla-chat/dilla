@@ -615,3 +615,105 @@ fn a_window_wide_overlay_leaves_no_ghost_rail_or_bar(cx: &mut TestAppContext) {
         "the settings ledge keeps its snow"
     );
 }
+
+/// A host fading at `inner` inside a list fading at `outer`, with a ledge of `layer`.
+struct Fading {
+    outer: f32,
+    inner: f32,
+    layer: usize,
+}
+
+impl Render for Fading {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        ledge::begin(window, cx);
+        div().size_full().opacity(self.outer).child(
+            div()
+                .absolute()
+                .left(px(10.0))
+                .top(px(40.0))
+                .w(px(100.0))
+                .h(px(30.0))
+                .opacity(self.inner)
+                .child(ledge::ledge(
+                    LedgeKind::Embed,
+                    LedgeShape::Rounded(px(6.0)),
+                    px(40.0),
+                    self.layer,
+                )),
+        )
+    }
+}
+
+fn faded(cx: &mut TestAppContext, outer: f32, inner: f32, layer: usize) -> f32 {
+    let (view, vcx) = cx.add_window_view(|_, _| Fading {
+        outer,
+        inner,
+        layer,
+    });
+    vcx.simulate_resize(size(px(1280.0), px(800.0)));
+    let id = window_id(vcx);
+    vcx.update(|_, cx| ledge::open(id, cx));
+    vcx.update(|_, cx| cx.notify(view.entity_id()));
+    draw(vcx);
+    let got = visible(vcx, id);
+    assert_eq!(got.len(), 1, "a faint host's ledge is still there");
+    got[0].opacity
+}
+
+#[gpui::test]
+fn a_ledge_is_as_faint_as_its_host_is_drawn(cx: &mut TestAppContext) {
+    assert_eq!(faded(cx, 1.0, 1.0, 0), 1.0);
+    assert_eq!(
+        faded(cx, 0.5, 0.5, 0),
+        0.25,
+        "the list's fade times the row's"
+    );
+    assert_eq!(faded(cx, 1.0, 0.0, 0), 0.0, "a row that has not started");
+}
+
+/// Review focus 1: what sits on a dialog is painted inside the dialog's own fade.
+#[gpui::test]
+fn an_overlays_ledge_is_not_faded_a_second_time(cx: &mut TestAppContext) {
+    assert_eq!(faded(cx, 1.0, 0.5, 1), 1.0);
+}
+
+/// A cached view whose parent fades leaves its ledge anew at each step.
+struct FadingParent {
+    child: Entity<Scene>,
+    opacity: f32,
+}
+
+impl Render for FadingParent {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        ledge::begin(window, cx);
+        div().size_full().opacity(self.opacity).child(
+            AnyView::from(self.child.clone()).cached(gpui::StyleRefinement::default().size_full()),
+        )
+    }
+}
+
+#[gpui::test]
+fn a_cached_views_ledge_follows_its_parents_fade(cx: &mut TestAppContext) {
+    let child = cx.new(|_| Scene::new(vec![Item::Ledge(10.0, 40.0, 100.0, 30.0, 0)]));
+    let (parent, vcx) = cx.add_window_view(|_, _| FadingParent {
+        child: child.clone(),
+        opacity: 0.25,
+    });
+    vcx.simulate_resize(size(px(1280.0), px(800.0)));
+    let id = window_id(vcx);
+    vcx.update(|_, cx| ledge::open(id, cx));
+    for opacity in [0.25, 0.75, 1.0] {
+        vcx.update(|window, cx| {
+            parent.update(cx, |p, cx| {
+                p.opacity = opacity;
+                cx.notify();
+            });
+            if opacity == 0.25 {
+                // The store has just opened: every view leaves its ledges in it.
+                window.refresh();
+            }
+        });
+        draw(vcx);
+        assert_eq!(visible(vcx, id)[0].opacity, opacity);
+    }
+}

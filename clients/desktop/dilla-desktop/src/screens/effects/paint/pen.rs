@@ -1,5 +1,5 @@
 //! The drawing pen of the holidays: a canvas-like transform (`at`) and shapes in its local coordinates, gathered into one
-//! GPUI path per colour (and alpha step) and painted by `flush`. GPUI has no radial gradient, no blur on a path and no
+//! GPUI path per colour, alpha step and fade, painted by `flush`. GPUI has no radial gradient, no blur on a path and no
 //! additive blending (spec §4), so a glow is a round quad with a box shadow ([`glow`]): the drawing spike showed that
 //! stacked discs ring (Phase A plan, "Drawing spike").
 //!
@@ -25,9 +25,10 @@ const GLOW_CORE: f32 = 0.4;
 const GLOW_SIGMAS: f32 = 3.0;
 /// A leaf dab is this flat (`ref l.143`).
 const LEAF_FLAT: f32 = 0.42;
-/// Scratch capacities, allocated once.
+/// What the scratch buffers have room for from the start; one that needs more grows and keeps the room. A batch is one colour
+/// at one opacity (and one style): while a view enters, every row has an opacity of its own, so each brings its own batches.
 const POINTS_CAP: usize = 256;
-const BATCHES_CAP: usize = 32;
+const BATCHES_CAP: usize = 128;
 /// The call's pictures the pen keeps for a frame, allocated once.
 const PICTURES_CAP: usize = 32;
 
@@ -85,8 +86,17 @@ enum Style {
 struct Batch {
     color: u32,
     alpha: u8,
+    /// The pen's fade when it was drawn ([`Pen::fade`]).
+    fade: f32,
     style: Style,
     path: PathBuilder,
+}
+
+impl Batch {
+    /// The alpha it is painted at. The fade is not rounded to a step, so it is smooth and starts from nothing.
+    fn ink(&self) -> f32 {
+        f32::from(self.alpha) / ALPHA_STEPS * self.fade
+    }
 }
 
 /// A canvas-like transform: translate, rotate, scale.
@@ -110,10 +120,12 @@ impl Xf {
     }
 }
 
-/// The holidays' pen, reused frame to frame (its scratch is allocated once; GPUI's own path per colour batch is the one
-/// allocation of a frame that draws).
+/// The holidays' pen, reused frame to frame (its scratch keeps its room; a frame that draws allocates GPUI's own path for
+/// each batch, one per colour and opacity, and more scratch only when it needs more than any frame before it).
 pub struct Pen {
     xf: Xf,
+    /// What the alpha of the shapes drawn now is multiplied by ([`Pen::fade`]).
+    fade: f32,
     batches: Vec<Batch>,
     points: Vec<(f32, f32)>,
     /// This frame's pictures and what is drawn over them ([`Pen::hides`]).
@@ -156,6 +168,7 @@ impl Pen {
                 sx: 1.0,
                 sy: 1.0,
             },
+            fade: 1.0,
             batches: Vec::with_capacity(BATCHES_CAP),
             points: Vec::with_capacity(POINTS_CAP),
             pictures: Vec::with_capacity(PICTURES_CAP),
@@ -202,12 +215,16 @@ impl Pen {
         };
     }
 
+    /// Shapes from now on are drawn at `opacity` (0 to 1) times their own alpha, until the next `fade` or `flush`.
+    pub fn fade(&mut self, opacity: f32) {
+        self.fade = opacity;
+    }
+
     fn batch(&mut self, color: u32, alpha: u8, style: Style) -> &mut PathBuilder {
-        let i = match self
-            .batches
-            .iter()
-            .position(|b| b.color == color && b.alpha == alpha && b.style == style)
-        {
+        let fade = self.fade;
+        let i = match self.batches.iter().position(|b| {
+            b.color == color && b.alpha == alpha && b.fade == fade && b.style == style
+        }) {
             Some(i) => i,
             None => {
                 let path = match style {
@@ -219,6 +236,7 @@ impl Pen {
                 self.batches.push(Batch {
                     color,
                     alpha,
+                    fade,
                     style,
                     path,
                 });
@@ -231,7 +249,7 @@ impl Pen {
     /// The polygon in `points` (window coordinates) into the colour's fill, wound the one way.
     fn fill_points(&mut self, color: u32, alpha: f32) {
         let a = alpha_step(alpha);
-        if a == 0 || self.points.len() < 3 {
+        if a == 0 || self.fade <= 0.0 || self.points.len() < 3 {
             self.points.clear();
             return;
         }
@@ -368,7 +386,7 @@ impl Pen {
         let a = alpha_step(alpha);
         let scale = (self.xf.sx * self.xf.sy).abs().sqrt();
         let w = ((width * scale / WIDTH_STEP).round() as u16).max(1);
-        if a == 0 {
+        if a == 0 || self.fade <= 0.0 {
             return;
         }
         self.flatten(cmds, |pen| {
@@ -389,10 +407,18 @@ impl Pen {
     /// Paints every batch, in the order each colour was first used, and starts over.
     pub fn flush(&mut self, window: &mut Window) {
         for b in self.batches.drain(..) {
+            let ink = b.ink();
             if let Ok(path) = b.path.build() {
-                window.paint_path(path, color(b.color, f32::from(b.alpha) / ALPHA_STEPS));
+                window.paint_path(path, color(b.color, ink));
             }
         }
+        self.fade = 1.0;
+    }
+
+    /// Each batch's colour and the alpha `flush` paints it at, in order (tests).
+    #[cfg(test)]
+    pub fn inks(&self) -> Vec<(u32, f32)> {
+        self.batches.iter().map(|b| (b.color, b.ink())).collect()
     }
 
     /// How many colour batches wait for `flush` (tests).
@@ -577,5 +603,29 @@ mod tests {
         assert_eq!(pen.batches(), 1);
         assert_eq!(alpha_step(0.06), 1, "a faint glow is not lost");
         assert_eq!(alpha_step(1.0), 8);
+    }
+
+    #[test]
+    fn a_faded_pen_draws_as_faint_as_asked() {
+        let mut pen = Pen::new();
+        pen.fade(0.02);
+        pen.circle(0.0, 0.0, 3.0, 0xFF0000, 1.0);
+        assert_eq!(
+            pen.inks(),
+            vec![(0xFF0000, 0.02)],
+            "not raised to a whole alpha step"
+        );
+        pen.fade(0.0);
+        pen.circle(0.0, 0.0, 3.0, 0x00FF00, 1.0);
+        pen.stroke(
+            &[Cmd::Move(0.0, 0.0), Cmd::Line(4.0, 0.0)],
+            1.0,
+            0x00FF00,
+            1.0,
+        );
+        assert_eq!(pen.batches(), 1, "nothing invisible makes a batch");
+        pen.fade(1.0);
+        pen.circle(0.0, 0.0, 3.0, 0xFF0000, 1.0);
+        assert_eq!(pen.inks()[1], (0xFF0000, 1.0), "a batch of its own");
     }
 }

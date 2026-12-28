@@ -4,4 +4,5 @@ export const previews = {
   'previews.settingHelp': 'Show a preview of links you write. Dilla opens the page from this device, so the site sees your IP address. Nobody else fetches it.',
   'previews.cardName': 'Link preview: {title}, {host}',
   'previews.dismiss': 'Remove preview',
+  'previews.dismissed': 'Preview removed.',
 };

@@ -317,7 +317,7 @@ fn insert(db: &rusqlite::Connection, group: [u8; 16], seq: u64, ts: u64, body: &
     .expect("message");
     db.execute(
         "INSERT INTO app_search_rows(group_id,seq,user_id,device_id,body,terms) VALUES(?1,?2,?3,?4,?5,?6)",
-        rusqlite::params![group.as_slice(), seq as i64, AUTHOR.as_slice(), AUTHOR_DEVICE.as_slice(), body, format!(" {body}")],
+        rusqlite::params![group.as_slice(), seq as i64, AUTHOR.as_slice(), AUTHOR_DEVICE.as_slice(), body, format!(" {}", body.replace('é', "e").replace('ö', "o"))],
     )
     .expect("search row");
 }
@@ -816,4 +816,622 @@ fn a_hit_is_found_again_only_as_its_message_is_now() {
         code(alice.core.search_again("comet", &many)),
         "E_CORE_INPUT"
     );
+}
+
+/// Words of ten letters, others for every `seed`.
+fn words(seed: u64, count: usize) -> Vec<String> {
+    let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+    let mut letter = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        char::from(b'a' + (state >> 33) as u8 % 26)
+    };
+    (0..count)
+        .map(|_| (0..10).map(|_| letter()).collect())
+        .collect()
+}
+
+/// `word` with another last letter, which sorts right beside it.
+fn neighbour(word: &str) -> String {
+    let last = if word.ends_with('z') { 'y' } else { 'z' };
+    format!("{}{last}", &word[..word.len() - 1])
+}
+
+/// Alice's store in a plain file, as the app keeps it but for the key: with a write-ahead log.
+struct Plain {
+    path: std::path::PathBuf,
+}
+
+impl Plain {
+    fn new(name: &str) -> (Self, dilla_core::mls::ConnHandle) {
+        let name = format!("dilla-search-{name}-{}.db", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        let conn = rusqlite::Connection::open(&path).expect("sqlite file");
+        conn.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()))
+            .expect("a write-ahead log");
+        (
+            Self { path },
+            std::sync::Arc::new(std::sync::Mutex::new(conn)),
+        )
+    }
+
+    fn file(&self, suffix: &str) -> std::path::PathBuf {
+        let mut name = self.path.clone().into_os_string();
+        name.push(suffix);
+        name.into()
+    }
+
+    /// The bytes of the database and of the files beside it, as they are.
+    fn bytes(&self) -> Vec<u8> {
+        ["", "-wal", "-shm"]
+            .into_iter()
+            .flat_map(|suffix| std::fs::read(self.file(suffix)).expect(suffix))
+            .collect()
+    }
+}
+
+impl Drop for Plain {
+    fn drop(&mut self) {
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(self.file(suffix));
+        }
+    }
+}
+
+/// Messages of others, with a neighbour of every one of `beside`, in an index of small and so of many pages.
+fn crowd(alice: &Core, beside: &[String]) {
+    let mut said = words(1, 6_000);
+    said.extend(beside.iter().map(|word| neighbour(word)));
+    let mut db = alice.probe.lock().expect("db");
+    db.execute_batch("INSERT INTO app_search(app_search,rank) VALUES('pgsz',128)")
+        .expect("page size");
+    let tx = db.transaction().expect("transaction");
+    for (i, said) in said.chunks(10).enumerate() {
+        insert(&tx, QUIET, i as u64 + 1, NOW, &said.join(" "));
+    }
+    tx.commit().expect("commit");
+}
+
+/// Merges the index into one part, as SQLite does in time.
+fn merge(alice: &Core) {
+    let db = alice.probe.lock().expect("db");
+    db.execute_batch("INSERT INTO app_search(app_search) VALUES('optimize')")
+        .expect("one part");
+}
+
+/// The keys of the index's pages that start no word of a message.
+fn stray_keys(alice: &Core) -> Vec<String> {
+    let db = alice.probe.lock().expect("db");
+    db.execute_batch(
+        "INSERT INTO app_search(app_search) VALUES('integrity-check');
+         CREATE VIRTUAL TABLE IF NOT EXISTS temp.words USING fts5vocab('main','app_search','row');",
+    )
+    .expect("a sound index");
+    let read = |sql: &str| -> Vec<Vec<u8>> {
+        db.prepare(sql)
+            .and_then(|mut q| q.query_map([], |r| r.get(0))?.collect())
+            .expect(sql)
+    };
+    let live = read("SELECT CAST(term AS BLOB) FROM temp.words ORDER BY 1");
+    let keys = read("SELECT CAST(term AS BLOB) FROM app_search_idx WHERE length(term)>1");
+    keys.into_iter()
+        .map(|key| key[1..].to_vec())
+        .filter(|key| {
+            let at = live.partition_point(|word| word < key);
+            !live.get(at).is_some_and(|word| word.starts_with(key))
+        })
+        .map(|key| String::from_utf8_lossy(&key).into_owned())
+        .collect()
+}
+
+/// Which of `gone` are left in `bytes`: a whole word, or the end of one, since the index leaves out the letters that a
+/// word begins with in common with the word before.
+fn left(bytes: &[u8], gone: &[String]) -> Vec<String> {
+    // The neighbours of the first half end otherwise.
+    let ends = gone[gone.len() / 2..].iter().map(|word| &word[5..]);
+    let looked: std::collections::HashSet<&[u8]> = gone
+        .iter()
+        .map(String::as_str)
+        .chain(ends)
+        .map(str::as_bytes)
+        .collect();
+    let found: std::collections::BTreeSet<&[u8]> = [5, 10]
+        .into_iter()
+        .flat_map(|size| bytes.windows(size))
+        .filter(|part| looked.contains(part))
+        .collect();
+    let text = |part: &&[u8]| String::from_utf8_lossy(part).into_owned();
+    found.iter().map(text).collect()
+}
+
+/// The bytes of the search index's own tables.
+fn index_bytes(alice: &Core) -> Vec<u8> {
+    let db = alice.probe.lock().expect("db");
+    let mut bytes = Vec::new();
+    for (table, column) in [
+        ("app_search_data", "block"),
+        ("app_search_idx", "term"),
+        ("app_search_rows", "body"),
+        ("app_search_rows", "terms"),
+    ] {
+        let sql = format!("SELECT CAST({column} AS BLOB) FROM {table}");
+        let mut query = db.prepare(&sql).expect(&sql);
+        let mut rows = query.query([]).expect(&sql);
+        while let Some(row) = rows.next().expect(&sql) {
+            bytes.extend(row.get::<_, Vec<u8>>(0).expect(&sql));
+            bytes.push(0);
+        }
+    }
+    bytes
+}
+
+/// The words of one message: 340, of which the first half have a neighbour in the [`crowd`].
+fn long(seed: u64) -> (Vec<String>, String) {
+    let said = words(seed, 340);
+    let body = said.join(" ");
+    (said, body)
+}
+
+/// However a message goes, after the refill no word that only it had is left in the index, nor here in the file. SQLite may
+/// leave some in the unused space of its pages, though (`search_refill`). Under an edit the message keeps its first text
+/// (`app_messages.body`), and the index loses its words.
+#[test]
+fn a_deleted_messages_words_are_in_no_page_of_the_store() {
+    type Go = fn(&mut Core, &mut Core, &mut Relay, [u8; 16], u64);
+    let ways: [(&str, bool, Go); 6] = [
+        ("own-delete", true, |alice, _, relay, id, _| {
+            alice.send_request(relay, &GROUP, &request(2, Some(&id), "", &[]), NOW + 9);
+        }),
+        ("own-edit", true, |alice, _, relay, id, _| {
+            let edit = request(1, Some(&id), "other", &[]);
+            alice.send_request(relay, &GROUP, &edit, NOW + 9);
+        }),
+        ("delete", false, |alice, bob, relay, id, _| {
+            bob.send_request(relay, &GROUP, &request(2, Some(&id), "", &[]), NOW + 9);
+            alice.sync(relay);
+        }),
+        ("edit", false, |alice, bob, relay, id, _| {
+            let edit = request(1, Some(&id), "other", &[]);
+            bob.send_request(relay, &GROUP, &edit, NOW + 9);
+            alice.sync(relay);
+        }),
+        // How a message that expired goes too: the instance deletes it and says so.
+        ("instance", false, |alice, _, _, _, seq| {
+            alice.core.message_deleted(&GROUP, seq).expect("deleted");
+        }),
+        ("removal", false, |alice, bob, _, _, seq| {
+            let entry = signed_removal(bob, &GROUP, 1, seq);
+            alice
+                .core
+                .ingest_removals(&GROUP, &[entry])
+                .expect("removal");
+        }),
+    ];
+    for (way, own, go) in ways {
+        let (store, conn) = Plain::new(way);
+        let (_, mut relay, mut alice, mut bob) = alice_on_and_bob(conn);
+        ingest_core_list(&mut alice, &relay, &bob);
+        ingest_core_list(&mut bob, &relay, &alice);
+        let (gone, body) = long(2);
+        crowd(&alice, &gone[..170]);
+        let from = if own { &mut alice } else { &mut bob };
+        let (id, seq) = from.send(&mut relay, &GROUP, &body, NOW + 1);
+        alice.sync(&relay);
+        merge(&alice);
+        let held = |word: &String| alice.places(word).contains(&"app_search_idx.term".into());
+        assert!(gone.iter().any(held), "{way}: a word of it is a page's key");
+        go(&mut alice, &mut bob, &mut relay, id, seq);
+        refill(&mut alice);
+        assert_eq!(left(&index_bytes(&alice), &gone), [""; 0], "{way}");
+        if !way.ends_with("edit") {
+            assert_eq!(left(&store.bytes(), &gone), [""; 0], "{way}");
+        }
+        assert_eq!(stray_keys(&alice), [""; 0], "{way}");
+    }
+}
+
+/// The rows of a forgotten group go all at once, and their words with them.
+#[test]
+fn a_forgotten_groups_words_leave_the_index() {
+    let mut alice = three_channels();
+    let (gone, _) = long(5);
+    crowd(&alice, &gone[..170]);
+    for (i, said) in gone.chunks(10).enumerate() {
+        put(&alice, OTHER, i as u64 + 1, NOW, &said.join(" "));
+    }
+    merge(&alice);
+    alice
+        .probe
+        .lock()
+        .expect("db")
+        .execute(
+            "UPDATE app_groups SET kind=3 WHERE group_id=?1",
+            [OTHER.as_slice()],
+        )
+        .expect("a kind that is forgotten at open");
+    assert!(!stray_or_left(&alice, &gone).is_empty());
+    alice = alice.reopen();
+    assert_eq!(alice.core.interaction_groups_removed_at_open(), 1);
+    refill(&mut alice);
+    assert_eq!(stray_or_left(&alice, &gone), [""; 0]);
+}
+
+fn stray_or_left(alice: &Core, gone: &[String]) -> Vec<String> {
+    let mut found = stray_keys(alice);
+    found.extend(left(&index_bytes(alice), gone));
+    found
+}
+
+/// Deletes and edits as an older version did: the index only marks the words of a row that goes, and nothing says so.
+fn as_older(alice: &Core) {
+    alice
+        .probe
+        .lock()
+        .expect("db")
+        .execute_batch(
+            "INSERT INTO app_search(app_search,rank) VALUES('secure-delete',0);
+             DELETE FROM app_meta WHERE k IN ('search_words','search_owed');
+             DROP TRIGGER IF EXISTS app_search_rows_owed_delete;
+             DROP TRIGGER IF EXISTS app_search_rows_owed_update;",
+        )
+        .expect("an older store");
+}
+
+/// Every step of the refill that is owed. How many there were.
+fn refill(alice: &mut Core) -> usize {
+    let mut steps = 1;
+    while alice.core.refill_search_step().expect("step") {
+        steps += 1;
+        assert!(steps < 1_000, "it ends");
+    }
+    steps
+}
+
+fn matches(alice: &Core, query: &str) -> i64 {
+    let db = alice.probe.lock().expect("db");
+    db.query_row(
+        "SELECT count(*) FROM app_search WHERE app_search MATCH ?1",
+        [query],
+        |r| r.get(0),
+    )
+    .expect(query)
+}
+
+/// An older version edited a message: the words that both texts have are marked in the index, and a later deletion does not
+/// take them out.
+#[test]
+fn the_words_of_a_message_that_an_older_version_edited_go() {
+    let (store, conn) = Plain::new("older-edit");
+    let (_, mut relay, mut alice, _) = alice_on_and_bob(conn);
+    let gone = words(7, 340);
+    crowd(&alice, &gone[..170]);
+    as_older(&alice);
+    let (id, seq) = alice.send(&mut relay, &GROUP, &gone.join(" "), NOW + 1);
+    let edited = format!("other {}", gone[1..].join(" "));
+    alice.send_request(
+        &mut relay,
+        &GROUP,
+        &request(1, Some(&id), &edited, &[]),
+        NOW + 2,
+    );
+    alice = alice.reopen();
+    refill(&mut alice);
+    alice.core.message_deleted(&GROUP, seq).expect("deleted");
+    refill(&mut alice);
+    assert_eq!(left(&index_bytes(&alice), &gone), [""; 0]);
+    assert_eq!(left(&store.bytes(), &gone), [""; 0]);
+    assert_eq!(stray_keys(&alice), [""; 0]);
+}
+
+/// Somebody else reads the store when the refill ends, so its log cannot be emptied: it stays owed, also after a restart,
+/// no other refill begins meanwhile, and nothing waits for the reader.
+#[test]
+fn the_log_is_emptied_once_nobody_reads_the_store() {
+    let (store, conn) = Plain::new("reader");
+    conn.lock()
+        .expect("db")
+        .busy_timeout(std::time::Duration::from_secs(30))
+        .expect("a wait");
+    let (_, mut relay, mut alice, _) = alice_on_and_bob(conn);
+    let (gone, body) = long(11);
+    let (_, seq) = alice.send(&mut relay, &GROUP, &body, NOW + 1);
+    let reader = rusqlite::Connection::open(&store.path).expect("a reader");
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM app_messages;")
+        .expect("a snapshot");
+    alice.core.message_deleted(&GROUP, seq).expect("deleted");
+    let since = std::time::Instant::now();
+    for _ in 0..3 {
+        assert!(alice.core.refill_search_step().expect("step"), "it is owed");
+    }
+    alice = alice.reopen();
+    let refills = |alice: &Core| {
+        let db = alice.probe.lock().expect("db");
+        db.query_row("SELECT v FROM app_meta WHERE k='search_owed'", [], |r| {
+            r.get::<_, Vec<u8>>(0)
+        })
+        .expect("a mark")
+    };
+    put(&alice, GROUP, 900, NOW, "comet");
+    alice
+        .probe
+        .lock()
+        .expect("db")
+        .execute("DELETE FROM app_search_rows WHERE seq=900", [])
+        .expect("another one goes");
+    assert!(alice.core.refill_search_step().expect("step"));
+    assert_eq!(refills(&alice), [1], "the next refill waits for the log");
+    assert!(since.elapsed() < std::time::Duration::from_secs(20));
+    assert!(!left(&store.bytes(), &gone).is_empty(), "the log has them");
+    reader.execute_batch("COMMIT").expect("the reader ends");
+    assert!(!alice.core.refill_search_step().expect("step"));
+    assert_eq!(refills(&alice), [0]);
+    assert_eq!(left(&store.bytes(), &gone), [""; 0]);
+    let wait: i64 = alice
+        .probe
+        .lock()
+        .expect("db")
+        .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+        .expect("the wait");
+    assert_eq!(wait, 30_000, "the store's own setting");
+}
+
+/// What a deletion costs does not grow with the index: the work is left to the refill.
+#[test]
+#[allow(unsafe_code)] // SQLite counts its steps for a C function only.
+fn a_deletion_does_as_much_in_a_large_store_as_in_a_small_one() {
+    unsafe extern "C" fn count(steps: *mut std::ffi::c_void) -> std::ffi::c_int {
+        unsafe { *steps.cast::<u64>() += 1 };
+        0
+    }
+    let cost = |rows: u64| {
+        let mut alice = three_channels();
+        for seq in 1..=rows {
+            put(&alice, QUIET, seq, NOW, &format!("comet lantern{seq:05}"));
+        }
+        merge(&alice);
+        let mut steps = 0_u64;
+        let watch = |alice: &Core, by, f, to: *mut u64| {
+            let db = alice.probe.lock().expect("db");
+            unsafe { rusqlite::ffi::sqlite3_progress_handler(db.handle(), by, f, to.cast()) };
+            db.total_changes()
+        };
+        let before = watch(&alice, 1, Some(count as _), &mut steps);
+        alice
+            .core
+            .message_deleted(&QUIET, rows / 2)
+            .expect("deleted");
+        let changes = watch(&alice, 0, None, std::ptr::null_mut()) - before;
+        (steps, changes)
+    };
+    let (small, large) = (cost(300), cost(6_000));
+    assert!(small.0 > 100, "{small:?}: it is counted");
+    assert!(
+        large.0 < small.0 * 2 && large.1 < small.1 * 2,
+        "{small:?} {large:?}"
+    );
+}
+
+/// With thousands of messages that have it, a word has an index of its own. SQLite 3.54 leaves a mark of it when the last
+/// one goes, and then neither finds nor deletes all of the next word.
+#[test]
+fn a_very_common_word_that_goes_takes_no_other_with_it() {
+    let mut alice = three_channels();
+    let sql = |alice: &Core, sql: &str| {
+        let db = alice.probe.lock().expect("db");
+        db.execute_batch(sql).expect(sql);
+    };
+    {
+        let mut db = alice.probe.lock().expect("db");
+        let tx = db.transaction().expect("transaction");
+        for seq in 1..=6_000 {
+            let body = if seq % 100 == 0 {
+                "comet yam"
+            } else {
+                "comet zebra"
+            };
+            insert(&tx, QUIET, seq, NOW, body);
+        }
+        tx.commit().expect("commit");
+    }
+    merge(&alice);
+    sql(
+        &alice,
+        "DELETE FROM app_search_rows WHERE body='comet zebra'",
+    );
+    refill(&mut alice);
+    assert_eq!(
+        (matches(&alice, "comet yam"), matches(&alice, "zebra")),
+        (60, 0)
+    );
+    sql(&alice, "DELETE FROM app_search_rows WHERE seq<=2000");
+    refill(&mut alice);
+    assert_eq!(matches(&alice, "comet yam"), 40);
+    sql(&alice, "DELETE FROM app_search_rows");
+    refill(&mut alice);
+    let yam = |alice: &Core| index_bytes(alice).windows(3).any(|w| w == b"yam");
+    assert!(!yam(&alice));
+    assert_eq!(stray_keys(&alice), [""; 0]);
+}
+
+/// Stores that an older version and this one write to in turn, some of them emptied now and then. After each refill the
+/// index is sound, finds every message by its words, and has no word of any other.
+#[test]
+fn no_deleted_word_outlives_a_refill() {
+    for seed in 1..=24_u64 {
+        let mut alice = three_channels();
+        if seed % 2 == 0 {
+            let db = alice.probe.lock().expect("db");
+            db.execute_batch("INSERT INTO app_search(app_search,rank) VALUES('pgsz',64)")
+                .expect("small pages");
+        }
+        let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+        let mut random = |n: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 20) % n
+        };
+        let said = words(seed + 100, 4_000);
+        let mut next = said.iter();
+        let mut live: std::collections::BTreeMap<u64, Vec<String>> = Default::default();
+        let mut gone = Vec::new();
+        let mut seq = 0;
+        for round in 0..6 {
+            alice = alice.reopen();
+            if random(2) == 0 {
+                as_older(&alice);
+            }
+            for _ in 0..80 {
+                let db = alice.probe.lock().expect("db");
+                let some = live
+                    .keys()
+                    .nth(random(live.len().max(1) as u64) as usize)
+                    .copied();
+                match (random(10), some) {
+                    (0..=5, _) | (_, None) => {
+                        seq += 1;
+                        let body: Vec<String> = next.by_ref().take(5).cloned().collect();
+                        insert(&db, QUIET, seq, NOW, &body.join(" "));
+                        live.insert(seq, body);
+                    }
+                    (6 | 7, Some(at)) => {
+                        // An edit keeps most of its words.
+                        let body = live.get_mut(&at).expect("a live one");
+                        gone.push(std::mem::replace(
+                            &mut body[0],
+                            next.next().expect("a word").clone(),
+                        ));
+                        db.execute(
+                            "UPDATE app_search_rows SET body=?2,terms=' '||?2 WHERE seq=?1",
+                            rusqlite::params![at as i64, body.join(" ")],
+                        )
+                        .expect("edit");
+                    }
+                    (_, Some(at)) => {
+                        gone.extend(live.remove(&at).expect("a live one"));
+                        db.execute("DELETE FROM app_search_rows WHERE seq=?1", [at as i64])
+                            .expect("delete");
+                    }
+                }
+            }
+            if round % 3 == 2 {
+                gone.extend(std::mem::take(&mut live).into_values().flatten());
+                let db = alice.probe.lock().expect("db");
+                db.execute("DELETE FROM app_search_rows", [])
+                    .expect("empty");
+            }
+            alice = alice.reopen();
+            refill(&mut alice);
+            assert_eq!(stray_keys(&alice), [""; 0], "seed {seed}, round {round}");
+            // `left` looks for the ends of the second half. A live word can have the same five letters.
+            let twice = [gone.clone(), gone.clone()].concat();
+            let mut left = left(&index_bytes(&alice), &twice);
+            left.retain(|part| !live.values().flatten().any(|word| word.contains(part)));
+            assert_eq!(left, [""; 0], "seed {seed}, round {round}");
+            for body in live.values() {
+                assert_eq!(
+                    matches(&alice, &body.join(" ")),
+                    1,
+                    "seed {seed}, round {round}"
+                );
+            }
+        }
+    }
+}
+
+/// A large store takes many steps. A search between any two finds what is there and nothing that was deleted, the app may
+/// end after any of them, and what comes, changes or goes meanwhile is right in the new index.
+#[test]
+fn a_search_during_a_refill_shows_no_deleted_message() {
+    let mut alice = three_channels();
+    let rows = 6_000_u64;
+    {
+        let mut db = alice.probe.lock().expect("db");
+        let tx = db.transaction().expect("transaction");
+        for seq in 1..=rows {
+            insert(
+                &tx,
+                QUIET,
+                seq,
+                NOW + seq,
+                &format!("comet lantern{seq:05}"),
+            );
+        }
+        tx.commit().expect("commit");
+    }
+    let hit = |alice: &Core, word: &str| {
+        let page = alice
+            .core
+            .search(2, None, None, word, None, 50)
+            .expect("search");
+        search_page(&page).1.len()
+    };
+    alice.core.message_deleted(&QUIET, 1).expect("deleted");
+    let mut steps = 0;
+    while alice.core.refill_search_step().expect("step") {
+        steps += 1;
+        assert!(steps < 200, "it ends");
+        for seq in [steps + 1, rows / 2 + steps, rows - steps] {
+            assert_eq!(hit(&alice, &format!("lantern{seq:05} comet")), 1, "{seq}");
+            alice.core.message_deleted(&QUIET, seq).expect("deleted");
+            assert_eq!(hit(&alice, &format!("lantern{seq:05} comet")), 0, "{seq}");
+        }
+        put(&alice, BUSY, steps, NOW, &format!("comet meteor{steps}"));
+        assert_eq!(hit(&alice, &format!("meteor{steps}")), 1);
+        alice = alice.reopen();
+    }
+    assert!(steps > 3, "{steps} steps");
+    let check = |alice: &Core| {
+        assert_eq!(stray_keys(alice), [""; 0]);
+        assert_eq!(matches(alice, "comet"), (rows - 1 - 2 * steps) as i64);
+        assert_eq!(matches(alice, &format!("meteor{steps}")), 1);
+        for seq in 1..=steps {
+            assert_eq!(matches(alice, &format!("lantern{:05}", seq + 1)), 0);
+        }
+    };
+    assert_eq!(matches(&alice, "comet"), (rows - 1 - 2 * steps) as i64);
+    // Deletions while it ran owe the next one.
+    assert!(refill(&mut alice) > 1);
+    check(&alice);
+    assert_eq!(hit(&alice, &format!("lantern{:05} comet", rows)), 1);
+    assert_eq!(refill(&mut alice), 1, "nothing is owed");
+}
+
+/// Only a deletion or another text owes a refill, and a store that nobody looked at does.
+#[test]
+fn a_refill_is_owed_only_after_a_change() {
+    let mut alice = three_channels();
+    let changes = |alice: &Core| alice.probe.lock().expect("db").total_changes();
+    let sql = |alice: &Core, sql: &str| {
+        let db = alice.probe.lock().expect("db");
+        db.execute_batch(sql).expect(sql);
+    };
+    let does_nothing = |alice: &mut Core| {
+        let before = changes(alice);
+        assert!(!alice.core.refill_search_step().expect("step"));
+        changes(alice) == before
+    };
+    assert!(does_nothing(&mut alice), "a new store");
+    put(&alice, QUIET, 1, NOW, "comet");
+    put(&alice, QUIET, 2, NOW, "zebra");
+    sql(&alice, "UPDATE app_search_rows SET body=body");
+    assert!(does_nothing(&mut alice), "nothing went");
+    for change in [
+        "UPDATE app_search_rows SET body='meteor' WHERE seq=1",
+        "DELETE FROM app_search_rows WHERE seq=1",
+        "DELETE FROM app_meta WHERE k='search_owed'",
+    ] {
+        sql(&alice, change);
+        alice = alice.reopen();
+        assert!(!does_nothing(&mut alice), "{change}");
+        assert!(does_nothing(&mut alice), "{change}: once");
+    }
+    // Without the full-text index nothing is owed.
+    sql(
+        &alice,
+        "DELETE FROM app_search_rows; UPDATE app_meta SET v=x'00' WHERE k='search_fts5'",
+    );
+    assert!(does_nothing(&mut alice));
 }

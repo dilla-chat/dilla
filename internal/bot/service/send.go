@@ -48,6 +48,7 @@ type SendNative interface {
 	InspectGroup(context.Context, id.ID) (native.GroupInfo, error)
 	PrepareSend(context.Context, id.ID, id.ID, id.ID, []byte, uint64, uint64) (native.PreparedSend, error)
 	ConfirmSendReceipt(context.Context, id.ID, []byte) error
+	WaitingSends(context.Context, *id.ID) ([]native.WaitingSend, error)
 }
 
 type sendNative = SendNative
@@ -85,9 +86,11 @@ type SendCoordinator struct {
 }
 
 // WithoutSettleWait returns a copy of s whose sends do not wait for a busy group: the first busy refusal (helper
-// status 6) fails the send with ErrGroupBusy. Nothing is sealed or posted by then and the journal keeps the attempt
-// (prepareSettled), so the caller repeats the same send later. The Bot's welcome on a live join uses it so that it
-// never holds the feed worker; every other caller keeps the sendSettleWait wait. s itself is unchanged.
+// status 6) fails the send with ErrGroupBusy, and so does a settling of this same send that is under way. Nothing is
+// sealed or posted by this call then and the helper keeps nothing of it (prepareSettled), so the caller repeats the same
+// send later. A left post that keeps the group busy is settled by the next maintenance tick (wantLeft). The Bot's welcome
+// on a live join uses it so that it never holds the feed worker, and so do its release posts; every other caller keeps
+// the sendSettleWait wait. s itself is unchanged.
 func (s *SendCoordinator) WithoutSettleWait() *SendCoordinator {
 	c := *s
 	c.noSettle = true
@@ -125,12 +128,13 @@ func (s *SendCoordinator) sendGroup(ctx context.Context, in SendInput) (native.G
 }
 
 // prepareSettled is PrepareSend that waits while the helper answers busy. The refusal happens before anything is
-// sealed or posted and the journal keeps the attempt, so the same call is safe to repeat (it replays the durable
-// attempt); the group's own feed clears the cause. The wait ends with the context, or after settleWait, with the last
-// busy refusal. waited reports that the group was busy at least once, so its epoch may have moved since it was
-// inspected. A coordinator from WithoutSettleWait does not wait: the first busy refusal returns at once, wrapped in
-// ErrGroupBusy.
-func (s *SendCoordinator) prepareSettled(ctx context.Context, in SendInput) (prepared native.PreparedSend, waited bool, err error) {
+// sealed or posted and the helper keeps nothing of the attempt, so the same call is safe to repeat; the group's own feed
+// clears the cause. The wait ends with the context, or after settleWait, with the last busy refusal. waited reports that
+// the group was busy at least once, so its epoch may have moved since it was inspected. A coordinator from
+// WithoutSettleWait does not wait: the first busy refusal returns at once, wrapped in ErrGroupBusy, without a question to
+// the server. What makes the group busy may be a post that nobody asks about any more: a send that waits settles that one
+// first (settleLeft), one that does not leaves it to the next maintenance tick (wantLeft).
+func (s *SendCoordinator) prepareSettled(ctx context.Context, session sendSession, in SendInput) (prepared native.PreparedSend, waited bool, err error) {
 	wait, poll := s.settleWait, s.settlePoll
 	if wait <= 0 {
 		wait = sendSettleWait
@@ -149,10 +153,14 @@ func (s *SendCoordinator) prepareSettled(ctx context.Context, in SendInput) (pre
 			return prepared, sends > 1, err
 		}
 		if s.noSettle {
+			s.wantLeft(ctx, in.GroupID)
 			slog.InfoContext(ctx, "bot send group busy")
 			return native.PreparedSend{}, false, fmt.Errorf("%w: %w", ErrGroupBusy, err)
 		}
-		if sends == 1 {
+		if s.settleLeft(ctx, session, in.GroupID) {
+			continue
+		}
+		if deadline.IsZero() {
 			deadline = time.Now().Add(wait)
 			slog.InfoContext(ctx, "bot send waits for its group to settle")
 		}
@@ -250,6 +258,42 @@ func (s *SendCoordinator) sendWithPreflight(ctx context.Context, session sendSes
 }
 
 func (s *SendCoordinator) sendAttempt(ctx context.Context, session sendSession, in SendInput, preflight func(context.Context) error, resolveOnly bool) (protocol.SendReceipt, error) {
+	release, err := s.holdSend(ctx, in)
+	if err != nil {
+		return protocol.SendReceipt{}, err
+	}
+	receipt, err := s.attemptSend(ctx, session, in, preflight, resolveOnly)
+	if client.IsDeferred(err) {
+		// The server asked for patience and the caller makes the same send again.
+		time.AfterFunc(deferredSendHold, release)
+	} else {
+		release()
+	}
+	return receipt, err
+}
+
+// holdSend holds the send against being settled. If it is being settled right now, holdSend waits for the end of that
+// within the send's own time, or answers busy at once for a send that must not wait: the receipt lookup then finds the
+// outcome. A send that waits here holds nothing itself, so two sends cannot wait for each other.
+func (s *SendCoordinator) holdSend(ctx context.Context, in SendInput) (release func(), err error) {
+	for {
+		release, claimed := sendsHeld.hold(in.OperationID, in.AttemptID)
+		if claimed == nil {
+			return release, nil
+		}
+		if s.noSettle {
+			slog.InfoContext(ctx, "bot send is being settled")
+			return nil, ErrGroupBusy
+		}
+		select {
+		case <-claimed:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
+func (s *SendCoordinator) attemptSend(ctx context.Context, session sendSession, in SendInput, preflight func(context.Context) error, resolveOnly bool) (protocol.SendReceipt, error) {
 	if s == nil || session == nil || in.OperationID.IsZero() || in.AttemptID.IsZero() || in.GroupID.IsZero() || in.ExpectedGeneration == 0 || in.ExpectedGeneration > math.MaxInt64 || in.OriginalNow > math.MaxInt64 || len(in.RequestBody) == 0 || in.PredecessorAttemptID != nil && in.PredecessorAttemptID.IsZero() {
 		return protocol.SendReceipt{}, errors.New("invalid send input")
 	}
@@ -340,7 +384,7 @@ func (s *SendCoordinator) sendAttempt(ctx context.Context, session sendSession, 
 		}
 	}
 
-	prepared, waited, err := s.prepareSettled(ctx, in)
+	prepared, waited, err := s.prepareSettled(ctx, session, in)
 	if err != nil {
 		return protocol.SendReceipt{}, err
 	}

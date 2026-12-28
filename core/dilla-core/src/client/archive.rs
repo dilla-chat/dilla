@@ -18,9 +18,10 @@ use super::identity::{
     IdentityRecord, Unsealed, decode_phase, load_phase, malformed, open_sealed, ready, seal,
 };
 use super::messages::{STATUS_DELETED, STATUS_OK, StoredMessage, insert_message, refold_insert};
+use super::unlinked::shown_target;
 use super::{ClientCore, ClientError, schema};
 use crate::cbor::{CborError, Decoder, Encoder, decode_strict};
-use crate::envelope::Envelope;
+use crate::envelope::{Envelope, EnvelopeType};
 use crate::identity::{DeviceList, sha256};
 use crate::ids::{DeviceId, MsgId};
 use crate::mls::{DillaProvider, StorageError, UnitScope};
@@ -375,6 +376,24 @@ pub(super) fn blob16(v: Option<Vec<u8>>) -> Result<Option<[u8; 16]>, ()> {
         .transpose()
 }
 
+/// Whether a content row waits for its message: an edit (type 1) without `unlinked::shown_target`.
+fn waits(
+    c: &rusqlite::Connection,
+    group: &[u8; 16],
+    seq: u64,
+    kind: i64,
+    sender: &[u8; 16],
+    reply_to: Option<&[u8; 16]>,
+) -> Result<bool, StorageError> {
+    if kind != i64::from(EnvelopeType::Edit.as_u8()) {
+        return Ok(false);
+    }
+    let Some(target) = reply_to else {
+        return Ok(true);
+    };
+    Ok(shown_target(c, group, seq, sender, target)?.is_none())
+}
+
 /// The un-archived rows, in `(group_id, seq)` order, as many as fit `limit` bytes of plaintext (at
 /// least one, which must fit the largest bucket): the shown live and shared rows as content
 /// entries, and the deleted rows (status 2, any provenance) as deletion entries, whose envelope
@@ -382,20 +401,22 @@ pub(super) fn blob16(v: Option<Vec<u8>>) -> Result<Option<[u8; 16]>, ()> {
 /// `sender_user` may be null) and its original provenance: a restored row's (1) was live in the
 /// archive, so it goes as 0. A history envelope or opt-in (types 7 and 8, Part C wave 4) is never
 /// a content entry: the one carries a bundle key for another device that expires in 30 days, the
-/// other an opt-in only its live copy may stand for (`history_opt_ins`).
+/// other an opt-in only its live copy may stand for (`history_opt_ins`). An edit whose message is
+/// not shown here is passed over and stays un-archived (`waits`): the message may have been
+/// removed, or may still come.
 fn take_rows(c: &rusqlite::Connection, limit: usize) -> Result<Vec<Row>, ClientError> {
     let mut stmt = c
         .prepare(
             "SELECT m.group_id, g.target_id, m.epoch, m.seq, m.sender_user, m.sender_device, \
-             m.recv_ts, m.envelope, m.provenance, m.shared_by, m.provenance FROM app_messages m \
-             JOIN app_groups g ON g.group_id = m.group_id \
+             m.recv_ts, m.envelope, m.provenance, m.shared_by, m.provenance, m.type, m.reply_to \
+             FROM app_messages m JOIN app_groups g ON g.group_id = m.group_id \
              WHERE m.archived = 0 AND m.status = 0 AND m.envelope IS NOT NULL \
              AND m.provenance IN (0, 2) AND m.sender_user IS NOT NULL AND m.type NOT IN (7, 8) \
              UNION ALL \
              SELECT m.group_id, g.target_id, m.epoch, m.seq, m.sender_user, m.sender_device, \
              m.recv_ts, NULL, CASE m.provenance WHEN 2 THEN 2 ELSE 0 END, \
-             CASE m.provenance WHEN 2 THEN m.shared_by END, m.provenance FROM app_messages m \
-             JOIN app_groups g ON g.group_id = m.group_id \
+             CASE m.provenance WHEN 2 THEN m.shared_by END, m.provenance, NULL, NULL \
+             FROM app_messages m JOIN app_groups g ON g.group_id = m.group_id \
              WHERE m.archived = 0 AND m.status = 2 \
              ORDER BY 1, 4",
         )
@@ -423,6 +444,14 @@ fn take_rows(c: &rusqlite::Connection, limit: usize) -> Result<Vec<Row>, ClientE
         let (epoch, seq, recv_ts, provenance) = (int(2)?, int(3)?, int(6)?, int(8)?);
         if (provenance == 2) != shared_by.is_some() {
             return Err(broken());
+        }
+        if envelope.is_some() {
+            let kind: i64 = r.get(11).map_err(StorageError::from)?;
+            let reply_to = blob16(get(12)?).map_err(|_| broken())?;
+            let sender = sender_user.as_ref().ok_or_else(broken)?;
+            if waits(c, &group_id, seq, kind, sender, reply_to.as_ref())? {
+                continue;
+            }
         }
         let entry = encode_entry(&EntryFields {
             group_id: &group_id,
@@ -456,6 +485,13 @@ fn take_rows(c: &rusqlite::Connection, limit: usize) -> Result<Vec<Row>, ClientE
         });
     }
     Ok(out)
+}
+
+/// The seqs that `take_rows` takes as content, with no limit.
+#[cfg(test)]
+pub(super) fn content_seqs(c: &rusqlite::Connection) -> Vec<u64> {
+    let rows = take_rows(c, usize::MAX).expect("take_rows");
+    rows.iter().filter(|r| !r.deletion).map(|r| r.seq).collect()
 }
 
 /// The chunk plaintext `[v = 2, device_id, chunk_seq, entries, pad, sig]`, padded to the smallest
@@ -664,6 +700,7 @@ fn restore_entries(
     let mut refused: std::collections::BTreeMap<Sender, &'static str> =
         std::collections::BTreeMap::new();
     for entry in entries {
+        super::sync::settle_copy(c, &rec.user_id, &rec.device_id, entry)?;
         match restore_entry(c, entry)? {
             Fate::Imported => {}
             Fate::Skipped | Fate::Awaiting => {
@@ -767,6 +804,13 @@ pub(super) fn restore_entry(
     };
     // A removal always wins (ruling R54): a removed message is never restored.
     if super::removals::keeps_out(c, &entry.group_id, entry.seq, env.kind)? {
+        // The archive has the message, and maybe no other device knows that it was deleted: the deletion travels.
+        if super::removals::is_removed(c, &entry.group_id, entry.seq)?
+            && !super::removals::exists(c, "app_messages", &entry.group_id, entry.seq)?
+        {
+            store_deletion(c, entry, false)?;
+        }
+        type_marker(c, entry, env.kind)?;
         return Ok(Fate::Skipped);
     }
     // protocol/04 § Envelope limits: an entry carries no credential, so a type-0 body over 4 000
@@ -834,6 +878,7 @@ pub(super) fn restore_entry(
         // carry the same message (the same C) from the same sender at the same epoch as the
         // signed entry (ruling R51): the raise never launders another sender's row.
         if provenance <= rank || status != 0 {
+            type_marker(c, entry, env.kind)?;
             return Ok(Fate::Skipped);
         }
         let agrees = envelope
@@ -902,6 +947,9 @@ pub(super) fn restore_entry(
             entry.shared_by.as_ref().map(<[u8; 16]>::as_slice)
         ],
     )?;
+    if env.kind == EnvelopeType::Edit {
+        super::unlinked::owe(c)?;
+    }
     // No `own`: a restored own delete was this account's once already, so it records no purge.
     refold_insert(
         c,
@@ -913,6 +961,63 @@ pub(super) fn restore_entry(
         None,
     )?;
     Ok(Fate::Imported)
+}
+
+/// Stores a deleted marker as provenance 1 at the seq of `entry`, which no row holds. `archived`: the archive has the
+/// deletion, so this device does not write it there again.
+fn store_deletion(
+    c: &rusqlite::Connection,
+    entry: &Entry<'_>,
+    archived: bool,
+) -> Result<(), StorageError> {
+    insert_message(
+        c,
+        &StoredMessage {
+            group_id: &entry.group_id,
+            seq: entry.seq,
+            epoch: entry.epoch,
+            recv_ts: entry.recv_ts,
+            status: STATUS_DELETED,
+            reason: "",
+            sender_user: entry.sender_user.as_ref(),
+            sender_device: &entry.sender_device,
+            sender_leaf: None,
+            sender_sig_key: None,
+            sender_kind: None,
+            sender_tier: None,
+            msg_id: None,
+            ty: None,
+            reply_to: None,
+            thread_id: None,
+            body: "",
+            envelope: None,
+            franking_tag: &[0; 32],
+            mention: false,
+        },
+    )?;
+    c.execute(
+        "UPDATE app_messages SET provenance = 1, shared_by = NULL, archived = ?3 \
+         WHERE group_id = ?1 AND seq = ?2",
+        rusqlite::params![entry.group_id.as_slice(), entry.seq as i64, archived],
+    )?;
+    Ok(())
+}
+
+/// A deleted marker without a type shows as a deleted message. The archive's copy of the row, of `kind`, tells when it was
+/// something else.
+fn type_marker(
+    c: &rusqlite::Connection,
+    entry: &Entry<'_>,
+    kind: EnvelopeType,
+) -> Result<(), StorageError> {
+    if kind != EnvelopeType::Message {
+        c.execute(
+            "UPDATE app_messages SET type = ?3 WHERE group_id = ?1 AND seq = ?2 \
+             AND status = 2 AND type IS NULL AND provenance <> 0",
+            rusqlite::params![entry.group_id.as_slice(), entry.seq as i64, kind.as_u8()],
+        )?;
+    }
+    Ok(())
 }
 
 /// A deletion entry (ruling R55): the writer's device saw the row deleted or removed. It blanks a
@@ -949,38 +1054,7 @@ fn restore_deletion(c: &rusqlite::Connection, entry: &Entry<'_>) -> Result<Fate,
             super::search::index_fold(c, &entry.group_id, entry.seq)?;
             super::messages::refold_shape(c, &entry.group_id, shape)?;
         }
-        None => {
-            insert_message(
-                c,
-                &StoredMessage {
-                    group_id: &entry.group_id,
-                    seq: entry.seq,
-                    epoch: entry.epoch,
-                    recv_ts: entry.recv_ts,
-                    status: STATUS_DELETED,
-                    reason: "",
-                    sender_user: entry.sender_user.as_ref(),
-                    sender_device: &entry.sender_device,
-                    sender_leaf: None,
-                    sender_sig_key: None,
-                    sender_kind: None,
-                    sender_tier: None,
-                    msg_id: None,
-                    ty: None,
-                    reply_to: None,
-                    thread_id: None,
-                    body: "",
-                    envelope: None,
-                    franking_tag: &[0; 32],
-                    mention: false,
-                },
-            )?;
-            c.execute(
-                "UPDATE app_messages SET provenance = 1, shared_by = NULL, archived = 1 \
-                 WHERE group_id = ?1 AND seq = ?2",
-                key,
-            )?;
-        }
+        None => store_deletion(c, entry, true)?,
     }
     Ok(Fate::Imported)
 }
@@ -1047,7 +1121,8 @@ impl ClientCore {
     /// It takes the un-archived ok rows with an envelope, live (provenance 0) or shared (2), in
     /// `(group_id, seq)` order, as many as fit `max_plain` bytes of plaintext (at most 4 MiB; a
     /// first row past a smaller budget goes alone). A restored row (provenance 1) is never taken as
-    /// content; a deleted row of any provenance not yet archived goes as a deletion entry (R55).
+    /// content; a deleted row of any provenance not yet archived goes as a deletion entry (R55). An
+    /// edit waits, un-archived, until its message is shown on this device.
     /// The plaintext is padded to the 64 KiB, 256 KiB, 1 MiB or 4 MiB bucket, so it may exceed a
     /// `max_plain` below a bucket. Each build takes a fresh `chunk_seq`, because the instance keeps
     /// the first bytes stored under one; the rows are marked only by `archive_chunk_uploaded` with
@@ -1120,19 +1195,29 @@ impl ClientCore {
     /// uploads a chunk once 1 MiB of new entries waits, or after 24 hours): the un-archived rows
     /// `archive_chunk_build` takes, content and deletion entries alike, each counted as its entry
     /// encodes, without the list head or the chunk's frame and pad. A row a build took stays counted
-    /// until `archive_chunk_uploaded` confirms it. Reads only lengths, never an envelope.
+    /// until `archive_chunk_uploaded` confirms it. An edit that waits for its message counts nothing:
+    /// no build takes it. Of an envelope, only its length is read.
+    ///
+    /// The client asks at every tick, and members decide how many edits wait, so the rows are only looked at after a
+    /// change to the store.
     pub fn archive_pending_bytes(&self) -> Result<u64, ClientError> {
         self.read(|c| {
+            let changes = c.total_changes();
+            if let Some((at, total)) = self.archive_pending.get()
+                && at == changes
+            {
+                return Ok(total);
+            }
             let mut stmt = c.prepare(
                 "SELECT m.epoch, m.seq, m.sender_user IS NOT NULL, m.recv_ts, length(m.envelope), \
-                 m.shared_by IS NOT NULL FROM app_messages m \
-                 JOIN app_groups g ON g.group_id = m.group_id \
+                 m.shared_by IS NOT NULL, m.group_id, m.type, m.sender_user, m.reply_to \
+                 FROM app_messages m JOIN app_groups g ON g.group_id = m.group_id \
                  WHERE m.archived = 0 AND m.status = 0 AND m.envelope IS NOT NULL \
                  AND m.provenance IN (0, 2) AND m.sender_user IS NOT NULL AND m.type NOT IN (7, 8) \
                  UNION ALL \
                  SELECT m.epoch, m.seq, m.sender_user IS NOT NULL, m.recv_ts, NULL, \
-                 m.provenance = 2 AND m.shared_by IS NOT NULL FROM app_messages m \
-                 JOIN app_groups g ON g.group_id = m.group_id \
+                 m.provenance = 2 AND m.shared_by IS NOT NULL, NULL, NULL, NULL, NULL \
+                 FROM app_messages m JOIN app_groups g ON g.group_id = m.group_id \
                  WHERE m.archived = 0 AND m.status = 2",
             )?;
             let mut rows = stmt.query([])?;
@@ -1141,6 +1226,14 @@ impl ClientCore {
                 let int = |i: usize| -> Result<u64, StorageError> {
                     Ok(u64::try_from(r.get::<_, i64>(i)?).unwrap_or(0))
                 };
+                // A content row: a deletion's type is null here.
+                if let Some(kind) = r.get::<_, Option<i64>>(7)? {
+                    let (group, sender): ([u8; 16], [u8; 16]) = (r.get(6)?, r.get(8)?);
+                    let reply_to: Option<[u8; 16]> = r.get(9)?;
+                    if waits(c, &group, int(1)?, kind, &sender, reply_to.as_ref())? {
+                        continue;
+                    }
+                }
                 let opt16 = |present: bool| if present { 17 } else { 1 };
                 let envelope = r.get::<_, Option<i64>>(4)?.map_or(1, |n| {
                     let n = u64::try_from(n).unwrap_or(0);
@@ -1161,6 +1254,7 @@ impl ClientCore {
                     + opt16(r.get::<_, bool>(5)?);
                 total = total.saturating_add(entry);
             }
+            self.archive_pending.set(Some((changes, total)));
             Ok(total)
         })
     }
@@ -1637,5 +1731,32 @@ mod decode_tests {
             !opens(&sparse(false, true)),
             "a content entry with no sender user"
         );
+    }
+}
+
+#[cfg(test)]
+mod pending_tests {
+    use super::ClientCore;
+    use std::sync::{Arc, Mutex};
+
+    /// The rows are read once for each change to the store, however often the client asks.
+    #[test]
+    fn the_pending_bytes_are_counted_again_only_after_a_change() {
+        let conn = Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
+        let core = ClientCore::open(conn.clone()).unwrap();
+        assert_eq!(core.archive_pending_bytes().unwrap(), 0);
+        let (changes, _) = core.archive_pending.get().expect("kept");
+        core.archive_pending.set(Some((changes, 7)));
+        assert_eq!(core.archive_pending_bytes().unwrap(), 7, "not counted");
+        conn.lock()
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO app_groups(group_id,kind,target_id,state) VALUES(zeroblob(16),0,zeroblob(16),2);
+                 INSERT INTO app_messages(group_id,seq,epoch,recv_ts,status,sender_device,franking_tag)
+                   VALUES(zeroblob(16),1,1,1,2,zeroblob(16),zeroblob(32));",
+            )
+            .unwrap();
+        // The deletion's entry: a head, two ids, three small numbers, a device and three nulls.
+        assert!(core.archive_pending_bytes().unwrap() > 50);
     }
 }

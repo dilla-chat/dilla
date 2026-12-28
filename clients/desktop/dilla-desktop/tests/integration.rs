@@ -1638,7 +1638,6 @@ fn a_full_outbox_stops_removals_and_never_warnings(cx: &mut TestAppContext) {
         msg: m.theirs,
         seq: item.seq.unwrap(),
         reason: "spam".to_owned(),
-        excerpt: String::new(),
     };
     let draft = format!("/delete message:{} reason:spam", m.theirs.hex());
     assert_eq!(

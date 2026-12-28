@@ -940,6 +940,10 @@ export const RELEASE_JOBS = ['tag', 'rust-wasi', 'bot-release', 'go-release', 'r
 const STARTS_A_WORKFLOW = /\bgh\s+workflow\s+run\b|\/dispatches\b/;
 /** The only actions server-release.yml may use, each pinned to a commit: no action that could start a workflow. */
 const SERVER_RELEASE_ACTIONS = /^actions\/(?:checkout|upload-artifact|download-artifact|setup-[a-z]+)@[0-9a-f]{40}$/;
+/** The one other action, in the release job alone: it signs which workflow and commit built each asset. */
+const ATTEST_ACTION = /^actions\/attest-build-provenance@[0-9a-f]{40}$/;
+/** The release job's token, exactly: it creates the release and signs the attestations. No other job may do either. */
+const SERVER_RELEASE_PERMISSIONS = { contents: 'write', 'id-token': 'write', attestations: 'write' };
 /** A permissions block granting actions: write (write-all included). */
 const writesActions = (permissions) => permissions === 'write-all' || (permissions !== null && typeof permissions === 'object' && permissions.actions === 'write');
 /** The dry run (version 0.0.0-dryrun.<n>) creates its release as a draft: the one --draft the workflow may hold. */
@@ -1037,7 +1041,9 @@ const RELEASE_NEEDS = { 'rust-wasi': ['tag'], 'bot-release': ['tag', 'rust-wasi'
 export function checkReleaseWorkflow(root) {
   const file = 'server-release.yml';
   const text = readFileSync(join(root, '.github', 'workflows', file), 'utf8');
-  const ci = [WORKFLOWS.server].map(({ file: ciFile }) => { try { return readFileSync(join(root, '.github', 'workflows', ciFile), 'utf8'); } catch { return ''; } }).join('\n');
+  const read = (other) => { try { return readFileSync(join(root, '.github', 'workflows', other), 'utf8'); } catch { return ''; } };
+  const [ci, desktop] = [WORKFLOWS.server.file, 'desktop-release.yml'].map(read);
+  const usedIn = (workflow, action) => new RegExp(`uses:\\s*${action.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:\\s|$)`, 'm').test(workflow);
   const problems = [];
   const lines = text.split('\n');
   checkGoModuleDownloads(splitJobs(text), problems, file);
@@ -1045,11 +1051,14 @@ export function checkReleaseWorkflow(root) {
   lines.forEach((line, i) => {
     checkActionReference(line, file, i + 1, problems);
     for (const { re, what } of FORBIDDEN) {
-      if (re.test(line)) problems.push(`${file}:${i + 1}: forbidden "${what}" — a release is fail-closed (R22)`);
+      if (re.test(line) && !isFirstAttestation(lines, i)) problems.push(`${file}:${i + 1}: forbidden "${what}" — a release is fail-closed (R22)`);
     }
-    const uses = /^\s*(?:- )?uses:\s*(\S+)/.exec(unpinned(line));
-    if (uses && !new RegExp(`uses:\\s*${uses[1].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:\\s|$)`, 'm').test(unpinned(ci))) {
-      problems.push(`${file}:${i + 1}: ${uses[1]} is not an action server.yml uses; use its actions, pinned to a commit as they are there`);
+    const uses = /^\s*(?:- )?uses:\s*(\S+)/.exec(line);
+    if (uses?.[1].startsWith('actions/attest-build-provenance@')) {
+      if (!usedIn(desktop, uses[1])) problems.push(`${file}:${i + 1}: ${uses[1]} is not the pin desktop-release.yml uses`);
+    } else if (uses) {
+      const [, action] = /uses:\s*(\S+)/.exec(unpinned(line));
+      if (!usedIn(unpinned(ci), action)) problems.push(`${file}:${i + 1}: ${action} is not an action server.yml uses; use its actions, pinned to a commit as they are there`);
     }
   });
   if (!/^ {2}push:\n {4}tags: \['v\*', 'server-v\*'\]$/m.test(text)) problems.push(`${file}: must run on a push of tags 'v*' and 'server-v*'`);
@@ -1151,10 +1160,28 @@ export function checkReleaseWorkflow(root) {
     if ((job?.steps ?? []).some((step) => STARTS_A_WORKFLOW.test(String(step?.run ?? '')))) problems.push(`${file}: job "${name}" starts a workflow; server-release.yml must start no other workflow`);
     if (writesActions(job?.permissions)) problems.push(`${file}: job "${name}" asks for actions: write; server-release.yml must start no other workflow`);
     for (const step of job?.steps ?? []) {
-      if (typeof step?.uses === 'string' && !SERVER_RELEASE_ACTIONS.test(step.uses)) {
-        problems.push(`${file}: job "${name}" uses ${step.uses}; server-release.yml uses only the pinned actions/checkout, upload-artifact, download-artifact and setup-* actions`);
+      if (typeof step?.uses === 'string' && !SERVER_RELEASE_ACTIONS.test(step.uses) && !(name === 'release' && ATTEST_ACTION.test(step.uses))) {
+        problems.push(`${file}: job "${name}" uses ${step.uses}; server-release.yml uses only the pinned actions/checkout, upload-artifact, download-artifact and setup-* actions, and in the release job attest-build-provenance`);
       }
     }
+  }
+  // Provenance: the release job alone may sign, and it signs every file it publishes before it publishes them. A release
+  // is immutable, so an attestation that fails afterwards would leave files nobody can verify.
+  const signs = (permissions) => permissions === 'write-all' || (permissions !== null && typeof permissions === 'object' && ['id-token', 'attestations'].some((held) => permissions[held] === 'write'));
+  if (signs(doc?.permissions)) problems.push(`${file}: the workflow asks for id-token or attestations: write; only the release job signs`);
+  for (const [name, job] of Object.entries(doc?.jobs ?? {})) {
+    if (name !== 'release' && signs(job?.permissions)) problems.push(`${file}: job "${name}" asks for id-token or attestations: write; only the release job signs`);
+  }
+  const release = doc?.jobs?.release;
+  if (release) {
+    const held = Object.entries(release.permissions ?? {}).sort();
+    if (!drSame(held, Object.entries(SERVER_RELEASE_PERMISSIONS).sort())) problems.push(`${file}: job "release" permissions must be exactly ${JSON.stringify(SERVER_RELEASE_PERMISSIONS)}`);
+    const steps = release.steps ?? [];
+    const wanted = [...RELEASE_ASSETS, 'SHA256SUMS'].map((asset) => `release/${asset}`);
+    for (const message of attestationProblems(steps, wanted, 'attest', 'job "release"')) problems.push(`${file}: ${message}`);
+    const [made, created] = ['Assets and SHA256SUMS', 'Create the GitHub release'].map((name) => steps.findIndex((step) => step?.name === name));
+    const out = steps.some((step, i) => String(step?.uses ?? '').startsWith('actions/attest-build-provenance@') && (i < made || i > created));
+    if (made < 0 || created < 0 || out) problems.push(`${file}: job "release" attests the assets after "Assets and SHA256SUMS" and before "Create the GitHub release"`);
   }
   // Releases are immutable once published: the release is created published, in one step, with every asset and
   // SHA256SUMS. A draft, or an edit or upload after the create, would be a second step that nothing can follow. The
@@ -3894,7 +3921,7 @@ export function checkStoreSubmitWorkflow(root) {
 
 /**
  * Who can mint a Store credential, across every workflow (Task 5, ruling F1). `id-token: write` (a job-level grant, or
- * write-all) only in the attestation jobs that already hold it and in the three Store jobs (store-auth-check.yml's check,
+ * write-all) only in the attestation jobs and in the three Store jobs (store-auth-check.yml's check,
  * Task 6's desktop-sign.yml store-submit and the hand-run store-submit.yml submit); never at workflow level. MS_STORE_CLIENT_SECRET only in the step of
  * STORE_SECRET_STEPS, never at job or workflow level. Every MS_STORE_* env key is its own name from vars (the secret
  * from secrets), and only the known names exist. The script requests exactly the audience the federated credential
@@ -3902,6 +3929,7 @@ export function checkStoreSubmitWorkflow(root) {
  */
 export const ID_TOKEN_JOBS = Object.freeze([
   'desktop-release.yml:build-linux',
+  'server-release.yml:release',
   'desktop-sign.yml:build-mac',
   'desktop-sign.yml:build-win',
   'desktop-sign.yml:store-submit',

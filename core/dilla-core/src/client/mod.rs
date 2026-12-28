@@ -8,7 +8,6 @@ mod archive;
 mod assets;
 mod avatars;
 mod bot_command;
-mod bot_events;
 mod bot_identity;
 mod bot_intents;
 mod bot_keypackages;
@@ -26,9 +25,11 @@ mod moderation;
 mod removals;
 mod schema;
 mod search;
+mod search_refill;
 mod settings;
 mod sync;
 mod trust;
+mod unlinked;
 mod wire;
 
 pub use account_record::{
@@ -46,6 +47,7 @@ pub use removals::RemovalFeedEntry;
 pub use schema::test_force_missing_fts5;
 pub use schema::{APP_SCHEMA_SUPPORTED, HANDSHAKE_TAIL, migrate_app};
 pub use trust::PushedList;
+pub use unlinked::UnlinkedEdits;
 
 use crate::identity::CredentialIdentity;
 use crate::mls::{
@@ -63,9 +65,13 @@ pub struct ClientCore {
     groups: BTreeMap<[u8; 16], DillaGroup>,
     /// The kind-3 groups `open` removed (Bot v2 Task 23); the native Bot helper logs it once.
     interaction_groups_removed: u64,
+    /// Whether text that an older Bot stored may be left (`bot_identity::drop_stored_text`).
+    bot_stored_text_kept: bool,
     /// Per account record kind, what the last merged copy lacked of this device's body (ruling
     /// R35). Memory only: after a restart a copy that still lacks it is answered once more.
     sync_lacked: BTreeMap<u8, account_record::Lacked>,
+    /// The last answer of [`ClientCore::archive_pending_bytes`], and how many changes the store had seen then.
+    archive_pending: std::cell::Cell<Option<(u64, u64)>>,
 }
 
 struct Ctx<'a> {
@@ -242,6 +248,17 @@ impl ClientCore {
     }
 
     pub fn open(conn: ConnHandle) -> Result<Self, ClientError> {
+        Self::open_with_room(conn, &|| u64::MAX, &|_, _| Ok(false))
+    }
+
+    /// `open` for the Bot's helper, which has tables of its own in the store and says what the clearing of old text
+    /// needs to know (`bot_identity::drop_stored_text`). `free` answers how many bytes the store's disk has left. `text`
+    /// answers whether the helper's tables hold such text, and takes it out when its second argument is true.
+    pub fn open_with_room(
+        conn: ConnHandle,
+        free: &dyn Fn() -> u64,
+        text: bot_identity::HelpersText,
+    ) -> Result<Self, ClientError> {
         let provider = DillaProvider::new(conn);
         // C4x: a store a newer client wrote is refused (E_STORE_NEWER) by a read before any
         // migration, the OpenMLS storage's included, can create or change anything in it.
@@ -276,6 +293,7 @@ impl ClientCore {
         let phase = identity::decode_phase(identity, signup, enrol)?;
         let interaction_groups_removed = remove_interaction_groups(&provider)?;
         let bot_pending_dsk = bot_identity::validate_open(&provider, &phase)?;
+        let bot_stored_text_kept = bot_identity::drop_stored_text(&provider, free, text)?;
         let dsk_pub = match &phase {
             identity::Phase::None => None,
             identity::Phase::Pending(rec) => Some(rec.dsk_pub()),
@@ -295,19 +313,28 @@ impl ClientCore {
                 })
             })
             .transpose()?;
-        Ok(Self {
+        let mut core = Self {
             provider,
             signer,
             groups: BTreeMap::new(),
             interaction_groups_removed,
+            bot_stored_text_kept,
             sync_lacked: BTreeMap::new(),
-        })
+            archive_pending: Default::default(),
+        };
+        removals::settle_hidden(&mut core)?;
+        Ok(core)
     }
 
     /// How many kind-3 (Bot interaction) groups this open removed from the store (Bot v2 Task 23). A
     /// later open finds none.
     pub fn interaction_groups_removed_at_open(&self) -> u64 {
         self.interaction_groups_removed
+    }
+
+    /// Whether this open could not clear all the text that an older Bot stored. The next one tries again.
+    pub fn bot_stored_text_kept(&self) -> bool {
+        self.bot_stored_text_kept
     }
 
     pub fn unload(&mut self) {

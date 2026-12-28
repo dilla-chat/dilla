@@ -27,6 +27,9 @@ use gpui::{
 
 mod support;
 
+#[path = "settings_redesign/support.rs"]
+mod redesign;
+
 const NAMES: [&str; 12] = [
     "appearance",
     "appearance-b",
@@ -1240,4 +1243,355 @@ fn native_user_settings_save_failed() {
 )]
 fn native_user_settings_in_call() {
     redesign_native("in-call", "user-settings-in-call", |_| {});
+}
+
+/// The three dialogs that take the recovery key, while the recovery data on the instance is not this account's
+/// (boards S09 to S12): no field, the reason, and the confirming button unavailable.
+mod key_dialogs {
+    use std::rc::Rc;
+    use std::sync::Arc;
+
+    use dilla_client::state::account::{SyncState, SyncStatus};
+    use dilla_client::state::profile::DeviceEntry;
+    use dilla_client::state::{AppState, DeviceId, UserId};
+    use dilla_desktop::router::UserSection;
+    use dilla_desktop::screens::shell::Clock;
+    use dilla_desktop::screens::user_settings::UserSettings;
+    use dilla_desktop::screens::user_settings::section::{
+        ProfileCall, TestProfile, set_test_profile,
+    };
+    use dilla_desktop::slots::SlotCx;
+    use dilla_desktop::strings::{t, tf};
+    use dilla_parity::a11y::{Node, Tree};
+    use gpui::{Entity, TestAppContext, VisualTestContext};
+
+    use crate::redesign::{centre_of, click_node, tree_now, user_view};
+
+    const NOW: u64 = 1_800_000_000;
+    const OWN: DeviceId = DeviceId([0xd3; 16]);
+    const LAPTOP: DeviceId = DeviceId([0x8b; 16]);
+    const KIOSK: DeviceId = DeviceId([0x5c; 16]);
+
+    fn state(mismatched: bool) -> AppState {
+        let mut s = AppState::default();
+        s.account.username = "ada".into();
+        s.account.user_id = Some(UserId([3; 16]));
+        s.account.device_id = Some(OWN);
+        s.account.sync = SyncState {
+            status: SyncStatus::Off,
+            checked: true,
+        };
+        s.profile.devices = [
+            (OWN, "Ulmtop", true, true),
+            (LAPTOP, "Laptop", true, false),
+            (KIOSK, "Kiosk", false, false),
+        ]
+        .into_iter()
+        .map(|(id, label, listed, own)| DeviceEntry {
+            id,
+            tier: 1,
+            signer_tier: 1,
+            last_seen: NOW,
+            revoked_at: None,
+            label: Some(label.to_owned()),
+            listed,
+            own,
+        })
+        .collect();
+        s.profile.root_mismatch = mismatched;
+        s.diagnostics.instance_name = Some("home".into());
+        s
+    }
+
+    fn reason() -> String {
+        tf("devices.rootMismatch", &[("instance", "home")])
+    }
+
+    /// Which of the three dialogs, and how it is opened and named.
+    #[derive(Clone, Copy, Debug)]
+    enum Which {
+        Remove,
+        SignOut,
+        Sync,
+    }
+
+    /// The dialogs that open the recovery root, which the instance may hold another account's of. Turning sync on opens
+    /// the state object only.
+    const NEED_ROOT: [Which; 2] = [Which::Remove, Which::SignOut];
+
+    impl Which {
+        fn title(self) -> &'static str {
+            match self {
+                Which::Remove => t("devices.revokeTitle"),
+                Which::SignOut => t("devices.signOutTitle"),
+                Which::Sync => t("sync.turnOn"),
+            }
+        }
+
+        fn confirm(self) -> &'static str {
+            match self {
+                Which::Remove => t("devices.confirmRevoke"),
+                Which::SignOut => t("devices.confirmSignOut"),
+                Which::Sync => t("sync.turnOn"),
+            }
+        }
+
+        fn open(self, vcx: &mut VisualTestContext) {
+            match self {
+                // The lower "Remove" is the listed laptop's row (the kiosk's id sorts first).
+                Which::Remove => click_remove(vcx, true),
+                Which::SignOut => click_node(vcx, "Button", t("workspace.signOut")),
+                Which::Sync => click_node(vcx, "Button", t("sync.turnOn")),
+            }
+        }
+    }
+
+    /// Clicks the lower or the upper of the two rows' "Remove".
+    fn click_remove(vcx: &mut VisualTestContext, lower: bool) {
+        let tree = tree_now(vcx);
+        let mut rows: Vec<_> = tree
+            .nodes
+            .iter()
+            .filter(|n| n.role == "Button" && n.name() == Some(t("devices.revoke")))
+            .collect();
+        rows.sort_by(|a, b| {
+            a.bounds
+                .map(|b| b[1])
+                .partial_cmp(&b.bounds.map(|b| b[1]))
+                .unwrap()
+        });
+        let row = if lower { rows.last() } else { rows.first() };
+        let (x, y) = centre_of(row.expect("a Remove button"));
+        vcx.simulate_click(
+            gpui::point(gpui::px(x), gpui::px(y)),
+            gpui::Modifiers::none(),
+        );
+        vcx.run_until_parked();
+    }
+
+    fn open(
+        cx: &mut TestAppContext,
+        mismatched: bool,
+    ) -> (
+        Entity<UserSettings>,
+        &mut VisualTestContext,
+        Rc<TestProfile>,
+    ) {
+        let (view, vcx) = user_view(cx, UserSection::Devices, state(mismatched), NOW);
+        let test = Rc::new(TestProfile::default());
+        {
+            let test = test.clone();
+            vcx.update(move |window, cx| {
+                set_test_profile(window.window_handle().window_id(), test, cx)
+            });
+        }
+        (view, vcx, test)
+    }
+
+    fn show(view: &Entity<UserSettings>, vcx: &mut VisualTestContext, mismatched: bool) {
+        view.update(vcx, |v, cx| {
+            let ctx = SlotCx {
+                state: Arc::new(state(mismatched)),
+                clock: Clock::Fixed {
+                    now: NOW,
+                    utc: true,
+                },
+                ..SlotCx::default()
+            };
+            v.show(UserSection::Devices, ctx, cx);
+            cx.notify();
+        });
+        vcx.run_until_parked();
+    }
+
+    /// The nodes under the dialog named `title`.
+    fn inside<'a>(tree: &'a Tree, title: &str) -> Vec<&'a Node> {
+        let dialog = tree
+            .find("Dialog", title)
+            .unwrap_or_else(|| panic!("a dialog named {title:?}"));
+        let mut under = dialog.children.clone();
+        let mut found = Vec::new();
+        while let Some(id) = under.pop() {
+            if let Some(node) = tree.nodes.iter().find(|n| n.id == id) {
+                under.extend(node.children.iter().copied());
+                found.push(node);
+            }
+        }
+        found
+    }
+
+    fn button<'a>(nodes: &[&'a Node], name: &str) -> &'a Node {
+        nodes
+            .iter()
+            .find(|n| n.role == "Button" && n.name() == Some(name))
+            .unwrap_or_else(|| panic!("a button named {name:?}"))
+    }
+
+    fn has_field(nodes: &[&Node]) -> bool {
+        nodes.iter().any(|n| n.role == "TextInput")
+    }
+
+    fn says_the_reason(nodes: &[&Node]) -> bool {
+        nodes.iter().any(|n| n.name() == Some(reason().as_str()))
+    }
+
+    fn press(vcx: &mut VisualTestContext, key: &'static str) {
+        vcx.simulate_keystrokes(key);
+        vcx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse(key).expect("a key"),
+        });
+        vcx.run_until_parked();
+    }
+
+    /// The dialog that cannot take a key: the reason, no field, Close focused, and a confirming button that is shown
+    /// and does nothing.
+    fn assert_cannot_work(vcx: &mut VisualTestContext, which: Which) {
+        let tree = tree_now(vcx);
+        let nodes = inside(&tree, which.title());
+        assert!(!has_field(&nodes), "{which:?}: a key field");
+        assert!(says_the_reason(&nodes), "{which:?}: the reason");
+        // The window's announcer reads it; the box itself is silent.
+        assert!(
+            !nodes.iter().any(|n| n.role == "Alert"),
+            "{which:?}: an alert of its own"
+        );
+        assert!(button(&nodes, t("dialog.close")).focus, "{which:?}: Close");
+        assert!(
+            button(&nodes, which.confirm()).disabled,
+            "{which:?}: unavailable"
+        );
+    }
+
+    #[gpui::test]
+    fn no_key_field_while_the_recovery_data_is_not_ours(cx: &mut TestAppContext) {
+        for which in NEED_ROOT {
+            let (view, vcx, test) = open(cx, true);
+            which.open(vcx);
+            assert_cannot_work(vcx, which);
+            // By the keyboard: Enter closes from Close; Tab reaches the button, where Enter and a click send nothing.
+            press(vcx, "enter");
+            let tree = tree_now(vcx);
+            assert!(
+                tree.find("Dialog", which.title()).is_none(),
+                "{which:?}: Enter on Close closes"
+            );
+            which.open(vcx);
+            vcx.simulate_keystrokes("tab");
+            vcx.run_until_parked();
+            let tree = tree_now(vcx);
+            let nodes = inside(&tree, which.title());
+            let confirm = button(&nodes, which.confirm());
+            assert!(confirm.focus, "{which:?}: Tab reaches it");
+            let (x, y) = centre_of(confirm);
+            press(vcx, "enter");
+            vcx.simulate_click(
+                gpui::point(gpui::px(x), gpui::px(y)),
+                gpui::Modifiers::none(),
+            );
+            vcx.run_until_parked();
+            let tree = tree_now(vcx);
+            let nodes = inside(&tree, which.title());
+            assert!(!has_field(&nodes), "{which:?}: still no field, still open");
+            assert!(
+                test.calls
+                    .borrow()
+                    .iter()
+                    .all(|c| matches!(c, ProfileCall::RefreshDevices)),
+                "{which:?}: nothing was sent"
+            );
+            // The press reached no send at all: it left no error to show up with the field.
+            show(&view, vcx, false);
+            let tree = tree_now(vcx);
+            let nodes = inside(&tree, which.title());
+            assert!(has_field(&nodes), "{which:?}");
+            assert!(
+                !nodes
+                    .iter()
+                    .any(|n| n.role == "Alert" || n.name() == Some(t("signin.error.keyLength"))),
+                "{which:?}: no error waits"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn the_field_comes_back_when_the_data_is_right_again(cx: &mut TestAppContext) {
+        for which in NEED_ROOT {
+            let (view, vcx, _test) = open(cx, false);
+            which.open(vcx);
+            vcx.simulate_input("K7QF");
+            vcx.run_until_parked();
+            let tree = tree_now(vcx);
+            assert!(has_field(&inside(&tree, which.title())), "{which:?}");
+
+            show(&view, vcx, true);
+            assert_cannot_work(vcx, which);
+
+            show(&view, vcx, false);
+            let tree = tree_now(vcx);
+            let nodes = inside(&tree, which.title());
+            assert!(!says_the_reason(&nodes), "{which:?}: the reason is gone");
+            let field = nodes
+                .iter()
+                .find(|n| n.role == "TextInput")
+                .unwrap_or_else(|| panic!("{which:?}: the field"));
+            assert!(field.focus, "{which:?}: with the focus");
+            assert!(
+                field.value.as_deref().unwrap_or("").is_empty(),
+                "{which:?}: what was typed is gone"
+            );
+        }
+    }
+
+    /// The right key turns sync on whatever root the instance holds, so this dialog asks for it, also when the state
+    /// turns under it.
+    #[gpui::test]
+    fn turning_sync_on_asks_for_the_key_whatever_the_stored_root(cx: &mut TestAppContext) {
+        for mismatched in [true, false] {
+            let (view, vcx, _test) = open(cx, mismatched);
+            Which::Sync.open(vcx);
+            vcx.simulate_input("K7QF");
+            vcx.run_until_parked();
+            show(&view, vcx, true);
+            let tree = tree_now(vcx);
+            let nodes = inside(&tree, Which::Sync.title());
+            assert!(!says_the_reason(&nodes), "no reason in the dialog");
+            let field = nodes
+                .iter()
+                .find(|n| n.role == "TextInput")
+                .expect("the field");
+            assert!(field.focus);
+            assert!(
+                field
+                    .value
+                    .as_deref()
+                    .is_some_and(|v| v.starts_with("K7QF")),
+                "what was typed stays: {:?}",
+                field.value
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn an_unlisted_device_is_still_removed_without_a_key(cx: &mut TestAppContext) {
+        let (_view, vcx, _test) = open(cx, true);
+        click_remove(vcx, false);
+        let tree = tree_now(vcx);
+        let dialog = tree
+            .find("AlertDialog", t("devices.removeUnlistedTitle"))
+            .expect("the plain removal");
+        let mut under = dialog.children.clone();
+        let mut confirm = None;
+        while let Some(id) = under.pop() {
+            if let Some(node) = tree.nodes.iter().find(|n| n.id == id) {
+                under.extend(node.children.iter().copied());
+                assert_ne!(node.role, "TextInput", "no key is asked for");
+                if node.role == "Button" && node.name() == Some(t("devices.confirmRevoke")) {
+                    confirm = Some(node);
+                }
+            }
+        }
+        let confirm = confirm.expect("its Remove");
+        assert!(!confirm.disabled);
+        // What it sends without a key is `dilla-client`'s own test against a host.
+    }
 }

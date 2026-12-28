@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
@@ -224,6 +225,33 @@ func TestTheDebugSFURoutesAreControlOnly(t *testing.T) {
 	}
 	if v.Identity() != "0123456789abcdef0123456789abcdef" || v.APIKey() != h.cfg.LiveKit.APIKey || tok["url"] != h.SFU().URL() {
 		t.Fatalf("token identity %q key %q url %q", v.Identity(), v.APIKey(), tok["url"])
+	}
+
+	may := func(token string) (publish, subscribe bool) {
+		var g auth.ClaimGrants
+		claims, err := base64.RawURLEncoding.DecodeString(strings.Split(token, ".")[1])
+		if err == nil {
+			err = json.Unmarshal(claims, &g)
+		}
+		if err != nil {
+			t.Fatalf("the debug token's claims: %v", err)
+		}
+		return g.Video.GetCanPublish(), g.Video.GetCanSubscribe()
+	}
+	if publish, _ := may(tok["token"]); !publish {
+		t.Error("the debug token may not publish")
+	}
+	body = []byte(`{"room":"r1","identity":"0123456789abcdef0123456789abcdef","no_publish":true}`)
+	res, err = http.Post(control.URL+"/debug/sfu/token", "application/json", bytes.NewReader(body)) //nolint:noctx // test against httptest
+	if err != nil {
+		t.Fatalf("POST /debug/sfu/token with no_publish: %v", err)
+	}
+	if err := json.NewDecoder(res.Body).Decode(&tok); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	_ = res.Body.Close()
+	if publish, subscribe := may(tok["token"]); publish || !subscribe {
+		t.Errorf("no_publish: publish %v subscribe %v", publish, subscribe)
 	}
 
 	// A host without an SFU answers 404 on the control listener too.

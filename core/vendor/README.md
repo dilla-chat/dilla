@@ -732,15 +732,20 @@ An eighth change (desktop polish 2, task 8 fix rounds 1 and 2, 2026-12-01), mark
 `src/text_system/line.rs`, `src/window.rs`), compiled only under `cfg(any(test, feature = "test-support"))`: probes a test
 build installs with `gpui::set_paint_probe`. `ShapedLine::paint` and `WrappedLine::paint` report each row of text they paint
 (its string, every glyph's bytes and advance in the window, the row's top and height, whether any glyph shows, and a number
-that every row of one paint call shares), and `Window::paint_quad` reports the box and corner radii of every opaque quad;
-`Window::painting_opacity` reads the element opacity while painting. The desktop client's automation interface builds
-`text-bounds` from them (the strings of the native goldens' text sidecars, minus or cut by what a later opaque layer or a clip
-hides): the client's own text painter reports its lines itself, but plain styled text and gpui-component's editors paint
-through GPUI. A shipping build has none of this code: it is not compiled without `test-support`, which only the automation
-feature enables. Tests: `plain_styled_text_is_reported`, `a_wrapped_plain_text_is_one_group`, `invisible_text_is_not_reported`,
+that every row of one paint call shares), and `Window::paint_quad` reports the box and corner radii of every opaque quad.
+The desktop client's automation interface builds `text-bounds` from them (the strings of the native goldens' text
+sidecars, minus or cut by what a later opaque layer or a clip hides): the client's own text painter reports its lines
+itself, but plain styled text and gpui-component's editors paint through GPUI. A shipping build has none of these probes:
+they are not compiled without `test-support`, which only the automation feature enables. Tests:
+`plain_styled_text_is_reported`, `a_wrapped_plain_text_is_one_group`, `invisible_text_is_not_reported`,
 `a_glyph_shows_when_half_its_advance_does`, `a_row_is_listed_when_half_its_height_is`, `a_cover_in_the_middle_splits_a_row_into_pieces`
 and `a_clipped_first_row_does_not_lend_its_group` in `clients/desktop/dilla-desktop/src/automation.rs`. Keep it while the native
 goldens carry text sidecars.
+The same change added `Window::painting_opacity` (`src/window.rs`), which is in every build, a shipping one too (seasonal
+effects, 2026-12-25): the opacity the element being drawn is drawn at, its own times its ancestors', in prepaint or paint. The
+text probes read it, and so do the client's ledges (`clients/desktop/dilla-desktop-ui/src/ledge.rs`), which record how faint
+their host is for the effects layer. Test: `a_ledge_is_as_faint_as_its_host_is_drawn` in
+`clients/desktop/dilla-desktop-ui/tests/ledges.rs`. Keep it until upstream makes `Window::element_opacity` public.
 
 A drop-shadow change (live bugs #37, 2026-12-04), marked `DILLA PATCH`: in `src/window.rs`, `paint_drop_shadows` hands the
 renderers the element as `snap_bounds` snaps it (the snap `paint_quad` paints its fill at), not `cover_bounds`. The renderers

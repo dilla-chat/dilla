@@ -4331,6 +4331,81 @@ fn a_leave_whose_leaf_was_removed_first_answers_ok(cx: &mut TestAppContext) {
     assert_eq!(phase_of(&w.alice), CallPhase::Idle);
 }
 
+/// Another device removes this one while it is in a call: the microphone is closed when the signed-out screen shows, and
+/// that waits for nobody (the leave is held before it asks the instance anything).
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_removed_device_in_a_call_closes_its_microphone(cx: &mut TestAppContext) {
+    use dilla_client::testing::host as world;
+    use dilla_desktop::{AppView, Launch, screens::boot::Boot};
+    let tag = "t-removed-call";
+    let _media = media_slot();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let host = world::start_sfu_host(tag);
+    let invite = host.invites.last().unwrap().clone();
+    let mut ada = rt.block_on(world::sign_up(&host, &invite, "ada", "Ada", tag));
+    world::community_with(&host, &ada, "Call", &[], &[(1, "room", None)]);
+    world::clear_session(&ada);
+    let (second, second_root) = rt.block_on(world::second_device(&host, &mut ada, tag));
+    cx.executor().allow_parking();
+    cx.update(dilla_desktop::install);
+    let root = ada.cfg.data_dir.ancestors().nth(2).unwrap().to_path_buf();
+    let mut launch = Launch::live(Some(root), ada.kc.clone());
+    launch.shipping = false;
+    let window = cx.add_window(move |window, cx| AppView::new(launch, window, cx));
+    let deadline = std::time::Instant::now() + CALL_WAIT;
+    let client = loop {
+        cx.run_until_parked();
+        let shell = window.read_with(cx, |a, _| a.shell()).unwrap();
+        if let Some(client) = shell.and_then(|s| s.read_with(cx, |s, _| s.client().cloned())) {
+            break client;
+        }
+        assert!(std::time::Instant::now() < deadline, "the shell showed");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    let room = |s: &AppState| {
+        let mut rooms = s.channels.iter().filter(|c| c.name == "room");
+        rooms.next().map(|c| c.id)
+    };
+    pump(cx, &rt, &client, "the voice channel is listed", |s| {
+        room(s).is_some()
+    });
+    let room = room(&client.state().borrow()).unwrap();
+    let id = window.window_id();
+    cx.update(|cx| voice::join(room, id, cx));
+    pump(cx, &rt, &client, "the call's media is up", |s| {
+        s.voice.call.phase == CallPhase::In && s.voice.call.ping_ms.is_some()
+    });
+    let session = cx.update(|cx| Rc::downgrade(&voice::session_of(id, cx).expect("media")));
+    assert!(session.upgrade().is_some(), "the microphone is open");
+    let (reached, release) = client.voice().hold_next_leave();
+    drop(client);
+
+    let key = zeroize::Zeroizing::new(ada.recovery_key.clone());
+    let removed = second.devices().revoke(DeviceId(ada.device_id), Some(key));
+    rt.block_on(removed).unwrap().expect("it is removed");
+    let deadline = std::time::Instant::now() + CALL_WAIT;
+    while window.read_with(cx, |a, _| a.failure_boot()).unwrap() != Some(Boot::Revoked) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the signed-out screen"
+        );
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(session.upgrade().is_none(), "the microphone is closed");
+    // It did leave: the others are told, if the instance still listens.
+    let reached = rt.block_on(async { tokio::time::timeout(CALL_WAIT, reached).await });
+    reached.expect("the leave ran").unwrap();
+    drop(release);
+    second.stop();
+    let _ = std::fs::remove_dir_all(second_root);
+}
+
 /// Re-review N1: removing an instance from the manager while its window is in a call leaves the call first, as Forget
 /// and Sign out do: the others see the device go at once (its voice Remove), not after the instance notices a silent
 /// device.
@@ -8696,4 +8771,137 @@ fn you_count_when_you_watch(cx: &mut TestAppContext) {
     redraw(cx);
     assert!(cx.debug_bounds(row(1)).is_some(), "you and Mira");
     assert!(cx.debug_bounds(row(2)).is_none());
+}
+
+/// The names of the mute and deafen controls drawn in the window, in the tree's order.
+fn switch_names(cx: &mut VisualTestContext) -> Vec<String> {
+    const NAMES: [&str; 6] = [
+        "Mute",
+        "Unmute",
+        "Deafen",
+        "Undeafen",
+        "Muted by a moderator",
+        "Deafened by a moderator",
+    ];
+    a11y_nodes(cx)
+        .into_iter()
+        .map(|(name, ..)| name)
+        .filter(|name| NAMES.contains(&name.as_str()))
+        .collect()
+}
+
+/// The window's voice area follows an ask the test makes, as a client's.
+fn asking(
+    cx: &mut VisualTestContext,
+) -> tokio::sync::watch::Sender<dilla_client::features::voice::MicAsk> {
+    let (asks, asked) = tokio::sync::watch::channel(Default::default());
+    cx.update(|window, cx| voice::follow_ask(voice::wid(window), asked, cx));
+    asks
+}
+
+/// The call bar draws a mute or a deafen from the press on, with the published state still open: nobody sees an open
+/// microphone after pressing mute, or presses again and opens it. It draws open only once the state is open too.
+#[gpui::test]
+fn the_call_bar_draws_closed_as_soon_as_it_is_asked(cx: &mut TestAppContext) {
+    use dilla_client::features::voice::MicAsk;
+    let vcx = host(cx, state(3));
+    let asks = asking(vcx);
+    assert_eq!(switch_names(vcx), ["Mute", "Deafen"], "open");
+    asks.send_replace(MicAsk {
+        muted: true,
+        ..MicAsk::default()
+    });
+    assert_eq!(switch_names(vcx), ["Unmute", "Deafen"], "a mute is asked");
+    asks.send_replace(MicAsk {
+        deafened: true,
+        ..MicAsk::default()
+    });
+    assert_eq!(
+        switch_names(vcx),
+        ["Unmute", "Undeafen"],
+        "a deafen is asked"
+    );
+    // The other way round: the state is closed, and the ask is open again.
+    let mut closed = (*state(3)).clone();
+    closed.voice.self_mute = true;
+    vcx.update(|window, cx| voice::sync(voice::wid(window), Arc::new(closed), None, cx));
+    asks.send_replace(MicAsk::default());
+    assert_eq!(
+        switch_names(vcx),
+        ["Unmute", "Deafen"],
+        "an unmute waits for the state"
+    );
+}
+
+/// A moderator's mute and deafen keep their own words and look, whatever is asked meanwhile.
+#[gpui::test]
+fn an_ask_leaves_a_moderators_mute_its_own_look(cx: &mut TestAppContext) {
+    use dilla_client::features::voice::MicAsk;
+    let mut s = (*state(3)).clone();
+    s.voice.call.community = Some(COMMUNITY);
+    s.voice
+        .moderation
+        .insert(COMMUNITY, [(UserId([0; 16]), 2)].into());
+    let vcx = host(cx, Arc::new(s));
+    let asks = asking(vcx);
+    let moderated = ["Muted by a moderator", "Deafened by a moderator"];
+    let before = switch_names(vcx);
+    assert!(moderated.iter().all(|m| before.iter().any(|n| n == m)));
+    asks.send_replace(MicAsk {
+        muted: true,
+        deafened: true,
+        ptt_held: false,
+    });
+    assert_eq!(switch_names(vcx), before);
+}
+
+/// The DM call box: its two buttons are pressed and the own tile carries both marks, by the ask alone.
+#[gpui::test]
+fn the_dm_call_box_draws_closed_as_soon_as_it_is_asked(cx: &mut TestAppContext) {
+    use dilla_client::features::voice::MicAsk;
+    use gpui::accesskit::Toggled;
+    cx.update(dilla_desktop::install);
+    let (_, vcx) = cx.add_window_view(|_, _| DmHost);
+    vcx.update(|window, cx| voice::sync(voice::wid(window), dm_state(), None, cx));
+    let asks = asking(vcx);
+    assert_eq!(toggled_of(vcx, "mute"), Some(Toggled::False));
+    assert_eq!(toggled_of(vcx, "deafen"), Some(Toggled::False));
+    asks.send_replace(MicAsk {
+        deafened: true,
+        ..MicAsk::default()
+    });
+    assert_eq!(toggled_of(vcx, "mute"), Some(Toggled::True));
+    assert_eq!(toggled_of(vcx, "deafen"), Some(Toggled::True));
+    let names: Vec<String> = a11y_nodes(vcx).into_iter().map(|(n, ..)| n).collect();
+    for mark in ["muted", "deafened"] {
+        assert!(names.iter().any(|n| n == mark), "{mark}: {names:?}");
+    }
+}
+
+/// Your own tile's menu names what its press does: "Unmute" once a mute or a deafen is asked (that press opens the
+/// microphone), as the call bar behind it.
+#[gpui::test]
+fn the_own_menu_names_the_press_as_soon_as_it_is_asked(cx: &mut TestAppContext) {
+    use dilla_client::features::voice::MicAsk;
+    let vcx = host(cx, state(3));
+    let asks = asking(vcx);
+    let focus = stage_focus(vcx);
+    vcx.update(|window, cx| focus.focus(window, cx));
+    vcx.run_until_parked();
+    press(vcx, "right");
+    press(vcx, "shift-f10");
+    assert!(vcx.debug_bounds("menu-item-mute").is_some(), "the own menu");
+    let count = |vcx: &mut VisualTestContext, word: &str| {
+        a11y_nodes(vcx)
+            .iter()
+            .filter(|(name, ..)| name == word || name.starts_with(&format!("{word} ")))
+            .count()
+    };
+    assert_eq!((count(vcx, "Mute"), count(vcx, "Unmute")), (2, 0));
+    asks.send_replace(MicAsk {
+        deafened: true,
+        ..MicAsk::default()
+    });
+    assert_eq!((count(vcx, "Mute"), count(vcx, "Unmute")), (0, 2));
+    assert_eq!((count(vcx, "Deafen"), count(vcx, "Undeafen")), (0, 2));
 }

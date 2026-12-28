@@ -960,6 +960,6 @@ while a command runs, when they do nothing. Focus then returns to the button tha
 | `devices.confirmSignOut` | `Sign out` | danger submit, sign-out dialog |
 | `devices.confirmForget` | `Forget` | danger button, forget dialog |
 | `devices.working` | `Working…` | the confirm button of a dialog while its command runs |
-| `devices.error.wrongKey` | `This is not the recovery key of this account.` | field error, recovery key, the two key dialogs |
-| `devices.rootMismatch` | `The recovery data stored for this account on {instance} is not this account’s. The recovery key will not work until the operator resets it.` | danger banner, first in Settings → Devices and in the shell's banner area, while `account.rootMismatch` |
+| `devices.error.wrongKey` | `This key does not open this account’s recovery data. Check every character.` | field error, recovery key, the two key dialogs |
+| `devices.rootMismatch` | `The recovery data stored for this account on {instance} is not this account’s. Your recovery key will not work until the people who run this host reset it. Keep the devices you have signed in.` | danger banner, first in Settings → Devices and in the shell's banner area, while `account.rootMismatch` |
 | `settings.error.other` | `That did not work ({code}). Try again.` | danger banner, first in a Settings → Devices dialog's body; the one string for every refused Settings write |

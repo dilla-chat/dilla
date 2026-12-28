@@ -31,6 +31,7 @@ use std::time::Duration;
 use dilla_client::Client;
 use dilla_client::calls::CallPhase;
 use dilla_client::features::avatars::FetchPriority;
+use dilla_client::features::voice::MicAsk;
 #[cfg(any(test, feature = "test-hooks"))]
 use dilla_client::state::voice::SfuRemote;
 use dilla_client::state::voice::{STRANGER_USER, VoiceNotice, VoiceParticipant};
@@ -488,6 +489,10 @@ pub struct VoiceUi {
     notice_life: afk::NoticeLife,
     /// The window has the focus, as last told ([`window_active`]): the notice's clock runs only then.
     active: bool,
+    /// What the person last asked of this client's microphone ([`follow_ask`]); `None` without a client.
+    asks: Option<tokio::sync::watch::Receiver<MicAsk>>,
+    /// Draws the window again when the ask changes. It ends with this area, or with the next client's.
+    ask_redraw: Option<gpui::Task<()>>,
 }
 
 /// A simulated call's media (the automation command `voice-sim`): the GPUI-only references of speaking, camera and screen
@@ -630,9 +635,9 @@ pub struct VoiceAreas {
     windows: HashMap<WindowId, VoiceUi>,
     /// The repaint loops running now, one per live call ([`repaint_on_video`]).
     loops: usize,
-    /// The newest join's [`handover`] (review L m1): one call per device, so an older handover still waiting starts no
-    /// join of its own.
-    handovers: u64,
+    /// The newest join's [`handover`] (review L m1), and its window: one call per device, so an older handover still
+    /// waiting starts no join of its own. A leave there ends it too ([`leave_call`]).
+    handover: (u64, Option<WindowId>),
 }
 
 impl Global for VoiceAreas {}
@@ -1840,6 +1845,8 @@ pub fn sync(window: WindowId, state: Arc<AppState>, client: Option<&Rc<Client>>,
             .map(|s| Rc::new(crate::screens::soundboard::player::Player::start(client, s)));
         let ui = ui_mut(window, cx);
         ui.client = Some(client.clone());
+        follow_ask(window, client.voice().mic_ask(), cx);
+        let ui = ui_mut(window, cx);
         // The old player stops following before its session goes.
         ui.player = None;
         ui.session = session;
@@ -2147,6 +2154,44 @@ fn tell_ring(window: WindowId, state: &AppState, client: &Rc<Client>, cx: &mut A
         }
     }
 }
+
+/// `window` draws its mute and deafen from `asks` too ([`own_switches`]), and again whenever they change: the state that
+/// says the same may come later, and only the state reaches the shell. [`sync`] calls it for each client.
+pub fn follow_ask(window: WindowId, mut asks: tokio::sync::watch::Receiver<MicAsk>, cx: &mut App) {
+    let shown = asks.clone();
+    let redraw = cx.spawn(async move |cx| {
+        while asks.changed().await.is_ok() {
+            cx.update(|cx| {
+                let handle = cx.windows().into_iter().find(|w| w.window_id() == window);
+                if let Some(handle) = handle {
+                    // The whole window: the buttons are in more than one cached part.
+                    let _ = handle.update(cx, |_, window, _| window.refresh());
+                }
+            });
+        }
+    });
+    let ui = ui_mut(window, cx);
+    ui.asks = Some(shown);
+    ui.ask_redraw = Some(redraw);
+}
+
+/// This device's own switches as every mute and deafen control of `window` draws them, over `state`
+/// ([`session::own_switches`], which the microphone follows too): closed from the press on, whenever the state says so. A
+/// moderator's mute is drawn apart ([`own_locked`]).
+pub fn own_switches(window: WindowId, state: &AppState, cx: &App) -> MicAsk {
+    // Without a client nothing is asked: an ask that is all open leaves the state's own.
+    let ask = ui_of(window, cx)
+        .and_then(|ui| ui.asks.as_ref())
+        .map_or(OPEN_ASK, |asks| *asks.borrow());
+    session::own_switches(state, ask)
+}
+
+/// An ask that closes nothing.
+const OPEN_ASK: MicAsk = MicAsk {
+    muted: false,
+    deafened: false,
+    ptt_held: true,
+};
 
 fn voice(window: WindowId, cx: &App) -> Option<dilla_client::features::voice::Voice> {
     ui_of(window, cx)?.client.as_ref().map(|c| c.voice())
@@ -2728,8 +2773,8 @@ pub fn handover_after_own_leave(
 pub type JoinDone = Box<dyn FnOnce(Result<(), dilla_client::ClientError>, &mut App)>;
 
 /// [`handover`] that tells `done`, once, how the join ended: its own answer (`Ok`, or the error its notice came from), a
-/// leave that never answered (`voice.failed`), or the join given up for a newer one or a closed window (`E_CANCELLED`,
-/// which says nothing, as a cancelled join does). A join whose answer never comes within [`JOIN_WAIT`] answers nothing:
+/// leave that never answered (`voice.failed`), or the join given up for a newer one, a leave or a closed window
+/// (`E_CANCELLED`, which says nothing, as a cancelled join does). A join whose answer never comes within [`JOIN_WAIT`] answers nothing:
 /// the caller's own wait ends it. The leaves are this window's own (waited for outside [`HANDOVER_WAIT`], see
 /// [`handover_after_own_leave`]) and the other windows'.
 fn handover_then(
@@ -2750,10 +2795,11 @@ fn handover_then(
     let cancelled = || Err(dilla_client::ClientError::Sync("E_CANCELLED".into()));
     let ticket = {
         let areas = cx.default_global::<VoiceAreas>();
-        areas.handovers += 1;
-        areas.handovers
+        areas.handover = (areas.handover.0 + 1, Some(window));
+        areas.handover.0
     };
-    let newest = move |cx: &App| cx.try_global::<VoiceAreas>().map(|a| a.handovers) == Some(ticket);
+    let newest =
+        move |cx: &App| cx.try_global::<VoiceAreas>().map(|a| a.handover.0) == Some(ticket);
     // Weak: the task lives up to minutes, and a strong handle would block Forget's `Rc::try_unwrap` and the sign-out wipe.
     let refresher = weak_handle(client_of(window, cx));
     cx.spawn(async move |cx| {
@@ -2814,7 +2860,8 @@ fn handover_then(
                 waited += HANDOVER_POLL;
             }
         }
-        // A newer join started meanwhile (in this window or another): it is the device's one call (review L m1).
+        // A newer join started meanwhile (in this window or another): it is the device's one call (review L m1). Or this
+        // one was left before it began.
         if !cx.update(|cx| area_open(window, cx) && newest(cx)) {
             return cx.update(|cx| tell(cancelled(), cx));
         }
@@ -3008,9 +3055,21 @@ pub fn join_then(channel: ChannelId, window: WindowId, done: JoinDone, cx: &mut 
 
 /// Leaves `window`'s call; the focus goes back to the call's voice row (leave-reload.spec.ts).
 pub fn leave(window: WindowId, cx: &mut App) {
-    if let Some(v) = voice(window, cx) {
-        drop(v.leave());
+    if let Some(c) = client_of(window, cx) {
+        drop(leave_call(&c, cx));
     }
+}
+
+/// Leaves `client`'s call because the person is done with it (Leave, a sign-out), not to move on: a join of its that
+/// still waits for the call before it ([`handover`]) never starts, so no microphone opens afterwards.
+pub fn leave_call(client: &Rc<Client>, cx: &mut App) -> VoiceAnswer {
+    let waiting = cx
+        .try_global::<VoiceAreas>()
+        .and_then(|a| client_of(a.handover.1?, cx));
+    if waiting.is_some_and(|c| Rc::ptr_eq(&c, client)) {
+        cx.global_mut::<VoiceAreas>().handover.0 += 1;
+    }
+    client.voice().leave()
 }
 
 /// Mutes or unmutes this device's call (the window it is in, else the active one): the app-wide key.
@@ -3119,10 +3178,10 @@ pub fn toggle_deafen(cx: &mut App) {
 pub fn toggle_deafen_in(window: WindowId, cx: &mut App) {
     // A server deafen holds the speaker closed: the press changes nothing and says why.
     let locked = own_locked(window, cx).1;
-    let target = voice(window, cx).zip(ui_of(window, cx).map(|ui| !ui.state.voice.self_deaf));
+    let v = voice(window, cx);
     if speaker_press(locked, || {
-        if let Some((v, deaf)) = target {
-            v.set_deafened(deaf);
+        if let Some(v) = v {
+            v.toggle_deafen();
         }
     }) {
         say_locked(window, true, cx);
@@ -4163,7 +4222,8 @@ pub fn release_ptt(window: WindowId, cx: &mut App) {
         .client
         .as_ref()
         .is_some_and(|c| c.state().borrow().voice.ptt_held);
-    if !held && !published {
+    let asked = ui.asks.as_ref().is_some_and(|a| a.borrow().ptt_held);
+    if !held && !published && !asked {
         return;
     }
     ui_mut(window, cx).ptt.release();
@@ -4816,6 +4876,7 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
     let n = keys.len();
     let wide = f32::from(window.viewport_size().width) >= m::BAR_WORDS_MIN_W;
     let share_control = share_control(w, wide, window, cx);
+    let switches = own_switches(w, &state, cx);
     let stage_keys = focus.clone();
     let stage = div()
         .id("voice-stage")
@@ -4874,7 +4935,7 @@ pub fn stage(channel: &Channel, window: &mut Window, cx: &mut App) -> Option<Any
                 .child(body),
         )
         .when(in_call, |d| {
-            d.child(call_bar(&state, channel, wide, share_control))
+            d.child(call_bar(&state, switches, channel, wide, share_control))
         })
         .children(menu)
         .children(person_menu)
@@ -5984,7 +6045,7 @@ pub fn dm_call_box(channel: &Channel, window: &mut Window, cx: &mut App) -> Opti
             .border_b_1()
             .border_color(color::HAIRLINE)
             .child(scroll)
-            .child(dm_controls(&state))
+            .child(dm_controls(&state, own_switches(w, &state, cx)))
             .into_any_element(),
     )
 }
@@ -6176,10 +6237,8 @@ fn card(
         .cloned()
         .filter(|_| channel.is_some_and(|c| shows_media(state, c, tile_state)));
     let (muted, deafened) = if own {
-        (
-            state.voice.self_mute || state.voice.self_deaf,
-            state.voice.self_deaf,
-        )
+        let own = own_switches(win, state, cx);
+        (own.muted, own.deafened)
     } else {
         (
             p.is_some_and(|p| p.muted() || p.deafened()),
@@ -6683,10 +6742,9 @@ pub fn share_badge_changes(
 }
 
 /// The DM call box's controls (CallControls without the call bar's words): mute, deafen, camera, share, then leave set
-/// off by a hairline, 8px above and below.
-fn dm_controls(state: &AppState) -> AnyElement {
+/// off by a hairline, 8px above and below. `own` is [`own_switches`].
+fn dm_controls(state: &AppState, own: MicAsk) -> AnyElement {
     let v = &state.voice;
-    let muted = v.self_mute || v.self_deaf;
     div()
         .flex_none()
         .flex()
@@ -6702,25 +6760,25 @@ fn dm_controls(state: &AppState) -> AnyElement {
                 .gap(px(m::TOOLBAR_GAP))
                 .child(toolbar_control(
                     "dm-call-mute",
-                    if muted {
+                    if own.muted {
                         IconName::MicOff
                     } else {
                         IconName::Mic
                     },
                     t("voice.mute"),
-                    (Some(muted), false),
+                    (Some(own.muted), false),
                     false,
                     |_, window, cx| toggle_mute_in(wid(window), cx),
                 ))
                 .child(toolbar_control(
                     "dm-call-deafen",
-                    if v.self_deaf {
+                    if own.deafened {
                         IconName::HeadphoneOff
                     } else {
                         IconName::Headphones
                     },
                     t("voice.deafen"),
-                    (Some(v.self_deaf), false),
+                    (Some(own.deafened), false),
                     false,
                     |_, window, cx| toggle_deafen_in(wid(window), cx),
                 ))
@@ -7251,10 +7309,15 @@ fn bar_button(
 /// The 64px call bar (CallStage.tsx `bar`, Signal §5.6): the room with its `--ok` dot and the stats line under it on the
 /// left, then mute, deafen, camera, share (with the stream-quality chevron while sharing) and leave, worded. The stats
 /// are the dock's link line ([`link_text`]: the ping and the rate once read, nothing before). `share` is the Share
-/// control ([`share_control`]).
-fn call_bar(state: &AppState, channel: &Channel, wide: bool, share: AnyElement) -> AnyElement {
+/// control ([`share_control`]), `own` [`own_switches`].
+fn call_bar(
+    state: &AppState,
+    own: MicAsk,
+    channel: &Channel,
+    wide: bool,
+    share: AnyElement,
+) -> AnyElement {
     let v = &state.voice;
-    let muted = v.self_mute || v.self_deaf;
     // Task 14: a moderator's server mute or deafen locks the microphone or the speaker: the button says so, in place of
     // its word, and a press changes nothing.
     let (mod_muted, mod_deaf) = dilla_client::features::voice_moderation::own_locked(state);
@@ -7316,14 +7379,14 @@ fn call_bar(state: &AppState, channel: &Channel, wide: bool, share: AnyElement) 
         .child(where_)
         .child(bar_control(
             "voice-mute",
-            if muted || mod_muted {
+            if own.muted || mod_muted {
                 IconName::MicOff
             } else {
                 IconName::Mic
             },
-            t(mic_word(muted, mod_muted)),
+            t(mic_word(own.muted, mod_muted)),
             Some(mute_key),
-            if muted || mod_muted {
+            if own.muted || mod_muted {
                 Tint::Danger
             } else {
                 Tint::Idle
@@ -7334,14 +7397,14 @@ fn call_bar(state: &AppState, channel: &Channel, wide: bool, share: AnyElement) 
         ))
         .child(bar_control(
             "voice-deafen",
-            if v.self_deaf || mod_deaf {
+            if own.deafened || mod_deaf {
                 IconName::HeadphoneOff
             } else {
                 IconName::Headphones
             },
-            t(speaker_word(v.self_deaf, mod_deaf)),
+            t(speaker_word(own.deafened, mod_deaf)),
             Some(deafen_key),
-            if v.self_deaf || mod_deaf {
+            if own.deafened || mod_deaf {
                 Tint::Danger
             } else {
                 Tint::Idle

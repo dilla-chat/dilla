@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use dilla_client::Client;
 use dilla_client::gateway::GatewayOptions;
 use dilla_client::state::{AccountPhase, AppState, ConnectionStatus};
-use dilla_desktop::screens::diagnostics::banner::{BannerPlan, UpdateMessage, plan};
+use dilla_desktop::screens::diagnostics::banner::{BannerPlan, plan};
 use dilla_parity::screen::assert_screen;
 
 use support::world::{self, Person};
@@ -630,11 +630,7 @@ async fn older_client_refused_banner_no_reconnect_keeps_draft() {
     let state = online_with_channels(&client).await;
     let channels = state.channels.len();
     assert_eq!(state.account.phase, AccountPhase::Ready);
-    assert_eq!(
-        plan(&state, UpdateMessage::Required),
-        None,
-        "no banner while online"
-    );
+    assert_eq!(plan(&state), None, "no banner while online");
 
     // The wire-10 host goes, a wire-11 host takes its port and its data.
     drop(wire10);
@@ -660,10 +656,7 @@ async fn older_client_refused_banner_no_reconnect_keeps_draft() {
         }
     );
     assert_eq!(refused.connection.status, ConnectionStatus::Offline);
-    assert_eq!(
-        plan(&refused, UpdateMessage::Required),
-        Some(BannerPlan::UpdateRequired(UpdateMessage::Required))
-    );
+    assert_eq!(plan(&refused), Some(BannerPlan::UpdateRequired));
 
     // No reconnect loop: no socket in the quiet window after the refusal.
     let sockets = proxy.sockets();

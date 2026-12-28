@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -37,6 +38,17 @@ type helperStart struct {
 	dropped bool // its installation went away (or the Bot is stopping): the result is closed, never handed out
 	client  *native.Client
 	err     error
+}
+
+// storedTextHelper is a helper that knows whether its open left text that an older Bot stored.
+type storedTextHelper interface{ StoredTextKept() bool }
+
+// logStoredText says, once per start of a helper, that text an older Bot stored could not all be cleared. The health
+// report says it too, until a start that clears it.
+func logStoredText(logger *slog.Logger, installation id.ID, h storedTextHelper) {
+	if h.StoredTextKept() {
+		logger.Warn("bot stored text not cleared", "installation_id", installation.String(), "code", "E_STORED_TEXT_KEPT")
+	}
 }
 
 // helperStartRecheck is how long a pass leaves an installation whose helper is still starting before it looks again.

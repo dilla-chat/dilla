@@ -65,7 +65,6 @@ export async function botVectors() {
  const devicePush=(rows:unknown[]):unknown[]=>[pushKey(0x11),pushKey(0x22),new Uint8Array(64).fill(0x33),rows];
  for(const [kind,name,v] of [
   ['helper_request','helper request',[1n,id(10),1n,encode([])]],['helper_request','helper group_transfer operation 16',[1n,id(10),16n,encode([])]],
-  ['helper_request','helper ingest removals operation 17',[1n,id(15),17n,encode([])]],['helper_request','helper removal actor refresh operation 18',[1n,id(16),18n,encode([])]],
   ['helper_request','call join check helper operation',[1n,id(11),19n,encode([id(12)])]],['helper_request','call group forget helper operation',[1n,id(13),20n,encode([id(14)])]],
   ['helper_request','command key helper operation 21',[1n,id(17),21n,encode([id(18),1n])]],['helper_request','command open helper operation 22',[1n,id(19),22n,encode([new Uint8Array([0x80]),id(20),id(21),1n])]],
   ['helper_request','reply seal helper operation 23',[1n,id(22),23n,encode([new Uint8Array(32),id(23),0n,new Uint8Array([1])])]],['helper_request','device list ingest helper operation 24',[1n,id(24),24n,encode([id(25),encode(devicePush([pushRow(1n)])),1n])]],
@@ -247,21 +246,8 @@ export async function botVectors() {
  for(const kind of ['keypackage_publication','keypackage_publication_receipt','keypackage_intent','keypackage_intent_result','keypackage_resolution'])
   for(const [name,hexValue] of malformedOuter)rejects.push({name:`${kind}: ${name}`,kind,hex:hexValue});
  const sealed_command=await sealedCommandVectors();
- // The native helper's Bot event page (group sub-op 18), body [events, next, high_water]. The core reports a high
- // water never below its durable ack, so a journal whose newest rows were deleted (the v1 upgrade) still pages; Go keeps
- // next <= high_water as an invariant (dilla-core tests/client_bot_events.rs, internal/bot/native groups_test.go).
- const helper_event_pages={
-  accepts:[
-   {name:'acked journal whose newest rows were deleted reports the ack as high water',hex:cbor([[],5n,5n]),next:5,high_water:5},
-   {name:'journal with no rows left under ack 5 reports the ack as next and high water',hex:cbor([[],5n,5n]),next:5,high_water:5},
-   {name:'empty journal',hex:cbor([[],0n,0n]),next:0,high_water:0},
-  ],
-  rejects:[
-   {name:'next above high water',hex:cbor([[],5n,3n]),error:'event cursors'},
-  ],
- };
  // The helper's command-key timing, which dillad checks too (internal/api TestCommandKeyTimingMatchesTheVector).
- return {version:1,command_key_timing:{max_lifetime_secs:691200,publication_slack_secs:600},cases,rejects,sealed_command,helper_event_pages};
+ return {version:1,command_key_timing:{max_lifetime_secs:691200,publication_slack_secs:600},cases,rejects,sealed_command};
 }
 function bodyOf(v:unknown):string {const raw=encode(v as never);let s='';for(const b of raw)s+=String.fromCharCode(b);return 'dilla.bot/1:'+btoa(s).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/u,'');}
 

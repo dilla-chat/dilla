@@ -12,7 +12,7 @@ ACCOUNT
 Version
 Copy
 Profile
-Dilla 0.2.0-alpha.49 · Linux
+Dilla 0.2.0-alpha.50 · Linux
 Sign-in
 Updates
 Check for updates
@@ -32,4 +32,4 @@ Safety numbers
 SUPPORT
 About & updates
 Diagnostics
-Dilla 0.2.0-alpha.49
+Dilla 0.2.0-alpha.50

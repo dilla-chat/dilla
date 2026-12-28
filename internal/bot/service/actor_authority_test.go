@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/dilla-chat/dilla/internal/bot/client"
-	"github.com/dilla-chat/dilla/internal/bot/native"
 	"github.com/dilla-chat/dilla/internal/id"
 )
 
@@ -30,14 +29,9 @@ func TestCommunityActorAuthorityUsesAuthenticatedCurrentLookup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	event := native.GroupEvent{Community: community, SenderUser: actor}
-	owner, admin, err := resolver.ModerationActorRoles(context.Background(), event)
-	if err != nil || owner || !admin || session.community != community || session.actor != actor || session.calls != 1 {
-		t.Fatalf("moderation authority=(%v,%v,%v), lookup=(%s,%s), calls=%d", owner, admin, err, session.community, session.actor, session.calls)
-	}
 	allowed, err := resolver.CanManageCommunity(context.Background(), actor, community)
-	if err != nil || !allowed {
-		t.Fatalf("CanManageCommunity=(%v,%v)", allowed, err)
+	if err != nil || !allowed || session.community != community || session.actor != actor || session.calls != 1 {
+		t.Fatalf("CanManageCommunity=(%v,%v), lookup=(%s,%s), calls=%d", allowed, err, session.community, session.actor, session.calls)
 	}
 	allowed, err = resolver.CanManageCommunity(context.Background(), actor, id.New())
 	if err == nil || allowed {
@@ -55,13 +49,9 @@ func TestCommunityActorAuthorityDoesNotElevateMissingOrMismatchedActor(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	owner, admin, err := resolver.ModerationActorRoles(context.Background(), native.GroupEvent{Community: community, SenderUser: actor})
-	if err != nil || owner || admin {
-		t.Fatalf("missing actor roles=(%v,%v,%v)", owner, admin, err)
-	}
-	owner, admin, err = resolver.ModerationActorRoles(context.Background(), native.GroupEvent{Community: id.New(), SenderUser: actor})
-	if err == nil || owner || admin {
-		t.Fatalf("mismatched community roles=(%v,%v,%v)", owner, admin, err)
+	allowed, err := resolver.CanManageCommunity(context.Background(), actor, community)
+	if err != nil || allowed {
+		t.Fatalf("missing actor CanManageCommunity=(%v,%v)", allowed, err)
 	}
 	if _, err := resolver.CurrentRevision(context.Background(), community); err == nil {
 		t.Fatal("missing revision reader accepted")

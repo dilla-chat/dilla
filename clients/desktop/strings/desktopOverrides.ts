@@ -9,7 +9,7 @@ export const desktopOverrides = {
   'boot.error.detail': 'Error {code}. Reload to try again, or switch to another instance.',
   'boot.resetting.status': 'Clearing this device’s data',
   'boot.revoked.status': 'This device was signed out',
-  'boot.revoked.detail': 'Your account no longer accepts this device. Ask the host if you did not expect this. To start over here, forget this device.',
+  'boot.revoked.detail': 'The server no longer accepts this device. Ask the host if you did not expect this. To start over here, forget this device.',
   'boot.revoked.action': 'Forget this device',
   'boot.revoked.confirmTitle': 'Forget this device?',
   'boot.revoked.confirmBody': 'This deletes Dilla’s data for this instance from this device. To use your account here again, sign in with your password and your recovery key.',
@@ -136,7 +136,6 @@ export const desktopOverrides = {
   'signin.error.noBackupState': 'This account has no backup to recover from on {instance}. Sign in on a device that still holds this account and open Dilla there; it repairs the backup. Then try again.',
   'signin.login.body': 'Use your Dilla username and password.',
   'update.required': 'Update Dilla to continue',
-  'update.requiredManual': 'Update Dilla with your package manager to continue.',
   // The Bot's features, described from a capital.
   'serverSettings.bot.cap.music.hint': 'Play, queue, skip and volume in voice channels',
   'serverSettings.bot.cap.welcome.hint': 'Greet new members in a channel you pick',

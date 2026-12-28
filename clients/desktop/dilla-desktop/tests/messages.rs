@@ -1388,6 +1388,269 @@ mod link_preview_automation {
         set_test_source(None);
     }
 
+    const SECOND: &str = "https://b.example.com/y";
+
+    /// The name of the node that has the focus.
+    fn focused_name(vcx: &mut VisualTestContext) -> Option<String> {
+        vcx.update(|window, cx| {
+            window.activate_a11y_for_test();
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let update = window.a11y_tree_update().expect("a tree");
+            update
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == update.focus)
+                .and_then(|(_, node)| node.label().map(str::to_owned))
+        })
+    }
+
+    /// The accessibility id of the node that has the focus: what tells a reader that the focus moved.
+    fn focused_id(vcx: &mut VisualTestContext) -> gpui::accesskit::NodeId {
+        vcx.update(|window, cx| {
+            window.activate_a11y_for_test();
+            window.refresh();
+            window.draw(cx).clear(cx);
+            window.a11y_tree_update().expect("a tree").focus
+        })
+    }
+
+    /// A key's press and release: GPUI clicks a focused button on the release.
+    fn press(vcx: &mut VisualTestContext, key: &'static str) {
+        vcx.simulate_keystrokes(key);
+        vcx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse(key).expect("a key"),
+        });
+        vcx.run_until_parked();
+    }
+
+    /// Board S06-900: the draft card in a narrow window is wrapped for its column, so a description that fits three
+    /// lines of the full card takes the three it may there, not one line cut short.
+    #[gpui::test]
+    fn the_draft_card_is_wrapped_for_the_composers_column(cx: &mut TestAppContext) {
+        let fake = Fake::new(&[]);
+        set_test_source(Some(Rc::new(Src(fake.clone()))));
+        let vcx = app(cx, |_| {});
+        type_and_settle(vcx, URL);
+        let mut card = card(URL);
+        card.description = "The crew list for every Saturday until the ice comes.".into();
+        fake.held.borrow()[URL].send_replace(Some(Some(card)));
+        vcx.run_until_parked();
+        let mut height = |width: f32| {
+            vcx.simulate_resize(gpui::size(gpui::px(width), gpui::px(600.0)));
+            vcx.run_until_parked();
+            bounds(vcx, "draft-preview-0-group")
+                .expect("the card")
+                .size
+                .height
+        };
+        let (wide, narrow) = (height(1280.0), height(760.0));
+        assert!(narrow > wide, "{narrow:?} at 760, {wide:?} at 1280");
+        assert_eq!(height(1280.0), wide, "and back");
+    }
+
+    #[gpui::test]
+    fn removing_a_card_moves_to_the_next_x_then_the_composer(cx: &mut TestAppContext) {
+        let fake = Fake::new(&[URL, SECOND]);
+        set_test_source(Some(Rc::new(Src(fake.clone()))));
+        let vcx = app(cx, |_| {});
+        type_and_settle(vcx, &format!("look {URL} and {SECOND} now"));
+        assert!(bounds(vcx, "draft-preview-1").is_some(), "two cards");
+        // Back from the field: the second card's x, its link, then the first card's x.
+        for _ in 0..3 {
+            vcx.simulate_keystrokes("shift-tab");
+        }
+        vcx.run_until_parked();
+        assert_eq!(focused_name(vcx).as_deref(), Some("Remove preview"));
+        let first = focused_id(vcx);
+        press(vcx, "enter");
+        assert!(bounds(vcx, "draft-preview-0").is_none(), "one card left");
+        assert!(bounds(vcx, "draft-preview-1").is_some());
+        assert_ne!(focused_id(vcx), first, "a reader is told of the next x");
+        assert_eq!(
+            focused_name(vcx).as_deref(),
+            Some("Remove preview"),
+            "on the next card's x"
+        );
+        // Held down, the key removes nothing more.
+        vcx.simulate_event(gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse("backspace").expect("a key"),
+            is_held: true,
+            prefer_character_input: false,
+        });
+        vcx.run_until_parked();
+        assert!(bounds(vcx, "draft-preview-1").is_some(), "a held key");
+        press(vcx, "delete");
+        assert!(bounds(vcx, "composer-previews").is_none(), "no card left");
+        let w = vcx.update(|window, _| window.window_handle().window_id());
+        // The field has the keyboard again: Enter sends from it.
+        vcx.simulate_keystrokes("enter");
+        vcx.run_until_parked();
+        assert!(take_sent(w).is_empty(), "both were removed");
+        assert_eq!(
+            focused_name(vcx),
+            focused_after_click_on_the_field(vcx),
+            "the field"
+        );
+        set_test_source(None);
+    }
+
+    #[gpui::test]
+    fn the_x_pressed_while_the_link_has_the_keyboard_moves_it_to_the_field(
+        cx: &mut TestAppContext,
+    ) {
+        let fake = Fake::new(&[URL]);
+        set_test_source(Some(Rc::new(Src(fake.clone()))));
+        let vcx = app(cx, |_| {});
+        type_and_settle(vcx, URL);
+        // Back from the field: the x, then the card's link.
+        vcx.simulate_keystrokes("shift-tab shift-tab");
+        vcx.run_until_parked();
+        assert!(
+            focused_name(vcx).is_some_and(|n| n.starts_with("Link preview")),
+            "on the link"
+        );
+        let x = bounds(vcx, "draft-preview-0-dismiss").expect("the x");
+        click(vcx, x.center());
+        let after = focused_name(vcx);
+        assert_eq!(after, focused_after_click_on_the_field(vcx), "the field");
+        set_test_source(None);
+    }
+
+    /// Board W15: a notice stands 12px above the composer, in the message column, at any window width, and goes to the
+    /// toast's place on a screen without one.
+    #[gpui::test]
+    fn a_notice_stands_above_the_composer(cx: &mut TestAppContext) {
+        use dilla_desktop_ui::components::toast::{NOTICE_ABOVE, show_notice_in};
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let vcx = app(cx, |_| {});
+        let w = vcx.update(|window, _| window.window_handle().window_id());
+        vcx.update(|_, cx| {
+            show_notice_in(Some(w), "A moderator disconnected you.", None, cx);
+        });
+        for width in [1280.0, 900.0, 1280.0] {
+            vcx.simulate_resize(gpui::size(gpui::px(width), gpui::px(600.0)));
+            vcx.run_until_parked();
+            let notice = bounds(vcx, "toast-notice").expect("the notice");
+            let composer = bounds(vcx, "composer-area").expect("the composer");
+            assert_eq!(
+                notice.bottom(),
+                composer.top() - gpui::px(NOTICE_ABOVE),
+                "at {width}: {notice:?} over {composer:?}"
+            );
+            assert!(
+                (notice.center().x - composer.center().x).abs() <= gpui::px(1.0),
+                "at {width}: in the column"
+            );
+        }
+        // A draft of many lines grows the composer; the notice stays above it.
+        let before = bounds(vcx, "composer-area").expect("the composer").top();
+        let field = bounds(vcx, "composer-field").expect("the field");
+        click(vcx, field.center());
+        vcx.simulate_input("one");
+        vcx.simulate_keystrokes("shift-enter shift-enter shift-enter");
+        vcx.run_until_parked();
+        let composer = bounds(vcx, "composer-area").expect("the composer");
+        assert!(composer.top() < before, "it grew");
+        let notice = bounds(vcx, "toast-notice").expect("the notice");
+        assert_eq!(notice.bottom(), composer.top() - gpui::px(NOTICE_ABOVE));
+    }
+
+    /// A hover in the channel list, or the voice dock's pulse, asks for the sidebar alone: the window is drawn once, no
+    /// second time for the notice's column, and the notice stays where it was.
+    #[gpui::test]
+    fn a_redraw_of_the_sidebar_alone_moves_no_notice(cx: &mut TestAppContext) {
+        use dilla_desktop::app::AppView;
+        use dilla_desktop_ui::components::toast::show_notice_in;
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let vcx = app(cx, |_| {});
+        let w = vcx.update(|window, _| window.window_handle().window_id());
+        vcx.update(|_, cx| {
+            show_notice_in(Some(w), "A moderator disconnected you.", None, cx);
+        });
+        vcx.run_until_parked();
+        let shell = vcx.update(|window, cx| {
+            let root = window.root::<AppView>().flatten().expect("the app");
+            root.read(cx).shell().expect("the shell")
+        });
+        let at = bounds(vcx, "toast-notice").expect("the notice");
+        let drawn = |vcx: &mut VisualTestContext| {
+            shell.read_with(vcx, |s, cx| (s.shell_renders(), s.part_renders(cx)))
+        };
+        let (all, (sidebar, main)) = drawn(vcx);
+        shell.update(vcx, |s, cx| s.redraw_sidebar_for_tests(cx));
+        vcx.run_until_parked();
+        assert_eq!(
+            drawn(vcx),
+            (all + 1, (sidebar + 1, main + 1)),
+            "one draw of each"
+        );
+        assert_eq!(bounds(vcx, "toast-notice"), Some(at));
+    }
+
+    /// The smallest window, two cards and ten lines of draft: no room over the composer, so the notice stands under the
+    /// header, over the messages and the cards, whole and inside the window.
+    #[gpui::test]
+    fn a_notice_never_covers_the_header_or_leaves_the_window(cx: &mut TestAppContext) {
+        use dilla_desktop_ui::components::toast::{NOTICE_ABOVE, show_notice_in};
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let fake = Fake::new(&[URL, SECOND]);
+        set_test_source(Some(Rc::new(Src(fake.clone()))));
+        let vcx = app(cx, |_| {});
+        vcx.simulate_resize(gpui::size(gpui::px(900.0), gpui::px(600.0)));
+        type_and_settle(vcx, &format!("look {URL} and {SECOND} now"));
+        vcx.simulate_keystrokes(&["shift-enter"; 9].join(" "));
+        vcx.run_until_parked();
+        let w = vcx.update(|window, _| window.window_handle().window_id());
+        vcx.update(|_, cx| {
+            show_notice_in(Some(w), "You were removed from voice. ".repeat(6), None, cx);
+        });
+        vcx.run_until_parked();
+        let notice = bounds(vcx, "toast-notice").expect("the notice");
+        let header = bounds(vcx, "channel-header").expect("the header");
+        let composer = bounds(vcx, "composer-area").expect("the composer");
+        assert!(
+            composer.top() - gpui::px(NOTICE_ABOVE) < notice.bottom(),
+            "no room: {notice:?}, {composer:?}"
+        );
+        assert!(
+            notice.top() >= header.bottom(),
+            "{notice:?} under {header:?}"
+        );
+        assert!(notice.bottom() <= gpui::px(600.0), "{notice:?}");
+        set_test_source(None);
+    }
+
+    fn focused_after_click_on_the_field(vcx: &mut VisualTestContext) -> Option<String> {
+        let field = bounds(vcx, "composer-field").expect("the composer");
+        click(vcx, field.center());
+        focused_name(vcx)
+    }
+
+    #[gpui::test]
+    fn the_removal_is_read_out(cx: &mut TestAppContext) {
+        let fake = Fake::new(&[URL]);
+        set_test_source(Some(Rc::new(Src(fake.clone()))));
+        let vcx = app(cx, |_| {});
+        type_and_settle(vcx, &format!("look {URL} now"));
+        // Back from the field to the x, and the key a Mac laptop labels delete.
+        vcx.simulate_keystrokes("shift-tab");
+        vcx.run_until_parked();
+        press(vcx, "backspace");
+        vcx.update(|window, cx| {
+            assert_eq!(
+                dilla_desktop_ui::a11y::last_announcement(window, cx).as_deref(),
+                Some("Preview removed.")
+            );
+            assert_eq!(
+                dilla_desktop_ui::a11y::last_announcement_assertive(window, cx),
+                Some(false),
+                "politely"
+            );
+        });
+        set_test_source(None);
+    }
+
     #[gpui::test]
     fn typing_inside_the_settle_time_asks_nothing_yet(cx: &mut TestAppContext) {
         let fake = Fake::new(&[URL]);

@@ -660,22 +660,7 @@ fn a_message_after_its_unverified_removal_is_hidden() {
 
 /// Every column of every table of Alice's store that holds `word`.
 fn places(lab: &Lab, word: &str) -> Vec<String> {
-    let c = lab.a.probe.lock().unwrap();
-    let columns: Vec<(String, String)> = c
-        .prepare(
-            "SELECT m.name,p.name FROM sqlite_master m JOIN pragma_table_info(m.name) p WHERE m.type='table'",
-        )
-        .and_then(|mut q| q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
-        .expect("columns");
-    let holds = |(table, column): &(String, String)| {
-        let sql = format!(
-            "SELECT EXISTS(SELECT 1 FROM \"{table}\" WHERE instr(CAST(\"{column}\" AS BLOB),CAST(?1 AS BLOB))>0)"
-        );
-        c.query_row(&sql, [word], |r| r.get::<_, bool>(0))
-            .expect(&sql)
-    };
-    let found = columns.iter().filter(|at| holds(at));
-    found.map(|(t, c)| format!("{t}.{c}")).collect()
+    lab.a.places(word)
 }
 
 /// A peer whose device list Alice does not have writes a message, which waits for that list, and an entry she cannot check
@@ -774,5 +759,41 @@ fn an_older_store_opens_and_reads_past_an_unverified_entry() {
     assert_eq!(lab.a.core.ingest_removals(&GROUP, &[]).unwrap(), 1);
     let next = lab.entry(2, lab.seqs[0], &lab.phone, |_| ());
     assert_eq!(lab.a.core.ingest_removals(&GROUP, &[next]).unwrap(), 2);
+    lab.hidden_and_kept(lab.seqs[0]);
+}
+
+/// What alpha.48 leaves of the author's delete of a hidden message: the delete's row, and nothing done.
+fn older_client_took_a_delete(lab: &Lab) {
+    lab.sql(
+        "INSERT INTO app_messages(group_id,seq,epoch,recv_ts,status,sender_user,sender_device,msg_id,type,franking_tag,reply_to) \
+         SELECT group_id,900,0,0,0,sender_user,?2,zeroblob(16),2,zeroblob(32),msg_id FROM app_messages WHERE seq=?1",
+        params![lab.seqs[0] as i64, lab.a.device.as_slice()],
+    );
+}
+
+#[test]
+fn a_delete_an_older_client_stored_applies_at_the_next_open() {
+    let mut lab = hidden();
+    older_client_took_a_delete(&lab);
+    lab.a = lab.a.reopen();
+    // No text left, and the files of this account's own message are owed their delete.
+    gone(&lab, "");
+    assert_eq!(lab.count("app_removal_unverified"), 0);
+}
+
+/// Nothing else ends an unchecked removal at open. A later entry was perhaps refused on purpose: the list at hand vouches
+/// for its signer, but the client could not learn whether a newer one does.
+#[test]
+fn a_hidden_message_stays_hidden_and_kept_at_open() {
+    let mut lab = hidden();
+    lab.a = lab.a.reopen();
+    lab.hidden_and_kept(lab.seqs[0]);
+    let entry = lab.verified(2, lab.seqs[0]);
+    assert_eq!(
+        lab.a.core.ingest_unchecked_removal(&GROUP, &entry).unwrap(),
+        2
+    );
+    assert!(lab.a.core.removal_verifies(&GROUP, &entry).unwrap());
+    lab.a = lab.a.reopen();
     lab.hidden_and_kept(lab.seqs[0]);
 }

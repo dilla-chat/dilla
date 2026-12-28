@@ -68,6 +68,18 @@ impl<H> Clone for Calls<H> {
     }
 }
 
+#[cfg(test)]
+impl Calls {
+    /// The call signalling of a test's client without a network.
+    pub(crate) fn offline(inner: Arc<Inner>) -> Self {
+        let http = SocketHttp::new(inner.socket_requests(), NoHttp);
+        Self {
+            routes: Arc::new(HttpRoutes(http)),
+            inner,
+        }
+    }
+}
+
 impl Client {
     /// The client's call signalling, over its gateway socket.
     pub fn calls(&self) -> Calls<NoHttp> {
@@ -163,8 +175,8 @@ impl JoinHooks for Hooks {
         id
     }
 
-    async fn refresh_leaves(&self, _group: &[u8; 16]) {
-        let _ = tokio::time::timeout(WAIT_LIST, self.engine.refresh_trust()).await;
+    async fn refresh_leaves(&self, group: &[u8; 16]) {
+        let _ = tokio::time::timeout(WAIT_LIST, self.engine.refresh_joining_trust(*group)).await;
     }
 
     fn cancelled(&self) -> bool {

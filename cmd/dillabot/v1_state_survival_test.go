@@ -204,7 +204,7 @@ func TestPollsRemindersSettingsEvidenceAndQueueSurviveUpgrade(t *testing.T) {
 	reader := moderation.NewEvidenceReader(state, evidenceViewer{}).WithClock(func() time.Time { return created.Add(time.Hour) })
 	item, err := reader.Read(ctx, fx(0x20), fx(0x70))
 	if err != nil || item.Action != moderation.ActionWarn || item.Rule != moderation.RuleMentions || item.Reason != "too many mentions" ||
-		item.Excerpt != "@a @b @c" || item.MessageID != fx(0x71) || !item.CreatedAt.Equal(created) {
+		item.MessageID != fx(0x71) || !item.CreatedAt.Equal(created) {
 		t.Fatalf("v1 evidence read back as %+v (%v)", item, err)
 	}
 

@@ -927,6 +927,28 @@ mod tests {
         a_badge_change_renders_no_panel_in("stage badge", None, in_a_call(), false, cx);
     }
 
+    /// A press on the microphone redraws the shell's cached parts (the user panel, the call bar) by the ask alone: no state
+    /// says it yet. An ask that does not come draws nothing.
+    #[gpui::test]
+    fn an_ask_alone_redraws_the_panels(cx: &mut TestAppContext) {
+        use dilla_client::features::voice::MicAsk;
+        let (_app, shell, vcx) = open_app(cx, in_a_call(), None);
+        let (asks, asked) = tokio::sync::watch::channel(MicAsk::default());
+        vcx.update(|window, cx| voice::follow_ask(voice::wid(window), asked, cx));
+        vcx.run_until_parked();
+        let before = renders(&shell, vcx);
+        vcx.run_until_parked();
+        assert_eq!(renders(&shell, vcx), before, "nothing asked, nothing drawn");
+        asks.send_replace(MicAsk {
+            muted: true,
+            ..MicAsk::default()
+        });
+        vcx.run_until_parked();
+        let after = renders(&shell, vcx);
+        assert!(after[1] > before[1], "the sidebar's user panel");
+        assert!(after[2] > before[2], "the stage's call bar");
+    }
+
     #[gpui::test]
     fn a_badge_change_renders_no_panel_in_the_dm_call_box(cx: &mut TestAppContext) {
         a_badge_change_renders_no_panel_in(

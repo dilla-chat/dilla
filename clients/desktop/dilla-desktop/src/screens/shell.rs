@@ -281,6 +281,12 @@ impl Focusable for ShellView {
 }
 
 impl ShellView {
+    /// Writes the composer's draft now ([`Composer::flush_draft`]).
+    pub fn flush_draft(&self, cx: &mut gpui::App) {
+        self.composer
+            .update(cx, |composer, cx| composer.flush_draft(cx));
+    }
+
     /// Tests: the composer's field (Task 28's cross-area tests type into it as a person does).
     #[cfg(feature = "test-hooks")]
     pub fn composer_focus(&self, cx: &gpui::App) -> FocusHandle {
@@ -513,6 +519,12 @@ impl ShellView {
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn part_renders(&self, cx: &gpui::App) -> (u64, u64) {
         self.parts.renders(cx)
+    }
+
+    /// Test hook: the sidebar alone is drawn again, as a hover in it or the voice dock's pulse does.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn redraw_sidebar_for_tests(&self, cx: &mut gpui::App) {
+        cx.notify(self.parts.sidebar.entity_id());
     }
 
     /// Test hook: how many times this view drew.
@@ -1544,31 +1556,36 @@ impl ShellView {
 
     // ---- the user panel ---------------------------------------------------------------------------------------
 
-    /// The panel's mute and deafen as drawn: the voice slice's own (17) with a client, else the buttons' last press.
-    fn mic_and_deaf(&self) -> (bool, bool) {
+    /// The panel's mute and deafen as drawn: this device's own with a client ([`crate::screens::voice::own_switches`]),
+    /// else the buttons' last press.
+    fn mic_and_deaf(&self, cx: &gpui::App) -> (bool, bool) {
         if self.client.is_some() {
-            let v = &self.state.voice;
-            (v.self_mute || v.self_deaf, v.self_deaf)
+            let own = crate::screens::voice::own_switches(self.window_id, &self.state, cx);
+            (own.muted, own.deafened)
         } else {
             (self.mic_off, self.deaf)
         }
     }
 
+    /// A press on the panel's mute: the window's own ([`crate::screens::voice::toggle_mute_in`]) with a client. A
+    /// moderator's mute leaves the microphone as it is and says why.
     fn set_mic(&mut self, cx: &mut Context<Self>) {
-        let (muted, _) = self.mic_and_deaf();
-        self.mic_off = !muted;
-        if let Some(client) = &self.client {
-            // session.ts `setMuted`: unmuting a deafened device undeafens it too.
-            client.voice().set_muted(!muted);
+        use crate::screens::voice::{say_if_locked, toggle_mute_in};
+        if self.client.is_some() {
+            toggle_mute_in(self.window_id, cx);
+        } else if !say_if_locked(&self.state, false, self.window_id, cx) {
+            self.mic_off = !self.mic_off;
         }
         cx.notify();
     }
 
+    /// As [`set_mic`](Self::set_mic), for the panel's deafen.
     fn set_deaf(&mut self, cx: &mut Context<Self>) {
-        let (_, deafened) = self.mic_and_deaf();
-        self.deaf = !deafened;
-        if let Some(client) = &self.client {
-            client.voice().set_deafened(!deafened);
+        use crate::screens::voice::{say_if_locked, toggle_deafen_in};
+        if self.client.is_some() {
+            toggle_deafen_in(self.window_id, cx);
+        } else if !say_if_locked(&self.state, true, self.window_id, cx) {
+            self.deaf = !self.deaf;
         }
         cx.notify();
     }
@@ -1860,7 +1877,8 @@ impl ShellView {
 
         let (w_mic, w_deaf) = (shell.clone(), shell.clone());
         let (w_status_open, w_status_pick) = (shell.clone(), shell.clone());
-        let (muted, deafened) = self.mic_and_deaf();
+        let (muted, deafened) = self.mic_and_deaf(cx);
+        let own = crate::screens::voice::own_switches(self.window_id, &state, cx);
         let panel = user_panel::render(
             &user_panel::PanelModel {
                 name: &me,
@@ -1874,8 +1892,7 @@ impl ShellView {
                 locked: dilla_client::features::voice_moderation::own_locked(&state),
                 ptt: self.client.as_ref().and_then(|c| {
                     use dilla_client::features::voice_prefs::values::{InputMode, VoiceValues};
-                    (VoiceValues::read(&c.prefs()).mode == InputMode::Ptt)
-                        .then_some(state.voice.ptt_held)
+                    (VoiceValues::read(&c.prefs()).mode == InputMode::Ptt).then_some(own.ptt_held)
                 }),
                 // Task 5: this device is in the speaking set while its own ring is lit and its microphone sends
                 // (voice/session.rs, `Call::local_speaking`).
@@ -1894,24 +1911,11 @@ impl ShellView {
                 }),
             },
             &user_panel::PanelHandlers {
-                on_mute: Rc::new(move |window, cx| {
-                    // Task 14: a moderator's server mute leaves the microphone as it is and says why.
-                    let w = window.window_handle().window_id();
-                    let _ = w_mic.update(cx, |shell, cx| {
-                        let state = shell.state.clone();
-                        if !crate::screens::voice::say_if_locked(&state, false, w, cx) {
-                            shell.set_mic(cx);
-                        }
-                    });
+                on_mute: Rc::new(move |_, cx| {
+                    let _ = w_mic.update(cx, |shell, cx| shell.set_mic(cx));
                 }),
-                on_deafen: Rc::new(move |window, cx| {
-                    let w = window.window_handle().window_id();
-                    let _ = w_deaf.update(cx, |shell, cx| {
-                        let state = shell.state.clone();
-                        if !crate::screens::voice::say_if_locked(&state, true, w, cx) {
-                            shell.set_deaf(cx);
-                        }
-                    });
+                on_deafen: Rc::new(move |_, cx| {
+                    let _ = w_deaf.update(cx, |shell, cx| shell.set_deaf(cx));
                 }),
                 on_status_open: Rc::new(move |open, _, cx| {
                     let _ =
@@ -2327,6 +2331,12 @@ impl Render for ShellView {
         super::redraws::drew(self.window_id, super::redraws::Panel::Shell, cx);
         // Seasonal effects: a dialog or menu the shell draws leaves its ledges anew each draw.
         dilla_desktop_ui::ledge::begin(window, cx);
+        // The composer says again where notices stand, if this draw has one. A draw of this view draws its cached parts
+        // too (gpui draws a dirty view's children anew), so the conversation is never reused after this.
+        dilla_desktop_ui::components::toast::forget_notice_column(
+            window.window_handle().window_id(),
+            cx,
+        );
         self.parts.drew_shell();
         // Every notify of the shell draws its cached parts again (a call's frame redraws the video layer alone).
         if self.parts_observed.is_none() {
@@ -2348,7 +2358,7 @@ impl Render for ShellView {
         let channel_record = self.open_channel_record();
         let channel = channel_record.as_ref();
         // The call's changes are read out as useCall.tsx announces them: joined, left, the microphone and the sound.
-        let (muted_now, deaf_now) = self.mic_and_deaf();
+        let (muted_now, deaf_now) = self.mic_and_deaf(cx);
         let call_now = CallHeard {
             room: heard_room(
                 in_room_name(&state),

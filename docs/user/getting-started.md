@@ -464,7 +464,7 @@ Moderation:
 - **manage server**: rename the server, and open **Overview**, **Emoji & GIFs**, **Bot**, **New members** and
   **Music** in the server settings.
 - **view audit log**: read **Moderation log** in the server settings: the Bot's sealed log of moderation cases, with
-  voice actions. A case shows the reason and, for a removed message, an excerpt of it, whatever channel it was in. Its
+  voice actions. A case shows the reason, whatever channel it was about, and no words of a removed message. Its
   entries come from the Bot, so a server without the Bot has none. The instance's own audit log is for the instance's
   admins.
 - **administrator**: every permission in every channel, whatever the channel's settings say. Give it only to people
@@ -984,8 +984,14 @@ What follows from that:
   open its saved data" and offers **Reset this device**, which, after "Reset this device?", deletes dilla's
   data for this instance so you can sign up again.
 - **One window per instance.** Starting dilla again brings the running app forward; two copies never run on one profile.
-- **Signed out by the account.** If the account no longer accepts this device (another device removed it
-  in Settings → Devices & sync), the app says "This device was signed out". See [Devices](#7-devices).
+- **Signed out by the server.** If the server no longer accepts this device, the app says "This device was signed out".
+  Most often another device removed it in Settings → Devices & sync, but a server that was put back to an older copy of
+  itself does not know the newest devices either. See [Devices](#7-devices). It says so while you use it too, and
+  leaves the call you are in. **Forget this device** deletes dilla's data for this instance here; if a message field
+  still held text you had not sent, **Copy unsent text** copies it first.
+- **The server was restored.** "This host does not know this device" means that the server was put back to an older
+  backup, from before you added this device. Nobody need have removed it, and it may hold the only copy of your newer
+  messages, so ask the people who run the host first. **Try again** asks the server once more.
 
 ## 4. The app
 
@@ -1322,9 +1328,11 @@ out](screenshots/user-settings-devices-sign-out-named.png)
 **If the recovery data is not yours.** If the instance holds recovery data that this account did not make, your
 recovery key does not work: adding a device fails, and so does removing a device with the key. A red warning then stays
 above the conversation and at the top of **Devices & sync**: "The recovery data stored for this account on {instance}
-is not this account’s. The recovery key will not work until the operator resets it." It cannot be dismissed; **Open
-devices** goes to this list. Keep using the devices you have, and ask whoever runs the instance to reset the account's
-recovery data. On each device the warning ends the next time it connects after that.
+is not this account’s. Your recovery key will not work until the people who run this host reset it. Keep the devices you
+have signed in." It cannot be dismissed; **Open devices** goes to this list. While it stays, the questions for removing a
+device with the key and for signing out this device show the same text in place of the key field, and their button does
+nothing. Keep using the devices you have, and ask whoever runs the instance to reset the account's recovery data. On each
+device the warning ends the next time it connects after that.
 
 **If a device you don't know uses your account.** Your own devices are checked like a contact's. If a device in
 one of your conversations uses your account but is not on your device list, a red warning stays above the
@@ -1924,7 +1932,7 @@ never finished uploading it. The app says so once, in a message: "Some of your h
 still comes back.
 
 **Deleted stays deleted.** A message you or a moderator deleted is not brought back, even if an older copy is in the
-backup.
+backup, and also when it was deleted before this device had received it.
 
 **How much it can hold.** Your backup has a size limit on your instance, 2 GiB by default (the person who runs the
 instance can change it). **Settings → Devices & sync** has a **History backup** row, shown when Sync is on: "Your

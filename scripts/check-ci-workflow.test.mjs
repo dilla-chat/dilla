@@ -1381,6 +1381,8 @@ function releaseFixture(release) {
   mkdirSync(join(dir, '.github', 'workflows'), { recursive: true });
   writeFileSync(join(dir, '.github', 'workflows', 'server.yml'), REAL_SERVER);
   writeFileSync(join(dir, '.github', 'workflows', 'server-release.yml'), release);
+  // The attestation action is pinned as in desktop-release.yml.
+  writeFileSync(join(dir, '.github', 'workflows', 'desktop-release.yml'), readFileSync(join(REPO_ROOT, '.github', 'workflows', 'desktop-release.yml')));
   return dir;
 }
 
@@ -1619,8 +1621,9 @@ test('server-release.yml must start no other workflow', () => {
 });
 
 // The release split (Task 9 review minor): nothing in server-release.yml can start a workflow by other means either: no
-// actions: write at the workflow or any job (nor write-all), and no action but the pinned checkout, artifact and setup ones.
-test('server-release.yml holds no actions: write and uses only the pinned checkout, artifact and setup actions', () => {
+// actions: write at the workflow or any job (nor write-all), and no action but the pinned checkout, artifact and setup ones,
+// and in the release job the attestation's.
+test('server-release.yml holds no actions: write and uses only the pinned checkout, artifact, setup and attestation actions', () => {
   assert.deepEqual(checkReleaseWorkflow(REPO_ROOT), []);
   assertReported(releaseProblems((t) => t.replace('permissions:\n  contents: read\nenv:', 'permissions:\n  contents: read\n  actions: write\nenv:')), 'server-release.yml: the workflow asks for actions: write');
   assertReported(releaseProblems((t) => t.replace('      contents: read\n      actions: read\n', '      contents: read\n      actions: write\n')), 'server-release.yml: job "tag" asks for actions: write');
@@ -1633,6 +1636,36 @@ test('server-release.yml holds no actions: write and uses only the pinned checko
   }
   // A setup action, an artifact action or the checkout by tag rather than a commit is not the pinned one.
   assertReported(releaseProblems((t) => t.replace(checkout, `${checkout}      - uses: actions/setup-python@v6\n`)), 'job "tag" uses actions/setup-python@v6; server-release.yml uses only');
+});
+
+// Provenance: the release job attests every file it publishes, before it publishes them (a release is immutable), with the
+// retry and the pin of desktop-release.yml. It alone may sign, and holds nothing else beside contents: write.
+test('the server release attests every asset before it publishes them', () => {
+  const release = (edit) => releaseProblems((t) => { const at = t.indexOf('\n  release:\n'); return t.slice(0, at) + edit(t.slice(at)); });
+  const attests = 'job "release" attests exactly the 10 assets';
+  assertReported(release((t) => t.replace('            release/install.sh\n', '')), attests);
+  assertReported(release((t) => t.replace('            release/SHA256SUMS\n', '            release/SHA256SUMS\n            release/*\n')), attests);
+  const [first, retry] = ["      - name: Build-provenance attestations over all assets\n", "      - name: Build-provenance attestations over all assets (retry)\n"].map((name) => REAL_RELEASE.indexOf(name));
+  const create = REAL_RELEASE.indexOf('      - name: Create the GitHub release\n');
+  assert.ok(first > 0 && retry > first && create > retry);
+  assertReported(releaseProblems((t) => t.slice(0, retry) + t.slice(create)), attests);
+  assertReported(releaseProblems((t) => t.slice(0, first) + t.slice(create)), attests);
+  // After the release is published nothing may fail any more: the attestations stand between SHA256SUMS and the release.
+  assertReported(releaseProblems((t) => `${t.slice(0, first)}${t.slice(create).trimEnd()}\n${t.slice(first, create)}`), 'attests the assets after "Assets and SHA256SUMS" and before "Create the GitHub release"');
+  const failed = "        if: steps.attest.outcome == 'failure'\n";
+  assertReported(release((t) => t.replace(`${failed}        uses: `, '        uses: ')), "the attestation retry runs only if: steps.attest.outcome == 'failure'");
+  assertReported(release((t) => t.replace(`${failed}        run: sleep 120`, '        run: sleep 120')), 'the step after the first attestation waits');
+  assertReported(release((t) => t.replace('        continue-on-error: true\n', '')), 'continue-on-error: true');
+  assertReported(release((t) => t.replace('        id: attest\n', '        id: other\n')), 'forbidden "continue-on-error"');
+  // The pin is desktop-release.yml's.
+  assertReported(release((t) => t.replaceAll(pin('actions/attest-build-provenance'), 'actions/attest-build-provenance@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')), 'is not the pin desktop-release.yml uses');
+  // The permissions, exactly, and on this job alone.
+  for (const line of ['      id-token: write\n', '      attestations: write\n']) {
+    assertReported(release((t) => t.replace(line, '')), 'job "release" permissions must be exactly');
+    assertReported(releaseProblems((t) => t.replace('  rust-wasi:\n    runs-on: ubuntu-latest\n', `  rust-wasi:\n    runs-on: ubuntu-latest\n    permissions:\n      contents: read\n${line}`)), 'job "rust-wasi" asks for');
+    assertReported(releaseProblems((t) => t.replace('permissions:\n  contents: read\nenv:', `permissions:\n  contents: read\n${line.slice(4)}env:`)), 'the workflow asks for');
+  }
+  assertReported(release((t) => t.replace('      attestations: write\n', '      attestations: write\n      packages: write\n')), 'job "release" permissions must be exactly');
 });
 
 test('a build cache in the release workflow is reported', () => {
@@ -5197,7 +5230,7 @@ test('store-submit.yml: a tag dispatch in desktop-release that submits the attes
 
 test('Store credentials: id-token only in the listed jobs, the secret only in one step, the names and the audience pinned', () => {
   assert.deepEqual(checkStoreCredentialsReach(REPO_ROOT), []);
-  assert.deepEqual(ID_TOKEN_JOBS, ['desktop-release.yml:build-linux', 'desktop-sign.yml:build-mac', 'desktop-sign.yml:build-win', 'desktop-sign.yml:store-submit', 'store-auth-check.yml:check', 'store-submit.yml:submit']);
+  assert.deepEqual(ID_TOKEN_JOBS, ['desktop-release.yml:build-linux', 'server-release.yml:release', 'desktop-sign.yml:build-mac', 'desktop-sign.yml:build-win', 'desktop-sign.yml:store-submit', 'store-auth-check.yml:check', 'store-submit.yml:submit']);
   assert.deepEqual(STORE_SECRET_STEPS, { 'store-auth-check.yml:check': 'Check Store auth', 'desktop-sign.yml:store-submit': 'Submit to the Microsoft Store', 'store-submit.yml:submit': 'Submit to the Microsoft Store' });
   // Task 5 carry: the two Store jobs REQUIRE id-token: write (ID_TOKEN_REQUIRED_JOBS), not merely may hold it.
   assert.deepEqual(ID_TOKEN_REQUIRED_JOBS, ['desktop-sign.yml:store-submit', 'store-auth-check.yml:check', 'store-submit.yml:submit']);

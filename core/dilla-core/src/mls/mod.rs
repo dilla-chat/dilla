@@ -66,7 +66,7 @@ pub use group::{
 #[cfg(any(not(target_arch = "wasm32"), target_os = "unknown"))]
 pub use provider::DillaProvider;
 #[cfg(any(not(target_arch = "wasm32"), target_os = "unknown"))]
-pub use storage::{ConnHandle, DillaStorage};
+pub use storage::{ConnHandle, DillaStorage, empty_log, empty_log_waiting};
 #[cfg(any(not(target_arch = "wasm32"), target_os = "unknown"))]
 pub use tx::{TxError, UnitScope};
 

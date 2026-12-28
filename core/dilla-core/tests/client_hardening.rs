@@ -239,10 +239,61 @@ fn an_own_upload_deleted_before_its_echo_leaves_the_outbox_and_a_late_confirm_re
     a.send(&mut relay, &GROUP, "the group sends on", NOW + 2);
 }
 
+/// `message.deleted` names this device's own upload before the answer and before its echo, which comes from a page that was
+/// fetched before the deletion. Whichever of the two is next, the message is not shown and not sent again.
+#[test]
+fn an_own_upload_deleted_before_its_late_echo_is_neither_shown_nor_sent_again() {
+    for echo_first in [true, false] {
+        let (_instance, mut relay, mut a, _b) = alice_and_bob_trusted();
+        let msg_id = a.prepare(&GROUP, "regret this", NOW + 1);
+        let (_, body) = a.encrypt(&msg_id);
+        let answer = relay.post_message(a.device, &body).expect("upload");
+        let seq = seq_of_answer(&answer);
+        a.core.message_deleted(&GROUP, seq).expect("op 21");
+        if echo_first {
+            assert_eq!(a.sync(&relay).flags & OWN_ADOPTED, OWN_ADOPTED);
+        } else {
+            a.core.send_confirm(&msg_id, &answer).expect("confirm");
+        }
+        assert!(a.outbox(&GROUP).is_empty(), "nothing is left to resend");
+        let row = a.row_at(&GROUP, seq);
+        assert_eq!((row.status, row.body.as_str()), (2, ""));
+        assert_eq!(row.msg_id, Some(msg_id));
+        assert_eq!(a.places("regret this"), [""; 0]);
+        a.sync(&relay);
+        a.send(&mut relay, &GROUP, "the group sends on", NOW + 2);
+    }
+}
+
+/// The instance no longer has the content of an upload whose answer never came. The outbox has it.
+#[test]
+fn an_own_upload_served_without_its_content_is_shown_and_not_sent_again() {
+    let (_instance, mut relay, mut a, _b) = alice_and_bob_trusted();
+    let (msg_id, seq) = a.post_request(
+        &mut relay,
+        &GROUP,
+        &request(0, None, "still here", &[]),
+        NOW + 1,
+    );
+    let pruned = MsgRow {
+        blob: None,
+        ..row_at(&relay, seq)
+    };
+    assert_eq!(
+        apply(&mut a, &[&pruned], seq).flags & OWN_ADOPTED,
+        OWN_ADOPTED
+    );
+    assert!(a.outbox(&GROUP).is_empty());
+    let row = a.row_at(&GROUP, seq);
+    assert_eq!((row.status, row.body.as_str()), (0, "still here"));
+    assert_eq!(row.msg_id, Some(msg_id));
+}
+
 #[test]
 fn a_late_confirm_at_the_deleted_marker_of_its_own_upload_completes() {
     let (_instance, mut relay, mut a, _b) = alice_and_bob_trusted();
-    let msg_id = a.prepare(&GROUP, "regret", NOW + 1);
+    let files = [attachment(0x41)];
+    let msg_id = a.prepare_request(&GROUP, &request(0, None, "regret", &files), NOW + 1);
     let (_, body) = a.encrypt(&msg_id);
     let answer = relay.post_message(a.device, &body).expect("upload");
     let seq = seq_of_answer(&answer);
@@ -256,6 +307,7 @@ fn a_late_confirm_at_the_deleted_marker_of_its_own_upload_completes() {
     assert_eq!(applied.new_seqs, vec![seq]);
     assert_eq!(applied.flags & OWN_ADOPTED, 0);
     assert_eq!(a.outbox(&GROUP)[0].state, 1, "still in flight");
+    assert!(a.purges().is_empty());
 
     assert_eq!(
         decode_confirm(&a.core.send_confirm(&msg_id, &answer).expect("confirm")),
@@ -265,6 +317,8 @@ fn a_late_confirm_at_the_deleted_marker_of_its_own_upload_completes() {
         a.outbox(&GROUP).is_empty(),
         "the server stored it: never resent"
     );
+    let files: Vec<_> = a.purges().into_iter().flat_map(|p| p.blob_ids).collect();
+    assert_eq!(files, [[0x41; 32]]);
     let row = a.timeline(&GROUP).pop().expect("row");
     assert_eq!((row.seq, row.status, row.body.as_str()), (seq, 2, ""));
     a.send(&mut relay, &GROUP, "the group sends on", NOW + 2);

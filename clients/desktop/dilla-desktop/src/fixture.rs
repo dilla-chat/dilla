@@ -341,6 +341,7 @@ pub fn build_state(
             device_id: None,
             username,
             sync: Default::default(),
+            failure: None,
         },
         connection: ConnectionState {
             status: ConnectionStatus::Online,

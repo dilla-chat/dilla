@@ -296,7 +296,8 @@ fn scheme(head: &str) -> bool {
     false
 }
 
-/// `MAILTO`: the bare address of `mailto:address`.
+/// `MAILTO`: the bare address of `mailto:address`. No `%`: a mail program decodes it, so `a%2Cb@host` would open with a
+/// second address that the link does not show.
 fn mailto(text: &str) -> Option<String> {
     let addr = text
         .get(..7)
@@ -306,7 +307,7 @@ fn mailto(text: &str) -> Option<String> {
     let local_ok = !local.is_empty()
         && local
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "._%+-".contains(c));
+            .all(|c| c.is_ascii_alphanumeric() || "._+-".contains(c));
     let dom: Vec<char> = domain.chars().collect();
     let domain_ok = !dom.is_empty()
         && dom.first().is_some_and(char::is_ascii_alphanumeric)
@@ -1986,6 +1987,11 @@ mod tests {
             "mailto:?to=a@b.example",
             "mailto:nobody",
             "mailto:a@b.example/x",
+            "mailto:a%2Cc@b.example",
+            "mailto:c%40d.example%2Ca@b.example",
+            "mailto:a%3Fbody=x@b.example",
+            "mailto:a%0Ab@b.example",
+            "mailto:a%b@b.example",
         ] {
             assert_eq!(safe_link(input), None, "{input:?}");
             assert!(
