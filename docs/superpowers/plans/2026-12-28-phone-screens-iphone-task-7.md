@@ -8,14 +8,14 @@ Read `2026-12-25-phone-screens-iphone-after-task-6.md` first: all of its rules h
 - `f38473f1d` and `cdf04ff47`, after the review: ten more words. From the desktop `onboarding.keys.preparing` ("Making your keys"), `onboarding.keys.submitting` ("Creating account…"), `onboarding.error.detailsRefused`, `onboarding.error.rateLimitedNoWait`. Our own `c4.sign_in` ("Sign in"), `a3.no_account_was_made` (Account), `a3.no_account_start_over` (Start), `a3.account_is_unknown`, `a3.earlier_entry_is_over` (name and instance), `a3.earlier_codes_are_over`.
 - `06ecff29d`: the list has nine more ids, which no board draws (see "Pages"), and all of the family has the contrast look.
 - `phone-shots-list.mjs --same` compares whole pages now: two long pages may begin alike.
-- Of this family only `RecoveryKey` has a reading order in the list. The order of the others is under "Reading order" here.
+- Every page of this family has its reading order in the shared list.
 
 ## Types (the brief's, changed where it says so)
 | Type | Holds | Different from the brief |
 |---|---|---|
 | `JoinState` | invite (secret), host?, known, problem?, busy, leadsBack, withTerms | `Host` is a type of its own; `leadsBack` false when a link from outside opened the app here; `withTerms` makes it 7 steps |
 | `InviteProblem` | expired, notAnInvite, noNewAccounts, failed | the two that need an account are in the sheet's own type |
-| `AccountState` | instance, name, password (secret), nameProblem?, passwordTooShort, terms?, failure?, busy, keyIsVoid | `nameProblem`: taken, againstTheRule. `failure`: connectionDropped, tooManyTries(seconds?), unknown (only at the key), detailsRefused, refused(code). `keyIsVoid`: a key was shown, then the instance refused |
+| `AccountState` | instance, name, password (secret), nameProblem?, passwordTooShort, terms?, failure?, busy, keyIsVoid | `nameProblem`: taken, againstTheRule. `failure`: connectionDropped, tooManyTries(seconds?), detailsRefused, refused(code). `keyIsVoid`: a key was shown, then the instance refused |
 | `Terms` | ticked, done | |
 | `RecoveryKeyState` | instance, handle, groups (secrets), saved, busy, failure?, withTerms | `failure` is the account's type |
 | `FactorState` | instance, handle, passkeyPossible, busy, withTerms | |
@@ -52,8 +52,10 @@ Actions: Join {edit, connect, signIn, useAnotherInstance, back}; Account {editNa
     - Leaving before "I saved it" leaves no account, and no page may say that there is one. `continue` of the key is one of the actions that ask the instance: a second press is ignored until the answer.
     - Busy: the button says "Creating account…" with the spinner. The box stays ticked and is off, from then on also with a failure.
     - connectionDropped: the banner stands under "Dilla never keeps this key…", "Try again" sends `continue`, the button is off. It means that nothing reached the instance. tooManyTries likewise, with the countdown, and **it does not void the key**: the one refusal that keeps it.
-    - unknown: it was sent and the answer was lost, so the account may be there. In the same place: "Dilla does not know yet whether your account was made. Keep your recovery key, and ask {host} again." with "Try again" (`continue`). Key and tick stay. While it is asked again the banner stays without its button, and the main button has the spinner and still says "I saved it", with "checking with the server…" for VoiceOver. No page may say "no account was made" here. Finding out, and keeping the keys until then, is **the client's open work** (spec, M2), not something that works already.
-    - Every other clear refusal made no account and voids the key. Name taken, details refused and other codes lead back to Account with `keyIsVoid`; an invite that is no longer good leads back to Join with its problem. Join has no word yet that the saved key is void: a known gap, do not add one alone.
+    - **mayExist** (7C, was `failure.unknown`; ruled in I3): a field of its own in the state, apart from `failure`. An answer was lost, so the account may be there. In the same place as the other banners: "Dilla does not know yet whether your account was made. Keep your recovery key, and ask {host} again." with "Try again" (`continue`). It ends only by a certain answer of the instance, made or not made. Key and tick stay, the main button is off. While it is asked again the banner stays without its button, and the main button has the spinner and still says "I saved it", with "checking with the server…" for VoiceOver. No page may say "no account was made" here.
+    - With mayExist and connectionDropped, or tooManyTries: the banner of the failure first and without a button, then the sentence above with the one "Try again". While a known number of seconds runs it has none. At 0 the failure goes and the sentence stays.
+    - One function decides it from the answer, `RecoveryKeyState.after(AccountAnswer)` in `JoinModel.kt`: made, notMade, notSent, lost, tooManyTries(seconds?), refused. `refused` while mayExist holds (a name that is taken) stays at the key and changes nothing.
+    - Every other clear refusal, **as long as mayExist does not hold**, made no account and voids the key. Name taken, details refused and other codes lead back to Account with `keyIsVoid`; an invite that is no longer good leads back to Join with its problem. Join has no word yet that the saved key is void: a known gap, do not add one alone.
     - `keyIsVoid`: a warning between the title's sentence and the first field, "No account was made. Throw away the recovery key you saved. You will get a new one."
 16. **A new page:** it stands at its top, VoiceOver is told of it and its focus is on the title. That also holds from the terms to the account, which are one screen, from the digits to a backup code, and for every page of signing in. A turned phone shows the same page and moves nobody. One place does it for all (`OnboardingPage` on Android, by its title).
     - After "Create account" with something wrong the cursor goes to the first wrong field, so that it is in sight. The error of the name interrupts, the error of the password waits its turn.
@@ -65,12 +67,21 @@ Actions: Join {edit, connect, signIn, useAnotherInstance, back}; Account {editNa
 |---|---|
 | Join, terms, Account | Start |
 | RecoveryKey, before "I saved it" | Start with `unfinished` = noAccount: "Your account was not made. Throw away the recovery key you saved, and open your invite again to start over." |
-| RecoveryKey, asked, answer unknown | Start with `unfinished` = unknown, the sentence of rule 15 and "Try again" (`askAgain`, gone while `asking`). Once the instance has answered: SecondFactor, or noAccount as above. The client's open work |
+| RecoveryKey, asked, answer unknown | Start with `unfinished` = unknown, the sentence of rule 15 and "Try again" (`askAgain`, gone while `asking`). Once the instance has answered: SecondFactor, or noAccount as above. Below the banner "Forget this device" (`forgetDevice`, asks first, then drops the keys of the attempt). The client's open work |
 | SecondFactor, Code | SecondFactor. Code then has a new setup key and `replacesEarlier`: a warning above the card, "If you already added {name}@{instance} to your authenticator app, delete that entry. It no longer works. Add this one." The instance there is its name without a port, as in the entry itself |
 | Done, not ticked | First the page that asks for the second factor (M-4.3, family "you", not built yet), as the server wants it before it makes codes. Then Done with new codes and `replacesEarlier`: "The backup codes you saved before for this account no longer work. Save these." |
 
+    - **No second account meanwhile** (7C, ruled in I2). `StartState` has `inviteHost?` and `isRefused` = `unfinished` is unknown and `inviteHost` is its instance. Then the invite field has the unknown sentence as its error, "Connect" is off and the keyboard's Go does nothing. Paste, an address, another instance's invite and the known instances stay open.
+    - Join: a problem `accountMayExist` for an invite that was changed there: the same sentence at the field, no card, "Already have an account? Sign in" and "Use another instance" as on A-6.1. A link from outside to that instance opens Start with the invite filled in.
+    - Sign-in: `accountMayExist` takes "Have an invite? Create an account" away.
 19. **The passkey's text** on the iPhone is the board's (Face ID, Touch ID). Android's differs (`a3_step_4.your_fingerprint_your_face_or`), so do not take it from there.
 20. **Names in our sentences** (`onboarding.closed.title`, "Rules of…", "You join as…", details refused, "Sign in to…") are isolated, as in task 6.
+21. **A lost answer when signing in** (`mayHaveArrived`, a field of its own beside `problem`).
+    - Backup code: once it is refused, "The connection dropped on your first try, so this code may already be used." stands between the field and "That backup code did not work. Try another one." Another code ends it. The code of the app does not need it.
+    - Key page with tooManyDevices: the box has "The connection dropped on your first try, so this phone may already be one of your devices. Look for it in Settings before you remove another one.", and the board's sentence below it, quiet, in the same stop.
+    - `KeyProblem` has tooManyTries(seconds): sign-in's words, the key stays, the button is off, and an edit does not lift it.
+    - damagedData: the field is not red, "Add device" is on.
+    - "You're in": the bar of the history is no stop. The card has two: the words with the count, and "You can start now…".
 
 ## Pages
 | Id | State |
@@ -91,40 +102,25 @@ Actions: Join {edit, connect, signIn, useAnotherInstance, back}; Account {editNa
 | Account:state=void | name taken, `keyIsVoid` |
 | RecoveryKey:state=making | ticked, busy |
 | RecoveryKey:state=dropped | ticked, connectionDropped |
-| RecoveryKey:state=unknown | ticked, unknown |
+| RecoveryKey:state=unknown | ticked, `mayExist` |
+| RecoveryKey:state=unknowndropped, :state=unknownwaiting | the same with connectionDropped, with tooManyTries(42) |
 | Code:state=again | no digits, `replacesEarlier` |
 | Done:state=again | `replacesEarlier` |
 | States-C-6:state=signedout | the sheet, `signedOut` |
 | Start:state=noaccount, Start:state=unknown | Start with `unfinished`; they are in this family's list |
+| Start:state=unknowninvite | unknown, and the raid invite with its host: Connect is off |
+| Join:state=unknown | with back, `accountMayExist` |
+| States-SI-1:state=maybeused | SI-1.4 and `mayHaveArrived` |
+| States-SI-4:state=maybeadded | SI-4.3 and `mayHaveArrived` |
+| States-SI-2:state=waiting | a whole key, tooManyTries(42) |
+| States-44-5:state=damaged | a whole key, damagedData: button on, field not red |
 
 ## Reading order
-As Android's screens give it, taken from their tree in the tests; "/" stands between two stops, a comma between the parts of one. `RecoveryKey` is in the shared list. On the iPhone the banner's text and its button are two stops as well.
+All pages of joining are in the shared list now (`spoken` in `catalogue.json`), so `written` in `Heard.swift` can go. Where the phones differ the list has both texts.
 
-- **A-5.1:** Back / chat.midgard.example / New account · step 2 of 7 / Agree to the terms / You agree to them once, before you can post. / Dilla’s terms, for the app / Read, Dilla’s terms / Rules of chat.midgard.example, set by the people who run it / Read, Rules of chat.midgard.example / I agree to both / Continue
-- **A-5.2:** Back / chat.midgard.example / New account · step 1 of 6 / Join with an invite / Paste the link someone sent you. / Invite link, https://chat.midgard.example/i/k7f2-raid / This invite is expired, used up or unknown. Ask for a new one. / Connect / Already have an account? Sign in
-- **A-5.3:** Back / chat.midgard.example / New account · step 2 of 6 / Create your account / Pick a username and a password. Your username is how people mention you. / Username, ada / That username is taken. Try another. / Password / Use at least 12 characters. / Create account
-- **A-6.1:** Back / chat.midgard.example / New account · step 1 of 6 / Join with an invite / You opened an invite. Check the address before you go on. / Invite link, https://chat.midgard.example/i/k7f2-raid / chat.midgard.example is not taking new accounts, Ask the person who invited you, or the host. / Already have an account? Sign in / Use another instance
-- **A-6.2:** Back / chat.midgard.example · @ada / New account · step 5 of 6 / Enter your code / Six digits from your authenticator app. / Six-digit code, 481204, 6 of 6 digits / The connection dropped. Check it and try again. / Try again / Nothing is lost. Your name, password and recovery key are kept for this sign-up. / Verify
-- **A-7.1:** Dilla. Switch server / chat.midgard.example · @ada / You are not in a server yet / Join one with an invite someone sent you. / Join a server / A new server is made in the desktop app. / Home / Messages / Activity / You
-- **A-7.2:** Midgard Crew. Switch server. 2 mentions in other servers / 4 online · 3 in voice / Search / Restoring your history, 3 of 10 / History restored / Lounge, voice channel, 3 in voice / general, channel · 3 new / Mira: packing list: rope, torches, snacks for Björn / Raids, expanded / loot, channel · 1 mention / Lin: @Ada which chest was it? / screenshots-and-clips-from-saturday, channel / Harbour, voice channel, 0 in voice / Home / Messages · 2 new / Activity · 3 new / You
-- **Account:** Back / chat.midgard.example / New account · step 2 of 6 / Create your account / Pick a username and a password. Your username is how people mention you. / Username, ada / Password / At least 12 characters. Your phone can suggest and save one. / Create account / Already have an account? Sign in
-- **Account:state=void:** Back / chat.midgard.example / New account · step 2 of 6 / Create your account / Pick a username and a password. Your username is how people mention you. / No account was made. Throw away the recovery key you saved. You will get a new one. / Username, ada / That username is taken. Try another. / Password / At least 12 characters. Your phone can suggest and save one. / Create account
-- **C-6.1:** Join a server / A server invite, as a code or a link., https://chat.midgard.example/i/v4n4-heim / You join as @ada on chat.midgard.example. / Join / Cancel
-- **C-6.2:** Join a server / A server invite, as a code or a link., https://chat.midgard.example/i/v4n4-heim / This invite is expired, used up or unknown. / You join as @ada on chat.midgard.example. / Join / Cancel
-- **Code:** Back / chat.midgard.example · @ada / New account · step 5 of 6 / Enter your code / Add Dilla to your authenticator app, then come back and type the six digits it shows. / Open authenticator app / Or add it by hand. Setup key / DILL AFIX TURE TOTP KEYF ORDO CSHO TSAA / Copy / Six digits. The app shows a new one every 30 seconds. / Six-digit code, 481204, 6 of 6 digits / This step waits for you. Leaving to fetch the code loses nothing. / Verify
-- **Code:state=again:** Back / chat.midgard.example · @ada / New account · step 5 of 6 / Enter your code / Add Dilla to your authenticator app, then come back and type the six digits it shows. / If you already added ada@chat.midgard.example to your authenticator app, delete that entry. It no longer works. Add this one. / Open authenticator app / Or add it by hand. Setup key / DILL AFIX TURE TOTP KEYF ORDO CSHO TSAA / Copy / Six digits. The app shows a new one every 30 seconds. / Six-digit code, 0 of 6 digits / This step waits for you. Leaving to fetch the code loses nothing. / Verify
-- **Done:** chat.midgard.example · @ada / New account · step 6 of 6 / You’re in / Your account is ready. / Each backup code signs you in once if you lose your second factor. Keep them with your recovery key. / (ten codes, a stop each) / Save to Files / Copy / I saved my backup codes somewhere safe / Open Dilla
-- **Done:state=again:** chat.midgard.example · @ada / New account · step 6 of 6 / You’re in / Your account is ready. / The backup codes you saved before for this account no longer work. Save these. / Each backup code signs you in once if you lose your second factor. Keep them with your recovery key. / (ten codes, a stop each) / Save to Files / Copy / I saved my backup codes somewhere safe / Open Dilla
-- **Join:** Dilla / New account · step 1 of 6 / Join with an invite / You opened an invite. Check the address before you go on. / Invite link, https://chat.midgard.example/i/k7f2-raid / New instance / Connect to chat.midgard.example? / Only continue if you recognize this address. Your account and conversations stay with that instance. / Connect / Already have an account? Sign in
-- **RecoveryKey:state=dropped:** chat.midgard.example · @ada / New account · step 3 of 6 / Save your recovery key / Shown once. You need it to add another device. / Read the recovery key aloud / (13 groups, a stop each) / Save to Files / Print / Dilla never keeps this key and cannot show it again. A password manager or a sheet of paper is a good place for it. / The connection dropped. Check it and try again. / Try again / I saved my recovery key somewhere safe / I saved it
-- **RecoveryKey:state=unknown:** chat.midgard.example · @ada / New account · step 3 of 6 / Save your recovery key / Shown once. You need it to add another device. / Read the recovery key aloud / (13 groups, a stop each) / Save to Files / Print / Dilla never keeps this key and cannot show it again. A password manager or a sheet of paper is a good place for it. / Dilla does not know yet whether your account was made. Keep your recovery key, and ask chat.midgard.example again. / Try again / I saved my recovery key somewhere safe / I saved it
-- **RecoveryKey:state=making:** chat.midgard.example · @ada / New account · step 3 of 6 / Save your recovery key / Shown once. You need it to add another device. / Read the recovery key aloud / (13 groups, a stop each) / Save to Files / Print / Dilla never keeps this key and cannot show it again. A password manager or a sheet of paper is a good place for it. / I saved my recovery key somewhere safe / Creating account…
-- **SecondFactor:** chat.midgard.example · @ada / New account · step 4 of 6 / Add a second factor / Required for signing in on a new device. / Authenticator app, A six-digit code that changes every 30 seconds. / Passkey, Your fingerprint, your face or a security key. Opens chat.midgard.example in a sign-in sheet, then brings you back here. / Continue / Forget this device
-- **Start:state=noaccount:** Dilla / Your people., Your instance. / Your account was not made. Throw away the recovery key you saved, and open your invite again to start over. / Connect to the Dilla address your community uses. Your account and conversations stay with that instance. / Invite link, https://… / Paste / The quickest way in. Tap the link someone sent you, or paste it here. / or / Instance address, chat.midgard.example / Your instances / An instance you connect to will appear here. / Connect
-- **Start:state=unknown:** Dilla / Your people., Your instance. / Dilla does not know yet whether your account was made. Keep your recovery key, and ask chat.midgard.example again. / Try again / Connect to the Dilla address your community uses. Your account and conversations stay with that instance. / Invite link, https://… / Paste / The quickest way in. Tap the link someone sent you, or paste it here. / or / Instance address, chat.midgard.example / Your instances / An instance you connect to will appear here. / Connect
-- **States-C-6:state=signedout:** Join a server / A server invite, as a code or a link., https://chat.midgard.example/i/v4n4-heim / Sign in to chat.midgard.example to use this invite. / Sign in / Cancel
+**Channel rows (A-7.2, ruled):** the last message is the last part of the row's own stop, "general, channel · 3 new · Mira: packing list: rope, torches". Not a hint and not a stop of its own. The list has it so for both phones in `Main`, `K-2-rows`, `K-2-rows:part=swipes` and `A-7.2`, with the actions under the longer name. `further` has no last message any more; it stays for the states that no board draws.
 
-"History restored" in A-7.2 is the bar, read with its per cent. "Read the recovery key aloud" is there only with VoiceOver on.
+**How a switch stands** is in the list for the iPhone ("· On", "· Off"), so `heard` needs no cases for `K-2-rows:part=choices` and `RecoveryKey`.
 
 Walk 1: Join, Account (empty at first), RecoveryKey, SecondFactor, Code or straight to Done with a passkey, Done, Home (`Main`).
 
