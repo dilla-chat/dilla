@@ -360,7 +360,7 @@
     "a3_terms.read": { "text": "Read", "where": "States-A-5" },
     "a3.account_is_unknown": { "text": "Dilla does not know yet whether your account was made. Keep your recovery key, and ask {instance} again.", "where": "RecoveryKey" },
     "a3.forget_sign_up": { "text": "Forget this sign-up?", "where": "Start" },
-    "a3.forget_sign_up_text": { "text": "Dilla does not know whether your account was made. If it was, you can sign in with your password and your recovery key. Keep the key.", "where": "Start" },
+    "a3.forget_sign_up_text": { "text": "Dilla does not know whether your account was made. If it was, only this phone can finish it. If you forget it here, nobody can sign in to that account, and its name may stay taken.", "where": "Start" },
     "a3.keep": { "text": "Keep", "where": "Start" },
     "a3.no_account_start_over": { "text": "Your account was not made. Throw away the recovery key you saved, and open your invite again to start over.", "where": "Start" },
     "a3.no_account_was_made": { "text": "No account was made. Throw away the recovery key you saved. You will get a new one.", "where": "RecoveryKey" },

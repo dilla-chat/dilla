@@ -1360,7 +1360,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Dilla does not know whether your account was made. If it was, you can sign in with your password and your recovery key. Keep the key."
+            "value": "Dilla does not know whether your account was made. If it was, only this phone can finish it. If you forget it here, nobody can sign in to that account, and its name may stay taken."
           }
         }
       }

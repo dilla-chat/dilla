@@ -351,13 +351,17 @@ private fun SheetRow(action: SheetAction) {
     }
 }
 
-/** What the desktop asks in a dialog. The [main] answer comes first, and the way out last, which says [cancel]. */
+/** What the desktop asks in a dialog. The [main] answer comes first, and the way out last. */
 @Composable
-fun Question(title: String, text: String, main: SheetAction, onCancel: () -> Unit, cancel: String = Words.adminCancel()) = BottomSheet(SheetSize.Small, title, onCancel) {
+fun Question(title: String, text: String, main: SheetAction, onCancel: () -> Unit) = Question(title, text, main, SheetAction(Words.adminCancel(), onClick = onCancel), onCancel)
+
+/** The [main] answer stands out, and the [other] below it does not. Where the dangerous one is the other, that is on purpose: nobody takes it in passing. */
+@Composable
+fun Question(title: String, text: String, main: SheetAction, other: SheetAction, onClose: () -> Unit) = BottomSheet(SheetSize.Small, title, onClose) {
     Column(Modifier.padding(horizontal = Sizes.sheetRowPadding)) {
         DillaText(text, Type.interfaceLarge, Modifier.padding(bottom = Sizes.sheetPaddingHorizontal), Dilla.colors.textQuiet)
         DillaButton(main.text, main.onClick, kind = if (main.danger) ButtonKind.Danger else ButtonKind.Main)
-        TextButton(cancel, onCancel, Modifier.padding(top = Sizes.rowPreviewGap).fillMaxWidth(), quiet = true)
+        TextButton(other.text, other.onClick, Modifier.padding(top = Sizes.rowPreviewGap).fillMaxWidth(), quiet = true, danger = other.danger)
     }
 }
 

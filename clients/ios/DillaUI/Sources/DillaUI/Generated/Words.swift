@@ -374,7 +374,7 @@ public enum Words {
   /// Forget this sign-up?
   public static func a3ForgetSignUp() -> String { Self.text("a3.forget_sign_up") }
 
-  /// Dilla does not know whether your account was made. If it was, you can sign in with your password and your recovery key. Keep the key.
+  /// Dilla does not know whether your account was made. If it was, only this phone can finish it. If you forget it here, nobody can sign in to that account, and its name may stay taken.
   public static func a3ForgetSignUpText() -> String { Self.text("a3.forget_sign_up_text") }
 
   /// Keep

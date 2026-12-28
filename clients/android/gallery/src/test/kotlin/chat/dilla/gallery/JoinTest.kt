@@ -20,6 +20,8 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -324,14 +326,14 @@ class JoinTest : OnPhone(join) {
         show({ StartScreen(DOUBT.copy(unfinished = Unfinished.NoAccount)) {} }) { compose.onNodeWithText("Forget this device").assertDoesNotExist() }
     }
 
-    /** The key may be good, so nobody is told to throw it away: not in the question, and not after it. */
-    @Test fun whoForgetsASignUpKeepsTheKey() {
-        val question = "Dilla does not know whether your account was made. If it was, you can sign in with your password and your recovery key. Keep the key."
+    /** The recovery key opens nothing here, so it is not named. And the account may exist: nobody is told that none was made, there or after it. */
+    @Test fun forgettingASignUpPromisesNothing() {
+        val question = "Dilla does not know whether your account was made. If it was, only this phone can finish it. If you forget it here, nobody can sign in to that account, and its name may stay taken."
         fun assertNoKeyIsVoid() = assertFalse("${said()}", said().any { "Throw away" in it || "not made" in it || "No account" in it })
         open("Start:state=unknown") {
             button("Forget this device").performScrollTo().performClick()
             compose.waitForIdle()
-            assertEquals(listOf("Forget this sign-up?", question, "Forget", "Keep"), said())
+            assertEquals(listOf("Forget this sign-up?", question, "Keep", "Forget"), said())
             button("Keep").performClick()
             compose.waitForIdle()
             assertSaysUnknown()
@@ -349,6 +351,23 @@ class JoinTest : OnPhone(join) {
             button("Keep").performClick()
             assertEquals(listOf(StartAction.ForgetSignUp, StartAction.KeepSignUp), sent)
             assertNoKeyIsVoid()
+        }
+    }
+
+    /** The answer comes while the question is open. A finger that was on its way to "Forget" finds the sheet leaving. */
+    @Test fun anAnswerIsNotForgotten() {
+        val sent = mutableListOf<StartAction>()
+        var state by mutableStateOf(DOUBT.copy(unfinished = Unfinished.Unknown(HOST, asking = true, forgetting = true)))
+        show({ StartScreen(state) { sent += it } }) {
+            val at = button("Forget").fetchSemanticsNode().boundsInRoot.center
+            compose.mainClock.autoAdvance = false
+            state = state.copy(unfinished = Unfinished.NoAccount)
+            repeat(3) { compose.mainClock.advanceTimeByFrame() }
+            compose.onRoot().performTouchInput { click(at) }
+            compose.mainClock.advanceTimeByFrame()
+            compose.mainClock.autoAdvance = true
+            compose.waitForIdle()
+            assertEquals(emptyList<StartAction>(), sent)
         }
     }
 

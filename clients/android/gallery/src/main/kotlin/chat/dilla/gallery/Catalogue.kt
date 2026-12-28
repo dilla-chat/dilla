@@ -1529,9 +1529,9 @@ object Catalogue {
         )),
         CatalogueEntry("Start:state=forget", "A1 whether to forget a sign-up that may have made an account · no board", Family.Join, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), listOf(
             "Forget this sign-up?",
-            "Dilla does not know whether your account was made. If it was, you can sign in with your password and your recovery key. Keep the key.",
-            "Forget",
+            "Dilla does not know whether your account was made. If it was, only this phone can finish it. If you forget it here, nobody can sign in to that account, and its name may stay taken.",
             "Keep",
+            "Forget",
         ),
             actions = mapOf(
                 "Forget this sign-up?" to listOf("Close"),
