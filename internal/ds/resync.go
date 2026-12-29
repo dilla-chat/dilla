@@ -60,7 +60,13 @@ func (d *DS) resyncLocked(ctx context.Context, s Session, groupID id.ID, r Resyn
 		return CommitResult{}, leafErr // the store failed; that is not an answer about the leaf
 	}
 	joining := leafErr != nil
-	if joining {
+	row, err := d.opts.Store.GetGroup(ctx, groupID)
+	if err != nil {
+		return CommitResult{}, err
+	}
+	// The access is asked for whoever holds a leaf too: one that lost it is owed a Remove, and
+	// does not come back before that either.
+	if joining || isGovernedGroupKind(row.Kind) {
 		ok, err := d.opts.ACL.Eligible(ctx, groupID, s.UserID)
 		if err != nil {
 			return CommitResult{}, err
@@ -71,11 +77,7 @@ func (d *DS) resyncLocked(ctx context.Context, s Session, groupID id.ID, r Resyn
 			return CommitResult{}, errNotFound("group")
 		}
 	}
-	row, err := d.opts.Store.GetGroup(ctx, groupID)
-	if err != nil {
-		return CommitResult{}, err
-	}
-	if err := d.guardBotTextResync(ctx, s, groupID, row, joining); err != nil {
+	if err := guardBotTextResync(s, row, joining); err != nil {
 		return CommitResult{}, err
 	}
 	// A closed group takes no commit at all (commit step 1b); it says so before guard 1, so the target
@@ -140,9 +142,9 @@ func (d *DS) resyncLocked(ctx context.Context, s Session, groupID id.ID, r Resyn
 // What THIS route holds, for a managed Bot session on a text group:
 //   - no leaf (a join by external commit): refused, however eligible the Bot is. A mark proposes an Add, and the Add's
 //     Welcome is how the Bot comes into a group that already exists.
-//   - a leaf held (an own-leaf resync): admitted only while the ACL still admits the Bot, which for a Bot in a text
-//     group means its channel is still a Bot channel (api.ResolverACL). That closes the window between an unmark and
-//     the sync's Remove of the Bot's leaf.
+//   - a leaf held (an own-leaf resync): admitted only while the ACL still admits the Bot, as resyncLocked asks of
+//     everybody. For a Bot in a text group that means its channel is still a Bot channel (api.ResolverACL), which
+//     closes the window between an unmark and the sync's Remove of the Bot's leaf.
 //
 // Both refusals are the 404 every read answers a device the ACL does not admit. Human sessions are untouched, and so
 // are call groups: the Bot joins a call by external commit (music).
@@ -162,18 +164,8 @@ func (d *DS) resyncLocked(ctx context.Context, s Session, groupID id.ID, r Resyn
 // Whatever leaf the Bot holds outside a Bot channel (the replayed resync above, a commit in flight across an unmark)
 // is proposed out by the membership sync (api.SyncGroupMembers; R1 c), and until that Remove is committed the Bot is a
 // member like any other.
-func (d *DS) guardBotTextResync(ctx context.Context, s Session, groupID id.ID, row store.GroupRow, joining bool) error {
-	if s.Bot == nil || row.Kind != groupKindText {
-		return nil
-	}
-	if joining {
-		return errNotFound("group")
-	}
-	ok, err := d.opts.ACL.Eligible(ctx, groupID, s.UserID)
-	if err != nil {
-		return err
-	}
-	if !ok {
+func guardBotTextResync(s Session, row store.GroupRow, joining bool) error {
+	if s.Bot != nil && row.Kind == groupKindText && joining {
 		return errNotFound("group")
 	}
 	return nil
@@ -338,19 +330,21 @@ func (d *DS) reissueAll(ctx context.Context, groupID id.ID, epoch uint64) error 
 		return err
 	}
 	reissued := false
+	var failed []error
 	for _, r := range rows {
 		if r.Origin != 0 || r.VoidAt != nil {
 			continue
 		}
-		if err := d.reissue(ctx, groupID, r); err != nil {
-			return err
+		done, err := d.reissueOrDrop(ctx, groupID, r)
+		if err != nil {
+			failed = append(failed, err)
 		}
-		reissued = true
+		reissued = reissued || done
 	}
-	if !reissued {
-		return nil
+	if reissued {
+		failed = append(failed, d.RequestCommit(ctx, groupID))
 	}
-	return d.RequestCommit(ctx, groupID)
+	return errors.Join(failed...)
 }
 
 // epochOf is the group's epoch as SQL holds it — R12's record. It is a hard error rather than a

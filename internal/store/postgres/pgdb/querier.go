@@ -157,6 +157,10 @@ type Querier interface {
 	DeleteWebauthnCredentialsByUser(ctx context.Context, arg DeleteWebauthnCredentialsByUserParams) error
 	DeleteWelcome(ctx context.Context, arg DeleteWelcomeParams) error
 	DeviceDSKConflictCount(ctx context.Context, arg DeviceDSKConflictCountParams) (int64, error)
+	// Whether the device holds a session of the scope that is still good.
+	DeviceHasSession(ctx context.Context, arg DeviceHasSessionParams) (bool, error)
+	// What a client reads when it walks the whole history: how many lists, and their bytes.
+	DeviceListHistorySize(ctx context.Context, arg DeviceListHistorySizeParams) (DeviceListHistorySizeRow, error)
 	// A deleted message is not edited: its envelope and body are gone for good. The franking tag and
 	// the id of the key that made it move with the bytes (Plan 2 task 9): a tag over an envelope the
 	// instance no longer stores could never verify. Plan 2 task 17 moves the rest of the tuple too: the
@@ -617,6 +621,7 @@ type Querier interface {
 	RenewHistoryBlobRef(ctx context.Context, arg RenewHistoryBlobRefParams) (int64, error)
 	ReopenLapsedHistoryClaims(ctx context.Context, arg ReopenLapsedHistoryClaimsParams) (int64, error)
 	RequestBotRestart(ctx context.Context, arg RequestBotRestartParams) (int64, error)
+	ReturnKeyPackage(ctx context.Context, arg ReturnKeyPackageParams) error
 	RevokeBotRuntime(ctx context.Context, arg RevokeBotRuntimeParams) (int64, error)
 	RevokeDevice(ctx context.Context, arg RevokeDeviceParams) error
 	RevokeInvite(ctx context.Context, arg RevokeInviteParams) error

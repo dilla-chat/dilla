@@ -26,9 +26,9 @@ type DeviceLists interface {
 	// Verify for the callback lifetime. Wrappers must forward this method too.
 	WithVerification(context.Context, func(context.Context) error) error
 
-	// Entries verifies the user's newest stored list against the user's ssk_pub and returns the
-	// (device_id, dsk_pub) pair of every entry that is not revoked. A device is listed only when
-	// both its id and its key match one entry (auth.Listed; security review F2). A missing list, or
+	// Entries verifies the user's newest stored list against the user's ssk_pub and returns every
+	// entry in the list's order, revoked ones flagged: auth.Listed judges a device by the first
+	// entry of its id, as the clients do. A missing list, or
 	// one that does not verify, is an error, and an error is a refusal.
 	//
 	// v is the guest to verify in. Every caller on the commit and heal paths already holds a wasm
@@ -49,8 +49,9 @@ type DeviceListVerifier interface {
 	DeviceListEntries(ctx context.Context, list, sskPub, userID []byte) ([]mlswasi.DeviceListEntry, error)
 }
 
-// ErrDeviceListUnavailable is what DeviceLists answers when it has no guest to verify in: no
-// verifier was passed and the delivery service was built without a wasm runtime.
+// ErrDeviceListUnavailable is what DeviceLists says when it cannot answer: the store or the guest
+// failed, or there is no guest to verify in (no verifier was passed and the delivery service was built
+// without a wasm runtime).
 var ErrDeviceListUnavailable = errors.New("ds: the device-list verifier is not available")
 
 // ErrNoDeviceList is a user who has published no signed device list. Invariant 4 refuses an Add of
@@ -97,11 +98,11 @@ func (c *coreDeviceLists) Entries(ctx context.Context, v DeviceListVerifier, use
 		return nil, ErrNoDeviceList
 	}
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrDeviceListUnavailable, err)
 	}
 	user, err := c.repo.GetUser(ctx, userID)
 	if err != nil {
-		return nil, fmt.Errorf("ds: the device list's user: %w", err)
+		return nil, fmt.Errorf("%w: the device list's user: %w", ErrDeviceListUnavailable, err)
 	}
 	if v == nil {
 		if c.wasm == nil {
@@ -109,24 +110,27 @@ func (c *coreDeviceLists) Entries(ctx context.Context, v DeviceListVerifier, use
 		}
 		inst, err := c.wasm.Acquire(ctx)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%w: %w", ErrDeviceListUnavailable, err)
 		}
 		defer inst.Release()
 		v = inst
 	}
 	entries, err := v.DeviceListEntries(ctx, row.Blob, user.SSKPub, userID[:])
 	if err != nil {
+		if !coreRefused(err) {
+			err = fmt.Errorf("%w: %w", ErrDeviceListUnavailable, err)
+		}
 		return nil, err
 	}
 	listed := make([]auth.ListedDevice, 0, len(entries))
 	for _, e := range entries {
 		// An entry whose device_id is not 16 bytes names no device row and can match none.
-		if e.Revoked || len(e.DeviceID) != len(id.ID{}) {
+		if len(e.DeviceID) != len(id.ID{}) {
 			continue
 		}
 		var dev id.ID
 		copy(dev[:], e.DeviceID)
-		listed = append(listed, auth.ListedDevice{DeviceID: dev, DSKPub: e.DSKPub})
+		listed = append(listed, auth.ListedDevice{DeviceID: dev, DSKPub: e.DSKPub, Tier: e.Tier, Revoked: e.Revoked})
 	}
 	return listed, nil
 }

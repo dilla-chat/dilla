@@ -735,6 +735,7 @@ func (g *Gateway) resumeConnection(ctx context.Context, s sink, in Inbound) (*co
 	}
 
 	// The connection comes back into the live registry over the NEW sink.
+	defer g.moving.begin(c)()
 	g.suspended.Delete(string(token))
 	now := g.opts.Clock.Now()
 	c.mu.Lock()
@@ -793,6 +794,20 @@ func (g *Gateway) resumeConnection(ctx context.Context, s sink, in Inbound) (*co
 	// and the replay are on the writer lets a concurrent fan-out land ahead of `resumed` or in
 	// among the replayed frames — the non-monotonic n a client answers with close 4007.
 	g.addLive(c)
+	// DenyResume may have come at any time since the connection left the resume window. From here on it finds the
+	// connection live.
+	c.mu.Lock()
+	denied := c.noResume
+	if denied {
+		c.state = stateClosed
+	}
+	c.mu.Unlock()
+	if denied {
+		g.removeLive(c)
+		w.stop()
+		g.bots.drop(c)
+		return refuse("the connection may not be resumed; identify again")
+	}
 	w.open()
 	// A resumed device is seen, exactly as one that reached `ready` is.
 	g.touch(ctx, c, now)
@@ -861,7 +876,7 @@ func (g *Gateway) sendReady(ctx context.Context, c *conn) error {
 		c.mu.Unlock()
 		readyScope.Groups = append(readyScope.Groups, groupID)
 	}
-	remaining, err := g.opts.Store.CountKeyPackages(ctx, c.deviceID, g.opts.Clock.Now().Unix())
+	remaining, err := g.opts.Store.CountKeyPackages(ctx, c.deviceID, store.KeyPackageStocked(g.opts.Clock.Now().Unix()))
 	if err != nil {
 		return err
 	}

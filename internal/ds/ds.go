@@ -328,7 +328,14 @@ type DS struct {
 	// reconcileAfter is where the sweeper's leaf reconcile resumes (reconcileLeaves).
 	reconcileMu    sync.Mutex
 	reconcileAfter id.ID
-	leafLives      leafLives
+	// leafCount is the sweeper's one walk over the leaves that came in before this start.
+	leafCount leafCount
+	// rehearsed is the KeyPackages that judgeProposal need not have built into a commit again.
+	rehearsed  rehearsals
+	leafLives  leafLives
+	epochEnds  epochEnds
+	unwelcomed unwelcomedDevices
+	listsRead  listsRead
 
 	states *stateCache
 

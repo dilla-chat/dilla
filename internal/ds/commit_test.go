@@ -168,6 +168,13 @@ func TestTheConflictWinnerIsFoundByEpochNotByPagingTheLog(t *testing.T) {
 	}
 }
 
+// membersMayAdd makes the group an interaction group, whose members add devices themselves: the Adds of
+// the committed fixtures are the committer's own.
+func (h *dsHarness) membersMayAdd(groupID id.ID, s *auth.Session) {
+	h.repo.markInteraction(groupID)
+	s.WireVersion = 10
+}
+
 // ---------------------------------------------------------------- invariant 4
 
 // Invariant 4, clause by clause. Each case names the `rule` the refusal must carry, so a future
@@ -196,6 +203,14 @@ func TestEachCommitValidityClauseHasItsOwnRule(t *testing.T) {
 		{
 			name: "an Add whose device this instance has never seen",
 			rule: "add_key_package",
+			mut: func(_ *testing.T, h *dsHarness, g id.ID, s *auth.Session, req *ds.CommitRequest) {
+				h.membersMayAdd(g, s)
+				req.Commit = fixtureFile(nil, "commits/00.mls")
+			},
+		},
+		{
+			name: "an Add in a text group that the instance did not propose",
+			rule: "structural",
 			mut: func(_ *testing.T, _ *dsHarness, _ id.ID, _ *auth.Session, req *ds.CommitRequest) {
 				req.Commit = fixtureFile(nil, "commits/00.mls")
 			},

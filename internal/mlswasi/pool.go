@@ -139,6 +139,9 @@ func (i *Instance) Release() {
 	r.pool <- replacement
 }
 
+// Poisoned reports whether a call into this instance trapped: it answers no further call.
+func (i *Instance) Poisoned() bool { return i.poisoned }
+
 // invoke calls one exported function and converts any guest-side failure into
 // ErrTrap, poisoning the instance.
 func (i *Instance) invoke(ctx context.Context, name string, fn api.Function, params ...uint64) ([]uint64, error) {

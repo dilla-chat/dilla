@@ -76,5 +76,10 @@ pub const WIRE_VERSION: u64 = 10;
 /// **9** adds `public_group_roster_extract`, a bounded export that verifies GroupInfo/tree
 /// authentication and every member credential before returning roster descriptors.
 /// **10** adds strict MLS Welcome recipient KeyPackageRef inspection.
-/// **11** since 2026-12-29: `public_group_state` reports when each leaf's lifetime ends.
-pub const ABI_VERSION: u64 = 11;
+/// **11** since 2026-12-29: `public_group_state` reports when each leaf's lifetime ends. **12**, of the same
+/// day: `public_group_queue_judge` says of each queued proposal whether a member
+/// can commit it, `public_group_broken_nodes` counts the tree nodes no commit can use,
+/// `public_group_group_info_serves` says whether a device can join by a GroupInfo,
+/// `public_group_state` reports whether the group context is the core's own, and `validate_key_package` answers `E_KEY_PACKAGE` for a package that
+/// cannot be read or is not valid.
+pub const ABI_VERSION: u64 = 12;

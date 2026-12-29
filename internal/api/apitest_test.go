@@ -328,7 +328,7 @@ func seedKeyPackage(t *testing.T, e *env, device id.ID) {
 	now := e.Clk.Now().Unix()
 	ref := id.New()
 	if err := e.Repo.PutKeyPackages(t.Context(), device, []store.KeyPackageRow{{
-		DeviceID: device, KPRef: ref[:], Blob: []byte{1}, Expires: now + 86_400, Created: now,
+		DeviceID: device, KPRef: ref[:], Blob: []byte{1}, Expires: now + 30*86_400, Created: now,
 	}}); err != nil {
 		t.Fatalf("PutKeyPackages: %v", err)
 	}

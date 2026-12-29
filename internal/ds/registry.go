@@ -279,6 +279,9 @@ func (d *DS) register(ctx context.Context, r RegisterRequest, botIntent *botRegi
 	if problem := d.externalSendersProblem(binding.Kind, state.ExternalSenders); problem != "" {
 		return RegisterResult{}, nil, errBinding(problem)
 	}
+	if !state.ContextIsDillas {
+		return RegisterResult{}, nil, errBinding(contextProblem)
+	}
 	if err := d.checkChannelMode(ctx, binding); err != nil {
 		return RegisterResult{}, nil, err
 	}
@@ -301,6 +304,10 @@ func (d *DS) register(ctx context.Context, r RegisterRequest, botIntent *botRegi
 	// The tree adopts exactly one leaf, the registering device's own (finding G2). It runs after
 	// every refusal above so each keeps its own code, and before anything is written.
 	if err := d.checkRegisteredLeaf(ctx, group, r.Session, state); err != nil {
+		return RegisterResult{}, nil, err
+	}
+	// checkRegisteredLeaf has seen that there is one leaf, so it is the GroupInfo's signer.
+	if err := checkGroupInfoServes(ctx, group, r.GroupInfo, state.Members[0].LeafIndex); err != nil {
 		return RegisterResult{}, nil, err
 	}
 	// The wire gate uses the binding proved against the signed GroupInfo above and runs only after
@@ -453,7 +460,7 @@ func (d *DS) register(ctx context.Context, r RegisterRequest, botIntent *botRegi
 //
 // Every refusal is E_INVALID_REQUEST, the answer registration already gives a tree or GroupInfo it
 // cannot adopt.
-func (d *DS) checkRegisteredLeaf(ctx context.Context, v DeviceListVerifier, s Session, state mlswasi.GroupState) error {
+func (d *DS) checkRegisteredLeaf(ctx context.Context, v LeafVerifier, s Session, state mlswasi.GroupState) error {
 	if state.LeafCount != 1 || len(state.Members) != 1 {
 		return errInvalid(fmt.Sprintf(
 			"a registered group holds exactly one leaf, the registering device's own; this tree holds %d", state.LeafCount))
@@ -489,11 +496,15 @@ func (d *DS) checkRegisteredLeaf(ctx context.Context, v DeviceListVerifier, s Se
 	if _, err := checkManagedBotCredential(ctx, d.opts.Store, userID, device, leaf.CredentialIdentity, true); err != nil {
 		return errInvalid("the registered leaf does not carry the current verified Bot credential")
 	}
-	entries, err := d.opts.DeviceLists.Entries(ctx, v, userID)
+	if err := leafVerdict(checkLeafCredential(ctx, d.opts.Store, v, device, leaf.CredentialIdentity, leaf.SignatureKey),
+		func(detail string) error { return errInvalid("the registered leaf: " + detail) }); err != nil {
+		return err
+	}
+	entries, err := d.listEntries(ctx, v, userID)
 	if err != nil {
 		return errInvalid("no verifiable signed device list for the registering user: " + err.Error())
 	}
-	if auth.Listed(entries, device.ID, device.DSKPub) {
+	if auth.ListedForClients(entries, device.ID, device.DSKPub, device.Tier) {
 		return nil
 	}
 	return errInvalid("the registering device's key is not in its user's newest signed device list")
@@ -538,6 +549,10 @@ func (d *DS) externalSendersProblem(kind uint8, senders []mlswasi.ExternalSender
 	}
 	return ""
 }
+
+// contextProblem refuses a group whose suite or context extensions are not what every client writes
+// (core/dilla-core/src/mls/context.rs). Registration and a heal's reseed ask, as for the external senders.
+const contextProblem = "the group's suite or context extensions are not the ones a dilla group has"
 
 // Channels is the sliver of the community structure registration needs: invariant 1's channel
 // mode, and the registration ACL. It is an injected interface, not a `store.Repository` call,
@@ -887,6 +902,11 @@ func (d *DS) refuseQuarantined(ctx context.Context, deviceID id.ID) error {
 // this path; the handshake log and the ciphertext stay member-only. A device the ACL does not
 // admit is E_NOT_FOUND, exactly as a stranger is to requireMember, so existence is still not
 // probeable. ds.DenyUnlessMember, Plan 1's ACL, admits only a user already in the group.
+//
+// A leaf is no answer in a governed group: its device reads these two only to resync, so it is asked what
+// a resync is asked, the ACL and whether the instance is removing it (guardResyncTarget). In a call the
+// second is left to the resync: a client that rejoins while its own Remove stands reads the GroupInfo until
+// it changes.
 func (d *DS) requireReader(ctx context.Context, groupID id.ID, session Session) error {
 	if err := d.refuseQuarantined(ctx, session.DeviceID); err != nil {
 		return err
@@ -896,6 +916,20 @@ func (d *DS) requireReader(ctx context.Context, groupID id.ID, session Session) 
 		row, rowErr := d.opts.Store.GetGroup(ctx, groupID)
 		if rowErr != nil {
 			return rowErr
+		}
+		if isGovernedGroupKind(row.Kind) {
+			ok, aclErr := d.opts.ACL.Eligible(ctx, groupID, session.UserID)
+			if aclErr != nil {
+				return aclErr
+			}
+			if !ok {
+				return errNotFound("group")
+			}
+			if row.Kind != groupKindCall {
+				if err := d.guardResyncTarget(ctx, session, groupID, row.Epoch); err != nil {
+					return err
+				}
+			}
 		}
 		return d.requireGroupCapability(ctx, session, row)
 	}

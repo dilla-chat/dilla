@@ -61,6 +61,10 @@ pub const E_ABI_SHAPE: &str = "E_ABI_SHAPE";
 pub const E_ABI_HANDLE: &str = "E_ABI_HANDLE";
 pub const E_ABI_STATE: &str = "E_ABI_STATE";
 
+/// The KeyPackage a device sent is unreadable or not valid. It is no `E_ABI_*` code, so a host can tell
+/// an answer about somebody's bytes from a request or a module that went wrong.
+pub const E_KEY_PACKAGE: &str = "E_KEY_PACKAGE";
+
 /// One failure frame's payload. Never carries a Rust type across the boundary.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct AbiError {
@@ -80,6 +84,13 @@ impl AbiError {
     }
     pub fn handle(detail: impl Into<String>) -> Self {
         Self::new(E_ABI_HANDLE, detail)
+    }
+    /// The same failure as an answer about the KeyPackage that was asked about.
+    pub fn about_key_package(self) -> Self {
+        match self.code.as_str() {
+            E_ABI_SHAPE | E_ABI_STATE => Self::new(E_KEY_PACKAGE, self.detail),
+            _ => self,
+        }
     }
     pub fn state(detail: impl Into<String>) -> Self {
         Self::new(E_ABI_STATE, detail)

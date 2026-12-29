@@ -351,6 +351,10 @@ func (d Deps) PutDeviceList(w http.ResponseWriter, r *http.Request) {
 		server.WriteError(w, server.Errorf(server.CodeInternal, ""))
 		return
 	}
+	if err := refuseRepeatedDevice(entries); err != nil {
+		server.WriteError(w, err)
+		return
+	}
 	botBinding, isBot, botErr := botaccess.ForUserDevice(r.Context(), d.Repo, userID, sess.DeviceID)
 	if botErr != nil {
 		server.WriteError(w, server.Errorf(server.CodeForbidden, "managed bot device is no longer eligible"))
@@ -379,6 +383,7 @@ func (d Deps) PutDeviceList(w http.ResponseWriter, r *http.Request) {
 	}
 	var revoked []id.ID
 	err = d.Repo.Tx(ctx, func(tx store.Repository) error {
+		var newestBlob []byte
 		newest, err := tx.GetDeviceList(ctx, userID)
 		switch {
 		case errors.Is(err, store.ErrNotFound):
@@ -388,10 +393,14 @@ func (d Deps) PutDeviceList(w http.ResponseWriter, r *http.Request) {
 		case err != nil:
 			return err
 		default:
+			newestBlob = newest.Blob
 			sum := sha256.Sum256(newest.Blob)
 			if req.Version != newest.Version+1 || !bytes.Equal(req.PrevHash, sum[:]) {
 				return versionConflict()
 			}
+		}
+		if err := checkListAdds(ctx, tx, userID, req.Blob, entries, newestBlob); err != nil {
+			return err
 		}
 		if err := tx.PutDeviceList(ctx, row); err != nil {
 			if errors.Is(err, store.ErrConflict) {

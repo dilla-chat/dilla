@@ -20,6 +20,7 @@ import (
 	"github.com/dilla-chat/dilla/internal/auth"
 	"github.com/dilla-chat/dilla/internal/cborx"
 	"github.com/dilla-chat/dilla/internal/ds"
+	"github.com/dilla-chat/dilla/internal/ds/dstest"
 	"github.com/dilla-chat/dilla/internal/id"
 	"github.com/dilla-chat/dilla/internal/mlswasi"
 	"github.com/dilla-chat/dilla/internal/server"
@@ -139,10 +140,11 @@ func TestAnAcceptedPublishIsHandedToAfterKeyPackages(t *testing.T) {
 func TestAKeyPackageNotKeyedByTheDevicesRegisteredKeyIsRefusedOverTheMux(t *testing.T) {
 	h := newGroupsAPI(t)
 	device, user := apiKeyPackageIdentity(t)
+	keys := dstest.FixtureIdentity(device)
 	now := h.deps.Clock.Now().Unix()
 	if err := h.deps.Repo.CreateUser(context.Background(), store.UserRow{
 		ID: user, Username: "kp" + user.String()[:8], Display: "KeyPackage owner",
-		UMKPub: make([]byte, 32), SSKPub: make([]byte, 32), SigUMKSSK: make([]byte, 64),
+		UMKPub: keys.UMKPub, SSKPub: keys.SSKPub, SigUMKSSK: keys.SigUMKSSK,
 		Created: now,
 	}); err != nil {
 		t.Fatalf("CreateUser: %v", err)
@@ -312,12 +314,13 @@ func (h *groupsAPI) keyPackageOwnerTokenWithFlags(t *testing.T, flags uint64) (s
 	var device, user id.ID
 	copy(device[:], info.DeviceID)
 	copy(user[:], info.UserID)
+	keys := dstest.FixtureIdentity(device)
 	now := h.deps.Clock.Now().Unix()
 	var token string
 	if err := h.deps.Repo.Tx(ctx, func(tx store.Repository) error {
 		if err := tx.CreateUser(ctx, store.UserRow{
 			ID: user, Username: "kp" + user.String()[:8], Display: "KeyPackage owner",
-			UMKPub: make([]byte, 32), SSKPub: make([]byte, 32), SigUMKSSK: make([]byte, 64),
+			UMKPub: keys.UMKPub, SSKPub: keys.SSKPub, SigUMKSSK: keys.SigUMKSSK,
 			Created: now, Flags: flags,
 		}); err != nil {
 			return err

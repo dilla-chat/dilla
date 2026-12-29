@@ -29,7 +29,7 @@ func botMembershipFixture(t *testing.T) (*catalogFixture, *voidingDS, id.ID) {
 	}
 	for _, device := range []id.ID{f.botDevice, f.memberDevice.ID} {
 		ref := id.New()
-		if err := f.deps.Repo.PutKeyPackages(ctx, device, []store.KeyPackageRow{{DeviceID: device, KPRef: ref[:], Blob: []byte{1}, Expires: now + 86_400, Created: now}}); err != nil {
+		if err := f.deps.Repo.PutKeyPackages(ctx, device, []store.KeyPackageRow{{DeviceID: device, KPRef: ref[:], Blob: []byte{1}, Expires: now + 30*86_400, Created: now}}); err != nil {
 			t.Fatal(err)
 		}
 	}

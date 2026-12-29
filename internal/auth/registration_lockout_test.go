@@ -135,7 +135,7 @@ func TestProbeAThreeAttackerRowsAnHourDoNotKeepTheOwnerOut(t *testing.T) {
 		t.Fatalf("hour 2: the owner's registration: %v, want it admitted", err)
 	}
 	// The owner's recovery key publishes the list that names the new device; its next establish is enrolled.
-	lister.list(user, entry(owner, pubOf(priv)), entry(recovering.DeviceID, recovering.DSKPub))
+	lister.list(user, entry(owner, pubOf(priv)), browserEntry(recovering.DeviceID, recovering.DSKPub))
 	tok, err := establishOnce(t, s, recovering.DeviceID, recoveringKey, auth.PurposeSession)
 	if err != nil || tok.Scope != auth.ScopeEnrolled {
 		t.Fatalf("the owner's device once listed: scope %d, err %v; want enrolled", tok.Scope, err)
@@ -181,7 +181,7 @@ func TestProbeBRefreshedYoungSlotsDoNotKeepTheOwnerOut(t *testing.T) {
 		t.Fatalf("hour 2: the owner's registration at the cap: %v, want it admitted", err)
 	}
 	wantLive(t, repo, "the oldest refreshed attacker row", latest[0], false)
-	lister.list(user, append(keys, entry(recovering.DeviceID, recovering.DSKPub))...)
+	lister.list(user, append(keys, browserEntry(recovering.DeviceID, recovering.DSKPub))...)
 	tok, err := establishOnce(t, s, recovering.DeviceID, recoveringKey, auth.PurposeSession)
 	if err != nil || tok.Scope != auth.ScopeEnrolled {
 		t.Fatalf("the owner's device once listed: scope %d, err %v; want enrolled", tok.Scope, err)

@@ -59,7 +59,7 @@ const (
 	// endedAtMost is how long after an ended leaf first stood in somebody's way it is removed, whatever its
 	// device does: one that works renews within minutes of being asked.
 	endedAtMost = 24 * time.Hour
-	// maxEndedRemovals bounds the ended leaves taken out of one group at a time.
+	// maxEndedRemovals bounds the ended leaves taken out of one group at a time, and those of unlisted devices.
 	maxEndedRemovals = 64
 )
 
@@ -414,7 +414,12 @@ func (d *DS) renewalItem(groupID, deviceID id.ID, epoch uint64) (Proposal, bool)
 		record.tries++
 		g.asked[deviceID] = record
 	}
-	return Proposal{Row: store.ProposalRow{GroupID: groupID, Epoch: epoch, Ref: renewalRef}, Blob: []byte{}}, true
+	return commitItem(groupID, epoch), true
+}
+
+// commitItem is the item that asks for a commit and names no proposal.
+func commitItem(groupID id.ID, epoch uint64) Proposal {
+	return Proposal{Row: store.ProposalRow{GroupID: groupID, Epoch: epoch, Ref: renewalRef}, Blob: []byte{}}
 }
 
 // removeEndedLocked proposes the Removes a group is owed for its ended leaves, and answers how many. The
@@ -592,12 +597,14 @@ func (d *DS) endedLeavesGoing(ctx context.Context, row store.GroupRow) ([]id.ID,
 // tellEndedLeaves is called after a commit was stored, with the epoch it ended, endedLeavesGoing as it was
 // before, and the leaves that are left. A device whose ended leaf the commit removed is asked once more, if it
 // is connected: it hears nothing else, for the commit goes to those that stayed. It reads the proposals, is
-// told that it is no member, and joins again at once.
+// told that it is no member, and joins again at once. A device that is not connected, or loses its connection
+// before it has read this, learns it from the ready of a new connection, and a resumed one gets none.
 func (d *DS) tellEndedLeaves(groupID id.ID, epoch uint64, ended []id.ID, leaves map[id.ID]uint32) {
 	for _, device := range ended {
 		if _, stayed := leaves[device]; stayed {
 			continue
 		}
+		d.opts.Gateway.DenyResume(device) // before the frame, as it wants
 		if err := d.sendQuestion(groupID, device, epoch); err != nil {
 			d.log().Error("telling a device that its ended leaf was removed failed",
 				"group", groupID.String()[:8], "err", err)

@@ -11,7 +11,27 @@ The instance acts as the MLS Delivery Service (RFC 9750 §5) for every group it 
    `POST /v1/accounts` or `POST /v1/devices`, the key its sessions are established under); a
    package for another device is `403 E_FORBIDDEN`, any other mismatch `422 E_COMMIT_INVALID`
    (`rule = "key_package"`), and nothing of the request is stored. The credential's `kind` must
-   fit the publishing account (the **credential-kind rule**, below).
+   fit the publishing account (the **credential-kind rule**, below), and the leaf must pass the
+   **leaf rule** (below). A provisional session's one `pairing` package is left out of both. A
+   package has at least **seven days** left when it is published, else `422 E_COMMIT_INVALID`
+   (`rule = "key_package"`). `keypackages_remaining` in `ready` and `GET /v1/keypackages` count only
+   those with seven days left, so that a device tops up in time; one is served until 25 hours before
+   its end.
+
+   **Leaf rule.** The instance takes only a leaf that every client would take (`03-identity.md`
+   § Leaf validation). The credential's signatures verify under the leaf's key; it names the device,
+   its user and the tier the device registered with; its `UMK_pub`, `SSK_pub` and `sig_umk_ssk` are
+   the account's. In the user's newest signed device list the first entry for the `device_id` is
+   unrevoked and carries the device's key and tier, and the user's list history is no longer than a
+   client reads (1,024 versions, 4 MiB). It is asked at the same places as the credential-kind rule,
+   with the same refusals, and of an outstanding `Add`, which goes void when its KeyPackage does not
+   pass. A question the instance cannot answer (a failed read) refuses for now and voids nothing.
+   A published KeyPackage reaches the DS before the list that names its device: it is refused only by a
+   list that names the device otherwise. A resync is refused by any list that does not name the device
+   as it is, and passes while its user has none (and for a device in use that an old list left out,
+   invariant 9). In a commit replayed by a heal, a resync
+   passes also when its device was revoked or left out of the list, its history grew or its account
+   was deleted since: the list describes now, and the instance removes such a device's leaf itself.
 
    **Credential-kind rule.** A leaf credential's `kind` (`03-identity.md` § Credential) is signed by
    its own user's SSK, so it is the account's claim, not a fact. The DS binds it to the account
@@ -122,7 +142,11 @@ Every endpoint in this document requires a **device session**. A device session 
    `version`, `prev_hash` and `ssk_signature` (`400 E_INVALID_REQUEST`); its signature must verify
    under `users.ssk_pub` and it must name the publishing user (`400 E_INVALID_REQUEST`); its
    `version` must be the stored newest's plus one with `prev_hash = SHA-256` of the newest's blob,
-   or `1` with 32 zero bytes when none is stored (`409 E_INVALID_REQUEST`). Accepting a list that
+   or `1` with 32 zero bytes when none is stored (`409 E_INVALID_REQUEST`). It must name each
+   `device_id` once. Unless all it changes is to set `revoked_at` of entries the newest list has, it
+   must also give the user's own devices the tier they registered with, and leave room in the history
+   for one list per live device: the history then ends at 1,000 versions and 3 MiB. Each of these is
+   `400 E_INVALID_REQUEST`. Accepting a list that
    revokes a device of the publishing user MUST mark the device revoked and delete its session rows
    in the transaction that stores the list, then close its gateway connections and propose its
    `Remove` in every group it holds a leaf in; the publishing device may revoke itself. Entries for
@@ -925,7 +949,8 @@ Each invariant has a chaos scenario in `dilla-testkit` named after it.
    holding the DS's first commits the member's; the device removed is the same). The DS deletes a
    `Remove` satisfied this way with the commit, as it does a referenced one, and never re-issues it;
    it contains no `Update` from the committer; its UpdatePath leaf node, if a member commit carries
-   one, and every `Update` it applies carry the credential that leaf holds before the commit, byte
+   one, and every `Update` it applies (another member's: the DS queues none, but a client cannot leave
+   out one that it holds) carry the credential that leaf holds before the commit, byte
    for byte, and that leaf's `signature_key`; an external commit by a device that already holds a
    leaf (a resync) removes that leaf — a device holds at most one leaf, read from the credentials
    of the tree before the commit — and carries the removed leaf's credential, byte for byte
@@ -957,7 +982,11 @@ Each invariant has a chaos scenario in `dilla-testkit` named after it.
    it structurally; and the uploaded GroupInfo's epoch is `n + 1`, and its `group_id` and
    `tree_hash` are those of the group the commit merges to (`rule = "group_info"`), since that
    GroupInfo is what every device that resyncs or joins builds its external commit from until the
-   next commit. Otherwise `422 E_COMMIT_INVALID`.
+   next commit. Otherwise `422 E_COMMIT_INVALID`. **An `Add` that the DS has issued stays committable
+   for its whole epoch**, whatever has become of its device, account, device list or access since:
+   the clients hold it in their queues and cannot leave it out. For a device that may no longer be
+   added the DS takes the commit, stores no Welcome, and proposes the `Remove` of the new leaf before
+   it gives up the group, so invariant 5's freeze holds from the new epoch's start.
 5. **Freeze.** While any DS proposal is outstanding for a group, application messages get
    `425 E_COMMIT_REQUIRED`, and external commits get `425 E_COMMIT_REQUIRED` too — **unless no member
    device is online**, in which case the external commit is accepted, the outstanding proposals are
@@ -974,7 +1003,10 @@ Each invariant has a chaos scenario in `dilla-testkit` named after it.
    the leaf the device holds (invariant 4: one device, one leaf) (`422 E_COMMIT_INVALID`,
    `rule = "external_joiner"`). `POST /v1/groups/{id}/resync` from a device that holds **no** leaf in the
    group is not a resync but a join (`01-groups.md`, "Joining"): it is gated by the channel ACL
-   (`E_NOT_FOUND` to a device the ACL does not admit, as every read answers it), it is held by the
+   (`E_NOT_FOUND` to a device the ACL does not admit, as every read answers it; in a `text`, `call` or
+   `assets` group a device that holds a leaf is asked the same, on a resync and on `/info` and `/tree`,
+   and the last two answer the target of an outstanding non-void DS `Remove` `409 E_REMOVE_PENDING`,
+   except in a call), it is held by the
    freeze above, and the joiner's leaf must be its own device with its DSK in its user's newest
    signed device list (invariant 4's Add clause). A device the ACL admits may read
    `GET /v1/groups/{id}/info` and `/tree` to build that external commit. A managed Bot's session
@@ -1036,8 +1068,8 @@ Each invariant has a chaos scenario in `dilla-testkit` named after it.
    4's device-list clause (the device's DSK is in its user's newest signed device list) and leaves
    an unlisted device unproposed, its KeyPackage unspent. An outstanding DS Add whose device is
    revoked or quarantined, or whose user is no longer eligible under the channel ACL, is marked void
-   at once — no Commit could carry it, and none could omit it while it was non-void — and it is
-   dropped rather than re-issued. When every instance proposal of a group has gone
+   at once, so that a Commit may omit it, and it is dropped rather than re-issued; a Commit that
+   carries it all the same is accepted (invariant 4). When every instance proposal of a group has gone
    void, the freeze lifts even if no member device is online. A device is **online** while it holds
    a gateway connection in state `ready` whose last liveness mark — `ready`, `resumed` or a
    `heartbeat` frame — is newer than the instance's `session_idle_close` window (default 90 s, with
@@ -1108,6 +1140,20 @@ Each invariant has a chaos scenario in `dilla-testkit` named after it.
      again, while it has a KeyPackage good for two days more.
    Of a device's KeyPackages the DS hands out the one that ends last.
 
+   **An epoch with a void Add ends soon.** Clients keep an Add they were sent until the epoch ends.
+   While a DS Add or a member's proposal of the current epoch of an open `text` or `assets` group has
+   been void for a minute, the DS
+   asks one device online after the other for the end of the epoch, a person's many devices in turn
+   with those of others: `mls.commit_needed` with no refs and `round` 0. It asks each device for a
+   commit first, with the item above in the answer to `GET /v1/groups/{id}/proposals`, and only when
+   all have been asked, for an external commit, which carries no Add: that `GET` answers `403
+   E_LEAF_NOT_CURRENT` once, and a client resyncs on it. From an hour before the KeyPackage ends it
+   asks for the external commit only. A void Add counts towards the 256 of a commit until the epoch
+   ends; when the 256 are reached the DS asks without waiting for the minute. A question stands for
+   5 minutes; a device that was asked for both (then: for the external commit) is asked again after
+   an hour. When nobody was online until the KeyPackage had ended, commits are refused and the
+   external commit is what ends the epoch.
+
 8. **Current-leaf sends.** Application messages are accepted only from a device session whose
    leaf is in the current `PublicGroup` (`403 E_LEAF_NOT_CURRENT`). The DS reads the franking
    commitment `C` from `private_message.authenticated_data` and MUST reject an upload of class 0
@@ -1123,7 +1169,10 @@ Each invariant has a chaos scenario in `dilla-testkit` named after it.
    the committer's device holds now (not the leaf it committed from, which a newcomer may hold by
    then; nothing is proposed when the device holds no leaf). The instance's periodic reconcile
    proposes that `Remove` again for as long as the quarantined device holds a leaf with no DS
-   `Remove` of it outstanding, and does the same for a revoked device, in every `text` and `call`
+   `Remove` of it outstanding, and does the same for a revoked device, for one of a deleted
+   account, and for one that its person's newest device list does not name with its key and tier in an
+   unrevoked entry (one that such a list has left out since before the instance judged leaves by the
+   lists keeps its leaf while it has an `enrolled` session), in every `text` and `call`
    group (DMs included): the kinds that carry the instance as an external sender (`01` § External
    senders). In `pairing` and `interaction` groups, which carry none, the instance proposes nothing;
    their members remove a revoked device themselves (`01` § External senders: a member's `Remove`
@@ -1176,7 +1225,10 @@ Each invariant has a chaos scenario in `dilla-testkit` named after it.
     resync), or that is quarantined (`403 E_FORBIDDEN`), cannot heal. In the replayed tail a
     managed Bot's external join into a `text` group is refused (`422 E_COMMIT_INVALID`,
     `rule = "add_acl"`; `10` § Bot channels), while a Bot's own-leaf resync is replayed as it was
-    accepted. The replay does not apply invariant 4's first clause
+    accepted. An `Add` that the DS issued is replayed whatever has become of its device since
+    (invariant 4), and the `Remove` it is owed follows the heal. A member's proposal that the DS does
+    not queue, an `Update` among them, is left out of the replay, so a tail with a commit that refers to one is
+    refused. The replay does not apply invariant 4's first clause
     or invariant 5 (the restored queue describes the backup's epoch); instead, after a heal that
     moves the epoch, the instance re-issues the restored epoch's outstanding DS proposals for the
     healed epoch when they still apply — a `Remove` whose recorded device still holds its leaf, onto

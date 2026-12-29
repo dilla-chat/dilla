@@ -173,6 +173,9 @@ type GroupState struct {
 	// when the extension is absent (ABI v6). An external proposal verifies only under one of these
 	// keys, so a caller that adopts a tree checks them against the instance's own.
 	ExternalSenders []ExternalSender
+	// ContextIsDillas: the group's suite, version and context extensions are exactly what the core
+	// writes for its binding and external senders (ABI v12).
+	ContextIsDillas bool
 }
 
 // ExternalSender is one entry of a group's external_senders extension (RFC 9420 §12.1.8.1).
@@ -390,7 +393,7 @@ func (g *PublicGroup) State(ctx context.Context) (GroupState, error) {
 	if err != nil {
 		return GroupState{}, err
 	}
-	if err := expectLen(elems, 8, "public_group_state"); err != nil {
+	if err := expectLen(elems, 9, "public_group_state"); err != nil {
 		return GroupState{}, err
 	}
 	var s GroupState
@@ -442,6 +445,9 @@ func (g *PublicGroup) State(ctx context.Context) (GroupState, error) {
 		return GroupState{}, err
 	}
 	if s.ExternalSenders, err = decodeExternalSenders(elems[7]); err != nil {
+		return GroupState{}, err
+	}
+	if s.ContextIsDillas, err = rawBool(elems[8]); err != nil {
 		return GroupState{}, err
 	}
 	return s, nil
@@ -531,6 +537,81 @@ func (g *PublicGroup) ProposalList(ctx context.Context) ([][2][]byte, error) {
 			return nil, err
 		}
 		out = append(out, [2][]byte{ref, proposal})
+	}
+	return out, nil
+}
+
+// QueuedRef is one proposal QueueJudge is asked about. Rehearsed says that its KeyPackage was built into
+// a commit before: that answer never changes, and it is the dear part of the question.
+type QueuedRef struct {
+	Ref       []byte
+	Rehearsed bool
+}
+
+// QueueVerdict is QueueJudge's answer for one proposal. Exactly one of Fits and Missing may be true;
+// neither is a refusal, and Rule then names what the proposal breaks.
+type QueueVerdict struct {
+	Fits bool
+	// Missing: the guest's queue holds no such proposal, so nothing was judged.
+	Missing bool
+	Rule    string
+}
+
+// MayBeLife reports whether a refusal may be for the KeyPackage's life, which the guest judges by its clock.
+func (v QueueVerdict) MayBeLife() bool {
+	return v.Rule == "the KeyPackage does not suit the group" || v.Rule == "a commit cannot be built with the KeyPackage"
+}
+
+func oneIf(b bool) uint64 {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// QueueJudge says of each of judged, in order, whether a member can commit it with everything else in
+// the guest's queue (ABI v12), which holds what the members were handed in this epoch: of two Adds that
+// share a key neither fits. Without againstQueue an Add is held against the tree alone.
+func (g *PublicGroup) QueueJudge(ctx context.Context, againstQueue bool, judged []QueuedRef) ([]QueueVerdict, error) {
+	items := make([][2]any, 0, len(judged))
+	for _, j := range judged {
+		items = append(items, [2]any{j.Ref, oneIf(j.Rehearsed)})
+	}
+	elems, err := g.inst.call(ctx, "public_group_queue_judge", uint64(g.handle), oneIf(againstQueue), items)
+	if err != nil {
+		return nil, err
+	}
+	if err := expectLen(elems, 2, "public_group_queue_judge"); err != nil {
+		return nil, err
+	}
+	rows, err := rawArray(elems[1])
+	if err != nil {
+		return nil, err
+	}
+	if err := expectLen(rows, len(judged), "public_group_queue_judge verdicts"); err != nil {
+		return nil, err
+	}
+	out := make([]QueueVerdict, 0, len(rows))
+	for _, row := range rows {
+		fields, err := rawArray(row)
+		if err != nil {
+			return nil, err
+		}
+		if err := expectLen(fields, 2, "public_group_queue_judge verdict"); err != nil {
+			return nil, err
+		}
+		code, err := rawUint(fields[0])
+		if err != nil {
+			return nil, err
+		}
+		if code > 2 {
+			return nil, fmt.Errorf("mlswasi: queue verdict %d is unknown", code)
+		}
+		rule, err := rawText(fields[1])
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, QueueVerdict{Fits: code == 0, Missing: code == 2, Rule: rule})
 	}
 	return out, nil
 }
@@ -669,6 +750,36 @@ func (g *PublicGroup) ValidateStagedGroupInfo(ctx context.Context, staged uint32
 		return GroupInfoCheck{}, err
 	}
 	return decodeGroupInfoCheck(elems, "public_group_staged_group_info_validate")
+}
+
+// GroupInfoServes reports whether a device can join the group by groupInfo (ABI v12): it describes the
+// group as it is now and names signerLeaf, the key to join by can be encrypted to, and it brings no tree
+// of its own. It does not verify the signature; ValidateGroupInfo and ValidateStagedGroupInfo do.
+func (g *PublicGroup) GroupInfoServes(ctx context.Context, groupInfo []byte, signerLeaf uint32) (bool, error) {
+	const what = "public_group_group_info_serves"
+	elems, err := g.inst.call(ctx, what, uint64(g.handle), groupInfo, uint64(signerLeaf))
+	if err != nil {
+		return false, err
+	}
+	if err := expectLen(elems, 2, what); err != nil {
+		return false, err
+	}
+	return rawBool(elems[1])
+}
+
+// BrokenNodes counts the nodes of the tree, leaves and parents, that nobody can encrypt to or that share
+// their key with another (ABI v12). A tree that is adopted has none.
+func (g *PublicGroup) BrokenNodes(ctx context.Context) (int, error) {
+	const what = "public_group_broken_nodes"
+	elems, err := g.inst.call(ctx, what, uint64(g.handle))
+	if err != nil {
+		return 0, err
+	}
+	if err := expectLen(elems, 2, what); err != nil {
+		return 0, err
+	}
+	n, err := rawUint(elems[1])
+	return int(n), err // at most twice the group's leaves
 }
 
 // DeviceListEntries decodes a user's signed device list inside the guest, verifies its

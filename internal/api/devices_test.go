@@ -627,6 +627,11 @@ func seedListedUser(t *testing.T, d api.Deps, seed byte, n int) listedUser {
 // device_list_entries — and an optional AfterDeviceList hook.
 func listAPI(t *testing.T, hook func(ctx context.Context, user id.ID, revoked []id.ID)) (http.Handler, api.Deps) {
 	t.Helper()
+	return listAPIOver(t, newAPIRepo(t), hook)
+}
+
+func listAPIOver(t *testing.T, repo store.Repository, hook func(ctx context.Context, user id.ID, revoked []id.ID)) (http.Handler, api.Deps) {
+	t.Helper()
 	wasm, err := os.ReadFile(filepath.Join("..", "mlswasi", "testdata", "dilla_core_wasi.wasm"))
 	if err != nil {
 		t.Fatalf("read the wasi core: %v", err)
@@ -636,7 +641,7 @@ func listAPI(t *testing.T, hook func(ctx context.Context, user id.ID, revoked []
 		t.Fatalf("mlswasi.New: %v", err)
 	}
 	t.Cleanup(func() { _ = rt.Close(context.Background()) })
-	return newTestAPIWired(t, func(d *api.Deps) {
+	return newTestAPIWithRepository(t, repo, func(d *api.Deps) {
 		d.DeviceLists = ds.NewDeviceLists(d.Repo, rt)
 		d.AfterDeviceList = hook
 	})

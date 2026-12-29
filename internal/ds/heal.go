@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 
 	"github.com/dilla-chat/dilla/internal/auth"
@@ -283,7 +284,7 @@ func (d *DS) HealWithGuard(ctx context.Context, s Session, groupID id.ID, h Heal
 	// Replay the tail. Every item the rebuilt group does not already hold is processed, checked
 	// and merged (or queued) in order; a gap or a rejection is a refusal, not a partial adoption.
 	replayed, err := d.replayHealTail(ctx, groupID, group, healBase{
-		seq: row.Seq, epoch: base.Epoch, reseeded: reseeded,
+		seq: row.Seq, epoch: base.Epoch, reseeded: reseeded, kind: row.Kind,
 	}, h.Tail)
 	if err != nil {
 		return CommitResult{}, err
@@ -323,6 +324,9 @@ func (d *DS) HealWithGuard(ctx context.Context, s Session, groupID id.ID, h Heal
 		return CommitResult{}, errCommitInvalid("tree_hash",
 			"the rebuilt tree does not match the GroupInfo's tree_hash")
 	}
+	if err := checkGroupInfoServes(ctx, group, h.GroupInfo, signer); err != nil {
+		return CommitResult{}, err
+	}
 	// The authenticated GroupInfo signer and group/tree binding above establish authority before
 	// the compatibility refusal. The gate still runs before any heal state is persisted.
 	if err := d.requireGroupCapability(ctx, s, row); err != nil {
@@ -339,6 +343,9 @@ func (d *DS) HealWithGuard(ctx context.Context, s Session, groupID id.ID, h Heal
 		// it: a reseeded group must still be one the instance can propose into.
 		if problem := d.externalSendersProblem(row.Kind, state.ExternalSenders); problem != "" {
 			return CommitResult{}, errCommitInvalid("reseed", problem)
+		}
+		if !state.ContextIsDillas {
+			return CommitResult{}, errCommitInvalid("reseed", contextProblem)
 		}
 		if err := d.checkReseededLeaves(ctx, group, groupID, state); err != nil {
 			return CommitResult{}, err
@@ -392,6 +399,10 @@ func (d *DS) HealWithGuard(ctx context.Context, s Session, groupID id.ID, h Heal
 			if err != nil {
 				return err
 			}
+			high = seq
+			if r.leftOut {
+				continue
+			}
 			if err := tx.AppendHandshake(ctx, store.HandshakeRow{
 				GroupID:      groupID,
 				Seq:          seq,
@@ -404,7 +415,6 @@ func (d *DS) HealWithGuard(ctx context.Context, s Session, groupID id.ID, h Heal
 			}); err != nil {
 				return err
 			}
-			high = seq
 		}
 		if err := persistState(ctx, tx, groupID, group, h.GroupInfo); err != nil {
 			return err
@@ -453,6 +463,12 @@ func (d *DS) HealWithGuard(ctx context.Context, s Session, groupID id.ID, h Heal
 			d.log().Error("carrying the restored epoch's instance proposals across a heal failed",
 				"group", groupID.String()[:8], "err", err)
 		}
+	}
+	// The healed tree may hold a device that has lost its place since (checkHealedCommit). Its Remove is
+	// proposed before the group's lock is given up, so the freeze holds from the first healed epoch.
+	if err := d.removeAfterHeal(context.WithoutCancel(ctx), groupID, row); err != nil {
+		d.log().Error("reconciling a healed group's leaves failed; the sweeper retries it",
+			"group", groupID.String()[:8], "err", err)
 	}
 
 	// §2.5's POST /heal response is [epoch, next_seq], so the result carries the NEW high-water.
@@ -546,6 +562,7 @@ type healBase struct {
 	seq      uint64 // the restored log's high-water
 	epoch    uint64 // the rebuilt group's epoch
 	reseeded bool   // built from the member's tree rather than the instance's own blob
+	kind     uint8
 }
 
 // healTailAlreadyApplied reports whether the rebuilt group already holds the item, so replaying
@@ -572,6 +589,8 @@ type healReplayed struct {
 	kind         uint8
 	senderLeaf   *uint32
 	senderDevice *id.ID
+	// leftOut is an item that is not handed on. Its number is used up all the same: the members count it.
+	leftOut bool
 }
 
 // leafIdentity is the device and user behind one leaf, read from the leaf's own credential.
@@ -592,6 +611,17 @@ func leafIdentities(state mlswasi.GroupState) map[uint32]leafIdentity {
 	return out
 }
 
+// userOfIdentity is DS.userOfLeaf over leaves.
+func userOfIdentity(leaves map[uint32]leafIdentity) func(uint32) (id.ID, error) {
+	return func(leaf uint32) (id.ID, error) {
+		who, ok := leaves[leaf]
+		if !ok {
+			return id.ID{}, refusedMemberKind("member_remove_scope", "a Remove in the tail names a leaf the group does not hold")
+		}
+		return who.user, nil
+	}
+}
+
 func deviceAtLeaf(leaves map[uint32]leafIdentity, leaf *uint32) *id.ID {
 	if leaf == nil {
 		return nil
@@ -604,6 +634,21 @@ func deviceAtLeaf(leaves map[uint32]leafIdentity, leaf *uint32) *id.ID {
 	return &device
 }
 
+// removeAfterHeal proposes the Removes that a healed group is owed. Of the leaves that the replay brought in,
+// after restored's epoch, the device lists are read as well.
+func (d *DS) removeAfterHeal(ctx context.Context, groupID id.ID, restored store.GroupRow) error {
+	d.listsRead.forget(groupID) // its epochs may come again
+	members, err := d.opts.Store.ListMembers(ctx, groupID)
+	if err != nil {
+		return err
+	}
+	unlisted, _, _, err := d.judgeListed(ctx, slices.DeleteFunc(members, func(m store.MemberRow) bool {
+		return m.AddedEpoch <= restored.Epoch
+	}), userLists{})
+	_, rerr := d.reconcileGroupLocked(ctx, groupID, isGovernedGroupKind(restored.Kind), unlisted)
+	return errors.Join(err, rerr)
+}
+
 // replayHealTail processes every tail item the rebuilt group does not already hold, in order.
 //
 // A proposal is queued in the guest, not merely processed: `Process` writes nothing, and a later
@@ -612,6 +657,18 @@ func deviceAtLeaf(leaves map[uint32]leafIdentity, leaf *uint32) *id.ID {
 // `replayHealCommit`, which checks it before it merges it.
 func (d *DS) replayHealTail(ctx context.Context, groupID id.ID, g *mlswasi.PublicGroup, b healBase, tail []HealTailItem) ([]healReplayed, error) {
 	out := make([]healReplayed, 0, len(tail))
+	// The Adds that the instance issued: the restored queue's, and those of the tail, whose signature by the
+	// instance's own key the guest has verified.
+	issued := map[string]bool{}
+	rows, err := d.opts.Store.ListProposals(ctx, groupID, b.epoch, true)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		if r.Origin == 0 {
+			issued[string(r.Ref)] = true
+		}
+	}
 	for _, item := range tail {
 		if healTailAlreadyApplied(item, b) {
 			continue
@@ -627,8 +684,23 @@ func (d *DS) replayHealTail(ctx context.Context, groupID id.ID, g *mlswasi.Publi
 		}
 		switch processed.Kind {
 		case mlswasi.KindProposal, mlswasi.KindExternalJoin:
-			if _, err := g.ProposalPut(ctx, 0, item.Blob); err != nil {
+			ref, err := g.ProposalPut(ctx, 0, item.Blob)
+			if err != nil {
 				return nil, errCommitInvalid("tail", err.Error())
+			}
+			// One that the live path would not have taken, or that no member can commit, is left out rather than
+			// handed on.
+			if err := d.judgeReplayedProposal(ctx, g, ref, processed, userOfIdentity(leaves)); errors.Is(err, errLeafRefused) || errors.Is(err, errMemberKind) {
+				if _, err := g.ProposalPut(ctx, 1, ref); err != nil {
+					return nil, err
+				}
+				out = append(out, healReplayed{item: item, leftOut: true})
+				continue
+			} else if err != nil {
+				return nil, err
+			}
+			if processed.Kind == mlswasi.KindProposal && processed.SenderLeaf == nil {
+				issued[string(ref)] = true
 			}
 			out = append(out, healReplayed{
 				item:         item,
@@ -638,7 +710,7 @@ func (d *DS) replayHealTail(ctx context.Context, groupID id.ID, g *mlswasi.Publi
 				senderDevice: deviceAtLeaf(leaves, processed.SenderLeaf),
 			})
 		case mlswasi.KindCommit:
-			r, err := d.replayHealCommit(ctx, groupID, g, leaves, processed)
+			r, err := d.replayHealCommit(ctx, groupID, b.kind, g, leaves, issued, processed)
 			if err != nil {
 				return nil, err
 			}
@@ -666,7 +738,7 @@ func (d *DS) replayHealTail(ctx context.Context, groupID id.ID, g *mlswasi.Publi
 // commit, and the restored database's queue describes the backup's epoch, not the ones the tail
 // crosses. A replayed commit that legitimately omitted a proposal voided after the backup would be
 // refused by them.
-func (d *DS) replayHealCommit(ctx context.Context, groupID id.ID, g *mlswasi.PublicGroup, leaves map[uint32]leafIdentity, p mlswasi.Processed) (healReplayed, error) {
+func (d *DS) replayHealCommit(ctx context.Context, groupID id.ID, kind uint8, g *mlswasi.PublicGroup, leaves map[uint32]leafIdentity, issued map[string]bool, p mlswasi.Processed) (healReplayed, error) {
 	if p.Staged == nil {
 		return healReplayed{}, errCommitInvalid("tail", "a commit in the tail did not stage")
 	}
@@ -678,7 +750,7 @@ func (d *DS) replayHealCommit(ctx context.Context, groupID id.ID, g *mlswasi.Pub
 			}
 		}
 	}()
-	if err := d.checkHealedCommit(ctx, g, groupID, leaves, p); err != nil {
+	if err := d.checkHealedCommit(ctx, g, groupID, kind, leaves, issued, p); err != nil {
 		return healReplayed{}, err
 	}
 	epoch, err := g.Merge(ctx, *p.Staged)
@@ -708,46 +780,30 @@ func (d *DS) replayHealCommit(ctx context.Context, groupID id.ID, g *mlswasi.Pub
 
 // checkHealedCommit is invariant 4's content clauses over one replayed commit, before its merge.
 // The clause numbers are protocol/02's, as in `checkAppliedProposals`.
-func (d *DS) checkHealedCommit(ctx context.Context, g DeviceListVerifier, groupID id.ID, leaves map[uint32]leafIdentity, p mlswasi.Processed) error {
-	var committer *leafIdentity
+func (d *DS) checkHealedCommit(ctx context.Context, g LeafVerifier, groupID id.ID, kind uint8, leaves map[uint32]leafIdentity, issued map[string]bool, p mlswasi.Processed) error {
 	if p.SenderLeaf != nil {
-		who, ok := leaves[*p.SenderLeaf]
-		if !ok {
+		if _, ok := leaves[*p.SenderLeaf]; !ok {
 			return errCommitInvalid("structural", "a commit in the tail names a leaf the group does not hold")
 		}
-		committer = &who
 	}
 	for _, a := range p.Applied {
-		switch a.Kind {
-		case mlswasi.ProposalUpdate:
-			// Clause 2: no Update from the committer.
-			if a.SenderLeaf != nil && p.SenderLeaf != nil && *a.SenderLeaf == *p.SenderLeaf {
-				return errCommitInvalid("committer_update", "the commit carries the committer's own Update")
-			}
-		case mlswasi.ProposalRemove:
-			// Clause 3: every member-originated Remove targets its proposer's own user. An
-			// instance Remove (no sender leaf) is invariant 6's, and an external commit's own
-			// Remove is checked after the merge, where the joiner can be seen.
-			if a.SenderLeaf == nil || a.TargetLeaf == nil || committer == nil {
+		// Clauses 2 and 3, and that the instance proposed every Add. An external commit's own Remove is checked
+		// after the merge, where the joiner can be seen.
+		if err := checkCommittedKind(kind, p, a, userOfIdentity(leaves)); err != nil {
+			return err
+		}
+		if a.Kind == mlswasi.ProposalAdd {
+			// Clause 4: the device is known, unrevoked, listed and eligible.
+			//
+			// One that the instance issued was judged then. What became of its device, account, list or
+			// access since is no reason to refuse the members' history: the reconcile after the heal
+			// proposes the Remove.
+			if issued[string(a.ProposalRef)] {
+				if _, err := d.addedDevice(ctx, a); err != nil {
+					return err
+				}
 				continue
 			}
-			// The proposer's own user, as commitLocked's clause 3: a member's referenced Remove of
-			// its own leaf (DEV-47) is scoped to that member, not to the committer.
-			owner := committer.user
-			if *a.SenderLeaf != *p.SenderLeaf {
-				proposer, ok := leaves[*a.SenderLeaf]
-				if !ok {
-					return errCommitInvalid("member_remove_scope", "a Remove in the tail names a proposer the group does not hold")
-				}
-				owner = proposer.user
-			}
-			target, ok := leaves[*a.TargetLeaf]
-			if !ok || target.user != owner {
-				return errCommitInvalid("member_remove_scope",
-					"a member-originated Remove may only target its proposer's own user")
-			}
-		case mlswasi.ProposalAdd:
-			// Clause 4: the added device is known, unrevoked, listed and eligible.
 			if err := d.checkAddedMember(ctx, g, groupID, a); err != nil {
 				return err
 			}
@@ -773,7 +829,7 @@ func (d *DS) checkHealedCommit(ctx context.Context, g DeviceListVerifier, groupI
 //     accepted: a Bot whose channel is no longer a Bot channel (or a modified Bot that heals with
 //     a resync the live route never saw) keeps the leaf it held until the membership sync's Remove
 //     of it is committed (R1 c). It gets the new epoch only, as any leaf holder does.
-func (d *DS) checkHealedExternalCommit(ctx context.Context, g DeviceListVerifier, groupID id.ID, before map[uint32]leafIdentity, after mlswasi.GroupState, applied []mlswasi.AppliedProposal) (id.ID, error) {
+func (d *DS) checkHealedExternalCommit(ctx context.Context, g LeafVerifier, groupID id.ID, before map[uint32]leafIdentity, after mlswasi.GroupState, applied []mlswasi.AppliedProposal) (id.ID, error) {
 	present := make(map[id.ID]struct{}, len(before))
 	for _, who := range before {
 		present[who.device] = struct{}{}
@@ -828,6 +884,22 @@ func (d *DS) checkHealedExternalCommit(ctx context.Context, g DeviceListVerifier
 		// heal adopts, so this adds a refusal only for a leaf that is gone again by the tail's end.
 		if _, err := checkManagedBotCredential(ctx, d.opts.Store, device.UserID, device, now[joiner], false); err != nil {
 			return id.ID{}, errCommitInvalid("external_joiner", "the Bot credential is not its installation's verified credential")
+		}
+		// The account may have been deleted since: its identity keys and lists are gone, and the instance
+		// removes this leaf itself (ListBarredMembers).
+		user, err := d.opts.Store.GetUser(ctx, device.UserID)
+		if err != nil {
+			return id.ID{}, err
+		}
+		if user.DeletedAt != nil {
+			return joiner, nil
+		}
+		refuse := func(detail string) error { return errCommitInvalid("external_joiner", detail) }
+		if err := leafVerdict(checkLeafCredential(ctx, d.opts.Store, g, device, now[joiner], keys[joiner]), refuse); err != nil {
+			return id.ID{}, err
+		}
+		if err := leafVerdict(d.checkListAgrees(ctx, g, device, ofReplayed), refuse); err != nil {
+			return id.ID{}, err
 		}
 		return joiner, nil
 	}
@@ -898,7 +970,7 @@ func (d *DS) refuseHealedBotTextJoin(ctx context.Context, groupID id.ID, identit
 // devices. What it does NOT bound is the set of devices: a tree may hold a device the restored
 // member rows do not, because the members' commits after the backup are already inside the tree
 // and the reseed path has no state to replay them from (see the hardening-G report).
-func (d *DS) checkReseededLeaves(ctx context.Context, v DeviceListVerifier, groupID id.ID, state mlswasi.GroupState) error {
+func (d *DS) checkReseededLeaves(ctx context.Context, v LeafVerifier, groupID id.ID, state mlswasi.GroupState) error {
 	if state.LeafCount != uint64(len(state.Members)) {
 		return errCommitInvalid("reseed", fmt.Sprintf(
 			"the reseeded tree holds %d leaves and names %d: a leaf's credential is no dilla identity",
@@ -936,19 +1008,23 @@ func (d *DS) checkReseededLeaves(ctx context.Context, v DeviceListVerifier, grou
 			func(detail string) error { return errCommitInvalid("add_key_package", "a reseeded leaf: "+detail) }); err != nil {
 			return err
 		}
+		if err := leafVerdict(checkLeafCredential(ctx, d.opts.Store, v, device, m.CredentialIdentity, m.SignatureKey),
+			func(detail string) error { return errCommitInvalid("add_key_package", "a reseeded leaf: "+detail) }); err != nil {
+			return err
+		}
 		if _, seen := byUser[userID]; !seen {
 			users = append(users, userID)
 		}
 		byUser[userID] = append(byUser[userID], leafDevice{device: device, user: userID})
 	}
 	for _, userID := range users {
-		entries, err := d.opts.DeviceLists.Entries(ctx, v, userID)
+		entries, err := d.listEntries(ctx, v, userID)
 		if err != nil {
 			return errCommitInvalid("add_key_package",
 				"no verifiable signed device list for a reseeded leaf's user: "+err.Error())
 		}
 		for _, leaf := range byUser[userID] {
-			if !auth.Listed(entries, leaf.device.ID, leaf.device.DSKPub) {
+			if !auth.ListedForClients(entries, leaf.device.ID, leaf.device.DSKPub, leaf.device.Tier) {
 				return errCommitInvalid("add_key_package",
 					"a reseeded leaf's device is not in its user's newest signed device list")
 			}

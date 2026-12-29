@@ -1,0 +1,22 @@
+# protocol/02 invariant 4: a commit may carry an Add of this epoch that the instance withdrew because its
+# user lost access. No client takes an Add out of its queue, so alice, who read carol's, commits it. The
+# instance accepts the commit, keeps carol's Welcome back and proposes her Remove at once, so the group is
+# frozen until alice commits that too: carol reads nothing, and is refused when she tries to join.
+instance dilla
+client alice
+client bob
+client carol
+channel c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7 visibility=private mode=e2ee community=c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8 members=alice,bob
+group chat kind=text target=c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7 community=c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8 creator=alice
+join bob chat via=welcome
+channel c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7 community=c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8 members=carol
+admit chat carol
+expect_425 send alice chat while the Add is outstanding
+sync alice
+kick alice carol community=c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8
+commit alice
+expect_425 send alice chat while carol holds a leaf
+commit alice
+send alice chat after the kick
+expect_decrypts bob chat after the kick
+expect_reject E_NOT_FOUND resync carol chat

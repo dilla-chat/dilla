@@ -248,6 +248,39 @@ func TestManagedBotSendAcceptReplayAndResolveAreDurable(t *testing.T) {
 		t.Fatalf("successor closed receipt outcome=%v err=%v", got.Outcome, err)
 	}
 
+	// Between the commit that removes the Bot's ended leaf and the one that adds it again it has access and no
+	// leaf: the attempt that was refused meanwhile is closed. Without access it is not.
+	bots := members[0]
+	members[0].UserID, members[0].DeviceID = id.New(), id.New()
+	if err := h.repo.ReplaceMembers(ctx, registered.GroupID, group.Epoch, members); err != nil {
+		t.Fatalf("ReplaceMembers without the Bot: %v", err)
+	}
+	closeRequest.OperationID, closeRequest.AttemptID, closeRequest.PredecessorAttempt = id.New(), id.New(), nil
+	h.acl.forbid(user)
+	if _, err := delivery.ResolveBotMessage(ctx, closeRequest); dsErrCode(err) != "E_LEAF_NOT_CURRENT" {
+		t.Errorf("ResolveBotMessage without a leaf or access: %v, want E_LEAF_NOT_CURRENT", err)
+	}
+	h.acl.allow(user)
+	between, err := delivery.ResolveBotMessage(ctx, closeRequest)
+	if err != nil {
+		t.Fatalf("ResolveBotMessage without a leaf: %v", err)
+	}
+	if got, err := protocol.DecodeReceipt(between.Receipt); err != nil || got.Outcome != protocol.ReceiptClosedNotAccepted {
+		t.Errorf("the receipt without a leaf: outcome %v, %v, want closed", got.Outcome, err)
+	}
+	if got, err := delivery.BotMessageReceipt(ctx, session, community, closeRequest.OperationID, closeRequest.AttemptID); err != nil || !bytes.Equal(got.Receipt, between.Receipt) {
+		t.Errorf("BotMessageReceipt without a leaf: the same %v, %v", bytes.Equal(got.Receipt, between.Receipt), err)
+	}
+	h.acl.forbid(user)
+	if _, err := delivery.BotMessageReceipt(ctx, session, community, closeRequest.OperationID, closeRequest.AttemptID); dsErrCode(err) != "E_NOT_FOUND" {
+		t.Errorf("BotMessageReceipt without a leaf or access: %v, want E_NOT_FOUND", err)
+	}
+	h.acl.allow(user)
+	members[0] = bots
+	if err := h.repo.ReplaceMembers(ctx, registered.GroupID, group.Epoch, members); err != nil {
+		t.Fatalf("ReplaceMembers with the Bot: %v", err)
+	}
+
 	// A restore makes the outcome of a never-seen attempt unknowable. Resolve persists that
 	// uncertainty as a terminal operation rather than allowing a retry to send into the new world.
 	if err := delivery.OnRestore(ctx, instance.Generation+1); err != nil {

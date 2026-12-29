@@ -7,7 +7,6 @@ package api_test
 // creator; registrantToken makes that creator a device of this instance, as signup leaves one.
 
 import (
-	"bytes"
 	"context"
 	"crypto/ed25519"
 	"encoding/hex"
@@ -20,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/dilla-chat/dilla/internal/cborx"
+	"github.com/dilla-chat/dilla/internal/ds/dstest"
 	"github.com/dilla-chat/dilla/internal/id"
 	"github.com/dilla-chat/dilla/internal/store"
 	"github.com/dilla-chat/dilla/internal/testkit/fixturetime"
@@ -154,7 +154,7 @@ func (h *groupsAPI) registrantToken(t *testing.T) string {
 	t.Helper()
 	ctx := context.Background()
 	f := apiRegistrationData(t)
-	ssk := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x74}, 32))
+	keys := dstest.FixtureIdentity(f.deviceID)
 	entries := []apiListEntry{{DeviceID: f.deviceID[:], DSKPub: f.dsk, AddedAt: 1}}
 	unsigned, err := cborx.Marshal(apiListUnsigned{
 		V: 1, UserID: f.userID[:], Version: 1, PrevHash: make([]byte, 32), Entries: entries,
@@ -162,7 +162,7 @@ func (h *groupsAPI) registrantToken(t *testing.T) string {
 	if err != nil {
 		t.Fatalf("encode the unsigned list: %v", err)
 	}
-	sig := ed25519.Sign(ssk, append([]byte("dilla devices v1"), unsigned...))
+	sig := ed25519.Sign(keys.SSK, append([]byte("dilla devices v1"), unsigned...))
 	signed, err := cborx.Marshal(apiListSigned{
 		V: 1, UserID: f.userID[:], Version: 1, PrevHash: make([]byte, 32), Entries: entries, SigSSK: sig,
 	})
@@ -174,7 +174,7 @@ func (h *groupsAPI) registrantToken(t *testing.T) string {
 	if err := h.deps.Repo.Tx(ctx, func(tx store.Repository) error {
 		if err := tx.CreateUser(ctx, store.UserRow{
 			ID: f.userID, Username: "creator" + f.userID.String()[:8], Display: "Creator",
-			UMKPub: make([]byte, 32), SSKPub: ssk.Public().(ed25519.PublicKey), SigUMKSSK: make([]byte, 64),
+			UMKPub: keys.UMKPub, SSKPub: keys.SSKPub, SigUMKSSK: keys.SigUMKSSK,
 			Created: now,
 		}); err != nil {
 			return err

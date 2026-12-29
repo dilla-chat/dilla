@@ -125,20 +125,22 @@ func TestCheckCredentialKindBindsTheCredentialToTheAccountKind(t *testing.T) {
 }
 
 // nativeBotAccount registers the committed native Bot KeyPackages' identity as an account of the
-// given users.kind: its device under the fixture's DSK, listed in a device list signed under a
-// test SSK the users row holds (the delivery service verifies a list against users.ssk_pub and
-// never compares it with a credential's own SSK). With kind 0 it is a human account holding
+// given users.kind: its device under the fixture's DSK, listed in the device list the fixture itself
+// signed, and the users row under the fixture's identity keys. With kind 0 it is a human account holding
 // Bot-kind packages, the shape a modified client produces.
 func (h *dsHarness) nativeBotAccount(t *testing.T, kind uint8) (id.ID, id.ID, []nativeBotKeyPackageBatch) {
 	t.Helper()
 	fixture := loadNativeBotKeyPackageFixture(t)
 	device, user, _, batches := fixture.rows(t)
-	ssk := testSSK(0x5e)
-	h.userWithSSK(t, user, ssk)
-	setUserKind(t, h, user, kind)
-	dsk := fixture.decode(t, fixture.DSKPublicHex)
-	h.accountWithKey(t, user, device, dsk)
-	h.publishDeviceList(t, user, signedDeviceList(t, ssk, user, []listEntry{{DeviceID: device[:], DSKPub: dsk, AddedAt: 1}}))
+	if err := h.repo.CreateUser(context.Background(), store.UserRow{
+		ID: user, Username: "u" + user.String(), Display: "u" + user.String()[:8], Kind: kind,
+		UMKPub: fixture.decode(t, fixture.UMKPublicHex), SSKPub: fixture.decode(t, fixture.SSKPublicHex),
+		SigUMKSSK: fixture.decode(t, fixture.SigUMKSSKHex), Created: h.clk.Now().Unix(),
+	}); err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	h.accountWithKey(t, user, device, fixture.decode(t, fixture.DSKPublicHex))
+	h.publishDeviceList(t, user, fixture.wireList(t))
 	return device, user, batches
 }
 
@@ -183,8 +185,7 @@ func TestAnAddWhoseCredentialKindIsNotTheAccountsIsRefused(t *testing.T) {
 	h := newDSHarness(t)
 	reg, _ := h.mustRegister(t)
 	identity, device, user := h.memberIdentity(t, reg.GroupID, 1)
-	ssk := testSSK(0x5d)
-	h.userWithSSK(t, user, ssk)
+	ssk := h.fixtureUser(t, user, device)
 	dsk := h.memberLeafKey(t, reg.GroupID, 1)
 	h.accountWithKey(t, user, device, dsk)
 	h.publishDeviceList(t, user, signedDeviceList(t, ssk, user, []listEntry{{DeviceID: device[:], DSKPub: dsk, AddedAt: 1}}))

@@ -415,7 +415,7 @@ func (l *testLister) list(user id.ID, rows ...store.DeviceRow) {
 	defer l.mu.Unlock()
 	entries := make([]auth.ListedDevice, 0, len(rows))
 	for _, row := range rows {
-		entries = append(entries, auth.ListedDevice{DeviceID: row.ID, DSKPub: row.DSKPub})
+		entries = append(entries, auth.ListedDevice{DeviceID: row.ID, DSKPub: row.DSKPub, Tier: row.Tier})
 	}
 	l.entries[user] = entries
 }

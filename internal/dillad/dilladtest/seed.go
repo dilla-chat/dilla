@@ -250,7 +250,7 @@ func ControlHandler(h *Host) http.Handler {
 			http.Error(w, "device: "+err.Error(), http.StatusBadRequest)
 			return
 		}
-		if err := h.MarkRevoked(r.Context(), device); err != nil {
+		if err := h.markRevoked(r.Context(), device); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -270,6 +270,29 @@ func ControlHandler(h *Host) http.Handler {
 			return
 		}
 		if err := h.MarkBot(r.Context(), device); errors.Is(err, store.ErrNotFound) {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		} else if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	// POST /debug/new-identity {"device": hex} gives the device's account the identity its credential names
+	// (Host.TakeNewIdentity).
+	mux.HandleFunc("POST /debug/new-identity", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Device string `json:"device"`
+		}
+		if !decode(w, r, &body) {
+			return
+		}
+		device, err := id.Parse(body.Device)
+		if err != nil {
+			http.Error(w, "device: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		if err := h.TakeNewIdentity(r.Context(), device); errors.Is(err, store.ErrNotFound) {
 			http.Error(w, err.Error(), http.StatusNotFound)
 			return
 		} else if err != nil {

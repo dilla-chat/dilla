@@ -2,9 +2,11 @@ package ds
 
 import (
 	"context"
+	"errors"
 
 	"github.com/dilla-chat/dilla/internal/id"
 	"github.com/dilla-chat/dilla/internal/mlswasi"
+	"github.com/dilla-chat/dilla/internal/store"
 )
 
 // freezeState reports whether the group is frozen and, if so, the refs a committer must reference.
@@ -111,6 +113,7 @@ func (d *DS) reissueOmitted(ctx context.Context, groupID id.ID, oldEpoch uint64,
 	for _, a := range applied {
 		referenced[string(a.ProposalRef)] = struct{}{}
 	}
+	var failed []error
 	for _, r := range rows {
 		if r.Origin != 0 || r.VoidAt != nil {
 			continue
@@ -118,9 +121,23 @@ func (d *DS) reissueOmitted(ctx context.Context, groupID id.ID, oldEpoch uint64,
 		if _, ok := referenced[string(r.Ref)]; ok {
 			continue
 		}
-		if err := d.reissue(ctx, groupID, r); err != nil {
-			return err
+		if _, err := d.reissueOrDrop(ctx, groupID, r); err != nil {
+			failed = append(failed, err)
 		}
 	}
-	return nil
+	return errors.Join(failed...)
+}
+
+// reissueOrDrop is reissue for a walk over an old epoch's proposals: an action that is refused for good,
+// an Add of a device without a usable KeyPackage for one, is dropped, so it does not keep the rest from
+// being re-issued. It answers whether a proposal of the new epoch stands for r.
+func (d *DS) reissueOrDrop(ctx context.Context, groupID id.ID, r store.ProposalRow) (bool, error) {
+	err := d.reissue(ctx, groupID, r)
+	var refusal *Error
+	if !errors.As(err, &refusal) {
+		return err == nil, err
+	}
+	d.log().Warn("an instance proposal was dropped at an epoch change: it can no longer be issued",
+		"group", groupID.String()[:8], "action", r.ActionID.String()[:8], "err", err)
+	return false, d.opts.Store.DeleteProposals(ctx, groupID, [][]byte{r.Ref})
 }

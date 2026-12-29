@@ -10,8 +10,11 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"reflect"
+	"strings"
 	"testing"
 
+	"github.com/dilla-chat/dilla/internal/auth"
 	"github.com/dilla-chat/dilla/internal/cborx"
 	"github.com/dilla-chat/dilla/internal/ds"
 	"github.com/dilla-chat/dilla/internal/id"
@@ -100,15 +103,16 @@ func testSSK(seed byte) ed25519.PrivateKey {
 	return ed25519.NewKeyFromSeed(bytes.Repeat([]byte{seed}, 32))
 }
 
-// The verifier reports the dsk_pub of every UNREVOKED entry of a list that verifies.
-func TestTheDeviceListVerifierReturnsTheUnrevokedKeysOfAVerifiedList(t *testing.T) {
+// The verifier reports every entry of a list that verifies, in its order, with what auth.Listed judges
+// it by: the id, the key, the tier and whether it is revoked.
+func TestTheDeviceListVerifierReturnsTheEntriesOfAVerifiedList(t *testing.T) {
 	h := newDSHarness(t)
 	user := id.New()
 	ssk := testSSK(0x5a)
 	h.userWithSSK(t, user, ssk)
 	revoked := uint64(1_758_700_000)
 	h.publishDeviceList(t, user, signedDeviceList(t, ssk, user, []listEntry{
-		{DeviceID: bytes.Repeat([]byte{1}, 16), DSKPub: bytes.Repeat([]byte{0x11}, 32), AddedAt: 1},
+		{DeviceID: bytes.Repeat([]byte{1}, 16), DSKPub: bytes.Repeat([]byte{0x11}, 32), Tier: 1, AddedAt: 1},
 		{DeviceID: bytes.Repeat([]byte{2}, 16), DSKPub: bytes.Repeat([]byte{0x22}, 32), AddedAt: 2, RevokedAt: &revoked},
 	}))
 
@@ -116,10 +120,12 @@ func TestTheDeviceListVerifierReturnsTheUnrevokedKeysOfAVerifiedList(t *testing.
 	if err != nil {
 		t.Fatalf("Entries: %v", err)
 	}
-	// The pair, not the key alone (security review F2): a row is listed only under both.
-	if len(entries) != 1 || entries[0].DeviceID != id.ID(bytes.Repeat([]byte{1}, 16)) ||
-		!bytes.Equal(entries[0].DSKPub, bytes.Repeat([]byte{0x11}, 32)) {
-		t.Fatalf("entries = %v, want only the unrevoked device's id and key", entries)
+	want := []auth.ListedDevice{
+		{DeviceID: id.ID(bytes.Repeat([]byte{1}, 16)), DSKPub: bytes.Repeat([]byte{0x11}, 32), Tier: 1},
+		{DeviceID: id.ID(bytes.Repeat([]byte{2}, 16)), DSKPub: bytes.Repeat([]byte{0x22}, 32), Revoked: true},
+	}
+	if !reflect.DeepEqual(entries, want) {
+		t.Fatalf("entries = %v, want %v", entries, want)
 	}
 }
 
@@ -134,21 +140,21 @@ func TestTheDeviceListVerifierFailsClosed(t *testing.T) {
 	noList := id.New()
 	h.userWithSSK(t, noList, testSSK(0x01))
 	if got, err := lists.Entries(ctx, nil, noList); err == nil || got != nil {
-		t.Errorf("a user with no list: entries %x, err %v; want nil and an error", got, err)
+		t.Errorf("a user with no list: entries %v, err %v; want nil and an error", got, err)
 	}
 
 	wrongKey := id.New()
 	h.userWithSSK(t, wrongKey, testSSK(0x02))
 	h.publishDeviceList(t, wrongKey, signedDeviceList(t, testSSK(0x03), wrongKey, entry))
 	if got, err := lists.Entries(ctx, nil, wrongKey); err == nil || got != nil {
-		t.Errorf("a list another key signed: entries %x, err %v; want nil and an error", got, err)
+		t.Errorf("a list another key signed: entries %v, err %v; want nil and an error", got, err)
 	}
 
 	otherUser := id.New()
 	h.userWithSSK(t, otherUser, testSSK(0x04))
 	h.publishDeviceList(t, otherUser, signedDeviceList(t, testSSK(0x04), id.New(), entry))
 	if got, err := lists.Entries(ctx, nil, otherUser); err == nil || got != nil {
-		t.Errorf("a list naming another user: entries %x, err %v; want nil and an error", got, err)
+		t.Errorf("a list naming another user: entries %v, err %v; want nil and an error", got, err)
 	}
 }
 
@@ -209,8 +215,7 @@ func TestAValidAddPassesInvariant4sAddClause(t *testing.T) {
 	h := newDSHarness(t)
 	reg, _ := h.mustRegister(t)
 	identity, device, user := h.memberIdentity(t, reg.GroupID, 1)
-	ssk := testSSK(0x5b)
-	h.userWithSSK(t, user, ssk)
+	ssk := h.fixtureUser(t, user, device)
 	// The device is registered, and listed, under the key its leaf really carries: an honest Add
 	// (hardening C binds the added leaf to the device's registered key).
 	dsk := h.memberLeafKey(t, reg.GroupID, 1)
@@ -235,8 +240,7 @@ func TestAnAddOfADeviceTheNewestListRevokesIsRefused(t *testing.T) {
 	h := newDSHarness(t)
 	reg, _ := h.mustRegister(t)
 	identity, device, user := h.memberIdentity(t, reg.GroupID, 1)
-	ssk := testSSK(0x5c)
-	h.userWithSSK(t, user, ssk)
+	ssk := h.fixtureUser(t, user, device)
 	h.account(t, user, device)
 	revoked := uint64(1_758_700_000)
 	h.publishDeviceList(t, user, signedDeviceList(t, ssk, user, []listEntry{
@@ -248,67 +252,45 @@ func TestAnAddOfADeviceTheNewestListRevokesIsRefused(t *testing.T) {
 	}
 }
 
-// Through the real commit path: commits/00.mls adds 256 devices. With every added device known to
-// the instance and listed in a list its user signed, all 256 Adds pass invariant 4's Add clause —
-// each list verified inside the instance the commit already holds — and the commit is refused one
-// step later, by the GroupInfo check (the base request carries the epoch-n GroupInfo). Before
-// NV-B8 was resolved no Add could get past the device-list half of the clause at all.
-func TestACommitWhoseAddsAreAllListedPassesTheAddClause(t *testing.T) {
+// Through the real commit path: commits/00.mls adds 256 devices of one user id, each under identity
+// keys of its own (dstest.FixtureIdentity). The account is the first device's, and every device is known,
+// eligible and listed in one signed list, verified inside the instance the commit already holds. So the
+// first Add passes the whole clause and the second is refused for its credential alone. The accepted
+// commit with many Adds is testkit's join storm, whose devices are real clients.
+func TestACommitWhoseAddsAreAllListedIsStillJudgedByTheirCredentials(t *testing.T) {
 	h := newDSHarness(t)
 	reg, session := h.mustRegister(t)
+	h.membersMayAdd(reg.GroupID, &session)
 	commit := fixtureFile(t, "commits/00.mls")
-
-	var identities, keys [][]byte
-	err := ds.WithGroupForTest(h.ds, context.Background(), reg.GroupID, func(g *mlswasi.PublicGroup) error {
-		p, err := g.Process(context.Background(), commit)
-		if err != nil {
-			return err
-		}
-		for _, a := range p.Applied {
-			identities = append(identities, a.CredentialIdentity)
-			keys = append(keys, a.SignatureKey)
-		}
-		return g.Discard(context.Background(), *p.Staged)
-	})
-	if err != nil {
-		t.Fatalf("read the Adds: %v", err)
+	adds := h.commitAdds(t, reg.GroupID, commit)
+	if len(adds) != 256 {
+		t.Fatalf("commits/00.mls applies %d proposals, want 256 Adds", len(adds))
 	}
-	if len(identities) != 256 {
-		t.Fatalf("commits/00.mls applies %d proposals, want 256 Adds", len(identities))
-	}
-
-	// One signed list per added user, naming every device of that user the commit adds. Each
-	// device is registered and listed under the key its KeyPackage's leaf carries, as the honest
-	// device that built the package registered it (hardening C).
-	byUser := map[id.ID][]listEntry{}
-	var order []id.ID
-	for i, identity := range identities {
-		device, user, err := ds.DecodeCredentialIdentityForTest(identity)
+	var ssk ed25519.PrivateKey
+	var owner id.ID
+	entries := make([]listEntry, 0, len(adds))
+	for i, a := range adds {
+		device, user, err := ds.DecodeCredentialIdentityForTest(a.CredentialIdentity)
 		if err != nil {
 			t.Fatalf("decode: %v", err)
 		}
-		if _, seen := byUser[user]; !seen {
-			order = append(order, user)
-			h.userWithSSK(t, user, testSSK(0x60))
+		if i == 0 {
+			owner, ssk = user, h.fixtureUser(t, user, device)
 		}
-		h.accountWithKey(t, user, device, keys[i])
-		byUser[user] = append(byUser[user], listEntry{
-			DeviceID: device[:], DSKPub: keys[i], AddedAt: 1,
-		})
+		h.accountWithKey(t, user, device, a.SignatureKey)
+		entries = append(entries, listEntry{DeviceID: device[:], DSKPub: a.SignatureKey, AddedAt: 1})
 	}
-	for _, user := range order {
-		h.publishDeviceList(t, user, signedDeviceList(t, testSSK(0x60), user, byUser[user]))
-	}
+	h.publishDeviceList(t, owner, signedDeviceList(t, ssk, owner, entries))
 
 	before := h.wasmCalls("device_list_entries")
-	_, err = h.ds.Commit(context.Background(), session, reg.GroupID, ds.CommitRequest{
+	_, err := h.ds.Commit(context.Background(), session, reg.GroupID, ds.CommitRequest{
 		Epoch: 6, Commit: commit, GroupInfo: dsFixture(t).groupInfo,
 	})
-	if !hasRule(err, "group_info_epoch") {
-		t.Fatalf("got %v, want every Add to pass and E_COMMIT_INVALID/group_info_epoch", err)
+	if !hasRule(err, "add_key_package") || !strings.Contains(err.Error(), "identity keys") {
+		t.Fatalf("got %v, want E_COMMIT_INVALID/add_key_package for the second Add's credential", err)
 	}
-	if got := h.wasmCalls("device_list_entries") - before; got != 256 {
-		t.Errorf("device_list_entries ran %d times, want once per Add (256)", got)
+	if got := h.wasmCalls("device_list_entries") - before; got != 1 {
+		t.Errorf("device_list_entries ran %d times, want once, for the first Add", got)
 	}
 }
 
@@ -320,6 +302,7 @@ func TestACommitWhoseAddsAreAllListedPassesTheAddClause(t *testing.T) {
 func TestACommitWhoseAddedLeafKeysAreNotTheDevicesRegisteredKeysIsRefused(t *testing.T) {
 	h := newDSHarness(t)
 	reg, session := h.mustRegister(t)
+	h.membersMayAdd(reg.GroupID, &session)
 	commit := fixtureFile(t, "commits/00.mls")
 
 	var identities [][]byte
@@ -370,9 +353,10 @@ func TestACommitWhoseAddedLeafKeysAreNotTheDevicesRegisteredKeysIsRefused(t *tes
 
 // G3 of the second hardening review: POST /commit checks the uploaded GroupInfo against the group
 // it merges to, as heal does: its group id and its tree hash, not only its epoch and signature.
-// commits/00.mls (256 Adds by leaf 0) is uploaded with commits/09.group_info.mls: the GroupInfo of
-// epoch 7, of this group, signed by leaf 0 - but of the tree the fixture's self-update produced,
-// not of the tree these Adds produce. Every Add is honest (as in the test above), so the commit
+// commits/08.mls (leaf 0 removes leaf 1, a leaf of its own user) is uploaded with
+// commits/09.group_info.mls: the GroupInfo of epoch 7, of this group, signed by leaf 0 - but of the
+// tree the fixture's self-update produced, not of the tree this Remove produces. The Remove is honest,
+// so the commit
 // passes every other clause; the GroupInfo would be served to every device that resyncs or joins
 // until the next commit, and none could build an external commit from it. Refused with the route's
 // rule for a bad GroupInfo, and nothing is written: the epoch, the handshake log and the stored
@@ -381,40 +365,8 @@ func TestACommitWhoseAddedLeafKeysAreNotTheDevicesRegisteredKeysIsRefused(t *tes
 func TestACommitWhoseGroupInfoDescribesAnotherTreeIsRefused(t *testing.T) {
 	h := newDSHarness(t)
 	reg, session := h.mustRegister(t)
-	commit := fixtureFile(t, "commits/00.mls")
+	commit := fixtureFile(t, "commits/08.mls")
 
-	var identities, keys [][]byte
-	err := ds.WithGroupForTest(h.ds, context.Background(), reg.GroupID, func(g *mlswasi.PublicGroup) error {
-		p, err := g.Process(context.Background(), commit)
-		if err != nil {
-			return err
-		}
-		for _, a := range p.Applied {
-			identities = append(identities, a.CredentialIdentity)
-			keys = append(keys, a.SignatureKey)
-		}
-		return g.Discard(context.Background(), *p.Staged)
-	})
-	if err != nil {
-		t.Fatalf("read the Adds: %v", err)
-	}
-	byUser := map[id.ID][]listEntry{}
-	var order []id.ID
-	for i, identity := range identities {
-		device, user, err := ds.DecodeCredentialIdentityForTest(identity)
-		if err != nil {
-			t.Fatalf("decode: %v", err)
-		}
-		if _, seen := byUser[user]; !seen {
-			order = append(order, user)
-			h.userWithSSK(t, user, testSSK(0x62))
-		}
-		h.accountWithKey(t, user, device, keys[i])
-		byUser[user] = append(byUser[user], listEntry{DeviceID: device[:], DSKPub: keys[i], AddedAt: 1})
-	}
-	for _, user := range order {
-		h.publishDeviceList(t, user, signedDeviceList(t, testSSK(0x62), user, byUser[user]))
-	}
 	before, err := h.repo.GetGroup(context.Background(), reg.GroupID)
 	if err != nil {
 		t.Fatalf("GetGroup: %v", err)

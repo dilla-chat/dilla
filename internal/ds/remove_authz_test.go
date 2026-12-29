@@ -11,6 +11,7 @@ import (
 
 	"github.com/dilla-chat/dilla/internal/auth"
 	"github.com/dilla-chat/dilla/internal/ds"
+	"github.com/dilla-chat/dilla/internal/ds/dstest"
 	"github.com/dilla-chat/dilla/internal/id"
 	"github.com/dilla-chat/dilla/internal/mlswasi"
 	"github.com/dilla-chat/dilla/internal/store"
@@ -38,17 +39,13 @@ func (h *dsHarness) instanceRemovesOf(t *testing.T, groupID id.ID, leaf uint32) 
 
 // D(i): with an instance Remove of leaf L outstanding, the member at L posting its own Remove of L
 // is refused — 409 E_REMOVE_PENDING, which the client branches on — and taken back out of
-// the guest's queue; the instance's Remove is still non-void and the group still frozen. Proposal's
-// leaf check refuses every committed proposal (the fixture's one is the instance's own Remove of
-// leaf 0), so the shape decision is driven through the seam with leaf 0's own session: to the
-// decision it is leaf 0's Remove of leaf 0. The real member-signed refusal runs end to end in
-// call_remove_refused_leave.scn.
+// the guest's queue; the instance's Remove is still non-void and the group still frozen. The real
+// client's refusal runs end to end in call_remove_refused_leave.scn.
 func TestAMembersOwnRemoveOfALeafTheInstanceIsRemovingIsRefused(t *testing.T) {
 	h := newDSHarness(t)
 	ctx := context.Background()
 	reg, session := h.mustRegister(t)
-	// The instance's Remove of leaf 0, in SQL only: the guest's queue must stay free for the
-	// fixture's bytes, which are that same Remove's.
+	// The instance's Remove of leaf 0, in SQL only.
 	ref, leaf, device := id.New(), uint32(0), session.DeviceID
 	instance := ref[:]
 	if err := h.repo.PutProposal(ctx, store.ProposalRow{
@@ -60,7 +57,8 @@ func TestAMembersOwnRemoveOfALeafTheInstanceIsRemovingIsRefused(t *testing.T) {
 	}
 
 	if err := ds.WithGroupForTest(h.ds, ctx, reg.GroupID, func(g *mlswasi.PublicGroup) error {
-		_, _, err := ds.QueueMemberProposalForTest(h.ds, ctx, g, session, reg.GroupID, fixtureFile(t, "remove_leaf0.mls"))
+		_, _, err := ds.QueueMemberProposalForTest(h.ds, ctx, g, session, reg.GroupID,
+			dstest.MemberRemove(dsFixture(t).groupInfo, dstest.FixtureDSK(t, session.DeviceID), 0, 0))
 		var dsErr *ds.Error
 		if !errors.As(err, &dsErr) || dsErr.Code != "E_REMOVE_PENDING" || dsErr.Status != 409 {
 			t.Errorf("leaf 0's own Remove while the instance removes leaf 0: got %v, want 409 E_REMOVE_PENDING", err)

@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fxamacker/cbor/v2"
+
 	"github.com/dilla-chat/dilla/internal/id"
 )
 
@@ -272,6 +274,81 @@ func TestAnUnknownResumeTokenIsInvalidSession(t *testing.T) {
 	}
 	if resumable != 0 {
 		t.Fatalf("resumable = %d, want 0", resumable)
+	}
+}
+
+// DenyResume ends what the device could resume, live or parked, and no other device's.
+func TestADeviceThatMayNotResumeStartsAnew(t *testing.T) {
+	h := newHarness(t)
+	device := id.New()
+	parked, live, other := h.connect(t, device), h.connect(t, device), h.connect(t, id.New())
+	h.suspend(parked)
+	h.suspend(other)
+	h.gw.DenyResume(device)
+	h.suspend(live)
+	if n := h.gw.Suspended(); n != 1 {
+		t.Fatalf("%d connections can be resumed, want the other device's alone", n)
+	}
+	if _, ok := h.gw.suspended.Load(string(other.resumeToken())); !ok {
+		t.Fatal("another device's connection cannot be resumed any more")
+	}
+}
+
+// A resume that is in progress when it is denied is refused, wherever it is, and leaves nothing behind.
+func TestAResumeInProgressCanBeDenied(t *testing.T) {
+	for _, when := range []string{"before it leaves the resume window", "after it"} {
+		t.Run(when, func(t *testing.T) {
+			h := newHarness(t)
+			c := h.connect(t, id.New())
+			token := append([]byte(nil), c.resume...)
+			h.suspend(c)
+			recorder := &capabilityRecordingAuth{Authenticator: h}
+			h.gw.opts.Auth = recorder
+			if when == "after it" {
+				h.gw.resumedPayloadFn = func(from, to uint64, token []byte) (cbor.RawMessage, error) {
+					h.gw.DenyResume(c.deviceID)
+					return ResumedPayload(from, to, token)
+				}
+			} else {
+				h.gw.opts.Auth = racingAuth{capabilityRecordingAuth: recorder, during: func() { h.gw.DenyResume(c.deviceID) }}
+			}
+			if _, in := h.resumeFrom(t, c, token, c.n); in.Op != OpInvalidSession {
+				t.Fatalf("the resume answered op %d, want invalid_session", in.Op)
+			}
+			if live, parked := len(h.gw.reg.connsOfDevice(c.deviceID)), h.gw.Suspended(); live != 0 || parked != 0 {
+				t.Fatalf("%d live and %d parked connections are left", live, parked)
+			}
+		})
+	}
+}
+
+// A connection that is being parked when its resume is denied cannot be resumed either.
+func TestAConnectionBeingParkedCanBeDenied(t *testing.T) {
+	h := newHarness(t)
+	c := h.connect(t, id.New())
+	token := append([]byte(nil), c.resume...)
+	h.gw.opts.OnUserOffline = func(id.ID) { h.gw.DenyResume(c.deviceID) } // it has left the registry
+	h.suspend(c)
+	if _, in := h.resumeFrom(t, c, token, c.n); in.Op != OpInvalidSession {
+		t.Fatalf("the resume answered op %d, want invalid_session", in.Op)
+	}
+}
+
+// A connection that is resumed before it is wholly parked is on its way twice, and is found until both have ended.
+func TestAConnectionIsFoundUntilItsLastMoveEnds(t *testing.T) {
+	h := newHarness(t)
+	c := h.connect(t, id.New())
+	parked, resumed := h.gw.moving.begin(c), h.gw.moving.begin(c)
+	parked()
+	h.gw.reg.remove(c, h.clk.Now()) // in neither place
+	h.gw.DenyResume(c.deviceID)
+	if c.mu.Lock(); !c.noResume {
+		t.Error("the connection was missed")
+	}
+	c.mu.Unlock()
+	resumed()
+	if n := len(h.gw.moving.conns); n != 0 {
+		t.Errorf("%d connections are still on their way", n)
 	}
 }
 

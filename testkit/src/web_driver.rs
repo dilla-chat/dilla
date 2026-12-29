@@ -16,7 +16,7 @@ use dilla_core::mls::{DillaBinding, GroupKind, external_senders};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::ds::remote::{HttpDs, ServedDeviceList, instance_document};
+use crate::ds::remote::{HttpDs, ServedDeviceList, control_post, instance_document};
 use crate::{DeliveryService, DsError, Received, Runner, TestClient, TestkitError};
 
 const GROUP: &str = "text";
@@ -1367,6 +1367,12 @@ impl WebDriver {
             &rotated.registration(),
             &assertion,
         )?;
+        // No route gives an account a new identity, and the instance takes a device only under its account's: the test
+        // host's control listener gives this one account the replacement's.
+        control_post(
+            "/debug/new-identity",
+            &json!({"device": rotated.device_id().to_hex()}).to_string(),
+        )?;
         let served = pending.get_device_list(&user)?;
         let prev = Self::served_list(&served.blob, served.version)?;
         let now = Self::now_unix();
@@ -1708,9 +1714,9 @@ impl WebDriver {
 
     /// `forge_device` → `{device_id, version}` (task 10's forged-list case): a second device of the peer, enrolled as
     /// `enrol` enrols one, whose signed-list entry names it with its id and DSK but at tier Native while its MLS
-    /// credential says Browser. The instance checks a joiner's id, key and listing (`checkExternalJoiner`), not its
-    /// tier, so it admits the device's leaf; a validating client fails it (`check_leaf`, `E_TIER_MISMATCH`). The
-    /// device acts as `actor: "second"`.
+    /// credential says Browser. A validating client fails such a leaf (`check_leaf`, `E_TIER_MISMATCH`), and the
+    /// instance does not take the device, so the verb answers its refusal. A device that is taken
+    /// acts as `actor: "second"`.
     fn forge_device(&mut self) -> Result<Value, TestkitError> {
         let name = self.peer().name.clone();
         let password = self

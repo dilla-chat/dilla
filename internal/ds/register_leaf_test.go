@@ -146,9 +146,9 @@ func (h *dsHarness) honestRegistrant(t *testing.T) auth.Session {
 	if _, declared := h.channels.modes[f.targetID]; !declared {
 		h.channels.modes[f.targetID] = [2]uint8{0, 0}
 	}
-	ssk := testSSK(0x71)
+	ssk := fixtureSSK(f.deviceID)
 	if _, err := h.repo.GetUser(context.Background(), f.userID); err != nil {
-		h.userWithSSK(t, f.userID, ssk)
+		h.fixtureUser(t, f.userID, f.deviceID)
 	}
 	h.accountWithKey(t, f.userID, f.deviceID, f.dsk)
 	h.publishDeviceList(t, f.userID, signedDeviceList(t, ssk, f.userID, []listEntry{
@@ -280,8 +280,7 @@ func TestRegisterRefusesALeafThatIsNotTheRegisteringDevicesOwn(t *testing.T) {
 		}},
 		{"the leaf's key is not the device's registered key (a stolen session token)", func(t *testing.T, h *dsHarness) auth.Session {
 			h.channels.modes[f.targetID] = [2]uint8{0, 0}
-			ssk := testSSK(0x72)
-			h.userWithSSK(t, f.userID, ssk)
+			ssk := h.fixtureUser(t, f.userID, f.deviceID)
 			registered := make([]byte, 32)
 			registered[0] = 0x42
 			h.accountWithKey(t, f.userID, f.deviceID, registered)
@@ -303,13 +302,13 @@ func TestRegisterRefusesALeafThatIsNotTheRegisteringDevicesOwn(t *testing.T) {
 		}},
 		{"the user signed no device list", func(t *testing.T, h *dsHarness) auth.Session {
 			h.channels.modes[f.targetID] = [2]uint8{0, 0}
+			h.fixtureUser(t, f.userID, f.deviceID)
 			h.accountWithKey(t, f.userID, f.deviceID, f.dsk)
 			return auth.Session{UserID: f.userID, DeviceID: f.deviceID, Scope: auth.ScopeEnrolled}
 		}},
 		{"the newest device list does not list the device", func(t *testing.T, h *dsHarness) auth.Session {
 			h.channels.modes[f.targetID] = [2]uint8{0, 0}
-			ssk := testSSK(0x73)
-			h.userWithSSK(t, f.userID, ssk)
+			ssk := h.fixtureUser(t, f.userID, f.deviceID)
 			h.accountWithKey(t, f.userID, f.deviceID, f.dsk)
 			someoneElse := id.New()
 			h.publishDeviceList(t, f.userID, signedDeviceList(t, ssk, f.userID, []listEntry{

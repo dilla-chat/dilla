@@ -213,8 +213,9 @@ of `text` and `assets` groups (`02-delivery-service.md`, invariant 7, "Leaves th
   (`10` § Bot channels).
 - An offline device is added by a **DS Add proposal** carrying one of the device's KeyPackages,
   committed by an online member. Each device keeps 32 ordinary KeyPackages plus 1 **last-resort**
-  KeyPackage on the DS; a join that consumed the last-resort package MUST be followed by an
-  `Update` from that device in its next commit opportunity.
+  KeyPackage on the DS; a device that joined by its last-resort package publishes a new one. A KeyPackage
+  has at least seven days left when it is published, and only those with seven days left are counted for
+  the device (02, "KeyPackage directory").
 - Creating a private channel, or granting a role that opens a channel to many members, is done by
   the DS issuing Add proposals in batches: the creator's device commits at most 256 Adds per
   commit, each producing one Welcome, until all eligible devices are members.
@@ -329,11 +330,10 @@ they already hold that history, so nothing new leaks to them, and they never sho
 
 ## Cadence
 
-- **Update cadence (post-compromise security):** a device in a `text` group sends an `Update`
-  proposal at most every `24h × max(1, ceil(leaves / 64))` and only if it has sent at least one
-  application message since its last `Update`. In `call` groups a device rotates its leaf at least
-  every 60 minutes, by an empty commit with an UpdatePath or an `Update` proposal another member
-  commits; this is a client obligation the DS does not check. The web client rotates its call leaf
+- **Update cadence (post-compromise security):** a device renews its leaf with the
+  UpdatePath of a commit it makes. No client sends an `Update` proposal, and the DS queues none.
+  It takes a commit that carries another member's `Update`, because a client cannot leave it out. In
+  `call` groups a device rotates its leaf at least every 60 minutes, by an empty commit; this is a client obligation the DS does not check. The web client rotates its call leaf
   every 60 minutes after it joined, and again 60 minutes after each of its own commits. The DS never commits: it elects one
   committer per round for its own proposals (02, invariant 7).
 - **Inactivity:** a device that has not connected for **90 days** is removed from every group by a
