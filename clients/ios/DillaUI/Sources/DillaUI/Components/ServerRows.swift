@@ -44,19 +44,24 @@ struct InstanceHeading: View {
         Text(verbatim: "@\(group.handle)").type(Type.micro.regular.asWritten)
         look.colors.cardEdge.frame(height: 1)
       }
-      .foregroundStyle(look.colors.textQuiet)
+      .foregroundStyle(look.colors.textQuiet).padding(.horizontal, Sizes.dropdownRowPadding)
+      .modifier(Held(action: remove))
       .accessibilityElement(children: .ignore)
       .accessibilityLabel(Text(said: line.plain)).accessibilityAddTraits(.isHeader)
       .offers([ReaderAction(Words.c3Remove(), remove)])
       if !group.reachable {
         Text(verbatim: group.lastSeen.map { Words.c3CantBeReachedRightNow(time: $0) } ?? Words.c3CantBeReached()).type(Type.interface).foregroundStyle(Colors.warn)
-          .fixedSize(horizontal: false, vertical: true).padding(.bottom, Sizes.rowPreviewGap)
+          .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, Sizes.dropdownRowPadding).padding(.bottom, Sizes.rowPreviewGap)
+          .modifier(Held(action: remove))
       }
     }
-    .padding(.horizontal, Sizes.dropdownRowPadding).frame(minHeight: group.reachable ? nil : Sizes.touchTarget)
-    .contentShape(Rectangle())
+  }
+
+  /// Each part takes the finger itself. Around both, the system would find that a finger does not reach what a reader names.
+  private struct Held: ViewModifier {
+    let action: () -> Void
     // no role: a heading is nothing to press. A reader has "Remove" in its list.
-    .onLongPressGesture(perform: remove)
+    func body(content: Content) -> some View { content.contentShape(Rectangle()).onLongPressGesture(perform: action) }
   }
 
   /// "midgard.example · @ada"
