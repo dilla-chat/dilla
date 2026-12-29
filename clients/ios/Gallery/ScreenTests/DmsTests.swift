@@ -236,6 +236,25 @@ import UIKit
     }
   }
 
+  /// Whoever then looks for somebody else sees who is found, and is not sent back to what went wrong: also not as "2 picked" comes over
+  /// the button.
+  @Test func aSearchAfterAFailureStaysAtItsResults() async throws {
+    guard case .ready(let few) = Fixtures.everybody.people else { return }
+    let many = few + (0..<30).map { Pickable(person: Person(id: idOf("p-\($0)"), name: "Nr \($0)", handle: "nr\($0)", initials: "N")) }
+    let model = whom { $0.people = .ready(many) }, page = await open(model, size: CGSize(width: 360, height: 640), keyboard: 260)
+    let list = try #require(page.views(UIScrollView.self).first)
+    for query in ["n", "nr"] { // and once more
+      model.state.failure = .noAnswer
+      await page.settle(frames: 12)
+      #expect(list.contentOffset.y > 0)
+      (model.state.query, model.state.people) = (query, .ready(Array(many.dropFirst(5))))
+      await page.settle(frames: 12)
+      #expect(list.contentOffset.y < 1, "\(list.contentOffset.y)")
+      model.state.failure = nil
+      await page.settle()
+    }
+  }
+
   /// The button is never lost: it stands under the list, or as its last row; and there is always room to tick somebody.
   @Test(arguments: [(360.0, 640.0, 0.0), (360, 640, 260), (640, 360, 0), (640, 360, 180), (390, 844, 336)], [1.0, 3.1]) func theWayOnIsInReachOnASmallPhone(phone: (Double, Double, Double), text: Double) async throws {
     let page = await open(whom(), text: text, size: CGSize(width: phone.0, height: phone.1), keyboard: phone.2)

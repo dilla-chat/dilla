@@ -73,7 +73,7 @@ public enum NewDmButton: Equatable, Sendable { case off, message, startGroup }
 /// Of the open server: everybody but the person, the bots, and those that they have blocked.
 public struct NewDmState: Equatable, Sendable, Discreet {
   public var query: String
-  /// Those that `query` finds, all of them without one.
+  /// Those that `query` finds, all of them without one. The two change together: a new text never stands over what an older one found.
   public var people: Loadable<[Pickable]>
   /// How many are ticked, also of those that the search does not show now. Whoever leaves the server is no longer counted: there is no row
   /// to take the tick from.

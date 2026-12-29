@@ -9,6 +9,9 @@ struct NewDmScreen: View {
   @State private var room: CGFloat = 0
   /// What went wrong and the button.
   @State private var answer: CGFloat = 0
+  /// Something went wrong, and nobody has typed since.
+  @State private var isFresh = false
+  @State private var place = ScrollPosition()
   let state: NewDmState
   let send: (NewDmAction) -> Void
 
@@ -59,11 +62,17 @@ struct NewDmScreen: View {
             if isLow { measuredFoot.id(Foot.Place.foot) }
           }
         }
-        .scrollBounceBehavior(.basedOnSize).scrollDismissesKeyboard(.interactively)
+        .scrollPosition($place).scrollBounceBehavior(.basedOnSize).scrollDismissesKeyboard(.interactively)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { room = $0 }
+        .onChange(of: state.failure, initial: true) { isFresh = state.failure != nil }
+        // What is found begins at the top, also for somebody who was at the end.
+        .onChange(of: state.query) {
+          isFresh = false
+          place.scrollTo(edge: .top)
+        }
         // Among the rows it may be out of sight, and it warns. Where it has no room beside the button, it begins at the top.
-        .onChange(of: Wrong(failure: state.failure, foot: foot, answer: answer), initial: true) {
-          guard isLow, state.failure != nil else { return }
+        .onChange(of: Wrong(failure: state.failure, foot: foot, answer: answer, room: room), initial: true) {
+          guard isLow, isFresh, state.failure != nil else { return }
           list.scrollTo(Foot.Place.foot, anchor: UnitPoint(x: 0, y: foot > room ? min(1, (foot - Sizes.rowGap - answer) / (foot - room)) : 1))
         }
       }
@@ -75,6 +84,7 @@ struct NewDmScreen: View {
     let failure: NewDmFailure?
     let foot: CGFloat
     let answer: CGFloat
+    let room: CGFloat
   }
 
   private var measuredFoot: some View { Foot(state: state, answer: $answer) { send(.start) }.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { foot = $0 } }

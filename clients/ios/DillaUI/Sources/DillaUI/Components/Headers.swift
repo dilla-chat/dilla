@@ -156,6 +156,7 @@ struct HeaderAction {
 struct TabHeader: View {
   @Environment(\.look) private var look
   let title: String
+  var type = Type.serverName
   var line: String?
   var isLive = false
   var actions: [HeaderAction] = []
@@ -163,7 +164,7 @@ struct TabHeader: View {
   var body: some View {
     HStack(alignment: look.isLarge ? .top : .center, spacing: Sizes.fieldGap) {
       VStack(alignment: .leading, spacing: Sizes.rowPreviewGap) {
-        Text(verbatim: title).type(Type.serverName).foregroundStyle(Colors.text).accessibilityAddTraits(.isHeader)
+        Text(verbatim: title).type(type).foregroundStyle(Colors.text).accessibilityAddTraits(.isHeader)
         if let line {
           HStack(spacing: Sizes.connectionGap) {
             if isLive { Circle().fill(Colors.live).frame(width: Sizes.onlineDot, height: Sizes.onlineDot) }

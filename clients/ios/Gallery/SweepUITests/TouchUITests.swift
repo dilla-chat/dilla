@@ -141,6 +141,17 @@ import XCTest
     XCTAssertTrue(asked.label.contains("tab"), "and now it is: \(asked.label)")
   }
 
+  func testASwipeTakesARowAwayWhoseChannelIsGone() {
+    open("Activity:state=gone")
+    let row = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'unread'")).firstMatch
+    XCTAssertTrue(row.waitForExistence(timeout: 5))
+    let y = row.frame.midY
+    point(x: row.frame.midX, y: y).tap()
+    XCTAssertTrue(row.exists, "a tap leads nowhere")
+    point(x: 330, y: y).press(forDuration: 0, thenDragTo: point(x: 60, y: y))
+    XCTAssertTrue(app.staticTexts["Nothing new"].waitForExistence(timeout: 5))
+  }
+
   // MARK: A list whose rows change places by themselves
 
   /// At the top what is new comes into sight, also after a finger has been away and back, and not only once.
