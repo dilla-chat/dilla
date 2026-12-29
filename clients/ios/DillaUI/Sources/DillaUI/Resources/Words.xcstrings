@@ -3191,6 +3191,17 @@
         }
       }
     },
+    "chperm.access.more": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "and %1$lld more"
+          }
+        }
+      }
+    },
     "chperm.cannotSend": {
       "extractionState": "manual",
       "localizations": {
@@ -4016,6 +4027,17 @@
         }
       }
     },
+    "e.keep_writing": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep writing"
+          }
+        }
+      }
+    },
     "e.n_to_pick_from": {
       "extractionState": "manual",
       "localizations": {
@@ -4034,6 +4056,39 @@
           "stringUnit": {
             "state": "translated",
             "value": "paused"
+          }
+        }
+      }
+    },
+    "e.the_message_stays_as_it_was": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The message stays as it was."
+          }
+        }
+      }
+    },
+    "e.throw_away": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Throw away"
+          }
+        }
+      }
+    },
+    "e.throw_change_away": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Throw your change away?"
           }
         }
       }
@@ -9263,6 +9318,17 @@
         }
       }
     },
+    "shell.message.notSaved": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "not saved"
+          }
+        }
+      }
+    },
     "shell.message.pending": {
       "extractionState": "manual",
       "localizations": {
@@ -9314,6 +9380,61 @@
           "stringUnit": {
             "state": "translated",
             "value": "%1$@ reacted with %2$@"
+          }
+        }
+      }
+    },
+    "shell.message.reactorYou": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You"
+          }
+        }
+      }
+    },
+    "shell.message.reactors.many": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@, %2$@ and %3$lld others"
+          }
+        }
+      }
+    },
+    "shell.message.reactors.one": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@"
+          }
+        }
+      }
+    },
+    "shell.message.reactors.three": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@, %2$@ and %3$@"
+          }
+        }
+      }
+    },
+    "shell.message.reactors.two": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ and %2$@"
           }
         }
       }
@@ -9380,6 +9501,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "saving…"
+          }
+        }
+      }
+    },
+    "shell.message.unpin": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unpin"
           }
         }
       }

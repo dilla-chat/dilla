@@ -863,6 +863,9 @@ public enum Words {
   /// Open Dilla. The phone unlocks first
   public static func callsystemOpenDillaThePhoneUnlocks() -> String { Self.text("callsystem.open_dilla_the_phone_unlocks") }
 
+  /// and {n} more
+  public static func chpermAccessMore(n: Int) -> String { Self.text("chperm.access.more", n) }
+
   /// You cannot send messages in #{name}.
   public static func chpermCannotSend(name: String) -> String { Self.text("chperm.cannotSend", name) }
 
@@ -1070,11 +1073,23 @@ public enum Words {
   /// This file is larger than {instance} allows.
   public static func eFileIsLargerThan(instance: String) -> String { Self.text("e.file_is_larger_than", instance) }
 
+  /// Keep writing
+  public static func eKeepWriting() -> String { Self.text("e.keep_writing") }
+
   /// {n} to pick from
   public static func eNToPickFrom(n: Int) -> String { Self.text("e.n_to_pick_from", n) }
 
   /// paused
   public static func ePaused() -> String { Self.text("e.paused") }
+
+  /// The message stays as it was.
+  public static func eTheMessageStaysAsItWas() -> String { Self.text("e.the_message_stays_as_it_was") }
+
+  /// Throw away
+  public static func eThrowAway() -> String { Self.text("e.throw_away") }
+
+  /// Throw your change away?
+  public static func eThrowChangeAway() -> String { Self.text("e.throw_change_away") }
 
   /// waiting for the connection
   public static func eWaitingForTheConnection() -> String { Self.text("e.waiting_for_the_connection") }
@@ -2435,6 +2450,9 @@ public enum Words {
   /// Mark unread
   public static func shellMessageMarkUnread() -> String { Self.text("shell.message.markUnread") }
 
+  /// not saved
+  public static func shellMessageNotSaved() -> String { Self.text("shell.message.notSaved") }
+
   /// sending…
   public static func shellMessagePending() -> String { Self.text("shell.message.pending") }
 
@@ -2449,6 +2467,21 @@ public enum Words {
 
   /// {who} reacted with {emoji}
   public static func shellMessageReactedWith(who: String, emoji: String) -> String { Self.text("shell.message.reactedWith", who, emoji) }
+
+  /// You
+  public static func shellMessageReactorYou() -> String { Self.text("shell.message.reactorYou") }
+
+  /// {a}, {b} and {n} others
+  public static func shellMessageReactorsMany(a: String, b: String, n: Int) -> String { Self.text("shell.message.reactors.many", a, b, n) }
+
+  /// {a}
+  public static func shellMessageReactorsOne(a: String) -> String { Self.text("shell.message.reactors.one", a) }
+
+  /// {a}, {b} and {c}
+  public static func shellMessageReactorsThree(a: String, b: String, c: String) -> String { Self.text("shell.message.reactors.three", a, b, c) }
+
+  /// {a} and {b}
+  public static func shellMessageReactorsTwo(a: String, b: String) -> String { Self.text("shell.message.reactors.two", a, b) }
 
   /// Reply
   public static func shellMessageReply() -> String { Self.text("shell.message.reply") }
@@ -2467,6 +2500,9 @@ public enum Words {
 
   /// saving…
   public static func shellMessageSaving() -> String { Self.text("shell.message.saving") }
+
+  /// Unpin
+  public static func shellMessageUnpin() -> String { Self.text("shell.message.unpin") }
 
   /// Done
   public static func shellModerationDone() -> String { Self.text("shell.moderation.done") }

@@ -48,6 +48,7 @@ class SweepTest {
         /** Ids of a family that show the same on purpose, the first of them first, each with the reason. */
         val SHOW_THE_SAME: Map<Pair<String, String>, String> = mapOf(
             ("Channel:call=none" to "Channel:messageType=mono") to "the letters that all have one width are the only ones we have",
+            ("DM:start=actions" to "D-4.3") to "one board stands on the other",
             ("41-1.2" to "D-1.2") to "two boards draw the same state",
             ("414-1.1" to "414-1.2") to "the look of the phone is the other, not what is said",
             ("AN1-1.2" to "AN1-1.3") to "how the page goes back is the system's to draw",
@@ -79,6 +80,7 @@ class SweepTest {
             "DMs" to setOf("MI", "BJ", "SA", "LI", "KA"), "DMs:state=notext" to setOf("MI", "BJ", "SA", "LI", "KA"), "DMs:state=actions" to setOf("MI", "BJ", "SA", "LI", "KA"), "DMs:state=notify" to setOf("MI", "BJ", "SA", "LI", "KA"), "G-1.2" to setOf("MI", "BJ", "SA", "LI", "KA", "MV"),
             "G-1.3" to setOf("MI", "BJ", "SA", "LI", "KA"), "States-G-1:state=refused" to setOf("MI", "BJ", "SA", "LI", "KA"), "States-G-1:state=noanswer" to setOf("MI", "BJ", "SA", "LI", "KA"),
             "Channel:call=none" to setOf("AD", "BJ", "MI"), "Channel:call=voice" to setOf("AD", "BJ", "MI"), "Channel:messageType=mono" to setOf("AD", "BJ", "MI"), "DM:start=none" to setOf("AD", "MI"), "DM:start=attach" to setOf("AD", "MI"), "DM:start=replying" to setOf("AD", "MI"), "DM:start=photo" to setOf("AD", "MI"), "E-1.2" to setOf("AD", "MI"),
+            "DM:start=actions" to setOf("MI", "AD"), "D-4.1" to setOf("BJ", "AD"), "D-4.2" to setOf("BJ", "AD"), "D-4.3" to setOf("MI", "AD"), "D-5.1" to setOf("BJ", "AD", "MI"), "D-5.2" to setOf("LI", "BJ"), "AN1-2.1" to setOf("BJ", "AD", "MI"),
             "E-1.3" to setOf("MI"), "E-2.1" to setOf("MI"), "E-2.2" to setOf("MI"), "E-2.3" to setOf("MI"), "E-3.2" to setOf("MI"), "44-2.1" to setOf("MI"), "48-1.1" to setOf("KA", "MI"), "States-D-3:message=unknown" to setOf("BJ", "LI", "MI"),
             "41-1.1" to setOf("AD", "MI"), "41-2.2" to setOf("AD", "BJ", "MI"), "48-1.2" to setOf("AD", "BJ", "MI"), "410-1.2" to setOf("AD", "BJ", "MI"),
             "414-1.1" to setOf("AD", "BJ", "MI"), "414-1.2" to setOf("AD", "BJ", "MI"), "D-1.1" to setOf("AD", "BJ", "MI"), "D-2.2" to setOf("AD", "BJ", "LI", "MI", "SA"),

@@ -22,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -142,7 +143,7 @@ private fun FieldRow(state: FieldState.Open, writing: Writing, onAction: (FieldA
         val tooLong = state.left?.takeIf { it < 0 }?.let { Words.e1NCharactersTooMany(-it) }
         val keyboard = KeyboardOptions(KeyboardCapitalization.Sentences, autoCorrectEnabled = true, KeyboardType.Text, ImeAction.Default)
         Field(
-            state.text, {}, Modifier.weight(1f), busy = state.editing == Editing.Saving, isSecret = false, Type.field, tooLong, name = null, state = null, content = null, keyboard, onDone = null,
+            state.text, {}, Modifier.weight(1f).focusRequester(writing.focus), busy = state.editing == Editing.Saving, isSecret = false, Type.field, tooLong, name = null, state = null, content = null, keyboard, onDone = null,
             lines = if (large) Sizes.largestMessageFieldMaxLines else Sizes.messageFieldMaxLines,
             written = writing.typing, onWritten = writing::typed,
         ) { isFocused, inner ->

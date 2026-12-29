@@ -11,9 +11,11 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -34,12 +36,14 @@ import chat.dilla.components.EmojiPicker
 import chat.dilla.components.EmptyPage
 import chat.dilla.components.FieldItself
 import chat.dilla.components.HeaderAction
+import chat.dilla.components.MessageSheet
 import chat.dilla.components.PhoneHeader
 import chat.dilla.components.Question
 import chat.dilla.components.SheetAction
 import chat.dilla.components.SheetOver
 import chat.dilla.components.Suggestions
 import chat.dilla.components.Waiting
+import chat.dilla.components.WhoReacted
 import chat.dilla.components.isLowWindow
 import chat.dilla.components.rememberWriting
 import chat.dilla.design.Colors
@@ -54,6 +58,8 @@ import chat.dilla.design.safeName
 import chat.dilla.design.style
 import chat.dilla.model.FieldAction
 import chat.dilla.model.FieldState
+import chat.dilla.model.MessageActionKind
+import chat.dilla.model.MessageRow
 import chat.dilla.model.RemoteId
 import kotlin.math.roundToInt
 
@@ -62,13 +68,38 @@ import kotlin.math.roundToInt
 fun ConversationScreen(state: ConversationState, onAction: (of: RemoteId, ConversationAction) -> Unit) = key(state.id) { Page(state) { onAction(state.id, it) } }
 
 @Composable
-private fun Page(state: ConversationState, send: (ConversationAction) -> Unit) = SheetOver(state.sheet?.let { sheet -> { Sheet(sheet, send) } }) {
+private fun Page(state: ConversationState, send: (ConversationAction) -> Unit) {
+    val sheet = state.sheet?.takeIf { it.stands(state) }
+    SheetOver(sheet?.let { { Sheet(it, state, send) } }) { Conversation(state, isUnder = sheet != null, send) }
+}
+
+private fun ConversationState.message(id: String): MessageRow? = (content as? Content.Rows)?.rows?.firstNotNullOfOrNull { row -> (row as? ConversationRow.Message)?.message?.takeIf { it.id == id } }
+/** Whether what it is about is still there, and can still be done. */
+private fun ConversationSheet.stands(state: ConversationState): Boolean = when (this) {
+    is ConversationSheet.Actions -> state.message(id)?.actions?.isNotEmpty() == true
+    is ConversationSheet.AskDelete -> state.message(id)?.actions?.contains(MessageActionKind.Delete) == true
+    is ConversationSheet.WhoReacted -> state.message(id)?.reactions?.isNotEmpty() == true
+    is ConversationSheet.PickEmoji -> state.message(id)?.actions?.contains(MessageActionKind.React) == true
+    is ConversationSheet.Attach, is ConversationSheet.TooLarge, ConversationSheet.AskThrowAway -> true
+}
+
+/** [isUnder]: a sheet lies over it. */
+@Composable
+private fun Conversation(state: ConversationState, isUnder: Boolean, send: (ConversationAction) -> Unit) {
     Column(Modifier.fillMaxSize().background(Colors.ground).windowInsetsPadding(WindowInsets.safeDrawing)) {
         if (state.connection != null) ConnectionLineView(state.connection)
         val isShort = isShort()
         val onField = { action: FieldAction -> send(ConversationAction.Field(action)) }
         val suggestions = (state.field as? FieldState.Open)?.suggestions.orEmpty()
         val writing = rememberWriting(state.field, onField)
+        // Whoever answers or changes a message writes next. A draft that did so before is no reason to open the keyboard.
+        val about = (state.field as? FieldState.Open)?.run { reply to writing.takeIf { editing != null } }
+        val was = remember { mutableStateOf(about) }
+        LaunchedEffect(about, isUnder) {
+            if (isUnder || about == was.value) return@LaunchedEffect
+            was.value = about
+            if (about != null && (about.first != null || about.second != null)) writing?.focus?.requestFocus()
+        }
         // Told once for each list, and not again as it gets shorter.
         val offered = remember(suggestions.isEmpty()) { suggestions.size }
         Heard(suggestions.isEmpty(), if (offered > 0) Words.eNToPickFrom(offered) else null)
@@ -141,7 +172,7 @@ private fun Shared(
 }
 
 @Composable
-private fun Sheet(sheet: ConversationSheet, send: (ConversationAction) -> Unit) {
+private fun Sheet(sheet: ConversationSheet, state: ConversationState, send: (ConversationAction) -> Unit) {
     val close = { send(ConversationAction.CloseSheet) }
     when (sheet) {
         is ConversationSheet.Attach -> AttachSheet({ send(ConversationAction.Attach(it)) }, close, if (sheet.cameraIsOpen) null else ({ send(ConversationAction.OpenSettings) }))
@@ -151,6 +182,13 @@ private fun Sheet(sheet: ConversationSheet, send: (ConversationAction) -> Unit) 
             if (sheet.smaller == null) Question(name, Words.shellTrayOverLimitToast(), leaves, other = null, close)
             else Question(name, "${Words.shellTrayOverLimitToast()}. ${Words.e3ASmallerVersionLooksLess()}", SheetAction(Words.e3SendASmallerVersionAbout(sheet.smaller)) { send(ConversationAction.SendSmaller(sheet.file)) }, leaves, close)
         }
+        is ConversationSheet.Actions -> state.message(sheet.id)?.let { message -> MessageSheet(message, sheet.recent, { send(ConversationAction.Act(sheet.id, it)) }, close, saysWhich = true) }
+        is ConversationSheet.AskDelete -> Question(Words.shellDeleteTitle(), Words.shellDeleteBody(), SheetAction(Words.shellDeleteConfirm(), danger = true) { send(ConversationAction.Delete(sheet.id)) }, onCancel = close)
+        is ConversationSheet.WhoReacted -> WhoReacted(state.message(sheet.id)?.reactions.orEmpty(), sheet.emoji, close)
+        ConversationSheet.AskThrowAway -> Question(
+            Words.eThrowChangeAway(), Words.eTheMessageStaysAsItWas(), SheetAction(Words.eKeepWriting(), onClick = close),
+            SheetAction(Words.eThrowAway(), danger = true) { send(ConversationAction.ThrowChangeAway) }, close,
+        )
         is ConversationSheet.PickEmoji -> EmojiPicker(sheet.state, { send(ConversationAction.OfEmoji(it)) }, close)
     }
 }

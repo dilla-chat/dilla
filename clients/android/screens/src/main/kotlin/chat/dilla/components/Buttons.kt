@@ -80,13 +80,19 @@ internal fun Modifier.unspoken(): Modifier = semantics { hideFromAccessibility()
  */
 @Composable
 private fun oncePer(state: Any, onClick: () -> Unit): () -> Unit {
+    val once = onceForAll<Unit>(state) { onClick() }
+    return { once(Unit) }
+}
+/** The same for several that belong together: the first of two quick taps counts, on whichever they are. */
+@Composable
+internal fun <A> onceForAll(state: Any, onAction: (A) -> Unit): (A) -> Unit {
     val within = LocalViewConfiguration.current.doubleTapTimeoutMillis
     var last by remember(state) { mutableStateOf<Long?>(null) }
-    return {
+    return { action ->
         val now = SystemClock.uptimeMillis()
         if (last?.let { now - it >= within } != false) {
             last = now
-            onClick()
+            onAction(action)
         }
     }
 }

@@ -201,6 +201,8 @@ class DraftTest : OnPhone(conversation) {
         val cases = listOf(
             Triple("hi @mira are you there", mira, "hi @mira are you there"),
             Triple("hi @mi", mira, "hi @mira "),
+            Triple("(@mi", mira, "(@mira "),
+            Triple("(\"@mi", mira, "(\"@mira "),
             Triple("write a@b.se and mi", mira, "write a@b.se and mi@mira "),
             Triple("one\n@mi\ntwo", mira, "one\n@mira \ntwo"),
             Triple("so :gg and more", Suggestion.OfEmoji(Emoji.Sign("\uD83D\uDC4D", "thumbs up")), "so \uD83D\uDC4D and more"),
@@ -212,6 +214,22 @@ class DraftTest : OnPhone(conversation) {
                 assertEquals("one writes on where one was: $before", after.length, cursor().end)
             }
         }
+    }
+
+    /** The app still shows the list from before. What is there already stays: a name that was picked, and one from before a sign that is gone. */
+    @Test fun aListThatIsLateTakesNoOtherName() = page(with("Mira"), keepsUp = false) {
+        fun pick(handle: String) { compose.onNode(hasText("@$handle", substring = true) and hasClickAction()).performClick(); compose.waitForIdle() }
+        change(shown.copy(field = (shown.field as FieldState.Open).copy(suggestions = listOf(Suggestion.Someone(Cast.mira.person()), Suggestion.Someone(Cast.lin.person())))))
+        field().performTextInput("hi @li")
+        pick("lin")
+        assertEquals("hi @lin ", written())
+        pick("mira")
+        assertEquals("a second tap", "hi @lin ", written())
+        field().performTextInput("and @mi")
+        field().performTextInputSelection(TextRange(13))
+        field().performTextReplacement("hi @lin and mi")
+        pick("mira")
+        assertEquals("hi @lin and mi@mira ", written())
     }
 
     @Test fun theDraftSurvivesEveryStateOfTheScreen() = page(with("Mira")) {

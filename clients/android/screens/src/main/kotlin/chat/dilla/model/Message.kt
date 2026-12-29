@@ -134,6 +134,10 @@ sealed interface MessageMark {
     /** Written without a connection. It goes out by itself. */
     data object Waiting : MessageMark
     data object NotSent : MessageMark
+    /** Something about it is on its way: a change of one's own, its removal, a reaction or a pin. */
+    data object Saving : MessageMark
+    /** That did not arrive. Retry and Discard among the actions are for that then, and not for the message. */
+    data object NotSaved : MessageMark
     /** Restored from the own backup. It is not drawn, and a reader hears it. */
     data object FromArchive : MessageMark
     /** From before this person came: a member has handed it on. */
@@ -141,7 +145,7 @@ sealed interface MessageMark {
 }
 
 /** [React] stands first where reactions are allowed: then a chip can be tapped and the sheet begins with a row of emoji. */
-enum class MessageActionKind { React, Reply, ReplyInThread, CopyText, MarkUnread, Pin, Edit, Retry, Discard, Delete, Report, Block }
+enum class MessageActionKind { React, Reply, ReplyInThread, CopyText, MarkUnread, Pin, Unpin, Edit, Retry, Discard, Delete, Report, Block }
 
 /** [name] is what a screen reader says, in small letters. */
 sealed interface Emoji {
@@ -150,7 +154,9 @@ sealed interface Emoji {
     /** One of the server's own. */
     data class Own(val picture: PictureRef, override val name: String) : Emoji { override fun toString() = printed(picture, name) }
 }
-data class Reaction(val emoji: Emoji, val count: Int, val yours: Boolean)
+/** [people]: who it was, as far as it is known; the others are only counted. */
+data class Reaction(val emoji: Emoji, val count: Int, val yours: Boolean, val people: List<Reactor> = emptyList())
+data class Reactor(val person: Person, val isYou: Boolean)
 data class ThreadChip(val replies: Int, val last: String) { override fun toString() = printed(replies, last) }
 
 /** What hangs on a message, or in the tray above the field. A size is finished short text. */

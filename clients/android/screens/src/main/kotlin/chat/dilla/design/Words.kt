@@ -1488,6 +1488,11 @@ object Words {
     fun callsystemOpenDillaThePhoneUnlocks(): String =
         stringResource(R.string.callsystem_open_dilla_the_phone_unlocks)
 
+    /** and {n} more */
+    @Composable
+    fun chpermAccessMore(n: Int): String =
+        stringResource(R.string.chperm_access_more, n)
+
     /** You cannot send messages in #{name}. */
     @Composable
     fun chpermCannotSend(name: String): String =
@@ -1828,6 +1833,11 @@ object Words {
     fun eFileIsLargerThan(instance: String): String =
         stringResource(R.string.e_file_is_larger_than, instance)
 
+    /** Keep writing */
+    @Composable
+    fun eKeepWriting(): String =
+        stringResource(R.string.e_keep_writing)
+
     /** {n} to pick from */
     @Composable
     fun eNToPickFrom(n: Int): String =
@@ -1837,6 +1847,21 @@ object Words {
     @Composable
     fun ePaused(): String =
         stringResource(R.string.e_paused)
+
+    /** The message stays as it was. */
+    @Composable
+    fun eTheMessageStaysAsItWas(): String =
+        stringResource(R.string.e_the_message_stays_as_it_was)
+
+    /** Throw away */
+    @Composable
+    fun eThrowAway(): String =
+        stringResource(R.string.e_throw_away)
+
+    /** Throw your change away? */
+    @Composable
+    fun eThrowChangeAway(): String =
+        stringResource(R.string.e_throw_change_away)
 
     /** waiting for the connection */
     @Composable
@@ -4088,6 +4113,11 @@ object Words {
     fun shellMessageMarkUnread(): String =
         stringResource(R.string.shell_message_markUnread)
 
+    /** not saved */
+    @Composable
+    fun shellMessageNotSaved(): String =
+        stringResource(R.string.shell_message_notSaved)
+
     /** sending… */
     @Composable
     fun shellMessagePending(): String =
@@ -4112,6 +4142,31 @@ object Words {
     @Composable
     fun shellMessageReactedWith(who: String, emoji: String): String =
         stringResource(R.string.shell_message_reactedWith, who, emoji)
+
+    /** You */
+    @Composable
+    fun shellMessageReactorYou(): String =
+        stringResource(R.string.shell_message_reactorYou)
+
+    /** {a}, {b} and {n} others */
+    @Composable
+    fun shellMessageReactorsMany(a: String, b: String, n: Int): String =
+        stringResource(R.string.shell_message_reactors_many, a, b, n)
+
+    /** {a} */
+    @Composable
+    fun shellMessageReactorsOne(a: String): String =
+        stringResource(R.string.shell_message_reactors_one, a)
+
+    /** {a}, {b} and {c} */
+    @Composable
+    fun shellMessageReactorsThree(a: String, b: String, c: String): String =
+        stringResource(R.string.shell_message_reactors_three, a, b, c)
+
+    /** {a} and {b} */
+    @Composable
+    fun shellMessageReactorsTwo(a: String, b: String): String =
+        stringResource(R.string.shell_message_reactors_two, a, b)
 
     /** Reply */
     @Composable
@@ -4142,6 +4197,11 @@ object Words {
     @Composable
     fun shellMessageSaving(): String =
         stringResource(R.string.shell_message_saving)
+
+    /** Unpin */
+    @Composable
+    fun shellMessageUnpin(): String =
+        stringResource(R.string.shell_message_unpin)
 
     /** Done */
     @Composable

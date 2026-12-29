@@ -119,6 +119,8 @@ import chat.dilla.model.MessageRow
 import chat.dilla.model.Person
 import chat.dilla.model.ReplyLine
 import chat.dilla.model.Span
+import chat.dilla.model.excerpt
+import chat.dilla.model.holds
 import chat.dilla.model.isUnknown
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -155,7 +157,8 @@ fun MessageView(message: MessageRow, onAction: (MessageAction) -> Unit, modifier
                 .then(if (isOne) Modifier else Modifier.semantics { isTraversalGroup = true }).padding(start = Sizes.marginRow, top = above, end = Sizes.marginRow, bottom = gap),
         ) {
             Written(message, spans, parts.takeIf { isOne }, onAction)
-            if (MessageMark.NotSent in message.marks) NotSent(message, onAction)
+            if (MessageMark.NotSent in message.marks) Failed(Words.shellMessageFailed(), message, onAction)
+            else if (MessageMark.NotSaved in message.marks) Failed(Words.shellMessageNotSaved(), message, onAction)
             if (message.files.isNotEmpty()) Attachments(message.files, onAction, Modifier.padding(top = Sizes.attachmentGap), silent = isOne)
             if (message.preview != null) PreviewCard(message.preview, { onAction(MessageAction.OpenPreview) }, Modifier.padding(top = Sizes.attachmentGap), silent = isOne)
             if (message.reactions.isNotEmpty()) Reactions(message.reactions, canReact, onAction, silent = isOne, all = message.opened.reactions, onDown = { held.byPart = true })
@@ -227,13 +230,14 @@ private fun Written(message: MessageRow, spans: List<Span>?, parts: List<Part>?,
         val state = when {
             MessageMark.Sending in message.marks -> Words.shellMessagePending()
             MessageMark.Waiting in message.marks -> Words.d2WaitingToSendNoConnection()
+            MessageMark.Saving in message.marks -> Words.shellMessageSaving()
             else -> null
         }
         val before = listOfNotNull(listOfNotNull(message.author.name, Tag.Bot.spoken().takeIf { message.author.isBot }, message.time).joinToString(), Words.voiceRoomYou().takeIf { message.own }, Words.d2BlockedMessage().takeIf { message.body is MessageBody.Blocked })
         val after = listOfNotNull(
-            Words.shellMessageEdited().takeIf { MessageMark.Edited in message.marks }, Words.shellMessagePinned().takeIf { MessageMark.Pinned in message.marks }, Words.archiveLabel().takeIf { MessageMark.FromArchive in message.marks }, shared, answers, state, Words.shellMessageFailed().takeIf { MessageMark.NotSent in message.marks },
+            Words.shellMessageEdited().takeIf { MessageMark.Edited in message.marks }, Words.shellMessagePinned().takeIf { MessageMark.Pinned in message.marks }, Words.archiveLabel().takeIf { MessageMark.FromArchive in message.marks }, shared, answers, state, Words.shellMessageFailed().takeIf { MessageMark.NotSent in message.marks }, Words.shellMessageNotSaved().takeIf { MessageMark.NotSaved in message.marks },
         ) + hanging
-        val isOnItsWay = state != null || MessageMark.NotSent in message.marks
+        val isOnItsWay = message.marks.any { it == MessageMark.Sending || it == MessageMark.Waiting || it == MessageMark.NotSent }
         Box(Modifier.padding(top = if (Dilla.look.stacks) Sizes.rowPreviewGap else if (message.startsGroup) Sizes.messagePaddingBottom else 0.dp)) {
             Said(before)
             if (message.isUnknown) Quiet(Words.g1SomethingThisAppCannotShow())
@@ -320,8 +324,8 @@ private fun Quiet(text: String) =
     BasicText(text, Modifier.padding(vertical = Sizes.messageStateGap), Type.`interface`.style(Dilla.colors.textQuiet).copy(fontStyle = FontStyle.Italic))
 
 @Composable
-private fun NotSent(message: MessageRow, onAction: (MessageAction) -> Unit) = FlowRow(Modifier.overlapping(Sizes.fieldPadding), itemVerticalAlignment = Alignment.CenterVertically) {
-    DillaText(Words.shellMessageFailed(), Type.`interface`, Modifier.unspoken(), Colors.danger)
+private fun Failed(what: String, message: MessageRow, onAction: (MessageAction) -> Unit) = FlowRow(Modifier.overlapping(Sizes.fieldPadding), itemVerticalAlignment = Alignment.CenterVertically) {
+    DillaText(what, Type.`interface`, Modifier.unspoken(), Colors.danger)
     val type = Type.`interface`
     if (MessageActionKind.Retry in message.actions) WordButton(Words.shellMessageRetry(), { onAction(MessageAction.Do(MessageActionKind.Retry)) }, type = type)
     if (MessageActionKind.Discard in message.actions) WordButton(Words.shellMessageDiscard(), { onAction(MessageAction.Do(MessageActionKind.Discard)) }, type = type, color = Colors.textStrong)
@@ -493,6 +497,7 @@ fun MessageActionKind.words(name: String): String = when (this) {
     MessageActionKind.CopyText -> Words.messagesMenuCopyText()
     MessageActionKind.MarkUnread -> Words.shellMessageMarkUnread()
     MessageActionKind.Pin -> Words.shellMessagePin()
+    MessageActionKind.Unpin -> Words.shellMessageUnpin()
     MessageActionKind.Edit -> Words.shellMessageEdit()
     MessageActionKind.Retry -> Words.commandsRetry()
     MessageActionKind.Discard -> Words.dDiscard()
@@ -502,20 +507,38 @@ fun MessageActionKind.words(name: String): String = when (this) {
 }
 private val DANGEROUS = setOf(MessageActionKind.Discard, MessageActionKind.Delete, MessageActionKind.Report, MessageActionKind.Block)
 
-/** Everything that can be done with a message, with the [recent] five emoji first. */
+/** Everything that can be done with a message, with the [recent] five emoji first. [saysWhich]: over them stands who wrote it and how it begins, without what is hidden in it. */
 @Composable
-fun MessageSheet(message: MessageRow, recent: List<Emoji>, onAction: (MessageAction) -> Unit, onClose: () -> Unit) = ActionSheet(
-    Words.s413MessageActions(),
-    message.actions.filter { it != MessageActionKind.React }.map { kind -> SheetAction(kind.words(isolated(message.author.name)), danger = kind in DANGEROUS) { onAction(MessageAction.Do(kind)) } },
-    onClose,
-    above = if (MessageActionKind.React !in message.actions) null else ({
-        Row(Modifier.fillMaxWidth().padding(start = Sizes.sheetRowPadding, end = Sizes.sheetRowPadding, bottom = Sizes.messagePaddingTop), Arrangement.SpaceBetween) {
-            for (emoji in recent.take(Sizes.recentEmoji)) SignButton(Words.dEAReactWithEmoji(emoji.name), { onAction(MessageAction.React(emoji)) }) {
-                Box(Modifier.size(Sizes.callBarDisc).background(Colors.surfaceHigh, CircleShape), Alignment.Center) { EmojiView(emoji, Type.large) }
+fun MessageSheet(message: MessageRow, recent: List<Emoji>, onAction: (MessageAction) -> Unit, onClose: () -> Unit, saysWhich: Boolean = false) {
+    val once = onceForAll(message.id, onAction)
+    val excerpt = if (saysWhich) message.body.excerpt(message.opened, message.holds) else null
+    val canReact = MessageActionKind.React in message.actions
+    ActionSheet(
+        Words.s413MessageActions(),
+        message.actions.filter { it != MessageActionKind.React }.map { kind -> SheetAction(kind.words(isolated(message.author.name)), danger = kind in DANGEROUS) { once(MessageAction.Do(kind)) } },
+        onClose,
+        above = {
+            if (excerpt != null) Which(message.author.name, excerpt)
+            if (canReact) Row(Modifier.fillMaxWidth().padding(start = Sizes.sheetRowPadding, end = Sizes.sheetRowPadding, bottom = Sizes.messagePaddingTop), Arrangement.SpaceBetween) {
+                for (emoji in recent.take(Sizes.recentEmoji)) SignButton(Words.dEAReactWithEmoji(emoji.name), { once(MessageAction.React(emoji)) }) {
+                    Box(Modifier.size(Sizes.callBarDisc).background(Colors.surfaceHigh, CircleShape), Alignment.Center) { EmojiView(emoji, Type.large) }
+                }
+                SignButton(Words.dEAMoreEmoji(), { once(MessageAction.MoreEmoji) }) {
+                    Box(Modifier.size(Sizes.callBarDisc).dashed(DASH, Dilla.colors.controlEdge, Sizes.callBarDisc / 2), Alignment.Center) { DillaText("+", Type.large.copy(weight = Type.body.weight), Modifier.unspoken(), Colors.textStrong) }
+                }
             }
-            SignButton(Words.dEAMoreEmoji(), { onAction(MessageAction.MoreEmoji) }) {
-                Box(Modifier.size(Sizes.callBarDisc).dashed(DASH, Dilla.colors.controlEdge, Sizes.callBarDisc / 2), Alignment.Center) { DillaText("+", Type.large.copy(weight = Type.body.weight), Modifier.unspoken(), Colors.textStrong) }
-            }
+        },
+    )
+}
+
+@Composable
+private fun Which(author: String, excerpt: Excerpt) {
+    val said = excerpt.writtenBy(author)
+    Box(Modifier.fillMaxWidth().padding(start = Sizes.sheetRowPadding, end = Sizes.sheetRowPadding, bottom = Sizes.messagePaddingTop)) {
+        Said(listOf(said))
+        Row(horizontalArrangement = Arrangement.spacedBy(Sizes.chipGap)) {
+            if (excerpt != Excerpt.Blocked) DillaText(author, Type.interfaceLarge.copy(weight = SEMI_BOLD), Modifier.unspoken(), Colors.textStrong, shorten = Shortening.Name, maxLines = 1)
+            DillaText(excerpt.words(), Type.interfaceLarge, Modifier.weight(1f, fill = false).unspoken(), Dilla.colors.textQuiet, shorten = Shortening.Preview, maxLines = 1)
         }
-    }),
-)
+    }
+}

@@ -188,9 +188,10 @@ private class SheetPlace(private val top: Int) {
 /**
  * A sheet from the lower edge, inside a [SheetOver]. Pulling it down, a tap beside it and the way back of the phone all ask for [onClose].
  * From when it begins to leave it takes no finger any more: what it asked is answered, or is no question now. A keyboard stays in it: beyond its last button there is nothing. It is no window of its own: its height, what lies behind it and how it moves are the design's.
+ * [showsAll]: a small one is as high as what it holds. Of a list that ends at half of the page nobody sees that it goes on, and the last of it is what cannot be undone.
  */
 @Composable
-fun BottomSheet(size: SheetSize, title: String, onClose: () -> Unit, modifier: Modifier = Modifier, look: SheetTitle = SheetTitle.Large, content: @Composable () -> Unit) {
+fun BottomSheet(size: SheetSize, title: String, onClose: () -> Unit, modifier: Modifier = Modifier, look: SheetTitle = SheetTitle.Large, showsAll: Boolean = false, content: @Composable () -> Unit) {
     val turn = LocalSheetTurn.current
     val place = remember(size) { SheetPlace(top = if (size == SheetSize.Half) 2 else 1) }
     val close by rememberUpdatedState(onClose)
@@ -256,7 +257,7 @@ fun BottomSheet(size: SheetSize, title: String, onClose: () -> Unit, modifier: M
                 val full = max(0, room.maxHeight - aboveFull)
                 val half = room.maxHeight - room.maxHeight * Sizes.sheetHalfTop / WHOLE.toInt()
                 val sheet = when (size) {
-                    SheetSize.Small -> measurable.measure(room.copy(minHeight = 0, maxHeight = if (stacks || room.maxHeight < Sizes.lowPhone.roundToPx()) full else minOf(full, room.maxHeight * Sizes.sheetSmallMax / WHOLE.toInt())))
+                    SheetSize.Small -> measurable.measure(room.copy(minHeight = 0, maxHeight = if (showsAll || stacks || room.maxHeight < Sizes.lowPhone.roundToPx()) full else minOf(full, room.maxHeight * Sizes.sheetSmallMax / WHOLE.toInt())))
                     SheetSize.Full -> measurable.measure(room.copy(minHeight = full, maxHeight = full))
                     SheetSize.Half -> (half + (full - half) * (place.at - 1).coerceAtLeast(0f)).roundToInt().let { measurable.measure(room.copy(minHeight = it, maxHeight = it)) }
                 }
@@ -333,7 +334,7 @@ class SheetAction(val text: String, val hint: String? = null, val second: String
 
 /** The one list of what can be done with something. [look]: the title of most says only to a reader what the list is about. */
 @Composable
-fun ActionSheet(title: String, actions: List<SheetAction>, onClose: () -> Unit, look: SheetTitle = SheetTitle.Unseen, above: (@Composable () -> Unit)? = null, below: (@Composable () -> Unit)? = null) = BottomSheet(SheetSize.Small, title, onClose, look = look) {
+fun ActionSheet(title: String, actions: List<SheetAction>, onClose: () -> Unit, look: SheetTitle = SheetTitle.Unseen, above: (@Composable () -> Unit)? = null, below: (@Composable () -> Unit)? = null) = BottomSheet(SheetSize.Small, title, onClose, look = look, showsAll = true) {
     above?.invoke()
     for (action in actions) SheetRow(action)
     below?.invoke()

@@ -5,6 +5,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
@@ -24,12 +25,14 @@ internal class Writing(val typing: Typing, private var state: FieldState.Open, p
     /** What the page showed as something was sent, and when. */
     private var sentOn: FieldState.Open? = null
     private var sentAt = 0L
+    /** Of the field. */
+    val focus = FocusRequester()
 
     fun shows(state: FieldState.Open, onAction: (FieldAction) -> Unit) {
         this.onAction = onAction
         val isAnother = state.writing != this.state.writing
         this.state = state
-        if (isAnother) typing.begin(state.text) else typing.given(state.text)
+        if (isAnother) { typing.begin(state.text); word = null } else typing.given(state.text)
         takeReturned()
     }
 
@@ -37,7 +40,10 @@ internal class Writing(val typing: Typing, private var state: FieldState.Open, p
         Written(now.text, if (now.selection.collapsed) now.text.signs(now.selection.end) else null, state.writing, returned)
     }
 
-    fun typed() = onAction(FieldAction.Edit(written()))
+    fun typed() {
+        aim()
+        onAction(FieldAction.Edit(written()))
+    }
 
     fun send() {
         if (typing.value.text.isBlank() && state.files.isEmpty()) return
@@ -48,19 +54,31 @@ internal class Writing(val typing: Typing, private var state: FieldState.Open, p
         sentAt = now
         onAction(FieldAction.Send(written()))
         // A changed message stays until it is saved.
-        if (state.editing == null) typing.put(TextFieldValue())
+        if (state.editing == null) { typing.put(TextFieldValue()); word = null }
     }
 
-    /** The word that began with the sign goes, and nothing else: the list can be older than the words. Without such a word it stands where the cursor is. */
+    /** Where the word begins that a name is picked for: the last one with a sign that the cursor was in, wherever it is now. Null: the cursor was in none yet. */
+    private var word: Int? = null
+
+    private fun aim() {
+        val (text, selection) = typing.value.text to typing.value.selection
+        if (selection.collapsed) text.signBefore(selection.end)?.takeIf { from -> (from until selection.end).none { text[it].isWhitespace() } }?.let { word = it }
+    }
+
+    /**
+     * The word that begins with the sign goes, and nothing else: the list can be older than the words. Without such a word the name stands where the cursor is.
+     * Once a name was picked there is nothing to pick for until the next sign, so that a list that is still there takes no name away.
+     */
     fun pick(suggestion: Suggestion) {
         val (text, cursor) = typing.value.text to typing.value.selection.end
-        // An emoji takes the place of its name, and does not begin with the sign.
-        val sign = if (suggestion is Suggestion.OfEmoji) ':' else suggestion.typed.first()
-        val start = (cursor - 1 downTo 0).firstOrNull { text[it] == sign && (it == 0 || text[it - 1].isWhitespace()) } ?: cursor
+        val from = word ?: text.signBefore(cursor)
+        if (from == PICKED) return
+        val start = from?.takeIf { it < cursor && text[it] in SIGNS } ?: cursor
         val end = (start until cursor).firstOrNull { text[it].isWhitespace() } ?: cursor
         // The space behind it is there already.
         val typed = if (end < cursor && text[end] == ' ') suggestion.typed.trimEnd() else suggestion.typed
         typing.put(TextFieldValue(text.replaceRange(start, end, typed), TextRange(cursor + typed.length - (end - start))))
+        word = PICKED
         onAction(FieldAction.Pick(suggestion, text.signs(start), written()))
     }
 
@@ -72,6 +90,7 @@ internal class Writing(val typing: Typing, private var state: FieldState.Open, p
         val now = typing.value
         val before = new.joinToString(BETWEEN) { it.text } + if (now.text.isEmpty()) "" else BETWEEN
         typing.put(TextFieldValue(before + now.text, TextRange(before.length + now.selection.start, before.length + now.selection.end)))
+        word = word?.let { if (it == PICKED) it else it + before.length }
         hasTaken = true
     }
     private var hasTaken = false
@@ -83,6 +102,12 @@ internal class Writing(val typing: Typing, private var state: FieldState.Open, p
 }
 /** As the engine has it. */
 private const val BETWEEN = "\n\n"
+private const val PICKED = -1
+private const val SIGNS = "@#:"
+/** What a sign may follow, besides a space: as on the desktop. */
+private const val OPENERS = "([{\"'"
+/** The nearest sign before the place [at] that begins a word. */
+private fun String.signBefore(at: Int): Int? = (at - 1 downTo 0).firstOrNull { this[it] in SIGNS && (it == 0 || this[it - 1].isWhitespace() || this[it - 1] in OPENERS) }
 /** How many characters stand before the place [at], which the phone counts in units. */
 private fun String.signs(at: Int) = codePointCount(0, at)
 

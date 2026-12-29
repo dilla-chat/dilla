@@ -106,11 +106,11 @@ What this does not say: the emulator runs on a fast computer and paints without 
 - **The words belong to the field, and the view-model follows.** `text` in the state is what the field begins with, and until the first letter the field shows whatever `text` says. From the first letter on the field does not look at it again: a text that comes back late, twice, shortened or otherwise changed leaves the field, its cursor and what the keyboard or a dictation is in the middle of alone.
 - **The field does itself, in the same moment as the tap,** what changes the text, and tells the result:
   - `send`: the field is empty at once, and what is typed next is the next message. Only a changed message, and files, stay until the state shows something else; two quick taps are one `send` there too, and a later tap is another.
-  - `pick`: only the word that begins with the sign goes, from the sign to the first space or line break, and never beyond the cursor. The list can be older than the words: "hi @mira are you there" keeps "are you there". A sign inside of a word ("a@b.se") is none. Without such a word `typed` goes in at the cursor and nothing goes. A space that is there already is not doubled.
+  - `pick`: only the word that begins with the sign goes, from the sign to the first space or line break, and never beyond the cursor. It is the last such word that the cursor was in, and once a name was picked there is none until the next sign: a list that is late takes no other name away, and a second tap does nothing. A sign begins a word at the start, after a space and after one of `( [ { " '`. The list can be older than the words: "hi @mira are you there" keeps "are you there". A sign inside of a word ("a@b.se") is none. Without such a word `typed` goes in at the cursor and nothing goes. A space that is there already is not doubled.
   - Whether Send is on goes by the words in the field, and by the rest of the state.
 - **The view-model can change the text in two ways only:**
   - `writing` goes up by one: another text begins, such as a message that is changed, or the draft after that. The field takes `text`, the cursor at its end.
-  - `returned` gets a new entry: a draft that was read late, or a message that could not be sent. The field puts it before its own words with an empty line between, once for each number. **Several that wait together stand oldest first, as they were written.** It leaves the cursor where one was writing, and tells with an `edit` whose `returned` is the highest number that is in it. While an old message is changed it waits: it belongs to the draft. **It also waits while the keyboard has a word marked** (Compose `composition`, UIKit `markedTextRange`): it would break the word off, and a dictation could write it again.
+  - `returned` gets a new entry: a draft that was read late, or a message that could not be sent. The field puts it before its own words with an empty line between, once for each number. **Several that wait together stand oldest first, as they were written.** It leaves the cursor where one was writing, and tells with an `edit` whose `returned` is the highest number that is in it. While an old message is changed it waits: it belongs to the draft. **It also waits while the keyboard has a word marked** (Compose `composition`, UIKit `markedTextRange`; whether a dictation sets that on the iPhone has to be tried first): it would break the word off, and a dictation could write it again.
 - So no letter is ever on its way to a text that is no longer there, and nothing has to be merged or dropped.
 - Each conversation has its own draft, by `ConversationState.id`.
 - `Closed` shows the reason in the place of the field. When it opens again the draft is there again, from the view-model.
@@ -144,7 +144,7 @@ What this does not say: the emulator runs on a fast computer and paints without 
 - **A draft that is read late:** until it is read, nothing is written over it. Then it goes into `returned`. A draft that is known as the page opens is simply `text`.
 - **A message that was refused,** also one whose `send` came as sending had just become impossible (too long, slow mode, closed): it goes into `returned`, and only its own text. The engine's `take_back` gives it together with what the field holds: put in as it is, a person's own words would stand there twice.
 - **To change a message** puts the draft aside and raises `writing`; saving and cancelling raise it again and bring the draft back. An action with the number from before belongs to the text from before: letters for the draft go to the draft that was put aside, and letters for a change that was cancelled go with it.
-- **A `send` that comes late or twice is what it was.** One of a new message with the number from before is still that message: it is sent, or given back, and the draft that was put aside is empty then; the old message that is changed by now stays as it is. One of a change does nothing while it is `saving` or once its number is past, and it never goes into `returned`.
+- **A `send` that comes late or twice is what it was.** One of a new message with the number from before is still that message: it is sent, or given back, and the draft that was put aside is empty then; the old message that is changed by now stays as it is. One of a change does nothing while it is `saving` or once its number is past, and it never goes into `returned`. **The number alone does not say which of the two it was,** as another change may have begun since: the view-model remembers which numbers were changes. To be tested once there is a view-model.
 - **The text of a change is never stored as the draft.** After the app was ended it would stand there as a new message. The draft is stored, and the change is gone.
 - `saving` ends by the engine's time limit, as `failed`: nobody can write meanwhile.
 - **What a pick becomes.** The field has the words, and the message has the id:
@@ -175,3 +175,37 @@ What this does not say: the emulator runs on a fast computer and paints without 
 | "Send a smaller version" | no | until then `smaller` is null, and the sheet has only "Don’t send it" |
 | "The place it was taken and other hidden details are removed." | `isCleaned` comes from the engine; the sentence is shown only when it is true of every picture | |
 | Slow mode, read only, a break until a time, a stop for a safety number | yes | |
+
+## (c1) What a held message offers
+
+### Types
+- `ConversationSheet` has four more: `actions(id, recent)`, `askDelete(id)`, `whoReacted(id, emoji?)`, `askThrowAway`. Actions: `delete(id)`, `throwChangeAway`.
+- `Reaction(emoji, count, yours, people)`, `Reactor(person, isYou)`. `people` are those who are known; the others are only counted.
+- `MessageActionKind.unpin`, after `pin`. `MessageMark.saving` and `.notSaved`: something about the message is on its way, or did not arrive.
+
+### Rules
+- **A sheet about a message holds its id, and shows the message as it is now.** Rows may come and go behind it. When the message is gone or was deleted, or has no reaction left, the sheet goes too and nothing is sent. This holds for `pickEmoji` as well.
+- In the sheet two quick taps are one, on whichever rows they are: a second tap on an emoji would take the reaction away again.
+- Over the sheet's emoji stands who wrote it and how it begins. What is hidden in it, or is from somebody blocked, is not in that line.
+- **The list of actions is as high as what it holds.** At the token's 50 % "Delete" was below the edge, with nothing that showed it; D-4.1 draws the sheet at about 61 % itself. All other small sheets keep the 50 %.
+- A message that is not sent offers "Copy text", "Retry" (if it failed) and "Discard". Whoever may not write or react has "Copy text", "Mark unread" and "Report this message", and no row of emoji. The page shows what `actions` holds, in its order.
+- "Delete" in the sheet asks first (`askDelete`), and only the button of the question is `delete(id)`.
+- **Who reacted:** what was held stands first, then the others by how many they are. The page changes between them by itself. If the one that is looked at is taken back, the first is shown.
+  - "Mira, Björn and you reacted with 👍", this person last. With more: "Mira, Björn and 5 others reacted with 👍", the known ones as rows, and "and 4 more". Where too few are known for a true sentence there is none.
+- **Cancel after a change that was not saved asks first:** "Throw your change away?", "Keep writing", "Throw away". Any other Cancel does not ask.
+- `saving`: "saving…" under the message. `notSaved`: "not saved" with "retry" and "discard", which are for that change and not for the message.
+- Once the sheet is gone after "Reply" or "Edit" the field has the cursor and the keyboard opens. A draft that answered something before the page opened does not open it.
+
+### What the view-model owes this screen
+- It answers each action of a sheet with another state of `sheet`: null, or the next question. It also clears `sheet` when the message is gone; the page only hides it.
+- `retry` and `discard` go to the change where the mark is `notSaved`, and to the message where it is `notSent`.
+- `people` without anybody who is blocked; they stay counted.
+
+### What the engine gives today, and what is open
+| What the page shows | Today | Open |
+|---|---|---|
+| Who reacted | up to three: this person first, then the newest (`Reaction.reactors`) | everybody; until then "and 4 more" |
+| A removal, a reaction or a pin on its way, or failed | yes (`PendingAction`, `failed`, `reason`), with retry and discard | |
+| Retry of a message whose file is gone | a sentence on the desktop (`shell.message.attachmentGone`) | not on this page yet |
+| The five recent emoji | not looked up for this part | where they are kept |
+| Sound and video in place | not part of this | comes with the viewer, (c2) |

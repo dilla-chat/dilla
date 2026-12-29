@@ -30,7 +30,9 @@ import chat.dilla.design.Sizes
 import chat.dilla.gallery.Written.link
 import chat.dilla.gallery.Written.message
 import chat.dilla.gallery.Written.text
+import chat.dilla.gallery.Written.theirs
 import chat.dilla.gallery.Written.unsent
+import chat.dilla.gallery.Written.yours
 import chat.dilla.model.CallBar
 import chat.dilla.model.CallBarState
 import chat.dilla.model.CallPlace
@@ -41,12 +43,15 @@ import chat.dilla.model.EmojiGroup
 import chat.dilla.model.EmojiPickerAction
 import chat.dilla.model.EmojiPickerState
 import chat.dilla.model.EmojiTab
+import chat.dilla.model.Excerpt
 import chat.dilla.model.FieldAction
 import chat.dilla.model.FieldClosed
 import chat.dilla.model.FieldPlace
 import chat.dilla.model.FieldState
 import chat.dilla.model.FileCard
+import chat.dilla.model.FileState
 import chat.dilla.model.LinkPreview
+import chat.dilla.model.MessageAction
 import chat.dilla.model.MessageActionKind
 import chat.dilla.model.MessageBody
 import chat.dilla.model.MessageMark
@@ -57,12 +62,15 @@ import chat.dilla.model.PictureRef
 import chat.dilla.model.PictureState
 import chat.dilla.model.Presence
 import chat.dilla.model.Reaction
+import chat.dilla.model.Reactor
 import chat.dilla.model.ReplyLine
 import chat.dilla.model.Span
 import chat.dilla.model.Suggestion
 import chat.dilla.model.ThreadChip
 import chat.dilla.model.TrustStop
 import chat.dilla.model.UploadStep
+import chat.dilla.model.excerpt
+import chat.dilla.model.holds
 
 private val ada = Cast.ada.person()
 private val mira = Cast.mira.person()
@@ -116,16 +124,33 @@ private val miraDm = dm(mira, "@${mira.handle} · online").with(today, *rows(ret
 private fun preview(address: String, title: String, text: String, picture: PictureRef?) = LinkPreview(link(address), title, text, picture)
 private fun linkTo(address: String) = text(Span.Link(link(address)))
 
+private fun ConversationState.changed(id: String, change: MessageRow.() -> MessageRow): ConversationState =
+    (content as? Content.Rows)?.let { content -> copy(content = content.copy(rows = content.rows.map { if (it is ConversationRow.Message && it.message.id == id) it.copy(message = it.message.change()) else it })) } ?: this
+private fun ConversationState.message(id: String) = (content as? Content.Rows)?.rows?.firstNotNullOfOrNull { row -> (row as? ConversationRow.Message)?.message?.takeIf { it.id == id } }
+/** What an app shows after something was done with a message. */
+private fun acted(state: ConversationState, id: String, action: MessageAction): ConversationState = when (action) {
+    MessageAction.OpenActions -> state.copy(sheet = ConversationSheet.Actions(id, recent))
+    MessageAction.MoreEmoji -> state.copy(sheet = ConversationSheet.PickEmoji(id, emojiOfTheServer))
+    is MessageAction.WhoReacted -> state.copy(sheet = ConversationSheet.WhoReacted(id, action.emoji))
+    is MessageAction.Do -> when (action.kind) {
+        MessageActionKind.Delete -> state.copy(sheet = ConversationSheet.AskDelete(id))
+        MessageActionKind.Reply -> state.copy(sheet = null).field { copy(reply = state.message(id)?.let { message -> message.body.excerpt(message.opened, message.holds)?.let { ReplyLine.To(message.author.name, it) } }) }
+        MessageActionKind.Edit -> state.copy(sheet = null).field { copy(text = (state.message(id)?.body?.excerpt() as? Excerpt.Text)?.text.orEmpty(), reply = null, editing = Editing.Open, writing = writing + 1) }
+        else -> state.copy(sheet = null)
+    }
+    else -> state.copy(sheet = null).changed(id) { copy(opened = OpenedParts(mapOf(id to opened)).after(id, action)[id]) }
+}
+
 private fun afterOn(state: ConversationState, action: ConversationAction): ConversationState = when (action) {
     is ConversationAction.NewsGone, is ConversationAction.OpenNews -> state.copy(news = null)
     ConversationAction.CloseSheet, is ConversationAction.SendSmaller -> state.copy(sheet = null)
+    is ConversationAction.Delete -> state.copy(sheet = null).changed(action.id) { copy(body = MessageBody.Deleted, reactions = emptyList(), files = emptyList(), thread = null, actions = emptyList()) }
+    ConversationAction.ThrowChangeAway -> state.copy(sheet = null).field { fieldAfter(this, FieldAction.Cancel(writing)) }
     is ConversationAction.OfEmoji -> state.copy(sheet = (state.sheet as? ConversationSheet.PickEmoji)?.let { sheet ->
         when (val picked = action.action) { is EmojiPickerAction.Search -> sheet.copy(state = sheet.state.copy(query = picked.query)); is EmojiPickerAction.ShowTab -> sheet.copy(state = sheet.state.copy(tab = picked.tab)); is EmojiPickerAction.Pick -> null }
     })
-    is ConversationAction.Field -> if (action.action == FieldAction.Attach) state.copy(sheet = ConversationSheet.Attach()) else (state.field as? FieldState.Open)?.let { state.copy(field = fieldAfter(it, action.action)) } ?: state
-    is ConversationAction.Act -> (state.content as? Content.Rows)?.let { content ->
-        state.copy(content = content.copy(rows = content.rows.map { if (it is ConversationRow.Message && it.message.id == action.id) it.copy(message = it.message.copy(opened = OpenedParts(mapOf(it.message.id to it.message.opened)).after(it.message.id, action.action)[it.message.id])) else it }))
-    } ?: state
+    is ConversationAction.Field -> if (action.action == FieldAction.Attach) state.copy(sheet = ConversationSheet.Attach()) else if (action.action is FieldAction.Cancel && (state.field as? FieldState.Open)?.editing is Editing.Failed) state.copy(sheet = ConversationSheet.AskThrowAway) else (state.field as? FieldState.Open)?.let { state.copy(field = fieldAfter(it, action.action)) } ?: state
+    is ConversationAction.Act -> acted(state, action.id, action.action)
     else -> state
 }
 private fun conversation(id: String, state: ConversationState, sideways: Boolean = false) = fixture(id, state, sideways, next = ::afterOn) { shown, send -> ConversationScreen(shown) { _, action -> send(action) } }
@@ -151,6 +176,8 @@ internal fun longConversation(count: Int): Fixture {
     return conversation("rows=$count", states.copy(content = Content.Rows(rows, Older.None, StartAt.Newest)))
 }
 
+private val emojiOfTheServer get() = EmojiPickerState("", EmojiTab.Server, Cast.midgard.name, listOf(EmojiGroup(EmojiTab.Server, ownEmoji), EmojiGroup(EmojiTab.All, Cast.pickerEmoji.map { Emoji.Sign(it, it) })))
+
 private fun ConversationState.field(change: FieldState.Open.() -> FieldState.Open) = copy(field = (field as FieldState.Open).change())
 private val toMira = ReplyLine.To(mira.name, excerptOf(Cast.Messages.sendTheMap))
 private val readyPhoto = FileCard.Upload("map", Cast.Files.map, PictureRef(Cast.Files.map), UploadStep.Ready(PHOTO), isCleaned = true)
@@ -168,6 +195,18 @@ internal val writingAtTheWorst = states.with(today, ConversationRow.Message(list
             FileCard.Upload("old", Cast.Files.oldMap, PictureRef("old"), UploadStep.Ready("2 MB"), isCleaned = true),
         ),
     )
+}
+
+private val raided = states.with(today, *rows(raid, shields).toTypedArray())
+private fun withPin(actions: List<MessageActionKind>) = actions.flatMap { if (it == MessageActionKind.MarkUnread) listOf(it, MessageActionKind.Pin) else listOf(it) }
+/** With the sheet of the message, and all that it offers there. */
+private fun ConversationState.held(id: String, actions: List<MessageActionKind>) = changed(id) { copy(actions = actions) }.copy(sheet = ConversationSheet.Actions(id, recent))
+/** Twenty that differ, eight of them with room under the message. */
+private val twenty: List<Reaction> = run {
+    val first = listOf("👍" to 3, "🎉" to 1, "😂" to 2, "🔥" to 4, "👀" to 1, "🛡" to 2, "🧌" to 6, "🗝" to 1)
+    val called = recent.associate { (it as Emoji.Sign).text to it.name }
+    val people = listOf(Reactor(ada, isYou = true), Reactor(mira, isYou = false), Reactor(bjorn, isYou = false))
+    (first + (Cast.pickerEmoji - first.map { it.first }.toSet()).take(12).map { it to 1 }).map { (sign, count) -> Reaction(Emoji.Sign(sign, called[sign] ?: sign), count, yours = sign == "👍", people = if (sign == "👍") people else people.drop(1).take(count)) }
 }
 
 /** Every state of the field, one below the other as on the board. */
@@ -246,8 +285,21 @@ internal val conversation = Built(
         conversation("DM:start=replying", miraDm.field { copy(reply = toMira) }),
         conversation("DM:start=photo", miraDm.field { copy(reply = toMira, files = listOf(readyPhoto)) }),
         Fixture("E-1.1") { Fields() },
+        conversation("DM:start=actions", miraDm.held("send", withPin(theirs) - MessageActionKind.ReplyInThread)),
+        conversation("D-4.1", raided.held("shields", withPin(yours))),
+        conversation("D-4.2", raided.copy(sheet = ConversationSheet.AskDelete("shields"))),
+        conversation("D-4.3", miraDm.held("send", withPin(theirs) - MessageActionKind.ReplyInThread)),
+        conversation("D-5.1", states.with(today, *rows(raid.copy(reactions = twenty), shields).toTypedArray()).copy(sheet = ConversationSheet.WhoReacted("raid", twenty.first().emoji))),
+        conversation("D-5.2", states.with(today, *rows(
+            message("pictures", lin, "20:21", text(Cast.Messages.fourPictures)).copy(files = listOf(PictureState.Ready, PictureState.Loading, PictureState.Waits("14 MB"), PictureState.Ready).mapIndexed { at, state -> FileCard.Picture("saturday$at", PictureRef("saturday$at"), state) }),
+            message("plan", bjorn, "20:24", text(Cast.Messages.andThePlan)).copy(files = listOf(
+                FileCard.File("plan", Cast.Files.planThree, "1.2 MB", FileState.Ready), FileCard.File("horn", Cast.Files.horn, "0:42 · 310 KB", FileState.Ready), FileCard.File("video", Cast.Files.video, "18 MB", FileState.CannotPlay),
+                FileCard.File("gone", Cast.Files.oldMap, "2 MB", FileState.Gone), FileCard.File("recording", Cast.Files.recording, "1.8 GB", FileState.TooLarge),
+            )),
+        ).toTypedArray())),
+        conversation("AN1-2.1", states.with(today, *rows(raid, shields).toTypedArray(), ConversationRow.New, ConversationRow.Message(list)).held("list", withPin(theirs))),
         conversation("E-1.2", miraDm.field { copy(text = Cast.Drafts.halfTyped, reply = toMira) }),
-        conversation("E-1.3", dm(mira, "@${mira.handle} · online").with(today, ConversationRow.Message(retry)).copy(sheet = ConversationSheet.PickEmoji("retry", EmojiPickerState("", EmojiTab.Server, Cast.midgard.name, listOf(EmojiGroup(EmojiTab.Server, ownEmoji), EmojiGroup(EmojiTab.All, Cast.pickerEmoji.map { Emoji.Sign(it, it) })))))),
+        conversation("E-1.3", dm(mira, "@${mira.handle} · online").with(today, ConversationRow.Message(retry)).copy(sheet = ConversationSheet.PickEmoji("retry", emojiOfTheServer))),
         conversation("E-2.1", asked.field { copy(text = Cast.Messages.hereTheyAre, files = listOf(
             FileCard.Upload("map", Cast.Files.map, PictureRef(Cast.Files.map), UploadStep.Uploading(0.6f), isCleaned = true), FileCard.Upload("sunset", Cast.Files.sunset, PictureRef("sunset"), UploadStep.Failed(Cast.Technical.otherError), isCleaned = true), FileCard.Upload("video", Cast.Files.tooLarge, null, UploadStep.TooLarge()),
         )) }),
@@ -261,5 +313,5 @@ internal val conversation = Built(
         ).toTypedArray())),
     ),
     walks = listOf(Walk(4) { PhotoWalk() }),
-    later = setOf("DM:start=actions", "41-3.2", "41-4.3", "44-2.2", "D-3.2", "D-4.1", "D-4.2", "D-4.3", "D-5.1", "D-5.2", "D-5.3", "D-6.2", "F-1.1", "F-1.2", "I-3.1", "AN1-2.1"),
+    later = setOf("41-3.2", "41-4.3", "44-2.2", "D-3.2", "D-5.3", "D-6.2", "F-1.1", "F-1.2", "I-3.1"),
 )
