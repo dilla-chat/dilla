@@ -139,6 +139,15 @@ class SweepCheckTest {
         finds("\"row 59\" is only ever seen under what floats over it", everyTextIsSeen) { Page({ Say("row $it", Modifier.height(50.dp)) }, room = 0) }
         // One that nobody can see anywhere, under the line at one of the steps.
         finds("\"row 9\" is not to be seen", everyTextIsSeen) { Page({ if (it == 9) Box { Say("row 9", Modifier.height(50.dp)); Box(Modifier.matchParentSize().background(Color.White)) } else Say("row $it", Modifier.height(50.dp)) }) }
+        // It comes with the first step, over what that step has brought.
+        passes(everyTextIsSeen) {
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                val scroll = rememberScrollState()
+                val whole = maxHeight
+                Column(Modifier.verticalScroll(scroll)) { Say("first", Modifier.height(whole * 1.2f)); Say("second", Modifier.height(whole / 2)) }
+                if (scroll.value > 0) Box(Modifier.padding(top = whole * 0.45f).fillMaxWidth().height(whole / 5).floats().background(Color.White)) { DillaText("newest", Type.row, color = Color.Red) }
+            }
+        }
         // What stands still cannot be pulled out.
         finds("\"field\" is not to be seen", everyTextIsSeen) { Box(Modifier.fillMaxSize()) { Say("general"); Say("field", Modifier.align(Alignment.BottomStart)); Box(Modifier.align(Alignment.BottomStart).size(200.dp).floats().background(Color.White)) { Say("newest", Modifier.padding(top = 20.dp)) } } }
     }

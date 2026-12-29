@@ -158,7 +158,7 @@ class ComponentTest : OnStage() {
     /** A name under a title may end in "…", after two lines. A sentence there never does. */
     @Test fun aLongNameUnderATitleTakesTwoLinesAtMost() {
         val long = "The very long name of a server whose people like long names ".repeat(3).trim()
-        show(LookSettings(2f, contrast = false, reducedMotion = false)) { Column { PhoneHeader("general", {}, about = long); PhoneHeader("general", {}, sub = "$long.") } }
+        show(LookSettings(1f, contrast = false, reducedMotion = false)) { Column { PhoneHeader("general", {}, about = long); PhoneHeader("general", {}, sub = "$long.") } }
         fun lines(text: String) = mutableListOf<TextLayoutResult>().also { compose.onNodeWithText(text, useUnmergedTree = true).fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action?.invoke(it) }.single()
         lines(long).let { assertEquals("a name", 2 to true, it.lineCount to it.isLineEllipsized(1)) }
         lines("$long.").let { assertTrue("a sentence", it.lineCount > 2 && !it.hasVisualOverflow) }

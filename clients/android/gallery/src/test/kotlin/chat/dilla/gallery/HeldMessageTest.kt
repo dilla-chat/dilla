@@ -463,6 +463,18 @@ class HeldMessageTest : OnPhone(conversation) {
         }
     }
 
+    /** A title says what is asked, so it is never cut; what stands below it can still be reached. */
+    @Test fun theTitleOfASheetIsNeverCut() {
+        val file = "a-very-long-name-of-a-file-that-somebody-sends.mov"
+        val state = with(row("a"), sheet = ConversationSheet.TooLarge("video", file, "212 MB", "18 MB"))
+        show({ ConversationScreen(state) { _, _ -> } }, 360, 640, text = 2f) {
+            val title = parts().first { node -> SemanticsActions.GetTextLayoutResult in node.config && node.config.getOrNull(SemanticsProperties.Text)?.any { "212 MB" in it.text } == true }.layout()
+            assertTrue("${title.lineCount} lines", title.lineCount > 2 && !title.hasVisualOverflow)
+            assertEquals("lines of 42", 42f, (title.getLineTop(2) - title.getLineTop(1)) / title.layoutInput.density.density, 0.5f)
+            for (answer in listOf("Send a smaller version", "Don’t send it")) assertWhole(answer, compose.onNode(hasText(answer, substring = true) and hasClickAction()).performScrollTo().fetchSemanticsNode(), keyboard = false)
+        }
+    }
+
     /** A list that ends at a line between two rows looks as if that were all. */
     @Test fun nothingOfTheSheetIsBelowItsEdge() {
         page(with(row("a", "in. I bring the good shields").let { it.copy(actions = it.actions + MessageActionKind.Pin) }, sheet = ConversationSheet.Actions("a", recent))) {
@@ -478,7 +490,7 @@ class HeldMessageTest : OnPhone(conversation) {
     /** Where they do not all fit the last one in sight is cut in its middle, and what stands over them stays. */
     @Test fun aListThatGoesOnEndsWithinARow() {
         val state = with(row("a", "in. I bring the good shields").let { it.copy(actions = it.actions + MessageActionKind.Pin) }, sheet = ConversationSheet.Actions("a", recent))
-        for (height in listOf(560, 600, 640, 680, 720)) show({ ConversationScreen(state) { _, _ -> } }, 360, height, 2f) {
+        for (height in listOf(540, 560, 600, 640, 680)) show({ ConversationScreen(state) { _, _ -> } }, 360, height, 2f) {
             val cut = rowsOfTheSheet().filter { it.boundsInRoot.height > 0 && it.boundsInRoot.height < it.size.height - 1 }
             assertEquals("at $height", 1, cut.size)
             assertEquals("at $height: the middle", 0.5f, cut.single().run { boundsInRoot.height / size.height }, 0.03f)

@@ -140,6 +140,7 @@ object Cast {
         const val foundTheStain = "found it. the stain is the lake"
         const val turnLeft = "so we turn left at the stain"
         const val bridgeAtSunset = "the bridge at sunset"
+        const val whatAView = "what a view"
         const val raidQuestion = "raid tonight at 20:00?"
         const val tookEverything = "last time the troll took everything"
         const val shortList = "packing list: rope, torches"

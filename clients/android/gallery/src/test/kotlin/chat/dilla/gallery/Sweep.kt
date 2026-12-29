@@ -183,7 +183,7 @@ class Sweep {
                 val area = shown(page).areas.firstOrNull { it.id !in walked } ?: return
                 walked += area.id
                 var steps = 0
-                while (move(area, forward)) {
+                while (move(area, forward, isFirst = steps == 0)) {
                     if (++steps > MOST_STEPS) { found += Finding(null, "a list has no end after $MOST_STEPS steps"); break }
                     look()
                     walk(forward, look)
@@ -218,11 +218,11 @@ class Sweep {
     private fun Shown.fixed(): List<String> = stops.filterNot { it.scrolls() }.map { it.speech().joinToString() }.filter { it.isNotEmpty() }
 
     /** Whether there was something left to scroll. */
-    private fun ComposeUiTest.move(area: SemanticsNode, forward: Boolean): Boolean {
+    private fun ComposeUiTest.move(area: SemanticsNode, forward: Boolean, isFirst: Boolean): Boolean {
         val across = SemanticsProperties.HorizontalScrollAxisRange in area.config
         val range = area.config[if (across) SemanticsProperties.HorizontalScrollAxisRange else SemanticsProperties.VerticalScrollAxisRange]
         // A list that is built from its lower end is walked the other way round. That is all right: [Reading] puts each place where it belongs.
-        val step = (if (across) area.size.width else area.size.height) * (if (checkNotNull(area.root).semanticsOwner.rootSemanticsNode.hasFloating()) SHORT_STEP else STEP) * if (forward) 1 else -1
+        val step = (if (across) area.size.width else area.size.height) * (if (isFirst || checkNotNull(area.root).semanticsOwner.rootSemanticsNode.hasFloating()) SHORT_STEP else STEP) * if (forward) 1 else -1
         val before = range.value()
         runOnUiThread { area.config[SemanticsActions.ScrollBy].action?.invoke(if (across) step else 0f, if (across) 0f else step) }
         waitForIdle()
@@ -242,7 +242,7 @@ class Sweep {
         const val LARGEST = 2f
         private const val MOST_STEPS = 200
         private const val STEP = 0.8f
-        /** Where something floats over the list, all of it stands at two places at least. */
+        /** Where something floats over the list, all of it stands at two places at least. The first step is one of these too: what floats may only come with it. */
         private const val SHORT_STEP = 0.4f
     }
 }

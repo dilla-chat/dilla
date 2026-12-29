@@ -269,7 +269,7 @@ private fun Written(message: MessageRow, spans: List<Span>?, parts: List<Part>?,
 
 /** What a reader hears at this place of the text, and nobody sees: it is drawn elsewhere, or not at all. */
 @Composable
-private fun BoxScope.Said(parts: List<String>) {
+internal fun BoxScope.Said(parts: List<String>) {
     if (parts.isNotEmpty()) Box(Modifier.matchParentSize().semantics { text = AnnotatedString(plain(parts.joinToString(" · "))) })
 }
 

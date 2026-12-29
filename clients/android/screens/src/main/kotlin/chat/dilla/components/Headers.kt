@@ -71,7 +71,7 @@ class HeaderAction(val name: String, val icon: Int, val onClick: () -> Unit)
 
 /**
  * The header of every screen but Home. [sign]: the "#" of a channel. [person]: whose conversation it is, with how they are. [backName]: where the way back leads, for a reader. Under the title stands a
- * sentence, [sub], or names, [about]: a sentence is never cut, names end in "…" after two lines.
+ * sentence, [sub], or names, [about]: a sentence is never cut, names end in "…" after two lines. With large letters the title needs the room, and only a reader has the names.
  */
 @Composable
 fun PhoneHeader(title: String, onBack: () -> Unit, modifier: Modifier = Modifier, sub: String? = null, about: String? = null, sign: String = "", person: Person? = null, actions: List<HeaderAction> = emptyList(), backName: String? = null) = Row(
@@ -89,12 +89,16 @@ fun PhoneHeader(title: String, onBack: () -> Unit, modifier: Modifier = Modifier
         val beside = listOfNotNull(sub, about).joinToString(" · ")
         if (beside.isNotEmpty()) DillaText(" · $beside", Type.extraSmall, Modifier.weight(1f, fill = false).semantics { text = AnnotatedString(plain(beside)) }, Dilla.colors.textQuiet, shorten = Shortening.About, maxLines = 1)
     } else Column(Modifier.weight(1f).padding(vertical = Sizes.headerPadding).semantics(mergeDescendants = true) { heading() }) {
-        Row {
-            if (sign.isNotEmpty()) DillaText(sign, Type.row, Modifier.unspoken(), Dilla.colors.textQuiet)
-            DillaText(title, Type.row.copy(weight = BOLD), Modifier.weight(1f, fill = false), Colors.text, shorten = Shortening.Header)
+        val large = Dilla.look.stacks
+        Box {
+            Row {
+                if (sign.isNotEmpty()) DillaText(sign, Type.row, Modifier.unspoken(), Dilla.colors.textQuiet)
+                DillaText(title, Type.row.copy(weight = BOLD), Modifier.weight(1f, fill = false), Colors.text, shorten = Shortening.Header)
+            }
+            if (large && about != null) Said(listOf(about))
         }
         if (sub != null) DillaText(sub, Type.extraSmall, color = Dilla.colors.textQuiet)
-        if (about != null) DillaText(about, Type.extraSmall, color = Dilla.colors.textQuiet, shorten = Shortening.About)
+        if (about != null && !large) DillaText(about, Type.extraSmall, color = Dilla.colors.textQuiet, shorten = Shortening.About)
     }
     for (action in actions) SignButton(action.name, action.onClick) { Sign(action.icon, Sizes.headerIcon, Colors.textStrong) }
 }
