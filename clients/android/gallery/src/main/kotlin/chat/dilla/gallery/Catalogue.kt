@@ -2430,10 +2430,11 @@ object Catalogue {
             "Message someone · Pick a member of this server.",
             "Search members · zed",
             "No members match “zed”.",
+            "2 picked",
             "A group holds up to 10 people, you included.",
             "Start group",
         )),
-        CatalogueEntry("States-G-1:state=refused", "G2 a conversation that was refused · no board", Family.Home, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), listOf(
+        CatalogueEntry("States-G-1:state=refused", "G2 one of them cannot receive messages · no board", Family.Home, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), listOf(
             "Back",
             "Message someone · Pick a member of this server.",
             "Search members",
@@ -2443,8 +2444,27 @@ object Catalogue {
             "Lin · @lin · offline",
             "Kari · @kari · offline",
             "A group holds up to 10 people, you included.",
-            "That did not work (E_FORBIDDEN). Try again.",
+            "One of the people you picked cannot receive messages. Pick somebody else.",
             "Start group",
+        )),
+        CatalogueEntry("States-G-1:state=noanswer", "G2 the answer to a new group was lost · no board", Family.Home, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), listOf(
+            "Back",
+            "Message someone · Pick a member of this server.",
+            "Search members",
+            "Mira · @mira · online",
+            "Björn · @bjorn · idle",
+            "Sam · @sam · online",
+            "Lin · @lin · offline",
+            "Kari · @kari · offline",
+            "A group holds up to 10 people, you included.",
+            "No answer yet. Dilla does not know whether the group was made. Look in your conversations before you start it again.",
+            "Start group",
+        )),
+        CatalogueEntry("States-G-1:state=noserver", "G2 somebody who is in no server · no board", Family.Home, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), listOf(
+            "Back",
+            "Message someone",
+            "You are not in a server yet",
+            "Join one with an invite someone sent you.",
         )),
     )
 

@@ -2003,6 +2003,11 @@ object Words {
     fun gOnForEveryoneHere(): String =
         stringResource(R.string.g_on_for_everyone_here)
 
+    /** The person you picked cannot receive messages. Pick somebody else. */
+    @Composable
+    fun g1CannotReceive(): String =
+        stringResource(R.string.g1_cannot_receive)
+
     /** in a call · {time} */
     @Composable
     fun g1InACallTime(time: String): String =
@@ -2013,10 +2018,30 @@ object Words {
     fun g1LoadingConversations(): String =
         stringResource(R.string.g1_loading_conversations)
 
+    /** {n} picked */
+    @Composable
+    fun g1NPicked(n: Int): String =
+        stringResource(R.string.g1_n_picked, n)
+
+    /** No answer yet. Dilla does not know whether the group was made. Look in your conversations before you start it again. */
+    @Composable
+    fun g1NoAnswerYet(): String =
+        stringResource(R.string.g1_no_answer_yet)
+
     /** No messages yet */
     @Composable
     fun g1NoMessagesYet(): String =
         stringResource(R.string.g1_no_messages_yet)
+
+    /** One of the people you picked cannot receive messages. Pick somebody else. */
+    @Composable
+    fun g1OneCannotReceive(): String =
+        stringResource(R.string.g1_one_cannot_receive)
+
+    /** The group is too large. Pick fewer people. */
+    @Composable
+    fun g1TooMany(): String =
+        stringResource(R.string.g1_too_many)
 
     /** {online} online · {conversations} conversations · for one: {online} online · {conversations} conversation */
     @Composable

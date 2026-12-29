@@ -152,9 +152,10 @@ abstract class OnPhone(private val family: Built) {
             }
             val main = compose.onAllNodes(hasText(button) and hasClickAction()).onLast().performScrollTo().fetchSemanticsNode()
             val place = main.inDp()
-            val room = height - (if (last >= 0) KEYBOARD else 0) - Bars.STATUS
-            if (height > width) assertWhole("$where, the button", main, keyboard = last >= 0)
-            else assertTrue("$where, the button at $place, with $room", place.height >= minOf(room, 48) - 1)
+            val end = height - (if (last >= 0) KEYBOARD else 0)
+            // On its side there may be less room beside a keyboard than the button is high. It has all of that then, and is not behind the keyboard.
+            if (height > width || main.size.height <= (end - Bars.STATUS) * main.density) assertWhole("$where, the button", main, keyboard = last >= 0, height)
+            else assertTrue("$where, the button at $place, with ${end - Bars.STATUS}", minOf(place.bottom, end.toFloat()) - place.top >= minOf(end - Bars.STATUS, 48) - 1)
         }
     }
 

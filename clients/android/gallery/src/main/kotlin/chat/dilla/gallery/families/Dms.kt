@@ -8,6 +8,7 @@ import chat.dilla.home.DmsAction
 import chat.dilla.home.DmsScreen
 import chat.dilla.home.DmsState
 import chat.dilla.home.NewDmAction
+import chat.dilla.home.NewDmFailure
 import chat.dilla.home.NewDmScreen
 import chat.dilla.home.NewDmState
 import chat.dilla.home.NotifyChoiceState
@@ -49,7 +50,7 @@ private fun afterOn(state: DmsState, action: DmsAction): DmsState = when (action
     else -> state
 }
 private fun afterOn(state: NewDmState, action: NewDmAction): NewDmState = when (action) {
-    is NewDmAction.Pick -> state.copy(people = Loadable.Ready((state.people as Loadable.Ready).value.map { if (it.person.id == action.id) it.copy(picked = action.on) else it }), chosen = state.chosen + if (action.on) 1 else -1, failed = null)
+    is NewDmAction.Pick -> state.copy(people = Loadable.Ready((state.people as Loadable.Ready).value.map { if (it.person.id == action.id) it.copy(picked = action.on) else it }), chosen = state.chosen + if (action.on) 1 else -1, failure = null)
     is NewDmAction.Search -> state.copy(query = action.query, people = Loadable.Ready((whom.people as Loadable.Ready).value.filter { action.query.lowercase() in it.person.name.lowercase() }))
     else -> state
 }
@@ -70,5 +71,7 @@ internal val dmFixtures = listOf(
     dms("DMs:state=notify", dms.copy(sheet = DmSheet.Notify(withMira.id, NotifyChoiceState.Conversation(mira.name, choice = null, phoneChoice = NotifyChoice.All)))),
     whom("States-G-1:state=alone", whom.copy(people = Loadable.Ready(emptyList()), chosen = 0)),
     whom("States-G-1:state=nomatch", whom.copy(query = "zed", people = Loadable.Ready(emptyList()))),
-    whom("States-G-1:state=refused", whom.copy(failed = "E_FORBIDDEN")),
+    whom("States-G-1:state=refused", whom.copy(failure = NewDmFailure.CannotReceive)),
+    whom("States-G-1:state=noanswer", whom.copy(failure = NewDmFailure.NoAnswer)),
+    whom("States-G-1:state=noserver", whom.copy(people = Loadable.Ready(emptyList()), chosen = 0, hasServer = false)),
 )

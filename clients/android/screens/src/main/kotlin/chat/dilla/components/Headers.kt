@@ -72,12 +72,12 @@ fun PhoneHeader(title: String, onBack: () -> Unit, modifier: Modifier = Modifier
         Avatar(person, Sizes.avatarHeader)
         StatusDot(person.presence, Sizes.headerStatusDot + Sizes.statusDotEdge * 2, Modifier.align(Alignment.BottomEnd).offset(Sizes.statusDotEdge, Sizes.statusDotEdge))
     }
-    Column(Modifier.weight(1f).semantics(mergeDescendants = true) { heading() }) {
+    Column(Modifier.weight(1f).padding(vertical = Sizes.headerPadding).semantics(mergeDescendants = true) { heading() }) {
         Row {
             if (sign.isNotEmpty()) DillaText(sign, Type.row, Modifier.unspoken(), Dilla.colors.textQuiet)
             DillaText(title, Type.row.copy(weight = BOLD), Modifier.weight(1f, fill = false), Colors.text, shorten = Shortening.Header)
         }
-        if (sub != null) DillaText(sub, Type.extraSmall, color = Dilla.colors.textQuiet, shorten = Shortening.Header)
+        if (sub != null) DillaText(sub, Type.extraSmall, color = Dilla.colors.textQuiet)
     }
     for (action in actions) SignButton(action.name, action.onClick) { Sign(action.icon, Sizes.headerIcon, Colors.textStrong) }
 }

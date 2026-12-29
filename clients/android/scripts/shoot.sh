@@ -63,6 +63,8 @@ shoot() {
   fi
   install
   trap 'status_bar "-e command exit"' EXIT
+  # After a start the bar has to see first that this is allowed, or the first picture has the real time.
+  "${adb[@]}" shell settings put global sysui_demo_allowed 1 && sleep 2
   status_bar "-e command enter" "-e command clock -e hhmm 2014" "-e command notifications -e visible false" "-e command battery -e level 100 -e plugged false"
   while IFS=$'\t' read -r id file <&3; do
     file="$SHELL_OUT/shots/android/$file"

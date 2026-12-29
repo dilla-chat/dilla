@@ -49,17 +49,31 @@ data class NewDmState(
     val chosen: Int,
     /** The conversation is being opened. */
     val opening: Boolean = false,
-    /** It was refused, with this code. */
-    val failed: String? = null,
+    /** Until somebody else is picked. */
+    val failure: NewDmFailure? = null,
     /** Whether the person is in a server at all. */
     val hasServer: Boolean = true,
     val most: Int = 10,
 ) {
     val isFull: Boolean get() = chosen >= most - 1
     val button: NewDmButton get() = when (chosen) { 0 -> NewDmButton.Off; 1 -> NewDmButton.Message; else -> NewDmButton.StartGroup }
-    override fun toString() = printed(query, people, chosen, opening, failed, hasServer, most)
+    /** Off while there is nobody, and where the same people would only be refused again. */
+    val canStart: Boolean get() = chosen > 0 && failure != NewDmFailure.CannotReceive && failure != NewDmFailure.TooMany
+    /** Some of them are out of sight, by the search. */
+    val hidesChosen: Boolean get() = people is Loadable.Ready && people.value.count { it.picked } < chosen
+    override fun toString() = printed(query, people, chosen, opening, failure, hasServer, most)
 }
 data class Pickable(val person: Person, val picked: Boolean)
+/** Why no conversation is open. Nothing says more than these. */
+sealed interface NewDmFailure {
+    /** The answer was lost, or the list did not come after it. With one person it is the same conversation again. A group may have been made, and another try makes a second. */
+    data object NoAnswer : NewDmFailure
+    /** One of them has no account that takes messages. The instance does not say who. */
+    data object CannotReceive : NewDmFailure
+    /** More people than this instance allows. */
+    data object TooMany : NewDmFailure
+    data class Failed(val code: String) : NewDmFailure { override fun toString() = printed(code) }
+}
 enum class NewDmButton { Off, Message, StartGroup }
 
 sealed interface NewDmAction {

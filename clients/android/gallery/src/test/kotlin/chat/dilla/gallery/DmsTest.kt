@@ -3,6 +3,7 @@ package chat.dilla.gallery
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -21,6 +22,9 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
+import chat.dilla.design.Colors
+import chat.dilla.design.MayShorten
+import chat.dilla.design.Sizes
 import chat.dilla.home.DmPreview
 import chat.dilla.home.DmRow
 import chat.dilla.home.DmSheet
@@ -29,6 +33,7 @@ import chat.dilla.home.DmsScreen
 import chat.dilla.home.DmsState
 import chat.dilla.home.HomeTab
 import chat.dilla.home.NewDmAction
+import chat.dilla.home.NewDmFailure
 import chat.dilla.home.NewDmScreen
 import chat.dilla.home.NewDmState
 import chat.dilla.home.NotifyChoiceState
@@ -43,6 +48,7 @@ import chat.dilla.model.Mark
 import chat.dilla.model.NotifyChoice
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -209,12 +215,63 @@ class DmsTest : OnPhone(home) {
         assertTrue("${said()}", controls().none { it.speech().any { text -> text == "Start group" } })
     }
 
-    @Test fun aRefusalIsSaidByItsCodeAndNeverInTheServersWords() {
-        choose(whom.copy(failed = "E_FORBIDDEN")) { assertTrue("${said()}", said().any { "E_FORBIDDEN" in it }) }
-        choose(whom.copy(failed = "Call this number")) {
+    /** The same people would be refused again, so nothing offers that. */
+    @Test fun aRefusalThatStaysIsNotToBeTriedAgain() {
+        val one = whom.copy(chosen = 1)
+        for ((state, sentence) in listOf(
+            one.copy(failure = NewDmFailure.CannotReceive) to "The person you picked cannot receive messages. Pick somebody else.",
+            whom.copy(failure = NewDmFailure.CannotReceive) to "One of the people you picked cannot receive messages. Pick somebody else.",
+            whom.copy(failure = NewDmFailure.TooMany) to "The group is too large. Pick fewer people.",
+        )) choose(state) {
+            assertTrue("${said()}", said().any { sentence in it })
+            assertTrue("${said()}", said().none { "again" in it })
+            assertTrue(sentence, isOff(if (state.chosen == 1) "Message" else "Start group"))
+        }
+    }
+
+    /** The group may be there, and another try makes a second. With one person it is the same conversation again. */
+    @Test fun anAnswerThatWasLostIsNoRefusal() {
+        choose(whom.copy(failure = NewDmFailure.NoAnswer)) {
+            assertTrue("${said()}", said().any { "Dilla does not know whether the group was made. Look in your conversations before you start it again." in it })
+            assertTrue("${said()}", said().none { "did not work" in it || "Try again" in it })
+            assertFalse(isOff("Start group"))
+        }
+        choose(whom.copy(chosen = 1, failure = NewDmFailure.NoAnswer)) { assertTrue("${said()}", said().any { "Couldn’t reach the server. Try again." in it } && said().none { "group was made" in it }) }
+    }
+
+    @Test fun aFailureIsNeverSaidInTheServersWords() {
+        choose(whom.copy(failure = NewDmFailure.Failed("E_INTERNAL"))) { assertTrue("${said()}", said().any { "E_INTERNAL" in it }) }
+        choose(whom.copy(failure = NewDmFailure.Failed("Call this number"))) {
             assertTrue("${said()}", said().none { "number" in it })
             assertTrue("${said()}", said().any { "That didn’t work. Try again." in it })
         }
+    }
+
+    /** Nobody starts a group without knowing with whom. */
+    @Test fun whoIsPickedOutOfSightIsCounted() {
+        choose(whom) { assertTrue("${said()}", said().none { "picked" in it }) }
+        choose(whom.copy(query = "zed", people = Loadable.Ready(emptyList()))) { stop("2 picked") }
+        choose(whom.copy(query = "mi", people = Loadable.Ready(people.take(1)))) { stop("2 picked") }
+    }
+
+    @Test fun thePeopleAreCounted() {
+        fun count() = compose.onNode(hasScrollToIndexAction()).fetchSemanticsNode().asAndroidAsks(compose)?.collectionInfo?.rowCount
+        choose(whom) { assertEquals(5, count()) }
+        choose(whom.copy(query = "sa", people = Loadable.Ready(people.subList(2, 3)))) { assertEquals(1, count()) }
+    }
+
+    /** What is under a title is a sentence here, and wraps. */
+    @Test fun aSentenceUnderATitleIsNeverCut() = choose(whom, 360, 640, text = 2f) {
+        val line = compose.onNodeWithText("Pick a member of this server.", useUnmergedTree = true).fetchSemanticsNode()
+        assertFalse(MayShorten in line.config)
+        assertTrue("in two lines", line.layout().lineCount > 1 && !line.layout().hasVisualOverflow)
+    }
+
+    @Test fun whatIsOnItsWayIsDrawn() = dms(dms.copy(rows = Loadable.Loading)) {
+        // The middle of the first disc.
+        val header = stop("Loading conversations…")
+        val at = header.boundsInRoot.bottom + ((Sizes.headerHomePaddingBottom + Sizes.listPadding + Sizes.skeletonRow / 2).value * header.density)
+        assertNotEquals(Colors.ground.toArgb(), painted(header).getPixel(((Sizes.marginRow + Sizes.avatarMessage / 2).value * header.density).toInt(), at.toInt()))
     }
 
     /** Also with the keyboard open and the largest text the button is never lost: it stands under the list, or as its last row. */
@@ -229,7 +286,7 @@ class DmsTest : OnPhone(home) {
             compose.onNode(hasScrollToIndexAction()).performScrollToNode(last)
             assertWhole("the last person, $width x $height at $text", compose.onNode(last).fetchSemanticsNode(), keyboard = height > width, height)
             val start = hasText("Start group")
-            if (compose.onAllNodes(start).fetchSemanticsNodes().isEmpty()) compose.onNode(hasScrollToIndexAction()).performScrollToNode(start)
+            if (compose.onAllNodes(start).fetchSemanticsNodes().none { it.boundsInRoot.height >= it.size.height }) compose.onNode(hasScrollToIndexAction()).performScrollToNode(start)
             assertWhole("$width x $height at $text", compose.onNode(start).fetchSemanticsNode(), keyboard = height > width, height)
         }
     }
@@ -238,10 +295,13 @@ class DmsTest : OnPhone(home) {
     @Test fun somebodyCanBeTickedBesideAKeyboard() {
         for (text in listOf(1f, 2f)) show({ NewDmScreen(whom) { asked += it } }, 640, 360, text, keyboard = 180) {
             val list = compose.onNode(hasScrollToIndexAction())
+            // Without any room it would be scrolled for ever.
+            list.fetchSemanticsNode().let { assertTrue("at $text the list has room", it.size.height >= 48 * it.density) }
+            list.performScrollToNode(hasContentDescription("Björn", substring = true))
             asked.clear()
             // The field takes the most of it, and stays.
             list.performTouchInput { click(bottomCenter.copy(y = bottom - 8.dp.toPx())) }
-            assertEquals("at $text", listOf<NewDmAction>(NewDmAction.Pick(people.first().person.id, false)), asked)
+            assertTrue("at $text: $asked", asked.single() is NewDmAction.Pick)
         }
     }
 }

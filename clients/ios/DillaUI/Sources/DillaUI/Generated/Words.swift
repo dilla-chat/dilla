@@ -1175,14 +1175,29 @@ public enum Words {
   /// On for everyone here.
   public static func gOnForEveryoneHere() -> String { Self.text("g.on_for_everyone_here") }
 
+  /// The person you picked cannot receive messages. Pick somebody else.
+  public static func g1CannotReceive() -> String { Self.text("g1.cannot_receive") }
+
   /// in a call · {time}
   public static func g1InACallTime(time: String) -> String { Self.text("g1.in_a_call_time", time) }
 
   /// Loading conversations…
   public static func g1LoadingConversations() -> String { Self.text("g1.loading_conversations") }
 
+  /// {n} picked
+  public static func g1NPicked(n: Int) -> String { Self.text("g1.n_picked", n) }
+
+  /// No answer yet. Dilla does not know whether the group was made. Look in your conversations before you start it again.
+  public static func g1NoAnswerYet() -> String { Self.text("g1.no_answer_yet") }
+
   /// No messages yet
   public static func g1NoMessagesYet() -> String { Self.text("g1.no_messages_yet") }
+
+  /// One of the people you picked cannot receive messages. Pick somebody else.
+  public static func g1OneCannotReceive() -> String { Self.text("g1.one_cannot_receive") }
+
+  /// The group is too large. Pick fewer people.
+  public static func g1TooMany() -> String { Self.text("g1.too_many") }
 
   /// {online} online · {conversations} conversations · for one: {online} online · {conversations} conversation
   public static func g1MessagesNOnlineNConversations(online: Int, conversations: Int) -> String { Self.text("g1_messages.n_online_n_conversations", online, conversations) }

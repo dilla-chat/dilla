@@ -424,9 +424,14 @@
     <string name="g_in_this_conversation">In this conversation</string>
     <string name="g_message">Message</string>
     <string name="g_on_for_everyone_here">On for everyone here.</string>
+    <string name="g1_cannot_receive">The person you picked cannot receive messages. Pick somebody else.</string>
     <string name="g1_in_a_call_time">in a call · %1$s</string>
     <string name="g1_loading_conversations">Loading conversations…</string>
+    <string name="g1_n_picked">%1$,d picked</string>
+    <string name="g1_no_answer_yet">No answer yet. Dilla does not know whether the group was made. Look in your conversations before you start it again.</string>
     <string name="g1_no_messages_yet">No messages yet</string>
+    <string name="g1_one_cannot_receive">One of the people you picked cannot receive messages. Pick somebody else.</string>
+    <string name="g1_too_many">The group is too large. Pick fewer people.</string>
     <plurals name="g1_messages_n_online_n_conversations">
         <item quantity="one">%1$,d online · %2$,d conversation</item>
         <item quantity="other">%1$,d online · %2$,d conversations</item>

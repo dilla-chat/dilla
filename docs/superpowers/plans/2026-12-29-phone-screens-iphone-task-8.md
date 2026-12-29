@@ -59,13 +59,14 @@ Read `2026-12-25-phone-screens-iphone-after-task-6.md` and the file for task 7 f
 ## Part (b): Messages, and whom to write to
 
 ### Shared data that changed
-- Words from the desktop: `members.loading`, `settingsRedesign.members.noMatch`, `shell.dms.alone`, `shell.dms.open`, `shell.banner.commandError`. Our own: `g1.loading_conversations`. Size: `pick-person-row`.
-- Seven screens that no board draws: `DMs:state=loading`, `:state=failed`, `:state=actions`, `:state=notify`, `States-G-1:state=alone`, `:state=nomatch`, `:state=refused`. The ids of the part have a reading order.
+- Words from the desktop: `members.loading`, `settingsRedesign.members.noMatch`, `shell.dms.alone`, `shell.dms.open`, `shell.banner.commandError`. Our own: `g1.loading_conversations`, `g1.n_picked`, `g1.no_answer_yet`, `g1.cannot_receive`, `g1.one_cannot_receive`, `g1.too_many`. Size: `pick-person-row`.
+- Nine screens that no board draws: `DMs:state=loading`, `:state=failed`, `:state=actions`, `:state=notify`, `States-G-1:state=alone`, `:state=nomatch`, `:state=refused`, `:state=noanswer`, `:state=noserver`. The ids of the part have a reading order.
 
 ### Types
 - `DmsState(rows: Loadable, online, connection?, callBar?, tabs, sheet?)`; `DmSheet`: `Actions(id, title, isUnread, muted, notify?)`, `Notify(id, state, failed?)`. Actions: `Open`, `Actions`, `MarkRead`, `Mute(id, on)`, `AskNotify`, `Notify(id, choice?)`, `CloseSheet`, `New`, `Search`, `TryAgain`, `Tab`, `OnCall`.
 - `NotifyChoiceState.Conversation(title, choice?, phoneChoice)`: no `choice` means "as the phone's own setting".
-- `NewDmState(query, people: Loadable, chosen, opening, failed?, hasServer, most = 10)`. `isFull` and `button` (off, message, start a group) follow from `chosen`. Actions: `Back`, `Search(query)`, `Pick(id, on)`, `Start`, `TryAgain`.
+- `NewDmState(query, people: Loadable, chosen, opening, failure?, hasServer, most = 10)`. `isFull` and `button` (off, message, start a group) follow from `chosen`; `canStart` from it and the failure; `hidesChosen`: more are ticked than are in sight.
+- `NewDmFailure`: `NoAnswer`, `CannotReceive`, `TooMany`, `Failed(code)`. **The next pick takes it away.** Actions: `Back`, `Search(query)`, `Pick(id, on)`, `Start`, `TryAgain`.
 
 ### Rules
 - **A list whose rows change places stays still under a finger:** a press opens the row it began on. Whoever is at the top sees what comes there; whoever has gone down stays where they are. The same holds for Activity.
@@ -73,16 +74,33 @@ Read `2026-12-25-phone-screens-iphone-after-task-6.md` and the file for task 7 f
 - The two buttons of the header are read after the title and its line, "Search" first.
 - `most` counts the person too: nine others at most. Then the rows that are not ticked are off. `chosen` counts also those that the search does not show now.
 - A person is told by name, handle and presence, and is a checkbox.
-- A search without a match says so under the field, politely, and the field keeps the keyboard. The page is another one where there is nobody to write to at all, and where the person is in no server.
-- The button stands under the list. Where that leaves no room for the rows, as beside a keyboard, it comes after them.
-- A refusal is told by its code, never in the server's words. While the conversation is opened nothing is pressed twice.
+- A search without a match says so under the field, politely, and the field keeps the keyboard. The page is another one where there is nobody to write to at all, and where the person is in no server: "You are not in a server yet" and "Join one with an invite someone sent you." (`shell.noServer.title`, `a4.join_one_with_an_invite`), without a field and without a button. The way to an invite is on Home.
+- "2 picked" stands over the button when the search hides somebody who is ticked. The button without anybody is off and says "Message".
+- The button stands under the list. Where that leaves no room for the rows, as beside a keyboard, it comes after them. On its side beside a keyboard the line under the title also goes from the header to the top of the list. The field stays in sight.
+- **What went wrong**, and what the person is told, over the button:
+
+  | The engine | Case | Sentence | Button |
+  |---|---|---|---|
+  | `Network`, or any error after the instance had said yes (the list could not be read again) | `NoAnswer` | group: "No answer yet. Dilla does not know whether the group was made. Look in your conversations before you start it again."; one person: "Couldn’t reach the server. Try again.", as it is the same conversation at every try | on |
+  | `E_FORBIDDEN`, `E_NOT_FOUND` | `CannotReceive` | one: "The person you picked cannot receive messages. Pick somebody else."; more: "One of the people you picked …". The instance does not say who | off until the choice changes |
+  | `E_INVALID_REQUEST` | `TooMany` | "The group is too large. Pick fewer people." | off until the choice changes |
+  | the rest | `Failed(code)` | the desktop's sentence with the code, never the server's words | on |
+
+- **A try again for a group makes a second group today:** the engine takes a new key for each request. It is to keep one key for one choice (backlog, desktop and phones). Then `NoAnswer` may say "Try again" for a group as well: only `NewDmFailure.words` changes, no type.
+- While the conversation is opened nothing is pressed twice.
+- **The line under a title (`PhoneHeader`, `sub`) wraps and is never cut.** The header grows with it. Only the title itself is one line.
+- **Every sheet with a field needs a button that leaves:** where the title is dropped, its action "Close" is gone with it.
 - **A small sheet beside a keyboard on its side** drops its title where there is no room for it and for what the person is at; for a reader the sheet keeps its name.
 
 ### What the view-model owes these screens
-- A conversation with somebody who is blocked is not in `rows`.
-- `people` is everybody of the open server but the person and the bots.
+- The conversation with one person who is blocked is not in `rows`. A group with them in it stays.
+- `online`: how many people are online, and not idle, of the conversations with one person. Nobody of a group is counted.
+- `people` is everybody of the open server but the person, the bots, and those they have blocked: the conversation with them would not be in the list. (The desktop still offers them.)
+- `most` is what the instance allows (`livekit.max_voice_participants`). No instance tells its clients today; until then it is 10, the board's number, and an instance that allows fewer answers with `TooMany`. The desktop takes 25.
 
 ### For the design
 - The titles take the tokens: 32/36, where `DMs` draws 30/32 and `States-G-1` 30/36.
 - `G-1.1` draws the tab without a mark beside "0 conversations"; Android does the same.
-- With the largest text the line "Pick a member of this server." ends in "…", as every line under a title does (T-410). A reader has all of it.
+- `T-C` and `T-G` have the sentence "Couldn’t reach the server. Try again." and beside it the button "Try again". So have both phones: the last two words are there twice.
+- How many are picked is drawn on no board.
+- "That did not work ({code}). Try again." is the desktop's own sentence, without its "or reload the page". A code tells a person nothing: a wish for both.

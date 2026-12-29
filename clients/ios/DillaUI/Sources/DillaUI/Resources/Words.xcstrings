@@ -4445,6 +4445,17 @@
         }
       }
     },
+    "g1.cannot_receive": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The person you picked cannot receive messages. Pick somebody else."
+          }
+        }
+      }
+    },
     "g1.in_a_call_time": {
       "extractionState": "manual",
       "localizations": {
@@ -4467,6 +4478,28 @@
         }
       }
     },
+    "g1.n_picked": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$lld picked"
+          }
+        }
+      }
+    },
+    "g1.no_answer_yet": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No answer yet. Dilla does not know whether the group was made. Look in your conversations before you start it again."
+          }
+        }
+      }
+    },
     "g1.no_messages_yet": {
       "extractionState": "manual",
       "localizations": {
@@ -4474,6 +4507,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "No messages yet"
+          }
+        }
+      }
+    },
+    "g1.one_cannot_receive": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "One of the people you picked cannot receive messages. Pick somebody else."
+          }
+        }
+      }
+    },
+    "g1.too_many": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The group is too large. Pick fewer people."
           }
         }
       }

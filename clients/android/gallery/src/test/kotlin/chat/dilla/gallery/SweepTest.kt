@@ -63,7 +63,7 @@ class SweepTest {
             "States-C-4:state=actions" to setOf("MI", "SA", "BJ", "MC", "VA", "BW"), "States-C-4:state=owner" to setOf("MI", "SA", "BJ", "MC", "VA", "BW"), "States-C-5:state=never" to setOf("MI", "SA", "BJ", "MC", "VA", "BW"),
             "States-C-4:state=noanswer" to setOf("MI", "SA", "BJ"), "States-C-5:state=failed" to setOf("MI", "SA", "BJ"), "States-C-5:state=unfinished" to setOf("MI", "SA", "BJ"),
             "DMs" to setOf("MI", "BJ", "SA", "LI", "KA"), "DMs:state=actions" to setOf("MI", "BJ", "SA", "LI", "KA"), "DMs:state=notify" to setOf("MI", "BJ", "SA", "LI", "KA"), "G-1.2" to setOf("MI", "BJ", "SA", "LI", "KA", "MV"),
-            "G-1.3" to setOf("MI", "BJ", "SA", "LI", "KA"), "States-G-1:state=refused" to setOf("MI", "BJ", "SA", "LI", "KA"),
+            "G-1.3" to setOf("MI", "BJ", "SA", "LI", "KA"), "States-G-1:state=refused" to setOf("MI", "BJ", "SA", "LI", "KA"), "States-G-1:state=noanswer" to setOf("MI", "BJ", "SA", "LI", "KA"),
             "K-4-sheets:part=half" to setOf("MI", "BJ", "SA", "AD", "LI", "KA", "RB"),
         )
 
