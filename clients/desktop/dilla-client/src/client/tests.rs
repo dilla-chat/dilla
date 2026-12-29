@@ -197,7 +197,7 @@ fn offline_parts_on(
     conn: Arc<Mutex<rusqlite::Connection>>,
     tx: mpsc::UnboundedSender<Update>,
 ) -> (CoreHandle, Arc<Api>, Arc<Engine>) {
-    parts_at("http://127.0.0.1:9", conn, tx)
+    parts_at(crate::http::UNREACHABLE, conn, tx)
 }
 
 /// [`offline_parts_on`] whose HTTP requests go to `base` ([`http_host`]).
@@ -368,8 +368,11 @@ fn canned_publisher(
 ) -> (Publisher, mpsc::UnboundedReceiver<Update>, Arc<Canned>) {
     let (mut p, rx, _state_rx, core, _engine) = offline_publisher();
     let auth = AuthToken::new("token");
-    let http =
-        ReqwestHttp::new(url::Url::parse("http://127.0.0.1:9").unwrap(), auth.clone()).unwrap();
+    let http = ReqwestHttp::new(
+        url::Url::parse(crate::http::UNREACHABLE).unwrap(),
+        auth.clone(),
+    )
+    .unwrap();
     let socket = SocketRequests::new();
     let canned = Arc::new(Canned {
         socket: socket.clone(),
@@ -1065,7 +1068,7 @@ fn offline_publisher_on(
     CoreHandle,
     Arc<Engine>,
 ) {
-    publisher_at("http://127.0.0.1:9", conn)
+    publisher_at(crate::http::UNREACHABLE, conn)
 }
 
 /// [`offline_publisher_on`] whose HTTP requests go to `base` ([`http_host`]).
@@ -2815,8 +2818,11 @@ async fn a_poisoned_core_stops_the_engine_and_is_never_used_again() {
     );
 
     let auth = AuthToken::new("token");
-    let http =
-        ReqwestHttp::new(url::Url::parse("http://127.0.0.1:9").unwrap(), auth.clone()).unwrap();
+    let http = ReqwestHttp::new(
+        url::Url::parse(crate::http::UNREACHABLE).unwrap(),
+        auth.clone(),
+    )
+    .unwrap();
     let api = Arc::new(Api::new(
         http,
         SocketRequests::new(),

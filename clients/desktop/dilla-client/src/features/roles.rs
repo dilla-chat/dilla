@@ -1801,7 +1801,7 @@ mod tests {
         ));
         let auth = crate::auth::AuthToken::new("token");
         let http = crate::http::ReqwestHttp::new(
-            url::Url::parse("http://127.0.0.1:9").unwrap(),
+            url::Url::parse(crate::http::UNREACHABLE).unwrap(),
             auth.clone(),
         )
         .unwrap();

@@ -2811,6 +2811,8 @@ mod tests {
         let host = Asking::new().await;
         let mut app = host.app();
         app.hold_for_test([1; 16], Held::Unfinished);
+        // A folder whose store is open cannot go on Windows.
+        app.core = None;
         let root = host.cfg.data_dir.ancestors().nth(2).unwrap();
         let mut instances = crate::instances::Instances::load(root).unwrap();
         instances.remove(host.cfg.id).unwrap();

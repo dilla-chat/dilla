@@ -1618,7 +1618,7 @@ mod tests {
         Arc<SocketRequests>,
         Arc<std::sync::atomic::AtomicUsize>,
     ) {
-        scripted_at(script, "http://127.0.0.1:9")
+        scripted_at(script, crate::http::UNREACHABLE)
     }
 
     /// [`scripted`], its HTTP requests going to `base`.
