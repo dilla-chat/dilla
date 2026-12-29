@@ -136,15 +136,18 @@ sealed interface MessageMark {
     data object NotSent : MessageMark
     /** Something about it is on its way: a change of one's own, its removal, a reaction or a pin. */
     data object Saving : MessageMark
-    /** That did not arrive. Retry and Discard among the actions are for that then, and not for the message. */
-    data object NotSaved : MessageMark
+    /**
+     * That did not arrive: [what] was asked, and [id] is that of the change itself, with which [MessageAction.RetryChange] and [MessageAction.DiscardChange]
+     * name it. Of several that failed the oldest stands here, and the next once that one is settled.
+     */
+    data class NotSaved(val id: String, val what: MessageActionKind) : MessageMark { override fun toString() = printed(what, id = id) }
     /** Restored from the own backup. It is not drawn, and a reader hears it. */
     data object FromArchive : MessageMark
     /** From before this person came: a member has handed it on. */
     data class SharedBy(val name: String) : MessageMark { override fun toString() = printed(name) }
 }
 
-/** [React] stands first where reactions are allowed: then a chip can be tapped and the sheet begins with a row of emoji. */
+/** Retry and Discard are for a message that was not sent, and never for a change of one. [React] stands first where reactions are allowed: then a chip can be tapped and the sheet begins with a row of emoji. */
 enum class MessageActionKind { React, Reply, ReplyInThread, CopyText, MarkUnread, Pin, Unpin, Edit, Retry, Discard, Delete, Report, Block }
 
 /** [name] is what a screen reader says, in small letters. */
@@ -205,6 +208,9 @@ sealed interface MessageAction {
     /** The sheet with everything that can be done with it. */
     data object OpenActions : MessageAction
     data class Do(val kind: MessageActionKind) : MessageAction
+    /** Of [MessageMark.NotSaved], by its [id]. If that change is not failed any more, nothing happens. */
+    data class RetryChange(val id: String) : MessageAction
+    data class DiscardChange(val id: String) : MessageAction
     /** Adds this person's reaction or takes it away. */
     data class React(val emoji: Emoji) : MessageAction
     data object MoreEmoji : MessageAction

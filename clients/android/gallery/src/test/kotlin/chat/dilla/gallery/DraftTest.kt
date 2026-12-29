@@ -208,7 +208,11 @@ class DraftTest : OnPhone(conversation) {
             Triple("so :gg and more", Suggestion.OfEmoji(Emoji.Sign("\uD83D\uDC4D", "thumbs up")), "so \uD83D\uDC4D and more"),
         )
         for ((before, pick, after) in cases) {
-            page(with("Mira", before).let { it.copy(field = (it.field as FieldState.Open).copy(suggestions = listOf(pick))) }, keepsUp = false) {
+            page(with("Mira").let { it.copy(field = (it.field as FieldState.Open).copy(suggestions = listOf(pick))) }, keepsUp = false) {
+                // The list came at the word, and they have written on.
+                val word = Regex("^.*?[@:]\\S*", RegexOption.DOT_MATCHES_ALL).find(before)!!.value
+                field().performTextInput(word)
+                if (word != before) field().performTextInput(before.removePrefix(word))
                 compose.onAllNodes(hasClickAction() and (hasText("@mira", substring = true) or hasText("thumbs up", substring = true) or hasContentDescription("thumbs up", substring = true)))[0].performClick()
                 assertEquals(after, written())
                 assertEquals("one writes on where one was: $before", after.length, cursor().end)
@@ -230,6 +234,13 @@ class DraftTest : OnPhone(conversation) {
         field().performTextReplacement("hi @lin and mi")
         pick("mira")
         assertEquals("hi @lin and mi@mira ", written())
+    }
+
+    /** The phone was turned: the page is made anew, and the list is still that from before. */
+    @Test fun aListThatIsLateTakesNoNameFromADraft() = page(with("Mira", "hi @lin ").let { it.copy(field = (it.field as FieldState.Open).copy(suggestions = listOf(Suggestion.Someone(Cast.mira.person())))) }, keepsUp = false) {
+        compose.onNode(hasText("@mira", substring = true) and hasClickAction()).performClick()
+        compose.waitForIdle()
+        assertTrue(written(), written().startsWith("hi @lin "))
     }
 
     @Test fun theDraftSurvivesEveryStateOfTheScreen() = page(with("Mira")) {

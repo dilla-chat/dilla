@@ -75,7 +75,7 @@ class HeaderAction(val name: String, val icon: Int, val onClick: () -> Unit)
  */
 @Composable
 fun PhoneHeader(title: String, onBack: () -> Unit, modifier: Modifier = Modifier, sub: String? = null, about: String? = null, sign: String = "", person: Person? = null, actions: List<HeaderAction> = emptyList(), backName: String? = null) = Row(
-    modifier.fillMaxWidth().heightIn(min = if (Dilla.look.stacks) Sizes.largestHeader else if (isLowWindow()) Sizes.touchTarget else Sizes.header).lineBelow(Dilla.colors.hairline).padding(horizontal = Sizes.headerPadding).semantics { isTraversalGroup = true },
+    modifier.fillMaxWidth().heightIn(min = if (Dilla.look.stacks) Sizes.largestHeader else if (isLowWindow()) Sizes.touchTarget else Sizes.header).barOfPage().lineBelow(Dilla.colors.hairline).padding(horizontal = Sizes.headerPadding).semantics { isTraversalGroup = true },
     verticalAlignment = Alignment.CenterVertically,
 ) {
     BackButton(onBack, name = backName ?: Words.factorBack())
@@ -127,7 +127,7 @@ fun HomeHeader(server: ServerHead?, loading: Boolean, onServers: () -> Unit, onS
 }
 
 @Composable
-private fun Modifier.tabHeader(large: Boolean): Modifier = fillMaxWidth().lineBelow(Dilla.colors.hairline).semantics { isTraversalGroup = true }
+private fun Modifier.tabHeader(large: Boolean): Modifier = fillMaxWidth().barOfPage().lineBelow(Dilla.colors.hairline).semantics { isTraversalGroup = true }
     .padding(start = Sizes.headerHomePaddingStart, top = if (large) Sizes.listPadding else Sizes.headerHomePaddingTop, end = Sizes.headerHomePaddingEnd, bottom = if (large) Sizes.largestRowPadding else Sizes.headerHomePaddingBottom)
 
 @Composable

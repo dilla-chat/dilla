@@ -179,33 +179,37 @@ What this does not say: the emulator runs on a fast computer and paints without 
 ## (c1) What a held message offers
 
 ### Types
-- `ConversationSheet` has four more: `actions(id, recent)`, `askDelete(id)`, `whoReacted(id, emoji?)`, `askThrowAway`. Actions: `delete(id)`, `throwChangeAway`.
+- `ConversationSheet` has four more: `actions(id, recent)`, `askDelete(id)`, `whoReacted(id, emoji?)`, `askThrowAway(writing)`. Actions: `delete(id)`, `throwChangeAway(writing)`. `writing` is the number of the text in the field.
 - `Reaction(emoji, count, yours, people)`, `Reactor(person, isYou)`. `people` are those who are known; the others are only counted.
-- `MessageActionKind.unpin`, after `pin`. `MessageMark.saving` and `.notSaved`: something about the message is on its way, or did not arrive.
+- `MessageActionKind.unpin`, after `pin`.
+- `MessageMark.saving`: something about the message is on its way. `MessageMark.notSaved(id, what)`: it did not arrive. **`id` is that of the change itself, not of the message**, and `what` is the action that was asked for (`edit`, `delete`, `react`, `pin`, `unpin`).
+- `MessageAction.retryChange(id)` and `.discardChange(id)`, with the id of the change. **`do(retry)` and `do(discard)` mean the message itself, one that was not sent, and never a change of one.**
 
 ### Rules
 - **A sheet about a message holds its id, and shows the message as it is now.** Rows may come and go behind it. When the message is gone or was deleted, or has no reaction left, the sheet goes too and nothing is sent. This holds for `pickEmoji` as well.
 - In the sheet two quick taps are one, on whichever rows they are: a second tap on an emoji would take the reaction away again.
 - Over the sheet's emoji stands who wrote it and how it begins. What is hidden in it, or is from somebody blocked, is not in that line.
-- **The list of actions is as high as what it holds.** At the token's 50 % "Delete" was below the edge, with nothing that showed it; D-4.1 draws the sheet at about 61 % itself. All other small sheets keep the 50 %.
+- **Every list of actions is as high as what it holds:** of a message, a channel, a server and a conversation, and what can be attached (`ActionSheet` on Android). **It grows until the bar at the top of the page would no longer be in sight, and from there on it scrolls.** Where the bar takes more than half of a low screen, the list has half. At the token's 50 % "Delete" was below the edge, with nothing that showed it; D-4.1 draws the sheet at about 61 % itself. The other small sheets, such as questions and "Who reacted", keep the 50 %.
 - A message that is not sent offers "Copy text", "Retry" (if it failed) and "Discard". Whoever may not write or react has "Copy text", "Mark unread" and "Report this message", and no row of emoji. The page shows what `actions` holds, in its order.
 - "Delete" in the sheet asks first (`askDelete`), and only the button of the question is `delete(id)`.
 - **Who reacted:** what was held stands first, then the others by how many they are. The page changes between them by itself. If the one that is looked at is taken back, the first is shown.
-  - "Mira, Björn and you reacted with 👍", this person last. With more: "Mira, Björn and 5 others reacted with 👍", the known ones as rows, and "and 4 more". Where too few are known for a true sentence there is none.
-- **Cancel after a change that was not saved asks first:** "Throw your change away?", "Keep writing", "Throw away". Any other Cancel does not ask.
-- `saving`: "saving…" under the message. `notSaved`: "not saved" with "retry" and "discard", which are for that change and not for the message.
-- Once the sheet is gone after "Reply" or "Edit" the field has the cursor and the keyboard opens. A draft that answered something before the page opened does not open it.
+  - "Mira, Björn and you reacted with 👍", this person last. With more: "Mira, Björn and 5 others reacted with 👍", the known ones as rows, and "and 4 more". Where too few are known for a true sentence there is none. "Mira, Björn and Ada reacted" is for three in all: of more, two are named and the others counted, also when all are known.
+  - They keep the places in which they stood as the sheet opened. A new one stands behind them.
+- **Cancel after a change that was not saved asks first:** "Throw your change away?", "Keep writing", "Throw away". Any other Cancel does not ask. The question stands only while the change with that number is still one that failed: if the message is deleted meanwhile, it goes, and the draft that came back is not touched.
+- `saving`: "saving…" under the message. `notSaved`: what it was and "not saved", as "Delete · not saved", with "retry" and "discard" beside it. Both are drawn and said on every message, also on one that this device cannot read. The two buttons are not in the message's sheet, where a "Discard" beside "Delete" would read as if it were about the message.
+- **Several changes of one message can have failed.** The oldest stands there, and the next one once it is settled. Of two quick taps on the two buttons only the first counts, so a double tap gives up one change and not two.
+- After "Reply" or "Edit", from the sheet, a swipe or a reader, the field has the cursor once it holds the answer or the change, and the keyboard opens. **Only the tap does that:** not a draft that answered something before, and not when its original is changed or deleted.
 
 ### What the view-model owes this screen
 - It answers each action of a sheet with another state of `sheet`: null, or the next question. It also clears `sheet` when the message is gone; the page only hides it.
-- `retry` and `discard` go to the change where the mark is `notSaved`, and to the message where it is `notSent`.
+- `retryChange(id)` and `discardChange(id)` go to that change alone. **If it is not failed any more, or not there, nothing happens,** and nothing else is taken in its place. The same for `retry` and `discard` of a message that is on its way or has arrived.
 - `people` without anybody who is blocked; they stay counted.
 
 ### What the engine gives today, and what is open
 | What the page shows | Today | Open |
 |---|---|---|
 | Who reacted | up to three: this person first, then the newest (`Reaction.reactors`) | everybody; until then "and 4 more" |
-| A removal, a reaction or a pin on its way, or failed | yes (`PendingAction`, `failed`, `reason`), with retry and discard | |
+| A removal, a reaction or a pin on its way, or failed | yes (`PendingAction`: its own `msg_id`, `kind`, `failed`, `reason`); `retry` and `discard` take that id. `retry` refuses one that has not failed, but `discard` also drops one that is still on its way | the view-model looks whether that change has failed before it calls `discard` |
 | Retry of a message whose file is gone | a sentence on the desktop (`shell.message.attachmentGone`) | not on this page yet |
-| The five recent emoji | not looked up for this part | where they are kept |
+| The five recent emoji | yes: the engine keeps up to 32, newest first, in the account's record (`emoji.recent`), the same on every device. The sheet shows the first five; what is picked is told to the engine (`picked`). The phone keeps no list of its own | which five a new account sees, before anything was picked |
 | Sound and video in place | not part of this | comes with the viewer, (c2) |

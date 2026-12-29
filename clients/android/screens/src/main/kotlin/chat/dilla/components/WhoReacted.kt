@@ -31,7 +31,10 @@ import chat.dilla.model.Reactor
 /** Who reacted to a message, one emoji after the other. [first]: the one that was held, which stands first; the others go by how many they are. */
 @Composable
 fun WhoReacted(reactions: List<Reaction>, first: Emoji?, onClose: () -> Unit) = BottomSheet(SheetSize.Small, Words.d4WhoReacted(), onClose, look = SheetTitle.Unseen) {
-    val sorted = reactions.sortedWith(compareByDescending<Reaction> { it.emoji == first }.thenByDescending { it.count })
+    val byCount = reactions.sortedWith(compareByDescending<Reaction> { it.emoji == first }.thenByDescending { it.count })
+    // They keep the places in which they stood as it opened. What comes later stands behind them.
+    val places = remember { byCount.map { it.emoji } }
+    val sorted = byCount.sortedBy { reaction -> places.indexOf(reaction.emoji).let { if (it < 0) places.size else it } }
     var looksAt by remember { mutableStateOf(first) }
     // It can be taken back while somebody looks.
     val shown = sorted.firstOrNull { it.emoji == looksAt } ?: sorted.firstOrNull() ?: return@BottomSheet
@@ -67,8 +70,7 @@ private fun who(people: List<Reactor>, count: Int): String? {
         names.size < minOf(count, 2) || count < 1 -> null
         count == 1 -> Words.shellMessageReactorsOne(names[0])
         count == 2 -> Words.shellMessageReactorsTwo(names[0], names[1])
-        count == names.size -> Words.shellMessageReactorsThree(names[0], names[1], names[2])
-        count == 3 -> null
+        count == 3 -> if (names.size == 3) Words.shellMessageReactorsThree(names[0], names[1], names[2]) else null
         else -> Words.shellMessageReactorsMany(names[0], names[1], count - 2)
     }
 }

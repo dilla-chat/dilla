@@ -157,8 +157,10 @@ fun MessageView(message: MessageRow, onAction: (MessageAction) -> Unit, modifier
                 .then(if (isOne) Modifier else Modifier.semantics { isTraversalGroup = true }).padding(start = Sizes.marginRow, top = above, end = Sizes.marginRow, bottom = gap),
         ) {
             Written(message, spans, parts.takeIf { isOne }, onAction)
-            if (MessageMark.NotSent in message.marks) Failed(Words.shellMessageFailed(), message, onAction)
-            else if (MessageMark.NotSaved in message.marks) Failed(Words.shellMessageNotSaved(), message, onAction)
+            if (MessageMark.NotSent in message.marks) {
+                val (retry, discard) = listOf(MessageActionKind.Retry, MessageActionKind.Discard).map { kind -> MessageAction.Do(kind).takeIf { kind in message.actions } }
+                Failed(Words.shellMessageFailed(), retry, discard, onAction)
+            } else message.notSaved?.let { Failed(it.words(message.author.name), MessageAction.RetryChange(it.id), MessageAction.DiscardChange(it.id), onAction) }
             if (message.files.isNotEmpty()) Attachments(message.files, onAction, Modifier.padding(top = Sizes.attachmentGap), silent = isOne)
             if (message.preview != null) PreviewCard(message.preview, { onAction(MessageAction.OpenPreview) }, Modifier.padding(top = Sizes.attachmentGap), silent = isOne)
             if (message.reactions.isNotEmpty()) Reactions(message.reactions, canReact, onAction, silent = isOne, all = message.opened.reactions, onDown = { held.byPart = true })
@@ -166,6 +168,11 @@ fun MessageView(message: MessageRow, onAction: (MessageAction) -> Unit, modifier
         }
     }
 }
+private val MessageRow.notSaved: MessageMark.NotSaved? get() = marks.firstNotNullOfOrNull { it as? MessageMark.NotSaved }
+/** With what it was: of two that failed, one after the other stands there. */
+@Composable
+private fun MessageMark.NotSaved.words(author: String): String = "${what.words(author)} · ${Words.shellMessageNotSaved()}"
+
 /** Whether the finger that is down is on a part with a long press of its own. */
 private class Held { var byPart = false }
 
@@ -220,22 +227,28 @@ private fun Written(message: MessageRow, spans: List<Span>?, parts: List<Part>?,
             customActions = actions.map { part -> CustomAccessibilityAction(plain(part.words)) { act(part.tap); true } }
         },
     ) {
-        if (spans == null) {
-            Quiet(if (message.body == MessageBody.Deleted) Words.shellMessageDeleted() else Words.shellMessageCannotRead())
-            return@Column
-        }
-        if (reply != null) ReplyLineView(reply, silent = parts != null) { act(MessageAction.OpenOriginal) }
-        if (message.startsGroup) Head(message)
-        val shared = message.marks.firstNotNullOfOrNull { it as? MessageMark.SharedBy }?.let { Words.historySharedBy(it.name) }
         val state = when {
             MessageMark.Sending in message.marks -> Words.shellMessagePending()
             MessageMark.Waiting in message.marks -> Words.d2WaitingToSendNoConnection()
             MessageMark.Saving in message.marks -> Words.shellMessageSaving()
             else -> null
         }
+        val stateLine = @Composable { if (state != null) DillaText(state, Type.extraSmall, Modifier.padding(top = Sizes.messageStateGap).unspoken(), Dilla.colors.textQuiet) }
+        val notSaved = message.notSaved?.words(message.author.name)
+        if (spans == null) {
+            Box {
+                Quiet(if (message.body == MessageBody.Deleted) Words.shellMessageDeleted() else Words.shellMessageCannotRead())
+                Said(listOfNotNull(state, notSaved))
+            }
+            stateLine()
+            return@Column
+        }
+        if (reply != null) ReplyLineView(reply, silent = parts != null) { act(MessageAction.OpenOriginal) }
+        if (message.startsGroup) Head(message)
+        val shared = message.marks.firstNotNullOfOrNull { it as? MessageMark.SharedBy }?.let { Words.historySharedBy(it.name) }
         val before = listOfNotNull(listOfNotNull(message.author.name, Tag.Bot.spoken().takeIf { message.author.isBot }, message.time).joinToString(), Words.voiceRoomYou().takeIf { message.own }, Words.d2BlockedMessage().takeIf { message.body is MessageBody.Blocked })
         val after = listOfNotNull(
-            Words.shellMessageEdited().takeIf { MessageMark.Edited in message.marks }, Words.shellMessagePinned().takeIf { MessageMark.Pinned in message.marks }, Words.archiveLabel().takeIf { MessageMark.FromArchive in message.marks }, shared, answers, state, Words.shellMessageFailed().takeIf { MessageMark.NotSent in message.marks }, Words.shellMessageNotSaved().takeIf { MessageMark.NotSaved in message.marks },
+            Words.shellMessageEdited().takeIf { MessageMark.Edited in message.marks }, Words.shellMessagePinned().takeIf { MessageMark.Pinned in message.marks }, Words.archiveLabel().takeIf { MessageMark.FromArchive in message.marks }, shared, answers, state, Words.shellMessageFailed().takeIf { MessageMark.NotSent in message.marks }, notSaved,
         ) + hanging
         val isOnItsWay = message.marks.any { it == MessageMark.Sending || it == MessageMark.Waiting || it == MessageMark.NotSent }
         Box(Modifier.padding(top = if (Dilla.look.stacks) Sizes.rowPreviewGap else if (message.startsGroup) Sizes.messagePaddingBottom else 0.dp)) {
@@ -244,7 +257,7 @@ private fun Written(message: MessageRow, spans: List<Span>?, parts: List<Part>?,
             else MessageText(spans, onAction, color = if (isOnItsWay) Dilla.colors.textQuiet else Dilla.colors.textBody, opened = message.opened.hidden, isOne = parts != null)
             Said(after)
         }
-        if (state != null) DillaText(state, Type.extraSmall, Modifier.padding(top = Sizes.messageStateGap).unspoken(), Dilla.colors.textQuiet)
+        stateLine()
     }
 }
 
@@ -323,12 +336,14 @@ fun NewMessagesLine(modifier: Modifier = Modifier) = SectionLine(Words.messagesN
 private fun Quiet(text: String) =
     BasicText(text, Modifier.padding(vertical = Sizes.messageStateGap), Type.`interface`.style(Dilla.colors.textQuiet).copy(fontStyle = FontStyle.Italic))
 
+/** [what] did not arrive. Of two quick taps on the two buttons the first counts: once a change is settled, the next one that failed stands in its place. */
 @Composable
-private fun Failed(what: String, message: MessageRow, onAction: (MessageAction) -> Unit) = FlowRow(Modifier.overlapping(Sizes.fieldPadding), itemVerticalAlignment = Alignment.CenterVertically) {
-    DillaText(what, Type.`interface`, Modifier.unspoken(), Colors.danger)
+private fun Failed(what: String, retry: MessageAction?, discard: MessageAction?, onAction: (MessageAction) -> Unit) = FlowRow(Modifier.overlapping(Sizes.fieldPadding), itemVerticalAlignment = Alignment.CenterVertically) {
+    val once = onceForAll(Unit, onAction)
     val type = Type.`interface`
-    if (MessageActionKind.Retry in message.actions) WordButton(Words.shellMessageRetry(), { onAction(MessageAction.Do(MessageActionKind.Retry)) }, type = type)
-    if (MessageActionKind.Discard in message.actions) WordButton(Words.shellMessageDiscard(), { onAction(MessageAction.Do(MessageActionKind.Discard)) }, type = type, color = Colors.textStrong)
+    DillaText(what, type, Modifier.unspoken(), Colors.danger)
+    if (retry != null) WordButton(Words.shellMessageRetry(), { once(retry) }, type = type)
+    if (discard != null) WordButton(Words.shellMessageDiscard(), { once(discard) }, type = type, color = Colors.textStrong)
 }
 
 /** Nothing of it is drawn or said, nor who wrote it, before a tap. */

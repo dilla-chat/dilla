@@ -17,6 +17,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.Layout
@@ -56,12 +57,15 @@ import chat.dilla.design.Words
 import chat.dilla.design.isolated
 import chat.dilla.design.safeName
 import chat.dilla.design.style
+import chat.dilla.model.Editing
 import chat.dilla.model.FieldAction
 import chat.dilla.model.FieldState
+import chat.dilla.model.MessageAction
 import chat.dilla.model.MessageActionKind
 import chat.dilla.model.MessageRow
 import chat.dilla.model.RemoteId
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 /** What people have written, and the field to write in. [onAction] is told with each action for which conversation it is: the app may have gone on to another meanwhile. */
 @Composable
@@ -70,8 +74,18 @@ fun ConversationScreen(state: ConversationState, onAction: (of: RemoteId, Conver
 @Composable
 private fun Page(state: ConversationState, send: (ConversationAction) -> Unit) {
     val sheet = state.sheet?.takeIf { it.stands(state) }
-    SheetOver(sheet?.let { { Sheet(it, state, send) } }) { Conversation(state, isUnder = sheet != null, send) }
+    // Whoever answers or changes a message writes next. What a draft held before, or what becomes of it, is no reason to open the keyboard.
+    var writesNext by remember { mutableStateOf(false) }
+    val act = remember(send) { { action: ConversationAction ->
+        if (action is ConversationAction.Act && action.action.let { it is MessageAction.Do && (it.kind == MessageActionKind.Reply || it.kind == MessageActionKind.Edit) }) writesNext = true
+        send(action)
+    } }
+    if (writesNext) LaunchedEffect(Unit) { delay(ANSWERED_WITHIN); writesNext = false }
+    SheetOver(sheet?.let { { Sheet(it, state, act) } }) { Conversation(state, writesNext && sheet == null, { writesNext = false }, act) }
 }
+
+/** The app shows what a tap has brought long before that, in milliseconds. */
+private const val ANSWERED_WITHIN = 1000L
 
 private fun ConversationState.message(id: String): MessageRow? = (content as? Content.Rows)?.rows?.firstNotNullOfOrNull { row -> (row as? ConversationRow.Message)?.message?.takeIf { it.id == id } }
 /** Whether what it is about is still there, and can still be done. */
@@ -80,25 +94,24 @@ private fun ConversationSheet.stands(state: ConversationState): Boolean = when (
     is ConversationSheet.AskDelete -> state.message(id)?.actions?.contains(MessageActionKind.Delete) == true
     is ConversationSheet.WhoReacted -> state.message(id)?.reactions?.isNotEmpty() == true
     is ConversationSheet.PickEmoji -> state.message(id)?.actions?.contains(MessageActionKind.React) == true
-    is ConversationSheet.Attach, is ConversationSheet.TooLarge, ConversationSheet.AskThrowAway -> true
+    is ConversationSheet.AskThrowAway -> (state.field as? FieldState.Open)?.let { it.editing is Editing.Failed && it.writing == writing } == true
+    is ConversationSheet.Attach, is ConversationSheet.TooLarge -> true
 }
 
-/** [isUnder]: a sheet lies over it. */
+/** [writesNext]: the field is to have the cursor, once it holds the answer or the change; [onWrites] is told. */
 @Composable
-private fun Conversation(state: ConversationState, isUnder: Boolean, send: (ConversationAction) -> Unit) {
+private fun Conversation(state: ConversationState, writesNext: Boolean, onWrites: () -> Unit, send: (ConversationAction) -> Unit) {
     Column(Modifier.fillMaxSize().background(Colors.ground).windowInsetsPadding(WindowInsets.safeDrawing)) {
         if (state.connection != null) ConnectionLineView(state.connection)
         val isShort = isShort()
         val onField = { action: FieldAction -> send(ConversationAction.Field(action)) }
         val suggestions = (state.field as? FieldState.Open)?.suggestions.orEmpty()
         val writing = rememberWriting(state.field, onField)
-        // Whoever answers or changes a message writes next. A draft that did so before is no reason to open the keyboard.
-        val about = (state.field as? FieldState.Open)?.run { reply to writing.takeIf { editing != null } }
-        val was = remember { mutableStateOf(about) }
-        LaunchedEffect(about, isUnder) {
-            if (isUnder || about == was.value) return@LaunchedEffect
-            was.value = about
-            if (about != null && (about.first != null || about.second != null)) writing?.focus?.requestFocus()
+        val holds = (state.field as? FieldState.Open)?.run { reply != null || editing != null } == true
+        LaunchedEffect(writesNext, holds) {
+            if (!writesNext || !holds) return@LaunchedEffect
+            writing?.focus?.requestFocus()
+            onWrites()
         }
         // Told once for each list, and not again as it gets shorter.
         val offered = remember(suggestions.isEmpty()) { suggestions.size }
@@ -185,9 +198,9 @@ private fun Sheet(sheet: ConversationSheet, state: ConversationState, send: (Con
         is ConversationSheet.Actions -> state.message(sheet.id)?.let { message -> MessageSheet(message, sheet.recent, { send(ConversationAction.Act(sheet.id, it)) }, close, saysWhich = true) }
         is ConversationSheet.AskDelete -> Question(Words.shellDeleteTitle(), Words.shellDeleteBody(), SheetAction(Words.shellDeleteConfirm(), danger = true) { send(ConversationAction.Delete(sheet.id)) }, onCancel = close)
         is ConversationSheet.WhoReacted -> WhoReacted(state.message(sheet.id)?.reactions.orEmpty(), sheet.emoji, close)
-        ConversationSheet.AskThrowAway -> Question(
+        is ConversationSheet.AskThrowAway -> Question(
             Words.eThrowChangeAway(), Words.eTheMessageStaysAsItWas(), SheetAction(Words.eKeepWriting(), onClick = close),
-            SheetAction(Words.eThrowAway(), danger = true) { send(ConversationAction.ThrowChangeAway) }, close,
+            SheetAction(Words.eThrowAway(), danger = true) { send(ConversationAction.ThrowChangeAway(sheet.writing)) }, close,
         )
         is ConversationSheet.PickEmoji -> EmojiPicker(sheet.state, { send(ConversationAction.OfEmoji(it)) }, close)
     }

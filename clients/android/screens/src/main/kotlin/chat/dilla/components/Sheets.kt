@@ -35,8 +35,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableIntState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -62,6 +64,8 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -103,6 +107,14 @@ import kotlinx.coroutines.launch
 /** Whether a sheet is wanted, and whom it tells that it has gone. */
 private class SheetTurn(val isOpen: Boolean, val focus: FocusRequester, val onGone: () -> Unit)
 private val LocalSheetTurn = staticCompositionLocalOf<SheetTurn> { error("no SheetOver around this sheet") }
+/** Where the bar at the top of the page ends, in pixels from its upper edge: a list of actions leaves that in sight. */
+private val LocalBarEnd = staticCompositionLocalOf<MutableIntState?> { null }
+/** For the bar at the top of a page. */
+@Composable
+internal fun Modifier.barOfPage(): Modifier {
+    val end = LocalBarEnd.current ?: return this
+    return onPlaced { end.intValue = (it.positionInRoot().y + it.size.height).roundToInt() }
+}
 
 /**
  * A [page], and over it the [sheet] while there is one. Meanwhile neither a finger, a keyboard nor a screen reader gets to the page; when
@@ -113,6 +125,7 @@ fun SheetOver(sheet: (@Composable () -> Unit)?, modifier: Modifier = Modifier, p
     val isOpen by rememberUpdatedState(sheet != null)
     val (behind, over) = remember { FocusRequester() to FocusRequester() }
     val kept = remember { Kept() }
+    val barEnd = remember { mutableIntStateOf(0) }
     var isThere by remember { mutableStateOf(false) }
     if (sheet != null) {
         kept.sheet = sheet
@@ -128,8 +141,8 @@ fun SheetOver(sheet: (@Composable () -> Unit)?, modifier: Modifier = Modifier, p
         Box(
             Modifier.fillMaxSize().focusRequester(behind).focusProperties { onEnter = { if (isOpen) cancelFocusChange() } }.focusGroup()
                 .then(if (sheet == null) Modifier else Modifier.clearAndSetSemantics {}),
-        ) { page() }
-        if (isThere) CompositionLocalProvider(LocalSheetTurn provides SheetTurn(sheet != null, over) { isThere = false }) { kept.sheet?.invoke() }
+        ) { CompositionLocalProvider(LocalBarEnd provides barEnd) { page() } }
+        if (isThere) CompositionLocalProvider(LocalSheetTurn provides SheetTurn(sheet != null, over) { isThere = false }, LocalBarEnd provides barEnd) { kept.sheet?.invoke() }
     }
 }
 private class Kept(var sheet: (@Composable () -> Unit)? = null)
@@ -188,7 +201,7 @@ private class SheetPlace(private val top: Int) {
 /**
  * A sheet from the lower edge, inside a [SheetOver]. Pulling it down, a tap beside it and the way back of the phone all ask for [onClose].
  * From when it begins to leave it takes no finger any more: what it asked is answered, or is no question now. A keyboard stays in it: beyond its last button there is nothing. It is no window of its own: its height, what lies behind it and how it moves are the design's.
- * [showsAll]: a small one is as high as what it holds. Of a list that ends at half of the page nobody sees that it goes on, and the last of it is what cannot be undone.
+ * [showsAll]: a small one is as high as what it holds, up to the bar of the page. Of a list that ends at half of the page nobody sees that it goes on, and the last of it is what cannot be undone.
  */
 @Composable
 fun BottomSheet(size: SheetSize, title: String, onClose: () -> Unit, modifier: Modifier = Modifier, look: SheetTitle = SheetTitle.Large, showsAll: Boolean = false, content: @Composable () -> Unit) {
@@ -241,6 +254,7 @@ fun BottomSheet(size: SheetSize, title: String, onClose: () -> Unit, modifier: M
 
     val shape = RoundedCornerShape(topStart = Sizes.radiusSheetTop, topEnd = Sizes.radiusSheetTop)
     val (edge, scrim) = Dilla.colors.cardEdge to Dilla.colors.scrim
+    val barEnd = LocalBarEnd.current
     val aboveFull = with(density) { WindowInsets.statusBars.getTop(this) + Sizes.sheetFullTopBelowStatus.roundToPx() }
     // With large text or on a low phone half of the screen holds too little of a question or its answers.
     val stacks = Dilla.look.stacks
@@ -257,7 +271,8 @@ fun BottomSheet(size: SheetSize, title: String, onClose: () -> Unit, modifier: M
                 val full = max(0, room.maxHeight - aboveFull)
                 val half = room.maxHeight - room.maxHeight * Sizes.sheetHalfTop / WHOLE.toInt()
                 val sheet = when (size) {
-                    SheetSize.Small -> measurable.measure(room.copy(minHeight = 0, maxHeight = if (showsAll || stacks || room.maxHeight < Sizes.lowPhone.roundToPx()) full else minOf(full, room.maxHeight * Sizes.sheetSmallMax / WHOLE.toInt())))
+                    // Under a bar that takes half of a low phone too little of the list would be left.
+                    SheetSize.Small -> measurable.measure(room.copy(minHeight = 0, maxHeight = if (showsAll) (room.maxHeight - (barEnd?.intValue ?: 0)).coerceIn(minOf(half, full), full) else if (stacks || room.maxHeight < Sizes.lowPhone.roundToPx()) full else minOf(full, room.maxHeight * Sizes.sheetSmallMax / WHOLE.toInt())))
                     SheetSize.Full -> measurable.measure(room.copy(minHeight = full, maxHeight = full))
                     SheetSize.Half -> (half + (full - half) * (place.at - 1).coerceAtLeast(0f)).roundToInt().let { measurable.measure(room.copy(minHeight = it, maxHeight = it)) }
                 }

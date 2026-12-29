@@ -62,7 +62,7 @@ internal class Writing(val typing: Typing, private var state: FieldState.Open, p
 
     private fun aim() {
         val (text, selection) = typing.value.text to typing.value.selection
-        if (selection.collapsed) text.signBefore(selection.end)?.takeIf { from -> (from until selection.end).none { text[it].isWhitespace() } }?.let { word = it }
+        if (selection.collapsed) text.wordAt(selection.end)?.let { word = it }
     }
 
     /**
@@ -71,7 +71,7 @@ internal class Writing(val typing: Typing, private var state: FieldState.Open, p
      */
     fun pick(suggestion: Suggestion) {
         val (text, cursor) = typing.value.text to typing.value.selection.end
-        val from = word ?: text.signBefore(cursor)
+        val from = word ?: text.wordAt(cursor)
         if (from == PICKED) return
         val start = from?.takeIf { it < cursor && text[it] in SIGNS } ?: cursor
         val end = (start until cursor).firstOrNull { text[it].isWhitespace() } ?: cursor
@@ -108,6 +108,8 @@ private const val SIGNS = "@#:"
 private const val OPENERS = "([{\"'"
 /** The nearest sign before the place [at] that begins a word. */
 private fun String.signBefore(at: Int): Int? = (at - 1 downTo 0).firstOrNull { this[it] in SIGNS && (it == 0 || this[it - 1].isWhitespace() || this[it - 1] in OPENERS) }
+/** Where the word begins that is being written at the place [at], if it begins with a sign. */
+private fun String.wordAt(at: Int): Int? = signBefore(at)?.takeIf { from -> (from until at).none { this[it].isWhitespace() } }
 /** How many characters stand before the place [at], which the phone counts in units. */
 private fun String.signs(at: Int) = codePointCount(0, at)
 

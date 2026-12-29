@@ -145,11 +145,11 @@ private fun afterOn(state: ConversationState, action: ConversationAction): Conve
     is ConversationAction.NewsGone, is ConversationAction.OpenNews -> state.copy(news = null)
     ConversationAction.CloseSheet, is ConversationAction.SendSmaller -> state.copy(sheet = null)
     is ConversationAction.Delete -> state.copy(sheet = null).changed(action.id) { copy(body = MessageBody.Deleted, reactions = emptyList(), files = emptyList(), thread = null, actions = emptyList()) }
-    ConversationAction.ThrowChangeAway -> state.copy(sheet = null).field { fieldAfter(this, FieldAction.Cancel(writing)) }
+    is ConversationAction.ThrowChangeAway -> state.copy(sheet = null).field { fieldAfter(this, FieldAction.Cancel(action.writing)) }
     is ConversationAction.OfEmoji -> state.copy(sheet = (state.sheet as? ConversationSheet.PickEmoji)?.let { sheet ->
         when (val picked = action.action) { is EmojiPickerAction.Search -> sheet.copy(state = sheet.state.copy(query = picked.query)); is EmojiPickerAction.ShowTab -> sheet.copy(state = sheet.state.copy(tab = picked.tab)); is EmojiPickerAction.Pick -> null }
     })
-    is ConversationAction.Field -> if (action.action == FieldAction.Attach) state.copy(sheet = ConversationSheet.Attach()) else if (action.action is FieldAction.Cancel && (state.field as? FieldState.Open)?.editing is Editing.Failed) state.copy(sheet = ConversationSheet.AskThrowAway) else (state.field as? FieldState.Open)?.let { state.copy(field = fieldAfter(it, action.action)) } ?: state
+    is ConversationAction.Field -> if (action.action == FieldAction.Attach) state.copy(sheet = ConversationSheet.Attach()) else if (action.action is FieldAction.Cancel && (state.field as? FieldState.Open)?.editing is Editing.Failed) state.copy(sheet = ConversationSheet.AskThrowAway((action.action as FieldAction.Cancel).writing)) else (state.field as? FieldState.Open)?.let { state.copy(field = fieldAfter(it, action.action)) } ?: state
     is ConversationAction.Act -> acted(state, action.id, action.action)
     else -> state
 }
