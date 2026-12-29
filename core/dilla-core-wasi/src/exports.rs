@@ -1734,14 +1734,15 @@ mod tests {
     /// shim (§3).
     #[test]
     fn an_abi_version_two_request_is_refused() {
-        for old in [2u64, 3, 4, 5, 6, 7, 8, 9, 10] {
+        for old in 2..dilla_core::ABI_VERSION {
             let r = req(|e| {
                 e.array(1).uint(old);
             });
             let (code, detail) = failure(&dispatch("dilla_abi", &r));
             assert_eq!(code, crate::abi::E_ABI_VERSION);
             assert!(
-                detail.contains(&old.to_string()) && detail.contains("11"),
+                detail.contains(&old.to_string())
+                    && detail.ends_with(&dilla_core::ABI_VERSION.to_string()),
                 "detail: {detail}"
             );
         }
