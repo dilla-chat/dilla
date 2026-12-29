@@ -91,8 +91,8 @@ private fun Step(n: Int) {
 
 @Composable
 fun StartScreen(state: StartState, send: (StartAction) -> Unit) {
-    val asks = (state.unfinished as? Unfinished.Unknown)?.forgetting == true
-    SheetOver(if (asks) ({ ForgetSignUp({ send(StartAction.KeepSignUp) }, { send(StartAction.ForgetSignUp) }) }) else null) { StartPage(state, send) }
+    val inDoubt = state.unfinished as? Unfinished.Unknown
+    SheetOver(inDoubt?.forget?.let { { ForgetSignUp(inDoubt.instance, it, { send(StartAction.KeepSignUp) }, { send(StartAction.ForgetSignUp) }, inDoubt.isMade) } }) { StartPage(state, send) }
 }
 
 @Composable
@@ -106,14 +106,14 @@ private fun StartPage(state: StartState, send: (StartAction) -> Unit) = Onboardi
         null -> Unit
         Unfinished.NoAccount -> BannerBlock(BannerKind.Warning, Words.a3NoAccountStartOver(), under)
         is Unfinished.Unknown -> {
-            AccountUnknown(unfinished.instance.shown, under, onAskAgain = if (unfinished.asking) null else ({ send(StartAction.AskAgain) }))
+            AccountUnknown(unfinished.instance.shown, under, onAskAgain = if (unfinished.asking) null else ({ send(StartAction.AskAgain) }), unfinished.isMade)
             TextButton(Words.bootRevokedAction(), { send(StartAction.ForgetDevice) }, Modifier.fillMaxWidth(), quiet = true)
         }
     }
     // While something is checked or wrong, the page is about that alone.
     if (atRest) DillaText(Words.a1StartConnectToTheDillaAddress(), Type.body, Modifier.padding(top = Sizes.fieldBelow), Dilla.colors.textQuiet)
     Gap(Sizes.formFieldTop)
-    val inviteProblem = if (state.isRefused) accountIsUnknown(checkNotNull(state.inviteHost).shown) else Words.a1CouldNotJoinPasteA().takeIf { state.problem == StartProblem.BadInvite }
+    val inviteProblem = if (state.isRefused) accountIsUnknown(checkNotNull(state.inviteHost).shown, (state.unfinished as? Unfinished.Unknown)?.isMade == true) else Words.a1CouldNotJoinPasteA().takeIf { state.problem == StartProblem.BadInvite }
     val connect = { if (!state.isRefused) send(StartAction.Connect) }
     LabelledField(
         Words.onboardingConnectInvite(), state.invite.text, { send(StartAction.EditInvite(Secret(it))) }, FieldKind.Invite, busy = state.checking, hint = Words.a1StartHttps(), error = inviteProblem,

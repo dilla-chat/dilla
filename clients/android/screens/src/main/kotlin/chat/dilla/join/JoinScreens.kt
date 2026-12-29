@@ -70,6 +70,7 @@ import chat.dilla.components.StepTitle
 import chat.dilla.components.TextButton
 import chat.dilla.components.WordButton
 import chat.dilla.components.accountIsUnknown
+import chat.dilla.components.didNotWork
 import chat.dilla.components.letterByLetter
 import chat.dilla.components.placeOf
 import chat.dilla.components.stacks
@@ -81,8 +82,8 @@ import chat.dilla.design.Sizes
 import chat.dilla.design.Type
 import chat.dilla.design.Words
 import chat.dilla.design.isolated
-import chat.dilla.design.plain
 import chat.dilla.model.BannerKind
+import chat.dilla.model.Held
 import chat.dilla.model.Host
 import chat.dilla.model.Refusal
 import chat.dilla.model.SecondFactor
@@ -195,16 +196,17 @@ private fun ColumnScope.NewAccount(state: AccountState, send: (AccountAction) ->
     if (!isWrong && state.failure == null) SignInInstead(enabled = !state.busy) { send(AccountAction.SignIn) }
 }
 
-/** Why the last try came to nothing. [onTryAgain]: null where a banner below this one has the button. */
+/** Why the last try came to nothing. [onTryAgain]: null where a banner below this one has the button. With [mayExist] nobody knows that no account was made. */
 @Composable
-private fun NotMade(failure: AccountFailure?, instance: Host, onTryAgain: (() -> Unit)?) {
+private fun NotMade(failure: AccountFailure?, instance: Host, onTryAgain: (() -> Unit)?, mayExist: Boolean = false) {
     val top = Modifier.padding(top = Sizes.formTitleTop)
     when (failure) {
         null -> Unit
         AccountFailure.ConnectionDropped -> Dropped(onTryAgain)
         is AccountFailure.TooManyTries -> BannerBlock(BannerKind.Warning, if (failure.seconds == null) Words.onboardingErrorRateLimitedNoWait() else Words.onboardingErrorRateLimited(failure.seconds), top, counts = true)
         AccountFailure.DetailsRefused -> BannerBlock(BannerKind.Error, Words.onboardingErrorDetailsRefused(isolated(instance.shown)), top)
-        is AccountFailure.Refused -> BannerBlock(BannerKind.Error, Words.onboardingErrorOther(plain(failure.code)), top)
+        AccountFailure.OtherInstance -> BannerBlock(BannerKind.Error, Words.a3OtherInstance(), top)
+        is AccountFailure.Failed -> BannerBlock(BannerKind.Error, didNotWork(failure.code) { if (mayExist) Words.settingsErrorOther(it) else Words.onboardingErrorOther(it) }, top)
     }
 }
 private val AccountFailure?.hasToWait get() = (this as? AccountFailure.TooManyTries)?.seconds != null
@@ -251,7 +253,7 @@ private const val GROUPS_IN_A_ROW = 4
 /** No way leads back: this is the one time that the key is shown. The account is made with the way on, and not before. */
 @Composable
 fun RecoveryKeyScreen(state: RecoveryKeyState, send: (RecoveryKeyAction) -> Unit) = SheetOver(
-    if (state.forgetting) ({ ForgetSignUp({ send(RecoveryKeyAction.KeepSignUp) }, { send(RecoveryKeyAction.ForgetSignUp) }) }) else null,
+    state.forget?.let { { ForgetSignUp(state.instance, it, { send(RecoveryKeyAction.KeepSignUp) }, { send(RecoveryKeyAction.ForgetSignUp) }, isMade = state.held == Held.Unfinished) } },
 ) { RecoveryKeyPage(state, send) }
 
 @Composable
@@ -264,13 +266,15 @@ private fun RecoveryKeyPage(state: RecoveryKeyState, send: (RecoveryKeyAction) -
     Beside(Words.a3Step3SaveToFiles(), { send(RecoveryKeyAction.SaveToFiles) }, Words.onboardingKeysPrint(), { send(RecoveryKeyAction.Print) })
     Hint(Words.a3Step3DillaNeverKeepsThisKey(), Modifier.padding(top = Sizes.fieldPadding))
     val tryAgain = { send(RecoveryKeyAction.Continue) }
-    NotMade(state.failure, state.instance, tryAgain.takeIf { !state.mayExist })
+    NotMade(state.failure, state.instance, tryAgain.takeIf { !state.mayExist }, state.mayExist)
     // Said until the instance has answered, whatever went wrong since. Then the way on is in its banner, and the way out below it.
     if (state.mayExist) {
         if (state.failure == null && state.refusal != null) BannerBlock(BannerKind.Error, state.refusal.words(state), Modifier.padding(top = Sizes.formTitleTop))
-        AccountUnknown(state.instance.shown, Modifier.padding(top = Sizes.formTitleTop), tryAgain.takeIf { !state.busy && !state.failure.hasToWait })
+        AccountUnknown(state.instance.shown, Modifier.padding(top = Sizes.formTitleTop), tryAgain.takeIf { !state.busy && !state.failure.hasToWait }, isMade = state.held == Held.Unfinished)
         TextButton(Words.bootRevokedAction(), { send(RecoveryKeyAction.ForgetDevice) }, Modifier.fillMaxWidth(), quiet = true)
     }
+    // No account has these keys, so they go without a question.
+    else if (state.failure != null) TextButton(Words.a3StartOver(), { send(RecoveryKeyAction.StartOver) }, Modifier.fillMaxWidth(), quiet = true)
     // The box is for the key alone. Once the account was asked for, nobody takes it back.
     val isAsked = state.busy || state.failure != null || state.mayExist
     val isMade = state.busy && !state.mayExist
@@ -280,15 +284,13 @@ private fun RecoveryKeyPage(state: RecoveryKeyState, send: (RecoveryKeyAction) -
     )
 }
 
-/** Why the instance refused, while nobody knows whether the account is there: the last of them does not say that it is not. */
+/** Why the instance refused, while nobody knows whether the account is there. Not in the words of the pages before, which say what to do in a field that is not here. */
 @Composable
-private fun Refusal.words(state: RecoveryKeyState): String = when (reason) {
-    // Not the words of the account’s page: there is no field here to try another name in.
-    Refusal.Reason.NameTaken -> Words.a3NameIsTaken(isolated(state.handle), isolated(state.instance.shown))
-    Refusal.Reason.DetailsRefused -> Words.onboardingErrorDetailsRefused(isolated(state.instance.shown))
-    Refusal.Reason.InviteInvalid -> Words.onboardingErrorInviteInvalid()
-    Refusal.Reason.NoNewAccounts -> Words.onboardingClosedTitle(isolated(state.instance.shown))
-    Refusal.Reason.Other -> Words.settingsErrorOther(plain(code))
+private fun Refusal.words(state: RecoveryKeyState): String = when (this) {
+    Refusal.NameTaken -> Words.a3NameIsTaken(isolated(state.handle), isolated(state.instance.shown))
+    Refusal.DetailsRefused -> Words.a3DetailsNotAccepted(isolated(state.instance.shown))
+    Refusal.InviteInvalid -> Words.joinErrorInvalid()
+    Refusal.NoNewAccounts -> Words.onboardingClosedTitle(isolated(state.instance.shown))
 }
 
 /**
@@ -357,7 +359,7 @@ private fun ColumnScope.Ticked(text: String, ticked: Boolean, onTick: (Boolean) 
 
 @Composable
 fun FactorScreen(state: FactorState, send: (FactorAction) -> Unit) = SheetOver(
-    if (state.forgetting) ({ ForgetSignUp({ send(FactorAction.KeepSignUp) }, { send(FactorAction.ForgetSignUp) }, isMade = true) }) else null,
+    state.forget?.let { { ForgetSignUp(state.instance, it, { send(FactorAction.KeepSignUp) }, { send(FactorAction.ForgetSignUp) }, isMade = true) } },
 ) { FactorPage(state, send) }
 
 @Composable
@@ -450,7 +452,7 @@ fun JoinServerSheet(state: JoinServerState, send: (JoinServerAction) -> Unit) = 
         JoinServerProblem.NotForAServer -> Words.joinErrorNotCommunity()
         JoinServerProblem.SignedOut -> null
         JoinServerProblem.NotAccepted -> Words.joinErrorForbidden()
-        is JoinServerProblem.Failed -> Words.joinErrorOther(plain(state.problem.code))
+        is JoinServerProblem.Failed -> didNotWork(state.problem.code) { Words.joinErrorOther(it) }
     }
     val isSignedOut = state.problem == JoinServerProblem.SignedOut
     // The same invite gives the same answer, unless something else went wrong.

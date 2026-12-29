@@ -28,16 +28,18 @@ import chat.dilla.join.FactorState
 import chat.dilla.join.InviteProblem
 import chat.dilla.join.JoinAction
 import chat.dilla.join.JoinScreen
-import chat.dilla.join.JoinState
 import chat.dilla.join.JoinServerAction
 import chat.dilla.join.JoinServerProblem
 import chat.dilla.join.JoinServerSheet
 import chat.dilla.join.JoinServerState
+import chat.dilla.join.JoinState
 import chat.dilla.join.NameProblem
 import chat.dilla.join.RecoveryKeyAction
 import chat.dilla.join.RecoveryKeyScreen
 import chat.dilla.join.RecoveryKeyState
 import chat.dilla.join.Terms
+import chat.dilla.model.Forget
+import chat.dilla.model.Held
 import chat.dilla.model.Host
 import chat.dilla.model.Mark
 import chat.dilla.model.Progress
@@ -55,7 +57,8 @@ private const val SHORTEST_PASSWORD = 12
 private val opened = JoinState(Secret(Cast.Invites.raid), HOST, known = false, problem = null, busy = false, leadsBack = false)
 private val account = AccountState(HOST, HANDLE, Secret(Cast.Secrets.password), nameProblem = null, passwordTooShort = false, terms = null, failure = null, busy = false)
 private val recoveryKey = RecoveryKeyState(HOST, HANDLE, Cast.Secrets.recoveryKey.chunked(4).map { Secret(it) }, saved = false)
-private val nameTaken = Refusal.of(409, "E_INVALID_REQUEST")
+private val inDoubt = recoveryKey.copy(saved = true, held = Held.Unsure)
+private val asks = inDoubt.copy(refusal = Refusal.NameTaken, forget = Forget.Asked)
 private val factor = FactorState(HOST, HANDLE, passkeyPossible = true)
 private val authenticator = AuthenticatorState(HOST, HANDLE, Secret(Cast.Secrets.setupKey), digits = Secret("481204"), problem = null, busy = false)
 private val backupCodes = BackupCodesState(HOST, HANDLE, Cast.backupCodes.map { Secret(it) }, saved = false)
@@ -75,13 +78,13 @@ internal fun typed(state: AccountState, action: AccountAction) = when (action) {
 private val AccountFailure?.afterAnEdit get() = takeIf { it is AccountFailure.TooManyTries }
 private fun next(state: RecoveryKeyState, action: RecoveryKeyAction) = when (action) {
     is RecoveryKeyAction.Tick -> state.copy(saved = action.saved)
-    RecoveryKeyAction.ForgetDevice -> state.copy(forgetting = true)
-    RecoveryKeyAction.KeepSignUp, RecoveryKeyAction.ForgetSignUp -> state.copy(forgetting = false)
+    RecoveryKeyAction.ForgetDevice -> state.copy(forget = Forget.Asked)
+    RecoveryKeyAction.KeepSignUp, RecoveryKeyAction.ForgetSignUp -> state.copy(forget = null)
     else -> state
 }
 private fun next(state: FactorState, action: FactorAction) = when (action) {
-    FactorAction.ForgetDevice -> state.copy(forgetting = true)
-    FactorAction.KeepSignUp, FactorAction.ForgetSignUp -> state.copy(forgetting = false)
+    FactorAction.ForgetDevice -> state.copy(forget = Forget.Asked)
+    FactorAction.KeepSignUp, FactorAction.ForgetSignUp -> state.copy(forget = null)
     is FactorAction.Continue -> state
 }
 private fun typed(state: AuthenticatorState, action: AuthenticatorAction) = if (action is AuthenticatorAction.Edit) state.copy(digits = action.digits, problem = null) else state
@@ -121,20 +124,26 @@ internal val join = Built(
         joinServer("C-6.2", opensServer.copy(problem = JoinServerProblem.Expired)),
         account("Account:state=void", account.copy(nameProblem = NameProblem.Taken, keyIsVoid = true)),
         recoveryKey("RecoveryKey:state=making", recoveryKey.copy(saved = true, busy = true)),
-        recoveryKey("RecoveryKey:state=checking", recoveryKey.copy(saved = true, busy = true, asking = true, refusal = nameTaken)),
         recoveryKey("RecoveryKey:state=dropped", recoveryKey.copy(saved = true, failure = AccountFailure.ConnectionDropped)),
-        recoveryKey("RecoveryKey:state=unknown", recoveryKey.copy(saved = true, mayExist = true)),
-        recoveryKey("RecoveryKey:state=unknowndropped", recoveryKey.copy(saved = true, failure = AccountFailure.ConnectionDropped, mayExist = true)),
-        recoveryKey("RecoveryKey:state=unknownwaiting", recoveryKey.copy(saved = true, failure = AccountFailure.TooManyTries(42), mayExist = true)),
-        recoveryKey("RecoveryKey:state=refused", recoveryKey.copy(saved = true, mayExist = true, refusal = nameTaken)),
-        recoveryKey("RecoveryKey:state=forget", recoveryKey.copy(saved = true, mayExist = true, refusal = nameTaken, forgetting = true)),
-        factor("SecondFactor:state=forget", factor.copy(forgetting = true)),
+        recoveryKey("RecoveryKey:state=unknown", inDoubt),
+        recoveryKey("RecoveryKey:state=unknowndropped", inDoubt.copy(failure = AccountFailure.ConnectionDropped)),
+        recoveryKey("RecoveryKey:state=unknownwaiting", inDoubt.copy(failure = AccountFailure.TooManyTries(42))),
+        recoveryKey("RecoveryKey:state=refused", inDoubt.copy(refusal = Refusal.NameTaken)),
+        recoveryKey("RecoveryKey:state=otherinstance", recoveryKey.copy(saved = true, failure = AccountFailure.OtherInstance)),
+        recoveryKey("RecoveryKey:state=phonefailed", recoveryKey.copy(saved = true, failure = AccountFailure.Failed("E_STORE"))),
+        recoveryKey("RecoveryKey:state=unfinished", recoveryKey.copy(saved = true, held = Held.Unfinished)),
+        recoveryKey("RecoveryKey:state=forget", asks),
+        recoveryKey("RecoveryKey:state=forgetting", asks.copy(forget = Forget.Running)),
+        recoveryKey("RecoveryKey:state=forgetfailed", asks.copy(forget = Forget.KeyKept)),
+        factor("SecondFactor:state=forget", factor.copy(forget = Forget.Asked)),
+        factor("SecondFactor:state=forgetfailed", factor.copy(forget = Forget.ConnectionDropped)),
         authenticator("Code:state=again", authenticator.copy(digits = Secret(""), replacesEarlier = true)),
         backupCodes("Done:state=again", backupCodes.copy(replacesEarlier = true)),
         joinServer("States-C-6:state=signedout", opensServer.copy(problem = JoinServerProblem.SignedOut)),
         start("Start:state=noaccount", start.copy(unfinished = Unfinished.NoAccount)),
         start("Start:state=unknown", start.copy(unfinished = Unfinished.Unknown(HOST))),
-        start("Start:state=forget", start.copy(unfinished = Unfinished.Unknown(HOST, forgetting = true))),
+        start("Start:state=unfinished", start.copy(unfinished = Unfinished.Unknown(HOST, isMade = true))),
+        start("Start:state=forget", start.copy(unfinished = Unfinished.Unknown(HOST, forget = Forget.Asked))),
         start("Start:state=unknowninvite", start.copy(unfinished = Unfinished.Unknown(HOST), invite = Secret(Cast.Invites.raid), inviteHost = HOST)),
         join("Join:state=unknown", opened.copy(problem = InviteProblem.AccountMayExist, leadsBack = true)),
         signIn("SignIn:state=mayexist", signInForm.copy(name = Cast.mira.handle, problem = SignInProblem.AccountMayExist, accountMayExist = true)),

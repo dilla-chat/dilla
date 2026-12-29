@@ -237,8 +237,8 @@ class HomeTest : OnPhone(home) {
             compose.onNode(isRoot()).performTouchInput { click(Offset(centerX, height * 0.2f)) }
             assertEquals("the instance has not answered", emptyList<HomeAction>(), sent)
         }
-        leave(LeaveState.Failed("Vanaheim", "E-500")) {
-            stop("Could not leave (E-500). Try again.")
+        leave(LeaveState.Failed("Vanaheim", "E_INTERNAL")) {
+            stop("Could not leave (E_INTERNAL). Try again.")
             button("Leave").performClick()
             button("Cancel").performClick()
             assertEquals(listOf(HomeAction.Leave(idOf("vanaheim")), HomeAction.CloseSheet), sent)

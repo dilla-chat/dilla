@@ -40,6 +40,8 @@ val androidForTestsFolder by tasks.registering(Sync::class) {
 }
 tasks.withType<Test>().configureEach {
     dependsOn(androidForTestsFolder)
+    // The tables that the tests of both phones read. A change there alone runs the tests too.
+    inputs.dir(rootProject.file("../phone-core/cases")).withPathSensitivity(PathSensitivity.RELATIVE)
     systemProperty("robolectric.offline", "true")
     systemProperty("dilla.family", providers.gradleProperty("family").getOrElse(""))
     systemProperty("robolectric.dependency.dir", layout.buildDirectory.dir("robolectric").get().asFile.path)

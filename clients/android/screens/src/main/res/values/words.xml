@@ -120,8 +120,10 @@
     <string name="a2_step_2_digit">Digit</string>
     <string name="a2_step_2_six_digit_code">Six-digit code</string>
     <string name="a2_step_2_your_phone_can_fill_the">Your phone can fill the code in. If the authenticator is another app on this phone, go and fetch it: this step waits for you.</string>
+    <string name="a3_account_is_not_finished">Your account was made, but it is not finished yet. Keep your recovery key, and try again.</string>
     <string name="a3_account_is_unknown">Dilla does not know yet whether your account was made. Keep your recovery key, and ask %1$s again.</string>
     <string name="a3_ask_the_person_who_invited">Ask the person who invited you, or the host.</string>
+    <string name="a3_details_not_accepted">%1$s did not accept the username or the password.</string>
     <string name="a3_earlier_codes_are_over">The backup codes you saved before for this account no longer work. Save these.</string>
     <string name="a3_earlier_entry_is_over">If you already added %1$s@%2$s to your authenticator app, delete that entry. It no longer works. Add this one.</string>
     <string name="a3_forget_made_sign_up_text">Your account was made, but it is not finished, and only this phone can finish it. If you forget it here, nobody can sign in to that account, and its name may stay taken.</string>
@@ -132,6 +134,8 @@
     <string name="a3_no_account_start_over">Your account was not made. Throw away the recovery key you saved, and open your invite again to start over.</string>
     <string name="a3_no_account_was_made">No account was made. Throw away the recovery key you saved. You will get a new one.</string>
     <string name="a3_nothing_is_lost_your_name">Nothing is lost. Your name, password and recovery key are kept for this sign-up.</string>
+    <string name="a3_other_instance">There is another Dilla instance at this address now. The account you started cannot be finished here. If the change is permanent, start over.</string>
+    <string name="a3_start_over">Start over</string>
     <string name="a3_use_another_instance">Use another instance</string>
     <string name="a3_step_1_already_have_an_account_sign">Already have an account? Sign in</string>
     <string name="a3_step_1_connect_to_instance">Connect to %1$s?</string>
@@ -712,6 +716,7 @@
     <string name="privacy_state_notCompared">Not compared yet</string>
     <string name="privacy_state_verified">Verified</string>
     <string name="privacy_verify">Mark as verified</string>
+    <string name="privateResult_failed">That didn’t work. Try again.</string>
     <string name="profile_bio_label">Bio</string>
     <string name="profile_display_label">Display name</string>
     <string name="profile_footnote">Name, status and bio are stored readable by the host, unlike messages.</string>

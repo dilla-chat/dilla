@@ -588,6 +588,11 @@ object Words {
     fun a2Step2YourPhoneCanFillThe(): String =
         stringResource(R.string.a2_step_2_your_phone_can_fill_the)
 
+    /** Your account was made, but it is not finished yet. Keep your recovery key, and try again. */
+    @Composable
+    fun a3AccountIsNotFinished(): String =
+        stringResource(R.string.a3_account_is_not_finished)
+
     /** Dilla does not know yet whether your account was made. Keep your recovery key, and ask {instance} again. */
     @Composable
     fun a3AccountIsUnknown(instance: String): String =
@@ -597,6 +602,11 @@ object Words {
     @Composable
     fun a3AskThePersonWhoInvited(): String =
         stringResource(R.string.a3_ask_the_person_who_invited)
+
+    /** {instance} did not accept the username or the password. */
+    @Composable
+    fun a3DetailsNotAccepted(instance: String): String =
+        stringResource(R.string.a3_details_not_accepted, instance)
 
     /** The backup codes you saved before for this account no longer work. Save these. */
     @Composable
@@ -647,6 +657,16 @@ object Words {
     @Composable
     fun a3NothingIsLostYourName(): String =
         stringResource(R.string.a3_nothing_is_lost_your_name)
+
+    /** There is another Dilla instance at this address now. The account you started cannot be finished here. If the change is permanent, start over. */
+    @Composable
+    fun a3OtherInstance(): String =
+        stringResource(R.string.a3_other_instance)
+
+    /** Start over */
+    @Composable
+    fun a3StartOver(): String =
+        stringResource(R.string.a3_start_over)
 
     /** Use another instance */
     @Composable
@@ -3382,6 +3402,11 @@ object Words {
     @Composable
     fun privacyVerify(): String =
         stringResource(R.string.privacy_verify)
+
+    /** That didn’t work. Try again. */
+    @Composable
+    fun privateResultFailed(): String =
+        stringResource(R.string.privateResult_failed)
 
     /** Bio */
     @Composable

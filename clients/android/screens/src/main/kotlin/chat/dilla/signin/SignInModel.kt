@@ -1,5 +1,7 @@
 package chat.dilla.signin
 
+import chat.dilla.model.Forget
+import chat.dilla.model.Held
 import chat.dilla.model.Host
 import chat.dilla.model.Progress
 import chat.dilla.model.SecondFactor
@@ -51,10 +53,17 @@ sealed interface Unfinished {
     /** A recovery key was shown, and for certain no account came of it. */
     data object NoAccount : Unfinished
     /**
-     * The instance was asked for the account, and its answer never came: it may exist. Only a certain answer ends this, or the person who forgets it. [asking]: it is
-     * asked again. [forgetting]: the person is asked whether to forget it.
+     * The instance was asked for the account, and its answer never came: it may exist, and with [isMade] it does and is not finished. Only a certain answer ends
+     * this, or the person who forgets it. [asking]: it is asked again. [forget]: the person is asked whether to forget it.
      */
-    data class Unknown(val instance: Host, val asking: Boolean = false, val forgetting: Boolean = false) : Unfinished { override fun toString() = printed(instance, asking, forgetting) }
+    data class Unknown(val instance: Host, val asking: Boolean = false, val forget: Forget? = null, val isMade: Boolean = false) : Unfinished { override fun toString() = printed(instance, asking, forget, isMade) }
+}
+/** What Start says after the app was ended while the key was shown, also in the middle of a request. The engine kept it; no screen did. */
+fun Held.atNextStart(instance: Host): Unfinished? = when (this) {
+    Held.Nothing -> null
+    Held.Keys -> Unfinished.NoAccount
+    Held.Unsure -> Unfinished.Unknown(instance)
+    Held.Unfinished -> Unfinished.Unknown(instance, isMade = true)
 }
 enum class StartProblem { CouldNotConnect, BadInvite }
 
@@ -65,10 +74,10 @@ sealed interface StartAction {
     data object Connect : StartAction
     /** Whether the account of [Unfinished.Unknown] is there. */
     data object AskAgain : StartAction
-    /** Asks first, with [Unfinished.Unknown.forgetting]. Nothing goes yet. */
+    /** Asks first, with [Unfinished.Unknown.forget]. Nothing goes yet. */
     data object ForgetDevice : StartAction
     /**
-     * The keys of [Unfinished.Unknown] and all that is known of it go from this phone. [StartState.unfinished] is null after it, now and at every next
+     * `start_over()`, which can fail: see [Forget]. The keys of [Unfinished.Unknown] and all that is known of it go from this phone. [StartState.unfinished] is null after it, now and at every next
      * start, and never [Unfinished.NoAccount]: the account may exist. Only these keys could finish it, and the recovery key opens nothing before that.
      * An answer that comes after it changes nothing, and it does nothing itself once the instance has answered.
      */

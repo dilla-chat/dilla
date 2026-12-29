@@ -44,11 +44,12 @@ import chat.dilla.design.Words
 import chat.dilla.design.fixedSize
 import chat.dilla.design.isolated
 import chat.dilla.design.style
-import chat.dilla.design.isolated
 import chat.dilla.model.BannerKind
+import chat.dilla.model.Forget
 import chat.dilla.model.Host
 import chat.dilla.model.Progress
 import chat.dilla.model.SecondFactor
+import chat.dilla.model.ownCode
 
 // What the pages of signing in and of making an account share.
 
@@ -76,22 +77,36 @@ internal fun Dropped(onTryAgain: (() -> Unit)?) =
     BannerBlock(BannerKind.Warning, Words.signinErrorNetwork(), Modifier.padding(top = Sizes.formTitleTop), button = Words.j1TryAgain().takeIf { onTryAgain != null }, onButton = onTryAgain ?: {})
 
 @Composable
-internal fun accountIsUnknown(instance: String): String = Words.a3AccountIsUnknown(isolated(instance))
+internal fun accountIsUnknown(instance: String, isMade: Boolean = false): String = if (isMade) Words.a3AccountIsNotFinished() else Words.a3AccountIsUnknown(isolated(instance))
 
-/** Whether an account was made is not known: the answer was lost. [onAskAgain]: null while the instance is asked, or has to wait. */
+/** Whether an account was made is not known, as the answer was lost, or with [isMade] it was and is not finished. [onAskAgain]: null while the instance is asked, or has to wait. */
 @Composable
-internal fun AccountUnknown(instance: String, modifier: Modifier, onAskAgain: (() -> Unit)?) =
-    BannerBlock(BannerKind.Warning, accountIsUnknown(instance), modifier, button = Words.j1TryAgain().takeIf { onAskAgain != null }, onButton = onAskAgain ?: {})
+internal fun AccountUnknown(instance: String, modifier: Modifier, onAskAgain: (() -> Unit)?, isMade: Boolean = false) =
+    BannerBlock(BannerKind.Warning, accountIsUnknown(instance, isMade), modifier, button = Words.j1TryAgain().takeIf { onAskAgain != null }, onButton = onAskAgain ?: {})
 
 /**
  * The account may exist, and with [isMade] it does, and then it is lost with this. So Keep is the main answer, and nothing here says that there is no
  * account. The recovery key is not named, as it opens nothing yet: its backup goes to the instance only after the second factor.
  */
 @Composable
-internal fun ForgetSignUp(onKeep: () -> Unit, onForget: () -> Unit, isMade: Boolean = false) = Question(
-    Words.a3ForgetSignUp(), if (isMade) Words.a3ForgetMadeSignUpText() else Words.a3ForgetSignUpText(),
-    SheetAction(Words.a3Keep(), onClick = onKeep), SheetAction(Words.bootRevokedConfirmAction(), danger = true, onClick = onForget), onClose = onKeep,
-)
+internal fun ForgetSignUp(instance: Host, forget: Forget, onKeep: () -> Unit, onForget: () -> Unit, isMade: Boolean = false) {
+    val runs = forget == Forget.Running
+    val forgetIt = if (runs) Words.factorSettingsRemoveBusy() else if (forget == Forget.Asked) Words.bootRevokedConfirmAction() else Words.j1TryAgain()
+    Question(
+        Words.a3ForgetSignUp(), if (isMade) Words.a3ForgetMadeSignUpText() else Words.a3ForgetSignUpText(),
+        SheetAction(Words.a3Keep(), enabled = !runs, onClick = onKeep), SheetAction(forgetIt, danger = true, onClick = onForget), onClose = onKeep, otherIsBusy = runs,
+        wrong = when (forget) {
+            Forget.Asked, Forget.Running -> null
+            Forget.ConnectionDropped -> Words.signinErrorNetwork()
+            Forget.KeyKept -> Words.c3KeyWasNotDeleted(isolated(instance.shown))
+            is Forget.Failed -> didNotWork(forget.code) { Words.settingsErrorOther(it) }
+        },
+    )
+}
+
+/** That something failed, with its code in [words]. One that is not our own is a text of somebody else, and is not shown. */
+@Composable
+internal fun didNotWork(code: String, words: @Composable (String) -> String): String = ownCode(code)?.let { words(it) } ?: Words.privateResultFailed()
 
 /** The two ways to prove at a new device who it is. [passkey]: what the page says of that way. */
 @Composable

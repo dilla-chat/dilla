@@ -1310,6 +1310,17 @@
         }
       }
     },
+    "a3.account_is_not_finished": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your account was made, but it is not finished yet. Keep your recovery key, and try again."
+          }
+        }
+      }
+    },
     "a3.account_is_unknown": {
       "extractionState": "manual",
       "localizations": {
@@ -1328,6 +1339,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Ask the person who invited you, or the host."
+          }
+        }
+      }
+    },
+    "a3.details_not_accepted": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ did not accept the username or the password."
           }
         }
       }
@@ -1438,6 +1460,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "Nothing is lost. Your name, password and recovery key are kept for this sign-up."
+          }
+        }
+      }
+    },
+    "a3.other_instance": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "There is another Dilla instance at this address now. The account you started cannot be finished here. If the change is permanent, start over."
+          }
+        }
+      }
+    },
+    "a3.start_over": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Start over"
           }
         }
       }
@@ -7598,6 +7642,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Mark as verified"
+          }
+        }
+      }
+    },
+    "privateResult.failed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "That didn’t work. Try again."
           }
         }
       }

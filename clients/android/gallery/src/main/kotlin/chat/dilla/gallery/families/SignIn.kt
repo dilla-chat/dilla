@@ -24,6 +24,7 @@ import chat.dilla.home.TabsAction
 import chat.dilla.home.TabsState
 import chat.dilla.home.VoicePerson
 import chat.dilla.model.ConnectionLine
+import chat.dilla.model.Forget
 import chat.dilla.model.Mark
 import chat.dilla.model.Progress
 import chat.dilla.model.Secret
@@ -89,7 +90,7 @@ private fun typed(state: StartState, action: StartAction) = when (action) {
     StartAction.ForgetSignUp -> state.copy(unfinished = null)
     else -> state
 }
-private fun StartState.asking(whether: Boolean) = copy(unfinished = (unfinished as? Unfinished.Unknown)?.copy(forgetting = whether) ?: unfinished)
+private fun StartState.asking(whether: Boolean) = copy(unfinished = (unfinished as? Unfinished.Unknown)?.copy(forget = Forget.Asked.takeIf { whether }) ?: unfinished)
 private fun typed(state: SignInState, action: SignInAction) = when (action) {
     is SignInAction.EditName -> state.copy(name = action.text)
     is SignInAction.EditPassword -> state.copy(password = action.password)

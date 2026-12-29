@@ -362,11 +362,17 @@ public enum Words {
   /// Your phone can fill the code in. If the authenticator is another app on this phone, go and fetch it: this step waits for you.
   public static func a2Step2YourPhoneCanFillThe() -> String { Self.text("a2_step_2.your_phone_can_fill_the") }
 
+  /// Your account was made, but it is not finished yet. Keep your recovery key, and try again.
+  public static func a3AccountIsNotFinished() -> String { Self.text("a3.account_is_not_finished") }
+
   /// Dilla does not know yet whether your account was made. Keep your recovery key, and ask {instance} again.
   public static func a3AccountIsUnknown(instance: String) -> String { Self.text("a3.account_is_unknown", instance) }
 
   /// Ask the person who invited you, or the host.
   public static func a3AskThePersonWhoInvited() -> String { Self.text("a3.ask_the_person_who_invited") }
+
+  /// {instance} did not accept the username or the password.
+  public static func a3DetailsNotAccepted(instance: String) -> String { Self.text("a3.details_not_accepted", instance) }
 
   /// The backup codes you saved before for this account no longer work. Save these.
   public static func a3EarlierCodesAreOver() -> String { Self.text("a3.earlier_codes_are_over") }
@@ -397,6 +403,12 @@ public enum Words {
 
   /// Nothing is lost. Your name, password and recovery key are kept for this sign-up.
   public static func a3NothingIsLostYourName() -> String { Self.text("a3.nothing_is_lost_your_name") }
+
+  /// There is another Dilla instance at this address now. The account you started cannot be finished here. If the change is permanent, start over.
+  public static func a3OtherInstance() -> String { Self.text("a3.other_instance") }
+
+  /// Start over
+  public static func a3StartOver() -> String { Self.text("a3.start_over") }
 
   /// Use another instance
   public static func a3UseAnotherInstance() -> String { Self.text("a3.use_another_instance") }
@@ -2011,6 +2023,9 @@ public enum Words {
 
   /// Mark as verified
   public static func privacyVerify() -> String { Self.text("privacy.verify") }
+
+  /// That didn’t work. Try again.
+  public static func privateResultFailed() -> String { Self.text("privateResult.failed") }
 
   /// Bio
   public static func profileBioLabel() -> String { Self.text("profile.bio.label") }

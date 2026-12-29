@@ -18,6 +18,7 @@ import chat.dilla.components.SheetAction
 import chat.dilla.components.SheetLine
 import chat.dilla.components.SheetSize
 import chat.dilla.components.SheetTitle
+import chat.dilla.components.didNotWork
 import chat.dilla.components.unspoken
 import chat.dilla.design.Colors
 import chat.dilla.design.Dilla
@@ -82,7 +83,7 @@ private fun NotifySheet(state: NotifyChoiceState, failed: String?, onChoose: (No
     val name = when (state) { is NotifyChoiceState.Channel -> state.name; is NotifyChoiceState.Server -> state.name }
     val drawn = if (state is NotifyChoiceState.Channel) "# $name" else name
     DillaText(drawn, Type.large, Modifier.padding(start = Sizes.sheetRowPadding, top = Sizes.chipGap, end = Sizes.sheetRowPadding, bottom = Sizes.fieldGap).semantics { spokenName = plain(name); heading() }, Colors.text)
-    if (failed != null) FieldError(Words.settingsErrorOther(plain(failed)), Modifier.padding(start = Sizes.sheetRowPadding, end = Sizes.sheetRowPadding, bottom = Sizes.fieldGap))
+    if (failed != null) FieldError(didNotWork(failed) { Words.settingsErrorOther(it) }, Modifier.padding(start = Sizes.sheetRowPadding, end = Sizes.sheetRowPadding, bottom = Sizes.fieldGap))
     if (state is NotifyChoiceState.Channel) {
         val server = isolated(state.server)
         val asServer = when (state.serverChoice) {
@@ -128,6 +129,6 @@ private fun LeaveSheet(state: LeaveState, onLeave: () -> Unit, onClose: () -> Un
     else if (state is LeaveState.NoAnswer) Question(Words.adminLeaveTitle(server), Words.c2NoAnswerYet(), SheetAction(Words.j1TryAgain(), onClick = onLeave), SheetAction(Words.shellLightboxClose(), onClick = onClose), onClose)
     else Question(
         Words.adminLeaveTitle(server), Words.adminLeaveBody(server), SheetAction(if (state is LeaveState.Leaving) Words.cLeaving() else Words.androidLeave(), danger = true, onClick = onLeave), SheetAction(Words.adminCancel(), onClick = onClose), onClose,
-        busy = state is LeaveState.Leaving, wrong = (state as? LeaveState.Failed)?.let { Words.adminLeaveErrorOther(plain(it.code)) },
+        busy = state is LeaveState.Leaving, wrong = (state as? LeaveState.Failed)?.let { didNotWork(it.code) { code -> Words.adminLeaveErrorOther(code) } },
     )
 }

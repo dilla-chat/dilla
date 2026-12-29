@@ -360,15 +360,17 @@ fun Question(title: String, text: String, main: SheetAction, onCancel: () -> Uni
 
 /**
  * The [main] answer stands out, and the [other] below it does not. Where the dangerous one is the other, that is on purpose: nobody takes it in passing.
- * [busy]: the main answer was given and is on its way, which its text says; until it is there nobody takes anything back. [wrong]: what became of it.
+ * [busy]: the main answer was given and is on its way, which its text says; until it is there nobody takes anything back. [otherIsBusy]: the same for the
+ * other. [wrong]: what became of it.
  */
 @Composable
-fun Question(title: String, text: String, main: SheetAction, other: SheetAction?, onClose: () -> Unit, busy: Boolean = false, wrong: String? = null) = BottomSheet(SheetSize.Small, title, { if (!busy) onClose() }) {
+fun Question(title: String, text: String, main: SheetAction, other: SheetAction?, onClose: () -> Unit, busy: Boolean = false, otherIsBusy: Boolean = false, wrong: String? = null) = BottomSheet(SheetSize.Small, title, { if (!busy && !otherIsBusy) onClose() }) {
     Column(Modifier.padding(horizontal = Sizes.sheetRowPadding)) {
         DillaText(text, Type.interfaceLarge, Modifier.padding(bottom = Sizes.sheetPaddingHorizontal), Dilla.colors.textQuiet)
         if (wrong != null) FieldError(wrong, Modifier.padding(bottom = Sizes.sheetPaddingHorizontal))
-        DillaButton(main.text, main.onClick, kind = if (main.danger) ButtonKind.Danger else ButtonKind.Main, busy = busy, saysBusy = true)
-        if (other != null) TextButton(other.text, other.onClick, Modifier.padding(top = Sizes.rowPreviewGap).fillMaxWidth(), quiet = true, enabled = !busy, danger = other.danger)
+        DillaButton(main.text, main.onClick, kind = if (main.danger) ButtonKind.Danger else ButtonKind.Main, enabled = main.enabled, busy = busy, saysBusy = true)
+        if (other != null && otherIsBusy) DillaButton(other.text, other.onClick, Modifier.padding(top = Sizes.rowPreviewGap), ButtonKind.Danger, busy = true, saysBusy = true)
+        else if (other != null) TextButton(other.text, other.onClick, Modifier.padding(top = Sizes.rowPreviewGap).fillMaxWidth(), quiet = true, enabled = !busy, danger = other.danger)
     }
 }
 
