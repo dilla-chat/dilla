@@ -209,15 +209,15 @@ func TestClockAndRandomnessConfigurationIsLoadBearing(t *testing.T) {
 	}
 }
 
-func TestABIReportsVersionTen(t *testing.T) {
+func TestABIReportsVersionEleven(t *testing.T) {
 	ctx := context.Background()
 	r := newTestRuntime(t, Options{PoolSize: 1})
 	info, err := r.ABI(ctx)
 	if err != nil {
 		t.Fatalf("ABI: %v", err)
 	}
-	if info.ABIVersion != 10 {
-		t.Errorf("ABIVersion = %d, want 10", info.ABIVersion)
+	if info.ABIVersion != 11 {
+		t.Errorf("ABIVersion = %d, want 11", info.ABIVersion)
 	}
 	if info.E2EEVersion != 1 || info.MediaVersion != 1 {
 		t.Errorf("E2EEVersion/MediaVersion = %d/%d, want 1/1", info.E2EEVersion, info.MediaVersion)
@@ -765,9 +765,9 @@ func TestNewNamesTheMissingExport(t *testing.T) {
 	}
 }
 
-func TestABIVersionIsTenAndTwentySixExportsAndTheReactorEntryAreRequired(t *testing.T) {
-	if ABIVersion != 10 {
-		t.Fatalf("ABIVersion = %d, want 10", ABIVersion)
+func TestABIVersionIsElevenAndTwentySixExportsAndTheReactorEntryAreRequired(t *testing.T) {
+	if ABIVersion != 11 {
+		t.Fatalf("ABIVersion = %d, want 11", ABIVersion)
 	}
 	if len(RequiredExports) != 27 {
 		t.Fatalf("RequiredExports has %d names, want the 26 ABI exports and _initialize", len(RequiredExports))
@@ -799,14 +799,14 @@ func TestABIVersionIsTenAndTwentySixExportsAndTheReactorEntryAreRequired(t *test
 	if err != nil {
 		t.Fatalf("ABI: %v", err)
 	}
-	if info.ABIVersion != 10 {
-		t.Fatalf("dilla_abi reports abi_version %d, want 10", info.ABIVersion)
+	if info.ABIVersion != 11 {
+		t.Fatalf("dilla_abi reports abi_version %d, want 11", info.ABIVersion)
 	}
 }
 
-// ABI v10 fails closed against an older module. A request built at version 9 against this module is
+// ABI v11 fails closed against an older module. A request built at version 10 against this module is
 // refused the same way, which is the guest's half of the mismatch check.
-func TestAVersionNineRequestIsRefusedByTheVersionTenModule(t *testing.T) {
+func TestAVersionTenRequestIsRefusedByTheVersionElevenModule(t *testing.T) {
 	ctx := context.Background()
 	r := newTestRuntime(t, Options{PoolSize: 1})
 	inst, err := r.Acquire(ctx)
@@ -814,17 +814,17 @@ func TestAVersionNineRequestIsRefusedByTheVersionTenModule(t *testing.T) {
 		t.Fatalf("Acquire: %v", err)
 	}
 	defer inst.Release()
-	req, err := encodeRequestVersion(9)
+	req, err := encodeRequestVersion(10)
 	if err != nil {
 		t.Fatalf("encodeRequestVersion: %v", err)
 	}
 	resp, err := inst.Call(ctx, "dilla_abi", req)
 	if err != nil {
-		t.Fatalf("dilla_abi at version 9: %v", err)
+		t.Fatalf("dilla_abi at version 10: %v", err)
 	}
 	var abiErr *ABIError
 	if _, err := responseElements(resp); !errors.As(err, &abiErr) || abiErr.Code != "E_ABI_VERSION" {
-		t.Fatalf("a version-9 request gave %v, want an *ABIError with code E_ABI_VERSION", err)
+		t.Fatalf("a version-10 request gave %v, want an *ABIError with code E_ABI_VERSION", err)
 	}
 }
 

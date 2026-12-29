@@ -76,4 +76,5 @@ pub const WIRE_VERSION: u64 = 10;
 /// **9** adds `public_group_roster_extract`, a bounded export that verifies GroupInfo/tree
 /// authentication and every member credential before returning roster descriptors.
 /// **10** adds strict MLS Welcome recipient KeyPackageRef inspection.
-pub const ABI_VERSION: u64 = 10;
+/// **11** since 2026-12-29: `public_group_state` reports when each leaf's lifetime ends.
+pub const ABI_VERSION: u64 = 11;

@@ -264,6 +264,7 @@ type Gateway struct {
 	// bootID is random per process and never persisted: it is element 9 of ready, so a client can tell that the instance
 	// it reconnected to is not the process its unanswered request went to (and that process's replay record is gone).
 	bootID    id.ID
+	started   time.Time // LastConnected's floor
 	opts      Options
 	reg       *registry
 	tickets   *Tickets
@@ -311,6 +312,7 @@ func New(o Options) *Gateway {
 	}
 	g := &Gateway{
 		bootID:   id.New(),
+		started:  o.Clock.Now(),
 		opts:     o,
 		reg:      newRegistry(),
 		tickets:  NewTickets(o.Clock),
@@ -530,7 +532,7 @@ func (g *Gateway) addLive(c *conn) {
 // removeLive takes a connection out of the live registry, decrementing the gauge only if this
 // call is the one that removed it.
 func (g *Gateway) removeLive(c *conn) {
-	if removed, last := g.reg.remove(c); removed {
+	if removed, last := g.reg.remove(c, g.opts.Clock.Now()); removed {
 		if pool := g.telemetryPool(); pool != nil {
 			pool.disconnect(c)
 		}
@@ -887,6 +889,29 @@ func (g *Gateway) Online(deviceID id.ID) bool {
 	return false
 }
 
+// LastConnected is when the device was last known to have a connection that lived, within GoneKept, or else
+// when the gateway started: before that nobody could have one. A reconnect moves it, however short it is.
+func (g *Gateway) LastConnected(deviceID id.ID) time.Time {
+	last := g.started
+	if at, ok := g.reg.lastGone(deviceID); ok && at.After(last) {
+		last = at
+	}
+	for _, c := range g.reg.connsOfDevice(deviceID) {
+		c.mu.Lock()
+		if c.lastLive.After(last) {
+			last = c.lastLive
+		}
+		c.mu.Unlock()
+	}
+	return last
+}
+
+// LastGone is when the device's last connection before now ended, within GoneKept, or the zero time.
+func (g *Gateway) LastGone(deviceID id.ID) time.Time {
+	at, _ := g.reg.lastGone(deviceID)
+	return at
+}
+
 // Draining reports whether Shutdown has begun: from then on every connection is closing, and no
 // user's lack of one means they went offline (AW2, R-AW5).
 func (g *Gateway) Draining() bool { return g.isDraining() }
@@ -939,6 +964,7 @@ func (g *Gateway) sweepLiveness() {
 		}
 	}
 	g.sweepSuspended()
+	g.reg.forgetGone(now)
 }
 
 // Run starts the gateway's maintenance loop and returns the function that stops it. Every

@@ -532,6 +532,8 @@ fn public_group_state(req: &[u8], t: &mut Table) -> Result<Vec<u8>, AbiError> {
     // ABI v6: element 8 is `external_senders`, the group context's entries in extension order, each
     // `[credential_type, credential, signature_key]` (empty when the extension is absent). The host
     // decides what a group of each kind may carry; the core only reports it (DS-MEMBERSHIP-01).
+    //
+    // ABI v11: each member carries when its leaf's lifetime ends (null for a leaf without one).
     let mut e = Encoder::new();
     e.array(8)
         .uint(0)
@@ -541,10 +543,11 @@ fn public_group_state(req: &[u8], t: &mut Table) -> Result<Vec<u8>, AbiError> {
         .bytes(&binding);
     e.array(members.len());
     for m in &members {
-        e.array(3)
+        e.array(4)
             .uint(u64::from(m.leaf_index))
             .bytes(&m.signature_key)
             .bytes(&m.identity.encode());
+        e.opt_uint(m.not_after);
     }
     e.uint(group.leaf_count() as u64);
     e.array(senders.len());
@@ -1410,10 +1413,12 @@ mod tests {
                 let binding = d.bytes()?.to_vec();
                 let members = d.array_len()?;
                 for _ in 0..members {
-                    d.array(3)?;
+                    // ABI v11: element 4, when the leaf ends; null for one from its device's own commit.
+                    d.array(4)?;
                     d.uint()?;
                     d.bytes()?;
                     d.bytes()?;
+                    d.opt_uint()?;
                 }
                 assert!(
                     !binding.is_empty(),
@@ -1617,9 +1622,10 @@ mod tests {
     /// `public_group_state` grew `leaf_count` (hardening G); 6 since it grew `external_senders`
     /// (DS-MEMBERSHIP-01); 7 since `verify_credential` was exported (DILLA-BOT-04); 8 since
     /// `validate_key_package` appended the leaf credential identity (DILLA-BOT-04 Task5); 9 since
-    /// `public_group_roster_extract` was exported; 10 adds strict Welcome recipient-ref inspection.
+    /// `public_group_roster_extract` was exported; 10 adds strict Welcome recipient-ref inspection; 11 since
+    /// `public_group_state` reports each leaf's `not_after`.
     #[test]
-    fn dilla_abi_reports_version_ten() {
+    fn dilla_abi_reports_version_eleven() {
         let out = dispatch("dilla_abi", &version_only());
         let abi = decode_strict(&out, |d: &mut Decoder<'_>| {
             d.array(6)?;
@@ -1636,24 +1642,24 @@ mod tests {
         })
         .unwrap();
         assert_eq!(
-            abi, 10,
-            "ABI v10: welcome_key_package_refs exports strict Welcome recipient refs"
+            abi, 11,
+            "ABI v11: public_group_state reports when each leaf ends"
         );
-        assert_eq!(dilla_core::ABI_VERSION, 10);
+        assert_eq!(dilla_core::ABI_VERSION, 11);
     }
 
     /// An older ABI request must now be refused outright — there is no compatibility
     /// shim (§3).
     #[test]
     fn an_abi_version_two_request_is_refused() {
-        for old in [2u64, 3, 4, 5, 6, 7, 8, 9] {
+        for old in [2u64, 3, 4, 5, 6, 7, 8, 9, 10] {
             let r = req(|e| {
                 e.array(1).uint(old);
             });
             let (code, detail) = failure(&dispatch("dilla_abi", &r));
             assert_eq!(code, crate::abi::E_ABI_VERSION);
             assert!(
-                detail.contains(&old.to_string()) && detail.contains("10"),
+                detail.contains(&old.to_string()) && detail.contains("11"),
                 "detail: {detail}"
             );
         }

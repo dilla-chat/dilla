@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"time"
 
 	"github.com/dilla-chat/dilla/internal/id"
 	"github.com/dilla-chat/dilla/internal/mlswasi"
@@ -62,6 +63,9 @@ func (d *DS) stillEligible(ctx context.Context, groupID, deviceID id.ID, now int
 type groupSnapshot struct {
 	live    map[id.ID]bool
 	pending map[id.ID]bool
+	// leaving is the devices whose leaf an instance Remove of this epoch takes out, also one that ran out: a
+	// member that has read it may still commit it.
+	leaving map[id.ID]bool
 	// adds is the number of outstanding, non-void instance Adds at the group's epoch: what is left
 	// of MaxAddsPerCommit is the room the next slice may take.
 	adds int
@@ -79,7 +83,7 @@ func (d *DS) groupSnapshot(ctx context.Context, groupID id.ID) (groupSnapshot, e
 	if err != nil {
 		return groupSnapshot{}, err
 	}
-	snap := groupSnapshot{live: make(map[id.ID]bool, len(members)), pending: map[id.ID]bool{}}
+	snap := groupSnapshot{live: make(map[id.ID]bool, len(members)), pending: map[id.ID]bool{}, leaving: map[id.ID]bool{}}
 	for _, m := range members {
 		if m.RemovedEpoch == nil {
 			snap.live[m.DeviceID] = true
@@ -89,11 +93,14 @@ func (d *DS) groupSnapshot(ctx context.Context, groupID id.ID) (groupSnapshot, e
 	// epoch 0 a `ListProposals(…, 0, …)` sees nothing, the room is always the full 256, and
 	// successive batches push straight past MaxAddsPerCommit — which is the one thing the batching
 	// exists to prevent.
-	outstanding, err := d.opts.Store.ListProposals(ctx, groupID, row.Epoch, false)
+	proposals, err := d.opts.Store.ListProposals(ctx, groupID, row.Epoch, true)
 	if err != nil {
 		return groupSnapshot{}, err
 	}
-	for _, p := range outstanding {
+	for _, p := range proposals {
+		if p.Origin == 0 && p.TargetDevice != nil && p.Kind == uint8(mlswasi.ProposalRemove) {
+			snap.leaving[*p.TargetDevice] = true
+		}
 		if p.Origin != 0 || p.VoidAt != nil || p.Kind != uint8(mlswasi.ProposalAdd) {
 			continue
 		}
@@ -130,12 +137,15 @@ func (d *DS) eligibleNow(ctx context.Context, snap groupSnapshot, groupID, devic
 	if dev.RevokedAt != nil || dev.QuarantinedAt != nil {
 		return false, nil
 	}
-	n, err := d.opts.Store.CountKeyPackages(ctx, deviceID, now)
-	if err != nil {
+	if ok, err := d.hasOrdinaryKeyPackage(ctx, deviceID, time.Unix(now, 0)); err != nil || !ok {
 		return false, err
 	}
-	if n == 0 {
-		return false, nil
-	}
 	return d.opts.ACL.Eligible(ctx, groupID, dev.UserID)
+}
+
+// hasOrdinaryKeyPackage reports whether an Add can take a KeyPackage of the device that is still good at the
+// time at. The last-resort one does not count: no Add of a queued device takes it.
+func (d *DS) hasOrdinaryKeyPackage(ctx context.Context, deviceID id.ID, at time.Time) (bool, error) {
+	n, err := d.opts.Store.CountKeyPackages(ctx, deviceID, at.Unix())
+	return n > 0, err
 }

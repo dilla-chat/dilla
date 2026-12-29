@@ -417,6 +417,8 @@ type failingRepo struct {
 	// broken holds the groups whose GetGroup fails, on the outer repository only: one call group
 	// whose sweep fails must not stop the call sweeper's tick.
 	broken sync.Map
+	// gone holds the groups that GetGroup does not find any more, on the outer repository only.
+	gone sync.Map
 	// readHooks runs once, after the next ListMembers of its group returns: the window between a
 	// caller's read of the member set and its next statement, in which a commit can reuse a leaf.
 	readHooks map[id.ID]func(context.Context)
@@ -433,6 +435,9 @@ type failingRepo struct {
 
 // breakGroup makes the store's GetGroup of groupID fail.
 func (r *failingRepo) breakGroup(groupID id.ID) { r.broken.Store(groupID, true) }
+
+// dropGroup makes the store answer that groupID does not exist.
+func (r *failingRepo) dropGroup(groupID id.ID) { r.gone.Store(groupID, true) }
 
 // reuseLeafAfterNextRead hands leaf to newcomer in mls_members right after the next ListMembers of
 // groupID returns — what a commit that removed the leaf's device and added another at its index
@@ -509,6 +514,9 @@ func (r *failingRepo) GetGroup(ctx context.Context, groupID id.ID) (store.GroupR
 	}
 	if _, broken := r.broken.Load(groupID); broken {
 		return store.GroupRow{}, errInjected
+	}
+	if _, gone := r.gone.Load(groupID); gone {
+		return store.GroupRow{}, store.ErrNotFound
 	}
 	row, err := r.Repository.GetGroup(ctx, groupID)
 	if err == nil {
@@ -621,6 +629,13 @@ func (r *failingRepo) PutWelcomes(ctx context.Context, rows []store.WelcomeRow) 
 		return errInjected
 	}
 	return r.Repository.PutWelcomes(ctx, rows)
+}
+
+func (r *failingRepo) QueuePendingJoins(ctx context.Context, groupID id.ID, devices []id.ID, now int64) error {
+	if r.take("QueuePendingJoins") {
+		return errInjected
+	}
+	return r.Repository.QueuePendingJoins(ctx, groupID, devices, now)
 }
 
 // welcomeQueueReads is how many `ListWelcomes` round trips the store has served so far.

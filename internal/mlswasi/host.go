@@ -71,9 +71,10 @@ import (
 // Ed25519 verifier. **8** since 2026-10-21 (DILLA-BOT-04 Task5): validate_key_package appends the
 // validated leaf credential bytes so managed Bot admission can compare the exact registered value.
 // **9** adds bounded authenticated roster extraction. **10** adds strict Welcome recipient-ref inspection.
-const ABIVersion uint64 = 10
+// **11** since 2026-12-29: public_group_state reports when each leaf's lifetime ends.
+const ABIVersion uint64 = 11
 
-// RequiredExports is the 26-export ABI v10 surface plus the WASI reactor entry _initialize. New
+// RequiredExports is the 26-export ABI v11 surface plus the WASI reactor entry _initialize. New
 // refuses any module that does not carry all of them: see the package comment.
 var RequiredExports = []string{
 	"_initialize",

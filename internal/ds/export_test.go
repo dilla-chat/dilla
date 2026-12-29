@@ -5,6 +5,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dilla-chat/dilla/internal/gateway"
 	"github.com/dilla-chat/dilla/internal/id"
 	"github.com/dilla-chat/dilla/internal/mlswasi"
 	"github.com/dilla-chat/dilla/internal/store"
@@ -394,3 +395,45 @@ func StoreInstanceProposalForTest(d *DS, ctx context.Context, groupID id.ID, row
 
 // PublicMessageEpochForTest is publicMessageEpoch: the framed epoch of a PublicMessage.
 func PublicMessageEpochForTest(msg []byte) (uint64, bool) { return publicMessageEpoch(msg) }
+
+// OrderByLeafEndForTest is renewFirst's order.
+func OrderByLeafEndForTest(candidates []gateway.OnlineDevice, ends map[uint32]uint64, now time.Time) {
+	orderByLeafEnd(candidates, ends, now)
+}
+
+// SetLeafEndsForTest is what the group's tree says of its leaves' ends, for its current epoch.
+func SetLeafEndsForTest(d *DS, groupID id.ID, epoch uint64, ends map[uint32]uint64) {
+	d.leafLives.mu.Lock()
+	defer d.leafLives.mu.Unlock()
+	g := d.leafLives.of(groupID)
+	g.epoch, g.readAt, g.ends = epoch, d.opts.Clock.Now(), ends
+}
+
+// RemoveEndedBesideForTest is what a slice of Adds does for the ended leaves.
+func RemoveEndedBesideForTest(ctx context.Context, d *DS, groupID id.ID) {
+	d.removeEndedBeside(ctx, groupID)
+}
+
+// EndedLeavesGoingForTest is the devices a commit now would have to tell.
+func EndedLeavesGoingForTest(ctx context.Context, d *DS, groupID id.ID) ([]id.ID, error) {
+	row, err := d.opts.Store.GetGroup(ctx, groupID)
+	if err != nil {
+		return nil, err
+	}
+	return d.endedLeavesGoing(ctx, row)
+}
+
+// SweepLeafLivesForTest is the sweep's walk over the groups' leaves.
+func SweepLeafLivesForTest(ctx context.Context, d *DS) { d.sweepLeafLives(ctx) }
+
+// EndedLeafGoesForTest is endedLeafGoes.
+var EndedLeafGoesForTest = endedLeafGoes
+
+// DrainPendingJoinsForTest is drainPendingJoins, with the group's lock held.
+func DrainPendingJoinsForTest(ctx context.Context, d *DS, groupID id.ID) (int, error) {
+	defer d.lock(groupID)()
+	return d.drainPendingJoins(ctx, groupID)
+}
+
+// LockGroupForTest takes the group's lock and answers its unlock.
+func LockGroupForTest(d *DS, groupID id.ID) func() { return d.lock(groupID) }
