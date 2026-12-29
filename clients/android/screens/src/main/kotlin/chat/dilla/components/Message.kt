@@ -400,7 +400,7 @@ fun MessageText(spans: List<Span>, onAction: (MessageAction) -> Unit, modifier: 
     val text = remember(spans, opened, accent, contrast, hidden) { written(::isolated) }
     val said = remember(spans, opened, accent, contrast, hidden) { written(::plain) }
     val emoji = spans.withIndex().filter { it.value is Span.Emoji }.associate { (at, span) ->
-        "$at" to InlineTextContent(Placeholder((Sizes.emojiInText / WHOLE).em, (Sizes.emojiInText / WHOLE).em, PlaceholderVerticalAlign.Center)) { Dilla.pictures.Picture((span as Span.Emoji).picture, Modifier.fillMaxSize()) }
+        "$at" to InlineTextContent(Placeholder((Sizes.emojiInText / WHOLE).em, (Sizes.emojiInText / WHOLE).em, PlaceholderVerticalAlign.Center)) { Dilla.pictures.Picture((span as Span.Emoji).picture, Modifier.fillMaxSize(), whole = false) }
     }
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     val drawn: @Composable (Modifier) -> Unit = { BasicText(text, it.semantics { this.text = said }.drawBehind { layout?.let { drawGrounds(it, line.toPx()) } }, Type.body.style(color), onTextLayout = { layout = it }, inlineContent = emoji) }

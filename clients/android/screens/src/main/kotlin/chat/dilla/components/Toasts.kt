@@ -129,13 +129,21 @@ private fun ToastView(toast: Toast, onGone: (() -> Unit)?) {
     var moved by remember { mutableFloatStateOf(0f) }
     var width by remember { mutableIntStateOf(0) }
     val back = Dilla.tween<Float>(Motion.swipeToReplyBack)
+    ToastLine(
+        toast, Modifier.padding(start = Sizes.marginBanner, end = Sizes.marginBanner, bottom = Sizes.marginBanner).fillMaxWidth().onSizeChanged { width = it.width }
+            .draggable(rememberDraggableState { moved += it }, Orientation.Horizontal, onDragStopped = { if (abs(moved) > width * Sizes.toastSwipeAway / WHOLE) leave() else animate(moved, 0f, animationSpec = back) { now, _ -> moved = now } })
+            .offset { IntOffset(moved.roundToInt(), 0) },
+        Modifier.semantics { dismiss { leave(); true } },
+    )
+}
+
+/** How a [toast] looks. By itself it stays, until what it says is over. */
+@Composable
+internal fun ToastLine(toast: Toast, modifier: Modifier = Modifier, ofText: Modifier = Modifier) {
     val shape = RoundedCornerShape(Sizes.radiusButton)
     val edge = if (toast.isWarning) Colors.warn else Dilla.colors.controlEdge
     Row(
-        Modifier.padding(start = Sizes.marginBanner, end = Sizes.marginBanner, bottom = Sizes.marginBanner).fillMaxWidth().onSizeChanged { width = it.width }
-            .draggable(rememberDraggableState { moved += it }, Orientation.Horizontal, onDragStopped = { if (abs(moved) > width * Sizes.toastSwipeAway / WHOLE) leave() else animate(moved, 0f, animationSpec = back) { now, _ -> moved = now } })
-            .offset { IntOffset(moved.roundToInt(), 0) }
-            .shadowed(shape, Sizes.shadowLowY, Sizes.shadowLowBlur, Sizes.shadowLowOpacity).clip(shape).background(Colors.toast).border(1.dp, Dilla.colors.cardEdge, shape)
+        modifier.shadowed(shape, Sizes.shadowLowY, Sizes.shadowLowBlur, Sizes.shadowLowOpacity).clip(shape).background(Colors.toast).border(1.dp, Dilla.colors.cardEdge, shape)
             .drawWithContent { drawContent(); drawRect(edge, size = Size(Sizes.bannerEdge.toPx(), size.height)) }
             .padding(start = Sizes.bannerEdge + Sizes.toastPaddingHorizontal, end = if (toast.button == null) Sizes.toastPaddingHorizontal else Sizes.toastPaddingHorizontal - Sizes.toastButtonPadding),
         Arrangement.spacedBy(Sizes.rowGap), Alignment.CenterVertically,
@@ -144,7 +152,7 @@ private fun ToastView(toast: Toast, onGone: (() -> Unit)?) {
         Column(Modifier.weight(1f)) {
             DillaText(
                 toast.text, Type.interfaceLarge, Modifier.padding(top = Sizes.toastPaddingVertical, bottom = if (large && toast.button != null) 0.dp else Sizes.toastPaddingVertical)
-                    .semantics { liveRegion = LiveRegionMode.Polite; dismiss { leave(); true } },
+                    .semantics { liveRegion = LiveRegionMode.Polite }.then(ofText),
                 Colors.text,
             )
             if (large) toast.button?.let { WordButton(it.text, it.onClick, Modifier.offset(x = -Sizes.toastButtonPadding)) }

@@ -2948,7 +2948,18 @@ object Catalogue {
             actions = mapOf(
                 "Attach · up to 10, 25 MB each · 3 actions" to listOf("Close"),
             )),
-        CatalogueEntry("44-2.2", "4.5 saving to photos was refused · sharing still works", Family.Conversation, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
+        CatalogueEntry("44-2.2", "4.5 saving to photos was refused · sharing still works", Family.Conversation, listOf(Look.Normal, Look.Large, Look.Small), listOf(
+            "Close",
+            "Picture 2 of 4, from Lin · today 20:21 · #general",
+            "Saving to photos is blocked. Allow it in the system settings, or share the picture to another app.",
+            "Settings",
+            "Save",
+            "Share",
+            "Report",
+        ),
+            actions = mapOf(
+                "Picture 2 of 4, from Lin · today 20:21 · #general" to listOf("Next", "Previous", "Zoom in"),
+            )),
         CatalogueEntry("48-1.1", "4.8 the keyboard is open on the smallest phone, 360 × 640 · a reply, the mention list, three attachments", Family.Conversation, listOf(Look.Normal, Look.Large, Look.Small), listOf(
             "3 to pick from",
             "Back to Midgard Crew",
@@ -3254,7 +3265,7 @@ object Catalogue {
         ),
             actions = mapOf(
                 "Lin, 20:21 · saturday in four pictures · picture, 1 of 4 · picture, 2 of 4 · loading · picture, 3 of 4 · 14 MB · tap to load · picture, 4 of 4" to listOf("Message actions", "React", "Reply", "Reply in thread", "Copy text", "Mark unread", "Report this message", "Block Lin", "picture, 1 of 4", "picture, 2 of 4 · loading", "picture, 3 of 4 · 14 MB · tap to load", "picture, 4 of 4"),
-                "Björn, 20:24 · and the plan · raid-plan-thursday-final-v3.pdf · 1.2 MB · war-horn.ogg · 0:42 · 310 KB · troll-fight.mkv · Dilla cannot play this file. · map-old.png · This file is no longer available. · full-recording.mp4 · 1.8 GB · too large to open here" to listOf("Message actions", "React", "Reply", "Reply in thread", "Copy text", "Mark unread", "Report this message", "Block Björn", "raid-plan-thursday-final-v3.pdf · Save", "war-horn.ogg · Save", "troll-fight.mkv · Save", "full-recording.mp4 · Save"),
+                "Björn, 20:24 · and the plan · raid-plan-thursday-final-v3.pdf · 1.2 MB · war-horn.ogg · 0:42 · 310 KB · troll-fight.mkv · Dilla cannot play this file. · map-old.png · This file is no longer available. · full-recording.mp4 · 1.8 GB · too large to open here" to listOf("Message actions", "React", "Reply", "Reply in thread", "Copy text", "Mark unread", "Report this message", "Block Björn", "raid-plan-thursday-final-v3.pdf · Save", "war-horn.ogg · Play", "war-horn.ogg · Save", "troll-fight.mkv · Save", "full-recording.mp4 · Save"),
             )),
         CatalogueEntry("D-5.3", "D5 the picture viewer · zoom, swipe, save, share, report", Family.Conversation, listOf(Look.Normal, Look.Large, Look.Small), listOf(
             "Close",
@@ -3262,7 +3273,10 @@ object Catalogue {
             "Save",
             "Share",
             "Report",
-        )),
+        ),
+            actions = mapOf(
+                "Picture 2 of 4, from Lin · today 20:21 · #general" to listOf("Next", "Previous", "Zoom in"),
+            )),
         CatalogueEntry("D-6.1", "D6 link previews · with and without a picture, and one being fetched", Family.Conversation, listOf(Look.Normal, Look.Large, Look.Small), listOf(
             "Back to Midgard Crew",
             "general · Midgard Crew · 5 members",
@@ -3636,6 +3650,31 @@ object Catalogue {
                 "Lin, 20:03 · agreed · the original message cannot be shown here" to listOf("Message actions", "React", "Reply", "Reply in thread", "Copy text", "Mark unread", "Report this message", "Block Lin"),
                 "Björn, 20:04 · see you there · the original message was deleted" to listOf("Message actions", "React", "Reply", "Reply in thread", "Copy text", "Mark unread", "Report this message", "Block Björn"),
             )),
+        CatalogueEntry("States-D-5:viewer=failed", "D5 the picture viewer · a picture that did not come · no board", Family.Conversation, listOf(Look.Normal, Look.Large, Look.Small), listOf(
+            "Close",
+            "Picture 2 of 4, from Lin · today 20:21 · #general · could not open (E_NETWORK)",
+            "Try again",
+            "Save",
+            "Share",
+            "Report",
+        ),
+            actions = mapOf(
+                "Picture 2 of 4, from Lin · today 20:21 · #general · could not open (E_NETWORK)" to listOf("Next", "Previous"),
+            )),
+        CatalogueEntry("States-D-5:media=playing", "D5 a sound that plays, and a video that can · no board", Family.Conversation, listOf(Look.Normal, Look.Large, Look.Small), listOf(
+            "Back to Midgard Crew",
+            "general · Midgard Crew · 5 members",
+            "Threads",
+            "Channel info and members",
+            "Today",
+            "Björn, 20:24 · and the plan · war-horn.ogg · 0:42 · 310 KB · troll-fight.mkv · 18 MB",
+            "Attach a photo or file",
+            "Message #general",
+            "Send",
+        ),
+            actions = mapOf(
+                "Björn, 20:24 · and the plan · war-horn.ogg · 0:42 · 310 KB · troll-fight.mkv · 18 MB" to listOf("Message actions", "React", "Reply", "Reply in thread", "Copy text", "Mark unread", "Report this message", "Block Björn", "war-horn.ogg · Pause", "war-horn.ogg · Save", "Open troll-fight.mkv", "troll-fight.mkv · Play", "troll-fight.mkv · Save"),
+            )),
         CatalogueEntry("Open-1.1", "1a who is typing · at the newest message · its own line above the message field, outside the list", Family.Conversation, listOf(Look.Normal, Look.Large, Look.Small), listOf(
             "Back to Midgard Crew",
             "general · Midgard Crew · 5 members",
@@ -3951,6 +3990,16 @@ object Catalogue {
         ),
             actions = mapOf(
                 "Message actions · 6 actions" to listOf("Close"),
+            )),
+        CatalogueEntry("Open2-1.2", "1b report · in the picture viewer it is plain too", Family.Conversation, listOf(Look.Normal, Look.Large, Look.Small), listOf(
+            "Close",
+            "Picture 2 of 4, from Lin · today 20:21 · #general",
+            "Save",
+            "Share",
+            "Report",
+        ),
+            actions = mapOf(
+                "Picture 2 of 4, from Lin · today 20:21 · #general" to listOf("Next", "Previous", "Zoom in"),
             )),
         CatalogueEntry("Open2-1.3", "2a a change on its way · a row under the message names it and says “saving…”, once it has taken a second", Family.Conversation, listOf(Look.Normal, Look.Large, Look.Small), listOf(
             "Back to Midgard Crew",

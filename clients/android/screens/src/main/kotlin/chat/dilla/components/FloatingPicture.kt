@@ -46,7 +46,7 @@ fun FloatingPicture(state: StageTileState, onOpen: () -> Unit, onStop: () -> Uni
     }
     Box(modifier.width(width).shadowed(shape, Sizes.shadowFloatingY, Sizes.shadowFloatingBlur, Sizes.shadowFloatingOpacity).aspectRatio(Sizes.floatingPictureWidth / Sizes.floatingPictureHeight).semantics { isTraversalGroup = true }) {
         Box(Modifier.matchParentSize().clip(shape).background(Colors.stageTile).border(1.dp, Dilla.colors.controlEdge, shape).clickable(null, Touch.filled(Sizes.radiusFloatingPicture), role = Role.Button, onClick = onOpen).semantics { spokenName = name }) {
-            Dilla.pictures.Picture(state.picture, Modifier.matchParentSize().padding(1.dp).clip(shape))
+            Dilla.pictures.Picture(state.picture, Modifier.matchParentSize().padding(1.dp).clip(shape), whole = false)
             PictureChip(Modifier.align(Alignment.BottomStart).padding(Sizes.floatingPictureInset), Sizes.floatingPictureLabel) {
                 DillaText(state.drawn(), Type.micro.copy(weight = Type.body.weight, tracking = 0f, capitals = false), Modifier.unspoken(), Colors.text, shorten = Shortening.Name, maxLines = 1)
             }

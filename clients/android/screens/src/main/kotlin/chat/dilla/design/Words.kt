@@ -1768,6 +1768,11 @@ object Words {
     fun d5Report(): String =
         stringResource(R.string.d5_report)
 
+    /** Saved to your photos. */
+    @Composable
+    fun d5SavedToYourPhotos(): String =
+        stringResource(R.string.d5_saved_to_your_photos)
+
     /** Share */
     @Composable
     fun d5Share(): String =
@@ -1777,6 +1782,11 @@ object Words {
     @Composable
     fun d5SizeTapToLoad(size: String): String =
         stringResource(R.string.d5_size_tap_to_load, size)
+
+    /** This could not be saved. */
+    @Composable
+    fun d5ThisCouldNotBeSaved(): String =
+        stringResource(R.string.d5_this_could_not_be_saved)
 
     /** Getting a preview… */
     @Composable
@@ -3503,6 +3513,16 @@ object Words {
     fun mYouStorage(): String =
         stringResource(R.string.m_you_storage)
 
+    /** Pause */
+    @Composable
+    fun mediaControlPause(): String =
+        stringResource(R.string.media_control_pause)
+
+    /** Play */
+    @Composable
+    fun mediaControlPlay(): String =
+        stringResource(R.string.media_control_play)
+
     /** Dilla cannot play this file. */
     @Composable
     fun mediaError(): String =
@@ -4168,10 +4188,20 @@ object Words {
     fun settingsRedesignSyncLabel(): String =
         stringResource(R.string.settingsRedesign_sync_label)
 
+    /** could not open ({code}) */
+    @Composable
+    fun shellAttachmentFailed(code: String): String =
+        stringResource(R.string.shell_attachment_failed, code)
+
     /** GIF */
     @Composable
     fun shellAttachmentGif(): String =
         stringResource(R.string.shell_attachment_gif)
+
+    /** Open {name} */
+    @Composable
+    fun shellAttachmentOpen(name: String): String =
+        stringResource(R.string.shell_attachment_open, name)
 
     /** too large to open here */
     @Composable

@@ -50,6 +50,7 @@ object Icons {
     val checkSelected: Int = R.drawable.ic_check_selected
     val network: Int = R.drawable.ic_network
     val moon: Int = R.drawable.ic_moon
+    val pause: Int = R.drawable.ic_pause
     val play: Int = R.drawable.ic_play
     val report: Int = R.drawable.ic_report
     val save: Int = R.drawable.ic_save

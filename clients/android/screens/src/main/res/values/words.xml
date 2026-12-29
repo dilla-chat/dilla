@@ -371,8 +371,10 @@
     <string name="d5_n_of_total">%1$,d of %2$,d</string>
     <string name="d5_picture_n_of_total_from">Picture %1$,d of %2$,d, from %3$s</string>
     <string name="d5_report">Report</string>
+    <string name="d5_saved_to_your_photos">Saved to your photos.</string>
     <string name="d5_share">Share</string>
     <string name="d5_size_tap_to_load">%1$s · tap to load</string>
+    <string name="d5_this_could_not_be_saved">This could not be saved.</string>
     <string name="d6_getting_a_preview">Getting a preview…</string>
     <string name="d6_message_cannot_be_shown_here">This message cannot be shown here.</string>
     <string name="d7_pins_loading_pinned_messages">Loading pinned messages…</string>
@@ -754,6 +756,8 @@
     <string name="m_you_n_of_total_codes_left">%1$,d of %2$,d codes left</string>
     <string name="m_you_status_status_change_status">Status: %1$s. Change status</string>
     <string name="m_you_storage">Storage</string>
+    <string name="media_control_pause">Pause</string>
+    <string name="media_control_play">Play</string>
     <string name="media_error">Dilla cannot play this file.</string>
     <string name="media_loading">loading</string>
     <string name="members_loading">Loading members…</string>
@@ -896,7 +900,9 @@
     </plurals>
     <string name="settingsRedesign_signin_group_factors">Second factors</string>
     <string name="settingsRedesign_sync_label">Sync</string>
+    <string name="shell_attachment_failed">could not open (%1$s)</string>
     <string name="shell_attachment_gif">GIF</string>
+    <string name="shell_attachment_open">Open %1$s</string>
     <string name="shell_attachment_tooLarge">too large to open here</string>
     <string name="shell_attachment_unnamed">file</string>
     <string name="shell_banner_clientTooOld">This server needs a newer client. Update the app.</string>

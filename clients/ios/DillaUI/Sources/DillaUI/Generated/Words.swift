@@ -1031,11 +1031,17 @@ public enum Words {
   /// Report
   public static func d5Report() -> String { Self.text("d5.report") }
 
+  /// Saved to your photos.
+  public static func d5SavedToYourPhotos() -> String { Self.text("d5.saved_to_your_photos") }
+
   /// Share
   public static func d5Share() -> String { Self.text("d5.share") }
 
   /// {size} · tap to load
   public static func d5SizeTapToLoad(size: String) -> String { Self.text("d5.size_tap_to_load", size) }
+
+  /// This could not be saved.
+  public static func d5ThisCouldNotBeSaved() -> String { Self.text("d5.this_could_not_be_saved") }
 
   /// Getting a preview…
   public static func d6GettingAPreview() -> String { Self.text("d6.getting_a_preview") }
@@ -2084,6 +2090,12 @@ public enum Words {
   /// Storage
   public static func mYouStorage() -> String { Self.text("m_you.storage") }
 
+  /// Pause
+  public static func mediaControlPause() -> String { Self.text("media.control.pause") }
+
+  /// Play
+  public static func mediaControlPlay() -> String { Self.text("media.control.play") }
+
   /// Dilla cannot play this file.
   public static func mediaError() -> String { Self.text("media.error") }
 
@@ -2483,8 +2495,14 @@ public enum Words {
   /// Sync
   public static func settingsRedesignSyncLabel() -> String { Self.text("settingsRedesign.sync.label") }
 
+  /// could not open ({code})
+  public static func shellAttachmentFailed(code: String) -> String { Self.text("shell.attachment.failed", code) }
+
   /// GIF
   public static func shellAttachmentGif() -> String { Self.text("shell.attachment.gif") }
+
+  /// Open {name}
+  public static func shellAttachmentOpen(name: String) -> String { Self.text("shell.attachment.open", name) }
 
   /// too large to open here
   public static func shellAttachmentTooLarge() -> String { Self.text("shell.attachment.tooLarge") }

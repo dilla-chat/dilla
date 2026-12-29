@@ -4685,7 +4685,25 @@ public enum Catalogue {
     ], actions: [
       "Attach · up to 10, 25 MB each · 3 actions": ["Close"],
     ]),
-    CatalogueEntry(id: "44-2.2", title: "4.5 saving to photos was refused · sharing still works", family: .conversation, looks: [.normal, .large, .small], spoken: [], read: [], actions: [:]),
+    CatalogueEntry(id: "44-2.2", title: "4.5 saving to photos was refused · sharing still works", family: .conversation, looks: [.normal, .large, .small], spoken: [
+      "Close",
+      "Picture 2 of 4, from Lin · today 20:21 · #general",
+      "Saving to photos is blocked. Allow it in the system settings, or share the picture to another app.",
+      "Settings",
+      "Save",
+      "Share",
+      "Report",
+    ], read: [
+      "Close",
+      "Picture 2 of 4, from Lin · today 20:21 · #general",
+      "Saving to photos is blocked. Allow it in the system settings, or share the picture to another app.",
+      "Settings",
+      "Save",
+      "Share",
+      "Report",
+    ], actions: [
+      "Picture 2 of 4, from Lin · today 20:21 · #general": ["Next", "Previous", "Zoom in"],
+    ]),
     CatalogueEntry(id: "48-1.1", title: "4.8 the keyboard is open on the smallest phone, 360 × 640 · a reply, the mention list, three attachments", family: .conversation, looks: [.normal, .large, .small], spoken: [
       "Back to Midgard Crew",
       "general · Midgard Crew · 5 members",
@@ -5200,7 +5218,7 @@ public enum Catalogue {
       "Send",
     ], actions: [
       "Lin, 20:21 · saturday in four pictures · picture, 1 of 4 · picture, 2 of 4 · loading · picture, 3 of 4 · 14 MB · tap to load · picture, 4 of 4": ["Message actions", "React", "Reply", "Reply in thread", "Copy text", "Mark unread", "Report this message", "Block Lin", "picture, 1 of 4", "picture, 2 of 4 · loading", "picture, 3 of 4 · 14 MB · tap to load", "picture, 4 of 4"],
-      "Björn, 20:24 · and the plan · raid-plan-thursday-final-v3.pdf · 1.2 MB · war-horn.ogg · 0:42 · 310 KB · troll-fight.mkv · Dilla cannot play this file. · map-old.png · This file is no longer available. · full-recording.mp4 · 1.8 GB · too large to open here": ["Message actions", "React", "Reply", "Reply in thread", "Copy text", "Mark unread", "Report this message", "Block Björn", "raid-plan-thursday-final-v3.pdf · Save", "war-horn.ogg · Save", "troll-fight.mkv · Save", "full-recording.mp4 · Save"],
+      "Björn, 20:24 · and the plan · raid-plan-thursday-final-v3.pdf · 1.2 MB · war-horn.ogg · 0:42 · 310 KB · troll-fight.mkv · Dilla cannot play this file. · map-old.png · This file is no longer available. · full-recording.mp4 · 1.8 GB · too large to open here": ["Message actions", "React", "Reply", "Reply in thread", "Copy text", "Mark unread", "Report this message", "Block Björn", "raid-plan-thursday-final-v3.pdf · Save", "war-horn.ogg · Play", "war-horn.ogg · Save", "troll-fight.mkv · Save", "full-recording.mp4 · Save"],
     ]),
     CatalogueEntry(id: "D-5.3", title: "D5 the picture viewer · zoom, swipe, save, share, report", family: .conversation, looks: [.normal, .large, .small], spoken: [
       "Close",
@@ -5214,7 +5232,9 @@ public enum Catalogue {
       "Save",
       "Share",
       "Report",
-    ], actions: [:]),
+    ], actions: [
+      "Picture 2 of 4, from Lin · today 20:21 · #general": ["Next", "Previous", "Zoom in"],
+    ]),
     CatalogueEntry(id: "D-6.1", title: "D6 link previews · with and without a picture, and one being fetched", family: .conversation, looks: [.normal, .large, .small], spoken: [
       "Back to Midgard Crew",
       "general · Midgard Crew · 5 members",
@@ -5747,6 +5767,46 @@ public enum Catalogue {
       "Lin, 20:03 · agreed · the original message cannot be shown here": ["Message actions", "React", "Reply", "Reply in thread", "Copy text", "Mark unread", "Report this message", "Block Lin"],
       "Björn, 20:04 · see you there · the original message was deleted": ["Message actions", "React", "Reply", "Reply in thread", "Copy text", "Mark unread", "Report this message", "Block Björn"],
     ]),
+    CatalogueEntry(id: "States-D-5:viewer=failed", title: "D5 the picture viewer · a picture that did not come · no board", family: .conversation, looks: [.normal, .large, .small], spoken: [
+      "Close",
+      "Picture 2 of 4, from Lin · today 20:21 · #general · could not open (E_NETWORK)",
+      "Try again",
+      "Save",
+      "Share",
+      "Report",
+    ], read: [
+      "Close",
+      "Picture 2 of 4, from Lin · today 20:21 · #general · could not open (E_NETWORK)",
+      "Try again",
+      "Save",
+      "Share",
+      "Report",
+    ], actions: [
+      "Picture 2 of 4, from Lin · today 20:21 · #general · could not open (E_NETWORK)": ["Next", "Previous"],
+    ]),
+    CatalogueEntry(id: "States-D-5:media=playing", title: "D5 a sound that plays, and a video that can · no board", family: .conversation, looks: [.normal, .large, .small], spoken: [
+      "Back to Midgard Crew",
+      "general · Midgard Crew · 5 members",
+      "Threads",
+      "Channel info and members",
+      "Today",
+      "Björn, 20:24 · and the plan · war-horn.ogg · 0:42 · 310 KB · troll-fight.mkv · 18 MB",
+      "Attach a photo or file",
+      "Message #general",
+      "Send",
+    ], read: [
+      "Back to Midgard Crew",
+      "general · Midgard Crew · 5 members",
+      "Threads",
+      "Channel info and members",
+      "Today",
+      "Björn, 20:24 · and the plan · war-horn.ogg · 0:42 · 310 KB · troll-fight.mkv · 18 MB",
+      "Attach a photo or file",
+      "Message #general",
+      "Send",
+    ], actions: [
+      "Björn, 20:24 · and the plan · war-horn.ogg · 0:42 · 310 KB · troll-fight.mkv · 18 MB": ["Message actions", "React", "Reply", "Reply in thread", "Copy text", "Mark unread", "Report this message", "Block Björn", "war-horn.ogg · Pause", "war-horn.ogg · Save", "Open troll-fight.mkv", "troll-fight.mkv · Play", "troll-fight.mkv · Save"],
+    ]),
     CatalogueEntry(id: "Open-1.1", title: "1a who is typing · at the newest message · its own line above the message field, outside the list", family: .conversation, looks: [.normal, .large, .small], spoken: [
       "Back to Midgard Crew",
       "general · Midgard Crew · 5 members",
@@ -6269,6 +6329,21 @@ public enum Catalogue {
       "Block Tor",
     ], actions: [
       "Message actions · 6 actions": ["Close"],
+    ]),
+    CatalogueEntry(id: "Open2-1.2", title: "1b report · in the picture viewer it is plain too", family: .conversation, looks: [.normal, .large, .small], spoken: [
+      "Close",
+      "Picture 2 of 4, from Lin · today 20:21 · #general",
+      "Save",
+      "Share",
+      "Report",
+    ], read: [
+      "Close",
+      "Picture 2 of 4, from Lin · today 20:21 · #general",
+      "Save",
+      "Share",
+      "Report",
+    ], actions: [
+      "Picture 2 of 4, from Lin · today 20:21 · #general": ["Next", "Previous", "Zoom in"],
     ]),
     CatalogueEntry(id: "Open2-1.3", title: "2a a change on its way · a row under the message names it and says “saving…”, once it has taken a second", family: .conversation, looks: [.normal, .large, .small], spoken: [
       "Back to Midgard Crew",

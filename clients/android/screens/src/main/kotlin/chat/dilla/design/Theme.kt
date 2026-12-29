@@ -47,9 +47,9 @@ import java.util.Locale
 
 /** Paints pictures, videos and photos of people. The app has one, the gallery a stand-in. */
 interface PictureSource {
-    /** Fills the place that [modifier] gives. What the picture is, the view around it says. */
+    /** Fills the place that [modifier] gives; one that is to be seen [whole] is as large as it can be there and not cut. What the picture is, the view around it says. */
     @Composable
-    fun Picture(picture: PictureRef, modifier: Modifier)
+    fun Picture(picture: PictureRef, modifier: Modifier, whole: Boolean)
 }
 
 private val LocalLook = staticCompositionLocalOf<LookSettings> { error("no DillaTheme around this view") }

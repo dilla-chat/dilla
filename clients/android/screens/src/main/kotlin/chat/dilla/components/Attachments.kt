@@ -6,10 +6,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -61,6 +63,9 @@ import chat.dilla.design.spokenName
 import chat.dilla.model.FileCard
 import chat.dilla.model.FileState
 import chat.dilla.model.LinkPreview
+import chat.dilla.model.Media
+import chat.dilla.model.MediaKind
+import chat.dilla.model.MediaStep
 import chat.dilla.model.MessageAction
 import chat.dilla.model.PictureRef
 import chat.dilla.model.PictureState
@@ -80,7 +85,10 @@ fun Attachments(files: List<FileCard>, onAction: (MessageAction) -> Unit, modifi
     }
     for (file in files) when (file) {
         is FileCard.Picture -> Unit
-        is FileCard.File -> FileRow(file, silent, onAction)
+        is FileCard.File -> {
+            if (file.media?.kind == MediaKind.Video) VideoTile(file, silent) { onAction(MessageAction.OpenPicture(file.id)) }
+            FileRow(file, silent, onAction)
+        }
         is FileCard.Upload -> UploadRow(file, silent, { onAction(MessageAction.RetryFile(file.id)) }, { onAction(MessageAction.RemoveFile(file.id)) })
     }
 }
@@ -95,18 +103,25 @@ internal fun List<FileCard>.spoken(): List<String> = tiles().map { it.spoken() }
 internal fun List<FileCard>.parts(): List<Part> = tiles().map { Part(it.spoken(), it.tap) } + flatMap { file ->
     when (file) {
         is FileCard.Picture -> emptyList()
-        is FileCard.File -> if (file.state == FileState.Gone) emptyList() else listOf(Part(file.save(), MessageAction.SaveFile(file.id)))
+        is FileCard.File -> if (file.state == FileState.Gone) emptyList() else listOfNotNull(
+            file.media?.let { Part(Words.shellAttachmentOpen(safeName(file.name)), MessageAction.OpenPicture(file.id)) }.takeIf { file.media?.kind == MediaKind.Video },
+            file.media?.let { Part(file.play(it), it.tap(file.id)) }, Part(file.save(), MessageAction.SaveFile(file.id)),
+        )
         is FileCard.Upload -> listOfNotNull(Part(file.retry(), MessageAction.RetryFile(file.id)).takeIf { file.step is UploadStep.Failed }, Part(Words.shellTrayRemove(safeName(file.name)), MessageAction.RemoveFile(file.id)))
     }
 }
 @Composable
 private fun FileCard.File.save() = "${safeName(name)} · ${Words.settingsEditingSave()}"
 @Composable
+internal fun FileCard.File.play(media: Media) = "${safeName(name)} · ${if (media.step.isOn) Words.mediaControlPause() else Words.mediaControlPlay()}"
+internal val MediaStep.isOn get() = this is MediaStep.Playing || this == MediaStep.Loading
+internal fun Media.tap(file: String): MessageAction = if (step.isOn) MessageAction.Pause(file) else MessageAction.Play(file)
+@Composable
 private fun FileCard.Upload.retry() = "${safeName(name)} · ${Words.commandsRetry()}"
 
 /** A picture among [all] of its message: the last that is drawn says how many [more] there are. */
 private class Tile(val picture: FileCard.Picture, val number: Int, val all: Int, val more: Int) {
-    val asks = picture.state is PictureState.Waits || picture.state == PictureState.NotSaved
+    val asks = picture.state is PictureState.Waits || picture.state == PictureState.NotSaved || picture.state is PictureState.Failed
     val tap = if (asks) MessageAction.LoadPicture(picture.id) else MessageAction.OpenPicture(picture.id)
 }
 private fun List<FileCard>.tiles(): List<Tile> {
@@ -115,7 +130,7 @@ private fun List<FileCard>.tiles(): List<Tile> {
     return shown.mapIndexed { at, picture -> Tile(picture, at + 1, pictures.size, if (at == shown.lastIndex) pictures.size - shown.size else 0) }
 }
 @Composable
-private fun PictureState.words(): String? = when (this) { PictureState.Ready -> null; PictureState.Loading -> Words.mediaLoading(); is PictureState.Waits -> Words.d5SizeTapToLoad(size); PictureState.NotSaved -> Words.s47NotSavedTapToLoad() }
+internal fun PictureState.words(): String? = when (this) { PictureState.Ready -> null; PictureState.Loading -> Words.mediaLoading(); is PictureState.Waits -> Words.d5SizeTapToLoad(size); PictureState.NotSaved -> Words.s47NotSavedTapToLoad(); is PictureState.Failed -> didNotWork(code, unknown = Words.s48Failed()) { Words.shellAttachmentFailed(it) } }
 @Composable
 private fun Tile.spoken(): String = listOfNotNull(Words.s413PictureNOfTotal(number, all), picture.state.words(), Words.d4NMore(more).takeIf { more > 0 }).joinToString(" · ")
 
@@ -127,7 +142,7 @@ private fun PictureTile(tile: Tile, silent: Boolean, modifier: Modifier, onTap: 
         modifier.heightIn(min = Sizes.pictureTile).clip(RoundedCornerShape(Sizes.radiusButton)).background(Colors.surfaceHigh).clickable(null, Touch.raised(Sizes.radiusButton), role = Role.Button, onClick = onTap).semantics { spokenName = name }.silentIf(silent),
         Alignment.Center,
     ) {
-        if (tile.picture.state == PictureState.Ready) Dilla.pictures.Picture(tile.picture.picture, Modifier.matchParentSize())
+        if (tile.picture.state == PictureState.Ready) Dilla.pictures.Picture(tile.picture.picture, Modifier.matchParentSize(), whole = false)
         if (tile.more > 0) {
             Box(Modifier.matchParentSize().background(Dilla.colors.chipOnPicture))
             DillaText(Words.d4N(tile.more), Type.medium.copy(weight = Type.body.weight), Modifier.unspoken(), Colors.text)
@@ -137,18 +152,19 @@ private fun PictureTile(tile: Tile, silent: Boolean, modifier: Modifier, onTap: 
 }
 
 @Composable
-private fun safeName(name: String) = safeName(name, Words.shellAttachmentUnnamed())
+internal fun safeName(name: String) = safeName(name, Words.shellAttachmentUnnamed())
 
 /** A sign, two lines, and what can be done with it at the right, or with large text below. */
 @Composable
-private fun CardRow(modifier: Modifier, file: String, about: String, aboutColor: Color, silent: Boolean, picture: PictureRef? = null, spoken: String? = null, buttons: (@Composable () -> Unit)?) {
+private fun CardRow(modifier: Modifier, file: String, about: String, aboutColor: Color, silent: Boolean, picture: PictureRef? = null, spoken: String? = null, sign: Int = Icons.file, isLoading: Boolean = false, press: Modifier = Modifier, buttons: (@Composable () -> Unit)?) {
     val large = Dilla.look.stacks
     val shape = RoundedCornerShape(Sizes.radiusCard)
     Column(modifier.fillMaxWidth().background(Colors.surface, shape).border(1.dp, Dilla.colors.cardEdge, shape).padding(start = Sizes.fileCardGap, end = Sizes.fileCardGap - Sizes.chipGap)) {
         Row(Modifier.heightIn(min = Sizes.fileCard), Arrangement.spacedBy(Sizes.fileCardGap), Alignment.CenterVertically) {
-            Row(Modifier.weight(1f).padding(vertical = Sizes.chipGap).then(if (spoken == null) Modifier.semantics(mergeDescendants = true) {} else Modifier.clearAndSetSemantics { spokenName = spoken }).silentIf(silent), Arrangement.spacedBy(Sizes.fileCardGap), Alignment.CenterVertically) {
-                if (picture == null) Sign(Icons.file, Sizes.headerIcon, Colors.textStrong)
-                else Dilla.pictures.Picture(picture, Modifier.size(Sizes.trayThumbnail).clip(RoundedCornerShape(Sizes.radiusRow)))
+            Row(Modifier.weight(1f).then(press).padding(vertical = Sizes.chipGap).then(if (spoken == null) Modifier.semantics(mergeDescendants = true) {} else Modifier.clearAndSetSemantics { spokenName = spoken }).silentIf(silent), Arrangement.spacedBy(Sizes.fileCardGap), Alignment.CenterVertically) {
+                if (isLoading) Box(Modifier.size(Sizes.headerIcon), Alignment.Center) { Spinner() }
+                else if (picture == null) Sign(sign, Sizes.headerIcon, Colors.textStrong)
+                else Dilla.pictures.Picture(picture, Modifier.size(Sizes.trayThumbnail).clip(RoundedCornerShape(Sizes.radiusRow)), whole = false)
                 Column(Modifier.weight(1f), Arrangement.spacedBy(Sizes.textGapSmall)) {
                     DillaText(isolated(file), Type.interfaceLarge, color = Colors.text, shorten = Shortening.File, maxLines = 1)
                     DillaText(about, Type.extraSmall, color = aboutColor)
@@ -168,9 +184,35 @@ private fun FileCard.File.about(): String = when (state) {
     FileState.Gone -> Words.historyAttachmentExpired()
 }
 @Composable
-private fun FileRow(file: FileCard.File, silent: Boolean, onAction: (MessageAction) -> Unit) = CardRow(Modifier, safeName(file.name), file.about(), Dilla.colors.textQuiet, silent, buttons = if (file.state == FileState.Gone) null else ({
-    WordButton(Words.settingsEditingSave(), { onAction(MessageAction.SaveFile(file.id)) }, Modifier.saidBy(file.save(), silent))
-}))
+private fun FileRow(file: FileCard.File, silent: Boolean, onAction: (MessageAction) -> Unit) {
+    val media = file.media
+    // The sign and the name are one button: what plays has no other.
+    val name = media?.let { file.play(it) }
+    val press = if (media == null || name == null) Modifier else Modifier.clickable(null, Touch.raised(Sizes.radiusRow), role = Role.Button) { onAction(media.tap(file.id)) }.semantics { spokenName = name }
+    CardRow(
+        if (media == null) Modifier else Modifier.clip(RoundedCornerShape(Sizes.radiusCard)).progress(media.step.part, Colors.accent), safeName(file.name), listOfNotNull(media?.step?.at, file.about()).joinToString(" / "), Dilla.colors.textQuiet, silent,
+        sign = if (file.state != FileState.Ready) Icons.report else if (media == null) Icons.file else if (media.step.isOn) Icons.pause else Icons.play, isLoading = media?.step == MediaStep.Loading, press = press,
+        buttons = if (file.state == FileState.Gone) null else ({ WordButton(Words.settingsEditingSave(), { onAction(MessageAction.SaveFile(file.id)) }, Modifier.saidBy(file.save(), silent)) }),
+    )
+}
+private val MediaStep.at: String? get() = when (this) { is MediaStep.Playing -> at; is MediaStep.Paused -> at; MediaStep.Stopped, MediaStep.Loading -> null }
+private val MediaStep.part: Float get() = when (this) { is MediaStep.Playing -> part; is MediaStep.Paused -> part; MediaStep.Stopped, MediaStep.Loading -> 0f }
+
+/** What a video shows, over its row. A tap opens it large; the row plays it here. */
+@Composable
+private fun VideoTile(file: FileCard.File, silent: Boolean, onOpen: () -> Unit) {
+    val name = Words.shellAttachmentOpen(safeName(file.name))
+    Box(
+        Modifier.fillMaxWidth().aspectRatio(VIDEO).clip(RoundedCornerShape(Sizes.radiusButton)).background(Colors.surfaceHigh).clickable(null, Touch.raised(Sizes.radiusButton), role = Role.Button, onClick = onOpen).semantics { spokenName = name }.silentIf(silent),
+        Alignment.Center,
+    ) { MediaPicture(file, whole = false) }
+}
+@Composable
+internal fun BoxScope.MediaPicture(file: FileCard.File, whole: Boolean) {
+    val picture = file.media?.picture
+    if (picture != null) Dilla.pictures.Picture(picture, Modifier.matchParentSize(), whole) else Sign(Icons.video, Sizes.headerIcon, Colors.textStrong)
+}
+private const val VIDEO = 16f / 9f
 /** A button that is an action of the message, under the name that it has there. */
 private fun Modifier.saidBy(action: String, silent: Boolean) = if (silent) semantics { spokenName = action }.unspoken() else this
 
@@ -190,10 +232,11 @@ private fun UploadStep.words(): Pair<String, Boolean> = when (val step = this) {
 private val UploadStep.isOnItsWay: Boolean get() = when (this) { UploadStep.Reading, UploadStep.Preparing, is UploadStep.Uploading, UploadStep.Paused, UploadStep.Waiting -> true; is UploadStep.Failed, is UploadStep.TooLarge, is UploadStep.Ready -> false }
 /** How much of the line along its lower edge is filled. */
 private val UploadStep.part: Float get() = when (this) { is UploadStep.Uploading -> part; is UploadStep.Failed -> 1f; else -> 0f }
-private fun Modifier.progress(step: UploadStep): Modifier = drawWithContent {
+private fun Modifier.progress(step: UploadStep): Modifier = progress(step.part, if (step is UploadStep.Failed) Colors.danger else Colors.accent)
+private fun Modifier.progress(part: Float, color: Color): Modifier = drawWithContent {
     drawContent()
     val high = Sizes.previewEdge.toPx()
-    drawRect(if (step is UploadStep.Failed) Colors.danger else Colors.accent, Offset(0f, size.height - high), Size(size.width * step.part, high))
+    drawRect(color, Offset(0f, size.height - high), Size(size.width * part, high))
 }
 
 @Composable
@@ -253,7 +296,7 @@ private fun SmallTray(files: List<FileCard.Upload>, onOpen: () -> Unit) {
         Row(Modifier.weight(1f).clipToBounds().unspoken(), Arrangement.spacedBy(Sizes.fieldGap)) {
             for (file in files) Column(Modifier.requiredWidthIn(min = Sizes.trayThumbnail)) {
                 Box(Modifier.size(Sizes.trayThumbnail).clip(RoundedCornerShape(Sizes.radiusRow)).background(Colors.surfaceHigh), Alignment.Center) {
-                    if (file.picture != null) Dilla.pictures.Picture(file.picture, Modifier.matchParentSize()) else Sign(Icons.file, Sizes.rowSign, Colors.textStrong)
+                    if (file.picture != null) Dilla.pictures.Picture(file.picture, Modifier.matchParentSize(), whole = false) else Sign(Icons.file, Sizes.rowSign, Colors.textStrong)
                 }
                 if (!large) DillaText(
                     when (file.step) { is UploadStep.Failed, is UploadStep.TooLarge -> Words.s48Failed(); is UploadStep.Ready -> Words.shellTrayReady(); UploadStep.Paused -> Words.ePaused(); else -> Words.s48Sending() },
@@ -271,7 +314,7 @@ private fun TrayTile(file: FileCard.Upload, spoken: String?, onRetry: () -> Unit
     val name = safeName(file.name)
     Column(Modifier.width(Sizes.trayTileWidth).semantics { isTraversalGroup = true }) {
         Box(Modifier.fillMaxWidth().height(Sizes.trayTileHeight).clip(RoundedCornerShape(Sizes.radiusButton)).background(Colors.surfaceHigh).progress(file.step), Alignment.Center) {
-            if (file.picture != null) Dilla.pictures.Picture(file.picture, Modifier.matchParentSize()) else Sign(Icons.file, Sizes.headerIcon, Colors.textStrong)
+            if (file.picture != null) Dilla.pictures.Picture(file.picture, Modifier.matchParentSize(), whole = false) else Sign(Icons.file, Sizes.headerIcon, Colors.textStrong)
             CloseOnPicture(Words.shellTrayRemove(name), onRemove, Modifier.align(Alignment.TopEnd))
         }
         val size = (file.step as? UploadStep.Ready)?.size.takeIf { spoken != null }
@@ -303,7 +346,7 @@ fun PreviewCard(preview: LinkPreview, onOpen: () -> Unit, modifier: Modifier = M
             if (preview.text != null) DillaText(preview.text, Type.`interface`, Modifier.unspoken(), color = Colors.textStrong, shorten = Shortening.Preview, maxLines = 1)
         }
         // With large text the words need the room.
-        if (preview.picture != null && !Dilla.look.stacks) Box(Modifier.size(Sizes.previewPicture).clip(RoundedCornerShape(Sizes.radiusButton))) { Dilla.pictures.Picture(preview.picture, Modifier.fillMaxSize()) }
+        if (preview.picture != null && !Dilla.look.stacks) Box(Modifier.size(Sizes.previewPicture).clip(RoundedCornerShape(Sizes.radiusButton))) { Dilla.pictures.Picture(preview.picture, Modifier.fillMaxSize(), whole = false) }
     }
 }
 

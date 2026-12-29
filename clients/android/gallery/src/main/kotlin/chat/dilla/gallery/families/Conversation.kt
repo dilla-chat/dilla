@@ -42,6 +42,7 @@ import chat.dilla.conversation.Pin
 import chat.dilla.conversation.PinRemoved
 import chat.dilla.conversation.Pinned
 import chat.dilla.conversation.Place
+import chat.dilla.conversation.SaveResult
 import chat.dilla.conversation.StartAt
 import chat.dilla.conversation.ThreadRow
 import chat.dilla.conversation.ThreadStart
@@ -81,6 +82,9 @@ import chat.dilla.model.FileCard
 import chat.dilla.model.FileState
 import chat.dilla.model.LinkPreview
 import chat.dilla.model.Loadable
+import chat.dilla.model.Media
+import chat.dilla.model.MediaKind
+import chat.dilla.model.MediaStep
 import chat.dilla.model.MessageAction
 import chat.dilla.model.MessageActionKind
 import chat.dilla.model.MessageBody
@@ -131,6 +135,11 @@ internal val channel = ConversationState(
     FieldState.Open("", FieldPlace.Channel(Cast.Channels.general)), typing = Typing.One(Cast.bjorn.name),
 )
 
+private val horn = FileCard.File("horn", Cast.Files.horn, "0:42 · 310 KB", FileState.Ready, Media(MediaKind.Sound, MediaStep.Stopped))
+private val picturesOfLin = (0..3).map { FileCard.Picture("saturday$it", PictureRef("saturday$it"), PictureState.Ready) }
+/** The second of the [pictures], large. */
+private fun viewer(pictures: List<FileCard>, save: SaveResult? = null) = states.with(today, *rows(message("pictures", lin, "20:21", text(Cast.Messages.fourPictures)).copy(files = pictures)).toTypedArray())
+    .copy(sheet = ConversationSheet.Viewer("pictures", pictures[1].id, "today 20:21", save))
 private val states = channel.copy(place = general, typing = null)
 private fun ConversationState.with(vararg rows: ConversationRow, older: Older = Older.None, startAt: StartAt = StartAt.Newest) = copy(content = Content.Rows(rows.toList(), older, startAt))
 private val loot = states.copy(id = idOf("room-2"), place = general.copy(name = Cast.Channels.loot), field = FieldState.Open("", FieldPlace.Channel(Cast.Channels.loot)))
@@ -412,10 +421,17 @@ internal val conversation = Built(
         conversation("D-5.2", states.with(today, *rows(
             message("pictures", lin, "20:21", text(Cast.Messages.fourPictures)).copy(files = listOf(PictureState.Ready, PictureState.Loading, PictureState.Waits("14 MB"), PictureState.Ready).mapIndexed { at, state -> FileCard.Picture("saturday$at", PictureRef("saturday$at"), state) }),
             message("plan", bjorn, "20:24", text(Cast.Messages.andThePlan)).copy(files = listOf(
-                FileCard.File("plan", Cast.Files.planThree, "1.2 MB", FileState.Ready), FileCard.File("horn", Cast.Files.horn, "0:42 · 310 KB", FileState.Ready), FileCard.File("video", Cast.Files.video, "18 MB", FileState.CannotPlay),
+                FileCard.File("plan", Cast.Files.planThree, "1.2 MB", FileState.Ready), horn, FileCard.File("video", Cast.Files.video, "18 MB", FileState.CannotPlay),
                 FileCard.File("gone", Cast.Files.oldMap, "2 MB", FileState.Gone), FileCard.File("recording", Cast.Files.recording, "1.8 GB", FileState.TooLarge),
             )),
         ).toTypedArray())),
+        conversation("D-5.3", viewer(picturesOfLin)),
+        conversation("44-2.2", viewer(picturesOfLin, SaveResult.Blocked)),
+        conversation("Open2-1.2", viewer(picturesOfLin)),
+        conversation("States-D-5:viewer=failed", viewer(picturesOfLin.mapIndexed { at, picture -> if (at == 1) picture.copy(state = PictureState.Failed(Cast.Technical.otherError)) else picture })),
+        conversation("States-D-5:media=playing", states.with(today, *rows(message("plan", bjorn, "20:24", text(Cast.Messages.andThePlan)).copy(files = listOf(
+            horn.copy(media = Media(MediaKind.Sound, MediaStep.Playing("0:18", 0.43f))), FileCard.File("video", Cast.Files.video, "18 MB", FileState.Ready, Media(MediaKind.Video, MediaStep.Stopped, PictureRef("video"))),
+        ))).toTypedArray())),
         conversation("AN1-2.1", states.with(today, *rows(raid, shields).toTypedArray(), ConversationRow.New, ConversationRow.Message(list)).held("list", withPin(theirs))),
         conversation("E-1.2", miraDm.field { copy(text = Cast.Drafts.halfTyped, reply = toMira) }),
         conversation("E-1.3", dm(mira, "@${mira.handle} · online").with(today, ConversationRow.Message(retry)).copy(sheet = ConversationSheet.PickEmoji("retry", emojiOfTheServer))),
@@ -483,5 +499,5 @@ internal val conversation = Built(
         ).toTypedArray())),
     ),
     walks = listOf(Walk(3) { ReplyWalk() }, Walk(4) { PhotoWalk() }),
-    later = setOf("41-3.2", "41-4.3", "44-2.2", "D-3.2", "D-5.3", "I-3.1"),
+    later = setOf("41-3.2", "41-4.3", "D-3.2", "I-3.1"),
 )

@@ -33,7 +33,7 @@ import chat.dilla.components.RemovedInPlace
 import chat.dilla.components.RemovedWords
 import chat.dilla.components.Ring
 import chat.dilla.components.SheetSize
-import chat.dilla.components.SmallButton
+import chat.dilla.components.EdgeButton
 import chat.dilla.components.WordButton
 import chat.dilla.components.itemOfList
 import chat.dilla.components.lineAbove
@@ -75,7 +75,7 @@ internal fun PinsSheet(place: Place, pins: Loadable<List<Pinned>>, send: (Conver
             Loadable.Failed -> CentredPage {
                 Column(Modifier.padding(Sizes.emptyPadding), horizontalAlignment = Alignment.CenterHorizontally) {
                     DillaText(Words.d7PinsPinnedMessagesCouldNotBe(), Type.body, color = Colors.text, align = TextAlign.Center)
-                    SmallButton(Words.j1TryAgain(), { send(ConversationAction.LoadPins) }, Modifier.padding(top = Sizes.marginRow))
+                    EdgeButton(Words.j1TryAgain(), { send(ConversationAction.LoadPins) }, Modifier.padding(top = Sizes.marginRow))
                 }
             }
             is Loadable.Ready ->

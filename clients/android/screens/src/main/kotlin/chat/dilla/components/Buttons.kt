@@ -186,7 +186,7 @@ internal fun WordButton(text: String, onClick: () -> Unit, modifier: Modifier = 
 
 /** A button with an edge that is only as wide as its word: the one thing to do on a page that has nothing else. */
 @Composable
-internal fun SmallButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) = Box(
+internal fun EdgeButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) = Box(
     modifier.heightIn(min = Sizes.touchTarget).clip(RoundedCornerShape(Sizes.radiusButton)).border(1.dp, Dilla.colors.controlEdge, RoundedCornerShape(Sizes.radiusButton))
         .clickable(null, Touch.raised(Sizes.radiusButton), role = Role.Button, onClick = oncePer(text, onClick)).padding(horizontal = Sizes.emptyMarkBelow),
     Alignment.Center,

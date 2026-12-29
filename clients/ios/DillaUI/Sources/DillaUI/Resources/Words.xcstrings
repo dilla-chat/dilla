@@ -3873,6 +3873,17 @@
         }
       }
     },
+    "d5.saved_to_your_photos": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved to your photos."
+          }
+        }
+      }
+    },
     "d5.share": {
       "extractionState": "manual",
       "localizations": {
@@ -3891,6 +3902,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "%1$@ · tap to load"
+          }
+        }
+      }
+    },
+    "d5.this_could_not_be_saved": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This could not be saved."
           }
         }
       }
@@ -7998,6 +8020,28 @@
         }
       }
     },
+    "media.control.pause": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pause"
+          }
+        }
+      }
+    },
+    "media.control.play": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Play"
+          }
+        }
+      }
+    },
     "media.error": {
       "extractionState": "manual",
       "localizations": {
@@ -9527,6 +9571,17 @@
         }
       }
     },
+    "shell.attachment.failed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "could not open (%1$@)"
+          }
+        }
+      }
+    },
     "shell.attachment.gif": {
       "extractionState": "manual",
       "localizations": {
@@ -9534,6 +9589,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "GIF"
+          }
+        }
+      }
+    },
+    "shell.attachment.open": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open %1$@"
           }
         }
       }

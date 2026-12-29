@@ -3,6 +3,7 @@
     "avatar-initials": { "value": "#FFFFFF", "from": "K-2-rows" },
     "knob": { "value": "#F2F4F7", "from": "K-2-rows" },
     "tint-found": { "value": "rgba(90,168,230,.22)", "from": "States-G-3" },
+    "viewer": { "value": "#000000", "from": "States-D-5" },
     "ic-chip-on-picture": { "value": "#000000", "from": "T-414" },
     "ic-chip-on-picture-outline": { "value": "#FFFFFF", "from": "T-414" }
   },
@@ -184,6 +185,9 @@
     "shadow-floating-blur": { "ios": 32, "android": 32, "from": "V-2-space" },
     "shadow-floating-opacity": { "ios": 65, "android": 65, "unit": "%", "from": "V-2-space" },
     "focus-ring": { "ios": 2, "android": 2, "from": "V-2-space" },
+    "viewer-bar": { "ios": 52, "android": 52, "from": "States-D-5" },
+    "viewer-button": { "ios": 56, "android": 56, "from": "States-D-5" },
+    "viewer-swipe-away": { "ios": 96, "android": 96, "note": "How far a finger pulls the picture down to close it. The board has no number.", "from": "States-D-5" },
     "dock-disc-width": { "ios": 70, "android": 70, "from": "K-5-calls" },
     "dock-disc-gap": { "ios": 6, "android": 6, "from": "K-5-calls" },
     "dock-icon": { "ios": 22, "android": 22, "from": "K-5-calls" },

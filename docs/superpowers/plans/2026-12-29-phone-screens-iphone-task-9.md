@@ -266,7 +266,7 @@ For a search, a notification, a pin, a reply and an answer in a thread alike, wh
 
 **Blocking somebody, or hiding their messages, while a page is open is followed like a removal,** and so is the way back: the state has the new `excerpt` (or `body`) at once, on every open page.
 
-**Under a finger the rows keep their order and nothing else** (`StillList` on the iPhone). Each is drawn in its newest state. One that is no longer in the list keeps its height and is empty: nothing to see, to read or to tap, **neither for the finger that lies on it as it lifts nor for another one**. What is new comes in once the finger is up.
+**Under a finger the rows keep their order and nothing else** (`StillList` on the iPhone). Each is drawn in its newest state. One that is no longer in the list keeps its height and is empty: nothing to see, to read or to tap, **neither for the finger that lies on it as it lifts nor for another one**. No press begins there, short or long; a finger that moves still moves the list. What is new comes in once the finger is up.
 
 | Open | After a removal | After an edit |
 |---|---|---|
@@ -280,7 +280,7 @@ For a search, a notification, a pin, a reply and an answer in a thread alike, wh
 | A sheet for that message, or the viewer | it goes by itself, and the page says once as a toast "That message is no longer available". So whatever the person does in a sheet closes it (`sheet: null`) before the message changes. **When it is somebody else who removes the message, the view-model leaves `sheet` as it is until the toast has been shown** (five seconds, or until another sheet opens): the page closes it by itself, and knows from `sheet` that the toast is due | it stays |
 | The strip "Replying to …" over the field | `reply` becomes null, and the draft stays | it stays |
 
-The pages have a test for each removal, with the words there and then nowhere, neither to see nor for a reader; the viewer gets its own with the viewer, and the strip is only what the state says.
+The pages have a test for each removal, with the words there and then nowhere, neither to see nor for a reader. The viewer has one too, and the strip is only what the state says.
 
 ### What the engine gives today, and what is open
 
@@ -359,7 +359,7 @@ The numbers are those of `Open-T`, which has the words and what a reader hears. 
 
 ## (f) The design's second answers of 29 December (`Open2-1`)
 
-`Open2-1.2` (the viewer) comes with (c2), and `Open2-1.11` (the sentence about signing in again) with Home's other answers after this task.
+`Open2-1.2` (the viewer) is in (h), and `Open2-1.11` (the sentence about signing in again) with Home's other answers after this task.
 
 ### 1 Report
 - "Report this message" is plain, like every other action. Red is what takes something away or stops it: Discard, Delete, Block.
@@ -413,7 +413,7 @@ The numbers are those of `Open-T`, which has the words and what a reader hears. 
 
 ## (g) The design's third answers of 29 December (`Open3-*`)
 
-Seventeen boards in `docs/design/mobile-handoff/return-2026-12-29-3/`. Its README has the rulings, which go before the boards. `Open2-1.2` (the viewer) is the next part.
+Seventeen boards in `docs/design/mobile-handoff/return-2026-12-29-3/`. Its README has the rulings, which go before the boards.
 
 ### Types
 - `ThreadRow(id, first, newest?, replies, last, unread)`. `first` is `ThreadStart`: `said(author, time, excerpt)`, `missing` (this phone does not have it) or `removed`. `newest` is `Newest(by, excerpt)`, and `by` is `you` or `named(name)`. **It is there only where both are known,** who wrote it and what: an author that this phone does not know is never "You". `unread`: how many answers of others are new, **or null where that is not known.** It has no default, and neither null nor 0 is ever drawn or said as a number.
@@ -478,3 +478,46 @@ By the names in `dilla-client`: `state/threads.rs`, `features/threads.rs`.
 | That a later edit has arrived | not said | as in (f). `overtaken` only where the view-model has seen the message change itself; else `discard` |
 
 For the engine's list: threads without their first message; in `ThreadListEntry` the author and the time of the first message, whether it was removed, the newest answer with its author, and `unread`; in `PendingAction` the emoji.
+
+## (h) The viewer, and sound and video in their place
+
+Pages: `D-5.3`, `44-2.2`, `Open2-1.2` (the same as `D-5.3`), `D-5.2`, and on no board `States-D-5:viewer=failed` and `States-D-5:media=playing`.
+
+### Types
+- `ConversationSheet.Viewer(id, file, time, save?)`: the picture or the video `file` of the message `id`. `time` has its day ("today 20:21"). `save`: `saved`, `blocked`, `failed` or null.
+- `ConversationAction.View(id, file)`: another one of the same message is in sight. The view-model puts it into `file`, with `save: null`.
+- `FileCard.File.media`: `Media(kind, step, picture?)`, only for what this phone can play. `kind` is `sound` or `video`; `step` is `stopped`, `loading`, `playing(at, part)` or `paused(at, part)`, with `at` a finished short text and `part` from 0 to 1. `picture`: what the video shows.
+- `PictureState.failed(code)`. New actions of a message: `shareFile`, `play`, `pause`, each with the file's id.
+
+### The viewer
+- Black, over the whole page. Above "2 of 4" and the cross; below who, when and where, and Save, Share and Report, each as wide as the others and at least 56 high. **Report is plain** and reports the message; it is not there for one's own. A single picture has no count above it.
+- Its pictures are those of the message, and the videos that play here. A finger to the side goes to the next one and does not go round.
+- **Two fingers make it larger, up to five times,** around the place where they are. While it is larger one finger moves it, no further than its edge, and neither turns nor closes. The next picture is as large as the page again. A double tap does nothing: no board has it, and it is on the design list.
+- **A finger pulls it down to close it,** from 96 on or thrown. The black gets lighter meanwhile. Let go before that, it stays; upwards nothing happens. The way back closes it too.
+- On its side the three buttons stand in a column at the right.
+- For a reader: Close, then **one stop for the picture**, "Picture 2 of 4, from Lin · today 20:21 · #general", with the actions Next, Previous, Zoom in, and once it is larger Zoom out and Fit. A video is called by its name. Then the buttons.
+- **`save: blocked`** stands over the lower edge with "Settings" until the page or the picture is left, as only the person can change it. "Saved to your photos." and "This could not be saved." are toasts, told once. For the same result twice in a row `save` is null in between.
+- **A picture that did not come** says "could not open (…)" with "Try again" below it. One that is large says "14 MB · tap to load". Both stops have the place of the picture in front, and Next and Previous.
+- **If the message is removed the viewer goes,** and the page says why, as for every sheet. If its author is blocked it goes without a word.
+
+### Sound and video in the conversation
+- The row of a file has a sign for play or pause, and **the sign and the name are one button.** For a reader "war-horn.ogg · Play" is an action of the message. While it plays: "0:18 / 0:42 · 310 KB", and a blue line along the lower edge. None of that is told, and the row has no second stop.
+- A video has its picture above the row, 16 to 9. A tap there opens the viewer, where it goes on playing; the row plays it in its place, without the viewer.
+- A file that this phone cannot play, that is too large or gone has no `media`, and a warning sign.
+
+### What the view-model owes this screen
+- **One plays at a time.** Another one begins, and the first is `paused`. It goes on while one scrolls and in the viewer, and it stops when the conversation is left, when the message is removed or its author is blocked, and when a call begins.
+- `at` and `part` change once a second at most.
+- `play` first loads the file if it is not there: `loading`, and `pause` then gives it up.
+- Save: a picture or a video goes to the photos, another file where the person says. **The permission is asked for only at the tap.** Share is the phone's own sheet. What is written for it lies only in the app's own folder, and is removed when the sheet is closed and at every start.
+
+### What the engine gives today, and what is open
+| The page shows | The engine has it | Until then |
+|---|---|---|
+| What a file is, and whether it can play | `attachment_kind`: by the type that the sender gave, for the desktop's formats | the phone asks its own player too, and gives `media` only if that takes it |
+| The file itself | `Attachments::open`, whole, up to `ATTACHMENT_CAP` (25 MB) | what is larger is `tooLarge` |
+| How far a download is | not said | the spinner without a number |
+| How long a sound is | not in the descriptor | only the size, until it has been opened once |
+| A picture of a video | only if its sender sent one | the sign for a video |
+| Play, pause, how far | no: that is the desktop's own player | each phone's own |
+| Save to a path | `Attachments::save` | the photos and the share sheet are the phone's |

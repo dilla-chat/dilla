@@ -48,6 +48,7 @@ public enum Icons {
   public static var checkSelected: Image { Image(decorative: "ic_check_selected", bundle: .module) }
   public static var network: Image { Image(decorative: "ic_network", bundle: .module) }
   public static var moon: Image { Image(decorative: "ic_moon", bundle: .module) }
+  public static var pause: Image { Image(decorative: "ic_pause", bundle: .module) }
   public static var play: Image { Image(decorative: "ic_play", bundle: .module) }
   public static var report: Image { Image(decorative: "ic_report", bundle: .module) }
   public static var save: Image { Image(decorative: "ic_save", bundle: .module) }

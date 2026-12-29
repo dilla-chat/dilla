@@ -163,6 +163,29 @@ fun SheetOver(sheet: (@Composable () -> Unit)?, modifier: Modifier = Modifier, p
 }
 private class Kept(var sheet: (@Composable () -> Unit)? = null)
 
+/**
+ * A page over the page, inside a [SheetOver], as for a picture. It comes and goes by its light alone. [ground]: what lies behind it, read while it is drawn, so that a finger can take its light away.
+ */
+@Composable
+internal fun PageOver(title: String, onClose: () -> Unit, ground: () -> Color, content: @Composable () -> Unit) {
+    val turn = LocalSheetTurn.current
+    val isOpen by rememberUpdatedState(turn.isOpen)
+    var light by remember { mutableFloatStateOf(FAINT) }
+    val time = Dilla.tween<Float>(Motion.dialog)
+    BackHandler(turn.isOpen, onClose)
+    LaunchedEffect(turn.isOpen) {
+        animate(light, if (turn.isOpen) 1f else 0f, animationSpec = time) { now, _ -> light = now }
+        if (!turn.isOpen) turn.onGone()
+    }
+    // As with a sheet: once it leaves it takes no finger any more, and is not read.
+    val gone = Modifier.pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { if (!isOpen) it.consume() } } }
+        .then(if (turn.isOpen) Modifier else Modifier.clearAndSetSemantics {})
+    Box(
+        Modifier.fillMaxSize().then(gone).graphicsLayer { alpha = light }.drawBehind { drawRect(ground()) }
+            .focusRequester(turn.focus).focusProperties { onExit = { if (isOpen) cancelFocusChange() } }.focusTarget().semantics { paneTitle = title; isTraversalGroup = true },
+    ) { content() }
+}
+
 /** Small is as high as what it holds. Half can be pulled up to full, and is for a list that scrolls by itself. */
 enum class SheetSize { Small, Half, Full }
 

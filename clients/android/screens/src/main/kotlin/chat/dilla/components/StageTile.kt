@@ -68,7 +68,7 @@ fun StageTile(state: StageTileState, controls: Boolean, onAction: (StageAction) 
     val name = listOfNotNull(state.spoken(), phase, Words.callStageWatchingSpoken(state.watchers).takeIf { state.watchers > 0 }, quality).joinToString(" · ")
     val toggle = Words.voiceRoomShowOrHideTheControls()
     Box(modifier.fillMaxWidth().aspectRatio(Sizes.stageWidth / Sizes.stageHeight).background(Colors.stageTile).semantics { isTraversalGroup = true }) {
-        if (state.phase != TilePhase.Starting) Dilla.pictures.Picture(state.picture, Modifier.matchParentSize())
+        if (state.phase != TilePhase.Starting) Dilla.pictures.Picture(state.picture, Modifier.matchParentSize(), whole = false)
         Box(Modifier.matchParentSize().clickable(null, null, role = Role.Button) { onAction(StageAction.ToggleControls) }.semantics { spokenName = toggle })
         // Read first, and found by a finger where the name is drawn. A tap there goes through it.
         Box(Modifier.fillMaxWidth().height(Sizes.touchTarget).semantics { spokenName = name; traversalIndex = -1f })

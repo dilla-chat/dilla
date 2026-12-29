@@ -104,6 +104,9 @@ data class PinRemoved(override val id: String) : Pinned { override fun toString(
 /** A message that is pinned. [time]: finished short text with its day. [excerpt] is null where this phone cannot read it. */
 data class Pin(override val id: String, val author: Person, val time: String, val excerpt: Excerpt?) : Pinned { override fun toString() = printed(author, time, excerpt, id = id) }
 
+/** [Blocked]: the person has refused it, and only the phone's settings can allow it. */
+enum class SaveResult { Saved, Blocked, Failed }
+
 /** What lies over the conversation. The field keeps what stands in it. A sheet about a message shows it as it is now, and goes with it. */
 sealed interface ConversationSheet {
     /** What can be done with the message [id]. [recent]: the first emoji to react with. */
@@ -121,6 +124,8 @@ sealed interface ConversationSheet {
     data class Attach(val cameraIsOpen: Boolean = true) : ConversationSheet
     /** [size] is over what a message takes, finished short text. [smaller]: how large a smaller version would be; null if none can be made. */
     data class TooLarge(val file: String, val name: String, val size: String, val smaller: String?) : ConversationSheet { override fun toString() = printed(name, size) }
+    /** The picture or the video [file] of the message [id], large. [time]: of the message, finished short text with its day. [save]: what became of the last try to save it. */
+    data class Viewer(val id: String, val file: String, val time: String, val save: SaveResult? = null) : ConversationSheet { override fun toString() = printed(time, save, id = id) }
     /** What is pinned here, as the app orders it. */
     data class Pins(val pins: Loadable<List<Pinned>>) : ConversationSheet { override fun toString() = printed(pins) }
     /** Every emoji, for a reaction to the message [id]. */
@@ -144,6 +149,8 @@ sealed interface ConversationAction {
     data class Act(val id: String, val action: MessageAction) : ConversationAction
     data class Field(val action: FieldAction) : ConversationAction
     data object CloseSheet : ConversationAction
+    /** In the viewer, to another [file] of the message [id]. */
+    data class View(val id: String, val file: String) : ConversationAction { override fun toString() = printed(id = id) }
     /** From what is pinned to the message itself. */
     data class ToMessage(val id: String) : ConversationAction
     /** What is pinned did not come. */

@@ -49,7 +49,7 @@ import kotlin.math.min
 @Composable
 internal fun EmojiView(emoji: Emoji, type: TypeToken, modifier: Modifier = Modifier) = when (emoji) {
     is Emoji.Sign -> DillaText(emoji.text, type, modifier.unspoken(), Colors.text)
-    is Emoji.Own -> Box(modifier.size(type.at(Dilla.look.textFactor).line.dp)) { Dilla.pictures.Picture(emoji.picture, Modifier.fillMaxSize()) }
+    is Emoji.Own -> Box(modifier.size(type.at(Dilla.look.textFactor).line.dp)) { Dilla.pictures.Picture(emoji.picture, Modifier.fillMaxSize(), whole = false) }
 }
 
 /**

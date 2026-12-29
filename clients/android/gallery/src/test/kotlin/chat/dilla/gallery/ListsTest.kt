@@ -75,6 +75,27 @@ class ListsTest : OnPhone(home) {
             assertEquals(words, emptyList<Any>(), pressed)
         }
     }
+    /** Whoever drags the list goes on doing it, also when the row below the finger goes, and also with a finger that comes down where it was. */
+    @Test fun aDragGoesOnWhereARowHasGone() {
+        val rows = (11..40).map { ThreadRow("$it", ThreadStart.Said(Cast.mira.person(), "20:11", excerptOf("thread $it")), null, 2, "20:14", unread = 0) }
+        var now by mutableStateOf(rows)
+        val pressed = mutableListOf<Any>()
+        fun top(words: String) = stops().first { it.speech().any { said -> words in said } }.boundsInRoot
+        for (another in listOf(false, true)) { now = rows; show({ ThreadsScreen(ThreadsState(idOf("room-1"), "general", "Midgard Crew", Loadable.Ready(now))) { pressed += it } }) {
+            val (place, before) = top("thread 14").center to top("thread 15").top
+            compose.onRoot().performTouchInput { down(0, place) }
+            compose.runOnIdle { now = rows - rows[3] }
+            compose.waitForIdle()
+            val finger = if (another) 1 else 0
+            if (another) compose.onRoot().performTouchInput { down(1, place); up(0) }
+            compose.onRoot().performTouchInput { repeat(10) { advanceEventTime(20); moveBy(finger, Offset(0f, -20f)) } }
+            compose.waitForIdle()
+            assertTrue("another finger: $another, from $before to ${top("thread 15").top}", top("thread 15").top < before - 100)
+            compose.onRoot().performTouchInput { up(finger) }
+            compose.waitForIdle()
+            assertEquals(emptyList<Any>(), pressed)
+        } }
+    }
     @Test fun goneInMessages() {
         val rows = (dms.rows as Loadable.Ready).value
         whatHasGoneIsNotPressed("Björn", listOf(rows, rows.filter { "Björn" !in it.title }).map { dms.copy(rows = Loadable.Ready(it)) }) { state, send -> DmsScreen(state, send) }

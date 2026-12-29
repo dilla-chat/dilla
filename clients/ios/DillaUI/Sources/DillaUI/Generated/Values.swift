@@ -133,6 +133,8 @@ public enum Colors {
   public static let knob: Color = Color(.sRGB, red: 242 / 255, green: 244 / 255, blue: 247 / 255, opacity: 1)
   /// Read from States-G-3.
   public static let tintFound: Color = Color(.sRGB, red: 90 / 255, green: 168 / 255, blue: 230 / 255, opacity: 0.22)
+  /// Read from States-D-5.
+  public static let viewer: Color = Color(.sRGB, red: 0 / 255, green: 0 / 255, blue: 0 / 255, opacity: 1)
   /// Read from T-414.
   public static let icChipOnPicture: Color = Color(.sRGB, red: 0 / 255, green: 0 / 255, blue: 0 / 255, opacity: 1)
   /// Read from T-414.
@@ -593,6 +595,12 @@ public enum Sizes {
   public static let shadowFloatingOpacity: Int = 65
   /// Read from V-2-space.
   public static let focusRing: CGFloat = 2
+  /// Read from States-D-5.
+  public static let viewerBar: CGFloat = 52
+  /// Read from States-D-5.
+  public static let viewerButton: CGFloat = 56
+  /// Read from States-D-5. How far a finger pulls the picture down to close it. The board has no number.
+  public static let viewerSwipeAway: CGFloat = 96
   /// Read from K-5-calls.
   public static let dockDiscWidth: CGFloat = 70
   /// Read from K-5-calls.

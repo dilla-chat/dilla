@@ -189,10 +189,20 @@ data class ThreadChip(val replies: Int, val last: String, val unread: Int = 0) {
 sealed interface FileCard {
     val id: String
     data class Picture(override val id: String, val picture: PictureRef, val state: PictureState) : FileCard
-    /** [about]: its size, or how long it plays and its size. */
-    data class File(override val id: String, val name: String, val about: String, val state: FileState) : FileCard { override fun toString() = printed(name) }
+    /** [about]: its size, or how long it plays and its size. [media]: it plays in its place. */
+    data class File(override val id: String, val name: String, val about: String, val state: FileState, val media: Media? = null) : FileCard { override fun toString() = printed(name) }
     /** On its way out. [picture] is null for what is no picture. [isCleaned] comes from the engine; the sentence is shown only when it is true of every picture. */
     data class Upload(override val id: String, val name: String, val picture: PictureRef?, val step: UploadStep, val isCleaned: Boolean = false) : FileCard { override fun toString() = printed(name) }
+}
+/** A sound or a video that this phone can play. [picture]: what a video shows now, or before it plays; null until there is one. */
+data class Media(val kind: MediaKind, val step: MediaStep, val picture: PictureRef? = null)
+enum class MediaKind { Sound, Video }
+sealed interface MediaStep {
+    data object Stopped : MediaStep
+    data object Loading : MediaStep
+    /** [at]: finished short text, once a second. [part]: how much of it is over, from 0 to 1. */
+    data class Playing(val at: String, val part: Float) : MediaStep { override fun toString() = printed(at, part) }
+    data class Paused(val at: String, val part: Float) : MediaStep { override fun toString() = printed(at, part) }
 }
 sealed interface PictureState {
     data object Ready : PictureState
@@ -201,6 +211,8 @@ sealed interface PictureState {
     data class Waits(val size: String) : PictureState { override fun toString() = printed(size) }
     /** The phone had no room to keep it. */
     data object NotSaved : PictureState
+    /** It did not come, with this code. A tap asks for it again. */
+    data class Failed(val code: String) : PictureState { override fun toString() = printed(code) }
 }
 enum class FileState { Ready, CannotPlay, TooLarge, Gone }
 sealed interface UploadStep {
@@ -244,9 +256,16 @@ sealed interface MessageAction {
     data object OpenThread : MessageAction
     /** To the message that this one answers. */
     data object OpenOriginal : MessageAction
+    /** A picture, or a video, on a page of its own. */
     data class OpenPicture(val file: String) : MessageAction
     data class LoadPicture(val file: String) : MessageAction
+    /** To the photos of the phone, or for what is neither a picture nor a video where the person says. */
     data class SaveFile(val file: String) : MessageAction
+    /** With the phone's own sheet. */
+    data class ShareFile(val file: String) : MessageAction
+    data class Play(val file: String) : MessageAction
+    /** It stays where it is, and goes on from there. */
+    data class Pause(val file: String) : MessageAction
     data class RetryFile(val file: String) : MessageAction
     data class RemoveFile(val file: String) : MessageAction
     /** The page that the preview is of. */

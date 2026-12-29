@@ -2,6 +2,8 @@ package chat.dilla.gallery
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -9,6 +11,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.ViewModel
 import chat.dilla.design.PictureSource
@@ -107,10 +110,12 @@ fun CastPerson.person(presence: Presence = Presence.Online, picture: PictureRef?
 /** What somebody wrote, as another place shows it: by the way that every message takes. */
 fun excerptOf(text: String): Excerpt = checkNotNull(MessageBody.Text(listOf(Span.Plain(text))).excerpt())
 
+/** Of the picture that the board of the viewer draws. */
+private const val SHAPE = 390f / 293f
 /** A ground of the avatars for each picture: the gallery has no photo. */
 object PlaceholderPictures : PictureSource {
     @Composable
-    override fun Picture(picture: PictureRef, modifier: Modifier) = Box(modifier.background(avatarGround(picture.id)))
+    override fun Picture(picture: PictureRef, modifier: Modifier, whole: Boolean) = Box(modifier, Alignment.Center) { Box((if (whole) Modifier.aspectRatio(SHAPE) else Modifier.fillMaxSize()).background(avatarGround(picture.id))) }
 }
 
 /** Every family has a file of its own, so that two of them can be built at once. */

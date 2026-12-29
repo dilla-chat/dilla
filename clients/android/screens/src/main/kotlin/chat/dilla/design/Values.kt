@@ -129,6 +129,8 @@ object Colors {
     val knob: Color = Color(0xFFF2F4F7)
     /** Read from States-G-3. */
     val tintFound: Color = Color(0x385AA8E6)
+    /** Read from States-D-5. */
+    val viewer: Color = Color(0xFF000000)
     /** Read from T-414. */
     val icChipOnPicture: Color = Color(0xFF000000)
     /** Read from T-414. */
@@ -589,6 +591,12 @@ object Sizes {
     val shadowFloatingOpacity: Int = 65
     /** Read from V-2-space. */
     val focusRing: Dp = 2.dp
+    /** Read from States-D-5. */
+    val viewerBar: Dp = 52.dp
+    /** Read from States-D-5. */
+    val viewerButton: Dp = 56.dp
+    /** Read from States-D-5. How far a finger pulls the picture down to close it. The board has no number. */
+    val viewerSwipeAway: Dp = 96.dp
     /** Read from K-5-calls. */
     val dockDiscWidth: Dp = 70.dp
     /** Read from K-5-calls. */

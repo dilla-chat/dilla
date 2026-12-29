@@ -142,6 +142,7 @@ private fun ConversationState.message(id: String): MessageRow? = (content as? Co
 /** Whether what it is about is still there, and can still be done. */
 private fun ConversationSheet.stands(state: ConversationState): Boolean = when (this) {
     is ConversationSheet.Pins -> true
+    is ConversationSheet.Viewer -> state.message(id)?.let { message -> message.shownLarge.any { it.id == file } } == true
     is ConversationSheet.Actions -> state.message(id)?.actions?.isNotEmpty() == true
     is ConversationSheet.AskDelete -> state.message(id)?.actions?.contains(MessageActionKind.Delete) == true
     is ConversationSheet.WhoReacted -> state.message(id)?.reactions?.isNotEmpty() == true
@@ -209,6 +210,7 @@ private val ConversationSheet.message: String? get() = when (this) {
     is ConversationSheet.AskDelete -> id
     is ConversationSheet.WhoReacted -> id
     is ConversationSheet.PickEmoji -> id
+    is ConversationSheet.Viewer -> id
     is ConversationSheet.AskThrowAway, is ConversationSheet.Attach, is ConversationSheet.TooLarge, is ConversationSheet.Pins -> null
 }
 
@@ -362,6 +364,10 @@ private fun Sheet(sheet: ConversationSheet, state: ConversationState, send: (Con
             Words.e1EditLeftThrowYourChangeAway(), Words.e1EditLeftTheMessageStaysAsIt(), SheetAction(Words.e1EditLeftThrowAway(), danger = true) { send(ConversationAction.ThrowChangeAway(sheet.writing)) },
             SheetAction(Words.e1EditLeftKeepEditing(), onClick = close), close,
         )
+        is ConversationSheet.Viewer -> state.message(sheet.id)?.let { message ->
+            val place = when (val place = state.place) { is Place.Channel -> "#${isolated(place.name)}"; is Place.Thread -> "#${isolated(place.channel)}"; is Place.Dm -> null; is Place.Group -> isolated(place.title) }
+            Viewer(message, sheet, place, { send(ConversationAction.Act(sheet.id, it)) }, { send(ConversationAction.View(sheet.id, it)) }, { send(ConversationAction.OpenSettings) }, close)
+        }
         is ConversationSheet.Pins -> PinsSheet(state.place, sheet.pins, send)
         is ConversationSheet.PickEmoji -> EmojiPicker(sheet.state, { send(ConversationAction.OfEmoji(it)) }, close)
     }

@@ -19,6 +19,7 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToDown
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.CollectionInfo
@@ -56,10 +57,10 @@ internal fun <T : Any> LazyListScope.rows(rows: Once<T>, type: (T) -> KClass<*> 
 
 /** The same for rows that hold [still] while a finger is on them. */
 internal fun <T : Any> LazyListScope.rows(still: Still<T>, type: (T) -> KClass<*> = { it::class }, row: @Composable LazyItemScope.(at: Int, row: T) -> Unit) =
-    rows(still.once, type) { at, it -> if (still.isGone(it)) Box(Modifier.drawWithContent {}.clearAndSetSemantics {}.takesNoFinger()) { row(at, it) } else row(at, it) }
+    rows(still.once, type) { at, it -> if (still.isGone(it)) Box(Modifier.drawWithContent {}.clearAndSetSemantics {}.takesNoPress()) { row(at, it) } else row(at, it) }
 
-/** Neither the one that lies there nor another: nothing below this gets any of it. */
-private fun Modifier.takesNoFinger() = pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() } } }
+/** No press begins below this, neither a short nor a long one. A finger that moves still moves the list. */
+private fun Modifier.takesNoPress() = pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { if (it.changedToDown()) it.consume() } } }
 
 /** The rows to draw, [once] as a list takes them, in the [list] that has the modifier [touch]. */
 internal class Still<T>(val once: Once<T>, val list: LazyListState, val touch: Modifier, val isTouched: Boolean, private val gone: Set<Any>) {

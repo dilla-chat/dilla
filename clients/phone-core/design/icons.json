@@ -44,6 +44,7 @@
   "check-selected": {"view": "24", "stroke": 2.5, "shapes": [{"path": "M5 12l5 5 9-10"}], "from": "Servers"},
   "network": {"view": "24", "stroke": 1.75, "shapes": [{"path": "M2 9a15 15 0 0 1 20 0M5.5 12.5a10 10 0 0 1 13 0M9 16a5 5 0 0 1 6 0"}, {"circle": [12,19,1], "fill": true, "stroke": 1.75}], "from": "States-44-3"},
   "moon": {"view": "24", "stroke": 1.75, "shapes": [{"path": "M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"}], "from": "States-C-2"},
+  "pause": {"view": "24", "stroke": 1.75, "shapes": [{"path": "M9 5v14M15 5v14"}], "from": "Added"},
   "play": {"view": "24", "stroke": 1.75, "shapes": [{"path": "M8 5v14l11-7z"}], "from": "States-D-5"},
   "report": {"view": "24", "stroke": 1.75, "shapes": [{"path": "M12 4 2.5 20h19L12 4z"}, {"path": "M12 10v5M12 17.5v.5"}], "from": "States-D-5"},
   "save": {"view": "24", "stroke": 1.75, "shapes": [{"path": "M12 4v11M7 11l5 5 5-5M5 20h14"}], "from": "States-D-5"},
