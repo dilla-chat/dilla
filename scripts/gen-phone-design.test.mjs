@@ -39,7 +39,7 @@ const words = (returned, overlay = {}, desktop = {}) => buildWords({
 
 test('every token of the return is in both languages', () => {
   const { colors, type, sizes, motion } = sources.tokens;
-  assert.deepEqual([colors.length, type.length, sizes.length, motion.length], [43, 17, 74, 24]);
+  assert.deepEqual([colors.length, type.length, sizes.length, motion.length], [43, 17, 76, 27]);
   for (const [object, tokens] of Object.entries({ Colors: colors, Type: type, Sizes: sizes, Motion: motion })) {
     const wanted = tokens.map(({ token }) => camel(token));
     assert.deepEqual(kotlin(object).slice(0, wanted.length), wanted, `${object} in Kotlin`);
@@ -86,7 +86,8 @@ test('a token without a unit in px is not a length', () => {
 });
 
 test('our own values say where they were read', () => {
-  for (const [token, { from }] of Object.values(sources.values).flatMap(Object.entries)) assert.ok(existsSync(join(CANVAS, `${from}.dc.html`)), `${token}: ${from}`);
+  const { firstEmoji, ...groups } = sources.values;
+  for (const [token, { from }] of [...Object.values(groups).flatMap(Object.entries), ['firstEmoji', firstEmoji]]) assert.ok(existsSync(join(CANVAS, `${from}.dc.html`)), `${token}: ${from}`);
   // What the sign-in screens measure, as their artboards draw it.
   for (const [name, length] of Object.entries({ brandTile: 24, startTitleTop: 28, startCaretWidth: 16, startCaretHeight: 32, cardPadding: 16, choiceCardPadding: 14, skeletonRow: 56 })) {
     assert.match(KT.values, new RegExp(`val ${name}: Dp = ${length}\\.dp\n`));
@@ -159,7 +160,7 @@ test('a word of our own is in both languages, and takes the place of no other', 
   assert.match(SWIFT.words, /static func a1StartYourPeople\(\) -> String \{ Self\.text\("a1_start\.your_people"\) \}/);
   assert.equal(SWIFT.strings['a1_start.your_people'].localizations.en.stringUnit.value, 'Your people.');
   // Each is drawn where it says, but for a twin that only Android has, two halves of one sentence, and the words that are only said or stand where no board draws them.
-  const elsewhere = new Set(['e.file_is_larger_than', 'g5.this_search_text_is_too', 'g5.the_newest_n_are_shown', 'g1.a_file', 'g1.a_poll', 'g1.n_pictures', 'g4.replied_to_you', 'g4.mentioned_everyone', 'g4.wrote_to_you', 'g4.no_longer_see_that_channel', 'g4.loading_activity', 'g1.n_picked', 'g1.no_answer_yet', 'g1.cannot_receive', 'g1.one_cannot_receive', 'g1.too_many', 'a3.other_instance_forget', 'g1.loading_conversations', 'a2.your_fingerprint_your_face_or', 'a3_step_4.your_fingerprint_your_face_or', 'c2.server_is_set_to_all', 'c2.server_is_set_to_nothing', '4_13.category_expanded', '4_13.category_collapsed', 'd4.n_more', 'd2.original_from_blocked', '4_13.member_actions', 'j3_home_during.name_s_camera_live_room', 'a3.no_account_was_made', 'a3.no_account_start_over', 'a3.account_is_unknown', 'a3.earlier_entry_is_over', 'a3.earlier_codes_are_over', 'a2.code_may_be_used', 'b1.phone_may_be_added', 'a3.forget_sign_up', 'a3.forget_sign_up_text', 'a3.forget_made_sign_up_text', 'a3.account_is_not_finished', 'a3.details_not_accepted', 'a3.other_instance', 'a3.start_over', 'a3.name_is_taken', 'c2.no_answer_yet', 'c3.what_this_phone_holds', 'c3.key_was_not_deleted', 'c3.removal_is_not_finished', 'a3.keep']);
+  const elsewhere = new Set(['e.throw_change_away', 'e.the_message_stays_as_it_was', 'e.throw_away', 'e.keep_writing', 'e.n_to_pick_from', 'e.change_not_saved', 'e.change_not_saved_code', 'g1.something_this_app_cannot_show', 'e.file_is_larger_than', 'g5.this_search_text_is_too', 'g5.the_newest_n_are_shown', 'g1.a_file', 'g1.a_poll', 'g1.n_pictures', 'g4.replied_to_you', 'g4.mentioned_everyone', 'g4.wrote_to_you', 'g4.no_longer_see_that_channel', 'g4.loading_activity', 'g1.n_picked', 'g1.no_answer_yet', 'g1.cannot_receive', 'g1.one_cannot_receive', 'g1.too_many', 'a3.other_instance_forget', 'g1.loading_conversations', 'a2.your_fingerprint_your_face_or', 'a3_step_4.your_fingerprint_your_face_or', 'c2.server_is_set_to_all', 'c2.server_is_set_to_nothing', '4_13.category_expanded', '4_13.category_collapsed', 'd4.n_more', 'd2.original_from_blocked', '4_13.member_actions', 'j3_home_during.name_s_camera_live_room', 'a3.no_account_was_made', 'a3.no_account_start_over', 'a3.account_is_unknown', 'a3.earlier_entry_is_over', 'a3.earlier_codes_are_over', 'a2.code_may_be_used', 'b1.phone_may_be_added', 'a3.forget_sign_up', 'a3.forget_sign_up_text', 'a3.forget_made_sign_up_text', 'a3.account_is_not_finished', 'a3.details_not_accepted', 'a3.other_instance', 'a3.start_over', 'a3.name_is_taken', 'c2.no_answer_yet', 'c3.what_this_phone_holds', 'c3.key_was_not_deleted', 'c3.removal_is_not_finished', 'a3.keep']);
   const plain = (text) => tidy(text).toLowerCase();
   for (const [key, { text, one, where }] of Object.entries(sources.overlay.own)) {
     const html = readFileSync(join(CANVAS, `${where}.dc.html`), 'utf8');
@@ -336,7 +337,7 @@ const listedIn = (end) => [...file(end).matchAll(/CatalogueEntry\((?:id: )?"([^"
 
 test('every artboard and every drawn state of the index is in the list', () => {
   const index = sources.screens;
-  assert.equal(index.length, 172);
+  assert.equal(index.length, 176);
   const wanted = [];
   let together = 0, values = 0;
   for (const { id, name, kind, states } of index) {
@@ -349,7 +350,7 @@ test('every artboard and every drawn state of the index is in the list', () => {
   }
   // Two parts of a board that the phone draws are ours.
   for (const part of ['icon', 'launch']) wanted.push([`K-6-system:part=${part}`, 'K-6-system', null]);
-  assert.deepEqual([together, values], [191, 92]);
+  assert.deepEqual([together, values], [220, 92]);
   // And two kinds that the index does not have: the sections of the component sheets, and what no artboard draws. The next tests hold them.
   const more = list.filter(({ id, ours }) => ours || /^K-[1-5]-\w+:part=/.test(id)).map(({ id }) => id);
   assert.deepEqual(list.map(({ id }) => id).sort(), [...wanted.map(([id]) => id), ...more].sort());
@@ -395,7 +396,7 @@ test('the card of the history is written the same on every page', () => {
 
 test('what no artboard draws is marked as ours, and says from what it is made', () => {
   const ours = list.filter((entry) => 'ours' in entry);
-  assert.deepEqual(ours.map(({ id }) => id), ['States-SI-1:state=maybeused', 'States-SI-4:state=maybeadded', 'States-SI-2:state=waiting', 'States-44-5:state=damaged', 'Account:state=void', 'RecoveryKey:state=making', 'RecoveryKey:state=dropped', 'RecoveryKey:state=unknown', 'RecoveryKey:state=unknowndropped', 'RecoveryKey:state=unknownwaiting', 'RecoveryKey:state=refused', 'RecoveryKey:state=otherinstance', 'RecoveryKey:state=phonefailed', 'RecoveryKey:state=unfinished', 'RecoveryKey:state=forget', 'RecoveryKey:state=forgetting', 'RecoveryKey:state=forgetfailed', 'SecondFactor:state=forget', 'SecondFactor:state=forgetfailed', 'Code:state=again', 'Done:state=again', 'States-C-6:state=signedout', 'Start:state=noaccount', 'Start:state=unknown', 'Start:state=unfinished', 'Start:state=forget', 'Start:state=unknowninvite', 'Join:state=unknown', 'Join:state=void', 'SignIn:state=mayexist', 'Start:state=otherinstance', 'Start:state=wait', 'Start:state=madeinvite', 'States-C-4:state=actions', 'States-C-4:state=owner', 'States-C-4:state=noanswer', 'States-C-5:state=never', 'States-C-5:state=failed', 'States-C-5:state=unfinished', 'DMs:state=loading', 'DMs:state=failed', 'DMs:state=actions', 'DMs:state=notify', 'States-G-1:state=alone', 'States-G-1:state=nomatch', 'States-G-1:state=refused', 'States-G-1:state=noanswer', 'States-G-1:state=noserver', 'Activity:state=failed', 'Activity:state=gone', 'States-G-3:state=searching', 'States-G-3:state=failed', 'States-G-3:state=gone', 'States-G-3:state=conversation', 'Activity:state=kinds', 'DMs:state=notext', 'States-G-3:state=toolong']);
+  assert.deepEqual(ours.map(({ id }) => id), ['States-SI-1:state=maybeused', 'States-SI-4:state=maybeadded', 'States-SI-2:state=waiting', 'States-44-5:state=damaged', 'Account:state=void', 'RecoveryKey:state=making', 'RecoveryKey:state=dropped', 'RecoveryKey:state=unknown', 'RecoveryKey:state=unknowndropped', 'RecoveryKey:state=unknownwaiting', 'RecoveryKey:state=refused', 'RecoveryKey:state=otherinstance', 'RecoveryKey:state=phonefailed', 'RecoveryKey:state=unfinished', 'RecoveryKey:state=forget', 'RecoveryKey:state=forgetting', 'RecoveryKey:state=forgetfailed', 'SecondFactor:state=forget', 'SecondFactor:state=forgetfailed', 'Code:state=again', 'Done:state=again', 'States-C-6:state=signedout', 'Start:state=noaccount', 'Start:state=unknown', 'Start:state=unfinished', 'Start:state=forget', 'Start:state=unknowninvite', 'Join:state=unknown', 'Join:state=void', 'SignIn:state=mayexist', 'Start:state=otherinstance', 'Start:state=wait', 'Start:state=madeinvite', 'States-C-4:state=actions', 'States-C-4:state=owner', 'States-C-4:state=noanswer', 'States-C-5:state=never', 'States-C-5:state=failed', 'States-C-5:state=unfinished', 'DMs:state=loading', 'DMs:state=failed', 'DMs:state=actions', 'DMs:state=notify', 'States-G-1:state=alone', 'States-G-1:state=nomatch', 'States-G-1:state=refused', 'States-G-1:state=noanswer', 'States-G-1:state=noserver', 'Activity:state=failed', 'Activity:state=gone', 'States-G-3:state=searching', 'States-G-3:state=failed', 'States-G-3:state=gone', 'States-G-3:state=conversation', 'Activity:state=kinds', 'DMs:state=notext', 'States-G-3:state=toolong', 'Channel:state=loading', 'DM:state=group', 'States-I-3:where=channel', 'States-D-3:message=unknown']);
   for (const { id, artboard, kind, title, ours: why } of ours) {
     assert.deepEqual([kind, id.startsWith(`${artboard}:`)], ['screen', true], id);
     assert.match(title, / · no board$/, id);
@@ -405,7 +406,7 @@ test('what no artboard draws is marked as ours, and says from what it is made', 
 });
 
 test('an order that is a choice of ours says so', () => {
-  assert.deepEqual(list.filter((entry) => 'order' in entry).map(({ id }) => id), ['Main', 'K-1-navigation:part=servers', 'K-2-rows:part=fields', 'K-3-messages:part=cards', 'K-5-calls', 'Servers', 'C-5.1']);
+  assert.deepEqual(list.filter((entry) => 'order' in entry).map(({ id }) => id), ['Main', 'K-1-navigation:part=servers', 'K-2-rows:part=fields', 'K-3-messages:part=cards', 'K-5-calls', 'Servers', 'C-5.1', 'Channel:call=none', '41-1.1', 'D-3.1']);
   for (const { id, order } of list) if (order) assert.ok(order.length > 40, id);
   assert.throws(() => buildCatalogue([{ ...list[0], order: ' ' }]), /order/);
   assert.throws(() => buildCatalogue([{ ...list[0], spoken: undefined, further: undefined, actions: undefined, order: 'as T-413 has it' }]), /order/);
@@ -484,6 +485,17 @@ test('a stop may differ between the phones, or be on one alone', () => {
   assert.match(file('Generated/Catalogue.swift'), /"Speaker · This iPhone · in use"/);
 });
 
+test('the first emoji are those of the board, written as the desktop writes them', () => {
+  const { value } = sources.values.firstEmoji;
+  const bare = (sign) => sign.replace('\u{FE0F}', '');
+  const drawn = [...elements(parse('States-D-4'), 'button')].filter(({ attrs }) => attrs['aria-label'] === 'React').slice(0, 5).map((button) => bare(tidy(whole(button))));
+  assert.deepEqual(value.map(bare), drawn);
+  // A reaction is counted by its text: with another writing of the heart there would be two of them.
+  const known = new Set(readFileSync(join(ROOT, 'clients', 'desktop', 'dilla-emoji', 'data', 'emoji-test-15.1.txt'), 'utf8').split('\n').filter((line) => line.includes('; fully-qualified')).map((line) => String.fromCodePoint(...line.split(';')[0].trim().split(' ').map((code) => parseInt(code, 16)))));
+  for (const sign of value) assert.ok(known.has(sign), sign);
+  for (const values of [KT.values, SWIFT.values]) assert.ok(values.includes(value.map((sign) => `"${sign}"`).join(', ')));
+});
+
 test('what is not built says why', () => {
   const said = whole(parse('HO-6-not-designed'));
   // The room's tools as the first version has them are none: both other rows hold what comes later.
@@ -499,7 +511,9 @@ test('what is not built says why', () => {
     // One drawing is an alternative the values decided against; every other one is a row of the return's own list.
     if (kind === 'later' && id !== 'Channel:messageType=proportional') assert.ok(why.includes(': ') && tidy(said).includes(why.split(': ')[0]), `${id}: “${why}” names no row of HO-6`);
   }
-  assert.throws(() => buildCatalogue([{ ...list.find(({ kind }) => kind === 'system'), why: undefined }]), /why/);
+  // What was drawn last waits only as long as its part of the app is not there.
+  for (const { id, kind } of list) if (kind === 'next') assert.match(id, /^Open-[123]\.\d+$/);
+  for (const kind of ['system', 'next']) assert.throws(() => buildCatalogue([{ ...list.find((entry) => entry.kind === kind), why: undefined }]), /why/);
 });
 
 test("an Android artboard is not on the iPhone's list", () => {
@@ -532,7 +546,7 @@ test('every family has a large-text look, a small one and a reading order', () =
   // What is said is a word of the phones or a text of the cast, part by part.
   // A caption of a drawing (“half”, “later”) is drawn, but no phone has a word for it.
   // Before there is a server, the app's own name stands in the place of the server's. A drawn arrow is not read, and what stands behind it is a part of its own.
-  const typed = new Set([...sources.cast.lists.backupCodes.flatMap(inFours), 'Dilla. Switch server', 'in 42 s', 'zed', 'You: GIF', 'Lin: 3 files', 'No members match “zed”.', 'Search · rope, torches, snacks, shields, maps, keys, bread, beer and a troll']);
+  const typed = new Set([...sources.cast.lists.backupCodes.flatMap(inFours), 'Ada: in. I bring the good shields', 'Laughing, 2 reactions', 'Eyes, 1 reaction', 'Dilla. Switch server', 'in 42 s', 'zed', 'You: GIF', 'Lin: 3 files', 'No members match “zed”.', 'Search · rope, torches, snacks, shields, maps, keys, bread, beer and a troll']);
   const said = (text) => isValue(text) || typed.has(text) || (sourced(text) && !listed.has(text)) || [...text.matchAll(/ · |, |(?<=:) /g)].some(({ 0: between, index }) => said(text.slice(0, index)) && said(text.slice(index + between.length)));
   assert.deepEqual(list.flatMap(({ id, spoken = [] }) => spoken.flatMap(forms).filter((stop) => !said(stop)).map((stop) => `${id}: ${stop}`)), []);
 });
@@ -648,7 +662,7 @@ test('the generated files keep their line endings on Windows', () => {
 
 // ---- Every text of the artboards has a source. A plain parser reads the files; nothing in them is run.
 
-const artboards = () => readdirSync(CANVAS).filter((name) => name.endsWith('.dc.html') && !/^(HO|W|T|V)-/.test(name)).map((name) => name.slice(0, -'.dc.html'.length)).sort();
+const artboards = () => readdirSync(CANVAS).filter((name) => name.endsWith('.dc.html') && !/^((HO|W|T|V)-|Open-T\.)/.test(name)).map((name) => name.slice(0, -'.dc.html'.length)).sort();
 const VOID = new Set(['meta', 'link', 'br', 'input', 'path', 'circle', 'rect']);
 const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', nbsp: ' ' };
 const decode = (text) => text.replace(/&(?:#(\d+)|(\w+));/g, (whole, code, name) => {

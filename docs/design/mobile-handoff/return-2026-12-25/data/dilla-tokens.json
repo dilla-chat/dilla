@@ -953,6 +953,20 @@
    "status": "added"
   },
   {
+   "token": "typing-line-height",
+   "iphone": 22,
+   "android": 22,
+   "unit": "px",
+   "status": "added"
+  },
+  {
+   "token": "call-bar-one-line-height",
+   "iphone": 28,
+   "android": 28,
+   "unit": "px",
+   "status": "added"
+  },
+  {
    "token": "ic-off-button-line",
    "iphone": 1,
    "android": 1,
@@ -1114,6 +1128,27 @@
    "reduced_ms": 0,
    "reduced": "stands still",
    "status": "kept"
+  },
+  {
+   "token": "scrim-in",
+   "ms": 280,
+   "reduced_ms": 120,
+   "reduced": "cross-fade, with the sheet",
+   "status": "added"
+  },
+  {
+   "token": "scrim-out",
+   "ms": 220,
+   "reduced_ms": 120,
+   "reduced": "cross-fade, with the sheet",
+   "status": "added"
+  },
+  {
+   "token": "typing-line",
+   "ms": 120,
+   "reduced_ms": 120,
+   "reduced": "the same",
+   "status": "added"
   },
   {
    "token": "swipe-to-reply-back",

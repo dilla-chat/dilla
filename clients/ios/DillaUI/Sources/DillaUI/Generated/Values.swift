@@ -229,6 +229,8 @@ public enum Sizes {
   public static let markTagHeightLargestText: CGFloat = 22
   public static let markTagPaddingSide: CGFloat = 5
   public static let markTagPaddingSideWithBorder: CGFloat = 4
+  public static let typingLineHeight: CGFloat = 22
+  public static let callBarOneLineHeight: CGFloat = 28
   public static let icOffButtonLine: CGFloat = 1
   /// Square (butt) ends.
   public static let icOffButtonDash: CGFloat = 4
@@ -457,6 +459,12 @@ public enum Sizes {
   public static let threadChipPadding: CGFloat = 12
   /// Read from K-2-rows.
   public static let mentionPadding: CGFloat = 3
+  /// Read from T-48.
+  public static let lowWindow: CGFloat = 500
+  /// Read from States-D-2.
+  public static let olderLine: CGFloat = 36
+  /// Read from States-D-1.
+  public static let beginningDisc: CGFloat = 56
   /// Read from K-3-messages.
   public static let messagePaddingTop: CGFloat = 10
   /// Read from K-3-messages.
@@ -747,6 +755,8 @@ public enum Sizes {
   public static let icMentionUnderline: CGFloat = 2
   /// Read from T-414. At the left of a selected row or message, with an outline of 1.
   public static let icSelectedEdge: CGFloat = 3
+  /// Read from States-48-1.
+  public static let trayThumbnail: CGFloat = 40
   /// Read from K-3-messages.
   public static let trayTileWidth: CGFloat = 104
   /// Read from K-3-messages.
@@ -841,6 +851,12 @@ public enum Motion {
   public static let livePulse: MotionToken = MotionToken(ms: 2000, reducedMs: 0)
   /// Reduced motion: stands still.
   public static let caretBlink: MotionToken = MotionToken(ms: 1000, reducedMs: 0)
+  /// Reduced motion: cross-fade, with the sheet.
+  public static let scrimIn: MotionToken = MotionToken(ms: 280, reducedMs: 120)
+  /// Reduced motion: cross-fade, with the sheet.
+  public static let scrimOut: MotionToken = MotionToken(ms: 220, reducedMs: 120)
+  /// Reduced motion: the same.
+  public static let typingLine: MotionToken = MotionToken(ms: 120, reducedMs: 120)
   /// Reduced motion: the message does not move.
   public static let swipeToReplyBack: MotionToken = MotionToken(ms: 200, reducedMs: 0)
   /// Reduced motion: stands still.
@@ -850,3 +866,6 @@ public enum Motion {
   /// Reduced motion: the same.
   public static let slowConnectionAfter: MotionToken = MotionToken(ms: 5000, reducedMs: 5000)
 }
+
+/// The emoji to react with that an account sees before it has picked five of its own, in this order.
+public let firstEmoji: [String] = ["👍", "❤️", "😂", "🎉", "👀"]

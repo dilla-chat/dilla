@@ -22,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -47,6 +48,7 @@ import chat.dilla.design.Words
 import chat.dilla.design.isolated
 import chat.dilla.design.plain
 import chat.dilla.design.spokenName
+import chat.dilla.model.Editing
 import chat.dilla.model.FieldAction
 import chat.dilla.model.FieldClosed
 import chat.dilla.model.FieldPlace
@@ -61,10 +63,20 @@ import kotlin.math.min
 /** Where a message is written: with what it answers, what goes with it, and what may be meant above. When nothing can be written, the reason stands in its place. */
 @Composable
 fun MessageField(state: FieldState, onAction: (FieldAction) -> Unit, modifier: Modifier = Modifier) {
-    when (state) {
-        is FieldState.Closed -> FieldNotice(state.reason.words(), modifier)
-        is FieldState.Open -> OpenField(state, onAction, modifier)
+    val writing = rememberWriting(state, onAction)
+    Column(modifier.fillMaxWidth().semantics { isTraversalGroup = true }) {
+        val suggestions = (state as? FieldState.Open)?.suggestions.orEmpty()
+        if (suggestions.isNotEmpty()) Suggestions(suggestions, Modifier.padding(start = Sizes.composerPadding, end = Sizes.composerPadding, bottom = Sizes.composerGap)) { writing?.pick(it) }
+        AboveField(state, onAction)
+        FieldItself(state, writing, onAction)
     }
+}
+
+/** The last line, which is always whole: the field and its two buttons, or the reason why there is none. */
+@Composable
+internal fun FieldItself(state: FieldState, writing: Writing?, onAction: (FieldAction) -> Unit) {
+    if (state is FieldState.Closed) FieldNotice(state.reason.words(), Modifier)
+    else if (state is FieldState.Open && writing != null) FieldRow(state, writing, onAction)
 }
 
 @Composable
@@ -91,29 +103,30 @@ private fun FieldNotice(text: String, modifier: Modifier) {
     )
 }
 
+/** What belongs to the message and stands over the field. [isShort]: the page has little room, and the files show small. */
 @Composable
-private fun OpenField(state: FieldState.Open, onAction: (FieldAction) -> Unit, modifier: Modifier) = Column(modifier.fillMaxWidth().semantics { isTraversalGroup = true }) {
+internal fun AboveField(state: FieldState, onAction: (FieldAction) -> Unit, modifier: Modifier = Modifier, isShort: Boolean = false) = Column(modifier.fillMaxWidth()) {
+    if (state !is FieldState.Open) return@Column
     val side = Modifier.padding(horizontal = Sizes.composerPadding)
-    if (state.suggestions.isNotEmpty()) Suggestions(state.suggestions, side.padding(bottom = Sizes.composerGap)) { onAction(FieldAction.Pick(it)) }
-    if (state.files.isNotEmpty()) Tray(state.files, { onAction(FieldAction.RetryFile(it)) }, { onAction(FieldAction.RemoveFile(it)) }, side.padding(bottom = Sizes.chipGap))
-    if (state.fetchesPreview) FetchingPreview(side.padding(bottom = Sizes.composerGap)) { onAction(FieldAction.RemovePreview) }
-    val above = when {
-        state.editing -> Words.e1EditingYourMessage()
-        state.reply is ReplyLine.To -> Words.shellComposerReplying(isolated(state.reply.author))
-        else -> null
+    val above = when (val editing = state.editing) {
+        Editing.Open -> Words.e1EditingYourMessage()
+        Editing.Saving -> Words.shellMessageSaving()
+        is Editing.Failed -> didNotWork(editing.code, unknown = Words.eChangeNotSaved()) { Words.eChangeNotSavedCode(it) }
+        null -> (state.reply as? ReplyLine.To)?.let { Words.shellComposerReplying(isolated(it.author)) }
     }
-    if (above != null) ReplyStrip(above, if (state.editing) Words.adminCancel() else Words.shellComposerReplyCancel(), side.padding(bottom = Sizes.composerGap)) { onAction(FieldAction.Cancel) }
+    if (above != null) ReplyStrip(above, if (state.editing != null) Words.adminCancel() else Words.shellComposerReplyCancel(), side.padding(bottom = Sizes.composerGap), state.editing) { onAction(FieldAction.Cancel(state.writing)) }
+    if (state.files.isNotEmpty()) Tray(state.files, state.filesAreFull, isShort, { onAction(FieldAction.RetryFile(it)) }, { onAction(FieldAction.RemoveFile(it)) }, side.padding(bottom = Sizes.chipGap))
+    if (state.fetchesPreview) FetchingPreview(side.padding(bottom = Sizes.composerGap)) { onAction(FieldAction.RemovePreview) }
     val left = state.left
     if (left != null) DillaText(
         if (left < 0) Words.e1NCharactersTooMany(-left) else Words.e1NCharactersLeft(left), Type.extraSmall, Modifier.fillMaxWidth().padding(start = Sizes.marginRow, end = Sizes.marginRow, bottom = Sizes.rowPreviewGap),
         if (left < 0) Colors.danger else Dilla.colors.textQuiet, TextAlign.End,
     )
     if (state.waits) FieldNotice(Words.slowWait(state.slowFor.orEmpty()), Modifier)
-    FieldRow(state, onAction)
 }
 
 @Composable
-private fun FieldRow(state: FieldState.Open, onAction: (FieldAction) -> Unit) {
+private fun FieldRow(state: FieldState.Open, writing: Writing, onAction: (FieldAction) -> Unit) {
     val large = Dilla.look.stacks
     val high = if (large) Sizes.largestField else Sizes.messageField
     // What stands beside the field stays at its last line.
@@ -130,38 +143,44 @@ private fun FieldRow(state: FieldState.Open, onAction: (FieldAction) -> Unit) {
         val tooLong = state.left?.takeIf { it < 0 }?.let { Words.e1NCharactersTooMany(-it) }
         val keyboard = KeyboardOptions(KeyboardCapitalization.Sentences, autoCorrectEnabled = true, KeyboardType.Text, ImeAction.Default)
         Field(
-            state.text, { onAction(FieldAction.Edit(it)) }, Modifier.weight(1f), busy = false, isSecret = false, Type.field, tooLong, name = null, state = null, content = null, keyboard, onDone = null,
+            state.text, {}, Modifier.weight(1f).focusRequester(writing.focus), busy = state.editing == Editing.Saving, isSecret = false, Type.field, tooLong, name = null, state = null, content = null, keyboard, onDone = null,
             lines = if (large) Sizes.largestMessageFieldMaxLines else Sizes.messageFieldMaxLines,
+            written = writing.typing, onWritten = writing::typed,
         ) { isFocused, inner ->
             Box {
                 // The label of the field, also once something stands in it.
                 Box(Modifier.matchParentSize().semantics { text = AnnotatedString(plain(label)) })
                 FieldBox(isFocused, tooLong != null, high, Sizes.composerPaddingVertical, inner, before = { DillaText("›", Type.field.copy(weight = BOLD), Modifier.unspoken(), Colors.accent) }) {
                     // With large text a long name would make the empty field three lines high.
-                    if (state.text.isEmpty()) DillaText(if (large) Words.dmCallMessage() else label, Type.field, Modifier.unspoken(), Dilla.colors.textQuiet, shorten = Shortening.Name, maxLines = 1)
+                    if (writing.typing.value.text.isEmpty()) DillaText(if (large) Words.dmCallMessage() else label, Type.field, Modifier.unspoken(), Dilla.colors.textQuiet, shorten = Shortening.Name, maxLines = 1)
                 }
             }
         }
+        // By what stands here, which the app may not have shown yet.
+        val canSend = state.copy(text = writing.typing.value.text).canSend
         val send = if (large) Sizes.largestSend else Sizes.touchTarget
         val name = Words.shellComposerSend()
         Box(
-            Modifier.size(send).background(if (state.canSend) Colors.accent else Colors.surfaceHigh, RoundedCornerShape(Sizes.radiusButton))
-                .clickable(null, Touch.filled(Sizes.radiusButton), enabled = state.canSend, role = Role.Button) { onAction(FieldAction.Send) }.semantics { spokenName = name },
+            Modifier.size(send).background(if (canSend) Colors.accent else Colors.surfaceHigh, RoundedCornerShape(Sizes.radiusButton))
+                .clickable(null, Touch.filled(Sizes.radiusButton), enabled = canSend, role = Role.Button) { writing.send() }.semantics { spokenName = name },
             Alignment.Center,
-        ) { Sign(Icons.send, if (large) Sizes.largestRowSign else Sizes.rowSign, if (state.canSend) Colors.inkOnAccent else Dilla.colors.textQuiet) }
+        ) { Sign(Icons.send, if (large) Sizes.largestRowSign else Sizes.rowSign, if (canSend) Colors.inkOnAccent else Dilla.colors.textQuiet) }
     }
 }
 
 /** What the message answers, or that it changes one. */
 @Composable
-private fun ReplyStrip(text: String, cancel: String, modifier: Modifier, onCancel: () -> Unit) {
+private fun ReplyStrip(text: String, cancel: String, modifier: Modifier, editing: Editing?, onCancel: () -> Unit) {
     val shape = RoundedCornerShape(topEnd = Sizes.radiusButton, bottomEnd = Sizes.radiusButton)
     Row(
-        modifier.fillMaxWidth().background(Colors.surface, shape).drawBehind { drawRect(Colors.accent, size = Size(Sizes.previewEdge.toPx(), size.height)) }.padding(start = Sizes.previewEdge + Sizes.fieldPadding),
+        modifier.fillMaxWidth().heightIn(min = Sizes.touchTarget).background(Colors.surface, shape).drawBehind { drawRect(Colors.accent, size = Size(Sizes.previewEdge.toPx(), size.height)) }.padding(start = Sizes.previewEdge + Sizes.fieldPadding),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        DillaText(text, Type.`interface`, Modifier.weight(1f).padding(vertical = Sizes.rowPreviewGap), Colors.textStrong, shorten = Shortening.Preview, maxLines = 1, strong = true)
-        SignButton(cancel, onCancel) { Sign(Icons.close, Sizes.rowIcon, Colors.textStrong) }
+        // Who waits for the change hears what becomes of it.
+        val told = Modifier.weight(1f).padding(vertical = Sizes.rowPreviewGap).then(if (editing != null) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier)
+        if (editing is Editing.Failed) DillaText(text, Type.`interface`, told, Colors.danger)
+        else DillaText(text, Type.`interface`, told, Colors.textStrong, shorten = Shortening.Preview, maxLines = 1, strong = true)
+        if (editing != Editing.Saving) SignButton(cancel, onCancel) { Sign(Icons.close, Sizes.rowIcon, Colors.textStrong) }
     }
 }
 
@@ -175,9 +194,9 @@ private fun FetchingPreview(modifier: Modifier, onRemove: () -> Unit) {
     }
 }
 
-/** What a typed sign may mean, the likeliest nearest to the field's top edge. */
+/** What a typed sign may mean, the likeliest first. */
 @Composable
-private fun Suggestions(suggestions: List<Suggestion>, modifier: Modifier, onPick: (Suggestion) -> Unit) {
+internal fun Suggestions(suggestions: List<Suggestion>, modifier: Modifier, onPick: (Suggestion) -> Unit) {
     val shape = RoundedCornerShape(Sizes.radiusCard)
     val scroll = rememberScrollState()
     Column(modifier.fillMaxWidth().heightIn(max = Sizes.touchTarget * Sizes.mentionListMaxRows * (if (Dilla.look.stacks) 2 else 1)).background(Colors.surface2, shape).border(1.dp, Dilla.colors.cardEdge, shape).clip(shape).verticalScroll(scroll, enabled = scroll.maxValue > 0)) {
@@ -195,7 +214,10 @@ private fun Suggestions(suggestions: List<Suggestion>, modifier: Modifier, onPic
                         }
                     }
                     Suggestion.Everyone -> DillaText(Words.shellComposerMentionEveryone(), Type.body, color = Colors.text)
-                    is Suggestion.Channel -> DillaText("#${isolated(suggestion.name)}", Type.body, color = Colors.text, shorten = Shortening.Name)
+                    is Suggestion.Channel -> Column {
+                        DillaText("#${isolated(suggestion.name)}", Type.body, color = Colors.text, shorten = Shortening.Name)
+                        if (suggestion.about != null) DillaText(isolated(suggestion.about), Type.`interface`, color = Dilla.colors.textQuiet, shorten = Shortening.Name)
+                    }
                     is Suggestion.OfEmoji -> {
                         EmojiView(suggestion.emoji, Type.large)
                         DillaText(":${isolated(suggestion.emoji.name)}:", Type.body, color = Colors.text)

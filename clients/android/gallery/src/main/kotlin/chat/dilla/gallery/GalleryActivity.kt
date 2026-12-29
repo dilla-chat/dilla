@@ -82,6 +82,7 @@ internal const val FRAME = "frame"
  * Opens any state of the design. The extras are all texts:
  *   id        an id of the catalogue; without one, the list
  *   walk      the number of a path, instead of an id
+ *   rows      a conversation of so many messages, instead of an id: scripts/measure.sh scrolls through it
  *   text      the factor of the text size, such as 2.0      contrast  on | off
  *   motion    full | reduced                                frame     a smaller phone inside this one, such as 360x640
  *   pictures  on: somebody takes pictures, also of a page with a secret, which else keeps itself out of every screenshot as in the app.
@@ -118,6 +119,7 @@ internal class Request(intent: Intent) {
     private val extras = intent.extras ?: Bundle.EMPTY
     val id: String? = extras.getString("id")
     val walk: Int? = extras.getString("walk")?.toInt()
+    val rows: Int? = extras.getString("rows")?.toInt()
     val part: Int = extras.getString("part")?.toInt() ?: 1
     private val text: Float? = extras.getString("text")?.toFloat()
     private val contrast: Boolean? = extras.getString("contrast")?.let { oneOf("contrast", it, no = "off", yes = "on") }
@@ -154,6 +156,7 @@ internal fun Gallery(request: Request, files: File, models: Models, fixtures: Li
                 fixture != null -> fixture.id
                 id != null && entry != null -> NOT_BUILT + id
                 id != null -> UNKNOWN + id
+                request.rows != null -> "rows=${request.rows}"
                 walk != null -> "walk=${walk.number}"
                 request.walk != null -> "${NOT_BUILT}walk=${request.walk}"
                 else -> LIST
@@ -162,6 +165,7 @@ internal fun Gallery(request: Request, files: File, models: Models, fixtures: Li
                 CompositionLocalProvider(LocalModels provides remember { models.of(shows) }) {
                     when {
                         fixture != null -> fixture.screen()
+                        id == null && request.rows != null -> longConversation(request.rows).screen()
                         shows == LIST -> List { models.tapped = it }
                         walk != null && id == null -> walk.screen()
                         else -> Message(listOfNotNull(shows, entry?.title))

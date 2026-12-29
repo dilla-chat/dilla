@@ -17,6 +17,7 @@ Read `2026-12-25-phone-screens-iphone-after-task-6.md` and the file for task 7 f
 ### Types
 - **`RemoteId(instance: Host, id)`, for every family.** Each instance picks its own ids, so what leads to a server, channel, person or conversation, or names it in a state, an action or a sheet, has both: `Person.id`, `Span.Mention.id`, `Span.ChannelLink.id`, `MessageAction.OpenChannel` and `OpenPerson`, and every `id` of Home. `key` ("host id") is what a list keeps of a row. It prints the id and the host's length.
 - `HomeState` has three more: `removedFrom` (a name, until the person closes the notice), `servers: ServersState?` (the list, while it is open) and `sheet: HomeSheet?` (over everything, also over that list).
+- **`ServerHead.id: RemoteId`:** which server is open, as two can have the same name. The list of its channels is keyed by it: another server begins at its top, and not where the last one was scrolled to, also when no loading page comes between them. A new count or a new row changes nothing of the place.
 - `ServerHead.writesAs`: the handle, for five seconds after a server of another instance was opened. The view-model takes it away. It stands in the place of the line under the name: "as @ada_bw".
 - `ServersState(groups)`, `InstanceGroup(instance: Host, handle, servers, reachable, lastSeen)`. Not reachable and without `lastSeen`: it was never seen, or nobody knows when. Then "Can’t be reached right now." stands without a time.
 - `ServerRow.muted`.
@@ -31,8 +32,12 @@ Read `2026-12-25-phone-screens-iphone-after-task-6.md` and the file for task 7 f
 - An instance that does not answer: the sentence under its name, its tiles at half their strength, "direct messages stay readable" in the place of who is there. The others are as ever.
 - A sheet of a channel or a server offers "Mark as read" only while something is unread, and "Unmute" in the place of "Mute".
 - While the phone leaves a server, both buttons are off and the sheet stays: what was asked for cannot be taken back. A failure is told in the same sheet, over the button.
-- Nobody in a voice channel is not counted in the header: "2 online".
-- A long list draws only the rows in sight, and still tells a reader how many there are and which row this is (`collectionInfo` and `collectionItemInfo` on Android).
+- **What became of leaving is told.** All states of `Leave` are one and the same sheet whose words change, so that a reader keeps their place. When it turns to "No answer yet. Dilla does not know whether you left." the sentence is announced, as a failure is.
+- Nobody in a voice channel is not counted in the header: "2 online". **With a failed list there is no count and no dot under the name:** the last count is no longer true.
+- The heading of an instance is held as a whole, together with "Can’t be reached right now." under it. For one that cannot be reached that is at least 48 high.
+- **On Android only:** a long list draws only the rows in sight, and still tells a reader how many there are and which row this is (`collectionInfo` and `collectionItemInfo`). Lists on iOS do not say it by themselves, and the iPhone adds nothing.
+- `channelGone` is on neither phone.
+- **A button that turns busy is the same button for a reader,** who keeps their place on it: when the spinner comes, when it goes, and also where it looks different while it waits ("Forget" in a question).
 - "slow" is a small tag behind the name of a channel; "muted" stands at the right.
 
 - The round arrow beside the server's name stays at every size of text. Where the name needs its whole line, the arrow goes below with the mark.
@@ -88,6 +93,7 @@ Read `2026-12-25-phone-screens-iphone-after-task-6.md` and the file for task 7 f
   | the rest | `Failed(code)` | the desktop's sentence with the code, never the server's words | on |
 
 - **A try again for a group makes a second group today:** the engine takes a new key for each request. It is to keep one key for one choice (backlog, desktop and phones). Then `NoAnswer` may say "Try again" for a group as well: only `NewDmFailure.words` changes, no type.
+- **An error before anything was sent is no answer in doubt:** the engine's own errors of that kind mean that there is no group, so they are `Failed(code)`, not `NoAnswer`.
 - While the conversation is opened nothing is pressed twice.
 - **Under a title (`PhoneHeader`) stands a sentence, `sub`, or names, `about`.** A sentence wraps and is never cut; the header grows with it. Names, as "Midgard Crew · 5 members", take two lines at most and then end in "…". The title itself is one line.
 - **Every sheet with a field needs a button that leaves:** where the title is dropped, its action "Close" is gone with it.

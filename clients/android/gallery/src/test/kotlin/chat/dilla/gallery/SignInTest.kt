@@ -736,7 +736,7 @@ class SignInTest : OnPhone(signIn) {
     }
 
     @Test fun oneMentionIsNotOneMentions() {
-        var state by mutableStateOf(HOME.copy(server = ServerHead("Midgard Crew", online = 4, inVoice = 3, mentionsElsewhere = 1)))
+        var state by mutableStateOf(HOME.copy(server = ServerHead(Cast.midgard.at, "Midgard Crew", online = 4, inVoice = 3, mentionsElsewhere = 1)))
         show({ HomeScreen(state) {} }) {
             assertTrue("${said()}", "Midgard Crew. Switch server. 1 mention in other servers" in said())
             assertTrue("4 online · 3 in voice" in said())
@@ -877,7 +877,7 @@ class SignInTest : OnPhone(signIn) {
         val BACKUP_CODE = Cast.backupCodes.first()
         val CODE = CodeState(HOST, "ada", CodeKind.Authenticator, Secret(Cast.Secrets.signInCode), problem = null, busy = false)
         val HOME = HomeState(
-            ServerHead("Midgard Crew", online = 4, inVoice = 1, mentionsElsewhere = 0), connection = null,
+            ServerHead(Cast.midgard.at, "Midgard Crew", online = 4, inVoice = 1, mentionsElsewhere = 0), connection = null,
             HomeRows.Ready(listOf(
                 HomeRow.Voice(idOf("lounge"), "Lounge", listOf(VoicePerson(Cast.mira.person(), speaking = true))),
                 HomeRow.Channel(idOf("general"), "general", null, Mark.New(3)),

@@ -53,11 +53,7 @@ fun EmojiPicker(state: EmojiPickerState, onAction: (EmojiPickerAction) -> Unit, 
             for (tab in EmojiTab.entries) {
                 val name = tab.words(state.server) ?: continue
                 val isShown = tab == state.tab
-                Box(
-                    Modifier.sizeIn(minWidth = Sizes.touchTarget, minHeight = Sizes.touchTarget).then(if (isShown) Modifier.drawBehind { drawRect(Colors.accent, Offset(0f, size.height - Sizes.activeEdge.toPx()), Size(size.width, Sizes.activeEdge.toPx())) } else Modifier)
-                        .selectable(isShown, null, Touch.raised(Sizes.radiusRow), role = Role.Tab) { onAction(EmojiPickerAction.ShowTab(tab)) },
-                    Alignment.Center,
-                ) { DillaText(name, if (isShown) Type.`interface`.copy(weight = BOLD) else Type.`interface`, color = if (isShown) Colors.text else Dilla.colors.textQuiet, shorten = Shortening.Name) }
+                SheetTab(isShown, { onAction(EmojiPickerAction.ShowTab(tab)) }) { DillaText(name, if (isShown) Type.`interface`.copy(weight = BOLD) else Type.`interface`, color = if (isShown) Colors.text else Dilla.colors.textQuiet, shorten = Shortening.Name) }
             }
         }
         // Said as it comes: whoever types does not look for it.
@@ -78,6 +74,14 @@ fun EmojiPicker(state: EmojiPickerState, onAction: (EmojiPickerAction) -> Unit, 
         }
     }
 }
+
+/** One of several lists in a sheet, with a line under the one that is shown. */
+@Composable
+internal fun SheetTab(isShown: Boolean, onShow: () -> Unit, modifier: Modifier = Modifier, content: @Composable () -> Unit) = Box(
+    Modifier.sizeIn(minWidth = Sizes.touchTarget, minHeight = Sizes.touchTarget).then(if (isShown) Modifier.drawBehind { drawRect(Colors.accent, Offset(0f, size.height - Sizes.activeEdge.toPx()), Size(size.width, Sizes.activeEdge.toPx())) } else Modifier)
+        .selectable(isShown, null, Touch.raised(Sizes.radiusRow), role = Role.Tab, onClick = onShow).then(modifier),
+    Alignment.Center,
+) { content() }
 
 @Composable
 private fun EmojiTab.words(server: String?): String? = when (this) { EmojiTab.Recent -> Words.e2Recent(); EmojiTab.Server -> server; EmojiTab.All -> Words.e2All() }

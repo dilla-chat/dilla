@@ -20,6 +20,8 @@ class SweepTest {
         none(found.filter { it.check == null }.map { it.text } + families.flatMap { family -> likeness.problems(family.built.fixtures.map { it.id }, SHOW_THE_SAME) })
     }
 
+    @Test fun whatFloatsIsOnTheList() = none(floats.problems(FLOATS.filter { id -> families.any { family -> family.built.fixtures.any { it.id == id } } }.toSet()))
+
     @Test fun whatDoesNotGrowIsOnTheList() = none(families.flatMap { family -> fixed.problems(family.built.fixtures.map { it.id }, DO_NOT_GROW) })
 
     @Test fun noTextIsCutAtTheLargestSize() = none(noTextIsCut, everyTextHasAStyle, everyTextIsSeen)
@@ -45,11 +47,24 @@ class SweepTest {
     private companion object {
         /** Ids of a family that show the same on purpose, the first of them first, each with the reason. */
         val SHOW_THE_SAME: Map<Pair<String, String>, String> = mapOf(
+            ("Channel:call=none" to "Channel:messageType=mono") to "the letters that all have one width are the only ones we have",
+            ("DM:start=actions" to "D-4.3") to "one board stands on the other",
+            ("41-1.2" to "D-1.2") to "two boards draw the same state",
+            ("414-1.1" to "414-1.2") to "the look of the phone is the other, not what is said",
+            ("AN1-1.2" to "AN1-1.3") to "how the page goes back is the system's to draw",
         )
 
         /** Pages with rows as a finger holds them, partly beyond the edge. The same rows stand in their place on other pages, where these checks see them. */
         val HELD_ASIDE = setOf("K-2-rows:part=swipes")
         val BY_PLACE = setOf(nothingLeavesTheSides, noTextIsCut, everyTextIsSeen)
+
+        /** By id, the beginnings of what a page does not have with the largest letters: a sheet is as high as it goes there. */
+        val GIVES_WAY = mapOf(
+            "K-3-messages:part=emoji" to setOf("Sheet size · "), "E-1.3" to setOf("Sheet size · "),
+        )
+
+        /** Pages with something that floats over a list, as designed. */
+        val FLOATS = setOf("D-2.2", "I-3.2", "States-I-3:where=channel")
 
         /** By id, the texts that keep their size at every text size, such as initials: what a view marks with fixedSize(). */
         val DO_NOT_GROW: Map<String, Set<String>> = listOf("Start", "A-1.1", "A-1.2", "A-1.3", "Join", "Start:state=noaccount", "Start:state=unknown", "Start:state=otherinstance", "Start:state=wait", "Start:state=madeinvite", "Start:state=unfinished", "Start:state=unknowninvite", "Start:state=forget").associateWith { setOf("D") } + mapOf(
@@ -64,23 +79,31 @@ class SweepTest {
             "States-C-4:state=noanswer" to setOf("MI", "SA", "BJ"), "States-C-5:state=failed" to setOf("MI", "SA", "BJ"), "States-C-5:state=unfinished" to setOf("MI", "SA", "BJ"),
             "DMs" to setOf("MI", "BJ", "SA", "LI", "KA"), "DMs:state=notext" to setOf("MI", "BJ", "SA", "LI", "KA"), "DMs:state=actions" to setOf("MI", "BJ", "SA", "LI", "KA"), "DMs:state=notify" to setOf("MI", "BJ", "SA", "LI", "KA"), "G-1.2" to setOf("MI", "BJ", "SA", "LI", "KA", "MV"),
             "G-1.3" to setOf("MI", "BJ", "SA", "LI", "KA"), "States-G-1:state=refused" to setOf("MI", "BJ", "SA", "LI", "KA"), "States-G-1:state=noanswer" to setOf("MI", "BJ", "SA", "LI", "KA"),
+            "Channel:call=none" to setOf("AD", "BJ", "MI"), "Channel:call=voice" to setOf("AD", "BJ", "MI"), "Channel:messageType=mono" to setOf("AD", "BJ", "MI"), "DM:start=none" to setOf("AD", "MI"), "DM:start=attach" to setOf("AD", "MI"), "DM:start=replying" to setOf("AD", "MI"), "DM:start=photo" to setOf("AD", "MI"), "E-1.2" to setOf("AD", "MI"),
+            "DM:start=actions" to setOf("MI", "AD"), "D-4.1" to setOf("BJ", "AD"), "D-4.2" to setOf("BJ", "AD"), "D-4.3" to setOf("MI", "AD"), "D-5.1" to setOf("BJ", "AD", "MI"), "D-5.2" to setOf("LI", "BJ"), "AN1-2.1" to setOf("BJ", "AD", "MI"),
+            "E-1.3" to setOf("MI"), "E-2.1" to setOf("MI"), "E-2.2" to setOf("MI"), "E-2.3" to setOf("MI"), "E-3.2" to setOf("MI"), "44-2.1" to setOf("MI"), "48-1.1" to setOf("KA", "MI"), "States-D-3:message=unknown" to setOf("BJ", "LI", "MI"),
+            "41-1.1" to setOf("AD", "MI"), "41-2.2" to setOf("AD", "BJ", "MI"), "48-1.2" to setOf("AD", "BJ", "MI"), "410-1.2" to setOf("AD", "BJ", "MI"),
+            "414-1.1" to setOf("AD", "BJ", "MI"), "414-1.2" to setOf("AD", "BJ", "MI"), "D-1.1" to setOf("AD", "BJ", "MI"), "D-2.2" to setOf("AD", "BJ", "LI", "MI", "SA"),
+            "D-3.1" to setOf("AD", "BJ", "LI", "MI"), "D-6.1" to setOf("LI", "MI"), "I-3.2" to setOf("BJ", "LI", "MI"), "K-4.2" to setOf("SA"),
+            "AN1-1.2" to setOf("AD", "BJ", "MI"), "AN1-1.3" to setOf("AD", "BJ", "MI"), "DM:state=group" to setOf("AD", "LI", "SA"), "States-I-3:where=channel" to setOf("AD", "LI", "MI"),
             "K-4-sheets:part=half" to setOf("MI", "BJ", "SA", "AD", "LI", "KA", "RB"),
         )
 
         val families = familiesToSweep(System.getProperty("dilla.family").orEmpty())
         val likeness = Likeness()
+        val floats = Floating()
         val fixed = FixedSizes()
         val spoken = Catalogue.entries.filter { it.read.isNotEmpty() }.associateBy { it.id }
         val order = readInOrder({ spoken[it]?.actions }) { page ->
             // The emoji picker is a whole sheet at the largest text, and has no other size to go to.
-            spoken[page.id]?.read?.filterNot { page.id == "K-3-messages:part=emoji" && page.factor > 1f && it.startsWith("Sheet size · ") }
+            spoken[page.id]?.read?.filterNot { stop -> page.factor > 1f && GIVES_WAY[page.id].orEmpty().any { stop.startsWith(it) } }
         }
 
         /** One walk through every page for all the tests: opening a page costs more than looking at it. */
         val found: List<Finding> by lazy {
             screenReaderOn(RuntimeEnvironment.getApplication())
             val sweep = Sweep()
-            val checks = listOf(noTextIsCut, everyTextHasAStyle, everyTextIsSeen, everyTargetIsLarge, everyControlIsNamed, noStopHasTooManyActions, nothingLeavesTheSides, nothingStandsInTheBars, order, likeness.look, fixed.look)
+            val checks = listOf(noTextIsCut, everyTextHasAStyle, everyTextIsSeen, everyTargetIsLarge, everyControlIsNamed, noStopHasTooManyActions, nothingLeavesTheSides, nothingStandsInTheBars, order, likeness.look, fixed.look, floats.look)
             sweep.run(families.flatMap { it.built.fixtures }, checks).also {
                 val times = sweep.times.map { (kind, times) -> "$kind: ${times.size} pages, ${times.sum()} ms, the slowest ${times.max()} ms\n" }
                 File("build/reports").apply { mkdirs() }.resolve("sweep-times.txt").writeText(times.joinToString(""))

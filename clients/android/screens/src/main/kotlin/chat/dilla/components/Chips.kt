@@ -75,7 +75,7 @@ internal fun List<Reaction>.parts(canReact: Boolean, all: Boolean): List<Part> =
     listOfNotNull((size - shown(all).size).takeIf { it > 0 }?.let { Part(Words.d4NMore(it), MessageAction.ShowReactions) }, if (canReact && isNotEmpty()) Part(Words.dEAMoreEmoji(), MessageAction.MoreEmoji) else null)
 private fun Reaction.tapped(canReact: Boolean): MessageAction = if (canReact) MessageAction.React(emoji) else MessageAction.WhoReacted(emoji)
 @Composable
-private fun Reaction.spoken(): String {
+internal fun Reaction.spoken(): String {
     val called = emoji.name.replaceFirstChar { it.uppercase(Locale.ROOT) }
     return if (yours) Words.dAChannelEmojiNReactionsIncludingYours(called, count) else Words.dAChannelEmojiNReactions(called, count)
 }

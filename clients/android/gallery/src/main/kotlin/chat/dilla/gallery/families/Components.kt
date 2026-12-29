@@ -110,6 +110,11 @@ import chat.dilla.design.Words
 import chat.dilla.design.at
 import chat.dilla.design.initialsOf
 import chat.dilla.design.time
+import chat.dilla.gallery.Written.link
+import chat.dilla.gallery.Written.message
+import chat.dilla.gallery.Written.text
+import chat.dilla.gallery.Written.unsent
+import chat.dilla.gallery.Written.yours
 import chat.dilla.home.DmPreview
 import chat.dilla.home.DmRow
 import chat.dilla.home.HomeRow
@@ -127,6 +132,7 @@ import chat.dilla.model.CallBarState
 import chat.dilla.model.CallPlace
 import chat.dilla.model.ConnectionLine
 import chat.dilla.model.DockState
+import chat.dilla.model.Editing
 import chat.dilla.model.Emoji
 import chat.dilla.model.EmojiGroup
 import chat.dilla.model.EmojiPickerAction
@@ -156,6 +162,7 @@ import chat.dilla.model.PictureState
 import chat.dilla.model.Presence
 import chat.dilla.model.Reaction
 import chat.dilla.model.ReplyLine
+import chat.dilla.model.Returned
 import chat.dilla.model.Span
 import chat.dilla.model.StageAction
 import chat.dilla.model.StageTileState
@@ -164,6 +171,7 @@ import chat.dilla.model.ThreadChip
 import chat.dilla.model.TilePhase
 import chat.dilla.model.TrustStop
 import chat.dilla.model.UploadStep
+import chat.dilla.model.Written
 import java.io.File
 
 // The design's boards of components, one section a page. What a board draws comes first; below it stand the states it only names.
@@ -211,7 +219,7 @@ private val laughing = Emoji.Sign("😂", Cast.Reactions.laughing)
 private val party = Emoji.Sign("🎉", Cast.Reactions.party)
 private val eyes = Emoji.Sign("👀", Cast.Reactions.eyes)
 internal val recent = listOf(thumbsUp, heart, laughing, party, eyes)
-private val own = listOf(Cast.Emoji.gg, Cast.Emoji.rip, Cast.Emoji.loot, Cast.Emoji.troll, Cast.Emoji.afk).map { Emoji.Own(PictureRef(it), it) }
+internal val ownEmoji = listOf(Cast.Emoji.gg, Cast.Emoji.rip, Cast.Emoji.loot, Cast.Emoji.troll, Cast.Emoji.afk).map { Emoji.Own(PictureRef(it), it) }
 
 private fun channel(id: String, name: String, mark: Mark = Mark.None, last: LastMessage? = null, isPrivate: Boolean = false, muted: Boolean = false, checking: Boolean = false) =
     HomeRow.Channel(idOf(id), name, last, mark, isPrivate, muted = muted, checking = checking)
@@ -219,16 +227,6 @@ private val general = channel("general", Cast.Channels.general)
 private val unread = channel("unread", Cast.Channels.general, Mark.New(3), LastMessage(Cast.mira.name, excerptOf(Cast.Messages.shortList)))
 private val loot = channel("loot", Cast.Channels.loot, Mark.Mention(1), LastMessage(Cast.lin.name, excerptOf("@${Cast.ada.name} ${Cast.Messages.whichChest}")))
 private val lounge = HomeRow.Voice(idOf("lounge"), Cast.Rooms.lounge, listOf(VoicePerson(mira, speaking = true), VoicePerson(sam, live = true), VoicePerson(bjorn, microphoneOff = true)))
-
-private fun link(address: String) = checkNotNull(Link.of(address))
-private fun text(vararg spans: Span) = MessageBody.Text(spans.toList())
-private fun text(words: String) = text(Span.Plain(words))
-private val theirs = listOf(MessageActionKind.React, MessageActionKind.Reply, MessageActionKind.ReplyInThread, MessageActionKind.CopyText, MessageActionKind.MarkUnread, MessageActionKind.Report, MessageActionKind.Block)
-private val yours = listOf(MessageActionKind.React, MessageActionKind.Reply, MessageActionKind.ReplyInThread, MessageActionKind.CopyText, MessageActionKind.MarkUnread, MessageActionKind.Edit, MessageActionKind.Delete)
-private val unsent = listOf(MessageActionKind.CopyText, MessageActionKind.Retry, MessageActionKind.Discard)
-
-private fun message(id: String, author: Person, time: String, body: MessageBody, startsGroup: Boolean = true, marks: Set<MessageMark> = emptySet(), replyTo: ReplyLine? = null, actions: List<MessageActionKind> = if (author == ada) yours else theirs) =
-    MessageRow(id, author, own = author == ada, time, startsGroup, body, replyTo, marks = marks, actions = actions)
 
 private val map = text(
     Span.Mention(idOf(Cast.ada.id), Cast.ada.name, you = true), Span.Plain(" the map is in "), Span.ChannelLink(idOf("loot"), Cast.Channels.loot), Span.Plain(", see "), Span.Link(link("${Cast.Hosts.maps}/bridge")), Span.Plain(" and ask "), Span.Mention(idOf(Cast.bjorn.id), Cast.bjorn.name, you = false),
@@ -263,17 +261,34 @@ private val bridgeMap = LinkPreview(link(Cast.Hosts.maps), Cast.Links.mapTitle, 
 private fun open(text: String = "", place: FieldPlace = FieldPlace.Channel(Cast.Channels.general)) = FieldState.Open(text, place)
 /** What a field shows after an [action], as the client does it. */
 internal fun fieldAfter(state: FieldState.Open, action: FieldAction): FieldState.Open = when (action) {
-    is FieldAction.Edit -> state.copy(text = action.text)
-    FieldAction.Send -> if (!state.canSend) state else state.copy(text = "", reply = null, editing = false, files = emptyList())
-    FieldAction.Cancel -> state.copy(reply = null, editing = false)
-    is FieldAction.Pick -> state.copy(suggestions = emptyList())
+    is FieldAction.Edit -> state.follows(action.written)
+    is FieldAction.Send -> {
+        val isLate = action.written.writing < state.writing
+        when {
+            // A change that is on its way, or over: it is never a new message.
+            state.editing == Editing.Saving || isLate && state.editing == null -> state
+            // The draft from before the change. It is that message still.
+            isLate -> if (state.copy(text = action.written.text, editing = null).canSend) state else state.givesBack(action.written)
+            else -> state.follows(action.written).let { now ->
+                if (now.canSend) now.copy(text = "", reply = null, editing = null, files = emptyList(), writing = if (now.editing != null) now.writing + 1 else now.writing)
+                // It is not sent after all, and the field has let go of it.
+                else if (action.written.text.isEmpty() || now.editing != null) now
+                else now.copy(text = "").givesBack(action.written)
+            }
+        }
+    }
+    is FieldAction.Cancel -> if (action.writing != state.writing) state else state.copy(reply = null, editing = null, text = if (state.editing != null) "" else state.text, writing = if (state.editing != null) state.writing + 1 else state.writing)
+    is FieldAction.Pick -> state.follows(action.written).copy(suggestions = emptyList())
     is FieldAction.RemoveFile -> state.copy(files = state.files.filter { it.id != action.file })
     FieldAction.RemovePreview -> state.copy(fetchesPreview = false)
     FieldAction.Attach, is FieldAction.RetryFile -> state
 }
+private fun FieldState.Open.givesBack(written: Written) = copy(returned = returned + Returned(maxOf(written.returned, returned.maxOfOrNull { it.number } ?: 0) + 1, written.text))
+/** The field has the words, and the app has them after it. What comes late for a text that is no longer written stays out of the next one. */
+private fun FieldState.Open.follows(written: Written) = if (written.writing != writing) this else copy(text = written.text, returned = returned.filter { it.number > written.returned })
 /** A field that takes what is typed. */
 @Composable
-private fun TypedField(name: String, start: FieldState.Open) {
+internal fun TypedField(name: String, start: FieldState.Open) {
     val model = keptModel<FieldState.Open, FieldAction>(start, name) { state, action -> fieldAfter(state, action) }
     val state by model.state.collectAsState()
     MessageField(state, model::send)
@@ -301,7 +316,7 @@ internal val components = Built(
         Fixture("K-1-navigation:part=servers") {
             val (isOpen, open) = kept("open", true)
             Board {
-                HomeHeader(ServerHead(Cast.midgard.name, online = 4, inVoice = 3, mentionsElsewhere = 2), loading = false, { open(!isOpen) }, none, isOpen = isOpen)
+                HomeHeader(ServerHead(Cast.midgard.at, Cast.midgard.name, online = 4, inVoice = 3, mentionsElsewhere = 2), loading = false, { open(!isOpen) }, none, isOpen = isOpen)
                 if (isOpen) ServerList(
                     listOf(
                         ServerRow(idOf("midgard"), Cast.midgard.name, initialsOf(Cast.midgard.name), count = null, Mark.None, isOpen = true),
@@ -436,7 +451,7 @@ internal val components = Built(
                 MessageText(map.spans, {}, Modifier.semantics(mergeDescendants = true) {})
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { for (tag in Tag.entries) TagView(tag) }
                 val (all, showAll) = kept("all", false)
-                Reactions((recent + own).mapIndexed { at, emoji -> Reaction(emoji, at + 1, yours = at == 6) }, canReact = false, { if (it == MessageAction.ShowReactions) showAll(true) }, all = all)
+                Reactions((recent + ownEmoji).mapIndexed { at, emoji -> Reaction(emoji, at + 1, yours = at == 6) }, canReact = false, { if (it == MessageAction.ShowReactions) showAll(true) }, all = all)
             }
         },
         Fixture("K-2-rows:part=swipes") {
@@ -458,7 +473,7 @@ internal val components = Built(
                     listOf(
                         FileCard.Picture("loading", PictureRef("loading"), PictureState.Loading), FileCard.Picture("lost", PictureRef("lost"), PictureState.NotSaved),
                         FileCard.File("horn", Cast.Files.horn, "0:42 · 310 KB", FileState.Ready), FileCard.File("video", Cast.Files.video, "18 MB", FileState.CannotPlay), FileCard.File("recording", Cast.Files.recording, "212 MB", FileState.TooLarge),
-                        FileCard.File("gone", Cast.Files.oldMap, "2 MB", FileState.Gone), FileCard.Upload("sending", Cast.Files.sunset, PictureRef("sunset"), UploadStep.Uploading(0.5f)),
+                        FileCard.File("gone", Cast.Files.oldMap, "2 MB", FileState.Gone), FileCard.Upload("sending", Cast.Files.sunset, PictureRef("sunset"), UploadStep.Uploading(0.5f), isCleaned = true),
                     ),
                     {},
                 )
@@ -474,15 +489,15 @@ internal val components = Built(
                 TypedField("reply", open(Cast.Drafts.short).copy(reply = ReplyLine.To(Cast.mira.name, excerptOf(Cast.Messages.sendTheMap))))
                 MessageField(open().copy(slowFor = "0:42"), {})
                 MessageField(FieldState.Closed(FieldClosed.Paused(TrustStop.PersonChanged(Cast.mira.name))), {})
-                TypedField("editing", open(Cast.Messages.shields).copy(editing = true))
+                TypedField("editing", open(Cast.Messages.shields).copy(editing = Editing.Open))
                 TypedField("near", open(Cast.Drafts.nearTheLimit, FieldPlace.Person(Cast.mira.name)).copy(left = 120))
                 TypedField("over", open(Cast.Drafts.overTheLimit, FieldPlace.Person(Cast.mira.name)).copy(left = -86))
-                TypedField("mention", open(Cast.Drafts.mention).copy(suggestions = listOf(Suggestion.Someone(mira), Suggestion.Everyone, Suggestion.Channel(Cast.Channels.general), Suggestion.OfEmoji(own.first()))))
+                TypedField("mention", open(Cast.Drafts.mention).copy(suggestions = listOf(Suggestion.Someone(mira), Suggestion.Everyone, Suggestion.Channel(idOf("place"), Cast.Channels.general), Suggestion.OfEmoji(ownEmoji.first()))))
                 TypedField("preview", open(Cast.Links.map, FieldPlace.Thread).copy(fetchesPreview = true))
                 TypedField("files", open(Cast.Messages.hereTheyAre, FieldPlace.Room(Cast.Rooms.lounge)).copy(files = listOf(
-                    FileCard.Upload("one", Cast.Files.map, PictureRef("map"), UploadStep.Uploading(0.5f)), FileCard.Upload("two", Cast.Files.sunset, PictureRef("sunset"), UploadStep.Failed(Cast.Technical.otherError)),
+                    FileCard.Upload("one", Cast.Files.map, PictureRef("map"), UploadStep.Uploading(0.5f), isCleaned = true), FileCard.Upload("two", Cast.Files.sunset, PictureRef("sunset"), UploadStep.Failed(Cast.Technical.otherError), isCleaned = true),
                     FileCard.Upload("three", Cast.Files.tooLarge, null, UploadStep.TooLarge()), FileCard.Upload("four", Cast.Files.plan, null, UploadStep.Ready("1.2 MB")),
-                    FileCard.Upload("five", Cast.Files.horn, null, UploadStep.Paused), FileCard.Upload("six", Cast.Files.oldMap, PictureRef("old"), UploadStep.Waiting),
+                    FileCard.Upload("five", Cast.Files.horn, null, UploadStep.Paused), FileCard.Upload("six", Cast.Files.oldMap, PictureRef("old"), UploadStep.Waiting, isCleaned = true),
                 )))
                 MessageField(FieldState.Closed(FieldClosed.ReadOnly(Cast.Channels.announcements)), {})
                 MessageField(FieldState.Closed(FieldClosed.MayNotWrite(Cast.Channels.officers)), {})
@@ -494,7 +509,7 @@ internal val components = Built(
         Fixture("K-3-messages:part=attach") { WithSheet(Words.dEAAttach()) { close -> AttachSheet({}, close) } },
         Fixture("K-3-messages:part=emoji") {
             WithSheet(Words.shellComposerEmoji()) { close ->
-                val model = keptModel<EmojiPickerState, EmojiPickerAction>(EmojiPickerState("", EmojiTab.Server, Cast.midgard.name, listOf(EmojiGroup(null, Cast.pickerEmoji.map { Emoji.Sign(it, it) } + own))), "picker") { state, action ->
+                val model = keptModel<EmojiPickerState, EmojiPickerAction>(EmojiPickerState("", EmojiTab.Server, Cast.midgard.name, listOf(EmojiGroup(null, Cast.pickerEmoji.map { Emoji.Sign(it, it) } + ownEmoji))), "picker") { state, action ->
                     when (action) { is EmojiPickerAction.Search -> state.copy(query = action.query); is EmojiPickerAction.ShowTab -> state.copy(tab = action.tab); is EmojiPickerAction.Pick -> state }
                 }
                 val state by model.state.collectAsState()

@@ -1819,6 +1819,74 @@
   "states": []
  },
  {
+  "id": "Open-1",
+  "file": "project/Open-1.dc.html",
+  "name": "1 and 2 · Who is typing; the states of a conversation that were on no board",
+  "page": "Open points · 29 December",
+  "kind": "states, drawn together",
+  "size": "1664 x 2840",
+  "states": [
+   "1a who is typing · at the newest message · its own line above the message field, outside the list",
+   "1b who is typing · while reading further up · the same place; the list does not move",
+   "2a empty · a channel nobody has written in yet",
+   "2b empty · a direct message nobody has written in yet",
+   "2c the first load · the message field works at once",
+   "2d older messages could not be loaded · said at the top of the list; the list stays where it is",
+   "2e no connection, with messages waiting · they are sent in order when it returns",
+   "2f a channel you may read but not write in · the reason stands where the field was",
+   "2g timed out · the field comes back by itself at that time",
+   "2h a direct message with somebody who has left · it stays readable; no call button",
+   "2i this phone is waiting to be let back in · what it holds stays readable"
+  ]
+ },
+ {
+  "id": "Open-2",
+  "file": "project/Open-2.dc.html",
+  "name": "3, 4, 5 and 10 · Searching; removing an instance; several files; hidden details that stay",
+  "page": "Open points · 29 December",
+  "kind": "states, drawn together",
+  "size": "1664 x 1896",
+  "states": [
+   "3a searching · the line while it runs · channels and people are there at once",
+   "3b searching · not finished, because older messages are still arriving on this phone",
+   "3c searching · nothing found",
+   "4a removing an instance · the question, and what is lost",
+   "4b removing an instance · after it · the next instance shows, or the start screen if it was the only one",
+   "5 several files are chosen · “2 of 10 files” at the top left of the tray, from two files on",
+   "10a hidden details · not true of one of three · said on its card and in the tray, before sending",
+   "10b hidden details · the only file keeps them"
+  ]
+ },
+ {
+  "id": "Open-3",
+  "file": "project/Open-3.dc.html",
+  "name": "6 to 9 · Titles at the largest text; a sheet that leaves; on its side with the keyboard; Enter",
+  "page": "Open points · 29 December",
+  "kind": "states, drawn together",
+  "size": "1336 x 2892",
+  "states": [
+   "6a the title of a conversation at the largest text · 30 / 38, one line, shortened; the header is 64 high",
+   "6b a server’s name at the largest text · 44 / 48 serif italic, two lines at most, then shortened; the full name is in the server list",
+   "6c a sheet’s title at the largest text · 34 / 42, it wraps and is never shortened; the sheet grows, then scrolls",
+   "7a a sheet that leaves · at 0 ms · the dimming is at its full 60 %",
+   "7b a sheet that leaves · at 110 ms · half way down, the dimming at 30 %: it fades with the sheet",
+   "7c a sheet that leaves · at 220 ms · both are gone, and the screen takes touches again",
+   "8a on its side with the keyboard open, replying · the header went first; the conversation, the reply strip, one line of text and Send stay",
+   "8b the tightest case: in a voice call, changing a message · the call bar becomes one line and never goes; one line of the conversation stays",
+   "9a the phone’s own keyboard · Return makes a new line; only the button sends",
+   "9b a keyboard is connected · Enter sends, Shift + Enter makes a new line, as on the desktop"
+  ]
+ },
+ {
+  "id": "Open-T",
+  "file": "project/Open-T.dc.html",
+  "name": "The ten points of 29 December · words, what is spoken, and the answers",
+  "page": "Open points · 29 December",
+  "kind": "screen",
+  "size": "1700 x 1887",
+  "states": []
+ },
+ {
   "id": "Calling",
   "file": "project/Calling.dc.html",
   "name": "K2 calling · ringing",

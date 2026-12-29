@@ -86,8 +86,8 @@ sealed interface Excerpt {
     /** There is no text: what it holds is named in its place. [count] of them. */
     data class Holds(val what: Enclosed, val count: Int = 1) : Excerpt
 }
-/** Pictures and other files together are files. */
-enum class Enclosed { Picture, Gif, File, Poll }
+/** Pictures and other files together are files. Other: what a newer Dilla sends and this one cannot name. */
+enum class Enclosed { Picture, Gif, File, Poll, Other }
 
 /**
  * [opened]: once a person has opened all that is hidden in it, it stands here as well. [holds]: what the message has besides a text. Null where there is
@@ -98,6 +98,16 @@ fun MessageBody.excerpt(opened: Opened = Opened(), holds: Excerpt.Holds? = null)
     is MessageBody.Blocked -> if (shown == null) Excerpt.Blocked else shown.excerpt(opened, holds)
     MessageBody.Deleted, MessageBody.Unreadable -> null
 }
+/** What stands for the message where it has no text; null where it is gone or cannot be read. Other: nothing that this app can name. */
+val MessageRow.holds: Excerpt.Holds?
+    get() = when {
+        body is MessageBody.Deleted || body is MessageBody.Unreadable -> null
+        files.isEmpty() -> Excerpt.Holds(Enclosed.Other)
+        else -> Excerpt.Holds(if (files.all { it is FileCard.Picture }) Enclosed.Picture else Enclosed.File, files.size)
+    }
+/** Of a newer Dilla: there is something, and nothing of it can be drawn. */
+val MessageRow.isUnknown: Boolean get() = files.isEmpty() && preview == null && ((body as? MessageBody.Blocked)?.shown ?: body as? MessageBody.Text)?.spans?.all { it.words.isBlank() } == true
+
 private val Span.words: String
     get() = when (this) {
         is Span.Plain -> text
@@ -113,6 +123,8 @@ private val Span.words: String
 sealed interface ReplyLine {
     data class To(val author: String, val excerpt: Excerpt) : ReplyLine { override fun toString() = printed(author, excerpt) }
     data object Deleted : ReplyLine
+    /** This device does not have it, which says nothing of whether it is still there. */
+    data object Missing : ReplyLine
 }
 
 sealed interface MessageMark {
@@ -122,12 +134,21 @@ sealed interface MessageMark {
     /** Written without a connection. It goes out by itself. */
     data object Waiting : MessageMark
     data object NotSent : MessageMark
+    /** Something about it is on its way: a change of one's own, its removal, a reaction or a pin. */
+    data object Saving : MessageMark
+    /**
+     * That did not arrive: [what] was asked, and [id] is that of the change itself, with which [MessageAction.RetryChange] and [MessageAction.DiscardChange]
+     * name it. Of several that failed the oldest stands here, and the next once that one is settled.
+     */
+    data class NotSaved(val id: String, val what: MessageActionKind) : MessageMark { override fun toString() = printed(what, id = id) }
+    /** Restored from the own backup. It is not drawn, and a reader hears it. */
+    data object FromArchive : MessageMark
     /** From before this person came: a member has handed it on. */
     data class SharedBy(val name: String) : MessageMark { override fun toString() = printed(name) }
 }
 
-/** [React] stands first where reactions are allowed: then a chip can be tapped and the sheet begins with a row of emoji. */
-enum class MessageActionKind { React, Reply, ReplyInThread, CopyText, MarkUnread, Pin, Edit, Retry, Discard, Delete, Report, Block }
+/** Retry and Discard are for a message that was not sent, and never for a change of one. [React] stands first where reactions are allowed: then a chip can be tapped and the sheet begins with a row of emoji. */
+enum class MessageActionKind { React, Reply, ReplyInThread, CopyText, MarkUnread, Pin, Unpin, Edit, Retry, Discard, Delete, Report, Block }
 
 /** [name] is what a screen reader says, in small letters. */
 sealed interface Emoji {
@@ -136,7 +157,9 @@ sealed interface Emoji {
     /** One of the server's own. */
     data class Own(val picture: PictureRef, override val name: String) : Emoji { override fun toString() = printed(picture, name) }
 }
-data class Reaction(val emoji: Emoji, val count: Int, val yours: Boolean)
+/** [people]: who it was, as far as it is known; the others are only counted. */
+data class Reaction(val emoji: Emoji, val count: Int, val yours: Boolean, val people: List<Reactor> = emptyList())
+data class Reactor(val person: Person, val isYou: Boolean)
 data class ThreadChip(val replies: Int, val last: String) { override fun toString() = printed(replies, last) }
 
 /** What hangs on a message, or in the tray above the field. A size is finished short text. */
@@ -145,8 +168,8 @@ sealed interface FileCard {
     data class Picture(override val id: String, val picture: PictureRef, val state: PictureState) : FileCard
     /** [about]: its size, or how long it plays and its size. */
     data class File(override val id: String, val name: String, val about: String, val state: FileState) : FileCard { override fun toString() = printed(name) }
-    /** On its way out. [picture] is null for what is no picture. */
-    data class Upload(override val id: String, val name: String, val picture: PictureRef?, val step: UploadStep) : FileCard { override fun toString() = printed(name) }
+    /** On its way out. [picture] is null for what is no picture. [isCleaned] comes from the engine; the sentence is shown only when it is true of every picture. */
+    data class Upload(override val id: String, val name: String, val picture: PictureRef?, val step: UploadStep, val isCleaned: Boolean = false) : FileCard { override fun toString() = printed(name) }
 }
 sealed interface PictureState {
     data object Ready : PictureState
@@ -165,7 +188,7 @@ sealed interface UploadStep {
     data class Uploading(val part: Float) : UploadStep
     data object Paused : UploadStep
     data object Waiting : UploadStep
-    data class Failed(val code: String) : UploadStep
+    data class Failed(val code: String) : UploadStep { override fun toString() = printed(code) }
     /** It never goes. [instance]: whose own limit it is over; null for the limit of Dilla. */
     data class TooLarge(val instance: Host? = null) : UploadStep
     data class Ready(val size: String) : UploadStep { override fun toString() = printed(size) }
@@ -185,6 +208,9 @@ sealed interface MessageAction {
     /** The sheet with everything that can be done with it. */
     data object OpenActions : MessageAction
     data class Do(val kind: MessageActionKind) : MessageAction
+    /** Of [MessageMark.NotSaved], by its [id]. If that change is not failed any more, nothing happens. */
+    data class RetryChange(val id: String) : MessageAction
+    data class DiscardChange(val id: String) : MessageAction
     /** Adds this person's reaction or takes it away. */
     data class React(val emoji: Emoji) : MessageAction
     data object MoreEmoji : MessageAction
@@ -218,26 +244,42 @@ sealed interface FieldPlace {
     data object Thread : FieldPlace
 }
 
+/** A message of one's own is changed in the field. */
+sealed interface Editing {
+    data object Open : Editing
+    /** The change is on its way, and its text stays where it is until it has arrived. */
+    data object Saving : Editing
+    /** It did not arrive. The text is still there, to send it again. */
+    data class Failed(val code: String) : Editing { override fun toString() = printed(code) }
+}
+
 sealed interface FieldState {
     /**
      * [left]: how many characters may still come, near the limit only; less than 0 are too many. [slowFor]: how long until the next message
      * may go; until then a person can write on, and only the sending waits. A change of an old message is no new one and waits for nothing. [fetchesPreview]: the page of a link is on its way.
+     * [text]: what the field begins with. From then on the field knows its own words, and the app never writes over them: it follows [Written]. [writing]: which
+     * text it is. With another number another text begins, such as a message that is changed, or the draft after that.
+     * [returned]: words that the app gives back. The field puts them before its own, once, and says so.
+     * [filesAreFull]: more were picked than a message takes, and those did not come along.
      */
     data class Open(
         val text: String,
         val place: FieldPlace,
         val reply: ReplyLine? = null,
-        val editing: Boolean = false,
+        val editing: Editing? = null,
         val files: List<FileCard> = emptyList(),
         val suggestions: List<Suggestion> = emptyList(),
         val left: Int? = null,
         val slowFor: String? = null,
         val fetchesPreview: Boolean = false,
+        val writing: Int = 0,
+        val returned: List<Returned> = emptyList(),
+        val filesAreFull: Boolean = false,
     ) : FieldState {
         /** Slow mode holds back what would be sent now. */
-        val waits: Boolean get() = slowFor != null && !editing
+        val waits: Boolean get() = slowFor != null && editing == null
         /** Whether there is something to send, and nothing in its way. */
-        val canSend: Boolean get() = !waits && (text.isNotBlank() || files.isNotEmpty()) && (left ?: 0) >= 0 && files.all { it !is FileCard.Upload || it.step is UploadStep.Ready }
+        val canSend: Boolean get() = !waits && editing != Editing.Saving && (text.isNotBlank() || files.isNotEmpty()) && (left ?: 0) >= 0 && files.all { it !is FileCard.Upload || it.step is UploadStep.Ready }
         override fun toString() = printed(text)
     }
     data class Closed(val reason: FieldClosed) : FieldState
@@ -251,22 +293,40 @@ sealed interface FieldClosed {
     data object WaitsForUpdate : FieldClosed
 }
 
-/** What a typed @, # or : may mean. */
+/** A draft that was read late, or a message that could not be sent. [number]: higher than of all before it in this conversation. */
+data class Returned(val number: Int, val text: String) { override fun toString() = printed(number, text) }
+
+/** What a typed @, # or : may mean. [typed]: what stands in the field once it is picked, from the sign to the space behind it. */
 sealed interface Suggestion {
-    data class Someone(val person: Person) : Suggestion
-    data object Everyone : Suggestion
-    data class Channel(val name: String) : Suggestion { override fun toString() = printed(name) }
-    data class OfEmoji(val emoji: Emoji) : Suggestion
+    val typed: String
+    data class Someone(val person: Person) : Suggestion { override val typed get() = "@${person.handle} " }
+    data object Everyone : Suggestion { override val typed get() = "@everyone " }
+    /** [about]: where it stands among the others, if there are two of the name. */
+    data class Channel(val id: RemoteId, val name: String, val about: String? = null) : Suggestion { override val typed get() = "#$name "; override fun toString() = printed(name, about, id = id) }
+    /** Two of a server can have the same name; then the app says what to type for each. */
+    data class OfEmoji(val emoji: Emoji, override val typed: String = if (emoji is Emoji.Sign) "${emoji.text} " else ":${emoji.name}: ") : Suggestion { override fun toString() = printed(emoji, typed) }
 }
 
+/**
+ * All that stands in the field. [cursor]: how many characters stand before it, each counted once however many units the phone needs for it; null while a
+ * piece of the text is marked. It says which name or emoji is being written. [writing]: of which text, see [FieldState.Open]. [returned]: the highest number
+ * among the words given back that are in it.
+ */
+data class Written(val text: String, val cursor: Int?, val writing: Int = 0, val returned: Int = 0) { override fun toString() = printed(text) }
+
 sealed interface FieldAction {
-    data class Edit(val text: String) : FieldAction { override fun toString() = printed(text) }
-    /** Two quick taps give two of them, the second before the field could show that the first was taken: without [FieldState.Open.canSend] nothing is sent. */
-    data object Send : FieldAction
+    /** Something was typed, or only the cursor went elsewhere. */
+    data class Edit(val written: Written) : FieldAction
+    /**
+     * [written] is to be sent, or to be the changed message. The field of a new message is empty from that moment, and what is typed next is the next message.
+     * What cannot be sent after all is given back.
+     */
+    data class Send(val written: Written) : FieldAction
     data object Attach : FieldAction
-    /** Of the reply or of the edit. */
-    data object Cancel : FieldAction
-    data class Pick(val suggestion: Suggestion) : FieldAction
+    /** Of the reply or of the edit. [writing]: which text the field had. */
+    data class Cancel(val writing: Int) : FieldAction
+    /** The field has put it in already, [at] so many characters from the beginning. */
+    data class Pick(val suggestion: Suggestion, val at: Int, val written: Written) : FieldAction
     data class RemoveFile(val file: String) : FieldAction
     data class RetryFile(val file: String) : FieldAction
     data object RemovePreview : FieldAction

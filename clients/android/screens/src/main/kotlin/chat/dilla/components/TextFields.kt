@@ -78,41 +78,48 @@ import kotlin.math.min
 /**
  * The text of a field belongs to the view-model, its cursor to the field. A view-model may answer a moment later: until then the
  * field shows what was typed, knows its own words when they come back, and takes everything else as the new text. What never comes back
- * was refused: it goes when the person leaves the field.
+ * was refused: it goes when the person leaves the field. [ownsText]: from the first letter on the text is the field's, and nothing takes its place but [begin].
  */
-private class Typing(text: String, selection: TextRange, private val showsStart: Boolean = false) {
+internal class Typing(text: String, selection: TextRange, private val showsStart: Boolean = false, private val ownsText: Boolean = false) {
     var value by mutableStateOf(TextFieldValue(text, TextRange(selection.start.coerceAtMost(text.length), selection.end.coerceAtMost(text.length))))
         private set
     private var seen = text
     private val sent = ArrayDeque<String>()
+    private var isTouched = false
 
     fun given(text: String) {
-        if (text == seen) return
+        if (text == seen || isTouched) return
         seen = text
         val own = sent.indexOf(text)
         if (own >= 0) repeat(own + 1) { sent.removeFirst() }
-        else {
-            sent.clear()
-            value = TextFieldValue(text, TextRange(if (showsStart) 0 else text.length))
-        }
+        else begin(text)
     }
 
-    fun typed(new: TextFieldValue, send: (String) -> Unit) {
+    /** Another text, whatever stood there. */
+    fun begin(text: String) {
+        seen = text
+        isTouched = false
+        sent.clear()
+        value = TextFieldValue(text, TextRange(if (showsStart) 0 else text.length))
+    }
+
+    /** The person's own doing. Whether it is another text than before. */
+    fun put(new: TextFieldValue): Boolean {
         val changed = new.text != value.text
         value = new
-        if (!changed) return
-        sent += new.text
-        send(new.text)
+        if (changed && ownsText) isTouched = true else if (changed) sent += new.text
+        return changed
     }
 
     fun left() {
+        if (ownsText) return
         sent.clear()
         if (value.text != seen) value = TextFieldValue(seen, TextRange(seen.length))
     }
 
     companion object {
         /** The cursor alone: what is saved is written to the phone's storage, and what was typed may be private. */
-        fun saver(text: String) = Saver<Typing, List<Int>>({ listOf(it.value.selection.start, it.value.selection.end) }, { (start, end) -> Typing(text, TextRange(start, end)) })
+        fun saver(text: String, ownsText: Boolean = false) = Saver<Typing, List<Int>>({ listOf(it.value.selection.start, it.value.selection.end) }, { (start, end) -> Typing(text, TextRange(start, end), ownsText = ownsText) })
     }
 }
 
@@ -120,16 +127,16 @@ private class Typing(text: String, selection: TextRange, private val showsStart:
  * The part that both kinds of field share. [clean] leaves out what the field does not take. While it is [busy] it can only be read, but
  * whoever is in it stays there with the keyboard, for the next try: turned off or made to be read only, it would lose them. [onLeft]:
  * the person was in there and has gone. [staysAtEnd]: the cursor goes nowhere else. [isSecret]: not even the cursor is saved, as its place says how
- * long the secret is. [showsStart]: of a text that is put there and is too long for the line, the beginning is in sight. [lines]: so many at most, then it scrolls.
+ * long the secret is. [showsStart]: of a text that is put there and is too long for the line, the beginning is in sight. [lines]: so many at most, then it scrolls. [written]: the page has it, and hears by [onWritten], in the place of [onText], when something else stands there or the cursor went elsewhere.
  */
 @Composable
 internal fun Field(
     text: String, onText: (String) -> Unit, modifier: Modifier, busy: Boolean, isSecret: Boolean, type: TypeToken, error: String?, name: String?, state: String?, content: ContentType?, keyboard: KeyboardOptions, onDone: (() -> Unit)?,
-    shown: VisualTransformation = VisualTransformation.None, onLeft: () -> Unit = {}, staysAtEnd: Boolean = false, showsStart: Boolean = false, lines: Int = 1, clean: (String) -> String = { it }, look: @Composable (isFocused: Boolean, inner: @Composable () -> Unit) -> Unit,
+    shown: VisualTransformation = VisualTransformation.None, onLeft: () -> Unit = {}, staysAtEnd: Boolean = false, showsStart: Boolean = false, lines: Int = 1, written: Typing? = null, onWritten: () -> Unit = {}, clean: (String) -> String = { it }, look: @Composable (isFocused: Boolean, inner: @Composable () -> Unit) -> Unit,
 ) {
     val fresh = { Typing(text, TextRange(if (showsStart) 0 else text.length), showsStart) }
-    val typing = if (isSecret) remember(calculation = fresh) else rememberSaveable(saver = Typing.saver(text), init = fresh)
-    typing.given(text)
+    val typing = written ?: if (isSecret) remember(calculation = fresh) else rememberSaveable(saver = Typing.saver(text), init = fresh)
+    if (written == null) typing.given(text)
     val touches = remember { MutableInteractionSource() }
     val isFocused by touches.collectIsFocusedAsState()
     var wasFocused by remember { mutableStateOf(false) }
@@ -148,7 +155,11 @@ internal fun Field(
                 if (busy) return@BasicTextField
                 val kept = clean(new.text)
                 val taken = if (kept == new.text) new else TextFieldValue(kept, TextRange(clean(new.text.take(new.selection.end)).length))
-                typing.typed(if (staysAtEnd) TextFieldValue(kept, TextRange(kept.length)) else taken, onText)
+                val put = if (staysAtEnd) TextFieldValue(kept, TextRange(kept.length)) else taken
+                val moves = put.selection != typing.value.selection
+                val changed = typing.put(put)
+                if (written == null && changed) onText(put.text)
+                if (written != null && (changed || moves)) onWritten()
             },
             modifier.semantics {
                 if (name != null) spokenName = name

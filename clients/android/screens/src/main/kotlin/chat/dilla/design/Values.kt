@@ -225,6 +225,8 @@ object Sizes {
     val markTagHeightLargestText: Dp = 22.dp
     val markTagPaddingSide: Dp = 5.dp
     val markTagPaddingSideWithBorder: Dp = 4.dp
+    val typingLineHeight: Dp = 22.dp
+    val callBarOneLineHeight: Dp = 28.dp
     val icOffButtonLine: Dp = 1.dp
     /** Square (butt) ends. */
     val icOffButtonDash: Dp = 4.dp
@@ -453,6 +455,12 @@ object Sizes {
     val threadChipPadding: Dp = 12.dp
     /** Read from K-2-rows. */
     val mentionPadding: Dp = 3.dp
+    /** Read from T-48. */
+    val lowWindow: Dp = 500.dp
+    /** Read from States-D-2. */
+    val olderLine: Dp = 36.dp
+    /** Read from States-D-1. */
+    val beginningDisc: Dp = 56.dp
     /** Read from K-3-messages. */
     val messagePaddingTop: Dp = 10.dp
     /** Read from K-3-messages. */
@@ -743,6 +751,8 @@ object Sizes {
     val icMentionUnderline: Dp = 2.dp
     /** Read from T-414. At the left of a selected row or message, with an outline of 1. */
     val icSelectedEdge: Dp = 3.dp
+    /** Read from States-48-1. */
+    val trayThumbnail: Dp = 40.dp
     /** Read from K-3-messages. */
     val trayTileWidth: Dp = 104.dp
     /** Read from K-3-messages. */
@@ -837,6 +847,12 @@ object Motion {
     val livePulse: MotionToken = MotionToken(ms = 2000, reducedMs = 0)
     /** Reduced motion: stands still. */
     val caretBlink: MotionToken = MotionToken(ms = 1000, reducedMs = 0)
+    /** Reduced motion: cross-fade, with the sheet. */
+    val scrimIn: MotionToken = MotionToken(ms = 280, reducedMs = 120)
+    /** Reduced motion: cross-fade, with the sheet. */
+    val scrimOut: MotionToken = MotionToken(ms = 220, reducedMs = 120)
+    /** Reduced motion: the same. */
+    val typingLine: MotionToken = MotionToken(ms = 120, reducedMs = 120)
     /** Reduced motion: the message does not move. */
     val swipeToReplyBack: MotionToken = MotionToken(ms = 200, reducedMs = 0)
     /** Reduced motion: stands still. */
@@ -846,3 +862,6 @@ object Motion {
     /** Reduced motion: the same. */
     val slowConnectionAfter: MotionToken = MotionToken(ms = 5000, reducedMs = 5000)
 }
+
+/** The emoji to react with that an account sees before it has picked five of its own, in this order. */
+val firstEmoji: List<String> = listOf("👍", "❤️", "😂", "🎉", "👀")

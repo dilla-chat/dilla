@@ -1,0 +1,144 @@
+package chat.dilla.conversation
+
+import chat.dilla.components.AttachFrom
+import chat.dilla.model.CallBar
+import chat.dilla.model.CallBarAction
+import chat.dilla.model.ConnectionLine
+import chat.dilla.model.Emoji
+import chat.dilla.model.EmojiPickerAction
+import chat.dilla.model.EmojiPickerState
+import chat.dilla.model.FieldAction
+import chat.dilla.model.FieldState
+import chat.dilla.model.MessageAction
+import chat.dilla.model.MessageRow
+import chat.dilla.model.Person
+import chat.dilla.model.RemoteId
+import chat.dilla.model.printed
+
+/** A channel, a conversation with people, or a thread. [id]: which one. With another id the page begins anew, and nothing of the one before stays on it: two can have the same name. */
+data class ConversationState(
+    val id: RemoteId,
+    val place: Place,
+    val content: Content,
+    val field: FieldState,
+    val connection: ConnectionLine? = null,
+    val callBar: CallBar? = null,
+    val typing: Typing? = null,
+    val news: News? = null,
+    val sheet: ConversationSheet? = null,
+) {
+    /** Without a connection nobody can be seen typing. */
+    val seenTyping: Typing? get() = typing.takeIf { connection == null }
+}
+
+/** A direct message or a mention that came somewhere else. [title]: of the conversation or of who wrote. It stays for a moment, and says nothing of the text. */
+data class News(val id: String, val person: Person, val title: String, val where: NewsPlace, val time: String) { override fun toString() = printed(person, title, where, time, id = id) }
+sealed interface NewsPlace {
+    data object Dm : NewsPlace
+    data class Channel(val name: String, val server: String) : NewsPlace { override fun toString() = printed(name, server) }
+}
+
+/** What stands in the header. */
+sealed interface Place {
+    /** [members] is null until the instance has said it. */
+    data class Channel(val name: String, val server: String, val members: Int?) : Place { override fun toString() = printed(name, server, members) }
+    /** [about]: how they are, or when they were last seen, as finished short text. */
+    data class Dm(val person: Person, val about: String) : Place { override fun toString() = printed(person, about) }
+    /** [people]: how many they are, this person among them. */
+    data class Group(val title: String, val people: Int) : Place { override fun toString() = printed(title, people) }
+}
+
+sealed interface Content {
+    /** Nothing of it is on this phone yet. [slow]: for more than Motion.slowConnectionAfter. */
+    data class Loading(val slow: Boolean) : Content
+    /** Nothing of it is on this phone, and there is no connection. */
+    data object WaitsForConnection : Content
+    /**
+     * [rows] from the oldest to the newest. [older]: what is before them. [startAt]: where it opens, which counts only then. Empty rows: nothing was ever
+     * written there, or, with [joinedLater], not since this device came. That is so until it is known that nothing was there before.
+     */
+    data class Rows(val rows: List<ConversationRow>, val older: Older = Older.None, val startAt: StartAt = StartAt.Newest, val joinedLater: Boolean = true) : Content
+}
+/**
+ * Offered: there are more, and the page asks for them by itself when the oldest are near. NotNow: there are more, and the last try did not bring them or there is no
+ * connection; a person can ask again.
+ */
+enum class Older { None, Offered, Loading, NotNow }
+
+sealed interface StartAt {
+    data object Newest : StartAt
+    /** At the line of the new messages, or the newest where there is none. */
+    data object New : StartAt
+    /** From a search, a pin, a reply or a notification. It is tinted for a moment. */
+    data class Message(val id: String) : StartAt
+}
+
+sealed interface ConversationRow {
+    /** The first row of a day. [day] is finished short text. */
+    data class Day(val id: String, val day: String) : ConversationRow { override fun toString() = printed(day, id = id) }
+    /** Where what is new begins. At most one. */
+    data object New : ConversationRow
+    data class Message(val message: MessageRow) : ConversationRow
+    /** A call that did not ring. */
+    data class MissedCall(val id: String, val time: String) : ConversationRow { override fun toString() = printed(time, id = id) }
+    /** The oldest row there is. */
+    data object Beginning : ConversationRow
+}
+/** The page puts it below the newest, so it moves nobody who reads further up. */
+internal data class TypingRow(val typing: Typing) : ConversationRow
+
+sealed interface Typing {
+    data class One(val name: String) : Typing { override fun toString() = printed(name) }
+    data object Many : Typing
+}
+
+/** What lies over the conversation. The field keeps what stands in it. A sheet about a message shows it as it is now, and goes with it. */
+sealed interface ConversationSheet {
+    /** What can be done with the message [id]. [recent]: the first emoji to react with. */
+    data class Actions(val id: String, val recent: List<Emoji>) : ConversationSheet { override fun toString() = printed(recent, id = id) }
+    /** Whether the message [id] is to be deleted. */
+    data class AskDelete(val id: String) : ConversationSheet { override fun toString() = printed(id = id) }
+    /** Everybody who reacted to the message [id], at one [emoji] or at the first. */
+    data class WhoReacted(val id: String, val emoji: Emoji?) : ConversationSheet { override fun toString() = printed(emoji, id = id) }
+    /** Whether a change that was not saved is to be thrown away. [writing]: which text of the field it is; it goes when that is over. */
+    data class AskThrowAway(val writing: Int) : ConversationSheet
+    /** Not [cameraIsOpen]: the person has refused it. */
+    data class Attach(val cameraIsOpen: Boolean = true) : ConversationSheet
+    /** [size] is over what a message takes, finished short text. [smaller]: how large a smaller version would be; null if none can be made. */
+    data class TooLarge(val file: String, val name: String, val size: String, val smaller: String?) : ConversationSheet { override fun toString() = printed(name, size) }
+    /** Every emoji, for a reaction to the message [id]. */
+    data class PickEmoji(val id: String, val state: EmojiPickerState) : ConversationSheet { override fun toString() = printed(state, id = id) }
+}
+
+sealed interface ConversationAction {
+    data object Back : ConversationAction
+    data object OpenThreads : ConversationAction
+    /** Of a channel with its members, or of a person. */
+    data object OpenInfo : ConversationAction
+    data object Call : ConversationAction
+    data class CallBack(val id: String) : ConversationAction
+    /** The oldest rows are near. */
+    data object LoadOlder : ConversationAction
+    /**
+     * Whether the person is at the end, where they see what comes. Told once as the list opens, and at each change. While they are not, no row may leave at
+     * the other end: they may be reading it.
+     */
+    data class AtNewest(val isThere: Boolean) : ConversationAction
+    data class Act(val id: String, val action: MessageAction) : ConversationAction
+    data class Field(val action: FieldAction) : ConversationAction
+    data object CloseSheet : ConversationAction
+    /** Asked, and yes. */
+    data class Delete(val id: String) : ConversationAction
+    /** The change that was not saved goes, and the draft comes back. */
+    data class ThrowChangeAway(val writing: Int) : ConversationAction
+    data class Attach(val from: AttachFrom) : ConversationAction
+    /** The page of the phone's settings where the camera is allowed. */
+    data object OpenSettings : ConversationAction
+    /** A smaller version of the file in [ConversationSheet.TooLarge]. Closing that sheet leaves the file out. */
+    data class SendSmaller(val file: String) : ConversationAction
+    data class OfEmoji(val action: EmojiPickerAction) : ConversationAction
+    data class OpenNews(val id: String) : ConversationAction
+    /** Its time is over, or it was swiped away. */
+    data class NewsGone(val id: String) : ConversationAction
+    data class OnCall(val action: CallBarAction) : ConversationAction
+}

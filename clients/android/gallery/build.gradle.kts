@@ -21,6 +21,9 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    // An app that can be debugged runs Compose several times slower: scripts/measure.sh wants one that cannot.
+    buildTypes.getByName("debug").isDebuggable = !providers.gradleProperty("measured").isPresent
+    lint.checkReleaseBuilds = false
     testOptions.unitTests.isIncludeAndroidResources = true
 }
 // It is for people who build it. There is nothing to release.

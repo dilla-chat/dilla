@@ -47,13 +47,21 @@ internal fun CentredPage(content: @Composable () -> Unit) = BoxWithConstraints {
 
 /** Where a list would be: a sign, what it is, one sentence, and at most one thing to do about it. */
 @Composable
-fun EmptyPage(icon: Int?, title: String, text: String, modifier: Modifier = Modifier, button: String? = null, onButton: () -> Unit = {}) = Column(
+fun EmptyPage(icon: Int?, title: String, text: String?, modifier: Modifier = Modifier, button: String? = null, onButton: () -> Unit = {}) = Column(
     modifier.fillMaxWidth().padding(Sizes.emptyPadding), horizontalAlignment = Alignment.CenterHorizontally,
 ) {
     if (icon != null) Ring(icon, Dilla.colors.textQuiet, Modifier.padding(bottom = Sizes.emptyMarkBelow))
     DillaText(title, Type.medium, Modifier.semantics { heading() }, Colors.text, TextAlign.Center)
-    DillaText(text, Type.interfaceLarge, Modifier.padding(top = Sizes.fieldGap), Dilla.colors.textQuiet, TextAlign.Center)
+    if (text != null) DillaText(text, Type.interfaceLarge, Modifier.padding(top = Sizes.fieldGap), Dilla.colors.textQuiet, TextAlign.Center)
     if (button != null) DillaButton(button, onButton, Modifier.padding(top = Sizes.formButtonTop))
+}
+
+/** In the place of a list that is on its way. */
+@Composable
+fun Waiting(title: String, text: String? = null) = Column(Modifier.fillMaxWidth().padding(Sizes.emptyPadding), horizontalAlignment = Alignment.CenterHorizontally) {
+    Spinner()
+    DillaText(title, Type.medium, Modifier.padding(top = Sizes.marginRow).semantics { heading() }, Colors.text, TextAlign.Center)
+    if (text != null) DillaText(text, Type.interfaceLarge, Modifier.padding(top = Sizes.fieldGap), Dilla.colors.textQuiet, TextAlign.Center)
 }
 
 /** Bars in the shape of what comes. They are silent: a word near them says that it is on its way. [pictures]: each row begins with a disc. */

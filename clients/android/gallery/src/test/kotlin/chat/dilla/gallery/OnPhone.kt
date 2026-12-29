@@ -3,9 +3,11 @@ package chat.dilla.gallery
 import android.content.Intent
 import android.text.InputType
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -85,6 +87,12 @@ abstract class OnPhone(private val family: Built) {
 
     protected fun open(id: String, width: Int = 412, height: Int = 915, text: Float = 1f, keyboard: Int = 0, test: () -> Unit) =
         show({ CompositionLocalProvider(LocalModels provides Models().of(id)) { family.fixtures.single { it.id == id }.screen() } }, width, height, text, keyboard, test)
+
+    /** What the phone's own keyboard writes through, in the field that has the cursor. */
+    protected fun keyboard(): InputConnection {
+        fun View.all(): List<View> = listOf(this) + ((this as? ViewGroup)?.let { group -> (0 until group.childCount).flatMap { group.getChildAt(it).all() } } ?: emptyList())
+        return compose.runOnUiThread { content.all().firstNotNullOf { it.onCreateInputConnection(EditorInfo()) } }
+    }
 
     protected fun show(screen: @Composable () -> Unit, width: Int = 412, height: Int = 915, text: Float = 1f, keyboard: Int = 0, test: () -> Unit) {
         RuntimeEnvironment.setQualifiers("w${width}dp-h${height}dp-${if (width > height) "land" else "port"}-xhdpi")

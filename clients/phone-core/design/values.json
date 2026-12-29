@@ -119,6 +119,9 @@
     "thread-chip": { "ios": 36, "android": 36, "from": "K-2-rows" },
     "thread-chip-padding": { "ios": 12, "android": 12, "from": "K-2-rows" },
     "mention-padding": { "ios": 3, "android": 3, "from": "K-2-rows" },
+    "low-window": { "ios": 500, "android": 500, "from": "T-48" },
+    "older-line": { "ios": 36, "android": 36, "from": "States-D-2" },
+    "beginning-disc": { "ios": 56, "android": 56, "from": "States-D-1" },
     "message-padding-top": { "ios": 10, "android": 10, "from": "K-3-messages" },
     "message-padding-bottom": { "ios": 6, "android": 6, "from": "K-3-messages" },
     "message-avatar-gap": { "ios": 8, "android": 8, "from": "K-3-messages" },
@@ -264,6 +267,7 @@
     "ic-field-border": { "ios": 2, "android": 2, "note": "Of the message field, and of a field with the focus.", "from": "T-414" },
     "ic-mention-underline": { "ios": 2, "android": 2, "note": "In yellow under the tint.", "from": "T-414" },
     "ic-selected-edge": { "ios": 3, "android": 3, "note": "At the left of a selected row or message, with an outline of 1.", "from": "T-414" },
+    "tray-thumbnail": { "ios": 40, "android": 40, "from": "States-48-1" },
     "tray-tile-width": { "ios": 104, "android": 104, "from": "K-3-messages" },
     "tray-tile-height": { "ios": 78, "android": 78, "from": "K-3-messages" },
     "message-parts-as-actions": { "ios": 12, "android": 12, "unit": "parts", "note": "What can be pressed in a message is an action of its one stop up to so many; with more of them each is a stop of its own after it. Android takes 32 actions at most, and a list that long is no help.", "from": "K-3-messages" },
@@ -279,5 +283,6 @@
     "group-first-avatar": { "ios": 68, "android": 68, "unit": "%", "note": "30 of 44, of a group’s two pictures.", "from": "K-2-rows" },
     "leave-soft-edge-opacity": { "ios": 50, "android": 50, "unit": "%", "from": "K-5-calls" },
     "low-phone": { "ios": 700, "android": 700, "note": "On a lower one a small sheet may be as high as a full one, so that its last answers are in sight.", "from": "K-4-sheets" }
-  }
+  },
+  "firstEmoji": { "value": ["👍", "❤️", "😂", "🎉", "👀"], "from": "States-D-4" }
 }

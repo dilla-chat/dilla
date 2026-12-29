@@ -169,8 +169,13 @@ fun DillaText(
 /** For a text whose size is fixed on purpose: initials in their disc, an emoji in its cell. The sweep lists them by page. */
 fun Modifier.fixedSize(): Modifier = semantics { hasFixedSize = true }
 
-// What the sweep has to know of a text, and no reader hears: that "…" is right at its end, and that it does not grow.
+/** Over a list that goes on under it: what it hides comes into sight with the next pull, or when this goes. */
+fun Modifier.floats(): Modifier = semantics { floats = true }
+
+// What the sweep has to know of a text, and no reader hears: that "…" is right at its end, that it does not grow, and that a part may hide others.
 val MayShorten = SemanticsPropertyKey<Boolean>("MayShorten")
 val HasFixedSize = SemanticsPropertyKey<Boolean>("HasFixedSize")
+val Floats = SemanticsPropertyKey<Boolean>("Floats")
 private var SemanticsPropertyReceiver.mayShorten by MayShorten
 private var SemanticsPropertyReceiver.hasFixedSize by HasFixedSize
+private var SemanticsPropertyReceiver.floats by Floats
