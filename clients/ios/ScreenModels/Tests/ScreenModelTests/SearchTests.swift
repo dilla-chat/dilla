@@ -43,6 +43,14 @@ import Testing
     #expect(spaced.messages.hits.count == 3 && spaced.found == 5)
   }
 
+  /// It is shown once.
+  @Test func whatComesTwiceCountsOnce() {
+    var state = Fixtures.found
+    (state.channels, state.people) = (state.channels + state.channels, state.people + state.people)
+    state.answer = SearchAnswer(query: state.query, scope: state.scope, hits: state.answer.hits + [state.answer.hits[0]], stage: .ended)
+    #expect(state.found == Fixtures.found.found)
+  }
+
   @Test func signsAloneAreNoSearch() { for query in ["?!", " ", ""] { #expect(!Fixtures.nothing(for: query).asks && !Fixtures.nothing(for: query).foundNothing) } }
 
   @Test func whatIsSearchedForIsNeverPrinted() {

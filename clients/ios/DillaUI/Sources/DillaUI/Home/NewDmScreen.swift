@@ -41,7 +41,7 @@ struct NewDmScreen: View {
     case .loading: ScrollView { RowSkeleton(count: 8).padding(.top, Sizes.listPadding) }.scrollDisabled(true)
     case .failed:
       BannerView(kind: .error, text: Words.shellBannerUnreachable(), button: (Words.j1TryAgain(), { send(.tryAgain) })).padding(.top, Sizes.bannerMarginTop).padding(.horizontal, Sizes.marginBanner)
-    case .ready(let people): GeometryReader { space in list(people, hint: hint, isLow: space.size.height - field - foot < Sizes.pickPersonRow * (look.isLarge ? 4 : 2)) }
+    case .ready(let people): GeometryReader { space in list(people.eachOnce(), hint: hint, isLow: space.size.height - field - foot < Sizes.pickPersonRow * (look.isLarge ? 4 : 2)) }
     }
   }
 

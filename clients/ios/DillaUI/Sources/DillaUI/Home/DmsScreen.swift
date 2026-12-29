@@ -27,7 +27,7 @@ struct DmsScreen: View {
     .announced(state.connection)
   }
 
-  private var count: Int? { if case .ready(let rows) = state.rows { rows.count } else { nil } }
+  private var count: Int? { if case .ready(let rows) = state.rows { rows.eachOnce().count } else { nil } }
   private var line: String? {
     if state.rows == .loading { return Words.g1LoadingConversations() }
     return count.map { state.online > 0 ? Words.g1MessagesNOnlineNConversations(online: state.online, conversations: $0) : Words.shellDmsCount(n: $0) }

@@ -12,13 +12,13 @@ struct ServersDropdown<Below: View>: View {
   @ViewBuilder let below: Below
 
   var body: some View {
-    let shape = RoundedRectangle(cornerRadius: Sizes.radiusDropdown)
+    let shape = RoundedRectangle(cornerRadius: Sizes.radiusDropdown), groups = state.groups.eachOnce()
     AtMost(height: .infinity, fills: false) {
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 0) {
-          ForEach(state.groups) { group in
-            if state.groups.count > 1 { InstanceHeading(group: group) { remove(group.instance) } }
-            ForEach(group.servers, id: \.id.key) { server in ServerRowView(row: server, isReachable: group.reachable) { open(server.id) } actions: { actions(server.id) } }
+          ForEach(groups) { group in
+            if groups.count > 1 { InstanceHeading(group: group) { remove(group.instance) } }
+            ForEach(group.servers.eachOnce(), id: \.id.key) { server in ServerRowView(row: server, isReachable: group.reachable) { open(server.id) } actions: { actions(server.id) } }
           }
           below
         }

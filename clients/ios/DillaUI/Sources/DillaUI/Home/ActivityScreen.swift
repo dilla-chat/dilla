@@ -36,7 +36,8 @@ struct ActivityScreen: View {
   }
 
   /// From the top down. The label over what is new stays the first, whatever comes.
-  private func lines(_ fresh: [ActivityRow]) -> [Line] {
+  private func lines(_ rows: [ActivityRow]) -> [Line] {
+    let fresh = rows.eachOnce()
     var all: [Line] = fresh.isEmpty ? [] : [.new(fresh.count)] + fresh.map { .row($0, isNew: true) }
     let new = Set(fresh.map(\.id)), earlier = state.earlier.filter { !new.contains($0.id) }
     if !earlier.isEmpty { all += [.earlier] + earlier.map { .row($0, isNew: false) } }

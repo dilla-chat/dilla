@@ -1,3 +1,4 @@
+import ScreenModels
 import SwiftUI
 
 /// For a list whose rows change places by themselves, the latest first. While a finger is on it, it stays as the finger found it: a press
@@ -15,7 +16,7 @@ struct StillList<Row: Identifiable & Equatable, Content: View>: View where Row.I
   @State private var seen = Seen()
 
   var body: some View {
-    let shown = Self.once(held ?? rows), _ = seen.begin(shown.map(\.id))
+    let shown = (held ?? rows).eachOnce(), _ = seen.begin(shown.map(\.id))
     ScrollView {
       LazyVStack(spacing: 0) {
         ForEach(shown) { row in
@@ -36,12 +37,6 @@ struct StillList<Row: Identifiable & Equatable, Content: View>: View where Row.I
   private struct Order: Equatable {
     let about: String
     let ids: [Row.ID]
-  }
-
-  /// A row that comes twice is shown in its first place.
-  private static func once(_ rows: [Row]) -> [Row] {
-    var known: Set<Row.ID> = []
-    return rows.filter { known.insert($0.id).inserted }
   }
 
   /// The list hangs on one of its topmost rows. Where one in sight has gone to the front, or is gone, the first that stays keeps its place.

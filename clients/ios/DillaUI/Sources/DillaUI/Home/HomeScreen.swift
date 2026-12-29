@@ -82,7 +82,7 @@ struct HomeScreen: View {
     case .noServer: NoServer { send(.joinServer) }
     case .ready(let rows):
       ScrollView {
-        LazyVStack(spacing: 0) { ForEach(rows, content: row) }.padding(.top, Sizes.listPadding).padding(.horizontal, Sizes.listPadding)
+        LazyVStack(spacing: 0) { ForEach(rows.eachOnce(), content: row) }.padding(.top, Sizes.listPadding).padding(.horizontal, Sizes.listPadding)
       }
       .id(state.server?.id) // another server begins at its top
     }

@@ -98,6 +98,15 @@ public struct CallBar: Equatable, Sendable {
   }
 }
 
+extension Sequence where Element: Identifiable {
+  /// Each id only where it stands first. Rows come from several instances and lists. Whatever a list is given passes through here, and is
+  /// counted after it.
+  public func eachOnce() -> [Element] {
+    var known: Set<Element.ID> = []
+    return filter { known.insert($0.id).inserted }
+  }
+}
+
 public enum Loadable<Value: Equatable & Sendable>: Equatable, Sendable {
   case loading
   case failed

@@ -37,6 +37,13 @@ import UIKit
     #expect(!Picture(page).places(of: Colors.surfaceHigh, in: CGRect(x: Sizes.marginRow, y: header, width: Sizes.avatarMessage, height: Sizes.skeletonRow)).isEmpty)
   }
 
+  @Test func whatComesTwiceIsShownAndCountedOnce() async throws {
+    let page = await open(dms { ($0.rows, $0.online) = (.ready([row("a"), row("a")]), 0) })
+    #expect(page.spoken.contains { $0.contains("1 conversation") } && page.spoken.filter { $0.hasPrefix("a") }.count == 1, "\(page.spoken)")
+    let one = Pickable(person: Person(id: idOf("p"), name: "Nr 1", handle: "nr1", initials: "N"))
+    #expect(await open(whom { $0.people = .ready([one, one]) }).spoken.filter { $0.hasPrefix("Nr 1") }.count == 1)
+  }
+
   @Test func whoHasNoConversationsIsToldHowToBegin() async throws {
     let model = dms { ($0.rows, $0.online) = (.ready([]), 0) }, page = await open(model)
     #expect(page.spoken.contains("0 conversations") && page.spoken.contains("Direct messages stay between you and the people in them."))

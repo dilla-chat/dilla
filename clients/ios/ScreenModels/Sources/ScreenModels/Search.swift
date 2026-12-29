@@ -26,7 +26,7 @@ public struct SearchState: Equatable, Sendable, Discreet {
   public var isTooLong: Bool { query.trimmed.utf8.count > Self.mostBytes || wordsIn(query) > Self.mostWords }
   /// The answer to what stands here now. One to an older text or to another choice is none: until its own comes, this search goes on.
   public var messages: SearchAnswer { answer.query.trimmed == query.trimmed && answer.scope == scope ? answer : SearchAnswer(query: query, scope: scope, hits: [], stage: .searching) }
-  public var found: Int { channels.count + people.count + messages.hits.count }
+  public var found: Int { channels.eachOnce().count + people.eachOnce().count + messages.hits.eachOnce().count }
   public var foundNothing: Bool { asks && messages.stage == .ended && found == 0 }
 }
 

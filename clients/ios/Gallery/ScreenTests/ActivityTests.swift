@@ -143,6 +143,8 @@ import UIKit
 
   /// It is in one list, and should it be in both, it is new.
   @Test func aRowThatComesTwiceIsShownOnce() async throws {
+    let twice = entry(.missedCall, id: "t", place: .direct, time: "17:00")
+    #expect(await open(model { $0.fresh = .ready([twice, twice]) }).spoken.contains("New · 1"))
     let row = entry(.missedCall, id: "a", place: .direct, time: "19:02"), model = model { ($0.fresh, $0.earlier, $0.older) = (.ready([row]), [row], .none) }, page = await open(model)
     #expect(page.spoken.filter { $0.contains("19:02") }.count == 1 && page.spoken.contains { $0.hasPrefix("unread · Mira") } && !page.spoken.contains("Earlier"), "\(page.spoken)")
     model.state.earlier.append(entry(.missedCall, id: "b", place: .direct, time: "18:00"))
