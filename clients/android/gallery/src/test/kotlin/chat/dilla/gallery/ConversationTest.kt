@@ -11,14 +11,17 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.text.TextLayoutResult
 import chat.dilla.conversation.Content
 import chat.dilla.conversation.ConversationAction
 import chat.dilla.conversation.ConversationRow
@@ -101,6 +104,69 @@ class ConversationTest : OnPhone(conversation) {
         compose.waitForIdle()
         assertEquals(300, seen(1..300).last())
         assertTrue("${said()}", said().none { "viewing older" in it })
+    }
+
+    /** Who is typing stands below all messages and is none: it counts nowhere. */
+    @Test fun whoTypesChangesNothingOfWhereItOpens() {
+        val new = state(rows(1..100) + ConversationRow.New + rows(101..200), startAt = StartAt.New)
+        val led = state(rows(1..300), startAt = StartAt.Message("m150"))
+        for ((page, words) in listOf(new to "New messages", led to "number 150")) {
+            var at = 0f
+            page(page) { at = checkNotNull(topOf(words)) }
+            page(page.copy(typing = Typing.Many)) { assertEquals(words, at, checkNotNull(topOf(words)), 1f) }
+        }
+    }
+
+    /** At the bottom while somebody typed is at the newest, also a few points up: who comes back is not led to the old line again. */
+    @Test fun whoTypesIsNoPlaceToComeBackTo() = leaving(state(rows(1..60) + ConversationRow.New + rows(61..100), startAt = StartAt.New).copy(typing = Typing.Many)) { away ->
+        button("viewing older messages").performClick()
+        compose.waitForIdle()
+        val lowest = checkNotNull(top(100))
+        list().performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 10f) }
+        compose.waitForIdle()
+        assertEquals("a few points up", lowest + 10f, checkNotNull(top(100)), 1f)
+        away(shown.copy(typing = null))
+        assertEquals(100, seen(1..100).last())
+    }
+
+    @Test fun whoTypesIsNoRowOnTheWayUp() {
+        // Two rows up nothing says so.
+        page(state(rows(1..100))) {
+            list().performScrollToIndex(2)
+            compose.waitForIdle()
+            for (typing in listOf(null, Typing.Many, null)) { change(shown.copy(typing = typing)); assertTrue("$typing: ${said()}", said().none { "viewing older" in it }) }
+        }
+        // Almost at the bottom is at the bottom: what comes is seen, and not announced.
+        page(state(rows(1..100)).copy(typing = Typing.Many)) {
+            val slop = 30f
+            list().performTouchInput { swipeDown(startY = centerY, endY = centerY + viewConfiguration.touchSlop + slop * density, durationMillis = 800) }
+            compose.waitForIdle()
+            change(state(rows(1..101)).copy(typing = Typing.Many))
+            assertEquals(101, seen(1..101).last())
+            assertTrue("${said()}", said().none { "viewing older" in it })
+        }
+    }
+
+    @Test fun whoTypesAsksForNoOlderOnes() = page(state(rows(1..5), Older.Offered)) {
+        for (typing in listOf(null, Typing.Many, null, Typing.One("Mira"))) change(shown.copy(typing = typing))
+        assertEquals(listOf<ConversationAction>(ConversationAction.LoadOlder), sent)
+    }
+
+    /** The name of a server is somebody's words: signs in it that turn the line stay in it. */
+    @Test fun theServersNameKeepsToItself() = page(state(rows(1..3)).copy(place = Place.Channel("general", "מידגרד", 5))) {
+        val laid = mutableListOf<TextLayoutResult>()
+        for (part in parts()) part.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.let { compose.runOnUiThread { it(laid) } }
+        assertTrue("${drawn()}", laid.any { it.layoutInput.text.text.startsWith("\u2068מידגרד\u2069 · ") })
+    }
+
+    @Test fun halfAPageUpItSaysSo() = page(state(rows(1..99) + ConversationRow.Message(message("long", mira, "20:11", text("rope ".repeat(600)))))) {
+        list().performTouchInput { swipeDown(startY = height * 0.2f, endY = height * 0.5f, durationMillis = 2_000) }
+        compose.waitForIdle()
+        assertTrue("less than half: ${said()}", said().none { "viewing older" in it })
+        list().performTouchInput { swipeDown(startY = height * 0.2f, endY = height * 0.7f, durationMillis = 2_000) }
+        compose.waitForIdle()
+        assertTrue("within the same message: ${seen(1..99)}", seen(1..99).isEmpty())
+        assertTrue("${said()}", said().any { "viewing older" in it })
     }
 
     @Test fun theMessageSomebodyWasLedToIsTintedForAMoment() = page(state(rows(1..300), startAt = StartAt.Message("m150"))) {
@@ -307,6 +373,10 @@ class ConversationTest : OnPhone(conversation) {
         for ((reply, words) in listOf(ReplyLine.Missing to "the original message cannot be shown here", ReplyLine.Deleted to "the original message was deleted")) page(state(rows(1..3) + of(text("agreed")) { it.copy(replyTo = reply) })) {
             assertTrue("${drawn()}", words in drawn())
             assertTrue("${said()}", said().any { "agreed" in it && words in it })
+            val (at, from) = parts().first { part -> part.config.getOrNull(SemanticsProperties.Text)?.any { it.text == words } == true }.boundsInRoot.center to list().fetchSemanticsNode().boundsInRoot.topLeft
+            list().performTouchInput { click(at - from) }
+            compose.waitForIdle()
+            assertTrue("a finger opens nothing either", sent.isEmpty())
             assertTrue("it leads nowhere", stops().flatMap { it.config.getOrNull(SemanticsActions.CustomActions).orEmpty() }.none { "original" in it.label })
         }
     }
@@ -375,20 +445,27 @@ class ConversationTest : OnPhone(conversation) {
 
     /** While the page is put away under another, messages come below the place where somebody was. */
     @Test fun thePlaceIsAMessageAndNotANumber() {
-        var isThere by mutableStateOf(true)
-        shown = state(rows(1..100))
-        show({ val kept = rememberSaveableStateHolder(); if (isThere) kept.SaveableStateProvider("page") { ConversationScreen(shown) { sent += it } } }) {
-            fun away(count: Int) { compose.runOnIdle { isThere = false }; compose.waitForIdle(); compose.runOnIdle { shown = state(rows(1..count)); isThere = true }; compose.waitForIdle() }
-            list().performScrollToIndex(40)
+        fun of(count: Int) = state(rows(1..60) + ConversationRow.New + rows(61..count), startAt = StartAt.New)
+        leaving(of(100)) { away ->
+            list().performScrollToIndex(50)
             compose.waitForIdle()
             val at = seen(1..100).last()
             val before = checkNotNull(top(at))
-            away(105)
+            away(of(105))
             assertEquals(before, checkNotNull(top(at)), 1f)
             button("viewing older messages").performClick()
             compose.waitForIdle()
-            away(110)
-            assertEquals("at the newest it stays at the newest", 110, seen(1..110).last())
+            away(of(110))
+            assertEquals("at the newest it stays at the newest, and does not open at the line again", 110, seen(1..110).last())
+        }
+    }
+    /** The page goes under another one, and comes back as the state that `away` is given. */
+    private fun leaving(start: ConversationState, test: (away: (ConversationState) -> Unit) -> Unit) {
+        var isThere by mutableStateOf(true)
+        shown = start
+        sent.clear()
+        show({ val kept = rememberSaveableStateHolder(); if (isThere) kept.SaveableStateProvider("page") { ConversationScreen(shown) { sent += it } } }) {
+            test { back -> compose.runOnIdle { isThere = false }; compose.waitForIdle(); compose.runOnIdle { shown = back; isThere = true }; compose.waitForIdle() }
         }
     }
 

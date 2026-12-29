@@ -32,17 +32,28 @@ internal class Still<T>(val rows: List<T>, val list: LazyListState, val touch: M
 /**
  * For a list whose rows change places by themselves, the latest first. While a finger is on it, it stays as the finger found it: a press opens the row that it began on.
  * Whoever is at the top, or no further from it than the [edge] within the first row, sees what comes there. Whoever has gone down stays where they are.
+ * [isBelow]: the first row is none of them but stands before them, such as who is typing. It comes and goes, and only whoever is at the very start sees that.
  */
 @Composable
-internal fun <T> rememberStill(now: List<T>, list: LazyListState = rememberLazyListState(), edge: Dp = Dp.Infinity, id: (T) -> Any): Still<T> {
+internal fun <T> rememberStill(now: List<T>, list: LazyListState = rememberLazyListState(), edge: Dp = Dp.Infinity, isBelow: (T) -> Boolean = { false }, id: (T) -> Any): Still<T> {
     var isTouched by remember { mutableStateOf(false) }
     val drawn = remember { Drawn(now) }
     val near = with(LocalDensity.current) { if (edge == Dp.Infinity) Int.MAX_VALUE else edge.roundToPx() }
     if (!isTouched) {
-        val moved = drawn.rows.firstOrNull()?.let(id) != now.firstOrNull()?.let(id)
+        val before = drawn.rows
+        val (hadBelow, hasBelow) = listOf(before, now).map { rows -> if (rows.firstOrNull()?.let(isBelow) == true) 1 else 0 }
+        val isNew = before.getOrNull(hadBelow)?.let(id) != now.getOrNull(hasBelow)?.let(id)
+        val moved = isNew || hadBelow != hasBelow
         drawn.rows = now
         // By itself the list would keep the row that was the first in its place, and what came above it out of sight.
-        if (moved) SideEffect { Snapshot.withoutReadObservation { if (list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset <= near) list.requestScrollToItem(0, list.firstVisibleItemScrollOffset) } }
+        if (moved) SideEffect {
+            Snapshot.withoutReadObservation {
+                val (first, hidden) = list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset
+                if (first < hadBelow || first == 0 && hidden == 0) list.requestScrollToItem(0, if (hadBelow == hasBelow) hidden else 0)
+                // Not quite at the start: what is new comes into sight, and what only stands below moves nothing.
+                else if (isNew && first == hadBelow && hidden <= near) list.requestScrollToItem(hasBelow, hidden)
+            }
+        }
     }
     return Still(drawn.rows, list, Modifier.pointerInput(Unit) {
         awaitEachGesture {

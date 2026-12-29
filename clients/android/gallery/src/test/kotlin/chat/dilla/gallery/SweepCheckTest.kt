@@ -143,6 +143,31 @@ class SweepCheckTest {
         finds("\"field\" is not to be seen", everyTextIsSeen) { Box(Modifier.fillMaxSize()) { Say("general"); Say("field", Modifier.align(Alignment.BottomStart)); Box(Modifier.align(Alignment.BottomStart).size(200.dp).floats().background(Color.White)) { Say("newest", Modifier.padding(top = 20.dp)) } } }
     }
 
+    /** Something that floats may be missing in the order at a larger text only, and what it covers may be missing only if no step had it free. */
+    @Test fun whatFloatsIsNoExcuseForTheOrder() {
+        @Composable fun Page(high: Int, row: @Composable (Int) -> Unit = { Say("row $it", Modifier.height(50.dp)) }) = Box(Modifier.fillMaxSize()) {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = high.dp)) { repeat(60) { row(it) } }
+            Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().floats().background(Color.White)) { Say("newest", Modifier.size(high.dp)) }
+        }
+        screenReaderOn(RuntimeEnvironment.getApplication())
+        val rows = (0..59).map { "row $it" }
+        val pill = Sweep().run(listOf(Fixture("pill") { Page(60) }), check = readInOrder { rows })
+        assertTrue("$pill", pill.any { "text 1.0" in it && "\"newest\" is read, and the list does not have it" in it } && pill.none { "text 2.0" in it })
+        // A row that something else lies over. At some step the line that floats stands over one of these rows too, and that must not excuse it: at another it is free.
+        val lids = (10..30).associateBy { "lost $it" }
+        val lost = Sweep().run(lids.map { (id, at) -> Fixture(id) { Page(60) { if (it == at) Box { Say("row $at", Modifier.height(50.dp)); Say("lid", Modifier.matchParentSize()) } else Say("row $it", Modifier.height(50.dp)) } } }, check = readInOrder { page -> rows.flatMap { if (it == "row ${lids[page.id]}") listOf(it, "lid") else listOf(it) } + "newest" })
+        assertEquals(emptyList<String>(), lids.filter { (id, at) -> lost.none { it.startsWith("$id, 360 x 640, text 1.0") && "\"row $at\" is not read" in it } }.keys.toList())
+        // However high it is, the walk takes steps so short that all comes out from under it.
+        passes(everyTextIsSeen) { Page(200) }
+    }
+
+    @Test fun aPageThatFloatsNeedsItsPlaceOnTheList() {
+        fun problems(allowed: Set<String>, screen: @Composable () -> Unit) = Floating().also { Sweep().run(listOf(Fixture("page", screen = screen)), check = it.look) }.problems(allowed)
+        assertEquals(listOf("page has something that floats, and the list does not say so"), problems(emptySet()) { Say("bar", Modifier.floats()) })
+        assertEquals(emptyList<String>(), problems(setOf("page")) { Say("bar", Modifier.floats()) })
+        assertEquals(listOf("page has nothing that floats: take it off the list"), problems(setOf("page")) { Say("bar") })
+    }
+
     @Test fun aCoveredControlIsFound() {
         // A finger goes through a text, a screen reader does not.
         finds("\"join\" is covered by \"reconnecting\"", everyTargetIsLarge) { Box { Button("join", 100.dp); Say("reconnecting", Modifier.size(100.dp)) } }

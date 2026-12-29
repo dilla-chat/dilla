@@ -19,12 +19,14 @@ Read the files for tasks 6, 7 and 8 first: all of their rules hold here. This fi
 
 ### Where the list stands
 - It is laid from its lower end. So nothing moves when older messages come, when the keyboard opens, or when a page has few rows.
-- **Who is typing is the lowest row of the list**, and not a line below it: it is seen at the bottom, moves nobody who reads further up, and nothing under a finger. A name in it ends after 24 characters. Only where there are no messages it stands above the field.
+- **Who is typing is the lowest row of the list**, and not a line below it: it is seen at the bottom, moves nobody who reads further up, and nothing under a finger. Whoever is at the very bottom sees the messages go up by its height, and down again. A name in it ends after 24 characters, counted as code points (on the iPhone too, where a `Character` can be several). Only where there are no messages it stands above the field.
+  - **It is no message and counts nowhere:** not in where the page opens, not in "three rows up", not in "within one touch target of the bottom", nor in when older ones are asked for. It is never the place that is kept: whoever leaves there was at the newest.
 - **The place that is kept while the page is put away is a message and its offset, not a number:** others may come below it meanwhile. Who was at the newest comes back to the newest.
 - It opens at `startAt`, and only the first drawing asks for that. `new`: the line "New messages" near the top; if less than a page is new, the newest at the bottom. `message(id)`: in the middle, tinted for two seconds.
 - Whoever is at the bottom (within one touch target of it) sees what comes there. Whoever has gone up stays where they are, to the pixel. **What a person has just sent from this phone they always see:** a new message of one's own that is on its way. One written on another device, or one that is the last because another was discarded, moves nobody.
 - Nothing moves while a finger is on the list; what came meanwhile stands there once it is up.
 - `loadOlder` is asked for by the page itself, 20 rows before the oldest, once for each oldest row, and again when the answer brought none.
+- **While news lie over the list, the list has room above its oldest row,** so that it can be pulled out from under them (Android: the height of the news, twice that with large letters, and their shadow).
 - "viewing older messages · jump to present" floats over the list from three rows or half a page up, and at once when something comes that the person does not see. It jumps, and does not scroll by all that is between.
 - Rows that were not there as the page opened fade in within 150 ms (`messages-after-waiting`), and not at all with reduced motion.
 - The keys of rows are their ids. **The id of a message stays when it goes from "sending" to sent**, or the row is a new one.
@@ -50,7 +52,8 @@ Read the files for tasks 6, 7 and 8 first: all of their rules hold here. This fi
 - `startsGroup`: another person, another day, the line of the new messages between them, or more than 7 minutes after the message before. A message that answers another begins a group.
 - The line "New messages" stays where it was as the page opened, until the person leaves.
 - Loading is `slow` after five seconds, and the connection line comes after three.
-- After a failure to load older messages it waits before it offers them again: the page asks at once.
+- After a failure to load older messages `older` is `notNow` until a person asks or the connection is back. `offered` asks at once, so a failure must never lead straight back to it.
+- **The engine's page slides:** it holds the newest 100 messages, 100 more for each time older ones are asked for, and 100 again each time the conversation is opened. When 15 come, the 15 oldest leave, and whoever reads among those loses their place. So the view-model is to let the page grow by what comes while a person is not at the bottom, and to let it shrink only when the conversation is left. **Open:** the page does not tell the view-model yet whether somebody is at the bottom.
 - `own` is this person on any device: it decides the word "you" and what can be edited. What is on its way was written on this phone.
 - Where the field is closed, the page that waits for the connection leaves "You can write now" out by itself.
 - `typing` without oneself and without people who are blocked. `news` only for direct messages and mentions, never for the open conversation, and none of blocked people.

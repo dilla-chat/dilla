@@ -95,8 +95,8 @@ internal fun MessageList(place: Place, content: Content.Rows, typing: Typing?, h
     val now = remember(content.rows, typing) { (if (typing == null) content.rows else content.rows + TypingRow(typing)).asReversed() }
     // Only the first composition asks where it begins.
     val drawn = remember { DrawnRows(now) }
-    val list = rememberSaveable(saver = drawn.saver { startOf(content, room) }) { startOf(content, room) }
-    val still = rememberStill(now, list, edge = Sizes.touchTarget) { it.key }
+    val list = rememberSaveable(saver = drawn.saver { startOf(content, now, room) }) { startOf(content, now, room) }
+    val still = rememberStill(now, list, edge = Sizes.touchTarget, isBelow = { it is TypingRow }) { it.key }
     val rows = still.rows
     SideEffect { drawn.rows = rows }
     // Of how many messages each row is, and which. The lines between them are none.
@@ -127,10 +127,19 @@ internal fun MessageList(place: Place, content: Content.Rows, typing: Typing?, h
     ToNewest(list, rows, Modifier.align(Alignment.BottomCenter))
 }
 
+/** Who is typing is the lowest row and none of the conversation: this many places of the list come before its newest row. Everything that counts rows counts from there. */
+private val List<ConversationRow>.below: Int get() = if (firstOrNull() is TypingRow) 1 else 0
+/** The lowest row in sight, counted from the newest, and how much of it is out of sight. */
+private class Seen(val row: Int, val hidden: Int)
+private fun LazyListState.seenOf(rows: List<ConversationRow>): Seen = (firstVisibleItemIndex - rows.below).let { if (it < 0) Seen(0, 0) else Seen(it, firstVisibleItemScrollOffset) }
+
 /** Which row was where, and not which number: while the page is put away others may come below it. */
 private class DrawnRows(var rows: List<ConversationRow>) {
     fun saver(orElse: () -> LazyListState) = Saver<LazyListState, List<Any>>(
-        save = { list -> rows.getOrNull(list.firstVisibleItemIndex)?.takeIf { list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > 0 }?.let { arrayListOf(it.key, list.firstVisibleItemScrollOffset) } ?: arrayListOf() },
+        save = { list ->
+            val seen = list.seenOf(rows)
+            rows.getOrNull(rows.below + seen.row)?.takeIf { seen.row > 0 || seen.hidden > 0 }?.let { arrayListOf(it.key, seen.hidden) } ?: arrayListOf()
+        },
         restore = { kept ->
             // At the newest it opens at the newest.
             if (kept.isEmpty()) LazyListState()
@@ -143,14 +152,14 @@ private class DrawnRows(var rows: List<ConversationRow>) {
 private const val TINT = 2000L
 
 /** Rows below the first place are laid out from there up: with a room in front of it, a row stands that far above the lower edge. */
-private fun startOf(content: Content.Rows, room: Int): LazyListState {
+private fun startOf(content: Content.Rows, rows: List<ConversationRow>, room: Int): LazyListState {
     val at = when (val start = content.startAt) {
         StartAt.Newest -> -1
-        StartAt.New -> content.rows.indexOfLast { it == ConversationRow.New }
-        is StartAt.Message -> content.rows.indexOfLast { it is ConversationRow.Message && it.message.id == start.id }
+        StartAt.New -> rows.indexOfFirst { it == ConversationRow.New }
+        is StartAt.Message -> rows.indexOfFirst { it is ConversationRow.Message && it.message.id == start.id }
     }
     if (at < 0) return LazyListState()
-    return LazyListState(content.rows.lastIndex - at, -(room * if (content.startAt == StartAt.New) NEAR_THE_TOP else IN_THE_MIDDLE).toInt())
+    return LazyListState(at, -(room * if (content.startAt == StartAt.New) NEAR_THE_TOP else IN_THE_MIDDLE).toInt())
 }
 private const val NEAR_THE_TOP = 0.85f
 private const val IN_THE_MIDDLE = 0.5f
@@ -159,9 +168,10 @@ private const val IN_THE_MIDDLE = 0.5f
 @Composable
 private fun AskForOlder(list: LazyListState, rows: List<ConversationRow>, older: Older, send: (ConversationAction) -> Unit) {
     val now by rememberUpdatedState(send)
-    if (older == Older.Offered) LaunchedEffect(rows.last().key, rows.size) {
+    val drawn by rememberUpdatedState(rows)
+    if (older == Older.Offered) LaunchedEffect(rows.last().key, rows.size - rows.below) {
         // What was laid out before these rows came says nothing of where they end.
-        snapshotFlow { list.layoutInfo.run { totalItemsCount == rows.size + 1 && (visibleItemsInfo.lastOrNull()?.index ?: 0) >= totalItemsCount - ROWS_BEFORE_THE_END } }.first { it }
+        snapshotFlow { list.layoutInfo.run { totalItemsCount == drawn.size + 1 && (visibleItemsInfo.lastOrNull()?.index ?: 0) >= totalItemsCount - ROWS_BEFORE_THE_END } }.first { it }
         now(ConversationAction.LoadOlder)
     }
 }
@@ -173,7 +183,7 @@ private fun newestOf(rows: List<ConversationRow>): MessageRow? = rows.firstNotNu
 /** What a person has just sent from here they see, wherever they were. One that was written elsewhere, or that stood there before, moves nobody. */
 @Composable
 private fun FollowOwn(list: LazyListState, rows: List<ConversationRow>) {
-    val waiting = remember(rows) { rows.asSequence().filterNot { it is TypingRow }.map { (it as? ConversationRow.Message)?.message }.takeWhile { it != null && it.own && it.isOnItsWay }.mapNotNull { it?.id }.toList() }
+    val waiting = remember(rows) { rows.asSequence().drop(rows.below).map { (it as? ConversationRow.Message)?.message }.takeWhile { it != null && it.own && it.isOnItsWay }.mapNotNull { it?.id }.toList() }
     val before = remember { mutableStateOf(waiting.toSet()) }
     SideEffect {
         val isNew = waiting.firstOrNull()?.let { it !in before.value } == true
@@ -205,10 +215,10 @@ private fun AskAgain(onAsk: () -> Unit) = Box(Modifier.fillMaxWidth(), Alignment
 private fun ToNewest(list: LazyListState, rows: List<ConversationRow>, modifier: Modifier) {
     val newest = newestOf(rows)?.id
     val edge = with(LocalDensity.current) { Sizes.touchTarget.roundToPx() }
-    val isDown by remember(list) { derivedStateOf { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset <= edge } }
+    val isDown by remember(list, rows) { derivedStateOf { list.seenOf(rows).run { row == 0 && hidden <= edge } } }
     val seen = remember { mutableStateOf(newest) }
     if (isDown) SideEffect { seen.value = newest }
-    val isFar by remember(list) { derivedStateOf { list.firstVisibleItemIndex >= ROWS_AWAY || list.firstVisibleItemScrollOffset > list.layoutInfo.viewportSize.height / 2 } }
+    val isFar by remember(list, rows) { derivedStateOf { list.seenOf(rows).run { row >= ROWS_AWAY || hidden > list.layoutInfo.viewportSize.height / 2 } } }
     val isAway = isFar || !isDown && seen.value != newest
     if (!isAway) return
     val scope = rememberCoroutineScope()
