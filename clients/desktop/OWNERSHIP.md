@@ -198,13 +198,12 @@ The call-related ops are split this way, so neither task needs the other's `on_f
 ## Preferences (`C/prefs.rs`)
 
 There are two files: `<data_dir>/prefs.json` for the instance (`Client::prefs()`) and `<root>/desktop.json` for the app
-(`Prefs::app(root)`). Each area writes only keys under its own prefix:
+(`Prefs::app(root)`). The files are not encrypted: what a person writes goes to the encrypted store (`features/drafts.rs`). Each area writes only
+keys under its own prefix:
 
 | Prefix | Task |
 |---|---|
 | `layout.*` | 8 |
-| `drafts.*` | 9 |
-| `threads.*` | 11 |
 | `gifs.*` | 12 |
 | `voice.*` | 19 |
 | `notify.*` | 22 |

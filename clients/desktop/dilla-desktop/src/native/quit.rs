@@ -9,7 +9,7 @@
 //! - `unsaved_draft`: files in one of its attachment trays (lost at quit); composer text that is not kept yet (the
 //!   composer writes its draft 400 ms after the last change; the web's `pendingInput()`); or a message no outbox holds yet
 //!   (it would not be sent, but be a draft again).
-//!   A draft already in the prefs is not at risk: the native composer keeps drafts across restarts, which the web's
+//!   A draft already in the store is not at risk: the native composer keeps drafts across restarts, which the web's
 //!   in-memory drafts did not;
 //! - `answered`: always, since a guard runs on the UI thread. The shell's "not responding" path stays for a provider
 //!   that cannot tell.
@@ -219,9 +219,12 @@ fn has_files(client: &Client, cx: &App) -> bool {
         })
 }
 
-/// A composer of instance `id` holds text its draft in the prefs does not have yet: every composer of each window counts,
+/// The store does not have all the drafts, or a composer of instance `id` holds text its draft does not have yet: every composer of each window counts,
 /// the channel's (against its channel's draft) and the thread pane's (against its thread's).
 fn has_unwritten_text(id: InstanceId, client: &Rc<Client>, cx: &App) -> bool {
+    if !client.drafts().flush() {
+        return true;
+    }
     let Some(ui) = cx.try_global::<crate::screens::attachments::ui::AttachmentsUi>() else {
         return false;
     };
@@ -241,12 +244,7 @@ fn has_unwritten_text(id: InstanceId, client: &Rc<Client>, cx: &App) -> bool {
             unwritten_in(
                 &crate::screens::commands::picker_states(window, cx),
                 crate::screens::threads::composer_of(window, cx),
-                &|| {
-                    client
-                        .prefs()
-                        .get(&crate::screens::messages::composing::draft_key(channel))
-                        .unwrap_or_default()
-                },
+                &|| client.drafts().channel(channel),
                 &|root| client.threads().draft(root),
             )
         })

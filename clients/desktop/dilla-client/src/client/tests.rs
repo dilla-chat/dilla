@@ -3439,6 +3439,7 @@ async fn a_renames_answer_comes_with_the_renamed_channel_published() {
         state: state_rx.clone(),
         runtime: tokio::runtime::Handle::current(),
         prefs: Prefs::instance(dir.path()),
+        drafts: Default::default(),
         upkeep: Upkeep::new(
             core.clone(),
             p.api.clone(),
@@ -3580,6 +3581,7 @@ fn offline_client_tapped(
             state: state_rx,
             runtime: rt.handle().clone(),
             prefs: Prefs::instance(dir.path()),
+            drafts: Default::default(),
             upkeep: Upkeep::new(core, api, rt.handle().clone(), [1; 16], [2; 16]),
             self_removed: Arc::default(),
             blobs: Arc::default(),
@@ -5052,6 +5054,7 @@ pub(crate) fn offline_inner_closed(
         state: state_rx,
         runtime: tokio::runtime::Handle::current(),
         prefs: Prefs::instance(dir.path()),
+        drafts: Default::default(),
         upkeep: Upkeep::new(
             core,
             api,
@@ -5649,6 +5652,7 @@ fn inner_of(
         state,
         runtime: tokio::runtime::Handle::current(),
         prefs: Prefs::instance(dir.path()),
+        drafts: Default::default(),
         upkeep: Upkeep::new(
             p.core.clone(),
             p.api.clone(),

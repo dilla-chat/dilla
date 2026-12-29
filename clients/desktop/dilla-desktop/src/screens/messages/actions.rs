@@ -133,8 +133,8 @@ pub fn report_send<T: 'static, E: 'static>(
                 id: "refused-send-copy".into(),
                 label: t("boot.unsent.copy").into(),
                 on_press: Rc::new(move |_, cx| {
-                    let typed = refused.held.typed().to_owned();
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(typed));
+                    let unsent = refused.held.unsent();
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(unsent));
                 }),
             };
             toast::show_toast_with_action_in(Some(window), text, ToastKind::Error, action, cx);

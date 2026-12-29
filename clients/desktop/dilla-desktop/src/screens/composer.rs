@@ -697,13 +697,7 @@ impl Composer {
             return;
         };
         let value = self.input.read(cx).value();
-        let prefs = client.prefs();
-        let key = composing::draft_key(channel);
-        let _ = if value.is_empty() {
-            prefs.remove(&key)
-        } else {
-            prefs.set(&key, &value.to_string())
-        };
+        client.drafts().set_channel(channel, &value);
     }
 
     /// Writes the draft now instead of [`DRAFT_DELAY`] after the last key: the client is about to be let go, which drops
@@ -742,7 +736,7 @@ impl Composer {
         crate::screens::commands::draft_changed(wid, text, cx);
     }
 
-    /// The channel changed: its draft goes to the prefs, the next one is read back into the field.
+    /// The channel changed: its draft is kept, the next one is read back into the field.
     fn switch_channel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let next = self.slots.channel;
         if self.loaded == next {
@@ -766,7 +760,7 @@ impl Composer {
         let draft = match (&self.slots.client, next) {
             (Some(client), Some(channel)) => loaded_draft(
                 crate::screens::commands::with_memory(client, |m| m.take_reopen(here(channel))),
-                || client.prefs().get::<String>(&composing::draft_key(channel)),
+                || client.drafts().channel(channel),
             ),
             _ => String::new(),
         };
@@ -1200,9 +1194,9 @@ fn here(channel: ChannelId) -> dilla_client::state::bot::Conversation {
 }
 
 /// The draft a composer loads for a channel (Task 30, CommandHost.tsx:123-129: an active row restores its text): the
-/// draft of an uncertain command to reopen wins over the stored `drafts.<channel>`.
-fn loaded_draft(reopen: Option<String>, stored: impl FnOnce() -> Option<String>) -> String {
-    reopen.or_else(stored).unwrap_or_default()
+/// draft of an uncertain command to reopen wins over the one that is kept.
+fn loaded_draft(reopen: Option<String>, stored: impl FnOnce() -> String) -> String {
+    reopen.unwrap_or_else(stored)
 }
 
 fn composer_label(target: &str) -> String {
@@ -2491,7 +2485,7 @@ mod tests {
 
     /// Task 30 (CommandHost.tsx:123-129, :293-296): an uncertain command's draft comes back into the composer of its
     /// conversation on the next draw, once; and when the composer next loads a conversation the person left, the draft
-    /// the command memory keeps for it wins over the stored `drafts.<channel>`.
+    /// the command memory keeps for it wins over the one that is kept.
     #[gpui::test]
     fn an_uncertain_command_reopens_its_draft(cx: &mut gpui::TestAppContext) {
         use dilla_client::features::bot::memory::CommandMemory;
@@ -2571,13 +2565,13 @@ mod tests {
         };
         let mut memory = CommandMemory::default();
         memory.uncertain(at_b, "/topic text:z", [1; 16], "topic\0text=z");
-        let stored = || Some("old".to_owned());
+        let stored = || "old".to_owned();
         assert_eq!(
             loaded_draft(memory.take_reopen(at_b), stored),
             "/topic text:z"
         );
         assert_eq!(loaded_draft(memory.take_reopen(at_b), stored), "old");
-        assert_eq!(loaded_draft(None, || None), "");
+        assert_eq!(loaded_draft(None, String::new), "");
     }
 
     /// Task 2c: a DM with a member whose identity changed (the core's gate holds `E_UMK_CHANGED`): the composer is paused

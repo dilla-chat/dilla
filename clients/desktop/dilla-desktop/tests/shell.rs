@@ -1056,7 +1056,7 @@ impl Drop for TwoDevices {
 
 type App = gpui::Entity<dilla_desktop::app::AppView>;
 
-/// Opens the first channel with the caret in its composer; answers the shell.
+/// Opens the first text channel with the caret in its composer; answers the shell.
 fn write_in_general(
     app: &App,
     vcx: &mut VisualTestContext,
@@ -1064,7 +1064,10 @@ fn write_in_general(
     two: &TwoDevices,
 ) -> gpui::Entity<dilla_desktop::screens::shell::ShellView> {
     // Let go of the state first: drawing reads it, and a second read waits behind a client that wants to write.
-    let general = client.state().borrow().channels[0].id;
+    let first = (client.state().borrow().channels.iter())
+        .find(|c| c.is_text())
+        .map(|c| c.id);
+    let general = first.expect("a text channel");
     write_in(app, vcx, general, two)
 }
 
@@ -1306,7 +1309,7 @@ fn a_message_without_a_connection_waits_in_sight_and_goes_once(cx: &mut TestAppC
     });
     assert!(client.state().borrow().messages.sending.is_empty());
     assert!(!guard_asks(&client, &two, vcx));
-    assert_eq!(boot::unsent_text(&client.prefs(), &[]), None);
+    assert_eq!(boot::unsent_text(client.drafts().all(), &[]), None);
 }
 
 /// The app quits while messages wait: the next start has them as the channel's draft, in their order and before what stood in
@@ -1338,12 +1341,9 @@ fn a_message_that_waits_when_the_app_quits_is_a_draft_again(cx: &mut TestAppCont
     let (cfg, kc) = (two.cfg().clone(), two.ada.kc.clone());
     let next = std::thread::spawn(move || dilla_client::Client::start(cfg, kc));
     let next = next.join().unwrap().expect("the next start");
-    let draft = next
-        .prefs()
-        .get::<String>(&format!("drafts.{}", later.hex()));
     assert_eq!(
-        draft.as_deref(),
-        Some("sent first\n\nsent second\n\nstill writing")
+        next.drafts().channel(later),
+        "sent first\n\nsent second\n\nstill writing"
     );
     let opened = next.open_channel(later);
     let opened = async { tokio::time::timeout(std::time::Duration::from_secs(60), opened).await };
@@ -1351,6 +1351,71 @@ fn a_message_that_waits_when_the_app_quits_is_a_draft_again(cx: &mut TestAppCont
     opened.expect("opened");
     assert_eq!(log_of(&next, later), [], "nothing is sent by itself");
     next.stop();
+}
+
+/// The files under `dir` that hold `text` as it reads.
+fn files_with(dir: &std::path::Path, text: &str) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(files_with(&path, text));
+        } else {
+            let bytes = std::fs::read(&path).unwrap_or_default();
+            if bytes.windows(text.len()).any(|w| w == text.as_bytes()) {
+                found.push(path);
+            }
+        }
+    }
+    found
+}
+
+/// What the person writes is in no file of the app that somebody could read: not what an older app left there, not a
+/// draft, a reply's draft or a message that waits, not while the app runs and not after it quit.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn nothing_written_is_readable_on_the_disk(cx: &mut TestAppContext) {
+    const MARK: &str = "zebra";
+    let two = TwoDevices::new("qf-readable");
+    let data = two.cfg().data_dir.clone();
+    let old = dilla_client::state::ChannelId([0xee; 16]);
+    dilla_client::prefs::Prefs::instance(&data)
+        .set(&format!("drafts.{}", old.hex()), &"zebra of an older app")
+        .unwrap();
+    assert_eq!(
+        files_with(&two.root(), MARK).len(),
+        1,
+        "the search finds it"
+    );
+
+    let (app, vcx) = boot_window(cx, &two.root(), two.ada.kc.clone());
+    let client = online(&app, vcx);
+    assert_eq!(client.drafts().channel(old), "zebra of an older app");
+    let later = unopened(&client, vcx);
+    let shell = write_in(&app, vcx, later, &two);
+    press_enter(vcx, "zebra sent");
+    vcx.simulate_input("zebra typed");
+    shell.update(vcx, |s, cx| s.flush_draft(cx));
+    let root = dilla_client::state::MessageId([0xef; 16]);
+    client.threads().set_draft(root, "zebra replied");
+    assert!(client.drafts().flush());
+    assert_eq!(client.drafts().all().len(), 4);
+    let nowhere: [std::path::PathBuf; 0] = [];
+    assert_eq!(files_with(&two.root(), MARK), nowhere);
+
+    let probe = client.store_probe();
+    client.halt();
+    let cfg = two.cfg().clone();
+    vcx.update(|window, cx| {
+        dilla_desktop::release::release_client(&client, cx);
+        dilla_desktop::windows::drop_client(cx, cfg.id);
+        window.remove_window();
+    });
+    drop((shell, client, app));
+    until_screen(vcx, "the client is gone", |_| probe.is_closed());
+    assert_eq!(files_with(&two.root(), MARK), nowhere);
+    let kept = dilla_client::features::drafts::Drafts::stored(&cfg, two.ada.kc.as_ref());
+    assert_eq!(kept.len(), 4);
 }
 
 /// A message to `channel` with the text `typed`, whose send is refused before the outbox has it: it goes to a voice
@@ -1382,10 +1447,7 @@ fn a_refused_message_is_the_persons_again(cx: &mut TestAppContext) {
     let later = unopened(&client, vcx);
     let shell = write_in(&app, vcx, later, &two);
     let field = |vcx: &mut VisualTestContext| shell.read_with(vcx, |s, cx| s.composer_value(cx));
-    let draft = |client: &dilla_client::Client| {
-        let key = format!("drafts.{}", later.hex());
-        client.prefs().get::<String>(&key).unwrap_or_default()
-    };
+    let draft = |client: &dilla_client::Client| client.drafts().channel(later);
 
     vcx.simulate_input("typed since");
     refuse(&client, later, "refused");
@@ -1393,7 +1455,7 @@ fn a_refused_message_is_the_persons_again(cx: &mut TestAppContext) {
     until_screen(vcx, "the text is back", |vcx| field(vcx) == whole);
     assert_eq!(draft(&client), whole);
     assert_eq!(
-        boot::unsent_text(&client.prefs(), &[]).as_deref(),
+        boot::unsent_text(client.drafts().all(), &[]).as_deref(),
         Some(whole),
         "once"
     );
@@ -1520,8 +1582,7 @@ fn a_draft_typed_just_before_the_removal_can_be_copied(cx: &mut TestAppContext) 
         shell.read_with(vcx, |s, cx| s.composer_value(cx)),
         "not sent yet"
     );
-    let prefs = dilla_client::prefs::Prefs::instance(&two.cfg().data_dir);
-    assert_eq!(dilla_desktop::screens::boot::unsent_text(&prefs, &[]), None);
+    assert_eq!(client.drafts().all(), []);
     drop(shell);
     two.remove_first();
     let mut states = client.state();

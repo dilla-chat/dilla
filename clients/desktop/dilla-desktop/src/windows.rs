@@ -137,6 +137,15 @@ pub fn running_client(cx: &App, id: InstanceId) -> Option<Rc<Client>> {
         .and_then(|l| l.client.clone())
 }
 
+/// The app quits, asked or not: the store takes what was typed until now.
+pub fn flush_drafts(cx: &App) {
+    for id in running_instances(cx) {
+        if let Some(client) = running_client(cx, id) {
+            client.drafts().flush();
+        }
+    }
+}
+
 /// Re-review C: the instances whose store a Sign out still has to wipe (a holder kept the old client), and how often
 /// each instance was started, so a wipe that waited never deletes a session started after it. Pending wipes are
 /// counted (final review M6): two wipes of one instance keep it pending until both ended.

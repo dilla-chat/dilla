@@ -41,11 +41,6 @@ pub fn outgoing(raw: &str) -> String {
         .map_or_else(|| raw.to_owned(), |rest| format!("/{rest}"))
 }
 
-/// The preference key a channel's draft is kept under (`drafts.*` is this area's prefix).
-pub fn draft_key(channel: ChannelId) -> String {
-    format!("drafts.{}", channel.hex())
-}
-
 /// Why the composer cannot send, if it cannot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Blocked {
@@ -300,13 +295,6 @@ mod tests {
         assert_eq!(outgoing("/shrug"), "/shrug");
         assert_eq!(outgoing("a//b"), "a//b");
         assert_eq!(outgoing("//"), "/");
-    }
-
-    #[test]
-    fn a_draft_belongs_to_one_channel_under_the_drafts_prefix() {
-        let k = draft_key(ChannelId([0xab; 16]));
-        assert_eq!(k, format!("drafts.{}", "ab".repeat(16)));
-        assert!(!dilla_client::prefs::names_a_secret(&k));
     }
 
     #[test]

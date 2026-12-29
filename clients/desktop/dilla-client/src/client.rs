@@ -653,6 +653,8 @@ pub(crate) struct Inner {
     /// The channels whose pins were asked while their group could not be read (`features::messages::load_pins`): read
     /// again on a release; and each pins dialog's generation, so a read for a closed dialog publishes nothing.
     pins_waiting: Arc<Mutex<crate::features::messages::PinReads>>,
+    /// What the person wrote and has not sent.
+    drafts: crate::features::drafts::Kept,
     /// The texts of refused messages that the person got back ([`crate::features::sending`]).
     pub(crate) returned: crate::features::sending::Returned,
     /// The newest message search, so that an older one stops (`features::search`).
@@ -787,6 +789,9 @@ impl Client {
                 log::warn!("avatars: the picture cache did not open; pictures are kept in memory");
                 crate::features::avatars::cache::ImageCache::memory()
             });
+        // What the person wrote and has not sent is in it too. A start that cannot read it says so, and drops nothing.
+        let prefs = Prefs::instance(&cfg.data_dir);
+        let drafts = crate::features::drafts::Kept::open(&cfg, kc.as_ref(), &prefs)?;
         // The block list (device-local) is read with the identity, so the first snapshot already holds it: no ring or
         // notification of a blocked person can come before it.
         // A list that cannot be read is flagged, never taken for an empty one (final wave, T9).
@@ -879,8 +884,6 @@ impl Client {
             pre_connect: Some(pin_check(api.clone(), core.clone())),
         });
         let removals = Arc::new(Mutex::new(RemovalGate::with_owed(engine.removals_owed())));
-        let prefs = Prefs::instance(&cfg.data_dir);
-        crate::features::sending::restore(&prefs);
         let inner = Arc::new(Inner {
             removals: removals.clone(),
             link: link.clone(),
@@ -890,6 +893,7 @@ impl Client {
             state: state_rx,
             runtime: runtime.handle().clone(),
             prefs,
+            drafts,
             upkeep: upkeep.clone(),
             self_removed: self_removed.clone(),
             blobs: Arc::default(),
@@ -1053,6 +1057,11 @@ impl Client {
     /// This instance's non-secret preferences (`<data_dir>/prefs.json`).
     pub fn prefs(&self) -> Prefs {
         self.inner.prefs.clone()
+    }
+
+    /// What the person wrote here and has not sent.
+    pub fn drafts(&self) -> crate::features::drafts::Drafts {
+        self.inner.drafts().clone()
     }
 
     /// What the area handles (`crate::features`) are built from.
@@ -1401,7 +1410,10 @@ impl Client {
     /// Task 26 (Forget this device): a probe that says when this client's store is closed, i.e. its core and its SQLite
     /// connection were dropped (every job, every area handle and the runtime let go of them). A wipe waits for it.
     pub fn store_probe(&self) -> StoreProbe {
-        StoreProbe(Arc::downgrade(self.inner.engine.core()))
+        StoreProbe(
+            Arc::downgrade(self.inner.engine.core()),
+            self.inner.drafts.open.clone(),
+        )
     }
 
     /// Task 26 (Forget this device): stops the upkeep, the engine and the gateway now, through a shared handle (views
@@ -1413,15 +1425,11 @@ impl Client {
         self.inner.engine.stop();
         self.inner.link.disconnect();
         self.inner.link.socket.close();
+        self.inner.drafts().flush();
     }
 
     fn shutdown(&mut self) {
-        self.inner.upkeep.stop();
-        // Task 20: the Bot area's reply secrets and held runs go with the client.
-        crate::features::bot::stopped(&self.inner);
-        self.inner.engine.stop();
-        self.inner.link.disconnect();
-        self.inner.link.socket.close();
+        self.halt();
         if let Some(rt) = self.runtime.take() {
             rt.shutdown_background();
         }
@@ -1430,12 +1438,15 @@ impl Client {
 
 /// [`Client::store_probe`]: holds the store only weakly.
 #[derive(Clone)]
-pub struct StoreProbe(std::sync::Weak<std::sync::Mutex<dilla_core::client::ClientCore>>);
+pub struct StoreProbe(
+    std::sync::Weak<std::sync::Mutex<dilla_core::client::ClientCore>>,
+    std::sync::Weak<()>,
+);
 
 impl StoreProbe {
-    /// The core and its connection are gone: nothing can write the store any more.
+    /// The core and its connection are gone, and the drafts' own: nothing can write the store any more.
     pub fn is_closed(&self) -> bool {
-        self.0.strong_count() == 0
+        self.0.strong_count() == 0 && self.1.strong_count() == 0
     }
 }
 
@@ -1704,6 +1715,10 @@ impl Inner {
 
     pub(crate) fn prefs(&self) -> &Prefs {
         &self.prefs
+    }
+
+    pub(crate) fn drafts(&self) -> &crate::features::drafts::Drafts {
+        &self.drafts.drafts
     }
 
     pub(crate) fn previews(&self) -> &Arc<crate::features::preview::Runtime> {

@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use dilla_client::features::drafts::Drafts;
 use dilla_client::instances::Instances;
 use dilla_client::keychain::OsKeychain;
 use dilla_client::seams::{InstanceConfig, InstanceId, Keychain};
@@ -1302,11 +1303,11 @@ impl AppView {
             boot::StartFailure::Revoked | boot::StartFailure::HostRestored
         );
         self.unsent = forgets
-            .then(|| dilla_client::prefs::Prefs::instance(&cfg.data_dir))
-            .and_then(|prefs| {
+            .then(|| Drafts::stored(&cfg, self.launch.keychain.as_ref()))
+            .and_then(|kept| {
                 let of_this = self.unsent_messages.iter().filter(|(id, _)| *id == cfg.id);
                 let messages: Vec<_> = of_this.flat_map(|(_, m)| m.clone()).collect();
-                boot::unsent_text(&prefs, &messages)
+                boot::unsent_text(kept, &messages)
             });
         self.unsent_copied = false;
         self.screen = Screen::Fatal(error, cfg);
@@ -1346,7 +1347,7 @@ impl AppView {
         // One of files alone has no text to offer, but it is as unsent.
         !messages.is_empty()
             || !state.messages.sending.is_empty()
-            || boot::unsent_text(&client.prefs(), &messages).is_some()
+            || boot::unsent_text(client.drafts().all(), &messages).is_some()
     }
 
     /// The messages that wait in `state`. The composer's draft is written too: the views drop one that is not.

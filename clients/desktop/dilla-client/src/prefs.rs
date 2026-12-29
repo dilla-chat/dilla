@@ -1,10 +1,13 @@
-//! Non-secret preferences, as JSON objects on disk: one per instance (`<data_dir>/prefs.json`: drafts, layout, voice
-//! settings, notification defaults) and one for the whole app (`<root>/desktop.json`: what the instance manager and the
+//! Non-secret preferences, as JSON objects on disk: one per instance (`<data_dir>/prefs.json`: layout, voice settings,
+//! notification defaults) and one for the whole app (`<root>/desktop.json`: what the instance manager and the
 //! window keep). Keys are dotted names owned by one area each (`layout.*` is the shell's; clients/desktop/OWNERSHIP.md).
 //!
 //! A write keeps every key it did not set, also keys this build does not know (a newer build's, another area's written
 //! through another handle): it reads the file again, changes its one key and replaces the file whole (written to a
 //! temporary file, then renamed). A missing or unreadable file reads as empty.
+//!
+//! The files are not encrypted, so nothing that a person writes goes there: unsent text is in the encrypted store
+//! ([`crate::features::drafts`]).
 //!
 //! Never a secret: tokens, keys and passwords live in the OS keychain and the encrypted store. A key that names one
 //! (a word `token`, `key` or `secret`, see [`names_a_secret`]) panics in debug builds.
@@ -36,7 +39,7 @@ impl PrefsError {
 }
 
 /// One preferences file. Cheap to clone; clones share the cache. Its Debug names the file and counts the keys: a value
-/// can be a decrypted message draft (`drafts.<channel>`), so none is printed (R21).
+/// can name whom the person talks to, so none is printed (R21).
 #[derive(Clone)]
 pub struct Prefs {
     path: PathBuf,
@@ -119,6 +122,24 @@ impl Prefs {
         })
     }
 
+    /// Removes every key that `of` names, also from what a write that never ended left beside the file.
+    pub(crate) fn forget(&self, of: impl Fn(&str) -> bool) -> Result<(), PrefsError> {
+        if read(&self.path).keys().any(|key| of(key)) {
+            return self.update(|map| map.retain(|key, _| !of(key)));
+        }
+        match std::fs::remove_file(self.unfinished()) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                Err(PrefsError::Io(e.to_string()))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Where a write puts the file before it takes its name.
+    fn unfinished(&self) -> PathBuf {
+        self.path.with_extension("json.tmp")
+    }
+
     /// One read, change and write of the file.
     pub(crate) fn update(&self, f: impl FnOnce(&mut Map<String, Value>)) -> Result<(), PrefsError> {
         let _write = WRITE
@@ -131,7 +152,7 @@ impl Prefs {
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| PrefsError::Io(e.to_string()))?;
         }
-        let tmp = self.path.with_extension("json.tmp");
+        let tmp = self.unfinished();
         std::fs::write(&tmp, bytes).map_err(|e| PrefsError::Io(e.to_string()))?;
         std::fs::rename(&tmp, &self.path).map_err(|e| PrefsError::Io(e.to_string()))?;
         *self
@@ -416,13 +437,13 @@ mod tests {
         dir
     }
 
-    /// R21: a saved draft (a decrypted message being written) never reaches the preferences' Debug output.
+    /// R21: no value reaches the preferences' Debug output.
     #[test]
-    fn a_saved_draft_stays_out_of_debug() {
+    fn a_value_stays_out_of_debug() {
         let dir = scratch("debug");
         let prefs = Prefs::instance(&dir);
         prefs
-            .set(&format!("drafts.{}", "ab".repeat(16)), &"zebra draft")
+            .set(&format!("voice.volumes.{}", "ab".repeat(16)), &"zebra")
             .unwrap();
         let shown = format!("{prefs:?}");
         assert!(!shown.contains("zebra"), "{} bytes", shown.len());
@@ -442,7 +463,7 @@ mod tests {
         let prefs = Prefs::instance(&dir);
         assert_eq!(prefs.get::<u32>("layout.sidebarWidth"), Some(240));
         prefs.set("layout.sidebarWidth", &300u32).unwrap();
-        prefs.set("drafts.general", &"half a thought").unwrap();
+        prefs.set("notify.general", &"mentions").unwrap();
         // Another handle on the same file, written after the first one read it: neither loses the other's key.
         let other = Prefs::instance(&dir);
         other.set("voice.noiseMode", &"enhanced").unwrap();
@@ -452,8 +473,8 @@ mod tests {
         assert_eq!(again.get::<u32>("layout.sidebarWidth"), Some(300));
         assert_eq!(again.get::<u32>("layout.asideWidth"), Some(340));
         assert_eq!(
-            again.get::<String>("drafts.general").as_deref(),
-            Some("half a thought")
+            again.get::<String>("notify.general").as_deref(),
+            Some("mentions")
         );
         assert_eq!(
             again.get::<String>("voice.noiseMode").as_deref(),
@@ -463,8 +484,8 @@ mod tests {
         assert_eq!(raw["future.flag"], serde_json::json!({"nested": [1, 2]}));
         // A wrong type reads as absent; a removed key is gone, the rest stays.
         assert_eq!(again.get::<bool>("layout.sidebarWidth"), None);
-        again.remove("drafts.general").unwrap();
-        assert_eq!(Prefs::instance(&dir).get::<String>("drafts.general"), None);
+        again.remove("notify.general").unwrap();
+        assert_eq!(Prefs::instance(&dir).get::<String>("notify.general"), None);
         assert_eq!(
             Prefs::instance(&dir).get::<u32>("layout.sidebarWidth"),
             Some(300)

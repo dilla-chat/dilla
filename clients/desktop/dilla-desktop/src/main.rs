@@ -173,6 +173,7 @@ fn main() {
         // bounded wait (Task 28 item 3).
         cx.on_app_quit(|cx| {
             let _ = dilla_desktop::screens::voice::on_quit(cx);
+            windows::flush_drafts(cx);
             dilla_desktop::screens::attachments::ui::on_quit(cx);
             async {}
         })

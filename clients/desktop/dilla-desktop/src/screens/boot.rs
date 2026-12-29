@@ -27,8 +27,7 @@ use std::rc::Rc;
 
 use dilla_client::ClientError;
 use dilla_client::features::diagnostics::stable_code;
-use dilla_client::features::sending;
-use dilla_client::prefs::Prefs;
+use dilla_client::features::{drafts, sending};
 use dilla_client::state::{
     AccountFailure, AccountPhase, AppState, ChannelId, MessageId, TimelineItem, TimelineItemState,
 };
@@ -216,7 +215,7 @@ enum Step {
 }
 
 /// The messages in the outbox of a client in `state` that its instance has not stored. A mention reads as its name. Those
-/// the outbox does not hold yet are in the prefs ([`unsent_text`]).
+/// the outbox does not hold yet are with the drafts ([`unsent_text`]).
 pub fn unsent_messages(state: &AppState) -> Vec<Unsent> {
     use crate::screens::messages::mentions::{SpoilerMode, body_text_spoilers};
     let message = |channel, thread: Option<MessageId>, step, at: usize, body: &str| {
@@ -260,17 +259,17 @@ pub fn unsent_messages(state: &AppState) -> Vec<Unsent> {
     found
 }
 
-/// `messages` ([`unsent_messages`]) and what an instance's `prefs` keep, every draft and every message that was on its way
+/// `messages` ([`unsent_messages`]) and what an instance keeps, by key ([`drafts::Drafts`]), every draft and every message that was on its way
 /// to the outbox, with a blank line between; `None` when there is none.
-pub fn unsent_text(prefs: &Prefs, messages: &[Unsent]) -> Option<String> {
-    let kept = prefs.text_values().into_iter().filter_map(|(key, text)| {
-        let (thread, place, step, at) = if let Some(place) = key.strip_prefix("drafts.") {
-            (false, place, Step::Draft, 0)
-        } else if let Some(place) = key.strip_prefix("threads.draft.") {
-            (true, place, Step::Draft, 0)
-        } else {
-            let (channel, at) = sending::place(&key)?;
-            (false, channel, Step::Sending, at)
+pub fn unsent_text(kept: Vec<(String, String)>, messages: &[Unsent]) -> Option<String> {
+    let kept = kept.into_iter().filter_map(|(key, text)| {
+        let (thread, place, step, at) = match drafts::place(&key) {
+            Some(drafts::Place::Channel(place)) => (false, place, Step::Draft, 0),
+            Some(drafts::Place::Thread(place)) => (true, place, Step::Draft, 0),
+            None => {
+                let (channel, at) = sending::place(&key)?;
+                (false, channel, Step::Sending, at)
+            }
         };
         Some(Unsent {
             thread,
@@ -715,24 +714,25 @@ mod tests {
 
     #[test]
     fn unsent_text_joins_every_kept_draft() {
-        let dir = std::env::temp_dir().join(format!("dilla-unsent-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let prefs = Prefs::instance(&dir);
-        assert_eq!(unsent_text(&prefs, &[]), None);
-        prefs.set("theme", &"dark").unwrap();
-        prefs.set("drafts.11", &"  \n").unwrap();
-        assert_eq!(unsent_text(&prefs, &[]), None, "nothing worth a button");
-        prefs
-            .set("drafts.22", &"to a channel\nin two lines")
-            .unwrap();
-        prefs.set("threads.draft.00", &"to a thread").unwrap();
-        prefs.set("drafts.33", &7).unwrap();
+        let kept = |texts: &[(&str, &str)]| {
+            let texts = texts.iter().map(|(k, t)| (k.to_string(), t.to_string()));
+            unsent_text(texts.collect(), &[])
+        };
+        assert_eq!(kept(&[]), None);
         assert_eq!(
-            unsent_text(&prefs, &[]).as_deref(),
+            kept(&[("drafts.11", "  \n")]),
+            None,
+            "nothing worth a button"
+        );
+        assert_eq!(
+            kept(&[
+                ("theme", "dark"),
+                ("threads.draft.00", "to a thread"),
+                ("drafts.22", "to a channel\nin two lines"),
+            ])
+            .as_deref(),
             Some("to a channel\nin two lines\n\nto a thread")
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A message that the instance has not stored is the person's only copy, wherever it was written: it stands before the
@@ -802,19 +802,18 @@ mod tests {
         };
         s.threads.threads.insert(root, thread);
 
-        let dir = std::env::temp_dir().join(format!("dilla-unsent-m-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let prefs = Prefs::instance(&dir);
-        let draft = format!("drafts.{}", channel.hex());
-        prefs.set(&draft, &"a draft").unwrap();
-        let draft = format!("threads.draft.{}", root.hex());
-        prefs.set(&draft, &"a reply's draft").unwrap();
+        let mut kept = vec![
+            (format!("drafts.{}", channel.hex()), "a draft".to_owned()),
+            (
+                format!("threads.draft.{}", root.hex()),
+                "a reply's draft".to_owned(),
+            ),
+        ];
         for (id, text) in [("0b", "still on its way"), ("0a", "on its way")] {
             let key = format!("{}{}.{id}", sending::PREFIX, channel.hex());
-            prefs.set(&key, &text).unwrap();
+            kept.push((key, text.to_owned()));
         }
-        let text = unsent_text(&prefs, &unsent_messages(&s)).unwrap();
+        let text = unsent_text(kept, &unsent_messages(&s)).unwrap();
         let told: Vec<&str> = text.split("\n\n").collect();
         let direct = told[5];
         assert!(
@@ -836,7 +835,6 @@ mod tests {
             ]
         );
         assert!(unsent_messages(&AppState::default()).is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
