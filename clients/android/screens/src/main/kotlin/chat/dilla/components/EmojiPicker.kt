@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -19,30 +18,22 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import chat.dilla.design.Colors
 import chat.dilla.design.Dilla
 import chat.dilla.design.DillaText
-import chat.dilla.design.Icons
 import chat.dilla.design.Shortening
 import chat.dilla.design.Sizes
 import chat.dilla.design.Type
@@ -57,7 +48,7 @@ import chat.dilla.model.EmojiTab
 @Composable
 fun EmojiPicker(state: EmojiPickerState, onAction: (EmojiPickerAction) -> Unit, onClose: () -> Unit) = BottomSheet(if (Dilla.look.stacks) SheetSize.Full else SheetSize.Half, Words.shellComposerEmoji(), onClose, look = SheetTitle.Unseen) {
     Column(Modifier.fillMaxSize()) {
-        EmojiSearch(state.query) { onAction(EmojiPickerAction.Search(it)) }
+        SearchField(Words.e2SearchEmoji(), state.query, { onAction(EmojiPickerAction.Search(it)) }, Modifier.padding(horizontal = Sizes.sheetRowPadding))
         FlowRow(Modifier.padding(horizontal = Sizes.rowGap).selectableGroup(), Arrangement.spacedBy(Sizes.emojiTabGap)) {
             for (tab in EmojiTab.entries) {
                 val name = tab.words(state.server) ?: continue
@@ -90,18 +81,3 @@ fun EmojiPicker(state: EmojiPickerState, onAction: (EmojiPickerAction) -> Unit, 
 
 @Composable
 private fun EmojiTab.words(server: String?): String? = when (this) { EmojiTab.Recent -> Words.e2Recent(); EmojiTab.Server -> server; EmojiTab.All -> Words.e2All() }
-
-@Composable
-private fun EmojiSearch(query: String, onQuery: (String) -> Unit) {
-    val label = Words.e2SearchEmoji()
-    val keyboard = KeyboardOptions(KeyboardCapitalization.None, autoCorrectEnabled = false, KeyboardType.Text, ImeAction.Search)
-    val focus = LocalFocusManager.current
-    Field(query, onQuery, Modifier.padding(horizontal = Sizes.sheetRowPadding).fillMaxWidth(), busy = false, isSecret = false, Type.field, error = null, name = null, state = null, content = null, keyboard, onDone = { focus.clearFocus() }) { isFocused, inner ->
-        Box {
-            Box(Modifier.matchParentSize().semantics { text = AnnotatedString(label) })
-            FieldBox(isFocused, isWrong = false, Sizes.touchTarget, Sizes.fieldGap, inner, before = { Sign(Icons.search, Sizes.rowIcon, Dilla.colors.textQuiet) }) {
-                if (query.isEmpty()) DillaText(label, Type.field, Modifier.unspoken(), Dilla.colors.textQuiet)
-            }
-        }
-    }
-}

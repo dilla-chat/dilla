@@ -381,6 +381,8 @@ object Sizes {
     val unreadCountPadding: Dp = 6.dp
     /** Read from K-2-rows. */
     val tagPaddingHorizontal: Dp = 4.dp
+    /** Read from States-G-1. */
+    val pickPersonRow: Dp = 60.dp
     /** Read from K-2-rows. */
     val memberRowGap: Dp = 12.dp
     /** Read from K-2-rows. */

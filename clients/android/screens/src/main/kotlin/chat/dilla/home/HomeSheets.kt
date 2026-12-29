@@ -59,7 +59,7 @@ internal fun HomeSheetView(sheet: HomeSheet, send: (HomeAction) -> Unit) {
 
 /** What the sheet is about: a channel in its [server], or a server alone. */
 @Composable
-private fun About(name: String, server: String?) {
+internal fun About(name: String, server: String?) {
     val said = listOfNotNull(name, server).joinToString(" · ") { isolated(it) }
     Row(Modifier.padding(start = Sizes.sheetRowPadding, top = Sizes.chipGap, end = Sizes.sheetRowPadding, bottom = Sizes.fieldGap).semantics(mergeDescendants = true) { spokenName = said }) {
         val label = Type.`interface`
@@ -70,7 +70,7 @@ private fun About(name: String, server: String?) {
 
 /** The value of the row that leads to the choice. */
 @Composable
-private fun NotifyChoice?.word(): String = when (this) {
+internal fun NotifyChoice?.word(): String = when (this) {
     null -> Words.notifyChannelDefault()
     NotifyChoice.All -> Words.c2AllMessages()
     NotifyChoice.Mentions -> Words.c2MentionsOnly()
@@ -79,8 +79,8 @@ private fun NotifyChoice?.word(): String = when (this) {
 
 /** It stays open after a choice, so that a person sees what was chosen. */
 @Composable
-private fun NotifySheet(state: NotifyChoiceState, failed: String?, onChoose: (NotifyChoice?) -> Unit, onClose: () -> Unit) = BottomSheet(SheetSize.Small, Words.c2Notify(), onClose, look = SheetTitle.Unseen) {
-    val name = when (state) { is NotifyChoiceState.Channel -> state.name; is NotifyChoiceState.Server -> state.name }
+internal fun NotifySheet(state: NotifyChoiceState, failed: String?, onChoose: (NotifyChoice?) -> Unit, onClose: () -> Unit) = BottomSheet(SheetSize.Small, Words.c2Notify(), onClose, look = SheetTitle.Unseen) {
+    val name = when (state) { is NotifyChoiceState.Channel -> state.name; is NotifyChoiceState.Server -> state.name; is NotifyChoiceState.Conversation -> state.title }
     val drawn = if (state is NotifyChoiceState.Channel) "# $name" else name
     DillaText(drawn, Type.large, Modifier.padding(start = Sizes.sheetRowPadding, top = Sizes.chipGap, end = Sizes.sheetRowPadding, bottom = Sizes.fieldGap).semantics { spokenName = plain(name); heading() }, Colors.text)
     if (failed != null) FieldError(didNotWork(failed) { Words.settingsErrorOther(it) }, Modifier.padding(start = Sizes.sheetRowPadding, end = Sizes.sheetRowPadding, bottom = Sizes.fieldGap))
@@ -93,6 +93,8 @@ private fun NotifySheet(state: NotifyChoiceState, failed: String?, onChoose: (No
         }
         PickRow(Words.signalSettingsMenuNotifyDefault(), state.choice == null, { onChoose(null) }, second = asServer, inSheet = true)
     }
+    // What the phone's own setting says, in the words of the choices.
+    if (state is NotifyChoiceState.Conversation) PickRow(Words.signalSettingsMenuNotifyDefault(), state.choice == null, { onChoose(null) }, second = state.phoneChoice.word(), inSheet = true)
     PickRow(Words.signalSettingsMenuNotifyAll(), state.choice == NotifyChoice.All, { onChoose(NotifyChoice.All) }, inSheet = true)
     PickRow(Words.signalSettingsMenuNotifyMentions(), state.choice == NotifyChoice.Mentions, { onChoose(NotifyChoice.Mentions) }, inSheet = true)
     PickRow(Words.signalSettingsMenuNotifyNothing(), state.choice == NotifyChoice.Nothing, { onChoose(NotifyChoice.Nothing) }, inSheet = true)

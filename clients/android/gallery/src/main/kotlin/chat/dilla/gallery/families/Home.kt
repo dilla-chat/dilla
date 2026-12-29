@@ -95,6 +95,7 @@ private fun serverOf(id: RemoteId) = Cast.servers.single { it.at == id }
 private fun NotifyChoiceState.with(choice: NotifyChoice?) = when (this) {
     is NotifyChoiceState.Channel -> copy(choice = choice)
     is NotifyChoiceState.Server -> copy(choice = choice ?: this.choice)
+    is NotifyChoiceState.Conversation -> copy(choice = choice)
 }
 
 /** Home, Messages, Activity and search. */
@@ -119,7 +120,7 @@ internal val home = Built(
         home("States-C-5:state=never", main.copy(servers = oneIsLost(lastSeen = null))),
         home("States-C-5:state=failed", main.copy(sheet = HomeSheet.RemoveInstance(Cast.bridgeWatch.at.instance, RemoveState.KeyKept))),
         home("States-C-5:state=unfinished", main.copy(sheet = HomeSheet.RemoveInstance(Cast.bridgeWatch.at.instance, RemoveState.Unfinished))),
-    ),
-    // Messages, Activity and search come in the next parts of this task.
-    later = setOf("DMs", "Activity", "G-1.1", "G-1.2", "G-1.3", "G-2.2", "G-2.3", "G-3.1", "G-3.2"),
+    ) + dmFixtures,
+    // Activity and search come in the next parts of this task.
+    later = setOf("Activity", "G-2.2", "G-2.3", "G-3.1", "G-3.2"),
 )

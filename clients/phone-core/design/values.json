@@ -83,6 +83,7 @@
     "unread-count": { "ios": 20, "android": 20, "from": "K-2-rows" },
     "unread-count-padding": { "ios": 6, "android": 6, "from": "K-2-rows" },
     "tag-padding-horizontal": { "ios": 4, "android": 4, "from": "K-2-rows" },
+    "pick-person-row": { "ios": 60, "android": 60, "from": "States-G-1" },
     "member-row-gap": { "ios": 12, "android": 12, "from": "K-2-rows" },
     "group-label-padding-top": { "ios": 18, "android": 18, "from": "K-2-rows" },
     "group-label-padding-bottom": { "ios": 6, "android": 6, "from": "K-2-rows" },

@@ -385,6 +385,8 @@ public enum Sizes {
   public static let unreadCountPadding: CGFloat = 6
   /// Read from K-2-rows.
   public static let tagPaddingHorizontal: CGFloat = 4
+  /// Read from States-G-1.
+  public static let pickPersonRow: CGFloat = 60
   /// Read from K-2-rows.
   public static let memberRowGap: CGFloat = 12
   /// Read from K-2-rows.

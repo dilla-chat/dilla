@@ -134,6 +134,8 @@ sealed interface NotifyChoiceState {
     /** [choice] is null where the channel does as its [server], which is set to [serverChoice]. */
     data class Channel(val name: String, val server: String, override val choice: NotifyChoice?, val serverChoice: NotifyChoice) : NotifyChoiceState { override fun toString() = printed(name, server, choice, serverChoice) }
     data class Server(val name: String, override val choice: NotifyChoice) : NotifyChoiceState { override fun toString() = printed(name, choice) }
+    /** With a person or a group. [choice] is null where it does as the phone's own setting, which is [phoneChoice]. */
+    data class Conversation(val title: String, override val choice: NotifyChoice?, val phoneChoice: NotifyChoice) : NotifyChoiceState { override fun toString() = printed(title, choice, phoneChoice) }
 }
 
 sealed interface LeaveState {

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -81,6 +82,25 @@ fun MemberRow(person: Person, onOpen: () -> Unit, onActions: () -> Unit, modifie
                 DillaText(listOfNotNull(state, handle, you).joinToString(" · "), Type.extraSmall, Modifier.unspoken(), Dilla.colors.textQuiet)
             }
         }
+    }
+}
+
+/** Somebody to choose among others. */
+@Composable
+internal fun PersonPick(person: Person, picked: Boolean, onPick: (Boolean) -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
+    val below = "@${isolated(person.handle)} · ${person.presence.word()}"
+    val said = "${person.name} · $below"
+    Row(
+        modifier.fillMaxWidth().heightIn(min = Sizes.pickPersonRow).lineBelow(Dilla.colors.hairline).toggleable(picked, null, Touch.raised(Sizes.radiusRow), enabled, role = Role.Checkbox, onValueChange = onPick).semantics { spokenName = said }
+            .padding(horizontal = Sizes.marginRow, vertical = Sizes.chipGap),
+        Arrangement.spacedBy(Sizes.memberRowGap), Alignment.CenterVertically,
+    ) {
+        Avatar(person, Sizes.avatarMember)
+        Column(Modifier.weight(1f), Arrangement.spacedBy(Sizes.textGapSmall)) {
+            DillaText(person.name, Type.body, Modifier.unspoken(), if (enabled) Colors.text else Dilla.colors.textQuiet, TextAlign.Left, Shortening.Name, maxLines = 1)
+            DillaText(below, Type.extraSmall, Modifier.unspoken(), Dilla.colors.textQuiet)
+        }
+        CheckBox(picked)
     }
 }
 

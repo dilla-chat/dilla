@@ -2008,6 +2008,11 @@ object Words {
     fun g1InACallTime(time: String): String =
         stringResource(R.string.g1_in_a_call_time, time)
 
+    /** Loading conversations… */
+    @Composable
+    fun g1LoadingConversations(): String =
+        stringResource(R.string.g1_loading_conversations)
+
     /** No messages yet */
     @Composable
     fun g1NoMessagesYet(): String =
@@ -3088,6 +3093,11 @@ object Words {
     fun mediaLoading(): String =
         stringResource(R.string.media_loading)
 
+    /** Loading members… */
+    @Composable
+    fun membersLoading(): String =
+        stringResource(R.string.members_loading)
+
     /** Copy link */
     @Composable
     fun messagesLinkCopy(): String =
@@ -3653,6 +3663,11 @@ object Words {
     fun settingsRedesignMembersCountOther(n: Int): String =
         pluralStringResource(R.plurals.settingsRedesign_members_count_other, n, n)
 
+    /** No members match “{query}”. */
+    @Composable
+    fun settingsRedesignMembersNoMatch(query: String): String =
+        stringResource(R.string.settingsRedesign_members_noMatch, query)
+
     /** Devices & sync */
     @Composable
     fun settingsRedesignNavDevicesSync(): String =
@@ -3722,6 +3737,11 @@ object Words {
     @Composable
     fun shellBannerClientTooOld(): String =
         stringResource(R.string.shell_banner_clientTooOld)
+
+    /** That did not work ({code}). Try again. */
+    @Composable
+    fun shellBannerCommandError(code: String): String =
+        stringResource(R.string.shell_banner_commandError, code)
 
     /** Dismiss */
     @Composable
@@ -3798,6 +3818,11 @@ object Words {
     fun shellDmPlaceholder(name: String): String =
         stringResource(R.string.shell_dm_placeholder, name)
 
+    /** No one else is in this server yet. Invite people first, then message them here. */
+    @Composable
+    fun shellDmsAlone(): String =
+        stringResource(R.string.shell_dms_alone)
+
     /** {n} conversations · for one: {n} conversation */
     @Composable
     fun shellDmsCount(n: Int): String =
@@ -3822,6 +3847,11 @@ object Words {
     @Composable
     fun shellDmsNewBody(): String =
         stringResource(R.string.shell_dms_newBody)
+
+    /** Message */
+    @Composable
+    fun shellDmsOpen(): String =
+        stringResource(R.string.shell_dms_open)
 
     /** Start group */
     @Composable

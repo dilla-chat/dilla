@@ -1,9 +1,7 @@
 package chat.dilla.home
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -11,15 +9,12 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -34,6 +29,7 @@ import androidx.compose.ui.text.style.TextAlign
 import chat.dilla.components.BannerBlock
 import chat.dilla.components.CallBarView
 import chat.dilla.components.CategoryRow
+import chat.dilla.components.CentredPage
 import chat.dilla.components.ChannelRow
 import chat.dilla.components.ConnectionLineView
 import chat.dilla.components.DillaButton
@@ -99,10 +95,9 @@ private fun ColumnScope.Channels(state: HomeState, send: (HomeAction) -> Unit) {
     TabBar(TabsState(HomeTab.Home, state.tabs)) { send(HomeAction.Tab(it)) }
 }
 
-/** It stands in the middle, and scrolls where that is not room enough. */
 @Composable
-private fun NoServer(onJoin: () -> Unit) = BoxWithConstraints {
-    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = maxHeight).padding(horizontal = Sizes.emptyPadding, vertical = Sizes.listPadding), Arrangement.Center, Alignment.CenterHorizontally) {
+private fun NoServer(onJoin: () -> Unit) = CentredPage {
+    Column(Modifier.fillMaxWidth().padding(horizontal = Sizes.emptyPadding, vertical = Sizes.listPadding), horizontalAlignment = Alignment.CenterHorizontally) {
         DillaText(Words.shellNoServerTitle(), Type.medium, Modifier.semantics { heading() }, Colors.text, TextAlign.Center)
         DillaText(Words.a4JoinOneWithAnInvite(), Type.interfaceLarge, Modifier.padding(top = Sizes.fieldGap), Dilla.colors.textQuiet, TextAlign.Center)
         DillaButton(Words.joinTitle(), onJoin, Modifier.padding(top = Sizes.formButtonTop))

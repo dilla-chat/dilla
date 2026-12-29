@@ -425,6 +425,7 @@
     <string name="g_message">Message</string>
     <string name="g_on_for_everyone_here">On for everyone here.</string>
     <string name="g1_in_a_call_time">in a call · %1$s</string>
+    <string name="g1_loading_conversations">Loading conversations…</string>
     <string name="g1_no_messages_yet">No messages yet</string>
     <plurals name="g1_messages_n_online_n_conversations">
         <item quantity="one">%1$,d online · %2$,d conversation</item>
@@ -653,6 +654,7 @@
     <string name="m_you_storage">Storage</string>
     <string name="media_error">Dilla cannot play this file.</string>
     <string name="media_loading">loading</string>
+    <string name="members_loading">Loading members…</string>
     <string name="messages_link_copy">Copy link</string>
     <string name="messages_menu_copyText">Copy text</string>
     <string name="messages_newDivider">New messages</string>
@@ -769,6 +771,7 @@
         <item quantity="one">%1$,d member</item>
         <item quantity="other">%1$,d members</item>
     </plurals>
+    <string name="settingsRedesign_members_noMatch">No members match “%1$s”.</string>
     <string name="settingsRedesign_nav_devicesSync">Devices &amp; sync</string>
     <string name="settingsRedesign_nav_group_account">Account</string>
     <string name="settingsRedesign_nav_group_app">App</string>
@@ -783,6 +786,7 @@
     <string name="shell_attachment_tooLarge">too large to open here</string>
     <string name="shell_attachment_unnamed">file</string>
     <string name="shell_banner_clientTooOld">This server needs a newer client. Update the app.</string>
+    <string name="shell_banner_commandError">That did not work (%1$s). Try again.</string>
     <string name="shell_banner_dismiss">Dismiss</string>
     <string name="shell_banner_instanceTooOld">This server needs an update before this app can connect. Ask its admin.</string>
     <string name="shell_banner_unreachable">Couldn’t reach the server. Try again.</string>
@@ -798,6 +802,7 @@
     <string name="shell_delete_confirm">Delete</string>
     <string name="shell_delete_title">Delete this message?</string>
     <string name="shell_dm_placeholder">Message %1$s</string>
+    <string name="shell_dms_alone">No one else is in this server yet. Invite people first, then message them here.</string>
     <plurals name="shell_dms_count">
         <item quantity="one">%1$,d conversation</item>
         <item quantity="other">%1$,d conversations</item>
@@ -806,6 +811,7 @@
     <string name="shell_dms_groupLimit">A group holds up to %1$,d people, you included.</string>
     <string name="shell_dms_new">Message someone</string>
     <string name="shell_dms_newBody">Pick a member of this server.</string>
+    <string name="shell_dms_open">Message</string>
     <string name="shell_dms_startGroup">Start group</string>
     <string name="shell_lightbox_close">Close</string>
     <string name="shell_log_empty">nothing here yet. Messages sent before this device joined are not shown.</string>

@@ -55,3 +55,34 @@ Read `2026-12-25-phone-screens-iphone-after-task-6.md` and the file for task 7 f
 - No board says where "Remove this instance?" is opened from. The long press is what stands until the design answers.
 - `C-4` offers an owner "Leave"; Android does not, as above.
 - A voice channel's sheet comes with the voice screens.
+
+## Part (b): Messages, and whom to write to
+
+### Shared data that changed
+- Words from the desktop: `members.loading`, `settingsRedesign.members.noMatch`, `shell.dms.alone`, `shell.dms.open`, `shell.banner.commandError`. Our own: `g1.loading_conversations`. Size: `pick-person-row`.
+- Seven screens that no board draws: `DMs:state=loading`, `:state=failed`, `:state=actions`, `:state=notify`, `States-G-1:state=alone`, `:state=nomatch`, `:state=refused`. The ids of the part have a reading order.
+
+### Types
+- `DmsState(rows: Loadable, online, connection?, callBar?, tabs, sheet?)`; `DmSheet`: `Actions(id, title, isUnread, muted, notify?)`, `Notify(id, state, failed?)`. Actions: `Open`, `Actions`, `MarkRead`, `Mute(id, on)`, `AskNotify`, `Notify(id, choice?)`, `CloseSheet`, `New`, `Search`, `TryAgain`, `Tab`, `OnCall`.
+- `NotifyChoiceState.Conversation(title, choice?, phoneChoice)`: no `choice` means "as the phone's own setting".
+- `NewDmState(query, people: Loadable, chosen, opening, failed?, hasServer, most = 10)`. `isFull` and `button` (off, message, start a group) follow from `chosen`. Actions: `Back`, `Search(query)`, `Pick(id, on)`, `Start`, `TryAgain`.
+
+### Rules
+- **A list whose rows change places stays still under a finger:** a press opens the row it began on. Whoever is at the top sees what comes there; whoever has gone down stays where they are. The same holds for Activity.
+- Loading: grey bars, and the header says "Loading conversations…". Without a connection the rows stay as they were, below the line that says so. With nobody online the header has only the number of conversations and no dot.
+- The two buttons of the header are read after the title and its line, "Search" first.
+- `most` counts the person too: nine others at most. Then the rows that are not ticked are off. `chosen` counts also those that the search does not show now.
+- A person is told by name, handle and presence, and is a checkbox.
+- A search without a match says so under the field, politely, and the field keeps the keyboard. The page is another one where there is nobody to write to at all, and where the person is in no server.
+- The button stands under the list. Where that leaves no room for the rows, as beside a keyboard, it comes after them.
+- A refusal is told by its code, never in the server's words. While the conversation is opened nothing is pressed twice.
+- **A small sheet beside a keyboard on its side** drops its title where there is no room for it and for what the person is at; for a reader the sheet keeps its name.
+
+### What the view-model owes these screens
+- A conversation with somebody who is blocked is not in `rows`.
+- `people` is everybody of the open server but the person and the bots.
+
+### For the design
+- The titles take the tokens: 32/36, where `DMs` draws 30/32 and `States-G-1` 30/36.
+- `G-1.1` draws the tab without a mark beside "0 conversations"; Android does the same.
+- With the largest text the line "Pick a member of this server." ends in "…", as every line under a title does (T-410). A reader has all of it.

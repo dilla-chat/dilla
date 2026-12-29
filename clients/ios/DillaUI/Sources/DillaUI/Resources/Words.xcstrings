@@ -4456,6 +4456,17 @@
         }
       }
     },
+    "g1.loading_conversations": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loading conversations…"
+          }
+        }
+      }
+    },
     "g1.no_messages_yet": {
       "extractionState": "manual",
       "localizations": {
@@ -6953,6 +6964,17 @@
         }
       }
     },
+    "members.loading": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loading members…"
+          }
+        }
+      }
+    },
     "messages.link.copy": {
       "extractionState": "manual",
       "localizations": {
@@ -8218,6 +8240,17 @@
         }
       }
     },
+    "settingsRedesign.members.noMatch": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No members match “%1$@”."
+          }
+        }
+      }
+    },
     "settingsRedesign.nav.devicesSync": {
       "extractionState": "manual",
       "localizations": {
@@ -8368,6 +8401,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "This server needs a newer client. Update the app."
+          }
+        }
+      }
+    },
+    "shell.banner.commandError": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "That did not work (%1$@). Try again."
           }
         }
       }
@@ -8537,6 +8581,17 @@
         }
       }
     },
+    "shell.dms.alone": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No one else is in this server yet. Invite people first, then message them here."
+          }
+        }
+      }
+    },
     "shell.dms.count": {
       "extractionState": "manual",
       "localizations": {
@@ -8610,6 +8665,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Pick a member of this server."
+          }
+        }
+      }
+    },
+    "shell.dms.open": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Message"
           }
         }
       }

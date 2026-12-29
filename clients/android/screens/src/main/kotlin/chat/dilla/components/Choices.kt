@@ -94,11 +94,17 @@ fun CheckRow(text: String, checked: Boolean, onChange: (Boolean) -> Unit, modifi
     modifier.fillMaxWidth().heightIn(min = Sizes.checkboxRow).toggleable(checked, null, Touch.raised(Sizes.radiusRow), enabled, role = Role.Checkbox, onValueChange = onChange).padding(horizontal = if (inForm) 0.dp else Sizes.marginRow, vertical = Sizes.rowPreviewGap),
     Arrangement.spacedBy(Sizes.pickRowGap), Alignment.CenterVertically,
 ) {
+    CheckBox(checked)
+    DillaText(text, if (inForm) Type.interfaceLarge else Type.body, Modifier.weight(1f), if (enabled) Colors.text else Dilla.colors.textQuiet)
+}
+
+/** Only drawn: its row takes the press. */
+@Composable
+internal fun CheckBox(checked: Boolean) {
     val shape = RoundedCornerShape(Sizes.radiusSmall)
     Box(Modifier.size(Sizes.checkbox).background(if (checked) Colors.accent else Color.Transparent, shape).border(1.dp, if (checked) Colors.accent else Dilla.colors.controlEdge, shape), Alignment.Center) {
         if (checked) Sign(Icons.check, Sizes.spinner, Colors.inkOnAccent)
     }
-    DillaText(text, if (inForm) Type.interfaceLarge else Type.body, Modifier.weight(1f), if (enabled) Colors.text else Dilla.colors.textQuiet)
 }
 
 /** How loud somebody or something is, in % of [range]. */

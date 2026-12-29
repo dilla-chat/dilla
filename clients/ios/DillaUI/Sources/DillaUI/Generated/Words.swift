@@ -1178,6 +1178,9 @@ public enum Words {
   /// in a call · {time}
   public static func g1InACallTime(time: String) -> String { Self.text("g1.in_a_call_time", time) }
 
+  /// Loading conversations…
+  public static func g1LoadingConversations() -> String { Self.text("g1.loading_conversations") }
+
   /// No messages yet
   public static func g1NoMessagesYet() -> String { Self.text("g1.no_messages_yet") }
 
@@ -1835,6 +1838,9 @@ public enum Words {
   /// loading
   public static func mediaLoading() -> String { Self.text("media.loading") }
 
+  /// Loading members…
+  public static func membersLoading() -> String { Self.text("members.loading") }
+
   /// Copy link
   public static func messagesLinkCopy() -> String { Self.text("messages.link.copy") }
 
@@ -2174,6 +2180,9 @@ public enum Words {
   /// {n} members · for one: {n} member
   public static func settingsRedesignMembersCountOther(n: Int) -> String { Self.text("settingsRedesign.members.count.other", n) }
 
+  /// No members match “{query}”.
+  public static func settingsRedesignMembersNoMatch(query: String) -> String { Self.text("settingsRedesign.members.noMatch", query) }
+
   /// Devices & sync
   public static func settingsRedesignNavDevicesSync() -> String { Self.text("settingsRedesign.nav.devicesSync") }
 
@@ -2215,6 +2224,9 @@ public enum Words {
 
   /// This server needs a newer client. Update the app.
   public static func shellBannerClientTooOld() -> String { Self.text("shell.banner.clientTooOld") }
+
+  /// That did not work ({code}). Try again.
+  public static func shellBannerCommandError(code: String) -> String { Self.text("shell.banner.commandError", code) }
 
   /// Dismiss
   public static func shellBannerDismiss() -> String { Self.text("shell.banner.dismiss") }
@@ -2261,6 +2273,9 @@ public enum Words {
   /// Message {name}
   public static func shellDmPlaceholder(name: String) -> String { Self.text("shell.dm.placeholder", name) }
 
+  /// No one else is in this server yet. Invite people first, then message them here.
+  public static func shellDmsAlone() -> String { Self.text("shell.dms.alone") }
+
   /// {n} conversations · for one: {n} conversation
   public static func shellDmsCount(n: Int) -> String { Self.text("shell.dms.count", n) }
 
@@ -2275,6 +2290,9 @@ public enum Words {
 
   /// Pick a member of this server.
   public static func shellDmsNewBody() -> String { Self.text("shell.dms.newBody") }
+
+  /// Message
+  public static func shellDmsOpen() -> String { Self.text("shell.dms.open") }
 
   /// Start group
   public static func shellDmsStartGroup() -> String { Self.text("shell.dms.startGroup") }
