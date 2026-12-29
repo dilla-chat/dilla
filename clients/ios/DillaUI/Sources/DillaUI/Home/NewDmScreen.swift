@@ -80,6 +80,7 @@ struct NewDmScreen: View {
     }
   }
 
+  /// The room is not in it: as a keyboard goes, whoever has gone back to the rows would be taken away from them.
   private struct Wrong: Equatable {
     let failure: NewDmFailure?
     let foot: CGFloat

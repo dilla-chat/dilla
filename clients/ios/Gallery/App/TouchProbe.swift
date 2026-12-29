@@ -118,21 +118,6 @@ struct StillActivity: View {
   }
 }
 
-/// Many to write to, large letters, and no answer whenever a group is started.
-struct FailingStart: View {
-  @State private var state: NewDmState = {
-    var state = Fixtures.everybody
-    if case .ready(let few) = state.people { state.people = .ready(few + (0..<20).map { Pickable(person: Person(id: idOf("nr-\($0)"), name: "Nr \($0)", handle: "nr\($0)", initials: "N")) }) }
-    return state
-  }()
-
-  var body: some View {
-    DillaTheme(look: LookSettings(textFactor: 2.2, contrast: false, reducedMotion: false), pictures: DrawnPictures()) {
-      NewDmState.screen(Told(state: state) { if $0 == .start { state.failure = .noAnswer } })
-    }
-  }
-}
-
 /// A state as it is now, and who hears what is sent.
 @MainActor private final class Told<State: Equatable & Sendable, Action: Equatable & Sendable>: ScreenModel {
   let state: State

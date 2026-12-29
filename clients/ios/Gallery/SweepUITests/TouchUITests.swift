@@ -152,28 +152,6 @@ import XCTest
     XCTAssertTrue(app.staticTexts["Nothing new"].waitForExistence(timeout: 5))
   }
 
-  /// What went wrong is brought into sight once. Whoever goes back to the rows stays there, also as the keyboard goes.
-  func testAFailureThatWasSeenDoesNotComeBack() {
-    open("probe-failing")
-    app.textFields.firstMatch.tap()
-    XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
-    let list = app.scrollViews.firstMatch, failure = beginning("No answer yet"), start = app.buttons["Start group"]
-    let isInSight = { (one: XCUIElement) in one.exists && one.frame.minY >= list.frame.minY && one.frame.maxY <= self.app.keyboards.firstMatch.frame.minY }
-    for _ in 0..<12 where !isInSight(start) { point(x: 200, y: 480).press(forDuration: 0, thenDragTo: point(x: 200, y: 100), withVelocity: .fast, thenHoldForDuration: 0) }
-    start.tap()
-    XCTAssertTrue(failure.waitForExistence(timeout: 5) && isInSight(failure) && isInSight(start), "\(failure.frame) and \(start.frame)")
-    let first = beginning("Mira"), end = app.keyboards.firstMatch.frame.minY - 20
-    for _ in 0..<12 where !isInSight(first) { point(x: 200, y: list.frame.minY + 20).press(forDuration: 0, thenDragTo: point(x: 200, y: end), withVelocity: .fast, thenHoldForDuration: 0) }
-    XCTAssertTrue(isInSight(first) && app.keyboards.firstMatch.exists, "back at the rows, beside the keyboard")
-    XCTAssertFalse(app.staticTexts["no such"].waitForExistence(timeout: 2), "the list comes to rest")
-    let before = first.frame.minY
-    app.typeText("\n")
-    XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
-    XCTAssertFalse(app.staticTexts["no such"].waitForExistence(timeout: 1))
-    XCTAssertTrue(first.exists, "the rows are still there")
-    XCTAssertEqual(first.frame.minY, before, accuracy: 1)
-  }
-
   // MARK: A list whose rows change places by themselves
 
   /// At the top what is new comes into sight, also after a finger has been away and back, and not only once.

@@ -49,6 +49,6 @@ struct ConnectedHome: View {
 }
 
 extension View {
-  /// It keeps its place while another is shown, also beside that one's keyboard, and nobody finds it then.
-  fileprivate func asOneOf(isShown: Bool) -> some View { ignoresSafeArea(.keyboard).opacity(isShown ? 1 : 0).allowsHitTesting(isShown).accessibilityHidden(!isShown) }
+  /// It keeps its place while another is shown, and nobody finds it then.
+  fileprivate func asOneOf(isShown: Bool) -> some View { opacity(isShown ? 1 : 0).allowsHitTesting(isShown).accessibilityHidden(!isShown) }
 }

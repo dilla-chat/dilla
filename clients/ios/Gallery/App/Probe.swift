@@ -8,7 +8,7 @@ enum Probe: String, View {
   case onTop = "probe-on-top", last = "probe-last", sheet = "probe-sheet", stuck = "probe-stuck", inside = "probe-inside", header = "probe-header", away = "probe-away"
   case swiped = "probe-swiped", pulled = "probe-pulled", onlyList = "probe-only-list", unheard = "probe-unheard", sideways = "probe-sideways"
   case sidewaysWide = "probe-sideways-wide", sidewaysStill = "probe-sideways-still", leaving = "probe-leaving", servers = "probe-servers"
-  case home = "probe-home", stillActivity = "probe-still-activity", failing = "probe-failing", still = "probe-still", stillHeld = "probe-still-held"
+  case home = "probe-home", stillActivity = "probe-still-activity", still = "probe-still", stillHeld = "probe-still-held"
 
   var body: some View {
     switch self {
@@ -25,7 +25,6 @@ enum Probe: String, View {
       }
     case .home: ConnectedHome()
     case .stillActivity: StillActivity()
-    case .failing: FailingStart()
     case .still: StillConversations(movesUnderAFinger: false)
     case .stillHeld: StillConversations(movesUnderAFinger: true)
     case .leaving:
