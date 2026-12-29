@@ -196,8 +196,8 @@ fit each other. The check cannot tell whether a commit really is the version nam
 compare the two: `gh api repos/<owner>/<repo>/commits/<tag> --jq .sha`.
 
 Dependabot does not touch `rust-toolchain.toml`. `rust-toolchain-bump.yml` reads the latest stable Rust daily and, when it
-is newer than `channel`, opens one pull request, "deps: Rust toolchain <ver>", from `deps/rust-toolchain`. A pull request
-opened with `GITHUB_TOKEN` starts no CI, so close and reopen it to run CI before merging.
+is newer than `channel`, keeps one issue open, "deps: Rust toolchain <ver>", which says what to change. It opens no pull
+request: `GITHUB_TOKEN` may create no branch in this repository. It closes the issue once `main` has the new version.
 
 The vendored forks in `core/vendor` (and the crates `[patch.crates-io]` replaces) are in the `ignore` list of the Cargo entry
 and move by hand: check them against upstream once a month. Each patch and its reason is in `core/vendor/README.md`.

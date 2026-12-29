@@ -83,7 +83,7 @@ export const PATH_RULES = [
   // test in ci-areas.test.mjs (and would otherwise turn every area on).
   // CI machinery: the area table, the workflow checker, ci:local, the push base, the watchdog, starved reruns, the
   // same-tree check, the nightly issue and the release gates, which decide what runs.
-  { areas: ['ci'], patterns: ['scripts/ci-areas*', 'scripts/check-ci-workflow*', 'scripts/ci-local*', 'scripts/ci-push-base*', 'scripts/ci-rerun-starved*', 'scripts/ci-same-tree*', 'scripts/ci-watchdog*', 'scripts/ci-nightly-issue*', 'scripts/server-release-gate*', 'scripts/desktop-gpui-gate*'] },
+  { areas: ['ci'], patterns: ['scripts/ci-areas*', 'scripts/check-ci-workflow*', 'scripts/ci-local*', 'scripts/ci-push-base*', 'scripts/ci-rerun-starved*', 'scripts/ci-same-tree*', 'scripts/ci-watchdog*', 'scripts/ci-nightly-issue*', 'scripts/rust-toolchain-bump*', 'scripts/server-release-gate*', 'scripts/desktop-gpui-gate*'] },
   // Steps of both workflows (server.yml's Go, rust-native and deny jobs; desktop-gpui.yml's gpui jobs) and of both release flows.
   { areas: ['ci'], patterns: ['scripts/retry-on*', 'scripts/install-ci-tool*', 'scripts/ci-sccache-start.sh', 'scripts/check-glibc-max.sh'] },
   // The release-notes rule of both release workflows (check-release-notes imports desktop-gpui-release-notes) and the

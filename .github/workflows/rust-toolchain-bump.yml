@@ -1,16 +1,18 @@
 name: rust toolchain bump
 # Dependabot does not update rust-toolchain.toml, so this reads the latest stable Rust once a day and, when it is newer
-# than `channel`, opens (or keeps) one pull request "deps: Rust toolchain <ver>" from the branch deps/rust-toolchain.
-# Privileged (contents + pull-requests: write): it checks out main only, uses no secret beyond GITHUB_TOKEN, and passes
-# every value through env. A pull request opened with GITHUB_TOKEN starts no workflow run, so its CI does not run by
-# itself: close and reopen the pull request (or push an empty commit to deps/rust-toolchain) to start CI before merging.
+# than `channel`, keeps one open issue "deps: Rust toolchain <ver>". It closes the issue once `channel` is current.
+# An issue, not a pull request: GITHUB_TOKEN may create no branch here (the ruleset "branches: only people create and
+# update", RELEASING.md) and open no pull request (a repository setting), and its pull request would start no CI. So a
+# person makes the change, and CI runs on it like on any other.
+# It checks out main only, can write nothing but issues, uses no secret beyond GITHUB_TOKEN, and passes every value
+# through env. scripts/rust-toolchain-bump.test.mjs runs the step.
 on:
   schedule:
     - cron: '41 4 * * *'
   workflow_dispatch:
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
+  issues: write
 concurrency:
   group: rust-toolchain-bump
   cancel-in-progress: false
@@ -24,7 +26,7 @@ jobs:
         with:
           ref: main
           persist-credentials: false
-      - name: Open or update the toolchain pull request
+      - name: Open, update or close the toolchain issue
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -36,31 +38,23 @@ jobs:
           current=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
           [[ "$current" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "unreadable channel: '$current'"; exit 1; }
           newest=$(printf '%s\n%s\n' "$current" "$latest" | sort -V | tail -n 1)
+          title="deps: Rust toolchain $latest"
+          # This workflow's own issue: anybody can open one with the same title.
+          gh api "repos/$GITHUB_REPOSITORY/issues?state=open&labels=dependencies&creator=github-actions%5Bbot%5D&per_page=100" > "$RUNNER_TEMP/open-issues.json"
+          open=$(jq -r '[.[] | select(.pull_request == null and .user.login == "github-actions[bot]" and (.title | startswith("deps: Rust toolchain ")))][0] // empty | "\(.number) \(.title)"' "$RUNNER_TEMP/open-issues.json")
+          number=${open%% *}
           if [ "$latest" = "$current" ] || [ "$newest" != "$latest" ]; then
             echo "Rust $current is current (stable is $latest)."
+            if [ -n "$number" ]; then gh issue close "$number" --comment "rust-toolchain.toml has $current now."; fi
             exit 0
           fi
-          title="deps: Rust toolchain $latest"
-          if [ -n "$(gh pr list --state open --head deps/rust-toolchain --search "\"$title\" in:title" --json number --jq '.[].number')" ]; then
-            echo "A pull request for $latest is already open."
+          if [ "$open" = "$number $title" ]; then
+            echo "Issue #$number for $latest is already open."
             exit 0
           fi
-          main_sha=$(git rev-parse HEAD)
-          if gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/deps/rust-toolchain" >/dev/null 2>&1; then
-            gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/deps/rust-toolchain" -f sha="$main_sha" -F force=true >/dev/null
+          body="Rust $latest is the latest stable; rust-toolchain.toml has $current. To update, change \`channel\` in rust-toolchain.toml and the version in CONTRIBUTING.md's rustup command on a branch, and open a pull request: CI runs clippy with \`-D warnings\`, so new lints show there. Release notes: https://github.com/rust-lang/rust/releases/tag/$latest. rust-toolchain-bump.yml closes this issue once main has the new version."
+          if [ -n "$number" ]; then
+            gh issue edit "$number" --title "$title" --body "$body"
           else
-            gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref=refs/heads/deps/rust-toolchain -f sha="$main_sha" >/dev/null
-          fi
-          sed -i "s/^channel = \".*\"$/channel = \"$latest\"/" rust-toolchain.toml
-          gh api -X PUT "repos/$GITHUB_REPOSITORY/contents/rust-toolchain.toml" \
-            -f branch=deps/rust-toolchain \
-            -f message="$title" \
-            -f content="$(base64 -w0 rust-toolchain.toml)" \
-            -f sha="$(git rev-parse HEAD:rust-toolchain.toml)" >/dev/null
-          existing=$(gh pr list --state open --head deps/rust-toolchain --json number --jq '.[0].number // empty')
-          if [ -n "$existing" ]; then
-            gh pr edit "$existing" --title "$title"
-          else
-            gh pr create --base main --head deps/rust-toolchain --title "$title" --label dependencies \
-              --body "Rust $latest is the latest stable (rust-toolchain.toml had $current). Opened by rust-toolchain-bump.yml with GITHUB_TOKEN, which starts no CI run: close and reopen this pull request to run CI."
+            gh issue create --title "$title" --label dependencies --body "$body"
           fi
