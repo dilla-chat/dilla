@@ -143,6 +143,7 @@ const row = {
     mark(); front();
     const r = await arrive();
     await dead();
+    mark();
     return { how, ...how === 'catching up' ? { was_up_to_date: there } : {}, ...r };
   },
 };
