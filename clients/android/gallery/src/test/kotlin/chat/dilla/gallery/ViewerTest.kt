@@ -19,6 +19,7 @@ import chat.dilla.conversation.ConversationScreen
 import chat.dilla.conversation.ConversationSheet
 import chat.dilla.conversation.ConversationState
 import chat.dilla.conversation.SaveResult
+import chat.dilla.conversation.Viewer
 import chat.dilla.gallery.Written.message
 import chat.dilla.gallery.Written.text
 import chat.dilla.model.FileCard
@@ -157,6 +158,22 @@ class ViewerTest : OnPhone(conversation) {
         repeat(3) { pass(500) }
         assertTrue("${said()}", !has("Close") && has("message deleted") && has("That message is no longer available"))
         compose.mainClock.autoAdvance = true
+    }
+
+    /** With nothing left to show it goes, whoever still shows it. */
+    @Test fun anEmptyViewerClosesItself() {
+        var closed = 0
+        show({ Viewer(three.copy(files = emptyList()), ConversationSheet.Viewer("a", "one", "today 20:21"), "#general", {}, {}, {}) { closed++ } }) { assertEquals(1, closed) }
+    }
+
+    /** What plays, or is about to, stops as the app is left. What stands still is not touched. */
+    @Test fun nothingPlaysOnInTheBackground() {
+        val of = listOf(MediaStep.Playing("0:18", 0.4f) to true, MediaStep.Loading to true, MediaStep.Paused("0:18", 0.4f) to false, MediaStep.Stopped to false)
+        for (sheet in listOf(null, "m")) for ((step, stops) in of) on(page(row(media(if (sheet == null) MediaKind.Sound else MediaKind.Video, step)), sheet)) {
+            leave()
+            assertEquals("$step, in the viewer: ${sheet != null}", if (stops) listOf(ConversationAction.Act("a", MessageAction.Pause("m"))) else emptyList(), sent)
+        }
+        on(page(row(media(MediaKind.Sound, MediaStep.Playing("0:18", 0.4f))), null)) { turn(); assertEquals("turned", emptyList<Any>(), sent) }
     }
 
     /** Whoever blocks somebody while a picture of theirs is large sees no more of it. */

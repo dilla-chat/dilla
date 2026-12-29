@@ -228,6 +228,14 @@ test('a network import is refused', () => {
   allowed('swift', ['case localNetwork', 'NetworkRow()', '// import Network']);
 });
 
+test('what tells the phone which file plays, or keeps it, is refused', () => {
+  refused('kt', /tells the phone/, ['val s = MediaSession(context, name)', 'import androidx.media3.session.MediaSessionService', 'class A : MediaLibraryService.MediaLibrarySession.Callback', 'Notification.MediaStyle()', 'val c = SimpleCache(a, b)', 'import coil3.compose.AsyncImage', 'import com.bumptech.glide.Glide']);
+  refused('swift', /tells the phone/, ['let v = AVPlayerViewController()', 'VideoPlayer(player: a)', 'MPNowPlayingInfoCenter.default()', 'MPRemoteCommandCenter.shared()', 'v.updatesNowPlayingInfoCenter = true', 'URLCache.shared', 'AVAssetDownloadTask()', 'import Kingfisher']);
+  allowed('kt', ['val media = MediaStep.Stopped', 'import chat.dilla.model.MediaKind', '// MediaSession: never']);
+  allowed('swift', ['v.updatesNowPlayingInfoCenter = false', 'let player = AVPlayer(playerItem: a)', '// no VideoPlayer']);
+  assert.equal(check('val s = MediaSession(a)', 'kt', { rules: 'code' }).length, 1);
+});
+
 test('a preview and a test tag are allowed', () => {
   allowed('kt', [
     'Modifier.testTag("send")', '@Preview(name = "Large", fontScale = 2f)\n@Composable\nprivate fun P() {\n  if (a) { Text("Save") }\n  Box(Modifier.size(8.dp))\n}\n',

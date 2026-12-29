@@ -1,5 +1,6 @@
 package chat.dilla.conversation
 
+import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -19,6 +20,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
@@ -27,6 +29,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -46,6 +49,9 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import chat.dilla.components.AboveField
 import chat.dilla.components.AttachSheet
 import chat.dilla.components.CallBarView
@@ -70,6 +76,7 @@ import chat.dilla.components.ToastHost
 import chat.dilla.components.Waiting
 import chat.dilla.components.WhoReacted
 import chat.dilla.components.isLowWindow
+import chat.dilla.components.isOn
 import chat.dilla.components.mark
 import chat.dilla.components.once
 import chat.dilla.components.rememberWriting
@@ -94,6 +101,7 @@ import chat.dilla.model.Excerpt
 import chat.dilla.model.FieldAction
 import chat.dilla.model.FieldClosed
 import chat.dilla.model.FieldState
+import chat.dilla.model.FileCard
 import chat.dilla.model.MessageAction
 import chat.dilla.model.MessageActionKind
 import chat.dilla.model.MessageBody
@@ -159,6 +167,7 @@ private fun Conversation(given: ConversationState, writesNext: Boolean, onWrites
     val once = remember(all) { all.orEmpty().once { it.key } }
     val content = remember(given.content, once) { (given.content as? Content.Rows)?.copy(rows = once.rows) ?: given.content }
     val state = if (once.rows === all) given else given.copy(content = content)
+    PausesInTheBackground(all.orEmpty(), send)
     Column(Modifier.fillMaxSize().background(Colors.ground).windowInsetsPadding(WindowInsets.safeDrawing)) {
         if (state.connection != null) ConnectionLineView(state.connection)
         val isShort = isShort()
@@ -191,6 +200,25 @@ private fun Conversation(given: ConversationState, writesNext: Boolean, onWrites
             field = { FieldItself(state.field, writing, onField, isShort) },
             strips = (state.field as? FieldState.Open)?.run { listOf(holds, files.isNotEmpty()).count { it } } ?: 0, hold,
         )
+    }
+}
+
+/** Nothing plays on, or begins to, once the app is left or the screen is locked: the phone would want a notification for it, and that says what is played. Turning the phone is not leaving. */
+@Composable
+private fun PausesInTheBackground(rows: List<ConversationRow>, send: (ConversationAction) -> Unit) {
+    val activity = LocalActivity.current
+    val now by rememberUpdatedState(rows)
+    val tell by rememberUpdatedState(send)
+    DisposableEffect(activity) {
+        val life = (activity as? LifecycleOwner)?.lifecycle
+        val left = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP && activity?.isChangingConfigurations != true) for (row in now) {
+                val message = (row as? ConversationRow.Message)?.message ?: continue
+                for (file in message.files) if ((file as? FileCard.File)?.media?.step?.isOn == true) tell(ConversationAction.Act(message.id, MessageAction.Pause(file.id)))
+            }
+        }
+        life?.addObserver(left)
+        onDispose { life?.removeObserver(left) }
     }
 }
 

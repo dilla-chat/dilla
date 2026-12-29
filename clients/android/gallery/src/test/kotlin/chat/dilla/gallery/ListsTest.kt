@@ -96,6 +96,34 @@ class ListsTest : OnPhone(home) {
             assertEquals(emptyList<Any>(), pressed)
         } }
     }
+    /** Neither a long press nor a swipe begins where a message has gone: both would be about nothing. */
+    @Test fun aGoneMessageIsNeitherHeldNorAnswered() {
+        val rows = listOf("the map", "the rope", "the key").map { ConversationRow.Message(message(it, Cast.mira.person(), "20:11", text(it))) }
+        for (swipes in listOf(false, true)) {
+            var now by mutableStateOf(rows)
+            val done = mutableListOf<Any>()
+            fun finger(which: Int, place: Offset) {
+                compose.onRoot().performTouchInput { down(which, place); if (swipes) repeat(12) { advanceEventTime(20); moveBy(which, Offset(25f, 0f)) } else { move(1000) } }
+                compose.mainClock.advanceTimeBy(1000)
+                compose.onRoot().performTouchInput { up(which) }
+                compose.waitForIdle()
+            }
+            show({ ConversationScreen(channel.copy(typing = null, content = Content.Rows(now))) { _, action -> if (action is ConversationAction.Act) done += action } }) {
+                val place = stops().first { it.speech().any { "the rope" in it } }.boundsInRoot.center
+                finger(0, place)
+                assertEquals("it does so while it is there, swipes: $swipes", 1, done.size)
+                done.clear()
+                later()
+                // Another finger holds the rows where they are.
+                compose.onRoot().performTouchInput { down(0, Offset(place.x, 300f)) }
+                compose.runOnIdle { now = rows - rows[1] }
+                compose.waitForIdle()
+                finger(1, place)
+                assertEquals("swipes: $swipes", emptyList<Any>(), done)
+                compose.onRoot().performTouchInput { up(0) }
+            }
+        }
+    }
     @Test fun goneInMessages() {
         val rows = (dms.rows as Loadable.Ready).value
         whatHasGoneIsNotPressed("Björn", listOf(rows, rows.filter { "Björn" !in it.title }).map { dms.copy(rows = Loadable.Ready(it)) }) { state, send -> DmsScreen(state, send) }

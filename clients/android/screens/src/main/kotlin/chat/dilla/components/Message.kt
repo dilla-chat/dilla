@@ -6,7 +6,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.gestures.horizontalDrag
@@ -453,7 +452,7 @@ private fun Modifier.onLongPress(enabled: Boolean, held: Held, open: () -> Unit)
         awaitEachGesture {
             // A part hears of the finger before the message around it does.
             held.byPart = false
-            val down = awaitFirstDown(requireUnconsumed = false)
+            val down = awaitDownOnARow()
             if (held.byPart || awaitLongPressOrCancellation(down.id) == null) return@awaitEachGesture
             feel.performHapticFeedback(HapticFeedbackType.LongPress)
             act()
@@ -478,7 +477,7 @@ private fun SwipeToReply(onReply: (() -> Unit)?, modifier: Modifier, swiped: Boo
         // no role: a reader answers by the action of the text.
         modifier.onSizeChanged { width = it.width }.onPlaced { place[0] = it }.pointerInput(Unit) {
             awaitEachGesture {
-                val down = awaitFirstDown(requireUnconsumed = false)
+                val down = awaitDownOnARow()
                 val here = place[0]?.takeIf { it.isAttached } ?: return@awaitEachGesture
                 val (x, width) = here.localToRoot(down.position).x to here.findRootCoordinates().size.width
                 if (x < Sizes.backSwipeEdge.toPx() || width - x < Sizes.backSwipeEdge.toPx()) return@awaitEachGesture

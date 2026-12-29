@@ -18,7 +18,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.changedToDown
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -59,8 +61,17 @@ internal fun <T : Any> LazyListScope.rows(rows: Once<T>, type: (T) -> KClass<*> 
 internal fun <T : Any> LazyListScope.rows(still: Still<T>, type: (T) -> KClass<*> = { it::class }, row: @Composable LazyItemScope.(at: Int, row: T) -> Unit) =
     rows(still.once, type) { at, it -> if (still.isGone(it)) Box(Modifier.drawWithContent {}.clearAndSetSemantics {}.takesNoPress()) { row(at, it) } else row(at, it) }
 
-/** No press begins below this, neither a short nor a long one. A finger that moves still moves the list. */
+/** No press begins below this, neither a short nor a long one, and no swipe: see [awaitDownOnARow]. A finger that moves still moves the list. */
 private fun Modifier.takesNoPress() = pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { if (it.changedToDown()) it.consume() } } }
+
+/**
+ * The finger that comes down on a row, also where a part of the row has taken it. What takes it on its way there, as a row that has gone does, keeps it. Without this a long press or a swipe
+ * would begin on nothing.
+ */
+internal suspend fun AwaitPointerEventScope.awaitDownOnARow(): PointerInputChange {
+    awaitFirstDown(requireUnconsumed = true, PointerEventPass.Initial)
+    return awaitFirstDown(requireUnconsumed = false)
+}
 
 /** The rows to draw, [once] as a list takes them, in the [list] that has the modifier [touch]. */
 internal class Still<T>(val once: Once<T>, val list: LazyListState, val touch: Modifier, val isTouched: Boolean, private val gone: Set<Any>) {

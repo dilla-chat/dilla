@@ -266,7 +266,7 @@ For a search, a notification, a pin, a reply and an answer in a thread alike, wh
 
 **Blocking somebody, or hiding their messages, while a page is open is followed like a removal,** and so is the way back: the state has the new `excerpt` (or `body`) at once, on every open page.
 
-**Under a finger the rows keep their order and nothing else** (`StillList` on the iPhone). Each is drawn in its newest state. One that is no longer in the list keeps its height and is empty: nothing to see, to read or to tap, **neither for the finger that lies on it as it lifts nor for another one**. No press begins there, short or long; a finger that moves still moves the list. What is new comes in once the finger is up.
+**Under a finger the rows keep their order and nothing else** (`StillList` on the iPhone). Each is drawn in its newest state. One that is no longer in the list keeps its height and is empty: nothing to see, to read or to tap, **neither for the finger that lies on it as it lifts nor for another one**. No press begins there, short or long, and no swipe to answer; a finger that moves still moves the list. What is new comes in once the finger is up.
 
 | Open | After a removal | After an edit |
 |---|---|---|
@@ -506,10 +506,20 @@ Pages: `D-5.3`, `44-2.2`, `Open2-1.2` (the same as `D-5.3`), `D-5.2`, and on no 
 - A file that this phone cannot play, that is too large or gone has no `media`, and a warning sign.
 
 ### What the view-model owes this screen
-- **One plays at a time.** Another one begins, and the first is `paused`. It goes on while one scrolls and in the viewer, and it stops when the conversation is left, when the message is removed or its author is blocked, and when a call begins.
+- **One plays at a time.** Another one begins, and the first is `paused`. It goes on while one scrolls and in the viewer, and it stops when the conversation is left, when the message is removed or its author is blocked, when a call begins, and **when the app goes to the background or the screen is locked**. The page sends `pause` for all that plays or loads as that happens; the view-model stops it also where no page is there to say so. Turning the phone is not leaving. It does not go on by itself afterwards.
+- **What is shown and played comes only from `Attachments::open`, and stays in memory.** No address from a message is loaded or given to a player. Nothing keeps it on the disk: no cache of a loader for pictures or of a player (Coil and Glide, `SimpleCache`; `URLCache`, `AVAssetDownloadTask`). A player that can read only a file gets a copy in the app's own folder, by the rule for copies below.
+- **The phone is not told what plays.** No media session, no notification, nothing on the lock screen, in Now Playing, on a watch or in a car: the name of a file is somebody's message. Two defaults of the platforms do it by themselves and are out:
+  - Android: `MediaSession`, with Media3's `MediaSessionService`.
+  - iPhone: `AVPlayerViewController`, and SwiftUI's `VideoPlayer`, which is one. Use an `AVPlayerLayer`, and no audio session that goes on in the background. Now Playing for a call is M3, and has no name of a file.
+- **Copies.** A decrypted file is written only for what cannot read memory, as the share sheet. It lies in a folder of the app's own that holds nothing else and is in no backup, under a random name of a folder, and only the last part of the file's own name is used. It goes when the sheet is closed, when it stops playing, when the message is removed or its author is blocked, when the conversation is left, and at every start. On Android that is `OpenCopies`, with its tests; the iPhone needs the same. Only Save puts something elsewhere.
 - `at` and `part` change once a second at most.
 - `play` first loads the file if it is not there: `loading`, and `pause` then gives it up.
-- Save: a picture or a video goes to the photos, another file where the person says. **The permission is asked for only at the tap.** Share is the phone's own sheet. What is written for it lies only in the app's own folder, and is removed when the sheet is closed and at every start.
+- Save: a picture or a video goes to the photos, another file where the person says. **The permission is asked for only at the tap.** Share is the phone's own sheet. For what is written for it, see the copies above.
+
+### Held by tests
+- `node scripts/check-phone-sources.mjs` refuses the names above in the sources of both phones.
+- A long press, and a swipe, do not begin on a row that has gone. A viewer that has nothing to show closes itself.
+- Once there is a view-model: after a removal no file is left and nothing plays.
 
 ### What the engine gives today, and what is open
 | The page shows | The engine has it | Until then |
@@ -519,5 +529,5 @@ Pages: `D-5.3`, `44-2.2`, `Open2-1.2` (the same as `D-5.3`), `D-5.2`, and on no 
 | How far a download is | not said | the spinner without a number |
 | How long a sound is | not in the descriptor | only the size, until it has been opened once |
 | A picture of a video | only if its sender sent one | the sign for a video |
-| Play, pause, how far | no: that is the desktop's own player | each phone's own |
+| Play, pause, how far | no: that is the desktop's own player | each phone's own, without `MediaSessionService` and without `AVPlayerViewController`: see above |
 | Save to a path | `Attachments::save` | the photos and the share sheet are the phone's |

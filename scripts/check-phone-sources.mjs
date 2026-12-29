@@ -2,7 +2,8 @@
 /**
  * The phones' views hold no word and no value of their own: those come from the design's data (gen-phone-design.mjs).
  * Refuses in .kt and .swift files a text, a colour, a length other than 0 and 1, a text style of the system's, a resource
- * taken by hand (R.string, stringResource), a tap without a role, a log call, and the network.
+ * taken by hand (R.string, stringResource), a tap without a role, a log call, the network, and what tells the phone which file
+ * plays or keeps files by itself (a media session, Now Playing, the disk cache of a loader).
  *   - Signs without a letter or a digit (‹ · +) are no text: the design draws them, and its data has no word for them.
  *   - A colour or a length that changes when the phone asks for more contrast comes from the look, not from Colors or Sizes.
  *   - The mark of a camera gets two words in one call: “cam”, which is drawn, and “camera”, which is said.
@@ -11,7 +12,7 @@
  *     id, a key, a content type, a semantics key, an animation's label, Font.custom's font, what error() says to a developer.
  *   - Every source under clients/android and clients/ios is read, and a new folder counts as views until RULES says otherwise. The
  *     gallery and its fixtures invent their texts and lengths: there those two rules do not hold. Tests, models and package
- *     files hold no view, or one that is wrong on purpose: there only the last two rules hold.
+ *     files hold no view, or one that is wrong on purpose: there only the last three rules hold.
  *   - What the generator wrote for the views is left out, file by file.
  * It reads the code as text, so it finds what is written plainly, not a value that hides behind a calculation.
  * `node scripts/check-phone-sources.mjs [folder…]`: all rules for these folders; without one, all of the above. Exit 1 on a finding.
@@ -252,6 +253,11 @@ const NETWORK = {
   kt: /\bjavax?\.net\b|\bokhttp3?\b|\bretrofit2?\b|\bio\.ktor\b|\bandroid\.webkit\b|\bHttpURLConnection\b/g,
   swift: /\bimport\s+(?:Network|WebKit|CFNetwork)\b|\bURLSession\w*|\bURLRequest\b|\bNWConnection\b|\bAsyncImage\b/g,
 };
+/** What tells the phone which file plays, or keeps files on its disk by itself: a lock screen would show the name of what somebody sent, and nobody would clear the copy. */
+const KEEPS_OR_TELLS = {
+  kt: /\bMedia(?:Library|Browser)?Session\w*|\bMedia(?:Browser|Controller)\w*|\bMediaStyle\b|\bSimpleCache\b|\bCacheDataSource\b|\bcoil3?\.|\bbumptech\b|\bsquareup\.picasso\b|\bDownloadManager\b/g,
+  swift: /\bAVPlayerViewController\b|\bVideoPlayer\b|\bMPNowPlaying\w*|\bMPRemoteCommand\w*|\bupdatesNowPlayingInfoCenter\s*=\s*true\b|\bURLCache\b|\bAVAssetDownload\w*|\bimport\s+(?:Kingfisher|SDWebImage\w*|Nuke\w*)\b/g,
+};
 /** Before a string that is a name for the code, not a text. */
 const NAMES = /(?:\b(?:testTag|layoutId|SemanticsPropertyKey(?:<\w+>)?|ContentType)\(\s*(?:\w+\s*=\s*)?|\b(?:key|contentType|layoutId)\s*=\s*(?:\{\s*)?|\.(?:accessibilityIdentifier|id|named)\(\s*|\.(?:matchedGeometryEffect\(\s*id|coordinateSpace\(\s*name):\s*|\b(?:Font\.custom|UIFont)\(\s*(?:name:\s*)?|(?<![\w.])error\(\s*)$/;
 const ANIMATIONS = /^(?:animate\w*|Animated\w*|Crossfade|\w*Transition)$/;
@@ -306,6 +312,7 @@ export function check(source, language, { rules = 'views', palette = false, keys
   }
   for (const m of code.matchAll(LOGS[language])) add(m.index, 'a log call: the shell logs nothing');
   for (const m of code.matchAll(NETWORK[language])) add(m.index, 'the network: the shell calls nothing');
+  for (const m of code.matchAll(KEEPS_OR_TELLS[language])) add(m.index, 'a player or a loader that tells the phone what it plays, or keeps it on the disk');
   return [...found.values()].sort((a, b) => a.line - b.line);
 }
 

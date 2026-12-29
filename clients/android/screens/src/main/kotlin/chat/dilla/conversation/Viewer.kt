@@ -101,12 +101,16 @@ import kotlinx.coroutines.flow.drop
 /** What of a message can be seen large: its pictures, and the videos that play here. Of somebody who is blocked nothing, until it is asked for. */
 internal val MessageRow.shownLarge: List<FileCard> get() = if ((body as? MessageBody.Blocked)?.shown == null && body is MessageBody.Blocked) emptyList() else files.filter { it is FileCard.Picture || (it as? FileCard.File)?.media?.kind == MediaKind.Video }
 
-/** A picture or a video on a page of its own, and beside it the others of its message. [place]: where it was written, or null between two. */
+/** A picture or a video on a page of its own, and beside it the others of its message. With none left it closes itself. [place]: where it was written, or null between two. */
 @Composable
-internal fun Viewer(message: MessageRow, state: ConversationSheet.Viewer, place: String?, act: (MessageAction) -> Unit, onView: (String) -> Unit, onSettings: () -> Unit, onClose: () -> Unit) {
+fun Viewer(message: MessageRow, state: ConversationSheet.Viewer, place: String?, act: (MessageAction) -> Unit, onView: (String) -> Unit, onSettings: () -> Unit, onClose: () -> Unit) {
     val files = message.shownLarge
     val at = files.indexOfFirst { it.id == state.file }.coerceAtLeast(0)
-    val file = files[at]
+    val file = files.getOrNull(at)
+    if (file == null) {
+        LaunchedEffect(Unit) { onClose() }
+        return
+    }
     val pulled = remember { Pulled() }
     val zoom = remember(file.id) { Zoom() }
     val count = Words.d5NOfTotal(at + 1, files.size)

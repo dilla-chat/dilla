@@ -39,6 +39,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import chat.dilla.design.DillaTheme
 import chat.dilla.design.LocalSecretPages
@@ -94,9 +95,16 @@ abstract class OnPhone(private val family: Built) {
         return compose.runOnUiThread { content.all().firstNotNullOf { it.onCreateInputConnection(EditorInfo()) } }
     }
 
+    /** The app is left, or the screen locked, and then opened again. */
+    protected fun leave(isBack: Boolean = true) { launched.moveToState(Lifecycle.State.CREATED); if (isBack) launched.moveToState(Lifecycle.State.RESUMED) }
+    /** The phone is turned: the page goes, and the app is not left. */
+    protected fun turn() { launched.recreate() }
+    private lateinit var launched: ActivityScenario<ComponentActivity>
+
     protected fun show(screen: @Composable () -> Unit, width: Int = 412, height: Int = 915, text: Float = 1f, keyboard: Int = 0, test: () -> Unit) {
         RuntimeEnvironment.setQualifiers("w${width}dp-h${height}dp-${if (width > height) "land" else "port"}-xhdpi")
         ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
+            launched = scenario
             // A model of a fixture is made while it is shown: once, not at each recomposition.
             scenario.onActivity { activity ->
                 activity.setContent { DillaTheme(LookSettings(text, contrast = false, reducedMotion = false), PlaceholderPictures) { CompositionLocalProvider(LocalSecretPages provides remember { SecretPages {} }) { Box(Modifier.fillMaxSize()) { screen() } } } }
