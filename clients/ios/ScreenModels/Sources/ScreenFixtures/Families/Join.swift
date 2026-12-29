@@ -180,7 +180,15 @@ extension Fixtures {
     Fixture("Start:state=unknown", StartState(address: Cast.midgard.host, unfinished: .unknown(instance: instance, asking: false)), next: typing),
     Fixture("Start:state=forget", StartState(address: Cast.midgard.host, unfinished: .unknown(instance: instance, forget: .asked)), sends: StartAction.self),
     Fixture("Start:state=unfinished", StartState(address: Cast.midgard.host, unfinished: .unknown(instance: instance, isMade: true)), next: typing),
+    Fixture("Start:state=otherinstance", doubted(.otherInstance), next: typing),
+    Fixture("Start:state=wait", doubted(.tooManyTries(seconds: 42)), next: typing),
+    Fixture("Start:state=madeinvite", StartState(invite: Secret(Cast.Invites.raid), address: Cast.midgard.host, unfinished: .unknown(instance: instance, isMade: true), inviteHost: instance), next: typing),
     Fixture("SignIn:state=mayexist", SignInState(instance: Cast.midgard.host, name: Cast.mira.handle, password: Secret(Cast.Secrets.password), problem: .accountMayExist, accountMayExist: true), next: typing),
     Fixture("Start:state=unknowninvite", StartState(invite: Secret(Cast.Invites.raid), address: Cast.midgard.host, unfinished: .unknown(instance: instance, asking: false), inviteHost: instance), next: typing),
   ]
+
+  /// It was asked again, and that came to nothing.
+  private static func doubted(_ failure: AccountFailure) -> StartState {
+    StartState(address: Cast.midgard.host, unfinished: .unknown(instance: instance, failure: failure))
+  }
 }

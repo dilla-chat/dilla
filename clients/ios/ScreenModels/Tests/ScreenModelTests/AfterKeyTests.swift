@@ -107,6 +107,10 @@ private func shared(_ name: String) throws -> [String: Any] {
 
   // MARK: The tables
 
+  private let kinds = ["made", "refused", "noAccount", "lost", "notSent", "tooManyTries", "otherInstance", "failed"]
+  /// Each with all that can be held.
+  private var everyAnswer: Set<String> { Set(kinds.flatMap { kind in (Held.allCases.map { "\($0)" } + ["unread"]).map { "\(kind) \($0)" } }) }
+
   @Test func everyAnswerLeadsWhereTheTableSays() throws {
     var seen: [String: Set<String>] = [:]
     for row in try rows("cases") {
@@ -115,10 +119,9 @@ private func shared(_ name: String) throws -> [String: Any] {
       seen[name, default: []].insert("\(try word(row["answer"]).0) \(held.map { "\($0)" } ?? "unread")")
     }
     // A combination that nobody has decided is a gap in the table, and not something for this phone to decide.
-    let kinds = ["made", "refused", "noAccount", "lost", "notSent", "tooManyTries", "otherInstance", "failed"]
-    let all = Set(kinds.flatMap { kind in (Held.allCases.map { "\($0)" } + ["unread"]).map { "\(kind) \($0)" } })
-    let whole = seen.filter { $0.value.isSuperset(of: all) }.keys
-    #expect(whole.count == 3, "\(seen.mapValues { all.subtracting($0).sorted() })")
+    let whole = seen.filter { $0.value.isSuperset(of: everyAnswer) }.keys
+    #expect(whole.count == 3, "\(seen.mapValues { everyAnswer.subtracting($0).sorted() })")
+    #expect(seen["the account was made, and held() cannot be read"] == Set(kinds.map { "\($0) unread" }))
   }
 
   @Test func whatAPressDoesFirst() throws {
@@ -135,6 +138,36 @@ private func shared(_ name: String) throws -> [String: Any] {
       try check(state(row["before"]).startOver(held: held(row["held"])), row["next"], "start over, \(row["held"] ?? "")")
     }
     #expect(seen.count == Held.allCases.count + 1)
+  }
+
+  @Test func whatStartOverDoesAtOnce() throws {
+    let all = try rows("startOverPressed")
+    #expect(all.count == 5)
+    for row in all {
+      let next = try state(row["before"]).startingOver
+      #expect(try next == state(row["next"]), "\(row)")
+      #expect(!next.takes(.startOver) && !next.takes(.continue))
+    }
+  }
+
+  @Test func whereAskingAgainLeads() throws {
+    var seen: Set<String> = []
+    for row in try rows("askAgain") {
+      let wasMade = try row["before"].map { try word($0).0 == "made" } ?? false, next = try #require(row["next"] as? Row)
+      seen.insert("\(wasMade ? "made " : "")\(try word(row["answer"]).0) \(try word(row["held"]).0)")
+      let start = Unfinished.unknown(instance: host, isMade: wasMade, failure: .otherInstance).asked
+      #expect(start == .unknown(instance: host, asking: true, isMade: wasMade))
+      let got = try start.after(answer(row["answer"]), held: held(row["held"]))
+      switch (next["to"] as? String, next["unfinished"] as? String) {
+      case ("made", nil): #expect(got == .made, "\(row)")
+      case ("start", "noAccount"): #expect(got == .shows(.noAccount), "\(row)")
+      case ("start", let what?): #expect(try got == .shows(.unknown(instance: host, isMade: what == "made", failure: failure(next["failure"]))), "\(row)")
+      default: Issue.record("\(row)")
+      }
+    }
+    #expect(seen == everyAnswer.union(kinds.map { "made \($0) unread" }), "a row is missing or new")
+    let asked = Unfinished.unknown(instance: host, asking: true, forget: .asked)
+    #expect(asked.after(.lost, held: .unsure) == .shows(.unknown(instance: host, forget: .asked, failure: .connectionDropped)), "the question stays open")
   }
 
   @Test func whichCallAPressBecomes() throws {
@@ -159,9 +192,7 @@ private func shared(_ name: String) throws -> [String: Any] {
       }
       #expect(try answer(row["answer"]).whileForgetting(held: held(row["held"])) == next, "\(row)")
     }
-    // Only without a trace of the keys on this phone does an answer end it, so "no account" stands there with all that can be held.
-    let noAccount = Set((Held.allCases.map { "\($0)" } + ["unread"]).map { "noAccount \($0)" })
-    #expect(seen == noAccount.union(["made nothing", "made unread", "lost nothing", "notSent nothing", "failed nothing", "failed unread", "tooManyTries nothing", "otherInstance nothing", "refused nothing"]), "a row is missing or new")
+    #expect(seen == everyAnswer, "a row is missing or new")
   }
 
   @Test func whatTheNextStartSays() throws {

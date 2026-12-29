@@ -19,8 +19,32 @@ public enum Unfinished: Equatable, Sendable, Discreet {
   /// None was made. The recovery key that was shown is over.
   case noAccount
   /// The answer was lost, so it may be there, and with `isMade` it is and is not finished. Only a certain answer ends this, or the person
-  /// who forgets it. `asking`: the instance is asked again. `forget`: the person is asked whether to forget it.
-  case unknown(instance: Host, asking: Bool = false, forget: Forget? = nil, isMade: Bool = false)
+  /// who forgets it. `asking`: the instance is asked again. `forget`: the person is asked whether to forget it. `failure`: why the last asking came to
+  /// nothing, with which it is as unknown as before. While that is a wait with seconds, the instance is not asked.
+  case unknown(instance: Host, asking: Bool = false, forget: Forget? = nil, isMade: Bool = false, failure: AccountFailure? = nil)
+
+  /// What `StartAction.askAgain` does with the page, before the engine's `resume()` is called.
+  public var asked: Unfinished {
+    guard case .unknown(let instance, _, let forget, let isMade, _) = self else { return self }
+    return .unknown(instance: instance, asking: true, forget: forget, isMade: isMade)
+  }
+
+  /// Decided as on the page of the key (`RecoveryKeyState.after`), by what the engine says after this answer. Only that an answer was lost
+  /// is said here as well: nothing else on Start says that there is no connection.
+  public func after(_ answer: AccountAnswer, held: Held?) -> AfterAsking {
+    guard case .unknown(let instance, _, let forget, let isMade, _) = self else { return .shows(self) }
+    if answer == .made { return .made }
+    if held == .keys || held == .nothing && answer == .noAccount { return .shows(.noAccount) }
+    return .shows(.unknown(instance: instance, forget: forget, isMade: held.map { $0 == .unfinished } ?? isMade, failure: answer.failure(mayExist: false)))
+  }
+}
+
+/// Where `StartAction.askAgain` leads.
+public enum AfterAsking: Equatable, Sendable {
+  /// To the second factor.
+  case made
+  /// Start stays, with this. For `noAccount` the engine's `reset()` goes first, where keys are held.
+  case shows(Unfinished)
 }
 
 public enum StartProblem: Equatable, Sendable, CaseIterable { case couldNotConnect, badInvite }
@@ -50,14 +74,15 @@ public struct StartState: Equatable, Sendable, Discreet {
 
   /// The invite leads to where an account may be already, so it is not used: a second key would take the place of the first. An
   /// address leads to signing in, and an invite to another instance to an account there: both stay open.
-  public var isRefused: Bool { if case .unknown(let instance, _, _, _) = unfinished { inviteHost == instance } else { false } }
+  public var isRefused: Bool { if case .unknown(let instance, _, _, _, _) = unfinished { inviteHost == instance } else { false } }
 
   /// Whether the action means anything now. A second tap may come before the screen shows that the first one is under way.
   public func takes(_ action: StartAction) -> Bool {
     switch (action, unfinished) {
-    case (.askAgain, .unknown(_, asking: false, forget: nil, _)), (.forgetDevice, .unknown(_, _, forget: nil, _)): !checking
+    case (.askAgain, .unknown(_, asking: false, forget: nil, _, let failure)): !checking && failure?.isWait != true
+    case (.forgetDevice, .unknown(_, _, forget: nil, _, _)): !checking
     // Once the instance has answered there is nothing to forget.
-    case (.forgetSignUp, .unknown(_, _, let forget, _)), (.keepSignUp, .unknown(_, _, let forget, _)): forget.isOpen
+    case (.forgetSignUp, .unknown(_, _, let forget, _, _)), (.keepSignUp, .unknown(_, _, let forget, _, _)): forget.isOpen
     case (.askAgain, _), (.forgetDevice, _), (.forgetSignUp, _), (.keepSignUp, _): false
     case (.connect, _): !checking && !isRefused
     default: !checking

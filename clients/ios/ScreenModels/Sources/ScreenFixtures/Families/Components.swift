@@ -187,7 +187,7 @@ extension Fixtures {
       .open(OpenField(text: Cast.Links.map, place: .thread, fetchesPreview: true)),
       .open(OpenField(text: Cast.Messages.hereTheyAre, place: .room(Cast.Rooms.lounge), files: [
         .upload(id: "map", name: Cast.Files.map, picture: picture("map"), .uploading(Progress(done: 1, total: 2))), .upload(id: "sunset", name: Cast.Files.sunset, picture: picture("sunset"), .failed(code: Cast.Technical.otherError)),
-        .upload(id: "large", name: Cast.Files.tooLarge, picture: nil, .tooLarge), .upload(id: "plan", name: Cast.Files.plan, picture: nil, .ready(size: "1.2 MB")),
+        .upload(id: "large", name: Cast.Files.tooLarge, picture: nil, .tooLarge()), .upload(id: "plan", name: Cast.Files.plan, picture: nil, .ready(size: "1.2 MB")),
         .upload(id: "horn", name: Cast.Files.horn, picture: nil, .paused), .upload(id: "old", name: Cast.Files.oldMap, picture: picture("old"), .waiting),
       ])),
       .closed(.onlySomeMayPost(channel: Cast.Channels.announcements)), .closed(.mayNotWrite(channel: Cast.Channels.officers)), .closed(.timedOut(until: "20:40")), .closed(.waitsForUpdate),

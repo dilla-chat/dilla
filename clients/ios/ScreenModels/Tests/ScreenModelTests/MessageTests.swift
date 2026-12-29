@@ -93,7 +93,7 @@ private let whole = ["שָׁלוֹם מי בא?", "مرحبا.pdf", "👩‍👩
     #expect(!field(" \n"))
     #expect(!field(left: -1))
     #expect(!field(slowFor: "0:42"))
-    for step: UploadStep in [.reading, .preparing, .uploading(Progress(done: 1, total: 2)), .paused, .waiting, .failed(code: "x"), .tooLarge] { #expect(!field(files: [file(step)]), "\(step)") }
+    for step: UploadStep in [.reading, .preparing, .uploading(Progress(done: 1, total: 2)), .paused, .waiting, .failed(code: "x"), .tooLarge()] { #expect(!field(files: [file(step)]), "\(step)") }
   }
 
   /// Everything that holds a text of a person, filled with one that no log line and no report of a crash may show.

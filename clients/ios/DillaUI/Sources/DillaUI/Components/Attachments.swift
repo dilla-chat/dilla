@@ -111,13 +111,13 @@ extension UploadStep {
     case .uploading: Words.shellTrayUploading()
     case .paused: Words.ePaused()
     case .waiting: Words.eWaitingForTheConnection()
-    case .failed(let code): Words.shellTrayFailed(code: code)
-    case .tooLarge: Words.shellTrayOverLimit()
+    case .failed(let code): didNotWork(code, unknown: Words.s48Failed()) { Words.shellTrayFailed(code: $0) }
+    case .tooLarge(let instance): instance.map { Words.eFileIsLargerThan(instance: $0.shown.isolated) } ?? Words.shellTrayOverLimit()
     case .ready(let size): Words.dEASizeReadyToSend(size: size)
     }
   }
   fileprivate var hasFailed: Bool { if case .failed = self { true } else { false } }
-  fileprivate var isWrong: Bool { hasFailed || self == .tooLarge }
+  fileprivate var isWrong: Bool { if case .tooLarge = self { true } else { hasFailed } }
 
   /// How much of the line along the lower edge is filled.
   fileprivate var share: CGFloat {

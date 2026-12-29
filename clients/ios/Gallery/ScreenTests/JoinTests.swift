@@ -424,6 +424,41 @@ private let small = CGSize(width: 360, height: 640)
     for id in ["RecoveryKey", "RecoveryKey:state=making"] { #expect(try await !Hosted.open(id).spoken.contains("Start over")) }
   }
 
+  /// From the press on: `held()` is asked, and what follows takes a while.
+  @Test func startOverIsPressedOnce() async throws {
+    for failure: AccountFailure in [.otherInstance, .connectionDropped, .failed(code: "E_STORE")] {
+      var state = shown
+      state.failure = failure
+      let model = Played(state) { (state: RecoveryKeyState, action: RecoveryKeyAction) in action == .startOver ? state.startingOver : state }
+      let page = await Hosted(RecoveryKeyState.screen(model))
+      try await page.press("Start over")
+      #expect(try page.isOff("Start over") && page.isOff("I saved it"), "\(failure)")
+      #expect(!page.spoken.contains("Try again") && !page.spoken.contains("Creating account…"), "\(page.spoken)")
+      for label in ["Start over", "I saved it"] { _ = try page.stop(label).element.accessibilityActivate() }
+      #expect(model.sent == [.startOver], "\(failure)")
+    }
+  }
+
+  /// Else a person asks for ever, and nobody tells them that there is nothing left to ask.
+  @Test func startSaysWhyAskingCameToNothing() async throws {
+    let another = "There is another Dilla instance at this address now. The account you started cannot be finished here. If the change is permanent, forget this device."
+    let all: [(AccountFailure, String)] = [
+      (.otherInstance, another), (.connectionDropped, "The connection dropped. Check it and try again."), (.failed(code: "E_STORE"), "That did not work (E_STORE). Try again."),
+      (.failed(code: "Call me"), "That didn’t work. Try again."), (.tooManyTries(seconds: nil), Words.onboardingErrorRateLimitedNoWait()), (.tooManyTries(seconds: 42), Words.onboardingErrorRateLimited(seconds: 42)),
+    ]
+    for (failure, words) in all {
+      for isMade in [false, true] {
+        let model = played(StartState(unfinished: .unknown(instance: host, isMade: isMade, failure: failure))), page = await Hosted(StartState.screen(model))
+        let waits = failure == .tooManyTries(seconds: 42), doubt = isMade ? Words.a3AccountIsNotFinished() : unknown
+        #expect(page.spoken.filter { $0 == words }.count == 1 && page.spoken.contains(doubt), "\(page.spoken)")
+        #expect(page.spoken.filter { $0 == "Try again" }.count == (waits ? 0 : 1), "\(failure)")
+        if !waits { try await page.press("Try again") }
+        try await page.press("Forget this device")
+        #expect(model.sent == (waits ? [.forgetDevice] : [.askAgain, .forgetDevice]))
+      }
+    }
+  }
+
   /// The account is there for certain, and only not finished. Every page says so, and none that nobody knows.
   @Test func anAccountThatWasMadeIsSaidToBe() async throws {
     var key = shown

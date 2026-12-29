@@ -252,36 +252,43 @@ extension RecoveryKeyState {
   /// nothing: only `resume()` finds that there is none.
   public func after(_ answer: AccountAnswer, held: Held?) -> AfterKey {
     var next = self
-    (next.busy, next.failure, next.held) = (false, nil, held.map { $0 == .nothing ? .unsure : $0 } ?? .unsure)
-    switch answer {
-    case .made: return .made
-    case .refused(let why):
-      next.refusal = why
-      if held == .keys { return .keyIsVoid(why) }
-    case .noAccount: if held == .keys || held == .nothing { return .keyIsVoid(refusal) }
-    // With keys that no account can have, nothing went out.
-    case .lost: if held == .keys { next.failure = .connectionDropped }
-    case .notSent: next.failure = .connectionDropped
-    case .tooManyTries(let seconds): next.failure = .tooManyTries(seconds: seconds)
-    case .otherInstance: next.failure = .otherInstance
-    case .failed(let code): next.failure = .failed(code: code)
+    if case .refused(let why) = answer { next.refusal = why }
+    switch (answer, held) {
+    case (.made, _): return .made
+    case (.refused, .keys), (.noAccount, .keys), (.noAccount, .nothing): return .keyIsVoid(next.refusal)
+    default: break
     }
+    (next.busy, next.held) = (false, doubt(held))
+    next.failure = answer.failure(mayExist: next.mayExist)
     if next.held == .unfinished { next.refusal = nil } // an account that was made was not refused
     return .stays(next)
   }
 
-  /// What the press of `RecoveryKeyAction.startOver` does. `held` is asked at the press: the page may have been drawn long before. Only
-  /// where no account can have the keys do they go without a question. With nothing held the account may be finished, so that is asked.
+  /// What was made stays made, also where the engine cannot say it now. Nothing held may be a finished account.
+  private func doubt(_ now: Held?) -> Held {
+    switch now {
+    case nil: held == .unfinished ? .unfinished : .unsure
+    case .nothing: .unsure
+    case let now?: now
+    }
+  }
+
+  /// What `RecoveryKeyAction.startOver` does with the page at the press, before `held()` is asked: from then on neither it nor
+  /// `continue` is taken again.
+  public var startingOver: RecoveryKeyState {
+    var next = self
+    next.busy = true
+    return next
+  }
+
+  /// What that press does, after `startingOver`. `held` is asked at the press: the page may have been drawn long before. Only where no
+  /// account can have the keys do they go without a question. With nothing held the account may be finished, so that is asked.
   public func startOver(held: Held?) -> AfterKey {
     var next = self
-    next.held = .unsure
-    switch held {
-    case .keys: return .keyIsVoid(nil)
-    case .nothing: return .asks(next.asked)
-    case .unfinished: next.held = .unfinished
-    case .unsure, nil: break
-    }
-    next.forget = .asked
+    if held == .keys { return .keyIsVoid(nil) }
+    next.held = doubt(held)
+    if held == .nothing { return .asks(next.asked) }
+    (next.busy, next.forget) = (false, .asked)
     return .stays(next)
   }
 }
@@ -297,6 +304,18 @@ public enum Forgetting: Equatable, Sendable {
 }
 
 extension AccountAnswer {
+  /// What a page says went wrong. Where an account `mayExist`, the page says so when an answer was lost, and nothing of the connection.
+  func failure(mayExist: Bool) -> AccountFailure? {
+    switch self {
+    case .lost: mayExist ? nil : .connectionDropped
+    case .notSent: .connectionDropped
+    case .tooManyTries(let seconds): .tooManyTries(seconds: seconds)
+    case .otherInstance: .otherInstance
+    case .failed(let code): .failed(code: code)
+    case .made, .noAccount, .refused: nil
+    }
+  }
+
   public func whileForgetting(held: Held?) -> Forgetting {
     switch self {
     case .made: .made

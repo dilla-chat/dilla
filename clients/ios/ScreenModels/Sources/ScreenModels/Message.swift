@@ -112,7 +112,8 @@ public enum UploadStep: Equatable, Sendable {
   case paused
   case waiting
   case failed(code: String)
-  case tooLarge
+  /// It never goes. `over`: the instance whose own limit it is over; nil for the limit of Dilla.
+  case tooLarge(over: Host? = nil)
   case ready(size: String)
 
   /// Whether it only needs time.
@@ -121,6 +122,15 @@ public enum UploadStep: Equatable, Sendable {
     case .reading, .preparing, .uploading, .paused, .waiting: true
     case .failed, .tooLarge, .ready: false
     }
+  }
+}
+
+/// What a file shows that did not go to `instance`, by the code of the engine or of the instance. One that is too large is not tried again.
+public func uploadFailed(code: String, instance: Host) -> UploadStep {
+  switch code {
+  case "E_ATTACHMENT_TOO_LARGE": .tooLarge()
+  case "E_TOO_LARGE": .tooLarge(over: instance)
+  default: .failed(code: code)
   }
 }
 

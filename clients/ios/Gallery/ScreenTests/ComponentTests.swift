@@ -111,6 +111,28 @@ import UIKit
     #expect(!pull.closes(at: 160, heading: 20), "thrown back up")
   }
 
+  /// A code that is not our own is a text of somebody else.
+  @Test func onlyOurOwnCodesAreShown() async throws {
+    func said(_ code: String) async -> [String] {
+      await Hosted(VStack { ToastView(says: .didNotWork(code: code), onAction: {}); MessageField(state: field(.failed(code: code)), onAction: { _ in }) }).spoken
+    }
+    let ours = await said("E_STORE"), theirs = await said("Call me")
+    #expect(ours.filter { $0.contains("E_STORE") }.count == 2, "\(ours)")
+    #expect(!theirs.contains { $0.contains("Call me") } && theirs.contains { $0.contains(Words.privateResultFailed()) } && theirs.contains { $0.contains(Words.s48Failed()) }, "\(theirs)")
+  }
+
+  private func field(_ step: UploadStep) -> FieldState { .open(OpenField(place: .thread, files: [.upload(id: "1", name: "a.png", picture: nil, step)])) }
+
+  /// It can never go, so nobody is told to try again.
+  @Test func aFileThatIsTooLargeSaysWhoseLimitItIs() async throws {
+    let host = try #require(Host.of(Cast.midgard.host))
+    for (code, words, retries) in [("E_ATTACHMENT_TOO_LARGE", "Over 25 MB", false), ("E_TOO_LARGE", "This file is larger than \(host.shown) allows.", false), ("E_ATTACHMENT_READ", "failed (E_ATTACHMENT_READ)", true)] {
+      let page = await Hosted(MessageField(state: field(uploadFailed(code: code, instance: host)), onAction: { _ in }))
+      #expect(page.spoken.contains { $0.contains(words) }, "\(page.spoken)")
+      #expect(page.spoken.contains { $0.contains("Remove") } && page.spoken.contains { $0.lowercased().contains("retry") } == retries, "\(page.spoken)")
+    }
+  }
+
   // MARK: Toasts
 
   @Test func aToastIsSpokenOnce() async throws {

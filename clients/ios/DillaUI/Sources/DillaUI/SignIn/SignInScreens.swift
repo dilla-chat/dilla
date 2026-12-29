@@ -8,7 +8,7 @@ struct StartScreen: View {
   let send: (StartAction) -> Void
 
   var body: some View {
-    let doubt: (instance: Host, forget: Forget?, isMade: Bool)? = if case .unknown(let instance, _, let forget, let isMade) = state.unfinished { (instance, forget, isMade) } else { nil }
+    let doubt: (instance: Host, forget: Forget?, isMade: Bool)? = if case .unknown(let instance, _, let forget, let isMade, _) = state.unfinished { (instance, forget, isMade) } else { nil }
     page.withSheet(isOpen: doubt?.forget != nil, onClose: { if doubt?.forget.isOpen == true { send(.keepSignUp) } }) {
       if let doubt, let forget = doubt.forget { ForgetSignUp(instance: doubt.instance, forget: forget, isMade: doubt.isMade, keep: { send(.keepSignUp) }, forgetIt: { send(.forgetSignUp) }) }
     }
@@ -31,8 +31,9 @@ struct StartScreen: View {
       .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
       switch state.unfinished {
       case .noAccount: BannerView(kind: .warning, text: Words.a3NoAccountStartOver()).padding(.top, Sizes.fieldBelow)
-      case .unknown(let instance, let asking, _, let isMade):
-        AccountUnknown(instance: instance.shown, askAgain: asking ? nil : { send(.askAgain) }, isMade: isMade).padding(.top, Sizes.fieldBelow)
+      case .unknown(let instance, let asking, _, let isMade, let failure):
+        if let failure { NotMade(failure: failure, instance: instance, mayExist: true, tryAgain: nil).padding(.top, Sizes.fieldBelow) }
+        AccountUnknown(instance: instance.shown, askAgain: asking || failure?.isWait == true ? nil : { send(.askAgain) }, isMade: isMade).padding(.top, Sizes.fieldBelow)
         TextButton(title: Words.bootRevokedAction(), quiet: true) { send(.forgetDevice) }.disabled(state.checking).frame(maxWidth: .infinity)
       case nil: EmptyView()
       }
@@ -75,7 +76,7 @@ struct StartScreen: View {
 
   private var inviteProblem: String? {
     if state.isRefused, let host = state.inviteHost {
-      let isMade = if case .unknown(_, _, _, let isMade) = state.unfinished { isMade } else { false }
+      let isMade = if case .unknown(_, _, _, let isMade, _) = state.unfinished { isMade } else { false }
       return AccountUnknown.words(host.shown, isMade: isMade)
     }
     return state.problem == .badInvite ? Words.a1CouldNotJoinPasteA() : nil

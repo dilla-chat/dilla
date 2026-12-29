@@ -86,7 +86,7 @@ struct ToastView: View {
 extension Toast.Says {
   var text: String {
     switch self {
-    case .didNotWork(let code): Words.factorErrorOther(code: code)
+    case .didNotWork(let code): DillaUI.didNotWork(code) { Words.factorErrorOther(code: $0) }
     case .blocked(let name): Words.blockBlocked(name: name.isolated)
     case .noLongerInRoom(let room): Words.j3YouAreNoLongerIn(room: room.isolated)
     case .filesTooLarge: Words.shellTrayOverLimitToast()

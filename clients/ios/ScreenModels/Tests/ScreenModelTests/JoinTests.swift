@@ -67,6 +67,10 @@ import ScreenModels
       #expect(sheet.takes(.join) == !busy && sheet.takes(.edit(secret)) == !busy && sheet.takes(.cancel))
       #expect(StartState(unfinished: .unknown(instance: host, asking: busy)).takes(.askAgain) == !busy)
     }
+    for failure: AccountFailure in [.connectionDropped, .otherInstance, .failed(code: "E_STORE"), .tooManyTries(seconds: nil), .tooManyTries(seconds: 42)] {
+      let start = StartState(unfinished: .unknown(instance: host, failure: failure))
+      #expect(start.takes(.askAgain) == (failure != .tooManyTries(seconds: 42)) && start.takes(.forgetDevice), "\(failure)")
+    }
     #expect(!StartState(unfinished: .noAccount).takes(.askAgain) && !StartState().takes(.askAgain))
   }
 

@@ -163,10 +163,10 @@ private struct ToRead: View {
 }
 
 /// Why the last try came to nothing.
-private struct NotMade: View {
+struct NotMade: View {
   let failure: AccountFailure
   let instance: Host
-  let busy: Bool
+  var busy = false
   /// Then nobody knows that no account was made.
   var mayExist = false
   /// Nil where a banner below this one has the button.
@@ -207,12 +207,12 @@ struct RecoveryKeyScreen: View {
   }
 
   private var page: some View {
-    let isMade = state.busy && !state.mayExist, tryAgain = { send(.continue) }
+    let isMade = state.busy && !state.mayExist && state.failure == nil, tryAgain = { send(.continue) }
     return StepPage(place: place(state.instance, state.handle), step: .join(3, withTerms: state.withTerms), title: Words.onboardingKeysTitle(), text: Words.onboardingKeysBody()) {
       KeyCard(groups: state.groups).padding(.top, Sizes.formButtonTop)
       Beside(first: Words.a3Step3SaveToFiles(), second: Words.onboardingKeysPrint(), doFirst: { send(.saveToFiles) }, doSecond: { send(.print) }).padding(.top, Sizes.fieldPadding)
       Hint(text: Words.a3Step3DillaNeverKeepsThisKey()).padding(.top, Sizes.fieldPadding)
-      if let failure = state.failure { NotMade(failure: failure, instance: state.instance, busy: state.busy, mayExist: state.mayExist, tryAgain: state.mayExist ? nil : tryAgain).padding(.top, Sizes.formTitleTop) }
+      if let failure = state.failure { NotMade(failure: failure, instance: state.instance, mayExist: state.mayExist, tryAgain: state.mayExist || state.busy ? nil : tryAgain).padding(.top, Sizes.formTitleTop) }
       // Said until the instance has answered, whatever went wrong since. Then the way on is in its banner, and the way out below it.
       if state.mayExist {
         if let refusal = state.refusal, state.failure == nil { BannerView(kind: .error, text: words(refusal)).padding(.top, Sizes.formTitleTop) }

@@ -69,8 +69,9 @@ struct ForgetSignUp: View {
   }
 }
 
-/// That something failed, with its code in `words`. One that is not our own is a text of somebody else, and is not shown.
-func didNotWork(_ code: String, _ words: (String) -> String) -> String { OwnCodes.own(code).map(words) ?? Words.privateResultFailed() }
+/// That something failed, with its code in `words`. One that is not our own is a text of somebody else, and is not shown:
+/// `unknown` stands there then.
+func didNotWork(_ code: String, unknown: String = Words.privateResultFailed(), _ words: (String) -> String) -> String { OwnCodes.own(code).map(words) ?? unknown }
 
 /// How much of the history is here already. `isShort`: over a list, which can be used meanwhile.
 struct RestoringCard: View {
