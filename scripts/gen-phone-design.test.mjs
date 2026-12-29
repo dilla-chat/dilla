@@ -39,7 +39,7 @@ const words = (returned, overlay = {}, desktop = {}) => buildWords({
 
 test('every token of the return is in both languages', () => {
   const { colors, type, sizes, motion } = sources.tokens;
-  assert.deepEqual([colors.length, type.length, sizes.length, motion.length], [43, 17, 74, 24]);
+  assert.deepEqual([colors.length, type.length, sizes.length, motion.length], [43, 17, 76, 27]);
   for (const [object, tokens] of Object.entries({ Colors: colors, Type: type, Sizes: sizes, Motion: motion })) {
     const wanted = tokens.map(({ token }) => camel(token));
     assert.deepEqual(kotlin(object).slice(0, wanted.length), wanted, `${object} in Kotlin`);
@@ -336,7 +336,7 @@ const listedIn = (end) => [...file(end).matchAll(/CatalogueEntry\((?:id: )?"([^"
 
 test('every artboard and every drawn state of the index is in the list', () => {
   const index = sources.screens;
-  assert.equal(index.length, 172);
+  assert.equal(index.length, 176);
   const wanted = [];
   let together = 0, values = 0;
   for (const { id, name, kind, states } of index) {
@@ -349,7 +349,7 @@ test('every artboard and every drawn state of the index is in the list', () => {
   }
   // Two parts of a board that the phone draws are ours.
   for (const part of ['icon', 'launch']) wanted.push([`K-6-system:part=${part}`, 'K-6-system', null]);
-  assert.deepEqual([together, values], [191, 92]);
+  assert.deepEqual([together, values], [220, 92]);
   // And two kinds that the index does not have: the sections of the component sheets, and what no artboard draws. The next tests hold them.
   const more = list.filter(({ id, ours }) => ours || /^K-[1-5]-\w+:part=/.test(id)).map(({ id }) => id);
   assert.deepEqual(list.map(({ id }) => id).sort(), [...wanted.map(([id]) => id), ...more].sort());
@@ -499,7 +499,9 @@ test('what is not built says why', () => {
     // One drawing is an alternative the values decided against; every other one is a row of the return's own list.
     if (kind === 'later' && id !== 'Channel:messageType=proportional') assert.ok(why.includes(': ') && tidy(said).includes(why.split(': ')[0]), `${id}: “${why}” names no row of HO-6`);
   }
-  assert.throws(() => buildCatalogue([{ ...list.find(({ kind }) => kind === 'system'), why: undefined }]), /why/);
+  // What was drawn last waits only as long as its part of the app is not there.
+  for (const { id, kind } of list) if (kind === 'next') assert.match(id, /^Open-[123]\.\d+$/);
+  for (const kind of ['system', 'next']) assert.throws(() => buildCatalogue([{ ...list.find((entry) => entry.kind === kind), why: undefined }]), /why/);
 });
 
 test("an Android artboard is not on the iPhone's list", () => {
@@ -648,7 +650,7 @@ test('the generated files keep their line endings on Windows', () => {
 
 // ---- Every text of the artboards has a source. A plain parser reads the files; nothing in them is run.
 
-const artboards = () => readdirSync(CANVAS).filter((name) => name.endsWith('.dc.html') && !/^(HO|W|T|V)-/.test(name)).map((name) => name.slice(0, -'.dc.html'.length)).sort();
+const artboards = () => readdirSync(CANVAS).filter((name) => name.endsWith('.dc.html') && !/^((HO|W|T|V)-|Open-T\.)/.test(name)).map((name) => name.slice(0, -'.dc.html'.length)).sort();
 const VOID = new Set(['meta', 'link', 'br', 'input', 'path', 'circle', 'rect']);
 const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', nbsp: ' ' };
 const decode = (text) => text.replace(/&(?:#(\d+)|(\w+));/g, (whole, code, name) => {

@@ -225,6 +225,8 @@ object Sizes {
     val markTagHeightLargestText: Dp = 22.dp
     val markTagPaddingSide: Dp = 5.dp
     val markTagPaddingSideWithBorder: Dp = 4.dp
+    val typingLineHeight: Dp = 22.dp
+    val callBarOneLineHeight: Dp = 28.dp
     val icOffButtonLine: Dp = 1.dp
     /** Square (butt) ends. */
     val icOffButtonDash: Dp = 4.dp
@@ -845,6 +847,12 @@ object Motion {
     val livePulse: MotionToken = MotionToken(ms = 2000, reducedMs = 0)
     /** Reduced motion: stands still. */
     val caretBlink: MotionToken = MotionToken(ms = 1000, reducedMs = 0)
+    /** Reduced motion: cross-fade, with the sheet. */
+    val scrimIn: MotionToken = MotionToken(ms = 280, reducedMs = 120)
+    /** Reduced motion: cross-fade, with the sheet. */
+    val scrimOut: MotionToken = MotionToken(ms = 220, reducedMs = 120)
+    /** Reduced motion: the same. */
+    val typingLine: MotionToken = MotionToken(ms = 120, reducedMs = 120)
     /** Reduced motion: the message does not move. */
     val swipeToReplyBack: MotionToken = MotionToken(ms = 200, reducedMs = 0)
     /** Reduced motion: stands still. */

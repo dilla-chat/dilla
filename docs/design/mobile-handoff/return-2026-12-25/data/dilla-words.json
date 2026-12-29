@@ -666,6 +666,48 @@
   "longest": "Midgard Crew is set to mentions only"
  },
  {
+  "key": "c3_remove_instance.instance_is_removed_from_this",
+  "where": "C3 remove instance, after it",
+  "text": "{instance} is removed from this phone.",
+  "longest": "dilla.bridgewatch.example is removed from this phone."
+ },
+ {
+  "key": "c3_remove_instance.earlier_messages_come_back_only",
+  "where": "C3 remove instance, coming back",
+  "text": "Earlier messages come back only if your history backup is on.",
+  "longest": "Earlier messages come back only if your history backup is on."
+ },
+ {
+  "key": "c3_remove_instance.if_you_add_it_again",
+  "where": "C3 remove instance, coming back, label",
+  "text": "IF YOU ADD IT AGAIN",
+  "longest": "IF YOU ADD IT AGAIN"
+ },
+ {
+  "key": "c3_remove_instance.its_messages_and_files_kept",
+  "where": "C3 remove instance, what goes",
+  "text": "Its messages and files kept on this phone",
+  "longest": "Its messages and files kept on this phone"
+ },
+ {
+  "key": "c3_remove_instance.messages_still_waiting_to_be",
+  "where": "C3 remove instance, what goes",
+  "text": "Messages still waiting to be sent, and drafts",
+  "longest": "Messages still waiting to be sent, and drafts"
+ },
+ {
+  "key": "c3_remove_instance.its_notifications",
+  "where": "C3 remove instance, what goes",
+  "text": "Its notifications",
+  "longest": "Its notifications"
+ },
+ {
+  "key": "c3_remove_instance.gone_from_this_phone",
+  "where": "C3 remove instance, what goes, label",
+  "text": "GONE FROM THIS PHONE",
+  "longest": "GONE FROM THIS PHONE"
+ },
+ {
   "key": "c3.direct_messages_stay_readable",
   "where": "C3, a server of an unreachable instance",
   "text": "direct messages stay readable",
@@ -810,6 +852,12 @@
   "longest": "More emoji"
  },
  {
+  "key": "d1_older_messages.older_messages_could_not_be",
+  "where": "D1 older messages, when they could not be loaded",
+  "text": "Older messages could not be loaded.",
+  "longest": "Older messages could not be loaded."
+ },
+ {
   "key": "d1.messages_show_as_soon_as",
   "where": "D1, under “waiting for the connection…”",
   "text": "Messages show as soon as Dilla has checked them with the server. You can write now; it is sent later.",
@@ -882,6 +930,18 @@
   "longest": "blocked · open Settings"
  },
  {
+  "key": "e1_keyboard_connected.enter_sends",
+  "where": "E1 keyboard connected, the field’s spoken hint",
+  "text": "Enter sends",
+  "longest": "Enter sends"
+ },
+ {
+  "key": "e1_keyboard_connected.enter_sends_shift_enter_makes",
+  "where": "E1 keyboard connected, under the field",
+  "text": "Enter sends · Shift + Enter makes a new line",
+  "longest": "Enter sends · Shift + Enter makes a new line"
+ },
+ {
   "key": "e1.editing_your_message",
   "where": "E1, above the field while editing",
   "text": "Editing your message",
@@ -916,6 +976,48 @@
   "where": "E2, emoji search",
   "text": "Search emoji",
   "longest": "Search emoji"
+ },
+ {
+  "key": "e3_hidden_details.name_may_still_carry_the",
+  "where": "E3 hidden details that stay, one file",
+  "text": "{name} may still carry the place it was taken and other hidden details. Dilla cannot remove them from this kind of file.",
+  "longest": "a-very-long-file-name-from-a-camera-roll.mov may still carry the place it was taken and other hidden details. Dilla cannot remove them from this kind of file."
+ },
+ {
+  "key": "e3_hidden_details.n_files_may_still_carry",
+  "where": "E3 hidden details that stay, several files",
+  "text": "{n} files may still carry the place they were taken and other hidden details. Dilla cannot remove them from this kind of file.",
+  "longest": "9 files may still carry the place they were taken and other hidden details. Dilla cannot remove them from this kind of file."
+ },
+ {
+  "key": "e3_hidden_details.hidden_details_are_removed_from",
+  "where": "E3 hidden details that stay, the others",
+  "text": "Hidden details are removed from {n} of {m}.",
+  "longest": "Hidden details are removed from 9 of 10."
+ },
+ {
+  "key": "e3_hidden_details.details_kept",
+  "where": "E3 hidden details that stay, under the card",
+  "text": "details kept",
+  "longest": "details kept"
+ },
+ {
+  "key": "e3_several_files.n_files_added",
+  "where": "E3 several files, spoken when they are added",
+  "text": "{n} files added",
+  "longest": "10 files added"
+ },
+ {
+  "key": "e3_several_files.n_of_10_files",
+  "where": "E3 several files, the count in the tray",
+  "text": "{n} of 10 files",
+  "longest": "10 of 10 files"
+ },
+ {
+  "key": "e3_several_files.attachments",
+  "where": "E3 several files, the tray’s spoken name",
+  "text": "Attachments",
+  "longest": "Attachments"
  },
  {
   "key": "e3.send_a_smaller_version_about",
@@ -996,6 +1098,12 @@
   "longest": "Search members"
  },
  {
+  "key": "g3_someone_left.name_has_left_you_can",
+  "where": "G3 someone left, in place of the field",
+  "text": "{name} has left. You can read this conversation, but no longer write in it.",
+  "longest": "Maximilian-Alexander has left. You can read this conversation, but no longer write in it."
+ },
+ {
   "key": "g3.history",
   "where": "G3, group label in a DM’s info",
   "text": "HISTORY",
@@ -1060,6 +1168,36 @@
   "where": "G4, empty, second sentence that fits the list",
   "text": "Mentions, direct messages and missed calls show up here.",
   "longest": "Mentions, direct messages and missed calls show up here."
+ },
+ {
+  "key": "g5_search_while.older_messages_are_still_arriving",
+  "where": "G5 search while older messages are still arriving",
+  "text": "Older messages are still arriving on this phone. This search may miss some.",
+  "longest": "Older messages are still arriving on this phone. This search may miss some."
+ },
+ {
+  "key": "g5_search.search_everywhere",
+  "where": "G5 search, nothing found with a filter on, button",
+  "text": "Search everywhere",
+  "longest": "Search everywhere"
+ },
+ {
+  "key": "g5_search.n_results",
+  "where": "G5 search, spoken when it has finished",
+  "text": "{n} results",
+  "longest": "99 results"
+ },
+ {
+  "key": "g5_search.older_messages_have_arrived",
+  "where": "G5 search, when the older messages have arrived",
+  "text": "Older messages have arrived.",
+  "longest": "Older messages have arrived."
+ },
+ {
+  "key": "g5_search.search_again",
+  "where": "G5 search, when the older messages have arrived, button",
+  "text": "Search again",
+  "longest": "Search again"
  },
  {
   "key": "g5.this_phone_holds_messages_since",
@@ -2160,6 +2298,30 @@
   "longest": "checking with the server…"
  },
  {
+  "key": "4_2_waiting.you_can_write_here_again",
+  "where": "4.2 waiting to be let back in, in place of the field",
+  "text": "You can write here again when this phone is back in.",
+  "longest": "You can write here again when this phone is back in."
+ },
+ {
+  "key": "4_2_waiting.this_phone_is_back_in",
+  "where": "4.2 waiting to be let back in, spoken when it is back",
+  "text": "This phone is back in. You can write here again.",
+  "longest": "This phone is back in. You can write here again."
+ },
+ {
+  "key": "4_2_waiting.it_rejoins_by_itself_nobody",
+  "where": "4.2 waiting to be let back in, text",
+  "text": "It rejoins by itself. Nobody has to add it.",
+  "longest": "It rejoins by itself. Nobody has to add it."
+ },
+ {
+  "key": "4_2_waiting.this_phone_is_waiting_to",
+  "where": "4.2 waiting to be let back in, title",
+  "text": "This phone is waiting to be let back into this conversation.",
+  "longest": "This phone is waiting to be let back into this conversation."
+ },
+ {
   "key": "4_2.this_phone_was_away_for",
   "where": "4.2, a phone back after 90 days",
   "text": "This phone was away for more than 90 days. It has rejoined your conversations by itself.",
@@ -2308,6 +2470,12 @@
   "where": "4.7, under “Dilla could not save this.”",
   "text": "This phone is almost full. New messages are kept only while the app is open.",
   "longest": "This phone is almost full. New messages are kept only while the app is open."
+ },
+ {
+  "key": "4_8_call.microphone_on",
+  "where": "4.8 call bar as one line, the microphone’s state",
+  "text": "microphone on",
+  "longest": "microphone on"
  },
  {
   "key": "4_13.message_actions",

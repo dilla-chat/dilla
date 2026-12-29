@@ -229,6 +229,8 @@ public enum Sizes {
   public static let markTagHeightLargestText: CGFloat = 22
   public static let markTagPaddingSide: CGFloat = 5
   public static let markTagPaddingSideWithBorder: CGFloat = 4
+  public static let typingLineHeight: CGFloat = 22
+  public static let callBarOneLineHeight: CGFloat = 28
   public static let icOffButtonLine: CGFloat = 1
   /// Square (butt) ends.
   public static let icOffButtonDash: CGFloat = 4
@@ -849,6 +851,12 @@ public enum Motion {
   public static let livePulse: MotionToken = MotionToken(ms: 2000, reducedMs: 0)
   /// Reduced motion: stands still.
   public static let caretBlink: MotionToken = MotionToken(ms: 1000, reducedMs: 0)
+  /// Reduced motion: cross-fade, with the sheet.
+  public static let scrimIn: MotionToken = MotionToken(ms: 280, reducedMs: 120)
+  /// Reduced motion: cross-fade, with the sheet.
+  public static let scrimOut: MotionToken = MotionToken(ms: 220, reducedMs: 120)
+  /// Reduced motion: the same.
+  public static let typingLine: MotionToken = MotionToken(ms: 120, reducedMs: 120)
   /// Reduced motion: the message does not move.
   public static let swipeToReplyBack: MotionToken = MotionToken(ms: 200, reducedMs: 0)
   /// Reduced motion: stands still.

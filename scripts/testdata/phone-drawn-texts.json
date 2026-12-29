@@ -50,10 +50,20 @@
     "0123456789ABCDEFGHJKMN",
     "MN··",
     "Björn: nice, the troll is down",
-    "“feeding the troll”"
+    "“feeding the troll”",
+    "here it is",
+    "and the route for thursday",
+    "raid moved to thursday 20:00",
+    "bring torches. the bridge is dark this time of year",
+    "see you on the other side",
+    "take care",
+    "the fight, from saturday",
+    "what a view",
+    "TEXT",
+    "The Midgard Raiding Company"
   ],
   "system": [
-    "Remind Me",
+    "return", "SATURDAY 19 DECEMBER", "Remind Me",
     "Slide to answer the call from Mira",
     "slide to answer",
     "Keypad",
@@ -237,6 +247,7 @@
     "Show or hide the controls": "voice_room.show_or_hide_the_controls",
     "Voice connected, Lounge. Return to the call": "j3_home_during.voice_connected_in_room_return",
     "Sound output:": "voice_room.sound_output_route_change",
-    "Replying to": "shell.composer.replying"
+    "Replying to": "shell.composer.replying",
+    "It is removed for everyone in this conversation.": "shell.delete.body"
   }
 }

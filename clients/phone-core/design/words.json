@@ -267,6 +267,7 @@
     "shell.log.loading",
     "shell.log.waiting",
     "shell.log.welcome",
+    "shell.log.welcomeDmBody",
     "shell.message.cannotRead",
     "shell.message.deleted",
     "shell.message.discard",
@@ -428,6 +429,7 @@
     "c2.no_answer_yet": { "text": "No answer yet. Dilla does not know whether you left.", "where": "States-C-4" },
     "c3.cant_be_reached": { "text": "Can’t be reached right now.", "where": "States-C-5" },
     "c3.what_this_phone_holds": { "text": "Everything this phone holds for {host} is deleted: messages, keys, and texts that were not sent yet. Your account stays, and this phone stays in its list of devices until you remove it there. To come back you need your password, your second factor and your recovery key.", "where": "States-C-5" },
+    "c3.you_can_sign_in_again": { "text": "You can sign in again later with your password and recovery key.", "where": "Open-2" },
     "c3.key_was_not_deleted": { "text": "This phone could not delete the key of {host}, so nothing was removed. Try again.", "where": "States-C-5" },
     "c3.removal_is_not_finished": { "text": "The removal is not finished. Remove it again in a moment.", "where": "States-C-5" },
     "g1.loading_conversations": { "text": "Loading conversations…", "where": "States-G-1" },
@@ -557,6 +559,11 @@
     "4_8.n_failed": { "text": "{n} failed", "where": "States-48-1" }
   },
   "change": {
+    "c3_remove_instance.gone_from_this_phone": { "text": "Gone from this phone", "why": "the small label draws the capitals" },
+    "c3_remove_instance.if_you_add_it_again": { "text": "If you add it again", "why": "the small label draws the capitals" },
+    "e3_several_files.n_files_added": { "one": "{n} file added", "why": "counts" },
+    "e3_several_files.n_of_10_files": { "text": "{n} of {total} files", "why": "how many a message takes comes from the engine" },
+    "g5_search.n_results": { "one": "{n} result", "why": "counts" },
     "voice_room.on_off": { "split": { "voice_room.on": "On", "voice_room.off": "Off" }, "why": "several texts in one entry" },
     "voice_room.unmute_undeafen": { "split": { "voice_room.unmute": "Unmute", "voice_room.undeafen": "Undeafen" }, "why": "several texts in one entry" },
     "voice_room.speaker_earpiece_earbuds": { "split": { "voice_room.speaker": "Speaker", "voice_room.earpiece": "Earpiece", "voice_room.earbuds": "Earbuds" }, "why": "several texts in one entry" },
@@ -650,6 +657,9 @@
     "notify.channel.default": { "text": "default", "why": "the phone writes it small, as the value of a row" }
   },
   "neverOne": {
+    "e3_several_files.n_of_10_files": "it stands there from two files on",
+    "e3_hidden_details.n_files_may_still_carry": "a single file is called by its name",
+    "e3_hidden_details.hidden_details_are_removed_from": "how many of all, and “1 of 3” reads the same",
     "chperm.access.more": "“and 1 more” reads the same",
     "shell.message.reactors.many": "with three the third is named",
     "e.n_to_pick_from": "1 to pick from reads the same",

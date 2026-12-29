@@ -203,6 +203,26 @@ object Words {
     fun s42ThisPhoneWasAwayFor(): String =
         stringResource(R.string.s4_2_this_phone_was_away_for)
 
+    /** It rejoins by itself. Nobody has to add it. */
+    @Composable
+    fun s42WaitingItRejoinsByItselfNobody(): String =
+        stringResource(R.string.s4_2_waiting_it_rejoins_by_itself_nobody)
+
+    /** This phone is back in. You can write here again. */
+    @Composable
+    fun s42WaitingThisPhoneIsBackIn(): String =
+        stringResource(R.string.s4_2_waiting_this_phone_is_back_in)
+
+    /** This phone is waiting to be let back into this conversation. */
+    @Composable
+    fun s42WaitingThisPhoneIsWaitingTo(): String =
+        stringResource(R.string.s4_2_waiting_this_phone_is_waiting_to)
+
+    /** You can write here again when this phone is back in. */
+    @Composable
+    fun s42WaitingYouCanWriteHereAgain(): String =
+        stringResource(R.string.s4_2_waiting_you_can_write_here_again)
+
     /** Details */
     @Composable
     fun s43Details(): String =
@@ -342,6 +362,11 @@ object Words {
     @Composable
     fun s48Sending(): String =
         stringResource(R.string.s4_8_sending)
+
+    /** microphone on */
+    @Composable
+    fun s48CallMicrophoneOn(): String =
+        stringResource(R.string.s4_8_call_microphone_on)
 
     /** Dilla adds this picture to your photos. It cannot see the others. */
     @Composable
@@ -1373,6 +1398,46 @@ object Words {
     fun c3WhatThisPhoneHolds(host: String): String =
         stringResource(R.string.c3_what_this_phone_holds, host)
 
+    /** You can sign in again later with your password and recovery key. */
+    @Composable
+    fun c3YouCanSignInAgain(): String =
+        stringResource(R.string.c3_you_can_sign_in_again)
+
+    /** Earlier messages come back only if your history backup is on. */
+    @Composable
+    fun c3RemoveInstanceEarlierMessagesComeBackOnly(): String =
+        stringResource(R.string.c3_remove_instance_earlier_messages_come_back_only)
+
+    /** Gone from this phone */
+    @Composable
+    fun c3RemoveInstanceGoneFromThisPhone(): String =
+        stringResource(R.string.c3_remove_instance_gone_from_this_phone)
+
+    /** If you add it again */
+    @Composable
+    fun c3RemoveInstanceIfYouAddItAgain(): String =
+        stringResource(R.string.c3_remove_instance_if_you_add_it_again)
+
+    /** {instance} is removed from this phone. */
+    @Composable
+    fun c3RemoveInstanceInstanceIsRemovedFromThis(instance: String): String =
+        stringResource(R.string.c3_remove_instance_instance_is_removed_from_this, instance)
+
+    /** Its messages and files kept on this phone */
+    @Composable
+    fun c3RemoveInstanceItsMessagesAndFilesKept(): String =
+        stringResource(R.string.c3_remove_instance_its_messages_and_files_kept)
+
+    /** Its notifications */
+    @Composable
+    fun c3RemoveInstanceItsNotifications(): String =
+        stringResource(R.string.c3_remove_instance_its_notifications)
+
+    /** Messages still waiting to be sent, and drafts */
+    @Composable
+    fun c3RemoveInstanceMessagesStillWaitingToBe(): String =
+        stringResource(R.string.c3_remove_instance_messages_still_waiting_to_be)
+
     /** Sign in */
     @Composable
     fun c4SignIn(): String =
@@ -1552,6 +1617,11 @@ object Words {
     @Composable
     fun d1ThisIsWhereTheChannel(): String =
         stringResource(R.string.d1_this_is_where_the_channel)
+
+    /** Older messages could not be loaded. */
+    @Composable
+    fun d1OlderMessagesOlderMessagesCouldNotBe(): String =
+        stringResource(R.string.d1_older_messages_older_messages_could_not_be)
 
     /** Blocked message */
     @Composable
@@ -1883,6 +1953,16 @@ object Words {
     fun e1NCharactersTooMany(n: Int): String =
         pluralStringResource(R.plurals.e1_n_characters_too_many, n, n)
 
+    /** Enter sends */
+    @Composable
+    fun e1KeyboardConnectedEnterSends(): String =
+        stringResource(R.string.e1_keyboard_connected_enter_sends)
+
+    /** Enter sends · Shift + Enter makes a new line */
+    @Composable
+    fun e1KeyboardConnectedEnterSendsShiftEnterMakes(): String =
+        stringResource(R.string.e1_keyboard_connected_enter_sends_shift_enter_makes)
+
     /** All */
     @Composable
     fun e2All(): String =
@@ -1917,6 +1997,41 @@ object Words {
     @Composable
     fun e3SendASmallerVersionAbout(size: String): String =
         stringResource(R.string.e3_send_a_smaller_version_about, size)
+
+    /** details kept */
+    @Composable
+    fun e3HiddenDetailsDetailsKept(): String =
+        stringResource(R.string.e3_hidden_details_details_kept)
+
+    /** Hidden details are removed from {n} of {m}. */
+    @Composable
+    fun e3HiddenDetailsHiddenDetailsAreRemovedFrom(n: Int, m: String): String =
+        stringResource(R.string.e3_hidden_details_hidden_details_are_removed_from, n, m)
+
+    /** {n} files may still carry the place they were taken and other hidden details. Dilla cannot remove them from this kind of file. */
+    @Composable
+    fun e3HiddenDetailsNFilesMayStillCarry(n: Int): String =
+        stringResource(R.string.e3_hidden_details_n_files_may_still_carry, n)
+
+    /** {name} may still carry the place it was taken and other hidden details. Dilla cannot remove them from this kind of file. */
+    @Composable
+    fun e3HiddenDetailsNameMayStillCarryThe(name: String): String =
+        stringResource(R.string.e3_hidden_details_name_may_still_carry_the, name)
+
+    /** Attachments */
+    @Composable
+    fun e3SeveralFilesAttachments(): String =
+        stringResource(R.string.e3_several_files_attachments)
+
+    /** {n} files added · for one: {n} file added */
+    @Composable
+    fun e3SeveralFilesNFilesAdded(n: Int): String =
+        pluralStringResource(R.plurals.e3_several_files_n_files_added, n, n)
+
+    /** {n} of {total} files */
+    @Composable
+    fun e3SeveralFilesNOf10Files(n: Int, total: Int): String =
+        stringResource(R.string.e3_several_files_n_of_10_files, n, total)
 
     /** No emoji found */
     @Composable
@@ -2173,6 +2288,11 @@ object Words {
     fun g3ToReportSomethingPressAnd(): String =
         stringResource(R.string.g3_to_report_something_press_and)
 
+    /** {name} has left. You can read this conversation, but no longer write in it. */
+    @Composable
+    fun g3SomeoneLeftNameHasLeftYouCan(name: String): String =
+        stringResource(R.string.g3_someone_left_name_has_left_you_can, name)
+
     /** Loading activity… */
     @Composable
     fun g4LoadingActivity(): String =
@@ -2262,6 +2382,31 @@ object Words {
     @Composable
     fun g5ThisSearchTextIsToo(): String =
         stringResource(R.string.g5_this_search_text_is_too)
+
+    /** {n} results · for one: {n} result */
+    @Composable
+    fun g5SearchNResults(n: Int): String =
+        pluralStringResource(R.plurals.g5_search_n_results, n, n)
+
+    /** Older messages have arrived. */
+    @Composable
+    fun g5SearchOlderMessagesHaveArrived(): String =
+        stringResource(R.string.g5_search_older_messages_have_arrived)
+
+    /** Search again */
+    @Composable
+    fun g5SearchSearchAgain(): String =
+        stringResource(R.string.g5_search_search_again)
+
+    /** Search everywhere */
+    @Composable
+    fun g5SearchSearchEverywhere(): String =
+        stringResource(R.string.g5_search_search_everywhere)
+
+    /** Older messages are still arriving on this phone. This search may miss some. */
+    @Composable
+    fun g5SearchWhileOlderMessagesAreStillArriving(): String =
+        stringResource(R.string.g5_search_while_older_messages_are_still_arriving)
 
     /** no longer in {server} */
     @Composable
@@ -4077,6 +4222,11 @@ object Words {
     @Composable
     fun shellLogWelcome(channel: String): String =
         stringResource(R.string.shell_log_welcome, channel)
+
+    /** This is the start of your conversation. */
+    @Composable
+    fun shellLogWelcomeDmBody(): String =
+        stringResource(R.string.shell_log_welcomeDmBody)
 
     /** This message could not be read on this device. */
     @Composable

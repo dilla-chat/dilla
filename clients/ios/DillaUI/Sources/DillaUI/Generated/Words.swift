@@ -128,6 +128,18 @@ public enum Words {
   /// This phone was away for more than 90 days. It has rejoined your conversations by itself.
   public static func s42ThisPhoneWasAwayFor() -> String { Self.text("4_2.this_phone_was_away_for") }
 
+  /// It rejoins by itself. Nobody has to add it.
+  public static func s42WaitingItRejoinsByItselfNobody() -> String { Self.text("4_2_waiting.it_rejoins_by_itself_nobody") }
+
+  /// This phone is back in. You can write here again.
+  public static func s42WaitingThisPhoneIsBackIn() -> String { Self.text("4_2_waiting.this_phone_is_back_in") }
+
+  /// This phone is waiting to be let back into this conversation.
+  public static func s42WaitingThisPhoneIsWaitingTo() -> String { Self.text("4_2_waiting.this_phone_is_waiting_to") }
+
+  /// You can write here again when this phone is back in.
+  public static func s42WaitingYouCanWriteHereAgain() -> String { Self.text("4_2_waiting.you_can_write_here_again") }
+
   /// Details
   public static func s43Details() -> String { Self.text("4_3.details") }
 
@@ -211,6 +223,9 @@ public enum Words {
 
   /// sending
   public static func s48Sending() -> String { Self.text("4_8.sending") }
+
+  /// microphone on
+  public static func s48CallMicrophoneOn() -> String { Self.text("4_8_call.microphone_on") }
 
   /// Dilla adds this picture to your photos. It cannot see the others.
   public static func aDillaAddsThisPictureTo() -> String { Self.text("a.dilla_adds_this_picture_to") }
@@ -794,6 +809,30 @@ public enum Words {
   /// Everything this phone holds for {host} is deleted: messages, keys, and texts that were not sent yet. Your account stays, and this phone stays in its list of devices until you remove it there. To come back you need your password, your second factor and your recovery key.
   public static func c3WhatThisPhoneHolds(host: String) -> String { Self.text("c3.what_this_phone_holds", host) }
 
+  /// You can sign in again later with your password and recovery key.
+  public static func c3YouCanSignInAgain() -> String { Self.text("c3.you_can_sign_in_again") }
+
+  /// Earlier messages come back only if your history backup is on.
+  public static func c3RemoveInstanceEarlierMessagesComeBackOnly() -> String { Self.text("c3_remove_instance.earlier_messages_come_back_only") }
+
+  /// Gone from this phone
+  public static func c3RemoveInstanceGoneFromThisPhone() -> String { Self.text("c3_remove_instance.gone_from_this_phone") }
+
+  /// If you add it again
+  public static func c3RemoveInstanceIfYouAddItAgain() -> String { Self.text("c3_remove_instance.if_you_add_it_again") }
+
+  /// {instance} is removed from this phone.
+  public static func c3RemoveInstanceInstanceIsRemovedFromThis(instance: String) -> String { Self.text("c3_remove_instance.instance_is_removed_from_this", instance) }
+
+  /// Its messages and files kept on this phone
+  public static func c3RemoveInstanceItsMessagesAndFilesKept() -> String { Self.text("c3_remove_instance.its_messages_and_files_kept") }
+
+  /// Its notifications
+  public static func c3RemoveInstanceItsNotifications() -> String { Self.text("c3_remove_instance.its_notifications") }
+
+  /// Messages still waiting to be sent, and drafts
+  public static func c3RemoveInstanceMessagesStillWaitingToBe() -> String { Self.text("c3_remove_instance.messages_still_waiting_to_be") }
+
   /// Sign in
   public static func c4SignIn() -> String { Self.text("c4.sign_in") }
 
@@ -901,6 +940,9 @@ public enum Words {
 
   /// This is where the channel begins.
   public static func d1ThisIsWhereTheChannel() -> String { Self.text("d1.this_is_where_the_channel") }
+
+  /// Older messages could not be loaded.
+  public static func d1OlderMessagesOlderMessagesCouldNotBe() -> String { Self.text("d1_older_messages.older_messages_could_not_be") }
 
   /// Blocked message
   public static func d2BlockedMessage() -> String { Self.text("d2.blocked_message") }
@@ -1103,6 +1145,12 @@ public enum Words {
   /// {n} characters too many · for one: {n} character too many
   public static func e1NCharactersTooMany(n: Int) -> String { Self.text("e1.n_characters_too_many", n) }
 
+  /// Enter sends
+  public static func e1KeyboardConnectedEnterSends() -> String { Self.text("e1_keyboard_connected.enter_sends") }
+
+  /// Enter sends · Shift + Enter makes a new line
+  public static func e1KeyboardConnectedEnterSendsShiftEnterMakes() -> String { Self.text("e1_keyboard_connected.enter_sends_shift_enter_makes") }
+
   /// All
   public static func e2All() -> String { Self.text("e2.all") }
 
@@ -1123,6 +1171,27 @@ public enum Words {
 
   /// Send a smaller version · about {size}
   public static func e3SendASmallerVersionAbout(size: String) -> String { Self.text("e3.send_a_smaller_version_about", size) }
+
+  /// details kept
+  public static func e3HiddenDetailsDetailsKept() -> String { Self.text("e3_hidden_details.details_kept") }
+
+  /// Hidden details are removed from {n} of {m}.
+  public static func e3HiddenDetailsHiddenDetailsAreRemovedFrom(n: Int, m: String) -> String { Self.text("e3_hidden_details.hidden_details_are_removed_from", n, m) }
+
+  /// {n} files may still carry the place they were taken and other hidden details. Dilla cannot remove them from this kind of file.
+  public static func e3HiddenDetailsNFilesMayStillCarry(n: Int) -> String { Self.text("e3_hidden_details.n_files_may_still_carry", n) }
+
+  /// {name} may still carry the place it was taken and other hidden details. Dilla cannot remove them from this kind of file.
+  public static func e3HiddenDetailsNameMayStillCarryThe(name: String) -> String { Self.text("e3_hidden_details.name_may_still_carry_the", name) }
+
+  /// Attachments
+  public static func e3SeveralFilesAttachments() -> String { Self.text("e3_several_files.attachments") }
+
+  /// {n} files added · for one: {n} file added
+  public static func e3SeveralFilesNFilesAdded(n: Int) -> String { Self.text("e3_several_files.n_files_added", n) }
+
+  /// {n} of {total} files
+  public static func e3SeveralFilesNOf10Files(n: Int, total: Int) -> String { Self.text("e3_several_files.n_of_10_files", n, total) }
 
   /// No emoji found
   public static func emojiPickerEmpty() -> String { Self.text("emoji.picker.empty") }
@@ -1277,6 +1346,9 @@ public enum Words {
   /// To report something, press and hold the message.
   public static func g3ToReportSomethingPressAnd() -> String { Self.text("g3.to_report_something_press_and") }
 
+  /// {name} has left. You can read this conversation, but no longer write in it.
+  public static func g3SomeoneLeftNameHasLeftYouCan(name: String) -> String { Self.text("g3_someone_left.name_has_left_you_can", name) }
+
   /// Loading activity…
   public static func g4LoadingActivity() -> String { Self.text("g4.loading_activity") }
 
@@ -1330,6 +1402,21 @@ public enum Words {
 
   /// This search text is too long. Use fewer words.
   public static func g5ThisSearchTextIsToo() -> String { Self.text("g5.this_search_text_is_too") }
+
+  /// {n} results · for one: {n} result
+  public static func g5SearchNResults(n: Int) -> String { Self.text("g5_search.n_results", n) }
+
+  /// Older messages have arrived.
+  public static func g5SearchOlderMessagesHaveArrived() -> String { Self.text("g5_search.older_messages_have_arrived") }
+
+  /// Search again
+  public static func g5SearchSearchAgain() -> String { Self.text("g5_search.search_again") }
+
+  /// Search everywhere
+  public static func g5SearchSearchEverywhere() -> String { Self.text("g5_search.search_everywhere") }
+
+  /// Older messages are still arriving on this phone. This search may miss some.
+  public static func g5SearchWhileOlderMessagesAreStillArriving() -> String { Self.text("g5_search_while.older_messages_are_still_arriving") }
 
   /// no longer in {server}
   public static func hNoLongerInServer(server: String) -> String { Self.text("h.no_longer_in_server", server) }
@@ -2428,6 +2515,9 @@ public enum Words {
 
   /// Welcome to #{channel}
   public static func shellLogWelcome(channel: String) -> String { Self.text("shell.log.welcome", channel) }
+
+  /// This is the start of your conversation.
+  public static func shellLogWelcomeDmBody() -> String { Self.text("shell.log.welcomeDmBody") }
 
   /// This message could not be read on this device.
   public static func shellMessageCannotRead() -> String { Self.text("shell.message.cannotRead") }

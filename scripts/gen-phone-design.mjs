@@ -27,6 +27,7 @@
  * catalogue.json: [{ id, artboard, title, family, kind, platforms, looks, spoken?, further?, actions?, why?, ours?, order? }], one entry for each state:
  *   id         "Start", "A-1.2" for the second drawing of States-A-1, "VoiceRoom:banner=left" for a value of an artboard's list
  *   kind       screen and component are built; system, web and later say why they are not; a table is only read
+ *              later is not in the first version; next is drawn, and is built with a coming part of the app
  *              "K-2-rows:part=buttons" for a section of a component sheet: the sheet's own id is its first section
  *   spoken     the stops of a screen reader in their order, for the screens whose order is checked: a text, or { ios, android }
  *              where the phones say another one, null for the phone that has no such stop. How a switch stands and how full a bar is,
@@ -609,7 +610,7 @@ const contents = (more) => `${JSON.stringify({ ...more, info: { author: 'xcode',
 // ---- The list of screens and states, and the cast
 
 const FAMILIES_OF_SCREENS = ['signin', 'components', 'join', 'home', 'conversation', 'people', 'voice', 'call', 'you', 'system-messages'];
-const SCREEN_KINDS = ['screen', 'component', 'system', 'web', 'later', 'table'];
+const SCREEN_KINDS = ['screen', 'component', 'system', 'web', 'later', 'next', 'table'];
 const LOOKS = { normal: 'As designed.', large: 'The largest text.', small: '360 x 640.', contrast: 'Increased contrast.' };
 const PLATFORMS = ['ios', 'android'];
 const isBuilt = ({ kind }) => kind === 'screen' || kind === 'component';
@@ -636,7 +637,7 @@ export function buildCatalogue(list) {
     known('looks', looks, Object.keys(LOOKS));
     if (platforms.length === 0) throw new Error(`${id}: platforms is empty`);
     if (isBuilt(entry) !== looks.includes('normal')) throw new Error(`${id}: looks belong to what is built, and to nothing else`);
-    if (['system', 'web', 'later'].includes(kind) && !why?.trim()) throw new Error(`${id}: needs why it is not built`);
+    if (['system', 'web', 'later', 'next'].includes(kind) && !why?.trim()) throw new Error(`${id}: needs why it is not built`);
     if (ours !== undefined && !ours.trim()) throw new Error(`${id}: ours says from what it is made`);
     if (order !== undefined && (!order.trim() || spoken.length === 0)) throw new Error(`${id}: order says what was chosen for a reading order that is there`);
     for (const stop of [...spoken, ...further.flatMap(({ stops }) => stops), ...Object.values(actions).flat()]) if (typeof stop !== 'string') for (const platform of PLATFORMS) if (stop[platform] === undefined) throw new Error(`${id}: a stop needs a text for ${platform}, or null`);

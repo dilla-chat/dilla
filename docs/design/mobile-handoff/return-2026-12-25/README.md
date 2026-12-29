@@ -1,21 +1,21 @@
 # Phone design: what Claude Design returned (2026-12-25)
 
 The return for the brief in `docs/design/mobile-handoff/` (on `main` after PR #313): the phone app for iPhone and
-Android, 177 artboards on 10 pages. First read from the Claude Design canvas at version `1798229521-27be` on 2026-12-25,
-and brought up to version `1798247315-f20f` and then `1798250314-640e` on 2026-12-26 (last two sections). Nothing here is
-edited; `SHA256SUMS` lists every file as it was read.
+Android, 181 artboards on 11 pages. First read from the Claude Design canvas at version `1798229521-27be` on 2026-12-25,
+and brought up to version `1798247315-f20f` and then `1798250314-640e` on 2026-12-26, and to the return of 2026-12-29 (last
+three sections). Nothing here is edited; `SHA256SUMS` lists every file as it was read.
 
 ## Where the builders read
 
 | What | File |
 |---|---|
-| Values: 43 colors, 17 type styles, 74 sizes, 24 motion values (with reduced-motion versions) | `data/dilla-tokens.json` |
-| Words: 425, each with its key, where it appears, the text and its longest value | `data/dilla-words.json` |
-| Screen index: 172 entries with id, name, page and states | `data/dilla-screens.json` |
+| Values: 43 colors, 17 type styles, 76 sizes, 27 motion values (with reduced-motion versions) | `data/dilla-tokens.json` |
+| Words: 453, each with its key, where it appears, the text and its longest value | `data/dilla-words.json` |
+| Screen index: 176 entries with id, name, page and states | `data/dilla-screens.json` |
 | The artboards themselves, one file each, and the page layout | `canvas/*.dc.html`, `canvas/canvas.json` |
 
 On the canvas the same content is shown as tables: `HO-1-screens-1..4` (screen index), `HO-2-colors`, `HO-2-type`,
-`HO-2-sizes`, `HO-2-motion` (values), `HO-3-components` (component list), `HO-4-builders` (18 items the design leaves
+`HO-2-sizes`, `HO-2-motion` (values), `HO-3-components` (component list), `HO-4-builders` (22 items the design leaves
 "to be confirmed by the builders", each with its artboard), `HO-5-rules` (R1 to R16) and `HO-6-not-designed` (20
 items that are not in the first version). `W-1..7` are the word tables, `K-1..6` the component sheet, `T-*` the
 "what else happens here" tables, `States-*` the states (up to three per artboard, each under its own name), `V-*`
@@ -79,3 +79,21 @@ for byte. Nothing that was there before got another value or another text.
   only in `dilla-words.json`.
 - `HO-4-builders` and `States-SI-2` lost the notes that asked us something.
 - The rest follows from these: `HO-1-screens-3`, `dilla-screens.json` and `canvas.json`.
+
+## What the return of 2026-12-29 changed
+
+Ten points that the builders had left open, drawn for both phones. 4 files are new, 16 changed, none went away. Nothing that
+was there before got another value, and no word of the list got another text.
+
+- `Open-1` to `Open-3` draw 29 states: who is typing, the states of a conversation that no board had, searching, removing an
+  instance, several files, hidden details that stay, titles at the largest text, a sheet that leaves, the conversation on its
+  side with the keyboard open, and Enter. `Open-T` has for each point the words, what a screen reader says, and the answer.
+- 28 words (`W-1` to `W-7`, `dilla-words.json`). Two sizes, `typing-line-height` and `call-bar-one-line-height`, and three
+  motion values, `scrim-in`, `scrim-out` and `typing-line` (`HO-2-sizes`, `HO-2-motion`, `dilla-tokens.json`).
+- `T-A` has the words for a wrong code that `States-SI-1` had already.
+- `HO-4-builders` has four more items: what lets a waiting phone back in, whether a left server can be told from a deleted
+  account, which files keep hidden details, and whether a connected keyboard's Enter can be told from the phone's own.
+- The rest follows from these: `HO-1-screens-1` and `-4`, and `dilla-screens.json`. `canvas.json` came back as it was, so the
+  place of the new boards on the canvas is not in it.
+- Ours: a message takes as many files as the instance allows, so "{n} of 10 files" has a place for that number. "You can sign
+  in again later with your password and recovery key." is drawn on `Open-2` and is in no word table.

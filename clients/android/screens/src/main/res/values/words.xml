@@ -40,6 +40,10 @@
     <string name="s4_2_nobody_has_to_add_it">Nobody has to add it again. Messages from the time between may be missing.</string>
     <string name="s4_2_they_come_only_from_your">They come only from your own history backup. Turn it on in Devices &amp; sync on a device that still has them.</string>
     <string name="s4_2_this_phone_was_away_for">This phone was away for more than 90 days. It has rejoined your conversations by itself.</string>
+    <string name="s4_2_waiting_it_rejoins_by_itself_nobody">It rejoins by itself. Nobody has to add it.</string>
+    <string name="s4_2_waiting_this_phone_is_back_in">This phone is back in. You can write here again.</string>
+    <string name="s4_2_waiting_this_phone_is_waiting_to">This phone is waiting to be let back into this conversation.</string>
+    <string name="s4_2_waiting_you_can_write_here_again">You can write here again when this phone is back in.</string>
     <string name="s4_3_details">Details</string>
     <string name="s4_3_messages_show_once_instance_is">Messages show once %1$s is updated and Dilla has checked them with it.</string>
     <string name="s4_3_open_another_instance">Open another instance</string>
@@ -71,6 +75,7 @@
         <item quantity="other">%1$,d files</item>
     </plurals>
     <string name="s4_8_sending">sending</string>
+    <string name="s4_8_call_microphone_on">microphone on</string>
     <string name="a_dilla_adds_this_picture_to">Dilla adds this picture to your photos. It cannot see the others.</string>
     <string name="a_dilla_uses_the_camera_only">Dilla uses the camera only while you take a photo or video here. Choosing from your photos needs no permission.</string>
     <string name="a_open_settings">Open Settings</string>
@@ -283,6 +288,14 @@
     <string name="c3_remove_this_instance">Remove this instance?</string>
     <string name="c3_this_phone_signs_out_of">This phone signs out of %1$s. Your account there stays, and so do your other devices.</string>
     <string name="c3_what_this_phone_holds">Everything this phone holds for %1$s is deleted: messages, keys, and texts that were not sent yet. Your account stays, and this phone stays in its list of devices until you remove it there. To come back you need your password, your second factor and your recovery key.</string>
+    <string name="c3_you_can_sign_in_again">You can sign in again later with your password and recovery key.</string>
+    <string name="c3_remove_instance_earlier_messages_come_back_only">Earlier messages come back only if your history backup is on.</string>
+    <string name="c3_remove_instance_gone_from_this_phone">Gone from this phone</string>
+    <string name="c3_remove_instance_if_you_add_it_again">If you add it again</string>
+    <string name="c3_remove_instance_instance_is_removed_from_this">%1$s is removed from this phone.</string>
+    <string name="c3_remove_instance_its_messages_and_files_kept">Its messages and files kept on this phone</string>
+    <string name="c3_remove_instance_its_notifications">Its notifications</string>
+    <string name="c3_remove_instance_messages_still_waiting_to_be">Messages still waiting to be sent, and drafts</string>
     <string name="c4_sign_in">Sign in</string>
     <string name="c4_you_join_as_name_on">You join as @%1$s on %2$s.</string>
     <string name="call_outgoing_declined">%1$s declined.</string>
@@ -319,6 +332,7 @@
     <string name="d1_messages_show_as_soon_as">Messages show as soon as Dilla has checked them with the server. You can write now; it is sent later.</string>
     <string name="d1_messages_show_once_checked">Messages show as soon as Dilla has checked them with the server.</string>
     <string name="d1_this_is_where_the_channel">This is where the channel begins.</string>
+    <string name="d1_older_messages_older_messages_could_not_be">Older messages could not be loaded.</string>
     <string name="d2_blocked_message">Blocked message</string>
     <string name="d2_hidden_text">Hidden text</string>
     <string name="d2_hidden_text_tap_to_show">Hidden text. Tap to show</string>
@@ -400,6 +414,8 @@
         <item quantity="one">%1$,d character too many</item>
         <item quantity="other">%1$,d characters too many</item>
     </plurals>
+    <string name="e1_keyboard_connected_enter_sends">Enter sends</string>
+    <string name="e1_keyboard_connected_enter_sends_shift_enter_makes">Enter sends · Shift + Enter makes a new line</string>
     <string name="e2_all">All</string>
     <string name="e2_recent">Recent</string>
     <string name="e2_search_emoji">Search emoji</string>
@@ -407,6 +423,16 @@
     <string name="e3_dont_send_it">Don’t send it</string>
     <string name="e3_name_is_size">%1$s is %2$s</string>
     <string name="e3_send_a_smaller_version_about">Send a smaller version · about %1$s</string>
+    <string name="e3_hidden_details_details_kept">details kept</string>
+    <string name="e3_hidden_details_hidden_details_are_removed_from">Hidden details are removed from %1$,d of %2$s.</string>
+    <string name="e3_hidden_details_n_files_may_still_carry">%1$,d files may still carry the place they were taken and other hidden details. Dilla cannot remove them from this kind of file.</string>
+    <string name="e3_hidden_details_name_may_still_carry_the">%1$s may still carry the place it was taken and other hidden details. Dilla cannot remove them from this kind of file.</string>
+    <string name="e3_several_files_attachments">Attachments</string>
+    <plurals name="e3_several_files_n_files_added">
+        <item quantity="one">%1$,d file added</item>
+        <item quantity="other">%1$,d files added</item>
+    </plurals>
+    <string name="e3_several_files_n_of_10_files">%1$,d of %2$,d files</string>
     <string name="emoji_picker_empty">No emoji found</string>
     <string name="emoji_picker_tone">Skin tone</string>
     <string name="enrol_expired">Adding this device took longer than 5 minutes, so the sign-in ran out. Sign in again.</string>
@@ -464,6 +490,7 @@
     <string name="g3_on_for_you_not_yet">On for you. Not yet for %1$s.</string>
     <string name="g3_safety">Safety</string>
     <string name="g3_to_report_something_press_and">To report something, press and hold the message.</string>
+    <string name="g3_someone_left_name_has_left_you_can">%1$s has left. You can read this conversation, but no longer write in it.</string>
     <string name="g4_loading_activity">Loading activity…</string>
     <string name="g4_mentioned_everyone">mentioned everyone:</string>
     <string name="g4_mentions_direct_messages_and_missed">Mentions, direct messages and missed calls show up here.</string>
@@ -482,6 +509,14 @@
     <string name="g5_the_newest_n_are_shown">The newest %1$,d messages are shown.</string>
     <string name="g5_this_phone_holds_messages_since">This phone holds messages since %1$s. Older ones may be on your other devices.</string>
     <string name="g5_this_search_text_is_too">This search text is too long. Use fewer words.</string>
+    <plurals name="g5_search_n_results">
+        <item quantity="one">%1$,d result</item>
+        <item quantity="other">%1$,d results</item>
+    </plurals>
+    <string name="g5_search_older_messages_have_arrived">Older messages have arrived.</string>
+    <string name="g5_search_search_again">Search again</string>
+    <string name="g5_search_search_everywhere">Search everywhere</string>
+    <string name="g5_search_while_older_messages_are_still_arriving">Older messages are still arriving on this phone. This search may miss some.</string>
     <string name="h_no_longer_in_server">no longer in %1$s</string>
     <string name="h_unblock">Unblock</string>
     <string name="h1_no_notification_reaches_this_phone">No notification reaches this phone and no call rings. A missed call leaves a quiet line in the conversation. It applies to all your devices.</string>
@@ -866,6 +901,7 @@
     <string name="shell_log_loading">loading messages…</string>
     <string name="shell_log_waiting">waiting for the connection…</string>
     <string name="shell_log_welcome">Welcome to #%1$s</string>
+    <string name="shell_log_welcomeDmBody">This is the start of your conversation.</string>
     <string name="shell_message_cannotRead">This message could not be read on this device.</string>
     <string name="shell_message_deleted">message deleted</string>
     <string name="shell_message_discard">discard</string>
