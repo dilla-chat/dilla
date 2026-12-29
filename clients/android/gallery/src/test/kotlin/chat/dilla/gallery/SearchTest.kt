@@ -143,6 +143,42 @@ class SearchTest : OnPhone(home) {
         }
     }
 
+    /** Whoever had gone down, went back to the field and typed on would see what is found from its middle. */
+    @Test fun whatIsFoundForAnotherTextBeginsAtTheTop() {
+        val many = search.copy(channels = List(60) { search.channels[0].copy(id = idOf("c$it"), name = "map $it") }, people = emptyList())
+        var shown by mutableStateOf(many)
+        show({ SearchScreen(shown) {} }) {
+            fun change(to: SearchState) { compose.runOnIdle { shown = to }; compose.waitForIdle() }
+            fun goDown() = compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("map 40", substring = true))
+            goDown()
+            change(many.with(hits.take(1)))
+            assertTrue("more of the same: ${said()}", said().any { "map 40" in it } && said().none { it == "Channels" })
+            change(many.copy(query = "map "))
+            assertTrue("a space asks for nothing else", said().none { it == "Channels" })
+            change(many.copy(query = "maps", answer = many.answer.copy(query = "maps")))
+            stop("Channels")
+            goDown()
+            change(shown.copy(scope = shown.scopes[1], answer = shown.answer.copy(scope = shown.scopes[1])))
+            stop("Channels")
+        }
+    }
+
+    /** Its banner is the first row, and may be far away. It tells it only once. */
+    @Test fun aSearchThatFailedIsToldWhereverOneIs() {
+        val many = search.copy(channels = List(60) { search.channels[0].copy(id = idOf("c$it"), name = "map $it") }).at(SearchStage.Searching)
+        var shown by mutableStateOf(many)
+        fun told() = parts().filter { it.config.getOrNull(SemanticsProperties.LiveRegion) != null }.map { it.config.getOrNull(SemanticsProperties.Text).orEmpty().joinToString() }
+        for (isDown in listOf(true, false)) {
+            shown = many
+            show({ SearchScreen(shown) {} }) {
+                if (isDown) compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("map 40", substring = true))
+                compose.runOnIdle { shown = many.at(SearchStage.Failed) }
+                compose.waitForIdle()
+                assertEquals(listOf("Your messages could not be searched"), told())
+            }
+        }
+    }
+
     /** What came for "ma" is no answer to "map", nor what came from everywhere one for a channel. */
     @Test fun anAnswerToAnotherQuestionIsNotShown() {
         for (state in listOf(search.copy(query = "ma"), search.copy(scope = search.scopes[1]))) for (old in listOf(hits, emptyList())) {

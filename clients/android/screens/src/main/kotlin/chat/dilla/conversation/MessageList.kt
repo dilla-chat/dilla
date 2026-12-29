@@ -60,6 +60,7 @@ import chat.dilla.components.Touch
 import chat.dilla.components.WordButton
 import chat.dilla.components.itemOfList
 import chat.dilla.components.listOfItems
+import chat.dilla.components.once
 import chat.dilla.components.rememberStill
 import chat.dilla.components.shadowed
 import chat.dilla.components.stacks
@@ -101,7 +102,7 @@ private val ConversationRow.key: Any get() = when (this) {
 @Composable
 internal fun MessageList(place: Place, content: Content.Rows, hold: Hold, hasNews: Boolean, comesIn: Boolean, send: (ConversationAction) -> Unit) = BoxWithConstraints(Modifier.fillMaxSize().then(fadingIn(comesIn))) {
     val room = with(LocalDensity.current) { maxHeight.roundToPx() }
-    val now = remember(content.rows) { content.rows.asReversed() }
+    val now = remember(content.rows) { content.rows.once { it.key }.asReversed() }
     // Only the first composition asks where it begins.
     val drawn = remember { DrawnRows(now) }
     val list = rememberSaveable(saver = drawn.saver { startOf(content, now, room) }) { startOf(content, now, room) }

@@ -2617,6 +2617,7 @@ object Catalogue {
             "In #general",
             "Direct messages",
             "Your messages could not be searched",
+            "Your messages could not be searched",
             "Try again",
             "Channels",
             "maps · Midgard Crew",

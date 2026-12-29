@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,6 +38,7 @@ import chat.dilla.components.TextButton
 import chat.dilla.components.itemOfList
 import chat.dilla.components.lineBelow
 import chat.dilla.components.listOfItems
+import chat.dilla.components.once
 import chat.dilla.components.rememberStill
 import chat.dilla.components.stacks
 import chat.dilla.components.unspoken
@@ -101,6 +103,10 @@ private enum class Group { Channels, People, Messages }
 private fun Results(now: SearchState, isLow: Boolean, send: (SearchAction) -> Unit) {
     val still = rememberStill(listOf(now)) { SearchState }
     val state = still.rows.single()
+    // What is found for another text, or in another place, begins at the top.
+    val question = state.query.trim() to state.scope
+    val asked = remember { arrayOf<Any>(question) }
+    SideEffect { if (asked[0] != question) { asked[0] = question; still.list.requestScrollToItem(0) } }
     LazyColumn(Modifier.fillMaxSize().then(still.touch).listOfItems(if (state.asks) state.found else 0), still.list) {
         if (isLow) item(key = "scopes", contentType = SearchAction.Choose::class) { Scopes(state, send) }
         if (state.asks) rows(state, send)
@@ -112,30 +118,31 @@ private fun Results(now: SearchState, isLow: Boolean, send: (SearchAction) -> Un
 private fun Told(state: SearchState, instead: String?) {
     val stage = state.messages.stage
     val found = remember(state.query.trim(), state.scope, stage) { state.found }
-    val words = instead ?: if (!state.asks) null else when (stage) { SearchStage.Searching -> Words.searchLoading(); SearchStage.Ended -> Words.settingsRedesignSearchResultsOther(found); SearchStage.Failed -> null }
+    val words = instead ?: if (!state.asks) null else when (stage) { SearchStage.Searching -> Words.searchLoading(); SearchStage.Ended -> Words.settingsRedesignSearchResultsOther(found); SearchStage.Failed -> Words.searchFailed() }
     Announced(words)
 }
 private fun LazyListScope.rows(state: SearchState, send: (SearchAction) -> Unit) {
-    val (_, _, hits, stage) = state.messages
-    val people = state.channels.size
-    val first = people + state.people.size
+    val (_, _, given, stage) = state.messages
+    val (channels, persons, hits) = Triple(state.channels.once { it.id }, state.people.once { it.id }, given.once { it.id })
+    val people = channels.size
+    val first = people + persons.size
     if (stage == SearchStage.Searching) item(key = "loading", contentType = SearchStage::class) { Searching() }
     if (stage == SearchStage.Failed) item(key = "failed", contentType = BannerKind::class) {
-        BannerBlock(BannerKind.Error, Words.searchFailed(), Modifier.padding(start = Sizes.marginBanner, top = Sizes.bannerMarginTop, end = Sizes.marginBanner), button = Words.j1TryAgain(), onButton = { send(SearchAction.TryAgain) })
+        BannerBlock(BannerKind.Error, Words.searchFailed(), Modifier.padding(start = Sizes.marginBanner, top = Sizes.bannerMarginTop, end = Sizes.marginBanner), button = Words.j1TryAgain(), isTold = true, onButton = { send(SearchAction.TryAgain) })
     }
-    if (state.channels.isNotEmpty()) label(Group.Channels) { Words.searchGroupChannels() }
-    itemsIndexed(state.channels, key = { _, it -> Pair(Group.Channels, it.id.key) }, contentType = { _, _ -> FoundChannel::class }) { at, it ->
+    if (channels.isNotEmpty()) label(Group.Channels) { Words.searchGroupChannels() }
+    itemsIndexed(channels, key = { _, it -> Pair(Group.Channels, it.id.key) }, contentType = { _, _ -> FoundChannel::class }) { at, it ->
         FoundRow(it.name, it.server, state.query, { send(SearchAction.OpenChannel(it.id)) }, Modifier.itemOfList(at), before = if (it.isVoice) "" else "# ")
     }
-    if (state.people.isNotEmpty()) label(Group.People) { Words.searchGroupPeople() }
-    itemsIndexed(state.people, key = { _, it -> Pair(Group.People, it.id.key) }, contentType = { _, _ -> FoundChannel::class }) { at, it ->
+    if (persons.isNotEmpty()) label(Group.People) { Words.searchGroupPeople() }
+    itemsIndexed(persons, key = { _, it -> Pair(Group.People, it.id.key) }, contentType = { _, _ -> FoundChannel::class }) { at, it ->
         FoundRow(it.name, "@${it.handle}", state.query, { send(SearchAction.OpenPerson(it.id)) }, Modifier.itemOfList(people + at))
     }
     if (hits.isNotEmpty()) label(Group.Messages) { Words.searchGroup() }
     itemsIndexed(hits, key = { _, it -> Pair(Group.Messages, it.id.key) }, contentType = { _, _ -> Hit::class }) { at, it ->
         HitRow(it, state.query, { send(SearchAction.OpenMessage(it.id)) }, Modifier.itemOfList(first + at))
     }
-    if (stage == SearchStage.Ended && hits.size >= SearchState.MOST) item(key = "most", contentType = SearchAnswer::class) {
+    if (stage == SearchStage.Ended && given.size >= SearchState.MOST) item(key = "most", contentType = SearchAnswer::class) {
         DillaText(Words.g5TheNewestNAreShown(SearchState.MOST), Type.`interface`, Modifier.padding(horizontal = Sizes.marginRow, vertical = Sizes.foundRowGap), Dilla.colors.textQuiet)
     }
 }

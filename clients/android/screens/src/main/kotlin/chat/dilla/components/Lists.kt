@@ -26,6 +26,15 @@ import androidx.compose.ui.unit.Dp
 internal fun Modifier.listOfItems(count: Int): Modifier = semantics { collectionInfo = CollectionInfo(rowCount = count, columnCount = 1) }
 internal fun Modifier.itemOfList(at: Int): Modifier = semantics { collectionItemInfo = CollectionItemInfo(rowIndex = at, rowSpan = 1, columnIndex = 0, columnSpan = 1) }
 
+/**
+ * The rows with each [id] only where it stands first. They come from several instances and lists, and where one comes twice a list would end the app: whatever is given
+ * to a list passes through here, or through [rememberStill], which does the same.
+ */
+internal fun <T> List<T>.once(id: (T) -> Any): List<T> {
+    val known = HashSet<Any>(size)
+    return if (all { known.add(id(it)) }) this else distinctBy(id)
+}
+
 /** The [rows] to draw, in the [list] that has the modifier [touch]. */
 internal class Still<T>(val rows: List<T>, val list: LazyListState, val touch: Modifier, val isTouched: Boolean)
 
@@ -34,7 +43,8 @@ internal class Still<T>(val rows: List<T>, val list: LazyListState, val touch: M
  * Whoever is at the top, or no further from it than the [edge] within the first row, sees what comes there. Whoever has gone down stays where they are.
  */
 @Composable
-internal fun <T> rememberStill(now: List<T>, list: LazyListState = rememberLazyListState(), edge: Dp = Dp.Infinity, id: (T) -> Any): Still<T> {
+internal fun <T> rememberStill(given: List<T>, list: LazyListState = rememberLazyListState(), edge: Dp = Dp.Infinity, id: (T) -> Any): Still<T> {
+    val now = remember(given) { given.once(id) }
     var isTouched by remember { mutableStateOf(false) }
     val drawn = remember { Drawn(now) }
     val near = with(LocalDensity.current) { if (edge == Dp.Infinity) Int.MAX_VALUE else edge.roundToPx() }
