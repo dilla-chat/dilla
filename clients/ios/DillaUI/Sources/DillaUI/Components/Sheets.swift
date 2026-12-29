@@ -248,14 +248,19 @@ struct Question: View {
   let main: SheetAction
   /// Nil: "Cancel".
   var other: SheetAction?
+  /// Why the last answer came to nothing. It stands over the buttons.
+  var wrong: String?
+  /// What was asked for is under way, and `other` says so: nothing takes it back, and nothing closes the sheet.
+  var otherIsBusy = false
   let onCancel: () -> Void
 
   var body: some View {
-    BottomSheet(size: .small, title: title, mayGrow: true, onClose: onCancel) {
+    BottomSheet(size: .small, title: title, mayGrow: true, onClose: { if !otherIsBusy { onCancel() } }) {
       VStack(spacing: Sizes.composerGap) {
         Text(ours: text).type(Type.interfaceLarge).foregroundStyle(look.colors.textQuiet).frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, Sizes.sheetPaddingBottom)
-        WideButton(title: main.title, kind: main.isDanger ? .danger : .main, action: main.action)
-        TextButton(title: other?.title ?? Words.adminCancel(), quiet: true, isDanger: other?.isDanger == true, action: other?.action ?? onCancel)
+        if let wrong { ProblemLine(text: wrong) }
+        WideButton(title: main.title, kind: main.isDanger ? .danger : .main, off: otherIsBusy, action: main.action)
+        TextButton(title: other?.title ?? Words.adminCancel(), quiet: true, isDanger: other?.isDanger == true, busy: otherIsBusy, action: other?.action ?? onCancel)
       }
       .padding(.horizontal, Sizes.sheetRowPadding)
     }

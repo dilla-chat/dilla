@@ -18,8 +18,8 @@ struct WideButton: View {
   var off = false
   let action: () -> Void
 
-  /// An arrow at the end is a drawing.
-  private var spokenTitle: String { title.hasSuffix(" →") ? String(title.dropLast(2)) : title }
+  /// An arrow is a drawing, wherever it stands.
+  private var spokenTitle: String { (title.hasSuffix(" →") ? String(title.dropLast(2)) : title).replacing(" → ", with: ", ") }
 
   var body: some View {
     Button(action: action) {
@@ -89,14 +89,20 @@ struct TextButton: View {
   var quiet = false
   /// It cannot be undone.
   var isDanger = false
+  /// It is under way, and the title says so.
+  var busy = false
   let action: () -> Void
 
   var body: some View {
     Button(action: action) {
-      Text(ours: title).type(Type.body).foregroundStyle(isDanger ? Colors.danger : quiet ? Colors.textStrong : look.colors.accentSign).multilineTextAlignment(.center)
-        .frame(minHeight: Sizes.buttonSmall).contentShape(Rectangle())
+      HStack(spacing: Sizes.buttonGap) {
+        if busy { Spinner() }
+        Text(ours: title).type(Type.body).foregroundStyle(busy ? look.colors.textQuiet : isDanger ? Colors.danger : quiet ? Colors.textStrong : look.colors.accentSign).multilineTextAlignment(.center)
+      }
+      .frame(minHeight: Sizes.buttonSmall).contentShape(Rectangle())
     }
-    .buttonStyle(.plain)
+    .buttonStyle(.plain).disabled(busy)
+    .accessibilityLabel(Text(ours: title))
   }
 }
 

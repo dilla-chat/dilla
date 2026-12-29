@@ -21,6 +21,7 @@ private let small = CGSize(width: 360, height: 640)
   private var sheet: JoinServerState { JoinServerState(invite: Secret(Cast.Invites.vanaheim), instance: host, handle: handle) }
   private var groups: [String] { AddDeviceState(instance: "", handle: "", key: Secret(Cast.Secrets.recoveryKey)).groups }
 
+  private let nameIsTaken = "The name @ada is taken on chat.midgard.example."
   private let keepIt = "I saved my recovery key somewhere safe", unknown = "Dilla does not know yet whether your account was made. Keep your recovery key, and ask chat.midgard.example again."
 
   private func played<State: ScreenState>(_ state: State) -> Played<State, State.Action> { Played(state) }
@@ -44,7 +45,7 @@ private let small = CGSize(width: 360, height: 640)
     #expect(try reader.moves.last??.accessibilityFrame == page.stop("Create your account").frame, "the title that is on the screen")
   }
 
-  @Test(arguments: (Fixtures.of(.join) + Fixtures.of(.signin)).map(\.id).filter { id in !["A-7", "C-6", "States-C-6", "Main", "Tabs", "410", "C-1", "Start:state=forget"].contains { id.hasPrefix($0) } }) func everyPageIsReadFromItsTitle(id: String) async throws {
+  @Test(arguments: (Fixtures.of(.join) + Fixtures.of(.signin)).map(\.id).filter { id in !["A-7", "C-6", "States-C-6", "Main", "Tabs", "410", "C-1"].contains { id.hasPrefix($0) } && !id.contains(":state=forget") }) func everyPageIsReadFromItsTitle(id: String) async throws {
     let reader = Reader(), page = try await Hosted.open(id, reader: reader), title = try #require(page.stops.first { $0.traits.contains(.header) }).label
     #expect(reader.moves.map { $0?.accessibilityLabel } == [title])
   }
@@ -112,7 +113,9 @@ private let small = CGSize(width: 360, height: 640)
       ("Too many attempts from this network. Try again in 42 s.", true, { $0.failure = .tooManyTries(seconds: 42) }),
       ("Too many attempts from this network. Wait a few minutes, then try again.", false, { $0.failure = .tooManyTries(seconds: nil) }),
       ("chat.midgard.example did not accept these details. Check the username and the password.", false, { $0.failure = .detailsRefused }),
-      ("The account could not be created (E_CLOSED). Try again.", false, { $0.failure = .refused(code: "E_\u{202E}CLOSED") }),
+      ("The account could not be created (E_STORE). Try again.", false, { $0.failure = .failed(code: "E_STORE") }),
+      ("That didn’t work. Try again.", false, { $0.failure = .failed(code: "E_\u{202E}CLOSED") }),
+      (Words.a3OtherInstance(), false, { $0.failure = .otherInstance }),
       ("The connection dropped. Check it and try again.", true, { $0.failure = .connectionDropped }),
     ]
     for (words, isOff, change) in cases {
@@ -249,7 +252,7 @@ private let small = CGSize(width: 360, height: 640)
   /// An account may be there that only this key opens. So nothing says that there is none, and the key stays in sight.
   @Test func aLostAnswerIsNotTakenForNo() async throws {
     var state = shown
-    state.mayExist = true
+    state.held = .unsure
     let model = played(state), page = await Hosted(RecoveryKeyState.screen(model))
     saysOnlyThat(page)
     #expect(page.spoken.filter { $0.count == 4 } == groups)
@@ -288,25 +291,22 @@ private let small = CGSize(width: 360, height: 640)
   @Test func whatGoesWrongAfterALostAnswerIsNoNo() async throws {
     var asked = shown
     asked.busy = true
-    func after(_ next: AccountAnswer?) throws -> RecoveryKeyState {
+    func after(_ next: AccountAnswer?) -> RecoveryKeyState {
       var state = asked
       for answer in [.lost, next].compactMap(\.self) {
-        switch state.after(answer) {
-        case .stays(let kept): state = kept
-        // The instance is asked about the account, and that answer is lost as well.
-        case .asks(let asking): if case .stays(let kept) = asking.after(.lost) { state = kept } else { Issue.record("\(answer) left the page") }
-        case .made, .keyIsVoid: Issue.record("\(answer) left the page")
-        }
+        if case .stays(let kept) = state.asked.after(answer, held: .unsure) { state = kept } else { Issue.record("\(answer) left the page") }
       }
       return state
     }
-    let taken = AccountAnswer.refused(try #require(Refusal.of(status: 409, code: "E_INVALID_REQUEST")))
+    let taken = AccountAnswer.refused(.nameTaken)
     let cases: [(AccountAnswer?, String?, Bool)] = [
       (.notSent, "The connection dropped. Check it and try again.", true), (.tooManyTries(seconds: 1), "Too many attempts from this network. Try again in 1 s.", false),
-      (.tooManyTries(seconds: nil), "Too many attempts from this network. Wait a few minutes, then try again.", true), (taken, nil, true),
+      (.tooManyTries(seconds: nil), "Too many attempts from this network. Wait a few minutes, then try again.", true), (taken, nameIsTaken, true),
+      (.refused(.detailsRefused), "chat.midgard.example did not accept the username or the password.", true), (.refused(.inviteInvalid), Words.joinErrorInvalid(), true), (.refused(.noNewAccounts), Words.onboardingClosedTitle(instance: host.shown), true),
+      (.otherInstance, Words.a3OtherInstanceForget(), true), (.failed(code: "E_STORE"), Words.settingsErrorOther(code: "E_STORE"), true), (.failed(code: "Call me"), "That didn’t work. Try again.", true),
     ]
     for (answer, words, mayTry) in cases {
-      let model = played(try after(answer)), page = await Hosted(RecoveryKeyState.screen(model))
+      let model = played(after(answer)), page = await Hosted(RecoveryKeyState.screen(model))
       saysOnlyThat(page)
       #expect(page.spoken.filter { $0.count == 4 } == groups, "the key stays in sight")
       #expect(try page.isOff(keepIt) && page.stop(keepIt).value == "On" && page.isOff("I saved it"), "\(String(describing: answer))")
@@ -352,7 +352,7 @@ private let small = CGSize(width: 360, height: 640)
   @Test func aSignUpIsForgottenOnlyAfterAQuestion() async throws {
     let model = Played(StartState(address: host.shown, unfinished: .unknown(instance: host))) { (state: StartState, action: StartAction) in
       var next = state
-      if action == .forgetDevice || action == .keepSignUp { next.unfinished = .unknown(instance: host, forgetting: action == .forgetDevice) }
+      if action == .forgetDevice || action == .keepSignUp { next.unfinished = .unknown(instance: host, forget: action == .forgetDevice ? .asked : nil) }
       if action == .forgetSignUp { next.unfinished = nil }
       return next
     }
@@ -371,6 +371,71 @@ private let small = CGSize(width: 360, height: 640)
     model.state.unfinished = .noAccount
     _ = forget.accessibilityActivate()
     #expect(model.sent.count == 4 && model.state.unfinished == .noAccount)
+  }
+
+  /// While it is under way nothing takes it back, and after a failure all is still there: the question stays, on each of its three pages.
+  @Test(arguments: ["Start", "RecoveryKey", "SecondFactor"]) func theQuestionStaysUntilItHasWorked(place: String) async throws {
+    let heard = Heard(), title = "Forget this sign-up?", isMade = place == "SecondFactor", text = isMade ? Words.a3ForgetMadeSignUpText() : Words.a3ForgetSignUpText()
+    let set: (Forget?) -> Void, sent: () -> [String], page: Hosted
+    switch place {
+    case "Start":
+      let model = played(StartState(unfinished: .unknown(instance: host, forget: .asked)))
+      (set, sent) = ({ model.state.unfinished = .unknown(instance: host, forget: $0) }, { model.sent.map { $0 == .forgetSignUp ? "forgetSignUp" : $0 == .keepSignUp ? "keepSignUp" : "" } })
+      page = await Hosted(StartState.screen(model), heard: heard)
+    case "RecoveryKey":
+      var state = shown
+      (state.held, state.forget) = (.unsure, .asked)
+      let model = played(state)
+      (set, sent) = ({ model.state.forget = $0 }, { model.sent.map { "\($0)" } })
+      page = await Hosted(RecoveryKeyState.screen(model), heard: heard)
+    default:
+      let model = played(FactorState(instance: host, handle: handle, passkeyPossible: true, forget: .asked))
+      (set, sent) = ({ model.state.forget = $0 }, { model.sent.map { "\($0)" } })
+      page = await Hosted(FactorState.screen(model), heard: heard)
+    }
+    #expect(page.spoken == [title, text, "Keep", "Forget"])
+    set(.running)
+    await page.settle()
+    #expect(try page.spoken == [title, text, "Keep", "Removing…"] && page.isOff("Keep") && page.isOff("Removing…"))
+    _ = page.escape()
+    #expect(sent().isEmpty, "nothing closes it")
+    for (forget, words) in [(Forget.connectionDropped, "The connection dropped. Check it and try again."), (.keyKept, "This phone could not delete the key of chat.midgard.example, so nothing was removed. Try again."), (.failed(code: "E_STORE"), Words.settingsErrorOther(code: "E_STORE")), (.failed(code: "Call me"), "That didn’t work. Try again.")] {
+      set(forget)
+      await page.settle()
+      #expect(page.spoken == [title, text, words, "Keep", "Try again"])
+      #expect(heard.said.last == words, "it is said when it comes")
+    }
+    try await page.press("Try again")
+    try await page.press("Keep")
+    #expect(sent().map { $0.contains("forgetSignUp") } == [true, false] && sent().last?.contains("keepSignUp") == true)
+    #expect(page.escape() && sent().count == 3)
+  }
+
+  /// From a failure with nothing in doubt a person can start over, and it is not asked.
+  @Test func aFailureHasAWayOut() async throws {
+    for (failure, isOff) in [(AccountFailure.connectionDropped, true), (.otherInstance, false), (.failed(code: "E_STORE"), false), (.tooManyTries(seconds: 42), true)] {
+      var state = shown
+      state.failure = failure
+      let model = played(state), page = await Hosted(RecoveryKeyState.screen(model))
+      #expect(try page.isOff("I saved it") == isOff && !page.spoken.contains("Forget this device"))
+      try await page.press("Start over")
+      #expect(model.sent == [.startOver], "\(failure)")
+    }
+    for id in ["RecoveryKey", "RecoveryKey:state=making"] { #expect(try await !Hosted.open(id).spoken.contains("Start over")) }
+  }
+
+  /// The account is there for certain, and only not finished. Every page says so, and none that nobody knows.
+  @Test func anAccountThatWasMadeIsSaidToBe() async throws {
+    var key = shown
+    key.held = .unfinished
+    let made = "Your account was made, but it is not finished yet. Keep your recovery key, and try again."
+    let pages = [
+      await open(key), await open(StartState(unfinished: .unknown(instance: host, isMade: true))), await open(JoinState(invite: Secret(Cast.Invites.raid), host: host, problem: .accountMayExist, accountIsMade: true)),
+      await open(SignInState(instance: host.shown, problem: .accountMayExist, accountMayExist: true, accountIsMade: true)),
+    ]
+    for page in pages { #expect(page.spoken.filter { $0 == made }.count == 1 && !page.spoken.contains(unknown), "\(page.spoken)") }
+    key.forget = .asked
+    #expect(await open(key).spoken.contains(Words.a3ForgetMadeSignUpText()))
   }
 
   /// Somebody else signs in where an account may exist: it is said once, and does not stand in the way.
@@ -598,7 +663,7 @@ private let small = CGSize(width: 360, height: 640)
     try await press(terms)
     var key = shown
     try await press(key, ["Read the recovery key aloud"])
-    key.mayExist = true
+    key.held = .unsure
     try await press(key, ["Read the recovery key aloud"])
     try await press(FactorState(instance: host, handle: handle, passkeyPossible: true), ["Authenticator app", "Passkey"])
     try await press(setup)

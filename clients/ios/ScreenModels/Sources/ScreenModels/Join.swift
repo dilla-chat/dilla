@@ -6,7 +6,8 @@
 //
 // The answer to that can be lost although the account was made. From then on it may exist, which is a fact of its own (`mayExist`),
 // apart from the last failure: the keys stay on this phone, nothing says that there is no account or that the key is over, and the
-// instance is asked again until it has answered for certain about that very account. `after` decides it for the page of the key.
+// instance is asked again until it has answered for certain about that very account. Only what the engine holds says so, asked after every
+// answer: `after` decides it for the page of the key. `clients/phone-core/cases/after-key.json` has all cases, for both phones.
 //
 // As long as it holds, no new account can be begun on that instance: not from Start (`StartState.isRefused`), not from Join
 // (`InviteProblem.accountMayExist`) and not from the page of signing in (`SignInState.accountMayExist`). An invite from outside that
@@ -39,10 +40,15 @@ public struct JoinState: Equatable, Sendable, Discreet {
   /// Not where a link from outside opened the app here.
   public var leadsBack: Bool
   public var withTerms: Bool
+  /// With `InviteProblem.accountMayExist`: it does, and is not finished.
+  public var accountIsMade: Bool
+  /// As `AccountState.keyIsVoid`, where the way back leads here.
+  public var keyIsVoid: Bool
 
-  public init(invite: Secret, host: Host?, known: Bool = false, problem: InviteProblem? = nil, busy: Bool = false, leadsBack: Bool = true, withTerms: Bool = false) {
+  public init(invite: Secret, host: Host?, known: Bool = false, problem: InviteProblem? = nil, busy: Bool = false, leadsBack: Bool = true, withTerms: Bool = false, accountIsMade: Bool = false, keyIsVoid: Bool = false) {
     (self.invite, self.host, self.known, self.problem) = (invite, host, known, problem)
     (self.busy, self.leadsBack, self.withTerms) = (busy, leadsBack, withTerms)
+    (self.accountIsMade, self.keyIsVoid) = (accountIsMade, keyIsVoid)
   }
 
   /// Whether the action means anything now: see `StartState`.
@@ -79,7 +85,10 @@ public enum AccountFailure: Equatable, Sendable, Discreet {
   case tooManyTries(seconds: Int?)
   /// The instance did not take the name or the password, and does not say which.
   case detailsRefused
-  case refused(code: String)
+  /// Another instance answers at the address. Nothing was sent to it. It may be for a while only.
+  case otherInstance
+  /// Everything else, also a phone that cannot write.
+  case failed(code: String)
 
   /// Only the clock ends this wait.
   public var isWait: Bool { if case .tooManyTries(.some) = self { true } else { false } }
@@ -159,16 +168,24 @@ public struct RecoveryKeyState: Equatable, Sendable, Discreet {
   public var saved: Bool
   /// The account is being made, or with `mayExist` asked for.
   public var busy: Bool
-  /// Why the last try came to nothing, and no more than that: a connection, or too many tries.
+  /// Why the last try came to nothing, and no more than that.
   public var failure: AccountFailure?
   public var withTerms: Bool
-  /// An answer was lost, so the account may be there. To try again asks the instance, and never makes a second one.
-  public var mayExist: Bool
+  /// What the engine said after the last answer.
+  public var held: Held
+  /// What the instance refused while the account is in doubt. It stays beside a later answer.
+  public var refusal: Refusal?
+  /// The person is asked whether to forget it.
+  public var forget: Forget?
 
-  public init(instance: Host, handle: String, groups: [Secret], saved: Bool = false, busy: Bool = false, failure: AccountFailure? = nil, withTerms: Bool = false, mayExist: Bool = false) {
+  public init(instance: Host, handle: String, groups: [Secret], saved: Bool = false, busy: Bool = false, failure: AccountFailure? = nil, withTerms: Bool = false, held: Held = .keys, refusal: Refusal? = nil, forget: Forget? = nil) {
     (self.instance, self.handle, self.groups, self.saved) = (instance, handle.plain, groups, saved)
-    (self.busy, self.failure, self.withTerms, self.mayExist) = (busy, failure, withTerms, mayExist)
+    (self.busy, self.failure, self.withTerms) = (busy, failure, withTerms)
+    (self.held, self.refusal, self.forget) = (held, refusal, forget)
   }
+
+  /// The key stays in sight, and nothing says that there is no account. To try again never makes a second one.
+  public var mayExist: Bool { held == .unsure || held == .unfinished }
 
   /// The box is for the key alone. Once the account was asked for, nobody takes it back.
   public var isAsked: Bool { busy || failure != nil || mayExist }
@@ -178,57 +195,115 @@ public struct RecoveryKeyState: Equatable, Sendable, Discreet {
     switch action {
     case .saveToFiles, .print: true
     case .tick: !isAsked
-    case .continue: saved && !busy && failure?.isWait != true
+    case .continue: saved && !busy && failure?.isWait != true && forget == nil
+    case .startOver: !busy && failure != nil && !mayExist && forget == nil
+    case .forgetDevice: mayExist && forget == nil
+    case .forgetSignUp, .keepSignUp: forget.isOpen
     }
   }
 }
 
-/// What came of `RecoveryKeyAction.continue`.
-public enum AccountAnswer: Equatable, Sendable {
+/// What the engine answered to `RecoveryKeyAction.continue`. It asks by itself about an account that was refused, so a refusal here is one
+/// that was checked.
+public enum AccountAnswer: Equatable, Sendable, Discreet {
   case made
-  /// The engine asked with this device's own keys and has proof: this account was not made, and no earlier request can still arrive. A
-  /// refusal, a timeout, a 404 or an instance that cannot be reached is no proof.
-  case notMade
-  /// Nothing reached the instance, for certain.
-  case notSent
-  /// It was sent, and what came back is not the instance's own word: nothing, half of an answer, a fault of a server (5xx), the page of
-  /// a proxy, or something that cannot be read, also where it says that all went well. The account may have been made behind it.
-  /// Whatever is in doubt is this.
-  case lost
-  case tooManyTries(seconds: Int?)
-  /// The instance itself said no: the name is taken, the invite is used up, the details are refused. It ends no key, see `after`; what it
-  /// said is shown once the key is over. Without a `Refusal` it is `lost`.
   case refused(Refusal)
+  /// The instance does not know the account of these keys.
+  case noAccount
+  /// What came back is not the instance's own word: nothing, half of an answer, a fault of a server, or the page of a proxy.
+  case lost
+  /// Nothing reached the instance.
+  case notSent
+  case tooManyTries(seconds: Int?)
+  case otherInstance
+  case failed(code: String)
 }
 
 public enum AfterKey: Equatable, Sendable {
   case stays(RecoveryKeyState)
-  /// The page stays, and the instance is asked at once whether this account is there. That answer goes through `after` too.
+  /// The page waits with this, `resume()` is called, and its answer goes through `after`.
   case asks(RecoveryKeyState)
   /// To the second factor.
   case made
-  /// For certain there is no account. Back to the account with `AccountState.keyIsVoid`, or to the invite if that was refused.
-  case keyIsVoid
+  /// For certain there is no account. The engine's `reset()` throws the keys away first, and where that fails the page stays with it. Then
+  /// back to the account with `AccountState.keyIsVoid`, or to the invite (`Refusal.leadsToInvite`). Another try gets another key.
+  case keyIsVoid(Refusal?)
+}
+
+extension Refusal {
+  /// The page of the account could do nothing about it.
+  public var leadsToInvite: Bool { self == .inviteInvalid || self == .noNewAccounts }
 }
 
 extension RecoveryKeyState {
-  /// The one place that decides whether a key is over: only the engine's proof that this very account was not made ends it, or the person
-  /// who forgets the sign-up after a question that says what is lost. No refusal does, not even of the first request: the name may be taken, and the invite
-  /// used up, by this account. So whoever is refused asks.
-  public func after(_ answer: AccountAnswer) -> AfterKey {
+  /// What `RecoveryKeyAction.continue` does with the page, before the engine is called.
+  public var asked: RecoveryKeyState {
     var next = self
-    (next.busy, next.failure) = (false, nil)
+    (next.busy, next.failure) = (true, nil)
+    return next
+  }
+
+  /// The one place that decides whether a key is over. `held`: what the engine says after this answer. What is not known is in doubt.
+  ///
+  /// A key ends by the engine's proof that this very account was not made, or by the person who forgets the sign-up. No refusal alone ends
+  /// it: the name may be taken, and the invite used up, by this account. Nothing held is no proof either, as a finished account leaves
+  /// nothing: only `resume()` finds that there is none.
+  public func after(_ answer: AccountAnswer, held: Held?) -> AfterKey {
+    var next = self
+    (next.busy, next.failure, next.held) = (false, nil, held.map { $0 == .nothing ? .unsure : $0 } ?? .unsure)
     switch answer {
     case .made: return .made
-    case .notMade: return .keyIsVoid
-    case .refused:
-      (next.busy, next.mayExist) = (true, true)
-      return .asks(next)
+    case .refused(let why):
+      next.refusal = why
+      if held == .keys { return .keyIsVoid(why) }
+    case .noAccount: if held == .keys || held == .nothing { return .keyIsVoid(refusal) }
+    // With keys that no account can have, nothing went out.
+    case .lost: if held == .keys { next.failure = .connectionDropped }
     case .notSent: next.failure = .connectionDropped
-    case .lost: next.mayExist = true
     case .tooManyTries(let seconds): next.failure = .tooManyTries(seconds: seconds)
+    case .otherInstance: next.failure = .otherInstance
+    case .failed(let code): next.failure = .failed(code: code)
     }
+    if next.held == .unfinished { next.refusal = nil } // an account that was made was not refused
     return .stays(next)
+  }
+
+  /// What the press of `RecoveryKeyAction.startOver` does. `held` is asked at the press: the page may have been drawn long before. Only
+  /// where no account can have the keys do they go without a question. With nothing held the account may be finished, so that is asked.
+  public func startOver(held: Held?) -> AfterKey {
+    var next = self
+    next.held = .unsure
+    switch held {
+    case .keys: return .keyIsVoid(nil)
+    case .nothing: return .asks(next.asked)
+    case .unfinished: next.held = .unfinished
+    case .unsure, nil: break
+    }
+    next.forget = .asked
+    return .stays(next)
+  }
+}
+
+/// Where "Forget" leads when it became `SignUpCall.resume`.
+public enum Forgetting: Equatable, Sendable {
+  /// To Start.
+  case forgotten
+  /// The account is finished: the question goes, and the page goes on to the second factor. There "Forget this device" signs the device out.
+  case made
+  /// The question stays, with this.
+  case stays(Forget)
+}
+
+extension AccountAnswer {
+  public func whileForgetting(held: Held?) -> Forgetting {
+    switch self {
+    case .made: .made
+    case .noAccount: held == .nothing ? .forgotten : .stays(.asked)
+    case .lost, .notSent: .stays(.connectionDropped)
+    case .failed(let code): .stays(.failed(code: code))
+    // `resume()` does not say these. Nothing went, so the question is open again.
+    case .otherInstance, .refused, .tooManyTries: .stays(.asked)
+    }
   }
 }
 
@@ -237,8 +312,15 @@ public enum RecoveryKeyAction: Equatable, Sendable {
   case saveToFiles
   case print
   case tick(Bool)
-  /// Makes the account.
+  /// Makes the account, or finds out about it: `toContinue`.
   case `continue`
+  /// With a failure and nothing in doubt: see `startOver(held:)`. Then `reset()`, and to the account with `AccountState.keyIsVoid`.
+  case startOver
+  /// Asks first, with `forget`. Nothing goes yet.
+  case forgetDevice
+  /// By `toForget`, as `StartAction.forgetSignUp`. Leads to Start once it has worked.
+  case forgetSignUp
+  case keepSignUp
 }
 
 // MARK: Step 4, a second factor. From here on the account is there.
@@ -250,19 +332,31 @@ public struct FactorState: Equatable, Sendable, Discreet {
   public var passkeyPossible: Bool
   public var busy: Bool
   public var withTerms: Bool
+  /// The person is asked whether to forget the account here.
+  public var forget: Forget?
 
-  public init(instance: Host, handle: String, passkeyPossible: Bool, busy: Bool = false, withTerms: Bool = false) {
+  public init(instance: Host, handle: String, passkeyPossible: Bool, busy: Bool = false, withTerms: Bool = false, forget: Forget? = nil) {
     (self.instance, self.handle, self.passkeyPossible, self.busy, self.withTerms) = (instance, handle.plain, passkeyPossible, busy, withTerms)
+    self.forget = forget
   }
 
   /// Whether the action means anything now: see `StartState`.
-  public func takes(_ action: FactorAction) -> Bool { !busy }
+  public func takes(_ action: FactorAction) -> Bool {
+    switch action {
+    case .continue, .forgetDevice: !busy && forget == nil
+    case .forgetSignUp, .keepSignUp: forget.isOpen
+    }
+  }
 }
 
 public enum FactorAction: Equatable, Sendable {
   case `continue`(SecondFactor)
-  /// The account stays without a factor, and this phone without the account. Whoever does it asks first.
+  /// Asks first, with `forget`. Nothing goes yet.
   case forgetDevice
+  /// The account stays without a factor, and this phone without the account. Not `start_over()`, which does nothing here and says that all
+  /// is well: the device is signed out at the instance (`sign_out_device`), then the store is closed and deleted (`close_and_forget`).
+  case forgetSignUp
+  case keepSignUp
 }
 
 // MARK: Step 5, the code

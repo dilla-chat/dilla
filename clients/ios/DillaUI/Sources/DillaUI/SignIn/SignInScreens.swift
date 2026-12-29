@@ -8,16 +8,11 @@ struct StartScreen: View {
   let send: (StartAction) -> Void
 
   var body: some View {
-    page.withSheet(isOpen: asksToForget, onClose: { send(.keepSignUp) }) {
-      // The account may exist, and then it is lost with this. So Keep is the main answer, and nothing here says that there is none.
-      Question(
-        title: Words.a3ForgetSignUp(), text: Words.a3ForgetSignUpText(), main: SheetAction(title: Words.a3Keep()) { send(.keepSignUp) },
-        other: SheetAction(title: Words.bootRevokedConfirmAction(), isDanger: true) { send(.forgetSignUp) }, onCancel: { send(.keepSignUp) }
-      )
+    let doubt: (instance: Host, forget: Forget?, isMade: Bool)? = if case .unknown(let instance, _, let forget, let isMade) = state.unfinished { (instance, forget, isMade) } else { nil }
+    page.withSheet(isOpen: doubt?.forget != nil, onClose: { if doubt?.forget.isOpen == true { send(.keepSignUp) } }) {
+      if let doubt, let forget = doubt.forget { ForgetSignUp(instance: doubt.instance, forget: forget, isMade: doubt.isMade, keep: { send(.keepSignUp) }, forgetIt: { send(.forgetSignUp) }) }
     }
   }
-
-  private var asksToForget: Bool { if case .unknown(_, _, forgetting: true) = state.unfinished { true } else { false } }
 
   /// While something is checked or wrong, the page is about that alone.
   private var isAtRest: Bool { !state.checking && state.problem == nil }
@@ -36,8 +31,8 @@ struct StartScreen: View {
       .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
       switch state.unfinished {
       case .noAccount: BannerView(kind: .warning, text: Words.a3NoAccountStartOver()).padding(.top, Sizes.fieldBelow)
-      case .unknown(let instance, let asking, _):
-        AccountUnknown(instance: instance.shown, askAgain: asking ? nil : { send(.askAgain) }).padding(.top, Sizes.fieldBelow)
+      case .unknown(let instance, let asking, _, let isMade):
+        AccountUnknown(instance: instance.shown, askAgain: asking ? nil : { send(.askAgain) }, isMade: isMade).padding(.top, Sizes.fieldBelow)
         TextButton(title: Words.bootRevokedAction(), quiet: true) { send(.forgetDevice) }.disabled(state.checking).frame(maxWidth: .infinity)
       case nil: EmptyView()
       }
@@ -132,7 +127,7 @@ struct SignInScreen: View {
       switch state.problem {
       case .tooManyTries(let seconds): BannerView(kind: .warning, text: Words.signinErrorTooMany(seconds: seconds), isCountdown: true).padding(.top, Sizes.formTitleTop)
       case .connectionDropped: BannerView(kind: .warning, text: Words.signinErrorNetwork(), button: (Words.j1TryAgain(), { send(.signIn) }), isBusy: state.busy).padding(.top, Sizes.formTitleTop)
-      case .accountMayExist: AccountUnknown(instance: state.instance, askAgain: nil).padding(.top, Sizes.formTitleTop)
+      case .accountMayExist: AccountUnknown(instance: state.instance, askAgain: nil, isMade: state.accountIsMade).padding(.top, Sizes.formTitleTop)
       default: EmptyView()
       }
       Group {

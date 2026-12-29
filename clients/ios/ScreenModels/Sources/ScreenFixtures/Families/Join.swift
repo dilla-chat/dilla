@@ -18,10 +18,11 @@ extension Fixtures {
     Fixture("A-5.2", opened(problem: .expired, leadsBack: true), next: typing),
     Fixture("A-6.1", opened(problem: .noNewAccounts, leadsBack: true), next: typing),
     Fixture("Join:state=unknown", opened(problem: .accountMayExist, leadsBack: true), next: typing),
+    Fixture("Join:state=void", opened(problem: .expired, leadsBack: true, keyIsVoid: true), next: typing),
   ]
 
-  private static func opened(problem: InviteProblem? = nil, leadsBack: Bool = false) -> JoinState {
-    JoinState(invite: Secret(Cast.Invites.raid), host: instance, problem: problem, leadsBack: leadsBack)
+  private static func opened(problem: InviteProblem? = nil, leadsBack: Bool = false, keyIsVoid: Bool = false) -> JoinState {
+    JoinState(invite: Secret(Cast.Invites.raid), host: instance, problem: problem, leadsBack: leadsBack, keyIsVoid: keyIsVoid)
   }
 
   private static func typing(_ state: JoinState, _ action: JoinAction) -> JoinState {
@@ -76,26 +77,47 @@ extension Fixtures {
     Fixture("RecoveryKey", shown(), next: ticking),
     Fixture("RecoveryKey:state=making", shown(saved: true, busy: true), next: ticking),
     Fixture("RecoveryKey:state=dropped", shown(saved: true, failure: .connectionDropped), next: ticking),
-    Fixture("RecoveryKey:state=unknown", shown(saved: true, mayExist: true), next: ticking),
-    Fixture("RecoveryKey:state=unknowndropped", shown(saved: true, failure: .connectionDropped, mayExist: true), next: ticking),
-    Fixture("RecoveryKey:state=unknownwaiting", shown(saved: true, failure: .tooManyTries(seconds: 42), mayExist: true), next: ticking),
-  ]
+    Fixture("RecoveryKey:state=otherinstance", shown(saved: true, failure: .otherInstance), next: ticking),
+    Fixture("RecoveryKey:state=phonefailed", shown(saved: true, failure: .failed(code: "E_STORE")), next: ticking),
+    Fixture("RecoveryKey:state=unknown", shown(saved: true, held: .unsure), next: ticking),
+    Fixture("RecoveryKey:state=unknowndropped", shown(saved: true, failure: .connectionDropped, held: .unsure), next: ticking),
+    Fixture("RecoveryKey:state=unknownwaiting", shown(saved: true, failure: .tooManyTries(seconds: 42), held: .unsure), next: ticking),
+    Fixture("RecoveryKey:state=refused", shown(saved: true, held: .unsure, refusal: .nameTaken), next: ticking),
+    Fixture("RecoveryKey:state=unfinished", shown(saved: true, held: .unfinished), next: ticking),
+  ] + [("forget", Forget.asked), ("forgetting", .running), ("forgetfailed", .keyKept)].map { (state: String, forget: Forget) in
+    // A pull does not close a question here: the sweep would go on behind it.
+    Fixture("RecoveryKey:state=\(state)", shown(saved: true, held: .unsure, refusal: .nameTaken, forget: forget), sends: RecoveryKeyAction.self)
+  }
 
-  private static func shown(saved: Bool = false, busy: Bool = false, failure: AccountFailure? = nil, mayExist: Bool = false) -> RecoveryKeyState {
+  private static func shown(saved: Bool = false, busy: Bool = false, failure: AccountFailure? = nil, held: Held = .keys, refusal: Refusal? = nil, forget: Forget? = nil) -> RecoveryKeyState {
     let signs = Array(Cast.Secrets.recoveryKey), length = AddDeviceState.groupLength
     let groups = stride(from: 0, to: signs.count, by: length).map { Secret(String(signs[$0..<min($0 + length, signs.count)])) }
-    return RecoveryKeyState(instance: instance, handle: handle, groups: groups, saved: saved, busy: busy, failure: failure, mayExist: mayExist)
+    return RecoveryKeyState(instance: instance, handle: handle, groups: groups, saved: saved, busy: busy, failure: failure, held: held, refusal: refusal, forget: forget)
   }
 
   private static func ticking(_ state: RecoveryKeyState, _ action: RecoveryKeyAction) -> RecoveryKeyState {
     var next = state
-    if case .tick(let saved) = action { next.saved = saved }
+    switch action {
+    case .tick(let saved): next.saved = saved
+    case .forgetDevice: next.forget = .asked
+    case .keepSignUp: next.forget = nil
+    default: break
+    }
     return next
   }
 
   // MARK: The second factor
 
-  private static let factor: [Fixture] = [Fixture("SecondFactor", FactorState(instance: instance, handle: handle, passkeyPossible: true), sends: FactorAction.self)]
+  private static let factor: [Fixture] = [("", nil), (":state=forget", Forget.asked), (":state=forgetfailed", .connectionDropped)].map { (state: String, forget: Forget?) in
+    let start = FactorState(instance: instance, handle: handle, passkeyPossible: true, forget: forget)
+    guard forget == nil else { return Fixture("SecondFactor\(state)", start, sends: FactorAction.self) }
+    return Fixture("SecondFactor", start) { (state: FactorState, action: FactorAction) in
+      var next = state
+      if action == .forgetDevice { next.forget = .asked }
+      if action == .keepSignUp { next.forget = nil }
+      return next
+    }
+  }
 
   private static let code: [Fixture] = [
     Fixture("Code", setup(), next: typing),
@@ -156,7 +178,8 @@ extension Fixtures {
   private static let starts: [Fixture] = [
     Fixture("Start:state=noaccount", StartState(address: Cast.midgard.host, unfinished: .noAccount), next: typing),
     Fixture("Start:state=unknown", StartState(address: Cast.midgard.host, unfinished: .unknown(instance: instance, asking: false)), next: typing),
-    Fixture("Start:state=forget", StartState(address: Cast.midgard.host, unfinished: .unknown(instance: instance, forgetting: true)), sends: StartAction.self), // a pull does not close it: the sweep would go on behind it
+    Fixture("Start:state=forget", StartState(address: Cast.midgard.host, unfinished: .unknown(instance: instance, forget: .asked)), sends: StartAction.self),
+    Fixture("Start:state=unfinished", StartState(address: Cast.midgard.host, unfinished: .unknown(instance: instance, isMade: true)), next: typing),
     Fixture("SignIn:state=mayexist", SignInState(instance: Cast.midgard.host, name: Cast.mira.handle, password: Secret(Cast.Secrets.password), problem: .accountMayExist, accountMayExist: true), next: typing),
     Fixture("Start:state=unknowninvite", StartState(invite: Secret(Cast.Invites.raid), address: Cast.midgard.host, unfinished: .unknown(instance: instance, asking: false), inviteHost: instance), next: typing),
   ]

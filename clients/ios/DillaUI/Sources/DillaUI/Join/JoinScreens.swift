@@ -26,6 +26,7 @@ struct JoinScreen: View {
       place: state.leadsBack ? state.host?.shown.isolated ?? Words.a2Step1Instances() : nil, back: state.leadsBack ? { send(.back) } : nil, step: .join(1, withTerms: state.withTerms),
       title: Words.onboardingConnectTitle(), text: state.host != nil && wrong == nil ? Words.a3Step1YouOpenedAnInviteCheck() : Words.onboardingConnectBody()
     ) {
+      if state.keyIsVoid { KeyIsVoid() }
       LabelledField(label: Words.onboardingConnectInvite(), text: state.invite.text, kind: .invite, placeholder: Words.a1StartHttps(), problem: wrong, isOff: state.busy, submit: { send(.connect) }) { send(.edit(Secret($0))) }
         .padding(.top, Sizes.formFieldTop)
       if let host = state.host, !state.known, wrong == nil, state.problem != .noNewAccounts { connect(to: host).padding(.top, Sizes.formTitleTop) }
@@ -46,7 +47,7 @@ struct JoinScreen: View {
     switch state.problem {
     case .notAnInvite: Words.a1CouldNotJoinPasteA()
     case .expired: Words.onboardingErrorInviteInvalid()
-    case .accountMayExist: state.host.map { AccountUnknown.words($0.shown) }
+    case .accountMayExist: state.host.map { AccountUnknown.words($0.shown, isMade: state.accountIsMade) }
     case .noNewAccounts, .failed, nil: nil
     }
   }
@@ -60,6 +61,11 @@ struct JoinScreen: View {
       }
     }
   }
+}
+
+/// The recovery key that the person saved is over, for certain.
+private struct KeyIsVoid: View {
+  var body: some View { BannerView(kind: .warning, text: Words.a3NoAccountWasMade()).padding(.top, Sizes.formTitleTop) }
 }
 
 // MARK: Step 2
@@ -78,7 +84,7 @@ struct AccountScreen: View {
 
   private var account: some View {
     StepPage(place: state.instance.shown.isolated, back: { send(.back) }, step: .join(2, withTerms: state.terms != nil), title: Words.onboardingIdentityTitle(), text: Words.a3Step2PickAUsernameAndA()) {
-      if state.keyIsVoid { BannerView(kind: .warning, text: Words.a3NoAccountWasMade()).padding(.top, Sizes.formTitleTop) }
+      if state.keyIsVoid { KeyIsVoid() }
       LabelledField(label: Words.onboardingIdentityUsername(), text: state.name, kind: .username, problem: nameProblem, isOff: state.busy, called: calls.name, turn: .first) { send(.editName($0)) }
         .padding(.top, Sizes.formFieldTop)
       LabelledField(
@@ -161,6 +167,8 @@ private struct NotMade: View {
   let failure: AccountFailure
   let instance: Host
   let busy: Bool
+  /// Then nobody knows that no account was made.
+  var mayExist = false
   /// Nil where a banner below this one has the button.
   let tryAgain: (() -> Void)?
 
@@ -169,7 +177,8 @@ private struct NotMade: View {
     case .connectionDropped: Dropped(isBusy: busy, tryAgain: tryAgain)
     case .tooManyTries(let seconds): BannerView(kind: .warning, text: seconds.map { Words.onboardingErrorRateLimited(seconds: $0) } ?? Words.onboardingErrorRateLimitedNoWait(), isCountdown: seconds != nil)
     case .detailsRefused: BannerView(kind: .error, text: Words.onboardingErrorDetailsRefused(instance: instance.shown.isolated))
-    case .refused(let code): BannerView(kind: .error, text: Words.onboardingErrorOther(code: code.isolated))
+    case .otherInstance: BannerView(kind: .error, text: mayExist ? Words.a3OtherInstanceForget() : Words.a3OtherInstance())
+    case .failed(let code): BannerView(kind: .error, text: didNotWork(code) { mayExist ? Words.settingsErrorOther(code: $0) : Words.onboardingErrorOther(code: $0) })
     }
   }
 }
@@ -192,19 +201,43 @@ struct RecoveryKeyScreen: View {
   let send: (RecoveryKeyAction) -> Void
 
   var body: some View {
+    page.withSheet(isOpen: state.forget != nil, onClose: { if state.forget.isOpen { send(.keepSignUp) } }) {
+      if let forget = state.forget { ForgetSignUp(instance: state.instance, forget: forget, isMade: state.held == .unfinished, keep: { send(.keepSignUp) }, forgetIt: { send(.forgetSignUp) }) }
+    }
+  }
+
+  private var page: some View {
     let isMade = state.busy && !state.mayExist, tryAgain = { send(.continue) }
-    StepPage(place: place(state.instance, state.handle), step: .join(3, withTerms: state.withTerms), title: Words.onboardingKeysTitle(), text: Words.onboardingKeysBody()) {
+    return StepPage(place: place(state.instance, state.handle), step: .join(3, withTerms: state.withTerms), title: Words.onboardingKeysTitle(), text: Words.onboardingKeysBody()) {
       KeyCard(groups: state.groups).padding(.top, Sizes.formButtonTop)
       Beside(first: Words.a3Step3SaveToFiles(), second: Words.onboardingKeysPrint(), doFirst: { send(.saveToFiles) }, doSecond: { send(.print) }).padding(.top, Sizes.fieldPadding)
       Hint(text: Words.a3Step3DillaNeverKeepsThisKey()).padding(.top, Sizes.fieldPadding)
-      if let failure = state.failure { NotMade(failure: failure, instance: state.instance, busy: state.busy, tryAgain: state.mayExist ? nil : tryAgain).padding(.top, Sizes.formTitleTop) }
-      // Said until the instance has answered, whatever went wrong since. Then the way on is in its banner.
-      if state.mayExist { AccountUnknown(instance: state.instance.shown, askAgain: state.takes(.continue) ? tryAgain : nil).padding(.top, Sizes.formTitleTop) }
+      if let failure = state.failure { NotMade(failure: failure, instance: state.instance, busy: state.busy, mayExist: state.mayExist, tryAgain: state.mayExist ? nil : tryAgain).padding(.top, Sizes.formTitleTop) }
+      // Said until the instance has answered, whatever went wrong since. Then the way on is in its banner, and the way out below it.
+      if state.mayExist {
+        if let refusal = state.refusal, state.failure == nil { BannerView(kind: .error, text: words(refusal)).padding(.top, Sizes.formTitleTop) }
+        AccountUnknown(instance: state.instance.shown, askAgain: state.takes(.continue) ? tryAgain : nil, isMade: state.held == .unfinished).padding(.top, Sizes.formTitleTop)
+        TextButton(title: Words.bootRevokedAction(), quiet: true) { send(.forgetDevice) }.frame(maxWidth: .infinity)
+      } else if state.failure != nil {
+        // No account has these keys, so they go without a question.
+        TextButton(title: Words.a3StartOver(), quiet: true) { send(.startOver) }.disabled(state.busy).frame(maxWidth: .infinity)
+      }
     } foot: {
       Kept(text: Words.onboardingKeysAcknowledge(), isKept: state.saved, isOff: state.isAsked) { send(.tick(!state.saved)) }
       WideButton(title: isMade ? Words.onboardingKeysSubmitting() : Words.a3Step3ISavedIt(), arrow: !state.busy, busy: state.busy, saysBusy: isMade, off: !state.saved || state.mayExist || !state.failure.leavesTheButton) { send(.continue) }
     }
     .secret()
+  }
+
+  /// Not in the words of the pages before, which say what to do in a field that is not here.
+  private func words(_ refusal: Refusal) -> String {
+    let instance = state.instance.shown.isolated
+    return switch refusal {
+    case .nameTaken: Words.a3NameIsTaken(name: state.handle.isolated, instance: instance)
+    case .detailsRefused: Words.a3DetailsNotAccepted(instance: instance)
+    case .inviteInvalid: Words.joinErrorInvalid()
+    case .noNewAccounts: Words.onboardingClosedTitle(instance: instance)
+    }
   }
 }
 
@@ -269,6 +302,12 @@ struct FactorScreen: View {
   let send: (FactorAction) -> Void
 
   var body: some View {
+    page.withSheet(isOpen: state.forget != nil, onClose: { if state.forget.isOpen { send(.keepSignUp) } }) {
+      if let forget = state.forget { ForgetSignUp(instance: state.instance, forget: forget, isMade: true, keep: { send(.keepSignUp) }, forgetIt: { send(.forgetSignUp) }) }
+    }
+  }
+
+  private var page: some View {
     StepPage(place: place(state.instance, state.handle), step: .join(4, withTerms: state.withTerms), title: Words.factorChooseTitle(), text: Words.a3Step4RequiredForSigningInOn()) {
       FactorChoice(passkey: Words.a3Step4FaceIdTouchIdOr(instance: state.instance.shown.isolated), chosen: $chosen, passkeyPossible: state.passkeyPossible).padding(.top, Sizes.formFieldTop)
     } foot: {
@@ -408,7 +447,7 @@ struct JoinServerSheet: View {
     case .notAnInvite: Words.joinErrorMalformed()
     case .notForAServer: Words.joinErrorNotCommunity()
     case .notAccepted: Words.joinErrorForbidden()
-    case .failed(let code): Words.joinErrorOther(code: code.isolated)
+    case .failed(let code): didNotWork(code) { Words.joinErrorOther(code: $0) }
     case .signedOut, nil: nil
     }
   }

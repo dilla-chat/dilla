@@ -6,7 +6,7 @@ import ScreenModels
 @Suite struct JoinModelTests {
   private let host = Host.of("chat.midgard.example")!
   private var account: AccountState { AccountState(instance: host, name: "ada", password: Secret("correct-horse-battery")) }
-  private func key(_ failure: AccountFailure? = nil, saved: Bool = true, busy: Bool = false, mayExist: Bool = false) -> RecoveryKeyState { RecoveryKeyState(instance: host, handle: "ada", groups: [Secret("WXYZ")], saved: saved, busy: busy, failure: failure, mayExist: mayExist) }
+  private func key(_ failure: AccountFailure? = nil, saved: Bool = true, busy: Bool = false, held: Held = .keys, forget: Forget? = nil) -> RecoveryKeyState { RecoveryKeyState(instance: host, handle: "ada", groups: [Secret("WXYZ")], saved: saved, busy: busy, failure: failure, held: held, forget: forget) }
 
   // MARK: The host
 
@@ -45,7 +45,7 @@ import ScreenModels
     let actions: [any Equatable] = [JoinAction.edit(secret), AccountAction.editPassword(secret), AuthenticatorAction.edit(secret), JoinServerAction.edit(secret), InviteOverHomeAction.invite(.edit(secret)), [secret], Optional(secret)]
     for action in actions { #expect("\(action)".contains("•••") && !"\(action) \(String(reflecting: action))".contains("481204"), "\(type(of: action))") }
     #expect(!"\(AccountAction.editName("sigrid"))".contains("sigrid"))
-    for problem in ["\(AccountFailure.refused(code: "E_CLOSED"))", "\(JoinServerProblem.failed(code: "E_CLOSED"))", "\(Unfinished.unknown(instance: host, asking: true))"] { #expect(!problem.contains("E_CLOSED") && !problem.contains("midgard"), "\(problem)") }
+    for problem in ["\(AccountFailure.failed(code: "E_CLOSED"))", "\(JoinServerProblem.failed(code: "E_CLOSED"))", "\(Unfinished.unknown(instance: host, asking: true))"] { #expect(!problem.contains("E_CLOSED") && !problem.contains("midgard"), "\(problem)") }
   }
 
   // MARK: What means something when
@@ -58,7 +58,7 @@ import ScreenModels
       var filled = account
       filled.busy = busy
       #expect(filled.takes(.create) == !busy && filled.takes(.editName("a")) == !busy && filled.takes(.editPassword(secret)) == !busy && filled.takes(.back))
-      #expect(key(busy: busy).takes(.continue) == !busy && key(busy: busy, mayExist: true).takes(.continue) == !busy)
+      #expect(key(busy: busy).takes(.continue) == !busy && key(busy: busy, held: .unsure).takes(.continue) == !busy)
       let factor = FactorState(instance: host, handle: "ada", passkeyPossible: true, busy: busy)
       #expect(factor.takes(.continue(.passkey)) == !busy && factor.takes(.forgetDevice) == !busy)
       let code = AuthenticatorState(instance: host, handle: "ada", setupKey: secret, digits: six, busy: busy)
@@ -81,7 +81,7 @@ import ScreenModels
     #expect(takes { _ in })
     #expect(!takes { $0.name = " " } && !takes { $0.password = Secret("") } && !takes { $0.nameProblem = .taken } && !takes { $0.passwordTooShort = true })
     #expect(!takes { $0.failure = .tooManyTries(seconds: 42) })
-    for failure in [AccountFailure.tooManyTries(seconds: nil), .connectionDropped, .detailsRefused, .refused(code: "x")] { #expect(takes { $0.failure = failure }) }
+    for failure in [AccountFailure.tooManyTries(seconds: nil), .connectionDropped, .detailsRefused, .otherInstance, .failed(code: "x")] { #expect(takes { $0.failure = failure }) }
     var terms = account
     terms.terms = Terms()
     #expect(!terms.takes(.agree))
@@ -92,56 +92,38 @@ import ScreenModels
   /// "Try again" sends the same action as the button that is off then.
   @Test func theAccountIsAskedForOnceTheKeyIsKept() {
     #expect(!key(saved: false).takes(.continue))
-    for mayExist in [false, true] {
-      for failure in [nil, AccountFailure.connectionDropped, .tooManyTries(seconds: nil)] { #expect(key(failure, mayExist: mayExist).takes(.continue)) }
-      #expect(!key(.tooManyTries(seconds: 42), mayExist: mayExist).takes(.continue))
+    for held in [Held.keys, .unsure, .unfinished] {
+      for failure in [nil, AccountFailure.connectionDropped, .tooManyTries(seconds: nil), .otherInstance, .failed(code: "x")] { #expect(key(failure, held: held).takes(.continue)) }
+      #expect(!key(.tooManyTries(seconds: 42), held: held).takes(.continue) && !key(held: held, forget: .asked).takes(.continue))
     }
-    #expect(key().takes(.tick(false)) && !key(busy: true).takes(.tick(false)) && !key(mayExist: true).takes(.tick(false)) && !key(.connectionDropped).takes(.tick(false)))
+    #expect(key().takes(.tick(false)) && !key(busy: true).takes(.tick(false)) && !key(held: .unsure).takes(.tick(false)) && !key(.connectionDropped).takes(.tick(false)))
     #expect(!BackupCodesState(instance: host, handle: "ada", codes: []).takes(.openDilla) && BackupCodesState(instance: host, handle: "ada", codes: [], saved: true).takes(.openDilla))
   }
 
-  /// It may exist until the instance has said for certain, whatever comes between.
-  @Test func onlyTheInstanceEndsTheDoubt() throws {
-    func then(_ state: RecoveryKeyState, _ answers: AccountAnswer...) throws -> RecoveryKeyState {
-      try answers.reduce(state) { state, answer in
-        switch state.after(answer) {
-        case .stays(let next), .asks(let next): return next
-        case .made, .keyIsVoid: throw Left()
-        }
-      }
+  /// From every failure one way leads out, and only one: where an account may be there it asks first.
+  @Test func oneWayLeadsOutOfEveryFailure() {
+    for failure in [AccountFailure.connectionDropped, .tooManyTries(seconds: 42), .tooManyTries(seconds: nil), .otherInstance, .failed(code: "x")] {
+      #expect(key(failure).takes(.startOver) && !key(failure).takes(.forgetDevice))
+      for held in [Held.unsure, .unfinished] { #expect(!key(failure, held: held).takes(.startOver) && key(failure, held: held).takes(.forgetDevice)) }
     }
-    let asked = key(busy: true)
-    let taken = AccountAnswer.refused(try #require(Refusal.of(status: 409, code: "E_INVALID_REQUEST")))
-    for between in [AccountAnswer.notSent, .lost, .tooManyTries(seconds: nil), .tooManyTries(seconds: 42), taken] {
-      let doubt = try then(asked, .lost, between)
-      #expect(doubt.mayExist && doubt.saved && doubt.busy == (between == taken) && doubt.groups == asked.groups, "\(between)")
-      #expect(doubt.after(.made) == .made && doubt.after(.notMade) == .keyIsVoid, "\(between)")
-    }
-    #expect(try then(asked, .lost, .notSent).failure == .connectionDropped && then(asked, .lost, .tooManyTries(seconds: 3)).failure == .tooManyTries(seconds: 3))
-    #expect(try then(asked, .lost, taken).failure == nil, "the name may be taken by this very account")
-    // Also the first refusal ends nothing: the instance is asked about this account at once, and only its answer to that does.
-    for before in try [asked, then(asked, .notSent), then(asked, .tooManyTries(seconds: 3)), then(asked, .lost)] {
-      guard case .asks(let asking) = before.after(taken) else { Issue.record("it was not asked"); continue }
-      #expect(asking.busy && asking.mayExist && asking.failure == nil && asking.groups == asked.groups && !asking.takes(.continue))
-      #expect(asking.after(.notMade) == .keyIsVoid && asking.after(.made) == .made)
-      guard case .stays(let doubt) = asking.after(.lost) else { Issue.record("a lost answer ended it"); continue }
-      #expect(doubt.mayExist && doubt.takes(.continue), "it may be asked again")
+    #expect(!key().takes(.startOver) && !key().takes(.forgetDevice) && !key(.connectionDropped, busy: true).takes(.startOver))
+    #expect(key(busy: true, held: .unsure).takes(.forgetDevice), "also while it is asked again")
+  }
+
+  /// What is on its way cannot be taken back, and until it has worked the question stays.
+  @Test func theQuestionIsAnsweredOnceItCanBe() {
+    for (forget, may) in [(nil, false), (Forget.running, false), (.asked, true), (.connectionDropped, true), (.keyKept, true), (.failed(code: "x"), true)] {
+      let factor = FactorState(instance: host, handle: "ada", passkeyPossible: true, forget: forget), start = StartState(unfinished: .unknown(instance: host, forget: forget))
+      #expect(key(held: .unsure, forget: forget).takes(.forgetSignUp) == may && key(held: .unsure, forget: forget).takes(.keepSignUp) == may)
+      #expect(factor.takes(.forgetSignUp) == may && factor.takes(.keepSignUp) == may && factor.takes(.forgetDevice) == (forget == nil) && factor.takes(.continue(.passkey)) == (forget == nil))
+      #expect(start.takes(.forgetSignUp) == may && start.takes(.keepSignUp) == may && start.takes(.forgetDevice) == (forget == nil) && start.takes(.askAgain) == (forget == nil))
     }
   }
-  private struct Left: Error {}
 
-  /// Behind any other answer than the instance's own no an account may have been made, and its key would be called over.
-  @Test func onlyTheInstanceItselfRefuses() {
-    let others: [(Int, String?)] = [
-      (502, nil), (504, nil), (503, "E_UNAVAILABLE"), (500, "E_INTERNAL"), (599, "E_INVALID_REQUEST"), (403, nil), (404, nil), (409, ""), (403, "<html>"), (400, "Bad Request"), (400, "E_"), (400, "E_1"),
-      (403, "E_FORBIDDEN\n"), (403, "E_FORBIDDEN\u{301}"), (403, "e_forbidden"), (200, nil), (200, "E_INVALID_REQUEST"), (302, "E_FORBIDDEN"), (429, nil), (429, "E_RATE_LIMITED"), (0, "E_FORBIDDEN"),
-    ]
-    for (status, code) in others { #expect(Refusal.of(status: status, code: code) == nil, "\(status) \(code ?? "")") }
-    for (status, code) in [(409, "E_INVALID_REQUEST"), (400, "E_INVALID_REQUEST"), (404, "E_INVITE_INVALID"), (403, "E_FORBIDDEN"), (418, "E_TEAPOT"), (499, "E_V2_ONLY"), (400, "E_X")] {
-      let refusal = Refusal.of(status: status, code: code)
-      #expect(refusal?.code == code)
-      #expect(!"\(String(describing: refusal)) \(refusal.debugDescription)".contains(code))
-    }
+  /// A code comes from somewhere else, and may be any text.
+  @Test func aFailurePrintsNoCode() {
+    let printed = "\(AccountFailure.failed(code: "E_SECRET")) \(AccountAnswer.failed(code: "E_SECRET")) \(Forget.failed(code: "E_SECRET")) \(key(.failed(code: "E_SECRET"), forget: .failed(code: "E_SECRET")))"
+    #expect(!printed.contains("SECRET") && printed.contains("8"), "\(printed)")
   }
 
   /// A second key would take the place of the first.
@@ -160,16 +142,16 @@ import ScreenModels
   /// Nothing goes before the question is answered, and nothing once the instance has answered while it was open.
   @Test func aSignUpIsForgottenOnlyByItsQuestion() {
     func start(_ unfinished: Unfinished?) -> StartState { StartState(unfinished: unfinished) }
-    let open = start(.unknown(instance: host, forgetting: true)), closed = start(.unknown(instance: host))
+    let open = start(.unknown(instance: host, forget: .asked)), closed = start(.unknown(instance: host))
     for action in [StartAction.forgetSignUp, .keepSignUp] {
-      #expect(open.takes(action) && start(.unknown(instance: host, asking: true, forgetting: true)).takes(action))
+      #expect(open.takes(action) && start(.unknown(instance: host, asking: true, forget: .asked)).takes(action))
       for state in [closed, start(.noAccount), start(nil)] { #expect(!state.takes(action)) }
     }
     #expect(closed.takes(.forgetDevice) && !open.takes(.forgetDevice), "it is asked once")
   }
 
   @Test func whatTurnsTheButtonOff() {
-    let off: [AccountFailure] = [.connectionDropped, .tooManyTries(seconds: 1)], on: [AccountFailure?] = [nil, .tooManyTries(seconds: nil), .detailsRefused, .refused(code: "x")]
+    let off: [AccountFailure] = [.connectionDropped, .tooManyTries(seconds: 1)], on: [AccountFailure?] = [nil, .tooManyTries(seconds: nil), .detailsRefused, .otherInstance, .failed(code: "x")]
     #expect(off.allSatisfy { !Optional($0).leavesTheButton } && on.allSatisfy(\.leavesTheButton))
   }
 

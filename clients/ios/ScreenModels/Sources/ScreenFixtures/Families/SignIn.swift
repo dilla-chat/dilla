@@ -22,7 +22,7 @@ extension Fixtures {
     case .editAddress(let text): next.address = text
     case .pasteInvite: (next.invite, next.inviteHost) = (Secret(Cast.Invites.raid), whereto(Secret(Cast.Invites.raid)))
     case .forgetDevice, .keepSignUp:
-      if case .unknown(let instance, let asking, _) = state.unfinished { next.unfinished = .unknown(instance: instance, asking: asking, forgetting: action == .forgetDevice) }
+      if case .unknown(let instance, let asking, _, let isMade) = state.unfinished { next.unfinished = .unknown(instance: instance, asking: asking, forget: action == .forgetDevice ? .asked : nil, isMade: isMade) }
     case .forgetSignUp: next.unfinished = nil
     case .connect, .open, .askAgain: break
     }

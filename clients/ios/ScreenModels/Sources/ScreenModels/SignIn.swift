@@ -18,9 +18,9 @@ public struct InstanceRow: Equatable, Identifiable, Sendable, Discreet {
 public enum Unfinished: Equatable, Sendable, Discreet {
   /// None was made. The recovery key that was shown is over.
   case noAccount
-  /// The answer was lost, so it may be there. Only a certain answer ends this, or the person who forgets it. `asking`: the
-  /// instance is asked again. `forgetting`: the person is asked whether to forget it.
-  case unknown(instance: Host, asking: Bool = false, forgetting: Bool = false)
+  /// The answer was lost, so it may be there, and with `isMade` it is and is not finished. Only a certain answer ends this, or the person
+  /// who forgets it. `asking`: the instance is asked again. `forget`: the person is asked whether to forget it.
+  case unknown(instance: Host, asking: Bool = false, forget: Forget? = nil, isMade: Bool = false)
 }
 
 public enum StartProblem: Equatable, Sendable, CaseIterable { case couldNotConnect, badInvite }
@@ -50,14 +50,14 @@ public struct StartState: Equatable, Sendable, Discreet {
 
   /// The invite leads to where an account may be already, so it is not used: a second key would take the place of the first. An
   /// address leads to signing in, and an invite to another instance to an account there: both stay open.
-  public var isRefused: Bool { if case .unknown(let instance, _, _) = unfinished { inviteHost == instance } else { false } }
+  public var isRefused: Bool { if case .unknown(let instance, _, _, _) = unfinished { inviteHost == instance } else { false } }
 
   /// Whether the action means anything now. A second tap may come before the screen shows that the first one is under way.
   public func takes(_ action: StartAction) -> Bool {
     switch (action, unfinished) {
-    case (.askAgain, .unknown(_, asking: false, _)), (.forgetDevice, .unknown(_, _, forgetting: false)): !checking
-    // The question that is leaving still takes a finger. Once the instance has answered there is nothing to forget.
-    case (.forgetSignUp, .unknown(_, _, forgetting: true)), (.keepSignUp, .unknown(_, _, forgetting: true)): true
+    case (.askAgain, .unknown(_, asking: false, forget: nil, _)), (.forgetDevice, .unknown(_, _, forget: nil, _)): !checking
+    // Once the instance has answered there is nothing to forget.
+    case (.forgetSignUp, .unknown(_, _, let forget, _)), (.keepSignUp, .unknown(_, _, let forget, _)): forget.isOpen
     case (.askAgain, _), (.forgetDevice, _), (.forgetSignUp, _), (.keepSignUp, _): false
     case (.connect, _): !checking && !isRefused
     default: !checking
@@ -73,9 +73,9 @@ public enum StartAction: Equatable, Sendable, Discreet {
   case open(instanceId: String)
   /// Whether the account of `Unfinished.unknown` is there.
   case askAgain
-  /// Asks first, with `forgetting`. Nothing goes yet.
+  /// Asks first, with `forget`. Nothing goes yet.
   case forgetDevice
-  /// The keys of `Unfinished.unknown` and all that is known of it go from this phone. `unfinished` is nil after it, now and at every
+  /// By `toForget`, which can fail: see `Forget`. The keys of `Unfinished.unknown` and all that is known of it go from this phone. `unfinished` is nil after it, now and at every
   /// next start, and never `noAccount`: the account may exist. Only these keys could finish it.
   case forgetSignUp
   case keepSignUp
@@ -122,8 +122,10 @@ public struct SignInState: Equatable, Sendable, Discreet {
   /// One was asked for here and the answer was lost, so no other can be begun from this page. Signing in stays open. With the name of
   /// that sign-up it is the certain answer "made" only if the account has its device or keys, which the instance is asked.
   public var accountMayExist: Bool
+  /// It was made for certain, and is not finished.
+  public var accountIsMade: Bool
 
-  public init(instance: String, name: String = "", handle: String? = nil, password: Secret = Secret(""), passkey: PasskeyWay = .offered, problem: SignInProblem? = nil, busy: Bool = false, atProvider: Bool = false, accountMayExist: Bool = false) {
+  public init(instance: String, name: String = "", handle: String? = nil, password: Secret = Secret(""), passkey: PasskeyWay = .offered, problem: SignInProblem? = nil, busy: Bool = false, atProvider: Bool = false, accountMayExist: Bool = false, accountIsMade: Bool = false) {
     self.instance = instance.plain
     self.name = name
     self.handle = handle?.plain
@@ -133,6 +135,7 @@ public struct SignInState: Equatable, Sendable, Discreet {
     self.busy = busy
     self.atProvider = atProvider
     self.accountMayExist = accountMayExist
+    self.accountIsMade = accountIsMade
   }
 
   /// Whether the action means anything now: see `StartState`.
