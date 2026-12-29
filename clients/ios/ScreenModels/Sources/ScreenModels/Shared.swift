@@ -34,7 +34,7 @@ public enum HeaderButton: Equatable, Hashable, Sendable, CaseIterable { case thr
 public struct HeaderState: Equatable, Sendable, Discreet {
   public let title: String
   public let isChannel: Bool
-  /// Under the title. With a person it is their handle and how they are.
+  /// Under the title. With a person and without a line it is their handle and how they are.
   public let line: String?
   /// Under the title too, in the place of names: it wraps, and is never cut.
   public let sentence: String?
@@ -104,6 +104,22 @@ extension Sequence where Element: Identifiable {
   public func eachOnce() -> [Element] {
     var known: Set<Element.ID> = []
     return filter { known.insert($0.id).inserted }
+  }
+}
+
+extension Sequence where Element: Identifiable {
+  /// Those that a finger found, in the order in which it found them, and as they are now: what was removed or changed meanwhile shows no old words.
+  public func still(_ found: [Element.ID]) -> [Element] {
+    let now = Dictionary(map { ($0.id, $0) }) { first, _ in first }
+    return found.compactMap { now[$0] }
+  }
+}
+
+extension Sequence {
+  /// Each only where it stands first, for what is known by one of its values.
+  public func eachOnce<Key: Hashable>(by key: KeyPath<Element, Key>) -> [Element] {
+    var known: Set<Key> = []
+    return filter { known.insert($0[keyPath: key]).inserted }
   }
 }
 

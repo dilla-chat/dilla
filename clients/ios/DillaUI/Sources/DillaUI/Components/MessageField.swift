@@ -21,6 +21,8 @@ extension FieldClosed {
     case .mayNotWrite(let channel): Words.chpermCannotSend(name: channel.isolated)
     case .timedOut(let time): Words.shellComposerTimedOut(time: time)
     case .waitsForUpdate: Words.s43WaitingForAnUpdate()
+    case .hasLeft(let name): Words.g3SomeoneLeftNameHasLeftYouCan(name: name.isolated)
+    case .waitsToBeLetIn: Words.s42WaitingYouCanWriteHereAgain()
     case .safety(.personChanged(let name)): Words.s46SendingIsPausedUntilYou(name: name.isolated)
     case .safety(.unknownDevice): Words.privacyOwnUnlisted()
     case .safety(.otherIdentity): Words.privacyOwnChanged()
@@ -97,6 +99,7 @@ private struct OpenFieldView: View {
     switch field.reply {
     case .to(let name, _): return FieldStrip(text: Words.shellComposerReplying(name: name.isolated), cancelTitle: Words.shellComposerReplyCancel()) { onAction(.cancel) }
     case .deleted: return FieldStrip(text: Words.shellMessageReplyDeleted(), cancelTitle: Words.shellComposerReplyCancel()) { onAction(.cancel) }
+    case .missing: return FieldStrip(text: Words.shellMessageReplyMissing(), cancelTitle: Words.shellComposerReplyCancel()) { onAction(.cancel) }
     case nil: return nil
     }
   }

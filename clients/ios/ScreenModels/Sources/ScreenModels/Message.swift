@@ -80,6 +80,8 @@ public enum Enclosed: Equatable, Sendable {
 public enum ReplyLine: Equatable, Sendable, Discreet {
   case to(author: String, Excerpt)
   case deleted
+  /// This device does not have it, which says nothing of whether it is still there.
+  case missing
 }
 
 public enum MessageMark: Equatable, Hashable, Sendable, Discreet {
@@ -91,6 +93,8 @@ public enum MessageMark: Equatable, Hashable, Sendable, Discreet {
   case pinned
   /// It was sent before this person came, and somebody shared it.
   case shared(by: String)
+  /// Restored from the own backup. It is not drawn, and a reader hears it.
+  case fromArchive
 }
 
 /// What hangs on a message, or in the tray above the field. A size is finished short text.
@@ -225,7 +229,7 @@ public struct Opened: Equatable, Sendable {
 public struct OpenedParts: Equatable, Sendable {
   private var parts: [String: Opened] = [:]
 
-  public init() {}
+  public init(_ parts: [String: Opened] = [:]) { self.parts = parts }
 
   public subscript(message: String) -> Opened { parts[message] ?? Opened() }
 
@@ -280,6 +284,20 @@ public struct MessageRow: Equatable, Identifiable, Sendable {
     self.actions = actions
     self.opened = opened
   }
+}
+
+extension MessageRow {
+  /// What stands for it where it has no text; nil where it is gone or cannot be read.
+  public var holds: Enclosed? {
+    if body == .deleted || body == .unreadable { return nil }
+    if files.isEmpty { return .other }
+    return files.allSatisfy { if case .picture = $0 { true } else { false } } ? .pictures(files.count) : .files(files.count)
+  }
+  /// Its line for another place, with what a person has opened in it.
+  public var excerpt: Excerpt? { body.excerpt(opened: opened, holds: holds) }
+  /// Of a newer Dilla: there is something, and nothing of it can be drawn.
+  public var isUnknown: Bool { files.isEmpty && preview == nil && body.spans?.allSatisfy { $0.words.allSatisfy(\.isWhitespace) } == true }
+  public var isOnItsWay: Bool { !marks.isDisjoint(with: [.sending, .waitingForConnection, .notSent]) }
 }
 
 public enum MessageAction: Equatable, Hashable, Sendable {
@@ -378,6 +396,10 @@ public enum FieldClosed: Equatable, Sendable, Discreet {
   case timedOut(until: String)
   case safety(TrustStop)
   case waitsForUpdate
+  /// No server is left in which both are, or the account is gone.
+  case hasLeft(name: String)
+  /// This phone waits to be let back into the conversation.
+  case waitsToBeLetIn
 }
 
 public enum FieldState: Equatable, Sendable {

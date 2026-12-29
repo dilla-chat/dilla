@@ -30,7 +30,7 @@ struct EmojiPicker: View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: Sizes.emojiButton), spacing: Sizes.emojiGridGap)], spacing: Sizes.emojiGridGap) {
           ForEach(state.groups.indices, id: \.self) { at in
             Section {
-              ForEach(state.groups[at].emoji, id: \.self) { emoji in
+              ForEach(state.groups[at].emoji.eachOnce(by: \.self), id: \.self) { emoji in
                 Button { onAction(.choose(emoji)) } label: { SignView(emoji: emoji, size: Sizes.emojiGridSize).frame(maxWidth: .infinity, minHeight: Sizes.emojiButton).contentShape(Rectangle()) }
                   .buttonStyle(.plain).accessibilityLabel(Text(said: emoji.name))
               }

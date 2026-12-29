@@ -26,8 +26,9 @@ struct ReactionChips: View {
   let onAction: (MessageAction) -> Void
 
   var body: some View {
-    let shown = reactions.shown(all: all), more = reactions.count - shown.count
+    let reactions = reactions.eachOnce(by: \.emoji), shown = reactions.shown(all: all), more = reactions.count - shown.count
     Flow(gap: Sizes.chipRowGap) {
+      // each once: they are of those above.
       ForEach(shown, id: \.emoji) { reaction in
         Button { onAction(reaction.tapped(canReact: canReact)) } label: { ReactionChip(reaction: reaction) }.buttonStyle(.plain)
           // no role: a reader has "Who reacted" in the message's list. It takes the finger before the message's own long press.

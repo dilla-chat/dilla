@@ -15,6 +15,8 @@ struct MessageText: View {
   @Environment(\.look) private var look
   @Environment(\.pictures) private var pictures
   @Environment(\.displayScale) private var scale
+  /// So many letters are in a line at most. Each is as wide as another: that part of their size.
+  private static let mostLetters = 72, letter = 0.6
   let spans: [Span]
   /// The hidden texts that are shown, by their place among the spans.
   var opened: Set<Int> = []
@@ -28,6 +30,7 @@ struct MessageText: View {
       .type(Type.body).foregroundStyle(ink)
       .textRenderer(GroundRenderer(look: look))
       .tint(look.colors.accentSign)
+      .frame(maxWidth: Type.body.at(look.textFactor).size * Self.letter * Double(Self.mostLetters), alignment: .leading)
       .environment(\.openURL, OpenURLAction { url in
         // The address is only the place of the part in the message, so nothing can leave the app from here.
         guard let at = Int(url.relativeString), spans.indices.contains(at), let action = spans[at].action(at: at, opened: opened) else { return .discarded }

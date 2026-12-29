@@ -9,6 +9,8 @@ struct BannerView: View {
   var detail: String?
   var button: (title: String, action: () -> Void)?
   var isBusy = false
+  /// It goes on by itself, and a spinner says so.
+  var waits = false
   /// The number in it counts down.
   var isCountdown = false
   /// It is announced as it comes, unless the page does so.
@@ -18,6 +20,7 @@ struct BannerView: View {
     let shape = RoundedRectangle(cornerRadius: Sizes.radiusButton)
     let layout = look.isLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: Sizes.bannerPadding)) : AnyLayout(HStackLayout(spacing: Sizes.bannerGap))
     layout {
+      if waits { Spinner() }
       VStack(alignment: .leading, spacing: Sizes.textGapSmall) {
         Text(ours: text).type(Type.interfaceLarge).foregroundStyle(Colors.text)
         if let detail { Text(ours: detail).type(Type.extraSmall).foregroundStyle(look.colors.textQuiet) }

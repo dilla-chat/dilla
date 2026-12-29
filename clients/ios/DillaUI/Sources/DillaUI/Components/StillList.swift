@@ -9,14 +9,14 @@ struct StillList<Row: Identifiable & Equatable, Content: View>: View where Row.I
   /// What the rows are about. Those about something else begin at the top.
   var about = ""
   @ViewBuilder let content: (Row) -> Content
-  /// What the finger found.
-  @State private var held: [Row]?
+  /// What the finger found, and what it was about.
+  @State private var held: (rows: [Row], about: String)?
   @State private var place = ScrollPosition(idType: Row.ID.self)
   @State private var isAtTop = true
-  @State private var seen = Seen()
+  @State private var seen = SeenRows<Row.ID>()
 
   var body: some View {
-    let shown = (held ?? rows).eachOnce(), _ = seen.begin(shown.map(\.id))
+    let shown = shown.eachOnce(), _ = seen.begin(shown.map(\.id))
     ScrollView {
       LazyVStack(spacing: 0) {
         ForEach(shown) { row in
@@ -28,10 +28,18 @@ struct StillList<Row: Identifiable & Equatable, Content: View>: View where Row.I
     .scrollPosition($place, anchor: .top)
     .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top <= 1 } action: { isAtTop = $1 }
     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { seen.height = $0 }
-    .onChange(of: Order(about: about, ids: shown.map(\.id))) { old, new in
+    .onChange(of: Order(about: held?.about ?? about, ids: shown.map(\.id))) { old, new in
       if old.about != new.about { place.scrollTo(edge: .top) } else if !isAtTop { keep(from: old.ids, to: new.ids) }
     }
-    .gesture(Finger { isDown in held = isDown ? rows : nil })
+    .gesture(Finger { isDown in held = isDown ? (rows, about) : nil })
+  }
+
+  /// The rows that the finger found, as they are now: what is removed meanwhile is not kept. Those about something else are not there any more, and
+  /// the old ones stay until it is up.
+  private var shown: [Row] {
+    guard let held else { return rows }
+    guard held.about == about else { return held.rows }
+    return rows.still(held.rows.map(\.id))
   }
 
   private struct Order: Equatable {
@@ -55,21 +63,24 @@ struct StillList<Row: Identifiable & Equatable, Content: View>: View where Row.I
     guard hasLeft, let staying, let row = seen.before[staying], seen.height > row.height else { return }
     place.scrollTo(id: staying, anchor: UnitPoint(x: 0, y: row.minY / (seen.height - row.height)))
   }
+}
 
-  /// Where the rows stand, and where they stood until their order changed: when a change is told, they stand in their new places already.
-  /// Nothing is drawn by it.
-  private final class Seen {
-    var rows: [Row.ID: CGRect] = [:]
-    private(set) var before: [Row.ID: CGRect] = [:]
-    private var order: [Row.ID] = []
-    var height: CGFloat = 0
+/// Where the rows of a list stand, and where they stood until their order changed: when a change is told, they stand in their new places already.
+/// Nothing is drawn by it.
+final class SeenRows<ID: Hashable> {
+  var rows: [ID: CGRect] = [:]
+  private(set) var before: [ID: CGRect] = [:]
+  private var order: [ID] = []
+  var height: CGFloat = 0
 
-    func begin(_ order: [Row.ID]) { if order != self.order { (self.order, before) = (order, rows) } }
-  }
+  func begin(_ order: [ID]) { if order != self.order { (self.order, before) = (order, rows) } }
+
+  /// Where a row has to be put to stand `y` below the top.
+  func anchor(of row: CGRect, at y: CGFloat) -> UnitPoint? { abs(height - row.height) > 1 ? UnitPoint(x: 0, y: y / (height - row.height)) : nil }
 }
 
 /// Tells when a finger comes and when the last one is gone, and takes nothing away from anybody.
-private struct Finger: UIGestureRecognizerRepresentable {
+struct Finger: UIGestureRecognizerRepresentable {
   let isDown: (Bool) -> Void
 
   func makeCoordinator(converter: CoordinateSpaceConverter) -> Beside { Beside() }

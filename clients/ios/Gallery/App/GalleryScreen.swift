@@ -23,12 +23,21 @@ struct GalleryScreen: View {
     .environment(\.hasLooseLines, request.looseLines == true)
     .environment(\.isReadOut, request.isReadOut)
     .task(id: Shown(request: request, look: look)) { [asked = request] in // the binding may hold the next request already
+      await turn(sideways: asked.id.map(Fixtures.sideways.contains) == true && asked.frame == nil)
       await Frames.wait(3)
       let goesOn = await LongPage.show(asked.part ?? 1)
       guard !Task.isCancelled else { return }
       desk.write(asked, look, more: asked.isBuilt ? goesOn ? "yes" : "no" : "not built")
     }
     .onReceive(NotificationCenter.default.publisher(for: .shaken)) { _ in request = OpenRequest() }
+  }
+
+  /// The phone as the page's board holds it. The small phone is a frame on an upright one.
+  private func turn(sideways: Bool) async {
+    guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first, scene.effectiveGeometry.interfaceOrientation.isLandscape != sideways else { return }
+    scene.requestGeometryUpdate(.iOS(interfaceOrientations: sideways ? .landscapeRight : .portrait))
+    for _ in 0..<120 where scene.effectiveGeometry.interfaceOrientation.isLandscape != sideways { await Frames.wait(1) }
+    await Frames.wait(30) // the turn is drawn
   }
 
   /// What the desk is told anew when it changes, the phone's own settings included.

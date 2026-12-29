@@ -37,6 +37,13 @@ extension String {
   /// To be drawn within a line of ours: it runs in its own direction and does not turn what stands around it. What is spoken is only `plain`.
   public var isolated: String { "\(firstStrongIsolate)\(plain)\(popIsolate)" }
 
+  /// At most so many code points of it, for a line that a long name would push our own words out of.
+  public func cut(to most: Int) -> String {
+    guard unicodeScalars.count > most else { return self }
+    let kept = unicodeScalars.prefix(most).reversed().drop { $0.properties.isWhitespace }.reversed()
+    return String(String.UnicodeScalarView(kept)) + "…"
+  }
+
   /// The name of a file, as the desktop's `safe_name` has it: no signs that turn it, no controls, `_` for what divides a path, and at
   /// most 255 bytes. "\u{202E}gnp.exe" would read as a picture otherwise. `unnamed` when nothing is left.
   public func safeName(unnamed: String) -> String {

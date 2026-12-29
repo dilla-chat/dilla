@@ -197,6 +197,17 @@ import XCTest
     waitForFirst("New 6")
   }
 
+  func testAMessageThatComesDoesNotMoveTheOneThatIsHeld() {
+    open("probe-still-messages")
+    let held = beginning("Ada, 20:07")
+    XCTAssertTrue(held.waitForExistence(timeout: 5))
+    let at = CGPoint(x: held.frame.midX, y: held.frame.midY)
+    point(x: at.x, y: at.y).press(forDuration: 1)
+    XCTAssertTrue(app.staticTexts["Opened standup"].waitForExistence(timeout: 5), "\(beginning("Opened").label)")
+    XCTAssertTrue(beginning("Mira, 20:30").waitForExistence(timeout: 5))
+    XCTAssertLessThan(held.frame.midY, at.y - 30, "the list has moved on since")
+  }
+
   func testNothingMovesUnderAFingerInActivity() {
     open("probe-still-activity")
     let row = beginning("unread · Sam")

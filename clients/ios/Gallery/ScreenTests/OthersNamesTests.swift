@@ -13,6 +13,8 @@ import Testing
 
   private func person(_ bad: String) -> Person { Person(id: "1", name: bad, handle: bad, initials: "AB", presence: .online) }
 
+  private func news(_ bad: String, _ place: News.Place) -> News { News(id: "1", person: person(bad), title: bad, place: place, time: "now") }
+
   private func turns(_ text: String) -> Bool { text.unicodeScalars.contains { (0x202A...0x202E).contains($0.value) || (0x2066...0x206F).contains($0.value) } }
 
   private func check(_ name: String, _ what: String, names: Int = 1, _ view: some View) async {
@@ -24,7 +26,7 @@ import Testing
   @Test(arguments: names) func whatIsSaidHasNoSignThatTurns(bad: String) async {
     let places = [CallPlace.room(name: bad, server: bad), .dm(title: bad)]
     for place in places { for state in CallBar.State.allCases { await check(bad, "the call bar \(state)", CallBarView(bar: CallBar(place: place, time: "1:02", state: state), open: {}, mute: {}, leave: {})) } }
-    for news in [NewsLine.direct(person: bad), .mention(person: bad, channel: bad, server: bad)] { await check(bad, "the news", NewsLineView(news: news, person: person(bad), open: {})) }
+    for place in [News.Place.dm, .channel(name: bad, server: bad)] { await check(bad, "the news", NewsLineView(news: news(bad, place), open: {})) }
     await check(bad, "the sound output", OutputSheet(state: OutputState(outputs: [Output(id: "1", way: .bluetooth(name: bad))]), choose: { _ in }, more: {}, onClose: {}))
     let head = ServerHead(id: "1", name: "x", online: 1, inVoice: 0)
     let homes = [
@@ -81,7 +83,7 @@ import Testing
     #expect(bar(.room(name: bad, server: bad)).detail == Words.j3RoomServer(room: alone, server: alone))
     #expect(bar(.dm(title: bad)).detail == Words.k3DmDuringCallWithNameTime(name: alone, time: "1:02"))
     #expect(bar(.dm(title: bad), .rejoining).title == Words.j3RejoiningRoom(room: alone))
-    #expect(NewsLineView(news: .mention(person: bad, channel: bad, server: bad), person: nil, open: {}).place == Words.iMentionedYouChannelServer(channel: alone, server: alone))
+    #expect(news(bad, .channel(name: bad, server: bad)).whereItCame == "#\(alone) · \(alone)")
     #expect(InstanceHeading(group: group(bad, "1"), remove: {}).line == "\("x.example".isolated) · \("@\(bad)".isolated)")
     #expect(MemberRowView(row: MemberRow(person: person(bad)), open: {}, actions: {}).line.contains("@\(bad)".isolated))
     #expect(PhoneHeader(state: HeaderState(title: "x", person: person(bad)), back: {}, press: { _ in }).line?.contains("@\(bad)".isolated) == true)

@@ -97,7 +97,7 @@ struct VoiceRowView: View {
   let actions: () -> Void
 
   var body: some View {
-    let people = isLive ? row.people : []
+    let people = isLive ? row.people.eachOnce() : []
     Button(action: open) {
       VStack(spacing: 0) {
         ListRow(name: row.name, strong: false, isClosed: people.isEmpty) {

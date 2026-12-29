@@ -21,7 +21,9 @@ import ScreenModels
 
   /// The ids that may share a state, two by two, and what else makes them another picture.
   private let meantToBeTheSame: [(ids: Set<String>, why: String)] = [
-    (["Channel:call=none", "48-1.2"], "the conversation held sideways: the phone is turned, the state is the same")
+    (["Channel:call=none", "Channel:messageType=mono"], "messages are written in the one type that both show"),
+    (["41-1.2", "D-1.2"], "two boards of a channel that waits for the connection"),
+    (["414-1.1", "414-1.2"], "as it is, and with more contrast: the look is the phone's"),
   ]
 
   /// Two ids with one state would show one picture twice: then one of them misses what makes it another.

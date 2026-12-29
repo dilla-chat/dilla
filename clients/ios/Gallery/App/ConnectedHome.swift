@@ -5,6 +5,8 @@ import SwiftUI
 
 /// The four tabs, search and whom to write to, as they lead to each other. A page stays as it was left while another is over it. A search
 /// that was left is over, and the next one is empty. The tab "You" has no screen yet.
+/// The keyboard of a page that is over them also takes room from the hidden tabs. Leaving them out of that changed nothing of the 25 points that a
+/// tab stood too low after a search, on a page of 360 x 640 only. To be measured again in the app's own shell, on the smallest phone.
 struct ConnectedHome: View {
   private enum Aside { case search, newDm }
   @State private var tab = HomeTab.home

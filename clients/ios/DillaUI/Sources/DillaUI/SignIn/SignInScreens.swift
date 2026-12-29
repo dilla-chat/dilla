@@ -59,7 +59,7 @@ struct StartScreen: View {
         if isAtRest && state.instances.isEmpty {
           Text(verbatim: Words.a1StartAnInstanceYouConnectTo()).type(Type.interface).foregroundStyle(look.colors.textQuiet).padding(.top, Sizes.fieldLabelGap)
         }
-        ForEach(state.instances) { instance in
+        ForEach(state.instances.eachOnce()) { instance in
           Button { send(.open(instanceId: instance.id)) } label: {
             VStack(alignment: .leading, spacing: 0) {
               Text(verbatim: instance.host).type(Type.row).foregroundStyle(Colors.text)

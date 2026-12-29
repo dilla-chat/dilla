@@ -56,6 +56,7 @@ struct NewDmScreen: View {
           LazyVStack(alignment: .leading, spacing: 0) {
             if let hint { Text(verbatim: hint).type(Type.extraSmall).foregroundStyle(look.colors.textQuiet).padding(.horizontal, Sizes.marginRow).padding(.bottom, Sizes.chipGap) }
             if people.isEmpty { NoMatch(query: state.query) }
+            // each once: whoever gives them has seen to it, and counts them.
             ForEach(people) { one in
               PersonPick(person: one.person, isPicked: one.picked, isOff: state.opening || !one.picked && state.isFull) { send(.pick(id: one.id, on: !one.picked)) }
             }

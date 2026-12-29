@@ -15,9 +15,3 @@ public struct Toast: Equatable, Identifiable, Sendable {
     self.says = says
   }
 }
-
-/// Something happened in another conversation than the one on the screen. It says who and where, never what was written.
-public enum NewsLine: Equatable, Sendable, Discreet {
-  case direct(person: String)
-  case mention(person: String, channel: String, server: String)
-}

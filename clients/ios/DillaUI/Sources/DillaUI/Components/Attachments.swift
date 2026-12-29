@@ -22,7 +22,7 @@ struct FileCards: View {
           }
         }
       }
-      ForEach(files) { file in
+      ForEach(files.eachOnce()) { file in
         switch file {
         case .picture: EmptyView()
         case .file(let id, let name, let about, let state): FileRow(name: name.fileName, about: state.words(about), canSave: state != .gone) { onAction(.saveFile(id: id)) }
@@ -314,7 +314,7 @@ struct FileTray: View {
 
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: Sizes.radiusCard)
-    let uploads = files.compactMap { file in if case .upload(let id, let name, let picture, let step) = file { Upload(id: id, name: name.fileName, picture: picture, step: step) } else { nil } }
+    let uploads = files.eachOnce().compactMap { file in if case .upload(let id, let name, let picture, let step) = file { Upload(id: id, name: name.fileName, picture: picture, step: step) } else { nil } }
     let spoken = uploads.count < 2 ? [:] : Dictionary(uploads.enumerated().map { ($1.id, $1.spoken($0 + 1, of: uploads.count)) }) { first, _ in first }
     VStack(alignment: .leading, spacing: Sizes.composerGap) {
       if uploads.contains(where: \.step.isOnItsWay) {

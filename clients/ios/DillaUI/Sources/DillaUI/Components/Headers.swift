@@ -53,9 +53,12 @@ extension HeaderButton {
 /// The header of every screen that one can leave: the way back, where one is, and at most two things to do.
 struct PhoneHeader: View {
   @Environment(\.look) private var look
+  @Environment(\.isLowWindow) private var isLow
   let state: HeaderState
   /// Said in place of "Back" where the way back says more.
   var backName: String?
+  /// Said in place of "Call", with whom.
+  var callName: String?
   let back: () -> Void
   let press: (HeaderButton) -> Void
 
@@ -63,31 +66,34 @@ struct PhoneHeader: View {
     HStack(spacing: 0) {
       BackButton(name: backName, action: back)
       if let person = state.person { PresenceAvatar(person: person, size: Sizes.avatarHeader, dot: Sizes.headerStatusDot).padding(.trailing, Sizes.avatarNameGap) }
-      VStack(alignment: .leading, spacing: 0) {
+      let layout = isLow ? AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: Sizes.fieldGap)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+      layout {
         HStack(spacing: 0) {
           if state.isChannel { Text(verbatim: "# ").type(Type.row).foregroundStyle(look.colors.textQuiet) }
           Text(verbatim: state.title).type(Type.row.bold).foregroundStyle(Colors.text).lineLimit(1).mayShorten()
         }
+        .layoutPriority(isLow ? 1 : 0)
         // Names end in "…" after two lines. A sentence wraps, and the header grows with it.
-        if let line { Text(ours: line).type(Type.extraSmall).foregroundStyle(look.colors.textQuiet).lineLimit(2).mayShorten() }
+        // With large letters the title has the header for itself. A reader has the line all the same.
+        if let line, !look.isLarge { Text(ours: line).type(Type.extraSmall).foregroundStyle(look.colors.textQuiet).lineLimit(isLow ? 1 : 2).mayShorten() }
         if let sentence = state.sentence { Text(ours: sentence).type(Type.extraSmall).foregroundStyle(look.colors.textQuiet) }
       }
       .fixedSize(horizontal: false, vertical: true)
-      .frame(maxWidth: .infinity, minHeight: Sizes.touchTarget, alignment: .leading).padding(.vertical, Sizes.headerPadding)
+      .frame(maxWidth: .infinity, minHeight: Sizes.touchTarget, alignment: .leading).padding(.vertical, isLow ? 0 : Sizes.headerPadding)
       .accessibilityElement(children: .combine) // with the texts left out, the audit finds a cut one that is not there
       .accessibilityLabel(Text(said: state.title)).accessibilityValue(Text(said: [line, state.sentence].compactMap(\.self).joined(separator: " · "))).accessibilityAddTraits(.isHeader)
-      ForEach(state.buttons, id: \.self) { button in
+      ForEach(state.buttons.eachOnce(by: \.self), id: \.self) { button in
         Button { press(button) } label: {
           button.icon.resizable().frame(width: Sizes.headerIcon, height: Sizes.headerIcon).foregroundStyle(Colors.textStrong).frame(width: Sizes.touchTarget, height: Sizes.touchTarget).contentShape(Rectangle())
         }
-        .buttonStyle(.plain).accessibilityLabel(Text(said: button.name))
+        .buttonStyle(.plain).accessibilityLabel(Text(said: button == .call ? callName ?? button.name : button.name))
       }
     }
-    .padding(.horizontal, Sizes.headerPadding).frame(minHeight: look.isLarge ? Sizes.largestHeader : Sizes.header)
+    .padding(.horizontal, Sizes.headerPadding).frame(minHeight: look.isLarge ? Sizes.largestHeader : isLow ? Sizes.touchTarget : Sizes.header)
     .overlay(alignment: .bottom) { look.colors.hairline.frame(height: 1) }
   }
 
-  var line: String? { state.person.map { "\("@\($0.handle)".isolated) · \($0.presence.word)" } ?? [state.line.map(\.isolated), state.members.map { Words.settingsRedesignMembersCountOther(n: $0) }].compactMap(\.self).joined(separator: " · ").nonEmpty }
+  var line: String? { state.person.flatMap { state.line == nil ? $0 : nil }.map { "\("@\($0.handle)".isolated) · \($0.presence.word)" } ?? [state.line.map(\.isolated), state.members.map { Words.settingsRedesignMembersCountOther(n: $0) }].compactMap(\.self).joined(separator: " · ").nonEmpty }
 }
 
 extension String {
@@ -140,7 +146,8 @@ struct ListLine: View {
       Capitals(text: text, isBold: isNew).foregroundStyle(isNew ? look.colors.accentSign : look.colors.textQuiet).layoutPriority(1)
       (isNew ? look.colors.accentSign : look.colors.hairline).frame(height: 1)
     }
-    .padding(.horizontal, Sizes.marginRow).padding(.vertical, Sizes.dayLinePaddingVertical)
+    // What follows a day has room of its own above it.
+    .padding(.horizontal, Sizes.marginRow).padding(.top, Sizes.dayLinePaddingVertical).padding(.bottom, isNew ? Sizes.dayLinePaddingVertical : 0)
     .accessibilityAddTraits(.isHeader)
   }
 }

@@ -128,7 +128,7 @@ struct OutputSheet: View {
 
   var body: some View {
     BottomSheet(size: .small, title: Words.voiceRoomSoundOutput(), mayGrow: true, onClose: onClose) {
-      ForEach(state.outputs, content: row)
+      ForEach(state.outputs.eachOnce(), content: row)
       if state.more { SheetRow(row: SheetAction(title: Words.voiceRoomMore(), side: "›", action: more)) }
     }
   }

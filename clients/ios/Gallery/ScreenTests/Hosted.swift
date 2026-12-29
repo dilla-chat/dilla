@@ -184,6 +184,19 @@ import UIKit
     return (most + 0.05) / (least + 0.05)
   }
 
+  /// How much of what the other picture shows there is drawn here so far further down, line by line. nil: it showed nothing, or nothing of it could be left.
+  func share(of other: Picture, in area: CGRect, movedBy way: CGFloat = 0) -> Double? {
+    let left = Int(area.minX) * Self.scale * 4, width = Int(area.width) * Self.scale * 4, top = Int(area.minY) * Self.scale, bottom = Int(area.maxY) * Self.scale, way = Int((way * CGFloat(Self.scale)).rounded())
+    var (all, found) = (0, 0)
+    for y in top..<bottom where (top..<bottom).contains(y + way) {
+      let line = other.pixels[(y * wide * 4 + left)..<(y * wide * 4 + left + width)]
+      if line.dropLast(4).elementsEqual(line.dropFirst(4)) { continue } // nothing is on it
+      all += 1
+      if line.elementsEqual(pixels[((y + way) * wide * 4 + left)..<((y + way) * wide * 4 + left + width)]) { found += 1 }
+    }
+    return all < 40 ? nil : Double(found) / Double(all)
+  }
+
   var colours: Int { Set(stride(from: 0, to: pixels.count, by: 4).map { [pixels[$0], pixels[$0 + 1], pixels[$0 + 2]] }).count }
 
   func isLike(_ other: Picture) -> Bool { pixels == other.pixels }

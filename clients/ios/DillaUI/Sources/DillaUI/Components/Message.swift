@@ -38,7 +38,7 @@ struct MessageView: View {
       if let thread = message.thread { ThreadChipView(thread: thread) { onAction(.openThread) }.unheard(if: isOne) }
     }
     .accessibilityElement(children: .contain)
-    .padding(.horizontal, Sizes.marginRow).padding(.top, message.startsGroup && message.quiet == nil ? Sizes.messagePaddingTop : Sizes.messagePaddingBottom).padding(.bottom, Sizes.messagePaddingBottom)
+    .padding(.horizontal, Sizes.marginRow).padding(.top, message.startsGroup && message.quiet == nil ? Sizes.messagePaddingTop : Sizes.textGapSmall).padding(.bottom, Sizes.messagePaddingBottom)
     .background { if message.mentionsYou { Colors.tintWarn } }
     .overlay(alignment: .leading) { if message.mentionsYou && look.contrast { Colors.warn.frame(width: Sizes.mentionEdge) } }
     .contentShape(Rectangle())
@@ -60,7 +60,9 @@ struct MessageView: View {
             .padding(.bottom, Sizes.messagePaddingBottom)
         }
         if message.startsGroup { MessageHead(message: message).padding(.bottom, Sizes.messagePaddingBottom) }
-        if let spans = message.body.spans, !spans.isEmpty {
+        if message.isUnknown {
+          QuietText(text: Words.g1SomethingThisAppCannotShow())
+        } else if let spans = message.body.spans, !spans.isEmpty {
           MessageText(spans: spans, opened: message.opened.hidden, ink: message.isOnItsWay ? look.colors.textQuiet : nil, onAction: onAction).frame(maxWidth: .infinity, alignment: .leading)
         }
         if let state = message.state { Text(verbatim: state).type(Type.extraSmall).foregroundStyle(look.colors.textQuiet).padding(.top, Sizes.messageStateGap) }
@@ -141,6 +143,7 @@ private struct ReplyLineView: View {
         Text(verbatim: excerpt.words.isolated).lineLimit(1).mayShorten()
       case .to: Text(verbatim: Words.d2OriginalFromBlocked()) // a sentence of ours is never cut
       case .deleted: Text(verbatim: Words.shellMessageReplyDeleted())
+      case .missing: Text(verbatim: Words.shellMessageReplyMissing())
       }
     }
     .type(Type.interface).foregroundStyle(look.colors.textQuiet)
@@ -198,7 +201,6 @@ extension MessageRow {
 
   fileprivate var mentionsYou: Bool { !own && body.spans?.contains { if case .mention(_, _, true) = $0 { true } else { false } } == true }
   fileprivate var isBlocked: Bool { if case .blocked = body { true } else { false } }
-  fileprivate var isOnItsWay: Bool { state != nil || marks.contains(.notSent) }
   var canReact: Bool { actions.contains(.react) }
 
   private var sharedBy: String? {
@@ -221,14 +223,15 @@ extension MessageRow {
     case nil: nil
     case .to(let author, let excerpt): excerpt.kind == .blocked ? Words.d2OriginalFromBlocked() : Words.s413ReplyToNameText(name: author, text: excerpt.words)
     case .deleted: Words.shellMessageReplyDeleted()
+    case .missing: Words.shellMessageReplyMissing()
     }
   }
 
   /// `whole`: with what hangs on it, whose stops are silent then.
   fileprivate func spoken(whole: Bool) -> (label: String, value: String) {
     var parts: [String] = (own ? [Words.voiceRoomYou()] : []) + (isBlocked ? [Words.d2BlockedMessage()] : [])
-    if let spans = body.spans { parts.append(spans.spoken(opened: opened.hidden)) }
-    parts += changes + [sharedBy, answers, state].compactMap(\.self) + (marks.contains(.notSent) ? [Words.shellMessageFailed()] : [])
+    if let spans = body.spans { parts.append(isUnknown ? Words.g1SomethingThisAppCannotShow() : spans.spoken(opened: opened.hidden)) }
+    parts += changes + (marks.contains(.fromArchive) ? [Words.archiveLabel()] : []) + [sharedBy, answers, state].compactMap(\.self) + (marks.contains(.notSent) ? [Words.shellMessageFailed()] : [])
     if quiet != nil { parts = [] }
     if whole { parts += files.spoken + [preview?.spoken].compactMap(\.self) + reactions.spoken(all: opened.reactions) + [thread?.spoken].compactMap(\.self) }
     return ((quiet ?? [author.name, author.isBot ? Words.layoutProfileBot() : nil, time].compactMap(\.self).joined(separator: ", ")).plain, parts.filter { !$0.isEmpty }.joined(separator: " · ").plain)
@@ -307,7 +310,7 @@ struct MessageActions: View {
     ActionSheet(title: Words.s413MessageActions(), actions: rows, onClose: onClose) {
       if message.canReact {
         Flow(gap: Sizes.chipRowGap) {
-          ForEach(recent.prefix(Sizes.recentEmoji), id: \.self) { emoji in
+          ForEach(recent.eachOnce(by: \.self).prefix(Sizes.recentEmoji), id: \.self) { emoji in
             Button { onAction(.react(emoji)) } label: { SignView(emoji: emoji, size: Sizes.emojiSize).disc() }.buttonStyle(.plain).accessibilityLabel(Text(said: Words.dEAReactWithEmoji(emoji: emoji.name)))
           }
           Button { onAction(.moreEmoji) } label: { Text(verbatim: "+").type(Type.medium.regular).foregroundStyle(Colors.textStrong).disc() }.buttonStyle(.plain).accessibilityLabel(Text(said: Words.dEAMoreEmoji()))

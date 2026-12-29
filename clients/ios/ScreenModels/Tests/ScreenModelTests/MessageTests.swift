@@ -118,7 +118,9 @@ private let whole = ["שָׁלוֹם מי בא?", "مرحبا.pdf", "👩‍👩
       ServerHead(id: "id", name: secret, online: 1, inVoice: 1, writesAs: secret), HomeState(server: nil, rows: .loading, removedFrom: secret), HomeSheet.channel(id: "id", name: secret, server: secret, isUnread: true, muted: false),
       HomeSheet.server(id: "id", name: secret, isUnread: true, muted: false), HomeSheet.notify(id: "id", .channel(name: secret, server: secret, choice: nil, serverChoice: .all), failed: secret), HomeSheet.notify(id: "id", .server(name: secret, choice: .all)),
       HomeSheet.leave(id: "id", server: secret, .failed(code: secret)), HeaderState(title: secret, line: secret), CallBar(place: .room(name: secret, server: secret), state: .muted), CallBar(place: .dm(title: secret), state: .muted),
-      share, Output.Way.bluetooth(name: secret), Toast(id: "id", says: .blocked(name: secret)), Toast(id: "id", says: .noLongerInRoom(secret)), NewsLine.direct(person: secret), NewsLine.mention(person: secret, channel: secret, server: secret),
+      share, Output.Way.bluetooth(name: secret), Toast(id: "id", says: .blocked(name: secret)), Toast(id: "id", says: .noLongerInRoom(secret)), News(id: "id", person: somebody, title: secret, place: .channel(name: secret, server: secret), time: ""),
+      ConversationState(id: RemoteId(Host.of("chat.midgard.example")!, "id"), place: .group(title: secret, people: 2), content: .rows(ConversationRows([.message(message), .day(id: "id", day: "Today")])), field: .open(field), typing: .one(name: secret)), ConversationPlace.channel(name: secret, server: secret, members: 1),
+      ConversationPlace.dm(somebody, about: secret), Hearing.Said.one(author: secret, excerpt), ConversationAction.field(.edit(secret)),
       SignInState(instance: secret, name: secret, password: Secret(secret)), SignInAction.editPassword(Secret(secret)), CodeState(instance: secret, handle: secret), StartState(invite: Secret(secret), address: secret), StartAction.editInvite(Secret(secret)),
       AddDeviceState(instance: secret, handle: secret, key: Secret(secret)), AddDeviceAction.edit(Secret(secret)), CodeAction.edit(Secret(secret)),
     ]

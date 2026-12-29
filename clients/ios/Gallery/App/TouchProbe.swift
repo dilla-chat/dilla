@@ -118,6 +118,24 @@ struct StillActivity: View {
   }
 }
 
+/// A conversation in which a message comes in the moment that a finger comes down. The page says which one was held.
+struct StillMessages: View {
+  @State private var state = Fixtures.miraDm
+  @State private var opened = "Nothing opened"
+
+  var body: some View {
+    ConversationState.screen(Told(state: state) { if case .act(let id, .openActions) = $0.action { opened = "Opened \(id)" } })
+      .safeAreaInset(edge: .bottom) { Text(verbatim: opened).foregroundStyle(Colors.text) }
+      .background {
+        FirstTouch {
+          guard case .rows(var content) = state.content, let last = content.rows.last?.message else { return }
+          content.rows.append(.message(MessageRow(id: "new", author: last.author, time: "20:30", body: last.body)))
+          state.content = .rows(content)
+        }
+      }
+  }
+}
+
 /// A state as it is now, and who hears what is sent.
 @MainActor private final class Told<State: Equatable & Sendable, Action: Equatable & Sendable>: ScreenModel {
   let state: State

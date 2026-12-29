@@ -11,7 +11,7 @@ struct Filters<Choice: Hashable>: View {
 
   var body: some View {
     Flow(gap: Sizes.chipGap) {
-      ForEach(choices, id: \.self) { choice in
+      ForEach(choices.eachOnce(by: \.self), id: \.self) { choice in
         let isChosen = choice == chosen, shape = RoundedRectangle(cornerRadius: Sizes.searchChip / 2)
         Button { choose(choice) } label: {
           Text(verbatim: word(choice)).type(isChosen ? Type.interface.semibold : Type.interface).foregroundStyle(isChosen ? Colors.accent2 : Colors.textStrong)

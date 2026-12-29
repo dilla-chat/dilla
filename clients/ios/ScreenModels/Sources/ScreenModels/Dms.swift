@@ -97,7 +97,7 @@ public struct NewDmState: Equatable, Sendable, Discreet {
   /// Not while there is nobody, nor where the same people would only be refused again.
   public var canStart: Bool { chosen > 0 && failure != .cannotReceive && failure != .tooMany }
   /// Some of them are out of sight, by the search.
-  public var hidesChosen: Bool { if case .ready(let people) = people { people.count(where: \.picked) < chosen } else { false } }
+  public var hidesChosen: Bool { if case .ready(let people) = people { people.eachOnce().count(where: \.picked) < chosen } else { false } }
   /// Nobody is in the server but this person, so there is nobody to look for either.
   public var isAlone: Bool { people == .ready([]) && query.isEmpty && chosen == 0 }
 

@@ -3,7 +3,11 @@ import ScreenModels
 // Home, with the list of servers and the sheets over it.
 extension Fixtures {
   /// Of the families that are begun, what is still to come. It has to be exactly that: a page that is built leaves this list.
-  public static let toCome: Set<String> = []
+  public static let toCome: Set<String> = [
+    "DM:start=actions", "DM:start=attach", "DM:start=replying", "DM:start=photo", "41-3.2", "41-4.3", "44-2.1", "44-2.2", "48-1.1", "D-3.2", "D-4.1", "D-4.2", "D-4.3", "D-5.1", "D-5.2", "D-5.3", "D-6.2",
+    "E-1.1", "E-1.2", "E-1.3", "E-2.1", "E-2.2", "E-2.3", "E-3.2", "F-1.1", "F-1.2", "I-3.1",
+    "Open-2.6", "Open-3.3", "Open-3.7", "Open-3.8", "Open-3.9", "Open-3.10", "Open2-1.1", "Open2-1.3", "Open2-1.4", "Open2-1.5", "Open2-1.6", "Open2-1.7", "Open2-1.8", "Open2-1.9", "Open2-1.10",
+  ]
 
   static let home: [Fixture] = [
     here("Servers", open()),

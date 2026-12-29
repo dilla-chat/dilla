@@ -4,6 +4,7 @@ import SwiftUI
 /// The call that goes on, above the tabs. It leads back to it, and has the two things one must reach at once.
 struct CallBarView: View {
   @Environment(\.look) private var look
+  @Environment(\.isLowWindow) private var isLow
   let bar: CallBar
   let open: () -> Void
   let mute: () -> Void
@@ -14,15 +15,17 @@ struct CallBarView: View {
       Button(action: open) {
         HStack(spacing: Sizes.callBarGap) {
           if bar.state == .rejoining { Spinner(ink: Colors.warn) } else { Icons.signalBars.resizable().frame(width: Sizes.callBarIcon, height: Sizes.callBarIcon).foregroundStyle(Colors.live) }
-          VStack(alignment: .leading, spacing: Sizes.textGapSmall) {
+          let layout = isLow ? AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: Sizes.fieldGap)) : AnyLayout(VStackLayout(alignment: .leading, spacing: Sizes.textGapSmall))
+          layout {
             Text(ours: title).type(Type.interfaceLarge.bold).foregroundStyle(bar.state == .rejoining ? Colors.warn : Colors.liveText)
             let detail = Text(ours: self.detail).type(Type.extraSmall).foregroundStyle(look.colors.textQuiet)
             // Names may end in "…", a sentence of ours may not.
-            if bar.state == .rejoining { detail } else { detail.lineLimit(look.isLarge ? 2 : 1).mayShorten() }
+            // In one line there is no room for it.
+            if bar.state == .rejoining { if !isLow { detail } } else { detail.lineLimit(look.isLarge ? 2 : 1).mayShorten() }
           }
           .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(minHeight: Sizes.callBar).contentShape(Rectangle())
+        .frame(minHeight: isLow ? Sizes.touchTarget : Sizes.callBar).contentShape(Rectangle())
       }
       .buttonStyle(.plain)
       .isOneButton()
