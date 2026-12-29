@@ -481,7 +481,7 @@ internal val components = Built(
                 TypedField("preview", open(Cast.Links.map, FieldPlace.Thread).copy(fetchesPreview = true))
                 TypedField("files", open(Cast.Messages.hereTheyAre, FieldPlace.Room(Cast.Rooms.lounge)).copy(files = listOf(
                     FileCard.Upload("one", Cast.Files.map, PictureRef("map"), UploadStep.Uploading(0.5f)), FileCard.Upload("two", Cast.Files.sunset, PictureRef("sunset"), UploadStep.Failed(Cast.Technical.otherError)),
-                    FileCard.Upload("three", Cast.Files.tooLarge, null, UploadStep.TooLarge), FileCard.Upload("four", Cast.Files.plan, null, UploadStep.Ready("1.2 MB")),
+                    FileCard.Upload("three", Cast.Files.tooLarge, null, UploadStep.TooLarge()), FileCard.Upload("four", Cast.Files.plan, null, UploadStep.Ready("1.2 MB")),
                     FileCard.Upload("five", Cast.Files.horn, null, UploadStep.Paused), FileCard.Upload("six", Cast.Files.oldMap, PictureRef("old"), UploadStep.Waiting),
                 )))
                 MessageField(FieldState.Closed(FieldClosed.ReadOnly(Cast.Channels.announcements)), {})

@@ -1046,6 +1046,9 @@ public enum Words {
   /// blocked · open Settings
   public static func eBlockedOpenSettings() -> String { Self.text("e.blocked_open_settings") }
 
+  /// This file is larger than {instance} allows.
+  public static func eFileIsLargerThan(instance: String) -> String { Self.text("e.file_is_larger_than", instance) }
+
   /// paused
   public static func ePaused() -> String { Self.text("e.paused") }
 

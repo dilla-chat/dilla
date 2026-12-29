@@ -375,6 +375,7 @@
     <string name="dm_call_to_the_conversation_with_name">To the conversation with %1$s. The call goes on</string>
     <string name="dm_call_you_hear_no_ringing_tone">You hear no ringing tone. %1$s’s devices are ringing.</string>
     <string name="e_blocked_open_settings">blocked · open Settings</string>
+    <string name="e_file_is_larger_than">This file is larger than %1$s allows.</string>
     <string name="e_paused">paused</string>
     <string name="e_waiting_for_the_connection">waiting for the connection</string>
     <string name="e1_editing_your_message">Editing your message</string>

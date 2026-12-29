@@ -1,7 +1,7 @@
 {
   "note": [
     "What the page of the recovery key does with an answer about the account, on both phones: RecoveryKeyState.after(answer, held). Read by JoinTest.kt and by the iPhone's tests of joining.",
-    "held: what the engine's held() says after that answer, and unread where it could not say. It alone decides whether an account may be there; no page guesses it from a status or from the answer.",
+    "held: what the engine's held() says after that answer, and unread where it could not say. It alone decides whether an account may be there; no page guesses it from a status or from the answer. Only an account that was made stays made where it is unread.",
     "A field that is not named is false or null, and held is keys. instance, handle, groups, saved (true) and withTerms are the same before and after. tooManyTries: the seconds, null where the instance names none.",
     "The first three cases have every answer with everything that held() can say, also where the engine of today never says both.",
     "asked: what Continue does before the engine is called, RecoveryKeyState.asked().",
@@ -151,7 +151,16 @@
     {"case": "asked again while the question is open", "before": {"busy": true, "held": "unsure", "forget": "asked"}, "answer": {"failed": "E_STORE"}, "held": "unread", "next": {"to": "stays", "state": {"held": "unsure", "failure": {"failed": "E_STORE"}, "forget": "asked"}}},
     {"case": "where a refusal leads", "before": {"busy": true}, "answer": {"refused": "detailsRefused"}, "held": "keys", "next": {"to": "keyIsVoid", "page": "account", "refusal": "detailsRefused"}},
     {"case": "where a refusal leads", "before": {"busy": true}, "answer": {"refused": "inviteInvalid"}, "held": "keys", "next": {"to": "keyIsVoid", "page": "join", "refusal": "inviteInvalid"}},
-    {"case": "where a refusal leads", "before": {"busy": true}, "answer": {"refused": "noNewAccounts"}, "held": "keys", "next": {"to": "keyIsVoid", "page": "join", "refusal": "noNewAccounts"}}
+    {"case": "where a refusal leads", "before": {"busy": true}, "answer": {"refused": "noNewAccounts"}, "held": "keys", "next": {"to": "keyIsVoid", "page": "join", "refusal": "noNewAccounts"}},
+    {"case": "the account was made, and held() cannot be read", "before": {"busy": true, "held": "unfinished"}, "answer": "made", "held": "unread", "next": {"to": "made"}},
+    {"case": "the account was made, and held() cannot be read", "before": {"busy": true, "held": "unfinished"}, "answer": {"refused": "nameTaken"}, "held": "unread", "next": {"to": "stays", "state": {"held": "unfinished"}}},
+    {"case": "the account was made, and held() cannot be read", "before": {"busy": true, "held": "unfinished"}, "answer": "noAccount", "held": "unread", "next": {"to": "stays", "state": {"held": "unfinished"}}},
+    {"case": "the account was made, and held() cannot be read", "before": {"busy": true, "held": "unfinished"}, "answer": "lost", "held": "unread", "next": {"to": "stays", "state": {"held": "unfinished"}}},
+    {"case": "the account was made, and held() cannot be read", "before": {"busy": true, "held": "unfinished"}, "answer": "notSent", "held": "unread", "next": {"to": "stays", "state": {"held": "unfinished", "failure": "connectionDropped"}}},
+    {"case": "the account was made, and held() cannot be read", "before": {"busy": true, "held": "unfinished"}, "answer": {"tooManyTries": 42}, "held": "unread", "next": {"to": "stays", "state": {"held": "unfinished", "failure": {"tooManyTries": 42}}}},
+    {"case": "the account was made, and held() cannot be read", "before": {"busy": true, "held": "unfinished"}, "answer": {"tooManyTries": null}, "held": "unread", "next": {"to": "stays", "state": {"held": "unfinished", "failure": {"tooManyTries": null}}}},
+    {"case": "the account was made, and held() cannot be read", "before": {"busy": true, "held": "unfinished"}, "answer": "otherInstance", "held": "unread", "next": {"to": "stays", "state": {"held": "unfinished", "failure": "otherInstance"}}},
+    {"case": "the account was made, and held() cannot be read", "before": {"busy": true, "held": "unfinished"}, "answer": {"failed": "E_STORE"}, "held": "unread", "next": {"to": "stays", "state": {"held": "unfinished", "failure": {"failed": "E_STORE"}}}}
   ],
   "asked": [
     {"before": {}, "next": {"busy": true}},
@@ -174,7 +183,8 @@
     {"before": {"failure": "otherInstance", "busy": true}, "held": "keys", "next": {"to": "keyIsVoid", "page": "account"}},
     {"before": {"failure": "otherInstance", "busy": true}, "held": "unsure", "next": {"to": "stays", "state": {"failure": "otherInstance", "held": "unsure", "forget": "asked"}}},
     {"before": {"failure": "otherInstance", "busy": true}, "held": "unfinished", "next": {"to": "stays", "state": {"failure": "otherInstance", "held": "unfinished", "forget": "asked"}}},
-    {"before": {"failure": "otherInstance", "busy": true}, "held": "unread", "next": {"to": "stays", "state": {"failure": "otherInstance", "held": "unsure", "forget": "asked"}}}
+    {"before": {"failure": "otherInstance", "busy": true}, "held": "unread", "next": {"to": "stays", "state": {"failure": "otherInstance", "held": "unsure", "forget": "asked"}}},
+    {"before": {"failure": "otherInstance", "busy": true, "held": "unfinished"}, "held": "unread", "next": {"to": "stays", "state": {"failure": "otherInstance", "held": "unfinished", "forget": "asked"}}}
   ],
   "press": [
     {"held": "nothing", "continue": "resume", "forget": "resume"},

@@ -1788,6 +1788,11 @@ object Words {
     fun eBlockedOpenSettings(): String =
         stringResource(R.string.e_blocked_open_settings)
 
+    /** This file is larger than {instance} allows. */
+    @Composable
+    fun eFileIsLargerThan(instance: String): String =
+        stringResource(R.string.e_file_is_larger_than, instance)
+
     /** paused */
     @Composable
     fun ePaused(): String =

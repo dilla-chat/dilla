@@ -197,7 +197,8 @@ fun RecoveryKeyState.after(answer: AccountAnswer, held: Held?): AfterKey {
     val refusal = (answer as? AccountAnswer.Refused)?.by ?: refusal
     val saysNo = answer is AccountAnswer.Refused || answer == AccountAnswer.NoAccount
     if (held == Held.Keys && saysNo || held == Held.Nothing && answer == AccountAnswer.NoAccount) return AfterKey.KeyIsVoid(refusal)
-    val now = if (held == null || held == Held.Nothing) Held.Unsure else held
+    // What was made stays made, also where the engine cannot say it now.
+    val now = if (held == null || held == Held.Nothing) this.held.takeIf { held == null && it == Held.Unfinished } ?: Held.Unsure else held
     // An account that was made was not refused.
     return AfterKey.Stays(copy(busy = false, failure = answer.failure(mayExist = now != Held.Keys), held = now, refusal = refusal.takeIf { now != Held.Unfinished }))
 }
@@ -222,7 +223,7 @@ fun RecoveryKeyState.startingOver(): RecoveryKeyState = copy(busy = true)
 fun RecoveryKeyState.startOver(held: Held?): AfterKey = when (held) {
     Held.Keys -> AfterKey.KeyIsVoid(refusal = null)
     Held.Nothing -> AfterKey.Asks(copy(held = Held.Unsure).asked())
-    null, Held.Unsure, Held.Unfinished -> AfterKey.Stays(copy(busy = false, held = held ?: Held.Unsure, forget = Forget.Asked))
+    null, Held.Unsure, Held.Unfinished -> AfterKey.Stays(copy(busy = false, held = held ?: this.held.takeIf { it == Held.Unfinished } ?: Held.Unsure, forget = Forget.Asked))
 }
 
 /** Where "Forget" leads when it became [SignUpCall.Resume]. */

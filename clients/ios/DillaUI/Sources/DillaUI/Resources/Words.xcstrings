@@ -3928,6 +3928,17 @@
         }
       }
     },
+    "e.file_is_larger_than": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This file is larger than %1$@ allows."
+          }
+        }
+      }
+    },
     "e.paused": {
       "extractionState": "manual",
       "localizations": {

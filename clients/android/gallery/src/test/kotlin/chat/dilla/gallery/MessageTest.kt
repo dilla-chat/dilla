@@ -44,6 +44,7 @@ import chat.dilla.model.FieldPlace
 import chat.dilla.model.FieldState
 import chat.dilla.model.FileCard
 import chat.dilla.model.FileState
+import chat.dilla.model.Host
 import chat.dilla.model.Link
 import chat.dilla.model.LinkPreview
 import chat.dilla.model.Mark
@@ -337,9 +338,13 @@ class MessageTest : OnStage() {
 
     /** Such a file never goes, however often it is tried. */
     @Test fun aFileThatIsTooLargeIsNotTriedAgain() {
-        for (code in listOf("E_ATTACHMENT_TOO_LARGE", "E_TOO_LARGE")) assertEquals(UploadStep.TooLarge, uploadFailed(code))
-        assertEquals(UploadStep.Failed("E_ATTACHMENT_READ"), uploadFailed("E_ATTACHMENT_READ"))
-        show { Attachments(listOf(FileCard.Upload("up", "up.mov", null, uploadFailed("E_ATTACHMENT_TOO_LARGE"))), {}) }
-        assertTrue("${said()}", nodes().none { node -> "retry" in "${node.speech()} ${node.config.getOrNull(SemanticsActions.CustomActions).orEmpty().map { it.label }}" })
+        val host = checkNotNull(Host.of(Cast.Hosts.midgard))
+        assertEquals(listOf(UploadStep.TooLarge(), UploadStep.TooLarge(host), UploadStep.Failed("E_ATTACHMENT_READ")), listOf("E_ATTACHMENT_TOO_LARGE", "E_TOO_LARGE", "E_ATTACHMENT_READ").map { uploadFailed(it, host) })
+        for ((code, says) in listOf("E_ATTACHMENT_TOO_LARGE" to "Over 25 MB", "E_TOO_LARGE" to "This file is larger than chat.midgard.example allows.")) {
+            show { Attachments(listOf(FileCard.Upload("up", "up.mov", null, uploadFailed(code, host))), {}) }
+            assertTrue("${said()}", said().any { says in it } && (says == "Over 25 MB" || said().none { "25" in it }))
+            assertTrue("${said()}", nodes().none { node -> "retry" in "${node.speech()} ${node.config.getOrNull(SemanticsActions.CustomActions).orEmpty().map { it.label }}" })
+            activity.close()
+        }
     }
 }

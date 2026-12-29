@@ -306,6 +306,7 @@ class JoinTest : OnPhone(join) {
         val pairs = cases.groupBy({ it.getString("case") }, { kindOf(it["answer"]) to it.getString("held") })
         val complete = everyAnswer.flatMap { answer -> everythingHeld.map { answer to it } }
         assertEquals("cases with every answer and all that is held", 3, pairs.values.count { it == complete })
+        assertEquals("made, and not to be read", everyAnswer.map { it to "unread" }, pairs["the account was made, and held() cannot be read"])
         val wrong = cases.mapNotNull { case ->
             val next = case.getJSONObject("next")
             val leads = keyState(case.getJSONObject("before")).after(answerOf(case["answer"]), heldOf(case.getString("held")))
@@ -333,7 +334,7 @@ class JoinTest : OnPhone(join) {
         assertEquals(List(everyAnswer.size) { "made" }, theTable("askAgain").drop(complete.size).map { it.getString("before") })
         assertEquals(listOf("keys", "keys connectionDropped", "keys otherInstance", "keys failed", "keys tooManyTries", "unsure connectionDropped", "unfinished tooManyTries"), theTable("asked").map { it.getJSONObject("before").run { listOfNotNull(optString("held", "keys"), opt("failure")?.let { kindOf(it) }).joinToString(" ") } })
         assertEquals(listOf("connectionDropped", "otherInstance", "failed", "tooManyTries", "tooManyTries"), theTable("startOverPressed").map { kindOf(it.getJSONObject("before")["failure"]) })
-        assertEquals(everythingHeld, theTable("startOver").map { it.getString("held") })
+        assertEquals(everythingHeld + "unread", theTable("startOver").map { it.getString("held") })
     }
 
     /** The app was ended in doubt, and Start asks the instance again. */
