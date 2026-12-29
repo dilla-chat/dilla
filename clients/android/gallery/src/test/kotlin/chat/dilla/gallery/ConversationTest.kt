@@ -68,10 +68,14 @@ class ConversationTest : OnPhone(conversation) {
     private fun rows(range: IntRange) = range.map { row(it) }
     private fun state(rows: List<ConversationRow>, older: Older = Older.None, startAt: StartAt = StartAt.Newest) = channel.copy(typing = null, content = Content.Rows(rows, older, startAt))
     private var shown by mutableStateOf(channel)
+    /** What the page tells by itself about where the person is, apart from what they do. */
+    private val ends = mutableListOf<Boolean>()
+    private fun take(action: ConversationAction) { if (action is ConversationAction.AtNewest) ends += action.isThere else sent += action }
     private fun page(state: ConversationState, width: Int = 412, height: Int = 915, text: Float = 1f, keyboard: Int = 0, test: () -> Unit) {
         shown = state
         sent.clear()
-        show({ ConversationScreen(shown) { sent += it } }, width, height, text, keyboard, test)
+        ends.clear()
+        show({ ConversationScreen(shown, ::take) }, width, height, text, keyboard, test)
     }
     private fun change(to: ConversationState) { compose.runOnIdle { shown = to }; compose.waitForIdle() }
     private fun list() = compose.onNode(hasScrollToIndexAction())
@@ -144,6 +148,35 @@ class ConversationTest : OnPhone(conversation) {
             change(state(rows(1..101)).copy(typing = Typing.Many))
             assertEquals(101, seen(1..101).last())
             assertTrue("${said()}", said().none { "viewing older" in it })
+        }
+    }
+
+    /** Whoever holds the messages lets the oldest go as new ones come, but not from under somebody who reads there. */
+    @Test fun itTellsWhetherSomebodyIsAtTheEnd() {
+        page(state(rows(1..100))) {
+            assertEquals(listOf(true), ends)
+            change(state(rows(1..101)))
+            change(shown.copy(typing = Typing.Many))
+            change(shown.copy(typing = null))
+            assertEquals("what comes there changes nothing", listOf(true), ends)
+            list().performScrollToIndex(1)
+            compose.waitForIdle()
+            assertEquals(listOf(true, false), ends)
+            list().performScrollToIndex(40)
+            compose.waitForIdle()
+            assertEquals("once is enough", listOf(true, false), ends)
+            button("viewing older messages").performClick()
+            compose.waitForIdle()
+            assertEquals(listOf(true, false, true), ends)
+        }
+        page(state(rows(1..100) + ConversationRow.New + rows(101..200), startAt = StartAt.New)) { assertEquals("it opened further up", listOf(false), ends) }
+        // Turned, or back from another page: whoever holds the messages may be a new one.
+        leaving(state(rows(1..100))) { away ->
+            list().performScrollToIndex(40)
+            compose.waitForIdle()
+            ends.clear()
+            away(state(rows(1..105)))
+            assertEquals(listOf(false), ends)
         }
     }
 
@@ -464,7 +497,8 @@ class ConversationTest : OnPhone(conversation) {
         var isThere by mutableStateOf(true)
         shown = start
         sent.clear()
-        show({ val kept = rememberSaveableStateHolder(); if (isThere) kept.SaveableStateProvider("page") { ConversationScreen(shown) { sent += it } } }) {
+        ends.clear()
+        show({ val kept = rememberSaveableStateHolder(); if (isThere) kept.SaveableStateProvider("page") { ConversationScreen(shown, ::take) } }) {
             test { back -> compose.runOnIdle { isThere = false }; compose.waitForIdle(); compose.runOnIdle { shown = back; isThere = true }; compose.waitForIdle() }
         }
     }

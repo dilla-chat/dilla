@@ -94,6 +94,11 @@ sealed interface ConversationAction {
     data class CallBack(val id: String) : ConversationAction
     /** The oldest rows are near. */
     data object LoadOlder : ConversationAction
+    /**
+     * Whether the person is at the end, where they see what comes. Told once as the list opens, and at each change. While they are not, no row may leave at
+     * the other end: they may be reading it.
+     */
+    data class AtNewest(val isThere: Boolean) : ConversationAction
     data class Act(val id: String, val action: MessageAction) : ConversationAction
     data class Field(val action: FieldAction) : ConversationAction
     data class OpenNews(val id: String) : ConversationAction

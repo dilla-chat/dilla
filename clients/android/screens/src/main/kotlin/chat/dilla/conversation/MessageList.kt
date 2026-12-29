@@ -105,6 +105,7 @@ internal fun MessageList(place: Place, content: Content.Rows, typing: Typing?, h
     val found = (content.startAt as? StartAt.Message)?.id
     var isTinted by rememberSaveable { mutableStateOf(found != null) }
     if (isTinted) LaunchedEffect(Unit) { delay(TINT); isTinted = false }
+    val tell by rememberUpdatedState(send)
     AskForOlder(list, rows, content.older, send)
     FollowOwn(list, rows)
     LazyColumn(Modifier.fillMaxSize().then(still.touch).listOfItems(count), list, contentPadding = PaddingValues(top = if (hasNews) Sizes.listPadding + Sizes.fileCard * (if (Dilla.look.stacks) 2 else 1) + Sizes.shadowFloatingBlur else Sizes.listPadding / 2, bottom = Sizes.listPadding / 2), reverseLayout = true) {
@@ -124,7 +125,10 @@ internal fun MessageList(place: Place, content: Content.Rows, typing: Typing?, h
         }
         if (content.older != Older.None) item(key = RowKind.Older, contentType = Older::class) { if (content.older == Older.NotNow) AskAgain { send(ConversationAction.LoadOlder) } else OlderLine() }
     }
-    ToNewest(list, rows, Modifier.align(Alignment.BottomCenter))
+    val edge = with(LocalDensity.current) { Sizes.touchTarget.roundToPx() }
+    val isDown by remember(list, rows) { derivedStateOf { list.seenOf(rows).run { row == 0 && hidden <= edge } } }
+    LaunchedEffect(isDown) { tell(ConversationAction.AtNewest(isDown)) }
+    ToNewest(list, rows, isDown, Modifier.align(Alignment.BottomCenter))
 }
 
 /** Who is typing is the lowest row and none of the conversation: this many places of the list come before its newest row. Everything that counts rows counts from there. */
@@ -212,10 +216,8 @@ private fun AskAgain(onAsk: () -> Unit) = Box(Modifier.fillMaxWidth(), Alignment
 
 /** Shown to whoever has gone up by some rows or by half a page, and at once where something came that they do not see. A reader has it before the messages, as it would come among them. */
 @Composable
-private fun ToNewest(list: LazyListState, rows: List<ConversationRow>, modifier: Modifier) {
+private fun ToNewest(list: LazyListState, rows: List<ConversationRow>, isDown: Boolean, modifier: Modifier) {
     val newest = newestOf(rows)?.id
-    val edge = with(LocalDensity.current) { Sizes.touchTarget.roundToPx() }
-    val isDown by remember(list, rows) { derivedStateOf { list.seenOf(rows).run { row == 0 && hidden <= edge } } }
     val seen = remember { mutableStateOf(newest) }
     if (isDown) SideEffect { seen.value = newest }
     val isFar by remember(list, rows) { derivedStateOf { list.seenOf(rows).run { row >= ROWS_AWAY || hidden > list.layoutInfo.viewportSize.height / 2 } } }

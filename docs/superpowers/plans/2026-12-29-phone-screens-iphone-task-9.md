@@ -11,7 +11,7 @@ Read the files for tasks 6, 7 and 8 first: all of their rules hold here. This fi
 - `Older`: `none`, `offered`, `loading`, `notNow`. **`notNow`:** there are more, but the last try did not bring them or there is no connection. Then "Load earlier" stands there and nothing is asked for by itself. `StartAt`: `newest`, `new`, `message(id)`.
 - `ConversationRow`: `day(id, day)`, `new`, `message(MessageRow)`, `missedCall(id, time)`, `beginning`.
 - `Typing`: `one(name)`, `many`. `News(id, person, title, where, time)`, `NewsPlace`: `dm`, `channel(name, server)`.
-- Actions: `back`, `openThreads`, `openInfo`, `call`, `callBack(id)`, `loadOlder`, `act(id, MessageAction)`, `field(FieldAction)`, `openNews(id)`, `newsGone(id)`, `onCall(CallBarAction)`.
+- Actions: `back`, `openThreads`, `openInfo`, `call`, `callBack(id)`, `loadOlder`, `atNewest(isThere)`, `act(id, MessageAction)`, `field(FieldAction)`, `openNews(id)`, `newsGone(id)`, `onCall(CallBarAction)`.
 - **`Enclosed.other`, "something this app cannot show", also stands on the page itself:** a message whose text is empty or blank, without files and without a preview, has these words in the place of its text, for a reader too, and when it is told as new (`isUnknown`, `holds`). With nothing there it would look like an empty message.
 - `ReplyLine` has a third case: `missing`, "the original message cannot be shown here", which leads nowhere. **`deleted` only where the engine says deleted.**
 - `MessageMark.fromArchive`: nothing is drawn, and a reader hears "From your archive".
@@ -53,7 +53,8 @@ Read the files for tasks 6, 7 and 8 first: all of their rules hold here. This fi
 - The line "New messages" stays where it was as the page opened, until the person leaves.
 - Loading is `slow` after five seconds, and the connection line comes after three.
 - After a failure to load older messages `older` is `notNow` until a person asks or the connection is back. `offered` asks at once, so a failure must never lead straight back to it.
-- **The engine's page slides:** it holds the newest 100 messages, 100 more for each time older ones are asked for, and 100 again each time the conversation is opened. When 15 come, the 15 oldest leave, and whoever reads among those loses their place. So the view-model is to let the page grow by what comes while a person is not at the bottom, and to let it shrink only when the conversation is left. **Open:** the page does not tell the view-model yet whether somebody is at the bottom.
+- **The engine's page slides:** it holds the newest 100 messages, 100 more for each time older ones are asked for, and 100 again each time the conversation is opened. When 15 come, the 15 oldest leave, and whoever reads among those loses their place. So the view-model lets the page grow by what comes while the page has said `atNewest(false)`, and lets it shrink only after `atNewest(true)`, or when the conversation is left.
+- **`atNewest(isThere)`:** whether the person is at the end, within one touch target of the newest message; who is typing does not count. The page tells it by itself, once as the list opens (also after a turn and on the way back from another page) and then at each change, never for each step of a scroll. Until it has told anything the view-model takes the person to be there.
 - `own` is this person on any device: it decides the word "you" and what can be edited. What is on its way was written on this phone.
 - Where the field is closed, the page that waits for the connection leaves "You can write now" out by itself.
 - `typing` without oneself and without people who are blocked. `news` only for direct messages and mentions, never for the open conversation, and none of blocked people.
