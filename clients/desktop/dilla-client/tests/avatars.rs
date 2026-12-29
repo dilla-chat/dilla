@@ -556,7 +556,7 @@ async fn a_new_device_shows_its_own_picture_from_the_backup() {
         .expect("the upload pass ended")
         .unwrap();
 
-    let (d, root) = second_device(&host, &mut alice, "av-device-second").await;
+    let d = second_device(&host, &mut alice, "av-device-second").await;
     online(&d).await;
     d.avatars()
         .want(AvatarTarget::User(user(&alice)), FetchPriority::Own);
@@ -574,7 +574,6 @@ async fn a_new_device_shows_its_own_picture_from_the_backup() {
     assert_still_256(&decoded(&d, blob).await);
     d.halt();
     drop(d);
-    let _ = std::fs::remove_dir_all(root);
 }
 
 /// A server's owner sets its icon; a member sees it, and the member's own try is refused (Manage server).

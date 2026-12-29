@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/fxamacker/cbor/v2"
+	dto "github.com/prometheus/client_model/go"
 
 	"github.com/dilla-chat/dilla/internal/auth"
 	"github.com/dilla-chat/dilla/internal/cborx"
@@ -30,7 +32,24 @@ import (
 	"github.com/dilla-chat/dilla/internal/id"
 	"github.com/dilla-chat/dilla/internal/mlswasi"
 	"github.com/dilla-chat/dilla/internal/store"
+	"github.com/dilla-chat/dilla/internal/testkit/fixturetime"
 )
+
+// onEachEngine runs a test over a harness on SQLite and, where DILLA_TEST_PG names a server, over
+// one on Postgres too.
+func onEachEngine(t *testing.T, run func(t *testing.T, h *dsHarness)) {
+	t.Helper()
+	t.Run("sqlite", func(t *testing.T) { run(t, newDSHarness(t)) })
+	dsn := os.Getenv("DILLA_TEST_PG")
+	if dsn == "" {
+		t.Log("DILLA_TEST_PG is unset: the Postgres leg runs in CI's service container")
+		return
+	}
+	t.Run("postgres", func(t *testing.T) {
+		repo, _ := openMigratedPostgres(t, dsn)
+		run(t, newDSHarnessOver(t, repo, 0, 2, fixturetime.Anchor()))
+	})
+}
 
 // dsGroup is the registered fixture group plus the handful of its member devices a test drives.
 // `members` and `leaves` are parallel: members[i] sits at leaf leaves[i] in the MLS tree, which is
@@ -140,6 +159,16 @@ func (h *dsHarness) helloBackoff(t *testing.T) (backoff, jitter uint64) {
 
 // armedElections is how many groups hold a live election.
 func (h *dsHarness) armedElections() int { return ds.ArmedElectionsForTest(h.ds) }
+
+// electionRounds is how many rounds the metric counts with this result.
+func (h *dsHarness) electionRounds(t *testing.T, result string) float64 {
+	t.Helper()
+	var metric dto.Metric
+	if err := h.metrics.ElectionRounds.WithLabelValues(result).Write(&metric); err != nil {
+		t.Fatal(err)
+	}
+	return metric.GetCounter().GetValue()
+}
 
 // removedLeaves counts the outstanding instance Removes that target one of the group's OWN exposed
 // members — which is what "the watchdog removed the device" looks like in SQL. Removes of any
@@ -436,6 +465,24 @@ func (h *dsHarness) expectNoFrames(t *testing.T, devices ...id.ID) {
 			default:
 				return
 			}
+		}
+	}
+}
+
+// commitNeededFrames consumes the frames the device has received so far and counts how often it was
+// elected.
+func (h *dsHarness) commitNeededFrames(t *testing.T, device id.ID) int {
+	t.Helper()
+	time.Sleep(100 * time.Millisecond) // expectNoFrames' settle
+	n := 0
+	for {
+		select {
+		case f := <-h.connOf(t, device).frames:
+			if f.name == "mls.commit_needed" {
+				n++
+			}
+		default:
+			return n
 		}
 	}
 }

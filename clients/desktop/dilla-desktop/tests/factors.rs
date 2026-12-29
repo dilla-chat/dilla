@@ -12,15 +12,13 @@ use dilla_client::features::factors::StepUpMethod;
 use dilla_parity::Driver;
 use zeroize::Zeroizing;
 
+use dilla_client::testing::scratch::ScratchDir;
 use support::world;
 
 const WAIT: Duration = Duration::from_secs(60);
 
-fn scratch_dir(tag: &str) -> std::path::PathBuf {
-    let dir = dilla_parity::target_dir().join(format!("t26-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn scratch_dir(tag: &str) -> ScratchDir {
+    ScratchDir::in_target(&format!("t26-{tag}"))
 }
 
 /// The login step, as a person types it: the server, then Tab to the username and the password, then Enter.
@@ -73,7 +71,8 @@ fn password_then_factor_then_recovery_key_backup_code_waits() {
     });
 
     // The second device: login, code, key, done.
-    let mut app = Driver::launch(&scratch_dir("second"));
+    let root = scratch_dir("second");
+    let mut app = Driver::launch(&root);
     log_in(&mut app, &host.public, "ada");
     app.wait_for("signin-code", WAIT);
     let code = ada.next_code(&host);
@@ -95,7 +94,8 @@ fn password_then_factor_then_recovery_key_backup_code_waits() {
     drop(app);
 
     // The third device: login, a backup code held, then the key.
-    let mut app = Driver::launch(&scratch_dir("third"));
+    let root = scratch_dir("third");
+    let mut app = Driver::launch(&root);
     log_in(&mut app, &host.public, "ada");
     app.wait_for("signin-use-backup", WAIT);
     app.click("signin-use-backup");
@@ -130,7 +130,8 @@ fn keyboard_factors_focus_order() {
     let invite = host.invites.last().unwrap().clone();
     let mut ada = rt.block_on(world::sign_up(&host, &invite, "ada", "Ada", "t26-keys"));
     world::clear_session(&ada);
-    let mut app = Driver::launch(&scratch_dir("keys"));
+    let root = scratch_dir("keys");
+    let mut app = Driver::launch(&root);
     // A device with no account opens on the sign-up (Task 25); its link leads to the sign-in.
     app.wait_for("onboarding-signin", WAIT);
     app.click("onboarding-signin");
@@ -256,7 +257,6 @@ fn signup_factor_step_takes_typed_digits_and_says_a_wrong_code() {
     }
     assert_eq!(app.focused().as_deref(), Some("factor-totp-code"));
     drop(app);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Integration 3, step 0 item 1 (ForgetBrowser after a shell existed): the shell ran with the client (the voice,
@@ -717,7 +717,7 @@ fn cleo_left_at_the_choice(
 ) -> (
     world::Host,
     [u8; 16],
-    std::path::PathBuf,
+    ScratchDir,
     std::sync::Arc<dilla_client::keychain::MemoryKeychain>,
 ) {
     use dilla_client::features::signup::Signup;
@@ -855,7 +855,7 @@ fn signup_factor_code_backup_code_wrong_code_settings(cx: &mut gpui::TestAppCont
     }));
     cx.executor().allow_parking();
     cx.update(dilla_desktop::install);
-    let mut launch = dilla_desktop::app::Launch::live(Some(root.clone()), kc.clone());
+    let mut launch = dilla_desktop::app::Launch::live(Some(root.to_path_buf()), kc.clone());
     launch.shipping = false;
     launch.resume = false;
     launch.handoff = Some(client.clone());
@@ -992,7 +992,7 @@ fn signup_factor_code_backup_code_wrong_code_settings(cx: &mut gpui::TestAppCont
             .unwrap();
         (r, c)
     };
-    let (r3, c3) = new_device("t28-signup-factor-third");
+    let (_r3, c3) = new_device("t28-signup-factor-third");
     rt.block_on(async {
         let mut flow = SignIn::new(
             c3,
@@ -1010,7 +1010,7 @@ fn signup_factor_code_backup_code_wrong_code_settings(cx: &mut gpui::TestAppCont
     let left = rt.block_on(client.factors().refresh()).unwrap().unwrap();
     assert_eq!(left.backup_codes_left, 9);
     // A wrong code on a fourth: refused at the login.
-    let (r4, c4) = new_device("t28-signup-factor-fourth");
+    let (_r4, c4) = new_device("t28-signup-factor-fourth");
     rt.block_on(async {
         let mut flow = SignIn::new(
             c4,
@@ -1034,9 +1034,6 @@ fn signup_factor_code_backup_code_wrong_code_settings(cx: &mut gpui::TestAppCont
         );
     });
     drop(app);
-    for r in [root, r3, r4] {
-        let _ = std::fs::remove_dir_all(&r);
-    }
 }
 
 /// e2e/web/required-factor.spec.ts, "a sign-up left at the factor choice meets the forced screen on reopening": Cleo's
@@ -1073,7 +1070,6 @@ fn abandoned_factor_choice_meets_forced_screen(cx: &mut gpui::TestAppContext) {
     );
     assert!(app.read_with(vcx, |a, _| a.shell().is_none()));
     drop(app);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// e2e/web/required-factor.spec.ts, "a sign-up left at the factor choice joins the invited server after the forced
@@ -1182,5 +1178,4 @@ fn forced_setup_joins(cx: &mut gpui::TestAppContext, tag: &str, slow: bool) {
     });
     drop(client);
     drop(app);
-    let _ = std::fs::remove_dir_all(&root);
 }

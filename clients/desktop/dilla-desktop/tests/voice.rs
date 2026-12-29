@@ -3761,6 +3761,13 @@ fn call_world_on(tag: &'static str, wss: bool) -> CallWorld {
     )
 }
 
+/// [`call_world`] for a test that calls [`bob_with_media`]: his `call-peer` is built before anybody is in a call (see
+/// [`call_world::MediaPeer::build`]).
+fn call_world_with_peer(tag: &'static str) -> CallWorld {
+    call_world::MediaPeer::build();
+    call_world(tag)
+}
+
 /// [`call_world`] on the host `start` starts.
 fn call_world_from(tag: &'static str, start: fn(&str) -> call_world::Host) -> CallWorld {
     let media = media_slot();
@@ -3832,7 +3839,9 @@ async fn until_within(
             return s;
         }
         let left = deadline.saturating_duration_since(std::time::Instant::now());
-        assert!(!left.is_zero(), "{what}: never; voice {:?}", s.voice);
+        if left.is_zero() {
+            call_world::never(client, what);
+        }
         let _ = tokio::time::timeout(
             left.min(std::time::Duration::from_millis(500)),
             rx.changed(),
@@ -3872,11 +3881,9 @@ fn pump(
         if seen {
             return;
         }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "{what}: never; voice {:?}",
-            client.state().borrow().voice
-        );
+        if std::time::Instant::now() >= deadline {
+            call_world::never(client, what);
+        }
         cx.executor().advance_clock(moved.elapsed());
         moved = std::time::Instant::now();
     }
@@ -3901,11 +3908,10 @@ fn window_for(
 /// The app's own voice join (the voice row's join, its media session on the system's sound devices) in a `wss://` room,
 /// as every real instance hands out: the media comes up (its ping is read) and nothing says "Could not join voice". The
 /// macOS join of 2026-11-16 failed here: the livekit build had no TLS, and every `ws://` test passed. The media layer's
-/// own words for a failure (`voice: the call's media did not start: ...`) are printed by [`warnings_to_stderr`].
+/// own words for a failure (`voice: the call's media did not start: ...`) are printed ([`call_world::keep_warnings`]).
 #[gpui::test]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 fn the_app_joins_a_wss_room(cx: &mut TestAppContext) {
-    warnings_to_stderr();
     let w = call_world_on("t-wss-join", true);
     cx.update(dilla_desktop::install);
     let a = window_for(cx, &w.alice);
@@ -3966,7 +3972,6 @@ fn calls_check(admin: &mut dilla_testkit::HttpDs) -> (u64, u64) {
 #[gpui::test]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 fn the_instance_adds_a_call_s_reports_up_to_what_it_encrypted(cx: &mut TestAppContext) {
-    warnings_to_stderr();
     let tag = "t-call-stats";
     let w = call_world_from(tag, call_world::start_host_admin);
     let root = w.rt.block_on(call_world::sign_up(
@@ -4034,26 +4039,6 @@ fn the_instance_adds_a_call_s_reports_up_to_what_it_encrypted(cx: &mut TestAppCo
         "{} reported, {encrypted} encrypted",
         both - first_call
     );
-}
-
-/// Prints this process's `warn` and `error` log records to stderr (the test shows them when it fails): the app's media
-/// layer says why a call's media did not start only in its log.
-fn warnings_to_stderr() {
-    struct Stderr;
-    impl log::Log for Stderr {
-        fn enabled(&self, m: &log::Metadata<'_>) -> bool {
-            m.level() <= log::Level::Warn
-        }
-        fn log(&self, r: &log::Record<'_>) {
-            if self.enabled(r.metadata()) {
-                eprintln!("[{} {}] {}", r.level(), r.target(), r.args());
-            }
-        }
-        fn flush(&self) {}
-    }
-    if log::set_logger(&Stderr).is_ok() {
-        log::set_max_level(log::LevelFilter::Warn);
-    }
 }
 
 /// Review I4: closing the window of a call leaves the call at once (no other shell needs to sync): the media link is
@@ -4336,9 +4321,20 @@ fn a_leave_whose_leaf_was_removed_first_answers_ok(cx: &mut TestAppContext) {
 #[gpui::test]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 fn a_removed_device_in_a_call_closes_its_microphone(cx: &mut TestAppContext) {
+    a_client_ends_in_a_call(cx, "t-removed-call", true);
+}
+
+/// A client that fails in a call leaves it. Its room does not end by itself then, as a removed device's does, so nothing
+/// else would leave.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_failed_client_in_a_call_leaves_it(cx: &mut TestAppContext) {
+    a_client_ends_in_a_call(cx, "t-failed-call", false);
+}
+
+fn a_client_ends_in_a_call(cx: &mut TestAppContext, tag: &str, removed: bool) {
     use dilla_client::testing::host as world;
     use dilla_desktop::{AppView, Launch, screens::boot::Boot};
-    let tag = "t-removed-call";
     let _media = media_slot();
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -4350,7 +4346,7 @@ fn a_removed_device_in_a_call_closes_its_microphone(cx: &mut TestAppContext) {
     let mut ada = rt.block_on(world::sign_up(&host, &invite, "ada", "Ada", tag));
     world::community_with(&host, &ada, "Call", &[], &[(1, "room", None)]);
     world::clear_session(&ada);
-    let (second, second_root) = rt.block_on(world::second_device(&host, &mut ada, tag));
+    let second = rt.block_on(world::second_device(&host, &mut ada, tag));
     cx.executor().allow_parking();
     cx.update(dilla_desktop::install);
     let root = ada.cfg.data_dir.ancestors().nth(2).unwrap().to_path_buf();
@@ -4383,16 +4379,20 @@ fn a_removed_device_in_a_call_closes_its_microphone(cx: &mut TestAppContext) {
     let session = cx.update(|cx| Rc::downgrade(&voice::session_of(id, cx).expect("media")));
     assert!(session.upgrade().is_some(), "the microphone is open");
     let (reached, release) = client.voice().hold_next_leave();
+    if removed {
+        let key = zeroize::Zeroizing::new(ada.recovery_key.clone());
+        let answer = second.devices().revoke(DeviceId(ada.device_id), Some(key));
+        rt.block_on(answer).unwrap().expect("it is removed");
+    } else {
+        client.fail_for_test();
+    }
     drop(client);
-
-    let key = zeroize::Zeroizing::new(ada.recovery_key.clone());
-    let removed = second.devices().revoke(DeviceId(ada.device_id), Some(key));
-    rt.block_on(removed).unwrap().expect("it is removed");
     let deadline = std::time::Instant::now() + CALL_WAIT;
-    while window.read_with(cx, |a, _| a.failure_boot()).unwrap() != Some(Boot::Revoked) {
+    let said = |b: Option<Boot>| b.is_some_and(|b| !removed || b == Boot::Revoked);
+    while !said(window.read_with(cx, |a, _| a.failure_boot()).unwrap()) {
         assert!(
             std::time::Instant::now() < deadline,
-            "the signed-out screen"
+            "the screen of its end"
         );
         cx.run_until_parked();
         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -4403,7 +4403,6 @@ fn a_removed_device_in_a_call_closes_its_microphone(cx: &mut TestAppContext) {
     reached.expect("the leave ran").unwrap();
     drop(release);
     second.stop();
-    let _ = std::fs::remove_dir_all(second_root);
 }
 
 /// Re-review N1: removing an instance from the manager while its window is in a call leaves the call first, as Forget
@@ -4549,6 +4548,66 @@ fn removing_an_instance_in_a_call_leaves_the_call(cx: &mut TestAppContext) {
     );
     drop(bob);
     drop(media);
+}
+
+/// The person quits during a call while the store is held: the call's media ends before the wait for the store, which is
+/// let go here only then. So a quit that waits first does not keep the text.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_quit_ends_the_call_before_it_waits_for_the_store(cx: &mut TestAppContext) {
+    use dilla_desktop::{AppView, Launch, windows};
+    let tag = "t-quit-held";
+    let _media = media_slot();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let host = call_world::start_host_reachable(tag);
+    let invite = host.invites.last().unwrap().clone();
+    let alice = rt.block_on(call_world::sign_up(&host, &invite, "alice", tag));
+    let (_, lounge) = call_world::voice_community(&host, &alice, &[]);
+    let lounge = ChannelId(lounge);
+    call_world::clear_session(&alice);
+    let root = alice.cfg.data_dir.ancestors().nth(2).unwrap().to_path_buf();
+    let launch = Launch::live(Some(root), alice.kc.clone());
+    cx.update(dilla_desktop::install);
+    cx.executor().allow_parking();
+    cx.update(|cx| windows::open_instance(cx, &launch, alice.cfg.clone(), None, false))
+        .expect("the instance window opens");
+    let deadline = std::time::Instant::now() + CALL_WAIT;
+    let (client, window) = loop {
+        cx.run_until_parked();
+        let shell = cx.windows().into_iter().find(|w| {
+            let app = w.downcast::<AppView>();
+            let shows = app.map(|w| w.read_with(cx, |v, _| v.screen_name() == "shell"));
+            matches!(shows, Some(Ok(true)))
+        });
+        let client = cx.update(|cx| windows::running_client(cx, alice.cfg.id));
+        if let (Some(w), Some(c)) = (shell, client) {
+            break (c, w.window_id());
+        }
+        assert!(std::time::Instant::now() < deadline, "the shell showed");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    pump(cx, &rt, &client, "the voice channel is listed", |s| {
+        s.channel(lounge).is_some()
+    });
+    cx.update(|cx| voice::join(lounge, window, cx));
+    pump(cx, &rt, &client, "the call's media is live", |s| {
+        s.voice.call.phase == CallPhase::In && !media_free_within(std::time::Duration::ZERO)
+    });
+
+    let store = dilla_client::store::open_side_connection(&alice.cfg, alice.kc.as_ref()).unwrap();
+    store.execute_batch("BEGIN IMMEDIATE").unwrap();
+    client.drafts().set_channel(lounge, "typed at the end");
+    drop(client);
+    let held = std::thread::spawn(move || {
+        let ended = media_free_within(voice::QUIT_WAIT * 2);
+        store.execute_batch("COMMIT").unwrap();
+        ended
+    });
+    cx.update(dilla_desktop::native::NativeShell::quit_now);
+    let kept = dilla_client::features::drafts::Drafts::stored(&alice.cfg, alice.kc.as_ref());
+    let kept: Vec<_> = kept.into_iter().map(|(_, text)| text).collect();
+    assert_eq!(kept, ["typed at the end"]);
+    assert!(held.join().unwrap(), "the call's media ended");
 }
 
 /// Review L I3: a leave that answers an error, or whose answer is dropped, is no successful quit.
@@ -5403,7 +5462,7 @@ fn click(vcx: &mut VisualTestContext, selector: &'static str) {
 fn the_tile_menu_sets_volume_and_mute_for_me(cx: &mut TestAppContext) {
     // The call's media wakes the window's repaint loop from its own threads.
     cx.executor().allow_parking();
-    let w = call_world("p8b-menu");
+    let w = call_world_with_peer("p8b-menu");
     cx.update(dilla_desktop::install);
     let mut vcx = live_stage(cx, &w.alice, w.voice);
     let wa = vcx.update(|window, _| voice::wid(window));
@@ -5475,12 +5534,10 @@ fn the_tile_menu_sets_volume_and_mute_for_me(cx: &mut TestAppContext) {
     bob_media.quit();
 }
 
-/// Bob joins `w`'s call with his media in a `call-peer` process of its own (the frame hook is process-wide).
+/// Bob joins the call of `w` ([`call_world_with_peer`]) with his media in a `call-peer` process of its own (the frame
+/// hook is process-wide).
 fn bob_with_media(w: &CallWorld) -> call_world::MediaPeer {
     w.rt.block_on(async {
-        tokio::task::spawn_blocking(call_world::MediaPeer::build)
-            .await
-            .unwrap();
         w.bob
             .voice()
             .join(w.voice)
@@ -7433,7 +7490,7 @@ fn a_blocked_persons_voice_tile_is_marked_and_mutes_for_me_in_one_click(cx: &mut
 fn a_blocked_persons_chip_mutes_them_for_me_in_a_live_call(cx: &mut TestAppContext) {
     // The call's media wakes the window's repaint loop from its own threads.
     cx.executor().allow_parking();
-    let w = call_world("t15-chip");
+    let w = call_world_with_peer("t15-chip");
     cx.update(dilla_desktop::install);
     let mut vcx = live_stage(cx, &w.alice, w.voice);
     let wa = vcx.update(|window, _| voice::wid(window));
@@ -7839,7 +7896,7 @@ fn the_menu_and_the_card_are_layered_over_the_full_screen_view() {
 #[gpui::test]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 fn the_sidebar_person_menu_sets_their_volume(cx: &mut TestAppContext) {
-    let w = call_world("t12-sidebar-menu");
+    let w = call_world_with_peer("t12-sidebar-menu");
     // Bob is in the call with his media; alice reads elsewhere (the voice list lists him once his media is up).
     let bob_media = bob_with_media(&w);
     let bob = w.bob.state().borrow().account.user_id.unwrap();

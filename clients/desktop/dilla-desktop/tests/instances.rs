@@ -16,6 +16,7 @@ use dilla_client::instances::{Instances, MAX_INSTANCES};
 use dilla_client::keychain::MemoryKeychain;
 use dilla_client::seams::{InstanceConfig, InstanceId, Keychain};
 use dilla_client::store::{open_store, store_keychain_account};
+use dilla_client::testing::scratch::ScratchDir;
 use dilla_desktop::screens::instances::model::label_of;
 use dilla_desktop::screens::instances::view::Host;
 use dilla_desktop::screens::instances::{ManagerEvent, ManagerView, copy, model::Manager};
@@ -23,14 +24,11 @@ use gpui::{TestAppContext, VisualTestContext, WindowHandle};
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
-fn root() -> PathBuf {
-    let p = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "desktop-instances-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    let _ = std::fs::remove_dir_all(&p);
-    p
+fn root() -> ScratchDir {
+    ScratchDir::under(
+        Path::new(env!("CARGO_TARGET_TMPDIR")),
+        &format!("desktop-instances-{}", NEXT.fetch_add(1, Ordering::Relaxed)),
+    )
 }
 
 type Opened = Rc<RefCell<Vec<(InstanceConfig, Option<String>)>>>;
@@ -732,7 +730,7 @@ fn a_refusing_keychain_closes_no_window(cx: &mut TestAppContext) {
     let root = root();
     cx.update(dilla_desktop::install);
     let released: Released = Rc::default();
-    let (r, rel) = (root.clone(), released.clone());
+    let (r, rel) = (root.to_path_buf(), released.clone());
     let window = cx.add_window(move |window, cx| {
         let model = Manager::load(&r, Arc::new(Stuck(MemoryKeychain::new())), false);
         let host = Host {
@@ -819,7 +817,7 @@ fn the_window_receives_the_invite_and_one_start_runs(cx: &mut TestAppContext) {
     let cfg = instances
         .add(url::Url::parse("https://one.example/").unwrap())
         .unwrap();
-    let launch = Launch::live(Some(root.clone()), Arc::new(MemoryKeychain::new()));
+    let launch = Launch::live(Some(root.to_path_buf()), Arc::new(MemoryKeychain::new()));
     cx.update(dilla_desktop::install);
     // The window's client start runs on a real OS thread ("dilla-client-start"); the deterministic scheduler must allow it.
     cx.executor().allow_parking();
@@ -855,7 +853,7 @@ fn a_window_closed_mid_start_lets_the_next_one_start(cx: &mut TestAppContext) {
     let cfg = instances
         .add(url::Url::parse("https://one.example/").unwrap())
         .unwrap();
-    let launch = Launch::live(Some(root.clone()), Arc::new(MemoryKeychain::new()));
+    let launch = Launch::live(Some(root.to_path_buf()), Arc::new(MemoryKeychain::new()));
     cx.update(dilla_desktop::install);
     cx.update(|cx| windows::open_instance(cx, &launch, cfg.clone(), None, false))
         .unwrap();
@@ -895,10 +893,10 @@ fn removal_during_a_start_completes_and_frees_the_hold(cx: &mut TestAppContext) 
     let cfg = instances
         .add(url::Url::parse("https://one.example/").unwrap())
         .unwrap();
-    let launch = Launch::live(Some(root.clone()), kc.clone());
+    let launch = Launch::live(Some(root.to_path_buf()), kc.clone());
     cx.update(dilla_desktop::install);
     cx.executor().allow_parking();
-    let (r, k) = (root.clone(), kc.clone());
+    let (r, k) = (root.to_path_buf(), kc.clone());
     let manager = cx.add_window(move |window, cx| {
         let host = Host {
             release: Rc::new(windows::release_instance_in),
@@ -1067,7 +1065,8 @@ fn closing_the_last_window_keeps_the_app_in_the_tray(cx: &mut TestAppContext) {
     use dilla_desktop::native::tray::{self, Recorder, Row, TrayEvent};
 
     let root = root();
-    let launch = dilla_desktop::Launch::live(Some(root), Arc::new(MemoryKeychain::new()));
+    let launch =
+        dilla_desktop::Launch::live(Some(root.to_path_buf()), Arc::new(MemoryKeychain::new()));
     let recorder = Recorder::default();
     cx.update(|cx| {
         dilla_desktop::install(cx);
@@ -1117,7 +1116,7 @@ fn connect_closes_the_manager(cx: &mut TestAppContext) {
     let cfg = instances
         .add(url::Url::parse("https://one.example/").unwrap())
         .unwrap();
-    let launch = Launch::live(Some(root.clone()), Arc::new(MemoryKeychain::new()));
+    let launch = Launch::live(Some(root.to_path_buf()), Arc::new(MemoryKeychain::new()));
     cx.update(dilla_desktop::install);
     cx.executor().allow_parking();
     cx.update(|cx| windows::open_manager(cx, &launch, false))

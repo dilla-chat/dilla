@@ -11,7 +11,7 @@ describe('flow 15 (change password)', () => {
   const pairs = [...copy.matchAll(/`([a-zA-Z][\w.]*)='([^`]*)'`/g)].map(m => [m[1], m[2]] as const);
   it('strings: every flow-15 copy key equals en.ts byte for byte, and every new key is in the flow', () => {
     const table = en as Readonly<Record<string, string>>;
-    assert.strictEqual(pairs.length, 23);
+    assert.strictEqual(pairs.length, 26);
     for (const [key, value] of pairs) assert.strictEqual(table[key], value, key);
     for (const [key, value] of pairs) {
       for (const f of FORBIDDEN as { word: string; re: RegExp }[]) assert.strictEqual(f.re.test(value), false, `${key}: ${f.word}`);

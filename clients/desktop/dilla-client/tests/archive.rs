@@ -174,7 +174,7 @@ async fn a_new_device_restores_history_while_the_old_one_is_off() {
     a.halt();
     drop(a);
 
-    let (b, root) = second_device(&host, &mut ada, tag).await;
+    let b = second_device(&host, &mut ada, tag).await;
     assert_eq!(restored(&b).await, Vec::new(), "no gap");
     for ch in [general, random] {
         b.open_channel(ch)
@@ -192,7 +192,6 @@ async fn a_new_device_restores_history_while_the_old_one_is_off() {
     assert_eq!(s.unread_of(random), 0);
     b.halt();
     drop(b);
-    let _ = std::fs::remove_dir_all(root);
 }
 
 /// Two devices of one account write a chunk each at once: the second, which had not seen the first's manifest (its
@@ -203,7 +202,7 @@ async fn a_new_device_restores_history_while_the_old_one_is_off() {
 async fn two_devices_appending_chunks_at_once_both_land_in_the_manifest() {
     let tag = "archive-race";
     let (host, mut ada, c) = ada_alone(host(tag).await, tag).await;
-    let (a2, root) = second_device(&host, &mut ada, tag).await;
+    let a2 = second_device(&host, &mut ada, tag).await;
     assert_eq!(restored(&a2).await, Vec::new(), "no archive yet");
     let a = start(&ada).await;
     syncing(&a).await;
@@ -240,7 +239,6 @@ async fn two_devices_appending_chunks_at_once_both_land_in_the_manifest() {
     a.halt();
     a2.halt();
     drop((a, a2));
-    let _ = std::fs::remove_dir_all(root);
 }
 
 /// The archive quota: two chunks fit, the third is refused `507 E_STORAGE_FULL` with the account's `[used, quota]`,
@@ -317,11 +315,10 @@ async fn a_missing_chunk_is_reported_as_a_gap() {
         .await
         .expect("the first chunk is deleted");
 
-    let (b, root) = second_device(&host, &mut ada, tag).await;
+    let b = second_device(&host, &mut ada, tag).await;
     assert_eq!(restored(&b).await, vec![(DeviceId(a_device), 1)]);
     b.halt();
     drop(b);
-    let _ = std::fs::remove_dir_all(root);
 }
 
 /// A device that owes no restore removes the copied edits without a message at its first ready, and at no later one.
@@ -367,7 +364,7 @@ async fn a_restore_against_a_revoked_writer_s_manifest_does_not_finish() {
     a.halt();
     drop(a);
 
-    let (b, b_root) = second_device(&host, &mut ada, "archive-revoked-b").await;
+    let b = second_device(&host, &mut ada, "archive-revoked-b").await;
     assert_eq!(restored(&b).await, Vec::new(), "b takes a's manifest");
     b.devices()
         .revoke(
@@ -381,7 +378,7 @@ async fn a_restore_against_a_revoked_writer_s_manifest_does_not_finish() {
     b.halt();
     drop(b);
 
-    let (d, d_root) = second_device(&host, &mut ada, "archive-revoked-d").await;
+    let d = second_device(&host, &mut ada, "archive-revoked-d").await;
     tokio::time::timeout(WAIT, d.restore_runs().wait_for(|n| *n >= 1))
         .await
         .expect("an attempt ended")
@@ -390,8 +387,6 @@ async fn a_restore_against_a_revoked_writer_s_manifest_does_not_finish() {
     assert!(d.restore_owed(), "the restore is still owed");
     d.halt();
     drop(d);
-    let _ = std::fs::remove_dir_all(b_root);
-    let _ = std::fs::remove_dir_all(d_root);
 }
 
 /// Ruling R60: a chunk past the quota drops, in one manifest write, as many of this device's oldest chunks as make

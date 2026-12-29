@@ -2934,13 +2934,20 @@ fn area_open(window: WindowId, cx: &App) -> bool {
     ui_of(window, cx).is_some() && cx.windows().iter().any(|w| w.window_id() == window)
 }
 
-/// How long quitting waits for the live calls' leaves (Task 28 item 3).
+/// How long quitting waits, for the live calls' leaves (Task 28 item 3) and the stores (`windows::keep_drafts`) together.
 pub const QUIT_WAIT: Duration = Duration::from_secs(3);
 
-/// Task 28 item 3: quitting leaves every live call (its voice Remove reaches the instance, as a closed window's does),
-/// waiting for the leaves [`QUIT_WAIT`] at most. The leaves answer on their clients' runtimes, so the UI thread may
-/// block on them here. Answers whether every leave answered Ok in time.
-pub fn on_quit(cx: &mut App) -> bool {
+/// The app quits: the leaves that have not answered yet, and until when it waits.
+struct Quitting {
+    leaves: Vec<VoiceAnswer>,
+    by: std::time::Instant,
+}
+
+impl Global for Quitting {}
+
+/// The app quits: every live call is left at once, so its microphone and camera stop before anything is waited for.
+/// Answers until when the app may wait, [`QUIT_WAIT`] from the first call of this on.
+pub fn begin_quit(cx: &mut App) -> std::time::Instant {
     let mut clients: Vec<Rc<Client>> = Vec::new();
     if let Some(areas) = cx.try_global::<VoiceAreas>() {
         for c in areas
@@ -2954,8 +2961,27 @@ pub fn on_quit(cx: &mut App) -> bool {
             }
         }
     }
-    let leaves: Vec<_> = clients.iter().map(|c| c.voice().leave()).collect();
-    let answered = wait_answers(leaves, QUIT_WAIT);
+    let leaves: Vec<_> = clients.iter().map(|c| leave_call(c, cx)).collect();
+    if !cx.has_global::<Quitting>() {
+        let by = std::time::Instant::now() + QUIT_WAIT;
+        cx.set_global(Quitting { leaves, by });
+        return by;
+    }
+    let quitting = cx.global_mut::<Quitting>();
+    quitting.leaves.extend(leaves);
+    quitting.by
+}
+
+/// Task 28 item 3: quitting leaves every live call (its voice Remove reaches the instance, as a closed window's does),
+/// waiting for the leaves until [`begin_quit`]'s end. The leaves answer on their clients' runtimes, so the UI thread may
+/// block on them here. Answers whether every leave answered Ok in time.
+pub fn on_quit(cx: &mut App) -> bool {
+    let by = begin_quit(cx);
+    let leaves = std::mem::take(&mut cx.global_mut::<Quitting>().leaves);
+    let answered = wait_answers(
+        leaves,
+        by.saturating_duration_since(std::time::Instant::now()),
+    );
     if !answered {
         log::warn!("voice: a call's leave failed or did not answer before the app quit");
     }

@@ -5,6 +5,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
+use std::ops::Deref;
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::oneshot;
@@ -28,14 +29,47 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// A job's turn on its lane, released (to the next job in order) when dropped.
-struct Turn<'a> {
-    lanes: &'a Lanes,
+/// A job's place on its lane, from the moment it is taken ([`Lanes::queue`]): it waits for its turn, then has it.
+/// Dropped with the turn, however the job ended, it hands the lane to the next job in order. That includes a job dropped
+/// after the turn was given to it and before it ran again: nobody else knows of that turn, and the lane would stay busy
+/// for good. Dropped before, it is passed over by the job that hands the lane on.
+struct Place<L: Deref<Target = Lanes>> {
+    lanes: L,
     key: String,
+    tag: Option<&'static str>,
+    /// Resolves when the turn comes; `None` once this place has it.
+    waits: Option<oneshot::Receiver<()>>,
 }
 
-impl Drop for Turn<'_> {
+impl<L: Deref<Target = Lanes>> Place<L> {
+    /// Waits for the turn. Its tag is free from then on: the job starts.
+    async fn turn(&mut self) {
+        if let Some(rx) = &mut self.waits {
+            let _ = rx.await;
+            self.waits = None;
+        }
+        self.untag();
+    }
+
+    fn untag(&mut self) {
+        if let Some(tag) = self.tag.take()
+            && let Some(lane) = lock(&self.lanes.lanes).get_mut(&self.key)
+        {
+            lane.tags.remove(tag);
+        }
+    }
+}
+
+impl<L: Deref<Target = Lanes>> Drop for Place<L> {
     fn drop(&mut self) {
+        self.untag();
+        if let Some(rx) = &mut self.waits {
+            // Closed first: from here on the job ahead passes this place over, unless it gave it the turn already.
+            rx.close();
+            if rx.try_recv().is_err() {
+                return;
+            }
+        }
         let mut lanes = lock(&self.lanes.lanes);
         let Some(lane) = lanes.get_mut(&self.key) else {
             return;
@@ -63,9 +97,12 @@ impl Drop for Turn<'_> {
 }
 
 impl Lanes {
-    /// Takes a place on `key` now; the receiver resolves when it is this job's turn (`None`: at once).
-    fn queue(&self, key: &str, tag: Option<&'static str>) -> Option<Option<oneshot::Receiver<()>>> {
-        let mut lanes = lock(&self.lanes);
+    /// Takes a place on `key` now; `None` when a job with `tag` waits there already.
+    fn queue<L>(this: L, key: &str, tag: Option<&'static str>) -> Option<Place<L>>
+    where
+        L: Deref<Target = Lanes>,
+    {
+        let mut lanes = lock(&this.lanes);
         let lane = lanes.entry(key.to_owned()).or_default();
         if let Some(tag) = tag
             && !lane.tags.insert(tag)
@@ -73,14 +110,21 @@ impl Lanes {
             return None;
         }
         lane.count += 1;
-        if lane.busy {
+        let waits = if lane.busy {
             let (tx, rx) = oneshot::channel();
             lane.waiters.push_back(tx);
-            Some(Some(rx))
+            Some(rx)
         } else {
             lane.busy = true;
-            Some(None)
-        }
+            None
+        };
+        drop(lanes);
+        Some(Place {
+            lanes: this,
+            key: key.to_owned(),
+            tag,
+            waits,
+        })
     }
 
     /// How many jobs are queued or running on `key` (a test waits for a job to take its place).
@@ -92,17 +136,13 @@ impl Lanes {
     /// Runs `job` after every job queued on `key` before it. A job must never wait on its own lane (it would wait for
     /// itself), as in TS.
     pub async fn run<T>(&self, key: &str, job: impl Future<Output = T>) -> T {
-        // A job dropped while it waits is skipped by the job ahead of it (its sender fails); one that has its turn holds
-        // the `Turn`, which hands the lane on however the job ends.
-        if let Some(rx) = self.queue(key, None).flatten() {
-            let _ = rx.await;
+        // With no tag there is always a place.
+        let mut place = Self::queue(self, key, None);
+        if let Some(place) = &mut place {
+            place.turn().await;
         }
-        let turn = Turn {
-            lanes: self,
-            key: key.to_owned(),
-        };
         let out = job.await;
-        drop(turn);
+        drop(place);
         out
     }
 
@@ -128,26 +168,13 @@ impl Lanes {
     where
         F: Future<Output = ()> + Send + 'static,
     {
-        let Some(place) = self.queue(key, tag) else {
+        let Some(mut place) = Self::queue(Arc::clone(self), key, tag) else {
             return false;
         };
-        let this = Arc::clone(self);
-        let key = key.to_owned();
         tokio::spawn(async move {
-            if let Some(rx) = place {
-                let _ = rx.await;
-            }
-            let turn = Turn {
-                lanes: &this,
-                key: key.clone(),
-            };
-            if let Some(tag) = tag
-                && let Some(lane) = lock(&this.lanes).get_mut(&key)
-            {
-                lane.tags.remove(tag);
-            }
+            place.turn().await;
             job.await;
-            drop(turn);
+            drop(place);
         });
         true
     }
@@ -192,5 +219,109 @@ mod tests {
         run.await.unwrap();
         assert_eq!(*lock(&log), ["first", "catch-up", "run"]);
         assert!(lanes.idle("g:1") && lanes.idle("g:2"));
+    }
+
+    /// Whether a job on `key` still gets its turn.
+    async fn goes_on(lanes: &Lanes, key: &str) -> bool {
+        tokio::time::timeout(Duration::from_secs(5), lanes.run(key, async {}))
+            .await
+            .is_ok()
+            && lanes.idle(key)
+    }
+
+    /// Polls `job` once: it takes its place, and waits.
+    async fn waits(job: &mut (impl Future<Output = ()> + Unpin)) {
+        assert!(futures_util::poll!(job).is_pending());
+    }
+
+    /// A caller dropped after the job ahead gave it the turn, and before it was polled again, hands the turn on; one
+    /// dropped earlier is passed over.
+    #[tokio::test]
+    async fn a_caller_dropped_at_its_turn_does_not_hold_the_lane() {
+        for (dropped_before, one_behind) in
+            [(false, false), (false, true), (true, false), (true, true)]
+        {
+            let lanes = Lanes::default();
+            let gate = tokio::sync::Notify::new();
+            let mut ahead = Box::pin(lanes.run("g:1", gate.notified()));
+            waits(&mut ahead).await;
+            let mut dropped = Box::pin(lanes.run("g:1", async { panic!("it is gone") }));
+            waits(&mut dropped).await;
+            let mut behind = Box::pin(lanes.run("g:1", async {}));
+            if one_behind {
+                waits(&mut behind).await;
+            }
+            if dropped_before {
+                drop(dropped);
+                gate.notify_one();
+                ahead.await;
+            } else {
+                gate.notify_one();
+                ahead.await;
+                drop(dropped);
+            }
+            if one_behind {
+                tokio::time::timeout(Duration::from_secs(5), behind)
+                    .await
+                    .expect("the job behind has its turn");
+            } else {
+                drop(behind);
+            }
+            assert!(goes_on(&lanes, "g:1").await);
+        }
+    }
+
+    /// As it happens in the app: the turn and the reason to stop waiting come together, in either order.
+    #[tokio::test]
+    async fn a_lane_goes_on_however_a_wait_and_its_end_meet() {
+        for round in 0..200 {
+            let lanes = Arc::new(Lanes::default());
+            let gate = Arc::new(tokio::sync::Notify::new());
+            let (left, gone) = oneshot::channel::<()>();
+            let (l, g) = (lanes.clone(), gate.clone());
+            let ahead = tokio::spawn(async move {
+                l.run("g:1", g.notified()).await;
+                // The turn is given; the job behind has not run since.
+                let _ = left.send(());
+            });
+            while lanes.queued("g:1") < 1 {
+                tokio::task::yield_now().await;
+            }
+            let l = lanes.clone();
+            let waiting = tokio::spawn(async move {
+                tokio::select! {
+                    () = l.run("g:1", async {}) => {}
+                    _ = gone => {}
+                }
+            });
+            while lanes.queued("g:1") < 2 {
+                tokio::task::yield_now().await;
+            }
+            gate.notify_one();
+            ahead.await.unwrap();
+            waiting.await.unwrap();
+            assert!(goes_on(&lanes, "g:1").await, "round {round}");
+        }
+    }
+
+    /// A job that panics or is dropped while it runs gives its turn back too, and a waiting one that was queued with a
+    /// tag leaves no tag behind.
+    #[tokio::test]
+    async fn a_lane_goes_on_after_a_job_that_did_not_end() {
+        let lanes = Arc::new(Lanes::default());
+        let l = lanes.clone();
+        let panicked = tokio::spawn(async move { l.run("g:1", async { panic!("a job") }).await });
+        assert!(panicked.await.is_err());
+        assert!(goes_on(&lanes, "g:1").await);
+        lanes.spawn("g:1", async { panic!("a job of its own") });
+        assert!(goes_on(&lanes, "g:1").await);
+        let mut running = Box::pin(lanes.run("g:1", std::future::pending::<()>()));
+        waits(&mut running).await;
+        drop(running);
+        assert!(goes_on(&lanes, "g:1").await);
+        assert!(lanes.coalesce("g:1", "catch-up", async { panic!("a tagged job") }));
+        assert!(goes_on(&lanes, "g:1").await);
+        assert!(lanes.coalesce("g:1", "catch-up", async {}));
+        assert!(goes_on(&lanes, "g:1").await);
     }
 }

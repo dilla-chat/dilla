@@ -62,6 +62,7 @@ use dilla_desktop_ui::components::members::{
     CardAction, GroupKind, ListGroup, ListMember, MemberList, ProfileCard, space,
 };
 use dilla_desktop_ui::components::select::Select;
+use dilla_desktop_ui::components::settings::states::CouldNotLoad;
 use dilla_desktop_ui::components::text_field::TextField;
 use dilla_desktop_ui::components::toast::{show_error_toast_in, show_toast_in};
 use dilla_desktop_ui::text::{line, line_height};
@@ -138,9 +139,11 @@ pub struct MembersUi {
     pub role: Option<[u8; 16]>,
     /// What this view asked the client to read already (a section reads once per community).
     asked: HashSet<(&'static str, CommunityId)>,
-    /// A failed ban-list read's code, per community (BansSection.tsx `loadError`). Its `asked` entry stays until the
-    /// retry clears both, so the section does not read again on every draw.
-    bans_error: std::collections::HashMap<CommunityId, String>,
+    /// A failed read's code, by what was read and its community (BansSection.tsx `loadError`). Its `asked` entry stays, so
+    /// the views do not read again on every draw, until the retry, the next ready or (for "people") a role change.
+    failed: std::collections::HashMap<(&'static str, CommunityId), String>,
+    /// How often the connection had been ready when [`sync`] last looked.
+    readies: u64,
     /// The DeleteRole confirmation: the role and its name, and the request in flight.
     role_delete: Option<(CommunityId, RoleId, String)>,
     role_delete_busy: bool,
@@ -212,10 +215,17 @@ pub fn sync(w: WindowId, ctx: &SlotCx, cx: &mut App) {
         .collect();
     let u = ui(w, cx);
     u.ctx = Some(ctx.clone());
+    // A read that failed because the connection dropped is asked again on the new one, without a press.
+    let readies = ctx.state.connection.readies;
+    if std::mem::replace(&mut u.readies, readies) != readies {
+        for (key, _) in std::mem::take(&mut u.failed) {
+            u.asked.remove(&key);
+        }
+    }
     for (community, sig) in signatures {
         let before = u.access_seen.insert(community, sig);
         if before.is_some_and(|b| b != sig) {
-            u.asked.remove(&("people", community));
+            u.forget_read("people", community);
         }
     }
 }
@@ -283,9 +293,11 @@ fn ensure_loaded(
     cx: &mut App,
 ) {
     let Some(client) = client else { return };
-    if !ui(w, cx).asked.insert((what, community)) {
+    let u = ui(w, cx);
+    if !u.asked.insert((what, community)) {
         return;
     }
+    let readies = u.readies;
     let job = match what {
         "bans" => {
             let j = client
@@ -308,37 +320,85 @@ fn ensure_loaded(
     cx.spawn(async move |cx| {
         if let Err(e) = job.await {
             cx.update(|cx| {
-                if read_failed(ui(w, cx), what, community, e.code) {
-                    cx.refresh_windows();
-                }
+                ui(w, cx).read_failed(what, community, e.code, readies);
+                cx.refresh_windows();
             });
         }
     })
     .detach();
 }
 
-/// A section's read failed. A failed ban-list read is said in the Bans section (BansSection.tsx `loadError`): it keeps its
-/// `asked` entry, so the section does not read again on every draw, and records the code until [`retry_bans`]. Any other
-/// read is asked again on the next draw. Answers whether the view must be drawn again to show the failure.
-fn read_failed(
-    u: &mut MembersUi,
+/// Why the read of `what` ("people", "self", "bans") for `community` failed, until it is asked again: its code.
+fn failure(
+    w: WindowId,
     what: &'static str,
     community: CommunityId,
-    code: String,
-) -> bool {
-    if what == "bans" {
-        u.bans_error.insert(community, code);
-        true
-    } else {
-        u.asked.remove(&(what, community));
-        false
-    }
+    cx: &mut App,
+) -> Option<String> {
+    ui(w, cx).failed.get(&(what, community)).cloned()
 }
 
-/// The Bans section's retry: forgets the failure and the read, so the next draw reads the ban list once more.
-fn retry_bans(u: &mut MembersUi, community: CommunityId) {
-    u.bans_error.remove(&community);
-    u.asked.remove(&("bans", community));
+/// "Try again": the next draw reads `what` once more.
+fn retry(w: WindowId, what: &'static str, community: CommunityId, cx: &mut App) {
+    ui(w, cx).forget_read(what, community);
+    cx.refresh_windows();
+}
+
+/// Whether the members views of `community` have nothing to show because their read failed. The members themselves come
+/// with the structure, whose read has its own retry: while they are on their way nothing has failed.
+fn people_failed(w: WindowId, state: &AppState, community: CommunityId, cx: &mut App) -> bool {
+    state.members.contains_key(&community) && failure(w, "people", community, cx).is_some()
+}
+
+/// "Could not load members." with Try again.
+fn members_not_loaded(id: &'static str, w: WindowId, community: CommunityId) -> CouldNotLoad {
+    CouldNotLoad::new(
+        id,
+        t("settingsRedesign.state.couldNotLoad.members"),
+        t("settingsRedesign.state.retry"),
+        move |_w, cx| retry(w, "people", community, cx),
+    )
+}
+
+/// "Could not load the roles" with Try again, while the read of `what` that a roles page waits for has failed.
+fn roles_not_loaded(
+    id: &'static str,
+    w: WindowId,
+    what: &'static str,
+    community: CommunityId,
+    cx: &mut App,
+) -> Option<CouldNotLoad> {
+    let code = failure(w, what, community, cx)?;
+    Some(CouldNotLoad::new(
+        id,
+        tf("roles.error.load", &[("code", &code)]),
+        t("settingsRedesign.state.retry"),
+        move |_w, cx| retry(w, what, community, cx),
+    ))
+}
+
+impl MembersUi {
+    /// The read of `what` failed with `code`; it was asked when the connection had been ready `readies` times. A read from
+    /// before the newest ready failed with the old connection: the next draw asks again, as [`sync`] does for the others.
+    fn read_failed(
+        &mut self,
+        what: &'static str,
+        community: CommunityId,
+        code: String,
+        readies: u64,
+    ) {
+        if self.readies == readies {
+            self.failed.insert((what, community), code);
+        } else {
+            self.asked.remove(&(what, community));
+        }
+    }
+
+    /// The next draw reads `what` again, whatever came of the last read.
+    fn forget_read(&mut self, what: &'static str, community: CommunityId) {
+        self.failed.remove(&(what, community));
+        self.asked.remove(&(what, community));
+    }
 }
 
 /// Tests (feature `test-hooks`): how many member menus of window `w` hold where they opened (one while a menu is open,
@@ -348,12 +408,19 @@ pub fn menu_openers_for_tests(w: WindowId, cx: &mut App) -> usize {
     ui(w, cx).menu_opened.len()
 }
 
-/// Tests (feature `test-hooks`): the ban-list read of `community` in window `w` failed with `code`.
+/// Tests (feature `test-hooks`): the read of `what` ("people", "self", "bans") of `community` in window `w` failed with
+/// `code`.
 #[cfg(feature = "test-hooks")]
-pub fn fail_bans_for_tests(w: WindowId, community: CommunityId, code: &str, cx: &mut App) {
+pub fn fail_read_for_tests(
+    w: WindowId,
+    what: &'static str,
+    community: CommunityId,
+    code: &str,
+    cx: &mut App,
+) {
     let u = ui(w, cx);
-    u.asked.insert(("bans", community));
-    read_failed(u, "bans", community, code.to_owned());
+    u.asked.insert((what, community));
+    u.read_failed(what, community, code.to_owned(), u.readies);
     cx.refresh_windows();
 }
 
@@ -557,11 +624,15 @@ fn list_with_overlays(
         crate::screens::avatars::person_picture(w, u, bot, FetchPriority::Visible, cx)
     });
     let loading = groups.is_none() || !state.people.presence.contains_key(&community);
+    let failed = (loading && people_failed(w, &state, community, cx))
+        .then(|| members_not_loaded("members-list-error", w, community).stacked())
+        .map(IntoElement::into_any_element);
     let open_id = ui(w, cx).card.map(|(u, _)| SharedString::from(u.hex()));
     let open_row = ui(w, cx).open_row.clone();
     let opening = ctx.clone();
     let mut list = MemberList::new("members-list", groups.unwrap_or_default())
         .loading(loading, t("members.loading"))
+        .instead(failed)
         .empty_label(t("members.empty"))
         .bot_label(t("layout.profile.bot"))
         .open_id(open_id)
@@ -2713,28 +2784,92 @@ mod tests {
         }
     }
 
-    /// BansSection.tsx `loadError`: a failed ban-list read keeps its `asked` entry (no read on every draw) and records its
-    /// code; the retry clears both. Any other section's failed read is simply asked again.
+    /// BansSection.tsx `loadError`: a failed read keeps its `asked` entry, so no draw asks again, and records its code; the
+    /// retry clears both.
     #[test]
-    fn a_failed_ban_read_waits_for_the_retry() {
+    fn a_failed_read_waits_for_the_retry() {
         let c = CommunityId([7; 16]);
-        let mut u = MembersUi::default();
-        u.asked.insert(("bans", c));
-        u.asked.insert(("people", c));
-        assert!(read_failed(&mut u, "bans", c, "E_FORBIDDEN".to_owned()));
-        assert!(
-            u.asked.contains(&("bans", c)),
-            "the read is not asked again"
-        );
-        assert_eq!(
-            u.bans_error.get(&c).map(String::as_str),
-            Some("E_FORBIDDEN")
-        );
-        assert!(!read_failed(&mut u, "people", c, "E_NET".to_owned()));
-        assert!(!u.asked.contains(&("people", c)), "read on the next draw");
-        assert_eq!(u.bans_error.len(), 1, "only the ban read records a failure");
-        retry_bans(&mut u, c);
-        assert!(u.bans_error.is_empty() && !u.asked.contains(&("bans", c)));
+        for what in ["people", "self", "bans"] {
+            let mut u = MembersUi::default();
+            assert!(u.asked.insert((what, c)), "the first draw asks");
+            u.read_failed(what, c, "E_FORBIDDEN".to_owned(), 0);
+            for _ in 0..3 {
+                assert!(!u.asked.insert((what, c)), "{what}: a draw asks nothing");
+            }
+            assert_eq!(u.failed.get(&(what, c)).unwrap(), "E_FORBIDDEN");
+            u.forget_read(what, c);
+            assert!(u.failed.is_empty());
+            assert!(u.asked.insert((what, c)), "{what}: the retry asks again");
+        }
+    }
+
+    /// The reads of a window whose slot context [`sync`] gets, failed: which are to be asked again.
+    fn asks_again(cx: &mut gpui::VisualTestContext, c: CommunityId) -> Vec<&'static str> {
+        cx.update(|window, cx| {
+            let u = ui(window.window_handle().window_id(), cx);
+            let all = ["people", "self", "bans"].into_iter();
+            all.filter(|what| !u.asked.contains(&(*what, c)) && !u.failed.contains_key(&(*what, c)))
+                .collect()
+        })
+    }
+
+    fn sync_state(cx: &mut gpui::VisualTestContext, state: &AppState) {
+        let ctx = SlotCx {
+            state: std::sync::Arc::new(state.clone()),
+            ..SlotCx::default()
+        };
+        cx.update(|window, cx| sync(window.window_handle().window_id(), &ctx, cx));
+    }
+
+    fn fail_all(cx: &mut gpui::VisualTestContext, c: CommunityId, asked_at: u64) {
+        cx.update(|window, cx| {
+            let u = ui(window.window_handle().window_id(), cx);
+            for what in ["people", "self", "bans"] {
+                u.asked.insert((what, c));
+                u.read_failed(what, c, "E_NETWORK".to_owned(), asked_at);
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn a_new_ready_forgets_failed_reads(cx: &mut gpui::TestAppContext) {
+        let c = CommunityId([7; 16]);
+        let cx = cx.add_empty_window();
+        let mut state = AppState::default();
+        state.connection.readies = 1;
+        sync_state(cx, &state);
+        fail_all(cx, c, 1);
+        sync_state(cx, &state);
+        assert!(asks_again(cx, c).is_empty(), "the same connection");
+        state.connection.readies = 2;
+        sync_state(cx, &state);
+        assert_eq!(asks_again(cx, c), ["people", "self", "bans"]);
+        // One asked on the old connection whose failure comes after the new ready.
+        fail_all(cx, c, 1);
+        assert_eq!(asks_again(cx, c), ["people", "self", "bans"]);
+    }
+
+    #[gpui::test]
+    fn a_role_change_forgets_a_failed_read(cx: &mut gpui::TestAppContext) {
+        let c = CommunityId([7; 16]);
+        let cx = cx.add_empty_window();
+        let mut state = AppState::default();
+        state.communities.push(dilla_client::state::Community {
+            id: c,
+            name: "crew".into(),
+            owner: ada().user_id,
+            policy_version: 0,
+        });
+        state.members.insert(c, vec![ada()]);
+        sync_state(cx, &state);
+        fail_all(cx, c, 0);
+        sync_state(cx, &state);
+        assert!(asks_again(cx, c).is_empty());
+        let mut changed = ada();
+        changed.role_ids = vec![[3; 16]];
+        state.members.insert(c, vec![changed]);
+        sync_state(cx, &state);
+        assert_eq!(asks_again(cx, c), ["people"]);
     }
 
     /// The Bans section drawn in a window: `community`'s state, in a column `width` wide.
@@ -2827,7 +2962,7 @@ mod tests {
         vcx.update(|_, cx| {
             let u = ui(w, cx);
             u.asked.insert(("bans", c));
-            read_failed(u, "bans", c, "E_FORBIDDEN".to_owned());
+            u.read_failed("bans", c, "E_FORBIDDEN".to_owned(), 0);
         });
         vcx.update(|window, _| window.refresh());
         vcx.run_until_parked();
@@ -2849,7 +2984,7 @@ mod tests {
         vcx.run_until_parked();
         vcx.update(|_, cx| {
             let u = ui(w, cx);
-            assert!(u.bans_error.is_empty(), "the failure is forgotten");
+            assert!(u.failed.is_empty(), "the failure is forgotten");
             assert!(!u.asked.contains(&("bans", c)), "the list is read again");
         });
         vcx.update(|window, _| window.refresh());

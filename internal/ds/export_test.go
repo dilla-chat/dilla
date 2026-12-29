@@ -176,9 +176,8 @@ func SuppressElectionsForTest(d *DS, groupID id.ID) func() { return d.suppressEl
 // one.
 func ElectionSuppressedForTest(d *DS, groupID id.ID) bool { return d.electionsSuppressed(groupID) }
 
-// LostRoundsForTest is how many acknowledged-and-lost rounds a device has been charged. Three of
-// them remove it from the group, and the charge itself is in memory: nothing on the wire or in SQL
-// shows a device one round away from an instance Remove.
+// LostRoundsForTest is how many acknowledged-and-lost rounds a device has been charged. The charge is
+// in memory: nothing on the wire or in SQL shows it.
 func LostRoundsForTest(d *DS, groupID, deviceID id.ID) int { return d.lostRounds(groupID, deviceID) }
 
 // PolicyForTest is the Policy the delivery service actually runs with, after New filled in

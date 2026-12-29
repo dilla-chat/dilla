@@ -197,7 +197,7 @@ fn offline_parts_on(
     conn: Arc<Mutex<rusqlite::Connection>>,
     tx: mpsc::UnboundedSender<Update>,
 ) -> (CoreHandle, Arc<Api>, Arc<Engine>) {
-    parts_at("http://127.0.0.1:9", conn, tx)
+    parts_at(crate::http::UNREACHABLE, conn, tx)
 }
 
 /// [`offline_parts_on`] whose HTTP requests go to `base` ([`http_host`]).
@@ -368,8 +368,11 @@ fn canned_publisher(
 ) -> (Publisher, mpsc::UnboundedReceiver<Update>, Arc<Canned>) {
     let (mut p, rx, _state_rx, core, _engine) = offline_publisher();
     let auth = AuthToken::new("token");
-    let http =
-        ReqwestHttp::new(url::Url::parse("http://127.0.0.1:9").unwrap(), auth.clone()).unwrap();
+    let http = ReqwestHttp::new(
+        url::Url::parse(crate::http::UNREACHABLE).unwrap(),
+        auth.clone(),
+    )
+    .unwrap();
     let socket = SocketRequests::new();
     let canned = Arc::new(Canned {
         socket: socket.clone(),
@@ -1065,7 +1068,7 @@ fn offline_publisher_on(
     CoreHandle,
     Arc<Engine>,
 ) {
-    publisher_at("http://127.0.0.1:9", conn)
+    publisher_at(crate::http::UNREACHABLE, conn)
 }
 
 /// [`offline_publisher_on`] whose HTTP requests go to `base` ([`http_host`]).
@@ -1422,6 +1425,69 @@ async fn a_removed_device_is_signed_out_by_the_second_refusal() {
         let after = state_rx.borrow().clone();
         assert_eq!(after.account.phase, AccountPhase::Revoked);
         assert_eq!(after.connection.status, ConnectionStatus::Offline);
+    }
+}
+
+/// An account that owes a factor has no gateway to be refused: the device learns that it was removed from the next thing
+/// it asks (the factor screen's own requests). Elsewhere the gateway says it, and a refused request alone does not.
+#[tokio::test]
+async fn a_removal_is_noticed_while_a_factor_is_owed() {
+    for (owed, removed) in [(true, true), (true, false), (false, true)] {
+        let refused = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let sessions = refused.clone();
+        let base = http_host(move |r| match r.path.as_str() {
+            p if p.ends_with("/challenge") => (201, challenge_answer()),
+            // Not removed: two quick refusals, as from a host that has just started.
+            p if p.ends_with("/sessions")
+                && (removed || sessions.fetch_add(1, Ordering::SeqCst) < 2) =>
+            {
+                (401, refusal("E_UNAUTHENTICATED"))
+            }
+            p if p.ends_with("/sessions") => (201, session_answer()),
+            "/v1/instance" => (200, instance_document([1; 16], seed_signer())),
+            _ if !removed && sessions.load(Ordering::SeqCst) > 2 => {
+                let mut e = dilla_core::cbor::Encoder::new();
+                e.array(5).uint(1).uint(0).uint(0).uint(0).uint(0);
+                (200, e.into_vec())
+            }
+            _ => (401, refusal("E_UNAUTHENTICATED")),
+        })
+        .await;
+        let (store, _) = seeded_community_store();
+        let (mut publisher, rx, mut state_rx, _core, _engine) = publisher_at(base.as_str(), store);
+        if owed {
+            publisher.state.account.phase = AccountPhase::FactorSetup;
+        } else {
+            publisher.state.connection.status = ConnectionStatus::Online;
+        }
+        let (updates, api) = (publisher.updates.clone(), publisher.api.clone());
+        tokio::spawn(publisher.run(rx));
+        let answer = factors_owed(&api).await;
+        assert!(answer.is_err(), "{answer:?}");
+        applied(&updates).await;
+        if owed && removed {
+            until(&mut state_rx, "removed", |s| {
+                s.account.phase == AccountPhase::Revoked
+            })
+            .await;
+            continue;
+        }
+        if owed {
+            // It was asked again, took this device, and still wants the factor.
+            until(&mut state_rx, "asked again", |s| {
+                refused.load(Ordering::SeqCst) > 2
+                    && s.connection.status == ConnectionStatus::Offline
+            })
+            .await;
+            applied(&updates).await;
+        }
+        let state = state_rx.borrow().clone();
+        let stays = if owed {
+            (AccountPhase::FactorSetup, ConnectionStatus::Offline)
+        } else {
+            (AccountPhase::Ready, ConnectionStatus::Online)
+        };
+        assert_eq!((state.account.phase, state.connection.status), stays);
     }
 }
 
@@ -1829,6 +1895,54 @@ async fn a_store_without_an_identity_is_a_failure_and_no_removal() {
     assert!(!has_gateway(&link));
 }
 
+/// The session that a first password starts on is held to the known host like any other: a host with a changed key gets no
+/// socket. The known one gets a socket, and one that never says ready is an answer that did not come.
+#[tokio::test]
+async fn a_fresh_session_is_held_to_the_known_host() {
+    let mut key = [0x66; 32];
+    key[0] = 0x58;
+    key[31] = 0xe6;
+    for (signer, known) in [(key, false), (seed_signer(), true)] {
+        let sockets = Arc::new(tokio::sync::Semaphore::new(0));
+        let opened = sockets.clone();
+        let base = http_host(move |r| match r.path.as_str() {
+            "/gateway" => {
+                opened.add_permits(1);
+                (503, Vec::new())
+            }
+            "/v1/instance" => (200, instance_document([1; 16], signer)),
+            p if p.ends_with("/challenge") => (201, challenge_answer()),
+            p if p.ends_with("/sessions") => (201, session_answer()),
+            _ => (404, refusal("E_NOT_FOUND")),
+        })
+        .await;
+        let (store, _) = seeded_community_store();
+        let (mut publisher, rx, state_rx, core, engine) = publisher_at(base.as_str(), store);
+        let link = Arc::new(Link {
+            server: base,
+            pre_connect: Some(pin_check(publisher.api.clone(), core)),
+            ..Arc::into_inner(offline_link(engine, publisher.updates.clone())).unwrap()
+        });
+        publisher.link = link.clone();
+        let (inner, _dir) = inner_of(&publisher, state_rx);
+        tokio::spawn(publisher.run(rx));
+        let fresh = crate::features::factors::Factors::of(inner).fresh_session();
+        if known {
+            let _ = sockets.acquire().await.unwrap();
+            tokio::time::pause();
+            tokio::time::advance(crate::features::factors::FRESH_SESSION_WAIT).await;
+            tokio::time::resume();
+        }
+        let refused = fresh.await.unwrap_err();
+        let code = if known { "E_NETWORK" } else { "E_CORE_STATE" };
+        assert!(refused.is(0, code), "{refused:?}");
+        assert_eq!(has_gateway(&link), known);
+        if !known {
+            assert_eq!(sockets.available_permits(), 0, "nothing connects");
+        }
+    }
+}
+
 /// A document that does not decode (a hotel's login page) is no other instance: it is asked for again, and until it is
 /// the pinned one no socket is opened and no session is held. A changed key or another instance's id refuses for good.
 #[tokio::test]
@@ -2019,42 +2133,63 @@ async fn a_failure_names_its_cause() {
     assert_eq!((state.phase, state.failure), (AccountPhase::Revoked, None));
 }
 
+/// How a sign-out made here can go ([`sign_out_marked`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum SignOutCase {
+    WrongKey,
+    RootRefused,
+    StateRefused,
+    ListRefused,
+    /// 409, and the served list still names this device.
+    ListRace,
+    /// 409, but the served list is the one this device sent: its first answer was lost.
+    LostAnswer,
+    /// No answer, and the served list still names this device.
+    NoAnswerListed,
+    /// No answer, and it does not.
+    NoAnswerLanded,
+    /// No answer, and nothing after it says what became of the list.
+    NoAnswer,
+    /// The same, on a gateway that stays up; asked again a while later, the host still lists this device.
+    LaterListed,
+    /// Asked again, it does not.
+    LaterLanded,
+    /// The same, but a ready takes the mark back while the list is read.
+    LaterReady,
+    Done,
+}
+
 /// Signing this device out here removes it at the instance, whose refusal can overtake the answer. The state says that it
 /// is the person's own doing before the instance can know of it, and takes it back on each way the sign-out can fail.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_sign_out_made_here_is_marked_before_the_host_can_answer() {
+    use SignOutCase::*;
+    sign_out_marked(&[
+        WrongKey,
+        RootRefused,
+        StateRefused,
+        ListRefused,
+        ListRace,
+        LostAnswer,
+        NoAnswerListed,
+        NoAnswerLanded,
+        NoAnswer,
+        Done,
+    ])
+    .await;
+}
+
+/// Without an answer the host is asked again until it says what became of the list. One thread: the clock is moved.
+#[tokio::test]
+async fn a_sign_out_without_an_answer_is_asked_after_until_the_host_says() {
+    use SignOutCase::*;
+    sign_out_marked(&[LaterListed, LaterLanded, LaterReady]).await;
+}
+
+async fn sign_out_marked(cases: &[SignOutCase]) {
     const REFUSED: u16 = 403;
-    #[derive(Clone, Copy, Debug, PartialEq)]
-    enum Case {
-        WrongKey,
-        RootRefused,
-        StateRefused,
-        ListRefused,
-        /// 409, and the served list still names this device.
-        ListRace,
-        /// 409, but the served list is the one this device sent: its first answer was lost.
-        LostAnswer,
-        /// No answer, and the served list still names this device.
-        NoAnswerListed,
-        /// No answer, and it does not.
-        NoAnswerLanded,
-        /// No answer, and nothing after it says what became of the list.
-        NoAnswer,
-        Done,
-    }
-    use Case::*;
-    for case in [
-        WrongKey,
-        RootRefused,
-        StateRefused,
-        ListRefused,
-        ListRace,
-        LostAnswer,
-        NoAnswerListed,
-        NoAnswerLanded,
-        NoAnswer,
-        Done,
-    ] {
+    use SignOutCase::*;
+    for &case in cases {
         // An account signed up on this device, its list published: what the host serves of it.
         let store = Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
         let (key, device, root, sealed, list) = {
@@ -2076,16 +2211,28 @@ async fn a_sign_out_made_here_is_marked_before_the_host_can_answer() {
             e.into_vec()
         };
         let (root, sealed) = (object(&root), object(&sealed));
-        let served = Mutex::new(list);
+        let served = Arc::new(Mutex::new(list));
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let (later_served, sent_list) = (served.clone(), sent.clone());
         // What the state said when each request that changes the account came in.
         let marks = Arc::new(Mutex::new(Vec::new()));
         let marked = marks.clone();
         let state = Arc::new(OnceLock::<watch::Receiver<Arc<AppState>>>::new());
         let states = state.clone();
-        let gone = std::sync::atomic::AtomicBool::new(false);
+        let gone = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let away = gone.clone();
+        let unread = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let refused = unread.clone();
+        let ready_to = Arc::new(OnceLock::<mpsc::UnboundedSender<Update>>::new());
+        let ready = ready_to.clone();
         let base = http_host(move |r| {
             if gone.load(Ordering::SeqCst) {
-                return (401, refusal("E_UNAUTHENTICATED"));
+                refused.fetch_add(1, Ordering::SeqCst);
+                return if matches!(case, LaterListed | LaterLanded | LaterReady) {
+                    (502, b"<html>Bad gateway</html>".to_vec())
+                } else {
+                    (401, refusal("E_UNAUTHENTICATED"))
+                };
             }
             if r.method == "PUT" {
                 let signing_out = states.get().unwrap().borrow().profile.signing_out;
@@ -2102,6 +2249,14 @@ async fn a_sign_out_made_here_is_marked_before_the_host_can_answer() {
                 }
                 ("PUT", "/v1/backups/1/0") => (204, Vec::new()),
                 ("GET", p) if p.contains("/device-list?after=") => {
+                    if case == LaterReady && !sent.lock().unwrap().is_empty() {
+                        let event = ConnectionEvent::Ready(Box::new(bare_ready()));
+                        ready
+                            .get()
+                            .unwrap()
+                            .send(Update::Connection(event))
+                            .unwrap();
+                    }
                     let mut page = vec![0x81];
                     page.extend_from_slice(&served.lock().unwrap());
                     (200, page)
@@ -2119,7 +2274,8 @@ async fn a_sign_out_made_here_is_marked_before_the_host_can_answer() {
                         *served.lock().unwrap() = r.body.clone();
                         (503, refusal("E_UNAVAILABLE"))
                     }
-                    NoAnswer => {
+                    NoAnswer | LaterListed | LaterLanded | LaterReady => {
+                        *sent.lock().unwrap() = r.body.clone();
                         gone.store(true, Ordering::SeqCst);
                         (503, refusal("E_UNAVAILABLE"))
                     }
@@ -2135,6 +2291,7 @@ async fn a_sign_out_made_here_is_marked_before_the_host_can_answer() {
         let (inner, _dir) = inner_of(&publisher, state_rx.clone());
         state.set(state_rx.clone()).unwrap();
         let updates = publisher.updates.clone();
+        assert!(ready_to.set(updates.clone()).is_ok());
         tokio::spawn(publisher.run(rx));
         applied(&updates).await;
         let typed = if case == WrongKey {
@@ -2142,7 +2299,8 @@ async fn a_sign_out_made_here_is_marked_before_the_host_can_answer() {
         } else {
             key
         };
-        let answer = crate::features::devices::Devices::of(inner)
+        // Held to the end, as a running client holds it.
+        let answer = crate::features::devices::Devices::of(inner.clone())
             .sign_out_and_remove(zeroize::Zeroizing::new(typed))
             .await
             .unwrap();
@@ -2165,9 +2323,66 @@ async fn a_sign_out_made_here_is_marked_before_the_host_can_answer() {
         let done = matches!(case, LostAnswer | NoAnswerLanded | Done);
         assert_eq!(answer.is_ok(), done, "{case:?}: {answer:?}");
         assert_eq!(profile.signed_out, done, "{case:?}");
-        let open = case == NoAnswer;
+        let open = matches!(case, NoAnswer | LaterListed | LaterLanded | LaterReady);
         assert_eq!(profile.signing_out, done || open, "{case:?}: taken back");
         assert_eq!(profile.sign_out_unanswered, open, "{case:?}");
+        if !matches!(case, LaterListed | LaterLanded | LaterReady) {
+            continue;
+        }
+        // The gateway was never down, so no ready says anything. The first question after it is not answered either.
+        let later = |updates: mpsc::UnboundedSender<Update>| async move {
+            tokio::time::pause();
+            tokio::time::advance(crate::features::devices::UNANSWERED_ASK).await;
+            tokio::time::resume();
+            applied(&updates).await;
+        };
+        let before = unread.load(Ordering::SeqCst);
+        later(updates.clone()).await;
+        let asked = async {
+            while unread.load(Ordering::SeqCst) == before {
+                tokio::task::yield_now().await;
+            }
+        };
+        let asked = tokio::time::timeout(Duration::from_secs(20), asked).await;
+        asked.expect("it asks again");
+        applied(&updates).await;
+        assert!(state_rx.borrow().profile.sign_out_unanswered, "{case:?}");
+        if matches!(case, LaterLanded | LaterReady) {
+            *later_served.lock().unwrap() = sent_list.lock().unwrap().clone();
+        }
+        away.store(false, Ordering::SeqCst);
+        let mut states = state_rx.clone();
+        for _ in 0..50 {
+            later(updates.clone()).await;
+            let settled = |s: &AppState| s.profile.signed_out || !s.profile.sign_out_unanswered;
+            let settled = states.wait_for(|s| settled(s));
+            if let Ok(Ok(_)) = tokio::time::timeout(Duration::from_secs(1), settled).await {
+                break;
+            }
+        }
+        let profile = state_rx.borrow().profile.clone();
+        assert_eq!(profile.signed_out, case == LaterLanded, "{case:?}");
+        if case == LaterReady {
+            // The question holds the client until it is done with the answer.
+            let asked = async {
+                while Arc::strong_count(&inner) > 1 {
+                    tokio::task::yield_now().await;
+                }
+            };
+            let asked = tokio::time::timeout(Duration::from_secs(20), asked).await;
+            asked.expect("the question ends");
+            assert!(!inner.engine().stopped(), "the client that is back goes on");
+            assert!(!profile.signing_out && !profile.sign_out_unanswered);
+        }
+        if case == LaterListed {
+            assert!(!profile.signing_out && !profile.sign_out_unanswered);
+            // Another device removes this one later, on the same connection: that is no sign-out made here.
+            updates.send(Update::Renewed(Renewal::SignedOut)).unwrap();
+            applied(&updates).await;
+            let state = state_rx.borrow().clone();
+            assert_eq!(state.account.phase, AccountPhase::Revoked);
+            assert!(!state.profile.signed_out && !state.profile.signing_out);
+        }
     }
 }
 
@@ -2603,8 +2818,11 @@ async fn a_poisoned_core_stops_the_engine_and_is_never_used_again() {
     );
 
     let auth = AuthToken::new("token");
-    let http =
-        ReqwestHttp::new(url::Url::parse("http://127.0.0.1:9").unwrap(), auth.clone()).unwrap();
+    let http = ReqwestHttp::new(
+        url::Url::parse(crate::http::UNREACHABLE).unwrap(),
+        auth.clone(),
+    )
+    .unwrap();
     let api = Arc::new(Api::new(
         http,
         SocketRequests::new(),
@@ -3227,6 +3445,7 @@ async fn a_renames_answer_comes_with_the_renamed_channel_published() {
         state: state_rx.clone(),
         runtime: tokio::runtime::Handle::current(),
         prefs: Prefs::instance(dir.path()),
+        drafts: Default::default(),
         upkeep: Upkeep::new(
             core.clone(),
             p.api.clone(),
@@ -3247,6 +3466,7 @@ async fn a_renames_answer_comes_with_the_renamed_channel_published() {
         emoji: Arc::default(),
         previews: Arc::default(),
         pins_waiting: Arc::default(),
+        returned: Default::default(),
         searches: Arc::default(),
         purges: Default::default(),
         settled_removals: Default::default(),
@@ -3262,6 +3482,7 @@ async fn a_renames_answer_comes_with_the_renamed_channel_published() {
             data_dir: dir.path().to_path_buf(),
         },
         serial: 0,
+        scratch: None,
     };
     let updates = p.updates.clone();
     tokio::spawn(p.run(rx));
@@ -3366,6 +3587,7 @@ fn offline_client_tapped(
             state: state_rx,
             runtime: rt.handle().clone(),
             prefs: Prefs::instance(dir.path()),
+            drafts: Default::default(),
             upkeep: Upkeep::new(core, api, rt.handle().clone(), [1; 16], [2; 16]),
             self_removed: Arc::default(),
             blobs: Arc::default(),
@@ -3380,6 +3602,7 @@ fn offline_client_tapped(
             emoji: Arc::default(),
             previews: Arc::default(),
             pins_waiting: Arc::default(),
+            returned: Default::default(),
             searches: Arc::default(),
             purges: Default::default(),
             settled_removals: Default::default(),
@@ -3396,6 +3619,7 @@ fn offline_client_tapped(
             data_dir: dir.path().to_path_buf(),
         },
         serial: 0,
+        scratch: None,
     };
     (client, dir, rx)
 }
@@ -3587,6 +3811,48 @@ fn afk_client() -> (
     ));
     socket.on_ready("one".into());
     (inner, script, socket, published, dir)
+}
+
+/// Who can see a channel is not known without the overwrites: the member list's read says that it failed, and the roles
+/// and the presence that came are there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_member_read_without_the_overwrites_has_failed() {
+    use crate::gateway::frames::Value;
+    use crate::sync::requests::script::{Script, refusal, response};
+    for fails in [true, false] {
+        let (inner, mut published, _dir) = offline_inner(
+            Arc::new(Mutex::new(rusqlite::Connection::open_in_memory().unwrap())),
+            seeded_state(),
+        );
+        let script = Arc::new(Script::default());
+        let socket = inner.api().socket().clone();
+        socket.attach_sink(Some(script.clone()));
+        socket.on_ready("one".into());
+        let community = seeded_state().communities[0].id;
+        let members = crate::features::members::Members::of(inner);
+        let open = tokio::spawn(async move { members.open(community).await });
+        for n in 0..4 {
+            let (id, _) = script.request(n).await;
+            let route = script.route(n);
+            let answer = if route.ends_with("/permissions") {
+                Value::Array(vec![Value::Uint(0), Value::Uint(0)]).encode()
+            } else {
+                Value::Array(vec![]).encode()
+            };
+            let answer = match fails && route.ends_with("/overwrites") {
+                true => response(id, 500, &refusal("E_INTERNAL", None)),
+                false => response(id, 200, &answer),
+            };
+            socket.on_response(&answer);
+        }
+        let read = open.await.unwrap();
+        assert_eq!(read.err().map(|e| e.status), fails.then_some(500));
+        let mut state = seeded_state();
+        published.apply(&mut state);
+        assert!(state.roles.access.contains_key(&community));
+        assert!(state.people.presence.contains_key(&community));
+        assert_eq!(state.roles.overwrites.contains_key(&community), !fails);
+    }
 }
 
 /// An op 54 during an in-flight read reads once more after it lands: exactly two GetAfk frames, however many op 54s came.
@@ -4794,6 +5060,7 @@ pub(crate) fn offline_inner_closed(
         state: state_rx,
         runtime: tokio::runtime::Handle::current(),
         prefs: Prefs::instance(dir.path()),
+        drafts: Default::default(),
         upkeep: Upkeep::new(
             core,
             api,
@@ -4814,6 +5081,7 @@ pub(crate) fn offline_inner_closed(
         emoji: Arc::default(),
         previews: Arc::default(),
         pins_waiting: Arc::default(),
+        returned: Default::default(),
         searches: Arc::default(),
         purges: Default::default(),
         settled_removals: Default::default(),
@@ -5390,6 +5658,7 @@ fn inner_of(
         state,
         runtime: tokio::runtime::Handle::current(),
         prefs: Prefs::instance(dir.path()),
+        drafts: Default::default(),
         upkeep: Upkeep::new(
             p.core.clone(),
             p.api.clone(),
@@ -5410,6 +5679,7 @@ fn inner_of(
         emoji: Arc::default(),
         previews: Arc::default(),
         pins_waiting: Arc::default(),
+        returned: Default::default(),
         searches: Arc::default(),
         purges: Default::default(),
         settled_removals: Default::default(),

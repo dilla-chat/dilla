@@ -55,7 +55,7 @@ async function decide({ sha, workflowFile, token, repo, fetchImpl, sleep, log })
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo ?? '')) throw new Error('the repository must be owner/name');
   if (typeof sha !== 'string' || !COMMIT.test(sha)) throw new Error('the pushed sha must be 40 lowercase hex characters');
 
-  const api = (path) => request({ token, fetchImpl, sleep, log, path });
+  const api = (path, extra) => request({ token, fetchImpl, sleep, log, path, ...extra });
   const commits = new Map();
   const commitOf = async (commit) => {
     if (!commits.has(commit)) {
@@ -97,7 +97,7 @@ async function decide({ sha, workflowFile, token, repo, fetchImpl, sleep, log })
     if ((await commitOf(r.head_sha)).tree !== pushed.tree) continue;
     if (!(await targetsMain(r))) { log(`same-tree: run ${r.id} (#${r.run_number}) has ${sha}'s tree but is not a pull request into ${BASE}; it does not count`); continue; }
     if (!(await containsParent(r.head_sha))) { log(`same-tree: run ${r.id} (#${r.run_number}) has ${sha}'s tree but its head ${r.head_sha} lacks ${parent}; it does not count`); continue; }
-    const jobs = await runJobs(api, repo, r);
+    const jobs = await runJobs(api, repo, r, { sleep, log });
     if (jobs.some((j) => j?.name === SKIPPED_JOB)) continue;
     // Every attempt is listed: a job counts once any attempt of it succeeded (the run as a whole is green).
     const notRun = covering.filter((name) => !jobs.some((j) => j?.name === name && j?.conclusion === 'success'));

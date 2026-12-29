@@ -47,18 +47,18 @@ func (d *DS) RunWatchdogOnce(ctx context.Context) {
 		acked     bool
 		round     uint64
 		epoch     uint64
-		retryAt   time.Time
+		resting   bool
 	}
 	var due []overdue
 
 	d.elections.mu.Lock()
 	for groupID, e := range d.elections.m {
-		if e.candidate == (id.ID{}) || (e.retryAt.IsZero() && now.Sub(e.sentAt) < d.watchdogInterval()) {
+		if e.candidate == (id.ID{}) || (!e.resting && now.Sub(e.sentAt) < d.watchdogInterval()) {
 			continue
 		}
 		due = append(due, overdue{
 			groupID: groupID, candidate: e.candidate, acked: e.acked,
-			round: e.round, epoch: e.epoch, retryAt: e.retryAt,
+			round: e.round, epoch: e.epoch, resting: e.resting,
 		})
 	}
 	d.elections.mu.Unlock()
@@ -70,7 +70,7 @@ func (d *DS) RunWatchdogOnce(ctx context.Context) {
 		// between the next proposal's row and its own RequestCommit, which spans DeliverGroup's
 		// fan-out to every member — the group's epoch has already moved past the one the round was
 		// elected for. Either way the candidate committed exactly what it was told to commit, and
-		// three such charges would remove it from the group by an instance Remove.
+		// is owed no delay.
 		row, err := d.opts.Store.GetGroup(ctx, o.groupID)
 		if err != nil {
 			d.log().Error("reading the group of an overdue election failed",
@@ -90,12 +90,12 @@ func (d *DS) RunWatchdogOnce(ctx context.Context) {
 			}
 			continue
 		}
-		if !o.retryAt.IsZero() {
-			if !now.Before(o.retryAt) {
-				if err := d.RequestCommit(ctx, o.groupID); err != nil {
-					d.log().Error("watchdog re-election failed",
-						"group", o.groupID.String()[:8], "err", err)
-				}
+		if o.resting {
+			// Asked on every tick, not only when a delay ends: a device that has come online since
+			// is asked at once.
+			if err := d.RequestCommit(ctx, o.groupID); err != nil {
+				d.log().Error("watchdog re-election failed",
+					"group", o.groupID.String()[:8], "err", err)
 			}
 			continue
 		}
@@ -104,36 +104,19 @@ func (d *DS) RunWatchdogOnce(ctx context.Context) {
 			lost = d.chargeLostRound(o.groupID, o.candidate, o.round)
 		}
 		if o.acked && lost >= d.opts.Policy.MaxLostRounds {
-			// The Remove exists so that ANOTHER member commits what this device did not. When no
-			// other member could — the device is the group's last unbarred member that no instance
-			// Remove is already taking out, like the creator of a channel group whose first Adds are
-			// the work outstanding — nobody could ever commit the Remove (a device never commits its own
-			// removal, and the election never asks it to), and the group would stay frozen with
-			// every joiner refused 425 E_COMMIT_REQUIRED. The device is kept and asked again.
-			last, err := d.isLastCommitter(ctx, o.groupID, o.candidate, row.Epoch)
-			if err != nil {
-				d.log().Error("reading the members of an overdue election failed",
-					"group", o.groupID.String()[:8], "err", err)
-				continue
+			// A device is never put out of the group for this, for slow is all it is known to be. One
+			// that knows its state is broken does not acknowledge and resyncs by itself, and one that
+			// does not know it finds out at the next commit of another. It is asked again after a
+			// delay, and the others online are asked meanwhile.
+			if !d.keepCommitter(o.groupID, o.candidate, o.round, now) {
+				continue // a commit or a newer round has replaced this one
 			}
-			if last {
-				if d.keepCommitter(o.groupID, o.candidate, o.round, now) && d.opts.Metrics != nil {
-					d.opts.Metrics.ElectionRounds.WithLabelValues("kept").Inc()
-				}
-				continue
-			}
-			// Three acknowledged-and-lost rounds: the device is removed by an instance Remove.
-			// By DEVICE, through the locking form (the watchdog runs on its own goroutine and holds
-			// no group lock): the leaf is resolved under the lock and the Remove is built only for
-			// the candidate, so a leaf reused since the election cannot redirect it onto another
-			// device. A candidate that holds no leaf any more is dropped.
-			if err := d.ProposeRemoveDevice(ctx, o.groupID, o.candidate, id.New()); err != nil {
-				d.log().Error("watchdog remove failed",
-					"group", o.groupID.String()[:8], "err", err)
-			}
-			d.resetLost(o.groupID, o.candidate)
 			if d.opts.Metrics != nil {
-				d.opts.Metrics.ElectionRounds.WithLabelValues("removed").Inc()
+				d.opts.Metrics.ElectionRounds.WithLabelValues("kept").Inc()
+			}
+			if err := d.RequestCommit(ctx, o.groupID); err != nil {
+				d.log().Error("watchdog re-election failed",
+					"group", o.groupID.String()[:8], "err", err)
 			}
 			continue
 		}
@@ -166,55 +149,18 @@ func (d *DS) chargeLostRound(groupID, deviceID id.ID, round uint64) int {
 	return e.lost[deviceID]
 }
 
-// isLastCommitter reports whether deviceID is the only current member that could commit:
-// every other member is barred or targeted by an outstanding non-void instance Remove.
-// Online state is irrelevant: an offline member can commit when it comes back.
-func (d *DS) isLastCommitter(ctx context.Context, groupID, deviceID id.ID, epoch uint64) (bool, error) {
-	members, err := d.opts.Store.ListMembers(ctx, groupID)
-	if err != nil {
-		return false, err
-	}
-	rows, err := d.opts.Store.ListProposals(ctx, groupID, epoch, false)
-	if err != nil {
-		return false, err
-	}
-	barred, err := d.opts.Store.ListBarredMembers(ctx, groupID)
-	if err != nil {
-		return false, err
-	}
-	leavingDevice, leavingLeaf := leaving(rows)
-	for _, m := range barred {
-		leavingDevice[m.DeviceID] = true
-	}
-	for _, m := range members {
-		if m.RemovedEpoch != nil || m.DeviceID == deviceID {
-			continue
-		}
-		if !leavingDevice[m.DeviceID] && !leavingLeaf[m.LeafIndex] {
-			return false, nil
-		}
-	}
-	return true, nil
-}
-
-// keepCommitter delays the next election instead of asking the last committer immediately again.
+// keepCommitter starts a kept device's delay: it is not asked again before the delay is over. The
+// delay doubles each time, from one watchdog interval to a minute.
 func (d *DS) keepCommitter(groupID, deviceID id.ID, round uint64, now time.Time) bool {
 	d.elections.mu.Lock()
 	defer d.elections.mu.Unlock()
 	e, ok := d.elections.m[groupID]
-	if !ok || e.round != round || e.candidate != deviceID || !e.retryAt.IsZero() {
+	if !ok || e.round != round || e.candidate != deviceID || e.resting {
 		return false
 	}
-	delay := e.keptBackoff[deviceID]
-	if delay == 0 {
-		delay = d.watchdogInterval()
-	} else {
-		delay *= 2
-	}
-	delay = min(delay, time.Minute)
-	e.keptBackoff[deviceID] = delay
-	e.retryAt = now.Add(delay)
-	e.acked = false
+	delay := min(max(2*e.kept[deviceID].delay, d.watchdogInterval()), time.Minute)
+	e.kept[deviceID] = keptDevice{delay: delay, until: now.Add(delay)}
+	e.resting = true // until the next beginRound, so that the round is not charged again
 	delete(e.lost, deviceID)
 	return true
 }
@@ -228,12 +174,22 @@ func (d *DS) lostRounds(groupID, deviceID id.ID) int {
 	return 0
 }
 
-func (d *DS) resetLost(groupID, deviceID id.ID) {
+// endDelay ends a kept device's delay when its commit left out the proposal ref: the device did commit,
+// only for proposals that are out of date by now. It is asked again at the next tick, and its next delay
+// is a first one. A proposal does this once for a device: one that leaves out the same proposal every
+// time, because its own check refuses it, would otherwise be asked every few seconds until it expires.
+func (d *DS) endDelay(groupID, deviceID id.ID, ref []byte) {
 	d.elections.mu.Lock()
 	defer d.elections.mu.Unlock()
-	if e, ok := d.elections.m[groupID]; ok {
-		delete(e.lost, deviceID)
+	e, ok := d.elections.m[groupID]
+	if !ok || e.missed[deviceID][string(ref)] {
+		return
 	}
+	if e.missed[deviceID] == nil {
+		e.missed[deviceID] = map[string]bool{}
+	}
+	e.missed[deviceID][string(ref)] = true
+	delete(e.kept, deviceID)
 }
 
 // runSweeper voids expired proposals and prunes retention on one ticker: both are lazy evaluations

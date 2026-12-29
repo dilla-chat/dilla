@@ -1266,7 +1266,7 @@ mod tests {
                 cx.subscribe(
                     &composer,
                     move |_, e: &crate::screens::composer::Sent, _| {
-                        sent.borrow_mut().push(e.0.clone())
+                        sent.borrow_mut().push(e.posted.clone())
                     },
                 )
                 .detach();

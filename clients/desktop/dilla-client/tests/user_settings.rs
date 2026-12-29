@@ -4,23 +4,18 @@
 //! needs no Go toolchain. They run with `cargo test -p dilla-client --test user_settings -- --ignored`.
 //!
 //! The first account is made the way the app makes one (`testing::host`). A second device of the same account signs in the
-//! way a person does on a new device: password, authenticator code, recovery key ([`SignIn`]).
+//! way a person does on a new device: password, authenticator code, recovery key ([`host::second_device`]).
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use dilla_client::Client;
 use dilla_client::ClientError;
 use dilla_client::features::devices::{order_devices, suggest_device_name};
 use dilla_client::features::profile::ProfilePatch;
-use dilla_client::instances::Instances;
-use dilla_client::keychain::MemoryKeychain;
-use dilla_client::seams::InstanceConfig;
-use dilla_client::signin::{Owed, SignIn};
 use dilla_client::state::profile::{DensitySetting, DeviceEntry, MotionSetting, PresenceChoice};
 use dilla_client::state::{AppState, DeviceId};
 use dilla_client::testing::host::{
-    Host, PASSWORD, Person, clear_session, repo_root, sign_up, start, start_host, wait_for,
+    self, Host, Person, clear_session, sign_up, start, start_host, wait_for,
 };
 use zeroize::Zeroizing;
 
@@ -42,33 +37,9 @@ async fn account(tag: &str) -> (Host, Person) {
     (host, alice)
 }
 
-/// A second device of the account: password, authenticator code and the recovery key, then a running client.
+/// A second device of the account ([`host::second_device`]) and its id.
 async fn second_device(host: &Host, person: &mut Person, tag: &str) -> (Client, DeviceId) {
-    let root = repo_root().join(format!(
-        "target/testing-client-{tag}-second-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&root);
-    let base = url::Url::parse(&host.public).unwrap();
-    let cfg: InstanceConfig = Instances::load(&root).unwrap().add(base).unwrap();
-    let kc = Arc::new(MemoryKeychain::new());
-    let mut sign_in = SignIn::new(cfg.clone(), kc.clone()).expect("sign-in");
-    let owes = sign_in
-        .login(&person.username, PASSWORD)
-        .await
-        .expect("password login");
-    assert_eq!(owes, Owed::Code);
-    let code = person.next_code(host);
-    sign_in.code(&code).await.expect("authenticator code");
-    sign_in
-        .add_device(&person.recovery_key)
-        .await
-        .expect("the recovery key adds the device");
-    drop(sign_in);
-    let client =
-        tokio::task::spawn_blocking(move || Client::start(cfg, kc).expect("second client"))
-            .await
-            .unwrap();
+    let client = host::second_device(host, person, tag).await;
     let state = wait_for(
         &client,
         Duration::from_secs(30),
@@ -368,4 +339,27 @@ fn the_suggestion_names_browser_and_system() {
     )
     .unwrap();
     assert_eq!((p.browser, p.os), ("Firefox", "Linux"));
+}
+
+/// The folder of a test's person stays while a client of theirs runs, whoever lets go first, and goes with the last of
+/// them: a client whose folder went before it made the folder again with its next pref, and that one stayed for good.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+async fn a_running_client_keeps_its_person_s_folder() {
+    let (host, mut alice) = account("us-folder").await;
+    let a = start(&alice).await;
+    let b = host::second_device(&host, &mut alice, "us-folder").await;
+    let folder = |c: &Client| c.instance().data_dir.ancestors().nth(2).unwrap().to_owned();
+    let (first, second) = (folder(&a), folder(&b));
+    assert!(first.ends_with(format!(
+        "testing-client-us-folder-alice-{}",
+        std::process::id()
+    )));
+    drop(alice);
+    assert!(first.join("instances.json").exists());
+    drop(a);
+    assert!(!first.exists());
+    assert!(second.join("instances.json").exists());
+    drop(b);
+    assert!(!second.exists());
 }

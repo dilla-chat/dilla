@@ -23,6 +23,7 @@ use dilla_client::state::{AccountPhase, AppState, ConnectionStatus};
 use dilla_desktop::screens::diagnostics::banner::{BannerPlan, plan};
 use dilla_parity::screen::assert_screen;
 
+use dilla_client::testing::scratch::ScratchDir;
 use support::world::{self, Person};
 
 // ---- Parity (S4) ------------------------------------------------------------------------------------------------
@@ -429,11 +430,8 @@ fn respawn_host_on(data: &Path, listen: &str, wire: Option<u64>) -> TestHost {
     }
 }
 
-fn scratch_dir(tag: &str) -> PathBuf {
-    let dir = world::repo_root().join(format!("target/{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn scratch_dir(tag: &str) -> ScratchDir {
+    ScratchDir::in_target(tag)
 }
 
 /// Alice, signed up on `host` (an authenticator app, a password, sealed backups), alone in a community with #general.
@@ -496,7 +494,7 @@ async fn no_app_http_while_socket_up() {
     let data = scratch_dir("diag-http-data");
     let root = scratch_dir("diag-http-root");
     let host = tokio::task::spawn_blocking({
-        let data = data.clone();
+        let data = data.to_path_buf();
         move || spawn_host(&data, "127.0.0.1:0", None)
     })
     .await
@@ -556,8 +554,6 @@ async fn no_app_http_while_socket_up() {
     );
     client.stop();
     drop(host);
-    let _ = std::fs::remove_dir_all(&data);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// e2e/web/realtime-transport.spec.ts, "wire 6 stays free of periodic version/activity/stats HTTP for fifteen idle
@@ -571,7 +567,7 @@ async fn idle_socket_no_periodic_http() {
     let data = scratch_dir("diag-idle-data");
     let root = scratch_dir("diag-idle-root");
     let host = tokio::task::spawn_blocking({
-        let data = data.clone();
+        let data = data.to_path_buf();
         move || spawn_host(&data, "127.0.0.1:0", None)
     })
     .await
@@ -603,8 +599,6 @@ async fn idle_socket_no_periodic_http() {
     );
     client.stop();
     drop(host);
-    let _ = std::fs::remove_dir_all(&data);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// e2e/web/version-reload.spec.ts, the desktop leg: the host is replaced by one that offers only wire 11 (newer than this
@@ -617,7 +611,7 @@ async fn older_client_refused_banner_no_reconnect_keeps_draft() {
     let data = scratch_dir("diag-ver-data");
     let root = scratch_dir("diag-ver-root");
     let wire10 = tokio::task::spawn_blocking({
-        let data = data.clone();
+        let data = data.to_path_buf();
         move || spawn_host(&data, "127.0.0.1:0", None)
     })
     .await
@@ -635,7 +629,7 @@ async fn older_client_refused_banner_no_reconnect_keeps_draft() {
     // The wire-10 host goes, a wire-11 host takes its port and its data.
     drop(wire10);
     let wire11 = tokio::task::spawn_blocking({
-        let (data, listen) = (data.clone(), listen.clone());
+        let (data, listen) = (data.to_path_buf(), listen.clone());
         move || respawn_host_on(&data, &listen, Some(11))
     })
     .await
@@ -676,8 +670,6 @@ async fn older_client_refused_banner_no_reconnect_keeps_draft() {
     assert_eq!(now.channels.len(), channels, "the structure is kept");
     client.stop();
     drop(wire11);
-    let _ = std::fs::remove_dir_all(&data);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// The diagnostics section alone in a window, drawn from `state`.

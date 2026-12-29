@@ -204,8 +204,11 @@ fn engine_and_store(
         dilla_core::client::ClientCore::open(conn.clone()).unwrap(),
     ));
     let auth = AuthToken::new("token");
-    let http =
-        ReqwestHttp::new(url::Url::parse("http://127.0.0.1:9").unwrap(), auth.clone()).unwrap();
+    let http = ReqwestHttp::new(
+        url::Url::parse(crate::http::UNREACHABLE).unwrap(),
+        auth.clone(),
+    )
+    .unwrap();
     let api = Arc::new(Api::new(
         http,
         socket,
@@ -1390,15 +1393,21 @@ async fn a_drain_between_prepare_and_queue_never_posts_the_new_row_first() {
 
 // ---- the ready's backlog, retried until it is read (history.md § 3, fixes 1 and 2) ----
 
-/// An instance for the backlog tests: it answers `G`'s heal-state (the first `heal_fails` with 503) and its message and
-/// handshake pages (the first `message_fails` message pages with 503, the rest empty), counting each read; every other
-/// request is answered 204.
+/// An instance for the backlog tests: it answers a group's heal-state (the first `heal_fails` with 503) and its message
+/// and handshake pages (the first `message_fails` message pages with `message_refusal`, the rest empty), counting each
+/// read; every other request is answered 204.
 struct Backlog {
     socket: Arc<SocketRequests>,
     heal_fails: AtomicUsize,
     message_fails: AtomicUsize,
     heal_reads: AtomicUsize,
     message_reads: AtomicUsize,
+    /// The status and body of a refused message page.
+    message_refusal: Mutex<(u64, Vec<u8>)>,
+    /// How long a message page takes, and how many were asked for at once at most.
+    message_takes: Mutex<Duration>,
+    messages_now: Arc<AtomicUsize>,
+    messages_at_once: AtomicUsize,
     /// How many removal feed reads still fail with 503 (the rest answer an empty page at the asked cursor).
     feed_fails: AtomicUsize,
     /// How many are refused before that with the 404 of a lost leaf.
@@ -1416,6 +1425,8 @@ impl super::requests::RequestSink for Backlog {
             n.try_update(Ordering::AcqRel, Ordering::Acquire, |v| v.checked_sub(1))
                 .is_ok()
         };
+        let mut takes = Duration::ZERO;
+        let mut reading = None;
         let (status, body) = if route.ends_with("/heal-state") {
             self.heal_reads.fetch_add(1, Ordering::AcqRel);
             if take(&self.heal_fails) {
@@ -1432,8 +1443,12 @@ impl super::requests::RequestSink for Backlog {
             }
         } else if route.contains("/messages?") {
             self.message_reads.fetch_add(1, Ordering::AcqRel);
+            takes = *self.message_takes.lock().unwrap();
+            let now = self.messages_now.fetch_add(1, Ordering::AcqRel) + 1;
+            self.messages_at_once.fetch_max(now, Ordering::AcqRel);
+            reading = Some(self.messages_now.clone());
             if take(&self.message_fails) {
-                (503, Vec::new())
+                self.message_refusal.lock().unwrap().clone()
             } else {
                 (200, Value::Array(Vec::new()).encode())
             }
@@ -1441,9 +1456,7 @@ impl super::requests::RequestSink for Backlog {
             (200, Value::Array(Vec::new()).encode())
         } else if let Some(query) = route.split("/moderation/removals?after=").nth(1) {
             if take(&self.feed_gone) {
-                let refusal = [Value::Text("E_NOT_FOUND".into()), Value::Text("".into())];
-                let refusal = refusal.into_iter().chain([Value::Null]).collect();
-                (404, Value::Array(refusal).encode())
+                (404, refusal_body("E_NOT_FOUND", None))
             } else if take(&self.feed_fails) {
                 (503, Vec::new())
             } else {
@@ -1462,9 +1475,25 @@ impl super::requests::RequestSink for Backlog {
         })
         .expect("a response frame");
         let socket = self.socket.clone();
-        tokio::spawn(async move { socket.on_response(&reply) });
+        tokio::spawn(async move {
+            tokio::time::sleep(takes).await;
+            if let Some(reading) = reading {
+                reading.fetch_sub(1, Ordering::AcqRel);
+            }
+            socket.on_response(&reply);
+        });
         Ok(())
     }
+}
+
+/// An error body as the instance writes it.
+fn refusal_body(code: &str, retry_after_ms: Option<u64>) -> Vec<u8> {
+    Value::Array(vec![
+        Value::Text(code.into()),
+        Value::Text(String::new()),
+        retry_after_ms.map_or(Value::Null, Value::Uint),
+    ])
+    .encode()
 }
 
 /// An engine holding `G` active, and its scripted instance (generation 1, `G` read to its local end).
@@ -1476,6 +1505,10 @@ async fn backlog_engine(heal_fails: usize, message_fails: usize) -> (Arc<Engine>
         message_fails: AtomicUsize::new(message_fails),
         heal_reads: AtomicUsize::new(0),
         message_reads: AtomicUsize::new(0),
+        message_refusal: Mutex::new((503, Vec::new())),
+        message_takes: Mutex::new(Duration::ZERO),
+        messages_now: Arc::default(),
+        messages_at_once: AtomicUsize::new(0),
         feed_fails: AtomicUsize::new(0),
         feed_gone: AtomicUsize::new(0),
         next_seq: AtomicU64::new(0),
@@ -1610,6 +1643,306 @@ async fn a_backlog_that_keeps_failing_backs_off_and_a_stop_ends_it() {
     assert_eq!(sink.heal_reads.load(Ordering::Acquire), reads, "stopped");
 }
 
+// ---- a frame with a gap before it, whose catch-up fails ----
+
+/// [`backlog_engine`] whose ready has read `G` to its end and owes nothing any more: what a failed catch-up does from
+/// here on is not the ready's.
+async fn caught_up_engine() -> (Arc<Engine>, Arc<Backlog>) {
+    let (engine, sink) = backlog_engine(0, 0).await;
+    engine.st().ready_gen = 1;
+    engine.on_ready(ready_info());
+    assert!(
+        eventually(Duration::from_secs(60), || message_reads(&sink) == 1
+            && !engine.st().backlog_owed.contains_key(&G)
+            && engine.lanes.queued("w") == 0)
+        .await,
+        "the ready's job ran and read the backlog"
+    );
+    sink.message_reads.store(0, Ordering::Release);
+    (engine, sink)
+}
+
+/// The device holds one more active group, a call's or a channel's.
+fn hold_group(engine: &Engine, g: [u8; 16], call: bool) {
+    let mut signer = [0x66; 32];
+    signer[0] = 0x58;
+    let mut core = engine.core.lock().unwrap();
+    if call {
+        core.call_group_create(&g, Some(&[8; 16]), &g, 1, &signer)
+    } else {
+        core.group_create(&g, Some(&[8; 16]), &g, 1, &signer)
+    }
+    .unwrap();
+    core.group_registered(&g, 1).unwrap();
+}
+
+/// Four channels that failed together and hold every turn of the retries: two of them ask and are never answered, two
+/// wait for their lane.
+async fn four_stuck_groups(engine: &Arc<Engine>, sink: &Backlog) {
+    let stuck = [[100; 16], [101; 16], [102; 16], [103; 16]];
+    sink.message_fails.store(stuck.len(), Ordering::Release);
+    for g in stuck {
+        hold_group(engine, g, false);
+        frame_past_a_gap(engine, g).await;
+    }
+    assert!(
+        eventually(Duration::from_secs(1), || message_reads(sink)
+            == stuck.len())
+        .await
+    );
+    for g in &stuck[2..] {
+        engine.lane_spawn(&super::key(g), std::future::pending());
+    }
+    *sink.message_takes.lock().unwrap() = Duration::from_secs(3600);
+    assert!(
+        eventually(Duration::from_secs(7), || {
+            engine.backlog_turns.available_permits() == 0 && message_reads(sink) == stuck.len() + 2
+        })
+        .await,
+        "every turn is held"
+    );
+    *sink.message_takes.lock().unwrap() = Duration::ZERO;
+    sink.message_reads.store(0, Ordering::Release);
+}
+
+/// A live frame of `group` with a gap before it reaches its lane.
+async fn frame_past_a_gap(engine: &Arc<Engine>, group: [u8; 16]) {
+    let seq = engine.row(group).await.expect("the group").next_seq + 1;
+    let Message::Binary(bytes) = message_ct(seq) else {
+        unreachable!("a frame is binary")
+    };
+    let mut f = frames::decode(&bytes).expect("a frame");
+    f.group_id = Some(group);
+    let this = engine.clone();
+    engine.lane_spawn(&super::key(&group), async move { this.frame_job(f).await });
+}
+
+fn message_reads(sink: &Backlog) -> usize {
+    sink.message_reads.load(Ordering::Acquire)
+}
+
+/// A device that missed a frame reads the group again. When that read fails and the group stays quiet, it is tried
+/// again by itself: left at that, a call's device stays at an old epoch and does not hear who joined.
+#[tokio::test(start_paused = true)]
+async fn a_failed_catch_up_after_a_gap_is_tried_again_without_a_new_frame() {
+    let (engine, sink) = caught_up_engine().await;
+    sink.message_fails.store(1, Ordering::Release);
+    frame_past_a_gap(&engine, G).await;
+    assert!(
+        eventually(Duration::from_secs(1), || message_reads(&sink) == 1).await,
+        "the gap is read"
+    );
+    assert!(
+        !engine.behind(G),
+        "a feed waits only for what a ready owes: the channel is not closed meanwhile"
+    );
+    assert!(
+        eventually(Duration::from_secs(7), || message_reads(&sink) == 2).await,
+        "read again within the first backoff"
+    );
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert_eq!(message_reads(&sink), 2, "read to the end, so no more");
+    engine.stop();
+}
+
+/// It never spins: 5 s doubling to 5 min, and nothing after a stop.
+#[tokio::test(start_paused = true)]
+async fn a_catch_up_after_a_gap_that_keeps_failing_backs_off_and_a_stop_ends_it() {
+    let (engine, sink) = caught_up_engine().await;
+    sink.message_fails.store(usize::MAX, Ordering::Release);
+    frame_past_a_gap(&engine, G).await;
+    tokio::time::sleep(Duration::from_secs(1200)).await;
+    let reads = message_reads(&sink);
+    assert!((7..=10).contains(&reads), "{reads} reads in 20 min");
+    engine.stop();
+    tokio::time::sleep(Duration::from_secs(1800)).await;
+    assert_eq!(message_reads(&sink), reads, "stopped");
+}
+
+/// The wait the instance asks for is kept, also when it is longer than the backoff's own step.
+#[tokio::test(start_paused = true)]
+async fn a_catch_up_refused_for_its_rate_waits_as_long_as_asked() {
+    let (engine, sink) = caught_up_engine().await;
+    *sink.message_refusal.lock().unwrap() = (429, refusal_body("E_RATE_LIMITED", Some(50_000)));
+    // The request itself waits once and asks a second time before the refusal ends the catch-up.
+    sink.message_fails.store(2, Ordering::Release);
+    frame_past_a_gap(&engine, G).await;
+    assert!(
+        eventually(Duration::from_secs(60), || message_reads(&sink) == 2).await,
+        "refused twice"
+    );
+    tokio::time::sleep(Duration::from_secs(49)).await;
+    assert_eq!(message_reads(&sink), 2, "not before the asked wait is over");
+    assert!(
+        eventually(Duration::from_secs(15), || message_reads(&sink) == 3).await,
+        "read once it is"
+    );
+    engine.stop();
+}
+
+/// A longer wait asked for while a retry is armed moves that retry; there is still one.
+#[tokio::test(start_paused = true)]
+async fn a_longer_wait_asked_for_moves_the_armed_retry() {
+    let (engine, sink) = caught_up_engine().await;
+    engine
+        .st()
+        .backlog_owed
+        .insert(G, super::BacklogOwed::default());
+    for asked_ms in [0, 60_000, 0] {
+        engine.retry_backlog(G, asked_ms).await;
+    }
+    tokio::time::sleep(Duration::from_secs(59)).await;
+    assert_eq!(message_reads(&sink), 0, "the asked wait is kept");
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert_eq!(message_reads(&sink), 1, "one retry, which read the group");
+    engine.stop();
+}
+
+/// The group's next frame does not wait for the retry, and what it reads ends the need for it.
+#[tokio::test(start_paused = true)]
+async fn the_next_frame_reads_the_group_at_once_and_ends_the_retry() {
+    let (engine, sink) = caught_up_engine().await;
+    sink.message_fails.store(1, Ordering::Release);
+    frame_past_a_gap(&engine, G).await;
+    assert!(eventually(Duration::from_secs(1), || message_reads(&sink) == 1).await);
+    frame_past_a_gap(&engine, G).await;
+    assert!(
+        eventually(Duration::from_secs(1), || message_reads(&sink) == 2).await,
+        "the frame is not held back"
+    );
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert_eq!(message_reads(&sink), 2, "nothing left to retry");
+    engine.stop();
+}
+
+/// So does a ready, which reads every group itself.
+#[tokio::test(start_paused = true)]
+async fn a_ready_takes_the_retry_over() {
+    let (engine, sink) = caught_up_engine().await;
+    sink.message_fails.store(1, Ordering::Release);
+    frame_past_a_gap(&engine, G).await;
+    assert!(eventually(Duration::from_secs(1), || message_reads(&sink) == 1).await);
+    engine.on_ready(ready_info());
+    assert!(
+        eventually(Duration::from_secs(1), || message_reads(&sink) == 2).await,
+        "the ready is not held back"
+    );
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert_eq!(message_reads(&sink), 2, "nothing left to retry");
+    engine.stop();
+}
+
+/// A device the instance says holds no leaf of the group (it was removed) is out: nothing asks again.
+#[tokio::test(start_paused = true)]
+async fn a_catch_up_refused_as_not_a_member_is_not_tried_again() {
+    let (engine, sink) = caught_up_engine().await;
+    *sink.message_refusal.lock().unwrap() = (404, refusal_body("E_NOT_FOUND", None));
+    sink.message_fails.store(usize::MAX, Ordering::Release);
+    frame_past_a_gap(&engine, G).await;
+    tokio::time::sleep(Duration::from_secs(1800)).await;
+    assert_eq!(message_reads(&sink), 1);
+    engine.stop();
+}
+
+/// Nor is a group this device has left since.
+#[tokio::test(start_paused = true)]
+async fn a_group_left_after_a_failed_catch_up_is_not_read_again() {
+    let (engine, sink) = caught_up_engine().await;
+    sink.message_fails.store(1, Ordering::Release);
+    frame_past_a_gap(&engine, G).await;
+    assert!(eventually(Duration::from_secs(1), || message_reads(&sink) == 1).await);
+    engine
+        .resync_refused(G, &refused(404, "E_NOT_FOUND", None))
+        .await;
+    tokio::time::sleep(Duration::from_secs(1800)).await;
+    assert_eq!(message_reads(&sink), 1);
+    assert!(engine.st().backlog_owed.is_empty(), "nothing is kept of it");
+    engine.stop();
+}
+
+/// Many groups whose catch-ups failed together are not all read again at once.
+#[tokio::test(start_paused = true)]
+async fn many_failed_catch_ups_are_tried_again_a_few_at_a_time() {
+    let (engine, sink) = caught_up_engine().await;
+    let groups: Vec<[u8; 16]> = (0..40).map(|i| [100 + i; 16]).collect();
+    for g in &groups {
+        hold_group(&engine, *g, false);
+    }
+    sink.message_fails.store(groups.len(), Ordering::Release);
+    for g in &groups {
+        frame_past_a_gap(&engine, *g).await;
+    }
+    assert!(
+        eventually(Duration::from_secs(1), || message_reads(&sink)
+            == groups.len())
+        .await,
+        "every gap is read"
+    );
+    *sink.message_takes.lock().unwrap() = Duration::from_secs(1);
+    sink.messages_at_once.store(0, Ordering::Release);
+    assert!(
+        eventually(Duration::from_secs(60), || message_reads(&sink)
+            == 2 * groups.len())
+        .await,
+        "every group is read again"
+    );
+    // A number of its own, not the constant: that is what this holds.
+    let at_once = sink.messages_at_once.load(Ordering::Acquire);
+    assert!(at_once <= 4, "{at_once} groups read at once");
+    engine.stop();
+}
+
+/// A call takes no turn: the people in it do not hear each other while its device is behind.
+#[tokio::test(start_paused = true)]
+async fn a_call_s_failed_catch_up_waits_for_no_other_group() {
+    let (engine, sink) = caught_up_engine().await;
+    let call = [0xCA; 16];
+    hold_group(&engine, call, true);
+    four_stuck_groups(&engine, &sink).await;
+    sink.message_fails.store(1, Ordering::Release);
+    frame_past_a_gap(&engine, call).await;
+    assert!(eventually(Duration::from_secs(1), || message_reads(&sink) == 1).await);
+    assert!(
+        eventually(Duration::from_secs(7), || message_reads(&sink) == 2).await,
+        "read again within the first backoff"
+    );
+    engine.stop();
+}
+
+/// Nor does its pause grow to minutes: after an outage of any length the people in it hear each other again soon.
+#[tokio::test(start_paused = true)]
+async fn a_call_s_failed_catch_up_is_tried_again_at_least_every_half_minute() {
+    let (engine, sink) = caught_up_engine().await;
+    let call = [0xCA; 16];
+    hold_group(&engine, call, true);
+    sink.message_fails.store(usize::MAX, Ordering::Release);
+    frame_past_a_gap(&engine, call).await;
+    tokio::time::sleep(Duration::from_secs(1200)).await;
+    let reads = message_reads(&sink);
+    assert!((32..=45).contains(&reads), "{reads} reads in 20 min");
+    sink.message_fails.store(0, Ordering::Release);
+    assert!(
+        eventually(Duration::from_secs(38), || message_reads(&sink) > reads).await,
+        "read soon after the outage"
+    );
+    engine.stop();
+}
+
+/// A group whose retry hangs gives its turn on, long before its request is given up.
+#[tokio::test(start_paused = true)]
+async fn stuck_groups_do_not_keep_the_turns_of_the_retries() {
+    let (engine, sink) = caught_up_engine().await;
+    four_stuck_groups(&engine, &sink).await;
+    sink.message_fails.store(1, Ordering::Release);
+    frame_past_a_gap(&engine, G).await;
+    assert!(eventually(Duration::from_secs(1), || message_reads(&sink) == 1).await);
+    assert!(
+        eventually(Duration::from_secs(15), || message_reads(&sink) == 2).await,
+        "read again once a turn is given on"
+    );
+    engine.stop();
+}
+
 /// Task 1 review, rounds 3 and 4: a community group's feed is read only while it is active and settled; a registering,
 /// joining or resyncing one is held. A gone row (state 4) shows no timeline and is marked owed by the core call that
 /// turns it active again ([`super::RemovalsOwed`]), so it is not held: held, it kept the publisher's backoff at 5 min.
@@ -1727,6 +2060,10 @@ async fn gated_engine_and_store(
         message_fails: AtomicUsize::new(0),
         heal_reads: AtomicUsize::new(0),
         message_reads: AtomicUsize::new(0),
+        message_refusal: Mutex::new((503, Vec::new())),
+        message_takes: Mutex::new(Duration::ZERO),
+        messages_now: Arc::default(),
+        messages_at_once: AtomicUsize::new(0),
         feed_fails: AtomicUsize::new(feed_fails),
         feed_gone: AtomicUsize::new(0),
         next_seq: AtomicU64::new(0),

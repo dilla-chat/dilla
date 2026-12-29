@@ -35,7 +35,9 @@ async fn until(client: &Client, what: &str, pred: impl Fn(&AppState) -> bool) ->
             return s;
         }
         let left = deadline.saturating_duration_since(Instant::now());
-        assert!(!left.is_zero(), "{what}: never; voice {:?}", s.voice);
+        if left.is_zero() {
+            world::never(client, what);
+        }
         let _ = tokio::time::timeout(left.min(Duration::from_millis(500)), rx.changed()).await;
     }
 }
@@ -795,7 +797,7 @@ async fn a_known_contacts_new_device_joining_keeps_the_call() {
     })
     .await;
     // Bob's new device: signed in and started, its own list published; alice has not read it.
-    let (d, data) = th::second_device(&host, &mut bob, tag).await;
+    let d = th::second_device(&host, &mut bob, tag).await;
     d.voice().start();
     room_named(&d, community, "room").await;
     d.voice()
@@ -822,7 +824,6 @@ async fn a_known_contacts_new_device_joining_keeps_the_call() {
     assert_eq!(s.voice.call.phase, CallPhase::In, "ring {:?}", s.ring);
     assert_eq!(s.voice.call.error, None);
     drop((a, b, d));
-    let _ = std::fs::remove_dir_all(data);
 }
 
 /// Alice's call routes, with one step in: her call's start waits until the test lets it go, and says when it got there

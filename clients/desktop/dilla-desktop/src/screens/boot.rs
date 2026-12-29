@@ -16,18 +16,21 @@
 //!   confirmation wipes the data the key opened (Boot.tsx `resetDevice`); `resetting` shows while it runs.
 //!
 //! A client that ends while it runs shows the splash its next start would show ([`ended`]). Where Forget this device is
-//! offered, the drafts it would delete can be copied first ([`unsent_text`]).
+//! offered, the unsent text it would delete can be copied first ([`unsent_text`]).
 //!
 //! The words are the web's (`boot.*`) except where they name the browser or a page reload: the desktop's own wording
 //! (packages/web/src/strings/desktopOverrides.ts) says "Reload to try again, or switch to another instance". The action
 //! restarts the client.
 
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use dilla_client::ClientError;
 use dilla_client::features::diagnostics::stable_code;
-use dilla_client::prefs::Prefs;
-use dilla_client::state::{AccountFailure, AccountPhase, AppState};
+use dilla_client::features::{drafts, sending};
+use dilla_client::state::{
+    AccountFailure, AccountPhase, AppState, ChannelId, MessageId, TimelineItem, TimelineItemState,
+};
 use gpui::{AnyElement, App, ElementId, IntoElement, ParentElement, Styled, Window, div};
 
 use dilla_desktop_ui::components::button::{Button, ButtonSize, ButtonVariant};
@@ -188,19 +191,98 @@ pub fn ended(state: &AppState) -> Option<ClientError> {
     }
 }
 
-/// Every draft an instance's `prefs` keep, the channels' and then the threads', with a blank line between; `None` when
-/// there is none. The order among channels is a steady one and says nothing: nothing kept tells which is newer.
-pub fn unsent_text(prefs: &Prefs) -> Option<String> {
-    let mut drafts: Vec<(String, String)> = prefs
-        .text_values()
-        .into_iter()
-        .filter_map(|(key, text)| {
-            let draft = key.starts_with("drafts.") || key.starts_with("threads.draft.");
-            (draft && !text.trim().is_empty()).then_some((key, text))
+/// A text the person wrote on an instance that the instance does not hold. Its order is the one the screen copies them in:
+/// by channel, then by thread, and in each the messages that wait or failed, oldest first, before the draft. The order
+/// among channels is a steady one and says nothing: nothing kept tells which is newer.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Unsent {
+    thread: bool,
+    /// The channel's id, or that of the thread's first message.
+    place: String,
+    step: Step,
+    /// Its place among those of its step.
+    at: u64,
+    text: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Step {
+    /// In the outbox.
+    Queued,
+    /// On its way there: a send opens its channel first, which can wait for the connection.
+    Sending,
+    Draft,
+}
+
+/// The messages in the outbox of a client in `state` that its instance has not stored. A mention reads as its name. Those
+/// the outbox does not hold yet are with the drafts ([`unsent_text`]).
+pub fn unsent_messages(state: &AppState) -> Vec<Unsent> {
+    use crate::screens::messages::mentions::{SpoilerMode, body_text_spoilers};
+    let message = |channel, thread: Option<MessageId>, step, at: usize, body: &str| {
+        let spoilers = dilla_client::features::notify::spoiler_spans(body).len();
+        let shown = (0..=u16::MAX).take(spoilers).collect();
+        let mode = SpoilerMode::Copy(&shown);
+        Unsent {
+            thread: thread.is_some(),
+            place: thread.map_or_else(|| ChannelId::hex(&channel), |root| root.hex()),
+            step,
+            at: at as u64,
+            text: body_text_spoilers(state, Some(channel), None, body, &mode).0,
+        }
+    };
+    let waits = |i: &TimelineItem| {
+        use TimelineItemState::{Failed, Pending};
+        i.own && matches!(i.state, Pending | Failed)
+    };
+    let mut found = Vec::new();
+    let mut in_threads = HashSet::new();
+    for (root, thread) in &state.threads.threads {
+        for (at, i) in thread.replies.iter().enumerate().filter(|(_, i)| waits(i)) {
+            in_threads.insert(&i.key);
+            found.push(message(
+                thread.channel,
+                Some(*root),
+                Step::Queued,
+                at,
+                &i.body,
+            ));
+        }
+    }
+    for (channel, timeline) in &state.timelines {
+        for (at, i) in timeline.items.iter().enumerate() {
+            // After a restart the outbox no longer says which of its messages are replies in a thread.
+            if waits(i) && !in_threads.contains(&i.key) {
+                found.push(message(*channel, None, Step::Queued, at, &i.body));
+            }
+        }
+    }
+    found
+}
+
+/// `messages` ([`unsent_messages`]) and what an instance keeps, by key ([`drafts::Drafts`]), every draft and every message that was on its way
+/// to the outbox, with a blank line between; `None` when there is none.
+pub fn unsent_text(kept: Vec<(String, String)>, messages: &[Unsent]) -> Option<String> {
+    let kept = kept.into_iter().filter_map(|(key, text)| {
+        let (thread, place, step, at) = match drafts::place(&key) {
+            Some(drafts::Place::Channel(place)) => (false, place, Step::Draft, 0),
+            Some(drafts::Place::Thread(place)) => (true, place, Step::Draft, 0),
+            None => {
+                let (channel, at) = sending::place(&key)?;
+                (false, channel, Step::Sending, at)
+            }
+        };
+        Some(Unsent {
+            thread,
+            place: place.to_owned(),
+            step,
+            at,
+            text,
         })
-        .collect();
-    drafts.sort();
-    let text: Vec<String> = drafts.into_iter().map(|(_, text)| text).collect();
+    });
+    let mut all: Vec<Unsent> = messages.iter().cloned().chain(kept).collect();
+    all.retain(|u| !u.text.trim().is_empty());
+    all.sort();
+    let text: Vec<String> = all.into_iter().map(|u| u.text).collect();
     (!text.is_empty()).then(|| text.join("\n\n"))
 }
 
@@ -632,24 +714,127 @@ mod tests {
 
     #[test]
     fn unsent_text_joins_every_kept_draft() {
-        let dir = std::env::temp_dir().join(format!("dilla-unsent-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let prefs = Prefs::instance(&dir);
-        assert_eq!(unsent_text(&prefs), None);
-        prefs.set("theme", &"dark").unwrap();
-        prefs.set("drafts.11", &"  \n").unwrap();
-        assert_eq!(unsent_text(&prefs), None, "nothing worth a button");
-        prefs
-            .set("drafts.22", &"to a channel\nin two lines")
-            .unwrap();
-        prefs.set("threads.draft.00", &"to a thread").unwrap();
-        prefs.set("drafts.33", &7).unwrap();
+        let kept = |texts: &[(&str, &str)]| {
+            let texts = texts.iter().map(|(k, t)| (k.to_string(), t.to_string()));
+            unsent_text(texts.collect(), &[])
+        };
+        assert_eq!(kept(&[]), None);
         assert_eq!(
-            unsent_text(&prefs).as_deref(),
+            kept(&[("drafts.11", "  \n")]),
+            None,
+            "nothing worth a button"
+        );
+        assert_eq!(
+            kept(&[
+                ("theme", "dark"),
+                ("threads.draft.00", "to a thread"),
+                ("drafts.22", "to a channel\nin two lines"),
+            ])
+            .as_deref(),
             Some("to a channel\nin two lines\n\nto a thread")
         );
-        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A message that the instance has not stored is the person's only copy, wherever it was written: it stands before the
+    /// draft of its channel or thread, oldest first, with names for its tokens. What others wrote, what is stored and what
+    /// was deleted is not unsent.
+    #[test]
+    fn unsent_text_holds_the_messages_that_wait() {
+        use TimelineItemState::{CannotRead, Deleted, Failed, Ok, Pending};
+        use dilla_client::state::UserId;
+        use dilla_client::state::messages::Timeline;
+        use dilla_client::state::threads::ThreadData;
+        let item = |state, own, n: u8, body: &str| TimelineItem {
+            key: format!("o{n}"),
+            state,
+            reason: String::new(),
+            sender_user: Some(UserId([1; 16])),
+            sender_device: None,
+            own,
+            bot: false,
+            ts: 7,
+            body: body.into(),
+            msg_id: Some(MessageId([n; 16])),
+            seq: None,
+            edited: false,
+            reply: None,
+            reactions: Vec::new(),
+            pinned: false,
+            attachments: Vec::new(),
+            mention: false,
+            actions: Vec::new(),
+            provenance: Default::default(),
+            previews: Vec::new(),
+        };
+        let (channel, dm, root) = (
+            ChannelId([0x11; 16]),
+            ChannelId([0x22; 16]),
+            MessageId([0x33; 16]),
+        );
+        let mut s = AppState::default();
+        let timeline = |channel_id, items| Timeline {
+            channel_id,
+            group: Default::default(),
+            items,
+            has_earlier: false,
+        };
+        let nobody = "ab".repeat(16);
+        let items = vec![
+            item(Ok, true, 1, "stored"),
+            item(Pending, true, 2, "z first"),
+            item(Failed, true, 3, "a second"),
+            item(Pending, false, 4, "not mine"),
+            item(Deleted, true, 5, ""),
+            item(CannotRead, true, 6, ""),
+            item(Pending, true, 7, " "),
+            item(Pending, true, 8, "in the thread"),
+        ];
+        s.timelines.insert(channel, timeline(channel, items));
+        let to_somebody = format!("hi <@{nobody}> ||secret||");
+        let items = vec![item(Pending, true, 9, &to_somebody)];
+        s.timelines.insert(dm, timeline(dm, items));
+        let thread = ThreadData {
+            channel,
+            root: None,
+            replies: vec![item(Pending, true, 8, "in the thread")],
+            has_earlier: false,
+            count: 1,
+        };
+        s.threads.threads.insert(root, thread);
+
+        let mut kept = vec![
+            (format!("drafts.{}", channel.hex()), "a draft".to_owned()),
+            (
+                format!("threads.draft.{}", root.hex()),
+                "a reply's draft".to_owned(),
+            ),
+        ];
+        for (id, text) in [("0b", "still on its way"), ("0a", "on its way")] {
+            let key = format!("{}{}.{id}", sending::PREFIX, channel.hex());
+            kept.push((key, text.to_owned()));
+        }
+        let text = unsent_text(kept, &unsent_messages(&s)).unwrap();
+        let told: Vec<&str> = text.split("\n\n").collect();
+        let direct = told[5];
+        assert!(
+            direct.starts_with("hi @") && direct.ends_with(" ||secret||"),
+            "{direct}"
+        );
+        assert!(!text.contains(&nobody), "never an id");
+        let rest = [&told[..5], &told[6..]].concat();
+        assert_eq!(
+            rest,
+            [
+                "z first",
+                "a second",
+                "on its way",
+                "still on its way",
+                "a draft",
+                "in the thread",
+                "a reply's draft"
+            ]
+        );
+        assert!(unsent_messages(&AppState::default()).is_empty());
     }
 
     #[test]

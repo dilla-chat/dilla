@@ -363,6 +363,10 @@ refuses a data directory that holds `dilla.db` (or a `dilla.toml` left by an old
 the data directory is readable by its owner only (0600) and the directory is 0700, whatever the caller's umask; `serve`
 also tightens the modes of an existing install at its next start.
 
+`init` sets up SQLite, which needs nothing else. To use PostgreSQL, set `driver = 'postgres'`, `dsn` to the database's
+connection string and `path = ''` in the `[db]` table. From server-v0.6.2, PostgreSQL 15 or newer is supported; the
+tests run on 18.6.
+
 Two directives are absent on purpose, and each has a comment in the unit:
 
 - `MemoryDenyWriteExecute` is not set. wazero's compiler back end writes and then executes

@@ -181,7 +181,7 @@ pub fn current_log_path() -> Option<PathBuf> {
 }
 
 /// A log line's time: `2026-11-17T10:05:00.123+01:00`, local time with milliseconds (cut, not rounded) and the offset.
-pub fn timestamp(now: &jiff::Zoned) -> String {
+pub fn timestamp(now: &jiff::ZonedDateTime) -> String {
     now.strftime("%Y-%m-%dT%H:%M:%S%.3f%:z").to_string()
 }
 
@@ -848,7 +848,7 @@ impl Log for Logger {
         if !self.enabled(record.metadata()) || is_opus_collision(record) {
             return;
         }
-        let line = format_line(&timestamp(&jiff::Zoned::now()), record);
+        let line = format_line(&timestamp(&jiff::ZonedDateTime::now()), record);
         let _ = writeln!(std::io::stderr().lock(), "{line}");
         if let Some(file) = &self.file {
             let mut sink = file.lock().unwrap_or_else(|p| p.into_inner());

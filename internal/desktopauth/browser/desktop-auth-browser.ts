@@ -1,4 +1,4 @@
-import { createPasskey, getPasskey } from './webauthn.ts';
+import { PasskeyError, createPasskey, getPasskey } from './webauthn.ts';
 
 const button = document.querySelector<HTMLButtonElement>('#continue');
 const status = document.querySelector<HTMLElement>('#status');
@@ -27,7 +27,8 @@ if (button && status) {
       try {
         if (request.kind !== 'get' && request.kind !== 'create') throw new Error('Unsupported request');
         result = { response: await (request.kind === 'create' ? createPasskey : getPasskey)(request.options) };
-      } catch { result = { error: 'Passkey ceremony was cancelled or failed. Try again in Dilla.' }; }
+      // The app has a sentence for each kind it knows (dilla-client features/browser_auth.rs); the browser's words stay here.
+      } catch (e) { result = { error: `passkey:${e instanceof PasskeyError ? e.kind : 'other'}` }; }
       const finished = await fetch(`${ceremony}/finish`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify(result) });
       if (!finished.ok) throw new Error('This request expired. Start again in Dilla.');
       status.textContent = 'Return to your Dilla desktop app.';

@@ -464,7 +464,7 @@ async fn a_dm_shows_a_custom_token_as_its_name() {
 async fn recents_and_tone_follow_to_a_second_device() {
     let (host, mut people, _community) = world("emoji-sync", &["alice"], &[]).await;
     let alice = &mut people[0];
-    let (d2, root) = second_device(&host, alice, "emoji-sync").await;
+    let d2 = second_device(&host, alice, "emoji-sync").await;
     let d1 = up(alice).await;
     for client in [&d1, &d2] {
         tokio::time::timeout(WAIT, client.sync_reports().wait_for(|r| r.passes >= 1))
@@ -496,7 +496,6 @@ async fn recents_and_tone_follow_to_a_second_device() {
         "newest first"
     );
     drop(d2);
-    let _ = std::fs::remove_dir_all(root);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

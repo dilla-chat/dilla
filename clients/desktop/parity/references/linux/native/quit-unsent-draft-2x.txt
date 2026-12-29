@@ -18,7 +18,7 @@ nic
 Quit Dilla?
 general
 Ada
-Quitting discards text you haven’t sent.
+Something is not sent yet. Text is kept as a draft.	Files are not kept.
 AD
 Ada
 idle
@@ -28,14 +28,14 @@ MC
 11:08
 lin
 OFFLINE — 2
-Cancel
-Quit
 Mir
 Björn
 MI
 BJ
+Cancel
+Quit
 11:08
-I p	it needs a second pair of eyes before merge
+I p	it
 offline
 Mira
 MI

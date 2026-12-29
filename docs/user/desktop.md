@@ -249,8 +249,8 @@ yours has Sync on. Keep another signed-in device and the recovery key at hand.
 - One app for all instances (per profile): starting Dilla again brings the running app forward, and a `dilla://invite/<host>/<code>`
   link opens that instance's join step (an instance you have not added yet is asked about first).
 - Quitting during a call, or with files waiting to be sent or text typed in the last moment, asks first ("Quit
-  Dilla?"). Drafts are kept per channel across restarts. A microphone the operating system blocks joins calls
-  listen-only, with a notice.
+  Dilla?"). Drafts are kept per channel and per thread across restarts, encrypted like your messages. A microphone the
+  operating system blocks joins calls listen-only, with a notice.
 - Inline audio plays in the app (MP3, AAC, Vorbis, Opus, FLAC, WAV). Videos play in their card too: WebM and MP4 with VP8, VP9, AV1 or H.264 (H.264 not on macOS yet), with play and pause, the timeline, volume
   and full screen (Escape leaves it). The ⋮ menu downloads the video, sets the playback speed (0.25× to 2×) and moves
   it to a small picture-in-picture window (back returns it to its card; close also pauses it). A video the app cannot decode (Ogg Theora, H.265, and H.264 on macOS) opens

@@ -1118,7 +1118,7 @@ impl Roles {
         }
         // The read's own answer: what it publishes lands in the snapshot a moment later.
         match load_access(&self.inner, community).await {
-            Ok(Some((rows, access))) if access.everyone_id.is_some() => {
+            Ok(Some((rows, access, _))) if access.everyone_id.is_some() => {
                 let everyone = access.everyone_id.unwrap_or_default();
                 Ok((rows, access, everyone))
             }
@@ -1169,7 +1169,7 @@ impl Roles {
         // (its read publishes a moment later), and placing from it gave two roles one position (wave 2 review I-E1).
         // roles.ts awaits `loadAccess` before its next create, so its rows are never stale.
         let (rows, access) = match load_access(&self.inner, community).await? {
-            Some(read) if read.1.loaded => read,
+            Some((rows, access, _)) if access.loaded => (rows, access),
             _ => {
                 return Err(refusal(
                     "E_BAD_INPUT",
@@ -1486,12 +1486,16 @@ impl Roles {
     }
 }
 
-/// controller.ts `readAccess`: the permissions, roles and overwrites, published together. Answers what it published
-/// (the roles without their counts), or `None` for a server this account no longer lists.
+/// What [`load_access`] read and published: the roles without their counts, the access, and whether the overwrites came.
+/// Without them the first two are still right, but who can see a channel is not known.
+pub(crate) type AccessRead = (Vec<RoleSummary>, CommunityAccess, Result<(), ApiError>);
+
+/// controller.ts `readAccess`: the permissions, roles and overwrites, published together. Answers what it published,
+/// or `None` for a server this account no longer lists.
 pub(crate) async fn load_access(
     inner: &Inner,
     community: CommunityId,
-) -> Result<Option<(Vec<RoleSummary>, CommunityAccess)>, ApiError> {
+) -> Result<Option<AccessRead>, ApiError> {
     let c = community.hex();
     let args = [c.as_str()];
     let perms = call::<r::GetPermissions>(inner, &args, None, None);
@@ -1506,7 +1510,7 @@ pub(crate) async fn load_access(
         return Err(refusal("E_CBOR_RANGE", "rank above the owner's"));
     }
     let rows = decode_roles(&roles?).map_err(bad)?;
-    let overwrites = overwrites.ok().and_then(|raw| decode_overwrites(&raw).ok());
+    let overwrites = overwrites.and_then(|raw| decode_overwrites(&raw).map_err(bad));
     let snapshot = inner.snapshot();
     let me = snapshot.account.user_id;
     let Some(entry) = snapshot.communities.iter().find(|x| x.id == community) else {
@@ -1515,7 +1519,11 @@ pub(crate) async fn load_access(
     let owner = me.is_some_and(|me| entry.owner == me);
     let mut access = rank::access_of(bits, top as u32, owner);
     access.everyone_id = rows.iter().find(|r| r.position == 0).map(|r| r.id);
-    let answer = (rows.clone(), access.clone());
+    let (overwrites, read) = match overwrites {
+        Ok(list) => (Some(list), Ok(())),
+        Err(e) => (None, Err(e)),
+    };
+    let answer = (rows.clone(), access.clone(), read);
     inner.publish(move |s| {
         if !s.communities.iter().any(|c| c.id == community) {
             return;
@@ -1793,7 +1801,7 @@ mod tests {
         ));
         let auth = crate::auth::AuthToken::new("token");
         let http = crate::http::ReqwestHttp::new(
-            url::Url::parse("http://127.0.0.1:9").unwrap(),
+            url::Url::parse(crate::http::UNREACHABLE).unwrap(),
             auth.clone(),
         )
         .unwrap();

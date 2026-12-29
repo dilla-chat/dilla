@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { MAX_ATTEMPTS } from './ci-rerun-starved.mjs';
 import { run, botJobState, BOT_JOBS, BOUND_MS, RERUN_BOUND_MS, SKIPPED_JOB } from './server-release-gate.mjs';
 import { BOT_SHARDS } from './ci-areas.mjs';
 import { ISSUE_TITLE, ISSUE_LABEL } from './ci-nightly-issue.mjs';
@@ -54,8 +55,8 @@ function fakeGithub(over = {}) {
       return state.emptyRerunBody ? new Response(null, { status: 201 }) : Response.json({}, { status: 201 });
     }
     if (method !== 'GET') return new Response('', { status: 405 });
-    if ((m = /^\/repos\/o\/r\/actions\/runs\/(\d+)\/attempts\/1\/jobs$/.exec(p))) {
-      const jobs = state.attemptJobs[m[1]] ?? [realFailedJob(1)];
+    if ((m = /^\/repos\/o\/r\/actions\/runs\/(\d+)\/attempts\/(\d+)\/jobs$/.exec(p))) {
+      const jobs = state.attemptJobs[`${m[1]}/${m[2]}`] ?? state.attemptJobs[m[1]] ?? [realFailedJob(1)];
       return Response.json({ total_count: jobs.length, jobs });
     }
     if ((m = /^\/repos\/o\/r\/actions\/workflows\/([\w.-]+)\/runs$/.exec(p))) {
@@ -159,7 +160,7 @@ test('aSkippedRunNeverCounts', async () => {
   const skipped = serverRun({ id: 90, run_number: 9 });
   const gh = fakeGithub({ runs: [skipped], jobs: { 90: [SKIPPED_JOB] } });
   await assert.rejects(run(envFor({}), SHA, clocked(gh).options), /no green server run on the tree/);
-  assert.ok(gh.seen.includes('GET /repos/o/r/actions/runs/90/jobs?filter=all&per_page=100&page=1'), gh.seen.join('\n'));
+  assert.ok(gh.seen.includes('GET /repos/o/r/actions/runs/90/jobs?filter=all&per_page=30&page=1'), gh.seen.join('\n'));
   // Beside a real green run, the skipped one is passed over.
   const both = fakeGithub({ runs: [skipped, serverRun({ id: 80, run_number: 8 })], jobs: { 90: ['same-tree: skipped'] } });
   assert.equal((await run(envFor({}), SHA, clocked(both).options)).id, 80);
@@ -177,12 +178,42 @@ test('a skipped job on a later page of the jobs still counts', async () => {
   gh.fetchImpl = async (url, init) => {
     if (url.pathname === '/repos/o/r/actions/runs/77/jobs') {
       const page = Number(url.searchParams.get('page'));
+      const size = Number(url.searchParams.get('per_page'));
       gh.seen.push(`GET ${url.pathname}${url.search}`);
-      return Response.json({ total_count: names.length, jobs: names.slice((page - 1) * 100, page * 100).map((name) => ({ name })) });
+      return Response.json({ total_count: names.length, jobs: names.map((name, i) => ({ id: i + 1, name })).slice((page - 1) * size, page * size) });
     }
     return base(url, init);
   };
   await assert.rejects(run(envFor({}), SHA, clocked(gh).options), /no green server run on the tree/);
+});
+
+test('a run of 11 attempts whose long pages are a 502 is still judged by every job', async () => {
+  // Run 52301644812 stopped alpha.50: GitHub could not make a page of 100 of its 165 jobs in 10 s, 8 times of 8.
+  const listing = (names, total = names.length) => {
+    const gh = fakeGithub({ runs: [serverRun()] });
+    const base = gh.fetchImpl;
+    gh.fetchImpl = async (url, init) => {
+      if (url.pathname !== '/repos/o/r/actions/runs/77/jobs') return base(url, init);
+      const size = Number(url.searchParams.get('per_page'));
+      const page = Number(url.searchParams.get('page'));
+      if (size > 10) return new Response('', { status: 502 });
+      return Response.json({ total_count: total, jobs: names.map((name, i) => ({ id: i + 1, name })).slice((page - 1) * size, page * size) });
+    };
+    return run(envFor({}), SHA, clocked(gh).options);
+  };
+  const names = Array.from({ length: 165 }, (_, i) => `job ${i}`);
+  assert.equal((await listing(names)).id, 77);
+  await assert.rejects(listing([...names, SKIPPED_JOB]), /no green server run on the tree/);
+  await assert.rejects(listing(names, 166), /cannot list every job of .*runs\/77\/jobs/);
+});
+
+test('a finished run whose job list is empty is refused by both gates, never green', async () => {
+  const gh = fakeGithub({ runs: [serverRun()], jobs: { 77: [] } });
+  await assert.rejects(run(envFor({}), SHA, clocked(gh).options), /cannot list every job/);
+  // Not even with main's push proof beside it, and nothing is dispatched on a list that is nonsense.
+  const dgh = fakeGithub({ runs: [gpuiRun({ id: 91 })], jobs: { 91: [] } });
+  await assert.rejects(run(desktopEnv({}), SHA, desktop(clocked(dgh).options)), /cannot list every job/);
+  assert.equal(dgh.dispatches.length, 0);
 });
 
 test('the server gate refuses a tree without a green server run', async () => {
@@ -526,7 +557,7 @@ test('a green server run does not satisfy the desktop-gpui gate, nor a desktop-g
   await assert.rejects(run(envFor({}), SHA, clocked(fakeGithub({ runs: [gpuiRun()] })).options), /no green server run/);
 });
 
-// ---------------------------------------------------------------- a starved dispatched run is re-run once
+// ---------------------------------------------------------------- a starved dispatched run is re-run while the bound lasts
 const redOnlyStarved = (gh, clock) => {
   gh.attemptJobs[500] = [greenJob(11), starvedJob(12, '')];
   gh.onDispatch = (s) => s.runs.push(releaseRun(clock, { conclusion: 'failure' }));
@@ -546,7 +577,7 @@ test('a_dispatched_run_red_only_from_a_starved_job_is_rerun_once_and_its_green_a
   assert.equal(found.run_attempt, 2);
   assert.deepEqual(gh.reruns, ['500']);
   assert.deepEqual(gh.seen.filter((s) => s.startsWith('POST') && s.includes('rerun')), ['POST /repos/o/r/actions/runs/500/rerun-failed-jobs']);
-  assert.ok(gh.seen.includes('GET /repos/o/r/actions/runs/500/attempts/1/jobs?per_page=100&page=1'));
+  assert.ok(gh.seen.includes('GET /repos/o/r/actions/runs/500/attempts/1/jobs?per_page=30&page=1'));
   const log = lines.join('\n');
   assert.match(log, /ids 12/);
   assert.ok(!log.includes('gpui-mac-package'), 'no job name in the log');
@@ -562,11 +593,48 @@ test('a_dispatched_run_with_a_real_failure_is_refused_without_a_rerun', async ()
   assert.ok(gh.seen.every((s) => !s.includes('rerun')));
 });
 
-test('a_rerun_attempt_that_is_red_again_is_refused_without_a_second_rerun', async () => {
+test('a_run_that_starves_again_is_rerun_until_an_attempt_is_green', async () => {
   const gh = fakeGithub();
   const { clock, options } = clocked(gh);
   redOnlyStarved(gh, clock);
-  // The second attempt is red again; its own listing (attempt 1's jobs stay starved-only) would allow a rerun if the gate looped.
+  gh.onRerun = (s) => {
+    const attempt = s.reruns.length + 1;
+    Object.assign(s.runs.find((x) => x.id === 500), { run_attempt: attempt, status: 'completed', conclusion: attempt === 5 ? 'success' : 'failure' });
+  };
+  assert.equal((await run(desktopEnv({}), SHA, desktop(options))).run_attempt, 5);
+  assert.equal(gh.reruns.length, 4);
+  // Each attempt is judged by its own jobs.
+  for (const attempt of [1, 2, 3, 4]) assert.ok(gh.seen.includes(`GET /repos/o/r/actions/runs/500/attempts/${attempt}/jobs?per_page=30&page=1`), `attempt ${attempt}`);
+});
+
+test('the_gate_stops_rerunning_at_the_attempt_limit_and_at_its_bound', async () => {
+  // Answers at once, so only the attempt limit can end it.
+  const quick = fakeGithub();
+  const q = clocked(quick);
+  redOnlyStarved(quick, q.clock);
+  quick.onRerun = (s) => Object.assign(s.runs.find((x) => x.id === 500), { run_attempt: s.reruns.length + 1 });
+  await assert.rejects(run(desktopEnv({}), SHA, desktop(q.options)), /run 500 .*concluded failure/);
+  assert.equal(quick.reruns.length, MAX_ATTEMPTS - 1);
+  // Sixteen minutes an attempt, as GitHub takes: the bound ends it, once extended and no further.
+  const slow = fakeGithub();
+  let until = 0;
+  const c = clocked(slow, { onSleep: (clock) => {
+    const r = slow.runs.find((x) => x.id === 500);
+    if (r?.status === 'in_progress' && clock.now >= until) Object.assign(r, { status: 'completed', conclusion: 'failure' });
+  } });
+  redOnlyStarved(slow, c.clock);
+  slow.onRerun = (s) => { until = c.clock.now + 16 * 60000; Object.assign(s.runs.find((x) => x.id === 500), { run_attempt: s.reruns.length + 1, status: 'in_progress', conclusion: null }); };
+  const started = c.clock.now;
+  await assert.rejects(run(desktopEnv({}), SHA, desktop(c.options)), /run 500 .*(still in_progress after 340 min|concluded failure)/);
+  assert.ok(c.clock.now - started <= BOUND_MS + RERUN_BOUND_MS);
+  assert.ok(slow.reruns.length >= 19 && slow.reruns.length < MAX_ATTEMPTS, String(slow.reruns.length));
+});
+
+test('a_rerun_attempt_with_a_real_failure_is_refused_without_a_second_rerun', async () => {
+  const gh = fakeGithub();
+  const { clock, options } = clocked(gh);
+  redOnlyStarved(gh, clock);
+  gh.attemptJobs['500/2'] = [realFailedJob(11), starvedJob(12, '')];
   gh.onRerun = (s) => Object.assign(s.runs.find((x) => x.id === 500), { run_attempt: 2, status: 'completed', conclusion: 'failure' });
   await assert.rejects(run(desktopEnv({}), SHA, desktop(options)), /run 500 .*concluded failure/);
   assert.equal(gh.seen.filter((s) => s.startsWith('POST') && s.includes('rerun')).length, 1);
@@ -581,13 +649,14 @@ test('a_refused_rerun_post_refuses_the_release', async () => {
 });
 
 test('the_rerun_extends_the_bound_by_RERUN_BOUND_MS', async () => {
-  assert.equal(RERUN_BOUND_MS, 120 * 60 * 1000);
+  // GitHub ends a hosted job after 360 minutes, and the gate must refuse in its own words before that.
+  assert.equal(BOUND_MS + RERUN_BOUND_MS, 340 * 60 * 1000);
   const gh = fakeGithub();
   const { clock, options } = clocked(gh);
   redOnlyStarved(gh, clock);
   gh.onRerun = (s) => Object.assign(s.runs.find((x) => x.id === 500), { run_attempt: 2, status: 'in_progress', conclusion: null });
   const started = clock.now;
-  await assert.rejects(run(desktopEnv({}), SHA, desktop(options)), /run 500 .*still in_progress after 270 min/);
+  await assert.rejects(run(desktopEnv({}), SHA, desktop(options)), /run 500 .*still in_progress after 340 min/);
   const waited = clock.now - started;
   assert.ok(waited > BOUND_MS, `kept waiting past BOUND_MS (${waited} ms)`);
   assert.ok(waited <= BOUND_MS + RERUN_BOUND_MS, `ended within the extended bound (${waited} ms)`);

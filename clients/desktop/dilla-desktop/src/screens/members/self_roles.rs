@@ -444,15 +444,15 @@ pub fn section(
     );
     let mut page = Section::new(head);
     let Some(list) = state.roles.self_roles.get(&community).cloned() else {
-        return page
-            .block(Skeleton::new(
+        let page = match super::roles_not_loaded("self-roles-error", w, "self", community, cx) {
+            Some(failed) => page.block(failed),
+            None => page.block(Skeleton::new(
                 "self-roles-loading",
                 2,
                 t("admin.bot.loading"),
-            ))
-            .into_div()
-            .id("settings-self-roles")
-            .into_any_element();
+            )),
+        };
+        return page.into_div().id("settings-self-roles").into_any_element();
     };
     let busy = boxes_disabled(w, cx);
     let manages = access.loaded && access.manage_roles;

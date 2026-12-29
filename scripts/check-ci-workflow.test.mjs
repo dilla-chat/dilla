@@ -234,6 +234,24 @@ test('the pin rule reads composite actions and .yaml files, exempts local action
     assert.ok(problems.some((p) => p.startsWith('x.yml')), `${step}: ${problems.join('\n')}`);
   }
   assertReported(withFile('.github/workflows/x.yml', 'a: b: c\n'), 'x.yml: invalid YAML');
+  // What the parser gives back more often than it is written: an aliased step.
+  assertReported(withFile('.github/workflows/x.yml', `jobs:\n  x:\n    steps: &s\n      - uses: ${use('actions/checkout')}\n  y:\n    steps: *s\n`), 'x.yml: a "uses:" is repeated by a YAML alias');
+});
+
+test('the pin rule takes an action from the YAML, not from a text that only looks like one', () => {
+  const block = (style, uses) => `jobs:\n  x:\n    steps:\n      - run: ${style}\n          cat > w.yml <<'E'\n          - uses: ${uses}\n          uses: ${uses}\n          E\n        env:\n          NOTE: "uses: ${uses}"\n      # - uses: ${uses}\n`;
+  const x = (text) => {
+    const root = workflowsRoot();
+    writeFileSync(join(root, '.github', 'workflows', 'x.yml'), text);
+    return checkActionPins(root);
+  };
+  for (const style of ['|', '|-', '>', '>-']) {
+    for (const uses of ['actions/checkout@v7', `actions/checkout@${'a'.repeat(40)} # v7`]) assert.deepEqual(x(block(style, uses)), [], `${style} ${uses}`);
+  }
+  // The step behind such a text is read, on its own line.
+  assertReported(x(`${block('|', 'actions/checkout@v6')}      - uses: actions/checkout@v7\n`), 'x.yml:12: actions/checkout@v7 must be pinned');
+  // A text does not hide the same action written in a way the check cannot read.
+  assertReported(x(`${block('|', 'actions/checkout@v7')}      - { uses: actions/checkout@v7 }\n`), 'x.yml:12: "uses: actions/checkout@v7" is written in a way this check cannot read');
 });
 
 test('unpinned takes out the commit and its version, and nothing else', () => {
@@ -1952,6 +1970,13 @@ test('the re-run-starved workflow is reported when it is missing', () => {
 test('each pinned property of the re-run-starved workflow is enforced', () => {
   const mutations = {
     'another trigger': [edit((doc) => { doc.on.pull_request = {}; }), 'must trigger only on workflow_run'],
+    'the asked run no longer an input': [edit((doc) => { delete doc.on.workflow_dispatch; }), 'must trigger only on workflow_run'],
+    'another input': [edit((doc) => { doc.on.workflow_dispatch.inputs.count = { type: 'string' }; }), 'must trigger only on workflow_run'],
+    'a person may ask': [edit((doc) => { doc.jobs.rerun.if = doc.jobs.rerun.if.replace(" && github.actor == 'github-actions[bot]'", ''); }), 'must be exactly'],
+    'asked on another branch': [edit((doc) => { doc.jobs.rerun.if = doc.jobs.rerun.if.replace(" && github.ref == 'refs/heads/main'", ''); }), 'must be exactly'],
+    'ASKED_RUN_ID removed': [edit((doc) => { delete step(doc, 'rerun', 'node scripts').env.ASKED_RUN_ID; }), 'ASKED_RUN_ID'],
+    'the input inline': [edit((doc) => { step(doc, 'rerun', 'node scripts').run = 'node scripts/ci-rerun-starved.mjs ${{ inputs.run_id }}'; }), 'interpolated inline'],
+    'the event name from elsewhere': [edit((doc) => { step(doc, 'rerun', 'node scripts').env.GITHUB_EVENT_NAME = 'workflow_dispatch'; }), 'must pass exactly'],
     'another upstream workflow': [edit((doc) => { doc.on.workflow_run.workflows = ['desktop-release']; }), 'must trigger only on workflow_run'],
     'only one CI workflow': [edit((doc) => { doc.on.workflow_run.workflows = ['server']; }), 'must trigger only on workflow_run of "server" and "desktop-gpui"'],
     'the deleted desktop workflow': [edit((doc) => { doc.on.workflow_run.workflows = ['server', 'desktop', 'desktop-gpui']; }), 'must trigger only on workflow_run of "server" and "desktop-gpui"'],
@@ -1962,6 +1987,8 @@ test('each pinned property of the re-run-starved workflow is enforced', () => {
     'job write-all': [edit((doc) => { doc.jobs.rerun.permissions = 'write-all'; }), 'only actions: write and contents: read'],
     'attempt guard removed': [edit((doc) => { doc.jobs.rerun.if = "github.event.workflow_run.conclusion != 'success'"; }), 'run_attempt == 1'],
     'conclusion guard loosened': [edit((doc) => { doc.jobs.rerun.if = "github.event.workflow_run.run_attempt == 1 && github.event.workflow_run.conclusion != 'success'"; }), 'must be exactly'],
+    'attempt 1 only again': [edit((doc) => { doc.jobs.rerun.if = `github.event.workflow_run.run_attempt == 1 && (${doc.jobs.rerun.if})`; }), 'must be exactly'],
+    'a later attempt of a sign run let through': [edit((doc) => { doc.jobs.rerun.if = doc.jobs.rerun.if.replace("github.event.workflow_run.run_attempt == 1 || github.event.workflow.path != '.github/workflows/desktop-sign.yml'", 'true'); }), 'must be exactly'],
     'if with an or': [edit((doc) => { doc.jobs.rerun.if += ' || always()'; }), 'must be exactly'],
     'a cancelled CI run let through': [edit((doc) => { doc.jobs.rerun.if = doc.jobs.rerun.if.replace(" && github.event.workflow.path == '.github/workflows/desktop-sign.yml'", ''); }), 'must be exactly'],
     "the sign run known by its title": [edit((doc) => { doc.jobs.rerun.if = doc.jobs.rerun.if.replace("github.event.workflow.path == '.github/workflows/desktop-sign.yml'", "github.event.workflow_run.name == 'desktop sign'"); }), 'must be exactly'],
@@ -2828,6 +2855,13 @@ test('desktop-gpui nightly-report is pinned: main nightly tier, !cancelled(), ne
   assert.ok(needs.some((p) => p.includes('must need every other job')), needs.join('\n'));
   const wide = gpuiProblems((text) => text.replace('      issues: write\n', '      issues: write\n      pull-requests: write\n'));
   assert.ok(wide.some((p) => p.includes('nothing broader')), wide.join('\n'));
+  // It reads its own run's jobs, to tell a nightly that is only starved from one that failed; it can re-run nothing.
+  const rerun = gpuiProblems(inJob('nightly-report', '      actions: read\n', '      actions: write\n'));
+  assert.ok(rerun.some((p) => p.includes('nothing broader')), rerun.join('\n'));
+  const blind = gpuiProblems(inJob('nightly-report', '      actions: read\n', ''));
+  assert.ok(blind.some((p) => p.includes('nothing broader')), blind.join('\n'));
+  const lone = gpuiProblems(inJob('nightly-report', '            scripts/ci-rerun-starved.mjs\n', ''));
+  assert.ok(lone.some((p) => p.includes('nightly-report must check out exactly')), lone.join('\n'));
   const none = gpuiProblems((text) => text.replace('      issues: write\n', ''));
   assert.ok(none.some((p) => p.includes('nothing broader')), none.join('\n'));
   // The report reads the needs as the ok jobs do: the whole context, in one quoted argument. A list the shell splits
@@ -3637,7 +3671,7 @@ test('a failed store-submit leaves the desktop sign run green, so releases-feed 
   // (The small evaluator reads no number literals: the attempt is compared as a string.)
   for (const job of Object.values(rerunIf)) {
     if (typeof job.if !== 'string') continue;
-    const expr = job.if.replace('run_attempt == 1', "run_attempt == '1'");
+    const expr = job.if.replaceAll('run_attempt == 1', "run_attempt == '1'");
     assert.equal(evalExpression(expr, ctx(['store-submit'])), false, 'ci-rerun-starved ignores a Store failure');
     assert.equal(evalExpression(expr, ctx(['publish'])), true, 'and still reacts to a failed publish');
   }
@@ -3659,8 +3693,22 @@ test('starved_watchdog_is_pinned_whole_and_nothing_waits_for_it', () => {
   assert.deepEqual(job.permissions, { actions: 'write', contents: 'read' });
   assert.ok(!('environment' in job) && !/secrets/.test(JSON.stringify(job)));
   for (const [name, other] of Object.entries(jobs)) assert.ok(![other.needs ?? []].flat().includes('starved-watchdog'), name);
-  // The marker is an own step before the cancel, and the cancel is last.
-  assert.deepEqual(job.steps.slice(-2).map((step) => step.name), [SIGN_STARVED_MARKER, SIGN_CANCEL_STEP]);
+  // The marker is an own step, and the cancel is last: nothing after it is sure to run.
+  assert.deepEqual(job.steps.slice(-3).map((step) => step.name), [SIGN_STARVED_MARKER, 'Ask for the answer', SIGN_CANCEL_STEP]);
+  // Only a run the automation dispatched asks (the end of any other raises a workflow_run by itself), and a refused ask
+  // never keeps the run from being cancelled.
+  const ask = job.steps.at(-2);
+  assert.equal(ask.if, "steps.watch.outputs.starved == 'true' && github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]'");
+  const dir = mkdtempSync(join(tmpdir(), 'dilla-ask-'));
+  try {
+    writeFileSync(join(dir, 'gh'), '#!/bin/sh\nprintf \'%s\\n\' "$@" > "$ARGS_FILE"\nexit 1\n', { mode: 0o755 });
+    const ran = spawnSync('bash', ['--noprofile', '--norc', '-e', '-c', ask.run], { encoding: 'utf8', env: { PATH: `${dir}:${process.env.PATH}`, ARGS_FILE: join(dir, 'args'), GITHUB_REPOSITORY: 'o/r', GITHUB_RUN_ID: '42' } });
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.match(ran.stdout, /^::warning/);
+    assert.deepEqual(readFileSync(join(dir, 'args'), 'utf8').trim().split('\n'), ['api', '--silent', '-X', 'POST', 'repos/o/r/actions/workflows/ci-rerun-starved.yml/dispatches', '-f', 'ref=main', '-f', 'inputs[run_id]=42']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
   // ci-rerun-starved.mjs reads the jobs by name: they run under their own keys, with no display name over them.
   assert.deepEqual([SIGN_WATCHDOG_JOB, SIGN_BUILD_JOBS], ['starved-watchdog', ['build-mac', 'build-win']]);
   for (const name of [SIGN_WATCHDOG_JOB, ...SIGN_BUILD_JOBS]) assert.ok(jobs[name] && !('name' in jobs[name]), name);
@@ -3686,6 +3734,10 @@ test('starved_watchdog_is_pinned_whole_and_nothing_waits_for_it', () => {
     [`      - name: ${SIGN_STARVED_MARKER}\n        if: steps.watch.outputs.starved == 'true'\n`, `      - name: ${SIGN_STARVED_MARKER}\n`],
     ["      - name: Cancel this run\n        if: steps.watch.outputs.starved == 'true'\n", '      - name: Cancel this run\n        if: always()\n'],
     ['sign-cancel\n', 'sign-cancel || true\n'],
+    [" && github.event_name == 'workflow_dispatch' && github.actor == 'github-actions[bot]'", ''],
+    ['ci-rerun-starved.yml/dispatches', 'desktop-sign.yml/dispatches'],
+    ['-f ref=main', '-f ref=other'],
+    ['inputs[run_id]=$GITHUB_RUN_ID', 'inputs[run_id]=1'],
   ]) assertReported(watch(from, to), whole);
   // No job may wait for it.
   assertReported(gpuiSignProblems(inJob('publish', '    needs: [gate, attach]\n', '    needs: [gate, attach, starved-watchdog]\n')), 'job "publish" must need exactly gate, attach');
@@ -3749,16 +3801,26 @@ test('a_sign_run_the_automation_dispatched_asks_for_the_releases_feed_itself', (
 });
 
 test('the re-run-starved workflow lets a cancelled desktop sign run through, and no other cancelled run', () => {
-  const rule = yaml.load(readFileSync(join(REPO_ROOT, RERUN), 'utf8')).jobs.rerun.if.replace('run_attempt == 1', "run_attempt == '1'");
+  const rule = yaml.load(readFileSync(join(REPO_ROOT, RERUN), 'utf8')).jobs.rerun.if.replaceAll('run_attempt == 1', "run_attempt == '1'");
   const passes = (conclusion, path, attempt = '1') => evalExpression(rule, { github: { event: { workflow: { path }, workflow_run: { conclusion, run_attempt: attempt } } } });
   const [sign, server, gpui] = ['desktop-sign', 'server', 'desktop-gpui'].map((name) => `.github/workflows/${name}.yml`);
   for (const path of [sign, server, gpui]) {
     assert.equal(passes('failure', path), true, path);
     assert.equal(passes('success', path), false, path);
-    assert.equal(passes('failure', path, '2'), false, path);
   }
+  // A CI run that starves again is answered again (the script holds the limits); a sign run on its first attempt only.
+  for (const attempt of ['2', '11']) assert.deepEqual([sign, server, gpui].map((path) => passes('failure', path, attempt)), [false, true, true], attempt);
   assert.deepEqual([sign, server, gpui].map((path) => passes('cancelled', path)), [true, false, false]);
-  assert.equal(passes('cancelled', sign, '2'), false);
+  assert.deepEqual([sign, server, gpui].map((path) => passes('cancelled', path, '2')), [false, false, false]);
+});
+
+test('the re-run-starved workflow is started by hand only by the automation, on main', () => {
+  const rule = yaml.load(readFileSync(join(REPO_ROOT, RERUN), 'utf8')).jobs.rerun.if.replaceAll('run_attempt == 1', "run_attempt == '1'");
+  const passes = (github) => evalExpression(rule, { github: { event_name: 'workflow_dispatch', ref: 'refs/heads/main', actor: 'github-actions[bot]', event: {}, ...github } });
+  assert.equal(passes({}), true);
+  assert.equal(passes({ actor: 'someone' }), false);
+  assert.equal(passes({ ref: 'refs/heads/feature' }), false);
+  assert.equal(passes({ event_name: 'workflow_run' }), false);
 });
 
 test('the MSIX is never a release asset, in SHA256SUMS or in the feed', () => {
@@ -3989,7 +4051,7 @@ test('publish_rechecks_the_draft_after_the_wait_and_publishes_last', () => {
 
 // The security review of the rewrite: an expression, a secret or the triggering run that the readers above did not see.
 test('the triggering run is refused outside an expression too, and so is the whole event', () => {
-  const RERUN_IF = "    if: github.event.workflow_run.run_attempt == 1";
+  const RERUN_IF = "    if: (github.event.workflow_run.conclusion == 'failure'";
   for (const member of ['head_sha', 'head_branch', 'head_repository', 'head_commit', 'pull_requests']) {
     for (const spelled of [`github.event.workflow_run.${member}`, `GITHUB.EVENT.WORKFLOW_RUN.${member.toUpperCase()}`, `github.event.workflow_run['${member}']`, `github['event']['workflow_run']['${member}']`]) {
       // A bare `if:` needs no ${{ }}, and a script line is not an expression at all.

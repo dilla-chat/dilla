@@ -1284,6 +1284,18 @@ pub struct MessagesState {
     /// read, with why (channel.ts `openChannelFlow` rejects the open with the same error). The timeline itself is
     /// absent: what the store holds is never shown while a removal may be missing from it.
     pub unavailable: HashMap<ChannelId, TimelineUnavailable>,
+    /// The messages this device sends that no outbox holds yet, in the order they were sent
+    /// ([`crate::features::sending`]).
+    pub sending: Vec<Sending>,
+}
+
+/// A message on its way to the outbox.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sending {
+    pub(crate) id: u64,
+    pub channel: ChannelId,
+    /// Its row: pending, and with no message id yet.
+    pub item: TimelineItem,
 }
 
 /// Why a channel's timeline cannot be shown (Task 2). Never carries message content.

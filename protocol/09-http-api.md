@@ -2394,8 +2394,8 @@ user, or the client address (IPv6 keyed by `/64`, not `/128`). A refusal never r
 then gives back: an `Allow`-style check mutates nothing when it refuses. `retry_after_ms` in the
 error array is the bucket's actual deficit, rounded up to the next millisecond; the `Retry-After`
 header carries the same value in whole seconds. The commit and proposal paths are metered
-separately and loosely, so the delivery service's own throttle never becomes the reason its
-committer-election watchdog removes a device.
+separately and loosely, so the delivery service's own throttle never becomes the reason a
+device loses its committer-election rounds.
 
 The public webhook route `POST /hooks/{webhook_id}/{secret}` has buckets of its own (`10` §
 Webhooks): `webhook_address_all` (per client address, 10 per second, burst 50) and `webhook_prefix_all`

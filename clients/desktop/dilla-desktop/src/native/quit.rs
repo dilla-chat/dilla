@@ -6,9 +6,10 @@
 //! counts. A guard reads the instance's state at once ([`instance_guard`]):
 //! - `active_call`: its client's own call is not idle (joining, live or reconnecting; Shell.tsx `call.channelId !==
 //!   null || call.recoveryChannelId !== null`);
-//! - `unsaved_draft`: files in one of its attachment trays (lost at quit), or composer text not written to the
-//!   instance's prefs yet (the composer writes its draft 400 ms after the last change; the web's `pendingInput()`).
-//!   A draft already in the prefs is not at risk: the native composer keeps drafts across restarts, which the web's
+//! - `unsaved_draft`: files in one of its attachment trays (lost at quit); composer text that is not kept yet (the
+//!   composer writes its draft 400 ms after the last change; the web's `pendingInput()`); or a message no outbox holds yet
+//!   (it would not be sent, but be a draft again).
+//!   A draft already in the store is not at risk: the native composer keeps drafts across restarts, which the web's
 //!   in-memory drafts did not;
 //! - `answered`: always, since a guard runs on the UI thread. The shell's "not responding" path stays for a provider
 //!   that cannot tell.
@@ -31,18 +32,13 @@ use std::rc::Rc;
 use dilla_client::Client;
 use dilla_client::calls::CallPhase;
 use dilla_client::seams::InstanceId;
-use dilla_desktop_ui::components::confirm_dialog::{ConfirmDialog, Tone};
-use dilla_desktop_ui::components::dialog::{Dialog as Modal, DialogKind, InitialFocus};
-use dilla_desktop_ui::text::{line_height, paragraph};
-use dilla_desktop_ui::tokens::{color, text};
-use gpui::{
-    AnyElement, AnyWindowHandle, App, Global, IntoElement, ParentElement, Styled, Window, WindowId,
-    div,
-};
+use dilla_desktop_ui::components::confirm_dialog::{ConfirmDialog, Tone, notice};
+use gpui::{AnyElement, AnyWindowHandle, App, Global, IntoElement, Window, WindowId};
 
 use super::{GuardState, NativeShell, QuitAnswer, QuitReason, QuitRequest, WindowEvent};
 
-/// beta.5 `main.ts` copy, word for word (none of it is in the web client's string catalogue).
+/// beta.5 `main.ts` copy (none of it is in the web client's string catalogue). What it said of unsent text is not true
+/// here, where a draft is kept: those two say what is.
 pub mod copy {
     pub const NOT_RESPONDING_TITLE: &str = "Dilla is not responding";
     pub const NOT_RESPONDING_MESSAGE: &str =
@@ -52,10 +48,10 @@ pub mod copy {
     pub const KEEP_OPEN: &str = "Keep Dilla open";
     pub const QUIT_ANYWAY: &str = "Quit anyway";
     pub const IN_USE_TITLE: &str = "Quit Dilla?";
-    pub const IN_USE_MESSAGE: &str =
-        "Quitting leaves your call and discards text you haven’t sent.";
+    pub const IN_USE_MESSAGE: &str = "Quitting leaves your call. Something is not sent yet. Text is kept as a draft. Files are not kept.";
     pub const IN_USE_CALL: &str = "Quitting leaves your call.";
-    pub const IN_USE_DRAFT: &str = "Quitting discards text you haven’t sent.";
+    pub const IN_USE_DRAFT: &str =
+        "Something is not sent yet. Text is kept as a draft. Files are not kept.";
     pub const CANCEL: &str = "Cancel";
     pub const QUIT: &str = "Quit";
     pub const STILL_IN_USE_TITLE: &str = "Dilla is still in use";
@@ -193,13 +189,21 @@ pub fn guard(id: InstanceId, cx: &mut App) {
 
 /// What instance `id` would lose if the app quit now.
 pub fn instance_guard(id: InstanceId, cx: &App) -> GuardState {
-    let Some(client) = crate::windows::running_client(cx, id) else {
-        return GuardState::IDLE;
+    crate::windows::running_client(cx, id)
+        .map_or(GuardState::IDLE, |client| client_guard(id, &client, cx))
+}
+
+/// What instance `id`, whose client is `client`, would lose.
+pub fn client_guard(id: InstanceId, client: &Rc<Client>, cx: &App) -> GuardState {
+    let (active_call, sending) = {
+        let states = client.state();
+        let state = states.borrow();
+        let in_call = state.voice.call.phase != CallPhase::Idle;
+        (in_call, !state.messages.sending.is_empty())
     };
-    let active_call = client.state().borrow().voice.call.phase != CallPhase::Idle;
     GuardState {
         active_call,
-        unsaved_draft: has_files(&client, cx) || has_unwritten_text(id, &client, cx),
+        unsaved_draft: sending || has_files(client, cx) || has_unwritten_text(id, client, cx),
         answered: true,
     }
 }
@@ -215,9 +219,12 @@ fn has_files(client: &Client, cx: &App) -> bool {
         })
 }
 
-/// A composer of instance `id` holds text its draft in the prefs does not have yet: every composer of each window counts,
+/// The store does not have all the drafts, or a composer of instance `id` holds text its draft does not have yet: every composer of each window counts,
 /// the channel's (against its channel's draft) and the thread pane's (against its thread's).
 fn has_unwritten_text(id: InstanceId, client: &Rc<Client>, cx: &App) -> bool {
+    if !client.drafts().flush() {
+        return true;
+    }
     let Some(ui) = cx.try_global::<crate::screens::attachments::ui::AttachmentsUi>() else {
         return false;
     };
@@ -237,12 +244,7 @@ fn has_unwritten_text(id: InstanceId, client: &Rc<Client>, cx: &App) -> bool {
             unwritten_in(
                 &crate::screens::commands::picker_states(window, cx),
                 crate::screens::threads::composer_of(window, cx),
-                &|| {
-                    client
-                        .prefs()
-                        .get(&crate::screens::messages::composing::draft_key(channel))
-                        .unwrap_or_default()
-                },
+                &|| client.drafts().channel(channel),
                 &|root| client.threads().draft(root),
             )
         })
@@ -368,7 +370,7 @@ pub fn overlay(window: &Window, cx: &App) -> Option<AnyElement> {
     Some(element(dialog, call, draft))
 }
 
-/// The Signal confirmation for `dialog`: [`ConfirmDialog`] for a question, a [`Modal`] with only the safe button for
+/// The Signal confirmation for `dialog`: [`ConfirmDialog`] for a question, a [`notice`] with only the safe button for
 /// "Dilla is still in use".
 pub fn element(dialog: Dialog, call: bool, draft: bool) -> AnyElement {
     let body = dialog.body_for(call, draft);
@@ -385,24 +387,9 @@ pub fn element(dialog: Dialog, call: bool, draft: bool) -> AnyElement {
         .on_confirm(|_, cx| answer(QuitAnswer::Quit, cx))
         .on_close(|_, cx| answer(QuitAnswer::Stay, cx))
         .into_any_element(),
-        None => {
-            // ConfirmDialog's head and body without its confirm button.
-            let description = div().flex().flex_col().children(paragraph(
-                &body,
-                text::UI,
-                line_height(text::UI, 1.5),
-                color::FG_2,
-                440.0 - 36.0,
-            ));
-            Modal::new(DIALOG_ID, dialog.title(), dialog.stay_label())
-                .kind(DialogKind::Confirm)
-                .description(description)
-                .a11y_description(body)
-                .body(div())
-                .initial_focus(InitialFocus::Close)
-                .on_close(|_, cx| answer(QuitAnswer::Stay, cx))
-                .into_any_element()
-        }
+        None => notice(DIALOG_ID, dialog.title(), &body, dialog.stay_label())
+            .on_close(|_, cx| answer(QuitAnswer::Stay, cx))
+            .into_any_element(),
     }
 }
 
@@ -421,7 +408,9 @@ fn host_window(cx: &App) -> Option<AnyWindowHandle> {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Context, Render, TestAppContext, VisualTestContext};
+    use gpui::{
+        Context, ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, div,
+    };
 
     use super::*;
 
@@ -606,11 +595,11 @@ mod tests {
         );
         assert_eq!(
             Dialog::InUse.body_for(false, true),
-            "Quitting discards text you haven’t sent."
+            "Something is not sent yet. Text is kept as a draft. Files are not kept."
         );
         assert_eq!(
             Dialog::InUse.body_for(true, true),
-            "Quitting leaves your call and discards text you haven’t sent."
+            "Quitting leaves your call. Something is not sent yet. Text is kept as a draft. Files are not kept."
         );
         assert_eq!(Dialog::InUse.body(), Dialog::InUse.body_for(true, true));
         for dialog in [Dialog::NotResponding, Dialog::InUse, Dialog::StillInUse] {

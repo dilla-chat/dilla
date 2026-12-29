@@ -145,6 +145,12 @@ fn transport(e: reqwest::Error) -> HttpError {
     HttpError::Transport(e.without_url().to_string())
 }
 
+/// The address of an instance that cannot be reached: a request to it fails at once, in the client itself. A port that
+/// nothing listens on does not: Windows tries it again for about two seconds before it says so, while a test's paused
+/// clock runs on.
+#[cfg(test)]
+pub(crate) const UNREACHABLE: &str = "unreachable://instance";
+
 impl ReqwestHttp {
     /// The same connection to the instance with a session of its own: what goes out over this one carries `auth`, and
     /// nothing else does.

@@ -233,12 +233,16 @@ pub type RefusalHook = Arc<dyn Fn(&str) + Send + Sync>;
 /// client stops its gateway and fails the account closed, as controller.ts `failInstanceSignerPin` does.
 pub type PinRefusedHook = Arc<dyn Fn() + Send + Sync>;
 
+/// Called when the instance refused this device's own proof as an HTTP call established its session again
+/// ([`SessionError::Revoked`]). No verdict yet: the client asks once more ([`crate::client::REVOKE_CONFIRM`]).
+pub type DeviceRefusedHook = Arc<dyn Fn() + Send + Sync>;
+
 /// The codes of a 401 to `POST /v1/devices/{id}/sessions` that are the instance's own word that this device may not sign
 /// in again: it was removed, or its account was deleted. Any other 401 (a proxy's, a login page's, a code this client does
 /// not know) says nothing about the device.
 const DEVICE_REFUSED: [&str; 2] = ["E_UNAUTHENTICATED", "E_ACCOUNT_DELETED"];
 
-fn device_refused(e: &HttpError) -> bool {
+pub(crate) fn device_refused(e: &HttpError) -> bool {
     DEVICE_REFUSED.iter().any(|code| e.is(401, code))
 }
 
@@ -270,6 +274,8 @@ pub struct Api {
     on_refusal: RefusalHook,
     /// Set once by the client ([`Api::on_pin_refused`]).
     pin_refused: std::sync::OnceLock<PinRefusedHook>,
+    /// Set once by the client ([`Api::on_device_refused`]).
+    device_refused: std::sync::OnceLock<DeviceRefusedHook>,
     /// One session establishment at a time (session.ts `inflight`), with how the last one ended.
     establishing: tokio::sync::Mutex<Option<Established>>,
     /// How many establishments ended: a caller that waited sees by it that one did.
@@ -327,6 +333,7 @@ impl Api {
             core,
             on_refusal,
             pin_refused: std::sync::OnceLock::new(),
+            device_refused: std::sync::OnceLock::new(),
             establishing: tokio::sync::Mutex::new(None),
             established: std::sync::atomic::AtomicU64::new(0),
         }
@@ -336,6 +343,11 @@ impl Api {
     /// ignored).
     pub fn on_pin_refused(&self, hook: PinRefusedHook) {
         let _ = self.pin_refused.set(hook);
+    }
+
+    /// What runs when the instance refuses this device to an HTTP call (set once; a later call is ignored).
+    pub fn on_device_refused(&self, hook: DeviceRefusedHook) {
+        let _ = self.device_refused.set(hook);
     }
 
     /// The host is not the pinned instance: nothing more is sent to it ([`AuthToken::close`]), and the next start does not
@@ -589,6 +601,11 @@ impl Api {
                             (self.on_refusal)(&refused.code);
                         }
                         return Err(refused);
+                    }
+                    Err(SessionError::Revoked) => {
+                        if let Some(hook) = self.device_refused.get() {
+                            hook();
+                        }
                     }
                     Ok(Ok(())) | Err(_) => {}
                 }
@@ -1601,7 +1618,7 @@ mod tests {
         Arc<SocketRequests>,
         Arc<std::sync::atomic::AtomicUsize>,
     ) {
-        scripted_at(script, "http://127.0.0.1:9")
+        scripted_at(script, crate::http::UNREACHABLE)
     }
 
     /// [`scripted`], its HTTP requests going to `base`.

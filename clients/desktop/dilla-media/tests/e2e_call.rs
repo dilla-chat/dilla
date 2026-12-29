@@ -39,6 +39,7 @@ async fn epoch_at_least(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 async fn desktop_call_through_dillad() {
+    tokio::task::spawn_blocking(MediaPeer::build).await.unwrap();
     let host = tokio::task::spawn_blocking(|| world::start_host("e2e-call"))
         .await
         .unwrap();

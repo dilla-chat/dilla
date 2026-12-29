@@ -1,9 +1,13 @@
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { starvation } from './ci-rerun-starved.mjs';
 
 /**
  * desktop-gpui's nightly report: a red nightly opens (or comments on) one tracking issue, a green one comments and closes
- * it. The release gate (CI speed plan, Task 5) refuses while an open issue with this title and label exists.
+ * it. A nightly that is red only because GitHub gave a job no runner is re-run by ci-rerun-starved.yml: while a re-run
+ * follows this opens no issue and adds no comment, and it says so when none follows any more. The release gate (CI speed
+ * plan, Task 5) refuses while an open issue with this title and label exists; without one it still needs a green run on
+ * the tree, so a starved nightly lets nothing through.
  *
  * Usage: GH_TOKEN=... GITHUB_REPOSITORY=owner/name node scripts/ci-nightly-issue.mjs <success|failure|cancelled> <run url>
  *        GH_TOKEN=... GITHUB_REPOSITORY=owner/name node scripts/ci-nightly-issue.mjs --needs <toJSON(needs)> -- <run url>
@@ -52,8 +56,14 @@ async function call({ token, fetchImpl, method = 'GET', path, body, tolerate = [
   return response.ok ? response.json() : null;
 }
 
-/** Opens, comments on or closes the tracking issue for this nightly's conclusion; resolves to what it did. */
-export async function report({ conclusion, runUrl, token, repo, fetchImpl = fetch }) {
+/** The job this script runs in (desktop-gpui.yml): still running, so it is left out when the attempt is judged. */
+export const REPORT_JOB = 'nightly-report';
+
+/**
+ * Opens, comments on or closes the tracking issue for this nightly's conclusion; resolves to what it did. `starved` is
+ * `starvation`'s answer: null for a real failure (or when it could not be told), else whether a re-run follows.
+ */
+export async function report({ conclusion, runUrl, token, repo, starved = null, fetchImpl = fetch }) {
   const api = (options) => call({ token, fetchImpl, ...options });
   const issues = await api({ path: `/repos/${repo}/issues?labels=${ISSUE_LABEL}&state=open&per_page=100` });
   const existing = issues.find((i) => i.title === ISSUE_TITLE && !i.pull_request);
@@ -63,13 +73,16 @@ export async function report({ conclusion, runUrl, token, repo, fetchImpl = fetc
     await api({ method: 'PATCH', path: `/repos/${repo}/issues/${existing.number}`, body: { state: 'closed', state_reason: 'completed' } });
     return 'closed';
   }
+  const gaveUp = starved?.again === false ? `ci-rerun-starved has given up on ${runUrl}: ${starved.why}. Some of its jobs never got a runner and nothing else failed, so \`gh run rerun ${runUrl.split('/').at(-1)} --failed\` tries again.` : null;
+  if (starved?.again) return 'quiet';
   if (existing) {
-    await api({ method: 'POST', path: `/repos/${repo}/issues/${existing.number}/comments`, body: { body: `The nightly is still red: ${runUrl}` } });
+    await api({ method: 'POST', path: `/repos/${repo}/issues/${existing.number}/comments`, body: { body: gaveUp ?? `The nightly is still red: ${runUrl}` } });
     return 'commented';
   }
+  const note = gaveUp ? `${gaveUp}\n\n` : '';
   // The first red nightly must not fail on a missing label; 422 is "already_exists".
   await api({ method: 'POST', path: `/repos/${repo}/labels`, body: { name: ISSUE_LABEL, color: 'b60205', description: 'desktop-gpui nightly failed' }, tolerate: [422] });
-  await api({ method: 'POST', path: `/repos/${repo}/issues`, body: { title: ISSUE_TITLE, labels: [ISSUE_LABEL], body: `The desktop-gpui nightly is red: ${runUrl}\n\nThis issue closes itself when a nightly goes green. While it is open, the desktop-gpui release gate refuses.` } });
+  await api({ method: 'POST', path: `/repos/${repo}/issues`, body: { title: ISSUE_TITLE, labels: [ISSUE_LABEL], body: `The desktop-gpui nightly is red: ${runUrl}\n\n${note}This issue closes itself when a nightly goes green. While it is open, the desktop-gpui release gate refuses.` } });
   return 'opened';
 }
 
@@ -90,6 +103,7 @@ const USAGE = 'usage: GH_TOKEN=... GITHUB_REPOSITORY=owner/name node scripts/ci-
 export async function main(args, env, fetchImpl = fetch) {
   let conclusion;
   let runUrl;
+  let starved = null;
   if (args[0] === '--needs') {
     if (args.length !== 4 || args[2] !== '--') throw new UsageError(USAGE);
     conclusion = conclusionOf(resultsOfNeeds(args[1]));
@@ -97,7 +111,13 @@ export async function main(args, env, fetchImpl = fetch) {
   } else [conclusion, runUrl] = args;
   const { GH_TOKEN: token, GITHUB_REPOSITORY: repo } = env;
   if (!['success', 'failure', 'cancelled'].includes(conclusion) || !runUrl || !token || !repo) throw new UsageError(USAGE);
-  return report({ conclusion, runUrl, token, repo, fetchImpl });
+  // Only the workflow's own form asks: it runs inside the run it reports. An answer that cannot be read is told as a failure.
+  if (args[0] === '--needs' && conclusion === 'failure' && /^[1-9]\d*$/.test(env.GITHUB_RUN_ID ?? '') && /^[1-9]\d*$/.test(env.GITHUB_RUN_ATTEMPT ?? '')) {
+    try {
+      starved = await starvation({ token, repository: repo, runId: env.GITHUB_RUN_ID, attempt: Number(env.GITHUB_RUN_ATTEMPT), self: REPORT_JOB, fetchImpl });
+    } catch (error) { console.error(`cannot tell whether the run is only starved (${error.message}); reported as a failure`); }
+  }
+  return report({ conclusion, runUrl, token, repo, starved, fetchImpl });
 }
 
 if (isMain) {

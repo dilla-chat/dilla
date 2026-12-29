@@ -10,10 +10,10 @@
 //! read-only line (`.d-composer__notice`, 12.5px `--fg-2`); over it, the mention list; below it, the counter near the
 //! 4000-byte budget.
 //!
-//! What the composer keeps: a draft per channel in the instance's prefs (`drafts.<channel>`), written as the text changes
-//! and read back when the channel is shown again; the typing signal (an "on" while text is being written, an "off" when it
-//! is sent or emptied); the mention list (arrows, Tab and Enter choose, Escape closes); Up in an empty field edits the
-//! newest own message.
+//! What the composer keeps: a draft per channel in the instance's encrypted store ([`dilla_client::features::drafts`]),
+//! written as the text changes and read back when the channel is shown again; the typing signal (an "on" while text is
+//! being written, an "off" when it is sent or emptied); the mention list (arrows, Tab and Enter choose, Escape closes);
+//! Up in an empty field edits the newest own message.
 
 use std::time::Duration;
 
@@ -85,7 +85,7 @@ const SYMBOL_FALLBACK: &str = "DejaVu Sans";
 const FIELD_PAD: f32 = 5.0;
 const FIELD_MAX: f32 = 220.0;
 
-/// How long a change waits before the draft is written to the prefs.
+/// How long a change waits before the draft is kept.
 const DRAFT_DELAY: Duration = Duration::from_millis(400);
 
 /// The rows the field grows to before it scrolls.
@@ -95,10 +95,12 @@ fn max_rows() -> usize {
 
 /// Emitted when the person sends the draft: its text, as it is posted (mentions encoded, a leading `//` folded), and the
 /// attachments taken from the channel's tray (Task 12's `take_for_send`; empty when there are none).
-pub struct Sent(
-    pub String,
-    pub Vec<dilla_client::features::attachments::Descriptor>,
-);
+pub struct Sent {
+    pub posted: String,
+    pub files: Vec<dilla_client::features::attachments::Descriptor>,
+    /// What stood in the field, which the person gets back if the post is refused.
+    pub typed: String,
+}
 
 pub struct Composer {
     pub input: Entity<TextareaState>,
@@ -619,8 +621,22 @@ fn chars_of_byte(s: &str, byte: usize) -> usize {
     s[..byte.min(s.len())].chars().count()
 }
 
+/// The channel's composer of a window, for [`keep_typed`].
+struct ChannelField(WeakEntity<Composer>);
+
+/// `window` closes, or the app quits: what was typed in the channel's field in the last [`DRAFT_DELAY`] is its draft now.
+/// A thread's field writes its draft with every change (`threads::view`, `on_input_event`).
+pub fn keep_typed(window: gpui::WindowId, cx: &mut gpui::App) {
+    let field = crate::per_window::get::<ChannelField>(window, cx).map(|f| f.0.clone());
+    if let Some(composer) = field.and_then(|f| f.upgrade()) {
+        composer.update(cx, |composer, cx| composer.flush_draft(cx));
+    }
+}
+
 impl Composer {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let field = ChannelField(cx.weak_entity());
+        crate::per_window::set(window.window_handle().window_id(), Some(field), cx);
         let input = cx.new(|cx| TextareaState::new(window, cx).submit_on_enter(true));
         let sub = cx.subscribe_in(&input, window, Self::on_input_event);
         Self {
@@ -695,13 +711,7 @@ impl Composer {
             return;
         };
         let value = self.input.read(cx).value();
-        let prefs = client.prefs();
-        let key = composing::draft_key(channel);
-        let _ = if value.is_empty() {
-            prefs.remove(&key)
-        } else {
-            prefs.set(&key, &value.to_string())
-        };
+        client.drafts().set_channel(channel, &value);
     }
 
     /// Writes the draft now instead of [`DRAFT_DELAY`] after the last key: the client is about to be let go, which drops
@@ -712,7 +722,35 @@ impl Composer {
         }
     }
 
-    /// The channel changed: its draft goes to the prefs, the next one is read back into the field.
+    /// Posts to this channel that were refused before the outbox had them: what was typed comes back into the field, before
+    /// what is there now. Whichever field shows the channel next takes it, also one of a window opened since.
+    fn take_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(client), Some(channel)) = (self.slots.client.clone(), self.loaded) else {
+            return;
+        };
+        let field = self.input.read(cx).focus_handle(cx);
+        let wid = window.window_handle().window_id();
+        // A command being filled in is text again, behind what comes back.
+        let there = || {
+            crate::screens::commands::chips::draft(&self.slots, &field, wid, cx)
+                .unwrap_or_else(|| self.input.read(cx).value().to_string())
+        };
+        if let Some(whole) = client.messages().take_back(channel, there) {
+            self.save = None;
+            self.put_text(&whole, window, cx);
+        }
+    }
+
+    /// `text` as if it had been typed: the command picker reads it anew.
+    fn put_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_text(text, None, window, cx);
+        let field = self.input.read(cx).focus_handle(cx);
+        let wid = window.window_handle().window_id();
+        crate::screens::commands::set_composer(wid, &field, cx);
+        crate::screens::commands::draft_changed(wid, text, cx);
+    }
+
+    /// The channel changed: its draft is kept, the next one is read back into the field.
     fn switch_channel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let next = self.slots.channel;
         if self.loaded == next {
@@ -736,7 +774,7 @@ impl Composer {
         let draft = match (&self.slots.client, next) {
             (Some(client), Some(channel)) => loaded_draft(
                 crate::screens::commands::with_memory(client, |m| m.take_reopen(here(channel))),
-                || client.prefs().get::<String>(&composing::draft_key(channel)),
+                || client.drafts().channel(channel),
             ),
             _ => String::new(),
         };
@@ -768,10 +806,7 @@ impl Composer {
             })
         });
         if let Some(text) = text {
-            self.set_text(&text, None, window, cx);
-            let field = self.input.read(cx).focus_handle(cx);
-            crate::screens::commands::set_composer(wid, &field, cx);
-            crate::screens::commands::draft_changed(wid, &text, cx);
+            self.put_text(&text, window, cx);
         }
     }
 
@@ -956,6 +991,7 @@ impl Composer {
         );
         let chipped = chips.is_some();
         let raw = chips.unwrap_or_else(|| self.input.read(cx).value().to_string());
+        let typed = raw.clone();
         if self.blocked().is_some() {
             return;
         }
@@ -986,6 +1022,7 @@ impl Composer {
                 crate::screens::commands::SendDecision::Post(text) => text,
                 crate::screens::commands::SendDecision::Handled => {
                     self.clear_sent(window, cx);
+                    self.write_draft(cx);
                     cx.notify();
                     return;
                 }
@@ -1031,11 +1068,16 @@ impl Composer {
         previews::stash_sent(window.window_handle().window_id(), ready);
         self.previews.clear();
         self.clear_sent(window, cx);
-        cx.emit(Sent(posted, attachments));
+        cx.emit(Sent {
+            posted,
+            files: attachments,
+            typed,
+        });
         cx.notify();
     }
 
-    /// The draft went (posted, or answered privately): the field empties, typing stops and the stored draft goes.
+    /// The draft went (posted, or answered privately): the field empties and typing stops. A post's stored draft goes with
+    /// the write that keeps the post (`Messages::hold`), so that the disk always has one of the two.
     fn clear_sent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.input.update(cx, |s, cx| s.set_value("", window, cx));
         self.mentions.dismissed = None;
@@ -1044,7 +1086,6 @@ impl Composer {
             client.messages().typing(channel, false);
         }
         self.save = None;
-        self.write_draft(cx);
     }
 
     /// The keys the textarea would take itself, offered to the mention list and the edit shortcut first.
@@ -1167,9 +1208,9 @@ fn here(channel: ChannelId) -> dilla_client::state::bot::Conversation {
 }
 
 /// The draft a composer loads for a channel (Task 30, CommandHost.tsx:123-129: an active row restores its text): the
-/// draft of an uncertain command to reopen wins over the stored `drafts.<channel>`.
-fn loaded_draft(reopen: Option<String>, stored: impl FnOnce() -> Option<String>) -> String {
-    reopen.or_else(stored).unwrap_or_default()
+/// draft of an uncertain command to reopen wins over the one that is kept.
+fn loaded_draft(reopen: Option<String>, stored: impl FnOnce() -> String) -> String {
+    reopen.unwrap_or_else(stored)
 }
 
 fn composer_label(target: &str) -> String {
@@ -1430,6 +1471,7 @@ impl Render for Composer {
         dilla_desktop_ui::ledge::begin(window, cx);
         self.switch_channel(window, cx);
         self.reopen(window, cx);
+        self.take_back(window, cx);
         // ComposerArea.tsx: a reply started (the toolbar's Reply) puts the keyboard in the field.
         let reply = crate::screens::threads::replying_of(&self.slots, cx)
             .filter(|r| Some(r.channel) == self.slots.channel)
@@ -2457,7 +2499,7 @@ mod tests {
 
     /// Task 30 (CommandHost.tsx:123-129, :293-296): an uncertain command's draft comes back into the composer of its
     /// conversation on the next draw, once; and when the composer next loads a conversation the person left, the draft
-    /// the command memory keeps for it wins over the stored `drafts.<channel>`.
+    /// the command memory keeps for it wins over the one that is kept.
     #[gpui::test]
     fn an_uncertain_command_reopens_its_draft(cx: &mut gpui::TestAppContext) {
         use dilla_client::features::bot::memory::CommandMemory;
@@ -2537,13 +2579,13 @@ mod tests {
         };
         let mut memory = CommandMemory::default();
         memory.uncertain(at_b, "/topic text:z", [1; 16], "topic\0text=z");
-        let stored = || Some("old".to_owned());
+        let stored = || "old".to_owned();
         assert_eq!(
             loaded_draft(memory.take_reopen(at_b), stored),
             "/topic text:z"
         );
         assert_eq!(loaded_draft(memory.take_reopen(at_b), stored), "old");
-        assert_eq!(loaded_draft(None, || None), "");
+        assert_eq!(loaded_draft(None, String::new), "");
     }
 
     /// Task 2c: a DM with a member whose identity changed (the core's gate holds `E_UMK_CHANGED`): the composer is paused

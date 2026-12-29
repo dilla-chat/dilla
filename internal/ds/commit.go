@@ -508,8 +508,8 @@ func (d *DS) commitLocked(ctx context.Context, s Session, groupID id.ID, c Commi
 	}
 
 	// (8b) the round is WON. Invariant 7's watchdog charges a lost round to the candidate of an
-	// overdue election that was acknowledged, and three of those remove the device from the group
-	// by an instance Remove — so the election must learn that this committer did what it was asked
+	// overdue election that was acknowledged, and after three of those the device is not asked again
+	// before a delay is over — so the election must learn that this committer did what it was asked
 	// to do. Nothing else tells it: `clearElection`'s other call sites are all inside
 	// RequestCommit, and `e.acked` is cleared only by the next round.
 	//
@@ -594,10 +594,9 @@ func (d *DS) checkAppliedProposals(ctx context.Context, g DeviceListVerifier, gr
 	// THE REMOVE CASE. OpenMLS commits only the later of two Removes of one leaf in the committer's
 	// queue order, so a committer that holds the DS's Remove of leaf L ahead of a member's own Remove
 	// of L commits the member's. Refusing that commit would refuse every such committer until the
-	// TTL — 24 h in a text group — and charge each a lost round, until three of them removed the
-	// committer itself; the member being removed sets the trap just by posting its own Remove before
-	// the kick lands, which it may. Within one epoch L holds exactly the device the DS's Remove
-	// recorded, so any Remove of L removes that device: the outcome is the one the DS's Remove has.
+	// TTL — 24 h in a text group; the member being removed sets the trap just by posting its own
+	// Remove before the kick lands, which it may. Within one epoch L holds exactly the device the DS's
+	// Remove recorded, so any Remove of L removes that device: the outcome is the one the DS's Remove has.
 	// The member's Remove has already passed clause 3 (below) against the proposer the PublicGroup
 	// authenticated, or the whole commit is refused. A member proposal still never stands in for
 	// the DS's without being committed: this counts only a Remove THIS commit applies.
@@ -638,6 +637,9 @@ func (d *DS) checkAppliedProposals(ctx context.Context, g DeviceListVerifier, gr
 			return nil, err
 		}
 		if !ok {
+			if !o.external {
+				d.endDelay(groupID, s.DeviceID, pending.Ref)
+			}
 			return nil, errCommitInvalid("outstanding_proposals",
 				fmt.Sprintf("the commit does not reference the outstanding proposal %x", pending.Ref))
 		}

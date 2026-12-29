@@ -61,6 +61,10 @@ pub enum SignInError {
     /// The account has no sealed backup on the instance (enrol.ts E_NO_BACKUP).
     #[error("the account has no recovery data on this instance")]
     NoBackup,
+    /// The account's recovery data is on the instance but cannot be read: the core refuses the sealed state object (or
+    /// the root, or the device list). A device that still holds the account repairs it when it is opened.
+    #[error("the account's recovery data on this instance is damaged")]
+    NoBackupState,
     /// The recovery key does not open the account's backup.
     #[error("this is not the recovery key of this account")]
     WrongKey,
@@ -82,7 +86,7 @@ pub enum SignInError {
     /// The local store failed.
     #[error("the local store failed: {0}")]
     Store(String),
-    /// Anything else, with its code.
+    /// Anything else, with its code: a stable one ([`SignInError::code`] passes nothing else on), never a text.
     #[error("signing in did not work ({0})")]
     Other(String),
 }
@@ -100,17 +104,33 @@ fn http_error(e: &HttpError) -> SignInError {
             retry_after_ms,
             ..
         } => SignInError::TooMany(*retry_after_ms),
-        HttpError::Status {
-            status: s, code, ..
-        } => SignInError::Other(code.clone().unwrap_or_else(|| format!("HTTP {s}"))),
+        HttpError::Status { code, .. } => {
+            SignInError::Other(code.clone().unwrap_or_else(|| "E_HTTP".into()))
+        }
         HttpError::Transport(t) => SignInError::Network(t.clone()),
-        HttpError::Decode(d) => SignInError::Other(format!("decode: {d}")),
+        HttpError::Decode(_) => SignInError::Other("E_DECODE".into()),
         HttpError::Unanswered { code, detail } => SignInError::Network(format!("{code}: {detail}")),
     }
 }
 
+/// The core's code alone: its detail is a text for developers.
 fn core_error(e: &dilla_core::client::ClientError) -> SignInError {
-    SignInError::Other(format!("{e:?}"))
+    SignInError::Other(e.code.to_owned())
+}
+
+/// The core's refusal of a key step ([`dilla_core::client::ClientCore::enrol_complete`]). It gives one code for each part
+/// of what the instance serves that has lost its form, the state object, the root and the device list, and for an older
+/// device list than the state names. A missing state object any device uploads again; a damaged one only the device whose
+/// own copy carries the newest list, the one that changed the list last (`account::backups::repair_backup_state`).
+fn complete_error(e: &dilla_core::client::ClientError) -> SignInError {
+    match e.code {
+        "E_RECOVERY_KEY" => SignInError::WrongKey,
+        "E_CORE_INPUT" => {
+            log::warn!("sign-in: the account's recovery data was refused (E_NO_BACKUP_STATE)");
+            SignInError::NoBackupState
+        }
+        _ => core_error(e),
+    }
 }
 
 /// What a password login still owes (enrol.ts `needs`).
@@ -137,6 +157,7 @@ impl SignInError {
             Self::DeviceCap => "E_FORBIDDEN".into(),
             Self::Expired => "E_SIGNIN_EXPIRED".into(),
             Self::NoBackup => "E_NO_BACKUP".into(),
+            Self::NoBackupState => "E_NO_BACKUP_STATE".into(),
             Self::WrongKey => "E_RECOVERY_KEY".into(),
             Self::KeyLength => "E_KEY_LENGTH".into(),
             Self::ListRace => "E_LIST_RACE".into(),
@@ -144,7 +165,7 @@ impl SignInError {
             Self::TooMany(_) => "E_RATE_LIMITED".into(),
             Self::Network(_) => "E_NETWORK".into(),
             Self::Store(_) => "E_STORE".into(),
-            Self::Other(code) => code.chars().take(48).collect(),
+            Self::Other(code) => crate::features::diagnostics::stable_code(code).to_owned(),
         }
     }
 }
@@ -332,6 +353,16 @@ pub fn normalise_recovery_key(typed: &str) -> Zeroizing<String> {
     key
 }
 
+/// An enrolment that is not finished goes, with its pending session: it holds the keys of no account.
+pub(crate) fn drop_enrolment(c: &mut ClientCore) -> Result<(), dilla_core::client::ClientError> {
+    let id = c.identity()?;
+    if crate::sync::api::Identity::decode(&id).is_some_and(|i| i.phase == 3) {
+        c.enrol_reset()?;
+        c.session_clear()?;
+    }
+    Ok(())
+}
+
 impl SignIn {
     /// A sign-in against `cfg`'s instance; nothing is sent yet.
     pub fn new(cfg: InstanceConfig, kc: Arc<dyn Keychain>) -> Result<Self, SignInError> {
@@ -409,14 +440,7 @@ impl SignIn {
         self.bound_first_factor = false;
         self.used_passkey = false;
         if self.core.is_some() {
-            let _ = self.with_core(|c| {
-                let id = c.identity()?;
-                if crate::sync::api::Identity::decode(&id).is_some_and(|i| i.phase == 3) {
-                    c.enrol_reset()?;
-                    c.session_clear()?;
-                }
-                Ok(())
-            });
+            let _ = self.with_core(drop_enrolment);
         }
         self.auth.clear();
     }
@@ -725,12 +749,15 @@ impl SignIn {
                 match crate::sync::api::Identity::decode(&c.identity()?) {
                     // An unregistered enrolment left by an earlier attempt is reused.
                     Some(i) if i.phase == 3 && i.user_id.is_none() => Ok(i.device_id),
-                    _ => c
-                        .enrol_begin(&instance.0)
-                        .map(|pair| decode_device_id(&pair)),
+                    // A registered one whose session this ceremony does not hold is of no use: the app was closed on it.
+                    _ => {
+                        drop_enrolment(c)?;
+                        c.enrol_begin(&instance.0)
+                            .map(|pair| decode_device_id(&pair))
+                    }
                 }
             })?
-            .ok_or_else(|| SignInError::Other("E_CORE_DECODE enrol_begin".into()))?;
+            .ok_or_else(|| SignInError::Other("E_CORE_DECODE".into()))?;
         let device_hex = hex(&device_id);
         let challenge = self
             .http
@@ -797,9 +824,9 @@ impl SignIn {
         match Value::decode(&reply.body) {
             Ok(Value::Array(a)) if a.len() >= 2 => match &a[0] {
                 Value::Bytes(b) => Ok(Some(b.clone())),
-                _ => Err(SignInError::Other("E_DECODE backup".into())),
+                _ => Err(SignInError::Other("E_DECODE".into())),
             },
-            _ => Err(SignInError::Other("E_DECODE backup".into())),
+            _ => Err(SignInError::Other("E_DECODE".into())),
         }
     }
 
@@ -821,16 +848,10 @@ impl SignIn {
                 &username,
                 now,
             )
-            .map_err(|e| {
-                if e.code == "E_RECOVERY_KEY" {
-                    SignInError::WrongKey
-                } else {
-                    core_error(&e)
-                }
-            })?
+            .map_err(|e| complete_error(&e))?
         };
         let (state_sealed, interrupted) = decode_signed_lists(&signed)
-            .ok_or_else(|| SignInError::Other("E_CORE_DECODE signed lists".into()))?;
+            .ok_or_else(|| SignInError::Other("E_CORE_DECODE".into()))?;
         let identity = self.with_core(|c| c.identity())?;
         let user_id = crate::sync::api::Identity::decode(&identity)
             .and_then(|i| i.user_id)
@@ -899,11 +920,9 @@ impl SignIn {
     fn wipe(&mut self) -> Result<(), SignInError> {
         // The last handle of the core: dropping it closes the store before its files go.
         self.core = None;
-        crate::instances::delete_instance_key(self.kc.as_ref(), &self.cfg)
-            .map_err(|e| SignInError::Store(e.to_string()))?;
-        match std::fs::remove_dir_all(&self.cfg.data_dir) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        match crate::instances::erase_store(self.kc.as_ref(), &self.cfg) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(SignInError::Store("the data folder could not go".into())),
             Err(e) => Err(SignInError::Store(e.to_string())),
         }
     }
@@ -947,7 +966,7 @@ impl SignIn {
             .call::<r::GetInstance>(&[], NoBody)
             .await
             .map_err(|e| http_error(&e))?;
-        let bad = || SignInError::Other("E_DECODE instance".into());
+        let bad = || SignInError::Other("E_DECODE".into());
         let Ok(Value::Array(a)) = Value::decode(&doc) else {
             return Err(bad());
         };
@@ -1025,6 +1044,7 @@ mod tests {
         for e in [
             SignInError::WrongKey,
             SignInError::NoBackup,
+            SignInError::NoBackupState,
             SignInError::ListRace,
         ] {
             assert!(
@@ -1048,6 +1068,172 @@ mod tests {
                 other => panic!("{code}: expected a finish at the start, got {other:?}"),
             }
         }
+    }
+
+    /// The core's detail text is for its developers: a person and a log get the code.
+    #[test]
+    fn a_core_refusal_keeps_only_its_code() {
+        let e = dilla_core::client::ClientError {
+            code: "E_CORE_STORAGE",
+            detail: "could not open /home/ada/dilla/store.db".into(),
+        };
+        let e = core_error(&e);
+        assert_eq!(e, SignInError::Other("E_CORE_STORAGE".into()));
+        assert_eq!(e.code(), "E_CORE_STORAGE");
+        for text in [e.to_string(), format!("{e:?}")] {
+            assert!(!text.contains("ada") && !text.contains("ClientError"));
+        }
+    }
+
+    #[test]
+    fn every_sign_in_error_has_a_stable_code() {
+        use crate::features::browser_auth::BrowserAuthError;
+        use crate::features::diagnostics::stable_code;
+        let text = || "{ at /home/ada: 192.0.2.7 }".to_owned();
+        let status = |code: Option<&str>| {
+            http_error(&HttpError::Status {
+                status: 502,
+                code: code.map(str::to_owned),
+                retry_after_ms: None,
+                rule: None,
+                usage: None,
+            })
+        };
+        let all = [
+            SignInError::LoginFailed,
+            SignInError::CodeFailed,
+            SignInError::NoAssertion,
+            SignInError::PasskeyOnly,
+            SignInError::BackupFailed,
+            SignInError::PasskeyUnknown,
+            SignInError::PasskeyOtherAccount,
+            SignInError::Browser(BrowserAuthError::Failed(text())),
+            SignInError::DeviceCap,
+            SignInError::Expired,
+            SignInError::NoBackup,
+            SignInError::NoBackupState,
+            SignInError::WrongKey,
+            SignInError::KeyLength,
+            SignInError::ListRace,
+            SignInError::Evicted,
+            SignInError::TooMany(None),
+            SignInError::Network(text()),
+            SignInError::Store(text()),
+            SignInError::Other(text()),
+            SignInError::Other("HTTP 502".into()),
+            SignInError::Other("E_DECODE backup".into()),
+            status(Some("<html>")),
+        ];
+        for e in all {
+            assert_eq!(stable_code(&e.code()), e.code(), "{e:?}");
+        }
+        assert_eq!(status(None).code(), "E_HTTP");
+        assert_eq!(status(Some("E_UNAVAILABLE")).code(), "E_UNAVAILABLE");
+        assert_eq!(http_error(&HttpError::Decode(text())).code(), "E_DECODE");
+    }
+
+    /// The core's own answers to a key step: only recovery data that it cannot read says that it is damaged.
+    #[test]
+    fn damaged_recovery_data_is_its_own_error() {
+        use crate::sync::value;
+        let logs = crate::features::avatars::tests::capture();
+        let core = || {
+            let store = rusqlite::Connection::open_in_memory().unwrap();
+            ClientCore::open(Arc::new(Mutex::new(store))).unwrap()
+        };
+        let mut first = core();
+        let key = first.signup_begin(&[1; 16]).unwrap();
+        let list = first
+            .signup_complete(
+                &[2; 16],
+                "dag",
+                1_700_000_000,
+                &crate::client::tests::seed_signer(),
+            )
+            .unwrap();
+        let sealed = value::decode(&first.sealed_objects().unwrap()).unwrap();
+        let sealed = value::arr(&sealed, 3).unwrap().to_vec();
+        let (root, state) = (
+            value::bytes(&sealed[0]).unwrap(),
+            value::bytes(&sealed[1]).unwrap(),
+        );
+        let enrol = |key: &str, root: &[u8], state: &[u8], list: &[u8]| {
+            let mut next = core();
+            next.enrol_begin(&[1; 16]).unwrap();
+            next.enrol_registered(&[2; 16]).unwrap();
+            next.enrol_complete(key, root, state, list, "dag", 1_700_000_100)
+                .map_err(|e| complete_error(&e))
+        };
+        // An account of one device needs no state object to recover.
+        assert!(enrol(&key, &root, &[], &list).is_ok());
+        // With a second one it does.
+        let signed = enrol(&key, &root, &state, &list).unwrap();
+        let put = value::decode(&signed).unwrap();
+        let list = value::bytes(&value::arr(&put, 3).unwrap()[0]).unwrap();
+        let (state, _) = decode_signed_lists(&signed).unwrap();
+        assert!(enrol(&key, &root, &state, &list).is_ok());
+        for damaged in [&[][..], b"not a state object"] {
+            let e = enrol(&key, &root, damaged, &list);
+            assert_eq!(e, Err(SignInError::NoBackupState), "the state");
+        }
+        // The person is told one cause of several, so the log keeps the code, and nothing else.
+        let line = "sign-in: the account's recovery data was refused (E_NO_BACKUP_STATE)";
+        assert!(logs.0.lock().unwrap().iter().any(|l| l == line));
+        let e = enrol(&key, b"not a root object", &state, &list);
+        assert_eq!(e, Err(SignInError::NoBackupState), "the root");
+        assert_eq!(SignInError::NoBackupState.code(), "E_NO_BACKUP_STATE");
+        let other_key = core().signup_begin(&[1; 16]).unwrap();
+        let e = enrol(&other_key, &root, &state, &list);
+        assert_eq!(e, Err(SignInError::WrongKey));
+        let e = core()
+            .enrol_complete(&key, &root, &state, &list, "dag", 1_700_000_100)
+            .map_err(|e| complete_error(&e));
+        assert_eq!(e, Err(SignInError::Other("E_CORE_STATE".into())));
+    }
+
+    /// The app was closed at the recovery key, with the device registered: the next sign-in registers it afresh at once.
+    #[tokio::test]
+    async fn a_sign_in_that_was_cut_short_starts_again() {
+        use crate::client::tests::{challenge_answer, http_host};
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        let mut document = dilla_core::cbor::Encoder::new();
+        document.array(11).null().null().null().bytes(&[1; 16]);
+        document.uint(1).text("home").uint(1).array(1).uint(0);
+        document.uint(1).null();
+        document.bytes(&crate::client::tests::seed_signer());
+        let document = document.into_vec();
+        let server = http_host(move |r| {
+            seen.lock().unwrap().push(r.path.clone());
+            match r.path.as_str() {
+                "/v1/instance" => (200, document.clone()),
+                p if p.ends_with("/sessions/challenge") => (200, challenge_answer()),
+                _ => (502, Vec::new()),
+            }
+        })
+        .await;
+        let dir = crate::testing::scratch::ScratchDir::in_temp("signin");
+        let cfg = crate::instances::Instances::load(&dir)
+            .unwrap()
+            .add(server)
+            .unwrap();
+        let kc = Arc::new(crate::keychain::MemoryKeychain::new());
+        let mut flow = SignIn::new(cfg, kc).unwrap();
+        let old = flow
+            .with_core(|c| {
+                let pair = c.enrol_begin(&[1; 16])?;
+                c.enrol_registered(&[2; 16])?;
+                c.session_store("pending", 1 << 40, 1 << 40)?;
+                Ok(decode_device_id(&pair).unwrap())
+            })
+            .unwrap();
+        flow.hold(Zeroizing::new("login".into()), Owed::Nothing);
+        let refused = flow.register().await;
+        assert_eq!(refused, Err(SignInError::Other("E_HTTP".into())));
+        let asked = asked.lock().unwrap();
+        let session = asked.iter().find(|p| p.ends_with("/sessions"));
+        let session = session.expect("the device asks for its session");
+        assert!(!session.contains(&hex(&old)), "with new keys");
     }
 
     #[test]

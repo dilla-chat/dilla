@@ -395,6 +395,29 @@ pub fn delete_instance_key(kc: &dyn Keychain, cfg: &InstanceConfig) -> Result<()
     kc.delete(&account).map_err(|_| InstanceError::Keychain)
 }
 
+/// Erases the store of instance `cfg` where it is: its key goes first ([`delete_instance_key`]), so nothing that stays can
+/// be read, then its data dir. It stays listed, and its next open makes a new store. For a caller that has closed the
+/// store and knows that nobody else has it open. On an error nothing is gone; `false`: the key is, and the folder could
+/// not go ([`remove_erased_folder`]).
+pub(crate) fn erase_store(kc: &dyn Keychain, cfg: &InstanceConfig) -> Result<bool, InstanceError> {
+    delete_instance_key(kc, cfg)?;
+    Ok(remove_dir_if_present(&cfg.data_dir).is_ok())
+}
+
+/// Removes the folder that [`erase_store`] could not, never a key: when there is one again, the folder is a new store's,
+/// and nothing is done.
+pub(crate) fn remove_erased_folder(
+    kc: &dyn Keychain,
+    cfg: &InstanceConfig,
+) -> Result<(), InstanceError> {
+    let account = crate::store::store_keychain_account(cfg)?;
+    let key = kc.get(&account);
+    if key.map_err(|_| StoreError::KeychainUnavailable)?.is_none() {
+        remove_dir_if_present(&cfg.data_dir)?;
+    }
+    Ok(())
+}
+
 /// Reads and parses the list under `root`; a missing list is empty and has no install id yet.
 fn read_listing(root: &Path) -> Result<Listing, StoreError> {
     match fs::read(root.join(LIST_FILE)) {

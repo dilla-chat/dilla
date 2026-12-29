@@ -264,7 +264,7 @@ pub struct PaneView {
     window: gpui::WindowId,
     input: Entity<TextareaState>,
     close_focus: FocusHandle,
-    /// A send is in flight: the field is empty but the draft stays in the prefs until the send succeeds.
+    /// A send is in flight: the field is empty but the draft is kept until the send succeeds.
     in_flight: bool,
     /// The root whose draft the field currently holds.
     shown: Option<MessageId>,

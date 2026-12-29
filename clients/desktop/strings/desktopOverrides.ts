@@ -45,7 +45,7 @@ export const desktopOverrides = {
   'factor.passkey.body': 'Your system asks where to keep the passkey: on this computer, your phone or a security key. Keep it on this computer only if no one else uses it.',
   'factorSignin.passkey.unusable': 'This device cannot use passkeys here. Use a backup code instead, or sign in from a device that can.',
   'onboarding.done.note': 'Messages sent before another device joins are not shown there.',
-  'onboarding.error.network': 'The connection dropped while creating your account. Try again to finish.',
+  'onboarding.error.network': '{instance} did not answer as expected. Try again.',
   'onboarding.error.reload': 'Try again',
   'onboarding.keys.body': 'Shown once. You need it to add another device.',
   'onboarding.keys.fileBody': 'Your Dilla recovery key for {instance}. You need it to add another device to your account. Keep this file away from this computer, and delete it here once it is stored elsewhere.',
@@ -133,7 +133,7 @@ export const desktopOverrides = {
   'signalSettings.voice.autoHintOn': 'Dilla picks the threshold from your room noise. Turn off to drag the line yourself.',
   'signalSettings.voice.testHint': 'Talk normally. The bar is your level; the white line is where Dilla starts sending your voice. Your voice plays back so you hear what others hear, so wear headphones.',
   'signin.done.next': 'Open Dilla',
-  'signin.error.noBackupState': 'This account has no backup to recover from on {instance}. Sign in on a device that still holds this account and open Dilla there; it repairs the backup. Then try again.',
+  'signin.error.noBackupState': 'This account’s backup on {instance} is missing or damaged. Your key is not the problem. Open Dilla on the device you added last and let it connect, then try again. If that does not help, ask whoever runs {instance}.',
   'signin.login.body': 'Use your Dilla username and password.',
   'update.required': 'Update Dilla to continue',
   // The Bot's features, described from a capital.

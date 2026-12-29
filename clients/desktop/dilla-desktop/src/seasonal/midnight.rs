@@ -12,7 +12,7 @@
 use std::time::Duration;
 
 use gpui::App;
-use jiff::Zoned;
+use jiff::ZonedDateTime;
 
 /// Past midnight by this much, so the wake-up reads the new date and not the last instant of the old one.
 const MARGIN: Duration = Duration::from_secs(1);
@@ -29,11 +29,11 @@ const MAX_WAIT: Duration = Duration::from_secs(25 * 60 * 60);
 /// The time from `now` to the next 00:00 in `now`'s zone, through the zone's real day: 23 h on a spring-forward day,
 /// 25 h on a fall-back day (jiff's `tomorrow` and `start_of_day`, not 24 h of arithmetic; a zone whose midnight does not
 /// exist starts its day at the first instant it has). Clamped to 1 s .. 25 h; [`POLL`] if the zone cannot say.
-pub fn until_next_midnight(now: &Zoned) -> Duration {
+pub fn until_next_midnight(now: &ZonedDateTime) -> Duration {
     let next = now
         .date()
         .tomorrow()
-        .and_then(|day| day.to_zoned(now.time_zone().clone()))
+        .and_then(|day| day.to_zoned_datetime(now.time_zone().clone()))
         .and_then(|day| day.start_of_day());
     let Ok(next) = next else {
         return POLL;
@@ -45,7 +45,7 @@ pub fn until_next_midnight(now: &Zoned) -> Duration {
 }
 
 /// How long the task sleeps from `now`: just past the next midnight, at most [`POLL`].
-pub fn wait_from(now: &Zoned) -> Duration {
+pub fn wait_from(now: &ZonedDateTime) -> Duration {
     (until_next_midnight(now) + MARGIN).min(POLL)
 }
 
@@ -77,20 +77,20 @@ struct Installed;
 impl gpui::Global for Installed {}
 
 /// Now, in the local zone: the test clock if a test set one, else the real clock.
-fn now(cx: &App) -> Zoned {
+fn now(cx: &App) -> ZonedDateTime {
     #[cfg(any(test, feature = "test-hooks"))]
     if let Some(now) = super::clock_now(cx) {
         return now;
     }
     let _ = cx;
-    Zoned::now()
+    ZonedDateTime::now()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn at(s: &str) -> Zoned {
+    fn at(s: &str) -> ZonedDateTime {
         s.parse().expect("a zoned time")
     }
 

@@ -775,6 +775,25 @@ func (h *Host) MarkBot(ctx context.Context, device id.ID) error {
 	return nil
 }
 
+// ClearPassword deletes the password credential of the account called username and writes nothing
+// else. The store has no such write (dillad never takes a password away), so this opens its own
+// write connection to the host's database, as MarkBot does.
+func (h *Host) ClearPassword(ctx context.Context, username string) error {
+	u, err := h.Server().Repo().GetUserByUsername(ctx, username)
+	if err != nil {
+		return fmt.Errorf("dilladtest: clear a password: %w", err)
+	}
+	write, err := sqlite.OpenWrite(h.cfg.DB.Path)
+	if err != nil {
+		return fmt.Errorf("dilladtest: %w", err)
+	}
+	defer func() { _ = write.Close() }()
+	if _, err := write.ExecContext(ctx, `DELETE FROM password_credentials WHERE user_id = ?`, u.ID); err != nil {
+		return fmt.Errorf("dilladtest: clear a password: %w", err)
+	}
+	return nil
+}
+
 // WebhookURL is where the in-process LiveKit posts its webhooks: the host's own loopback receiver,
 // which hands each verified event to the current instance's call events. "" without an SFU.
 func (h *Host) WebhookURL() string { return h.webhookURL }
