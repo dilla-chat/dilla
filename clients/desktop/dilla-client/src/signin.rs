@@ -920,7 +920,7 @@ impl SignIn {
     fn wipe(&mut self) -> Result<(), SignInError> {
         // The last handle of the core: dropping it closes the store before its files go.
         self.core = None;
-        match crate::instances::empty_instance(self.kc.as_ref(), &self.cfg) {
+        match crate::instances::erase_store(self.kc.as_ref(), &self.cfg) {
             Ok(true) => Ok(()),
             Ok(false) => Err(SignInError::Store("the data folder could not go".into())),
             Err(e) => Err(SignInError::Store(e.to_string())),

@@ -941,7 +941,7 @@ Tick "I saved my recovery key somewhere safe", then press **I saved it**. That c
 - **Start over** is also there while the account is in doubt or not finished. Use it if you no longer have the recovery
   key, if the instance is gone for good, or if another instance answers at its address. Dilla asks first, because only
   this device can finish the account. After you start over nobody can sign in to it, and its name may stay taken.
-  If the app says "This instance is open in a window. Close it first.", start over in that window instead.
+  If the app says "This instance has a window of its own.", open that window and start over there.
 
 ### Step 4 of 6: Add a second factor
 

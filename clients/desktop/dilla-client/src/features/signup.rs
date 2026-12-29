@@ -29,7 +29,9 @@ use crate::client::{Client, ClientError, Inner, REVOKE_CONFIRM};
 use crate::gateway::frames::Value;
 use crate::http::ReqwestHttp;
 use crate::http::routes::{self as r, NoBody, Raw, Secret};
-use crate::instances::{InstanceError, Instances, empty_instance};
+use crate::instances::{
+    InstanceError, InstanceGuard, Instances, erase_store, remove_erased_folder,
+};
 use crate::seams::{Http, HttpError, InstanceConfig, Keychain, Route};
 use crate::signin::drop_enrolment;
 use crate::state::{ChannelId, CommunityId, UserId};
@@ -526,6 +528,9 @@ pub enum SignupError {
     /// Another window has the instance open: its store stays.
     #[error("the instance is open in another window")]
     InUse,
+    /// The keychain would not delete the key: nothing is gone.
+    #[error("the keychain kept the key")]
+    Keychain,
     /// The local store failed.
     #[error("the local store failed: {0}")]
     Store(String),
@@ -545,6 +550,7 @@ impl SignupError {
             Self::Stalled | Self::Network => "E_NETWORK",
             Self::OtherInstance => "E_CORE_STATE",
             Self::InUse => "E_IN_USE",
+            Self::Keychain => "E_KEYCHAIN",
             Self::Store(_) => "E_STORE",
             Self::Other(code) => code,
         }
@@ -561,6 +567,7 @@ impl From<InstanceError> for SignupError {
     fn from(e: InstanceError) -> Self {
         match e {
             InstanceError::InUse => Self::InUse,
+            InstanceError::Keychain => Self::Keychain,
             e => Self::Store(e.to_string()),
         }
     }
@@ -780,9 +787,9 @@ impl Signup {
             return Ok(core.clone());
         }
         if self.folder_left {
-            if !empty_instance(self.kc.as_ref(), &self.cfg)? {
-                return Err(SignupError::Store("the data folder could not go".into()));
-            }
+            // Somebody else may have set the instance up since.
+            let _hold = self.hold()?;
+            remove_erased_folder(self.kc.as_ref(), &self.cfg)?;
             self.folder_left = false;
         }
         let core = Arc::new(Mutex::new(open_store(&self.cfg, self.kc.as_ref())?));
@@ -897,22 +904,34 @@ impl Signup {
     /// The core never gives up the keys of an account, so its whole store goes. Refused for any account but the one that
     /// this sign-up made and never finished, whoever asks, and while another window has the instance open.
     fn drop_account(&mut self) -> Result<(), SignupError> {
+        let _hold = self.hold()?;
+        // What is on the disk now decides, not what this sign-up opened earlier.
+        self.core = None;
         if self.held()? != Held::Unfinished {
             return Err(SignupError::Stalled);
         }
-        let _hold = if self.held_here {
-            None
-        } else {
-            let root = (self.cfg.data_dir.ancestors().nth(2))
-                .ok_or_else(|| SignupError::Store("an instance outside its root".into()))?;
-            Some(Instances::load(root)?.hold(self.cfg.id)?)
-        };
         // The last handle of the core: dropping it closes the store before its files go.
         self.core = None;
-        self.folder_left = !empty_instance(self.kc.as_ref(), &self.cfg)?;
+        self.folder_left = !erase_store(self.kc.as_ref(), &self.cfg)?;
         self.auth.clear();
         self.instance = None;
         Ok(())
+    }
+
+    /// Holds the instance, unless this sign-up's window does, once it is listed as the one this sign-up is for.
+    fn hold(&self) -> Result<Option<InstanceGuard>, SignupError> {
+        let root = (self.cfg.data_dir.ancestors().nth(2))
+            .ok_or_else(|| SignupError::Store("an instance outside its root".into()))?;
+        let instances = Instances::load(root)?;
+        let guard = match self.held_here {
+            true => None,
+            false => Some(instances.hold(self.cfg.id)?),
+        };
+        let listed = instances.get(self.cfg.id);
+        if listed.is_none_or(|c| c.server != self.cfg.server) {
+            return Err(InstanceError::Changed.into());
+        }
+        Ok(guard)
     }
 
     /// The worker's `signupSubmit` and signup.ts `submit`: the invite is read first (a refused one is
@@ -2723,26 +2742,86 @@ mod tests {
         drop(window);
     }
 
-    /// The key is gone and the folder could not go: the account is given up all the same, and the rest goes before the
-    /// store is opened again.
+    /// An unfinished account of `host` that was given up while its folder could not go. The answer lets it go again.
     #[cfg(unix)]
-    #[tokio::test]
-    async fn a_folder_that_stayed_goes_before_the_next_open() {
+    fn given_up_with_a_stuck_folder(host: &Asking) -> (Signup, impl Fn()) {
         use std::os::unix::fs::PermissionsExt as _;
-        let host = Asking::new().await;
         let mut app = host.app();
         app.hold_for_test([1; 16], Held::Unfinished);
         let stuck = host.cfg.data_dir.join("stuck");
         std::fs::create_dir(&stuck).unwrap();
         std::fs::write(stuck.join("file"), b"x").unwrap();
-        let mode = |m| std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(m));
-        mode(0o500).unwrap();
+        let mode = move |m| {
+            std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(m)).unwrap();
+        };
+        mode(0o500);
         assert_eq!(app.start_over(), Ok(()));
         assert!(host.kc.accounts().is_empty(), "the key is gone");
+        (app, move || mode(0o700))
+    }
+
+    /// The key is gone and the folder could not go: the account is given up all the same, and the rest goes before the
+    /// store is opened again.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_folder_that_stayed_goes_before_the_next_open() {
+        let host = Asking::new().await;
+        let (mut app, let_go) = given_up_with_a_stuck_folder(&host);
         assert!(matches!(app.held(), Err(SignupError::Store(_))));
-        mode(0o700).unwrap();
+        let_go();
         assert_eq!(app.held(), Ok(Held::Nothing));
-        assert!(!stuck.exists());
+        assert!(!host.cfg.data_dir.join("stuck").exists());
+    }
+
+    /// Until then another window may have set the instance up afresh: its key and its store stay, whether that window is
+    /// still there or not.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn what_is_set_up_after_a_folder_stayed_is_not_touched() {
+        let host = Asking::new().await;
+        let (mut app, let_go) = given_up_with_a_stuck_folder(&host);
+        let_go();
+        std::fs::remove_dir_all(&host.cfg.data_dir).unwrap();
+        let root = host.cfg.data_dir.ancestors().nth(2).unwrap();
+        let instances = crate::instances::Instances::load(root).unwrap();
+        let window = instances.hold(host.cfg.id).unwrap();
+        host.makes_it();
+        let mut second = host.app();
+        second.window_holds_it(true);
+        second.begin().await.expect("keys");
+        let made = second.submit("", "ada", Some("a long password")).await;
+        made.expect("an account");
+        let device = second.identity().unwrap().device_id;
+        drop(second);
+        let keys = host.kc.accounts();
+        assert_eq!(keys.len(), 1);
+
+        assert_eq!(app.resume().await, Err(SignupError::InUse));
+        assert_eq!(host.kc.accounts(), keys);
+        drop(window);
+        let there = app.resume().await;
+        assert!(matches!(there, Ok(Resumed::Done(_))), "{there:?}");
+        assert_eq!(host.kc.accounts(), keys);
+        assert_eq!(app.identity().unwrap().device_id, device);
+    }
+
+    /// The place in the list went to another server meanwhile: nothing of it is opened or deleted.
+    #[tokio::test]
+    async fn a_place_that_another_server_got_is_left_alone() {
+        let host = Asking::new().await;
+        let mut app = host.app();
+        app.hold_for_test([1; 16], Held::Unfinished);
+        let root = host.cfg.data_dir.ancestors().nth(2).unwrap();
+        let mut instances = crate::instances::Instances::load(root).unwrap();
+        instances.remove(host.cfg.id).unwrap();
+        let other = url::Url::parse("https://other.dilla.test/").unwrap();
+        let other = instances.add(other).unwrap();
+        assert_eq!(other.id, host.cfg.id);
+        drop(open_store(&other, host.kc.as_ref()).unwrap());
+        let keys = host.kc.accounts();
+        assert!(matches!(app.drop_account(), Err(SignupError::Store(_))));
+        assert_eq!(host.kc.accounts(), keys);
+        assert!(other.data_dir.join(crate::store::DB_FILE).exists());
     }
 
     /// A sign-in that was closed at the recovery key holds the key of no account: a sign-up starts afresh over it.

@@ -643,7 +643,7 @@ fn a_made_account_is_given_up_in_its_own_window(cx: &mut TestAppContext) {
     drop(host);
 
     let made = dilla_desktop::strings::t("onboarding.error.unfinished");
-    let in_use = dilla_desktop::screens::instances::copy::ERROR_IN_USE;
+    let in_use = dilla_desktop::strings::t("onboarding.error.inUse");
     for vcx in [&mut elsewhere, &mut own] {
         vcx.simulate_input(&link);
         vcx.simulate_keystrokes("enter");

@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2851] = [
+pub static STRINGS: [(&str, &str); 2853] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -1294,8 +1294,10 @@ pub static STRINGS: [(&str, &str); 2851] = [
     ("onboarding.done.ready", "{server} is waiting in #{channel}."),
     ("onboarding.done.title", "You’re in"),
     ("onboarding.error.detailsRefused", "{instance} did not accept these details. Check the username and the password."),
+    ("onboarding.error.inUse", "This instance has a window of its own. Go on in that window instead."),
     ("onboarding.error.inviteInvalid", "This invite is expired, used up or unknown. Ask for a new one."),
     ("onboarding.error.inviteRequired", "Paste the invite you were given."),
+    ("onboarding.error.keychain", "The system keychain would not delete the keys, so nothing was deleted. Start over again."),
     ("onboarding.error.network", "{instance} did not answer as expected. Try again."),
     ("onboarding.error.other", "The account could not be created ({code}). Try again."),
     ("onboarding.error.otherInstance", "There is another Dilla instance at this address now. The account you started cannot be finished here. If the change is permanent, start over."),

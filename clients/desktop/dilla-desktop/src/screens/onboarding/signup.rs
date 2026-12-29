@@ -85,7 +85,6 @@ pub enum Step {
 // the instance manager's in one module (Task 27's `instances::copy`).
 use crate::screens::instances::copy::{
     CANCEL as CONFIRM_CANCEL, CONFIRM_CONNECT, CONFIRM_DETAIL, CONFIRM_INSTANCE, CONFIRM_TITLE,
-    ERROR_IN_USE,
 };
 
 #[derive(Clone)]
@@ -242,11 +241,14 @@ fn refusal_view(
             let banner = banner(BannerTone::Danger, text, true);
             (None, FieldErrors::default(), banner)
         }
-        SignupError::InUse => (
-            None,
-            FieldErrors::default(),
-            banner(BannerTone::Danger, ERROR_IN_USE.to_owned(), true),
-        ),
+        SignupError::InUse | SignupError::Keychain => {
+            let text = match e {
+                SignupError::InUse => "onboarding.error.inUse",
+                _ => "onboarding.error.keychain",
+            };
+            let banner = banner(BannerTone::Danger, t(text).to_owned(), true);
+            (None, FieldErrors::default(), banner)
+        }
         other => (
             None,
             FieldErrors::default(),
@@ -451,7 +453,10 @@ impl SignupView {
         let unfinished = self.held == Held::Unfinished;
         let named = matches!(
             e,
-            SignupError::OtherInstance | SignupError::RateLimited { .. } | SignupError::InUse
+            SignupError::OtherInstance
+                | SignupError::RateLimited { .. }
+                | SignupError::InUse
+                | SignupError::Keychain
         );
         if unfinished && !named {
             // The account is there, whatever went wrong now.
@@ -1782,6 +1787,17 @@ mod tests {
                 assert_eq!(banner.text, t("onboarding.error.unfinished"), "{e}");
                 assert!(v.stalled && banner.reload && v.can_start_over(cx));
                 assert_eq!(v.step, Step::Identity);
+            });
+        }
+        // Why "Start over" did not work is said.
+        for (e, text) in [
+            (SignupError::InUse, "onboarding.error.inUse"),
+            (SignupError::Keychain, "onboarding.error.keychain"),
+        ] {
+            view.update_in(vcx, |v, window, cx| v.apply_refusal(&e, window, cx));
+            view.read_with(vcx, |v, cx| {
+                assert_eq!(v.banner.as_ref().expect("a banner").text, t(text));
+                assert!(v.can_start_over(cx));
             });
         }
     }

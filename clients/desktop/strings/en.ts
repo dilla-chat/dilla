@@ -263,6 +263,8 @@ export const en = {
   'onboarding.error.network': '{instance} could not be reached. Reload the page.',
   'onboarding.error.unsure': 'Dilla could not find out whether your account was made. Keep your recovery key and try again. If the instance is gone for good, start over.',
   'onboarding.error.otherInstance': 'There is another Dilla instance at this address now. The account you started cannot be finished here. If the change is permanent, start over.',
+  'onboarding.error.inUse': 'This instance has a window of its own. Go on in that window instead.',
+  'onboarding.error.keychain': 'The system keychain would not delete the keys, so nothing was deleted. Start over again.',
   'onboarding.error.unfinished': 'Your account was made, but this device has not finished it yet. Keep your recovery key and try again. If the instance is gone for good, start over.',
   'onboarding.kept.notKnown': '{instance} says that it does not know your account. Enter a username and a password again. The recovery key you were shown stays the same. If you did not save it, start over.',
   'onboarding.kept.refused': 'The recovery key you were shown stays the same for the next try. If you did not save it, start over.',
