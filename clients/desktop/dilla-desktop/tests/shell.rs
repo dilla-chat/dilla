@@ -1567,6 +1567,66 @@ fn a_sign_out_done_late_with_nothing_unsent_wipes(cx: &mut TestAppContext) {
     });
 }
 
+/// Types into the instance's window, then ends the app by `quit` in the same moment: the store has the text at once, as the
+/// process may be gone the next.
+fn keeps_what_was_typed(
+    cx: &mut TestAppContext,
+    tag: &str,
+    quit: impl FnOnce(&mut TestAppContext),
+) {
+    use dilla_desktop::native::NativeShell;
+    let two = TwoDevices::new(tag);
+    cx.executor().allow_parking();
+    cx.update(dilla_desktop::install);
+    let mut launch = dilla_desktop::app::Launch::live(Some(two.root()), two.ada.kc.clone());
+    launch.shipping = false;
+    let opened = cx.update(|cx| {
+        dilla_desktop::windows::open_instance(cx, &launch, two.cfg().clone(), None, true)
+    });
+    opened.expect("the window opens");
+    let window = window_of(cx, two.cfg().id).unwrap();
+    let app = window.root(cx).unwrap();
+    let vcx = &mut VisualTestContext::from_window(window.into(), cx);
+    let client = online(&app, vcx);
+    let later = unopened(&client, vcx);
+    let shell = write_in(&app, vcx, later, &two);
+    vcx.simulate_input("typed at the end");
+    let field = shell.read_with(vcx, |s, cx| s.composer_value(cx));
+    assert_eq!(field, "typed at the end");
+    assert_eq!(client.drafts().channel(later), "", "not a draft yet");
+    drop((shell, app));
+
+    quit(cx);
+    assert!(cx.update(|cx| NativeShell::is_quitting(cx)));
+    let kept = dilla_client::features::drafts::Drafts::stored(two.cfg(), two.ada.kc.as_ref());
+    let kept: Vec<_> = kept.into_iter().map(|(_, text)| text).collect();
+    assert_eq!(kept, ["typed at the end"]);
+}
+
+/// Without a tray the last window that closes ends the app, and no question comes before it.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn closing_the_last_window_keeps_what_was_just_typed(cx: &mut TestAppContext) {
+    keeps_what_was_typed(cx, "qf-last-window", |cx| {
+        // The instance's window, then that of "Your instances", which takes its place.
+        for _ in 0..2 {
+            let windows = cx.windows();
+            assert_eq!(windows.len(), 1);
+            let closed = windows[0].update(cx, |_, window, _| window.remove_window());
+            closed.unwrap();
+        }
+    });
+}
+
+/// The app quits without a question, or the person went on typing after it.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_quit_without_a_question_keeps_what_was_just_typed(cx: &mut TestAppContext) {
+    keeps_what_was_typed(cx, "qf-quit-now", |cx| {
+        cx.update(dilla_desktop::native::NativeShell::quit_now);
+    });
+}
+
 /// What was typed in the moment before the removal is not lost: the screen copies it, and offers it again after a restart.
 #[gpui::test]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]

@@ -621,8 +621,22 @@ fn chars_of_byte(s: &str, byte: usize) -> usize {
     s[..byte.min(s.len())].chars().count()
 }
 
+/// The channel's composer of a window, for [`keep_typed`].
+struct ChannelField(WeakEntity<Composer>);
+
+/// `window` closes, or the app quits: what was typed in the channel's field in the last [`DRAFT_DELAY`] is its draft now.
+/// A thread's field writes its draft with every change (`threads::view`, `on_input_event`).
+pub fn keep_typed(window: gpui::WindowId, cx: &mut gpui::App) {
+    let field = crate::per_window::get::<ChannelField>(window, cx).map(|f| f.0.clone());
+    if let Some(composer) = field.and_then(|f| f.upgrade()) {
+        composer.update(cx, |composer, cx| composer.flush_draft(cx));
+    }
+}
+
 impl Composer {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let field = ChannelField(cx.weak_entity());
+        crate::per_window::set(window.window_handle().window_id(), Some(field), cx);
         let input = cx.new(|cx| TextareaState::new(window, cx).submit_on_enter(true));
         let sub = cx.subscribe_in(&input, window, Self::on_input_event);
         Self {

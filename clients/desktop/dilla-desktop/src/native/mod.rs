@@ -559,13 +559,14 @@ impl NativeShell {
         cx.try_global::<Self>().and_then(|s| s.quit_reason)
     }
 
-    /// Quits without asking: from here no link opens and no quit is asked again; every instance is released (its call
-    /// left, its client stopped) and the platform quits.
+    /// Quits without asking: from here no link opens and no quit is asked again; what is typed is kept, every instance is
+    /// released (its call left, its client stopped) and the platform quits.
     pub fn quit_now(cx: &mut App) {
         let shell = Self::of(cx);
         shell.asking_quit = false;
         shell.quitting = true;
         shell.queued_links.clear();
+        crate::windows::keep_drafts(cx);
         crate::windows::release_all(cx);
         cx.quit();
     }

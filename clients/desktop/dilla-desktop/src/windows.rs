@@ -146,6 +146,21 @@ pub fn halt_clients(cx: &App) {
     }
 }
 
+/// The app is about to quit and every client is let go next: their stores have what is typed in the windows until now.
+/// The clients go on, since a call is still to be left.
+pub fn keep_drafts(cx: &mut App) {
+    for window in cx.windows() {
+        crate::screens::composer::keep_typed(window.window_id(), cx);
+    }
+    for id in running_instances(cx) {
+        if let Some(client) = running_client(cx, id)
+            && !client.drafts().flush()
+        {
+            log::warn!("dilla-desktop: unsent text could not be kept before the quit");
+        }
+    }
+}
+
 /// Re-review C: the instances whose store a Sign out still has to wipe (a holder kept the old client), and how often
 /// each instance was started, so a wipe that waited never deletes a session started after it. Pending wipes are
 /// counted (final review M6): two wipes of one instance keep it pending until both ended.
@@ -807,6 +822,8 @@ fn install_close_hook(cx: &mut App, launch: Launch, allow_loopback: bool) {
         if crate::screens::overlay::controller::OverlayController::closed(id, cx) {
             return;
         }
+        // Its views are still there, and go with the end of this update.
+        crate::screens::composer::keep_typed(id, cx);
         on_closed(cx, id);
         let closed = note_closed(cx, id);
         // The client stays in the background: its messages notify from the tray, even when the window closed before

@@ -78,8 +78,10 @@ struct State {
     /// How many changes were made, and how many of them a write has tried.
     changes: u64,
     tried: u64,
-    /// Whether a thread writes. Not for texts in memory only, nor after the client let go.
+    /// Whether the store takes changes. Not for texts in memory only, nor after the client let go.
     writes: bool,
+    /// Whether the writer's thread runs: after the client let go it still ends what is under way.
+    runs: bool,
 }
 
 #[derive(Default)]
@@ -148,6 +150,7 @@ impl Kept {
             let mut state = drafts.0.state();
             state.texts = read(&conn)?;
             state.writes = true;
+            state.runs = true;
         }
         let hold = Arc::new(());
         let open = Arc::downgrade(&hold);
@@ -156,6 +159,8 @@ impl Kept {
             .name("dilla-drafts".into())
             .spawn(move || {
                 write_changes(&shared, conn, old);
+                shared.state().runs = false;
+                shared.tried.notify_all();
                 drop(hold);
             })
             .expect("a thread starts");
@@ -233,8 +238,13 @@ impl Drafts {
         self.0.state().changes
     }
 
-    /// Waits until a write has tried all that the store does not have, [`FLUSH`] at most. Whether the store has it now.
+    /// Waits until a write has tried all that the store does not have, [`FLUSH`] at most. Whether the store has it now:
+    /// not while a write is still under way, which has taken its texts out of `unwritten`.
     pub fn flush(&self) -> bool {
+        self.flush_within(FLUSH)
+    }
+
+    fn flush_within(&self, wait: Duration) -> bool {
         let mut state = self.0.state();
         if !state.unwritten.is_empty() {
             // Also what a write has failed on: it is tried again now.
@@ -245,9 +255,9 @@ impl Drafts {
         let (state, _) = self
             .0
             .tried
-            .wait_timeout_while(state, FLUSH, |s| s.writes && s.tried < changes)
+            .wait_timeout_while(state, wait, |s| s.runs && s.tried < changes)
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.unwritten.is_empty()
+        state.tried >= changes && state.unwritten.is_empty()
     }
 }
 
@@ -296,11 +306,11 @@ fn write_changes(shared: &Shared, mut conn: Connection, mut old: Option<OldFile>
             state = shared.state();
         }
         if state.unwritten.is_empty() {
+            state.tried = state.changes;
+            shared.tried.notify_all();
             if !state.writes {
                 return;
             }
-            state.tried = state.changes;
-            shared.tried.notify_all();
             state = match &old {
                 Some(file) => {
                     let pause = file.next.saturating_duration_since(Instant::now());
@@ -716,6 +726,36 @@ mod tests {
             .unwrap();
         assert!(Kept::over(conn, &store.prefs).is_err());
         assert!(store.file().contains("typed"));
+    }
+
+    /// A write that is still under way when the wait ends is not said to be done, also when it is the last one of a client
+    /// that has let go; that one is waited for all the same.
+    #[test]
+    fn a_write_that_takes_too_long_is_not_said_to_be_done() {
+        const SHORT: Duration = Duration::from_millis(150);
+        let store = Store::new();
+        let kept = store.open();
+        let other = store.conn();
+        for (text, lets_go) in [("typed", false), ("typed more", true)] {
+            other.execute_batch("BEGIN IMMEDIATE").unwrap();
+            kept.drafts.set_channel(A, text);
+            assert!(!kept.drafts.flush_within(SHORT), "{text}: it is held");
+            if lets_go {
+                kept.drafts.0.state().writes = false;
+                kept.drafts.0.wake.notify_all();
+                assert!(!kept.drafts.flush_within(SHORT), "the last one is held");
+            }
+            assert_ne!(
+                read(&other)
+                    .unwrap()
+                    .get(&channel_key(A))
+                    .unwrap_or(&String::new()),
+                text
+            );
+            other.execute_batch("COMMIT").unwrap();
+            assert!(kept.drafts.flush());
+            assert_eq!(read(&other).unwrap()[&channel_key(A)], text);
+        }
     }
 
     /// A write that fails is tried again, and is not said to be kept until it went through.
