@@ -1915,6 +1915,17 @@
         }
       }
     },
+    "admin.leave.error.other": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not leave (%1$@). Try again."
+          }
+        }
+      }
+    },
     "admin.leave.owner": {
       "extractionState": "manual",
       "localizations": {
@@ -2575,6 +2586,17 @@
         }
       }
     },
+    "c2.all_messages": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "all messages"
+          }
+        }
+      }
+    },
     "c2.both_are_done_in_the": {
       "extractionState": "manual",
       "localizations": {
@@ -2586,6 +2608,28 @@
         }
       }
     },
+    "c2.hand_it_to_another_member": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hand it to another member or delete it."
+          }
+        }
+      }
+    },
+    "c2.mentions_only": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "mentions only"
+          }
+        }
+      }
+    },
     "c2.midgard_crew_is_set_to": {
       "extractionState": "manual",
       "localizations": {
@@ -2593,6 +2637,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "%1$@ is set to mentions only"
+          }
+        }
+      }
+    },
+    "c2.nothing": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "nothing"
           }
         }
       }
@@ -2637,6 +2692,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "%1$@ is set to nothing"
+          }
+        }
+      }
+    },
+    "c2.you_own_server": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You own %1$@, so you cannot leave it."
           }
         }
       }
@@ -7888,6 +7954,28 @@
         }
       }
     },
+    "settingsRedesign.danger.leave": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Leave %1$@"
+          }
+        }
+      }
+    },
+    "settingsRedesign.danger.leaveHint": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You can rejoin with a new invite."
+          }
+        }
+      }
+    },
     "settingsRedesign.devices.group.other": {
       "extractionState": "manual",
       "localizations": {
@@ -8786,6 +8874,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Search"
+          }
+        }
+      }
+    },
+    "signalSettings.menu.muteServer": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mute server"
           }
         }
       }

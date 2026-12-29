@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -66,13 +67,20 @@ import chat.dilla.design.spokenName
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-/** One of several. The one that is chosen has a full ring and a bolder name. */
+/** One of several. The one that is chosen has a full ring and a bolder name. [inSheet]: the lines are above the rows, and the sheet has the margin. */
 @Composable
-fun PickRow(text: String, chosen: Boolean, onPick: () -> Unit, modifier: Modifier = Modifier, second: String? = null) = Row(
-    modifier.fillMaxWidth().heightIn(min = Sizes.settingsRow).lineBelow(Dilla.colors.hairline).selectable(chosen, null, Touch.raised(Sizes.radiusRow), role = Role.RadioButton, onClick = onPick)
-        .padding(horizontal = Sizes.marginRow, vertical = if (Dilla.look.stacks) Sizes.largestRowPadding else Sizes.settingsRowPadding),
-    Arrangement.spacedBy(Sizes.pickRowGap), Alignment.CenterVertically,
-) {
+fun PickRow(text: String, chosen: Boolean, onPick: () -> Unit, modifier: Modifier = Modifier, second: String? = null, inSheet: Boolean = false) {
+    val press = Modifier.selectable(chosen, null, Touch.raised(Sizes.radiusRow), role = Role.RadioButton, onClick = onPick)
+    if (inSheet) SheetLine(Sizes.settingsRow, Sizes.pickRowGap, press) { Pick(text, chosen, second) }
+    else Row(
+        modifier.fillMaxWidth().heightIn(min = Sizes.settingsRow).lineBelow(Dilla.colors.hairline).then(press)
+            .padding(horizontal = Sizes.marginRow, vertical = if (Dilla.look.stacks) Sizes.largestRowPadding else Sizes.settingsRowPadding),
+        Arrangement.spacedBy(Sizes.pickRowGap), Alignment.CenterVertically,
+    ) { Pick(text, chosen, second) }
+}
+
+@Composable
+private fun RowScope.Pick(text: String, chosen: Boolean, second: String?) {
     Box(Modifier.size(Sizes.radio).border(if (chosen) Sizes.radioRing else 1.dp, if (chosen) Colors.accent else Dilla.colors.controlEdge, CircleShape))
     Column(Modifier.weight(1f), Arrangement.spacedBy(Sizes.textGapSmall)) {
         DillaText(text, if (chosen) Type.row.copy(weight = BOLD) else Type.row, color = Colors.text)

@@ -1,0 +1,103 @@
+package chat.dilla.home
+
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import chat.dilla.components.ActionSheet
+import chat.dilla.components.BottomSheet
+import chat.dilla.components.PickRow
+import chat.dilla.components.Question
+import chat.dilla.components.SEMI_BOLD
+import chat.dilla.components.SheetAction
+import chat.dilla.components.SheetSize
+import chat.dilla.components.SheetTitle
+import chat.dilla.components.unspoken
+import chat.dilla.design.Colors
+import chat.dilla.design.Dilla
+import chat.dilla.design.DillaText
+import chat.dilla.design.Sizes
+import chat.dilla.design.Type
+import chat.dilla.design.Words
+import chat.dilla.design.isolated
+import chat.dilla.design.plain
+import chat.dilla.design.spokenName
+import chat.dilla.model.NotifyChoice
+
+/** What was asked for by holding something, and the questions that follow. */
+@Composable
+internal fun HomeSheetView(sheet: HomeSheet, send: (HomeAction) -> Unit) {
+    val close = { send(HomeAction.CloseSheet) }
+    when (sheet) {
+        is HomeSheet.Channel -> ActionSheet(Words.s413ChannelActions(), listOfNotNull(
+            SheetAction(Words.shellChannelsMarkRead()) { send(HomeAction.MarkRead(sheet.id)) }.takeIf { sheet.isUnread },
+            SheetAction(if (sheet.muted) Words.cUnmute() else Words.androidMute()) { send(HomeAction.Mute(sheet.id, !sheet.muted)) },
+            SheetAction(Words.c2Notify(), hint = sheet.notify.word(), leadsOn = true) { send(HomeAction.AskNotify(sheet.id)) },
+            SheetAction(Words.shellPinsOpen()) { send(HomeAction.OpenPins(sheet.id)) },
+            SheetAction(Words.messagesLinkCopy()) { send(HomeAction.CopyLink(sheet.id)) },
+        ), close, above = { About(sheet.name, sheet.server) })
+        is HomeSheet.Server -> ActionSheet(Words.createActions(), listOfNotNull(
+            SheetAction(Words.shellChannelsMarkRead()) { send(HomeAction.MarkRead(sheet.id)) }.takeIf { sheet.isUnread },
+            SheetAction(if (sheet.muted) Words.cUnmute() else Words.signalSettingsMenuMuteServer()) { send(HomeAction.Mute(sheet.id, !sheet.muted)) },
+            SheetAction(Words.c2Notify(), leadsOn = true) { send(HomeAction.AskNotify(sheet.id)) },
+            SheetAction(Words.settingsRedesignDangerLeave(isolated(sheet.name)), second = Words.settingsRedesignDangerLeaveHint(), danger = true) { send(HomeAction.AskLeave(sheet.id)) },
+        ), close, above = { About(sheet.name, server = null) })
+        is HomeSheet.Notify -> NotifySheet(sheet.state, { send(HomeAction.Notify(sheet.id, it)) }, close)
+        is HomeSheet.Leave -> LeaveSheet(sheet.state, { send(HomeAction.Leave(sheet.id)) }, close)
+        is HomeSheet.RemoveInstance -> Question(
+            Words.c3RemoveThisInstance(), Words.c3ThisPhoneSignsOutOf(isolated(sheet.instance.shown)), SheetAction(Words.c3Remove(), danger = true) { send(HomeAction.RemoveInstance(sheet.instance)) }, close,
+        )
+    }
+}
+
+/** What the sheet is about: a channel in its [server], or a server alone. */
+@Composable
+private fun About(name: String, server: String?) {
+    val said = listOfNotNull(name, server).joinToString(" · ") { isolated(it) }
+    Row(Modifier.padding(start = Sizes.sheetRowPadding, top = Sizes.chipGap, end = Sizes.sheetRowPadding, bottom = Sizes.fieldGap).semantics(mergeDescendants = true) { spokenName = said }) {
+        val label = Type.`interface`
+        DillaText(if (server == null) name else "# $name", label.copy(weight = SEMI_BOLD), Modifier.unspoken(), Colors.textStrong)
+        if (server != null) DillaText(" · $server", label, Modifier.unspoken(), Dilla.colors.textQuiet)
+    }
+}
+
+/** The value of the row that leads to the choice. */
+@Composable
+private fun NotifyChoice?.word(): String = when (this) {
+    null -> Words.notifyChannelDefault()
+    NotifyChoice.All -> Words.c2AllMessages()
+    NotifyChoice.Mentions -> Words.c2MentionsOnly()
+    NotifyChoice.Nothing -> Words.c2Nothing()
+}
+
+/** It stays open after a choice, so that a person sees what was chosen. */
+@Composable
+private fun NotifySheet(state: NotifyChoiceState, onChoose: (NotifyChoice?) -> Unit, onClose: () -> Unit) = BottomSheet(SheetSize.Small, Words.c2Notify(), onClose, look = SheetTitle.Unseen) {
+    val name = when (state) { is NotifyChoiceState.Channel -> state.name; is NotifyChoiceState.Server -> state.name }
+    val drawn = if (state is NotifyChoiceState.Channel) "# $name" else name
+    DillaText(drawn, Type.large, Modifier.padding(start = Sizes.sheetRowPadding, top = Sizes.chipGap, end = Sizes.sheetRowPadding, bottom = Sizes.fieldGap).semantics { spokenName = plain(name); heading() }, Colors.text)
+    if (state is NotifyChoiceState.Channel) {
+        val server = isolated(state.server)
+        val asServer = when (state.serverChoice) {
+            NotifyChoice.All -> Words.c2ServerIsSetToAll(server)
+            NotifyChoice.Mentions -> Words.c2MidgardCrewIsSetTo(server)
+            NotifyChoice.Nothing -> Words.c2ServerIsSetToNothing(server)
+        }
+        PickRow(Words.signalSettingsMenuNotifyDefault(), state.choice == null, { onChoose(null) }, second = asServer, inSheet = true)
+    }
+    PickRow(Words.signalSettingsMenuNotifyAll(), state.choice == NotifyChoice.All, { onChoose(NotifyChoice.All) }, inSheet = true)
+    PickRow(Words.signalSettingsMenuNotifyMentions(), state.choice == NotifyChoice.Mentions, { onChoose(NotifyChoice.Mentions) }, inSheet = true)
+    PickRow(Words.signalSettingsMenuNotifyNothing(), state.choice == NotifyChoice.Nothing, { onChoose(NotifyChoice.Nothing) }, inSheet = true)
+}
+
+@Composable
+private fun LeaveSheet(state: LeaveState, onLeave: () -> Unit, onClose: () -> Unit) {
+    val server = isolated(state.server)
+    if (state is LeaveState.Owner) Question(Words.c2YouOwnServer(server), "${Words.c2HandItToAnotherMember()} ${Words.c2BothAreDoneInThe()}", SheetAction(Words.i1Ok(), onClick = onClose), null, onClose)
+    else Question(
+        Words.adminLeaveTitle(server), Words.adminLeaveBody(server), SheetAction(if (state is LeaveState.Leaving) Words.cLeaving() else Words.androidLeave(), danger = true, onClick = onLeave), SheetAction(Words.adminCancel(), onClick = onClose), onClose,
+        busy = state is LeaveState.Leaving, wrong = (state as? LeaveState.Failed)?.let { Words.adminLeaveErrorOther(plain(it.code)) },
+    )
+}

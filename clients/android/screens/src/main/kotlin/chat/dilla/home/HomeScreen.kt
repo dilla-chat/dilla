@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -16,7 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -24,6 +25,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.input.key.key
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.isTraversalGroup
@@ -38,9 +40,12 @@ import chat.dilla.components.DillaButton
 import chat.dilla.components.HomeHeader
 import chat.dilla.components.LoadingRows
 import chat.dilla.components.Restoring
+import chat.dilla.components.SheetOver
 import chat.dilla.components.TabBar
 import chat.dilla.components.VoiceRow
 import chat.dilla.components.WarningCard
+import chat.dilla.components.itemOfList
+import chat.dilla.components.listOfItems
 import chat.dilla.components.placeOf
 import chat.dilla.components.stacks
 import chat.dilla.components.words
@@ -50,23 +55,36 @@ import chat.dilla.design.DillaText
 import chat.dilla.design.Sizes
 import chat.dilla.design.Type
 import chat.dilla.design.Words
+import chat.dilla.design.isolated
 import chat.dilla.model.BannerKind
 
-/** The channels of one server. */
+/** The channels of one server, under its header the list of the others, and over it all the sheets. */
 @Composable
-fun HomeScreen(state: HomeState, send: (HomeAction) -> Unit) = Column(
-    Modifier.fillMaxSize().background(Colors.ground).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)),
-) {
-    if (state.connection != null) ConnectionLineView(state.connection)
-    HomeHeader(state.server, loading = state.rows == HomeRows.Loading, onServers = { send(HomeAction.OpenServers) }, onSearch = { send(HomeAction.Search) }, account = (state.rows as? HomeRows.NoServer)?.run { placeOf(instance, handle) })
+fun HomeScreen(state: HomeState, send: (HomeAction) -> Unit) = SheetOver(state.sheet?.let { sheet -> { HomeSheetView(sheet, send) } }) {
+    val isOpen = state.servers != null
+    Column(Modifier.fillMaxSize().background(Colors.ground).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
+        if (state.connection != null) ConnectionLineView(state.connection)
+        HomeHeader(
+            state.server, loading = state.rows == HomeRows.Loading, onServers = { send(if (isOpen) HomeAction.CloseServers else HomeAction.OpenServers) }, onSearch = { send(HomeAction.Search) }.takeUnless { isOpen },
+            isOpen = isOpen, account = (state.rows as? HomeRows.NoServer)?.run { placeOf(instance, handle) },
+        )
+        Box(Modifier.weight(1f)) {
+            Column(if (isOpen) Modifier.clearAndSetSemantics {} else Modifier) { Channels(state, send) }
+            if (state.servers != null) ServerMenu(state.servers, isInFront = state.sheet == null, send)
+        }
+    }
+}
+
+@Composable
+private fun ColumnScope.Channels(state: HomeState, send: (HomeAction) -> Unit) {
     val banner = Modifier.padding(start = Sizes.marginBanner, top = Sizes.bannerMarginTop, end = Sizes.marginBanner)
     val history = Modifier.padding(start = Sizes.marginBanner, top = Sizes.listPadding, end = Sizes.marginBanner)
-    // One banner at a time: a notice says why the list did not come.
+    // One banner at a time, the more severe one: a notice says why the list did not come.
     val failed = state.rows == HomeRows.Failed
     if (state.notice != null || failed) BannerBlock(
         state.notice?.kind ?: BannerKind.Error, state.notice?.words() ?: Words.shellBannerUnreachable(), banner,
         button = Words.j1TryAgain().takeIf { failed }, onButton = { send(HomeAction.TryAgain) },
-    )
+    ) else if (state.removedFrom != null) BannerBlock(BannerKind.News, Words.removedNotice(isolated(state.removedFrom)), banner, button = Words.shellBannerDismiss(), onButton = { send(HomeAction.CloseRemoved) })
     if (state.hasGaps) WarningCard(Words.restoreGaps(), Words.b3YouCanUseDillaAs(), { send(HomeAction.CloseHistory) }, history)
     else if (state.restored != null) Restoring(state.restored, history, short = true)
     Box(Modifier.weight(1f).clipToBounds().semantics { isTraversalGroup = true }) {
@@ -102,12 +120,13 @@ private fun HomeNotice.words(): String = when (this) {
 private fun Rows(rows: List<HomeRow>, isCurrent: Boolean, send: (HomeAction) -> Unit) {
     // With large text the rows go from edge to edge, and lines part them.
     val sides = if (Dilla.look.stacks) PaddingValues() else PaddingValues(Sizes.listPadding)
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = sides) {
-        items(rows, key = { it.id }, contentType = { it::class }) { row ->
+    LazyColumn(Modifier.fillMaxSize().listOfItems(rows.size), contentPadding = sides) {
+        itemsIndexed(rows, key = { _, it -> it.id }, contentType = { _, it -> it::class }) { at, row ->
+            val item = Modifier.itemOfList(at)
             when (row) {
-                is HomeRow.Channel -> ChannelRow(row, { send(HomeAction.OpenChannel(row.id)) }, { send(HomeAction.ChannelActions(row.id)) }, { send(HomeAction.MarkRead(row.id)) })
-                is HomeRow.Voice -> VoiceRow(row, isCurrent, { send(HomeAction.OpenVoice(row.id)) }, { send(HomeAction.ChannelActions(row.id)) })
-                is HomeRow.Category -> CategoryRow(row, { send(HomeAction.ToggleCategory(row.id)) })
+                is HomeRow.Channel -> ChannelRow(row, { send(HomeAction.OpenChannel(row.id)) }, { send(HomeAction.ChannelActions(row.id)) }, { send(HomeAction.MarkRead(row.id)) }, item)
+                is HomeRow.Voice -> VoiceRow(row, isCurrent, { send(HomeAction.OpenVoice(row.id)) }, { send(HomeAction.ChannelActions(row.id)) }, item)
+                is HomeRow.Category -> CategoryRow(row, { send(HomeAction.ToggleCategory(row.id)) }, item)
             }
         }
     }

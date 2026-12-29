@@ -357,13 +357,17 @@ private fun SheetRow(action: SheetAction) {
 @Composable
 fun Question(title: String, text: String, main: SheetAction, onCancel: () -> Unit) = Question(title, text, main, SheetAction(Words.adminCancel(), onClick = onCancel), onCancel)
 
-/** The [main] answer stands out, and the [other] below it does not. Where the dangerous one is the other, that is on purpose: nobody takes it in passing. */
+/**
+ * The [main] answer stands out, and the [other] below it does not. Where the dangerous one is the other, that is on purpose: nobody takes it in passing.
+ * [busy]: the main answer was given and is on its way, which its text says; until it is there nobody takes anything back. [wrong]: what became of it.
+ */
 @Composable
-fun Question(title: String, text: String, main: SheetAction, other: SheetAction, onClose: () -> Unit) = BottomSheet(SheetSize.Small, title, onClose) {
+fun Question(title: String, text: String, main: SheetAction, other: SheetAction?, onClose: () -> Unit, busy: Boolean = false, wrong: String? = null) = BottomSheet(SheetSize.Small, title, { if (!busy) onClose() }) {
     Column(Modifier.padding(horizontal = Sizes.sheetRowPadding)) {
         DillaText(text, Type.interfaceLarge, Modifier.padding(bottom = Sizes.sheetPaddingHorizontal), Dilla.colors.textQuiet)
-        DillaButton(main.text, main.onClick, kind = if (main.danger) ButtonKind.Danger else ButtonKind.Main)
-        TextButton(other.text, other.onClick, Modifier.padding(top = Sizes.rowPreviewGap).fillMaxWidth(), quiet = true, danger = other.danger)
+        if (wrong != null) FieldError(wrong, Modifier.padding(bottom = Sizes.sheetPaddingHorizontal))
+        DillaButton(main.text, main.onClick, kind = if (main.danger) ButtonKind.Danger else ButtonKind.Main, busy = busy, saysBusy = true)
+        if (other != null) TextButton(other.text, other.onClick, Modifier.padding(top = Sizes.rowPreviewGap).fillMaxWidth(), quiet = true, enabled = !busy, danger = other.danger)
     }
 }
 

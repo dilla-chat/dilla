@@ -175,6 +175,7 @@
     <string name="activity_unread">unread</string>
     <string name="admin_cancel">Cancel</string>
     <string name="admin_leave_body">You leave every channel and call of %1$s. To come back you need an invite.</string>
+    <string name="admin_leave_error_other">Could not leave (%1$s). Try again.</string>
     <string name="admin_leave_owner">You own %1$s, so you cannot leave it. Hand it to another member or delete it.</string>
     <string name="admin_leave_title">Leave %1$s?</string>
     <string name="afk_takenOver">Voice moved to your other device.</string>
@@ -251,11 +252,16 @@
         <item quantity="one">%1$s. Switch server. %2$,d mention in other servers</item>
         <item quantity="other">%1$s. Switch server. %2$,d mentions in other servers</item>
     </plurals>
+    <string name="c2_all_messages">all messages</string>
     <string name="c2_both_are_done_in_the">Both are done in the desktop app.</string>
+    <string name="c2_hand_it_to_another_member">Hand it to another member or delete it.</string>
+    <string name="c2_mentions_only">mentions only</string>
     <string name="c2_midgard_crew_is_set_to">%1$s is set to mentions only</string>
+    <string name="c2_nothing">nothing</string>
     <string name="c2_notify">Notify</string>
     <string name="c2_server_is_set_to_all">%1$s is set to all messages</string>
     <string name="c2_server_is_set_to_nothing">%1$s is set to nothing</string>
+    <string name="c2_you_own_server">You own %1$s, so you cannot leave it.</string>
     <string name="c3_cant_be_reached_right_now">Can’t be reached right now. Last connected %1$s.</string>
     <string name="c3_direct_messages_stay_readable">direct messages stay readable</string>
     <string name="c3_remove">Remove</string>
@@ -738,6 +744,8 @@
     <string name="settingsRedesign_appearance_animations_full">Full</string>
     <string name="settingsRedesign_appearance_animations_reduce">Reduce</string>
     <string name="settingsRedesign_appearance_animations_system">Match system</string>
+    <string name="settingsRedesign_danger_leave">Leave %1$s</string>
+    <string name="settingsRedesign_danger_leaveHint">You can rejoin with a new invite.</string>
     <string name="settingsRedesign_devices_group_other">Other devices</string>
     <string name="settingsRedesign_devices_group_this">This device</string>
     <string name="settingsRedesign_devices_other_note">Removing a device signs it out everywhere and needs your recovery key.</string>
@@ -822,6 +830,7 @@
     <string name="shell_tray_uploading">uploading</string>
     <string name="signIn_key_isBackupCode">That looks like a backup code, not the recovery key. This step needs the 52-character recovery key you saved when you created the account.</string>
     <string name="signalSettings_keyboard_search">Search</string>
+    <string name="signalSettings_menu_muteServer">Mute server</string>
     <string name="signalSettings_menu_notifyAll">Notify: all messages</string>
     <string name="signalSettings_menu_notifyDefault">Notify: default</string>
     <string name="signalSettings_menu_notifyMentions">Notify: mentions only</string>

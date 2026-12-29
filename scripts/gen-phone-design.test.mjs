@@ -405,7 +405,7 @@ test('what no artboard draws is marked as ours, and says from what it is made', 
 });
 
 test('an order that is a choice of ours says so', () => {
-  assert.deepEqual(list.filter((entry) => 'order' in entry).map(({ id }) => id), ['Main', 'K-1-navigation:part=servers', 'K-2-rows:part=fields', 'K-3-messages:part=cards', 'K-5-calls']);
+  assert.deepEqual(list.filter((entry) => 'order' in entry).map(({ id }) => id), ['Main', 'K-1-navigation:part=servers', 'K-2-rows:part=fields', 'K-3-messages:part=cards', 'K-5-calls', 'Servers', 'C-5.1']);
   for (const { id, order } of list) if (order) assert.ok(order.length > 40, id);
   assert.throws(() => buildCatalogue([{ ...list[0], order: ' ' }]), /order/);
   assert.throws(() => buildCatalogue([{ ...list[0], spoken: undefined, further: undefined, actions: undefined, order: 'as T-413 has it' }]), /order/);
@@ -523,7 +523,7 @@ test('every family has a large-text look, a small one and a reading order', () =
   for (const { id, kind, looks } of list) if (kind === 'screen') for (const look of ['normal', 'large', 'small']) assert.ok(looks.includes(look), `${id}: ${look}`);
   const contrast = list.filter(({ looks }) => looks.includes('contrast')).map(({ id }) => id);
   const sheets = list.filter((entry) => built(entry) && /^K-[1-5]-\w+(?::part=|$)/.test(entry.id)).map(({ id }) => id);
-  const joining = list.filter((entry) => built(entry) && entry.family === 'join').map(({ id }) => id);
+  const joining = list.filter((entry) => built(entry) && ['join', 'home'].includes(entry.family)).map(({ id }) => id);
   assert.deepEqual(contrast, [...sheets, ...joining, 'Channel:call=none', 'Channel:call=voice', 'Channel:messageType=mono', '414-1.2']);
   // Both phones are held to the orders of the families that are built. What one of them says otherwise in joining is one of these.
   assert.deepEqual(list.filter((entry) => built(entry) && ['signin', 'components', 'join'].includes(entry.family) && !entry.spoken).map(({ id }) => id), []);
@@ -551,7 +551,7 @@ test('a text is stored and said as it is written, and only the small label and t
   assert.throws(() => words({ 'voice_room.cam': 'CAM' }, { change: { 'voice_room.cam': { text: 'cam', say: 'voice.nothing', why: 'x' } } }), /voice\.nothing/);
   const inCapitals = buildWords(sources).filter(({ android, ios }) => [android, ios].filter(Boolean).some(({ text }) => { const fixed = text.replace(/\{\w+\}/g, ''); return /\p{Lu}{2}/u.test(fixed) && !/\p{Ll}/u.test(fixed); }));
   assert.deepEqual(inCapitals.map(({ key }) => key), ['i1.ok']);
-  assert.deepEqual(Object.values(sources.cast.texts.categories), ['Raids', 'Archive']);
+  assert.deepEqual(Object.values(sources.cast.texts.categories), ['Raids', 'Archive', 'Officers']);
   assert.ok(list.find(({ id }) => id === 'Main').spoken.includes('Raids · expanded'));
 });
 

@@ -115,7 +115,7 @@ internal fun signIn(id: String, state: SignInState) = fixture(id, state, next = 
 private fun enterCode(id: String, state: CodeState) = fixture(id, state, next = ::typed) { shown, send -> CodeScreen(shown, send) }
 private fun done(id: String, state: AddedState) = fixture(id, state) { shown, send: (AddedAction) -> Unit -> AddedScreen(shown, send) }
 private fun addDevice(id: String, state: AddDeviceState) = fixture(id, state, next = ::typed) { shown, send -> AddDeviceScreen(shown, send) }
-internal fun home(id: String, state: HomeState) = fixture(id, state, next = ::folded) { shown, send -> HomeScreen(shown, send) }
+internal fun home(id: String, state: HomeState, next: (HomeState, HomeAction) -> HomeState = ::afterOn) = fixture(id, state, next = next) { shown, send -> HomeScreen(shown, send) }
 private fun tabs(active: HomeTab, id: String) = fixture("Tabs:active=$id", TabsState(active, marks), next = { state, action: TabsAction -> if (action is TabsAction.Tab) state.copy(active = action.tab) else state }) { shown, send ->
     Box(Modifier.fillMaxSize()) { TabBar(shown, Modifier.align(Alignment.BottomCenter)) { send(TabsAction.Tab(it)) } }
 }
@@ -189,6 +189,6 @@ private fun SignInWalk() {
             AddDeviceScreen(state) { send(it); when (it) { AddDeviceAction.Add -> at = Step.Added; AddDeviceAction.Back -> back(); else -> Unit } }
         }
         Step.Added -> AddedScreen(added) { at = Step.Home }
-        Step.Home -> Shown("home", main, ::folded) { state, send -> HomeScreen(state, send) }
+        Step.Home -> Shown("home", main, ::afterOn) { state, send -> HomeScreen(state, send) }
     }
 }

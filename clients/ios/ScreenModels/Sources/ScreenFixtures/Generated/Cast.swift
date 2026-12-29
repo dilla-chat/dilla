@@ -79,6 +79,7 @@ public enum Cast {
   public enum Categories {
     public static let raids = "Raids"
     public static let archive = "Archive"
+    public static let officers = "Officers"
   }
 
   public enum Roles {

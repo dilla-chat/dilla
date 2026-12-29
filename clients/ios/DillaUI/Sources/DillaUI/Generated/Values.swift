@@ -275,6 +275,16 @@ public enum Sizes {
   public static let dropdownRowPadding: CGFloat = 8
   /// Read from K-1-navigation.
   public static let dropdownRowGap: CGFloat = 12
+  /// Read from Servers.
+  public static let dropdownInstance: CGFloat = 30
+  /// Read from Servers.
+  public static let dropdownLineGap: CGFloat = 10
+  /// Read from Servers.
+  public static let dropdownAdd: CGFloat = 52
+  /// Read from Servers. The list begins at 126, and the header ends at 135.
+  public static let dropdownOverlap: CGFloat = 9
+  /// In %. Read from States-C-5.
+  public static let unreachableTileOpacity: Int = 50
   /// Read from K-1-navigation.
   public static let serverTile: CGFloat = 40
   /// Read from K-1-navigation.

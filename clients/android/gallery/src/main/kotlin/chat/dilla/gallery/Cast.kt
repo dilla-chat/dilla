@@ -70,6 +70,7 @@ object Cast {
     object Categories {
         const val raids = "Raids"
         const val archive = "Archive"
+        const val officers = "Officers"
     }
 
     object Roles {

@@ -31,8 +31,8 @@ class Fixture(val id: String, val sideways: Boolean = false, val screen: @Compos
 /** One of the design's nine paths, played by touch. */
 class Walk(val number: Int, val screen: @Composable () -> Unit)
 
-/** What the gallery has of a family. */
-class Built(val fixtures: List<Fixture>, val walks: List<Walk> = emptyList())
+/** What the gallery has of a family. [later]: the ids whose screens are not begun yet, while a family is built in parts. */
+class Built(val fixtures: List<Fixture>, val walks: List<Walk> = emptyList(), val later: Set<String> = emptySet())
 
 /** A model that answers from a rule: [next] gives the state after an action. [sent] is what the screen asked for. */
 class FixtureModel<S, A>(start: S, val next: (S, A) -> S = { state, _ -> state }) : ScreenModel<S, A> {

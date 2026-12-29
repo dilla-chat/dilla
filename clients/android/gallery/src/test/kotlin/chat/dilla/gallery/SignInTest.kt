@@ -827,12 +827,12 @@ class SignInTest : OnPhone(signIn) {
     /** Every stop that the design lists for Home, and what it does. */
     @Test fun everyStopOfHomeIsAControl() {
         val wanted = listOf(
-            HomeAction.OpenServers, HomeAction.Search, HomeAction.OpenVoice("lounge"), HomeAction.OpenChannel("general"), HomeAction.ToggleCategory("raids"), HomeAction.OpenChannel("loot"),
+            HomeAction.Search, HomeAction.OpenVoice("lounge"), HomeAction.OpenChannel("general"), HomeAction.ToggleCategory("raids"), HomeAction.OpenChannel("loot"),
             HomeAction.OpenChannel("long"), HomeAction.OpenChannel("officers"), HomeAction.OpenVoice("harbour"), HomeAction.OpenVoice("afk"),
-            HomeAction.Tab(HomeTab.Home), HomeAction.Tab(HomeTab.Messages), HomeAction.Tab(HomeTab.Activity), HomeAction.Tab(HomeTab.You),
+            HomeAction.Tab(HomeTab.Home), HomeAction.Tab(HomeTab.Messages), HomeAction.Tab(HomeTab.Activity), HomeAction.Tab(HomeTab.You), HomeAction.OpenServers,
         )
-        // One of them is a text: who is there.
-        val listed = Catalogue.entries.single { it.id == "Main" }.spoken.map { it.replace(" · ", ", ") } - "4 online, 3 in voice"
+        // One of them is a text: who is there. The first opens a list over the others, so it comes last.
+        val listed = (Catalogue.entries.single { it.id == "Main" }.spoken.map { it.replace(" · ", ", ") } - "4 online, 3 in voice").let { it.drop(1) + it.first() }
         val models = Models().of("Main")
         show({ CompositionLocalProvider(LocalModels provides models) { signIn.fixtures.single { it.id == "Main" }.screen() } }) {
             for (stop in listed) assertTrue(stop, controls().single { it.speech().joinToString().replace(" · ", ", ") == stop }.press())

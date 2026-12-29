@@ -16,7 +16,7 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class SweepTest {
     @Test fun everyIdOfTheFamilyOpens() {
-        for (family in families) assertEquals(family.id, Catalogue.of(family).map { it.id }.sorted(), family.built.fixtures.map { it.id }.sorted())
+        for (family in families) assertEquals(family.id, Catalogue.of(family).map { it.id }.sorted(), (family.built.fixtures.map { it.id } + family.built.later).sorted())
         none(found.filter { it.check == null }.map { it.text } + families.flatMap { family -> likeness.problems(family.built.fixtures.map { it.id }, SHOW_THE_SAME) })
     }
 
@@ -52,7 +52,8 @@ class SweepTest {
 
         /** By id, the texts that keep their size at every text size, such as initials: what a view marks with fixedSize(). */
         val DO_NOT_GROW: Map<String, Set<String>> = listOf("Start", "A-1.1", "A-1.2", "A-1.3", "Join", "Start:state=noaccount", "Start:state=unknown", "Start:state=unknowninvite", "Start:state=forget").associateWith { setOf("D") } + mapOf(
-            "Main" to setOf("MI", "SA", "BJ"),
+            "Main" to setOf("MI", "SA", "BJ"), "Servers" to setOf("MI", "SA", "BJ", "MC", "VA", "BW"), "C-5.1" to setOf("MI", "SA", "BJ", "MC", "VA", "BW"),
+            "C-3.1" to setOf("MI", "SA", "BJ"), "C-3.2" to setOf("MI", "SA", "BJ"), "C-4.1" to setOf("MI", "SA", "BJ"), "C-4.2" to setOf("MI", "SA", "BJ"), "C-5.2" to setOf("MI", "SA", "BJ"),
             "K-1-navigation:part=headers" to setOf("MI"), "K-1-navigation:part=servers" to setOf("MC", "VA", "BW"),
             "K-2-rows:part=categories" to setOf("MI", "SA", "BJ", "LI", "AD"), "K-2-rows:part=dms" to setOf("MI", "BJ", "KA", "SA", "LI", "MV"),
             "K-2-rows:part=members" to setOf("SA", "RB", "MI", "BJ", "AD", "LI"), "K-2-rows:part=swipes" to setOf("MI"),

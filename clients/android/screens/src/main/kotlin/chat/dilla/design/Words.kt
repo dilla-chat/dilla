@@ -863,6 +863,11 @@ object Words {
     fun adminLeaveBody(server: String): String =
         stringResource(R.string.admin_leave_body, server)
 
+    /** Could not leave ({code}). Try again. */
+    @Composable
+    fun adminLeaveErrorOther(code: String): String =
+        stringResource(R.string.admin_leave_error_other, code)
+
     /** You own {server}, so you cannot leave it. Hand it to another member or delete it. */
     @Composable
     fun adminLeaveOwner(server: String): String =
@@ -1213,15 +1218,35 @@ object Words {
     fun c1HomeServerSwitchServerNMentions(server: String, n: Int): String =
         pluralStringResource(R.plurals.c1_home_server_switch_server_n_mentions, n, server, n)
 
+    /** all messages */
+    @Composable
+    fun c2AllMessages(): String =
+        stringResource(R.string.c2_all_messages)
+
     /** Both are done in the desktop app. */
     @Composable
     fun c2BothAreDoneInThe(): String =
         stringResource(R.string.c2_both_are_done_in_the)
 
+    /** Hand it to another member or delete it. */
+    @Composable
+    fun c2HandItToAnotherMember(): String =
+        stringResource(R.string.c2_hand_it_to_another_member)
+
+    /** mentions only */
+    @Composable
+    fun c2MentionsOnly(): String =
+        stringResource(R.string.c2_mentions_only)
+
     /** {server} is set to mentions only */
     @Composable
     fun c2MidgardCrewIsSetTo(server: String): String =
         stringResource(R.string.c2_midgard_crew_is_set_to, server)
+
+    /** nothing */
+    @Composable
+    fun c2Nothing(): String =
+        stringResource(R.string.c2_nothing)
 
     /** Notify */
     @Composable
@@ -1237,6 +1262,11 @@ object Words {
     @Composable
     fun c2ServerIsSetToNothing(server: String): String =
         stringResource(R.string.c2_server_is_set_to_nothing, server)
+
+    /** You own {server}, so you cannot leave it. */
+    @Composable
+    fun c2YouOwnServer(server: String): String =
+        stringResource(R.string.c2_you_own_server, server)
 
     /** Can’t be reached right now. Last connected {time}. */
     @Composable
@@ -3513,6 +3543,16 @@ object Words {
     fun settingsRedesignAppearanceAnimationsSystem(): String =
         stringResource(R.string.settingsRedesign_appearance_animations_system)
 
+    /** Leave {server} */
+    @Composable
+    fun settingsRedesignDangerLeave(server: String): String =
+        stringResource(R.string.settingsRedesign_danger_leave, server)
+
+    /** You can rejoin with a new invite. */
+    @Composable
+    fun settingsRedesignDangerLeaveHint(): String =
+        stringResource(R.string.settingsRedesign_danger_leaveHint)
+
     /** Other devices */
     @Composable
     fun settingsRedesignDevicesGroupOther(): String =
@@ -3902,6 +3942,11 @@ object Words {
     @Composable
     fun signalSettingsKeyboardSearch(): String =
         stringResource(R.string.signalSettings_keyboard_search)
+
+    /** Mute server */
+    @Composable
+    fun signalSettingsMenuMuteServer(): String =
+        stringResource(R.string.signalSettings_menu_muteServer)
 
     /** Notify: all messages */
     @Composable

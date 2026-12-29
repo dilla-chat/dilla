@@ -743,8 +743,6 @@ class JoinTest : OnPhone(join) {
         assertTrue("$title is announced", parts().any { it.config.getOrNull(SemanticsProperties.PaneTitle) == title })
     }
 
-    private fun button(text: String) = compose.onNode(hasText(text) and hasClickAction() and !hasSetTextAction())
-    private fun isOff(text: String) = SemanticsProperties.Disabled in button(text).fetchSemanticsNode().config
     private fun fieldText(label: String) = compose.onNode(hasSetTextAction() and hasText(label)).fetchSemanticsNode().config[SemanticsProperties.EditableText].text
     private val SemanticsNode.isGroup get() = speech().singleOrNull()?.matches(Regex("[0-9A-Z]{4}")) == true
 

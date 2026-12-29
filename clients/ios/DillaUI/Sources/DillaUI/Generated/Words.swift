@@ -527,6 +527,9 @@ public enum Words {
   /// You leave every channel and call of {server}. To come back you need an invite.
   public static func adminLeaveBody(server: String) -> String { Self.text("admin.leave.body", server) }
 
+  /// Could not leave ({code}). Try again.
+  public static func adminLeaveErrorOther(code: String) -> String { Self.text("admin.leave.error.other", code) }
+
   /// You own {server}, so you cannot leave it. Hand it to another member or delete it.
   public static func adminLeaveOwner(server: String) -> String { Self.text("admin.leave.owner", server) }
 
@@ -695,11 +698,23 @@ public enum Words {
   /// {server}. Switch server. {n} mentions in other servers · for one: {server}. Switch server. {n} mention in other servers
   public static func c1HomeServerSwitchServerNMentions(server: String, n: Int) -> String { Self.text("c1_home.server_switch_server_n_mentions", server, n) }
 
+  /// all messages
+  public static func c2AllMessages() -> String { Self.text("c2.all_messages") }
+
   /// Both are done in the desktop app.
   public static func c2BothAreDoneInThe() -> String { Self.text("c2.both_are_done_in_the") }
 
+  /// Hand it to another member or delete it.
+  public static func c2HandItToAnotherMember() -> String { Self.text("c2.hand_it_to_another_member") }
+
+  /// mentions only
+  public static func c2MentionsOnly() -> String { Self.text("c2.mentions_only") }
+
   /// {server} is set to mentions only
   public static func c2MidgardCrewIsSetTo(server: String) -> String { Self.text("c2.midgard_crew_is_set_to", server) }
+
+  /// nothing
+  public static func c2Nothing() -> String { Self.text("c2.nothing") }
 
   /// Notify
   public static func c2Notify() -> String { Self.text("c2.notify") }
@@ -712,6 +727,9 @@ public enum Words {
 
   /// {server} is set to nothing
   public static func c2ServerIsSetToNothing(server: String) -> String { Self.text("c2.server_is_set_to_nothing", server) }
+
+  /// You own {server}, so you cannot leave it.
+  public static func c2YouOwnServer(server: String) -> String { Self.text("c2.you_own_server", server) }
 
   /// Can’t be reached right now. Last connected {time}.
   public static func c3CantBeReachedRightNow(time: String) -> String { Self.text("c3.cant_be_reached_right_now", time) }
@@ -2090,6 +2108,12 @@ public enum Words {
   /// Match system
   public static func settingsRedesignAppearanceAnimationsSystem() -> String { Self.text("settingsRedesign.appearance.animations.system") }
 
+  /// Leave {server}
+  public static func settingsRedesignDangerLeave(server: String) -> String { Self.text("settingsRedesign.danger.leave", server) }
+
+  /// You can rejoin with a new invite.
+  public static func settingsRedesignDangerLeaveHint() -> String { Self.text("settingsRedesign.danger.leaveHint") }
+
   /// Other devices
   public static func settingsRedesignDevicesGroupOther() -> String { Self.text("settingsRedesign.devices.group.other") }
 
@@ -2323,6 +2347,9 @@ public enum Words {
 
   /// Search
   public static func signalSettingsKeyboardSearch() -> String { Self.text("signalSettings.keyboard.search") }
+
+  /// Mute server
+  public static func signalSettingsMenuMuteServer() -> String { Self.text("signalSettings.menu.muteServer") }
 
   /// Notify: all messages
   public static func signalSettingsMenuNotifyAll() -> String { Self.text("signalSettings.menu.notifyAll") }

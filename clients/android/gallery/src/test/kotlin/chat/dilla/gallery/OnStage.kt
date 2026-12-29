@@ -11,6 +11,7 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.isRoot
+import androidx.compose.ui.test.junit4.ComposeTestRule
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.test.core.app.ActivityScenario
@@ -44,13 +45,15 @@ abstract class OnStage {
         compose.waitForIdle()
     }
 
-    /** What Android is told of it, as a service that helps to use the phone asks. Compose refuses here what Android cannot take, and not in its own tree. */
-    protected fun SemanticsNode.asAndroidAsks(): AccessibilityNodeInfo? {
-        val view = (root as ViewRootForTest).view
-        return compose.runOnUiThread<AccessibilityNodeInfo?> { view.accessibilityNodeProvider.createAccessibilityNodeInfo(id) }
-    }
+    protected fun SemanticsNode.asAndroidAsks(): AccessibilityNodeInfo? = asAndroidAsks(compose)
 
     protected fun layouts(): List<TextLayoutResult> = nodes().flatMap { node ->
         mutableListOf<TextLayoutResult>().also { found -> node.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.let { compose.runOnUiThread { it(found) } } }
     }
+}
+
+/** What Android is told of it, as a service that helps to use the phone asks. Compose refuses here what Android cannot take, and not in its own tree. */
+internal fun SemanticsNode.asAndroidAsks(compose: ComposeTestRule): AccessibilityNodeInfo? {
+    val view = (root as ViewRootForTest).view
+    return compose.runOnUiThread<AccessibilityNodeInfo?> { view.accessibilityNodeProvider.createAccessibilityNodeInfo(id) }
 }
