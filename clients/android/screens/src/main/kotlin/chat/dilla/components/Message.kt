@@ -243,7 +243,7 @@ private fun Written(message: MessageRow, spans: List<Span>?, parts: List<Part>?,
         val notSaved = if (failed.isEmpty()) null else Words.d2ChangeRowNChangesNotSaved(failed.size)
         if (spans == null) {
             Box {
-                Quiet(if (message.body == MessageBody.Deleted) Words.shellMessageDeleted() else Words.shellMessageCannotRead())
+                RemovedWords(if (message.body == MessageBody.Deleted) Words.shellMessageDeleted() else Words.shellMessageCannotRead())
                 Said(listOfNotNull(state, notSaved))
             }
             stateLine()
@@ -259,7 +259,7 @@ private fun Written(message: MessageRow, spans: List<Span>?, parts: List<Part>?,
         val isOnItsWay = message.marks.any { it == MessageMark.Sending || it == MessageMark.Waiting || it == MessageMark.NotSent }
         Box(Modifier.padding(top = if (Dilla.look.stacks) Sizes.rowPreviewGap else if (message.startsGroup) Sizes.messagePaddingBottom else 0.dp)) {
             Said(before)
-            if (message.isUnknown) Quiet(Words.g1SomethingThisAppCannotShow())
+            if (message.isUnknown) RemovedWords(Words.g1SomethingThisAppCannotShow())
             else MessageText(spans, onAction, color = if (isOnItsWay) Dilla.colors.textQuiet else Dilla.colors.textBody, opened = message.opened.hidden, isOne = parts != null)
             Said(after)
         }
@@ -341,10 +341,6 @@ fun DayLine(day: String, modifier: Modifier = Modifier) = SectionLine(day, modif
 fun NewMessagesLine(modifier: Modifier = Modifier) = SectionLine(Words.messagesNewDivider(), modifier.padding(horizontal = Sizes.marginRow, vertical = Sizes.dayLinePaddingVertical).semantics(mergeDescendants = true) { heading() }, accent = true)
 
 /** For what is no text of anybody. */
-@Composable
-private fun Quiet(text: String) =
-    BasicText(text, Modifier.padding(vertical = Sizes.messageStateGap), Type.`interface`.style(Dilla.colors.textQuiet).copy(fontStyle = FontStyle.Italic))
-
 /** The message did not go. */
 @Composable
 private fun Failed(what: String, retry: MessageAction?, discard: MessageAction?, onAction: (MessageAction) -> Unit) = FlowRow(Modifier.overlapping(Sizes.fieldPadding), itemVerticalAlignment = Alignment.CenterVertically) {

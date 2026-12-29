@@ -112,6 +112,21 @@ class DraftTest : OnPhone(conversation) {
         assertEquals("nobody but the person wrote", listOf(words, "and to you"), edits())
     }
 
+    /** What is begun in a thread is not sent to its channel. */
+    @Test fun aThreadHasADraftOfItsOwn() {
+        val channel = with("general").copy(place = Place.Channel("general", "Midgard Crew", 5))
+        val thread = channel.copy(id = idOf("the first message"), place = Place.Thread("general", "Midgard Crew"), field = FieldState.Open("", FieldPlace.Thread))
+        page(channel, keepsUp = false) {
+            field().performTextInput(words)
+            change(thread)
+            assertEquals("", written())
+            field().performTextInput("in here")
+            assertEquals(channel.id to thread.id, said.first() to said.last())
+            change(channel.typed(words))
+            assertEquals(words, written())
+        }
+    }
+
     private fun ConversationState.gives(number: Int, text: String) = copy(field = (field as FieldState.Open).let { it.copy(returned = it.returned + Returned(number, text)) })
     private fun lastWritten() = ((sent.last() as ConversationAction.Field).action as FieldAction.Edit).written
 

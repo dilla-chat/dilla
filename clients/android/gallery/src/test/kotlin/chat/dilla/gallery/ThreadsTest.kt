@@ -1,14 +1,21 @@
 package chat.dilla.gallery
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import chat.dilla.conversation.Content
 import chat.dilla.conversation.ConversationAction
 import chat.dilla.conversation.ConversationRow
@@ -16,6 +23,8 @@ import chat.dilla.conversation.ConversationScreen
 import chat.dilla.conversation.ConversationSheet
 import chat.dilla.conversation.ConversationState
 import chat.dilla.conversation.Pin
+import chat.dilla.conversation.PinRemoved
+import chat.dilla.conversation.Pinned
 import chat.dilla.conversation.Place
 import chat.dilla.conversation.ThreadRow
 import chat.dilla.conversation.ThreadsAction
@@ -23,11 +32,13 @@ import chat.dilla.conversation.ThreadsScreen
 import chat.dilla.conversation.ThreadsState
 import chat.dilla.gallery.Written.message
 import chat.dilla.gallery.Written.text
+import chat.dilla.model.Enclosed
 import chat.dilla.model.Excerpt
 import chat.dilla.model.FieldAction
 import chat.dilla.model.FieldPlace
 import chat.dilla.model.FieldState
 import chat.dilla.model.Loadable
+import chat.dilla.model.MessageBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -39,14 +50,19 @@ class ThreadsTest : OnPhone(conversation) {
     private val asked = mutableListOf<ThreadsAction>()
     private fun row(id: String) = ConversationRow.Message(message(id, mira, "20:11", text("text of $id")))
     private fun thread(vararg rows: ConversationRow) = channel.copy(place = Place.Thread("general", "Midgard Crew"), field = FieldState.Open("", FieldPlace.Thread), typing = null, content = Content.Rows(rows.toList()))
+    private var shown by mutableStateOf(channel)
+    private var listed by mutableStateOf<Loadable<List<ThreadRow>>>(Loadable.Loading)
+    private fun change(to: ConversationState) { compose.runOnIdle { shown = to }; compose.waitForIdle() }
     private fun page(state: ConversationState, width: Int = 412, height: Int = 915, text: Float = 1f, test: () -> Unit) {
         sent.clear()
-        show({ ConversationScreen(state) { _, action -> if (action !is ConversationAction.AtNewest) sent += action } }, width, height, text, test = test)
+        shown = state
+        show({ ConversationScreen(shown) { _, action -> if (action !is ConversationAction.AtNewest) sent += action } }, width, height, text, test = test)
     }
-    private fun pinned(pins: Loadable<List<Pin>>, place: Place = channel.place) = channel.copy(typing = null, place = place, sheet = ConversationSheet.Pins(pins))
+    private fun pinned(pins: Loadable<List<Pinned>>, place: Place = channel.place) = channel.copy(typing = null, place = place, sheet = ConversationSheet.Pins(pins))
     private fun list(threads: Loadable<List<ThreadRow>>, text: Float = 1f, test: () -> Unit) {
         asked.clear()
-        show({ ThreadsScreen(ThreadsState(idOf("room-1"), "general", "Midgard Crew", threads)) { asked += it } }, text = text, test = test)
+        listed = threads
+        show({ ThreadsScreen(ThreadsState(idOf("room-1"), "general", "Midgard Crew", listed)) { asked += it } }, text = text, test = test)
     }
     private fun stop(start: String): SemanticsNode = stops().first { it.speech().joinToString(" · ").startsWith(start) }
     private fun speech() = stops().map { it.speech().joinToString(" · ") }.filter { it.isNotEmpty() }
@@ -118,6 +134,87 @@ class ThreadsTest : OnPhone(conversation) {
             assertTrue("${speech()}", "Nothing is pinned here yet." !in speech() && speech().any { "Mira" in it })
             button("Try again").performClick()
             assertEquals(listOf<ConversationAction>(ConversationAction.LoadPins), sent)
+        }
+    }
+
+    private fun nowhere(words: String) = assertTrue("${speech()}", speech().none { words in it })
+    private fun gone(id: String) = row(id).let { it.copy(message = it.message.copy(body = MessageBody.Deleted, actions = emptyList())) }
+
+    /** While one reads it, by whoever: its words are nowhere, and what others have answered stays. */
+    @Test fun whatIsRemovedGoesFromAnOpenThread() = page(thread(row("a"), ConversationRow.Replies(2), row("b"), row("c"))) {
+        change(thread(row("a"), ConversationRow.Replies(1), gone("b"), row("c")))
+        nowhere("text of b")
+        assertTrue("${speech()}", "1 reply" in speech() && speech().any { it.endsWith("text of a") } && speech().any { "message deleted" in it })
+        change(thread(gone("a"), ConversationRow.Replies(1), gone("b"), row("c")))
+        nowhere("text of a")
+        assertTrue("${speech()}", speech().any { it.endsWith("text of c") } && "Reply in thread" in speech())
+        // And what is changed reads as it does now.
+        change(thread(gone("a"), ConversationRow.Replies(1), gone("b"), row("c").let { it.copy(message = it.message.copy(body = text("another"))) }))
+        nowhere("text of c")
+        assertTrue("${speech()}", speech().any { it.endsWith("another") })
+    }
+
+    /** Its row keeps its place, so nothing moves under a finger, and its words are out of reach at once, also while they fade. Nothing is told: nobody asked about it. */
+    @Test fun whatIsRemovedKeepsItsPlaceInTheOpenPins() {
+        val (rules, rota, last) = Triple(Pin("a", mira, "Mon 18:02", excerptOf("the rules")), Pin("b", mira, "Tue 9:00", excerptOf("the rota ".repeat(12))), Pin("c", mira, "Wed 9:00", excerptOf("the last")))
+        page(pinned(Loadable.Ready(listOf(rules, rota, last)))) {
+            val before = listOf("Mira, Tue 9:00", "Mira, Wed 9:00").map(::top)
+            val told = told()
+            compose.mainClock.autoAdvance = false
+            compose.runOnIdle { shown = pinned(Loadable.Ready(listOf(rules, PinRemoved("b"), last))) }
+            repeat(3) { compose.mainClock.advanceTimeByFrame(); compose.waitForIdle() }
+            nowhere("the rota")
+            nowhere("Tue 9:00")
+            assertEquals(2, stops().count { it.speech() == listOf("Go to message") })
+            compose.mainClock.autoAdvance = true
+            compose.waitForIdle()
+            assertEquals("${speech()}", listOf("Mira, Mon 18:02 · the rules", "Go to message", "message deleted", "Mira, Wed 9:00 · the last", "Go to message"), speech().drop(2))
+            assertEquals(before, listOf("message deleted", "Mira, Wed 9:00").map(::top))
+            assertEquals(told, told())
+        }
+        // The next time it has only what it needs.
+        page(pinned(Loadable.Ready(listOf(PinRemoved("b"), last)))) { assertTrue("${top("Mira, Wed 9:00") - top("message deleted")}", top("Mira, Wed 9:00") - top("message deleted") < 100 * stop("message deleted").density) }
+    }
+    private fun told() = parts().filter { SemanticsProperties.LiveRegion in it.config }.flatMap { it.speech() }.filter { it.isNotEmpty() }
+
+    /** A long answer that goes leaves the next one where it is. */
+    @Test fun whatIsRemovedKeepsItsPlaceInTheOpenThread() {
+        fun long(gone: Boolean) = thread(row("a"), ConversationRow.Replies(2), if (gone) gone("b") else row("b").let { it.copy(message = it.message.copy(body = text("text of b ".repeat(20)))) }, row("c"))
+        page(long(gone = false)) {
+            val before = listOf("Mira, 20:11 · text of b", "Mira, 20:11 · text of c").map(::top)
+            compose.mainClock.autoAdvance = false
+            compose.runOnIdle { shown = long(gone = true) }
+            repeat(3) { compose.mainClock.advanceTimeByFrame(); compose.waitForIdle() }
+            nowhere("text of b")
+            compose.mainClock.autoAdvance = true
+            compose.waitForIdle()
+            assertEquals(before[1], top("Mira, 20:11 · text of c"), 1f)
+            assertTrue("${speech()}", speech().any { "message deleted" in it })
+        }
+    }
+
+    @Test fun whatIsRemovedGoesFromTheOpenListOfThreads() = list(Loadable.Ready(listOf(ThreadRow("a", "Mira", excerptOf("the map"), 2, "20:14"), ThreadRow("b", "Mira", excerptOf("the rope"), 1, "Tue")))) {
+        compose.runOnIdle { listed = Loadable.Ready(listOf(ThreadRow("a", null, null, 2, "20:14"), ThreadRow("b", "Mira", excerptOf("the rope"), 1, "Tue"))) }
+        compose.waitForIdle()
+        nowhere("the map")
+        assertTrue("${speech()}", speech().any { it.startsWith("The message that started this thread cannot be shown here. · 2 replies") })
+    }
+
+    /** The app names what it holds, where it knows. Where it does not, the page claims nothing. */
+    @Test fun aPinnedPictureIsNotSaidToBeUnreadable() = page(pinned(Loadable.Ready(listOf(Pin("a", mira, "Mon 18:02", Excerpt.Holds(Enclosed.Picture)), Pin("b", mira, "Tue 9:00", null))))) {
+        assertTrue("${speech()}", "Mira, Mon 18:02 · a picture" in speech() && "Mira, Tue 9:00 · This message cannot be shown here." in speech())
+        nowhere("could not be read")
+    }
+
+    /** More than fifty do not come. */
+    @Test fun aListOfThreadsSaysWhereItStops() {
+        fun threads(count: Int) = Loadable.Ready(List(count) { ThreadRow("$it", "Mira", excerptOf("thread $it"), 1, "Tue") })
+        val words = "The newest 50 threads are shown."
+        for ((count, isSaid) in listOf(49 to false, 50 to true)) list(threads(count)) {
+            compose.onNode(hasScrollToIndexAction()).performScrollToIndex(count - 1)
+            compose.onNode(hasScrollToIndexAction()).performTouchInput { swipeUp() }
+            compose.waitForIdle()
+            assertEquals("$count: ${speech()}", isSaid, words in speech())
         }
     }
 

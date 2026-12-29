@@ -22,7 +22,7 @@ Read the files for tasks 6, 7 and 8 first: all of their rules hold here. This fi
 - It is laid from its lower end. So nothing moves when older messages come, when the keyboard opens, or when a page has few rows.
 - **Who is typing is not in the list** (changed on 29 December, see (e) 1): a line of its own between the list and the field. A name in it ends after 24 characters, counted as code points (on the iPhone too, where a `Character` can be several).
 - **The place that is kept while the page is put away is a message and its offset, not a number:** others may come below it meanwhile. Who was at the newest comes back to the newest.
-- It opens at `startAt`, and only the first drawing asks for that. `new`: the line "New messages" near the top; if less than a page is new, the newest at the bottom. `message(id)`: in the middle, tinted for two seconds.
+- It opens at `startAt`, and only the first drawing asks for that. **A message that is not among the rows yet is the exception:** the page opens at the newest, waits, and goes there once the row has come; see (c2), "Led to a message". `new`: the line "New messages" near the top; if less than a page is new, the newest at the bottom. `message(id)`: in the middle, tinted for two seconds.
 - Whoever is at the bottom (within one touch target of it) sees what comes there. Whoever has gone up stays where they are, to the pixel. **What a person has just sent from this phone they always see:** a new message of one's own that is on its way. One written on another device, or one that is the last because another was discarded, moves nobody.
 - Nothing moves while a finger is on the list; what came meanwhile stands there once it is up.
 - `loadOlder` is asked for by the page itself, 20 rows before the oldest, once for each oldest row, and again when the answer brought none.
@@ -222,15 +222,27 @@ Pages: `D-6.2`, `F-1.1`, `F-1.2`, and on no board `States-D-6:pins=none`, `State
 ### Types
 - `ConversationSheet.Pins(pins: Loadable<List<Pin>>)`. `Pin(id, author, time, excerpt?)`: `id` is the message's, `time` a finished short text with its day, no `excerpt` where this phone cannot read it. Actions: `ToMessage(id)`, and `LoadPins` for "Try again".
 - `Place.Thread(channel, server)`: a thread is the same page as a conversation. Two rows are its own: `Replies(count)`, how many answers there are, also of those that have not come yet, and `FirstMissing`, in the place of the first message.
-- `ThreadsState(id, channel, server, threads: Loadable<List<ThreadRow>>)`, `ThreadRow(id, author?, excerpt?, replies, last)`, `ThreadsAction`: `Back`, `Open(id)`, `TryAgain`. `id` is that of the message that started it.
+- `ThreadsState(id, channel, server, threads: Loadable<List<ThreadRow>>)`, `ThreadRow(id, author?, excerpt?, replies, last)`, `ThreadsAction`: `Back`, `Open(id)`, `TryAgain`. `ThreadsState.id` is the channel's, `ThreadRow.id` that of the message that started the thread.
 - `StartAt.Message(id, number)`: another `number` while the page is open leads there again.
 
 ### Pins
 - A sheet of half the height, over the conversation: "Pinned in #general", in a conversation "Pinned with Mira". Each row is a stop for a reader ("Lin, today 19:41 · rota for the week is up") and "Go to message" the next. With large letters the time and the button have lines of their own.
-- **"Go to message" closes the sheet, brings the message to the middle and tints it for two seconds,** as from a search. If it has not come yet, the page stays where it is until it has. New messages meanwhile lead nobody anywhere.
+- **"Go to message" closes the sheet, brings the message to the middle and tints it for two seconds,** as from a search. If it has not come yet, see "Led to a message". New messages meanwhile lead nobody anywhere.
 - Three sentences that are not the same: loading, "Nothing is pinned here yet.", and that they did not come, with "Try again".
 - Whoever is blocked is not named and has no picture. What is hidden stays hidden here.
 - "Unpin" is in the message's own sheet, not here.
+- A pinned message without words is called by what it holds, `excerpt.holds(picture)`: "a picture". Without an `excerpt` the row says "This message cannot be shown here.", which is true of one that this phone cannot read and of one that the app knows nothing about.
+- **One that is removed while the list is open keeps its place and its height.** The rows are `Pinned`: `Pin`, or `PinRemoved(id)`, which has no words, no name and no time. The row then reads what the conversation reads for that removal ("message deleted"), and "Go to message" is gone. It is a row like every other, but nothing is told. At the next opening it is not among the rows. One that is only unpinned meanwhile stays as it is until then.
+- **The words are out of reach at once.** They fade for the eye in 220 ms (`toast`; with reduced motion they are gone at once), as a picture that no reader finds and no finger can use. After that the page has them nowhere.
+- An answer that is removed in the open thread keeps its height in the same way, as long as it is drawn. In a conversation that is no thread the row gets lower, as before.
+
+### Led to a message
+For a search, a notification, a pin, a reply and an answer in a thread alike, when the page opens and while it is open:
+- The row is there: it goes to the middle, and is tinted for two seconds.
+- It is not there and `older` is not `none`: the page stays where it is, and goes there once the row has come.
+- **Whoever scrolls or writes meanwhile has given it up,** also with a reader's scrolling, and is not taken away later. Another `number` leads there again.
+- It is not there and `older` is `none`: it never comes. "That message is no longer available" stands over the foot of the list for the time of a toast, and is told once. The page stays where it is. So `older` is `none` only once all of them have come.
+- A message that was removed has its row, and one is led to it.
 
 ### Threads
 - The header says "Thread", and under it "# general · Midgard Crew". **It is a button that leads back, like the arrow** ("Back to #general"), and stays a heading for a reader, who hears no "#". With large letters only "Thread" is drawn.
@@ -239,25 +251,43 @@ Pages: `D-6.2`, `F-1.1`, `F-1.2`, and on no board `States-D-6:pins=none`, `State
 - "The message that started this thread cannot be shown here." stands in its place; the answers stay, and one can answer.
 - The field says "Reply in thread" and **has no button for files**, also in the sheet of the components (`K-3-messages:part=field`).
 - The messages of a thread offer no "Reply in thread" and have no chip.
-- The list of threads: the first message in one line, two with large letters, by whom ("Mira: …"), and under it "2 replies · last 20:14". The whole row is one button. Whoever is blocked is not named. An answer brings its thread to the top, but not away from under a finger.
+- **`ConversationState.id` of a thread is the id of its first message, never the channel's.** The draft and every action belong to that id: with the channel's, an answer could be sent to the channel.
+- "Mark unread" is not among the actions of a message in a thread, until something shows what is unread there.
+- The list of threads: the first message in one line, two with large letters, by whom ("Mira: …"), and under it "2 replies · last 20:14". The whole row is one button. Whoever is blocked is not named. An answer brings its thread to the top, but not away from under a finger. With 50 rows "The newest 50 threads are shown." stands below them, as in the search.
 
 ### What the view-model owes this screen
 - **Each id once, and in its newest state,** in every list. Android's lists drop the later ones, but that is only a net: the first may be the older state.
 - The way back from a thread leads to its channel, at the message that started it. A new `number` for each `ToMessage`, and the older messages, if the one that is meant has not come.
 - What is pinned can be an answer in a thread: then `ToMessage` opens that thread, at the answer. The engine says which thread.
 - "Pinned messages" in the sheet of a channel in Home opens the conversation with this sheet over it.
-- The pins and the threads anew each time they are opened.
+- The pins and the threads anew each time they are opened, **and from then on they follow what changes**:
+
+**Every open page follows each removal and each edit of a message that it shows**, whoever made it: the thread, the pins, the list of threads, Activity, the results of a search, and in a conversation also the quote of a reply and whatever lies over the page. A removal by a moderator is no new message and does not raise the group's number, so **the number is no signal**: take the engine's word for the change itself, or read again what is open whenever a message of that channel was changed or removed. The pages keep nothing of their own, except the rows under a finger until it lifts, and what fades for the eye.
+
+| Open | After a removal | After an edit |
+|---|---|---|
+| Conversation, and an answer in a thread | the row says "message deleted" (`body: deleted`), without actions, reactions, files and changes. `Replies(count)` goes down at once: it counts only the answers that are left | the new text |
+| The first message of the open thread | the same row, and the answers and the field stay. `FirstMissing` is only for one that this phone does not have | the new text |
+| Pins | `PinRemoved(id)` in its place, until the list is opened again | the new beginning |
+| List of threads | "The message that started this thread cannot be shown here."; the thread stays and opens | the new beginning |
+| Activity | `What.deleted`: "That message is no longer available" | the new beginning |
+| Results of a search | the hit without its `excerpt`: the same sentence, and nothing to tap | the new text, or no hit any more if it does not match |
+| The quote of a reply | `ReplyLine.deleted`: "the original message was deleted" | the new beginning |
+| A sheet for that message, or the viewer | it goes by itself, and the page says once as a toast "That message is no longer available". So whatever the person does in a sheet closes it (`sheet: null`) before the message changes | it stays |
+| The strip "Replying to …" over the field | `reply` becomes null, and the draft stays | it stays |
+
+The pages have a test for each removal, with the words there and then nowhere, neither to see nor for a reader; the viewer gets its own with the viewer, and the strip is only what the state says.
 
 ### What the engine gives today, and what is open
 
 | The page shows | The engine has it | Until then |
 |---|---|---|
 | Who wrote what is pinned, when, and the beginning of it | yes, as text only | |
-| That a part of it is hidden, or that it is a picture or a poll | not surely: the beginning comes as plain text | the text as it comes, and nothing where it is empty: then this phone cannot read it |
-| Threads, the last one answered first, how many answers and when | yes, 50 at most | |
+| That a part of it is hidden, or that it is a picture or a poll | not surely: the beginning comes as plain text | the text as it comes. Where it is empty: what the message holds, if it is among the rows that this phone has loaded, else no `excerpt`. For the engine's list: the kind, beside the text |
+| Threads, the last one answered first, how many answers and when | yes, 50 at most | the page says that it stops there |
 | Who started a thread | not in the list | the row without a name |
 | That the first message was removed | as an empty text | "The message that started this thread cannot be shown here." |
-| What is unread in a thread, and mentions there | yes | no board draws it; it is on the design list |
+| What is unread in a thread, and mentions there | yes | no board draws it; it is on the design list, and until then "Mark unread" is not offered there |
 
 ## (e) The design's answers of 29 December
 

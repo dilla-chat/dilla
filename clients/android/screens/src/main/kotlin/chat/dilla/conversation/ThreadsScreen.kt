@@ -69,6 +69,9 @@ private fun Threads(threads: List<ThreadRow>, send: (ThreadsAction) -> Unit) {
     val still = rememberStill(remember(threads) { threads.once { it.id } })
     LazyColumn(Modifier.fillMaxSize().then(still.touch).listOfItems(still.rows.size), still.list) {
         rows(still.once) { at, it -> ThreadView(it, { send(ThreadsAction.Open(it.id)) }, Modifier.itemOfList(at)) }
+        if (threads.size >= ThreadsState.MOST) item(key = "most", contentType = ThreadsState::class) {
+            DillaText(Words.fTheNewestNThreadsAreShown(ThreadsState.MOST), Type.`interface`, Modifier.padding(horizontal = Sizes.marginRow, vertical = Sizes.foundRowGap), Dilla.colors.textQuiet)
+        }
     }
 }
 

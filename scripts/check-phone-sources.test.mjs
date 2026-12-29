@@ -73,6 +73,9 @@ test('rows get their keys in one place, which takes each only once', () => {
     assert.deepEqual(check(source, 'kt', { keys: true }), [], source);
   }
   for (const source of ['items(group.emoji) { a(it) }', 'rows(once) { at, it -> a(it) }', 'item(key = Row::class) { a() }', 'listOfItems(3, true)', '// items(list, key = { it.id })']) assert.deepEqual(check(source, 'kt'), [], source);
+  // One row with a key that comes from what it shows is the same, as soon as it stands in a loop.
+  for (const source of ['item(group.name) { a() }', 'item(contentType = Row::class, key = group.name) { a() }', 'item(key) { a() }', 'item(key = "group $name") { a() }', 'item("group ${it.name}") { a() }']) assert.deepEqual(check(source, 'kt', { rules: 'views' }).map(({ what }) => what.split(':')[0]).filter((what) => what === 'rows with a key'), ['rows with a key'], source);
+  for (const source of ['item { a() }', 'item(contentType = Row::class) { a() }', 'item(key = "last") { a() }', 'item(Group.People, contentType = Row::class) { a() }', 'MenuItem(name) { a() }']) assert.deepEqual(check(source, 'kt').filter(({ what }) => what.startsWith('rows with')), [], source);
   assert.deepEqual(['Lists.kt', 'Other.kt'].map((name) => keysRows(`clients/android/screens/src/main/kotlin/chat/dilla/components/${name}`)), [true, false]);
 });
 
@@ -106,7 +109,7 @@ test('a resource taken by hand is refused', () => {
 test('a name for the code is no text', () => {
   allowed('kt', [
     'val a by animateFloatAsState(b, label = "x")', 'AnimatedContent(targetState = a, label = "tab") { b() }', 'val t = rememberInfiniteTransition(label = "ring")', 'item(key = "last") { a() }', 'item(contentType = "row") { a() }',
-    'Modifier.layoutId("send")', 'val A = SemanticsPropertyKey<Boolean>("MayShorten")', 'val B = ContentType("2faAppOTPCode")', 'Modifier.testTag(tag = "send")', 'items(list, key = { it.id }, contentType = { "row" }) { a() }',
+    'Modifier.layoutId("send")', 'val A = SemanticsPropertyKey<Boolean>("MayShorten")', 'val B = ContentType("2faAppOTPCode")', 'Modifier.testTag(tag = "send")', 'item(key = "last", contentType = "row") { a() }',
   ]);
   allowed('swift', ['.matchedGeometryEffect(id: "bar", in: space)', '.coordinateSpace(name: "list")', '.coordinateSpace(.named("list"))', '.id("end")']);
   // The names do not open the door for a text beside them.

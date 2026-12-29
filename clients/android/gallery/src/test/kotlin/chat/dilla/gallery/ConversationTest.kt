@@ -19,6 +19,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
@@ -243,10 +244,78 @@ class ConversationTest : OnPhone(conversation) {
         lead(150, 2)
         assertTrue("again: ${seen(1..300)}", top(150) != null)
         // It has not come yet: the page waits where it is, and goes once it is there.
-        change(state(rows(1..300), startAt = StartAt.Message("m-20", 3)))
+        change(state(rows(1..300), Older.Loading, StartAt.Message("m-20", 3)))
         assertTrue("${seen(1..300)}", top(150) != null)
         change(state(rows(-50..300), startAt = StartAt.Message("m-20", 3)))
         assertTrue("${seen(-50..300)}", top(-20) != null)
+    }
+
+    private fun ground(at: Int): Int {
+        val edge = stops().first { stop -> stop.speech().any { "number $at" in it } }.boundsInRoot
+        return painted(parts().first()).getPixel(edge.left.toInt() + 1, edge.top.toInt() + 1)
+    }
+
+    /** From a search or a notification, and older than what this phone has loaded: the page opens at the newest, and goes there once it is there. */
+    @Test fun itGoesToAMessageThatComesAfterThePage() = page(state(rows(101..200), Older.Loading, StartAt.Message("m50"))) {
+        assertEquals(200, seen(1..200).last())
+        assertEquals("nothing is tinted before", Colors.ground.toArgb(), ground(200))
+        change(state(rows(60..200), Older.Loading, StartAt.Message("m50")))
+        assertEquals("not yet", 200, seen(1..200).last())
+        change(state(rows(20..200), Older.Loading, StartAt.Message("m50")))
+        assertTrue("${seen(1..200)}", top(50) != null && top(49) != null && top(51) != null)
+        assertNotEquals(Colors.ground.toArgb(), ground(50))
+        assertTrue("${said()}", said().none { "no longer available" in it })
+    }
+
+    /** Whoever does something else meanwhile has given it up, and is not taken away from there. */
+    @Test fun whoeverGoesOnIsNotLedAwayLater() {
+        val waiting = state(rows(101..200), Older.Loading, StartAt.Message("m50"))
+        val here = mapOf<String, () -> Unit>(
+            "scrolled" to { list().performTouchInput { swipeDown(startY = height * 0.3f, endY = height * 0.6f, durationMillis = 500) } },
+            "scrolled by a reader" to { list().performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, -300f) } },
+            "wrote" to { field().performTextInput("a") },
+        )
+        for ((what, act) in here) page(waiting) {
+            act()
+            compose.waitForIdle()
+            compose.mainClock.advanceTimeBy(1_000)
+            compose.waitForIdle()
+            val before = seen(1..200)
+            change(state(rows(20..200), Older.None, StartAt.Message("m50")))
+            assertEquals(what, before, seen(1..200))
+            assertTrue("$what: ${said()}", said().none { "no longer available" in it })
+            // Asked again, it leads there.
+            change(state(rows(20..200), Older.None, StartAt.Message("m50", 1)))
+            assertTrue("$what: ${seen(1..200)}", top(50) != null)
+        }
+    }
+
+    /** All has come, and it is not among it. */
+    @Test fun aMessageThatNeverComesIsSaidOnce() = page(state(rows(101..200), Older.Loading, StartAt.Message("m50"))) {
+        fun told() = said().count { "That message is no longer available" in it }
+        assertEquals(0, told())
+        val all = state(rows(80..200), Older.None, StartAt.Message("m50"))
+        change(all)
+        assertEquals("${said()}", 1, told())
+        assertEquals("where one was", 200, seen(1..200).last())
+        compose.mainClock.advanceTimeBy(20_000)
+        compose.waitForIdle()
+        assertEquals("${said()}", 0, told())
+        change(all.copy(typing = Typing.Many))
+        assertEquals(0, told())
+        // And when it is asked for again.
+        change(state(rows(80..200), Older.None, StartAt.Message("m50", 1)))
+        assertEquals(1, told())
+    }
+
+    /** What was answered is removed while the answer stands there. */
+    @Test fun aQuoteGoesWithItsMessage() {
+        fun quoting(line: ReplyLine) = state(rows(1..2) + of(text("agreed")) { it.copy(replyTo = line) })
+        page(quoting(ReplyLine.To("Lin", excerptOf("a secret")))) {
+            assertTrue("${said()}", said().any { "a secret" in it })
+            change(quoting(ReplyLine.Deleted))
+            assertTrue("${said()}", said().none { "a secret" in it } && said().any { "the original message was deleted" in it })
+        }
     }
 
     @Test fun theMessageSomebodyWasLedToIsTintedForAMoment() = page(state(rows(1..300), startAt = StartAt.Message("m150"))) {

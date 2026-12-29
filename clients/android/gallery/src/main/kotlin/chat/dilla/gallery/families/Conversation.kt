@@ -269,7 +269,7 @@ private val manyTrolls = listOf(
 /** What was answered to the map, as a page of its own. Whoever writes there can not answer into another thread. */
 private val stain = message("stain", bjorn, "20:13", text(Cast.Messages.foundTheStain))
 private fun thread(vararg rows: ConversationRow) = states.copy(id = idOf("thread-1"), place = Place.Thread(Cast.Channels.general, Cast.midgard.name), field = FieldState.Open("", FieldPlace.Thread))
-    .with(*rows.map { row -> if (row is ConversationRow.Message) row.copy(message = row.message.run { copy(actions = actions - MessageActionKind.ReplyInThread) }) else row }.toTypedArray())
+    .with(*rows.map { row -> if (row is ConversationRow.Message) row.copy(message = row.message.run { copy(actions = actions - MessageActionKind.ReplyInThread - MessageActionKind.MarkUnread) }) else row }.toTypedArray())
 private val turnLeft = message("left", lin, "20:14", text(Cast.Messages.turnLeft))
 private fun pins(pins: Loadable<List<Pin>>) = raided.copy(sheet = ConversationSheet.Pins(pins))
 private fun threads(id: String, threads: Loadable<List<ThreadRow>>) = fixture(id, ThreadsState(idOf("room-1"), Cast.Channels.general, Cast.midgard.name, threads)) { state, send -> ThreadsScreen(state, send) }

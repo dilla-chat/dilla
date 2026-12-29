@@ -1753,6 +1753,11 @@ object Words {
     fun d6GettingAPreview(): String =
         stringResource(R.string.d6_getting_a_preview)
 
+    /** This message cannot be shown here. */
+    @Composable
+    fun d6MessageCannotBeShownHere(): String =
+        stringResource(R.string.d6_message_cannot_be_shown_here)
+
     /** Attach a photo or file */
     @Composable
     fun dAChannelAttachAPhotoOrFile(): String =
@@ -2107,6 +2112,11 @@ object Words {
     @Composable
     fun enrolExpired(): String =
         stringResource(R.string.enrol_expired)
+
+    /** The newest {n} threads are shown. */
+    @Composable
+    fun fTheNewestNThreadsAreShown(n: Int): String =
+        stringResource(R.string.f_the_newest_n_threads_are_shown, n)
 
     /** Back */
     @Composable

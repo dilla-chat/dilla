@@ -79,7 +79,7 @@ internal fun ServerMenu(state: ServersState, isInFront: Boolean, send: (HomeActi
         for ((group, servers) in groups) {
             val first = before
             before += servers.rows.size
-            if (isNamed) item(group.instance.shown, contentType = InstanceGroup::class) { InstanceLine(group) { send(HomeAction.AskRemoveInstance(group.instance)) } }
+            if (isNamed) item(contentType = InstanceGroup::class) { InstanceLine(group) { send(HomeAction.AskRemoveInstance(group.instance)) } }
             rows(servers) { at, server ->
                 ServerItem(server, { send(HomeAction.OpenServer(server.id)) }, { send(HomeAction.ServerActions(server.id)) }, Modifier.itemOfList(first + at), isReachable = group.reachable)
             }

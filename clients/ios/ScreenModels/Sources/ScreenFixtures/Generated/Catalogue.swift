@@ -5576,9 +5576,9 @@ public enum Catalogue {
       "Reply in thread",
       "Send",
     ], actions: [
-      "Mira, 20:11 · @Ada the map from saturday is in #loot": ["Message actions", "React", "Reply", "Copy text", "Mark unread", "Report this message", "Block Mira", "#loot"],
-      "Björn, 20:13 · found it. the stain is the lake": ["Message actions", "React", "Reply", "Copy text", "Mark unread", "Report this message", "Block Björn"],
-      "Lin, 20:14 · so we turn left at the stain": ["Message actions", "React", "Reply", "Copy text", "Mark unread", "Report this message", "Block Lin"],
+      "Mira, 20:11 · @Ada the map from saturday is in #loot": ["Message actions", "React", "Reply", "Copy text", "Report this message", "Block Mira", "#loot"],
+      "Björn, 20:13 · found it. the stain is the lake": ["Message actions", "React", "Reply", "Copy text", "Report this message", "Block Björn"],
+      "Lin, 20:14 · so we turn left at the stain": ["Message actions", "React", "Reply", "Copy text", "Report this message", "Block Lin"],
     ]),
     CatalogueEntry(id: "F-1.2", title: "F the list of threads · empty", family: .conversation, looks: [.normal, .large, .small], spoken: [
       "Back to #general",
@@ -5771,7 +5771,7 @@ public enum Catalogue {
       "Reply in thread",
       "Send",
     ], actions: [
-      "Mira, 20:11 · @Ada the map from saturday is in #loot": ["Message actions", "React", "Reply", "Copy text", "Mark unread", "Report this message", "Block Mira", "#loot"],
+      "Mira, 20:11 · @Ada the map from saturday is in #loot": ["Message actions", "React", "Reply", "Copy text", "Report this message", "Block Mira", "#loot"],
     ]),
     CatalogueEntry(id: "States-F-1:thread=missing", title: "F a thread whose first message this phone does not have · no board", family: .conversation, looks: [.normal, .large, .small], spoken: [
       "Back to #general",
@@ -5792,8 +5792,8 @@ public enum Catalogue {
       "Reply in thread",
       "Send",
     ], actions: [
-      "Björn, 20:13 · found it. the stain is the lake": ["Message actions", "React", "Reply", "Copy text", "Mark unread", "Report this message", "Block Björn"],
-      "Lin, 20:14 · so we turn left at the stain": ["Message actions", "React", "Reply", "Copy text", "Mark unread", "Report this message", "Block Lin"],
+      "Björn, 20:13 · found it. the stain is the lake": ["Message actions", "React", "Reply", "Copy text", "Report this message", "Block Björn"],
+      "Lin, 20:14 · so we turn left at the stain": ["Message actions", "React", "Reply", "Copy text", "Report this message", "Block Lin"],
     ]),
     CatalogueEntry(id: "States-F-1:threads=some", title: "F the list of threads · no board", family: .conversation, looks: [.normal, .large, .small], spoken: [
       "Back to #general",

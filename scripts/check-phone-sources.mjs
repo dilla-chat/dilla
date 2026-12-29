@@ -297,6 +297,12 @@ export function check(source, language, { rules = 'views', palette = false, keys
     const given = [...argumentsOf(code, m.index + m[0].length - 1)];
     if (given.length > 1) add(m.index, 'rows with a key: they come through rows(…) of Lists.kt, as a list ends the app where one key comes twice');
   }
+  // One row, whose key says what it shows, stands in a loop sooner or later. A text without a value in it and a name of the code cannot come from there.
+  if (views && language === 'kt' && !keys) for (const m of code.matchAll(/\bitem\s*\(/g)) {
+    const key = [...argumentsOf(code, m.index + m[0].length - 1)].find(({ label }, at) => label === 'key' || (at === 0 && !label));
+    const given = key && source.slice(key.from, key.to).trim();
+    if (given && !/^(?:"[^"$]*"|[A-Z]\w*(?:\.[A-Z]\w*)*(?:::class)?)$/.test(given)) add(m.index, 'rows with a key: one that comes from what the row shows may come twice, so it goes through rows(…) of Lists.kt');
+  }
   for (const m of code.matchAll(LOGS[language])) add(m.index, 'a log call: the shell logs nothing');
   for (const m of code.matchAll(NETWORK[language])) add(m.index, 'the network: the shell calls nothing');
   return [...found.values()].sort((a, b) => a.line - b.line);

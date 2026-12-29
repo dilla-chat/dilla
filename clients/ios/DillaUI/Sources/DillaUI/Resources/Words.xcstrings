@@ -3840,6 +3840,17 @@
         }
       }
     },
+    "d6.message_cannot_be_shown_here": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This message cannot be shown here."
+          }
+        }
+      }
+    },
     "d_a_channel.attach_a_photo_or_file": {
       "extractionState": "manual",
       "localizations": {
@@ -4760,6 +4771,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Adding this device took longer than 5 minutes, so the sign-in ran out. Sign in again."
+          }
+        }
+      }
+    },
+    "f.the_newest_n_threads_are_shown": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The newest %1$lld threads are shown."
           }
         }
       }

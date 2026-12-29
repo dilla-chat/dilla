@@ -19,6 +19,8 @@ import chat.dilla.components.BOLD
 import chat.dilla.components.BannerBlock
 import chat.dilla.components.BottomSheet
 import chat.dilla.components.CentredPage
+import chat.dilla.components.RemovedInPlace
+import chat.dilla.components.RemovedWords
 import chat.dilla.components.SheetSize
 import chat.dilla.components.Waiting
 import chat.dilla.components.WordButton
@@ -47,7 +49,7 @@ import chat.dilla.model.Loadable
 
 /** What is pinned in a channel or with somebody. That it did not come is not that there is nothing. */
 @Composable
-internal fun PinsSheet(place: Place, pins: Loadable<List<Pin>>, send: (ConversationAction) -> Unit) {
+internal fun PinsSheet(place: Place, pins: Loadable<List<Pinned>>, send: (ConversationAction) -> Unit) {
     val title = when (place) {
         is Place.Channel -> Words.shellPinsTitle(isolated(place.name))
         is Place.Thread -> Words.shellPinsTitle(isolated(place.channel))
@@ -62,7 +64,15 @@ internal fun PinsSheet(place: Place, pins: Loadable<List<Pin>>, send: (Conversat
             is Loadable.Ready ->
                 if (pins.value.isEmpty()) CentredPage { DillaText(Words.shellPinsEmpty(), Type.interfaceLarge, Modifier.padding(Sizes.emptyPadding), Dilla.colors.textQuiet) }
                 else LazyColumn(Modifier.fillMaxSize().listOfItems(once.rows.size)) {
-                    rows(once) { at, pin -> PinRow(pin, { send(ConversationAction.ToMessage(pin.id)) }, Modifier.itemOfList(at)) }
+                    // One type: a row that is removed is the same row.
+                    rows(once, type = { Pinned::class }) { at, row ->
+                        RemovedInPlace(row, { it is PinRemoved }) { now, isLive ->
+                            when (now) {
+                                is Pin -> PinRow(now, { if (isLive) send(ConversationAction.ToMessage(now.id)) }, Modifier.itemOfList(at))
+                                is PinRemoved -> Box(Modifier.itemOfList(at).fillMaxWidth().lineAbove(Dilla.colors.hairline).semantics(mergeDescendants = true) {}.padding(horizontal = Sizes.sheetRowPadding, vertical = Sizes.fieldPadding)) { RemovedWords(Words.shellMessageDeleted()) }
+                            }
+                        }
+                    }
                 }
         }
     }
@@ -73,7 +83,7 @@ internal fun PinsSheet(place: Place, pins: Loadable<List<Pin>>, send: (Conversat
 private fun PinRow(pin: Pin, onOpen: () -> Unit, modifier: Modifier) {
     val large = Dilla.look.stacks
     val isBlocked = pin.excerpt == Excerpt.Blocked
-    val words = pin.excerpt?.words() ?: Words.shellMessageCannotRead()
+    val words = pin.excerpt?.words() ?: Words.d6MessageCannotBeShownHere()
     val said = listOfNotNull(if (isBlocked) pin.time else "${isolated(pin.author.name)}, ${pin.time}", isolated(words)).joinToString(" · ")
     val name: @Composable (Modifier) -> Unit = { at ->
         Row(at, Arrangement.spacedBy(Sizes.fieldGap), Alignment.CenterVertically) {

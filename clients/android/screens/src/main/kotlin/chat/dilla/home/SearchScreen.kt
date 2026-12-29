@@ -133,15 +133,15 @@ private fun LazyListScope.found(state: SearchState, send: (SearchAction) -> Unit
     if (stage == SearchStage.Failed) item(key = "failed", contentType = BannerKind::class) {
         BannerBlock(BannerKind.Error, Words.searchFailed(), Modifier.padding(start = Sizes.marginBanner, top = Sizes.bannerMarginTop, end = Sizes.marginBanner), button = Words.j1TryAgain(), isTold = true, onButton = { send(SearchAction.TryAgain) })
     }
-    if (channels.rows.isNotEmpty()) label(Group.Channels) { Words.searchGroupChannels() }
+    if (channels.rows.isNotEmpty()) item(Group.Channels, contentType = SearchScope::class) { GroupLabel(Words.searchGroupChannels()) }
     rows(channels) { at, it ->
         FoundRow(it.name, it.server, state.query, { send(SearchAction.OpenChannel(it.id)) }, Modifier.itemOfList(at), before = if (it.isVoice) "" else "# ")
     }
-    if (persons.rows.isNotEmpty()) label(Group.People) { Words.searchGroupPeople() }
+    if (persons.rows.isNotEmpty()) item(Group.People, contentType = SearchScope::class) { GroupLabel(Words.searchGroupPeople()) }
     rows(persons, type = { FoundChannel::class }) { at, it ->
         FoundRow(it.name, "@${it.handle}", state.query, { send(SearchAction.OpenPerson(it.id)) }, Modifier.itemOfList(people + at))
     }
-    if (hits.rows.isNotEmpty()) label(Group.Messages) { Words.searchGroup() }
+    if (hits.rows.isNotEmpty()) item(Group.Messages, contentType = SearchScope::class) { GroupLabel(Words.searchGroup()) }
     rows(hits) { at, it ->
         HitRow(it, state.query, { send(SearchAction.OpenMessage(it.id)) }, Modifier.itemOfList(first + at))
     }
@@ -149,7 +149,6 @@ private fun LazyListScope.found(state: SearchState, send: (SearchAction) -> Unit
         DillaText(Words.g5TheNewestNAreShown(SearchState.MOST), Type.`interface`, Modifier.padding(horizontal = Sizes.marginRow, vertical = Sizes.foundRowGap), Dilla.colors.textQuiet)
     }
 }
-private fun LazyListScope.label(key: Group, text: @Composable () -> String) = item(key, contentType = SearchScope::class) { GroupLabel(text()) }
 
 @Composable
 private fun Searching() = Row(Modifier.fillMaxWidth().padding(horizontal = Sizes.marginRow, vertical = Sizes.rowGap).unspoken(), Arrangement.spacedBy(Sizes.connectionGap), Alignment.CenterVertically) {

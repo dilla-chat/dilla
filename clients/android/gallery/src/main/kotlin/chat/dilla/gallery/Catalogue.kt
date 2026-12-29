@@ -3470,9 +3470,9 @@ object Catalogue {
             "Send",
         ),
             actions = mapOf(
-                "Mira, 20:11 · @Ada the map from saturday is in #loot" to listOf("Message actions", "React", "Reply", "Copy text", "Mark unread", "Report this message", "Block Mira", "#loot"),
-                "Björn, 20:13 · found it. the stain is the lake" to listOf("Message actions", "React", "Reply", "Copy text", "Mark unread", "Report this message", "Block Björn"),
-                "Lin, 20:14 · so we turn left at the stain" to listOf("Message actions", "React", "Reply", "Copy text", "Mark unread", "Report this message", "Block Lin"),
+                "Mira, 20:11 · @Ada the map from saturday is in #loot" to listOf("Message actions", "React", "Reply", "Copy text", "Report this message", "Block Mira", "#loot"),
+                "Björn, 20:13 · found it. the stain is the lake" to listOf("Message actions", "React", "Reply", "Copy text", "Report this message", "Block Björn"),
+                "Lin, 20:14 · so we turn left at the stain" to listOf("Message actions", "React", "Reply", "Copy text", "Report this message", "Block Lin"),
             )),
         CatalogueEntry("F-1.2", "F the list of threads · empty", Family.Conversation, listOf(Look.Normal, Look.Large, Look.Small), listOf(
             "Back to #general",
@@ -3654,7 +3654,7 @@ object Catalogue {
             "Send",
         ),
             actions = mapOf(
-                "Mira, 20:11 · @Ada the map from saturday is in #loot" to listOf("Message actions", "React", "Reply", "Copy text", "Mark unread", "Report this message", "Block Mira", "#loot"),
+                "Mira, 20:11 · @Ada the map from saturday is in #loot" to listOf("Message actions", "React", "Reply", "Copy text", "Report this message", "Block Mira", "#loot"),
             )),
         CatalogueEntry("States-F-1:thread=missing", "F a thread whose first message this phone does not have · no board", Family.Conversation, listOf(Look.Normal, Look.Large, Look.Small), listOf(
             "Back to #general",
@@ -3667,8 +3667,8 @@ object Catalogue {
             "Send",
         ),
             actions = mapOf(
-                "Björn, 20:13 · found it. the stain is the lake" to listOf("Message actions", "React", "Reply", "Copy text", "Mark unread", "Report this message", "Block Björn"),
-                "Lin, 20:14 · so we turn left at the stain" to listOf("Message actions", "React", "Reply", "Copy text", "Mark unread", "Report this message", "Block Lin"),
+                "Björn, 20:13 · found it. the stain is the lake" to listOf("Message actions", "React", "Reply", "Copy text", "Report this message", "Block Björn"),
+                "Lin, 20:14 · so we turn left at the stain" to listOf("Message actions", "React", "Reply", "Copy text", "Report this message", "Block Lin"),
             )),
         CatalogueEntry("States-F-1:threads=some", "F the list of threads · no board", Family.Conversation, listOf(Look.Normal, Look.Large, Look.Small), listOf(
             "Back to #general",

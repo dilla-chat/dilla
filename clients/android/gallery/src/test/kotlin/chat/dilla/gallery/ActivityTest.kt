@@ -100,6 +100,18 @@ class ActivityTest : OnPhone(home) {
         assertEquals(listOf(ActivityAction.Open(activity.earlier[1].id)), sent)
     }
 
+    /** While the page is open. */
+    @Test fun whatIsRemovedGoesFromTheOpenActivity() {
+        var shown by mutableStateOf(activity)
+        show({ ActivityScreen(shown) { sent += it } }) {
+            stop("unread · Mira · general · Midgard Crew · mentioned you: @Ada the map")
+            compose.runOnIdle { shown = activity.copy(fresh = Loadable.Ready(fresh.map { if (it == fresh[0]) (it as ActivityRow.Entry).copy(what = What.Deleted) else it })) }
+            compose.waitForIdle()
+            assertTrue("${said()}", said().none { "the map" in it })
+            stop("unread · Mira · general · Midgard Crew · That message is no longer available")
+        }
+    }
+
     @Test fun aChannelThatIsGoneLeadsNowhereAndCanBeTakenAway() {
         val gone = ActivityRow.Gone(idOf("gone"), "officers")
         activity(activity.copy(fresh = Loadable.Ready(listOf(gone)))) {

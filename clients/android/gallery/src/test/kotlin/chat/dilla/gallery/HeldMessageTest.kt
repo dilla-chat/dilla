@@ -110,6 +110,27 @@ class HeldMessageTest : OnPhone(conversation) {
         }
     }
 
+    /** Somebody has removed it while one chose: the sheet closes and one says why, once. Who closes a sheet themselves is told nothing. */
+    @Test fun aMessageThatGoesUnderItsSheetIsSaidOnce() {
+        val words = "That message is no longer available"
+        val gone = row("b").copy(body = MessageBody.Deleted, actions = emptyList())
+        for (sheet in listOf(ConversationSheet.Actions("b", recent), ConversationSheet.AskDelete("b"))) page(with(row("a"), row("b"), sheet = sheet)) {
+            assertTrue(!isThere(words))
+            change(with(row("a"), gone, sheet = sheet))
+            assertTrue("$sheet", isThere(words))
+            compose.mainClock.advanceTimeBy(20_000)
+            compose.waitForIdle()
+            assertTrue(!isThere(words))
+            change(with(row("a"), gone))
+            assertTrue(!isThere(words))
+        }
+        page(with(row("a"), row("b"), sheet = ConversationSheet.AskDelete("b"))) {
+            change(with(row("a"), row("b")))
+            change(with(row("a"), gone))
+            assertTrue(!isThere(words))
+        }
+    }
+
     @Test fun twoQuickTapsInTheSheetAreOne() = page(with(row("a"), sheet = ConversationSheet.Actions("a", recent))) {
         repeat(2) { compose.onNode(hasContentDescription("React with party")).performTouchInput { click() } }
         assertEquals("a second one would take it away again", listOf<ConversationAction>(ConversationAction.Act("a", MessageAction.React(party))), sent)

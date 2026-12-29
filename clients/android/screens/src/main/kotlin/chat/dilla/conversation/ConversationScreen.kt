@@ -29,6 +29,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
@@ -64,6 +65,8 @@ import chat.dilla.components.Question
 import chat.dilla.components.SheetAction
 import chat.dilla.components.SheetOver
 import chat.dilla.components.Suggestions
+import chat.dilla.components.Toast
+import chat.dilla.components.ToastHost
 import chat.dilla.components.Waiting
 import chat.dilla.components.WhoReacted
 import chat.dilla.components.isLowWindow
@@ -93,6 +96,7 @@ import chat.dilla.model.FieldClosed
 import chat.dilla.model.FieldState
 import chat.dilla.model.MessageAction
 import chat.dilla.model.MessageActionKind
+import chat.dilla.model.MessageBody
 import chat.dilla.model.MessageRow
 import chat.dilla.model.Presence
 import chat.dilla.model.RemoteId
@@ -133,7 +137,8 @@ private const val COPIED = 2000L
 /** The app shows what a tap has brought long before that, in milliseconds. */
 private const val ANSWERED_WITHIN = 1000L
 
-private fun ConversationState.message(id: String): MessageRow? = (content as? Content.Rows)?.rows?.firstNotNullOfOrNull { row -> (row as? ConversationRow.Message)?.message?.takeIf { it.id == id } }
+/** For what lies over the page: nothing does over a message that was deleted. */
+private fun ConversationState.message(id: String): MessageRow? = (content as? Content.Rows)?.rows?.firstNotNullOfOrNull { row -> (row as? ConversationRow.Message)?.message?.takeIf { it.id == id && it.body != MessageBody.Deleted } }
 /** Whether what it is about is still there, and can still be done. */
 private fun ConversationSheet.stands(state: ConversationState): Boolean = when (this) {
     is ConversationSheet.Pins -> true
@@ -156,7 +161,12 @@ private fun Conversation(given: ConversationState, writesNext: Boolean, onWrites
     Column(Modifier.fillMaxSize().background(Colors.ground).windowInsetsPadding(WindowInsets.safeDrawing)) {
         if (state.connection != null) ConnectionLineView(state.connection)
         val isShort = isShort()
-        val onField = { action: FieldAction -> send(ConversationAction.Field(action)) }
+        val hold = remember { Hold() }
+        MissedUnder(given, hold)
+        val onField = { action: FieldAction ->
+            if (action is FieldAction.Edit || action is FieldAction.Send) hold.writes()
+            send(ConversationAction.Field(action))
+        }
         val writing = rememberWriting(state.field, onField)
         val suggestions = writing?.suggestions.orEmpty()
         val holds = (state.field as? FieldState.Open)?.run { reply != null || editing != null } == true
@@ -166,7 +176,6 @@ private fun Conversation(given: ConversationState, writesNext: Boolean, onWrites
             onWrites()
         }
         HeardHere(state, suggestions.size, copies)
-        val hold = remember { Hold() }
         Shared(
             Modifier.weight(1f),
             // A window that is low by itself has both in one line.
@@ -182,6 +191,25 @@ private fun Conversation(given: ConversationState, writesNext: Boolean, onWrites
             strips = (state.field as? FieldState.Open)?.run { listOf(holds, files.isNotEmpty()).count { it } } ?: 0, hold,
         )
     }
+}
+
+/** The message of the open sheet that is removed takes the sheet with it, and one says why. */
+@Composable
+private fun MissedUnder(state: ConversationState, hold: Hold) {
+    val of = state.sheet?.message
+    val isThere = of != null && state.message(of) != null
+    val before = remember { arrayOf<String?>(null) }
+    LaunchedEffect(of, isThere) {
+        if (of != null && !isThere && before[0] == of) hold.misses()
+        before[0] = of.takeIf { isThere }
+    }
+}
+private val ConversationSheet.message: String? get() = when (this) {
+    is ConversationSheet.Actions -> id
+    is ConversationSheet.AskDelete -> id
+    is ConversationSheet.WhoReacted -> id
+    is ConversationSheet.PickEmoji -> id
+    is ConversationSheet.AskThrowAway, is ConversationSheet.Attach, is ConversationSheet.TooLarge, is ConversationSheet.Pins -> null
 }
 
 /** Whether little is left above the keyboard. It changes when that line is crossed, and not with each step of the keyboard. */
@@ -383,6 +411,7 @@ private fun Messages(state: ConversationState, once: Once<ConversationRow>, hold
             else MessageList(state.place, content, once, hold, hasNews = state.news != null, comesIn = waited, send)
     }
     NewsLine(state.news, send)
+    ToastHost(if (hold.missed > hold.toldOf) Toast("${hold.missed}", Words.searchUnavailable()) else null, { hold.toldOf = hold.missed }, Modifier.align(Alignment.BottomCenter))
 }
 
 /** The line comes and goes at once, and its words softly. It waits while the list moves or a finger is on it. */

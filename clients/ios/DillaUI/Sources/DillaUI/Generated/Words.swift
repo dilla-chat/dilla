@@ -1022,6 +1022,9 @@ public enum Words {
   /// Getting a preview…
   public static func d6GettingAPreview() -> String { Self.text("d6.getting_a_preview") }
 
+  /// This message cannot be shown here.
+  public static func d6MessageCannotBeShownHere() -> String { Self.text("d6.message_cannot_be_shown_here") }
+
   /// Attach a photo or file
   public static func dAChannelAttachAPhotoOrFile() -> String { Self.text("d_a_channel.attach_a_photo_or_file") }
 
@@ -1237,6 +1240,9 @@ public enum Words {
 
   /// Adding this device took longer than 5 minutes, so the sign-in ran out. Sign in again.
   public static func enrolExpired() -> String { Self.text("enrol.expired") }
+
+  /// The newest {n} threads are shown.
+  public static func fTheNewestNThreadsAreShown(n: Int) -> String { Self.text("f.the_newest_n_threads_are_shown", n) }
 
   /// Back
   public static func factorBack() -> String { Self.text("factor.back") }

@@ -97,8 +97,12 @@ sealed interface Typing {
     data object Many : Typing
 }
 
+/** A row of what is pinned. */
+sealed interface Pinned { val id: String }
+/** It was there as the list opened and is removed since. It keeps its place until the list is opened again. */
+data class PinRemoved(override val id: String) : Pinned { override fun toString() = printed(id = id) }
 /** A message that is pinned. [time]: finished short text with its day. [excerpt] is null where this phone cannot read it. */
-data class Pin(val id: String, val author: Person, val time: String, val excerpt: Excerpt?) { override fun toString() = printed(author, time, excerpt, id = id) }
+data class Pin(override val id: String, val author: Person, val time: String, val excerpt: Excerpt?) : Pinned { override fun toString() = printed(author, time, excerpt, id = id) }
 
 /** What lies over the conversation. The field keeps what stands in it. A sheet about a message shows it as it is now, and goes with it. */
 sealed interface ConversationSheet {
@@ -118,7 +122,7 @@ sealed interface ConversationSheet {
     /** [size] is over what a message takes, finished short text. [smaller]: how large a smaller version would be; null if none can be made. */
     data class TooLarge(val file: String, val name: String, val size: String, val smaller: String?) : ConversationSheet { override fun toString() = printed(name, size) }
     /** What is pinned here, as the app orders it. */
-    data class Pins(val pins: Loadable<List<Pin>>) : ConversationSheet { override fun toString() = printed(pins) }
+    data class Pins(val pins: Loadable<List<Pinned>>) : ConversationSheet { override fun toString() = printed(pins) }
     /** Every emoji, for a reaction to the message [id]. */
     data class PickEmoji(val id: String, val state: EmojiPickerState) : ConversationSheet { override fun toString() = printed(state, id = id) }
 }

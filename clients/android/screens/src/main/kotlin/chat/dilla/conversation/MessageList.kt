@@ -28,6 +28,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -53,6 +54,7 @@ import chat.dilla.components.DayLine
 import chat.dilla.components.MessageView
 import chat.dilla.components.NewMessagesLine
 import chat.dilla.components.Once
+import chat.dilla.components.RemovedInPlace
 import chat.dilla.components.SEMI_BOLD
 import chat.dilla.components.Sign
 import chat.dilla.components.Spinner
@@ -78,8 +80,10 @@ import chat.dilla.design.floats
 import chat.dilla.design.isolated
 import chat.dilla.design.style
 import chat.dilla.model.MessageAction
+import chat.dilla.model.MessageBody
 import chat.dilla.model.MessageRow
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.dropWhile
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -117,14 +121,25 @@ internal fun MessageList(place: Place, content: Content.Rows, given: Once<Conver
     val count = if (content.older == Older.None) places.count { it >= 0 } else -1
     val goal = content.startAt as? StartAt.Message
     val found = goal?.id
-    // Whether it was there from the start, or how often somebody was led somewhere since.
-    var reached by rememberSaveable { mutableStateOf(goal?.number) }
-    var isTinted by rememberSaveable { mutableStateOf(found != null) }
+    // How often somebody was led somewhere, as far as that is over: they are there, or have given it up, or it never comes. The first drawing is there if the row was.
+    var reached by rememberSaveable { mutableStateOf(goal?.number?.takeIf { now.rows.placeOf(goal) >= 0 }) }
+    var isTinted by rememberSaveable { mutableStateOf(reached != null) }
     if (isTinted) LaunchedEffect(reached) { delay(TINT); isTinted = false }
-    val at = remember(rows, goal) { if (goal == null || goal.number == reached) -1 else rows.indexOfFirst { it is ConversationRow.Message && it.message.id == goal.id } }
+    val waits = goal != null && goal.number != reached
+    val at = remember(rows, goal, waits) { if (goal == null || !waits) -1 else rows.placeOf(goal) }
     if (at >= 0) LaunchedEffect(goal) {
-        list.scrollToItem(at, -(room * IN_THE_MIDDLE).toInt())
-        isTinted = true
+        // A finger that takes the list meanwhile ends it as well.
+        try {
+            list.scrollToItem(at, -(room * IN_THE_MIDDLE).toInt())
+            isTinted = true
+        } finally { reached = goal?.number }
+    } else if (waits && content.older == Older.None) LaunchedEffect(goal) {
+        hold.misses()
+        reached = goal?.number
+    } else if (waits) LaunchedEffect(goal) {
+        // Whoever scrolls or writes meanwhile goes on from there, and is not taken away later.
+        val before = hold.written
+        snapshotFlow { list.isScrollInProgress to hold.written }.dropWhile { (moves, written) -> moves && written == before }.first { (moves, written) -> moves || written != before }
         reached = goal?.number
     }
     val tell by rememberUpdatedState(send)
@@ -139,7 +154,8 @@ internal fun MessageList(place: Place, content: Content.Rows, given: Once<Conver
                 is ConversationRow.Message -> {
                     val id = row.message.id
                     val act = remember(id, send) { { action: MessageAction -> send(ConversationAction.Act(id, action)) } }
-                    MessageView(row.message, act, Modifier.itemOfList(places[at]).then(if (isTinted && id == found) Modifier.background(Colors.tintFound) else Modifier))
+                    val view: @Composable (MessageRow, Boolean) -> Unit = { message, isLive -> MessageView(message, if (isLive) act else ({}), Modifier.itemOfList(places[at]).then(if (isTinted && id == found) Modifier.background(Colors.tintFound) else Modifier)) }
+                    if (place is Place.Thread) RemovedInPlace(row.message, { it.body == MessageBody.Deleted }, view) else view(row.message, true)
                 }
                 is ConversationRow.MissedCall -> MissedCall(row.time) { send(ConversationAction.CallBack(row.id)) }
                 ConversationRow.Beginning -> Beginning(place)
@@ -155,6 +171,7 @@ internal fun MessageList(place: Place, content: Content.Rows, given: Once<Conver
     LaunchedEffect(isDown) { tell(ConversationAction.AtNewest(isDown)) }
     ToNewest(list, rows, isDown, Modifier.align(Alignment.BottomCenter))
 }
+private fun List<ConversationRow>.placeOf(goal: StartAt.Message) = indexOfFirst { it is ConversationRow.Message && it.message.id == goal.id }
 
 /** What stands below the list takes height from it while it is there. At the newest the list goes up and down with it; further up nothing on it moves. */
 @Stable
@@ -165,6 +182,15 @@ internal class Hold {
     /** At rest at the newest message. */
     val isAtNewest: Boolean get() = isDown && !isMoving
     private var height: Int? = null
+    /** How often something was written or sent here. */
+    var written by mutableIntStateOf(0)
+        private set
+    fun writes() { written++ }
+    /** How often a message was not there any more that somebody wanted to go to or chose something for, and how often that was told. */
+    var missed by mutableIntStateOf(0)
+        private set
+    var toldOf by mutableIntStateOf(0)
+    fun misses() { missed++ }
     /** What comes or goes meanwhile waits: it would move what is under a finger. */
     val isMoving: Boolean get() = isTouched || list?.isScrollInProgress == true
 
@@ -204,7 +230,7 @@ private fun startOf(content: Content.Rows, rows: List<ConversationRow>, room: In
     val at = when (val start = content.startAt) {
         StartAt.Newest -> -1
         StartAt.New -> rows.indexOfFirst { it == ConversationRow.New }
-        is StartAt.Message -> rows.indexOfFirst { it is ConversationRow.Message && it.message.id == start.id }
+        is StartAt.Message -> rows.placeOf(start)
     }
     if (at < 0) return LazyListState()
     return LazyListState(at, -(room * if (content.startAt == StartAt.New) NEAR_THE_TOP else IN_THE_MIDDLE).toInt())

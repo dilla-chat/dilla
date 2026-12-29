@@ -266,6 +266,19 @@ class SearchTest : OnPhone(home) {
         assertFalse(SemanticsActions.OnClick in gone.config)
     }
 
+    /** While the results are open. */
+    @Test fun whatIsRemovedGoesFromTheOpenResults() {
+        val one = hits[0].copy(excerpt = excerptOf("a map of the lake"))
+        var shown by mutableStateOf(search.with(listOf(one)))
+        show({ SearchScreen(shown) { sent += it } }) {
+            assertTrue("${said()}", said().any { "of the lake" in it })
+            compose.runOnIdle { shown = search.with(listOf(one.copy(excerpt = null))) }
+            compose.waitForIdle()
+            assertTrue("${said()}", said().none { "of the lake" in it })
+            stop("Mira · general · That message is no longer available")
+        }
+    }
+
     /** Words are found by how they begin, as the engine does. */
     @Test fun whatMatchedIsMarkedAsTheEngineFindsIt() {
         fun marked(text: String, query: String) = matches(text, query).map { text.substring(it) }
