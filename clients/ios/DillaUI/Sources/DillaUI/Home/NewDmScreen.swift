@@ -6,6 +6,9 @@ struct NewDmScreen: View {
   @Environment(\.look) private var look
   @State private var foot: CGFloat = 0
   @State private var field: CGFloat = 0
+  @State private var room: CGFloat = 0
+  /// What went wrong and the button.
+  @State private var answer: CGFloat = 0
   let state: NewDmState
   let send: (NewDmAction) -> Void
 
@@ -45,22 +48,36 @@ struct NewDmScreen: View {
       SearchField(label: Words.g2SearchMembers(), query: state.query, isOff: state.opening) { send(.search($0)) }
         .padding(EdgeInsets(top: hint == nil ? Sizes.rowGap : 0, leading: Sizes.marginRow, bottom: Sizes.chipGap, trailing: Sizes.marginRow))
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { field = $0 }
-      ScrollView {
-        LazyVStack(alignment: .leading, spacing: 0) {
-          if let hint { Text(verbatim: hint).type(Type.extraSmall).foregroundStyle(look.colors.textQuiet).padding(.horizontal, Sizes.marginRow).padding(.bottom, Sizes.chipGap) }
-          if people.isEmpty { NoMatch(query: state.query) }
-          ForEach(people) { one in
-            PersonPick(person: one.person, isPicked: one.picked, isOff: state.opening || !one.picked && state.isFull) { send(.pick(id: one.id, on: !one.picked)) }
+      ScrollViewReader { list in
+        ScrollView {
+          LazyVStack(alignment: .leading, spacing: 0) {
+            if let hint { Text(verbatim: hint).type(Type.extraSmall).foregroundStyle(look.colors.textQuiet).padding(.horizontal, Sizes.marginRow).padding(.bottom, Sizes.chipGap) }
+            if people.isEmpty { NoMatch(query: state.query) }
+            ForEach(people) { one in
+              PersonPick(person: one.person, isPicked: one.picked, isOff: state.opening || !one.picked && state.isFull) { send(.pick(id: one.id, on: !one.picked)) }
+            }
+            if isLow { measuredFoot.id(Foot.Place.foot) }
           }
-          if isLow { measuredFoot }
+        }
+        .scrollBounceBehavior(.basedOnSize).scrollDismissesKeyboard(.interactively)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { room = $0 }
+        // Among the rows it may be out of sight, and it warns. Where it has no room beside the button, it begins at the top.
+        .onChange(of: Wrong(failure: state.failure, foot: foot, answer: answer), initial: true) {
+          guard isLow, state.failure != nil else { return }
+          list.scrollTo(Foot.Place.foot, anchor: UnitPoint(x: 0, y: foot > room ? min(1, (foot - Sizes.rowGap - answer) / (foot - room)) : 1))
         }
       }
-      .scrollBounceBehavior(.basedOnSize).scrollDismissesKeyboard(.interactively)
       if !isLow { measuredFoot }
     }
   }
 
-  private var measuredFoot: some View { Foot(state: state) { send(.start) }.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { foot = $0 } }
+  private struct Wrong: Equatable {
+    let failure: NewDmFailure?
+    let foot: CGFloat
+    let answer: CGFloat
+  }
+
+  private var measuredFoot: some View { Foot(state: state, answer: $answer) { send(.start) }.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { foot = $0 } }
 }
 
 /// Said as somebody types, too.
@@ -77,7 +94,9 @@ private struct NoMatch: View {
 
 private struct Foot: View {
   @Environment(\.look) private var look
+  enum Place { case foot }
   let state: NewDmState
+  @Binding var answer: CGFloat
   let start: () -> Void
 
   var body: some View {
@@ -85,8 +104,11 @@ private struct Foot: View {
     VStack(alignment: .leading, spacing: Sizes.rowGap) {
       if state.hidesChosen { Text(verbatim: Words.g1NPicked(n: state.chosen)).type(Type.interface).foregroundStyle(Colors.textStrong) }
       Text(verbatim: Words.shellDmsGroupLimit(max: state.most)).type(Type.interface).foregroundStyle(look.colors.textQuiet)
-      if let failure = state.failure { ProblemLine(text: failure.words(isGroup: isGroup)) }
-      WideButton(title: isGroup ? Words.shellDmsStartGroup() : Words.shellDmsOpen(), busy: state.opening, off: !state.canStart, action: start)
+      VStack(alignment: .leading, spacing: Sizes.rowGap) {
+        if let failure = state.failure { ProblemLine(text: failure.words(isGroup: isGroup)) }
+        WideButton(title: isGroup ? Words.shellDmsStartGroup() : Words.shellDmsOpen(), busy: state.opening, off: !state.canStart, action: start)
+      }
+      .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { answer = $0 }
     }
     .fixedSize(horizontal: false, vertical: true)
     .frame(maxWidth: .infinity, alignment: .leading)

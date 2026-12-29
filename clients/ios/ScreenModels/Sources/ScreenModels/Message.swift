@@ -72,6 +72,8 @@ public enum Enclosed: Equatable, Sendable {
   case gif
   case files(Int)
   case poll
+  /// What a newer Dilla sends and this one cannot name.
+  case other
 }
 
 /// What a message answers, or what is about to be answered.

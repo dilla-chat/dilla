@@ -58,6 +58,57 @@ struct LeavingSheet: View {
   }
 }
 
+/// Many conversations, whose order changes by the buttons under them or, while a finger lies on the page, by itself: a test with a real
+/// finger does nothing else while it presses. What was asked for stands under the list.
+struct StillConversations: View {
+  let movesUnderAFinger: Bool
+  @State private var state: DmsState = {
+    var state = Fixtures.conversations
+    state.rows = .ready((0..<40).map { DmRow(id: idOf("nr-\($0)"), people: [Person(Cast.mira)], title: "Nr \($0)", preview: .noMessages, time: "") })
+    return state
+  }()
+  @State private var asked = "nothing"
+  @State private var new = 0
+
+  var body: some View {
+    DmsState.screen(Told(state: state) { action in
+      asked = "\(action)"
+      switch action {
+      case .actions(let id): state.sheet = .actions(id: id, title: id.id, isUnread: false, muted: false)
+      case .closeSheet: state.sheet = nil
+      default: break
+      }
+    })
+    .safeAreaInset(edge: .bottom) {
+      HStack {
+        Button { add() } label: { Text(verbatim: "Add") }
+        Button { change { $0.insert($0.remove(at: $0.firstIndex { $0.title == "Nr 8" }!), at: 0) } } label: { Text(verbatim: "Nr 8 to the front") }
+        Text(verbatim: "Asked: \(asked)").foregroundStyle(Colors.text)
+      }
+      .frame(height: 44)
+    }
+    .background { if movesUnderAFinger { FirstTouch { (0..<3).forEach { _ in add() } } } }
+  }
+
+  private func add() {
+    new += 1
+    change { $0.insert(DmRow(id: idOf("new-\(new)"), people: [Person(Cast.mira)], title: "New \(new)", preview: .noMessages, time: ""), at: 0) }
+  }
+  private func change(_ by: (inout [DmRow]) -> Void) {
+    guard case .ready(var rows) = state.rows else { return }
+    by(&rows)
+    state.rows = .ready(rows)
+  }
+}
+
+/// A state as it is now, and who hears what is sent.
+@MainActor private final class Told<State: Equatable & Sendable, Action: Equatable & Sendable>: ScreenModel {
+  let state: State
+  private let tell: (Action) -> Void
+  init(state: State, tell: @escaping (Action) -> Void) { (self.state, self.tell) = (state, tell) }
+  func send(_ action: Action) { tell(action) }
+}
+
 /// Tells of a finger that lies on the window, and leaves it to whatever it is on.
 private struct FirstTouch: UIViewRepresentable {
   let onTouch: () -> Void

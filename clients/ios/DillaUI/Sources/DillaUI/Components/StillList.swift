@@ -10,21 +10,51 @@ struct StillList<Row: Identifiable & Equatable, Content: View>: View where Row.I
   @State private var held: [Row]?
   @State private var place = ScrollPosition(idType: Row.ID.self)
   @State private var isAtTop = true
+  @State private var seen = Seen()
 
   var body: some View {
-    let shown = held ?? rows
+    let shown = held ?? rows, _ = seen.begin(shown.map(\.id))
     ScrollView {
-      LazyVStack(spacing: 0) { ForEach(shown, content: content) }.scrollTargetLayout().padding(.vertical, padding)
+      LazyVStack(spacing: 0) {
+        ForEach(shown) { row in
+          content(row).onGeometryChange(for: CGRect.self) { $0.frame(in: .scrollView) } action: { seen.rows[row.id] = $0 }.onDisappear { seen.rows[row.id] = nil }
+        }
+      }
+      .scrollTargetLayout().padding(.vertical, padding)
     }
     .scrollPosition($place, anchor: .top)
-    .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top <= 1 } action: {
-      isAtTop = $1
-      // Sent to the top once, the list would go there again with every new row, unless it was a finger that led away.
-      if !$1, !place.isPositionedByUser { place = ScrollPosition(idType: Row.ID.self) }
-    }
-    // By itself the list would keep the row that was the first in its place, and what came above it out of sight.
-    .onChange(of: shown.first?.id) { if isAtTop { place.scrollTo(edge: .top) } }
+    .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top <= 1 } action: { isAtTop = $1 }
+    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { seen.height = $0 }
+    .onChange(of: shown.map(\.id)) { if !isAtTop { keep(from: $0, to: $1) } }
     .gesture(Finger { isDown in held = isDown ? rows : nil })
+  }
+
+  /// The list hangs on one of its topmost rows. Where one in sight has gone to the front, or is gone, the first that stays keeps its place.
+  /// Else the list does so by itself, and a scroll under way goes on.
+  private func keep(from old: [Row.ID], to new: [Row.ID]) {
+    let places = Dictionary(uniqueKeysWithValues: new.enumerated().map { ($1, $0) })
+    var above = -1, staying: Row.ID?, hasLeft = false
+    for id in old {
+      let isSeen = seen.before[id].map { $0.maxY > 0 && $0.minY < seen.height } ?? false
+      // It went past one that was above it.
+      let stays = places[id].map { $0 > above } ?? false
+      if isSeen, stays, staying == nil { staying = id }
+      if isSeen, !stays { hasLeft = true }
+      above = max(above, places[id] ?? above)
+    }
+    guard hasLeft, let staying, let row = seen.before[staying], seen.height > row.height else { return }
+    place.scrollTo(id: staying, anchor: UnitPoint(x: 0, y: row.minY / (seen.height - row.height)))
+  }
+
+  /// Where the rows stand, and where they stood until their order changed: when a change is told, they stand in their new places already.
+  /// Nothing is drawn by it.
+  private final class Seen {
+    var rows: [Row.ID: CGRect] = [:]
+    private(set) var before: [Row.ID: CGRect] = [:]
+    private var order: [Row.ID] = []
+    var height: CGFloat = 0
+
+    func begin(_ order: [Row.ID]) { if order != self.order { (self.order, before) = (order, rows) } }
   }
 }
 

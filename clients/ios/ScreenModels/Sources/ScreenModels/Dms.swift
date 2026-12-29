@@ -1,6 +1,7 @@
 // The conversations with people and groups, and whom to write to.
 
-/// The conversations at the instance whose server is open, the latest first. Without a connection they stay as they were.
+/// The conversations at the instance whose server is open, the latest first. Without a connection they stay as they were. The one with a
+/// person who is blocked is not among them; a group with them in it stays.
 public struct DmsState: Equatable, Sendable {
   public var rows: Loadable<[DmRow]>
   /// How many people are there now, and not idle, of the conversations with one person. Nobody of a group is counted.
@@ -74,7 +75,8 @@ public struct NewDmState: Equatable, Sendable, Discreet {
   public var query: String
   /// Those that `query` finds, all of them without one.
   public var people: Loadable<[Pickable]>
-  /// How many are ticked, also of those that the search does not show now.
+  /// How many are ticked, also of those that the search does not show now. Whoever leaves the server is no longer counted: there is no row
+  /// to take the tick from.
   public var chosen: Int
   /// The conversation is being opened.
   public var opening: Bool

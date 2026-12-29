@@ -141,6 +141,82 @@ import XCTest
     XCTAssertTrue(asked.label.contains("tab"), "and now it is: \(asked.label)")
   }
 
+  // MARK: A list whose rows change places by themselves
+
+  /// At the top what is new comes into sight, also after a finger has been away and back, and not only once.
+  func testWhatIsNewComesIntoSightAfterAWayDownAndBack() {
+    open("probe-still")
+    // Pulled beyond the top, thrown there, and brought there by a tap on the status bar.
+    for (round, back) in [{ self.scroll(by: 700) }, { self.app.scrollViews.firstMatch.swipeDown(velocity: .fast) }, { self.point(x: 60, y: 20).tap() }].enumerated() {
+      scroll(by: -500)
+      XCTAssertFalse(app.buttons["Nr 0"].exists && app.buttons["Nr 0"].frame.minY > top, "the list has moved")
+      back()
+      waitForFirst(round == 0 ? "Nr 0" : "New \(round)")
+      app.buttons["Add"].tap()
+      waitForFirst("New \(round + 1)")
+    }
+  }
+
+  /// The row that is topmost in sight goes to the front, as its conversation has a new message. Whoever reads there stays there.
+  func testTheTopmostRowLeavesWithoutTheList() {
+    open("probe-still")
+    scroll(by: top - app.buttons["Nr 8"].frame.minY)
+    XCTAssertEqual(firstRow, "Nr 8", "it is the topmost")
+    let before = app.buttons["Nr 11"].frame.minY
+    app.buttons["Nr 8 to the front"].tap()
+    let gone = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in MainActor.assumeIsolated { self.firstRow != "Nr 8" } }, object: nil)
+    XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 5), .completed)
+    let after = app.buttons["Nr 11"].frame.minY
+    XCTAssertEqual(after, before, accuracy: 1, "the first is \(firstRow)")
+    app.buttons["Add"].tap()
+    XCTAssertEqual(app.buttons["Nr 11"].frame.minY, after, accuracy: 1, "nor does it follow what comes next")
+  }
+
+  /// The rows change while the finger lies there: the press is for the row that it began on, and then the list shows what is new.
+  func testNothingMovesUnderAFinger() {
+    open("probe-still-held")
+    let at = CGPoint(x: app.buttons["Nr 3"].frame.midX, y: app.buttons["Nr 3"].frame.midY)
+    point(x: at.x, y: at.y).press(forDuration: 0.35)
+    XCTAssertTrue(asked("nr-3").waitForExistence(timeout: 5), "\(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Asked'")).firstMatch.label)")
+    waitForFirst("New 3") // three rows above, so that Nr 3 is far from where the finger was
+    point(x: at.x, y: at.y).press(forDuration: 1)
+    XCTAssertTrue(app.staticTexts["nr-0"].waitForExistence(timeout: 5), "the sheet is of the row that was held")
+    point(x: 200, y: 100).tap()
+    XCTAssertTrue(app.staticTexts["nr-0"].waitForNonExistence(timeout: 5))
+    waitForFirst("New 6")
+  }
+
+  /// The list is free again only once the last finger is gone, and it is free then.
+  func testTwoFingersLetTheListGo() {
+    open("probe-still-held")
+    app.scrollViews.firstMatch.pinch(withScale: 1.5, velocity: 1)
+    app.buttons["Add"].tap()
+    let isFree = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in MainActor.assumeIsolated { self.firstRow.hasPrefix("New") } }, object: nil)
+    XCTAssertEqual(XCTWaiter.wait(for: [isFree], timeout: 5), .completed, "\(firstRow) is the first")
+  }
+
+  private func asked(_ id: String) -> XCUIElement { app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Asked: open' AND label CONTAINS %@", id)).firstMatch }
+  /// Where the list begins.
+  private var top: CGFloat { app.scrollViews.firstMatch.frame.minY }
+  private var firstRow: String {
+    let top = top, rows = app.buttons.matching(NSPredicate(format: "label MATCHES '(Nr|New) [0-9]+'")).allElementsBoundByIndex.map { ($0.label, $0.frame) }
+    return rows.filter { $0.1.maxY > top + 1 }.min { $0.1.minY < $1.1.minY }?.0 ?? "none"
+  }
+  private func waitForFirst(_ name: String) {
+    let isFirst = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in MainActor.assumeIsolated { self.firstRow == name } }, object: nil)
+    XCTAssertEqual(XCTWaiter.wait(for: [isFirst], timeout: 5), .completed, "\(firstRow) is the first, and not \(name)")
+  }
+  /// Slowly, and it stands still when the finger goes.
+  private func scroll(by way: CGFloat) {
+    let start: CGFloat = way < 0 ? 650 : 150
+    var left = way
+    while abs(left) > 1 {
+      let step = max(-450, min(450, left)), from = point(x: 200, y: start)
+      from.press(forDuration: 0.05, thenDragTo: point(x: 200, y: start + step + (step < 0 ? -10 : 10)), withVelocity: .slow, thenHoldForDuration: 0.3)
+      left -= step
+    }
+  }
+
   /// The instance has not answered, so nothing closes the question.
   func testATapBesideAQuestionUnderWayDoesNothing() {
     open("Servers") // the pages that begin with a sheet keep it whatever happens

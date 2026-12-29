@@ -68,7 +68,7 @@ struct PersonPick: View {
     }
     .buttonStyle(RowStyle()).disabled(isOff)
     .isOneButton()
-    .accessibilityLabel(Text(said: person.name)).accessibilityValue(Text(said: line)).accessibilityAddTraits(isPicked ? .isSelected : [])
+    .accessibilityLabel(Text(said: person.name)).accessibilityValue(Text(said: line)).accessibilityAddTraits(isPicked ? [.isToggle, .isSelected] : .isToggle)
     .overlay(alignment: .bottom) { look.colors.hairline.frame(height: 1) }
   }
 }
