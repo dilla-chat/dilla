@@ -24,6 +24,11 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 JOBS_REQUEST_TIMEOUT = 30
 JOBS_READ_BUDGET = 300
 OTHER_REQUEST_TIMEOUT = 8
+# GitHub answers 502 when a page of jobs takes it over 10 s. A page that fails is asked for again at the next size; each
+# divides the one before, so the list goes on where it was. ci-rerun-starved.mjs starts at 30: it reads every attempt.
+# This reads the last one, 33 jobs in a server run, and must see them in one answer: two pages of a running run may not
+# fit together. 50 jobs take GitHub about 7 s.
+JOB_PAGE_SIZES = (50, 10, 5)
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -110,7 +115,8 @@ class GitHubRun:
 
     def request(self, suffix, method="GET", *, deadline=None):
         # Only jobs() supplies a recovery deadline. Cancellation and other reads
-        # retain their original three-attempt policy.
+        # retain their original three-attempt policy. jobs() gives its suffix as a
+        # function of the failures so far, to ask for a smaller page after one.
         attempts = 32 if deadline is not None else 3
         last_reason = "not-observed"
         for attempt in range(attempts):
@@ -118,7 +124,8 @@ class GitHubRun:
             if remaining <= 0:
                 break
             retry_after = 0
-            request = Request(self.url + suffix, method=method, headers={
+            path = suffix(attempt) if callable(suffix) else suffix
+            request = Request(self.url + path, method=method, headers={
                 "Accept": "application/vnd.github+json",
                 "Authorization": f"Bearer {self.token}",
                 "X-GitHub-Api-Version": "2026-03-10",
@@ -176,8 +183,17 @@ class GitHubRun:
         if deadline is not None:
             read_deadline = min(read_deadline, deadline)
         jobs = []
-        for page in range(1, 101):
-            data = self.request(f"/jobs?filter=latest&per_page=100&page={page}", deadline=read_deadline)
+        size = 0  # an index into JOB_PAGE_SIZES; it only grows
+
+        def page(failures):
+            nonlocal size
+            if failures:
+                size = min(size + 1, len(JOB_PAGE_SIZES) - 1)
+            per_page = JOB_PAGE_SIZES[size]
+            return f"/jobs?filter=latest&per_page={per_page}&page={len(jobs) // per_page + 1}"
+
+        for _ in range(400):
+            data = self.request(page, deadline=read_deadline)
             if not isinstance(data, dict) or not isinstance(data.get("jobs"), list) or type(data.get("total_count")) is not int or data["total_count"] < 0:
                 raise RuntimeError("GitHub API returned a malformed jobs response")
             batch = data["jobs"]
@@ -189,7 +205,7 @@ class GitHubRun:
                 return jobs
             if len(jobs) >= data["total_count"]:
                 return jobs
-            if not batch:
+            if len(batch) < JOB_PAGE_SIZES[size]:
                 raise RuntimeError("GitHub returned an incomplete jobs page")
         raise RuntimeError("GitHub job pagination exceeded its bound")
 
