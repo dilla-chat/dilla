@@ -3,6 +3,7 @@ package ds
 import (
 	"context"
 	"math"
+	"slices"
 
 	"github.com/dilla-chat/dilla/internal/id"
 	"github.com/dilla-chat/dilla/internal/mlswasi"
@@ -98,6 +99,12 @@ func (d *DS) Proposals(ctx context.Context, groupID id.ID, session Session) ([]P
 	out := make([]Proposal, 0, len(rows))
 	for _, r := range rows {
 		out = append(out, Proposal{Row: r, Blob: blobs[string(r.Ref)]})
+	}
+	// A device that was asked to renew its leaf, and nothing else to commit (leaflife.go).
+	if !slices.ContainsFunc(rows, func(r store.ProposalRow) bool { return r.VoidAt == nil }) {
+		if item, ok := d.renewalItem(groupID, session.DeviceID, row.Epoch); ok {
+			out = append(out, item)
+		}
 	}
 	return out, nil
 }

@@ -183,7 +183,7 @@ WHERE key_packages.device_id = sqlc.arg(device_id) AND key_packages.kp_ref = (
   SELECT kp.kp_ref FROM key_packages kp
   WHERE kp.device_id = sqlc.arg(device_id) AND kp.consumed_at IS NULL AND kp.last_resort = 0
         AND kp.expires > sqlc.arg(now)
-  ORDER BY kp.expires, kp.kp_ref LIMIT 1)
+  ORDER BY kp.expires DESC, kp.kp_ref LIMIT 1)
 RETURNING *;
 
 -- name: GetLastResortKeyPackage :one

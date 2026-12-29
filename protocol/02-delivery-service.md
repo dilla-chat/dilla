@@ -1076,6 +1076,35 @@ Each invariant has a chaos scenario in `dilla-testkit` named after it.
    restarted instance therefore delivers group frames and elects committers without waiting for a
    group's next commit. Frames fanned out while a device had no connection are not replayed to a
    fresh `identify`; a client catches each group up over HTTP after every `ready`.
+
+   **Leaves that end.** A leaf that came in by a KeyPackage or with the group's creation has a
+   lifetime, and desktop clients up to 0.2.0-alpha.51 join no group in which one has ended. The
+   device's own commit writes its leaf without one, unless that commit carries nothing but Adds. In
+   an open `text` or `assets` group the DS therefore:
+   - elects a device first whose leaf ends within 45 days or has ended, the earliest one first;
+   - while no proposal of its own is outstanding, asks such a device that is online to commit: it
+     sends it `mls.commit_needed` with no refs and `round` 0, and answers that device's
+     `GET /v1/groups/{id}/proposals` with one item `[32 zero bytes, 0, null, empty, 0]`, which is no
+     proposal. A client skips a blob that is no message and commits an empty queue. One device of a
+     group is asked at a time, at most one an hour, or as soon as the question before is over when
+     its leaf has ended and somebody wants to join; the same device once a day, and after three times once a
+     week;
+   - removes an ended leaf whose device has had no connection for 10 minutes, and none since the DS
+     started if that is less long ago than 10 minutes, when somebody wants to join (a GroupInfo was
+     read, or an Add goes out), or after 30 days without that device; a person's last leaf in a DM
+     only after those 30 days, and of several the one whose device was used last stays. The device
+     comes back by external commit;
+   - removes an ended leaf 24 hours after somebody first wanted to join beside it, whether its device
+     is connected or not, unless it was renewed; not a person's last leaf in a DM, and that of a
+     connected device only while another member is online whose leaf has not ended. The DS keeps
+     these 24 hours in memory: they begin anew when it is started;
+   - sends a device that is connected when the commit removes its ended leaf `mls.commit_needed`
+     without refs once more, for that commit does not go to it: its GET of the proposals answers
+     `404`, and it comes back by external commit;
+   - removes a Bot device, which does not answer elections, 7 days before its leaf ends and adds it
+     again, while it has a KeyPackage good for two days more.
+   Of a device's KeyPackages the DS hands out the one that ends last.
+
 8. **Current-leaf sends.** Application messages are accepted only from a device session whose
    leaf is in the current `PublicGroup` (`403 E_LEAF_NOT_CURRENT`). The DS reads the franking
    commitment `C` from `private_message.authenticated_data` and MUST reject an upload of class 0

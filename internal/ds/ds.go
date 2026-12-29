@@ -328,6 +328,7 @@ type DS struct {
 	// reconcileAfter is where the sweeper's leaf reconcile resumes (reconcileLeaves).
 	reconcileMu    sync.Mutex
 	reconcileAfter id.ID
+	leafLives      leafLives
 
 	states *stateCache
 

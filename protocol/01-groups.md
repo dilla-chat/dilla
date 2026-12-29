@@ -198,6 +198,14 @@ from that device are retracted (`03-identity.md`, "Device list"). Unknown histor
 pending, without rendering its message body. A validated `Remove` of a changed-UMK leaf clears
 the send block for that group alone; it does not verify the changed key or release other groups.
 
+A leaf from a KeyPackage keeps that package's lifetime until its own device commits. A joining
+client does not refuse a tree because the lifetime of a leaf already in it has ended (RFC 9420
+§7.3 recommends the check and names this problem): one device that never commits would lock every
+new device out. The lifetime of a KeyPackage is checked as it is added, by every member.
+
+Desktop clients up to 0.2.0-alpha.51 do refuse such a tree. The DS therefore keeps ended leaves out
+of `text` and `assets` groups (`02-delivery-service.md`, invariant 7, "Leaves that end").
+
 - An online device joins by **external commit** using the GroupInfo and ratchet tree served by
   the DS. The DS refuses external commits while a DS proposal is outstanding, except when no member
   device is online (`02-delivery-service.md`, invariant 5). The Bot's devices are the exception in

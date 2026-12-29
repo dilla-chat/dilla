@@ -98,6 +98,8 @@ func (d *DS) RequestCommit(ctx context.Context, groupID id.ID) error {
 		return nil
 	}
 
+	d.renewFirst(ctx, groupID, row.Epoch, candidates)
+
 	// The whole mutate-and-choose block runs under d.elections.mu, inside beginRound. Writing
 	// e.asked, e.candidate, e.acked and e.sentAt out here with no lock held would race
 	// RunWatchdogOnce, which reads exactly those fields under the mutex from its own goroutine —

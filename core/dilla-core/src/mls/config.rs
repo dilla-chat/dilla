@@ -77,7 +77,7 @@ pub fn create_config(
 
 /// Everything `create_config` sets. Shared with the testkit-only `fixture_create_config`, so the
 /// two can differ in the creator leaf's lifetime and nothing else.
-fn create_config_builder(
+pub(super) fn create_config_builder(
     binding: &DillaBinding,
     ext_senders: Option<ExternalSendersExtension>,
 ) -> Result<MlsGroupCreateConfigBuilder, MlsError> {
@@ -193,7 +193,7 @@ pub fn build_fixture_key_package(
 }
 
 /// The one KeyPackage builder; the public functions above differ only in the lifetime they pass.
-fn key_package_with_lifetime(
+pub(super) fn key_package_with_lifetime(
     provider: &DillaProvider,
     signer: &SignatureKeyPair,
     credential: CredentialWithKey,

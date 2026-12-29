@@ -562,6 +562,9 @@ func (d *DS) drainPendingJoins(ctx context.Context, groupID id.ID) (int, error) 
 	}
 	release := d.suppressElections(groupID)
 	issued, err := d.drainSlice(ctx, groupID)
+	if issued > 0 {
+		d.removeEndedBeside(ctx, groupID)
+	}
 	release()
 	if issued > 0 {
 		// Logged, not returned, for storeInstanceProposal's own reason: every proposal of the
@@ -578,6 +581,7 @@ func (d *DS) drainPendingJoins(ctx context.Context, groupID id.ID) (int, error) 
 func (d *DS) drainSlice(ctx context.Context, groupID id.ID) (int, error) {
 	now := d.now()
 	issued := 0
+	kept := map[id.ID]bool{} // looked at, and still queued
 	for {
 		snap, err := d.groupSnapshot(ctx, groupID)
 		if err != nil {
@@ -587,11 +591,19 @@ func (d *DS) drainSlice(ctx context.Context, groupID id.ID) (int, error) {
 		if room <= 0 {
 			return issued, nil
 		}
-		queued, err := d.opts.Store.ListPendingJoins(ctx, groupID, int32(room)) //nolint:gosec // G115: room is at most MaxAddsPerCommit
-		if err != nil || len(queued) == 0 {
+		queued, err := d.opts.Store.ListPendingJoins(ctx, groupID, int32(room+len(kept))) //nolint:gosec // G115: at most the group's devices
+		if err != nil {
 			return issued, err
 		}
+		queued = slices.DeleteFunc(queued, func(device id.ID) bool { return kept[device] })
+		if len(queued) == 0 {
+			return issued, nil
+		}
 		for _, device := range queued {
+			if snap.leaving[device] {
+				kept[device] = true // the commit of its Remove drains the queue again
+				continue
+			}
 			ok, err := d.eligibleNow(ctx, snap, groupID, device, now)
 			if err == nil && ctx.Err() != nil {
 				err = ctx.Err()

@@ -913,16 +913,28 @@ func (d *DS) requireReader(ctx context.Context, groupID id.ID, session Session) 
 	return d.requireGroupCapability(ctx, session, row)
 }
 
-func (d *DS) Info(ctx context.Context, groupID id.ID, session Session) (GroupInfo, error) {
+// readableGroup is the group's row for a caller who may read it. The access is asked for after the row was
+// read, so that nobody gets a row that is newer than the end of their access.
+func (d *DS) readableGroup(ctx context.Context, groupID id.ID, session Session) (store.GroupRow, error) {
 	row, err := d.opts.Store.GetGroup(ctx, groupID)
 	if errors.Is(err, store.ErrNotFound) {
-		return GroupInfo{}, errNotFound("group")
+		return store.GroupRow{}, errNotFound("group")
 	}
+	if err != nil {
+		return store.GroupRow{}, err
+	}
+	return row, d.requireReader(ctx, groupID, session)
+}
+
+func (d *DS) Info(ctx context.Context, groupID id.ID, session Session) (GroupInfo, error) {
+	row, err := d.readableGroup(ctx, groupID, session)
 	if err != nil {
 		return GroupInfo{}, err
 	}
-	if err := d.requireReader(ctx, groupID, session); err != nil {
-		return GroupInfo{}, err
+	if d.joinerReads(ctx, row) { // it waited for the group: both the row and the access may have changed
+		if row, err = d.readableGroup(ctx, groupID, session); err != nil {
+			return GroupInfo{}, err
+		}
 	}
 	return GroupInfo{
 		Epoch:     row.Epoch,

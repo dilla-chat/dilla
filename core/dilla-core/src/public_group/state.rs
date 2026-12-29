@@ -43,6 +43,8 @@ pub struct MemberInfo {
     pub leaf_index: u32,
     pub signature_key: [u8; 32],
     pub identity: CredentialIdentity,
+    /// When the leaf's lifetime ends, in Unix seconds; a leaf that a commit wrote has none.
+    pub not_after: Option<u64>,
 }
 
 /// One entry of the group context's `external_senders` extension (RFC 9420 §12.1.8.1), as the
@@ -478,9 +480,17 @@ impl DillaPublicGroup {
                     leaf_index: m.index.u32(),
                     signature_key,
                     identity,
+                    not_after: self.leaf_not_after(m.index),
                 })
             })
             .collect()
+    }
+
+    fn leaf_not_after(&self, index: LeafNodeIndex) -> Option<u64> {
+        match self.group.leaf(index)?.leaf_node_source() {
+            openmls::treesync::LeafNodeSource::KeyPackage(lifetime) => Some(lifetime.not_after()),
+            _ => None,
+        }
     }
 
     pub fn leaf(&self, index: LeafNodeIndex) -> Option<&LeafNode> {

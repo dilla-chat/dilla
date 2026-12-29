@@ -1521,7 +1521,7 @@ WHERE key_packages.device_id = ?2 AND key_packages.kp_ref = (
   SELECT kp.kp_ref FROM key_packages kp
   WHERE kp.device_id = ?2 AND kp.consumed_at IS NULL AND kp.last_resort = 0
         AND kp.expires > ?1
-  ORDER BY kp.expires, kp.kp_ref LIMIT 1)
+  ORDER BY kp.expires DESC, kp.kp_ref LIMIT 1)
 RETURNING device_id, kp_ref, blob, last_resort, expires, created, consumed_at
 `
 

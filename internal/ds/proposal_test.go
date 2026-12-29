@@ -628,7 +628,7 @@ func (h *dsHarness) putDirectoryPackage(t *testing.T, device id.ID, blob []byte,
 // The follow-up to hardening C: the instance's own Add takes a package from the directory, and a
 // package that is not bound to its device — one stored before the binding existed — is skipped
 // before it is spent and deleted, and the device's next package is proposed. The device here is
-// honest; the package served first (it expires first) was built by another device of another user
+// honest; the package served first (it expires last) was built by another device of another user
 // under another key.
 func TestProposeAddSkipsAndDeletesADirectoryPackageNotBoundToItsDevice(t *testing.T) {
 	h := newDSHarness(t)
@@ -637,8 +637,8 @@ func TestProposeAddSkipsAndDeletesADirectoryPackageNotBoundToItsDevice(t *testin
 	honest := h.nextKeyPackageDevice(t)
 	stranger := h.nextKeyPackageDevice(t)
 	h.registeredDeviceFor(t, honest, honest.user, honest.dsk)
-	h.putDirectoryPackage(t, honest.device, stranger.blob, 0, 10*24*time.Hour)
-	h.putDirectoryPackage(t, honest.device, honest.blob, 0, 80*24*time.Hour)
+	h.putDirectoryPackage(t, honest.device, stranger.blob, 0, 80*24*time.Hour)
+	h.putDirectoryPackage(t, honest.device, honest.blob, 0, 10*24*time.Hour)
 
 	if err := h.ds.ProposeAdd(ctx, reg.GroupID, honest.device, id.New()); err != nil {
 		t.Fatalf("ProposeAdd: %v", err)

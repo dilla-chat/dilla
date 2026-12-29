@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -26,7 +27,12 @@ type registry struct {
 	// names devices: a connection that opens, resumes or closes needs no bookkeeping here, and a
 	// second device of a subscribed user is reached the moment it is live.
 	byChannel map[id.ID][]id.ID
+	// gone is when a device's last connection ended, for goneKept.
+	gone map[id.ID]time.Time
 }
+
+// goneKept is how long the end of a device's last connection is remembered.
+const goneKept = 24 * time.Hour
 
 func newRegistry() *registry {
 	return &registry{
@@ -36,6 +42,7 @@ func newRegistry() *registry {
 		leaves:    map[id.ID]map[id.ID]uint32{},
 		bots:      map[id.ID]struct{}{},
 		byChannel: map[id.ID][]id.ID{},
+		gone:      map[id.ID]time.Time{},
 	}
 }
 
@@ -75,7 +82,7 @@ func (r *registry) add(c *conn) {
 // so a Dec() that is not conditioned on this would drive the gauge negative. last reports, under
 // the same lock, that this removal took the user's last connection (AW2, Q2), so of two racing
 // removals exactly one sees it.
-func (r *registry) remove(c *conn) (removed, last bool) {
+func (r *registry) remove(c *conn, now time.Time) (removed, last bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	before := len(r.byDevice[c.deviceID])
@@ -83,6 +90,9 @@ func (r *registry) remove(c *conn) (removed, last bool) {
 	removed = len(r.byDevice[c.deviceID]) != before
 	if len(r.byDevice[c.deviceID]) == 0 {
 		delete(r.byDevice, c.deviceID)
+		if removed {
+			r.gone[c.deviceID] = now
+		}
 	}
 	r.byUser[c.userID] = removeConn(r.byUser[c.userID], c)
 	if len(r.byUser[c.userID]) == 0 {
@@ -90,6 +100,20 @@ func (r *registry) remove(c *conn) (removed, last bool) {
 		last = removed
 	}
 	return removed, last
+}
+
+// forgetGone drops the ends of connections older than goneKept.
+func (r *registry) forgetGone(now time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	maps.DeleteFunc(r.gone, func(_ id.ID, at time.Time) bool { return now.Sub(at).Abs() > goneKept })
+}
+
+func (r *registry) lastGone(d id.ID) (time.Time, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	at, ok := r.gone[d]
+	return at, ok
 }
 
 func removeConn(list []*conn, c *conn) []*conn {

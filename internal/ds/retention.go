@@ -84,6 +84,7 @@ func (d *DS) Sweep(ctx context.Context) (SweepReport, error) {
 		return report, err
 	}
 	report.LeavesReconciled = reconciled
+	d.sweepLeafLives(ctx)
 
 	removed, err := d.removeInactive(ctx)
 	if err != nil {

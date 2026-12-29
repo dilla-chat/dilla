@@ -265,6 +265,32 @@ fn mls_err<E: SplitStorage + core::fmt::Debug>(e: E) -> MlsError {
     }
 }
 
+/// OpenMLS's external commit, built and stored; what each stage fails with becomes the one error `mls_err` splits.
+fn external_commit(
+    provider: &DillaProvider,
+    signer: &SignatureKeyPair,
+    credential: CredentialWithKey,
+    group_info: VerifiableGroupInfo,
+    ratchet_tree: RatchetTreeIn,
+    config: MlsGroupJoinConfig,
+) -> Result<(MlsGroup, MlsMessageOut, Option<GroupInfo>), ExternalCommitError<StorageError>> {
+    let leaf = LeafNodeParameters::builder()
+        .with_capabilities(super::leaf_capabilities())
+        .with_extensions(Extensions::default())
+        .build();
+    let (group, bundle) = MlsGroup::external_commit_builder()
+        .with_config(config)
+        .with_ratchet_tree(ratchet_tree)
+        .skip_lifetime_validation()
+        .build_group(provider, group_info, credential)?
+        .leaf_node_parameters(leaf)
+        .load_psks(provider.storage())?
+        .build(provider.rand(), provider.crypto(), signer, |_| true)?
+        .finalize(provider)?;
+    let (commit, _, info) = bundle.into_contents();
+    Ok((group, commit, info))
+}
+
 /// The user a credential belongs to, read from its `CredentialIdentity`.
 fn user_of_credential(credential: &Credential) -> Result<UserId, MlsError> {
     let basic = BasicCredential::try_from(credential.clone()).map_err(openmls)?;
@@ -391,13 +417,16 @@ impl DillaGroup {
         label: Option<WelcomeLabel<'_>>,
     ) -> Result<Self, MlsError> {
         let group = provider.storage().transaction(|| {
-            let staged = StagedWelcome::new_from_welcome(
-                provider,
-                &join_config(expected.kind),
-                welcome,
-                Some(ratchet_tree),
-            )
-            .map_err(mls_err)?;
+            // A leaf already in the tree may have ended: it keeps the lifetime of its KeyPackage until its own device
+            // commits, and RFC 9420 section 7.3 only recommends this check. A KeyPackage is still checked as it is
+            // added, by every member.
+            let staged =
+                StagedWelcome::build_from_welcome(provider, &join_config(expected.kind), welcome)
+                    .map_err(mls_err)?
+                    .with_ratchet_tree(ratchet_tree)
+                    .skip_lifetime_validation()
+                    .build()
+                    .map_err(mls_err)?;
             let context = staged.group_context();
             let binding = DillaBinding::from_group_context(context).map_err(MlsError::Protocol)?;
             binding.matches(expected).map_err(MlsError::Protocol)?;
@@ -418,13 +447,7 @@ impl DillaGroup {
         })
     }
 
-    /// T3 external join: 8 writes.
-    ///
-    /// `MlsGroup::join_by_external_commit` is `#[deprecated]` in 0.9.0 in favour of
-    /// `MlsGroup::external_commit_builder`. The brief pins this call, and replacing it is a
-    /// contract change, not an implementation detail, so the deprecation is allowed here and
-    /// nowhere else; `-D warnings` would otherwise reject the crate.
-    #[allow(deprecated)]
+    /// T3 external join: 8 writes. As in `join_welcome`, a leaf already in the tree may have ended.
     pub fn join_by_external_commit(
         provider: &DillaProvider,
         signer: &SignatureKeyPair,
@@ -434,16 +457,13 @@ impl DillaGroup {
         expected: &DillaBinding,
     ) -> Result<(Self, MlsMessageOut, Option<GroupInfo>), MlsError> {
         let (group, binding, commit, info) = provider.storage().transaction(|| {
-            let (group, commit, info) = MlsGroup::join_by_external_commit(
+            let (group, commit, info) = external_commit(
                 provider,
                 signer,
-                Some(ratchet_tree),
-                group_info,
-                &join_config(expected.kind),
-                Some(super::leaf_capabilities()),
-                None,
-                &[],
                 credential,
+                group_info,
+                ratchet_tree,
+                join_config(expected.kind),
             )
             .map_err(mls_err)?;
             // Inside the closure, exactly where `join_from_welcome` puts it: the call above has
@@ -1699,5 +1719,139 @@ mod media_tests {
         let left: Vec<_> = bob.g.group.pending_proposals().collect();
         assert_eq!(left.len(), 1);
         assert!(matches!(left[0].sender(), Sender::External(_)));
+    }
+
+    /// A lifetime that ended an hour ago.
+    fn ended() -> Lifetime {
+        let now = Lifetime::new(0).not_after();
+        Lifetime::init(now - 90 * 24 * 60 * 60, now - 60 * 60)
+    }
+
+    fn lifetime_of(g: &DillaGroup, leaf: u32) -> Option<Lifetime> {
+        let leaf = g.group.public_group().leaf(LeafNodeIndex::new(leaf));
+        match leaf.expect("a leaf").leaf_node_source() {
+            openmls::treesync::LeafNodeSource::KeyPackage(l) => Some(*l),
+            _ => None,
+        }
+    }
+
+    /// A group of one device (0x01), whose leaf has `lifetime`, as one from a KeyPackage has.
+    fn founder(lifetime: Lifetime) -> Party {
+        let (p, s, c) = member(0xaa, 0x01);
+        let b = call_binding();
+        let config = crate::mls::config::create_config_builder(&b, None)
+            .expect("config")
+            .lifetime(lifetime)
+            .build();
+        let id = GroupId::from_slice(&[0x47; 16]);
+        let g = DillaGroup::create_with_config(&p, &s, c, id, b, &config).expect("create");
+        assert_eq!(lifetime_of(&g, 0), Some(lifetime));
+        Party { p, s, g }
+    }
+
+    /// `by` adds a new device, which joins by the Welcome.
+    fn joins_by_welcome(by: &mut Party, user: u8, device: u8) -> Result<Party, MlsError> {
+        let (p, s, c) = member(user, device);
+        let kp = build_key_package(&p, &s, c, false).expect("key package");
+        let bundle =
+            by.g.add_members(&by.p, &by.s, &[kp.key_package().clone()])
+                .expect("a member adds, whatever leaf has ended");
+        by.g.merge_pending_commit(&by.p).expect("merge");
+        let MlsMessageBodyIn::Welcome(welcome) = wire(bundle.welcomes[0].1.clone()) else {
+            panic!("not a Welcome");
+        };
+        let tree = by.g.export_ratchet_tree().into();
+        DillaGroup::join_from_welcome(&p, welcome, tree, &call_binding()).map(|g| Party { p, s, g })
+    }
+
+    /// A new device joins by external commit, and `by` takes that commit.
+    fn joins_from_outside(by: &mut Party, user: u8, device: u8) -> Result<Party, MlsError> {
+        let (p, s, c) = member(user, device);
+        let info = by.g.export_group_info(&by.p, &by.s).expect("group info");
+        let MlsMessageBodyIn::GroupInfo(info) = wire(info) else {
+            panic!("not a GroupInfo");
+        };
+        let tree = by.g.export_ratchet_tree().into();
+        let (g, commit, _) =
+            DillaGroup::join_by_external_commit(&p, &s, c, info, tree, &call_binding())?;
+        let DillaProcessed::StagedCommit(staged, _) =
+            by.g.process_message(&by.p, protocol(&commit))
+                .expect("a member takes the commit")
+        else {
+            panic!("not a commit");
+        };
+        by.g.merge_staged_commit(&by.p, *staged).expect("merge");
+        assert_eq!(g.epoch(), by.g.epoch());
+        Ok(Party { p, s, g })
+    }
+
+    /// The second device (0x02) of a group whose first leaf has ended. It joined from outside: a member's Add would be a
+    /// commit, and take the lifetime off that member's own leaf.
+    fn second_past_an_ended_leaf() -> Party {
+        let mut founder = founder(ended());
+        let second = joins_from_outside(&mut founder, 0xbb, 0x02).expect("an external join");
+        assert!(lifetime_of(&second.g, 0).is_some());
+        second
+    }
+
+    /// One device joins `by`'s group each way.
+    fn both_ways_in(by: &mut Party) {
+        let welcomed = joins_by_welcome(by, 0xcc, 0x03).expect("a join by Welcome");
+        assert_eq!(rows(&welcomed.g), rows(&by.g));
+        let outside = joins_from_outside(by, 0xdd, 0x04).expect("an external join");
+        assert_eq!(rows(&outside.g), rows(&by.g));
+    }
+
+    /// A leaf from a KeyPackage keeps its lifetime until its own device commits. One that ended locked every new device
+    /// out of the group (RFC 9420 section 7.3 only recommends the check of a tree's leaves).
+    #[test]
+    fn an_ended_leaf_that_never_commits_locks_nobody_out() {
+        let mut second = second_past_an_ended_leaf();
+        both_ways_in(&mut second);
+        assert!(lifetime_of(&second.g, 0).is_some(), "it never committed");
+    }
+
+    /// The device's own commit takes the lifetime off its leaf, whether it had ended or not.
+    #[test]
+    fn a_leaf_that_committed_before_or_after_its_end_locks_nobody_out() {
+        for lifetime in [Lifetime::new(60 * 60), ended()] {
+            let mut founder = founder(lifetime);
+            founder
+                .g
+                .self_update(&founder.p, &founder.s)
+                .expect("commit");
+            founder.g.merge_pending_commit(&founder.p).expect("merge");
+            assert_eq!(lifetime_of(&founder.g, 0), None);
+            both_ways_in(&mut founder);
+        }
+    }
+
+    #[test]
+    fn a_leaf_removed_after_its_end_locks_nobody_out() {
+        let mut second = second_past_an_ended_leaf();
+        second
+            .g
+            .remove_members(&second.p, &second.s, &[LeafNodeIndex::new(0)])
+            .expect("remove");
+        second.g.merge_pending_commit(&second.p).expect("merge");
+        assert_eq!(rows(&second.g), [(1, 0x02)]);
+        both_ways_in(&mut second);
+    }
+
+    /// Only leaves already in the tree are let through: a new KeyPackage that has ended is refused by every member,
+    /// also by one that joined past an ended leaf.
+    #[test]
+    fn an_ended_key_package_is_still_not_added() {
+        let mut second = second_past_an_ended_leaf();
+        let welcomed = joins_by_welcome(&mut second, 0xcc, 0x03).expect("a join by Welcome");
+        let (p, s, c) = member(0xdd, 0x04);
+        let (kp, _) = crate::mls::config::key_package_with_lifetime(&p, &s, c, false, ended())
+            .expect("key package");
+        for mut by in [second, welcomed] {
+            let refused =
+                by.g.add_members(&by.p, &by.s, &[kp.key_package().clone()])
+                    .expect_err("an ended KeyPackage is refused");
+            assert!(refused.to_string().contains("Expired"), "{refused}");
+        }
     }
 }

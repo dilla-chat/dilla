@@ -98,6 +98,9 @@ type Member struct {
 	LeafIndex          uint32
 	SignatureKey       []byte
 	CredentialIdentity []byte
+	// NotAfter is when the leaf's lifetime ends, in Unix seconds. Nil is a leaf without one: its device has
+	// committed since it came in.
+	NotAfter *uint64
 }
 
 // RosterLeaf is a dilla identity descriptor extracted from one authenticated MLS leaf.
@@ -413,7 +416,7 @@ func (g *PublicGroup) State(ctx context.Context) (GroupState, error) {
 		if err != nil {
 			return GroupState{}, err
 		}
-		if err := expectLen(fields, 3, "public_group_state member"); err != nil {
+		if err := expectLen(fields, 4, "public_group_state member"); err != nil {
 			return GroupState{}, err
 		}
 		var m Member
@@ -425,6 +428,13 @@ func (g *PublicGroup) State(ctx context.Context) (GroupState, error) {
 		}
 		if m.CredentialIdentity, err = rawBytes(fields[2]); err != nil {
 			return GroupState{}, err
+		}
+		if !isNull(fields[3]) {
+			notAfter, err := rawUint(fields[3])
+			if err != nil {
+				return GroupState{}, err
+			}
+			m.NotAfter = &notAfter
 		}
 		s.Members = append(s.Members, m)
 	}
