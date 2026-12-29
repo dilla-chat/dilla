@@ -1,18 +1,24 @@
 #!/usr/bin/env node
-// Rehearses rows 1, 3, 5 and 7 of iphone-test.md on a simulator. No number of a simulator is a verdict.
-// Usage: drive.mjs <simulator's id> <folder of the built apps> <work folder> <messages a channel> <row>[x<times>] …
+// Rehearses rows 1, 3, 5, 7 and 8 of iphone-test.md on a simulator. No number of a simulator is a verdict.
+// Usage: drive.mjs <simulator's id> <folder of the built apps> <work folder> <row>[x<times>] …
+//   changes    row 3 with member changes in the channel of 200: `m0-peer rounds`, so before every other row, once in a world.
+//              x14 are 10 that count: every fourth is a direct message, and the first has only half of the changes.
+//   3x40       row 3's other leavings, 30 of them quiet
+//   ledger     row 8, after the others, with the control "loss"
 //   Row 5 waits a minute each time. `quick5` waits 5 s and is only for trying the driver.
-// Environment: M0 (experiments/mobile-m0 of M0's branch, for run-host.mjs), BIN (probe-seed and probe-writer), and what
-// run-host.mjs needs. The work folder is new, or one of an earlier run: then its server and accounts are used again.
+// Environment: M0 (experiments/mobile-m0 of M0's branch, for run-host.mjs), PEER (its m0-peer), BIN (probe-writer and probe-ledger),
+// and what run-host.mjs needs. The work folder is new, or one of an earlier run: then its server and accounts are used again.
 // Writes <work folder>/numbers.json: numbers and codes only.
 import { execFileSync, spawn } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
-const [device, apps, workArg, each, ...rows] = process.argv.slice(2);
+const [device, apps, workArg, ...rows] = process.argv.slice(2);
 if (!rows.length) { console.error('usage: see the top of this file'); process.exit(2); }
 const work = resolve(workArg), here = dirname(fileURLToPath(import.meta.url));
 const APP = 'chat.dilla.m0', STAND = 'chat.dilla.m0.stand', GROUP = 'group.chat.dilla.m0';
@@ -29,14 +35,15 @@ function program(command, args) {
   createInterface({ input: child.stdout }).on('line', line => (waiting.shift()?.done ?? (l => lines.push(l)))(line));
   child.on('exit', code => { gone = new Error(`${basename(command)} ended (${code})`); waiting.splice(0).forEach(w => w.failed(gone)); });
   const next = () => new Promise((done, failed) => lines.length ? done(lines.shift()) : gone ? failed(gone) : waiting.push({ done, failed }));
-  return { next, ask: async line => { child.stdin.write(`${line}\n`); return next(); } };
+  const done = () => new Promise(ended => gone ? ended() : child.on('exit', () => ended()));
+  return { next, done, stop: () => { child.stdin.end(); return done(); }, ask: async line => { child.stdin.write(`${line}\n`); return next(); } };
 }
 const end = () => children.forEach(c => c.kill('SIGTERM'));
 process.on('exit', end); // also after an error: a server left behind would keep the port
 
 mkdirSync(work, { recursive: true, mode: 0o700 });
 const host = program(process.execPath, [join(process.env.M0, 'scripts/run-host.mjs'), '--port', String(HOST_PORT), '--data', join(process.env.M0_OUT, 'state', basename(work))]);
-const { control, invites } = JSON.parse(await host.next());
+const line = await host.next();
 const relay = program(process.execPath, [join(here, 'relay.mjs'), '127.0.0.1', String(PORT), String(HOST_PORT)]);
 await relay.next();
 
@@ -45,24 +52,36 @@ simctl('install', device, join(apps, 'Stand.app'));
 const group = simctl('get_app_container', device, APP, GROUP);
 const at = name => join(group, name);
 
-const seeded = join(work, 'seeded');
-if (!existsSync(seeded)) {
-  const began = Date.now(), making = join(work, `making-${began}`);
-  execFileSync(join(process.env.BIN, 'probe-seed'), [`http://127.0.0.1:${PORT}`, control, invites[0], invites[1], making, each], { stdio: 'inherit' });
-  // The author goes past the relay, so that it counts the phone alone.
-  const list = join(making, 'author/instances.json');
-  writeFileSync(list, readFileSync(list, 'utf8').replace(`:${PORT}`, `:${HOST_PORT}`));
-  renameSync(making, seeded);
+// The world: the phone is people/p000, whose store the app gets with the relay's address. The original is not opened again.
+const world = join(process.env.M0_OUT, 'state', `${basename(work)}-world`), file = join(world, 'world.json');
+if (!existsSync(join(world, 'people.json'))) {
+  const began = Date.now();
+  mkdirSync(world, { recursive: true, mode: 0o700 });
+  writeFileSync(file, line, { mode: 0o600 });
+  execFileSync(process.env.PEER, ['seed-host', '--world', file, '--out', join(world, 'small'), '--phone'], { stdio: ['ignore', 'ignore', 'inherit'] });
   try { simctl('terminate', device, APP); } catch { /* it did not run */ }
-  for (const name of ['reader', 'keys.txt', 'send', 'result.jsonl', 'store.lock']) rmSync(at(name), { recursive: true, force: true });
-  cpSync(join(seeded, 'reader'), at('reader'), { recursive: true });
-  cpSync(join(seeded, 'keys.txt'), at('keys.txt'));
+  for (const name of ['reader', 'keys.txt', 'send', 'ledger', 'ledger.txt', 'result.jsonl', 'store.lock']) rmSync(at(name), { recursive: true, force: true });
+  cpSync(join(world, 'people/p000'), at('reader'), { recursive: true });
+  const list = at('reader/instances.json');
+  writeFileSync(list, readFileSync(list, 'utf8').replaceAll(`:${HOST_PORT}`, `:${PORT}`));
+  cpSync(join(world, 'phone-keys.txt'), at('keys.txt'));
   console.log(`seeded in ${Math.round((Date.now() - began) / 1000)} s`);
 }
-const writer = program(join(process.env.BIN, 'probe-writer'), [seeded, join(work, 'ledger')]);
-if (await writer.next() !== 'ready') throw new Error('the writer did not start');
-let round = existsSync(join(work, 'ledger')) ? Math.max(0, ...readFileSync(join(work, 'ledger'), 'utf8').split('\n').filter(Boolean).map(l => Number(l.split(' ')[0]))) : 0;
-const write = async (rounds = 1) => { for (let i = 0; i < rounds; i++) await writer.ask(++round); };
+const people = JSON.parse(readFileSync(join(world, 'people.json'), 'utf8'));
+const keysOf = who => Object.entries(people[who].keys).map(([name, bytes]) => `${name} ${Buffer.from(bytes).toString('hex')}\n`).join('');
+
+// The desktop writes with this engine, which brings its store up to date: `rounds` cannot start it after that.
+const written = join(work, 'ledger'), desktopKeys = join(work, 'desktop-keys.txt');
+let round = existsSync(written) ? Math.max(0, ...readFileSync(written, 'utf8').split('\n').filter(Boolean).map(l => Number(l.split(' ')[0]))) : 0;
+let writer = null;
+async function write(rounds = 1) {
+  if (!writer) {
+    if (!existsSync(desktopKeys)) writeFileSync(desktopKeys, keysOf('desktop'), { mode: 0o600 });
+    writer = program(join(process.env.BIN, 'probe-writer'), [join(world, 'people', people.desktop.root), desktopKeys, written]);
+    if (await writer.next() !== 'ready') throw new Error('the writer did not start');
+  }
+  for (let i = 0; i < rounds; i++) await writer.ask(++round);
+}
 
 // What the app wrote down, from the line `from` on.
 const events = () => existsSync(at('result.jsonl')) ? readFileSync(at('result.jsonl'), 'utf8').split('\n').slice(0, -1).map(l => JSON.parse(l)) : [];
@@ -113,9 +132,9 @@ async function dead() {
 const row = {
   // Cold, from the start of the process.
   async 1() { mark(); front(); const r = await arrive(); await leave(); await dead(); return r; },
-  // Two in five are left in the middle: half of those in a catch-up of 200 messages, half while the phone sends.
+  // One in four is left in the middle: half of those in a catch-up of 120 messages, half while the phone sends.
   async 3(i) {
-    const how = ['quiet', 'catching up', 'quiet', 'sending', 'quiet'][i % 5], after = 50 + (i * 137) % 900;
+    const how = ['quiet', 'quiet', 'quiet', 'catching up', 'quiet', 'quiet', 'quiet', 'sending'][i % 8], after = 50 + (i * 137) % 900;
     if (how === 'catching up') await write(4);
     sends(how === 'sending');
     mark(); front();
@@ -126,6 +145,7 @@ const row = {
     sends(false);
     return { how, ...how === 'catching up' ? { was_up_to_date: there } : {}, ...r };
   },
+  async ledger() { return ledger(); },
   async 5() { return back(60_000); },
   async quick5() { return back(5_000); },
   // Half of them in a catch-up or while the phone sends.
@@ -147,6 +167,72 @@ const row = {
     return { how, ...how === 'catching up' ? { was_up_to_date: there } : {}, ...r };
   },
 };
+// Row 3 while member changes wait. `rounds` makes them while the app is away and then starts pushed.mjs, which asks here.
+async function changes(n) {
+  if (existsSync(desktopKeys)) throw new Error('the desktop was started with the newer engine already');
+  const folder = mkdtempSync(join(tmpdir(), 'probe-')), path = join(folder, 's'), done = [];
+  const server = createServer(async socket => {
+    const i = done.length, after = 50 + (i * 137) % 900;
+    try {
+      mark(); front();
+      await until('started', is('started'));
+      await sleep(after);
+      done.push({ how: 'member changes', left_after_ms: after, ...await leave() });
+    } catch (e) { done.push({ how: 'member changes', error: e.message }); await dead(); }
+    socket.end(JSON.stringify({ outcome: done.at(-1).error ? 'E_OTHER' : 'left' }));
+  }).listen(path);
+  const child = spawn(process.env.PEER, ['rounds', '--world', file, '--phone', world, '--n', String(n), '--membership', '10', '--', process.execPath, join(here, 'pushed.mjs'), path], { stdio: ['ignore', 'pipe', 'inherit'] });
+  children.push(child);
+  createInterface({ input: child.stdout }).on('line', l => {
+    const { round: at, changes, epochs, kind } = JSON.parse(l);
+    // Only the numbers. Direct messages and the first round do not count as leavings under changes.
+    if (at !== undefined && done[at]) Object.assign(done[at], { changes: changes ?? 0, epochs: epochs ?? 0, counts: kind === 'channel' && changes === 10 });
+  });
+  const code = await new Promise(ended => child.on('close', ended));
+  server.close();
+  rmSync(folder, { recursive: true, force: true });
+  if (code !== 0) done.push({ error: `rounds ended (${code})` });
+  return done;
+}
+
+// Row 8. The desktop's store is the truth for the channels, the friend's for their direct messages with the phone.
+async function ledger() {
+  await write();
+  mark(); front();
+  await until('up to date', upToDate, 60_000);
+  writeFileSync(at('ledger'), '');
+  await leave();
+  rmSync(at('ledger'));
+  const phone = readFileSync(at('ledger.txt'), 'utf8').split('\n').filter(Boolean);
+  await sleep(3000); // the desktop takes in what the phone sent last
+  await writer.stop();
+  writer = null;
+  const read = (who, keys) => {
+    const copy = join(work, `copy-${who}`);
+    rmSync(copy, { recursive: true, force: true });
+    cpSync(join(world, 'people', people[who].root), copy, { recursive: true });
+    const out = execFileSync(join(process.env.BIN, 'probe-ledger'), [copy], { input: keys, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['pipe', 'pipe', 'inherit'] });
+    rmSync(copy, { recursive: true, force: true });
+    return out.split('\n').filter(Boolean);
+  };
+  const groupOf = l => l.split(' ', 1)[0], held = new Set(phone.map(groupOf));
+  const both = [...read('desktop', readFileSync(desktopKeys, 'utf8')), ...read('friend', keysOf('friend'))];
+  // The big channel is in both.
+  const truth = [...new Set(both)].filter(l => held.has(groupOf(l)));
+  const covered = new Set(truth.map(groupOf));
+  const compare = lines => {
+    const mine = lines.filter(l => covered.has(groupOf(l))), there = new Set(mine), known = new Set(truth);
+    const places = mine.map(l => l.split(' ', 2).join(' '));
+    return { missing: truth.filter(l => !there.has(l)).length, double: places.length - new Set(places).size, unknown: mine.filter(l => !known.has(l)).length };
+  };
+  const one = phone.findIndex(l => covered.has(groupOf(l)));
+  const lost = compare(phone.toSpliced(one, 1)), twice = compare([...phone, phone[one]]), as = compare(phone);
+  return {
+    groups: held.size, compared_groups: covered.size, messages: truth.length, phone_lines: phone.length, ...as,
+    control_loss_seen: lost.missing === as.missing + 1, control_double_seen: twice.double === as.double + 1,
+  };
+}
+
 async function back(ms) {
   if (!now().some(is('page'))) { mark(); front(); await arrive(); }
   if (!now().some(is('quiet'))) await leave();
@@ -165,11 +251,13 @@ const numbers = {};
 let bad = 0;
 try {
   for (const name of rows) {
-    const [, which, times] = /^(\w+?)(?:x(\d+))?$/.exec(name), done = numbers[which] = [];
-    for (let i = 0; i < Number(times ?? 1); i++) {
+    const [, which, times] = /^(\w+?)(?:x(\d+))?$/.exec(name), done = numbers[which] = which === 'changes' ? await changes(Number(times ?? 14)) : [];
+    for (let i = 0; which !== 'changes' && i < Number(times ?? 1); i++) {
       try { done.push(await row[which](i)); } catch (e) { bad++; done.push({ error: e.message }); console.log(`row ${which}, ${i + 1}: ${e.message}`); await dead(); sends(false); mark(); }
       writeFileSync(join(work, 'numbers.json'), JSON.stringify(numbers, null, 1));
     }
+    writeFileSync(join(work, 'numbers.json'), JSON.stringify(numbers, null, 1));
+    if (which === 'changes') bad += done.filter(d => d.error).length;
     const good = done.filter(d => !d.error), keys = new Set(good.flatMap(Object.keys));
     console.log(`row ${which}: ${good.length} of ${done.length}`);
     for (const key of keys) {

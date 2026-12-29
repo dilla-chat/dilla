@@ -13,8 +13,12 @@ Throwaway: the desktop's `dilla-client` behind a small UniFFI binding, in an And
 
 - `ios/App` the probe, `ios/Stand` the empty app that stands in front of it, `ios/project.yml` their project (XcodeGen). No team is named.
 - `ios/scripts/build.sh <device|simulator>` the library, its Swift and the project. Then `xcodebuild -scheme Probe -configuration Release`.
-- `ios/scripts/drive.mjs` rehearses rows 1, 3, 5 and 7 on a simulator, with M0's `run-host.mjs`, `relay.mjs` (counts, cuts and stalls the
-  phone's connections) and `probe-writer` (the author again, who writes on command and keeps a ledger).
+- `ios/scripts/drive.mjs` rehearses rows 1, 3, 5, 7 and 8 on a simulator, in the world of `m0-peer seed-host --phone`, with M0's `run-host.mjs`,
+  `relay.mjs` (counts, cuts and stalls the phone's connections) and `probe-writer` (the desktop, who writes on command). Row 3's member changes
+  come from `m0-peer rounds`, which starts `pushed.mjs` for each round. They go first: `probe-writer` brings the desktop's store up to date, and
+  M0's older engine cannot open it after that.
+- Row 8 compares what the phone's store shows with the desktop's (30 channels) and the friend's (one direct conversation). The other 19 direct
+  conversations are not compared. A lost and a doubled line are the controls.
 - The store lies in the app group's folder, the client's keys in the Keychain under the app group's name, and `store.lock` is held for as long as
   the store is open. The app writes numbers and codes to `result.jsonl` there, never a text, a name or an id.
 

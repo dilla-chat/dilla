@@ -97,7 +97,9 @@ final class Probe: ObservableObject {
     while !isLeaving {
       if let s = state {
         // The server's own first channel has no message, and nobody writes there. What this phone sent says nothing of a round.
-        let texts = s.home.map(\.last).filter { !$0.isEmpty }, others = texts.filter { !$0.hasPrefix(Self.own) }, rounds = others.map(Self.round)
+        let texts = s.home.map(\.last).filter { !$0.isEmpty }, others = texts.filter { !$0.hasPrefix(Self.own) }
+        // The writer writes in the server's channels alone.
+        let rounds = s.home.filter { !$0.server.isEmpty && !$0.last.isEmpty && !$0.last.hasPrefix(Self.own) }.map { Self.round($0.last) }
         if !hasNames && !s.home.isEmpty {
           hasNames = true
           let known = since()
@@ -164,6 +166,7 @@ final class Probe: ObservableObject {
       self.client = nil
       let answered: Any
       do { answered = try client.stop() } catch let ProbeError.Refused(code) { answered = code } catch { answered = "E_OTHER" }
+      if FileManager.default.fileExists(atPath: Shared.file("ledger").path) { writeLedger() }
       lock.free()
       note("left", ["ms": Date.now.timeIntervalSince(began) * 1000, "stop": answered, "lock_free": StoreLock.isFree, "client_threads": Self.clientThreads()])
       // Two seconds in which nothing should run any more, while iOS still counts the app as running.
@@ -173,9 +176,18 @@ final class Probe: ObservableObject {
     }
   }
 
+  /// What the store has, for the comparison: hashes and places only. The store is closed, and the lock still held.
+  private func writeLedger() {
+    do {
+      let lines = try ledger(root: Shared.file("reader").path, keys: Keys())
+      try lines.joined(separator: "\n").write(to: Shared.file("ledger.txt"), atomically: true, encoding: .utf8)
+      note("ledger", ["lines": lines.count])
+    } catch let ProbeError.Refused(code) { note("failed", ["code": code]) } catch { note("failed", ["code": "E_OTHER"]) }
+  }
+
   // MARK: What is measured
 
-  /// What `probe-seed` makes.
+  /// What `m0-peer seed-host --phone` makes.
   private static let groups = 50
   private static let own = "from the phone"
 
