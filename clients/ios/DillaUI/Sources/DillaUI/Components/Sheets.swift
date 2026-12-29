@@ -13,6 +13,7 @@ struct BottomSheet<Content: View>: View {
   @Environment(\.look) private var look
   @Environment(\.sheetRoom) private var room
   @State private var pulled: CGFloat = 0
+  @State private var titleHeight: CGFloat = 0
   let size: SheetSize
   let title: String
   var titled = SheetTitle.heading
@@ -39,11 +40,20 @@ struct BottomSheet<Content: View>: View {
 
   private func sheet(isHigh: Bool, most: CGFloat) -> some View {
     let shape = UnevenRoundedRectangle(topLeadingRadius: Sizes.radiusSheetTop, topTrailingRadius: Sizes.radiusSheetTop)
+    // The name of a server may be long. A title that takes more than half of the sheet scrolls with the rest, or the buttons had no room.
+    let isTitled = titled != .spoken && titleHeight <= most / 2
     return AtMost(height: most, fills: isHigh) {
       VStack(spacing: 0) {
-        head
+        head(isTitled: isTitled)
         AtMost(height: .infinity, fills: isHigh) {
-          ScrollView { VStack(alignment: .leading, spacing: 0) { content }.frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, Sizes.sheetPaddingBottom) }.scrollBounceBehavior(.basedOnSize)
+          ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+              if titled != .spoken && !isTitled { drawnTitle.accessibilityHidden(true) } // the sheet has said it
+              content
+            }
+            .frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, Sizes.sheetPaddingBottom)
+          }
+          .scrollBounceBehavior(.basedOnSize)
         }
       }
       .padding(.top, Sizes.sheetPaddingTop).padding(.horizontal, Sizes.sheetPaddingHorizontal)
@@ -57,23 +67,26 @@ struct BottomSheet<Content: View>: View {
     }
   }
 
-  /// The handle, and the title under it if it is drawn. The first stop of the sheet. Someone who hears it closes it as any other thing
-  /// of the system's, with the escape gesture.
-  private var head: some View {
+  /// The handle, and the title under it if it is drawn there. The first stop of the sheet. Someone who hears it closes it as any other
+  /// thing of the system's, with the escape gesture.
+  private func head(isTitled: Bool) -> some View {
     VStack(spacing: 0) {
       Capsule().fill(Colors.controlEdge).frame(width: Sizes.sheetHandleWidth, height: Sizes.sheetHandleHeight)
-      switch titled {
-      case .heading: Text(ours: title).type(Type.large).foregroundStyle(Colors.text).padding(EdgeInsets(top: Sizes.sheetTitleGap, leading: Sizes.sheetRowPadding, bottom: Sizes.sheetTitleGap, trailing: Sizes.sheetRowPadding)).frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
-      case .label: Text(ours: title).type(Type.micro).foregroundStyle(look.colors.textQuiet).padding(EdgeInsets(top: Sizes.sheetTitleGap, leading: Sizes.sheetRowPadding, bottom: Sizes.sheetTitleGap, trailing: Sizes.sheetRowPadding)).frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
-      case .spoken: Color.clear.frame(height: Sizes.sheetTitleGap)
-      }
+      if isTitled { drawnTitle } else { Color.clear.frame(height: Sizes.sheetTitleGap) }
     }
     // A handle alone is lower than a finger needs, so it can be taken from over the sheet's edge too.
-    .frame(minHeight: titled == .spoken ? Sizes.touchTarget : nil, alignment: .bottom)
+    .frame(minHeight: isTitled ? nil : Sizes.touchTarget, alignment: .bottom)
     .contentShape(Rectangle())
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(Text(said: title)).accessibilityAddTraits(.isHeader)
-    .padding(.top, titled == .spoken ? Sizes.sheetHandleHeight + Sizes.sheetTitleGap - Sizes.touchTarget : 0)
+    .padding(.top, isTitled ? 0 : Sizes.sheetHandleHeight + Sizes.sheetTitleGap - Sizes.touchTarget)
+  }
+
+  private var drawnTitle: some View {
+    Text(ours: title).type(titled == .label ? Type.micro : Type.large).foregroundStyle(titled == .label ? look.colors.textQuiet : Colors.text)
+      .padding(EdgeInsets(top: Sizes.sheetTitleGap, leading: Sizes.sheetRowPadding, bottom: Sizes.sheetTitleGap, trailing: Sizes.sheetRowPadding))
+      .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+      .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { titleHeight = $0 }
   }
 }
 
@@ -117,8 +130,10 @@ extension EnvironmentValues {
 
 extension View {
   /// Lays a sheet over the page. While it is open, a screen reader reaches nothing behind it; closed, it goes on where it was.
-  /// `onClose` is for a finger beside the sheet.
-  func withSheet(isOpen: Bool, onClose: @escaping () -> Void, @ViewBuilder sheet: () -> some View) -> some View { modifier(WithSheet(isOpen: isOpen, onClose: onClose, sheet: sheet())) }
+  /// `onClose` is for a finger beside the sheet. `kind` tells one sheet from another that takes its place: then a reader begins at the top.
+  func withSheet(isOpen: Bool, kind: Int = 0, onClose: @escaping () -> Void, @ViewBuilder sheet: () -> some View) -> some View {
+    modifier(WithSheet(shown: isOpen ? kind : nil, onClose: onClose, sheet: sheet()))
+  }
 }
 
 private struct WithSheet<Sheet: View>: ViewModifier {
@@ -129,9 +144,11 @@ private struct WithSheet<Sheet: View>: ViewModifier {
   /// Still in sight, also while it leaves.
   @State private var isThere = false
   @State private var leaving = Leaving()
-  let isOpen: Bool
+  /// The kind of the sheet that is open.
+  let shown: Int?
   let onClose: () -> Void
   let sheet: Sheet
+  private var isOpen: Bool { shown != nil }
 
   func body(content: Content) -> some View {
     content.accessibilityElement(children: .contain).accessibilityHidden(isOpen)
@@ -159,9 +176,9 @@ private struct WithSheet<Sheet: View>: ViewModifier {
         if !isOpen && isThere { try? await Task.sleep(for: .seconds(leaves ?? Motion.sheetDown.seconds(look))) }
         if !Task.isCancelled { isThere = isOpen }
       }
-      .onChange(of: isOpen) {
+      .onChange(of: shown) { before, _ in
         leaving.now = !isOpen
-        if isOpen { opener = reader.current() }
+        if before == nil { opener = reader.current() }
         let next = isOpen ? nil : opener
         // The tree for the reader follows with the next turn: what was behind the sheet is not there yet.
         Task { reader.move(next) }

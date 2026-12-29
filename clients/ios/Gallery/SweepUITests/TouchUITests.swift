@@ -117,20 +117,28 @@ import XCTest
   /// Beside the open list of servers a tap closes it and does nothing else. Held, a row or the name of an instance asks what to do.
   func testAFingerOnTheListOfServers() {
     let has = { (start: String) in self.app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", start)).firstMatch }
-    for (held, opens) in [("Vanaheim", "Server actions"), ("watch.example", "Remove this instance?")] {
+    for (id, held, opens) in [("Servers", "Vanaheim", "Server actions"), ("Servers", "watch.example", "Remove this instance?"), ("C-5.1", "be reached right now", "Remove this instance?")] {
       app.terminate()
-      open("Servers")
+      open(id)
       let row = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", held)).firstMatch
       XCTAssertTrue(row.waitForExistence(timeout: 5), held)
       point(x: row.frame.midX, y: row.frame.midY).press(forDuration: 1)
       XCTAssertTrue(has(opens).waitForExistence(timeout: 5), held)
     }
     app.terminate()
-    open("Servers")
+    open("probe-servers")
+    let asked = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Asked:'")).firstMatch
+    has("Midgard Crew. Close the server list").tap()
+    let tab = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Messages'")).firstMatch
+    XCTAssertTrue(tab.waitForExistence(timeout: 5))
+    let place = tab.frame
+    has("Midgard Crew. Switch server").tap()
     XCTAssertTrue(has("Midgard Crew. Close the server list").waitForExistence(timeout: 5))
-    let below = has("Join a server").frame.maxY + 250
-    point(x: 200, y: min(below, app.frame.maxY - 60)).tap()
-    XCTAssertTrue(has("Midgard Crew. Switch server").waitForExistence(timeout: 5), "it is closed, and the tab under the finger was not pressed")
+    point(x: place.midX, y: place.midY).tap()
+    XCTAssertTrue(has("Midgard Crew. Switch server").waitForExistence(timeout: 5), "it is closed")
+    XCTAssertEqual(asked.label, "Asked: closeServers, openServers, closeServers", "the tab under the finger was not pressed")
+    point(x: place.midX, y: place.midY).tap()
+    XCTAssertTrue(asked.label.contains("tab"), "and now it is: \(asked.label)")
   }
 
   /// The instance has not answered, so nothing closes the question.

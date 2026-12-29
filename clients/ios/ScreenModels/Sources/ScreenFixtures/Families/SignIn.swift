@@ -156,7 +156,7 @@ extension Fixtures {
   ]
 
   static func head(mentionsElsewhere: Int = 0) -> ServerHead {
-    ServerHead(name: Cast.midgard.name, online: 4, inVoice: 3, mentionsElsewhere: mentionsElsewhere)
+    ServerHead(id: Cast.midgard.at, name: Cast.midgard.name, online: 4, inVoice: 3, mentionsElsewhere: mentionsElsewhere)
   }
 
   private static let lounge = HomeRow.voice(VoiceRow(id: idOf("lounge"), name: Cast.Rooms.lounge, people: [

@@ -42,6 +42,19 @@ struct HomeSheetView: View {
   }
 }
 
+extension HomeSheet {
+  /// What a person is asked or offered, whatever came of it so far.
+  var kind: Int {
+    switch self {
+    case .channel: 0
+    case .server: 1
+    case .notify: 2
+    case .leave: 3
+    case .removeInstance: 4
+    }
+  }
+}
+
 /// What a sheet is about: a channel in its server, or a server alone.
 private struct About: View {
   @Environment(\.look) private var look
@@ -120,23 +133,30 @@ private struct YouOwn: View {
   }
 }
 
+/// One question whatever came of it, so that a reader stays at its button and is told what is new.
 private struct LeaveSheet: View {
+  @Environment(\.announce) private var announce
   let server: String
   let state: LeaveState
   let leave: () -> Void
   let onClose: () -> Void
 
   var body: some View {
-    switch state {
-    case .owner: Question(title: Words.c2YouOwnServer(server: server), text: whatAnOwnerDoes, main: SheetAction(title: Words.i1Ok(), action: onClose), hasOneAnswer: true, onCancel: onClose)
-    case .noAnswer: Question(title: title, text: Words.c2NoAnswerYet(), main: SheetAction(title: Words.j1TryAgain(), action: leave), other: SheetAction(title: Words.shellLightboxClose(), action: onClose), onCancel: onClose)
-    case .asked, .leaving, .failed:
-      let leaving = state == .leaving
-      Question(title: title, text: Words.adminLeaveBody(server: server), main: SheetAction(title: leaving ? Words.cLeaving() : Words.androidLeave(), isDanger: true, action: leave), wrong: wrong, busy: leaving ? .main : nil, onCancel: onClose)
+    let isOwner = state == .owner, isUnknown = state == .noAnswer, leaving = state == .leaving
+    let again = SheetAction(title: isUnknown ? Words.j1TryAgain() : leaving ? Words.cLeaving() : Words.androidLeave(), isDanger: !isUnknown, action: leave)
+    Question(
+      title: isOwner ? owns : Words.adminLeaveTitle(server: server), text: isOwner ? whatAnOwnerDoes : isUnknown ? Words.c2NoAnswerYet() : Words.adminLeaveBody(server: server),
+      main: isOwner ? SheetAction(title: Words.i1Ok(), action: onClose) : again, other: isUnknown ? SheetAction(title: Words.shellLightboxClose(), action: onClose) : nil,
+      wrong: wrong, busy: leaving ? .main : nil, hasOneAnswer: isOwner, onCancel: onClose
+    )
+    // What went wrong says itself.
+    .onChange(of: state) {
+      if isUnknown { announce(Words.c2NoAnswerYet(), .usual) }
+      if isOwner { announce("\(owns) \(whatAnOwnerDoes)".plain, .usual) }
     }
   }
 
-  private var title: String { Words.adminLeaveTitle(server: server) }
+  private var owns: String { Words.c2YouOwnServer(server: server) }
   private var wrong: String? { if case .failed(let code) = state { didNotWork(code) { Words.adminLeaveErrorOther(code: $0) } } else { nil } }
 }
 

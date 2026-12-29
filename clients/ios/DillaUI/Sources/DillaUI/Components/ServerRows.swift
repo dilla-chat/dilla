@@ -45,9 +45,6 @@ struct InstanceHeading: View {
         look.colors.cardEdge.frame(height: 1)
       }
       .foregroundStyle(look.colors.textQuiet)
-      .contentShape(Rectangle())
-      // no role: a heading is nothing to press. A reader has "Remove" in its list.
-      .onLongPressGesture(perform: remove)
       .accessibilityElement(children: .ignore)
       .accessibilityLabel(Text(said: line.plain)).accessibilityAddTraits(.isHeader)
       .offers([ReaderAction(Words.c3Remove(), remove)])
@@ -56,7 +53,10 @@ struct InstanceHeading: View {
           .fixedSize(horizontal: false, vertical: true).padding(.bottom, Sizes.rowPreviewGap)
       }
     }
-    .padding(.horizontal, Sizes.dropdownRowPadding)
+    .padding(.horizontal, Sizes.dropdownRowPadding).frame(minHeight: group.reachable ? nil : Sizes.touchTarget)
+    .contentShape(Rectangle())
+    // no role: a heading is nothing to press. A reader has "Remove" in its list.
+    .onLongPressGesture(perform: remove)
   }
 
   /// "midgard.example · @ada"

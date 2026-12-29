@@ -8,7 +8,7 @@ struct HomeScreen: View {
   let send: (HomeAction) -> Void
 
   var body: some View {
-    page.withSheet(isOpen: state.sheet != nil, onClose: { if state.sheet?.isBusy == false { send(.closeSheet) } }) {
+    page.withSheet(isOpen: state.sheet != nil, kind: state.sheet?.kind ?? 0, onClose: { if state.sheet?.isBusy == false { send(.closeSheet) } }) {
       if let sheet = state.sheet { HomeSheetView(sheet: sheet, send: send) }
     }
   }
@@ -18,7 +18,7 @@ struct HomeScreen: View {
     return VStack(spacing: 0) {
       if let line = state.connection { ConnectionLineView(line: line) }
       if let server = state.server {
-        HomeHeader(name: server.name, mentionsElsewhere: server.mentionsElsewhere, line: line(of: server), isLive: state.rows != .loading, isOpen: isOpen, openServers: openServers, search: isOpen ? nil : { send(.search) })
+        HomeHeader(name: server.name, mentionsElsewhere: server.mentionsElsewhere, line: line(of: server), isLive: state.rows != .loading && state.rows != .failed, isOpen: isOpen, openServers: openServers, search: isOpen ? nil : { send(.search) })
       } else if case .noServer(let instance, let handle) = state.rows {
         HomeHeader(name: Words.settingsRedesignAboutGroupDilla(), mentionsElsewhere: 0, line: Words.a4InstanceName(instance: instance.shown.isolated, name: handle.isolated), isLive: false, isOpen: isOpen, openServers: openServers, search: nil)
       }
@@ -29,6 +29,8 @@ struct HomeScreen: View {
       }
     }
     .background { Colors.ground.ignoresSafeArea() }
+    // Of the whole page: a reader who opened the list is still at the header, beside it.
+    .accessibilityElement(children: .contain).accessibilityAction(.escape) { if isOpen { send(.closeServers) } }
     .announced(state.connection)
   }
 
@@ -55,8 +57,7 @@ struct HomeScreen: View {
     switch state.notice {
     case .appTooOld: BannerView(kind: .error, text: Words.shellBannerClientTooOld(), button: tryAgain)
     case .instanceTooOld: BannerView(kind: .error, text: Words.shellBannerInstanceTooOld(), button: tryAgain)
-    case .channelGone(let channel) where !failed: BannerView(kind: .news, text: Words.cYouCanNoLongerSee(channel: channel.isolated))
-    default:
+    case nil:
       if failed {
         BannerView(kind: .error, text: Words.shellBannerUnreachable(), button: tryAgain)
       } else if let server = state.removedFrom {
@@ -83,6 +84,7 @@ struct HomeScreen: View {
       ScrollView {
         LazyVStack(spacing: 0) { ForEach(rows, content: row) }.padding(.top, Sizes.listPadding).padding(.horizontal, Sizes.listPadding)
       }
+      .id(state.server?.id) // another server begins at its top
     }
   }
 

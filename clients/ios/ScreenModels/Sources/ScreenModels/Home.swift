@@ -26,6 +26,8 @@ public struct TabsState: Equatable, Sendable {
 }
 
 public struct ServerHead: Equatable, Sendable, Discreet {
+  /// Which server it is: two can have the same name.
+  public let id: RemoteId
   public let name: String
   public let online: Int
   public let inVoice: Int
@@ -33,7 +35,8 @@ public struct ServerHead: Equatable, Sendable, Discreet {
   /// The handle, for five seconds once the channels of a server of another account are shown. Then the view-model takes it away.
   public let writesAs: String?
 
-  public init(name: String, online: Int, inVoice: Int, mentionsElsewhere: Int = 0, writesAs: String? = nil) {
+  public init(id: RemoteId, name: String, online: Int, inVoice: Int, mentionsElsewhere: Int = 0, writesAs: String? = nil) {
+    self.id = id
     self.name = name.plain
     self.online = online
     self.inVoice = inVoice
@@ -135,8 +138,6 @@ public enum HomeRows: Equatable, Sendable, Discreet {
 }
 
 public enum HomeNotice: Equatable, Sendable, Discreet {
-  /// A link led to a channel that this person may not see any more.
-  case channelGone(String)
   /// The instance wants a newer app.
   case appTooOld
   /// The app wants a newer instance.

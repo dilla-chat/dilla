@@ -61,6 +61,23 @@ import UIKit
     for stop in ["channel 99, channel", "Midgard Crew. Switch server. 2 mentions in other servers", "Home", "You"] { #expect(page.stops.contains { $0.label == stop }, "\(page.spoken)") }
   }
 
+  /// Also one with the same name, and without a loading page between. What only changes the count or the rows leaves the list where it is.
+  @Test func anotherServerBeginsAtItsTop() async throws {
+    func rows(_ count: Int) -> HomeRows { .ready((0..<count).map { .channel(ChannelRow(id: idOf("\($0)"), name: "channel \($0)")) }) }
+    func head(_ id: String, online: Int) -> ServerHead { ServerHead(id: idOf(id), name: "Twin", online: online, inVoice: 0) }
+    let model = played { ($0.server, $0.rows) = (head("1", online: 1), rows(100)) }, page = await open(model)
+    func place() throws -> CGFloat { try #require(page.views(UIScrollView.self).last).contentOffset.y }
+    try #require(page.views(UIScrollView.self).last).setContentOffset(CGPoint(x: 0, y: 900), animated: false)
+    await page.settle()
+    (model.state.server, model.state.rows) = (head("1", online: 2), rows(101))
+    await page.settle()
+    #expect(try place() == 900)
+    (model.state.server, model.state.rows) = (head("2", online: 2), rows(100))
+    await page.settle()
+    let top = try place()
+    #expect(top <= 0 && page.stops.contains { $0.label == "channel 0, channel" }, "\(top)")
+  }
+
   @Test func aServerWithNobodyInVoiceDoesNotCountThem() async throws {
     let page = try await Hosted.open("C-2.1")
     #expect(page.spoken.contains("2 online"), "\(page.spoken)")
@@ -112,18 +129,57 @@ import UIKit
     #expect(sheet.sent + leave.sent == [.markRead(id: theirs), .mute(id: theirs, on: true), .askNotify(id: theirs), .askLeave(id: theirs), .leave(id: theirs)])
   }
 
-  /// Without the arrow nothing shows that the name opens a list. Its ring is there too.
-  @Test(arguments: [1, 1.5, 2, 3.1]) func theArrowBesideTheNameStaysAtEverySize(text: Double) async throws {
-    let page = await open(played { $0.servers = Fixtures.servers }, text: text, size: small), name = try page.stop("Midgard Crew. Close the server list")
-    #expect(Picture(page).places(of: Palette(contrast: false).accentSign, in: name.frame).count > 10)
+  /// Without the arrow nothing shows that the name opens a list. With large text it stands below the name, and the mark beside it.
+  @Test(arguments: [1, 1.5, 2, 3.1], [true, false]) func theArrowBesideTheNameStaysAtEverySize(text: Double, isOpen: Bool) async throws {
+    let page = await open(played { $0.servers = isOpen ? Fixtures.servers : nil }, text: text, size: small), picture = Picture(page), look = Palette(contrast: false)
+    let name = try #require(page.stops.first { $0.label.hasPrefix("Midgard Crew. ") }).frame, line = page.stops.first { $0.label.contains("online") && $0.traits.contains(.staticText) }?.frame
+    let mark = picture.places(of: Colors.warn, in: name)
+    // Closed, the sign stands between the name and the mark, or both of them below the line.
+    let side = Sizes.serverSwitchMark + 2, sign = isOpen ? name : text < 1.5 ? CGRect(x: (mark.map(\.x).min() ?? 0) - Sizes.serverSwitchGap - side, y: name.minY, width: side + 1, height: name.height)
+      : CGRect(x: name.minX, y: try #require(line).maxY, width: name.width, height: name.maxY - (line?.maxY ?? 0) + 1)
+    let arrow = picture.places(of: isOpen ? look.accentSign : Colors.textStrong, in: sign)
+    let ring = try #require(arrow.isEmpty ? nil : picture.box(of: isOpen ? look.accentSign : look.controlEdge, in: sign, around: arrow))
+    #expect(arrow.filter { ring.insetBy(dx: ring.width / 4, dy: ring.height / 4).contains($0) }.count > 10, "\(ring)")
+    #expect(mark.isEmpty == isOpen && (isOpen || text < 1.5 || mark.allSatisfy { $0.y >= sign.minY }), "how often elsewhere: the open list says it itself")
+  }
+
+  /// What is unread stands out by its weight, and what is open the most.
+  @Test func theNamesOfServersWeighWhatIsUnread() async throws {
+    let rows = [("a", Mark.none), ("b", .new(1)), ("c", .mention(1))].map { ServerRow(id: idOf($0), name: "Millennium", initials: "M", mark: $1) }
+    let page = await open(played { $0.servers = ServersState(groups: [InstanceGroup(instance: Cast.midgard.at.instance, handle: "ada", servers: rows)]) }), picture = Picture(page)
+    let ink = page.stops.filter { $0.label == "Millennium" }.map { row in
+      let left = row.frame.minX + Sizes.dropdownRowPadding + Sizes.serverTile + Sizes.dropdownRowGap
+      return picture.places(of: Colors.textStrong, in: CGRect(x: left, y: row.frame.minY, width: 100, height: row.frame.height), within: 40).count
+    }
+    #expect(ink.count == 3 && ink[0] < ink[1] && ink[1] < ink[2], "\(ink)")
+  }
+
+  @Test func aMutedServerCountsOnlyMentions() async throws {
+    let rows = [("a", Mark.new(3)), ("b", .mention(2))].map { ServerRow(id: idOf($0), name: "Quiet \($0)", initials: "Q", mark: $1, muted: true) }
+    let page = await open(played { $0.servers = ServersState(groups: [InstanceGroup(instance: Cast.midgard.at.instance, handle: "ada", servers: rows)]) })
+    #expect(try page.stop("Quiet a").value == "muted" && page.stop("Quiet b").value == "2 mentions · muted", "\(page.spoken)")
+  }
+
+  /// Green says that who is online is known.
+  @Test func theDotIsGreenOnlyWhileTheListIsThere() async throws {
+    for (rows, isGreen) in [(Fixtures.atHome.rows, true), (.loading, false), (.failed, false)] {
+      let page = await open(played { ($0.rows, $0.server) = (rows, ServerHead(id: "1", name: "Midgard Crew", online: 1, inVoice: 0, writesAs: "ada")) })
+      let header = try #require(page.stops.first { $0.label.hasPrefix("Midgard Crew. ") }).frame
+      #expect(Picture(page).places(of: Colors.live, in: header).isEmpty != isGreen, "\(rows)")
+    }
   }
 
   @Test func theListOfServersHidesWhatIsUnderIt() async throws {
     let model = played { $0.servers = Fixtures.servers }, page = await open(model)
     for under in ["general, channel", "Search", "Activity"] { #expect(!page.stops.contains { $0.label.hasPrefix(under) }, "\(page.spoken)") }
-    #expect(page.escape())
+    // The reader who opened the list is at the header still, and one who went on is in the list.
+    for place in ["Midgard Crew. Close the server list", "Vanaheim"] { #expect(try page.escape(from: page.stop(place)), "\(place)") }
     try await page.press("Midgard Crew. Close the server list")
-    #expect(model.sent == [.closeServers, .closeServers])
+    #expect(model.sent == [.closeServers, .closeServers, .closeServers])
+    model.state.servers = nil
+    await page.settle()
+    _ = try page.escape(from: page.stop("Search"))
+    #expect(model.sent.count == 3, "there is nothing to close")
   }
 
   @Test func theListLeadsOn() async throws {
@@ -182,7 +238,7 @@ import UIKit
     model.state.sheet = .leave(id: id, server: "Vanaheim", .leaving)
     await page.settle()
     #expect(try page.isOff("Leaving…") && page.isOff("Cancel"))
-    _ = page.escape()
+    #expect(page.escape(), "the sheet hears it")
     #expect(model.sent.count == 1, "the instance has not answered")
     model.state.sheet = .leave(id: id, server: "Vanaheim", .failed(code: "E_INTERNAL"))
     await page.settle()
@@ -200,6 +256,58 @@ import UIKit
     #expect(page.spoken.map(\.plain) == ["Leave Vanaheim?", "No answer yet. Dilla does not know whether you left.", "Try again", "Close"])
     for button in ["Try again", "Close"] { try await page.press(button) }
     #expect(model.sent == [.leave(id: id), .closeSheet])
+  }
+
+  /// The sheet stays the same one, so the reader is still at its button, and hears what came of it.
+  @Test func whatCameOfLeavingIsTold() async throws {
+    let id = Cast.vanaheim.at, owns = "You own Vanaheim, so you cannot leave it. Hand it to another member or delete it. Both are done in the desktop app."
+    for (state, says, button) in [(LeaveState.noAnswer, "No answer yet. Dilla does not know whether you left.", "Try again"), (.owner, owns, "OK"), (.failed(code: "E_INTERNAL"), "Could not leave (E_INTERNAL). Try again.", "Leave")] {
+      let heard = Heard(), reader = Reader(), model = asking(.leave(id: id, server: "Vanaheim", .leaving)), page = await Hosted(HomeState.screen(model), heard: heard, reader: reader)
+      let before = try page.stop("Leaving…").element
+      heard.said = []
+      model.state.sheet = .leave(id: id, server: "Vanaheim", state)
+      await page.settle()
+      #expect(heard.said == [says])
+      #expect(try page.stop(button).element === before, "\(button) is another element")
+      #expect(reader.moves.isEmpty)
+    }
+  }
+
+  /// Another sheet in the place of the first: the reader begins at its title. Closed, it is back where the first one was opened.
+  @Test func aReaderBeginsAtTheTopOfAnotherSheet() async throws {
+    let id = Cast.vanaheim.at, notify = NotifyChoiceState.server(name: "Vanaheim", choice: .all)
+    let pairs: [(HomeSheet, HomeSheet, String)] = [
+      (.server(id: id, name: "Vanaheim", isUnread: false, muted: false), .leave(id: id, server: "Vanaheim", .asked), "Leave Vanaheim?"), (.channel(id: loot, name: "loot", server: "Midgard Crew", isUnread: false, muted: false), .notify(id: loot, notify), "Notify"),
+    ]
+    for (first, then, title) in pairs {
+      let reader = Reader(), model = played { _ in }, page = await Hosted(HomeState.screen(model), reader: reader), opener = try page.stop("Search").element
+      reader.at = opener
+      model.state.sheet = first
+      await page.settle()
+      #expect(reader.moves.count == 1)
+      model.state.sheet = then
+      await page.settle()
+      #expect(reader.moves.count == 2 && reader.moves.last == .some(nil) && page.stops.first?.label.plain == title, "\(page.spoken)")
+      model.state.sheet = nil
+      await page.settle()
+      #expect(reader.moves.count == 3 && reader.moves.last??.accessibilityLabel == "Search")
+    }
+  }
+
+  /// The name of a server may have 255 letters. They scroll away, and never take the buttons with them.
+  @Test(arguments: [CGSize(width: 320, height: 568), CGSize(width: 568, height: 320)], [1, 3.1]) func aLongNameLeavesRoomForTheButtons(size: CGSize, text: Double) async throws {
+    let name = String(repeating: "Vanaheim", count: 32).prefix(255)
+    for (state, buttons) in [(LeaveState.asked, ["Leave", "Cancel"]), (.noAnswer, ["Try again", "Close"]), (.owner, ["OK"])] {
+      let page = await open(asking(.leave(id: Cast.vanaheim.at, server: String(name), state)), text: text, size: size), list = try #require(page.views(UIScrollView.self).last)
+      #expect(try #require(page.stops.first).label.contains(name), "it is said, and first")
+      let room = list.convert(list.bounds, to: nil).intersection(page.window.bounds)
+      #expect(room.height > size.height / 4, "\(room)")
+      for button in buttons {
+        try await page.scroll(to: page.stop(button).frame)
+        let frame = try page.stop(button).frame
+        #expect(room.insetBy(dx: -1, dy: -1).contains(frame), "\(button) is at \(frame) in \(room)")
+      }
+    }
   }
 
   @Test func anOwnerIsNotOfferedToLeave() async throws {
@@ -237,7 +345,7 @@ import UIKit
     model.state.sheet = .removeInstance(bridge, .removing)
     await page.settle()
     #expect(try page.isOff("Removing…") && page.isOff("Cancel"))
-    _ = page.escape()
+    #expect(page.escape(), "the sheet hears it")
     #expect(model.sent == [.removeInstance(bridge)])
     for (state, says) in [(RemoveState.keyKept, "This phone could not delete the key of \(Cast.bridgeWatch.host), so nothing was removed. Try again."), (.unfinished, "The removal is not finished. Remove it again in a moment.")] {
       model.sent = []

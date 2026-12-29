@@ -58,7 +58,7 @@ extension Fixtures {
       HeaderState(title: Cast.Channels.longName, isChannel: true, line: Cast.midgard.name, buttons: [.threads]),
     ])),
     page("K-1-navigation:part=servers", .home(
-      ServerHead(name: Cast.midgard.name, online: 4, inVoice: 3, mentionsElsewhere: 2),
+      ServerHead(id: Cast.midgard.at, name: Cast.midgard.name, online: 4, inVoice: 3, mentionsElsewhere: 2),
       ServersState(groups: [InstanceGroup(instance: Cast.midgard.at.instance, handle: Cast.midgard.handle, servers: [
         server(Cast.midgard, isOpen: true), server(Cast.vanaheim, .mention(2)), server(Cast.bridgeWatch, .new(5), ServerCount(online: 1, inVoice: 3)),
       ])]),

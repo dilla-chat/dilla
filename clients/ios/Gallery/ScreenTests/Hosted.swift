@@ -93,6 +93,16 @@ import UIKit
     return ask(host.view)
   }
 
+  /// The same, as the system asks for it: the element that the reader is at, and then what that stands in.
+  func escape(from stop: Stop) -> Bool {
+    var node: NSObject? = stop.element
+    while let asked = node {
+      if asked.accessibilityPerformEscape() { return true }
+      node = asked.value(forKey: "accessibilityContainer") as? NSObject ?? (asked as? UIView)?.superview
+    }
+    return false
+  }
+
   /// As a reader presses what it is at.
   func press(_ label: String) async throws {
     _ = try stop(label).element.accessibilityActivate()
@@ -148,6 +158,14 @@ import UIKit
       }
     }
     return found
+  }
+
+  /// The box around what has the colour near these places: within 20 points of their middle.
+  func box(of color: Color, in area: CGRect, around places: [CGPoint]) -> CGRect? {
+    let all = places.map { CGRect(origin: $0, size: .zero) }.reduce(CGRect.null) { $0.union($1) }
+    let near = CGRect(x: all.midX - 20, y: all.midY - 20, width: 40, height: 40)
+    let found = self.places(of: color, in: area.intersection(near))
+    return found.isEmpty ? nil : found.map { CGRect(origin: $0, size: .zero) }.reduce(CGRect.null) { $0.union($1) }
   }
 
   /// Between the lightest and the darkest point there, as WCAG counts it.

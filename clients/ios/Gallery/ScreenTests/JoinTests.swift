@@ -650,7 +650,7 @@ private let small = CGSize(width: 360, height: 640)
   /// The app can be used meanwhile, and what is missing stays said until the person closes it.
   @Test func theHistoryComesOverAListThatWorks() async throws {
     let heard = Heard(), rows = HomeRows.ready([.channel(ChannelRow(id: "a", name: "general"))])
-    let model = played(HomeState(server: ServerHead(name: "Midgard", online: 1, inVoice: 0), rows: rows, restored: Progress(done: 3, total: 10))), page = await Hosted(HomeState.screen(model), heard: heard)
+    let model = played(HomeState(server: ServerHead(id: "1", name: "Midgard", online: 1, inVoice: 0), rows: rows, restored: Progress(done: 3, total: 10))), page = await Hosted(HomeState.screen(model), heard: heard)
     #expect(page.spoken.contains("Restoring your history · 3 of 10") && page.spoken.contains("History restored · 30 %"), "\(page.spoken)")
     try await page.press("general, channel")
     #expect(model.sent == [.openChannel(id: "a")])

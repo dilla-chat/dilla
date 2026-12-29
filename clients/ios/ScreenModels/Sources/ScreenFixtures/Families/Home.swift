@@ -97,7 +97,7 @@ extension Fixtures {
   ]
   private static let removed: HomeState = {
     var next = with(rows: ofVanaheim)
-    (next.server, next.removedFrom) = (ServerHead(name: Cast.vanaheim.name, online: 2, inVoice: 0), Cast.midgard.name)
+    (next.server, next.removedFrom) = (ServerHead(id: Cast.vanaheim.at, name: Cast.vanaheim.name, online: 2, inVoice: 0), Cast.midgard.name)
     return next
   }()
 
@@ -127,7 +127,7 @@ extension Fixtures {
       case .openServer(let id):
         if id == Cast.midgard.at { return atHome }
         next = with(rows: ofVanaheim)
-        next.server = id == Cast.vanaheim.at ? removed.server : ServerHead(name: Cast.bridgeWatch.name, online: 1, inVoice: 3, mentionsElsewhere: 2, writesAs: Cast.bridgeWatch.handle)
+        next.server = id == Cast.vanaheim.at ? removed.server : ServerHead(id: Cast.bridgeWatch.at, name: Cast.bridgeWatch.name, online: 1, inVoice: 3, mentionsElsewhere: 2, writesAs: Cast.bridgeWatch.handle)
       case .serverActions(let id):
         let group = state.servers?.groups.first { $0.instance == id.instance }, isOurs = id == Cast.midgard.at
         next.sheet = .server(id: id, name: named(id), isUnread: group?.servers.first { $0.id == id }?.mark != Mark.none, muted: false, isOwner: isOurs, reachable: group?.reachable != false)

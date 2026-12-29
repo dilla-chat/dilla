@@ -33,6 +33,7 @@ struct WideButton: View {
       .background(ground, in: shape)
       .overlay { if isOff { if let border = look.lengths.offBorder { shape.strokeBorder(look.colors.controlEdge, style: border) } } else if kind == .secondary { shape.strokeBorder(look.colors.controlEdge) } else if kind == .aside { shape.strokeBorder(look.colors.accentSign) } }
       .contentShape(Rectangle())
+      .accessibilityElement(children: .ignore) // else the spinner makes another element of the button, and a reader loses its place
     }
     .buttonStyle(WordsStyle(busy: busy))
     .disabled(isOff)
@@ -101,6 +102,7 @@ struct TextButton: View {
         Text(ours: title).type(Type.body).foregroundStyle(busy || off ? look.colors.textQuiet : isDanger ? Colors.danger : quiet ? Colors.textStrong : look.colors.accentSign).multilineTextAlignment(.center)
       }
       .frame(minHeight: Sizes.buttonSmall).contentShape(Rectangle())
+      .accessibilityElement(children: .ignore) // as on `WideButton`
     }
     .buttonStyle(WordsStyle(busy: busy)).disabled(busy || off)
     .accessibilityLabel(Text(ours: title))

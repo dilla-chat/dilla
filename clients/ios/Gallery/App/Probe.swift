@@ -7,7 +7,7 @@ enum Probe: String, View {
   case untouchable = "probe-untouchable", under = "probe-under", end = "probe-end", shortens = "probe-shortens", fixed = "probe-fixed", field = "probe-field"
   case onTop = "probe-on-top", last = "probe-last", sheet = "probe-sheet", stuck = "probe-stuck", inside = "probe-inside", header = "probe-header", away = "probe-away"
   case swiped = "probe-swiped", pulled = "probe-pulled", onlyList = "probe-only-list", unheard = "probe-unheard", sideways = "probe-sideways"
-  case sidewaysWide = "probe-sideways-wide", sidewaysStill = "probe-sideways-still", leaving = "probe-leaving"
+  case sidewaysWide = "probe-sideways-wide", sidewaysStill = "probe-sideways-still", leaving = "probe-leaving", servers = "probe-servers"
 
   var body: some View {
     switch self {
@@ -88,6 +88,7 @@ enum Probe: String, View {
     case .sheet: PulledSheet()
     case .swiped: SwipedMessage()
     case .pulled: PulledAway()
+    case .servers: OpenServers()
     case .away:
       VStack {
         Text(verbatim: "Nothing here scrolls").type(DillaUI.`Type`.row).foregroundStyle(Colors.text)

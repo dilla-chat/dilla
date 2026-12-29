@@ -24,6 +24,5 @@ struct ServerMenu: View {
     }
     .accessibilityElement(children: .contain)
     .accessibilityLabel(Text(said: Words.c1C3ServerYourServers())).accessibilityIdentifier(NamedGroup.identifier)
-    .accessibilityAction(.escape) { send(.closeServers) }
   }
 }

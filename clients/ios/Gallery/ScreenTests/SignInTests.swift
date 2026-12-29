@@ -432,7 +432,7 @@ private let largest = 3.1
   /// A screen reader presses a button without a finger. Rows and cards put their parts together by hand, which could lose that.
   @Test func aRowCanBePressedWithoutAFinger() async throws {
     let channel = ChannelRow(id: "a", name: "general"), voice = VoiceRow(id: "b", name: "Lounge"), category = CategoryRow(id: "c", name: "Raids", shown: 0, total: 0)
-    let home = Played<HomeState, HomeAction>(HomeState(server: ServerHead(name: "Midgard", online: 1, inVoice: 0), rows: .ready([.channel(channel), .voice(voice), .category(category)])))
+    let home = Played<HomeState, HomeAction>(HomeState(server: ServerHead(id: "1", name: "Midgard", online: 1, inVoice: 0), rows: .ready([.channel(channel), .voice(voice), .category(category)])))
     let hosted = await Hosted(HomeState.screen(home))
     for stop in hosted.stops where stop.traits.contains(.button) { _ = stop.element.accessibilityActivate() }
     #expect(home.sent.starts(with: [.openServers, .search, .openChannel(id: "a"), .openVoice(id: "b"), .toggleCategory(id: "c")]), "\(home.sent)")
@@ -515,7 +515,7 @@ private let largest = 3.1
   // MARK: Home
 
   private func head(mentions: Int) async -> Hosted {
-    let state = HomeState(server: ServerHead(name: Cast.midgard.name, online: 4, inVoice: 3, mentionsElsewhere: mentions), rows: .ready([]))
+    let state = HomeState(server: ServerHead(id: "1", name: Cast.midgard.name, online: 4, inVoice: 3, mentionsElsewhere: mentions), rows: .ready([]))
     return await Hosted(HomeState.screen(Played<HomeState, HomeAction>(state)))
   }
 

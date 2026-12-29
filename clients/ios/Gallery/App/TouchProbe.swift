@@ -30,6 +30,17 @@ struct PulledAway: View {
   }
 }
 
+/// The open list of servers over Home, and below it what a finger asked for so far.
+struct OpenServers: View {
+  @State private var done: [String] = []
+  @State private var page = Relay<HomeState, HomeAction>("Servers")
+
+  var body: some View {
+    HomeState.screen(page.on { done.append("\($0)") })
+      .safeAreaInset(edge: .bottom) { Text(verbatim: "Asked: \(done.joined(separator: ", "))").foregroundStyle(Colors.text) }
+  }
+}
+
 /// A sheet that begins to leave while a finger lies on it, as if the instance had answered then, and takes long to go. What a finger
 /// did is written above it. It fades where it stands, so that the finger stays over its button.
 struct LeavingSheet: View {

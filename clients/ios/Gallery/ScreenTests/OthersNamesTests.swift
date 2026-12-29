@@ -26,9 +26,9 @@ import Testing
     for place in places { for state in CallBar.State.allCases { await check(bad, "the call bar \(state)", CallBarView(bar: CallBar(place: place, time: "1:02", state: state), open: {}, mute: {}, leave: {})) } }
     for news in [NewsLine.direct(person: bad), .mention(person: bad, channel: bad, server: bad)] { await check(bad, "the news", NewsLineView(news: news, person: person(bad), open: {})) }
     await check(bad, "the sound output", OutputSheet(state: OutputState(outputs: [Output(id: "1", way: .bluetooth(name: bad))]), choose: { _ in }, more: {}, onClose: {}))
-    let head = ServerHead(name: "x", online: 1, inVoice: 0)
+    let head = ServerHead(id: "1", name: "x", online: 1, inVoice: 0)
     let homes = [
-      HomeState(server: head, rows: .ready([]), notice: .channelGone(bad)), HomeState(server: head, rows: .ready([]), removedFrom: bad), HomeState(server: ServerHead(name: "x", online: 1, inVoice: 0, writesAs: bad), rows: .ready([])),
+      HomeState(server: head, rows: .ready([]), removedFrom: bad), HomeState(server: ServerHead(id: "1", name: "x", online: 1, inVoice: 0, writesAs: bad), rows: .ready([])),
       HomeState(server: head, rows: .ready([]), sheet: .channel(id: "1", name: bad, server: bad, isUnread: true, muted: false)), HomeState(server: head, rows: .ready([]), sheet: .server(id: "1", name: bad, isUnread: true, muted: false, isOwner: true)),
       HomeState(server: head, rows: .ready([]), sheet: .notify(id: "1", .channel(name: bad, server: bad, choice: nil, serverChoice: .all))), HomeState(server: head, rows: .ready([]), sheet: .leave(id: "1", server: bad, .asked)),
     ]
