@@ -101,6 +101,38 @@ struct StillConversations: View {
   }
 }
 
+/// What happened, and more of it the moment that a finger lies there.
+struct StillActivity: View {
+  @State private var state = Fixtures.whatHappened
+  @State private var asked = "nothing"
+
+  var body: some View {
+    ActivityState.screen(Told(state: state) { asked = "\($0)" })
+      .safeAreaInset(edge: .bottom) { Text(verbatim: "Asked: \(asked)").foregroundStyle(Colors.text) }
+      .background {
+        FirstTouch {
+          guard case .ready(let rows) = state.fresh else { return }
+          state.fresh = .ready((0..<3).map { .entry(ActivityEntry(id: idOf("new-\($0)"), person: Person(Cast.lin), place: .direct, time: "now", what: .missedCall)) } + rows)
+        }
+      }
+  }
+}
+
+/// Many to write to, large letters, and no answer whenever a group is started.
+struct FailingStart: View {
+  @State private var state: NewDmState = {
+    var state = Fixtures.everybody
+    if case .ready(let few) = state.people { state.people = .ready(few + (0..<20).map { Pickable(person: Person(id: idOf("nr-\($0)"), name: "Nr \($0)", handle: "nr\($0)", initials: "N")) }) }
+    return state
+  }()
+
+  var body: some View {
+    DillaTheme(look: LookSettings(textFactor: 2.2, contrast: false, reducedMotion: false), pictures: DrawnPictures()) {
+      NewDmState.screen(Told(state: state) { if $0 == .start { state.failure = .noAnswer } })
+    }
+  }
+}
+
 /// A state as it is now, and who hears what is sent.
 @MainActor private final class Told<State: Equatable & Sendable, Action: Equatable & Sendable>: ScreenModel {
   let state: State

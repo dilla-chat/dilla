@@ -15,12 +15,12 @@ public struct ActivityState: Equatable, Sendable {
     (self.connection, self.callBar, self.tabs) = (connection, callBar, tabs)
   }
 
+  /// Whether there is more to show below.
+  public enum Older: Equatable, Sendable { case none, offered, loading }
+
   /// Nothing at all, and none to ask for.
   public var isEmpty: Bool { fresh == .ready([]) && earlier.isEmpty && older == .none }
 }
-
-/// Whether there is more to show below.
-public enum Older: Equatable, Sendable { case none, offered, loading }
 
 public enum ActivityRow: Equatable, Identifiable, Sendable, Discreet {
   case entry(ActivityEntry)

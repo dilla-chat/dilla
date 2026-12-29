@@ -23,7 +23,7 @@ struct EmptyNote: View {
   var body: some View {
     VStack(spacing: 0) {
       if let icon { RoundMark(icon: icon, ink: look.colors.textQuiet).padding(.bottom, Sizes.emptyMarkBelow) }
-      Text(verbatim: title).type(Type.medium).foregroundStyle(Colors.text).accessibilityAddTraits(.isHeader)
+      Text(ours: title).type(Type.medium).foregroundStyle(Colors.text).accessibilityAddTraits(.isHeader)
       if let text { Text(verbatim: text).type(Type.interfaceLarge).foregroundStyle(look.colors.textQuiet).padding(.top, Sizes.sheetTitleGap) }
       if let button { WideButton(title: button.title, action: button.action).padding(.top, Sizes.formButtonTop) }
     }

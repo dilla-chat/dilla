@@ -152,6 +152,27 @@ import XCTest
     XCTAssertTrue(app.staticTexts["Nothing new"].waitForExistence(timeout: 5))
   }
 
+  /// What went wrong is brought into sight once. Whoever goes back to the rows with a finger stays there, though the keyboard goes with it.
+  func testAFailureThatWasSeenDoesNotComeBack() {
+    open("probe-failing")
+    app.textFields.firstMatch.tap()
+    XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+    let list = app.scrollViews.firstMatch, failure = beginning("No answer yet"), start = app.buttons["Start group"]
+    let isInSight = { (one: XCUIElement) in one.exists && one.frame.minY >= list.frame.minY && one.frame.maxY <= self.app.keyboards.firstMatch.frame.minY }
+    for _ in 0..<12 where !isInSight(start) { point(x: 200, y: 480).press(forDuration: 0, thenDragTo: point(x: 200, y: 100), withVelocity: .fast, thenHoldForDuration: 0) }
+    start.tap()
+    XCTAssertTrue(failure.waitForExistence(timeout: 5) && isInSight(failure) && isInSight(start), "\(failure.frame) and \(start.frame)")
+    point(x: 200, y: list.frame.minY + 30).press(forDuration: 0.05, thenDragTo: point(x: 200, y: 860), withVelocity: .default, thenHoldForDuration: 0.2)
+    XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5), "it goes with the finger")
+    list.swipeDown(velocity: .slow)
+    let row = beginning("Nr ")
+    XCTAssertTrue(row.exists, "the rows are there")
+    let name = row.label, before = row.frame.minY
+    XCTAssertFalse(app.staticTexts["no such"].waitForExistence(timeout: 1))
+    XCTAssertEqual(beginning(name).frame.minY, before, accuracy: 1)
+    XCTAssertFalse(failure.exists && failure.frame.maxY <= list.frame.maxY && failure.frame.minY < 700 && list.frame.contains(failure.frame), "it did not come back")
+  }
+
   // MARK: A list whose rows change places by themselves
 
   /// At the top what is new comes into sight, also after a finger has been away and back, and not only once.
@@ -195,6 +216,16 @@ import XCTest
     point(x: 200, y: 100).tap()
     XCTAssertTrue(app.staticTexts["nr-0"].waitForNonExistence(timeout: 5))
     waitForFirst("New 6")
+  }
+
+  func testNothingMovesUnderAFingerInActivity() {
+    open("probe-still-activity")
+    let row = beginning("unread · Sam")
+    XCTAssertTrue(row.waitForExistence(timeout: 5))
+    let y = row.frame.midY
+    point(x: 100, y: y).press(forDuration: 0.35)
+    XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Asked: open' AND label CONTAINS 'call-sam'")).firstMatch.waitForExistence(timeout: 5), beginning("Asked").label)
+    XCTAssertTrue(beginning("unread · Lin").waitForExistence(timeout: 5))
   }
 
   /// The list is free again only once the last finger is gone, and it is free then.
@@ -243,6 +274,49 @@ import XCTest
     XCTAssertTrue(busy.waitForExistence(timeout: 5))
     point(x: 200, y: 200).tap()
     XCTAssertFalse(busy.waitForNonExistence(timeout: 2), "it was closed")
+  }
+
+  /// The tabs, search and whom to write to lead to each other. A page is where it was left, and a search that was left is over.
+  func testTheTabsAreConnectedAndStayWhereTheyWere() {
+    app.launchArguments = ["-id", "probe-home", "-text", "1.6"]
+    app.launch()
+    press("Messages")
+    XCTAssertTrue(app.staticTexts["Direct messages"].waitForExistence(timeout: 5))
+    press("Message someone")
+    XCTAssertTrue(beginning("Search members").waitForExistence(timeout: 5))
+    press("Back")
+    press("Home")
+    let channel = beginning("general")
+    XCTAssertTrue(channel.waitForExistence(timeout: 5))
+    let before = channel.frame.minY
+    point(x: 200, y: channel.frame.midY).press(forDuration: 0, thenDragTo: point(x: 200, y: channel.frame.midY - 80), withVelocity: .slow, thenHoldForDuration: 0.3)
+    let left = channel.frame.minY
+    XCTAssertLessThan(left, before - 20, "it was scrolled")
+    for _ in 0..<2 {
+      press("Search")
+      let field = app.textFields["Search"]
+      XCTAssertTrue(field.waitForExistence(timeout: 5))
+      XCTAssertFalse(beginning("Maple").exists, "the last search is over")
+      field.tap()
+      field.typeText("map")
+      XCTAssertTrue(beginning("Maple").waitForExistence(timeout: 5))
+      press("Cancel")
+      XCTAssertTrue(field.waitForNonExistence(timeout: 5))
+      XCTAssertEqual(channel.frame.minY, left, accuracy: 1, "after a search")
+    }
+    press("Activity")
+    XCTAssertTrue(beginning("Mentions, unread").waitForExistence(timeout: 5))
+    press("Home")
+    XCTAssertEqual(channel.frame.minY, left, accuracy: 1)
+  }
+
+  private func beginning(_ start: String) -> XCUIElement { app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", start)).firstMatch }
+  /// The one that a finger can reach: the pages under it have the same names.
+  private func press(_ start: String) {
+    let all = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", start))
+    XCTAssertTrue(all.firstMatch.waitForExistence(timeout: 5), start)
+    guard let button = all.allElementsBoundByIndex.first(where: \.isHittable) else { return XCTFail("\(start) is not in reach") }
+    button.tap()
   }
 
   private var message: XCUIElement { app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Björn, 19:52")).firstMatch }

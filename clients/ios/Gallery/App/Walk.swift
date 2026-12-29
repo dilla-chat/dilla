@@ -22,7 +22,6 @@ private struct JoinWalk: View {
   @State private var factor = Relay<FactorState, FactorAction>("SecondFactor")
   @State private var code = Relay<AuthenticatorState, AuthenticatorAction>("Code", first: .edit(Secret("")))
   @State private var done = Relay<BackupCodesState, BackupCodesAction>("Done")
-  @State private var main = Relay<HomeState, HomeAction>("Main")
 
   var body: some View {
     switch place {
@@ -46,7 +45,7 @@ private struct JoinWalk: View {
         }
       })
     case .done: BackupCodesState.screen(done.on { if $0 == .openDilla { place = .main } })
-    case .main: HomeState.screen(main)
+    case .main: ConnectedHome()
     }
   }
 }
@@ -60,7 +59,6 @@ private struct SignInWalk: View {
   @State private var code = Relay<CodeState, CodeAction>("SignInCode", first: .edit(Secret("")))
   @State private var addDevice = Relay<AddDeviceState, AddDeviceAction>("AddDevice")
   @State private var added = Relay<AddedState, AddedAction>("Added")
-  @State private var main = Relay<HomeState, HomeAction>("Main")
 
   var body: some View {
     switch place {
@@ -90,7 +88,7 @@ private struct SignInWalk: View {
         }
       })
     case .added: AddedState.screen(added.on { _ in place = .main })
-    case .main: HomeState.screen(main)
+    case .main: ConnectedHome()
     }
   }
 }
@@ -99,6 +97,8 @@ private struct SignInWalk: View {
 @MainActor @Observable final class Relay<State: Equatable & Sendable, Action: Equatable & Sendable>: ScreenModel {
   @ObservationIgnored private let fixture: FixtureModel<State, Action>
   @ObservationIgnored private var tell: (Action) -> Void = { _ in }
+
+  init(_ model: FixtureModel<State, Action>) { fixture = model }
 
   /// `first`: sent before anything is shown, where the fixture is further than the walk.
   init(_ id: String, first: Action...) {

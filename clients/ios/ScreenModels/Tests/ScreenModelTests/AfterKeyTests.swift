@@ -4,7 +4,7 @@ import Testing
 import ScreenModels
 
 /// `clients/phone-core/cases`, which the tests of both phones read. It lies outside of this package.
-private func shared(_ name: String) throws -> [String: Any] {
+func shared(_ name: String) throws -> [String: Any] {
   var folder = URL(filePath: #filePath)
   while folder.lastPathComponent != "clients" {
     folder.deleteLastPathComponent()

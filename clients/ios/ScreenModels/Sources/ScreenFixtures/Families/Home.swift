@@ -1,11 +1,9 @@
 import ScreenModels
 
-// Home, with the list of servers and the sheets over it. Search is not built yet.
+// Home, with the list of servers and the sheets over it.
 extension Fixtures {
   /// Of the families that are begun, what is still to come. It has to be exactly that: a page that is built leaves this list.
-  public static let toCome: Set<String> = [
-    "G-3.1", "G-3.2", "States-G-3:state=searching", "States-G-3:state=failed", "States-G-3:state=gone", "States-G-3:state=conversation", "States-G-3:state=toolong",
-  ]
+  public static let toCome: Set<String> = []
 
   static let home: [Fixture] = [
     here("Servers", open()),

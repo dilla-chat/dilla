@@ -71,7 +71,7 @@ struct NewDmScreen: View {
           place.scrollTo(edge: .top)
         }
         // Among the rows it may be out of sight, and it warns. Where it has no room beside the button, it begins at the top.
-        .onChange(of: Wrong(failure: state.failure, foot: foot, answer: answer, room: room), initial: true) {
+        .onChange(of: Wrong(failure: state.failure, foot: foot, answer: answer), initial: true) {
           guard isLow, isFresh, state.failure != nil else { return }
           list.scrollTo(Foot.Place.foot, anchor: UnitPoint(x: 0, y: foot > room ? min(1, (foot - Sizes.rowGap - answer) / (foot - room)) : 1))
         }
@@ -84,7 +84,6 @@ struct NewDmScreen: View {
     let failure: NewDmFailure?
     let foot: CGFloat
     let answer: CGFloat
-    let room: CGFloat
   }
 
   private var measuredFoot: some View { Foot(state: state, answer: $answer) { send(.start) }.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { foot = $0 } }

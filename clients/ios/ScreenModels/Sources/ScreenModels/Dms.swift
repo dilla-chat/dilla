@@ -80,7 +80,7 @@ public struct NewDmState: Equatable, Sendable, Discreet {
   public var chosen: Int
   /// The conversation is being opened.
   public var opening: Bool
-  /// Until somebody else is picked.
+  /// Until somebody else is picked, or the conversation is being opened once more: the same failure is then a new one.
   public var failure: NewDmFailure?
   /// Whether the person is in a server at all.
   public var hasServer: Bool

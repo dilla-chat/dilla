@@ -124,4 +124,13 @@ import UIKit
     #expect(first.spoken.hasSuffix("now") && page.free.contains(first.frame), "\(first.spoken)")
     #expect(page.spoken.contains("New · 61"))
   }
+
+  /// It is in one list, and should it be in both, it is new.
+  @Test func aRowThatComesTwiceIsShownOnce() async throws {
+    let row = entry(.missedCall, id: "a", place: .direct, time: "19:02"), model = model { ($0.fresh, $0.earlier, $0.older) = (.ready([row]), [row], .none) }, page = await open(model)
+    #expect(page.spoken.filter { $0.contains("19:02") }.count == 1 && page.spoken.contains { $0.hasPrefix("unread · Mira") } && !page.spoken.contains("Earlier"), "\(page.spoken)")
+    model.state.earlier.append(entry(.missedCall, id: "b", place: .direct, time: "18:00"))
+    await page.settle(frames: 8)
+    #expect(page.spoken.filter { $0.contains("19:02") }.count == 1 && page.spoken.contains { $0.hasSuffix("18:00") }, "\(page.spoken)")
+  }
 }

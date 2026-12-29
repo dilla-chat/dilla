@@ -116,6 +116,9 @@ extension UploadStep {
     case .ready(let size): Words.dEASizeReadyToSend(size: size)
     }
   }
+  /// The size alone once it is ready.
+  fileprivate var short: String { if case .ready(let size) = self { size } else { words } }
+  fileprivate var isReady: Bool { if case .ready = self { true } else { false } }
   fileprivate var hasFailed: Bool { if case .failed = self { true } else { false } }
   fileprivate var isWrong: Bool { if case .tooLarge = self { true } else { hasFailed } }
 
@@ -180,6 +183,8 @@ private struct CardRow<Buttons: View>: View {
   let name: String
   let about: String
   var isWrong = false
+  /// What a reader hears in the place of the two lines.
+  var spoken: String?
   @ViewBuilder let buttons: Buttons
 
   var body: some View {
@@ -195,7 +200,7 @@ private struct CardRow<Buttons: View>: View {
         .frame(maxWidth: .infinity, alignment: .leading)
       }
       .padding(.vertical, Sizes.dropdownPadding).frame(minHeight: Sizes.fileCard)
-      .accessibilityElement(children: .ignore).accessibilityLabel(Text(said: name)).accessibilityValue(Text(said: about))
+      .accessibilityElement(children: .ignore).accessibilityLabel(Text(said: spoken ?? name)).accessibilityValue(Text(said: spoken == nil ? about : ""))
       HStack(spacing: 0) { buttons }
     }
     .padding(.horizontal, Sizes.fieldPadding)
@@ -230,11 +235,12 @@ private struct FileRow: View {
 private struct UploadRow: View {
   let name: String
   let step: UploadStep
+  var spoken: String?
   let retry: () -> Void
   let remove: () -> Void
 
   var body: some View {
-    CardRow(name: name, about: step.words, isWrong: step.isWrong) {
+    CardRow(name: name, about: spoken == nil ? step.words : step.short, isWrong: step.isWrong, spoken: spoken) {
       if step.hasFailed { WordButton(title: Words.shellMessageRetry(), action: retry) }
       Button(action: remove) {
         Icons.close.resizable().frame(width: Sizes.rowIcon, height: Sizes.rowIcon).foregroundStyle(Colors.textStrong).frame(width: Sizes.touchTarget, height: Sizes.touchTarget).contentShape(Rectangle())
@@ -298,20 +304,27 @@ struct FileTray: View {
     let name: String
     let picture: PictureRef?
     let step: UploadStep
+
+    /// One of several: what it is, which, and its size or what becomes of it.
+    func spoken(_ number: Int, of total: Int) -> String {
+      let which = picture == nil ? [name, Words.d5NOfTotal(n: number, total: total)] : [Words.s413PictureNOfTotal(n: number, total: total)]
+      return (which + [step.short]).joined(separator: ", ")
+    }
   }
 
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: Sizes.radiusCard)
     let uploads = files.compactMap { file in if case .upload(let id, let name, let picture, let step) = file { Upload(id: id, name: name.fileName, picture: picture, step: step) } else { nil } }
+    let spoken = uploads.count < 2 ? [:] : Dictionary(uploads.enumerated().map { ($1.id, $1.spoken($0 + 1, of: uploads.count)) }) { first, _ in first }
     VStack(alignment: .leading, spacing: Sizes.composerGap) {
       if uploads.contains(where: \.step.isOnItsWay) {
         Text(verbatim: Words.shellTrayNotReady()).type(Type.extraSmall).foregroundStyle(look.colors.textQuiet).padding(.leading, Sizes.fieldGap).announced(Words.shellTrayNotReady())
       }
       VStack(alignment: .leading, spacing: Sizes.attachmentGap) {
         if look.isLarge {
-          ForEach(uploads) { file in UploadRow(name: file.name, step: file.step) { retry(file.id) } remove: { remove(file.id) } }
+          ForEach(uploads) { file in UploadRow(name: file.name, step: file.step, spoken: spoken[file.id]) { retry(file.id) } remove: { remove(file.id) } }
         } else {
-          ScrollView(.horizontal) { HStack(alignment: .top, spacing: Sizes.bannerGap) { ForEach(uploads, content: tile) } }
+          ScrollView(.horizontal) { HStack(alignment: .top, spacing: Sizes.bannerGap) { ForEach(uploads) { tile($0, spoken: spoken[$0.id]) } } }
             .scrollIndicators(.hidden).scrollBounceBehavior(.basedOnSize, axes: .horizontal).accessibilityIdentifier(Sideways.identifier)
         }
         if uploads.contains(where: { $0.picture != nil }) { Text(verbatim: Words.dEAThePlaceItWasTaken()).type(Type.extraSmall).foregroundStyle(look.colors.textQuiet) }
@@ -321,7 +334,7 @@ struct FileTray: View {
     }
   }
 
-  private func tile(_ file: Upload) -> some View {
+  private func tile(_ file: Upload, spoken: String?) -> some View {
     VStack(alignment: .leading, spacing: 0) {
       TrayPicture(picture: file.picture, step: file.step)
         .overlay(alignment: .topTrailing) {
@@ -329,11 +342,12 @@ struct FileTray: View {
             .buttonStyle(.plain).accessibilityLabel(Text(said: Words.shellTrayRemove(name: file.name)))
         }
       VStack(alignment: .leading, spacing: 0) {
-        FileName(name: file.name).foregroundStyle(Colors.textStrong)
-        Text(verbatim: file.step.words).foregroundStyle(file.step.isWrong ? Colors.danger : look.colors.textQuiet)
+        // Among several a picture that is ready shows what it is by itself.
+        if spoken == nil || file.picture == nil || !file.step.isReady { FileName(name: file.name).foregroundStyle(Colors.textStrong) }
+        Text(verbatim: spoken == nil ? file.step.words : file.step.short).foregroundStyle(file.step.isWrong ? Colors.danger : look.colors.textQuiet)
       }
       .type(Type.extraSmall).padding(.top, Sizes.composerGap)
-      .accessibilityElement(children: .ignore).accessibilityLabel(Text(said: file.name)).accessibilityValue(Text(said: file.step.words)).accessibilitySortPriority(2)
+      .accessibilityElement(children: .ignore).accessibilityLabel(Text(said: spoken ?? file.name)).accessibilityValue(Text(said: spoken == nil ? file.step.words : "")).accessibilitySortPriority(2)
       if file.step.hasFailed {
         Button { retry(file.id) } label: {
           Text(verbatim: Words.shellMessageRetry()).type(Type.extraSmall).foregroundStyle(look.colors.accentSign).frame(minWidth: Sizes.touchTarget, minHeight: Sizes.touchTarget, alignment: .leading).contentShape(Rectangle())

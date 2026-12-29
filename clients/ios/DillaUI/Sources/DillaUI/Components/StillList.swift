@@ -13,7 +13,7 @@ struct StillList<Row: Identifiable & Equatable, Content: View>: View where Row.I
   @State private var seen = Seen()
 
   var body: some View {
-    let shown = held ?? rows, _ = seen.begin(shown.map(\.id))
+    let shown = Self.once(held ?? rows), _ = seen.begin(shown.map(\.id))
     ScrollView {
       LazyVStack(spacing: 0) {
         ForEach(shown) { row in
@@ -27,6 +27,12 @@ struct StillList<Row: Identifiable & Equatable, Content: View>: View where Row.I
     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { seen.height = $0 }
     .onChange(of: shown.map(\.id)) { if !isAtTop { keep(from: $0, to: $1) } }
     .gesture(Finger { isDown in held = isDown ? rows : nil })
+  }
+
+  /// A row that comes twice is shown in its first place.
+  private static func once(_ rows: [Row]) -> [Row] {
+    var known: Set<Row.ID> = []
+    return rows.filter { known.insert($0.id).inserted }
   }
 
   /// The list hangs on one of its topmost rows. Where one in sight has gone to the front, or is gone, the first that stays keeps its place.
