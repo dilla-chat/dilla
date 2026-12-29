@@ -30,6 +30,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -55,6 +56,7 @@ import chat.dilla.components.itemOfList
 import chat.dilla.components.listOfItems
 import chat.dilla.components.rememberStill
 import chat.dilla.components.shadowed
+import chat.dilla.components.stacks
 import chat.dilla.components.unspoken
 import chat.dilla.design.Colors
 import chat.dilla.design.Dilla
@@ -72,7 +74,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
-private enum class RowKind { Day, New, Message, MissedCall, Beginning, Older }
+private enum class RowKind { Day, New, Message, MissedCall, Beginning, Older, Typing }
 /** What a list keeps of a row: it has to fit into a saved state. */
 private val ConversationRow.key: Any get() = when (this) {
     is ConversationRow.Day -> RowKind.Day to id
@@ -80,6 +82,7 @@ private val ConversationRow.key: Any get() = when (this) {
     is ConversationRow.Message -> RowKind.Message to message.id
     is ConversationRow.MissedCall -> RowKind.MissedCall to id
     ConversationRow.Beginning -> RowKind.Beginning
+    is TypingRow -> RowKind.Typing
 }
 
 /**
@@ -87,12 +90,15 @@ private val ConversationRow.key: Any get() = when (this) {
  * The first place is the newest row, in the list and in all numbers here. Whoever is at the bottom sees what comes there; whoever has gone up stays where they are.
  */
 @Composable
-internal fun MessageList(place: Place, content: Content.Rows, comesIn: Boolean, send: (ConversationAction) -> Unit) = BoxWithConstraints(Modifier.fillMaxSize().then(fadingIn(comesIn))) {
+internal fun MessageList(place: Place, content: Content.Rows, typing: Typing?, hasNews: Boolean, comesIn: Boolean, send: (ConversationAction) -> Unit) = BoxWithConstraints(Modifier.fillMaxSize().then(fadingIn(comesIn))) {
     val room = with(LocalDensity.current) { maxHeight.roundToPx() }
+    val now = remember(content.rows, typing) { (if (typing == null) content.rows else content.rows + TypingRow(typing)).asReversed() }
     // Only the first composition asks where it begins.
-    val list = rememberSaveable(saver = LazyListState.Saver) { startOf(content, room) }
-    val still = rememberStill(content.rows.asReversed(), list, edge = Sizes.touchTarget) { it.key }
+    val drawn = remember { DrawnRows(now) }
+    val list = rememberSaveable(saver = drawn.saver { startOf(content, room) }) { startOf(content, room) }
+    val still = rememberStill(now, list, edge = Sizes.touchTarget) { it.key }
     val rows = still.rows
+    SideEffect { drawn.rows = rows }
     // Of how many messages each row is, and which. The lines between them are none.
     val places = remember(still.rows) { var before = 0; IntArray(rows.size).also { for (at in rows.indices.reversed()) it[at] = if (rows[at] is ConversationRow.Message) before++ else -1 } }
     val count = if (content.older == Older.None) places.count { it >= 0 } else -1
@@ -101,7 +107,7 @@ internal fun MessageList(place: Place, content: Content.Rows, comesIn: Boolean, 
     if (isTinted) LaunchedEffect(Unit) { delay(TINT); isTinted = false }
     AskForOlder(list, rows, content.older, send)
     FollowOwn(list, rows)
-    LazyColumn(Modifier.fillMaxSize().then(still.touch).listOfItems(count), list, contentPadding = PaddingValues(vertical = Sizes.listPadding / 2), reverseLayout = true) {
+    LazyColumn(Modifier.fillMaxSize().then(still.touch).listOfItems(count), list, contentPadding = PaddingValues(top = if (hasNews) Sizes.listPadding + Sizes.fileCard * (if (Dilla.look.stacks) 2 else 1) + Sizes.shadowFloatingBlur else Sizes.listPadding / 2, bottom = Sizes.listPadding / 2), reverseLayout = true) {
         itemsIndexed(rows, key = { _, row -> row.key }, contentType = { _, row -> row::class }) { at, row ->
             when (row) {
                 is ConversationRow.Day -> DayLine(row.day)
@@ -113,12 +119,24 @@ internal fun MessageList(place: Place, content: Content.Rows, comesIn: Boolean, 
                 }
                 is ConversationRow.MissedCall -> MissedCall(row.time) { send(ConversationAction.CallBack(row.id)) }
                 ConversationRow.Beginning -> Beginning(place)
+                is TypingRow -> TypingLine(row.typing)
             }
         }
-        if (content.older != Older.None) item(key = RowKind.Older, contentType = Older::class) { OlderLine() }
+        if (content.older != Older.None) item(key = RowKind.Older, contentType = Older::class) { if (content.older == Older.NotNow) AskAgain { send(ConversationAction.LoadOlder) } else OlderLine() }
     }
-    ToNewest(list, Modifier.align(Alignment.BottomCenter))
-    HeardMessages(newestOf(rows))
+    ToNewest(list, rows, Modifier.align(Alignment.BottomCenter))
+}
+
+/** Which row was where, and not which number: while the page is put away others may come below it. */
+private class DrawnRows(var rows: List<ConversationRow>) {
+    fun saver(orElse: () -> LazyListState) = Saver<LazyListState, List<Any>>(
+        save = { list -> rows.getOrNull(list.firstVisibleItemIndex)?.takeIf { list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > 0 }?.let { arrayListOf(it.key, list.firstVisibleItemScrollOffset) } ?: arrayListOf() },
+        restore = { kept ->
+            // At the newest it opens at the newest.
+            if (kept.isEmpty()) LazyListState()
+            else rows.indexOfFirst { it.key == kept[0] }.takeIf { it >= 0 }?.let { LazyListState(it, kept[1] as Int) } ?: orElse()
+        },
+    )
 }
 
 /** So long is a message tinted that somebody was led to, in milliseconds. */
@@ -152,15 +170,15 @@ private const val ROWS_BEFORE_THE_END = 20
 /** The first message of [rows], which begin with the newest. */
 private fun newestOf(rows: List<ConversationRow>): MessageRow? = rows.firstNotNullOfOrNull { (it as? ConversationRow.Message)?.message }
 
-/** What a person has just written they see, wherever they were. */
+/** What a person has just sent from here they see, wherever they were. One that was written elsewhere, or that stood there before, moves nobody. */
 @Composable
 private fun FollowOwn(list: LazyListState, rows: List<ConversationRow>) {
-    val newest = newestOf(rows)
-    val last = remember { mutableStateOf(newest?.id) }
+    val waiting = remember(rows) { rows.asSequence().filterNot { it is TypingRow }.map { (it as? ConversationRow.Message)?.message }.takeWhile { it != null && it.own && it.isOnItsWay }.mapNotNull { it?.id }.toList() }
+    val before = remember { mutableStateOf(waiting.toSet()) }
     SideEffect {
-        if (newest?.id == last.value) return@SideEffect
-        last.value = newest?.id
-        if (newest?.own == true) list.requestScrollToItem(0)
+        val isNew = waiting.firstOrNull()?.let { it !in before.value } == true
+        before.value = waiting.toSet()
+        if (isNew) list.requestScrollToItem(0)
     }
 }
 
@@ -179,10 +197,19 @@ private fun OlderLine() = Row(Modifier.fillMaxWidth().heightIn(min = Sizes.older
     DillaText(Words.shellLogLoading(), Type.extraSmall, color = Dilla.colors.textQuiet)
 }
 
-/** Shown to whoever has gone up. A reader has it before the messages, as it would come among them. */
 @Composable
-private fun ToNewest(list: LazyListState, modifier: Modifier) {
-    val isAway by remember(list) { derivedStateOf { list.firstVisibleItemIndex >= ROWS_AWAY } }
+private fun AskAgain(onAsk: () -> Unit) = Box(Modifier.fillMaxWidth(), Alignment.Center) { TextButton(Words.shellLogEarlier(), onAsk) }
+
+/** Shown to whoever has gone up by some rows or by half a page, and at once where something came that they do not see. A reader has it before the messages, as it would come among them. */
+@Composable
+private fun ToNewest(list: LazyListState, rows: List<ConversationRow>, modifier: Modifier) {
+    val newest = newestOf(rows)?.id
+    val edge = with(LocalDensity.current) { Sizes.touchTarget.roundToPx() }
+    val isDown by remember(list) { derivedStateOf { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset <= edge } }
+    val seen = remember { mutableStateOf(newest) }
+    if (isDown) SideEffect { seen.value = newest }
+    val isFar by remember(list) { derivedStateOf { list.firstVisibleItemIndex >= ROWS_AWAY || list.firstVisibleItemScrollOffset > list.layoutInfo.viewportSize.height / 2 } }
+    val isAway = isFar || !isDown && seen.value != newest
     if (!isAway) return
     val scope = rememberCoroutineScope()
     val shape = RoundedCornerShape(Sizes.touchTarget / 2)

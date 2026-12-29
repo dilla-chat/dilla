@@ -1013,6 +1013,11 @@ object Words {
     fun announceReadOnly(name: String): String =
         stringResource(R.string.announce_readOnly, name)
 
+    /** From your archive */
+    @Composable
+    fun archiveLabel(): String =
+        stringResource(R.string.archive_label)
+
     /** Sign in again */
     @Composable
     fun bSignInAgain(): String =
@@ -1522,6 +1527,11 @@ object Words {
     @Composable
     fun d1MessagesShowAsSoonAs(): String =
         stringResource(R.string.d1_messages_show_as_soon_as)
+
+    /** Messages show as soon as Dilla has checked them with the server. */
+    @Composable
+    fun d1MessagesShowOnceChecked(): String =
+        stringResource(R.string.d1_messages_show_once_checked)
 
     /** This is where the channel begins. */
     @Composable
@@ -3988,6 +3998,11 @@ object Words {
     fun shellLightboxClose(): String =
         stringResource(R.string.shell_lightbox_close)
 
+    /** Load earlier */
+    @Composable
+    fun shellLogEarlier(): String =
+        stringResource(R.string.shell_log_earlier)
+
     /** nothing here yet. Messages sent before this device joined are not shown. */
     @Composable
     fun shellLogEmpty(): String =
@@ -4087,6 +4102,11 @@ object Words {
     @Composable
     fun shellMessageReplyJump(): String =
         stringResource(R.string.shell_message_replyJump)
+
+    /** the original message cannot be shown here */
+    @Composable
+    fun shellMessageReplyMissing(): String =
+        stringResource(R.string.shell_message_replyMissing)
 
     /** retry */
     @Composable

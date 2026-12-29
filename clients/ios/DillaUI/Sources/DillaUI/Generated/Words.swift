@@ -575,6 +575,9 @@ public enum Words {
   /// Only some people can post in #{name}.
   public static func announceReadOnly(name: String) -> String { Self.text("announce.readOnly", name) }
 
+  /// From your archive
+  public static func archiveLabel() -> String { Self.text("archive.label") }
+
   /// Sign in again
   public static func bSignInAgain() -> String { Self.text("b.sign_in_again") }
 
@@ -883,6 +886,9 @@ public enum Words {
 
   /// Messages show as soon as Dilla has checked them with the server. You can write now; it is sent later.
   public static func d1MessagesShowAsSoonAs() -> String { Self.text("d1.messages_show_as_soon_as") }
+
+  /// Messages show as soon as Dilla has checked them with the server.
+  public static func d1MessagesShowOnceChecked() -> String { Self.text("d1.messages_show_once_checked") }
 
   /// This is where the channel begins.
   public static func d1ThisIsWhereTheChannel() -> String { Self.text("d1.this_is_where_the_channel") }
@@ -2375,6 +2381,9 @@ public enum Words {
   /// Close
   public static func shellLightboxClose() -> String { Self.text("shell.lightbox.close") }
 
+  /// Load earlier
+  public static func shellLogEarlier() -> String { Self.text("shell.log.earlier") }
+
   /// nothing here yet. Messages sent before this device joined are not shown.
   public static func shellLogEmpty() -> String { Self.text("shell.log.empty") }
 
@@ -2434,6 +2443,9 @@ public enum Words {
 
   /// Go to the original message
   public static func shellMessageReplyJump() -> String { Self.text("shell.message.replyJump") }
+
+  /// the original message cannot be shown here
+  public static func shellMessageReplyMissing() -> String { Self.text("shell.message.replyMissing") }
 
   /// retry
   public static func shellMessageRetry() -> String { Self.text("shell.message.retry") }

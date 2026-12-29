@@ -119,6 +119,7 @@ import chat.dilla.model.MessageRow
 import chat.dilla.model.Person
 import chat.dilla.model.ReplyLine
 import chat.dilla.model.Span
+import chat.dilla.model.isUnknown
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
@@ -195,6 +196,7 @@ private fun Written(message: MessageRow, spans: List<Span>?, parts: List<Part>?,
         null -> null
         is ReplyLine.To -> if (reply.excerpt == Excerpt.Blocked) Words.d2OriginalFromBlocked() else Words.s413ReplyToNameText(reply.author, reply.excerpt.words())
         ReplyLine.Deleted -> Words.shellMessageReplyDeleted()
+        ReplyLine.Missing -> Words.shellMessageReplyMissing()
     }
     val hanging = if (parts == null) emptyList() else message.files.spoken() + listOfNotNull(message.preview?.spoken()) + message.reactions.spoken(message.opened.reactions) + listOfNotNull(message.thread?.spoken())
     val canAct = message.actions.isNotEmpty()
@@ -229,12 +231,13 @@ private fun Written(message: MessageRow, spans: List<Span>?, parts: List<Part>?,
         }
         val before = listOfNotNull(listOfNotNull(message.author.name, Tag.Bot.spoken().takeIf { message.author.isBot }, message.time).joinToString(), Words.voiceRoomYou().takeIf { message.own }, Words.d2BlockedMessage().takeIf { message.body is MessageBody.Blocked })
         val after = listOfNotNull(
-            Words.shellMessageEdited().takeIf { MessageMark.Edited in message.marks }, Words.shellMessagePinned().takeIf { MessageMark.Pinned in message.marks }, shared, answers, state, Words.shellMessageFailed().takeIf { MessageMark.NotSent in message.marks },
+            Words.shellMessageEdited().takeIf { MessageMark.Edited in message.marks }, Words.shellMessagePinned().takeIf { MessageMark.Pinned in message.marks }, Words.archiveLabel().takeIf { MessageMark.FromArchive in message.marks }, shared, answers, state, Words.shellMessageFailed().takeIf { MessageMark.NotSent in message.marks },
         ) + hanging
         val isOnItsWay = state != null || MessageMark.NotSent in message.marks
         Box(Modifier.padding(top = if (Dilla.look.stacks) Sizes.rowPreviewGap else if (message.startsGroup) Sizes.messagePaddingBottom else 0.dp)) {
             Said(before)
-            MessageText(spans, onAction, color = if (isOnItsWay) Dilla.colors.textQuiet else Dilla.colors.textBody, opened = message.opened.hidden, isOne = parts != null)
+            if (message.isUnknown) Quiet(Words.g1SomethingThisAppCannotShow())
+            else MessageText(spans, onAction, color = if (isOnItsWay) Dilla.colors.textQuiet else Dilla.colors.textBody, opened = message.opened.hidden, isOne = parts != null)
             Said(after)
         }
         if (state != null) DillaText(state, Type.extraSmall, Modifier.padding(top = Sizes.messageStateGap).unspoken(), Dilla.colors.textQuiet)
@@ -279,7 +282,7 @@ private fun ReplyLineView(reply: ReplyLine, silent: Boolean, onOpen: () -> Unit)
         if (reply is ReplyLine.To && reply.excerpt != Excerpt.Blocked) {
             DillaText(reply.author, Type.`interface`.copy(weight = SEMI_BOLD), Modifier.unspoken(), Colors.textStrong, shorten = Shortening.Name, maxLines = 1)
             DillaText(reply.excerpt.words(), Type.`interface`, Modifier.weight(1f, fill = false).unspoken(), Dilla.colors.textQuiet, shorten = Shortening.Preview, maxLines = 1)
-        } else DillaText(if (reply is ReplyLine.To) Words.d2OriginalFromBlocked() else Words.shellMessageReplyDeleted(), Type.`interface`, Modifier.unspoken(), Dilla.colors.textQuiet)
+        } else DillaText(when (reply) { is ReplyLine.To -> Words.d2OriginalFromBlocked(); ReplyLine.Deleted -> Words.shellMessageReplyDeleted(); ReplyLine.Missing -> Words.shellMessageReplyMissing() }, Type.`interface`, Modifier.unspoken(), Dilla.colors.textQuiet)
     }
 }
 

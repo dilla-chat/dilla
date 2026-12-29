@@ -2091,6 +2091,17 @@
         }
       }
     },
+    "archive.label": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "From your archive"
+          }
+        }
+      }
+    },
     "b.sign_in_again": {
       "extractionState": "manual",
       "localizations": {
@@ -3264,6 +3275,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Messages show as soon as Dilla has checked them with the server. You can write now; it is sent later."
+          }
+        }
+      }
+    },
+    "d1.messages_show_once_checked": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Messages show as soon as Dilla has checked them with the server."
           }
         }
       }
@@ -9043,6 +9065,17 @@
         }
       }
     },
+    "shell.log.earlier": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Load earlier"
+          }
+        }
+      }
+    },
     "shell.log.empty": {
       "extractionState": "manual",
       "localizations": {
@@ -9259,6 +9292,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Go to the original message"
+          }
+        }
+      }
+    },
+    "shell.message.replyMissing": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "the original message cannot be shown here"
           }
         }
       }

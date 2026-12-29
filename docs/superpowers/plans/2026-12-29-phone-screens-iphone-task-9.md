@@ -6,22 +6,26 @@ Read the files for tasks 6, 7 and 8 first: all of their rules hold here. This fi
 
 ### Types (`chat.dilla.conversation`)
 - `ConversationState(place, content, field, connection?, callBar?, typing?, news?)`, derived `seenTyping`: **without a connection nobody is seen typing**, so the line is there only while `connection` is null.
-- `Place`: `channel(name, server, members?)`, `dm(person, about)`, `group(title, people)`. `about` is finished short text ("@mira · online", "@mira · last seen online 20:12").
-- `Content`: `loading(slow)`, `waitsForConnection`, `rows(rows, older, startAt, joinedLater)`. `rows` go from the oldest to the newest. Empty rows are "nothing here yet.", and with `joinedLater` also "Messages sent before this device joined are not shown."
-- `Older`: `none`, `offered`, `loading`. `StartAt`: `newest`, `new`, `message(id)`.
+- `Place`: `channel(name, server, members?)`, `dm(person, about)`, `group(title, people)`, where `people` counts this person too. `about` is finished short text ("@mira · online", "@mira · last seen online 20:12").
+- `Content`: `loading(slow)`, `waitsForConnection`, `rows(rows, older, startAt, joinedLater)`. `rows` go from the oldest to the newest. Empty rows are "nothing here yet.", and with `joinedLater` also "Messages sent before this device joined are not shown." **`joinedLater` is true until it is known that nothing was there before**: today that is known only where this device made the channel.
+- `Older`: `none`, `offered`, `loading`, `notNow`. **`notNow`:** there are more, but the last try did not bring them or there is no connection. Then "Load earlier" stands there and nothing is asked for by itself. `StartAt`: `newest`, `new`, `message(id)`.
 - `ConversationRow`: `day(id, day)`, `new`, `message(MessageRow)`, `missedCall(id, time)`, `beginning`.
 - `Typing`: `one(name)`, `many`. `News(id, person, title, where, time)`, `NewsPlace`: `dm`, `channel(name, server)`.
 - Actions: `back`, `openThreads`, `openInfo`, `call`, `callBack(id)`, `loadOlder`, `act(id, MessageAction)`, `field(FieldAction)`, `openNews(id)`, `newsGone(id)`, `onCall(CallBarAction)`.
-- `Enclosed.other` is new in the shared model: "something this app cannot show", for a message of a newer Dilla. Without it such a message looks like one that is gone.
+- **`Enclosed.other`, "something this app cannot show", also stands on the page itself:** a message whose text is empty or blank, without files and without a preview, has these words in the place of its text, for a reader too, and when it is told as new (`isUnknown`, `holds`). With nothing there it would look like an empty message.
+- `ReplyLine` has a third case: `missing`, "the original message cannot be shown here", which leads nowhere. **`deleted` only where the engine says deleted.**
+- `MessageMark.fromArchive`: nothing is drawn, and a reader hears "From your archive".
 - `PhoneHeader` has a name for the way back: "Back to {server}" from a channel, "Back to messages" from a person or a group.
 
 ### Where the list stands
 - It is laid from its lower end. So nothing moves when older messages come, when the keyboard opens, or when a page has few rows.
+- **Who is typing is the lowest row of the list**, and not a line below it: it is seen at the bottom, moves nobody who reads further up, and nothing under a finger. A name in it ends after 24 characters. Only where there are no messages it stands above the field.
+- **The place that is kept while the page is put away is a message and its offset, not a number:** others may come below it meanwhile. Who was at the newest comes back to the newest.
 - It opens at `startAt`, and only the first drawing asks for that. `new`: the line "New messages" near the top; if less than a page is new, the newest at the bottom. `message(id)`: in the middle, tinted for two seconds.
-- Whoever is at the bottom (within one touch target of it) sees what comes there. Whoever has gone up stays where they are, to the pixel. **What a person has just sent they always see.**
+- Whoever is at the bottom (within one touch target of it) sees what comes there. Whoever has gone up stays where they are, to the pixel. **What a person has just sent from this phone they always see:** a new message of one's own that is on its way. One written on another device, or one that is the last because another was discarded, moves nobody.
 - Nothing moves while a finger is on the list; what came meanwhile stands there once it is up.
 - `loadOlder` is asked for by the page itself, 20 rows before the oldest, once for each oldest row, and again when the answer brought none.
-- "viewing older messages · jump to present" floats over the list from three rows up. It jumps, and does not scroll by all that is between.
+- "viewing older messages · jump to present" floats over the list from three rows or half a page up, and at once when something comes that the person does not see. It jumps, and does not scroll by all that is between.
 - Rows that were not there as the page opened fade in within 150 ms (`messages-after-waiting`), and not at all with reduced motion.
 - The keys of rows are their ids. **The id of a message stays when it goes from "sending" to sent**, or the row is a new one.
 
@@ -33,7 +37,12 @@ Read the files for tasks 6, 7 and 8 first: all of their rules hold here. This fi
 
 ### What a reader has
 - The list says how many messages there are, without days and lines. While older ones are not here it says that the number is not known.
-- **A new message is told once, "Mira: hello"**, only in the open conversation, and not one's own. Hidden texts are told as "Hidden text", pictures and files by what they are. Of a blocked person, a deleted or an unreadable message nothing is told. On Android a small element that is always there says it for five seconds; the iPhone announces it.
+- **What others write is told once, "Mira: hello"**, only in the open conversation, whatever row is the last: one's own message that waits or was not sent can stand below for days.
+  - New is what was not there before, after the last message of others that was there. So discarding tells nothing, older ones that are loaded are not new, nor what was on this phone as the page opened. The first message in an empty conversation is.
+  - Several at once are "3 new messages".
+  - Hidden texts are told as "Hidden text", pictures, files and what is unknown by what they are. Of a blocked person, a deleted or an unreadable message nothing is told, and once a message is removed nothing more of it is said. An edit is not told.
+  - What remembers this stands beside the list, so that it lives through the empty page. On Android a small element that is always there says it for five seconds; the iPhone announces it.
+- When loading becomes slow, "checking with the server…" is told.
 - News are told in the same way: "Mira · Direct message". In the list of orders this stop is Android's alone.
 - "jump to present" and the news come before the messages.
 
@@ -42,6 +51,8 @@ Read the files for tasks 6, 7 and 8 first: all of their rules hold here. This fi
 - The line "New messages" stays where it was as the page opened, until the person leaves.
 - Loading is `slow` after five seconds, and the connection line comes after three.
 - After a failure to load older messages it waits before it offers them again: the page asks at once.
+- `own` is this person on any device: it decides the word "you" and what can be edited. What is on its way was written on this phone.
+- Where the field is closed, the page that waits for the connection leaves "You can write now" out by itself.
 - `typing` without oneself and without people who are blocked. `news` only for direct messages and mentions, never for the open conversation, and none of blocked people.
 
 ### What the engine gives today, and what is open
@@ -52,7 +63,15 @@ Read the files for tasks 6, 7 and 8 first: all of their rules hold here. This fi
 | Open at a message from a search or a pin | only if it is loaded | the same |
 | "The channel begins here" | `has_earlier` = false says that this phone has no more, not that there were none | whether it is the beginning. Until then `beginning` only where this device made the channel, and no row else |
 | `joinedLater` | no | whether messages were there before this device came |
-| Edited, pinned, replies, reactions, threads, links with a preview | yes | |
+| Edited, pinned, reactions, threads, links with a preview | yes | |
+| What a message answers | yes: there, deleted or missing (`ReplyRef.state` 0, 2, 1), each with its own words | |
+| From the own archive | yes (`Provenance::Archive`): heard and not drawn | |
+| Shared by a member | yes (`Provenance::Shared`): "shared by …" | |
+| Earlier messages that were not shared (`E_HISTORY_GAP`) | yes; a line of its own comes with (d). Until then the page leaves the row out | |
+| A removal that nobody could check (`E_REMOVAL_UNVERIFIED`) | yes; the words come with (d). Until then "message deleted" | |
+| An edit that failed (`PendingAction.failed`) | yes; with (b) the text stays in the field and the reason stands above it | |
+| A deletion, a reaction or a pin that failed | yes; comes with (c). Until then it is as before the try, and says nothing | the words |
+| A message of a kind that this app does not know | no mark: the core lists only rows that it can show, so none arrives | a row for it. Until then only a message without anything in it has these words |
 | Who reacted | at most three names | see (c) |
 | Sending, not sent, waiting for the connection | yes; `TimelineItem.key` stays when a message of one's own is sent | |
 | Who is typing | yes | |

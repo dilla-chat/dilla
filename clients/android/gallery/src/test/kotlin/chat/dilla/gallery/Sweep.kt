@@ -62,8 +62,11 @@ fun familiesToSweep(name: String): List<Family> =
 /** One opening of a fixture, and what was gathered on the way through it. */
 class Page(val id: String, val factor: Float, val name: String) {
     val reading = Reading()
-    /** What something that floats has hidden at one of the steps through the page. */
+    /** What something that floats has hidden at a step through the page, and what stood free at one. */
     internal val covered = mutableSetOf<String>()
+    internal val free = mutableSetOf<String>()
+    /** By the part, what a check says if no other step shows the part. */
+    internal val under = mutableMapOf<Pair<Check, Int>, String>()
     /** What a finding of a check is called in, by the part it is about: right in one place of a list is right. */
     internal val fine = mutableSetOf<Pair<Check, Int>>()
     internal val wrong = mutableMapOf<Pair<Check, Int>, Pair<Float, String>>()
@@ -205,7 +208,8 @@ class Sweep {
         }
         val end = shown(page)
         for (check in checks) check.atEnd(end).forEach { found += Finding(check, it) }
-        page.wrong.filterKeys { it !in page.fine }.forEach { (at, wrong) -> found += Finding(at.first, wrong.second) }
+        page.wrong.filterKeys { it !in page.fine && it !in page.under }.forEach { (at, wrong) -> found += Finding(at.first, wrong.second) }
+        page.under.filterKeys { it !in page.fine }.forEach { (at, words) -> found += Finding(at.first, words) }
         return found.distinctBy { it.check to it.text }
     }
 
@@ -217,7 +221,7 @@ class Sweep {
         val across = SemanticsProperties.HorizontalScrollAxisRange in area.config
         val range = area.config[if (across) SemanticsProperties.HorizontalScrollAxisRange else SemanticsProperties.VerticalScrollAxisRange]
         // A list that is built from its lower end is walked the other way round. That is all right: [Reading] puts each place where it belongs.
-        val step = (if (across) area.size.width else area.size.height) * if (forward) STEP else -STEP
+        val step = (if (across) area.size.width else area.size.height) * (if (checkNotNull(area.root).semanticsOwner.rootSemanticsNode.hasFloating()) SHORT_STEP else STEP) * if (forward) 1 else -1
         val before = range.value()
         runOnUiThread { area.config[SemanticsActions.ScrollBy].action?.invoke(if (across) step else 0f, if (across) 0f else step) }
         waitForIdle()
@@ -237,6 +241,8 @@ class Sweep {
         const val LARGEST = 2f
         private const val MOST_STEPS = 200
         private const val STEP = 0.8f
+        /** Where something floats over the list, all of it stands at two places at least. */
+        private const val SHORT_STEP = 0.4f
     }
 }
 
@@ -430,7 +436,7 @@ private fun String.spokenAlike() = replace(" · ", ", ")
 fun readInOrder(actions: (String) -> Map<String, List<String>>? = { null }, wanted: (Page) -> List<String>?): Check {
     var anyHadOne = false
     val without = mutableSetOf<String>()
-    return Check(atEnd = { shown -> wanted(shown.page)?.let { all -> shown.page.reading.problems(all.filterNot { stop -> stop.spokenAlike().let { it in shown.page.covered && it !in shown.page.reading.said } }, actions(shown.page.id)) } ?: listOf("the list has no order for it") }) { shown ->
+    return Check(atEnd = { shown -> wanted(shown.page)?.let { all -> shown.page.reading.problems(all.filterNot { stop -> stop.spokenAlike().let { it in shown.page.covered && it !in shown.page.free && it !in shown.page.reading.said } }, actions(shown.page.id)) } ?: listOf("the list has no order for it") }) { shown ->
         if (shown.opening) return@Check emptyList()
         val read = shown.readAloud()
         if (read != null) {
@@ -440,8 +446,10 @@ fun readInOrder(actions: (String) -> Map<String, List<String>>? = { null }, want
             val floating = shown.parts.filter { Floats in it.config }.flatMap { it.withAllBelow() }.map { it.id }.toSet()
             // A page that is walked in steps may never stop where such a thing leaves a line free.
             val over = shown.parts.filter { Floats in it.config }.map { it.boundsInRoot }
-            shown.page.covered += shown.stops.filter { stop -> stop.id !in floating && over.any { it.overlaps(stop.boundsInRoot) } }.map { it.speech().joinToString().spokenAlike() }
-            shown.page.reading.add(read.filterNot { (id, words) -> id in floating && order.none { it.spokenAlike() == words.spokenAlike() } }, shown.growsUpwards, shown.stops.associate { stop -> stop.id to stop.config.getOrNull(SemanticsActions.CustomActions).orEmpty().map { it.label } }.filterValues { it.isNotEmpty() })
+            val (hidden, free) = shown.stops.filter { it.id !in floating && !it.hasNoRoom }.partition { stop -> stop.scrolls() && over.any { it.overlaps(stop.boundsInRoot) } }
+            shown.page.covered += hidden.map { it.speech().joinToString().spokenAlike() }
+            shown.page.free += free.map { it.speech().joinToString().spokenAlike() }
+            shown.page.reading.add(read.filterNot { (id, words) -> shown.page.factor > 1f && id in floating && order.none { it.spokenAlike() == words.spokenAlike() } }, shown.growsUpwards, shown.stops.associate { stop -> stop.id to stop.config.getOrNull(SemanticsActions.CustomActions).orEmpty().map { it.label } }.filterValues { it.isNotEmpty() })
             return@Check emptyList()
         }
         without += shown.page.id
@@ -453,3 +461,4 @@ fun readInOrder(actions: (String) -> Map<String, List<String>>? = { null }, want
 
 /** In pixels: places are rounded to whole ones. */
 internal const val ROUNDING = 1.5f
+private fun SemanticsNode.hasFloating(): Boolean = Floats in config || children.any { it.hasFloating() }

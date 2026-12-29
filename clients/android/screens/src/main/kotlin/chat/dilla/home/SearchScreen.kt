@@ -20,13 +20,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.isTraversalGroup
-import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.unit.dp
+import chat.dilla.components.Announced
 import chat.dilla.components.BannerBlock
 import chat.dilla.components.CentredPage
 import chat.dilla.components.EmptyPage
@@ -51,7 +48,6 @@ import chat.dilla.design.Sizes
 import chat.dilla.design.Type
 import chat.dilla.design.Words
 import chat.dilla.design.isolated
-import chat.dilla.design.plain
 import chat.dilla.model.BannerKind
 
 /** Channels, people and messages that this phone holds. */
@@ -117,7 +113,7 @@ private fun Told(state: SearchState, instead: String?) {
     val stage = state.messages.stage
     val found = remember(state.query.trim(), state.scope, stage) { state.found }
     val words = instead ?: if (!state.asks) null else when (stage) { SearchStage.Searching -> Words.searchLoading(); SearchStage.Ended -> Words.settingsRedesignSearchResultsOther(found); SearchStage.Failed -> null }
-    Box(Modifier.size(1.dp).semantics { liveRegion = LiveRegionMode.Polite; if (words != null) text = AnnotatedString(plain(words)) })
+    Announced(words)
 }
 private fun LazyListScope.rows(state: SearchState, send: (SearchAction) -> Unit) {
     val (_, _, hits, stage) = state.messages

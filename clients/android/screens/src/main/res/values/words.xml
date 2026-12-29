@@ -205,6 +205,7 @@
     <string name="android_without_google_keep_a_permanent_notice">Keep a permanent notice</string>
     <string name="android_without_google_this_phone_has_no_push">This phone has no push service</string>
     <string name="announce_readOnly">Only some people can post in #%1$s.</string>
+    <string name="archive_label">From your archive</string>
     <string name="b_sign_in_again">Sign in again</string>
     <string name="b1_add_device">Add device →</string>
     <string name="b1_history_restored">History restored</string>
@@ -313,6 +314,7 @@
     <string name="d1_day_yesterday">Yesterday</string>
     <string name="d1_messages_sent_before_this_device">Messages sent before this device joined are not shown.</string>
     <string name="d1_messages_show_as_soon_as">Messages show as soon as Dilla has checked them with the server. You can write now; it is sent later.</string>
+    <string name="d1_messages_show_once_checked">Messages show as soon as Dilla has checked them with the server.</string>
     <string name="d1_this_is_where_the_channel">This is where the channel begins.</string>
     <string name="d2_blocked_message">Blocked message</string>
     <string name="d2_hidden_text">Hidden text</string>
@@ -848,6 +850,7 @@
     <string name="shell_dms_open">Message</string>
     <string name="shell_dms_startGroup">Start group</string>
     <string name="shell_lightbox_close">Close</string>
+    <string name="shell_log_earlier">Load earlier</string>
     <string name="shell_log_empty">nothing here yet. Messages sent before this device joined are not shown.</string>
     <string name="shell_log_emptyMade">nothing here yet.</string>
     <string name="shell_log_loading">loading messages…</string>
@@ -868,6 +871,7 @@
     <string name="shell_message_reply">Reply</string>
     <string name="shell_message_replyDeleted">the original message was deleted</string>
     <string name="shell_message_replyJump">Go to the original message</string>
+    <string name="shell_message_replyMissing">the original message cannot be shown here</string>
     <string name="shell_message_retry">retry</string>
     <string name="shell_moderation_done">Done</string>
     <string name="shell_noServer_title">You are not in a server yet</string>

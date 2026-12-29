@@ -46,6 +46,7 @@ import chat.dilla.design.Type
 import chat.dilla.design.TypeToken
 import chat.dilla.design.Words
 import chat.dilla.design.isolated
+import chat.dilla.design.plain
 import chat.dilla.design.spokenName
 import chat.dilla.design.style
 import chat.dilla.home.ServerCount
@@ -86,7 +87,7 @@ fun PhoneHeader(title: String, onBack: () -> Unit, modifier: Modifier = Modifier
         if (sign.isNotEmpty()) DillaText(sign, Type.row, Modifier.unspoken(), Dilla.colors.textQuiet)
         DillaText(title, Type.row.copy(weight = BOLD), Modifier.weight(1f, fill = false), Colors.text, shorten = Shortening.Header, maxLines = 1)
         val beside = listOfNotNull(sub, about).joinToString(" · ")
-        if (beside.isNotEmpty()) DillaText(" · $beside", Type.extraSmall, Modifier.weight(1f, fill = false).semantics { text = AnnotatedString(beside) }, Dilla.colors.textQuiet, shorten = Shortening.About, maxLines = 1)
+        if (beside.isNotEmpty()) DillaText(" · $beside", Type.extraSmall, Modifier.weight(1f, fill = false).semantics { text = AnnotatedString(plain(beside)) }, Dilla.colors.textQuiet, shorten = Shortening.About, maxLines = 1)
     } else Column(Modifier.weight(1f).padding(vertical = Sizes.headerPadding).semantics(mergeDescendants = true) { heading() }) {
         Row {
             if (sign.isNotEmpty()) DillaText(sign, Type.row, Modifier.unspoken(), Dilla.colors.textQuiet)

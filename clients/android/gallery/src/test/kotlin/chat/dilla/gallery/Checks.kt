@@ -32,7 +32,7 @@ private val CONTROLS = listOf(SemanticsActions.OnClick, SemanticsActions.OnLongC
 private val Shown.controls: List<SemanticsNode> get() = parts.filter { node -> CONTROLS.any { it in node.config } && node.config.none { it.key.name == "LinkTestMarker" } }
 /** How a part is called in a finding. */
 private val SemanticsNode.called: String get() = speech().joinToString().ifEmpty { "a control without a name" }.let { "\"$it\"" }
-private val SemanticsNode.hasNoRoom: Boolean get() = size.width == 0 || size.height == 0
+internal val SemanticsNode.hasNoRoom: Boolean get() = size.width == 0 || size.height == 0
 
 private class Text(val node: SemanticsNode, val words: String, val layout: TextLayoutResult)
 /** Every text that is not blank, also inside of a control. */
@@ -99,16 +99,18 @@ private val STYLES: List<TypeToken> = Type.javaClass.methods.filter { it.returnT
  * - of a text that is half covered it says nothing;
  * - it knows the colour that was asked for. A text that is drawn half transparent with its parent is reported: give it a colour instead;
  * - what a sheet covers in a part without semantics is left out, and so is a control without a text;
- * - what [Floats] hides of a list, or its shadow, is left out;
+ * - what [Floats] hides of a list, or its shadow, counts only if no step of the walk shows it;
  * - an emoji has colours of its own: it counts as seen if its place is not all of one colour.
  */
 val everyTextIsSeen = Check { shown ->
     val floating = shown.parts.filter { Floats in it.config }
     shown.texts.filterNot { it.node.hasNoRoom || it.node.isCleared }.mapNotNull { text ->
-        if (floating.any { over -> over.boundsInRoot.inflate(over.layoutInfo.density.run { Sizes.shadowFloatingBlur.toPx() }).overlaps(text.node.boundsInRoot) && over.withAllBelow().none { it.id == text.node.id } }) return@mapNotNull shown.orElsewhere(this, text.node, null)
         val style = text.layout.layoutInput
         val colors = (listOf(style.style.color) + style.text.spanStyles.map { it.item.color }).filter { it.isSpecified }.ifEmpty { listOf(Color.Black) }.map { it.toArgb() }
-        shown.orElsewhere(this, text.node, if (if (EMOJI_ALONE.matches(text.words)) shown.picture.hasSeveralColors(text.node.boundsInRoot) else shown.picture.has(colors, text.node.boundsInRoot)) null else "\"${text.words}\" is not to be seen: something is painted over it")
+        val finding = if (if (EMOJI_ALONE.matches(text.words)) shown.picture.hasSeveralColors(text.node.boundsInRoot) else shown.picture.has(colors, text.node.boundsInRoot)) null else "\"${text.words}\" is not to be seen: something is painted over it"
+        // Where something floats over it a pull brings it out, so another step has to show it. What does not scroll stays hidden.
+        val isUnder = finding != null && text.node.scrolls() && floating.any { over -> over.boundsInRoot.inflate(over.layoutInfo.density.run { Sizes.shadowFloatingBlur.toPx() }).overlaps(text.node.boundsInRoot) && over.withAllBelow().none { it.id == text.node.id } }
+        if (isUnder && !shown.opening) { shown.page.under[this to text.node.id] = "\"${text.words}\" is only ever seen under what floats over it"; null } else shown.orElsewhere(this, text.node, finding)
     }
 }
 /** A flag is two letters of its own kind, and a keycap a digit in a box. */
@@ -260,4 +262,14 @@ class FixedSizes {
         val (found, known) = marked[id].orEmpty() to allowed[id].orEmpty()
         (found - known).map { "$id: \"$it\" does not grow with the text, and the list of what may does not say so" } + (known - found).map { "$id: \"$it\" is on the list of what does not grow, and is not there" }
     }
+}
+
+/** The pages with something that [Floats], each needs its place on a list: what it covers of a list is no finding at once. At a larger text a page may have it that has none as designed. */
+class Floating {
+    private val pages = linkedSetOf<String>()
+    val look = Check { shown ->
+        if (shown.page.factor == 1f && shown.parts.any { Floats in it.config }) pages += shown.page.id
+        emptyList()
+    }
+    fun problems(allowed: Set<String>): List<String> = (pages - allowed).map { "$it has something that floats, and the list does not say so" } + (allowed - pages).map { "$it has nothing that floats: take it off the list" }
 }

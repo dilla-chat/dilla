@@ -20,6 +20,8 @@ class SweepTest {
         none(found.filter { it.check == null }.map { it.text } + families.flatMap { family -> likeness.problems(family.built.fixtures.map { it.id }, SHOW_THE_SAME) })
     }
 
+    @Test fun whatFloatsIsOnTheList() = none(floats.problems(FLOATS.filter { id -> families.any { family -> family.built.fixtures.any { it.id == id } } }.toSet()))
+
     @Test fun whatDoesNotGrowIsOnTheList() = none(families.flatMap { family -> fixed.problems(family.built.fixtures.map { it.id }, DO_NOT_GROW) })
 
     @Test fun noTextIsCutAtTheLargestSize() = none(noTextIsCut, everyTextHasAStyle, everyTextIsSeen)
@@ -55,6 +57,9 @@ class SweepTest {
         val HELD_ASIDE = setOf("K-2-rows:part=swipes")
         val BY_PLACE = setOf(nothingLeavesTheSides, noTextIsCut, everyTextIsSeen)
 
+        /** Pages with something that floats over a list, as designed. */
+        val FLOATS = setOf("D-2.2", "I-3.2", "States-I-3:where=channel")
+
         /** By id, the texts that keep their size at every text size, such as initials: what a view marks with fixedSize(). */
         val DO_NOT_GROW: Map<String, Set<String>> = listOf("Start", "A-1.1", "A-1.2", "A-1.3", "Join", "Start:state=noaccount", "Start:state=unknown", "Start:state=otherinstance", "Start:state=wait", "Start:state=madeinvite", "Start:state=unfinished", "Start:state=unknowninvite", "Start:state=forget").associateWith { setOf("D") } + mapOf(
             "Main" to setOf("MI", "SA", "BJ"), "Servers" to setOf("MI", "SA", "BJ", "MC", "VA", "BW"), "C-5.1" to setOf("MI", "SA", "BJ", "MC", "VA", "BW"),
@@ -78,6 +83,7 @@ class SweepTest {
 
         val families = familiesToSweep(System.getProperty("dilla.family").orEmpty())
         val likeness = Likeness()
+        val floats = Floating()
         val fixed = FixedSizes()
         val spoken = Catalogue.entries.filter { it.read.isNotEmpty() }.associateBy { it.id }
         val order = readInOrder({ spoken[it]?.actions }) { page ->
@@ -89,7 +95,7 @@ class SweepTest {
         val found: List<Finding> by lazy {
             screenReaderOn(RuntimeEnvironment.getApplication())
             val sweep = Sweep()
-            val checks = listOf(noTextIsCut, everyTextHasAStyle, everyTextIsSeen, everyTargetIsLarge, everyControlIsNamed, noStopHasTooManyActions, nothingLeavesTheSides, nothingStandsInTheBars, order, likeness.look, fixed.look)
+            val checks = listOf(noTextIsCut, everyTextHasAStyle, everyTextIsSeen, everyTargetIsLarge, everyControlIsNamed, noStopHasTooManyActions, nothingLeavesTheSides, nothingStandsInTheBars, order, likeness.look, fixed.look, floats.look)
             sweep.run(families.flatMap { it.built.fixtures }, checks).also {
                 val times = sweep.times.map { (kind, times) -> "$kind: ${times.size} pages, ${times.sum()} ms, the slowest ${times.max()} ms\n" }
                 File("build/reports").apply { mkdirs() }.resolve("sweep-times.txt").writeText(times.joinToString(""))

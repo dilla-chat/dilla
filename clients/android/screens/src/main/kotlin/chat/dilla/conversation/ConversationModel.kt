@@ -37,6 +37,7 @@ sealed interface Place {
     data class Channel(val name: String, val server: String, val members: Int?) : Place { override fun toString() = printed(name, server, members) }
     /** [about]: how they are, or when they were last seen, as finished short text. */
     data class Dm(val person: Person, val about: String) : Place { override fun toString() = printed(person, about) }
+    /** [people]: how many they are, this person among them. */
     data class Group(val title: String, val people: Int) : Place { override fun toString() = printed(title, people) }
 }
 
@@ -47,12 +48,15 @@ sealed interface Content {
     data object WaitsForConnection : Content
     /**
      * [rows] from the oldest to the newest. [older]: what is before them. [startAt]: where it opens, which counts only then. Empty rows: nothing was ever
-     * written there, or, with [joinedLater], not since this device came.
+     * written there, or, with [joinedLater], not since this device came. That is so until it is known that nothing was there before.
      */
-    data class Rows(val rows: List<ConversationRow>, val older: Older = Older.None, val startAt: StartAt = StartAt.Newest, val joinedLater: Boolean = false) : Content
+    data class Rows(val rows: List<ConversationRow>, val older: Older = Older.None, val startAt: StartAt = StartAt.Newest, val joinedLater: Boolean = true) : Content
 }
-/** Offered: there are more, and the page asks for them by itself when the oldest are near. */
-enum class Older { None, Offered, Loading }
+/**
+ * Offered: there are more, and the page asks for them by itself when the oldest are near. NotNow: there are more, and the last try did not bring them or there is no
+ * connection; a person can ask again.
+ */
+enum class Older { None, Offered, Loading, NotNow }
 
 sealed interface StartAt {
     data object Newest : StartAt
@@ -73,6 +77,8 @@ sealed interface ConversationRow {
     /** The oldest row there is. */
     data object Beginning : ConversationRow
 }
+/** The page puts it below the newest, so it moves nobody who reads further up. */
+internal data class TypingRow(val typing: Typing) : ConversationRow
 
 sealed interface Typing {
     data class One(val name: String) : Typing { override fun toString() = printed(name) }

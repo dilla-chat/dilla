@@ -98,6 +98,16 @@ fun MessageBody.excerpt(opened: Opened = Opened(), holds: Excerpt.Holds? = null)
     is MessageBody.Blocked -> if (shown == null) Excerpt.Blocked else shown.excerpt(opened, holds)
     MessageBody.Deleted, MessageBody.Unreadable -> null
 }
+/** What stands for the message where it has no text; null where it is gone or cannot be read. Other: nothing that this app can name. */
+val MessageRow.holds: Excerpt.Holds?
+    get() = when {
+        body is MessageBody.Deleted || body is MessageBody.Unreadable -> null
+        files.isEmpty() -> Excerpt.Holds(Enclosed.Other)
+        else -> Excerpt.Holds(if (files.all { it is FileCard.Picture }) Enclosed.Picture else Enclosed.File, files.size)
+    }
+/** Of a newer Dilla: there is something, and nothing of it can be drawn. */
+val MessageRow.isUnknown: Boolean get() = files.isEmpty() && preview == null && ((body as? MessageBody.Blocked)?.shown ?: body as? MessageBody.Text)?.spans?.all { it.words.isBlank() } == true
+
 private val Span.words: String
     get() = when (this) {
         is Span.Plain -> text
@@ -113,6 +123,8 @@ private val Span.words: String
 sealed interface ReplyLine {
     data class To(val author: String, val excerpt: Excerpt) : ReplyLine { override fun toString() = printed(author, excerpt) }
     data object Deleted : ReplyLine
+    /** This device does not have it, which says nothing of whether it is still there. */
+    data object Missing : ReplyLine
 }
 
 sealed interface MessageMark {
@@ -122,6 +134,8 @@ sealed interface MessageMark {
     /** Written without a connection. It goes out by itself. */
     data object Waiting : MessageMark
     data object NotSent : MessageMark
+    /** Restored from the own backup. It is not drawn, and a reader hears it. */
+    data object FromArchive : MessageMark
     /** From before this person came: a member has handed it on. */
     data class SharedBy(val name: String) : MessageMark { override fun toString() = printed(name) }
 }

@@ -40,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -79,6 +80,7 @@ import chat.dilla.design.MayShorten
 import chat.dilla.design.Shortening
 import chat.dilla.design.Type
 import chat.dilla.design.fixedSize
+import chat.dilla.design.floats
 import chat.dilla.design.style
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
@@ -125,6 +127,20 @@ class SweepCheckTest {
         passes(everyTargetIsLarge) {
             BasicText(buildAnnotatedString { append("see "); withLink(LinkAnnotation.Clickable("wiki") {}) { append("the wiki") }; append(" and "); withLink(LinkAnnotation.Clickable("map") {}) { append("map") } })
         }
+    }
+
+    /** Something that floats is no excuse: a pull has to bring out what it covers. */
+    @Test fun whatIsOnlyEverUnderSomethingIsFound() {
+        @Composable fun Page(row: @Composable (Int) -> Unit, room: Int = 100, above: @Composable () -> Unit = {}) = Box(Modifier.fillMaxSize()) {
+            Column { above(); Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = room.dp)) { repeat(60) { row(it) } } }
+            Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().floats().background(Color.White)) { DillaText("newest", Type.row, Modifier.size(60.dp), Color.Red) }
+        }
+        passes(everyTextIsSeen) { Page({ Say("row $it", Modifier.height(50.dp)) }) }
+        finds("\"row 59\" is only ever seen under what floats over it", everyTextIsSeen) { Page({ Say("row $it", Modifier.height(50.dp)) }, room = 0) }
+        // One that nobody can see anywhere, under the line at one of the steps.
+        finds("\"row 9\" is not to be seen", everyTextIsSeen) { Page({ if (it == 9) Box { Say("row 9", Modifier.height(50.dp)); Box(Modifier.matchParentSize().background(Color.White)) } else Say("row $it", Modifier.height(50.dp)) }) }
+        // What stands still cannot be pulled out.
+        finds("\"field\" is not to be seen", everyTextIsSeen) { Box(Modifier.fillMaxSize()) { Say("general"); Say("field", Modifier.align(Alignment.BottomStart)); Box(Modifier.align(Alignment.BottomStart).size(200.dp).floats().background(Color.White)) { Say("newest", Modifier.padding(top = 20.dp)) } } }
     }
 
     @Test fun aCoveredControlIsFound() {
