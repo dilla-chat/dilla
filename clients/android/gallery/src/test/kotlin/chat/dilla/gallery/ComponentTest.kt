@@ -632,7 +632,7 @@ class ComponentTest : OnStage() {
         for ((factor, first, most) in listOf(Triple(1f, 48, 5), Triple(2f, 64, 3))) {
             var state by mutableStateOf(FieldState.Open("", FieldPlace.Thread))
             show(LookSettings(factor, contrast = false, reducedMotion = false)) {
-                Box(Modifier.testTag("$factor")) { MessageField(state, { if (it is FieldAction.Edit) state = state.copy(text = it.text) }) }
+                Box(Modifier.testTag("$factor")) { MessageField(state, { if (it is FieldAction.Edit) state = state.copy(text = it.written.text) }) }
             }
             val field = compose.onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("$factor")))
             val heights = (0..7).map { lines ->

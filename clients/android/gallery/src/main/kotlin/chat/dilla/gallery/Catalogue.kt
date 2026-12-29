@@ -2935,6 +2935,7 @@ object Catalogue {
             )),
         CatalogueEntry("44-2.2", "4.5 saving to photos was refused · sharing still works", Family.Conversation, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
         CatalogueEntry("48-1.1", "4.8 the keyboard is open on the smallest phone, 360 × 640 · a reply, the mention list, three attachments", Family.Conversation, listOf(Look.Normal, Look.Large, Look.Small), listOf(
+            "3 to pick from",
             "Back to Midgard Crew",
             "general · Midgard Crew · 5 members",
             "Threads",

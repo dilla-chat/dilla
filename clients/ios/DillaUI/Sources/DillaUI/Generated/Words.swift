@@ -1070,6 +1070,9 @@ public enum Words {
   /// This file is larger than {instance} allows.
   public static func eFileIsLargerThan(instance: String) -> String { Self.text("e.file_is_larger_than", instance) }
 
+  /// {n} to pick from
+  public static func eNToPickFrom(n: Int) -> String { Self.text("e.n_to_pick_from", n) }
+
   /// paused
   public static func ePaused() -> String { Self.text("e.paused") }
 

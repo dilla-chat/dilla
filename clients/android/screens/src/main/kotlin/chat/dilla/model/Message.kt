@@ -159,7 +159,7 @@ sealed interface FileCard {
     data class Picture(override val id: String, val picture: PictureRef, val state: PictureState) : FileCard
     /** [about]: its size, or how long it plays and its size. */
     data class File(override val id: String, val name: String, val about: String, val state: FileState) : FileCard { override fun toString() = printed(name) }
-    /** On its way out. [picture] is null for what is no picture. [isCleaned]: the engine reports whether a picture is cleaned; false until it does. */
+    /** On its way out. [picture] is null for what is no picture. [isCleaned] comes from the engine; the sentence is shown only when it is true of every picture. */
     data class Upload(override val id: String, val name: String, val picture: PictureRef?, val step: UploadStep, val isCleaned: Boolean = false) : FileCard { override fun toString() = printed(name) }
 }
 sealed interface PictureState {
@@ -245,7 +245,9 @@ sealed interface FieldState {
     /**
      * [left]: how many characters may still come, near the limit only; less than 0 are too many. [slowFor]: how long until the next message
      * may go; until then a person can write on, and only the sending waits. A change of an old message is no new one and waits for nothing. [fetchesPreview]: the page of a link is on its way.
-     * [cursor]: where it goes in a [text] that the person did not type, such as after a name that was picked; counted as in [FieldAction.Edit], null for the end.
+     * [text]: what the field begins with. From then on the field knows its own words, and the app never writes over them: it follows [Written]. [writing]: which
+     * text it is. With another number another text begins, such as a message that is changed, or the draft after that.
+     * [returned]: words that the app gives back. The field puts them before its own, once, and says so.
      * [filesAreFull]: more were picked than a message takes, and those did not come along.
      */
     data class Open(
@@ -258,7 +260,8 @@ sealed interface FieldState {
         val left: Int? = null,
         val slowFor: String? = null,
         val fetchesPreview: Boolean = false,
-        val cursor: Int? = null,
+        val writing: Int = 0,
+        val returned: List<Returned> = emptyList(),
         val filesAreFull: Boolean = false,
     ) : FieldState {
         /** Slow mode holds back what would be sent now. */
@@ -278,26 +281,40 @@ sealed interface FieldClosed {
     data object WaitsForUpdate : FieldClosed
 }
 
-/** What a typed @, # or : may mean. */
+/** A draft that was read late, or a message that could not be sent. [number]: higher than of all before it in this conversation. */
+data class Returned(val number: Int, val text: String) { override fun toString() = printed(number, text) }
+
+/** What a typed @, # or : may mean. [typed]: what stands in the field once it is picked, from the sign to the space behind it. */
 sealed interface Suggestion {
-    data class Someone(val person: Person) : Suggestion
-    data object Everyone : Suggestion
-    data class Channel(val name: String) : Suggestion { override fun toString() = printed(name) }
-    data class OfEmoji(val emoji: Emoji) : Suggestion
+    val typed: String
+    data class Someone(val person: Person) : Suggestion { override val typed get() = "@${person.handle} " }
+    data object Everyone : Suggestion { override val typed get() = "@everyone " }
+    /** [about]: where it stands among the others, if there are two of the name. */
+    data class Channel(val id: RemoteId, val name: String, val about: String? = null) : Suggestion { override val typed get() = "#$name "; override fun toString() = printed(name, about, id = id) }
+    /** Two of a server can have the same name; then the app says what to type for each. */
+    data class OfEmoji(val emoji: Emoji, override val typed: String = if (emoji is Emoji.Sign) "${emoji.text} " else ":${emoji.name}: ") : Suggestion { override fun toString() = printed(emoji, typed) }
 }
 
+/**
+ * All that stands in the field. [cursor]: how many characters stand before it, each counted once however many units the phone needs for it; null while a
+ * piece of the text is marked. It says which name or emoji is being written. [writing]: of which text, see [FieldState.Open]. [returned]: the highest number
+ * among the words given back that are in it.
+ */
+data class Written(val text: String, val cursor: Int?, val writing: Int = 0, val returned: Int = 0) { override fun toString() = printed(text) }
+
 sealed interface FieldAction {
+    /** Something was typed, or only the cursor went elsewhere. */
+    data class Edit(val written: Written) : FieldAction
     /**
-     * Something was typed, or only the cursor went elsewhere. [cursor]: how many characters stand before it, each counted once however many
-     * units the phone needs for it; null while a piece of the text is marked. It says which name or emoji is being written.
+     * [written] is to be sent, or to be the changed message. The field of a new message is empty from that moment, and what is typed next is the next message.
+     * What cannot be sent after all is given back. Two quick taps give two of them, the second with nothing in it.
      */
-    data class Edit(val text: String, val cursor: Int?) : FieldAction { override fun toString() = printed(text) }
-    /** Two quick taps give two of them, the second before the field could show that the first was taken: without [FieldState.Open.canSend] nothing is sent. */
-    data object Send : FieldAction
+    data class Send(val written: Written) : FieldAction
     data object Attach : FieldAction
-    /** Of the reply or of the edit. */
-    data object Cancel : FieldAction
-    data class Pick(val suggestion: Suggestion) : FieldAction
+    /** Of the reply or of the edit. [writing]: which text the field had. */
+    data class Cancel(val writing: Int) : FieldAction
+    /** The field has put it in already, [at] so many characters from the beginning. */
+    data class Pick(val suggestion: Suggestion, val at: Int, val written: Written) : FieldAction
     data class RemoveFile(val file: String) : FieldAction
     data class RetryFile(val file: String) : FieldAction
     data object RemovePreview : FieldAction

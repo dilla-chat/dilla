@@ -1828,6 +1828,11 @@ object Words {
     fun eFileIsLargerThan(instance: String): String =
         stringResource(R.string.e_file_is_larger_than, instance)
 
+    /** {n} to pick from */
+    @Composable
+    fun eNToPickFrom(n: Int): String =
+        stringResource(R.string.e_n_to_pick_from, n)
+
     /** paused */
     @Composable
     fun ePaused(): String =

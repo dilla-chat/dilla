@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -16,11 +18,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Constraints
+import chat.dilla.components.AboveField
 import chat.dilla.components.Announced
 import chat.dilla.components.AttachSheet
 import chat.dilla.components.CallBarView
@@ -28,8 +32,8 @@ import chat.dilla.components.CentredPage
 import chat.dilla.components.ConnectionLineView
 import chat.dilla.components.EmojiPicker
 import chat.dilla.components.EmptyPage
+import chat.dilla.components.FieldItself
 import chat.dilla.components.HeaderAction
-import chat.dilla.components.MessageField
 import chat.dilla.components.PhoneHeader
 import chat.dilla.components.Question
 import chat.dilla.components.SheetAction
@@ -37,6 +41,7 @@ import chat.dilla.components.SheetOver
 import chat.dilla.components.Suggestions
 import chat.dilla.components.Waiting
 import chat.dilla.components.isLowWindow
+import chat.dilla.components.rememberWriting
 import chat.dilla.design.Colors
 import chat.dilla.design.Dilla
 import chat.dilla.design.DillaText
@@ -49,28 +54,34 @@ import chat.dilla.design.safeName
 import chat.dilla.design.style
 import chat.dilla.model.FieldAction
 import chat.dilla.model.FieldState
+import chat.dilla.model.RemoteId
 import kotlin.math.roundToInt
 
-/** What people have written, and the field to write in. */
+/** What people have written, and the field to write in. [onAction] is told with each action for which conversation it is: the app may have gone on to another meanwhile. */
 @Composable
-fun ConversationScreen(state: ConversationState, send: (ConversationAction) -> Unit) = key(state.id) { Page(state, send) }
+fun ConversationScreen(state: ConversationState, onAction: (of: RemoteId, ConversationAction) -> Unit) = key(state.id) { Page(state) { onAction(state.id, it) } }
 
 @Composable
 private fun Page(state: ConversationState, send: (ConversationAction) -> Unit) = SheetOver(state.sheet?.let { sheet -> { Sheet(sheet, send) } }) {
     Column(Modifier.fillMaxSize().background(Colors.ground).windowInsetsPadding(WindowInsets.safeDrawing)) {
         if (state.connection != null) ConnectionLineView(state.connection)
         val isShort = isShort()
-        // A window that is low by itself has both in one line.
-        Header(state.place, isShort && !isLowWindow(), send)
         val onField = { action: FieldAction -> send(ConversationAction.Field(action)) }
         val suggestions = (state.field as? FieldState.Open)?.suggestions.orEmpty()
+        val writing = rememberWriting(state.field, onField)
+        // Told once for each list, and not again as it gets shorter.
+        val offered = remember(suggestions.isEmpty()) { suggestions.size }
+        Heard(suggestions.isEmpty(), if (offered > 0) Words.eNToPickFrom(offered) else null)
         Shared(
             Modifier.weight(1f),
+            // A window that is low by itself has both in one line.
+            header = { Header(state.place, isShort && !isLowWindow(), send) },
             messages = { Messages(state, send) },
             // Among the messages who is typing is a row of theirs.
             between = { Column { if ((state.content as? Content.Rows)?.rows.isNullOrEmpty()) state.seenTyping?.let { TypingLine(it) }; if (state.callBar != null) CallBarView(state.callBar, { send(ConversationAction.OnCall(it)) }) } },
-            suggestions = { if (suggestions.isNotEmpty()) Suggestions(suggestions, Modifier.padding(start = Sizes.composerPadding, end = Sizes.composerPadding, bottom = Sizes.composerGap)) { onField(FieldAction.Pick(it)) } },
-            field = { MessageField(state.field, onField, isShort = isShort, suggests = false) },
+            suggestions = { if (suggestions.isNotEmpty()) Suggestions(suggestions, Modifier.padding(start = Sizes.composerPadding, end = Sizes.composerPadding, bottom = Sizes.composerGap)) { writing?.pick(it) } },
+            above = { AboveField(state.field, onField, Modifier.verticalScroll(rememberScrollState()), isShort) },
+            field = { FieldItself(state.field, writing, onField) },
         )
     }
 }
@@ -84,29 +95,43 @@ private fun isShort(): Boolean {
 }
 
 /**
- * The height below the header, for all that wants some of it. The field comes first, then one line of the conversation, then [suggestions] as far as there is room, and the
- * messages have the rest. What stands [between] goes while the suggestions would have no room for one row.
+ * The height of the page, for all that wants some of it. The [field] comes first and is always whole. Then the [header], which goes where not even one line of the
+ * conversation would be left, on its side with a keyboard: the phone's own way back is still there. Then that line, then one of the [suggestions], then what stands
+ * [above] the field and scrolls in what it gets, then more of the suggestions; the messages have the rest. What stands [between] goes while the suggestions
+ * would have no room for one.
  */
 @Composable
-private fun Shared(modifier: Modifier, messages: @Composable () -> Unit, between: @Composable () -> Unit, suggestions: @Composable () -> Unit, field: @Composable () -> Unit) {
+private fun Shared(
+    modifier: Modifier, header: @Composable () -> Unit, messages: @Composable () -> Unit, between: @Composable () -> Unit, suggestions: @Composable () -> Unit, above: @Composable () -> Unit, field: @Composable () -> Unit,
+) {
     val text = Type.body.style(Colors.text)
-    Layout(listOf(messages, between, suggestions, field).map { part -> { Box(propagateMinConstraints = true) { part() } } }, modifier) { (first, second, third, last), room ->
+    Layout(listOf(header, messages, between, suggestions, above, field).map { part -> { Box(propagateMinConstraints = true) { part() } } }, modifier) { parts, room ->
+        val (top, list, line, names, extra) = parts.map { it.single() }
         val wide = room.copy(minHeight = 0)
+        fun Measurable.within(high: Int) = measure(wide.copy(maxHeight = high.coerceAtLeast(0)))
         val least = (text.fontSize.toPx() * text.lineHeight.value + Sizes.messagePaddingBottom.toPx() + Sizes.listPadding.toPx()).roundToInt()
-        fun within(high: Int) = wide.copy(maxHeight = high.coerceAtLeast(0))
-        val written = last.single().measure(within(room.maxHeight - least))
-        val middle = second.single().measure(within(room.maxHeight - least - written.height))
-        val free = room.maxHeight - least - written.height
-        val row = Sizes.touchTarget.roundToPx()
-        val hides = third.single().maxIntrinsicHeight(room.maxWidth) > 0 && free - middle.height < row
-        val listed = third.single().measure(within(if (hides) free else free - middle.height))
-        val above = room.maxHeight - written.height - listed.height - if (hides) 0 else middle.height
-        val read = first.single().measure(Constraints.fixed(room.maxWidth, above.coerceAtLeast(0)))
+        val written = parts.last().single().within(room.maxHeight)
+        val head = top.within(room.maxHeight)
+        val hasHead = room.maxHeight - written.height - head.height >= least
+        val start = if (hasHead) head.height else 0
+        val free = (room.maxHeight - written.height - start - least).coerceAtLeast(0)
+        val oneName = minOf(names.maxIntrinsicHeight(room.maxWidth), Sizes.touchTarget.roundToPx() * 3 / 2)
+        val with = extra.within(free - oneName)
+        val middle = line.within(free - with.height)
+        val hides = oneName > 0 && free - with.height - middle.height < oneName
+        val listed = names.within(free - with.height - if (hides) 0 else middle.height)
+        val fieldAt = room.maxHeight - written.height
+        val withAt = fieldAt - with.height
+        val listedAt = withAt - listed.height
+        val end = listedAt - if (hides) 0 else middle.height
+        val read = list.measure(Constraints.fixed(room.maxWidth, (end - start).coerceAtLeast(0)))
         layout(room.maxWidth, room.maxHeight) {
-            read.place(0, 0)
-            if (!hides) middle.place(0, above)
-            listed.place(0, room.maxHeight - written.height - listed.height)
-            written.place(0, room.maxHeight - written.height)
+            if (hasHead) head.place(0, 0)
+            read.place(0, start)
+            if (!hides) middle.place(0, end)
+            listed.place(0, listedAt)
+            with.place(0, withAt)
+            written.place(0, fieldAt)
         }
     }
 }

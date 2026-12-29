@@ -119,17 +119,16 @@ private fun linkTo(address: String) = text(Span.Link(link(address)))
 private fun afterOn(state: ConversationState, action: ConversationAction): ConversationState = when (action) {
     is ConversationAction.NewsGone, is ConversationAction.OpenNews -> state.copy(news = null)
     ConversationAction.CloseSheet, is ConversationAction.SendSmaller -> state.copy(sheet = null)
-    ConversationAction.Field(FieldAction.Attach) -> state.copy(sheet = ConversationSheet.Attach())
     is ConversationAction.OfEmoji -> state.copy(sheet = (state.sheet as? ConversationSheet.PickEmoji)?.let { sheet ->
         when (val picked = action.action) { is EmojiPickerAction.Search -> sheet.copy(state = sheet.state.copy(query = picked.query)); is EmojiPickerAction.ShowTab -> sheet.copy(state = sheet.state.copy(tab = picked.tab)); is EmojiPickerAction.Pick -> null }
     })
-    is ConversationAction.Field -> (state.field as? FieldState.Open)?.let { state.copy(field = fieldAfter(it, action.action)) } ?: state
+    is ConversationAction.Field -> if (action.action == FieldAction.Attach) state.copy(sheet = ConversationSheet.Attach()) else (state.field as? FieldState.Open)?.let { state.copy(field = fieldAfter(it, action.action)) } ?: state
     is ConversationAction.Act -> (state.content as? Content.Rows)?.let { content ->
         state.copy(content = content.copy(rows = content.rows.map { if (it is ConversationRow.Message && it.message.id == action.id) it.copy(message = it.message.copy(opened = OpenedParts(mapOf(it.message.id to it.message.opened)).after(it.message.id, action.action)[it.message.id])) else it }))
     } ?: state
     else -> state
 }
-private fun conversation(id: String, state: ConversationState, sideways: Boolean = false) = fixture(id, state, sideways, next = ::afterOn) { shown, send -> ConversationScreen(shown, send) }
+private fun conversation(id: String, state: ConversationState, sideways: Boolean = false) = fixture(id, state, sideways, next = ::afterOn) { shown, send -> ConversationScreen(shown) { _, action -> send(action) } }
 
 /** So many messages of every kind that comes often, for scripts/measure.sh. It is in no family, as no board has it. */
 internal fun longConversation(count: Int): Fixture {
@@ -191,10 +190,10 @@ private fun Fields() = Column(Modifier.fillMaxSize().background(Colors.ground).w
 
 /** Path 4: a photo for Mira. The picker is the phone's own, so one button stands for it. */
 @Composable
-private fun PhotoWalk() = Shown("photo", miraDm, ::photoAfter) { state, send -> ConversationScreen(state, send) }
+private fun PhotoWalk() = Shown("photo", miraDm, ::photoAfter) { state, send -> ConversationScreen(state) { _, action -> send(action) } }
 private fun photoAfter(state: ConversationState, action: ConversationAction): ConversationState = when {
     action is ConversationAction.Attach -> state.copy(sheet = null).field { copy(files = listOf(readyPhoto)) }
-    action == ConversationAction.Field(FieldAction.Send) && (state.field as FieldState.Open).canSend -> afterOn(state, action).let { sent ->
+    action is ConversationAction.Field && action.action is FieldAction.Send && (state.field as FieldState.Open).canSend -> afterOn(state, action).let { sent ->
         val field = state.field as FieldState.Open
         val photo = message("photo", ada, "20:14", text(field.text)).copy(files = listOf(FileCard.Picture("map", PictureRef(Cast.Files.map), PictureState.Ready)), marks = setOf(MessageMark.Sending), actions = unsent)
         sent.copy(content = (sent.content as Content.Rows).run { copy(rows = rows + ConversationRow.Message(photo)) })

@@ -75,7 +75,7 @@ class ConversationTest : OnPhone(conversation) {
         shown = state
         sent.clear()
         ends.clear()
-        show({ ConversationScreen(shown, ::take) }, width, height, text, keyboard, test)
+        show({ ConversationScreen(shown) { _, action -> take(action) } }, width, height, text, keyboard, test)
     }
     private fun change(to: ConversationState) { compose.runOnIdle { shown = to }; compose.waitForIdle() }
     private fun list() = compose.onNode(hasScrollToIndexAction())
@@ -84,7 +84,7 @@ class ConversationTest : OnPhone(conversation) {
     private fun topOf(words: String): Float? = parts().firstOrNull { node -> node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == words } == true && node.config.getOrNull(SemanticsActions.GetTextLayoutResult) != null }?.takeIf { it.boundsInRoot.height > 0 }?.positionInRoot?.y
     private fun seen(range: IntRange) = range.filter { at -> top(at) != null }
     /** What the places for a reader say. They are there before there is anything to say. */
-    private fun told(): String = parts().filter { it.config.getOrNull(SemanticsProperties.LiveRegion) != null && it.size.height <= it.density }.also { assertEquals(3, it.size) }.joinToString("") { it.config.getOrNull(SemanticsProperties.Text).orEmpty().joinToString() }
+    private fun told(): String = parts().filter { it.config.getOrNull(SemanticsProperties.LiveRegion) != null && it.size.height <= it.density }.also { assertEquals(4, it.size) }.joinToString("") { it.config.getOrNull(SemanticsProperties.Text).orEmpty().joinToString() }
 
     @Test fun itOpensAtTheNewestMessage() = page(state(rows(1..200))) { assertEquals(200, seen(1..200).last()) }
 
@@ -498,7 +498,7 @@ class ConversationTest : OnPhone(conversation) {
         shown = start
         sent.clear()
         ends.clear()
-        show({ val kept = rememberSaveableStateHolder(); if (isThere) kept.SaveableStateProvider("page") { ConversationScreen(shown, ::take) } }) {
+        show({ val kept = rememberSaveableStateHolder(); if (isThere) kept.SaveableStateProvider("page") { ConversationScreen(shown) { _, action -> take(action) } } }) {
             test { back -> compose.runOnIdle { isThere = false }; compose.waitForIdle(); compose.runOnIdle { shown = back; isThere = true }; compose.waitForIdle() }
         }
     }

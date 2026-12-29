@@ -62,6 +62,7 @@ import chat.dilla.model.ReplyLine
 import chat.dilla.model.Span
 import chat.dilla.model.ThreadChip
 import chat.dilla.model.UploadStep
+import chat.dilla.model.Written
 import chat.dilla.model.excerpt
 import chat.dilla.model.uploadFailed
 import java.io.File
@@ -230,22 +231,25 @@ class MessageTest : OnStage() {
     }
 
     @Test fun whatCannotBeSentIsNotSentByAQuickTapEither() {
-        val sent = mutableListOf<FieldState.Open>()
         val start = FieldState.Open("agreed", FieldPlace.Thread)
-        var state = start
-        // The screen has not yet shown that the first was taken, so the second comes as well.
-        show { MessageField(start, { action -> if (state.canSend) sent += state; state = fieldAfter(state, action) }) }
-        repeat(2) { compose.onNode(hasContentDescription("Send")).performTouchInput { click() } }
-        assertEquals(listOf(start), sent)
+        val photo = start.copy(text = "", files = listOf(FileCard.Upload("map", "map.jpg", PictureRef("map"), UploadStep.Ready("2 MB"))))
+        // The app has not shown yet that the first was taken.
+        for (state in listOf(start, photo)) {
+            val sent = mutableListOf<FieldAction>()
+            show { MessageField(state, { if (it is FieldAction.Send) sent += it }) }
+            repeat(2) { compose.onNode(hasContentDescription("Send")).performTouchInput { click() } }
+            assertEquals(listOf(FieldAction.Send(Written(state.text, state.text.length))), sent)
+            activity.close()
+        }
         val tooLong = start.copy(left = -1)
-        assertEquals(tooLong, fieldAfter(tooLong, FieldAction.Send))
+        assertEquals("what is too long is given back", listOf("agreed"), fieldAfter(tooLong, FieldAction.Send(Written("agreed", 6))).returned.map { it.text })
     }
 
     /** Slow mode holds back the sending, not the writing: who has just sent something writes the next one, with the keyboard up. */
     @Test fun slowModeOnlyHoldsBackTheSending() {
         var state by mutableStateOf(FieldState.Open("agreed", FieldPlace.Thread))
         val sent = mutableListOf<String>()
-        show { MessageField(state, { action -> if (action == FieldAction.Send && state.canSend) { sent += state.text; state = fieldAfter(state, action).copy(slowFor = "0:42") } else state = fieldAfter(state, action) }) }
+        show { MessageField(state, { action -> if (action is FieldAction.Send && state.canSend) { sent += state.text; state = fieldAfter(state, action).copy(slowFor = "0:42") } else state = fieldAfter(state, action) }) }
         fun field() = compose.onNode(hasSetTextAction())
         fun send() = compose.onNode(hasContentDescription("Send"))
         fun waits() = said().filter { "Slow mode is on" in it }
@@ -257,7 +261,7 @@ class MessageTest : OnStage() {
         field().performTextInput("and one more")
         assertEquals("and one more", state.text)
         send().assertIsNotEnabled()
-        assertEquals("what is over is not sent either", state, fieldAfter(state, FieldAction.Send))
+        assertEquals("nor is a tap that came too late", listOf("and one more"), fieldAfter(state, FieldAction.Send(Written("and one more", 12))).returned.map { it.text })
         // It runs down without a word of its own, or a reader would say it every second.
         state = state.copy(slowFor = "0:41")
         compose.waitForIdle()
@@ -337,7 +341,7 @@ class MessageTest : OnStage() {
         }
     }
 
-    /** The engine reports whether a picture is cleaned; false until it does. The page says it only when it is true of all of them. */
+    /** `isCleaned` comes from the engine; the sentence is shown only when it is true of every picture. */
     @Test fun hiddenDetailsAreOnlySaidToBeRemovedWhereTheyAre() {
         fun photo(id: String, isCleaned: Boolean) = FileCard.Upload(id, "$id.jpg", PictureRef(id), UploadStep.Ready("2 MB"), isCleaned)
         for ((files, says) in listOf(listOf(photo("a", true)) to true, listOf(photo("b", false)) to false, listOf(photo("c", true), photo("d", false)) to false, listOf(FileCard.Upload("e", "e.pdf", null, UploadStep.Ready("2 MB"))) to false)) {

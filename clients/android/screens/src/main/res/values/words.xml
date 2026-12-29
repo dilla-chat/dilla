@@ -383,6 +383,7 @@
     <string name="e_change_not_saved">Your change was not saved.</string>
     <string name="e_change_not_saved_code">Your change was not saved (%1$s).</string>
     <string name="e_file_is_larger_than">This file is larger than %1$s allows.</string>
+    <string name="e_n_to_pick_from">%1$,d to pick from</string>
     <string name="e_paused">paused</string>
     <string name="e_waiting_for_the_connection">waiting for the connection</string>
     <string name="e1_editing_your_message">Editing your message</string>

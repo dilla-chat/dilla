@@ -90,18 +90,28 @@ What this does not say: the emulator runs on a fast computer and paints without 
 ## (b) Writing
 
 ### Types (`chat.dilla.model`, `chat.dilla.conversation`)
-- `FieldState.Open(text, place, reply?, editing?, files, suggestions, left?, slowFor?, fetchesPreview, cursor?, filesAreFull)`, derived `canSend` and `waits`. `FieldState.Closed(reason)`.
+- `FieldState.Open(text, place, reply?, editing?, files, suggestions, left?, slowFor?, fetchesPreview, writing, returned, filesAreFull)`, derived `canSend` and `waits`. `FieldState.Closed(reason)`.
 - `Editing`: `open`, `saving`, `failed(code)`.
-- `FieldAction`: `edit(text, cursor?)`, `send`, `attach`, `cancel` (the reply or the edit), `pick(suggestion)`, `removeFile(id)`, `retryFile(id)`, `removePreview`.
-- **`cursor` is a number of code points**, not of UTF-16 units and not of `Character`s. In `edit` it is null while a piece of the text is marked. In the state it says where the cursor goes in a text that the person did not type, and null is the end.
-- `FileCard.upload(…, isCleaned)`: the engine reports whether a picture is cleaned; false until it does. The sentence about hidden details stands there only when it is true of every picture in the field.
+- `Written(text, cursor?, writing, returned)`: all that stands in the field. `FieldAction`: `edit(Written)`, `send(Written)`, `pick(suggestion, at, Written)`, `cancel(writing)` (the reply or the edit), `attach`, `removeFile(id)`, `retryFile(id)`, `removePreview`.
+- `Returned(number, text)`: words that the view-model gives back to the field.
+- `Suggestion`: `someone(person)`, `everyone`, `channel(id, name, about?)`, `ofEmoji(emoji, typed)`, each with `typed`, what stands in the field once it is picked. `about` is there where two channels have one name, and says where this one stands.
+- **Every action of the page says for which conversation it is** (`onAction(of: RemoteId, action)`), not only those of the field: the phone's own picker comes back long after it was opened.
+- **`cursor` and `at` are numbers of code points**, not of UTF-16 units and not of `Character`s. `cursor` is null while a piece of the text is marked.
+- `FileCard.upload(…, isCleaned)`: `isCleaned` comes from the engine; the sentence is shown only when it is true of every picture.
 - `ConversationState.sheet`: `attach(cameraIsOpen)`, `tooLarge(file, name, size, smaller?)`, `pickEmoji(id, state)`. The sheet stands in the state, so a turned phone still has it.
 - Actions: `closeSheet`, `attach(photos | camera | files)`, `openSettings`, `sendSmaller(file)`, `ofEmoji(EmojiPickerAction)`.
 
 ### No word is lost
 - **Each letter goes out as `edit` when it is typed.** The screen saves nothing itself, neither in what the system keeps of a page nor in a log, and has nothing left to save when the app is put aside.
-- What was typed and has not come back in the state yet stays in the field, also when the person leaves the field meanwhile. (The other fields of the app drop it there, since a view-model may refuse a letter. Of a message none is ever refused.)
-- A text that comes from the view-model and that the field has not sent itself is put in: a draft that is read a moment after the start, or a message that could not be sent and is given back.
+- **The words belong to the field, and the view-model follows.** `text` in the state is what the field begins with. From the first letter on the field does not look at it again: a text that comes back late, twice, shortened or otherwise changed leaves the field, its cursor and what the keyboard or a dictation is in the middle of alone.
+- **The field does itself, in the same moment as the tap,** what changes the text, and tells the result:
+  - `send`: the field is empty at once, and what is typed next is the next message. A second tap finds nothing to send. Only a changed message stays until it is saved.
+  - `pick`: what stands from the sign to the cursor becomes `typed`, whatever was typed there since the list came, and the cursor stands behind it.
+  - Whether Send is on goes by the words in the field, and by the rest of the state.
+- **The view-model can change the text in two ways only:**
+  - `writing` goes up by one: another text begins, such as a message that is changed, or the draft after that. The field takes `text`, the cursor at its end.
+  - `returned` gets a new entry: a draft that was read late, or a message that could not be sent. The field puts it before its own words with an empty line between, once for each number, leaves the cursor where one was writing, and tells with an `edit` whose `returned` is the highest number that is in it. While an old message is changed it waits: it belongs to the draft.
+- So no letter is ever on its way to a text that is no longer there, and nothing has to be merged or dropped.
 - Each conversation has its own draft, by `ConversationState.id`.
 - `Closed` shows the reason in the place of the field. When it opens again the draft is there again, from the view-model.
 - With a sheet open the field keeps its text and takes no letters.
@@ -109,25 +119,40 @@ What this does not say: the emulator runs on a fast computer and paints without 
 
 ### What it looks like
 - From the top: names to pick from, the strip of the reply or of the edit, the files, the preview that is fetched, the count of characters, slow mode, the field. The names lie above the call bar, over nothing.
-- **What is written comes first.** The field is always whole, and at least one line of the conversation is seen above it, on 360 x 640 with the keyboard and the largest letters too (`48-1.1`). The files scroll in the height that is left. Where not even one name would have room, the call bar gives way.
-- With the keyboard open the header has no second line, and the files are one line each. With the largest letters the files are away while there are names to pick from; they come back after the pick.
+- **What is written comes first.** The field and Send are always whole. Then come the header, one line of the conversation, one name to pick from, what stands over the field (it scrolls in the height that it gets), and the rest of the names. Upright there is always at least that one line, on 360 x 640 with the keyboard and the largest letters too (`48-1.1`). On its side with a keyboard the header goes where the line would have no room; the phone's own way back is still there. With the largest letters what stands over the field can have no height there either, the strip of the reply too, until the keyboard is closed. Where not even one name would have room, the call bar gives way.
+- With the keyboard open the header has no second line, and the files are one line each. The files are never away. With large letters their rows still show the picture.
+- The likeliest name is the first.
 - "jump to present" is left out where the list is lower than three touch targets.
 - With the largest letters the hint in the empty field is "Message", and a reader still hears "Message Mira".
 - Slow mode holds back only sending, and not the change of an old message.
+- Enter on the keyboard makes a new line; only the button sends.
 - Over the limit the count is red and Send is off. The text is never cut.
 
 ### What a reader has
 - The field's name stays when something stands in it. "3 characters too many" is also its error.
 - Send is off, and says so, while a file is not ready; the files say why.
+- When a list of names comes, "3 to pick from" is told, once for each list and not again as it gets shorter.
 - "Remove map.jpg" and "retry" are stops of their own.
 
 ### What the view-model owes this screen
-- It takes `edit` at once and gives it back in the state in the same order. It writes the draft down with a short delay, and at once when the app is put aside (`flush`).
-- With each text that it puts there itself it sets `cursor`, and takes it away again with the next `edit`.
-- **Open:** a message that could not be sent is put before what the field holds by then. An `edit` of the old text that is on its way at that moment must not overwrite it. The page cannot see that; the view-model has to compare with what it gave last.
-- To change a message puts the draft aside, and gives it back after saving and after cancelling.
-- Picking a name goes as `pick`; the view-model writes it into the text and sets `cursor` behind it.
-- A second `send` without `canSend` sends nothing.
+- **It takes the actions one after the other, each before it does anything else,** and `text` is then what the last one said. It writes the draft down with a short delay, and at once when the app is put aside (`flush`).
+- `writing` and the numbers in `returned` only go up while the conversation is open. An entry leaves `returned` when an action comes whose `returned` is as high.
+- **A draft that is read late:** until it is read, nothing is written over it. Then it goes into `returned`, and is stored as it was until the field says that it has it. A draft that is known as the page opens is simply `text`.
+- **A message that was refused,** also one whose `send` came as sending had just become impossible (too long, slow mode, closed): it goes into `returned`. It is stored until the field says that it has it, as the outbox has let go of it.
+- **To change a message** puts the draft aside and raises `writing`; saving and cancelling raise it again and bring the draft back. An action with the number from before belongs to the text from before: letters for the draft go to the draft that was put aside, and letters for a change that was cancelled go with it.
+- **The text of a change is never stored as the draft.** After the app was ended it would stand there as a new message. The draft is stored, and the change is gone.
+- `saving` ends by the engine's time limit, as `failed`: nobody can write meanwhile.
+- **What a pick becomes.** The field has the words, and the message has the id:
+
+  | Picked | In the field | In the message |
+  |---|---|---|
+  | A person | `@handle`, never the name that is shown | `<@id>` |
+  | Everyone | `@everyone` | `<@everyone>` |
+  | A channel | `#name` | `<#id>` |
+  | An own emoji | `:name:`, and `:name~2:` for the second of a name | `<:name:id>` |
+  | Another emoji | the emoji | the emoji |
+
+  `pick` says which one it is and where it stands (`at`). The view-model keeps that place while the text changes around it, and lets go of it when somebody writes into it. What was typed by hand is looked up by its handle or its name, and where that fits two, it stays text.
 - `left` comes only near the limit.
 
 ### What the engine gives today, and what is open
@@ -137,10 +162,11 @@ What this does not say: the emulator runs on a fast computer and paints without 
 | A message that was not in the outbox yet as the app was ended | yes: the next start makes it the draft (`features/sending.rs`) | |
 | A message that was refused comes back into the field | yes (`take_back`), before what stands there | |
 | A change that failed | the failure, yes | the desktop closes its field before the answer comes, so its text is lost there. A phone keeps it until the change is saved |
-| Names, channels and emoji to pick from | in the desktop's window (`composer.rs`), not in the engine | the same rules for both, from the engine |
+| Names, channels and emoji to pick from, and what they become in the message | in the desktop's window (`composer.rs`, `EmojiPicks`), not in the engine | the same rules for both, from the engine |
+| Which channel or own emoji was picked, after the app was ended | no: a stored draft has only its words | to store the ids with it. Until then `#name` and `:name:` in such a draft are looked up again, and where two have the name they stay text |
 | "120 characters left" | the limit counts bytes | the board counts characters. The number must be one that is true: with "å" or an emoji it goes down by more than one |
 | Files that are too many | more than 10 at once are refused together | the board leaves out only those over 10 |
 | Files: reading, preparing, uploading, waiting, failed | yes | |
 | "Send a smaller version" | no | until then `smaller` is null, and the sheet has only "Don’t send it" |
-| "The place it was taken and other hidden details are removed." | the engine reports whether a picture is cleaned; false until it does | |
+| "The place it was taken and other hidden details are removed." | `isCleaned` comes from the engine; the sentence is shown only when it is true of every picture | |
 | Slow mode, read only, a break until a time, a stop for a safety number | yes | |

@@ -447,6 +447,7 @@
     "e.file_is_larger_than": { "text": "This file is larger than {instance} allows.", "where": "T-E" },
     "e.change_not_saved": { "text": "Your change was not saved.", "where": "T-E" },
     "e.change_not_saved_code": { "text": "Your change was not saved ({code}).", "where": "T-E" },
+    "e.n_to_pick_from": { "text": "{n} to pick from", "where": "T-E" },
     "4_5.camera_is_blocked": { "text": "The camera is blocked. Allow Dilla to use the camera in the system settings, or choose from your photos.", "where": "States-44-2" },
     "4_5.blocked_open_settings": { "text": "blocked · open Settings", "where": "States-44-2" },
     "d_e_a.conversation_info": { "text": "Conversation info", "where": "DM" },
@@ -636,6 +637,7 @@
     "notify.channel.default": { "text": "default", "why": "the phone writes it small, as the value of a row" }
   },
   "neverOne": {
+    "e.n_to_pick_from": "1 to pick from reads the same",
     "g5.the_newest_n_are_shown": "how many a search shows at most, which is 50",
     "voice.volumeValue": "a share, not a count",
     "a2_step_1.sign_in_step_n_of": "the number of a step",

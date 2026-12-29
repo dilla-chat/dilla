@@ -162,6 +162,7 @@ import chat.dilla.model.PictureState
 import chat.dilla.model.Presence
 import chat.dilla.model.Reaction
 import chat.dilla.model.ReplyLine
+import chat.dilla.model.Returned
 import chat.dilla.model.Span
 import chat.dilla.model.StageAction
 import chat.dilla.model.StageTileState
@@ -170,6 +171,7 @@ import chat.dilla.model.ThreadChip
 import chat.dilla.model.TilePhase
 import chat.dilla.model.TrustStop
 import chat.dilla.model.UploadStep
+import chat.dilla.model.Written
 import java.io.File
 
 // The design's boards of components, one section a page. What a board draws comes first; below it stand the states it only names.
@@ -259,14 +261,21 @@ private val bridgeMap = LinkPreview(link(Cast.Hosts.maps), Cast.Links.mapTitle, 
 private fun open(text: String = "", place: FieldPlace = FieldPlace.Channel(Cast.Channels.general)) = FieldState.Open(text, place)
 /** What a field shows after an [action], as the client does it. */
 internal fun fieldAfter(state: FieldState.Open, action: FieldAction): FieldState.Open = when (action) {
-    is FieldAction.Edit -> state.copy(text = action.text, cursor = action.cursor)
-    FieldAction.Send -> if (!state.canSend) state else state.copy(text = "", reply = null, editing = null, files = emptyList())
-    FieldAction.Cancel -> state.copy(reply = null, editing = null)
-    is FieldAction.Pick -> state.copy(suggestions = emptyList())
+    is FieldAction.Edit -> state.follows(action.written)
+    is FieldAction.Send -> state.follows(action.written).let { now ->
+        if (now.canSend) now.copy(text = "", reply = null, editing = null, files = emptyList(), writing = if (now.editing != null) now.writing + 1 else now.writing)
+        // It is not sent after all, and the field has let go of it.
+        else if (action.written.text.isEmpty() || now.editing != null) now
+        else now.copy(text = "", returned = now.returned + Returned(maxOf(action.written.returned, now.returned.maxOfOrNull { it.number } ?: 0) + 1, action.written.text))
+    }
+    is FieldAction.Cancel -> if (action.writing != state.writing) state else state.copy(reply = null, editing = null, text = if (state.editing != null) "" else state.text, writing = if (state.editing != null) state.writing + 1 else state.writing)
+    is FieldAction.Pick -> state.follows(action.written).copy(suggestions = emptyList())
     is FieldAction.RemoveFile -> state.copy(files = state.files.filter { it.id != action.file })
     FieldAction.RemovePreview -> state.copy(fetchesPreview = false)
     FieldAction.Attach, is FieldAction.RetryFile -> state
 }
+/** The field has the words, and the app has them after it. What comes late for a text that is no longer written stays out of the next one. */
+private fun FieldState.Open.follows(written: Written) = if (written.writing != writing) this else copy(text = written.text, returned = returned.filter { it.number > written.returned })
 /** A field that takes what is typed. */
 @Composable
 internal fun TypedField(name: String, start: FieldState.Open) {
@@ -473,7 +482,7 @@ internal val components = Built(
                 TypedField("editing", open(Cast.Messages.shields).copy(editing = Editing.Open))
                 TypedField("near", open(Cast.Drafts.nearTheLimit, FieldPlace.Person(Cast.mira.name)).copy(left = 120))
                 TypedField("over", open(Cast.Drafts.overTheLimit, FieldPlace.Person(Cast.mira.name)).copy(left = -86))
-                TypedField("mention", open(Cast.Drafts.mention).copy(suggestions = listOf(Suggestion.Someone(mira), Suggestion.Everyone, Suggestion.Channel(Cast.Channels.general), Suggestion.OfEmoji(ownEmoji.first()))))
+                TypedField("mention", open(Cast.Drafts.mention).copy(suggestions = listOf(Suggestion.Someone(mira), Suggestion.Everyone, Suggestion.Channel(idOf("place"), Cast.Channels.general), Suggestion.OfEmoji(ownEmoji.first()))))
                 TypedField("preview", open(Cast.Links.map, FieldPlace.Thread).copy(fetchesPreview = true))
                 TypedField("files", open(Cast.Messages.hereTheyAre, FieldPlace.Room(Cast.Rooms.lounge)).copy(files = listOf(
                     FileCard.Upload("one", Cast.Files.map, PictureRef("map"), UploadStep.Uploading(0.5f), isCleaned = true), FileCard.Upload("two", Cast.Files.sunset, PictureRef("sunset"), UploadStep.Failed(Cast.Technical.otherError), isCleaned = true),

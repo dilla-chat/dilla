@@ -57,10 +57,9 @@ class SweepTest {
         val HELD_ASIDE = setOf("K-2-rows:part=swipes")
         val BY_PLACE = setOf(nothingLeavesTheSides, noTextIsCut, everyTextIsSeen)
 
-        /** By id, the beginnings of what a page does not have with the largest letters: a sheet is as high as it goes there, and the files make room for the names to pick from. */
+        /** By id, the beginnings of what a page does not have with the largest letters: a sheet is as high as it goes there. */
         val GIVES_WAY = mapOf(
             "K-3-messages:part=emoji" to setOf("Sheet size · "), "E-1.3" to setOf("Sheet size · "),
-            "48-1.1" to setOf("Waiting for uploads", "map.jpg", "Remove ", "bridge-at-sunset.jpg", "retry", "map-old.png", "The place it was taken"),
         )
 
         /** Pages with something that floats over a list, as designed. */

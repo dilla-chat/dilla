@@ -17,6 +17,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextInputSelection
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.text.TextRange
 import androidx.test.platform.app.InstrumentationRegistry
 import chat.dilla.conversation.Content
@@ -35,6 +36,11 @@ import chat.dilla.model.FieldAction
 import chat.dilla.model.FieldClosed
 import chat.dilla.model.FieldPlace
 import chat.dilla.model.FieldState
+import chat.dilla.model.RemoteId
+import chat.dilla.model.ReplyLine
+import chat.dilla.model.Returned
+import chat.dilla.model.Suggestion
+import chat.dilla.model.Written
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -45,9 +51,11 @@ import org.robolectric.RuntimeEnvironment
 class DraftTest : OnPhone(conversation) {
     private val words = "the bridge at eight, bring rope"
     private fun with(name: String, text: String = "", id: String = name) = ConversationState(idOf(id), Place.Dm(if (name == "Mira") Cast.mira.person() else Cast.lin.person(), "online"), Content.Rows(emptyList()), FieldState.Open(text, FieldPlace.Person(name)))
-    private fun ConversationState.typed(text: String) = copy(field = (field as FieldState.Open).copy(text = text, cursor = null))
+    private fun ConversationState.typed(text: String) = copy(field = (field as FieldState.Open).copy(text = text))
     private val sent = mutableListOf<ConversationAction>()
-    private fun edits() = sent.mapNotNull { ((it as? ConversationAction.Field)?.action as? FieldAction.Edit)?.text }
+    /** In which conversation. */
+    private val said = mutableListOf<RemoteId>()
+    private fun edits() = sent.mapNotNull { ((it as? ConversationAction.Field)?.action as? FieldAction.Edit)?.written?.text }
 
     private var shown by mutableStateOf(with("Mira"))
     /** An app that [keepsUp] shows what is typed at once; one that does not has it, and shows it later. */
@@ -55,8 +63,9 @@ class DraftTest : OnPhone(conversation) {
         shown = start
         sent.clear()
         show({
-            ConversationScreen(shown) { action ->
+            ConversationScreen(shown) { of, action ->
                 sent += action
+                said += of
                 val field = shown.field
                 if (keepsUp && action is ConversationAction.Field && field is FieldState.Open) shown = shown.copy(field = fieldAfter(field, action.action))
             }
@@ -79,6 +88,7 @@ class DraftTest : OnPhone(conversation) {
         change(with("Lin"))
         assertEquals("what was meant for Mira must not stand under Lin", "", written())
         field().performTextInput("and to you")
+        assertEquals("the app is told for whom", idOf("Mira") to idOf("Lin"), said.first() to said.last())
         change(with("Mira", words))
         assertEquals(words, written())
         change(with("Lin", "and to you"))
@@ -87,6 +97,9 @@ class DraftTest : OnPhone(conversation) {
         assertEquals("two people of one name", "", written())
         assertEquals("nobody but the person wrote", listOf(words, "and to you"), edits())
     }
+
+    private fun ConversationState.gives(number: Int, text: String) = copy(field = (field as FieldState.Open).let { it.copy(returned = it.returned + Returned(number, text)) })
+    private fun lastWritten() = ((sent.last() as ConversationAction.Field).action as FieldAction.Edit).written
 
     /** The app has the words, but has not come to show them yet. */
     @Test fun whoLeavesTheFieldFindsTheWordsThere() = page(with("Mira"), keepsUp = false) {
@@ -103,11 +116,12 @@ class DraftTest : OnPhone(conversation) {
 
     @Test fun whatWasNotSentComesBackBeforeWhatIsTypedSince() = page(with("Mira")) {
         field().performTextInput("since")
-        change(shown.typed("$words\nsince"))
-        assertEquals("$words\nsince", written())
-        assertEquals("one writes on where one was", TextRange(words.length + 6), cursor())
+        change(shown.gives(1, words))
+        assertEquals("$words\n\nsince", written())
+        assertEquals("one writes on where one was", TextRange(words.length + 7), cursor())
         field().performTextInput("!")
-        assertEquals("$words\nsince!", edits().last())
+        assertEquals("$words\n\nsince!", edits().last())
+        assertEquals("the app knows that they are there", emptyList<Returned>(), (shown.field as FieldState.Open).returned)
     }
 
     @Test fun theDraftSurvivesEveryStateOfTheScreen() = page(with("Mira")) {
@@ -137,7 +151,7 @@ class DraftTest : OnPhone(conversation) {
     @Test fun aDraftThatComesLateIsShown() {
         var isThere by mutableStateOf(true)
         shown = with("Mira", words)
-        show({ val kept = rememberSaveableStateHolder(); if (isThere) kept.SaveableStateProvider("page") { ConversationScreen(shown) { sent += it } } }) {
+        show({ val kept = rememberSaveableStateHolder(); if (isThere) kept.SaveableStateProvider("page") { ConversationScreen(shown) { _, action -> sent += action } } }) {
             field().performTextInputSelection(TextRange(5))
             sent.clear()
             compose.runOnIdle { isThere = false }
@@ -162,25 +176,81 @@ class DraftTest : OnPhone(conversation) {
         assertEquals(TextRange(5), cursor())
     }
 
-    /** What the phone's keyboard does last before a name is picked is still on its way as the name comes. */
-    @Test fun afterAPickOneWritesOnBehindTheName() = page(with("Mira", "thanks @mi, you too")) {
-        field().performTextInputSelection(TextRange(10))
-        assertEquals("the app knows which name is being written", 10, ((sent.last() as ConversationAction.Field).action as FieldAction.Edit).cursor)
-        field().performTextInputSelection(TextRange(0, 10))
-        assertEquals("a piece is marked, and no name is being written", null, ((sent.last() as ConversationAction.Field).action as FieldAction.Edit).cursor)
-        val open = shown.field as FieldState.Open
-        change(shown.copy(field = open.copy(text = "thanks @Mira , you too", cursor = 13)))
-        assertEquals(TextRange(13), cursor())
+    /** The field puts the name in itself, at once, so that nobody can write into what it replaces. */
+    @Test fun afterAPickOneWritesOnBehindTheName() = page(with("Mira", "\uD83E\uDDCC thanks @mi, you too"), keepsUp = false) {
+        field().performTextInputSelection(TextRange(13))
+        assertEquals("an emoji is one sign for a person and two units for the phone", 12, lastWritten().cursor)
+        field().performTextInputSelection(TextRange(0, 13))
+        assertEquals("a piece is marked, and no name is being written", null, lastWritten().cursor)
+        field().performTextInputSelection(TextRange(13))
+        change(shown.copy(field = (shown.field as FieldState.Open).copy(suggestions = listOf(Suggestion.Someone(Cast.mira.person())))))
+        compose.onNode(hasText("@mira", substring = true) and hasClickAction()).performClick()
+        assertEquals("\uD83E\uDDCC thanks @mira , you too", written())
+        assertEquals("the app knows where it is", FieldAction.Pick(Suggestion.Someone(Cast.mira.person()), 9, Written("\uD83E\uDDCC thanks @mira , you too", 15)), (sent.last() as ConversationAction.Field).action)
+        assertTrue("one is still in the field", isIn())
         field().performTextInput("!")
-        assertEquals("thanks @Mira !, you too", edits().last())
-        // An emoji is one sign for a person and two units for the phone.
-        change(shown.copy(field = open.copy(text = "\uD83E\uDDCC here", cursor = 1)))
-        assertEquals(TextRange(2), cursor())
+        assertEquals("\uD83E\uDDCC thanks @mira !, you too", written())
     }
+
+    /** An app that takes what the field says one by one, and shows what came of it only when it [catchesUp]. */
+    private inner class SlowApp {
+        private val inbox = ArrayDeque<FieldAction>()
+        val outbox = mutableListOf<String>()
+        var state = with("Mira", id = "slow ${count++}")
+        private val field get() = state.field as FieldState.Open
+        fun takes(of: RemoteId, action: ConversationAction) { if (action is ConversationAction.Field && of == state.id) inbox += action.action }
+        fun catchesUp() {
+            while (inbox.isNotEmpty()) {
+                val action = inbox.removeFirst()
+                val after = fieldAfter(field, action)
+                if (action is FieldAction.Send && after.returned.none { it.text == action.written.text } && action.written.text.isNotEmpty()) outbox += action.written.text
+                state = state.copy(field = after)
+            }
+            change(state)
+        }
+        fun offers(vararg names: Suggestion) { state = state.copy(field = field.copy(suggestions = names.toList())); change(state) }
+        /** It takes what the field has said so far, as it was said before. */
+        fun givesBack(text: String) { catchesUp(); returns += 1; state = state.gives(returns, text); change(state) }
+        private var returns = 100
+        fun all() = (outbox + written()).joinToString("|")
+    }
+    private var count = 0
+    /** Does the [steps] in every order in which an app can fall behind: after each step it catches up or not. All that was written is somewhere at the end, and only once. */
+    private fun howeverLate(steps: List<SlowApp.() -> Unit>, end: String) {
+        lateinit var app: SlowApp
+        show({ ConversationScreen(shown) { of, action -> app.takes(of, action) } }) {
+            for (late in 0 until (1 shl steps.size)) {
+                app = SlowApp()
+                change(app.state)
+                steps.forEachIndexed { at, step -> app.step(); if (late shr at and 1 == 0) app.catchesUp() }
+                app.catchesUp()
+                assertEquals("late: ${late.toString(2)}", end, app.all())
+                assertEquals("and the app has the same", written(), (app.state.field as FieldState.Open).text)
+            }
+        }
+    }
+    private fun type(text: String): SlowApp.() -> Unit = { field().performTextInput(text) }
+    private val tapSend: SlowApp.() -> Unit = { compose.onNode(hasContentDescription("Send")).performClick(); compose.waitForIdle() }
+
+    @Test fun quickLettersAfterSendingBeginTheNextMessage() =
+        howeverLate(listOf({ type("see you")(); catchesUp(); tapSend() }, type("at"), type(" eight"), tapSend, type("!")), "see you|at eight|!")
+
+    @Test fun quickLettersAfterAPickStandBehindTheName() = howeverLate(
+        listOf<SlowApp.() -> Unit>({ type("hi @mi")(); catchesUp(); offers(Suggestion.Someone(Cast.mira.person())) }, type("r"), { compose.onNode(hasText("@mira", substring = true) and hasClickAction()).performClick() }, type("you"), type(" too")), "hi @mira you too",
+    )
+
+    @Test fun quickLettersAroundWordsThatComeBackAreKept() =
+        howeverLate(listOf(type("one"), type(" two"), { givesBack("refused") }, type(" three"), { givesBack("again") }, type(" four")), "again\n\nrefused\n\none two three four")
+
+    @Test fun quickLettersBeforeALateDraftAreKept() = howeverLate(listOf(type("h"), type("i"), { givesBack("the old draft") }, type("!")), "the old draft\n\nhi!")
+
+    /** The first is refused after the second was begun. */
+    @Test fun whatIsRefusedAfterSendingComesBackOnce() =
+        howeverLate(listOf({ type("first")(); catchesUp(); tapSend() }, type("sec"), { catchesUp(); givesBack(outbox.removeLast()) }, type("ond")), "first\n\nsecond")
 
     @Test fun aChangeThatWasNotSavedKeepsItsWords() = page(with("Mira")) {
         val open = shown.field as FieldState.Open
-        change(shown.copy(field = open.copy(text = "in. I bring the good shields", editing = Editing.Open)))
+        change(shown.copy(field = open.copy(text = "in. I bring the good shields", editing = Editing.Open, writing = 1)))
         field().performClick()
         field().performTextInputSelection(TextRange(28))
         field().performTextInput(" and rope")
@@ -197,7 +267,7 @@ class DraftTest : OnPhone(conversation) {
         assertTrue(compose.onAllNodes(hasText("E_NETWORK", substring = true)).fetchSemanticsNodes().isNotEmpty())
         assertTrue("one can try again", (shown.field as FieldState.Open).canSend)
         // The draft from before the change comes back with its end.
-        change(shown.copy(field = open.copy(text = words)))
+        change(shown.copy(field = open.copy(text = words, writing = 2)))
         assertEquals(words, written())
     }
 
@@ -206,6 +276,7 @@ class DraftTest : OnPhone(conversation) {
         field().performTextInput(words)
         for (sheet in listOf(ConversationSheet.Attach(), ConversationSheet.TooLarge("video", "troll-fight.mov", "212 MB", null))) {
             change(shown.copy(sheet = sheet))
+            assertEquals("nobody can write under it", 0, compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().count { it.layoutInfo.isPlaced && it.config.getOrElse(SemanticsProperties.Focused) { false } })
             change(shown.copy(sheet = null))
             assertEquals(words, written())
         }
@@ -226,6 +297,92 @@ class DraftTest : OnPhone(conversation) {
         for (set in listOf(Charsets.UTF_8, Charsets.UTF_16LE)) assertTrue("$set", words.toByteArray(set).toList() !in bytes.toList().windowed(words.toByteArray(set).size))
     }
 
+    /** Dictation and the keyboard's suggestions break off when a word changes under them. */
+    @Test fun anAppThatChangesATextOnItsWayBackChangesNothing() = page(with("Mira"), keepsUp = false) {
+        field().performTextInput("see you ")
+        field().performTextInputSelection(TextRange(3))
+        for (text in listOf("see you", "see", "", "see you ")) {
+            change(shown.typed(text))
+            assertEquals("see you " to TextRange(3), written() to cursor())
+        }
+    }
+
+    /** A letter that is typed again and again, and one state that stands for all of them. */
+    @Test fun whatWasSentDoesNotComeBack() = page(with("Mira"), keepsUp = false) {
+        field().performTextInput("a")
+        field().performTextReplacement("")
+        field().performTextInput("a")
+        change(shown.typed("a"))
+        compose.onNode(hasContentDescription("Send")).performClick()
+        change(shown.typed(""))
+        assertEquals("", written())
+        field().performTextInput("b")
+        assertEquals("b", edits().last())
+    }
+
+    /** It belongs to the draft, which is put aside, and not into the old message. */
+    @Test fun whatComesBackDuringAnEditWaitsForTheDraft() = page(with("Mira", "draft"), keepsUp = false) {
+        val open = shown.field as FieldState.Open
+        val edit = open.copy(text = "old", editing = Editing.Open, writing = 1, returned = listOf(Returned(1, "refused")))
+        change(shown.copy(field = edit))
+        assertEquals("old", written())
+        field().performTextInput("er")
+        assertEquals("the app knows that it is no draft", Written("older", 5, writing = 1, returned = 0), lastWritten())
+        compose.onNode(hasContentDescription("Send")).performClick()
+        assertEquals("a change stays until it is saved", "older", written())
+        change(shown.copy(field = edit.copy(text = "draft", editing = null, writing = 2)))
+        assertEquals("refused\n\ndraft", written())
+        assertEquals(Written("refused\n\ndraft", 14, writing = 2, returned = 1), lastWritten())
+    }
+
+    /** A word that the keyboard has not finished. */
+    @Test fun aHalfWrittenWordStaysWithTheKeyboard() = page(with("Mira")) {
+        field().performClick()
+        val keyboard = keyboard()
+        compose.runOnUiThread { keyboard.setComposingText("bri", 1) }
+        compose.waitForIdle()
+        assertEquals("bri", written())
+        compose.runOnUiThread { keyboard.setComposingText("bridge", 1) }
+        compose.waitForIdle()
+        compose.runOnUiThread { keyboard.commitText("bridges ", 1) }
+        compose.waitForIdle()
+        assertEquals("bridges ", written())
+        assertEquals(listOf("bri", "bridge", "bridges "), edits().distinct())
+    }
+
+    @Test fun whoHearsThePageIsToldThatThereAreNames() = page(with("Mira", "hi @mi"), keepsUp = false) {
+        fun told() = compose.onAllNodes(hasText("to pick from", substring = true)).fetchSemanticsNodes().filter { SemanticsProperties.LiveRegion in it.config }.map { it.config[SemanticsProperties.Text].joinToString() }
+        val field = shown.field as FieldState.Open
+        assertEquals(emptyList<String>(), told())
+        change(shown.copy(field = field.copy(suggestions = listOf(Suggestion.Someone(Cast.mira.person()), Suggestion.Everyone))))
+        assertEquals(listOf("2 to pick from"), told())
+        change(shown.copy(field = field.copy(suggestions = listOf(Suggestion.Someone(Cast.mira.person())))))
+        assertEquals("once for each list, and not with each letter", listOf("2 to pick from"), told())
+        change(shown.copy(field = field))
+        assertEquals(emptyList<String>(), told())
+    }
+
+    /** On its side with a keyboard, and upright with the largest letters under all that can stand over the field. */
+    @Test fun theFieldIsWholeWhereverThereIsLittleRoom() {
+        val answers = with("Mira", "found it").let { it.copy(content = writingAtTheWorst.content, field = (it.field as FieldState.Open).copy(reply = ReplyLine.To("Mira", excerptOf("send me the map")))) }
+        val full = answers.copy(field = (writingAtTheWorst.field as FieldState.Open).copy(text = "$words and shields and the ladder", suggestions = emptyList(), slowFor = "0:42", left = 12, fetchesPreview = true), connection = ConnectionLine.Offline)
+        for (text in listOf(1f, 2f)) for ((name, state) in mapOf("an answer" to answers, "all" to full)) for ((width, height, keyboard) in listOf(Triple(640, 360, 180), Triple(360, 640, KEYBOARD))) {
+            show({ ConversationScreen(state) { _, _ -> } }, width, height, text, keyboard) {
+                val where = "$name, $width x $height at $text"
+                assertWhole("the field, $where", field().fetchSemanticsNode())
+                assertWhole("Send, $where", compose.onNode(hasContentDescription("Send")).fetchSemanticsNode())
+                // The header is there only where a line of the conversation is as well.
+                val list = compose.onNode(hasScrollToIndexAction()).fetchSemanticsNode()
+                val back = compose.onNode(hasContentDescription("Back to messages")).fetchSemanticsNode()
+                if (back.layoutInfo.isPlaced) assertTrue("$where: ${list.boundsInRoot}", list.boundsInRoot.height >= 20 * text * list.layoutInfo.density.density && back.boundsInRoot.bottom <= list.boundsInRoot.top)
+                else assertTrue("$where: the header is only away on its side", width > height)
+                // Nothing lies over them.
+                val top = field().fetchSemanticsNode().boundsInRoot.top
+                for (other in compose.onAllNodes(hasText("Slow mode", substring = true) or hasText("Replying to", substring = true)).fetchSemanticsNodes()) if (other.layoutInfo.isPlaced) assertTrue("$where: ${other.boundsInRoot} over $top", other.boundsInRoot.bottom <= top)
+            }
+        }
+    }
+
     /** The largest letters on the smallest phone, with a call and files: while a name is being written there is room for the names, and after it all is there again. */
     @Test fun theNamesHaveRoomAndTheRestComesBack() {
         val room = writingAtTheWorst.copy(
@@ -233,16 +390,15 @@ class DraftTest : OnPhone(conversation) {
             field = (writingAtTheWorst.field as FieldState.Open).copy(text = "$words and shields and the long ladder for us all, @mi"),
         )
         var state by mutableStateOf(room)
-        show({ ConversationScreen(state) {} }, 360, 640, 2f, KEYBOARD) {
+        show({ ConversationScreen(state) { _, _ -> } }, 360, 640, 2f, KEYBOARD) {
             fun isThere(text: String) = compose.onAllNodes(hasText(text, substring = true) or hasContentDescription(text, substring = true)).fetchSemanticsNodes().any { it.layoutInfo.isPlaced }
             assertWhole("the field", field().fetchSemanticsNode())
             val name = compose.onAllNodes(hasText("@mira", substring = true) and hasClickAction()).fetchSemanticsNodes().single().boundsInRoot
             assertTrue("a whole name: $name", name.height >= 48 * compose.density.density)
-            assertTrue("the files make room", !isThere("map.jpg"))
             assertTrue("the call makes room", !isThere("12:04"))
             compose.runOnIdle { state = room.copy(field = (room.field as FieldState.Open).copy(suggestions = emptyList(), reply = null)) }
             compose.waitForIdle()
-            assertTrue("the files are back", isThere("map.jpg") || isThere("3 files"))
+            assertTrue("the files are there", isThere("map.jpg") || isThere("3 files"))
             assertTrue("the call is back", isThere("12:04"))
         }
     }
@@ -265,7 +421,7 @@ class DraftTest : OnPhone(conversation) {
 
     /** 48-1.1: the smallest phone, the keyboard, an answer, names to pick from and three files, with small and with the largest letters. */
     @Test fun theFieldAndOneMessageAreVisibleAtTheWorst() {
-        for (text in listOf(1f, 2f)) show({ ConversationScreen(writingAtTheWorst) { sent += it } }, 360, 640, text, KEYBOARD) {
+        for (text in listOf(1f, 2f)) show({ ConversationScreen(writingAtTheWorst) { _, action -> sent += action } }, 360, 640, text, KEYBOARD) {
             assertWhole("the field at $text", field().fetchSemanticsNode())
             assertWhole("Send at $text", compose.onNode(hasContentDescription("Send")).fetchSemanticsNode())
             val names = compose.onAllNodes(hasText("@mira", substring = true) and hasClickAction()).fetchSemanticsNodes().single().boundsInRoot
