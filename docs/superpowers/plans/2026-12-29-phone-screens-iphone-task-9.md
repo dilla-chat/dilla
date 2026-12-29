@@ -118,8 +118,8 @@ What this does not say: the emulator runs on a fast computer and paints without 
 
 ### What it looks like
 - From the top: names to pick from, the strip of the reply or of the edit, the files, the preview that is fetched, the count of characters, slow mode, the field. The names lie above the call bar, over nothing.
-- **What is written comes first.** The field and Send are always whole. Then come the header, one line of the conversation, one name to pick from, what stands over the field (it scrolls in the height that it gets), and the rest of the names. **Before all of these comes the strip of the reply or of the change, as nobody may send without seeing what they answer or change;** a field of several lines has fewer for that, and scrolls. Upright there is always at least that one line, on 360 x 640 with the keyboard and the largest letters too (`48-1.1`). On its side with a keyboard the header goes where the line would have no room; the phone's own way back is still there. Where not even one name would have room, the call bar gives way.
-- With the keyboard open the header has no second line, and the files are one line each. The files are never away. With large letters their rows still show the picture.
+- **What is written comes first, and what gives way in which order stands in (e) 8**, for this part as well.
+- With the keyboard open the header has no second line, and the files are small: one line of pictures, or with large letters their count.
 - The likeliest name is the first.
 - "jump to present" is left out where the list is lower than three touch targets.
 - With the largest letters the hint in the empty field is "Message", and a reader still hears "Message Mira".
@@ -210,19 +210,20 @@ What this does not say: the emulator runs on a fast computer and paints without 
 | Who reacted | up to three: this person first, then the newest (`Reaction.reactors`) | everybody; until then "and 4 more" |
 | A removal, a reaction or a pin on its way, or failed | yes (`PendingAction`: its own `msg_id`, `kind`, `failed`, `reason`); `retry` and `discard` take that id. `retry` refuses one that has not failed, but `discard` also drops one that is still on its way | the view-model looks whether that change has failed before it calls `discard` |
 | Retry of a message whose file is gone | a sentence on the desktop (`shell.message.attachmentGone`) | not on this page yet |
-| The five recent emoji | yes: the engine keeps up to 32, newest first, in the account's record (`emoji.recent`), the same on every device. The sheet shows the first five; what is picked is told to the engine (`picked`). The phone keeps no list of its own | the desktop shows no row to a new account. The phones show the five of the board then, `firstEmoji` in `clients/phone-core/design/values.json`, and they fill the row while fewer than five were picked |
+| The five recent emoji | yes: the engine keeps up to 32, newest first, in the account's record (`emoji.recent`), the same on every device. The sheet shows the first five; what is picked is told to the engine (`picked`). The phone keeps no list of its own | the desktop shows no row to a new account. The phones show the five of the board then, `firstEmoji` in `clients/phone-core/design/values.json`, and they fill the row while fewer than five were picked, without one that stands there already |
 | Sound and video in place | not part of this | comes with the viewer, (c2) |
 
 ## (e) The design's answers of 29 December
 
-The numbers are those of `Open-T`, which has the words and what a reader hears. This part holds what the page and the view-model do. Points 3, 4, 6 and 10 come with the screens they belong to.
+The numbers are those of `Open-T`, which has the words and what a reader hears. This part holds what the page and the view-model do. Points 3, 4 and 10 come with the screens they belong to. Of point 6, 6a (the title of a conversation at the largest text: one line, shortened, in a header 64 high without a second line; a reader has the full name) and 6c (the title of a sheet wraps and is never shortened) belong to this page and come with part (c2); 6b (the name of a server) belongs to Home and comes after Task 9.
 
 ### 1 Who is typing
-- One line, at least 22 high (`typing-line-height`), between the list and what stands over the field. It is there with and without messages, fades in and out in 120 ms, and is not announced.
+- One line, at least 22 high (`typing-line-height`), between the list and what stands over the field. It is there with and without messages, fades in and out in 120 ms, and is not announced. A reader meets it as one stop between the list and the field.
 - **At the newest message the list rises by its height, and goes down again. Whoever has gone up sees nothing move:** the list gets lower at its lower end, and in the same frame it is scrolled by as much. It never changes while the list moves or a finger is on it.
 - "At the newest" is as before: within one touch target of the end.
 
 ### 2 The states of a conversation
+- The field works during the first load and in an empty conversation.
 - **Nobody has written there yet**, known for sure (`joinedLater` is false). At the foot of the list, one stop: in a channel the sign, "Welcome to #general", "This is where the channel begins.", "nothing here yet."; with a person their picture, name, handle and "This is the start of your conversation."; in a group its title and that sentence. The first message comes below these lines, and they stay as the oldest row (`beginning`). With `joinedLater` it stays "nothing here yet." and "Messages sent before this device joined are not shown.", in the middle.
 - **The first load:** "loading messages…" is one quiet line beside the spinner, in the middle, and is told once. After five seconds as before.
 - **Older ones could not be loaded:** "Older messages could not be loaded." and "Try again" are the first row, told once as it comes. The list stays where it is. Asked again by the button, or by itself when the row has been out of sight and comes back. Without a connection it is the same: `offered` until the page asks, and then `failed`.
@@ -240,16 +241,19 @@ The numbers are those of `Open-T`, which has the words and what a reader hears. 
 - The dimming is as strong as the sheet is far up, also under a finger, and both take 220 ms down (`scrim-out`, `sheet-down`) and 280 up. With reduced motion both cross-fade in 120. The page takes touches when both are gone, and not before.
 
 ### 8 Little height
-- **What gives way, first to last:** the header, the typing line, the conversation down to one line, the names to pick from down to one, the files down to their count, the call bar down to one line of 28 (`call-bar-one-line-height`). What stands over the field besides these scrolls. **Never gone:** the call bar, the strip of the reply or the change, one line of text, and Send.
-- The header and the typing line go only where the others do not fit in their least form together with them; `48-1.1` draws all of them on 360 x 640. A field of several lines shrinks to one line before anything of the least forms goes.
-- The call bar as one line stands at the top, under the status bar: "Voice connected · Lounge" and at its end "microphone on" or "muted"; while it comes back "Rejoining Lounge…". It is one stop and no button: 28 is too low for a finger.
+- **What gives way, first to last:** the header, the typing line, the conversation down to one line, the names to pick from down to one, the files down to their count, the call bar down to one line of 28 (`call-bar-one-line-height`). What stands over the field besides these scrolls. **Never gone:** the call bar, the strip of the reply or the change, one line of text, and Send. `Open-T` begins with the tabs; this page has none.
+- **How that is reckoned:** first look whether all of them fit in their least form together with the header and the typing line, as `48-1.1` draws on 360 x 640. If not, the header goes, and if that is not enough the typing line too. The room that is left over the least forms is then given back from the end of the list: first to the call bar, then the files, the names, and last the conversation. A field of several lines shrinks to one line before anything of the least forms goes.
+- The call bar as one line of 28 is the step after the one line at the height of a touch target that a low window has, see (a). It stands at the top, under the status bar: "Voice connected · Lounge", or in a call that is no room "Voice connected · Mira", and at its end "microphone on" or "muted"; while it comes back "Rejoining Lounge…". It is one stop and no button: 28 is too low for a finger.
 - Where the conversation has less than one and a half touch targets, it is the newest messages with one line each, the name and how it begins. Hidden texts, and people who are blocked, are as in every other excerpt. Nothing can be tapped there.
 
 ### 9 Enter on a connected keyboard
-- **Enter sends only if the key comes from a real keyboard.** Android: the event's device is there and not virtual, and the event has no flag of a soft keyboard; the phone's input method has the key first, as it may close a word with it. iPhone: a `UIKeyCommand` or `pressesBegan`, never `\n` in the text. In doubt it is a new line.
-- Shift and Enter make a new line. Enter with another key held is not ours. A key that is held down sends once.
+- **Enter sends only if the key comes from a real keyboard.** Android: the event's device is there, is not virtual and has an alphabetic keyboard, and the event has no flag of a soft keyboard. So a barcode reader or a remote control does not send, unless it says of itself that it is such a keyboard. iPhone: a `UIKeyCommand` or `pressesBegan`, never `\n` in the text. The Enter of the number block counts. In doubt it is a new line.
+- **While the input method has a word marked in the field (`composition` on Android, `markedTextRange` on the iPhone), Enter belongs to the input method, on either phone.** The same holds for the arrows, Tab and Escape.
+- **One press does one thing.** Only its first event counts and never a repeat, and the press must have begun while the field had the cursor. So Enter that takes a name, or that was still held down from a button or a row before the field had the cursor, does not also send.
+- Shift and Enter make a new line. Enter with another key held is not ours.
 - Where Send is off, Enter does nothing, and it makes no new line either.
 - While a message is changed Enter saves and Escape cancels, as the cross does: after a change that was not saved it asks first. Escape also takes a reply away.
+- Enter and Escape go to the open list of names first, and only then to the change or the reply.
 - While names to pick from are open, one of them is marked, the first at the beginning; the arrows go through them and around, Enter and Tab take the marked one, and Escape closes the list until another word begins. The mark is only drawn once such a key was used or a keyboard is connected.
 - With a connected keyboard "Enter sends · Shift + Enter makes a new line" stands below the field, unless the height is short, and the field's hint is "Enter sends".
 
