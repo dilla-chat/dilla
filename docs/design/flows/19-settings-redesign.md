@@ -63,6 +63,7 @@ that file byte for byte. Unchanged copy keeps its old key (for example `devices.
 - `settingsRedesign.state.couldNotLoad.invites='Could not load invite links.'`
 - `settingsRedesign.state.couldNotLoad.log='Could not load the moderation log.'`
 - `settingsRedesign.state.couldNotLoad.welcome='Could not load the welcome settings.'`
+- `settingsRedesign.state.couldNotLoad.gifs='Could not load the GIF settings.'`
 - `settingsRedesign.state.retry='Try again'`
 - `settingsRedesign.signin.intro='Password and second factors for new devices.'`
 - `settingsRedesign.signin.group.password='Password'`
@@ -376,6 +377,8 @@ release notes' check list.
 - `settingsRedesign.state.couldNotLoad.invites`
 - `settingsRedesign.state.couldNotLoad.log`
 - `settingsRedesign.state.couldNotLoad.welcome`
+- `settingsRedesign.state.couldNotLoad.gifs`: in place of the GIF rows when they could not be read, with
+  `settingsRedesign.state.retry`
 - `settingsRedesign.devices.metaSince`
 - `settingsRedesign.keyboard.openSearchAlt`
 - `settingsRedesign.keyboard.openSettingsKeys`

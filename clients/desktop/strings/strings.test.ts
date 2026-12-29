@@ -58,7 +58,8 @@ describe('the copy rules', () => {
     // Flow 06 (web-3) adds 19: settings.nav.voice, settings.voice.* (15), settings.notify.sounds and settings.sound.voice / .ring.
     // Honest labels (2026-12-24) drops the 29 keys nothing reads: eleven notify.*, three appearance.theme.* and fifteen settings.voice.* (the browser's noise suppression notes among them).
     // The small client wins (2026-12-25) drop settings.voice.outputUnsupported, a browser's output limit.
-    assert.strictEqual((Object.keys(en).filter(k => /^(settings|devices|notify|appearance)\./.test(k))).length, 133); // live bug T9 adds notify.voice.hint and notify.ring.hint; 2026-11-04 adds the five devices.platform.* (the own device's informational platform tag); wave B Task 5 adds devices.removed and devices.unnamed; fix round 2 adds devices.subOwn and devices.subOther; flow 17 adds settings.nav.profile, EOD E7 adds six devices.rename*, web3.12.1 devices.renameServerReads; Signal task 10 fix round 1 adds the twelve notify.* of the prototype's rows and drops settings.voice.automaticBeta; task 10b drops the nine strings of the record-and-play test and the input meter (Let's check is signalSettings.voice.*)
+    // Quiet failures (2026-12-29) adds settings.password.error.already, .noAnswer and .unsure, what became of a password (+3).
+    assert.strictEqual((Object.keys(en).filter(k => /^(settings|devices|notify|appearance)\./.test(k))).length, 136); // live bug T9 adds notify.voice.hint and notify.ring.hint; 2026-11-04 adds the five devices.platform.* (the own device's informational platform tag); wave B Task 5 adds devices.removed and devices.unnamed; fix round 2 adds devices.subOwn and devices.subOther; flow 17 adds settings.nav.profile, EOD E7 adds six devices.rename*, web3.12.1 devices.renameServerReads; Signal task 10 fix round 1 adds the twelve notify.* of the prototype's rows and drops settings.voice.automaticBeta; task 10b drops the nine strings of the record-and-play test and the input meter (Let's check is signalSettings.voice.*)
     assert.ok(!Object.keys(en).includes('devices.error.other'));
     assert.ok(!Object.keys(en).includes('devices.cap'));
   });
@@ -98,7 +99,8 @@ describe('the copy rules', () => {
     // Its final review adds shell.moderation.refusedClock, a removal this device refuses itself (+1).
     // The reader's rule for a removal a device cannot check adds shell.message.deletedUnverified, shell.log.feedRefused,
     // shell.log.feedInvalid and shell.banner.channelUnavailable (+4).
-    assert.strictEqual((Object.keys(en).filter(k => k.startsWith('shell.'))).length, 190);
+    // Quiet failures (2026-12-29) adds shell.send.textBack, .placeGone and .filesGone, the notices of a refused message (+3).
+    assert.strictEqual((Object.keys(en).filter(k => k.startsWith('shell.'))).length, 193);
   });
   it('holds the conversation copy of L-COPY-03: chrome lower case, dialogs and refusals sentence case', () => {
     assert.strictEqual((Object.keys(en).filter(k => k.startsWith('shell.emoji.'))).length, 0);
