@@ -1384,6 +1384,7 @@ impl Render for SignupView {
 #[cfg(test)]
 mod tests {
     use dilla_client::keychain::MemoryKeychain;
+    use dilla_client::testing::scratch::ScratchDir;
     use gpui::{TestAppContext, VisualTestContext};
 
     use super::*;
@@ -1622,15 +1623,6 @@ mod tests {
         view.read_with(vcx, |v, _| assert!(!v.blocked()));
     }
 
-    /// A test's own folder, which goes with it.
-    struct Folder(PathBuf);
-
-    impl Drop for Folder {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
     /// Step 2 of a sign-up that has `kept` on this device, at an address where nothing answers. Answers whether the
     /// sign-in was asked for too.
     fn kept_keys(
@@ -1639,14 +1631,11 @@ mod tests {
     ) -> (
         Entity<SignupView>,
         &mut VisualTestContext,
-        Folder,
+        ScratchDir,
         Arc<std::sync::atomic::AtomicBool>,
     ) {
         let (view, vcx, _) = key_step(cx, || Ok(Printed::Sent));
-        let tag = format!("dilla-kept-keys-{}-{kept:?}", std::process::id());
-        let dir =
-            Folder(std::env::temp_dir().join(format!("{tag}-{:?}", std::thread::current().id())));
-        std::fs::create_dir_all(&dir.0).unwrap();
+        let dir = ScratchDir::in_temp("dilla-kept-keys");
         // A port that was free a moment ago: refused at once.
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let at = port.local_addr().unwrap();
@@ -1655,7 +1644,7 @@ mod tests {
         let signing_in = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let seen = signing_in.clone();
         view.update_in(vcx, |v, window, cx| {
-            v.root = Some(dir.0.clone());
+            v.root = Some(dir.to_path_buf());
             let mut flow = v.flow_for(server).unwrap();
             flow.hold_for_test([1; 16], kept);
             v.held = kept;

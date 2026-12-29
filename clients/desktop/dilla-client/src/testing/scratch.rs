@@ -1,6 +1,7 @@
-//! [`ScratchDir`]: the folder a test works in, under `target/`, gone once the test has passed.
+//! [`ScratchDir`]: the folder a test works in, under `target/` or the temp folder, gone once the test has passed.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 /// A folder of one test, removed when it is dropped; kept, and named on stderr, when a failing test drops it, because
@@ -17,6 +18,19 @@ impl ScratchDir {
     /// `target/<name>-<pid>`, empty.
     pub fn in_target(name: &str) -> Self {
         Self::under(&super::host::repo_root().join("target"), name)
+    }
+
+    /// `<temp folder>/<name>-<pid>-<n>`, empty, one for each call. It is the temp folder's real path: on macOS that has a
+    /// link in it (`/var`), and the store is never opened through one.
+    pub fn in_temp(name: &str) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let mut temp = std::env::temp_dir();
+        // On Windows the real path has a form of its own that not everything takes.
+        if cfg!(unix) {
+            temp = temp.canonicalize().expect("the temp folder");
+        }
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        Self::at(temp.join(format!("{name}-{}-{n}", std::process::id())))
     }
 
     /// `<base>/<name>-<pid>`, empty.

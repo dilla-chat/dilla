@@ -1212,8 +1212,8 @@ mod tests {
             }
         })
         .await;
-        let dir = tempfile::tempdir().unwrap();
-        let cfg = crate::instances::Instances::load(dir.path())
+        let dir = crate::testing::scratch::ScratchDir::in_temp("signin");
+        let cfg = crate::instances::Instances::load(&dir)
             .unwrap()
             .add(server)
             .unwrap();

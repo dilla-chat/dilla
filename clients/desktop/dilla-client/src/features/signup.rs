@@ -2382,12 +2382,14 @@ mod tests {
         assert_eq!(decode_invite(&enc("https://dilla.test/i/AB12#x")), None);
     }
 
+    use crate::testing::scratch::ScratchDir;
+
     /// An instance whose answers a test sets, and a sign-up there that [`Asking::app`] opens as a new start of the app does.
     struct Asking {
         cfg: InstanceConfig,
         kc: Arc<crate::keychain::MemoryKeychain>,
         answers: Arc<Mutex<Answers>>,
-        _dir: tempfile::TempDir,
+        _dir: ScratchDir,
     }
 
     struct Answers {
@@ -2449,8 +2451,8 @@ mod tests {
                 }
             })
             .await;
-            let dir = tempfile::tempdir().unwrap();
-            let cfg = crate::instances::Instances::load(dir.path())
+            let dir = ScratchDir::in_temp("signup");
+            let cfg = crate::instances::Instances::load(&dir)
                 .unwrap()
                 .add(server)
                 .unwrap();

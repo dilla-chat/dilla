@@ -285,6 +285,11 @@ jobs:
       - name: The audio callbacks' CPU figures (Linux)
         if: runner.os == 'Linux' && !cancelled()
         run: cargo test $GPUI_CRATES --lib --test audio --locked -- --show-output cpu_budget a_stalled_consumer || echo "::warning title=Audio callbacks::the repeat that prints the figures failed; the cargo test step before this one decides"
+      # macOS's temp folder has a link in its path, and a store is never opened through one: a test that forgets it is red
+      # here too (testing::scratch has the folder to take). The package list keeps the features, so nothing is built again.
+      - name: The lib tests with a link in the temp folder's path (Linux)
+        if: runner.os == 'Linux' && !cancelled()
+        run: ln -s "$RUNNER_TEMP" "$HOME/linked-tmp" && TMPDIR="$HOME/linked-tmp" cargo test $GPUI_CRATES --lib --locked
       # The vendored GPUI's Linux notification test claims org.freedesktop.Notifications on a session bus, so it runs on a
       # private one (DILLA_PRIVATE_BUS=1 is only safe under dbus-run-session; without it the test skips itself).
       - name: Linux notifications close and replace by tag (private session bus)
