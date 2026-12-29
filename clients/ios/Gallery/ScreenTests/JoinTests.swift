@@ -434,8 +434,13 @@ private let small = CGSize(width: 360, height: 640)
       await open(SignInState(instance: host.shown, problem: .accountMayExist, accountMayExist: true, accountIsMade: true)),
     ]
     for page in pages { #expect(page.spoken.filter { $0 == made }.count == 1 && !page.spoken.contains(unknown), "\(page.spoken)") }
+    // An invite to the same instance is refused for the same reason, so its field says the same.
+    let invited = await open(StartState(invite: Secret(Cast.Invites.raid), unfinished: .unknown(instance: host, isMade: true), inviteHost: host)).spoken
+    #expect(invited.filter { $0.contains(made) }.count == 2 && !invited.contains { $0.contains("does not know") }, "\(invited)")
     key.forget = .asked
-    #expect(await open(key).spoken.contains(Words.a3ForgetMadeSignUpText()))
+    for page in [await open(key), await open(StartState(unfinished: .unknown(instance: host, forget: .asked, isMade: true)))] {
+      #expect(page.spoken.contains(Words.a3ForgetMadeSignUpText()) && !page.spoken.contains(Words.a3ForgetSignUpText()))
+    }
   }
 
   /// Somebody else signs in where an account may exist: it is said once, and does not stand in the way.

@@ -150,6 +150,20 @@ import UIKit
     return found
   }
 
+  /// Between the lightest and the darkest point there, as WCAG counts it.
+  func contrast(in area: CGRect) -> Double {
+    let area = area.intersection(CGRect(x: 0, y: 0, width: wide / Self.scale, height: high / Self.scale))
+    var (least, most) = (1.0, 0.0)
+    for y in Int(area.minY) * Self.scale..<Int(area.maxY) * Self.scale {
+      for x in Int(area.minX) * Self.scale..<Int(area.maxX) * Self.scale {
+        let parts = (0..<3).map { Double(pixels[(y * wide + x) * 4 + $0]) / 255 }.map { $0 <= 0.04045 ? $0 / 12.92 : pow(($0 + 0.055) / 1.055, 2.4) }
+        let light = 0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2]
+        (least, most) = (min(least, light), max(most, light))
+      }
+    }
+    return (most + 0.05) / (least + 0.05)
+  }
+
   var colours: Int { Set(stride(from: 0, to: pixels.count, by: 4).map { [pixels[$0], pixels[$0 + 1], pixels[$0 + 2]] }).count }
 
   func isLike(_ other: Picture) -> Bool { pixels == other.pixels }

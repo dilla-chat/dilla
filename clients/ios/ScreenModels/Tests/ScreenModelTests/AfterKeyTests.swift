@@ -122,7 +122,13 @@ private func shared(_ name: String) throws -> [String: Any] {
   }
 
   @Test func whatAPressDoesFirst() throws {
-    for row in try rows("asked") { #expect(try state(row["before"]).asked == state(row["next"])) }
+    var whats: Set<String> = []
+    for row in try rows("asked") {
+      #expect(try state(row["before"]).asked == state(row["next"]))
+      let before = try #require(row["before"] as? Row)
+      whats.insert([before["held"] as? String ?? "keys", try before["failure"].map { try word($0).0 } ?? "nothing wrong", before["refusal"] == nil ? "" : "refused"].joined(separator: " ").trimmingCharacters(in: .whitespaces))
+    }
+    #expect(whats == ["keys nothing wrong", "keys connectionDropped", "keys otherInstance", "keys failed", "keys tooManyTries", "unsure connectionDropped refused", "unfinished tooManyTries"], "a row is missing or new")
     var seen: Set<String> = []
     for row in try rows("startOver") {
       seen.insert(try word(row["held"]).0)
@@ -143,7 +149,9 @@ private func shared(_ name: String) throws -> [String: Any] {
   }
 
   @Test func whereForgettingLeads() throws {
+    var seen: Set<String> = []
     for row in try rows("forgetResumed") {
+      seen.insert("\(try word(row["answer"]).0) \(try word(row["held"]).0)")
       let next: Forgetting = switch row["next"] {
       case "made" as String: .made
       case "forgotten" as String: .forgotten
@@ -151,6 +159,9 @@ private func shared(_ name: String) throws -> [String: Any] {
       }
       #expect(try answer(row["answer"]).whileForgetting(held: held(row["held"])) == next, "\(row)")
     }
+    // Only without a trace of the keys on this phone does an answer end it, so "no account" stands there with all that can be held.
+    let noAccount = Set((Held.allCases.map { "\($0)" } + ["unread"]).map { "noAccount \($0)" })
+    #expect(seen == noAccount.union(["made nothing", "made unread", "lost nothing", "notSent nothing", "failed nothing", "failed unread", "tooManyTries nothing", "otherInstance nothing", "refused nothing"]), "a row is missing or new")
   }
 
   @Test func whatTheNextStartSays() throws {

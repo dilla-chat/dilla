@@ -258,7 +258,7 @@ struct Question: View {
     BottomSheet(size: .small, title: title, mayGrow: true, onClose: { if !otherIsBusy { onCancel() } }) {
       VStack(spacing: Sizes.composerGap) {
         Text(ours: text).type(Type.interfaceLarge).foregroundStyle(look.colors.textQuiet).frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, Sizes.sheetPaddingBottom)
-        if let wrong { ProblemLine(text: wrong) }
+        if let wrong { ProblemLine(text: wrong).padding(.bottom, Sizes.sheetPaddingHorizontal - Sizes.composerGap) }
         WideButton(title: main.title, kind: main.isDanger ? .danger : .main, off: otherIsBusy, action: main.action)
         TextButton(title: other?.title ?? Words.adminCancel(), quiet: true, isDanger: other?.isDanger == true, busy: otherIsBusy, action: other?.action ?? onCancel)
       }

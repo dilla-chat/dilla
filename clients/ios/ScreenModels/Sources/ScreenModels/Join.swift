@@ -189,6 +189,8 @@ public struct RecoveryKeyState: Equatable, Sendable, Discreet {
 
   /// The box is for the key alone. Once the account was asked for, nobody takes it back.
   public var isAsked: Bool { busy || failure != nil || mayExist }
+  /// Also under the question whether to forget it, so that nothing moves there.
+  public var offersToTryAgain: Bool { !busy && failure?.isWait != true }
 
   /// Whether the action means anything now: see `StartState`.
   public func takes(_ action: RecoveryKeyAction) -> Bool {

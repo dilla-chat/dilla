@@ -34,7 +34,7 @@ struct WideButton: View {
       .overlay { if isOff { if let border = look.lengths.offBorder { shape.strokeBorder(look.colors.controlEdge, style: border) } } else if kind == .secondary { shape.strokeBorder(look.colors.controlEdge) } else if kind == .aside { shape.strokeBorder(look.colors.accentSign) } }
       .contentShape(Rectangle())
     }
-    .buttonStyle(.plain)
+    .buttonStyle(WordsStyle(busy: busy))
     .disabled(isOff)
     .accessibilityLabel(Text(said: spokenTitle.plain)).accessibilityValue(Text(said: busy && !saysBusy ? Words.s41CheckingWithTheServer() : ""))
   }
@@ -101,7 +101,7 @@ struct TextButton: View {
       }
       .frame(minHeight: Sizes.buttonSmall).contentShape(Rectangle())
     }
-    .buttonStyle(.plain).disabled(busy)
+    .buttonStyle(WordsStyle(busy: busy)).disabled(busy)
     .accessibilityLabel(Text(ours: title))
   }
 }
@@ -123,6 +123,16 @@ struct Spinner: View {
         withAnimation(seconds > 0 ? .linear(duration: seconds).repeatForever(autoreverses: false) : .linear(duration: 0)) { turning = seconds > 0 }
       }
       .accessibilityHidden(true)
+  }
+}
+
+/// As the plain style, which dims what is off once more. But where the words say what is under way, they are there to be read.
+private struct WordsStyle: ButtonStyle {
+  @Environment(\.isEnabled) private var isOn
+  let busy: Bool
+
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label.opacity(busy ? 1 : !isOn ? 1 / 2 : configuration.isPressed ? 3 / 4 : 1)
   }
 }
 

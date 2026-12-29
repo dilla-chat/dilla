@@ -74,7 +74,10 @@ struct StartScreen: View {
   }
 
   private var inviteProblem: String? {
-    if state.isRefused, let host = state.inviteHost { return AccountUnknown.words(host.shown) }
+    if state.isRefused, let host = state.inviteHost {
+      let isMade = if case .unknown(_, _, _, let isMade) = state.unfinished { isMade } else { false }
+      return AccountUnknown.words(host.shown, isMade: isMade)
+    }
     return state.problem == .badInvite ? Words.a1CouldNotJoinPasteA() : nil
   }
 }

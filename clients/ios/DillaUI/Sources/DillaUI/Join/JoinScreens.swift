@@ -216,7 +216,7 @@ struct RecoveryKeyScreen: View {
       // Said until the instance has answered, whatever went wrong since. Then the way on is in its banner, and the way out below it.
       if state.mayExist {
         if let refusal = state.refusal, state.failure == nil { BannerView(kind: .error, text: words(refusal)).padding(.top, Sizes.formTitleTop) }
-        AccountUnknown(instance: state.instance.shown, askAgain: state.takes(.continue) ? tryAgain : nil, isMade: state.held == .unfinished).padding(.top, Sizes.formTitleTop)
+        AccountUnknown(instance: state.instance.shown, askAgain: state.offersToTryAgain ? tryAgain : nil, isMade: state.held == .unfinished).padding(.top, Sizes.formTitleTop)
         TextButton(title: Words.bootRevokedAction(), quiet: true) { send(.forgetDevice) }.frame(maxWidth: .infinity)
       } else if state.failure != nil {
         // No account has these keys, so they go without a question.

@@ -21,6 +21,25 @@ import UIKit
   }
   private final class Height { var `is`: CGFloat = 0 }
 
+  // MARK: Buttons
+
+  /// What is under way is said by the button that is off then, so its words are as easy to read as any other.
+  @Test func whatIsUnderWayIsReadable() async throws {
+    for button in [AnyView(TextButton(title: "Removing", busy: true) {}), AnyView(WideButton(title: "Removing", busy: true, saysBusy: true) {})] {
+      let page = await Hosted(at(button)), frame = try page.stop("Removing").frame
+      // The spinner stands before the words.
+      let words = CGRect(x: frame.midX, y: frame.minY + Sizes.radiusButton, width: Sizes.spinner, height: frame.height - 2 * Sizes.radiusButton)
+      let contrast = Picture(page).contrast(in: words)
+      #expect(contrast >= 4.5, "\(contrast)")
+    }
+  }
+
+  /// As on the other phone: what went wrong stands clear of the button below it.
+  @Test func whatWentWrongStandsClearOfTheButton() async throws {
+    let page = await Hosted(at(Question(title: "a", text: "b", main: SheetAction(title: "Keep") {}, wrong: "It did not work") {}))
+    #expect(try abs(page.stop("Keep").frame.minY - page.stop("It did not work").frame.maxY - Sizes.sheetPaddingHorizontal) < 1)
+  }
+
   // MARK: Calls
 
   @Test func aDiscSaysHowAPersonIs() async {

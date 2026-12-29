@@ -150,6 +150,14 @@ import ScreenModels
     #expect(closed.takes(.forgetDevice) && !open.takes(.forgetDevice), "it is asked once")
   }
 
+  /// The page under the question stays as it is: a banner whose button goes is lower, and the page jumps.
+  @Test func theQuestionMovesNothingBelowIt() {
+    for forget in [nil, Forget.asked, .running] {
+      #expect(key(held: .unsure, forget: forget).offersToTryAgain && key(.connectionDropped, held: .unfinished, forget: forget).offersToTryAgain)
+      #expect(!key(busy: true, held: .unsure, forget: forget).offersToTryAgain && !key(.tooManyTries(seconds: 42), held: .unsure, forget: forget).offersToTryAgain)
+    }
+  }
+
   @Test func whatTurnsTheButtonOff() {
     let off: [AccountFailure] = [.connectionDropped, .tooManyTries(seconds: 1)], on: [AccountFailure?] = [nil, .tooManyTries(seconds: nil), .detailsRefused, .otherInstance, .failed(code: "x")]
     #expect(off.allSatisfy { !Optional($0).leavesTheButton } && on.allSatisfy(\.leavesTheButton))
