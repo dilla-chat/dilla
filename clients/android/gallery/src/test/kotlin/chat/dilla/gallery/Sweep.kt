@@ -43,6 +43,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import chat.dilla.design.DillaTheme
+import chat.dilla.design.Floats
 import chat.dilla.design.LocalSecretPages
 import chat.dilla.design.LookSettings
 import chat.dilla.design.SecretPages
@@ -61,6 +62,8 @@ fun familiesToSweep(name: String): List<Family> =
 /** One opening of a fixture, and what was gathered on the way through it. */
 class Page(val id: String, val factor: Float, val name: String) {
     val reading = Reading()
+    /** What something that floats has hidden at one of the steps through the page. */
+    internal val covered = mutableSetOf<String>()
     /** What a finding of a check is called in, by the part it is about: right in one place of a list is right. */
     internal val fine = mutableSetOf<Pair<Check, Int>>()
     internal val wrong = mutableMapOf<Pair<Check, Int>, Pair<Float, String>>()
@@ -427,12 +430,18 @@ private fun String.spokenAlike() = replace(" · ", ", ")
 fun readInOrder(actions: (String) -> Map<String, List<String>>? = { null }, wanted: (Page) -> List<String>?): Check {
     var anyHadOne = false
     val without = mutableSetOf<String>()
-    return Check(atEnd = { shown -> wanted(shown.page)?.let { shown.page.reading.problems(it, actions(shown.page.id)) } ?: listOf("the list has no order for it") }) { shown ->
+    return Check(atEnd = { shown -> wanted(shown.page)?.let { all -> shown.page.reading.problems(all.filterNot { stop -> stop.spokenAlike().let { it in shown.page.covered && it !in shown.page.reading.said } }, actions(shown.page.id)) } ?: listOf("the list has no order for it") }) { shown ->
         if (shown.opening) return@Check emptyList()
         val read = shown.readAloud()
         if (read != null) {
             anyHadOne = true
-            shown.page.reading.add(read, shown.growsUpwards, shown.stops.associate { stop -> stop.id to stop.config.getOrNull(SemanticsActions.CustomActions).orEmpty().map { it.label } }.filterValues { it.isNotEmpty() })
+            // What floats over a list may be there at a larger text only, where the list does not have it.
+            val order = wanted(shown.page).orEmpty()
+            val floating = shown.parts.filter { Floats in it.config }.flatMap { it.withAllBelow() }.map { it.id }.toSet()
+            // A page that is walked in steps may never stop where such a thing leaves a line free.
+            val over = shown.parts.filter { Floats in it.config }.map { it.boundsInRoot }
+            shown.page.covered += shown.stops.filter { stop -> stop.id !in floating && over.any { it.overlaps(stop.boundsInRoot) } }.map { it.speech().joinToString().spokenAlike() }
+            shown.page.reading.add(read.filterNot { (id, words) -> id in floating && order.none { it.spokenAlike() == words.spokenAlike() } }, shown.growsUpwards, shown.stops.associate { stop -> stop.id to stop.config.getOrNull(SemanticsActions.CustomActions).orEmpty().map { it.label } }.filterValues { it.isNotEmpty() })
             return@Check emptyList()
         }
         without += shown.page.id

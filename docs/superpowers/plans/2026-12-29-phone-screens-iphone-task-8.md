@@ -88,6 +88,7 @@ Read `2026-12-25-phone-screens-iphone-after-task-6.md` and the file for task 7 f
   | the rest | `Failed(code)` | the desktop's sentence with the code, never the server's words | on |
 
 - **A try again for a group makes a second group today:** the engine takes a new key for each request. It is to keep one key for one choice (backlog, desktop and phones). Then `NoAnswer` may say "Try again" for a group as well: only `NewDmFailure.words` changes, no type.
+- **An error before anything was sent is no answer in doubt:** the engine's own errors of that kind mean that there is no group, so they are `Failed(code)`, not `NoAnswer`.
 - While the conversation is opened nothing is pressed twice.
 - **Under a title (`PhoneHeader`) stands a sentence, `sub`, or names, `about`.** A sentence wraps and is never cut; the header grows with it. Names, as "Midgard Crew · 5 members", take two lines at most and then end in "…". The title itself is one line.
 - **Every sheet with a field needs a button that leaves:** where the title is dropped, its action "Close" is gone with it.

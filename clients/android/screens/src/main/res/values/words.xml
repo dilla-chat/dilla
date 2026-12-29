@@ -311,6 +311,7 @@
     <string name="d_discard">Discard</string>
     <string name="d1_day_today">Today</string>
     <string name="d1_day_yesterday">Yesterday</string>
+    <string name="d1_messages_sent_before_this_device">Messages sent before this device joined are not shown.</string>
     <string name="d1_messages_show_as_soon_as">Messages show as soon as Dilla has checked them with the server. You can write now; it is sent later.</string>
     <string name="d1_this_is_where_the_channel">This is where the channel begins.</string>
     <string name="d2_blocked_message">Blocked message</string>
@@ -439,6 +440,7 @@
     <string name="g1_no_answer_yet">No answer yet. Dilla does not know whether the group was made. Look in your conversations before you start it again.</string>
     <string name="g1_no_messages_yet">No messages yet</string>
     <string name="g1_one_cannot_receive">One of the people you picked cannot receive messages. Pick somebody else.</string>
+    <string name="g1_something_this_app_cannot_show">something this app cannot show</string>
     <string name="g1_too_many">The group is too large. Pick fewer people.</string>
     <plurals name="g1_messages_n_online_n_conversations">
         <item quantity="one">%1$,d online · %2$,d conversation</item>
@@ -804,6 +806,10 @@
     <string name="settingsRedesign_nav_voiceAudio">Voice &amp; audio</string>
     <string name="settingsRedesign_privacy_group_blocked">Blocked people</string>
     <string name="settingsRedesign_safety_compare">Compare</string>
+    <plurals name="settingsRedesign_safety_count_other">
+        <item quantity="one">%1$,d person</item>
+        <item quantity="other">%1$,d people</item>
+    </plurals>
     <plurals name="settingsRedesign_search_results_other">
         <item quantity="one">%1$,d result</item>
         <item quantity="other">%1$,d results</item>

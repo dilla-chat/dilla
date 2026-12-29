@@ -86,8 +86,8 @@ sealed interface Excerpt {
     /** There is no text: what it holds is named in its place. [count] of them. */
     data class Holds(val what: Enclosed, val count: Int = 1) : Excerpt
 }
-/** Pictures and other files together are files. */
-enum class Enclosed { Picture, Gif, File, Poll }
+/** Pictures and other files together are files. Other: what a newer Dilla sends and this one cannot name. */
+enum class Enclosed { Picture, Gif, File, Poll, Other }
 
 /**
  * [opened]: once a person has opened all that is hidden in it, it stands here as well. [holds]: what the message has besides a text. Null where there is

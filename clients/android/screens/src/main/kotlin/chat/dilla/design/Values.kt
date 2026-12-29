@@ -453,6 +453,12 @@ object Sizes {
     val threadChipPadding: Dp = 12.dp
     /** Read from K-2-rows. */
     val mentionPadding: Dp = 3.dp
+    /** Read from T-48. */
+    val lowWindow: Dp = 500.dp
+    /** Read from States-D-2. */
+    val olderLine: Dp = 36.dp
+    /** Read from States-D-1. */
+    val beginningDisc: Dp = 56.dp
     /** Read from K-3-messages. */
     val messagePaddingTop: Dp = 10.dp
     /** Read from K-3-messages. */

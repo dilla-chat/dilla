@@ -878,6 +878,9 @@ public enum Words {
   /// Yesterday
   public static func d1DayYesterday() -> String { Self.text("d1.day_yesterday") }
 
+  /// Messages sent before this device joined are not shown.
+  public static func d1MessagesSentBeforeThisDevice() -> String { Self.text("d1.messages_sent_before_this_device") }
+
   /// Messages show as soon as Dilla has checked them with the server. You can write now; it is sent later.
   public static func d1MessagesShowAsSoonAs() -> String { Self.text("d1.messages_show_as_soon_as") }
 
@@ -1210,6 +1213,9 @@ public enum Words {
 
   /// One of the people you picked cannot receive messages. Pick somebody else.
   public static func g1OneCannotReceive() -> String { Self.text("g1.one_cannot_receive") }
+
+  /// something this app cannot show
+  public static func g1SomethingThisAppCannotShow() -> String { Self.text("g1.something_this_app_cannot_show") }
 
   /// The group is too large. Pick fewer people.
   public static func g1TooMany() -> String { Self.text("g1.too_many") }
@@ -2269,6 +2275,9 @@ public enum Words {
 
   /// Compare
   public static func settingsRedesignSafetyCompare() -> String { Self.text("settingsRedesign.safety.compare") }
+
+  /// {n} people · for one: {n} person
+  public static func settingsRedesignSafetyCountOther(n: Int) -> String { Self.text("settingsRedesign.safety.count.other", n) }
 
   /// {n} results · for one: {n} result
   public static func settingsRedesignSearchResultsOther(n: Int) -> String { Self.text("settingsRedesign.search.results.other", n) }

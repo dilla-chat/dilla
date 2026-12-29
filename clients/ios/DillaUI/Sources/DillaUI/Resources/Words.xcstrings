@@ -3246,6 +3246,17 @@
         }
       }
     },
+    "d1.messages_sent_before_this_device": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Messages sent before this device joined are not shown."
+          }
+        }
+      }
+    },
     "d1.messages_show_as_soon_as": {
       "extractionState": "manual",
       "localizations": {
@@ -4595,6 +4606,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "One of the people you picked cannot receive messages. Pick somebody else."
+          }
+        }
+      }
+    },
+    "g1.something_this_app_cannot_show": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "something this app cannot show"
           }
         }
       }
@@ -8588,6 +8610,39 @@
           "stringUnit": {
             "state": "translated",
             "value": "Compare"
+          }
+        }
+      }
+    },
+    "settingsRedesign.safety.count.other": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%#@n@"
+          },
+          "substitutions": {
+            "n": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "%arg person"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "%arg people"
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       }

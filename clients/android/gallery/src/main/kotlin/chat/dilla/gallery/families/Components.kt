@@ -110,6 +110,11 @@ import chat.dilla.design.Words
 import chat.dilla.design.at
 import chat.dilla.design.initialsOf
 import chat.dilla.design.time
+import chat.dilla.gallery.Written.link
+import chat.dilla.gallery.Written.message
+import chat.dilla.gallery.Written.text
+import chat.dilla.gallery.Written.unsent
+import chat.dilla.gallery.Written.yours
 import chat.dilla.home.DmPreview
 import chat.dilla.home.DmRow
 import chat.dilla.home.HomeRow
@@ -219,16 +224,6 @@ private val general = channel("general", Cast.Channels.general)
 private val unread = channel("unread", Cast.Channels.general, Mark.New(3), LastMessage(Cast.mira.name, excerptOf(Cast.Messages.shortList)))
 private val loot = channel("loot", Cast.Channels.loot, Mark.Mention(1), LastMessage(Cast.lin.name, excerptOf("@${Cast.ada.name} ${Cast.Messages.whichChest}")))
 private val lounge = HomeRow.Voice(idOf("lounge"), Cast.Rooms.lounge, listOf(VoicePerson(mira, speaking = true), VoicePerson(sam, live = true), VoicePerson(bjorn, microphoneOff = true)))
-
-private fun link(address: String) = checkNotNull(Link.of(address))
-private fun text(vararg spans: Span) = MessageBody.Text(spans.toList())
-private fun text(words: String) = text(Span.Plain(words))
-private val theirs = listOf(MessageActionKind.React, MessageActionKind.Reply, MessageActionKind.ReplyInThread, MessageActionKind.CopyText, MessageActionKind.MarkUnread, MessageActionKind.Report, MessageActionKind.Block)
-private val yours = listOf(MessageActionKind.React, MessageActionKind.Reply, MessageActionKind.ReplyInThread, MessageActionKind.CopyText, MessageActionKind.MarkUnread, MessageActionKind.Edit, MessageActionKind.Delete)
-private val unsent = listOf(MessageActionKind.CopyText, MessageActionKind.Retry, MessageActionKind.Discard)
-
-private fun message(id: String, author: Person, time: String, body: MessageBody, startsGroup: Boolean = true, marks: Set<MessageMark> = emptySet(), replyTo: ReplyLine? = null, actions: List<MessageActionKind> = if (author == ada) yours else theirs) =
-    MessageRow(id, author, own = author == ada, time, startsGroup, body, replyTo, marks = marks, actions = actions)
 
 private val map = text(
     Span.Mention(idOf(Cast.ada.id), Cast.ada.name, you = true), Span.Plain(" the map is in "), Span.ChannelLink(idOf("loot"), Cast.Channels.loot), Span.Plain(", see "), Span.Link(link("${Cast.Hosts.maps}/bridge")), Span.Plain(" and ask "), Span.Mention(idOf(Cast.bjorn.id), Cast.bjorn.name, you = false),

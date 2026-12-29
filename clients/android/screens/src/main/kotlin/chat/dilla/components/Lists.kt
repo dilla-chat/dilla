@@ -14,11 +14,13 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.CollectionInfo
 import androidx.compose.ui.semantics.CollectionItemInfo
 import androidx.compose.ui.semantics.collectionInfo
 import androidx.compose.ui.semantics.collectionItemInfo
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 
 /** Of a list of rows, how many there are: it draws only those in sight, and a reader would hear no more of them. Each says with [itemOfList] which it is. */
 internal fun Modifier.listOfItems(count: Int): Modifier = semantics { collectionInfo = CollectionInfo(rowCount = count, columnCount = 1) }
@@ -29,18 +31,18 @@ internal class Still<T>(val rows: List<T>, val list: LazyListState, val touch: M
 
 /**
  * For a list whose rows change places by themselves, the latest first. While a finger is on it, it stays as the finger found it: a press opens the row that it began on.
- * Whoever is at the top sees what comes there. Whoever has gone down stays where they are.
+ * Whoever is at the top, or no further from it than the [edge] within the first row, sees what comes there. Whoever has gone down stays where they are.
  */
 @Composable
-internal fun <T> rememberStill(now: List<T>, id: (T) -> Any): Still<T> {
-    val list = rememberLazyListState()
+internal fun <T> rememberStill(now: List<T>, list: LazyListState = rememberLazyListState(), edge: Dp = Dp.Infinity, id: (T) -> Any): Still<T> {
     var isTouched by remember { mutableStateOf(false) }
     val drawn = remember { Drawn(now) }
+    val near = with(LocalDensity.current) { if (edge == Dp.Infinity) Int.MAX_VALUE else edge.roundToPx() }
     if (!isTouched) {
         val moved = drawn.rows.firstOrNull()?.let(id) != now.firstOrNull()?.let(id)
         drawn.rows = now
         // By itself the list would keep the row that was the first in its place, and what came above it out of sight.
-        if (moved) SideEffect { Snapshot.withoutReadObservation { if (list.firstVisibleItemIndex == 0) list.requestScrollToItem(0, list.firstVisibleItemScrollOffset) } }
+        if (moved) SideEffect { Snapshot.withoutReadObservation { if (list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset <= near) list.requestScrollToItem(0, list.firstVisibleItemScrollOffset) } }
     }
     return Still(drawn.rows, list, Modifier.pointerInput(Unit) {
         awaitEachGesture {

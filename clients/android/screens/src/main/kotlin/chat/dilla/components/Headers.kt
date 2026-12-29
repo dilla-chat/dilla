@@ -25,12 +25,15 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.semantics.traversalIndex
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import chat.dilla.design.Colors
@@ -55,27 +58,36 @@ import kotlin.math.min
 internal fun Modifier.lineBelow(color: Color): Modifier = drawBehind { drawRect(color, Offset(0f, size.height - 1.dp.toPx()), Size(size.width, 1.dp.toPx())) }
 
 @Composable
-fun BackButton(onClick: () -> Unit, modifier: Modifier = Modifier) =
-    SignButton(Words.factorBack(), onClick, modifier) { DillaText("←", Type.heading.copy(weight = Type.body.weight), Modifier.unspoken(), Dilla.colors.accentSign) }
+fun BackButton(onClick: () -> Unit, modifier: Modifier = Modifier, name: String = Words.factorBack()) =
+    SignButton(name, onClick, modifier) { DillaText("←", Type.heading.copy(weight = Type.body.weight), Modifier.unspoken(), Dilla.colors.accentSign) }
+
+/** A split window, or a phone on its side: the header and the bar of a call leave more of it to what is between them. The keyboard does not make one. */
+@Composable
+internal fun isLowWindow(): Boolean = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() } < Sizes.lowWindow
 
 /** An action at the right of a header. A header has room for two. */
 class HeaderAction(val name: String, val icon: Int, val onClick: () -> Unit)
 
 /**
- * The header of every screen but Home. [sign]: the "#" of a channel. [person]: whose conversation it is, with how they are. Under the title stands a
+ * The header of every screen but Home. [sign]: the "#" of a channel. [person]: whose conversation it is, with how they are. [backName]: where the way back leads, for a reader. Under the title stands a
  * sentence, [sub], or names, [about]: a sentence is never cut, names end in "…" after two lines.
  */
 @Composable
-fun PhoneHeader(title: String, onBack: () -> Unit, modifier: Modifier = Modifier, sub: String? = null, about: String? = null, sign: String = "", person: Person? = null, actions: List<HeaderAction> = emptyList()) = Row(
-    modifier.fillMaxWidth().heightIn(min = if (Dilla.look.stacks) Sizes.largestHeader else Sizes.header).lineBelow(Dilla.colors.hairline).padding(horizontal = Sizes.headerPadding).semantics { isTraversalGroup = true },
+fun PhoneHeader(title: String, onBack: () -> Unit, modifier: Modifier = Modifier, sub: String? = null, about: String? = null, sign: String = "", person: Person? = null, actions: List<HeaderAction> = emptyList(), backName: String? = null) = Row(
+    modifier.fillMaxWidth().heightIn(min = if (Dilla.look.stacks) Sizes.largestHeader else if (isLowWindow()) Sizes.touchTarget else Sizes.header).lineBelow(Dilla.colors.hairline).padding(horizontal = Sizes.headerPadding).semantics { isTraversalGroup = true },
     verticalAlignment = Alignment.CenterVertically,
 ) {
-    BackButton(onBack)
+    BackButton(onBack, name = backName ?: Words.factorBack())
     if (person != null) Box(Modifier.padding(end = Sizes.avatarNameGap)) {
         Avatar(person, Sizes.avatarHeader)
         StatusDot(person.presence, Sizes.headerStatusDot + Sizes.statusDotEdge * 2, Modifier.align(Alignment.BottomEnd).offset(Sizes.statusDotEdge, Sizes.statusDotEdge))
     }
-    Column(Modifier.weight(1f).padding(vertical = Sizes.headerPadding).semantics(mergeDescendants = true) { heading() }) {
+    if (isLowWindow() && !Dilla.look.stacks) Row(Modifier.weight(1f).semantics(mergeDescendants = true) { heading() }, verticalAlignment = Alignment.CenterVertically) {
+        if (sign.isNotEmpty()) DillaText(sign, Type.row, Modifier.unspoken(), Dilla.colors.textQuiet)
+        DillaText(title, Type.row.copy(weight = BOLD), Modifier.weight(1f, fill = false), Colors.text, shorten = Shortening.Header, maxLines = 1)
+        val beside = listOfNotNull(sub, about).joinToString(" · ")
+        if (beside.isNotEmpty()) DillaText(" · $beside", Type.extraSmall, Modifier.weight(1f, fill = false).semantics { text = AnnotatedString(beside) }, Dilla.colors.textQuiet, shorten = Shortening.About, maxLines = 1)
+    } else Column(Modifier.weight(1f).padding(vertical = Sizes.headerPadding).semantics(mergeDescendants = true) { heading() }) {
         Row {
             if (sign.isNotEmpty()) DillaText(sign, Type.row, Modifier.unspoken(), Dilla.colors.textQuiet)
             DillaText(title, Type.row.copy(weight = BOLD), Modifier.weight(1f, fill = false), Colors.text, shorten = Shortening.Header)

@@ -15,6 +15,7 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.isSpecified
+import chat.dilla.design.Floats
 import chat.dilla.design.HasFixedSize
 import chat.dilla.design.MayShorten
 import chat.dilla.design.Sizes
@@ -98,10 +99,13 @@ private val STYLES: List<TypeToken> = Type.javaClass.methods.filter { it.returnT
  * - of a text that is half covered it says nothing;
  * - it knows the colour that was asked for. A text that is drawn half transparent with its parent is reported: give it a colour instead;
  * - what a sheet covers in a part without semantics is left out, and so is a control without a text;
+ * - what [Floats] hides of a list, or its shadow, is left out;
  * - an emoji has colours of its own: it counts as seen if its place is not all of one colour.
  */
 val everyTextIsSeen = Check { shown ->
+    val floating = shown.parts.filter { Floats in it.config }
     shown.texts.filterNot { it.node.hasNoRoom || it.node.isCleared }.mapNotNull { text ->
+        if (floating.any { over -> over.boundsInRoot.inflate(over.layoutInfo.density.run { Sizes.shadowFloatingBlur.toPx() }).overlaps(text.node.boundsInRoot) && over.withAllBelow().none { it.id == text.node.id } }) return@mapNotNull shown.orElsewhere(this, text.node, null)
         val style = text.layout.layoutInput
         val colors = (listOf(style.style.color) + style.text.spanStyles.map { it.item.color }).filter { it.isSpecified }.ifEmpty { listOf(Color.Black) }.map { it.toArgb() }
         shown.orElsewhere(this, text.node, if (if (EMOJI_ALONE.matches(text.words)) shown.picture.hasSeveralColors(text.node.boundsInRoot) else shown.picture.has(colors, text.node.boundsInRoot)) null else "\"${text.words}\" is not to be seen: something is painted over it")

@@ -457,6 +457,12 @@ public enum Sizes {
   public static let threadChipPadding: CGFloat = 12
   /// Read from K-2-rows.
   public static let mentionPadding: CGFloat = 3
+  /// Read from T-48.
+  public static let lowWindow: CGFloat = 500
+  /// Read from States-D-2.
+  public static let olderLine: CGFloat = 36
+  /// Read from States-D-1.
+  public static let beginningDisc: CGFloat = 56
   /// Read from K-3-messages.
   public static let messagePaddingTop: CGFloat = 10
   /// Read from K-3-messages.

@@ -1,0 +1,294 @@
+package chat.dilla.gallery
+
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeUp
+import chat.dilla.conversation.Content
+import chat.dilla.conversation.ConversationAction
+import chat.dilla.conversation.ConversationRow
+import chat.dilla.conversation.ConversationScreen
+import chat.dilla.conversation.ConversationState
+import chat.dilla.conversation.News
+import chat.dilla.conversation.NewsPlace
+import chat.dilla.conversation.Older
+import chat.dilla.conversation.Place
+import chat.dilla.conversation.StartAt
+import chat.dilla.conversation.Typing
+import chat.dilla.design.Colors
+import chat.dilla.design.Sizes
+import chat.dilla.gallery.Written.message
+import chat.dilla.gallery.Written.text
+import chat.dilla.model.CallBar
+import chat.dilla.model.CallBarState
+import chat.dilla.model.CallPlace
+import chat.dilla.model.ConnectionLine
+import chat.dilla.model.Enclosed
+import chat.dilla.model.Excerpt
+import chat.dilla.model.FileCard
+import chat.dilla.model.MessageAction
+import chat.dilla.model.MessageBody
+import chat.dilla.model.MessageRow
+import chat.dilla.model.PictureRef
+import chat.dilla.model.PictureState
+import chat.dilla.model.Span
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** The conversation: how it opens, what holds its place, and what is heard of it. */
+class ConversationTest : OnPhone(conversation) {
+    private val mira = Cast.mira.person()
+    private val ada = Cast.ada.person()
+    private val sent = mutableListOf<ConversationAction>()
+    private fun row(at: Int, own: Boolean = false) = ConversationRow.Message(message("m$at", if (own) ada else mira, "20:11", text("number $at")))
+    private fun rows(range: IntRange) = range.map { row(it) }
+    private fun state(rows: List<ConversationRow>, older: Older = Older.None, startAt: StartAt = StartAt.Newest) = channel.copy(typing = null, content = Content.Rows(rows, older, startAt))
+    private var shown by mutableStateOf(channel)
+    private fun page(state: ConversationState, width: Int = 412, height: Int = 915, text: Float = 1f, keyboard: Int = 0, test: () -> Unit) {
+        shown = state
+        sent.clear()
+        show({ ConversationScreen(shown) { sent += it } }, width, height, text, keyboard, test)
+    }
+    private fun change(to: ConversationState) { compose.runOnIdle { shown = to }; compose.waitForIdle() }
+    private fun list() = compose.onNode(hasScrollToIndexAction())
+    /** Where the message is drawn, from the top of the phone; null where it is not. */
+    private fun top(at: Int): Float? = topOf("number $at")
+    private fun topOf(words: String): Float? = parts().firstOrNull { node -> node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == words } == true && node.config.getOrNull(SemanticsActions.GetTextLayoutResult) != null }?.takeIf { it.boundsInRoot.height > 0 }?.positionInRoot?.y
+    private fun seen(range: IntRange) = range.filter { at -> top(at) != null }
+    /** What the places for a reader say. They are there before there is anything to say. */
+    private fun told(): String = parts().filter { it.config.getOrNull(SemanticsProperties.LiveRegion) != null && it.size.height <= it.density }.also { assertEquals(2, it.size) }.joinToString("") { it.config.getOrNull(SemanticsProperties.Text).orEmpty().joinToString() }
+
+    @Test fun itOpensAtTheNewestMessage() = page(state(rows(1..200))) { assertEquals(200, seen(1..200).last()) }
+
+    @Test fun itOpensAtWhatIsNew() {
+        page(state(rows(1..100) + ConversationRow.New + rows(101..200), startAt = StartAt.New)) {
+            val line = checkNotNull(topOf("New messages"))
+            assertTrue("at $line", line < content.height / 3f)
+            assertTrue("${seen(1..200)}", top(101) != null && top(100) != null && top(200) == null)
+        }
+        // With less than a page of it, the newest is at the bottom, and nothing stands under it.
+        page(state(rows(1..100) + ConversationRow.New + rows(101..102), startAt = StartAt.New)) {
+            val near = checkNotNull(top(102))
+            change(state(rows(1..102)))
+            page(state(rows(1..100) + ConversationRow.New + rows(101..102))) { assertEquals(near, checkNotNull(top(102)), 1f) }
+        }
+    }
+
+    @Test fun itOpensAtTheMessageSomebodyWasLedTo() = page(state(rows(1..300), startAt = StartAt.Message("m150"))) {
+        assertTrue("${seen(1..300)}", top(150) != null && top(149) != null && top(151) != null)
+        button("viewing older messages").performClick()
+        compose.waitForIdle()
+        assertEquals(300, seen(1..300).last())
+        assertTrue("${said()}", said().none { "viewing older" in it })
+    }
+
+    @Test fun theMessageSomebodyWasLedToIsTintedForAMoment() = page(state(rows(1..300), startAt = StartAt.Message("m150"))) {
+        val edge = stops().first { stop -> stop.speech().any { "number 150" in it } }.boundsInRoot
+        fun ground() = painted(parts().first()).getPixel(edge.left.toInt() + 1, edge.top.toInt() + 1)
+        assertNotEquals(Colors.ground.toArgb(), ground())
+        compose.mainClock.advanceTimeBy(2_500)
+        compose.waitForIdle()
+        assertEquals(Colors.ground.toArgb(), ground())
+    }
+
+    @Test fun theViewStaysOnTheMessageWhenOlderOnesLoad() = page(state(rows(101..200), Older.Offered)) {
+        assertFalse(ConversationAction.LoadOlder in sent)
+        list().performScrollToIndex(95)
+        compose.waitForIdle()
+        assertEquals("once", 1, sent.count { it == ConversationAction.LoadOlder })
+        change(state(rows(101..200), Older.Loading))
+        val at = seen(101..200).first()
+        val before = checkNotNull(top(at))
+        change(state(rows(1..200), Older.Offered))
+        assertEquals(before, checkNotNull(top(at)), 1f)
+        assertEquals("the oldest are far again", 1, sent.count { it == ConversationAction.LoadOlder })
+    }
+
+    @Test fun nothingJumpsWhenMessagesComeIn() = page(state(rows(1..100))) {
+        val newest = checkNotNull(top(100))
+        change(state(rows(1..101)))
+        assertEquals("at the bottom the new one is seen", newest, checkNotNull(top(101)), 1f)
+        list().performScrollToIndex(40)
+        compose.waitForIdle()
+        val at = seen(1..101).last()
+        val before = checkNotNull(top(at))
+        change(state(rows(1..102)))
+        assertEquals("further up nothing moves", before, checkNotNull(top(at)), 1f)
+        // What somebody writes is seen, wherever they were.
+        change(state(rows(1..102) + row(103, own = true)))
+        assertTrue("${seen(1..103)}", top(103) != null)
+    }
+
+    /** What came while a finger was down stands there once it is up. */
+    @Test fun nothingMovesUnderAFinger() = page(state(rows(1..100))) {
+        val before = checkNotNull(top(100))
+        list().performTouchInput { down(center) }
+        change(state(rows(1..101)))
+        assertEquals(before, checkNotNull(top(100)), 1f)
+        list().performTouchInput { up() }
+        compose.waitForIdle()
+        assertEquals(before, checkNotNull(top(101)), 1f)
+    }
+
+    @Test fun theKeyboardKeepsTheLastMessageInView() = page(state(rows(1..100))) {
+        showKeyboard()
+        val last = parts().first { node -> node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == "number 100" } == true }
+        assertWhole("the last message", last, height = 915)
+        assertWhole("the field", field().fetchSemanticsNode(), height = 915)
+    }
+
+    @Test fun aThousandRowsAreNotAllBuilt() = page(state(rows(1..1000))) {
+        assertTrue("${seen(1..1000).size}", parts().count { node -> node.config.getOrNull(SemanticsActions.CustomActions) != null } < 60)
+    }
+
+    /** The lines between them are no messages. How many there are nobody knows while older ones are not here. */
+    @Test fun aReaderHearsHowManyMessagesThereAre() {
+        fun count() = list().fetchSemanticsNode().asAndroidAsks(compose)?.collectionInfo?.rowCount
+        val day = ConversationRow.Day("today", "Today")
+        page(state(listOf(ConversationRow.Beginning, day) + rows(1..3) + ConversationRow.New + rows(4..5))) {
+            assertEquals(5, count())
+            val at = stops().mapNotNull { it.asAndroidAsks(compose)?.collectionItemInfo?.rowIndex }
+            assertEquals(listOf(0, 1, 2, 3, 4), at.sorted())
+        }
+        page(state(rows(1..5), Older.Offered)) { assertEquals(-1, count()) }
+    }
+
+    @Test fun aNewMessageIsSpokenOnce() {
+        fun with(body: MessageBody, change: (MessageRow) -> MessageRow = { it }) = state(rows(1..3) + ConversationRow.Message(change(message("new", mira, "20:12", body))))
+        fun heard(state: ConversationState): String {
+            var words = ""
+            page(state(rows(1..3))) { assertEquals("", told()); change(state); words = told() }
+            return words
+        }
+        assertEquals("Mira: hello", heard(with(text("hello"))))
+        assertEquals("Mira: Hidden text", heard(with(text(Span.Spoiler("the end")))))
+        assertEquals("nobody is named", "", heard(with(MessageBody.Blocked(null))))
+        assertEquals("", heard(with(MessageBody.Deleted)))
+        assertEquals("Mira: 2 pictures", heard(with(text("")) { it.copy(files = (1..2).map { at -> FileCard.Picture("$at", PictureRef("$at"), PictureState.Ready) }) }))
+        assertEquals("your own you know", "", heard(state(rows(1..3) + row(4, own = true))))
+        assertEquals("older ones are not new", "", heard(state(rows(-9..3))))
+        page(state(rows(1..3))) {
+            change(state(rows(1..4)))
+            assertEquals("Mira: number 4", told())
+            compose.mainClock.advanceTimeBy(10_000)
+            compose.waitForIdle()
+            assertEquals("it does not stay for whoever goes through the page", "", told())
+        }
+    }
+
+    @Test fun nobodyIsSeenTypingWithoutAConnection() {
+        page(channel.copy(typing = Typing.One("Mira"))) {
+            assertTrue("${said()}", said().any { it == "Mira is typing…" })
+            change(channel.copy(typing = Typing.One("Mira"), connection = ConnectionLine.Offline))
+            assertTrue("${said()}", said().none { "typing" in it })
+        }
+    }
+
+    @Test fun whatIsNotThereIsSaid() {
+        page(channel.copy(content = Content.Loading(slow = false))) { assertTrue("${said()}", said().any { it == "loading messages…" }) }
+        page(channel.copy(content = Content.Loading(slow = true))) { assertTrue("${said()}", said().any { it == "checking with the server…" } && said().any { "Nothing is wrong with your messages." in it }) }
+        page(channel.copy(content = Content.WaitsForConnection)) { assertTrue("${said()}", said().any { it == "waiting for the connection…" }) }
+        page(state(emptyList())) { assertTrue("${said()}", said().any { it == "nothing here yet." } && said().none { "before this device" in it }) }
+        page(channel.copy(content = Content.Rows(emptyList(), joinedLater = true))) { assertTrue("${said()}", said().any { it == "Messages sent before this device joined are not shown." }) }
+        // Meanwhile a person can write.
+        page(channel.copy(content = Content.Loading(slow = true))) { assertWhole("the field", field().fetchSemanticsNode(), keyboard = false, height = 915) }
+    }
+
+    @Test fun theHeaderLeadsOn() {
+        page(channel) {
+            for (name in listOf("Back to Midgard Crew", "Threads", "Channel info and members")) stops().first { it.speech().firstOrNull() == name }.press()
+            assertEquals(listOf(ConversationAction.Back, ConversationAction.OpenThreads, ConversationAction.OpenInfo), sent)
+        }
+        page(channel.copy(place = Place.Dm(mira, "@mira · online"))) {
+            for (name in listOf("Back to messages", "Call Mira", "Conversation info")) stops().first { it.speech().firstOrNull() == name }.press()
+            assertEquals(listOf(ConversationAction.Back, ConversationAction.Call, ConversationAction.OpenInfo), sent)
+        }
+        page(channel.copy(place = Place.Group("Sam, Lin", people = 3))) { assertTrue("${said()}", said().any { "Sam, Lin" in it && "3 people" in it }) }
+    }
+
+    @Test fun aCallThatWasMissedCanBeReturned() = page(state(rows(1..2) + ConversationRow.MissedCall("call", "19:02"))) {
+        assertTrue("${said()}", said().any { it == "Missed call · 19:02" })
+        button("Call back").performClick()
+        assertEquals(listOf<ConversationAction>(ConversationAction.CallBack("call")), sent)
+    }
+
+    @Test fun newsFromElsewhereGoByThemselves() {
+        val news = News("n1", mira, "Mira", NewsPlace.Dm, "now")
+        page(channel) {
+            change(channel.copy(news = news))
+            assertEquals("Mira · Direct message", told())
+            compose.mainClock.advanceTimeBy(1_000)
+            assertTrue(sent.isEmpty())
+            compose.mainClock.advanceTimeBy(60_000)
+            compose.waitForIdle()
+            assertEquals(listOf<ConversationAction>(ConversationAction.NewsGone("n1")), sent)
+        }
+        page(channel.copy(news = news)) {
+            button("Direct message").performClick()
+            assertEquals(ConversationAction.OpenNews("n1"), sent.first())
+        }
+        page(channel.copy(news = news.copy(where = NewsPlace.Channel("loot", "Midgard Crew")))) {
+            assertTrue("${said()}", said().any { "Mira" in it && "#loot" in it })
+            button("#loot · Midgard Crew").performTouchInput { swipeUp() }
+            compose.waitForIdle()
+            assertEquals(listOf<ConversationAction>(ConversationAction.NewsGone("n1")), sent)
+        }
+    }
+
+    /** T-48: under 500 high the header shrinks and the bar of the call has one line. */
+    @Test fun aLowWindowLeavesRoomForMessages() {
+        val inCall = channel.copy(callBar = CallBar(CallPlace.Room("Lounge", "Midgard Crew"), time = null, CallBarState.Connected))
+        fun high(words: String, height: Int): Float { var high = 0f; page(inCall, height = height) { high = stops().first { stop -> stop.speech().any { words in it } }.inDp().height }; return high }
+        for (words in listOf("Voice connected", "4 members")) assertTrue(words, high(words, 480) < high(words, 915))
+        fun top(height: Int): Float { var top = 0f; page(state(rows(1..50)), height = height) { top = list().fetchSemanticsNode().inDp().top }; return top }
+        assertEquals((Sizes.header - Sizes.touchTarget).value, top(915) - top(480), 0.5f)
+        page(inCall, height = 480) {
+            assertTrue("${said()}", said().any { "general" in it && "4 members" in it })
+            assertTrue(list().fetchSemanticsNode().inDp().height >= 200)
+        }
+    }
+
+    /** T-48: lines of text run at most 72 characters. */
+    @Test fun linesAreNotTooLongOnAWidePhone() {
+        val words = "word ".repeat(60).trim()
+        page(state(listOf(ConversationRow.Message(message("long", mira, "20:11", text(words))))), width = 915, height = 412) {
+            val layout = part(words).layout()
+            assertTrue(layout.lineCount > 1)
+            for (line in 0 until layout.lineCount) assertTrue(layout.getLineEnd(line) - layout.getLineStart(line) <= 73)
+            assertTrue("and use the room", layout.getLineEnd(0) > 60)
+        }
+    }
+
+    @Test fun whatIsDoneWithAMessageSaysWithWhich() = page(state(rows(1..3))) {
+        val second = stops().first { stop -> stop.speech().any { "number 2" in it } }
+        compose.runOnUiThread { second.config[SemanticsActions.CustomActions].first().action() }
+        assertEquals(listOf<ConversationAction>(ConversationAction.Act("m2", MessageAction.OpenActions)), sent)
+    }
+
+    @Test fun whatIsUnknownHasAWord() {
+        page(channel) { }
+        assertEquals("Holds(Other, 1)", Excerpt.Holds(Enclosed.Other).toString().replace(Regex("what=|count="), ""))
+    }
+
+    @Test fun nothingOfAMessageIsPrinted() {
+        val printed = "${channel.copy(news = News("n1", mira, "Mira", NewsPlace.Channel("loot", "Midgard Crew"), "now"))} ${ConversationAction.Act("m1", MessageAction.OpenActions)}"
+        for (text in listOf("raid tonight", "Mira", "Björn", "general", "Midgard", "loot")) assertFalse("$text in $printed", text in printed)
+    }
+}

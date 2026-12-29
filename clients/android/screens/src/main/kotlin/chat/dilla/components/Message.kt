@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.InlineTextContent
@@ -61,6 +62,7 @@ import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
@@ -140,8 +142,8 @@ fun MessageView(message: MessageRow, onAction: (MessageAction) -> Unit, modifier
     }
     val spans = (body as? MessageBody.Text ?: (body as? MessageBody.Blocked)?.shown)?.spans
     val aboutYou = !message.own && spans.orEmpty().any { it is Span.Mention && it.you }
-    val gap = Sizes.messagePaddingBottom / 2
-    val above = if (!message.startsGroup || spans == null) gap else if (large) Sizes.largestRowPadding else Sizes.messagePaddingTop + gap
+    val gap = Sizes.messagePaddingBottom
+    val above = if (!message.startsGroup || spans == null) Sizes.textGapSmall else if (large) Sizes.largestRowPadding else Sizes.messagePaddingTop
     val canReact = MessageActionKind.React in message.actions
     val parts = message.parts(spans, canReact)
     val isOne = parts.size <= Sizes.messagePartsAsActions
@@ -292,15 +294,20 @@ internal fun Excerpt.words(): String = when (this) {
         Enclosed.Gif -> Words.shellAttachmentGif()
         Enclosed.File -> if (count == 1) Words.g1AFile() else Words.s48NFiles(count)
         Enclosed.Poll -> Words.g1APoll()
+        Enclosed.Other -> Words.g1SomethingThisAppCannotShow()
     }
 }
 /** With who wrote it in front, but for a blocked person, who is not named. */
 @Composable
 internal fun Excerpt.writtenBy(author: String?): String = written(author.takeIf { this != Excerpt.Blocked }, words())
 
+/** T-48: so many letters are in a line at most. */
+private const val MOST_LETTERS = 72
+private const val LETTER = 0.6f
+
 /** Where another day begins in a conversation, and where what is new does. */
 @Composable
-fun DayLine(day: String, modifier: Modifier = Modifier) = SectionLine(day, modifier.padding(horizontal = Sizes.marginRow, vertical = Sizes.dayLinePaddingVertical).semantics(mergeDescendants = true) { heading() })
+fun DayLine(day: String, modifier: Modifier = Modifier) = SectionLine(day, modifier.padding(start = Sizes.marginRow, top = Sizes.dayLinePaddingVertical, end = Sizes.marginRow).semantics(mergeDescendants = true) { heading() })
 @Composable
 fun NewMessagesLine(modifier: Modifier = Modifier) = SectionLine(Words.messagesNewDivider(), modifier.padding(horizontal = Sizes.marginRow, vertical = Sizes.dayLinePaddingVertical).semantics(mergeDescendants = true) { heading() }, accent = true)
 
@@ -361,6 +368,8 @@ fun MessageText(spans: List<Span>, onAction: (MessageAction) -> Unit, modifier: 
             is Span.Emoji -> appendInlineContent("$at", plain(span.name).ifEmpty { " " })
         }
     }
+    // All letters are as wide as another: 0.6 of their size.
+    val widest = with(LocalDensity.current) { (Type.body.style().fontSize.toPx() * LETTER * MOST_LETTERS).toDp() }
     val text = remember(spans, opened, accent, contrast, hidden) { written(::isolated) }
     val said = remember(spans, opened, accent, contrast, hidden) { written(::plain) }
     val emoji = spans.withIndex().filter { it.value is Span.Emoji }.associate { (at, span) ->
@@ -368,7 +377,7 @@ fun MessageText(spans: List<Span>, onAction: (MessageAction) -> Unit, modifier: 
     }
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     val drawn: @Composable (Modifier) -> Unit = { BasicText(text, it.semantics { this.text = said }.drawBehind { layout?.let { drawGrounds(it, line.toPx()) } }, Type.body.style(color), onTextLayout = { layout = it }, inlineContent = emoji) }
-    if (isOne) drawn(modifier) else Box(modifier) {
+    if (isOne) drawn(modifier.widthIn(max = widest)) else Box(modifier.widthIn(max = widest)) {
         drawn(Modifier)
         for (piece in text.getLinkAnnotations(0, text.length)) PieceStop(plain(text.substring(piece.start, piece.end)), { layout?.getPathForRange(piece.start, piece.end)?.getBounds() }) { piece.item.linkInteractionListener?.onClick(piece.item) }
     }

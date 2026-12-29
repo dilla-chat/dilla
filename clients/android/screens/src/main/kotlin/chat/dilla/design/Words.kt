@@ -1513,6 +1513,11 @@ object Words {
     fun d1DayYesterday(): String =
         stringResource(R.string.d1_day_yesterday)
 
+    /** Messages sent before this device joined are not shown. */
+    @Composable
+    fun d1MessagesSentBeforeThisDevice(): String =
+        stringResource(R.string.d1_messages_sent_before_this_device)
+
     /** Messages show as soon as Dilla has checked them with the server. You can write now; it is sent later. */
     @Composable
     fun d1MessagesShowAsSoonAs(): String =
@@ -2062,6 +2067,11 @@ object Words {
     @Composable
     fun g1OneCannotReceive(): String =
         stringResource(R.string.g1_one_cannot_receive)
+
+    /** something this app cannot show */
+    @Composable
+    fun g1SomethingThisAppCannotShow(): String =
+        stringResource(R.string.g1_something_this_app_cannot_show)
 
     /** The group is too large. Pick fewer people. */
     @Composable
@@ -3812,6 +3822,11 @@ object Words {
     @Composable
     fun settingsRedesignSafetyCompare(): String =
         stringResource(R.string.settingsRedesign_safety_compare)
+
+    /** {n} people · for one: {n} person */
+    @Composable
+    fun settingsRedesignSafetyCountOther(n: Int): String =
+        pluralStringResource(R.plurals.settingsRedesign_safety_count_other, n, n)
 
     /** {n} results · for one: {n} result */
     @Composable

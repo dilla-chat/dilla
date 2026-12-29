@@ -55,20 +55,25 @@ fun CallBarView(bar: CallBar, onAction: (CallBarAction) -> Unit, modifier: Modif
         else -> null
     }
     val line = Dilla.colors.cardEdge
+    val isLow = isLowWindow() && !Dilla.look.stacks
+    val high = if (isLow) Sizes.touchTarget else Sizes.callBar
     Row(
-        modifier.fillMaxWidth().heightIn(min = Sizes.callBar).background(Colors.surface).drawBehind { drawRect(line, size = Size(size.width, 1.dp.toPx())) }.semantics { isTraversalGroup = true }
+        modifier.fillMaxWidth().heightIn(min = high).background(Colors.surface).drawBehind { drawRect(line, size = Size(size.width, 1.dp.toPx())) }.semantics { isTraversalGroup = true }
             .padding(end = Sizes.callBarPaddingEnd - (Sizes.touchTarget - Sizes.callBarDisc) / 2),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
-            Modifier.weight(1f).heightIn(min = Sizes.callBar).clickable(null, Touch.raised(Sizes.radiusButton), role = Role.Button) { onAction(CallBarAction.Open) }.semantics { if (name != null) spokenName = name }
-                .padding(start = Sizes.callBarPaddingStart, top = Sizes.rowPreviewGap, end = Sizes.callBarGap, bottom = Sizes.rowPreviewGap),
+            Modifier.weight(1f).heightIn(min = high).clickable(null, Touch.raised(Sizes.radiusButton), role = Role.Button) { onAction(CallBarAction.Open) }.semantics { if (name != null) spokenName = name }
+                .padding(start = Sizes.callBarPaddingStart, top = if (isLow) 0.dp else Sizes.rowPreviewGap, end = Sizes.callBarGap, bottom = if (isLow) 0.dp else Sizes.rowPreviewGap),
             Arrangement.spacedBy(Sizes.callBarGap), Alignment.CenterVertically,
         ) {
             if (rejoining) Spinner(Modifier.size(Sizes.serverSwitchIcon), Colors.warn) else Sign(Icons.signalBars, Sizes.serverSwitchIcon, Colors.live)
-            Column(Modifier.weight(1f), Arrangement.spacedBy(Sizes.textGapSmall)) {
+            val first = if (rejoining) Words.j3RejoiningRoom(isolated(where)) else Words.voiceDockConnected()
+            // What is said of the way back in has no room in one line.
+            if (isLow) DillaText(if (rejoining || second == null) first else "$first · $second", Type.`interface`.copy(weight = BOLD), if (name == null) Modifier.weight(1f) else Modifier.weight(1f).unspoken(), if (rejoining) Colors.warn else Colors.liveText, shorten = Shortening.Preview, maxLines = 1)
+            else Column(Modifier.weight(1f), Arrangement.spacedBy(Sizes.textGapSmall)) {
                 val silent = if (name == null) Modifier else Modifier.unspoken()
-                DillaText(if (rejoining) Words.j3RejoiningRoom(isolated(where)) else Words.voiceDockConnected(), Type.interfaceLarge.copy(weight = BOLD), silent, if (rejoining) Colors.warn else Colors.liveText)
+                DillaText(first, Type.interfaceLarge.copy(weight = BOLD), silent, if (rejoining) Colors.warn else Colors.liveText)
                 // A name may end in "…". What we say ourselves is there whole.
                 if (rejoining) DillaText(Words.j3ThisCanTakeUpTo(), Type.extraSmall, silent, Dilla.colors.textQuiet)
                 else if (second != null) DillaText(second, Type.extraSmall, silent, Dilla.colors.textQuiet, shorten = Shortening.Preview, maxLines = 1)

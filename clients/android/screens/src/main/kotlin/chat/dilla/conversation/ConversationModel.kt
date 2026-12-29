@@ -1,0 +1,97 @@
+package chat.dilla.conversation
+
+import chat.dilla.model.CallBar
+import chat.dilla.model.CallBarAction
+import chat.dilla.model.ConnectionLine
+import chat.dilla.model.FieldAction
+import chat.dilla.model.FieldState
+import chat.dilla.model.MessageAction
+import chat.dilla.model.MessageRow
+import chat.dilla.model.Person
+import chat.dilla.model.printed
+
+/** A channel, a conversation with people, or a thread. */
+data class ConversationState(
+    val place: Place,
+    val content: Content,
+    val field: FieldState,
+    val connection: ConnectionLine? = null,
+    val callBar: CallBar? = null,
+    val typing: Typing? = null,
+    val news: News? = null,
+) {
+    /** Without a connection nobody can be seen typing. */
+    val seenTyping: Typing? get() = typing.takeIf { connection == null }
+}
+
+/** A direct message or a mention that came somewhere else. [title]: of the conversation or of who wrote. It stays for a moment, and says nothing of the text. */
+data class News(val id: String, val person: Person, val title: String, val where: NewsPlace, val time: String) { override fun toString() = printed(person, title, where, time, id = id) }
+sealed interface NewsPlace {
+    data object Dm : NewsPlace
+    data class Channel(val name: String, val server: String) : NewsPlace { override fun toString() = printed(name, server) }
+}
+
+/** What stands in the header. */
+sealed interface Place {
+    /** [members] is null until the instance has said it. */
+    data class Channel(val name: String, val server: String, val members: Int?) : Place { override fun toString() = printed(name, server, members) }
+    /** [about]: how they are, or when they were last seen, as finished short text. */
+    data class Dm(val person: Person, val about: String) : Place { override fun toString() = printed(person, about) }
+    data class Group(val title: String, val people: Int) : Place { override fun toString() = printed(title, people) }
+}
+
+sealed interface Content {
+    /** Nothing of it is on this phone yet. [slow]: for more than Motion.slowConnectionAfter. */
+    data class Loading(val slow: Boolean) : Content
+    /** Nothing of it is on this phone, and there is no connection. */
+    data object WaitsForConnection : Content
+    /**
+     * [rows] from the oldest to the newest. [older]: what is before them. [startAt]: where it opens, which counts only then. Empty rows: nothing was ever
+     * written there, or, with [joinedLater], not since this device came.
+     */
+    data class Rows(val rows: List<ConversationRow>, val older: Older = Older.None, val startAt: StartAt = StartAt.Newest, val joinedLater: Boolean = false) : Content
+}
+/** Offered: there are more, and the page asks for them by itself when the oldest are near. */
+enum class Older { None, Offered, Loading }
+
+sealed interface StartAt {
+    data object Newest : StartAt
+    /** At the line of the new messages, or the newest where there is none. */
+    data object New : StartAt
+    /** From a search, a pin, a reply or a notification. It is tinted for a moment. */
+    data class Message(val id: String) : StartAt
+}
+
+sealed interface ConversationRow {
+    /** The first row of a day. [day] is finished short text. */
+    data class Day(val id: String, val day: String) : ConversationRow { override fun toString() = printed(day, id = id) }
+    /** Where what is new begins. At most one. */
+    data object New : ConversationRow
+    data class Message(val message: MessageRow) : ConversationRow
+    /** A call that did not ring. */
+    data class MissedCall(val id: String, val time: String) : ConversationRow { override fun toString() = printed(time, id = id) }
+    /** The oldest row there is. */
+    data object Beginning : ConversationRow
+}
+
+sealed interface Typing {
+    data class One(val name: String) : Typing { override fun toString() = printed(name) }
+    data object Many : Typing
+}
+
+sealed interface ConversationAction {
+    data object Back : ConversationAction
+    data object OpenThreads : ConversationAction
+    /** Of a channel with its members, or of a person. */
+    data object OpenInfo : ConversationAction
+    data object Call : ConversationAction
+    data class CallBack(val id: String) : ConversationAction
+    /** The oldest rows are near. */
+    data object LoadOlder : ConversationAction
+    data class Act(val id: String, val action: MessageAction) : ConversationAction
+    data class Field(val action: FieldAction) : ConversationAction
+    data class OpenNews(val id: String) : ConversationAction
+    /** Its time is over, or it was swiped away. */
+    data class NewsGone(val id: String) : ConversationAction
+    data class OnCall(val action: CallBarAction) : ConversationAction
+}
