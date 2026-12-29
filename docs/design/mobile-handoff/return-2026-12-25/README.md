@@ -1,17 +1,17 @@
 # Phone design: what Claude Design returned (2026-12-25)
 
 The return for the brief in `docs/design/mobile-handoff/` (on `main` after PR #313): the phone app for iPhone and
-Android, 181 artboards on 11 pages. First read from the Claude Design canvas at version `1798229521-27be` on 2026-12-25,
-and brought up to version `1798247315-f20f` and then `1798250314-640e` on 2026-12-26, and to the return of 2026-12-29 (last
-three sections). Nothing here is edited; `SHA256SUMS` lists every file as it was read.
+Android, 182 artboards on 11 pages. First read from the Claude Design canvas at version `1798229521-27be` on 2026-12-25,
+and brought up to version `1798247315-f20f` and then `1798250314-640e` on 2026-12-26, and to the two returns of 2026-12-29 (last
+four sections). Nothing here is edited; `SHA256SUMS` lists every file as it was read.
 
 ## Where the builders read
 
 | What | File |
 |---|---|
-| Values: 43 colors, 17 type styles, 76 sizes, 27 motion values (with reduced-motion versions) | `data/dilla-tokens.json` |
-| Words: 453, each with its key, where it appears, the text and its longest value | `data/dilla-words.json` |
-| Screen index: 176 entries with id, name, page and states | `data/dilla-screens.json` |
+| Values: 43 colors, 17 type styles, 79 sizes, 28 motion values (with reduced-motion versions) | `data/dilla-tokens.json` |
+| Words: 468, each with its key, where it appears, the text and its longest value | `data/dilla-words.json` |
+| Screen index: 177 entries with id, name, page and states | `data/dilla-screens.json` |
 | The artboards themselves, one file each, and the page layout | `canvas/*.dc.html`, `canvas/canvas.json` |
 
 On the canvas the same content is shown as tables: `HO-1-screens-1..4` (screen index), `HO-2-colors`, `HO-2-type`,
@@ -99,3 +99,20 @@ was there before got another value, and no word of the list got another text.
   factor that every account needs: it is not a word of the phones, and another one is asked for.
 - In `clients/phone-core/design/catalogue.json` the new states have the kind `next`: drawn and not built. **Whoever builds one
   makes it a `screen` in the same commit**, with its looks and its reading order; only then a phone's list and tests know it.
+
+## What the second return of 2026-12-29 changed
+
+Six points from building, all on `Open2-1`. One file is new, 18 changed, none went away. No value and no word that was there got
+another one.
+
+- `Open2-1` draws 11 states and has a table of the words, what a screen reader says, and the answers: "Report this message"
+  without red, a row for each change that is on its way or did not arrive, leaving a changed edit, more people than the phone
+  knows by name, how high a sheet is, and the sentence about signing in again.
+- 15 words (`W-1` to `W-7`, `dilla-words.json`). Two sizes for sheets, `sheet-content-gap-under-top-bar` and
+  `sheet-cut-row-share`, `change-row-height`, and the time `change-row-appears-after` (`HO-2-sizes`, `HO-2-motion`,
+  `dilla-tokens.json`). `sheet-small-max` is still in the list and is not used any more.
+- `HO-4-builders` has more items. The rest follows from these: `HO-1-screens-1` to `-4`, `dilla-screens.json` and `canvas.json`.
+- Where an older board disagrees with `Open2-1`, `Open2-1` is right. "Report" is still red on some of them.
+- Ours: a newer change does not take the place of an older one that failed, as the engine keeps both; so both have a row. The
+  sentence about signing in again is true: a new phone needs the recovery key.
+- "Reaction" without its emoji is our word, for a change of which the phone does not know the emoji.

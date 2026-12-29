@@ -41,6 +41,8 @@ import chat.dilla.gallery.Written.text
 import chat.dilla.model.CallBar
 import chat.dilla.model.CallBarState
 import chat.dilla.model.CallPlace
+import chat.dilla.model.Change
+import chat.dilla.model.ChangeStep
 import chat.dilla.model.ConnectionLine
 import chat.dilla.model.FieldClosed
 import chat.dilla.model.FieldState
@@ -614,7 +616,7 @@ class ConversationTest : OnPhone(conversation) {
 
     @Test fun whatFailsIsToldOnce() {
         fun failed(at: Int, vararg marks: MessageMark) = row(at, own = true).let { it.copy(message = it.message.copy(marks = marks.toSet())) }
-        val notDeleted = MessageMark.NotSaved("x1", MessageActionKind.Delete)
+        fun notDeleted(at: Int) = row(at, own = true).let { it.copy(message = it.message.copy(changes = listOf(Change("x1", MessageActionKind.Delete, ChangeStep.Failed)))) }
         page(state(rows(1..3) + sending(4) + sending(5))) {
             assertEquals("", told())
             change(state(rows(1..3) + failed(4, MessageMark.NotSent) + sending(5)))
@@ -628,11 +630,11 @@ class ConversationTest : OnPhone(conversation) {
             change(state(rows(1..3) + row(5, own = true)))
             assertEquals("given up", "", told())
         }
-        page(state(rows(1..3) + row(4, own = true))) { change(state(rows(1..3) + failed(4, notDeleted))); assertEquals("Delete · not saved", told()) }
-        page(state(rows(1..3) + sending(4) + row(5, own = true))) { change(state(rows(1..3) + failed(4, MessageMark.NotSent) + failed(5, notDeleted))); assertEquals("2 failed", told()) }
+        page(state(rows(1..3) + row(4, own = true))) { change(state(rows(1..3) + notDeleted(4))); assertEquals("Delete · not saved", told()) }
+        page(state(rows(1..3) + sending(4) + row(5, own = true))) { change(state(rows(1..3) + failed(4, MessageMark.NotSent) + notDeleted(5))); assertEquals("2 failed", told()) }
         page(state(rows(1..3) + failed(4, MessageMark.NotSent))) {
             assertEquals("what had failed before is not news", "", told())
-            change(state(listOf(failed(-1, notDeleted)) + rows(1..3) + failed(4, MessageMark.NotSent)))
+            change(state(listOf(notDeleted(-1)) + rows(1..3) + failed(4, MessageMark.NotSent)))
             assertEquals("nor in older ones", "", told())
         }
     }

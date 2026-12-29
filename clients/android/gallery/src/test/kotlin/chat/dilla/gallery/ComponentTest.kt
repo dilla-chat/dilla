@@ -383,7 +383,7 @@ class ComponentTest : OnStage() {
         compose.waitForIdle()
         // The row of emoji is the sheet's way to react.
         val inTheSheet = said().filterNot { it.startsWith("React with") || it == "More emoji" }
-        assertEquals("the sheet's list, in its order", inTheSheet, twins.filterNot { it == "React" })
+        assertEquals("the sheet's list, in its order", inTheSheet.map { it.removeSuffix(" · 12 actions") }, twins.filterNot { it == "React" })
 
         val asked = mutableListOf<String>()
         val dm = DmRow(idOf("mira"), listOf(Cast.mira.person()), "Mira", DmPreview.NoMessages, "", Mark.New(2), muted = false, callTime = null)

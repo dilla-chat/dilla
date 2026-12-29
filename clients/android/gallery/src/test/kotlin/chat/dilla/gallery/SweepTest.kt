@@ -50,6 +50,7 @@ class SweepTest {
             ("Channel:call=none" to "Channel:messageType=mono") to "the letters that all have one width are the only ones we have",
             ("DM:start=actions" to "D-4.3") to "one board stands on the other",
             ("41-1.2" to "D-1.2") to "two boards draw the same state",
+            ("D-4.1" to "Open2-1.9") to "the later board draws the same sheet as high as its content",
             ("414-1.1" to "414-1.2") to "the look of the phone is the other, not what is said",
             ("AN1-1.2" to "AN1-1.3") to "how the page goes back is the system's to draw",
         )
@@ -86,7 +87,7 @@ class SweepTest {
             "414-1.1" to setOf("AD", "BJ", "MI"), "414-1.2" to setOf("AD", "BJ", "MI"), "D-1.1" to setOf("AD", "BJ", "MI"), "D-2.2" to setOf("AD", "BJ", "LI", "MI", "SA"),
             "D-3.1" to setOf("AD", "BJ", "LI", "MI"), "D-6.1" to setOf("LI", "MI"), "I-3.2" to setOf("BJ", "LI", "MI"), "K-4.2" to setOf("SA"),
             "AN1-1.2" to setOf("AD", "BJ", "MI"), "AN1-1.3" to setOf("AD", "BJ", "MI"), "DM:state=group" to setOf("AD", "LI", "SA"), "States-I-3:where=channel" to setOf("AD", "LI", "MI"),
-            "Open-1.1" to setOf("AD", "BJ", "MI"), "Open-1.2" to setOf("AD", "BJ", "LI", "MI", "SA"), "Open-1.4" to setOf("MI"), "Open-1.6" to setOf("AD", "BJ", "LI", "MI", "SA"), "Open-1.7" to setOf("AD", "MI"), "Open-1.8" to setOf("LI"), "Open-1.9" to setOf("AD", "BJ", "MI"), "Open-1.10" to setOf("AD", "MI"), "Open-1.11" to setOf("BJ", "LI"), "Open-2.6" to setOf("MI"), "Open-3.9" to setOf("MI"), "Open-3.10" to setOf("MI"),
+            "Open2-1.1" to setOf("AD", "TO", "BJ"), "Open2-1.3" to setOf("MI", "AD", "BJ"), "Open2-1.4" to setOf("MI", "AD", "BJ"), "Open2-1.5" to setOf("MI", "AD", "BJ"), "Open2-1.6" to setOf("MI", "AD", "BJ"), "Open2-1.7" to setOf("MI", "AD", "BJ"), "Open2-1.8" to setOf("MI", "AD", "BJ", "LI", "KA"), "Open2-1.9" to setOf("AD", "BJ"), "Open2-1.10" to setOf("AD"), "Open-1.1" to setOf("AD", "BJ", "MI"), "Open-1.2" to setOf("AD", "BJ", "LI", "MI", "SA"), "Open-1.4" to setOf("MI"), "Open-1.6" to setOf("AD", "BJ", "LI", "MI", "SA"), "Open-1.7" to setOf("AD", "MI"), "Open-1.8" to setOf("LI"), "Open-1.9" to setOf("AD", "BJ", "MI"), "Open-1.10" to setOf("AD", "MI"), "Open-1.11" to setOf("BJ", "LI"), "Open-2.6" to setOf("MI"), "Open-3.9" to setOf("MI"), "Open-3.10" to setOf("MI"),
             "K-4-sheets:part=half" to setOf("MI", "BJ", "SA", "AD", "LI", "KA", "RB"),
         )
 

@@ -214,6 +214,20 @@ class KeyboardTest : OnPhone(conversation) {
         }
     }
 
+    /** What cannot be told from a word that was taken is a new line, and never sends half a message. */
+    @Test fun aSlowInputMethodSendsNothingIncomplete() {
+        method = { true }
+        page { press(KeyEvent.KEYCODE_ENTER); write("a"); write("\n"); assertEquals("a letter was still on its way", 0 to "here it isa\n", sends() to written()) }
+        page {
+            compose("nwo")
+            press(KeyEvent.KEYCODE_ENTER)
+            compose.runOnUiThread { keyboard().run { commitText("now", 1); commitText("\n", 1) } }
+            compose.waitForIdle()
+            assertEquals("the last word was corrected", 0 to "here it isnow\n", sends() to written())
+        }
+        page { repeat(2) { press(KeyEvent.KEYCODE_ENTER) }; repeat(2) { write("\n") }; assertEquals("two presses before the first line came", 1 to "", sends() to written()) }
+    }
+
     /** Many keep the last word open while one types. What they pass on, or write a line for, they did not want for the word. */
     @Test fun aWordThatIsOnlyOpenIsSentWithTheRest() {
         method = { false }

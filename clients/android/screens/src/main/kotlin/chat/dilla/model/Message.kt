@@ -7,7 +7,8 @@ package chat.dilla.model
 /**
  * A message. [startsGroup]: its author and [time] are drawn; the ones that follow within a few minutes share them, and a screen reader
  * hears them with each. [actions]: what this person may do with it, in the order in which the sheet lists it. [opened]: what they have
- * opened in it, which the conversation holds ([OpenedParts]).
+ * opened in it, which the conversation holds ([OpenedParts]). [changes]: what of this person's is not with the others yet, the oldest first; the message itself
+ * shows what everybody has.
  */
 data class MessageRow(
     val id: String,
@@ -24,8 +25,9 @@ data class MessageRow(
     val marks: Set<MessageMark> = emptySet(),
     val actions: List<MessageActionKind> = emptyList(),
     val opened: Opened = Opened(),
+    val changes: List<Change> = emptyList(),
 ) {
-    override fun toString() = printed(author, own, time, startsGroup, body, replyTo, files, preview, reactions, thread, marks, actions, opened, id = id)
+    override fun toString() = printed(author, own, time, startsGroup, body, replyTo, files, preview, reactions, thread, marks, actions, opened, changes, id = id)
 }
 
 /** [hidden]: the hidden texts, by their place among the spans. [reactions]: all of them, where not all have room. */
@@ -134,18 +136,21 @@ sealed interface MessageMark {
     /** Written without a connection. It goes out by itself. */
     data object Waiting : MessageMark
     data object NotSent : MessageMark
-    /** Something about it is on its way: a change of one's own, its removal, a reaction or a pin. */
-    data object Saving : MessageMark
-    /**
-     * That did not arrive: [what] was asked, and [id] is that of the change itself, with which [MessageAction.RetryChange] and [MessageAction.DiscardChange]
-     * name it. Of several that failed the oldest stands here, and the next once that one is settled.
-     */
-    data class NotSaved(val id: String, val what: MessageActionKind) : MessageMark { override fun toString() = printed(what, id = id) }
     /** Restored from the own backup. It is not drawn, and a reader hears it. */
     data object FromArchive : MessageMark
     /** From before this person came: a member has handed it on. */
     data class SharedBy(val name: String) : MessageMark { override fun toString() = printed(name) }
 }
+
+/**
+ * An edit, a removal, a reaction or a pin of one's own that is on its way or did not arrive. [id] is its own, with which [MessageAction.RetryChange] and
+ * [MessageAction.DiscardChange] name it. [emoji]: of a reaction, and [text]: of an edit, as far as the app knows them; two of a kind are told apart by that.
+ * Not [canRetry]: a later one of the same thing has arrived, which this one would undo.
+ */
+data class Change(val id: String, val what: MessageActionKind, val step: ChangeStep, val emoji: Emoji? = null, val text: String? = null, val canRetry: Boolean = true) {
+    override fun toString() = printed(what, step, emoji, text, canRetry, id = id)
+}
+enum class ChangeStep { Saving, Failed }
 
 /** Retry and Discard are for a message that was not sent, and never for a change of one. [React] stands first where reactions are allowed: then a chip can be tapped and the sheet begins with a row of emoji. */
 enum class MessageActionKind { React, Reply, ReplyInThread, CopyText, MarkUnread, Pin, Unpin, Edit, Retry, Discard, Delete, Report, Block }
@@ -208,7 +213,7 @@ sealed interface MessageAction {
     /** The sheet with everything that can be done with it. */
     data object OpenActions : MessageAction
     data class Do(val kind: MessageActionKind) : MessageAction
-    /** Of [MessageMark.NotSaved], by its [id]. If that change is not failed any more, nothing happens. */
+    /** Of a [Change] that failed, by its [id]. If that change is not failed any more, nothing happens. */
     data class RetryChange(val id: String) : MessageAction
     data class DiscardChange(val id: String) : MessageAction
     /** Adds this person's reaction or takes it away. */

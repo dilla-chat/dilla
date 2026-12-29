@@ -824,7 +824,7 @@
    "iphone": 50,
    "android": 50,
    "unit": "% of height",
-   "status": "added"
+   "status": "added; replaced by sheet-content-gap-under-top-bar (Open2-1)"
   },
   {
    "token": "sheet-half-top",
@@ -963,6 +963,27 @@
    "token": "call-bar-one-line-height",
    "iphone": 28,
    "android": 28,
+   "unit": "px",
+   "status": "added"
+  },
+  {
+   "token": "sheet-content-gap-under-top-bar",
+   "iphone": 8,
+   "android": 8,
+   "unit": "px",
+   "status": "added; replaces sheet-small-max"
+  },
+  {
+   "token": "sheet-cut-row-share",
+   "iphone": 50,
+   "android": 50,
+   "unit": "% of a row",
+   "status": "added"
+  },
+  {
+   "token": "change-row-height",
+   "iphone": 44,
+   "android": 48,
    "unit": "px",
    "status": "added"
   },
@@ -1147,6 +1168,13 @@
    "token": "typing-line",
    "ms": 120,
    "reduced_ms": 120,
+   "reduced": "the same",
+   "status": "added"
+  },
+  {
+   "token": "change-row-appears-after",
+   "ms": 1000,
+   "reduced_ms": 1000,
    "reduced": "the same",
    "status": "added"
   },

@@ -259,13 +259,13 @@ class HomeTest : OnPhone(home) {
     @Test fun aSheetOffersWhatFits() {
         val sheet = HomeSheet.Channel(idOf("loot"), "loot", "Midgard Crew", isUnread = false, muted = true, notify = NotifyChoice.Nothing)
         home(main.copy(sheet = sheet)) {
-            assertEquals(listOf("Channel actions", "loot · Midgard Crew", "Unmute", "Notify · nothing", "Pinned messages", "Copy link"), said().map { it.replace(", ", " · ") })
+            assertEquals(listOf("Channel actions · 4 actions", "loot · Midgard Crew", "Unmute", "Notify · nothing", "Pinned messages", "Copy link"), said().map { it.replace(", ", " · ") })
             for (row in listOf("Unmute", "Notify", "Pinned messages", "Copy link")) compose.onNode(hasText(row) and hasClickAction()).performClick()
             assertEquals(listOf(HomeAction.Mute(idOf("loot"), false), HomeAction.AskNotify(idOf("loot")), HomeAction.OpenPins(idOf("loot")), HomeAction.CopyLink(idOf("loot"))), sent)
         }
         sent.clear()
         home(main.copy(servers = servers, sheet = HomeSheet.Server(idOf("vanaheim"), "Vanaheim", isUnread = true, muted = false))) {
-            assertEquals(listOf("Server actions", "Vanaheim", "Mark as read", "Mute server", "Notify", "Leave Vanaheim · You can rejoin with a new invite."), said().map { it.replace(", ", " · ") })
+            assertEquals(listOf("Server actions · 4 actions", "Vanaheim", "Mark as read", "Mute server", "Notify", "Leave Vanaheim · You can rejoin with a new invite."), said().map { it.replace(", ", " · ") })
             for (row in listOf("Mark as read", "Mute server", "Notify", "Leave Vanaheim")) compose.onNode(hasText(row) and hasClickAction()).performClick()
             assertEquals(listOf(HomeAction.MarkRead(idOf("vanaheim")), HomeAction.Mute(idOf("vanaheim"), true), HomeAction.AskNotify(idOf("vanaheim")), HomeAction.AskLeave(idOf("vanaheim"))), sent)
         }

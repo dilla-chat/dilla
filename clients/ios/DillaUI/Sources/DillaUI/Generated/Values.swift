@@ -231,6 +231,10 @@ public enum Sizes {
   public static let markTagPaddingSideWithBorder: CGFloat = 4
   public static let typingLineHeight: CGFloat = 22
   public static let callBarOneLineHeight: CGFloat = 28
+  public static let sheetContentGapUnderTopBar: CGFloat = 8
+  /// In % of a row.
+  public static let sheetCutRowShare: Int = 50
+  public static let changeRowHeight: CGFloat = 44
   public static let icOffButtonLine: CGFloat = 1
   /// Square (butt) ends.
   public static let icOffButtonDash: CGFloat = 4
@@ -521,6 +525,16 @@ public enum Sizes {
   public static let sheetPaddingBottom: CGFloat = 8
   /// Read from K-4-sheets.
   public static let sheetRowPadding: CGFloat = 8
+  /// Read from Open2-1.
+  public static let sheetScrollMarkWidth: CGFloat = 3
+  /// Read from Open2-1.
+  public static let sheetScrollMarkTop: CGFloat = 6
+  /// Read from Open2-1.
+  public static let sheetScrollMarkRadius: CGFloat = 2
+  /// Read from Open2-1. Not a button.
+  public static let peopleLeftRow: CGFloat = 44
+  /// Read from Open2-1. So far the changed text is drawn into the row above it.
+  public static let changeTextLift: CGFloat = 6
   /// Read from K-4-sheets.
   public static let toastPaddingVertical: CGFloat = 12
   /// Read from K-4-sheets.
@@ -857,6 +871,8 @@ public enum Motion {
   public static let scrimOut: MotionToken = MotionToken(ms: 220, reducedMs: 120)
   /// Reduced motion: the same.
   public static let typingLine: MotionToken = MotionToken(ms: 120, reducedMs: 120)
+  /// Reduced motion: the same.
+  public static let changeRowAppearsAfter: MotionToken = MotionToken(ms: 1000, reducedMs: 1000)
   /// Reduced motion: the message does not move.
   public static let swipeToReplyBack: MotionToken = MotionToken(ms: 200, reducedMs: 0)
   /// Reduced motion: stands still.

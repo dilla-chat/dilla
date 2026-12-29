@@ -30,47 +30,52 @@ import chat.dilla.model.Reactor
 
 /** Who reacted to a message, one emoji after the other. [first]: the one that was held, which stands first; the others go by how many they are. */
 @Composable
-fun WhoReacted(reactions: List<Reaction>, first: Emoji?, onClose: () -> Unit) = BottomSheet(SheetSize.Small, Words.d4WhoReacted(), onClose, look = SheetTitle.Unseen) {
+fun WhoReacted(reactions: List<Reaction>, first: Emoji?, onClose: () -> Unit) {
     val byCount = reactions.sortedWith(compareByDescending<Reaction> { it.emoji == first }.thenByDescending { it.count })
     // They keep the places in which they stood as it opened. What comes later stands behind them.
     val places = remember { byCount.map { it.emoji } }
     val sorted = byCount.sortedBy { reaction -> places.indexOf(reaction.emoji).let { if (it < 0) places.size else it } }
     var looksAt by remember { mutableStateOf(first) }
     // It can be taken back while somebody looks.
-    val shown = sorted.firstOrNull { it.emoji == looksAt } ?: sorted.firstOrNull() ?: return@BottomSheet
-    Row(Modifier.fillMaxWidth().lineBelow(Dilla.colors.hairline).horizontalScroll(rememberScrollState()).selectableGroup()) {
-        for (reaction in sorted) {
-            val (isShown, name) = (reaction.emoji == shown.emoji) to reaction.spoken()
-            SheetTab(isShown, { looksAt = reaction.emoji }, Modifier.semantics { spokenName = name }.padding(horizontal = Sizes.fieldPadding)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(Sizes.chipGap), verticalAlignment = Alignment.CenterVertically) {
-                    EmojiView(reaction.emoji, Type.interfaceLarge)
-                    DillaText("${reaction.count}", Type.interfaceLarge, Modifier.unspoken(), if (isShown) Colors.text else Dilla.colors.textQuiet)
+    val shown = sorted.firstOrNull { it.emoji == looksAt } ?: sorted.firstOrNull()
+    val people = shown?.people.orEmpty().sortedBy { it.isYou }
+    ListSheet(Words.d4WhoReacted(), onClose, above = {
+        Row(Modifier.fillMaxWidth().lineBelow(Dilla.colors.hairline).horizontalScroll(rememberScrollState()).selectableGroup()) {
+            for (reaction in sorted) {
+                val (isShown, name) = (reaction == shown) to reaction.spoken()
+                SheetTab(isShown, { looksAt = reaction.emoji }, Modifier.semantics { spokenName = name }.padding(horizontal = Sizes.fieldPadding)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(Sizes.chipGap), verticalAlignment = Alignment.CenterVertically) {
+                        EmojiView(reaction.emoji, Type.interfaceLarge)
+                        DillaText("${reaction.count}", Type.interfaceLarge, Modifier.unspoken(), if (isShown) Colors.text else Dilla.colors.textQuiet)
+                    }
                 }
             }
         }
+        val who = shown?.let { who(people, it.count) }
+        if (shown != null && who != null) DillaText(Words.shellMessageReactedWith(who, shown.emoji.written()), Type.`interface`, Modifier.padding(horizontal = Sizes.sheetRowPadding, vertical = Sizes.messagePaddingTop), Dilla.colors.textQuiet)
+    }) {
+        for (person in people) SheetLine(Sizes.memberRow, Sizes.memberRowGap, Modifier.semantics(mergeDescendants = true) {}) {
+            Avatar(person.person, Sizes.avatarMember)
+            DillaText(person.person.name, Type.body, Modifier.weight(1f), Colors.text, shorten = Shortening.Name)
+            if (person.isYou) DillaText(Words.voiceRoomYou(), Type.`interface`, color = Dilla.colors.textQuiet)
+        }
+        // The phone holds no name to show, so there is nothing to tap.
+        val others = (shown?.count ?: 0) - people.size
+        if (others > 0) SheetLine(Sizes.peopleLeftRow, Sizes.memberRowGap, Modifier) { DillaText(if (people.isEmpty()) Words.d4WhoReactedNPeople(others) else Words.d4WhoReactedAndNMore(others), Type.interfaceLarge, color = Colors.textStrong) }
     }
-    val people = shown.people.sortedBy { it.isYou }
-    val emoji = when (val emoji = shown.emoji) { is Emoji.Sign -> emoji.text; is Emoji.Own -> ":${emoji.name}:" }
-    val who = who(people, shown.count)
-    if (who != null) DillaText(Words.shellMessageReactedWith(who, emoji), Type.`interface`, Modifier.padding(horizontal = Sizes.sheetRowPadding, vertical = Sizes.messagePaddingTop), Dilla.colors.textQuiet)
-    for (person in people) SheetLine(Sizes.memberRow, Sizes.memberRowGap, Modifier.semantics(mergeDescendants = true) {}) {
-        Avatar(person.person, Sizes.avatarMember)
-        DillaText(person.person.name, Type.body, Modifier.weight(1f), Colors.text, shorten = Shortening.Name)
-        if (person.isYou) DillaText(Words.voiceRoomYou(), Type.`interface`, color = Dilla.colors.textQuiet)
-    }
-    val others = shown.count - people.size
-    if (others > 0) SheetLine(Sizes.memberRow, Sizes.memberRowGap, Modifier) { DillaText(Words.chpermAccessMore(others), Type.body, color = Dilla.colors.textQuiet) }
 }
 
-/** Null where too few of them are known for a sentence that is true. */
+/** Null where nobody of them is known. */
 @Composable
 private fun who(people: List<Reactor>, count: Int): String? {
     val names = people.mapIndexed { at, person -> if (!person.isYou) isolated(person.person.name) else if (at == 0) Words.shellMessageReactorYou() else Words.voiceRoomYou() }
     return when {
-        names.size < minOf(count, 2) || count < 1 -> null
+        names.isEmpty() -> null
+        names.size < count -> names.take(NAMED).let { "${it.joinToString()} ${Words.d4WhoReactedAndNMore(count - it.size)}" }
         count == 1 -> Words.shellMessageReactorsOne(names[0])
         count == 2 -> Words.shellMessageReactorsTwo(names[0], names[1])
-        count == 3 -> if (names.size == 3) Words.shellMessageReactorsThree(names[0], names[1], names[2]) else null
+        count == 3 -> Words.shellMessageReactorsThree(names[0], names[1], names[2])
         else -> Words.shellMessageReactorsMany(names[0], names[1], count - 2)
     }
 }
+private const val NAMED = 3

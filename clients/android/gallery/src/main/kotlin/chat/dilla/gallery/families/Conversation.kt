@@ -35,6 +35,7 @@ import chat.dilla.conversation.StartAt
 import chat.dilla.conversation.Typing
 import chat.dilla.conversation.TypingLine
 import chat.dilla.design.Colors
+import chat.dilla.design.Motion
 import chat.dilla.design.Sizes
 import chat.dilla.gallery.Written.link
 import chat.dilla.gallery.Written.message
@@ -45,6 +46,8 @@ import chat.dilla.gallery.Written.yours
 import chat.dilla.model.CallBar
 import chat.dilla.model.CallBarState
 import chat.dilla.model.CallPlace
+import chat.dilla.model.Change
+import chat.dilla.model.ChangeStep
 import chat.dilla.model.ConnectionLine
 import chat.dilla.model.Editing
 import chat.dilla.model.Emoji
@@ -147,8 +150,14 @@ private fun acted(state: ConversationState, id: String, action: MessageAction): 
         MessageActionKind.Edit -> state.copy(sheet = null).field { copy(text = (state.message(id)?.body?.excerpt() as? Excerpt.Text)?.text.orEmpty(), reply = null, editing = Editing.Open, writing = writing + 1) }
         else -> state.copy(sheet = null)
     }
+    is MessageAction.RetryChange -> state.changed(id) { copy(changes = changes.map { if (it.id == action.id) it.copy(step = ChangeStep.Saving) else it }) }
+    is MessageAction.DiscardChange -> state.changed(id) { copy(changes = changes.filterNot { it.id == action.id }) }
     else -> state.copy(sheet = null).changed(id) { copy(opened = OpenedParts(mapOf(id to opened)).after(id, action)[id]) }
 }
+
+/** Whether a message is being changed, and its text is not what stands there already. */
+private val ConversationState.losesAChange: Boolean
+    get() = (field as? FieldState.Open)?.let { open -> (open.editing == Editing.Open || open.editing is Editing.Failed) && (content as? Content.Rows)?.rows.orEmpty().none { ((it as? ConversationRow.Message)?.message?.body?.excerpt() as? Excerpt.Text)?.text == open.text } } == true
 
 private fun afterOn(state: ConversationState, action: ConversationAction): ConversationState = when (action) {
     is ConversationAction.NewsGone, is ConversationAction.OpenNews -> state.copy(news = null)
@@ -158,11 +167,12 @@ private fun afterOn(state: ConversationState, action: ConversationAction): Conve
     is ConversationAction.OfEmoji -> state.copy(sheet = (state.sheet as? ConversationSheet.PickEmoji)?.let { sheet ->
         when (val picked = action.action) { is EmojiPickerAction.Search -> sheet.copy(state = sheet.state.copy(query = picked.query)); is EmojiPickerAction.ShowTab -> sheet.copy(state = sheet.state.copy(tab = picked.tab)); is EmojiPickerAction.Pick -> null }
     })
-    is ConversationAction.Field -> if (action.action == FieldAction.Attach) state.copy(sheet = ConversationSheet.Attach()) else if (action.action is FieldAction.Cancel && (state.field as? FieldState.Open)?.editing is Editing.Failed) state.copy(sheet = ConversationSheet.AskThrowAway((action.action as FieldAction.Cancel).writing)) else (state.field as? FieldState.Open)?.let { state.copy(field = fieldAfter(it, action.action)) } ?: state
+    ConversationAction.Back -> if (state.losesAChange) state.copy(sheet = ConversationSheet.AskThrowAway((state.field as FieldState.Open).writing)) else state
+    is ConversationAction.Field -> if (action.action == FieldAction.Attach) state.copy(sheet = ConversationSheet.Attach()) else if (action.action is FieldAction.Cancel && state.losesAChange) state.copy(sheet = ConversationSheet.AskThrowAway((action.action as FieldAction.Cancel).writing)) else (state.field as? FieldState.Open)?.let { state.copy(field = fieldAfter(it, action.action)) } ?: state
     is ConversationAction.Act -> acted(state, action.id, action.action)
     else -> state
 }
-private fun conversation(id: String, state: ConversationState, sideways: Boolean = false) = fixture(id, state, sideways, next = ::afterOn) { shown, send -> ConversationScreen(shown) { _, action -> send(action) } }
+private fun conversation(id: String, state: ConversationState, sideways: Boolean = false, after: Int = 0) = fixture(id, state, sideways, after, next = ::afterOn) { shown, send -> ConversationScreen(shown) { _, action -> send(action) } }
 
 /** So many messages of every kind that comes often, for scripts/measure.sh. It is in no family, as no board has it. */
 internal fun longConversation(count: Int): Fixture {
@@ -235,6 +245,15 @@ private val twenty: List<Reaction> = run {
     val people = listOf(Reactor(ada, isYou = true), Reactor(mira, isYou = false), Reactor(bjorn, isYou = false))
     (first + (Cast.pickerEmoji - first.map { it.first }.toSet()).take(12).map { it to 1 }).map { (sign, count) -> Reaction(Emoji.Sign(sign, called[sign] ?: sign), count, yours = sign == "👍", people = if (sign == "👍") people else people.drop(1).take(count)) }
 }
+
+private fun withChanges(raid: MessageRow, shields: MessageRow) = states.with(today, *rows(raid, shields, list).toTypedArray())
+private val ofParty = Change("party", MessageActionKind.React, ChangeStep.Saving, Emoji.Sign("🎉", Cast.Reactions.party))
+private val edit = Change("edit", MessageActionKind.Edit, ChangeStep.Failed, text = Cast.Drafts.shieldsAndRope)
+/** Seven of one kind, three of them known by name. */
+private val manyTrolls = listOf(
+    Reaction(Emoji.Sign("🧌", "🧌"), 7, yours = false, listOf(mira, lin, Cast.kari.person()).map { Reactor(it, isYou = false) }), Reaction(Emoji.Sign("🔥", "🔥"), 4, yours = false),
+    reactions[0], Reaction(Emoji.Sign("😂", Cast.Reactions.laughing), 2, yours = false),
+)
 
 /** Every state of the field, one below the other as on the board. */
 @Composable
@@ -352,6 +371,15 @@ internal val conversation = Built(
         lowConversation("Open-3.7", states.with(today, *rows(list, raid).toTypedArray()).field { copy(text = Cast.Messages.shields, reply = ReplyLine.To(bjorn.name, excerptOf(Cast.Messages.raidTonight))) }),
         lowConversation("Open-3.8", calls.copy(typing = null).with(today, ConversationRow.Message(list)).field { copy(text = Cast.Drafts.shieldsAndRope, editing = Editing.Open) }),
         conversation("Open-3.9", asked.field { copy(text = "${Cast.Messages.hereItIs}\n${Cast.Messages.routeForThursday}") }),
+        conversation("Open2-1.1", states.with(today, *rows(raid, message("gold", Cast.tor.person(), "20:02", text(Cast.Messages.cheapGold)), shields).toTypedArray()).copy(sheet = ConversationSheet.Actions("gold", recent))),
+        conversation("Open2-1.3", withChanges(raid.copy(reactions = listOf(reactions[0].copy(yours = false)), changes = listOf(ofParty)), shields.copy(changes = listOf(edit.copy(step = ChangeStep.Saving)))), after = Motion.changeRowAppearsAfter.ms),
+        conversation("Open2-1.4", withChanges(raid, shields.copy(changes = listOf(Change("delete", MessageActionKind.Delete, ChangeStep.Failed))))),
+        conversation("Open2-1.5", withChanges(raid, shields.copy(changes = listOf(edit, Change("pin", MessageActionKind.Pin, ChangeStep.Failed))))),
+        conversation("Open2-1.6", withChanges(raid.copy(reactions = listOf(reactions[0], Reaction(Emoji.Sign("🧌", "🧌"), 6, yours = false)), changes = listOf(ofParty, Change("eyes", MessageActionKind.React, ChangeStep.Failed, Emoji.Sign("👀", Cast.Reactions.eyes)))), shields), after = Motion.changeRowAppearsAfter.ms),
+        conversation("Open2-1.7", withChanges(raid, shields).field { copy(text = Cast.Drafts.shieldsAndRope, editing = Editing.Open, writing = 1) }.copy(sheet = ConversationSheet.AskThrowAway(1))),
+        conversation("Open2-1.8", raided.changed("raid") { copy(reactions = manyTrolls) }.copy(sheet = ConversationSheet.WhoReacted("raid", manyTrolls[0].emoji))),
+        conversation("Open2-1.9", raided.held("shields", withPin(yours))),
+        conversation("Open2-1.10", states.with(today, ConversationRow.Message(shields)).held("shields", withPin(yours))),
         withKeyboard("Open-3.10", asked.field { copy(text = Cast.Messages.hereItIs) }),
         conversation("States-D-3:message=unknown", states.with(today, *rows(
             raid, message("unknown", mira, "20:02", text("")).run { copy(actions = actions - MessageActionKind.CopyText) }, message("missing", lin, "20:03", text(Cast.Messages.agreed), replyTo = ReplyLine.Missing), message("gone", bjorn, "20:04", text(Cast.Messages.seeYouThere), replyTo = ReplyLine.Deleted),

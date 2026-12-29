@@ -113,6 +113,9 @@ public enum Words {
   /// Zoom out
   public static func s413ZoomOut() -> String { Self.text("4_13.zoom_out") }
 
+  /// {n} actions · for one: {n} action
+  public static func s413SheetNActions(n: Int) -> String { Self.text("4_13_sheet.n_actions", n) }
+
   /// Catching up…
   public static func s42CatchingUp() -> String { Self.text("4_2.catching_up") }
 
@@ -830,6 +833,9 @@ public enum Words {
   /// Messages still waiting to be sent, and drafts
   public static func c3RemoveInstanceMessagesStillWaitingToBe() -> String { Self.text("c3_remove_instance.messages_still_waiting_to_be") }
 
+  /// To sign in again you need your password, your second factor and your recovery key.
+  public static func c3SignInToSignInAgainYou() -> String { Self.text("c3_sign_in.to_sign_in_again_you") }
+
   /// Sign in
   public static func c4SignIn() -> String { Self.text("c4.sign_in") }
 
@@ -953,8 +959,29 @@ public enum Words {
   /// the original message is from someone you blocked
   public static func d2OriginalFromBlocked() -> String { Self.text("d2.original_from_blocked") }
 
+  /// Reaction
+  public static func d2Reaction() -> String { Self.text("d2.reaction") }
+
   /// Waiting to send · no connection
   public static func d2WaitingToSendNoConnection() -> String { Self.text("d2.waiting_to_send_no_connection") }
+
+  /// {change} · not saved
+  public static func d2ChangeRowChangeNotSaved(change: String) -> String { Self.text("d2_change_row.change_not_saved", change) }
+
+  /// {change} · saving…
+  public static func d2ChangeRowChangeSaving(change: String) -> String { Self.text("d2_change_row.change_saving", change) }
+
+  /// Discard {change}
+  public static func d2ChangeRowDiscardChange(change: String) -> String { Self.text("d2_change_row.discard_change", change) }
+
+  /// {n} changes not saved · for one: {n} change not saved
+  public static func d2ChangeRowNChangesNotSaved(n: Int) -> String { Self.text("d2_change_row.n_changes_not_saved", n) }
+
+  /// Reaction {emoji}
+  public static func d2ChangeRowReactionEmoji(emoji: String) -> String { Self.text("d2_change_row.reaction_emoji", emoji) }
+
+  /// Retry {change}
+  public static func d2ChangeRowRetryChange(change: String) -> String { Self.text("d2_change_row.retry_change", change) }
 
   /// +{n}
   public static func d4N(n: Int) -> String { Self.text("d4.n", n) }
@@ -964,6 +991,12 @@ public enum Words {
 
   /// Who reacted
   public static func d4WhoReacted() -> String { Self.text("d4.who_reacted") }
+
+  /// and {n} more
+  public static func d4WhoReactedAndNMore(n: Int) -> String { Self.text("d4_who_reacted.and_n_more", n) }
+
+  /// {n} people · for one: {n} person
+  public static func d4WhoReactedNPeople(n: Int) -> String { Self.text("d4_who_reacted.n_people", n) }
 
   /// {n} of {total}
   public static func d5NOfTotal(n: Int, total: Int) -> String { Self.text("d5.n_of_total", n, total) }
@@ -1112,23 +1145,11 @@ public enum Words {
   /// This file is larger than {instance} allows.
   public static func eFileIsLargerThan(instance: String) -> String { Self.text("e.file_is_larger_than", instance) }
 
-  /// Keep writing
-  public static func eKeepWriting() -> String { Self.text("e.keep_writing") }
-
   /// {n} to pick from
   public static func eNToPickFrom(n: Int) -> String { Self.text("e.n_to_pick_from", n) }
 
   /// paused
   public static func ePaused() -> String { Self.text("e.paused") }
-
-  /// The message stays as it was.
-  public static func eTheMessageStaysAsItWas() -> String { Self.text("e.the_message_stays_as_it_was") }
-
-  /// Throw away
-  public static func eThrowAway() -> String { Self.text("e.throw_away") }
-
-  /// Throw your change away?
-  public static func eThrowChangeAway() -> String { Self.text("e.throw_change_away") }
 
   /// waiting for the connection
   public static func eWaitingForTheConnection() -> String { Self.text("e.waiting_for_the_connection") }
@@ -1141,6 +1162,18 @@ public enum Words {
 
   /// {n} characters too many · for one: {n} character too many
   public static func e1NCharactersTooMany(n: Int) -> String { Self.text("e1.n_characters_too_many", n) }
+
+  /// Keep editing
+  public static func e1EditLeftKeepEditing() -> String { Self.text("e1_edit_left.keep_editing") }
+
+  /// The message stays as it was.
+  public static func e1EditLeftTheMessageStaysAsIt() -> String { Self.text("e1_edit_left.the_message_stays_as_it") }
+
+  /// Throw away
+  public static func e1EditLeftThrowAway() -> String { Self.text("e1_edit_left.throw_away") }
+
+  /// Throw your change away?
+  public static func e1EditLeftThrowYourChangeAway() -> String { Self.text("e1_edit_left.throw_your_change_away") }
 
   /// Enter sends
   public static func e1KeyboardConnectedEnterSends() -> String { Self.text("e1_keyboard_connected.enter_sends") }

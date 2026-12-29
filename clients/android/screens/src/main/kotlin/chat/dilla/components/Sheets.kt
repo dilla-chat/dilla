@@ -3,6 +3,7 @@ package chat.dilla.components
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -13,6 +14,7 @@ import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -22,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -51,11 +54,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusTarget
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -63,8 +69,16 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.IntrinsicMeasurable
+import androidx.compose.ui.layout.IntrinsicMeasureScope
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasurePolicy
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -82,6 +96,8 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.semantics.traversalIndex
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
@@ -201,10 +217,19 @@ private class SheetPlace(private val top: Int) {
 /**
  * A sheet from the lower edge, inside a [SheetOver]. Pulling it down, a tap beside it and the way back of the phone all ask for [onClose].
  * From when it begins to leave it takes no finger any more: what it asked is answered, or is no question now. A keyboard stays in it: beyond its last button there is nothing. It is no window of its own: its height, what lies behind it and how it moves are the design's.
- * [showsAll]: a small one is as high as what it holds, up to the bar of the page. Of a list that ends at half of the page nobody sees that it goes on, and the last of it is what cannot be undone.
+ * A small one is as high as what it holds, up to a little under the bar of the page, and scrolls if that is not enough. [said]: how its title is read, where that says more.
  */
 @Composable
-fun BottomSheet(size: SheetSize, title: String, onClose: () -> Unit, modifier: Modifier = Modifier, look: SheetTitle = SheetTitle.Large, showsAll: Boolean = false, content: @Composable () -> Unit) {
+fun BottomSheet(size: SheetSize, title: String, onClose: () -> Unit, modifier: Modifier = Modifier, look: SheetTitle = SheetTitle.Large, said: String = title, content: @Composable () -> Unit) =
+    BottomSheet(size, title, onClose, modifier, look, said, above = null, isList = false, content)
+
+/** A small one with a list of rows. [above] stays while they scroll, and where they do not all fit it ends within a row, so that everybody sees that it goes on. */
+@Composable
+internal fun ListSheet(title: String, onClose: () -> Unit, look: SheetTitle = SheetTitle.Unseen, said: String = title, above: (@Composable () -> Unit)? = null, rows: @Composable () -> Unit) =
+    BottomSheet(SheetSize.Small, title, onClose, Modifier, look, said, above, isList = true, rows)
+
+@Composable
+private fun BottomSheet(size: SheetSize, title: String, onClose: () -> Unit, modifier: Modifier, look: SheetTitle, said: String, above: (@Composable () -> Unit)?, isList: Boolean, content: @Composable () -> Unit) {
     val turn = LocalSheetTurn.current
     val place = remember(size) { SheetPlace(top = if (size == SheetSize.Half) 2 else 1) }
     val close by rememberUpdatedState(onClose)
@@ -256,8 +281,8 @@ fun BottomSheet(size: SheetSize, title: String, onClose: () -> Unit, modifier: M
     val (edge, scrim) = Dilla.colors.cardEdge to Dilla.colors.scrim
     val barEnd = LocalBarEnd.current
     val aboveFull = with(density) { WindowInsets.statusBars.getTop(this) + Sizes.sheetFullTopBelowStatus.roundToPx() }
-    // With large text or on a low phone half of the screen holds too little of a question or its answers.
-    val stacks = Dilla.look.stacks
+    // Beside a keyboard there is no room to spare for the bar.
+    val hasKeyboard = WindowInsets.ime.getBottom(density) > 0
     // Seen before anything inside, and always there: a finger that lay on a button when the sheet began to leave does not press it either.
     val gone = Modifier.pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { if (!isOpen) it.consume() } } }
         .then(if (turn.isOpen) Modifier else Modifier.clearAndSetSemantics {})
@@ -271,8 +296,8 @@ fun BottomSheet(size: SheetSize, title: String, onClose: () -> Unit, modifier: M
                 val full = max(0, room.maxHeight - aboveFull)
                 val half = room.maxHeight - room.maxHeight * Sizes.sheetHalfTop / WHOLE.toInt()
                 val sheet = when (size) {
-                    // Under a bar that takes half of a low phone too little of the list would be left.
-                    SheetSize.Small -> measurable.measure(room.copy(minHeight = 0, maxHeight = if (showsAll) (room.maxHeight - (barEnd?.intValue ?: 0)).coerceIn(minOf(half, full), full) else if (stacks || room.maxHeight < Sizes.lowPhone.roundToPx()) full else minOf(full, room.maxHeight * Sizes.sheetSmallMax / WHOLE.toInt())))
+                    // Under a bar that takes half of a low phone too little of it would be left.
+                    SheetSize.Small -> measurable.measure(room.copy(minHeight = 0, maxHeight = if (hasKeyboard) full else (room.maxHeight - (barEnd?.intValue ?: 0) - Sizes.sheetContentGapUnderTopBar.roundToPx()).coerceIn(minOf(half, full), full)))
                     SheetSize.Full -> measurable.measure(room.copy(minHeight = full, maxHeight = full))
                     SheetSize.Half -> (half + (full - half) * (place.at - 1).coerceAtLeast(0f)).roundToInt().let { measurable.measure(room.copy(minHeight = it, maxHeight = it)) }
                 }
@@ -287,10 +312,10 @@ fun BottomSheet(size: SheetSize, title: String, onClose: () -> Unit, modifier: M
                 .focusRequester(turn.focus).focusProperties { onExit = { if (isOpen) cancelFocusChange() } }.focusTarget().semantics { paneTitle = title; isTraversalGroup = true }
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)).padding(horizontal = Sizes.sheetPaddingHorizontal),
         ) {
-            SheetHead(title, look, onClose = { close() }, if (size == SheetSize.Small) Modifier.leavesRoom() else Modifier) {
+            SheetHead(title, said, look, onClose = { close() }, if (size == SheetSize.Small) Modifier.leavesRoom() else Modifier) {
                 if (size == SheetSize.Half) SheetHandle(place.isUp) { to -> scope.launch { move(to) } }
             }
-            if (size == SheetSize.Small) Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(bottom = Sizes.sheetPaddingBottom)) { content() }
+            if (size == SheetSize.Small) Held(above, isList, Modifier.weight(1f, fill = false), content)
             else Box(Modifier.weight(1f)) { content() }
         }
     }
@@ -309,20 +334,73 @@ private fun Modifier.leavesRoom(): Modifier = layout { measurable, room ->
 
 /** The short line to pull at, and the title. The title is read first, then what the line can do. */
 @Composable
-private fun SheetHead(title: String, look: SheetTitle, onClose: () -> Unit, modifier: Modifier = Modifier, handle: @Composable BoxScope.() -> Unit) = Column(modifier.fillMaxWidth().semantics { isTraversalGroup = true }) {
+private fun SheetHead(title: String, said: String, look: SheetTitle, onClose: () -> Unit, modifier: Modifier = Modifier, handle: @Composable BoxScope.() -> Unit) = Column(modifier.fillMaxWidth().semantics { isTraversalGroup = true }) {
     val closing = Words.shellLightboxClose()
     val leaves = listOf(CustomAccessibilityAction(closing) { onClose(); true })
     Box(Modifier.fillMaxWidth().semantics { traversalIndex = if (look == SheetTitle.Unseen) 0f else 1f }, Alignment.TopCenter) {
         // A reader only stops at a description that has nothing drawn inside of it.
-        if (look == SheetTitle.Unseen) Box(Modifier.matchParentSize().semantics { spokenName = title; heading(); customActions = leaves })
+        if (look == SheetTitle.Unseen) Box(Modifier.matchParentSize().semantics { spokenName = said; heading(); customActions = leaves })
         Box(Modifier.padding(top = Sizes.sheetPaddingTop, bottom = Sizes.sheetTitleGap).size(Sizes.sheetHandleWidth, Sizes.sheetHandleHeight).background(Colors.controlEdge, CircleShape))
         handle()
     }
-    val said = Modifier.semantics { heading(); customActions = leaves }
+    val spoken = Modifier.semantics { if (said != title) spokenName = said; heading(); customActions = leaves }
     when (look) {
-        SheetTitle.Large -> DillaText(title, Type.large, Modifier.padding(start = Sizes.sheetRowPadding, top = Sizes.chipGap, end = Sizes.sheetRowPadding, bottom = Sizes.rowPreviewGap).then(said), Colors.text)
-        SheetTitle.Label -> DillaText(title, Type.micro.copy(weight = Type.body.weight), Modifier.padding(start = Sizes.sheetRowPadding, end = Sizes.sheetRowPadding, bottom = Sizes.sheetRowPadding).then(said), Dilla.colors.textQuiet)
+        SheetTitle.Large -> DillaText(title, Type.large, Modifier.padding(start = Sizes.sheetRowPadding, top = Sizes.chipGap, end = Sizes.sheetRowPadding, bottom = Sizes.rowPreviewGap).then(spoken), Colors.text)
+        SheetTitle.Label -> DillaText(title, Type.micro.copy(weight = Type.body.weight), Modifier.padding(start = Sizes.sheetRowPadding, end = Sizes.sheetRowPadding, bottom = Sizes.sheetRowPadding).then(spoken), Dilla.colors.textQuiet)
         SheetTitle.Unseen, SheetTitle.Within -> Unit
+    }
+}
+
+/** What a small sheet holds below its title. [above] stays where it is, unless that would leave the rows next to nothing. */
+@Composable
+private fun Held(above: (@Composable () -> Unit)?, isList: Boolean, modifier: Modifier, content: @Composable () -> Unit) = BoxWithConstraints(modifier) {
+    val scroll = rememberScrollState()
+    val edges = remember { RowEdges() }
+    var aboveHigh by remember { mutableIntStateOf(0) }
+    val stays = above != null && constraints.maxHeight - aboveHigh >= with(LocalDensity.current) { Sizes.sheetAction.roundToPx() } * LEAST_ROWS
+    val first: @Composable () -> Unit = { if (above != null) Column(Modifier.onSizeChanged { aboveHigh = it.height }) { above() } }
+    Column {
+        if (stays) first()
+        Box(Modifier.weight(1f, fill = false).scrollMark(scroll).then(if (isList) Modifier.endsWithinARow(edges) else Modifier).verticalScroll(scroll).padding(bottom = Sizes.sheetPaddingBottom)) {
+            if (isList) Layout({ if (!stays) first(); content() }, measurePolicy = edges) else Column { content() }
+        }
+    }
+}
+private const val LEAST_ROWS = 1.5f
+
+/** Rows one below the other. Asked how high they are, it notes where each ends. */
+private class RowEdges : MeasurePolicy {
+    private var ends = emptyList<Int>()
+
+    override fun MeasureScope.measure(measurables: List<Measurable>, constraints: Constraints): MeasureResult {
+        val rows = measurables.map { it.measure(constraints.copy(minHeight = 0)) }
+        return layout(constraints.constrainWidth(rows.maxOfOrNull { it.width } ?: 0), rows.sumOf { it.height }) { rows.fold(0) { at, row -> row.place(0, at); at + row.height } }
+    }
+    override fun IntrinsicMeasureScope.maxIntrinsicHeight(measurables: List<IntrinsicMeasurable>, width: Int): Int {
+        ends = measurables.runningFold(0) { at, row -> at + row.maxIntrinsicHeight(width) }.drop(1)
+        return ends.lastOrNull() ?: 0
+    }
+    override fun IntrinsicMeasureScope.minIntrinsicHeight(measurables: List<IntrinsicMeasurable>, width: Int): Int = maxIntrinsicHeight(measurables, width)
+
+    /** The lowest place within [room] that lies in the middle of a row, or all of it if only the first row has one. */
+    fun within(room: Int): Int = ends.zipWithNext { from, to -> from + (to - from) * Sizes.sheetCutRowShare / WHOLE.toInt() }.lastOrNull { it <= room } ?: room
+}
+private fun Modifier.endsWithinARow(edges: RowEdges): Modifier = layout { measurable, room ->
+    val all = measurable.maxIntrinsicHeight(room.maxWidth)
+    val inside = measurable.measure(if (all <= room.maxHeight) room else room.copy(minHeight = 0, maxHeight = edges.within(room.maxHeight)))
+    layout(inside.width, inside.height) { inside.place(0, 0) }
+}
+/** At the right, while there is more below: how much of all is seen, and where in it one is. */
+@Composable
+private fun Modifier.scrollMark(scroll: ScrollState): Modifier {
+    val color = Dilla.colors.controlEdge
+    return drawWithContent {
+        drawContent()
+        if (scroll.canScrollForward) {
+            val (wide, gap) = Sizes.sheetScrollMarkWidth.toPx() to Sizes.sheetScrollMarkTop.toPx()
+            val part = size.height / (size.height + scroll.maxValue)
+            drawRoundRect(color, Offset(size.width - wide, gap + scroll.value * part), Size(wide, (size.height * part - 2 * gap).coerceAtLeast(wide)), CornerRadius(Sizes.sheetScrollMarkRadius.toPx()))
+        }
     }
 }
 
@@ -347,10 +425,9 @@ private fun BoxScope.SheetHandle(isUp: Boolean, onMove: (Float) -> Unit) {
  */
 class SheetAction(val text: String, val hint: String? = null, val second: String? = null, val danger: Boolean = false, val leadsOn: Boolean = false, val enabled: Boolean = true, val onClick: () -> Unit)
 
-/** The one list of what can be done with something. [look]: the title of most says only to a reader what the list is about. */
+/** The one list of what can be done with something. [look]: the title of most says only to a reader what the list is about, and to them always how long it is. */
 @Composable
-fun ActionSheet(title: String, actions: List<SheetAction>, onClose: () -> Unit, look: SheetTitle = SheetTitle.Unseen, above: (@Composable () -> Unit)? = null, below: (@Composable () -> Unit)? = null) = BottomSheet(SheetSize.Small, title, onClose, look = look, showsAll = true) {
-    above?.invoke()
+fun ActionSheet(title: String, actions: List<SheetAction>, onClose: () -> Unit, look: SheetTitle = SheetTitle.Unseen, above: (@Composable () -> Unit)? = null, below: (@Composable () -> Unit)? = null) = ListSheet(title, onClose, look, "$title · ${Words.s413SheetNActions(actions.size)}", above) {
     for (action in actions) SheetRow(action)
     below?.invoke()
 }

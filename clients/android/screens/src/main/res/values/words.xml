@@ -35,6 +35,10 @@
     <string name="s4_13_who_is_here">Who is here</string>
     <string name="s4_13_zoom_in">Zoom in</string>
     <string name="s4_13_zoom_out">Zoom out</string>
+    <plurals name="s4_13_sheet_n_actions">
+        <item quantity="one">%1$,d action</item>
+        <item quantity="other">%1$,d actions</item>
+    </plurals>
     <string name="s4_2_catching_up">Catching up…</string>
     <string name="s4_2_messages_before_date_are_not">Messages before %1$s are not on this phone</string>
     <string name="s4_2_nobody_has_to_add_it">Nobody has to add it again. Messages from the time between may be missing.</string>
@@ -295,6 +299,7 @@
     <string name="c3_remove_instance_its_messages_and_files_kept">Its messages and files kept on this phone</string>
     <string name="c3_remove_instance_its_notifications">Its notifications</string>
     <string name="c3_remove_instance_messages_still_waiting_to_be">Messages still waiting to be sent, and drafts</string>
+    <string name="c3_sign_in_to_sign_in_again_you">To sign in again you need your password, your second factor and your recovery key.</string>
     <string name="c4_sign_in">Sign in</string>
     <string name="c4_you_join_as_name_on">You join as @%1$s on %2$s.</string>
     <string name="call_outgoing_declined">%1$s declined.</string>
@@ -336,10 +341,25 @@
     <string name="d2_hidden_text">Hidden text</string>
     <string name="d2_hidden_text_tap_to_show">Hidden text. Tap to show</string>
     <string name="d2_original_from_blocked">the original message is from someone you blocked</string>
+    <string name="d2_reaction">Reaction</string>
     <string name="d2_waiting_to_send_no_connection">Waiting to send · no connection</string>
+    <string name="d2_change_row_change_not_saved">%1$s · not saved</string>
+    <string name="d2_change_row_change_saving">%1$s · saving…</string>
+    <string name="d2_change_row_discard_change">Discard %1$s</string>
+    <plurals name="d2_change_row_n_changes_not_saved">
+        <item quantity="one">%1$,d change not saved</item>
+        <item quantity="other">%1$,d changes not saved</item>
+    </plurals>
+    <string name="d2_change_row_reaction_emoji">Reaction %1$s</string>
+    <string name="d2_change_row_retry_change">Retry %1$s</string>
     <string name="d4_n">+%1$,d</string>
     <string name="d4_n_more">%1$,d more</string>
     <string name="d4_who_reacted">Who reacted</string>
+    <string name="d4_who_reacted_and_n_more">and %1$,d more</string>
+    <plurals name="d4_who_reacted_n_people">
+        <item quantity="one">%1$,d person</item>
+        <item quantity="other">%1$,d people</item>
+    </plurals>
     <string name="d5_n_of_total">%1$,d of %2$,d</string>
     <string name="d5_picture_n_of_total_from">Picture %1$,d of %2$,d, from %3$s</string>
     <string name="d5_report">Report</string>
@@ -397,12 +417,8 @@
     <string name="e_change_not_saved">Your change was not saved.</string>
     <string name="e_change_not_saved_code">Your change was not saved (%1$s).</string>
     <string name="e_file_is_larger_than">This file is larger than %1$s allows.</string>
-    <string name="e_keep_writing">Keep writing</string>
     <string name="e_n_to_pick_from">%1$,d to pick from</string>
     <string name="e_paused">paused</string>
-    <string name="e_the_message_stays_as_it_was">The message stays as it was.</string>
-    <string name="e_throw_away">Throw away</string>
-    <string name="e_throw_change_away">Throw your change away?</string>
     <string name="e_waiting_for_the_connection">waiting for the connection</string>
     <string name="e1_editing_your_message">Editing your message</string>
     <plurals name="e1_n_characters_left">
@@ -413,6 +429,10 @@
         <item quantity="one">%1$,d character too many</item>
         <item quantity="other">%1$,d characters too many</item>
     </plurals>
+    <string name="e1_edit_left_keep_editing">Keep editing</string>
+    <string name="e1_edit_left_the_message_stays_as_it">The message stays as it was.</string>
+    <string name="e1_edit_left_throw_away">Throw away</string>
+    <string name="e1_edit_left_throw_your_change_away">Throw your change away?</string>
     <string name="e1_keyboard_connected_enter_sends">Enter sends</string>
     <string name="e1_keyboard_connected_enter_sends_shift_enter_makes">Enter sends · Shift + Enter makes a new line</string>
     <string name="e2_all">All</string>

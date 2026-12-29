@@ -708,6 +708,12 @@
   "longest": "GONE FROM THIS PHONE"
  },
  {
+  "key": "c3_sign_in.to_sign_in_again_you",
+  "where": "C3 sign in again, in “Remove this instance?” and on Sign out",
+  "text": "To sign in again you need your password, your second factor and your recovery key.",
+  "longest": "To sign in again you need your password, your second factor and your recovery key."
+ },
+ {
   "key": "c3.direct_messages_stay_readable",
   "where": "C3, a server of an unreachable instance",
   "text": "direct messages stay readable",
@@ -870,10 +876,64 @@
   "longest": "This is where the channel begins."
  },
  {
+  "key": "d2_change_row.retry_change",
+  "where": "D2 change row, as an action of the message for a screen reader",
+  "text": "Retry {change}",
+  "longest": "Retry Reaction 🧌"
+ },
+ {
+  "key": "d2_change_row.discard_change",
+  "where": "D2 change row, as an action of the message for a screen reader",
+  "text": "Discard {change}",
+  "longest": "Discard Reaction 🧌"
+ },
+ {
+  "key": "d2_change_row.n_changes_not_saved",
+  "where": "D2 change row, spoken at the end of the message",
+  "text": "{n} changes not saved",
+  "longest": "9 changes not saved"
+ },
+ {
+  "key": "d2_change_row.1_change_not_saved",
+  "where": "D2 change row, spoken at the end of the message, one change",
+  "text": "1 change not saved",
+  "longest": "1 change not saved"
+ },
+ {
+  "key": "d2_change_row.reaction_emoji",
+  "where": "D2 change row, the name of a reaction that was added or taken away",
+  "text": "Reaction {emoji}",
+  "longest": "Reaction 🧌"
+ },
+ {
+  "key": "d2_change_row.change_not_saved",
+  "where": "D2 change row, when the change did not arrive",
+  "text": "{change} · not saved",
+  "longest": "Reaction 🧌 · not saved"
+ },
+ {
+  "key": "d2_change_row.change_saving",
+  "where": "D2 change row, while the change is on its way",
+  "text": "{change} · saving…",
+  "longest": "Reaction 🧌 · saving…"
+ },
+ {
   "key": "d2.waiting_to_send_no_connection",
   "where": "D2, a message that waits for the connection",
   "text": "Waiting to send · no connection",
   "longest": "Waiting to send · no connection"
+ },
+ {
+  "key": "d4_who_reacted.and_n_more",
+  "where": "D4 who reacted, more people than the phone knows by name",
+  "text": "and {n} more",
+  "longest": "and 99 more"
+ },
+ {
+  "key": "d4_who_reacted.n_people",
+  "where": "D4 who reacted, when no name is known",
+  "text": "{n} people",
+  "longest": "99 people"
  },
  {
   "key": "d4.n",
@@ -928,6 +988,30 @@
   "where": "E · behaviour table · also 4.5",
   "text": "blocked · open Settings",
   "longest": "blocked · open Settings"
+ },
+ {
+  "key": "e1_edit_left.throw_away",
+  "where": "E1 edit left, the answer that leaves",
+  "text": "Throw away",
+  "longest": "Throw away"
+ },
+ {
+  "key": "e1_edit_left.keep_editing",
+  "where": "E1 edit left, the answer that stays",
+  "text": "Keep editing",
+  "longest": "Keep editing"
+ },
+ {
+  "key": "e1_edit_left.throw_your_change_away",
+  "where": "E1 edit left, the question",
+  "text": "Throw your change away?",
+  "longest": "Throw your change away?"
+ },
+ {
+  "key": "e1_edit_left.the_message_stays_as_it",
+  "where": "E1 edit left, under the question",
+  "text": "The message stays as it was.",
+  "longest": "The message stays as it was."
  },
  {
   "key": "e1_keyboard_connected.enter_sends",
@@ -2476,6 +2560,12 @@
   "where": "4.8 call bar as one line, the microphone’s state",
   "text": "microphone on",
   "longest": "microphone on"
+ },
+ {
+  "key": "4_13_sheet.n_actions",
+  "where": "4.13 sheet list, spoken with the name of a list of actions",
+  "text": "{n} actions",
+  "longest": "9 actions"
  },
  {
   "key": "4_13.message_actions",
