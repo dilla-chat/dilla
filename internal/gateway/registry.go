@@ -27,12 +27,13 @@ type registry struct {
 	// names devices: a connection that opens, resumes or closes needs no bookkeeping here, and a
 	// second device of a subscribed user is reached the moment it is live.
 	byChannel map[id.ID][]id.ID
-	// gone is when a device's last connection ended, for goneKept.
+	// gone is when a device's last connection ended, for GoneKept.
 	gone map[id.ID]time.Time
 }
 
-// goneKept is how long the end of a device's last connection is remembered.
-const goneKept = 24 * time.Hour
+// GoneKept is how long the end of a device's last connection is remembered: as long as the order in which a
+// person's devices went away matters to the ended leaves (internal/ds). 10,000 devices take less than 1 MiB.
+const GoneKept = 30 * 24 * time.Hour
 
 func newRegistry() *registry {
 	return &registry{
@@ -102,11 +103,11 @@ func (r *registry) remove(c *conn, now time.Time) (removed, last bool) {
 	return removed, last
 }
 
-// forgetGone drops the ends of connections older than goneKept.
+// forgetGone drops the ends of connections older than GoneKept.
 func (r *registry) forgetGone(now time.Time) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	maps.DeleteFunc(r.gone, func(_ id.ID, at time.Time) bool { return now.Sub(at).Abs() > goneKept })
+	maps.DeleteFunc(r.gone, func(_ id.ID, at time.Time) bool { return now.Sub(at).Abs() > GoneKept })
 }
 
 func (r *registry) lastGone(d id.ID) (time.Time, bool) {

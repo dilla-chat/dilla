@@ -409,11 +409,18 @@ func SetLeafEndsForTest(d *DS, groupID id.ID, epoch uint64, ends map[uint32]uint
 	g.epoch, g.readAt, g.ends = epoch, d.opts.Clock.Now(), ends
 }
 
-// EndedLeafLeavesForTest is a Remove that was proposed for the device's ended leaf.
-func EndedLeafLeavesForTest(d *DS, groupID, device id.ID) {
-	d.leafLives.mu.Lock()
-	defer d.leafLives.mu.Unlock()
-	d.leafLives.of(groupID).leaving[device] = struct{}{}
+// RemoveEndedBesideForTest is what a slice of Adds does for the ended leaves.
+func RemoveEndedBesideForTest(ctx context.Context, d *DS, groupID id.ID) {
+	d.removeEndedBeside(ctx, groupID)
+}
+
+// EndedLeavesGoingForTest is the devices a commit now would have to tell.
+func EndedLeavesGoingForTest(ctx context.Context, d *DS, groupID id.ID) ([]id.ID, error) {
+	row, err := d.opts.Store.GetGroup(ctx, groupID)
+	if err != nil {
+		return nil, err
+	}
+	return d.endedLeavesGoing(ctx, row)
 }
 
 // SweepLeafLivesForTest is the sweep's walk over the groups' leaves.

@@ -889,7 +889,7 @@ func (g *Gateway) Online(deviceID id.ID) bool {
 	return false
 }
 
-// LastConnected is when the device was last known to have a connection that lived, within goneKept, or else
+// LastConnected is when the device was last known to have a connection that lived, within GoneKept, or else
 // when the gateway started: before that nobody could have one. A reconnect moves it, however short it is.
 func (g *Gateway) LastConnected(deviceID id.ID) time.Time {
 	last := g.started
@@ -906,7 +906,7 @@ func (g *Gateway) LastConnected(deviceID id.ID) time.Time {
 	return last
 }
 
-// LastGone is when the device's last connection before now ended, within goneKept, or the zero time.
+// LastGone is when the device's last connection before now ended, within GoneKept, or the zero time.
 func (g *Gateway) LastGone(deviceID id.ID) time.Time {
 	at, _ := g.reg.lastGone(deviceID)
 	return at

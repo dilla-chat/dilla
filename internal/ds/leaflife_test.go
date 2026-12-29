@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -607,6 +608,168 @@ func TestAnEndedLeafIsInTheWayForADayAtMost(t *testing.T) {
 	}
 }
 
+// Beside Adds other Removes may be outstanding. Whom they are for does not count: not as a person's other leaf
+// in a DM, not as the one who commits, not as the one whose own leaf is good. No leaf gets a second Remove.
+func TestADeviceThatIsLeavingDoesNotCount(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		dm        bool
+		leaving   uint32
+		noRemove  bool // it was removed from the account, and its Remove is not proposed yet
+		online    []uint32
+		ended     []uint32
+		overdue   bool
+		want      []uint32
+		wantFirst []uint32 // with nobody leaving
+	}{
+		{"a person's other device in a DM", true, 9, false, []uint32{3}, []uint32{5}, false, nil, []uint32{5}},
+		{"the same, without its Remove yet", true, 9, true, []uint32{3}, []uint32{5}, false, nil, []uint32{5}},
+		{"the only one online", false, 3, false, []uint32{3}, []uint32{5}, false, nil, []uint32{5}},
+		{"the only one with a good leaf", false, 3, false, []uint32{3, 5}, []uint32{5}, true, nil, []uint32{5}},
+		{"one whose leaf has ended", false, 5, false, []uint32{3}, []uint32{5, 9}, false, []uint32{9}, []uint32{5, 9}},
+	} {
+		for _, leaving := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, leaving %t", c.name, leaving), func(t *testing.T) {
+				h := newDSHarness(t)
+				ctx := context.Background()
+				g := h.group(t)
+				if !c.dm {
+					h.repo.bindCommunity(g.id, id.New())
+				}
+				other, owner := h.connectable(t, g, 3), id.New()
+				h.leavesOnlyOf(t, g, owner, 5, 9)
+				devices := map[uint32]auth.Session{3: other, 5: h.connectable(t, g, 5), 9: h.connectable(t, g, 9)}
+				for _, s := range devices {
+					h.account(t, s.UserID, s.DeviceID)
+				}
+				var online []auth.Session
+				for _, leaf := range c.online {
+					online = append(online, devices[leaf])
+				}
+				h.later(0, online...)
+				ends := map[uint32]uint64{}
+				for _, leaf := range c.ended {
+					ends[leaf] = uint64(h.clk.Now().Unix())
+				}
+				know := func() { ds.SetLeafEndsForTest(h.ds, g.id, g.epoch, ends) }
+				if c.overdue {
+					know()
+					ds.RemoveEndedBesideForTest(ctx, h.ds, g.id)
+					h.later(day, online...)
+				} else {
+					h.later(10*time.Minute, online...)
+				}
+				known := map[uint32]bool{}
+				if leaving && c.noRemove {
+					if err := h.repo.RevokeDevice(ctx, devices[c.leaving].DeviceID, h.clk.Now().Unix()); err != nil {
+						t.Fatalf("RevokeDevice: %v", err)
+					}
+				} else if leaving {
+					if err := h.ds.ProposeRemove(ctx, g.id, c.leaving, id.New()); err != nil {
+						t.Fatalf("ProposeRemove: %v", err)
+					}
+					known[c.leaving] = true
+				}
+				know()
+				ds.RemoveEndedBesideForTest(ctx, h.ds, g.id)
+				rows, err := h.repo.ListProposals(ctx, g.id, g.epoch, false)
+				if err != nil {
+					t.Fatalf("ListProposals: %v", err)
+				}
+				var got []uint32
+				for _, r := range rows {
+					if known[*r.TargetLeaf] {
+						delete(known, *r.TargetLeaf) // the first one; a second is an error
+						continue
+					}
+					got = append(got, *r.TargetLeaf)
+				}
+				slices.Sort(got)
+				want := c.wantFirst
+				if leaving {
+					want = c.want
+				}
+				if !slices.Equal(got, want) {
+					t.Errorf("Removes of the leaves %v, want of %v", got, want)
+				}
+			})
+		}
+	}
+}
+
+// A member's own Remove, which no commit has to take, keeps no ended leaf in the group; and who posted one is not
+// counted on to commit.
+func TestAMembersOwnRemoveKeepsNoEndedLeaf(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		own  uint32
+		want int
+	}{
+		{"of the ended leaf", 5, 1},
+		{"of the only one online", 3, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newDSHarness(t)
+			ctx := context.Background()
+			g := h.group(t)
+			h.repo.bindCommunity(g.id, id.New())
+			online, away := h.connectable(t, g, 3), h.connectable(t, g, 5)
+			h.account(t, online.UserID, online.DeviceID)
+			h.account(t, away.UserID, away.DeviceID)
+			h.later(10*time.Minute, online)
+			h.putMemberRemove(t, g.id, c.own, 86400)
+			ds.SetLeafEndsForTest(h.ds, g.id, g.epoch, map[uint32]uint64{5: uint64(h.clk.Now().Unix())})
+			ds.RemoveEndedBesideForTest(ctx, h.ds, g.id)
+			rows, err := h.repo.ListProposals(ctx, g.id, g.epoch, false)
+			if err != nil {
+				t.Fatalf("ListProposals: %v", err)
+			}
+			if got := len(rows) - 1; got != c.want {
+				t.Errorf("%d Removes by the instance, want %d", got, c.want)
+			}
+		})
+	}
+}
+
+// Whom a commit has to tell is known after a restart too, from the Remove and the tree: the device whose ended
+// leaf goes, and no other that is removed.
+func TestWhoIsToldIsKnownAfterARestart(t *testing.T) {
+	h := newDSHarness(t)
+	ctx := context.Background()
+	g := h.group(t)
+	h.repo.bindCommunity(g.id, id.New())
+	h.leavesOnlyOf(t, g, id.New(), 3)
+	out, removed, kicked := h.memberSession(t, g.id, 5), h.memberSession(t, g.id, 9), h.memberSession(t, g.id, 3)
+	h.acl.forbid(kicked.UserID)
+	for _, s := range []auth.Session{out, removed, kicked} {
+		h.account(t, s.UserID, s.DeviceID)
+	}
+	if err := h.repo.RevokeDevice(ctx, removed.DeviceID, h.clk.Now().Unix()); err != nil {
+		t.Fatalf("RevokeDevice: %v", err)
+	}
+	for _, leaf := range []uint32{5, 9, 3} {
+		if err := h.ds.ProposeRemove(ctx, g.id, leaf, id.New()); err != nil {
+			t.Fatalf("ProposeRemove: %v", err)
+		}
+	}
+	told := func() []id.ID {
+		t.Helper()
+		h.restartDS()
+		devices, err := ds.EndedLeavesGoingForTest(ctx, h.ds, g.id)
+		if err != nil {
+			t.Fatalf("EndedLeavesGoing: %v", err)
+		}
+		return devices
+	}
+	if got := told(); len(got) != 0 {
+		t.Errorf("before their leaves end %d devices are told, want none", len(got))
+	}
+	h.clk.Advance(100 * day)
+	if got := told(); !slices.Equal(got, []id.ID{out.DeviceID}) {
+		t.Errorf("%d devices are told, want the one whose leaf has ended and nothing else", len(got))
+	}
+}
+
 // The day begins anew with a leaf that was renewed and ends again.
 func TestARenewedLeafIsNoLongerInTheWay(t *testing.T) {
 	h := newDSHarness(t)
@@ -648,8 +811,16 @@ func TestADeviceWhoseEndedLeafIsRemovedIsTold(t *testing.T) {
 		member := h.connectable(t, g, out.LeafIndex)
 		h.sessions[committer.DeviceID] = committer
 		h.online(committer.DeviceID, member.DeviceID)
+		// Its Remove has run out, so this commit may leave it out; to a member that read it it still counts.
+		ref := bytes.Repeat([]byte{7}, 32)
+		if err := errors.Join(
+			h.repo.PutProposal(ctx, store.ProposalRow{GroupID: g.id, Ref: ref, Epoch: g.epoch, Kind: 3,
+				TargetLeaf: &out.LeafIndex, TargetDevice: &out.DeviceID, ActionID: id.New(), IssuedAt: h.clk.Now().Unix(), TTL: 1}),
+			h.repo.VoidProposal(ctx, g.id, ref, h.clk.Now().Unix())); err != nil {
+			t.Fatalf("its Remove: %v", err)
+		}
 		if ended {
-			ds.EndedLeafLeavesForTest(h.ds, g.id, member.DeviceID)
+			ds.SetLeafEndsForTest(h.ds, g.id, g.epoch, map[uint32]uint64{out.LeafIndex: uint64(h.clk.Now().Unix())})
 		}
 		committed := make(chan error, 1)
 		go func() {

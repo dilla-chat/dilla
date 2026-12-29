@@ -104,6 +104,22 @@ func TestAMissedHeartbeatClosesFourZeroZeroNine(t *testing.T) {
 	}
 }
 
+// When a device's last connection ended is known for the 30 days in which the ended leaves ask for it.
+func TestTheEndOfAConnectionIsKnownForAMonth(t *testing.T) {
+	h := newHarness(t)
+	c := h.connect(t, id.New())
+	h.gw.CloseDevice(c.deviceID, CloseSessionTimeout, "")
+	h.waitClose(t, c)
+	ended := h.clk.Now()
+	for day := 1; day <= 31; day++ {
+		h.clk.Advance(24 * time.Hour)
+		h.gw.sweepLiveness()
+		if got := h.gw.LastGone(c.deviceID); got.Equal(ended) != (day <= 30) {
+			t.Fatalf("on day %d the connection ended at %s, want %s for 30 days", day, got, ended)
+		}
+	}
+}
+
 // --- the handshake, end to end over the sink -----------------------------------------------------
 
 // serve's contract: hello first, then exactly one identify or resume. A heartbeat before identify

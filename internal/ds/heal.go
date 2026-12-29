@@ -455,8 +455,6 @@ func (d *DS) HealWithGuard(ctx context.Context, s Session, groupID id.ID, h Heal
 		}
 	}
 
-	d.tellEndedLeaves(groupID, row.Epoch, members.leaves)
-
 	// §2.5's POST /heal response is [epoch, next_seq], so the result carries the NEW high-water.
 	return CommitResult{Seq: high, Epoch: state.Epoch}, nil
 }

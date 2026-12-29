@@ -1098,6 +1098,9 @@ Each invariant has a chaos scenario in `dilla-testkit` named after it.
      is connected or not, unless it was renewed; not a person's last leaf in a DM, and that of a
      connected device only while another member is online whose leaf has not ended. The DS keeps
      these 24 hours in memory: they begin anew when it is started;
+   - counts a device that a Remove by the DS is outstanding for, or that is revoked or quarantined, in
+     none of this: neither as a person's other device in a DM nor as the member online that commits. A
+     device that only a member's Remove is outstanding for is not counted as the member that commits;
    - sends a device that is connected when the commit removes its ended leaf `mls.commit_needed`
      without refs once more, for that commit does not go to it: its GET of the proposals answers
      `404`, and it comes back by external commit;

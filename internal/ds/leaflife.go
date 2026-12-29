@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dilla-chat/dilla/internal/bot/access"
 	"github.com/dilla-chat/dilla/internal/gateway"
 	"github.com/dilla-chat/dilla/internal/id"
 	"github.com/dilla-chat/dilla/internal/mlswasi"
@@ -42,7 +43,7 @@ const (
 	awayAtLeast = 10 * time.Minute
 	// awayBeforeRemoval is how long a device has been away when its ended leaf is removed though nobody
 	// wants to join.
-	awayBeforeRemoval = 30 * 24 * time.Hour
+	awayBeforeRemoval = gateway.GoneKept
 	// leafLifeAge is how long what was read of a group is used within one epoch.
 	leafLifeAge = 24 * time.Hour
 	// joinWanted is how long a read of the GroupInfo counts as somebody who wants to join.
@@ -87,8 +88,6 @@ type leafLife struct {
 	// inTheWay is the ended leaves that somebody met who wanted to join, by leaf index. A restart begins their
 	// day anew.
 	inTheWay map[uint32]endedLeaf
-	// leaving is the people's devices whose ended leaf a Remove was proposed for.
-	leaving map[id.ID]struct{}
 }
 
 // endedLeaf is one of them; its end tells it from a later leaf at the same index.
@@ -132,7 +131,7 @@ func (l *leafLives) of(groupID id.ID) *leafLife { // mu is held
 	}
 	g, ok := l.groups[groupID]
 	if !ok {
-		g = &leafLife{asked: map[id.ID]renewalRecord{}, leaving: map[id.ID]struct{}{}}
+		g = &leafLife{asked: map[id.ID]renewalRecord{}}
 		l.groups[groupID] = g
 	}
 	return g
@@ -428,7 +427,7 @@ func (d *DS) renewalItem(groupID, deviceID id.ID, epoch uint64) (Proposal, bool)
 func (d *DS) removeEndedLocked(ctx context.Context, row store.GroupRow, ends map[uint32]uint64, wanted bool) (int, error) {
 	now := d.opts.Clock.Now()
 	inTheWay := d.inTheWay(row.GroupID, ends, wanted, now)
-	members, err := d.opts.Store.ListMembers(ctx, row.GroupID)
+	members, online, err := d.stayingMembers(ctx, row)
 	if err != nil {
 		return 0, err
 	}
@@ -437,7 +436,7 @@ func (d *DS) removeEndedLocked(ctx context.Context, row store.GroupRow, ends map
 		return ok && endsBy(end, now.Add(leafEndMargin))
 	}
 	committer, renewed := false, false // somebody online, and one whose own leaf has not ended
-	for _, c := range d.opts.Gateway.OnlineIn(row.GroupID) {
+	for _, c := range online {
 		committer = committer || !c.IsBot
 		renewed = renewed || !c.IsBot && !ended(c.LeafIndex)
 	}
@@ -456,7 +455,9 @@ func (d *DS) removeEndedLocked(ctx context.Context, row store.GroupRow, ends map
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return 0, err
 		}
-		seen[m.DeviceID] = time.Unix(device.LastSeen, 0) // written once a day
+		// Written once a day. The gateway knows the minute, but not from before a restart: two devices of a
+		// person that were last seen within a day of each other may then come in the wrong order.
+		seen[m.DeviceID] = time.Unix(device.LastSeen, 0)
 		if d.opts.Gateway.Online(m.DeviceID) {
 			seen[m.DeviceID] = now
 		} else if gone := d.opts.Gateway.LastGone(m.DeviceID); gone.After(seen[m.DeviceID]) {
@@ -498,34 +499,101 @@ func (d *DS) removeEndedLocked(ctx context.Context, row store.GroupRow, ends map
 		if err := d.proposeRemoveOfLocked(ctx, row.GroupID, m.LeafIndex, &m.DeviceID, id.New()); err != nil {
 			return n, err
 		}
-		if user.Kind == 0 {
-			d.leafLives.mu.Lock()
-			d.leafLives.of(row.GroupID).leaving[m.DeviceID] = struct{}{}
-			d.leafLives.mu.Unlock()
-		}
 		leavesOf[m.UserID]--
 		n++
 	}
 	return n, nil
 }
 
-// tellEndedLeaves is called after a commit was stored, with the epoch it ended and the leaves that are left. A
-// device whose ended leaf it removed is asked once more, if it is connected: it hears nothing else, for the
-// commit goes to those that stayed. It reads the proposals, is told that it is no member, and joins again at
-// once.
-func (d *DS) tellEndedLeaves(groupID id.ID, epoch uint64, leaves map[id.ID]uint32) {
-	var gone []id.ID
-	d.leafLives.mu.Lock()
-	if g, ok := d.leafLives.groups[groupID]; ok {
-		for device := range g.leaving {
-			if _, stayed := leaves[device]; !stayed {
-				gone = append(gone, device)
-				delete(g.leaving, device)
-			}
+// stayingMembers is the group's members, and those of them that are online, without whom an outstanding Remove
+// takes out or whose device is barred, which is owed one. A member's own Remove counts only for who is online: no
+// commit has to take it, so the instance's own must still be possible beside it.
+func (d *DS) stayingMembers(ctx context.Context, row store.GroupRow) ([]store.MemberRow, []gateway.OnlineDevice, error) {
+	members, err := d.opts.Store.ListMembers(ctx, row.GroupID)
+	if err != nil {
+		return nil, nil, err
+	}
+	barred, err := d.opts.Store.ListBarredMembers(ctx, row.GroupID)
+	if err != nil {
+		return nil, nil, err
+	}
+	outstanding, err := d.opts.Store.ListProposals(ctx, row.GroupID, row.Epoch, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	going, mayGo := map[uint32]bool{}, map[uint32]bool{}
+	for _, m := range barred {
+		going[m.LeafIndex] = true
+	}
+	for _, p := range outstanding {
+		if p.TargetLeaf != nil && mlswasi.ProposalKind(p.Kind) == mlswasi.ProposalRemove {
+			going[*p.TargetLeaf] = going[*p.TargetLeaf] || isInstanceRemoveOf(p, *p.TargetLeaf)
+			mayGo[*p.TargetLeaf] = true
 		}
 	}
-	d.leafLives.mu.Unlock()
-	for _, device := range gone {
+	return slices.DeleteFunc(members, func(m store.MemberRow) bool { return going[m.LeafIndex] }),
+		slices.DeleteFunc(d.opts.Gateway.OnlineIn(row.GroupID),
+			func(c gateway.OnlineDevice) bool { return going[c.LeafIndex] || mayGo[c.LeafIndex] }), nil
+}
+
+// endedLeavesGoing is the people's devices whose ended leaf the instance removes in this epoch, for
+// tellEndedLeaves. It is read from the Removes and the tree, so a restart in between changes nothing. A Remove
+// that has run out counts, for a member that has read it may commit it still. A device that is barred or has
+// lost access is removed for that, and is not among them.
+func (d *DS) endedLeavesGoing(ctx context.Context, row store.GroupRow) ([]id.ID, error) {
+	if d.opts.Gateway == nil || !hasLeafLife(row) {
+		return nil, nil
+	}
+	rows, err := d.opts.Store.ListProposals(ctx, row.GroupID, row.Epoch, true)
+	if err != nil {
+		return nil, err
+	}
+	rows = slices.DeleteFunc(rows, func(p store.ProposalRow) bool {
+		return p.Origin != 0 || mlswasi.ProposalKind(p.Kind) != mlswasi.ProposalRemove || p.TargetLeaf == nil || p.TargetDevice == nil
+	})
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	ends, err := d.leafEndsOf(ctx, row.GroupID, row.Epoch)
+	if err != nil {
+		return nil, err
+	}
+	var going []id.ID
+	for _, p := range rows {
+		end, ok := ends[*p.TargetLeaf]
+		if !ok || !endsBy(end, d.opts.Clock.Now().Add(leafEndMargin)) || slices.Contains(going, *p.TargetDevice) {
+			continue
+		}
+		device, err := d.opts.Store.GetDevice(ctx, *p.TargetDevice)
+		if err != nil {
+			return going, err
+		}
+		if device.RevokedAt != nil || device.QuarantinedAt != nil {
+			continue
+		}
+		if bot, err := access.IsBotUser(ctx, d.opts.Store, device.UserID); err != nil {
+			return going, err
+		} else if bot {
+			continue
+		}
+		if ok, err := d.opts.ACL.Eligible(ctx, row.GroupID, device.UserID); err != nil {
+			return going, err
+		} else if ok {
+			going = append(going, device.ID)
+		}
+	}
+	return going, nil
+}
+
+// tellEndedLeaves is called after a commit was stored, with the epoch it ended, endedLeavesGoing as it was
+// before, and the leaves that are left. A device whose ended leaf the commit removed is asked once more, if it
+// is connected: it hears nothing else, for the commit goes to those that stayed. It reads the proposals, is
+// told that it is no member, and joins again at once.
+func (d *DS) tellEndedLeaves(groupID id.ID, epoch uint64, ended []id.ID, leaves map[id.ID]uint32) {
+	for _, device := range ended {
+		if _, stayed := leaves[device]; stayed {
+			continue
+		}
 		if err := d.sendQuestion(groupID, device, epoch); err != nil {
 			d.log().Error("telling a device that its ended leaf was removed failed",
 				"group", groupID.String()[:8], "err", err)
