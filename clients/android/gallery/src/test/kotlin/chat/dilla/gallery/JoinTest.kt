@@ -277,25 +277,29 @@ class JoinTest : OnPhone(join) {
         }
     }
 
-    /** The name may be taken by this very account. */
-    @Test fun aNameThatIsTakenAfterALostAnswerIsNoNo() = show({ RecoveryKeyScreen(ASKED.then(AccountAnswer.Lost, AccountAnswer.Refused(TAKEN))) {} }) {
-        assertKeyIsKept()
-        tryAgain().assertExists()
+    /** The name may be taken by this very account, so the instance is asked about it at once. The person waits at the key, and presses nothing. */
+    @Test fun aNameThatIsTakenIsNoNo() {
+        for (answers in listOf(listOf(AccountAnswer.Refused(TAKEN)), listOf(AccountAnswer.Lost, AccountAnswer.Refused(TAKEN)))) show({ RecoveryKeyScreen(ASKED.then(*answers.toTypedArray())) {} }) {
+            assertKeyIsKept()
+            tryAgain().assertDoesNotExist()
+        }
     }
 
     /** It may exist until the instance has said for certain, whatever comes between. */
     @Test fun onlyTheInstanceEndsTheDoubt() {
         for (between in listOf(AccountAnswer.NotSent, AccountAnswer.Lost, AccountAnswer.TooManyTries(3), AccountAnswer.TooManyTries(null), AccountAnswer.Refused(TAKEN))) {
             val doubt = ASKED.then(AccountAnswer.Lost, between)
-            assertTrue("$between", doubt.mayExist && doubt.saved && !doubt.busy)
+            assertTrue("$between", doubt.mayExist && doubt.saved && doubt.busy == (between is AccountAnswer.Refused))
             assertEquals("$between", doubt.groups, KEY.groups)
             assertEquals("$between", AfterKey.Made, doubt.after(AccountAnswer.Made))
             assertEquals("$between", AfterKey.KeyIsVoid, doubt.after(AccountAnswer.NotMade))
         }
-        // Without a lost answer a refusal is certain, also after a try that never arrived.
-        for (before in listOf(ASKED, ASKED.then(AccountAnswer.NotSent), ASKED.then(AccountAnswer.TooManyTries(3)))) {
-            assertFalse(before.mayExist)
-            assertEquals(AfterKey.KeyIsVoid, before.after(AccountAnswer.Refused(TAKEN)))
+        // Also the first refusal ends nothing: the instance is asked about this account at once, and only its answer to that does.
+        for (before in listOf(ASKED, ASKED.then(AccountAnswer.NotSent), ASKED.then(AccountAnswer.TooManyTries(3)), ASKED.then(AccountAnswer.Lost))) {
+            val asking = before.copy(busy = true, failure = null).after(AccountAnswer.Refused(TAKEN))
+            assertEquals(AfterKey.Asks(ASKED.copy(mayExist = true)), asking)
+            val state = (asking as AfterKey.Asks).state
+            assertEquals(listOf(AfterKey.Made, AfterKey.KeyIsVoid, AfterKey.Stays(ASKED.copy(busy = false, mayExist = true))), listOf(AccountAnswer.Made, AccountAnswer.NotMade, AccountAnswer.Lost).map(state::after))
         }
     }
 
@@ -753,7 +757,13 @@ class JoinTest : OnPhone(join) {
         /** Once the box is ticked, and the account was asked for. */
         val ASKED = KEY.copy(saved = true, busy = true)
         /** What the person sees after these answers, one for each try. None of them leads away from the key. */
-        fun RecoveryKeyState.then(vararg answers: AccountAnswer) = answers.fold(this) { state, answer -> (state.copy(busy = true, failure = null).after(answer) as AfterKey.Stays).state }
+        fun RecoveryKeyState.then(vararg answers: AccountAnswer) = answers.fold(this) { state, answer ->
+            when (val after = state.copy(busy = true, failure = null).after(answer)) {
+                is AfterKey.Stays -> after.state
+                is AfterKey.Asks -> after.state
+                AfterKey.Made, AfterKey.KeyIsVoid -> throw AssertionError("$answer leads away from the key")
+            }
+        }
         val TAKEN = checkNotNull(Refusal.of(409, "E_INVALID_REQUEST"))
         const val UNKNOWN = "Dilla does not know yet whether your account was made. Keep your recovery key, and ask ${Cast.Hosts.midgard} again."
         val DOUBT = start.copy(unfinished = Unfinished.Unknown(HOST))

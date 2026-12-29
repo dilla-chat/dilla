@@ -168,6 +168,37 @@ class ComponentTest : OnStage() {
         assertEquals(listOf("Before", "Opens it"), said())
     }
 
+    /** Opened again before it was gone, it hears again. What a finger began on the leaving sheet comes to nothing. */
+    @Test fun aSheetOpenedAgainWhileItLeavesHears() {
+        var size by mutableStateOf(SheetSize.Small)
+        var isOpen by mutableStateOf(false)
+        val done = mutableListOf<String>()
+        show { SheetOver(if (isOpen) ({ BottomSheet(size, "Sheet", { done += "closed" }) { DillaButton("Inside", { done += "inside" }) } }) else null) { Box(Modifier.fillMaxSize().clickable { done += "page" }) } }
+        for (each in SheetSize.entries) for (held in listOf(false, true)) {
+            size = each
+            isOpen = true
+            done.clear()
+            compose.waitForIdle()
+            val root = compose.onAllNodes(isRoot())[0]
+            val at = compose.onNodeWithText("Inside").fetchSemanticsNode().boundsInRoot.center
+            fun turn(open: Boolean, frames: Int) { compose.runOnUiThread { isOpen = open }; repeat(frames) { compose.waitForIdle(); compose.mainClock.advanceTimeByFrame() } }
+            compose.mainClock.autoAdvance = false
+            // Two frames: the button has moved, and is still under the finger.
+            turn(open = false, frames = 2)
+            if (held) root.performTouchInput { down(at) }
+            turn(open = true, frames = 2)
+            if (held) root.performTouchInput { up() }
+            compose.mainClock.autoAdvance = true
+            compose.waitForIdle()
+            assertEquals("$size, held $held: from before", emptyList<String>(), done)
+            root.performTouchInput { click(at) }
+            compose.waitForIdle()
+            assertEquals("$size, held $held: a new tap", listOf("inside"), done)
+            isOpen = false
+            compose.waitForIdle()
+        }
+    }
+
     /** What it asked was answered, or is no question any more. Neither a new tap nor a finger that lay on a button when it began to leave does anything. */
     @Test fun aSheetThatLeavesTakesNoTap() {
         var size by mutableStateOf(SheetSize.Small)

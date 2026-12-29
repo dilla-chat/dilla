@@ -76,7 +76,7 @@ sealed interface JoinAction {
 /**
  * Step 2, and with [terms] the one before it. [nameProblem] and [passwordTooShort] can both be there. An edit of the one field takes away what is
  * wrong with that field only. [failure]: the account was not made, for a reason that no field has. All fields stay, and [AccountAction.Create] tries again.
- * [keyIsVoid]: the person has seen a recovery key, and the instance then clearly refused the account. That key is over, and Create makes a new one.
+ * [keyIsVoid]: the person has seen a recovery key, and the instance then said that its account was not made. That key is over, and Create makes a new one.
  */
 data class AccountState(
     val instance: Host,
@@ -141,7 +141,10 @@ data class RecoveryKeyState(
 /** What came of [RecoveryKeyAction.Continue]. */
 sealed interface AccountAnswer {
     data object Made : AccountAnswer
-    /** The instance was asked about an account that may exist: it does not, and no earlier request can still arrive. */
+    /**
+     * The engine asked with this phone's own keys and has proof: this account was not made, and no earlier request can still arrive. A refusal, a
+     * timeout, a 404 or an instance that cannot be reached is no proof.
+     */
     data object NotMade : AccountAnswer
     /** Nothing reached the instance, for certain. */
     data object NotSent : AccountAnswer
@@ -151,19 +154,22 @@ sealed interface AccountAnswer {
      */
     data object Lost : AccountAnswer
     data class TooManyTries(val seconds: Int?) : AccountAnswer
-    /** The instance itself said no: the name is taken, the invite is used up, the details are refused. Without a [Refusal] it is [Lost]. */
+    /** The instance itself said no: the name is taken, the invite is used up, the details are refused. It ends no key, see [after]; what it said is shown once the key is over. Without a [Refusal] it is [Lost]. */
     data class Refused(val by: Refusal) : AccountAnswer
 }
 sealed interface AfterKey {
     data class Stays(val state: RecoveryKeyState) : AfterKey
+    /** The page stays, and the instance is asked at once whether this account is there. That answer goes through [after] too. */
+    data class Asks(val state: RecoveryKeyState) : AfterKey
     /** To the second factor. */
     data object Made : AfterKey
     /** For certain there is no account. Back to the account with [AccountState.keyIsVoid], or to the invite if that was refused. */
     data object KeyIsVoid : AfterKey
 }
 /**
- * The one place that decides whether a key is over. A refusal of the first request by the instance itself says that there is no account. A refusal after a lost answer does not:
- * the name may be taken, and the invite used up, by this very account.
+ * The one place that decides whether a key is over: only the engine's proof that this very account was not made ends it, or the person who forgets the
+ * sign-up after a question that says what is lost. No refusal does, not even of the first request: the name may be taken, and the invite used up, by this
+ * account. So whoever is refused asks.
  */
 fun RecoveryKeyState.after(answer: AccountAnswer): AfterKey = when (answer) {
     AccountAnswer.Made -> AfterKey.Made
@@ -171,7 +177,7 @@ fun RecoveryKeyState.after(answer: AccountAnswer): AfterKey = when (answer) {
     AccountAnswer.NotSent -> AfterKey.Stays(copy(busy = false, failure = AccountFailure.ConnectionDropped))
     AccountAnswer.Lost -> AfterKey.Stays(copy(busy = false, failure = null, mayExist = true))
     is AccountAnswer.TooManyTries -> AfterKey.Stays(copy(busy = false, failure = AccountFailure.TooManyTries(answer.seconds)))
-    is AccountAnswer.Refused -> if (mayExist) AfterKey.Stays(copy(busy = false, failure = null)) else AfterKey.KeyIsVoid
+    is AccountAnswer.Refused -> AfterKey.Asks(copy(busy = true, failure = null, mayExist = true))
 }
 sealed interface RecoveryKeyAction {
     /** By the phone's own page for it. The person chooses the place. */

@@ -954,8 +954,11 @@ the filtering permission; look for the old Android key; create the Apple push ke
 - **What the finished screens ask of step 1** (each with a test):
   - *Clipboard:* the setup key and the backup codes are copied with the system's mark for something sensitive
     (`ClipDescription.EXTRA_IS_SENSITIVE`; on the iPhone a local item that expires). The recovery key is never copied.
-  - *Order:* the account is made by "I saved it", never before. A clear
-    refusal voids the key, and the next try makes a new one (`keyIsVoid`). Too many tries is the one refusal that does not.
+  - *Order:* the account is made by "I saved it", never before. No refusal
+    ends the key by itself, not even that of the first request: the name may be taken, and the invite used up, by this account. After
+    each one the engine asks at once about this very account (`AfterKey.Asks`); meanwhile the page stays as it is and is busy. The key is
+    over (`keyIsVoid`, and the next try makes a new one) only on the engine's proof that the account was not made (`Signup::prove`), or by
+    the person's choice after a question that says what is lost. What the instance refused is shown then, with the name or the invite.
   - *A lost answer:* the account may be there although no answer came. The core writes a mark that lasts before it sends the
     request, keeps the keys until the instance has answered for certain, and finds out: by signing in with the same name and
     password, or by a request that the instance knows as the same one. Tests: the request

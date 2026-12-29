@@ -645,6 +645,14 @@ class SignInTest : OnPhone(signIn) {
 
     // Home
 
+    /** The list leaves "selected" to the system, so all four entries read the same there. */
+    @Test fun theTabOfThePageIsTheSelectedOne() {
+        for ((id, name) in listOf("home" to "Home", "dms" to "Messages", "activity" to "Activity", "you" to "You")) open("Tabs:active=$id") {
+            val selected = compose.onAllNodes(SemanticsMatcher.expectValue(SemanticsProperties.Selected, true)).fetchSemanticsNodes()
+            assertEquals(id, listOf(name), selected.map { it.speech().first().substringBefore(" · ") })
+        }
+    }
+
     @Test fun aLongChannelNameWrapsAtTheLargestTextAndIsSpokenWhole() = open("410-1.1", width = 360, height = 640, text = 2f) {
         val (general, mark) = part(Cast.Channels.general).inDp() to part("3 new").inDp()
         assertTrue("$mark under $general", mark.top >= general.bottom)

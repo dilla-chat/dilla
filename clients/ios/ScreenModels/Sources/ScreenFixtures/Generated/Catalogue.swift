@@ -379,7 +379,7 @@ public enum Catalogue {
       "Username · ada",
       "Password",
       "Too many sign-in attempts. Try again in 42 s.",
-      "Continue → in 42 s",
+      "Continue, in 42 s",
     ], read: [
       "Back",
       "Instances",
@@ -389,7 +389,7 @@ public enum Catalogue {
       "Username · ada",
       "Password",
       "Too many sign-in attempts. Try again in 42 s.",
-      "Continue → in 42 s",
+      "Continue, in 42 s",
     ], actions: [:]),
     CatalogueEntry(id: "A-2.3", title: "A2 passkey · our screen while the sheet is open", family: .signin, looks: [.normal, .large, .small], spoken: [
       "Back",

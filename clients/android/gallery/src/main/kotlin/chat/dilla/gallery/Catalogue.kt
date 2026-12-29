@@ -232,7 +232,7 @@ object Catalogue {
             "Username · ada",
             "Password",
             "Too many sign-in attempts. Try again in 42 s.",
-            "Continue → in 42 s",
+            "Continue, in 42 s",
         )),
         CatalogueEntry("A-2.3", "A2 passkey · our screen while the sheet is open", Family.Signin, listOf(Look.Normal, Look.Large, Look.Small), listOf(
             "Back",
