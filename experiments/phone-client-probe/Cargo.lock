@@ -2710,8 +2710,10 @@ name = "phone-client-probe"
 version = "0.0.0"
 dependencies = [
  "dilla-client",
+ "dilla-core",
  "libc",
  "rustls-native-certs",
+ "sha2",
  "tokio",
  "uniffi",
  "url",
@@ -2877,6 +2879,7 @@ dependencies = [
  "dilla-client",
  "dilla-core",
  "dilla-testkit",
+ "phone-client-probe",
  "tokio",
 ]
 

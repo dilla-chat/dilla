@@ -17,7 +17,7 @@ On 2026-12-29 rows 3, 11 and 12 became stricter after M0's figures on Linux; no 
    the same people), and a relay that cuts or stalls the connection on command. **The world:** 50 groups (30 channels, 20 direct messages) of 60 messages, but one of the channels has 200 people and 500 messages.
    *Still to write, about 25 lines in `seed_host.rs`:* this size beside `FULL` and `--small`, and the keys of `people/p000`, which is the phone's folder in `dilla-client`'s own form. Today those keys are lost at the end.
    The converted copy in `--out` is for M0's small core; never use both, they are one device. `rounds` serves as it is, with the driver as its command, but it lists no
-   messages: the driver adds them to the ledger from the desktop's store in `people/`. `probe-seed` is not used.
+   messages: `probe-ledger` reads them from a copy of the desktop's folder in `people/`, and of the friend's for their direct messages. The app answers the same lines about its own store with `ledger`, after `stop`. `probe-seed` is not used.
 7. **The driver** with `xcrun devicectl`: installs, copies the store, starts and ends apps, collects results and crash logs. No debugger: under one, iOS never suspends an app. Rehearse it all on the simulator.
 
 **Two controls first.** *Lock:* the store is left open on purpose in the background. iOS must end the app (`0xdead10cc`) at least once in 10 tries, else row 3 is NOT MEASURED. *Loss:* one message is taken out of the phone's ledger, and the comparison must notice.
