@@ -7,11 +7,11 @@ nothing here is a product.
 Every shell call starts with the prelude, because nothing carries over between calls:
 
 ```sh
-. /home/thim/.cache/dg/mobile-m0/experiments/mobile-m0/scripts/env.sh                      # Linux
-export ROOT=<the Mac's clone> && . "$ROOT/experiments/mobile-m0/scripts/env.sh"            # Mac
+. <the clone>/experiments/mobile-m0/scripts/env.sh
 ```
 
-It puts everything heavy under `$M0_OUT` and gives three functions: `m0cargo` (always `--locked`), `m0calls` (the same, for
+`ROOT` is the clone the script lies in. Everything heavy goes under `$M0_OUT`: the folder you set before, or else
+`~/.cache/dg/target-mobile-m0` on Linux and `experiments/mobile-m0/target` in the clone on a Mac. It gives three functions: `m0cargo` (always `--locked`), `m0calls` (the same, for
 what links LiveKit's library) and `m0gradle`.
 
 ## The test host

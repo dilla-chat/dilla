@@ -18,7 +18,6 @@ case "$1" in
   *) usage ;;
 esac
 [ "$(uname)" = Darwin ] || { echo "build-ios.sh: needs a Mac with Xcode" >&2; exit 2; }
-: "${ROOT:?set ROOT to the clone that holds this script}"
 . "$(cd "$(dirname "$0")" && pwd)/env.sh"
 
 lib=m0_core_ffi

@@ -58,7 +58,7 @@ const NO_LIBRARY = 'export LK_CUSTOM_WEBRTC="$3/missing/linux-x64-release"';
 function run(shell, { dir, bin }, set, command) {
   rmSync(join(dir, 'cargo-ran'), { force: true });
   const r = spawnSync(shell, ['-c', `. "$1/env.sh"; PATH="$2:$PATH"; ${set}; ${command}`, shell, scripts, bin, dir],
-    { encoding: 'utf8', env: { ...process.env, ROOT: root } });
+    { encoding: 'utf8', env: { ...process.env, M0_OUT: dir } });
   return { status: r.status, stderr: r.stderr, cargo: existsSync(join(dir, 'cargo-ran')) };
 }
 

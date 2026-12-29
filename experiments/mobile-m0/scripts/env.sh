@@ -1,25 +1,26 @@
 # Sourced, never run. Works in bash and zsh, on Linux and macOS.
+# ROOT is the clone this file lies in. M0_OUT, where everything heavy goes, is the caller's, or else a folder of its own.
+ROOT=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE:-$0}")/../../.." && pwd) || return 1
+[ -f "$ROOT/experiments/mobile-m0/scripts/env.sh" ] || { echo "env.sh: name it with its folder: . <clone>/experiments/mobile-m0/scripts/env.sh" >&2; return 1; }
 if [ "$(uname)" = Linux ]; then
-  export ROOT=/home/thim/.cache/dg/mobile-m0
-  export M0_OUT=/home/thim/Repositories/dilla/.claude/worktrees/signal-design/target/mobile-m0
-  export TMPDIR=/home/thim/.cache/dg
-  export JAVA_HOME="/home/thim/.local/jdk/jdk-21.0.13+9" ANDROID_HOME=/home/thim/Android/Sdk
+  : "${M0_OUT:=$HOME/.cache/dg/target-mobile-m0}"
+  export JAVA_HOME="$HOME/.local/jdk/jdk-21.0.13+9" ANDROID_HOME="$HOME/Android/Sdk"
   export ANDROID_USER_HOME="$M0_OUT/android-home" ANDROID_EMULATOR_HOME="$M0_OUT/android-home" ANDROID_AVD_HOME="$M0_OUT/avd"
   export GRADLE_USER_HOME="$M0_OUT/gradle-home" # Not ~/.gradle: Gradle deletes there what is unused for 30 days.
   export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
   export LK_CUSTOM_WEBRTC="$M0_OUT/webrtc/linux-x64-release"
 else
-  : "${ROOT:?set ROOT to the clone that holds feat/mobile-m0}"
-  export ROOT M0_OUT="$ROOT/experiments/mobile-m0/target"
+  : "${M0_OUT:=$ROOT/experiments/mobile-m0/target}"
   export PATH="$M0_OUT/tools/go/bin:$M0_OUT/tools/node/bin:$(dirname "$(cd "$ROOT" && rustup which cargo)"):$PATH"
   export GOMODCACHE="$M0_OUT/go-mod"
   export LK_CUSTOM_WEBRTC="$M0_OUT/webrtc/mac-arm64-release"
 fi
+export ROOT M0_OUT TMPDIR="$M0_OUT/tmp"
 export M0="$ROOT/experiments/mobile-m0"
 export CARGO_TARGET_DIR="$M0_OUT/cargo" CARGO_BUILD_JOBS=4 GOCACHE="$M0_OUT/go-build"
 export DILLA_TESTHOST="$M0_OUT/bin/dilla-testhost"
 export DILLA_CORE_WASI="$CARGO_TARGET_DIR/wasm32-wasip1/release/dilla_core_wasi.wasm"
-mkdir -p "$M0_OUT/bin" "$M0_OUT/shots" && mkdir -p -m 0700 "$M0_OUT/state"
+mkdir -p "$M0_OUT/bin" "$M0_OUT/shots" && mkdir -p -m 0700 "$M0_OUT/state" "$TMPDIR"
 # LiveKit's build script downloads its library unchecked when LK_CUSTOM_WEBRTC names none, and a crate's own build script
 # runs too late to stop that. So nothing that may link it builds without a folder whose record matches the pins in
 # fetch-webrtc.sh. A plain cargo goes round this.
@@ -73,4 +74,4 @@ m0cargo() {
 }
 # The same, and never without the library: for whatever links it.
 m0calls() { m0webrtc && m0cargo "$@"; }
-m0gradle() { "$M0/android/gradlew" -p "$M0/android" --project-cache-dir "$M0_OUT/gradle/cache" "$@"; }
+m0gradle() { "$M0/android/gradlew" -p "$M0/android" --project-cache-dir "$M0_OUT/gradle/cache" "-Pkotlin.project.persistent.dir=$M0_OUT/gradle/kotlin" "$@"; }
