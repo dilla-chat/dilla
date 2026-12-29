@@ -211,19 +211,19 @@ reason = "base64 0.22.1 comes from gpui-pre-reqwest, pbjson, reqwest, usvg; the 
 
 [[bans.skip]]
 crate = "itertools@0.11.0"
-reason = "itertools 0.11.0 comes from rust-i18n-support; the rest of the graph uses 0.15.0. Collapses when those upgrade."
+reason = "itertools 0.11.0 comes from rust-i18n-support; deep-filter-rt uses 0.16.0. Collapses when those upgrade."
 
 [[bans.skip]]
 crate = "itertools@0.13.0"
-reason = "itertools 0.13.0 comes from bindgen, criterion, criterion-plot, gpui-base, gpui-component; the rest of the graph uses 0.15.0. Collapses when those upgrade."
+reason = "itertools 0.13.0 comes from bindgen, criterion, criterion-plot, gpui-base, gpui-component; deep-filter-rt uses 0.16.0. Collapses when those upgrade."
 
 [[bans.skip]]
 crate = "itertools@0.14.0"
-reason = "itertools 0.14.0 comes from gpui-pre, gpui-pre-macos, gpui-pre-wgpu, gpui-pre-windows, pbjson-build and others; the rest of the graph uses 0.15.0. Collapses when those upgrade."
+reason = "itertools 0.14.0 comes from gpui-pre, gpui-pre-macos, gpui-pre-wgpu, gpui-pre-windows, pbjson-build and others; deep-filter-rt uses 0.16.0. Collapses when those upgrade."
 
 [[bans.skip]]
 crate = "itertools@0.15.0"
-reason = "itertools 0.15.0 is what the graph used before deep-filter-rt 0.2.1 moved to 0.16.0. Collapses when the others upgrade."
+reason = "itertools 0.15.0 comes from prost-build, prost-derive, tract-data; deep-filter-rt uses 0.16.0. Collapses when those upgrade."
 
 [[bans.skip]]
 crate = "bit-set@0.10.0"
