@@ -262,11 +262,20 @@ private fun open(text: String = "", place: FieldPlace = FieldPlace.Channel(Cast.
 /** What a field shows after an [action], as the client does it. */
 internal fun fieldAfter(state: FieldState.Open, action: FieldAction): FieldState.Open = when (action) {
     is FieldAction.Edit -> state.follows(action.written)
-    is FieldAction.Send -> state.follows(action.written).let { now ->
-        if (now.canSend) now.copy(text = "", reply = null, editing = null, files = emptyList(), writing = if (now.editing != null) now.writing + 1 else now.writing)
-        // It is not sent after all, and the field has let go of it.
-        else if (action.written.text.isEmpty() || now.editing != null) now
-        else now.copy(text = "", returned = now.returned + Returned(maxOf(action.written.returned, now.returned.maxOfOrNull { it.number } ?: 0) + 1, action.written.text))
+    is FieldAction.Send -> {
+        val isLate = action.written.writing < state.writing
+        when {
+            // A change that is on its way, or over: it is never a new message.
+            state.editing == Editing.Saving || isLate && state.editing == null -> state
+            // The draft from before the change. It is that message still.
+            isLate -> if (state.copy(text = action.written.text, editing = null).canSend) state else state.givesBack(action.written)
+            else -> state.follows(action.written).let { now ->
+                if (now.canSend) now.copy(text = "", reply = null, editing = null, files = emptyList(), writing = if (now.editing != null) now.writing + 1 else now.writing)
+                // It is not sent after all, and the field has let go of it.
+                else if (action.written.text.isEmpty() || now.editing != null) now
+                else now.copy(text = "").givesBack(action.written)
+            }
+        }
     }
     is FieldAction.Cancel -> if (action.writing != state.writing) state else state.copy(reply = null, editing = null, text = if (state.editing != null) "" else state.text, writing = if (state.editing != null) state.writing + 1 else state.writing)
     is FieldAction.Pick -> state.follows(action.written).copy(suggestions = emptyList())
@@ -274,6 +283,7 @@ internal fun fieldAfter(state: FieldState.Open, action: FieldAction): FieldState
     FieldAction.RemovePreview -> state.copy(fetchesPreview = false)
     FieldAction.Attach, is FieldAction.RetryFile -> state
 }
+private fun FieldState.Open.givesBack(written: Written) = copy(returned = returned + Returned(maxOf(written.returned, returned.maxOfOrNull { it.number } ?: 0) + 1, written.text))
 /** The field has the words, and the app has them after it. What comes late for a text that is no longer written stays out of the next one. */
 private fun FieldState.Open.follows(written: Written) = if (written.writing != writing) this else copy(text = written.text, returned = returned.filter { it.number > written.returned })
 /** A field that takes what is typed. */

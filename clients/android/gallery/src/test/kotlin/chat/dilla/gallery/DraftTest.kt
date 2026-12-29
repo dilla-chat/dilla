@@ -8,6 +8,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
@@ -18,6 +19,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextInputSelection
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextRange
 import androidx.test.platform.app.InstrumentationRegistry
 import chat.dilla.conversation.Content
@@ -32,19 +34,25 @@ import chat.dilla.model.CallBarState
 import chat.dilla.model.CallPlace
 import chat.dilla.model.ConnectionLine
 import chat.dilla.model.Editing
+import chat.dilla.model.Emoji
 import chat.dilla.model.FieldAction
 import chat.dilla.model.FieldClosed
 import chat.dilla.model.FieldPlace
 import chat.dilla.model.FieldState
+import chat.dilla.model.FileCard
+import chat.dilla.model.PictureRef
 import chat.dilla.model.RemoteId
 import chat.dilla.model.ReplyLine
 import chat.dilla.model.Returned
 import chat.dilla.model.Suggestion
+import chat.dilla.model.UploadStep
 import chat.dilla.model.Written
+import java.time.Duration
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.shadows.ShadowSystemClock
 
 /** Nothing that somebody has written is lost, and none of it shows where it was not written. */
 @OptIn(ExperimentalTestApi::class)
@@ -122,6 +130,88 @@ class DraftTest : OnPhone(conversation) {
         field().performTextInput("!")
         assertEquals("$words\n\nsince!", edits().last())
         assertEquals("the app knows that they are there", emptyList<Returned>(), (shown.field as FieldState.Open).returned)
+    }
+
+    /** As the engine has them, and in one go. */
+    @Test fun whatComesBackTogetherStandsAsItWasWritten() = page(with("Mira")) {
+        field().performTextInput("since")
+        val open = shown.field as FieldState.Open
+        change(shown.copy(field = open.copy(returned = listOf(Returned(2, "second"), Returned(1, "first")))))
+        assertEquals("first\n\nsecond\n\nsince", written())
+        assertEquals(emptyList<Returned>(), (shown.field as FieldState.Open).returned)
+    }
+
+    /** What comes back would end the word, and a dictation would say it again. */
+    @Test fun whatComesBackWaitsForTheEndOfAWord() = page(with("Mira")) {
+        field().performClick()
+        val keyboard = keyboard()
+        compose.runOnUiThread { keyboard.setComposingText("bri", 1) }
+        compose.waitForIdle()
+        change(shown.gives(1, words))
+        assertEquals("bri", written())
+        compose.runOnUiThread { keyboard.setComposingText("bridge", 1) }
+        compose.waitForIdle()
+        assertEquals("bridge", written())
+        compose.runOnUiThread { keyboard.finishComposingText() }
+        compose.waitForIdle()
+        assertEquals("$words\n\nbridge", written())
+        assertEquals("the app knows that they are there", 1, lastWritten().returned)
+    }
+
+    private fun sends() = sent.count { (it as? ConversationAction.Field)?.action is FieldAction.Send }
+
+    /** The words of a change stay in the field, so a second tap would send them again. */
+    @Test fun aChangeIsSentOnce() {
+        val open = with("Mira").field as FieldState.Open
+        page(with("Mira").copy(field = open.copy(text = "older", editing = Editing.Open, writing = 1)), keepsUp = false) {
+            repeat(2) { compose.onNode(hasContentDescription("Send")).performTouchInput { click() } }
+            assertEquals(1, sends())
+        }
+    }
+
+    /** A photo that was refused at once is there as before, and Send is no dead button. */
+    @Test fun whatWasRefusedCanBeSentAgain() {
+        val photo = FileCard.Upload("map", "map.jpg", PictureRef("map"), UploadStep.Ready("2 MB"))
+        page(with("Mira").let { it.copy(field = (it.field as FieldState.Open).copy(files = listOf(photo))) }, keepsUp = false) {
+            repeat(2) { compose.onNode(hasContentDescription("Send")).performTouchInput { click() } }
+            assertEquals(1, sends())
+            ShadowSystemClock.advanceBy(Duration.ofSeconds(1))
+            compose.onNode(hasContentDescription("Send")).performTouchInput { click() }
+            assertEquals(2, sends())
+        }
+    }
+
+    /** What the contract asks of an app, as the gallery's does it. */
+    @Test fun aSendThatComesLateIsWhatItWas() {
+        val draft = FieldState.Open("the draft", FieldPlace.Person("Mira"))
+        val change = draft.copy(text = "older", editing = Editing.Open, writing = 1)
+        fun send(text: String, writing: Int) = FieldAction.Send(Written(text, null, writing))
+        assertEquals("a draft that was sent as the change began: it is sent, and the old message is as it was", change, fieldAfter(change, send("the draft", 0)))
+        val late = fieldAfter(change.copy(slowFor = "0:42"), send("the draft", 0))
+        assertEquals("or it is given back", listOf("the draft") to "older", late.returned.map { it.text } to late.text)
+        val saving = change.copy(editing = Editing.Saving)
+        assertEquals("a second send of a change", saving, fieldAfter(saving, send("older", 1)))
+        val over = draft.copy(writing = 2)
+        assertEquals("and one after it was saved is no new message", over, fieldAfter(over, send("older", 1)))
+    }
+
+    /** The list can be older than the words. Only the word that begins with the sign goes. */
+    @Test fun aPickTakesNoOtherWord() {
+        val mira = Suggestion.Someone(Cast.mira.person())
+        val cases = listOf(
+            Triple("hi @mira are you there", mira, "hi @mira are you there"),
+            Triple("hi @mi", mira, "hi @mira "),
+            Triple("write a@b.se and mi", mira, "write a@b.se and mi@mira "),
+            Triple("one\n@mi\ntwo", mira, "one\n@mira \ntwo"),
+            Triple("so :gg and more", Suggestion.OfEmoji(Emoji.Sign("\uD83D\uDC4D", "thumbs up")), "so \uD83D\uDC4D and more"),
+        )
+        for ((before, pick, after) in cases) {
+            page(with("Mira", before).let { it.copy(field = (it.field as FieldState.Open).copy(suggestions = listOf(pick))) }, keepsUp = false) {
+                compose.onAllNodes(hasClickAction() and (hasText("@mira", substring = true) or hasText("thumbs up", substring = true) or hasContentDescription("thumbs up", substring = true)))[0].performClick()
+                assertEquals(after, written())
+                assertEquals("one writes on where one was: $before", after.length, cursor().end)
+            }
+        }
     }
 
     @Test fun theDraftSurvivesEveryStateOfTheScreen() = page(with("Mira")) {
@@ -209,8 +299,8 @@ class DraftTest : OnPhone(conversation) {
             change(state)
         }
         fun offers(vararg names: Suggestion) { state = state.copy(field = field.copy(suggestions = names.toList())); change(state) }
-        /** It takes what the field has said so far, as it was said before. */
-        fun givesBack(text: String) { catchesUp(); returns += 1; state = state.gives(returns, text); change(state) }
+        /** Also while it has not taken yet what the field has said. */
+        fun givesBack(text: String) { returns += 1; state = state.gives(returns, text); change(state) }
         private var returns = 100
         fun all() = (outbox + written()).joinToString("|")
     }
@@ -378,6 +468,8 @@ class DraftTest : OnPhone(conversation) {
                 else assertTrue("$where: the header is only away on its side", width > height)
                 // Nothing lies over them.
                 val top = field().fetchSemanticsNode().boundsInRoot.top
+                // Whoever answers must see it before they send.
+                assertWhole("the answer, $where", compose.onNode(hasText("Replying to", substring = true)).fetchSemanticsNode())
                 for (other in compose.onAllNodes(hasText("Slow mode", substring = true) or hasText("Replying to", substring = true)).fetchSemanticsNodes()) if (other.layoutInfo.isPlaced) assertTrue("$where: ${other.boundsInRoot} over $top", other.boundsInRoot.bottom <= top)
             }
         }

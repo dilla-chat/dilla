@@ -307,7 +307,7 @@ sealed interface FieldAction {
     data class Edit(val written: Written) : FieldAction
     /**
      * [written] is to be sent, or to be the changed message. The field of a new message is empty from that moment, and what is typed next is the next message.
-     * What cannot be sent after all is given back. Two quick taps give two of them, the second with nothing in it.
+     * What cannot be sent after all is given back.
      */
     data class Send(val written: Written) : FieldAction
     data object Attach : FieldAction

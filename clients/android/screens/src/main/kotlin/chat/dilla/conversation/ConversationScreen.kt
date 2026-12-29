@@ -95,9 +95,9 @@ private fun isShort(): Boolean {
 }
 
 /**
- * The height of the page, for all that wants some of it. The [field] comes first and is always whole. Then the [header], which goes where not even one line of the
- * conversation would be left, on its side with a keyboard: the phone's own way back is still there. Then that line, then one of the [suggestions], then what stands
- * [above] the field and scrolls in what it gets, then more of the suggestions; the messages have the rest. What stands [between] goes while the suggestions
+ * The height of the page, for all that wants some of it. The [field] comes first and is always whole. Then the first of what stands [above] it, as nobody may send without
+ * seeing what they answer or change. Then the [header], which goes where not even one line of the conversation would be left, on its side with a keyboard: the phone's
+ * own way back is still there. Then that line, then one of the [suggestions], then the rest above the field, which scrolls in what it gets, then more of the suggestions; the messages have the rest. What stands [between] goes while the suggestions
  * would have no room for one.
  */
 @Composable
@@ -110,13 +110,17 @@ private fun Shared(
         val wide = room.copy(minHeight = 0)
         fun Measurable.within(high: Int) = measure(wide.copy(maxHeight = high.coerceAtLeast(0)))
         val least = (text.fontSize.toPx() * text.lineHeight.value + Sizes.messagePaddingBottom.toPx() + Sizes.listPadding.toPx()).roundToInt()
-        val written = parts.last().single().within(room.maxHeight)
+        // The first of what stands over the field says what is answered or changed.
+        val strip = minOf(extra.maxIntrinsicHeight(room.maxWidth), Sizes.touchTarget.roundToPx())
+        // For that a field of several lines has fewer, and scrolls.
+        val written = parts.last().single().within(maxOf(room.maxHeight - strip, (Sizes.largestField + Sizes.composerPadding).roundToPx()))
         val head = top.within(room.maxHeight)
-        val hasHead = room.maxHeight - written.height - head.height >= least
+        val hasHead = room.maxHeight - written.height - head.height >= least + strip
         val start = if (hasHead) head.height else 0
-        val free = (room.maxHeight - written.height - start - least).coerceAtLeast(0)
+        val rest = (room.maxHeight - written.height - start).coerceAtLeast(0)
+        val free = rest - minOf(least, (rest - strip).coerceAtLeast(0))
         val oneName = minOf(names.maxIntrinsicHeight(room.maxWidth), Sizes.touchTarget.roundToPx() * 3 / 2)
-        val with = extra.within(free - oneName)
+        val with = extra.within(maxOf(free - oneName, minOf(strip, free)))
         val middle = line.within(free - with.height)
         val hides = oneName > 0 && free - with.height - middle.height < oneName
         val listed = names.within(free - with.height - if (hides) 0 else middle.height)

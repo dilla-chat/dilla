@@ -103,14 +103,14 @@ What this does not say: the emulator runs on a fast computer and paints without 
 
 ### No word is lost
 - **Each letter goes out as `edit` when it is typed.** The screen saves nothing itself, neither in what the system keeps of a page nor in a log, and has nothing left to save when the app is put aside.
-- **The words belong to the field, and the view-model follows.** `text` in the state is what the field begins with. From the first letter on the field does not look at it again: a text that comes back late, twice, shortened or otherwise changed leaves the field, its cursor and what the keyboard or a dictation is in the middle of alone.
+- **The words belong to the field, and the view-model follows.** `text` in the state is what the field begins with, and until the first letter the field shows whatever `text` says. From the first letter on the field does not look at it again: a text that comes back late, twice, shortened or otherwise changed leaves the field, its cursor and what the keyboard or a dictation is in the middle of alone.
 - **The field does itself, in the same moment as the tap,** what changes the text, and tells the result:
-  - `send`: the field is empty at once, and what is typed next is the next message. A second tap finds nothing to send. Only a changed message stays until it is saved.
-  - `pick`: what stands from the sign to the cursor becomes `typed`, whatever was typed there since the list came, and the cursor stands behind it.
+  - `send`: the field is empty at once, and what is typed next is the next message. Only a changed message, and files, stay until the state shows something else; two quick taps are one `send` there too, and a later tap is another.
+  - `pick`: only the word that begins with the sign goes, from the sign to the first space or line break, and never beyond the cursor. The list can be older than the words: "hi @mira are you there" keeps "are you there". A sign inside of a word ("a@b.se") is none. Without such a word `typed` goes in at the cursor and nothing goes. A space that is there already is not doubled.
   - Whether Send is on goes by the words in the field, and by the rest of the state.
 - **The view-model can change the text in two ways only:**
   - `writing` goes up by one: another text begins, such as a message that is changed, or the draft after that. The field takes `text`, the cursor at its end.
-  - `returned` gets a new entry: a draft that was read late, or a message that could not be sent. The field puts it before its own words with an empty line between, once for each number, leaves the cursor where one was writing, and tells with an `edit` whose `returned` is the highest number that is in it. While an old message is changed it waits: it belongs to the draft.
+  - `returned` gets a new entry: a draft that was read late, or a message that could not be sent. The field puts it before its own words with an empty line between, once for each number. **Several that wait together stand oldest first, as they were written.** It leaves the cursor where one was writing, and tells with an `edit` whose `returned` is the highest number that is in it. While an old message is changed it waits: it belongs to the draft. **It also waits while the keyboard has a word marked** (Compose `composition`, UIKit `markedTextRange`): it would break the word off, and a dictation could write it again.
 - So no letter is ever on its way to a text that is no longer there, and nothing has to be merged or dropped.
 - Each conversation has its own draft, by `ConversationState.id`.
 - `Closed` shows the reason in the place of the field. When it opens again the draft is there again, from the view-model.
@@ -119,7 +119,7 @@ What this does not say: the emulator runs on a fast computer and paints without 
 
 ### What it looks like
 - From the top: names to pick from, the strip of the reply or of the edit, the files, the preview that is fetched, the count of characters, slow mode, the field. The names lie above the call bar, over nothing.
-- **What is written comes first.** The field and Send are always whole. Then come the header, one line of the conversation, one name to pick from, what stands over the field (it scrolls in the height that it gets), and the rest of the names. Upright there is always at least that one line, on 360 x 640 with the keyboard and the largest letters too (`48-1.1`). On its side with a keyboard the header goes where the line would have no room; the phone's own way back is still there. With the largest letters what stands over the field can have no height there either, the strip of the reply too, until the keyboard is closed. Where not even one name would have room, the call bar gives way.
+- **What is written comes first.** The field and Send are always whole. Then come the header, one line of the conversation, one name to pick from, what stands over the field (it scrolls in the height that it gets), and the rest of the names. **Before all of these comes the strip of the reply or of the change, as nobody may send without seeing what they answer or change;** a field of several lines has fewer for that, and scrolls. Upright there is always at least that one line, on 360 x 640 with the keyboard and the largest letters too (`48-1.1`). On its side with a keyboard the header goes where the line would have no room; the phone's own way back is still there. Where not even one name would have room, the call bar gives way.
 - With the keyboard open the header has no second line, and the files are one line each. The files are never away. With large letters their rows still show the picture.
 - The likeliest name is the first.
 - "jump to present" is left out where the list is lower than three touch targets.
@@ -135,11 +135,16 @@ What this does not say: the emulator runs on a fast computer and paints without 
 - "Remove map.jpg" and "retry" are stops of their own.
 
 ### What the view-model owes this screen
-- **It takes the actions one after the other, each before it does anything else,** and `text` is then what the last one said. It writes the draft down with a short delay, and at once when the app is put aside (`flush`).
-- `writing` and the numbers in `returned` only go up while the conversation is open. An entry leaves `returned` when an action comes whose `returned` is as high.
-- **A draft that is read late:** until it is read, nothing is written over it. Then it goes into `returned`, and is stored as it was until the field says that it has it. A draft that is known as the page opens is simply `text`.
-- **A message that was refused,** also one whose `send` came as sending had just become impossible (too long, slow mode, closed): it goes into `returned`. It is stored until the field says that it has it, as the outbox has let go of it.
+- **It takes the actions one after the other, each before `onAction` returns, on the main thread,** and `text` is then what the last one said. So a page that is made anew finds in the state all that the one before had.
+- **An action for a conversation that is not shown any more is taken all the same,** by the draft of that conversation. A quick last letter comes after the next page is open.
+- **What is stored for a conversation is always one text, written in one write:** what waits in `returned`, oldest first, then the draft, with an empty line between. While a message is changed the draft is the one that was put aside. It is written with a short delay, and at once when the app is put aside (`flush`). An entry never leaves in a write of its own.
+- **`send` of a new message goes through the engine's `hold`,** which keeps the text until it is in the outbox and takes the draft away in the same write. A delayed write from before it is dropped, or the sent text would be the draft again.
+- **When a conversation is opened, all that is stored is `text`, and `returned` is empty.**
+- `writing` and the numbers in `returned` only go up **as long as the page lives**, also under another page. Numbers that begin again would never be taken. The numbers in `returned` go in the order in which the messages were written. An entry leaves `returned` when an action comes whose `returned` is as high.
+- **A draft that is read late:** until it is read, nothing is written over it. Then it goes into `returned`. A draft that is known as the page opens is simply `text`.
+- **A message that was refused,** also one whose `send` came as sending had just become impossible (too long, slow mode, closed): it goes into `returned`, and only its own text. The engine's `take_back` gives it together with what the field holds: put in as it is, a person's own words would stand there twice.
 - **To change a message** puts the draft aside and raises `writing`; saving and cancelling raise it again and bring the draft back. An action with the number from before belongs to the text from before: letters for the draft go to the draft that was put aside, and letters for a change that was cancelled go with it.
+- **A `send` that comes late or twice is what it was.** One of a new message with the number from before is still that message: it is sent, or given back, and the draft that was put aside is empty then; the old message that is changed by now stays as it is. One of a change does nothing while it is `saving` or once its number is past, and it never goes into `returned`.
 - **The text of a change is never stored as the draft.** After the app was ended it would stand there as a new message. The draft is stored, and the change is gone.
 - `saving` ends by the engine's time limit, as `failed`: nobody can write meanwhile.
 - **What a pick becomes.** The field has the words, and the message has the id:
@@ -159,8 +164,8 @@ What this does not say: the emulator runs on a fast computer and paints without 
 | What the page shows | Today | Open |
 |---|---|---|
 | A draft for each conversation, also after the app was ended | yes, encrypted (`features/drafts.rs`, `flush`) | the message it answers, the message it changes and its files are not kept |
-| A message that was not in the outbox yet as the app was ended | yes: the next start makes it the draft (`features/sending.rs`) | |
-| A message that was refused comes back into the field | yes (`take_back`), before what stands there | |
+| A message that was not in the outbox yet as the app was ended | yes (`hold`): the next start makes it the draft (`features/sending.rs`), and it is never sent by itself | |
+| A message that was refused comes back into the field | yes (`take_back`), but joined with what stands there, and stored as the draft at once | the refused texts alone, oldest first, and one write for them and the draft |
 | A change that failed | the failure, yes | the desktop closes its field before the answer comes, so its text is lost there. A phone keeps it until the change is saved |
 | Names, channels and emoji to pick from, and what they become in the message | in the desktop's window (`composer.rs`, `EmojiPicks`), not in the engine | the same rules for both, from the engine |
 | Which channel or own emoji was picked, after the app was ended | no: a stored draft has only its words | to store the ids with it. Until then `#name` and `:name:` in such a draft are looked up again, and where two have the name they stay text |
