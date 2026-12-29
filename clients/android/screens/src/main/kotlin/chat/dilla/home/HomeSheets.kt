@@ -124,13 +124,17 @@ private fun RemoveSheet(host: String, state: RemoveState, onRemove: () -> Unit, 
     },
 )
 
+/** One question for all of it: another sheet in its place would take a reader away from where they are. */
 @Composable
 private fun LeaveSheet(state: LeaveState, onLeave: () -> Unit, onClose: () -> Unit) {
     val server = isolated(state.server)
-    if (state is LeaveState.Owner) Question(Words.c2YouOwnServer(server), whatAnOwnerDoes(), SheetAction(Words.i1Ok(), onClick = onClose), null, onClose)
-    else if (state is LeaveState.NoAnswer) Question(Words.adminLeaveTitle(server), Words.c2NoAnswerYet(), SheetAction(Words.j1TryAgain(), onClick = onLeave), SheetAction(Words.shellLightboxClose(), onClick = onClose), onClose)
-    else Question(
-        Words.adminLeaveTitle(server), Words.adminLeaveBody(server), SheetAction(if (state is LeaveState.Leaving) Words.cLeaving() else Words.androidLeave(), danger = true, onClick = onLeave), SheetAction(Words.adminCancel(), onClick = onClose), onClose,
-        busy = state is LeaveState.Leaving, wrong = (state as? LeaveState.Failed)?.let { didNotWork(it.code) { code -> Words.adminLeaveErrorOther(code) } },
+    val isOwner = state is LeaveState.Owner
+    val noAnswer = state is LeaveState.NoAnswer
+    val leave = if (noAnswer) Words.j1TryAgain() else if (state is LeaveState.Leaving) Words.cLeaving() else Words.androidLeave()
+    Question(
+        if (isOwner) Words.c2YouOwnServer(server) else Words.adminLeaveTitle(server), if (isOwner) whatAnOwnerDoes() else if (noAnswer) Words.c2NoAnswerYet() else Words.adminLeaveBody(server),
+        if (isOwner) SheetAction(Words.i1Ok(), onClick = onClose) else SheetAction(leave, danger = !noAnswer, onClick = onLeave),
+        if (isOwner) null else SheetAction(if (noAnswer) Words.shellLightboxClose() else Words.adminCancel(), onClick = onClose), onClose,
+        busy = state is LeaveState.Leaving, wrong = (state as? LeaveState.Failed)?.let { didNotWork(it.code) { code -> Words.adminLeaveErrorOther(code) } }, tells = noAnswer,
     )
 }

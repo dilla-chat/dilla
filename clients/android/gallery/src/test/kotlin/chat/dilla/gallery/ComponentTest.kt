@@ -456,7 +456,7 @@ class ComponentTest : OnStage() {
         }
         val people = Asked(listOf(VoicePerson(Cast.mira.person())))
         val room = HomeRow.Voice(idOf("lounge"), "Lounge", people)
-        var home by mutableStateOf(HomeState(ServerHead("Midgard Crew", 4, 1, 0), null, HomeRows.Ready(listOf(room)), CallBar(CallPlace.Dm("Mira"), "02:14", CallBarState.Connected), TabMarks(Mark.None, Mark.None), null))
+        var home by mutableStateOf(HomeState(ServerHead(Cast.midgard.at, "Midgard Crew", 4, 1, 0), null, HomeRows.Ready(listOf(room)), CallBar(CallPlace.Dm("Mira"), "02:14", CallBarState.Connected), TabMarks(Mark.None, Mark.None), null))
         val actions = Asked(listOf(MessageActionKind.CopyText))
         var field by mutableStateOf(FieldState.Open("", FieldPlace.Thread).copy(slowFor = "0:42"))
         val message = packing.copy(actions = actions)

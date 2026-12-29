@@ -296,7 +296,7 @@ internal val components = Built(
         Fixture("K-1-navigation:part=servers") {
             val (isOpen, open) = kept("open", true)
             Board {
-                HomeHeader(ServerHead(Cast.midgard.name, online = 4, inVoice = 3, mentionsElsewhere = 2), loading = false, { open(!isOpen) }, none, isOpen = isOpen)
+                HomeHeader(ServerHead(Cast.midgard.at, Cast.midgard.name, online = 4, inVoice = 3, mentionsElsewhere = 2), loading = false, { open(!isOpen) }, none, isOpen = isOpen)
                 if (isOpen) ServerList(
                     listOf(
                         ServerRow(idOf("midgard"), Cast.midgard.name, initialsOf(Cast.midgard.name), count = null, Mark.None, isOpen = true),

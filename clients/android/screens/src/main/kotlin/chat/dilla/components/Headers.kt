@@ -109,17 +109,17 @@ private fun ServerName(name: String, modifier: Modifier) = BoxWithConstraints(mo
 
 /**
  * The name of the server, which opens the others, who is there, and the search. [isOpen]: the list of the others is there, and the name closes it.
- * [loading]: its channels are on their way, and nobody has counted yet. [account]: this phone is in no server, and says whose account it has.
+ * [loading]: its channels are on their way, and nobody has counted yet. [failed]: they did not come, and the last count is no longer true. [account]: this phone is in no server, and says whose account it has.
  */
 @Composable
-fun HomeHeader(server: ServerHead?, loading: Boolean, onServers: () -> Unit, onSearch: (() -> Unit)?, modifier: Modifier = Modifier, isOpen: Boolean = false, account: String? = null) {
+fun HomeHeader(server: ServerHead?, loading: Boolean, onServers: () -> Unit, onSearch: (() -> Unit)?, modifier: Modifier = Modifier, isOpen: Boolean = false, account: String? = null, failed: Boolean = false) {
     val large = Dilla.look.stacks
     Row(
         modifier.tabHeader(large),
         Arrangement.spacedBy(Sizes.serverSwitchGap, Alignment.End), if (large) Alignment.Top else Alignment.CenterVertically,
     ) {
         if (server != null) HomeName(
-            server.name, server.mentionsElsewhere, if (loading) Words.c1LoadingChannels() else server.writesAs?.let { Words.cAsName(isolated(it)) } ?: ServerCount(server.online, server.inVoice).words(), isLive = !loading, isOpen, onServers, Modifier.weight(1f),
+            server.name, server.mentionsElsewhere, if (loading) Words.c1LoadingChannels() else server.writesAs?.let { Words.cAsName(isolated(it)) } ?: if (failed) null else ServerCount(server.online, server.inVoice).words(), isLive = !loading && !failed, isOpen, onServers, Modifier.weight(1f),
         ) else if (account != null) HomeName(Words.settingsRedesignAboutGroupDilla(), 0, account, isLive = false, isOpen, onServers, Modifier.weight(1f))
         // After the name also where both begin at the same height. Without a server there is nothing to search.
         if (account == null && onSearch != null) TabHeaderButton(HeaderAction(Words.signalSettingsKeyboardSearch(), Icons.search, onSearch), Modifier.semantics { traversalIndex = 1f }, hasEdge = true)
@@ -155,7 +155,7 @@ internal fun TabHeader(title: String, type: TypeToken, below: String?, modifier:
 
 /** [below]: the line under the name, with a dot that says whether that is [isLive]. */
 @Composable
-private fun HomeName(shown: String, mentionsElsewhere: Int, below: String, isLive: Boolean, isOpen: Boolean, onServers: () -> Unit, modifier: Modifier) {
+private fun HomeName(shown: String, mentionsElsewhere: Int, below: String?, isLive: Boolean, isOpen: Boolean, onServers: () -> Unit, modifier: Modifier) {
     val large = Dilla.look.stacks
     val name = if (isOpen) Words.c1C3ServerServerCloseTheServerList(shown) else if (mentionsElsewhere == 0) Words.c1HomeServerSwitchServer(shown) else Words.c1HomeServerSwitchServerNMentions(shown, mentionsElsewhere)
     Column(modifier.clickable(null, Touch.raised(Sizes.radiusRow), role = Role.Button, onClick = onServers).semantics { spokenName = name }) {
@@ -169,7 +169,7 @@ private fun HomeName(shown: String, mentionsElsewhere: Int, below: String, isLiv
             }
         }
         // A stop of its own: the name of the button says where it leads, not who is there. In the open list the server’s own row says that.
-        Row(Modifier.padding(top = Sizes.rowPreviewGap).then(if (isOpen) Modifier.unspoken() else Modifier.semantics(mergeDescendants = true) {}), Arrangement.spacedBy(Sizes.connectionGap), Alignment.CenterVertically) {
+        if (below != null) Row(Modifier.padding(top = Sizes.rowPreviewGap).then(if (isOpen) Modifier.unspoken() else Modifier.semantics(mergeDescendants = true) {}), Arrangement.spacedBy(Sizes.connectionGap), Alignment.CenterVertically) {
             Dot(if (isLive) Colors.live else Dilla.colors.textQuiet, Sizes.onlineDot)
             DillaText(below, Type.`interface`, if (isOpen) Modifier.unspoken() else Modifier, color = Dilla.colors.textQuiet)
         }

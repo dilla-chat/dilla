@@ -47,6 +47,7 @@ import chat.dilla.model.Mark
 import chat.dilla.model.NotifyChoice
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -103,6 +104,51 @@ class HomeTest : OnPhone(home) {
             assertEquals(99, stop("channel 99").asAndroidAsks(compose)?.collectionItemInfo?.rowIndex)
             stop("Midgard Crew. Switch server")
             for (tab in listOf("Home", "Messages", "Activity", "You")) stop(tab)
+        }
+    }
+
+    /** Whoever had scrolled down would land in the middle of the next server, and not see its first channels. */
+    @Test fun anotherServerBeginsAtItsTop() {
+        fun rows(of: String) = HomeRows.Ready(List(60) { HomeRow.Channel(idOf("$of$it"), "$of $it", last = null, mark = Mark.None) })
+        val first = main.copy(rows = rows("hall"))
+        var state by mutableStateOf(first)
+        show({ HomeScreen(state) { sent += it } }) {
+            fun change(to: HomeState) { state = to; compose.waitForIdle() }
+            compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasContentDescription("hall 50, channel"))
+            change(first.copy(server = checkNotNull(first.server).copy(online = 9), rows = HomeRows.Ready(rows("hall").rows.drop(1))))
+            stop("hall 50")
+            // Of the same name, and without a page between them that loads.
+            change(first.copy(server = checkNotNull(first.server).copy(id = idOf("another")), rows = rows("room")))
+            stop("room 0")
+            assertTrue("${said()}", said().none { "room 50" in it })
+        }
+    }
+
+    /** The last count was true once, and nobody has counted since. */
+    @Test fun aFailedListCountsNobody() {
+        // Also while the line says as whom one is here.
+        for (handle in listOf(null, "ada")) home(main.copy(rows = HomeRows.Failed, server = checkNotNull(main.server).copy(writesAs = handle))) {
+            assertTrue("${said()}", said().none { "online" in it || "in voice" in it })
+            // The dot is drawn, and nothing says it: where it would be is only the ground.
+            val live = Colors.live.toArgb()
+            val header = parts().first { it.speech().any { "Switch server" in it } }.boundsInRoot
+            val bitmap = painted(parts().first())
+            for (x in header.left.toInt() until header.right.toInt()) for (y in header.top.toInt() until header.bottom.toInt()) assertNotEquals("at $x, $y", live, bitmap.getPixel(x, y))
+        }
+        home(main) { assertTrue("${said()}", said().any { "online" in it }) }
+    }
+
+    /** An instance that is lost is the one that people want to remove. */
+    @Test fun theHeadingOfALostInstanceCanBeHeld() {
+        for (text in listOf(1f, 2f)) home(main.copy(servers = servers.copy(groups = servers.groups.map { it.copy(reachable = false, lastSeen = null) })), text) {
+            val (name, says) = stops().first { stop -> stop.speech().any { Cast.midgard.host in it } } to stops().first { stop -> stop.speech().any { "Can’t be reached" in it } }
+            val (top, bottom) = name.boundsInRoot.top to says.boundsInRoot.bottom
+            assertTrue("${(bottom - top) / name.density} high at $text", (bottom - top) / name.density >= 48f)
+            for (y in listOf(top + 2f, says.boundsInRoot.center.y, bottom - 2f)) {
+                sent.clear()
+                compose.onNode(isRoot()).performTouchInput { longClick(Offset(says.boundsInRoot.center.x, y)) }
+                assertEquals("held at $y", listOf<HomeAction>(HomeAction.AskRemoveInstance(servers.groups.first().instance)), sent)
+            }
         }
     }
 
@@ -263,6 +309,23 @@ class HomeTest : OnPhone(home) {
         button("Try again").performClick()
         button("Close").performClick()
         assertEquals(listOf(HomeAction.Leave(Cast.vanaheim.at), HomeAction.CloseSheet), sent)
+    }
+
+    /** The sheet stays the same one, so that whoever hears it keeps their place, and what became of the leaving is said by itself. */
+    @Test fun whatBecameOfLeavingIsSaid() {
+        var leaving by mutableStateOf<LeaveState>(LeaveState.Asked("Vanaheim"))
+        show({ HomeScreen(main.copy(sheet = HomeSheet.Leave(Cast.vanaheim.at, leaving))) { sent += it } }) {
+            fun live() = parts().filter { SemanticsProperties.LiveRegion in it.config }.flatMap { it.speech() }
+            fun body(words: String) = parts().first { part -> part.speech().any { words in it } }.id
+            assertEquals("a sheet that opens is read anyway", emptyList<String>(), live())
+            leaving = LeaveState.Leaving("Vanaheim")
+            compose.waitForIdle()
+            val at = body("To come back you need an invite")
+            leaving = LeaveState.NoAnswer("Vanaheim")
+            compose.waitForIdle()
+            assertEquals(listOf("No answer yet. Dilla does not know whether you left."), live())
+            assertEquals("it is the place where the question stood", at, body("No answer yet"))
+        }
     }
 
     @Test fun anOwnerIsNotOfferedToLeave() = open("States-C-4:state=owner") {

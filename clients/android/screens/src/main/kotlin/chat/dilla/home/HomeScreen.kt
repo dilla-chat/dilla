@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -61,7 +62,7 @@ fun HomeScreen(state: HomeState, send: (HomeAction) -> Unit) = SheetOver(state.s
     Column(Modifier.fillMaxSize().background(Colors.ground).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
         if (state.connection != null) ConnectionLineView(state.connection)
         HomeHeader(
-            state.server, loading = state.rows == HomeRows.Loading, onServers = { send(if (isOpen) HomeAction.CloseServers else HomeAction.OpenServers) }, onSearch = { send(HomeAction.Search) }.takeUnless { isOpen },
+            state.server, loading = state.rows == HomeRows.Loading, failed = state.rows == HomeRows.Failed, onServers = { send(if (isOpen) HomeAction.CloseServers else HomeAction.OpenServers) }, onSearch = { send(HomeAction.Search) }.takeUnless { isOpen },
             isOpen = isOpen, account = (state.rows as? HomeRows.NoServer)?.run { placeOf(instance, handle) },
         )
         Box(Modifier.weight(1f)) {
@@ -88,7 +89,8 @@ private fun ColumnScope.Channels(state: HomeState, send: (HomeAction) -> Unit) {
             HomeRows.Loading -> LoadingRows(Modifier.padding(top = Sizes.listPadding))
             HomeRows.Failed -> Unit
             is HomeRows.NoServer -> NoServer { send(HomeAction.JoinServer) }
-            is HomeRows.Ready -> Rows(rows.rows, isCurrent = state.connection == null, send)
+            // Another server begins at its top, and not where the last one was left.
+            is HomeRows.Ready -> key(state.server?.id) { Rows(rows.rows, isCurrent = state.connection == null, send) }
         }
     }
     if (state.callBar != null) CallBarView(state.callBar, { send(HomeAction.OnCall(it)) })

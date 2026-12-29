@@ -64,12 +64,14 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -368,12 +370,12 @@ fun Question(title: String, text: String, main: SheetAction, onCancel: () -> Uni
 /**
  * The [main] answer stands out, and the [other] below it does not. Where the dangerous one is the other, that is on purpose: nobody takes it in passing.
  * [busy]: the main answer was given and is on its way, which its text says; until it is there nobody takes anything back. [otherIsBusy]: the same for the
- * other. [wrong]: what became of it.
+ * other. [wrong]: what became of it. [tells]: the [text] has changed to say what became of it, and a reader hears it.
  */
 @Composable
-fun Question(title: String, text: String, main: SheetAction, other: SheetAction?, onClose: () -> Unit, busy: Boolean = false, otherIsBusy: Boolean = false, wrong: String? = null) = BottomSheet(SheetSize.Small, title, { if (!busy && !otherIsBusy) onClose() }) {
+fun Question(title: String, text: String, main: SheetAction, other: SheetAction?, onClose: () -> Unit, busy: Boolean = false, otherIsBusy: Boolean = false, wrong: String? = null, tells: Boolean = false) = BottomSheet(SheetSize.Small, title, { if (!busy && !otherIsBusy) onClose() }) {
     Column(Modifier.padding(horizontal = Sizes.sheetRowPadding)) {
-        DillaText(text, Type.interfaceLarge, Modifier.padding(bottom = Sizes.sheetPaddingHorizontal), Dilla.colors.textQuiet)
+        DillaText(text, Type.interfaceLarge, Modifier.padding(bottom = Sizes.sheetPaddingHorizontal).then(if (tells) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier), Dilla.colors.textQuiet)
         if (wrong != null) FieldError(wrong, Modifier.padding(bottom = Sizes.sheetPaddingHorizontal))
         DillaButton(main.text, main.onClick, kind = if (main.danger) ButtonKind.Danger else ButtonKind.Main, enabled = main.enabled, busy = busy, saysBusy = true)
         if (other != null && otherIsBusy) DillaButton(other.text, other.onClick, Modifier.padding(top = Sizes.rowPreviewGap), ButtonKind.Danger, busy = true, saysBusy = true)

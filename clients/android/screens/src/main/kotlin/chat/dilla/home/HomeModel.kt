@@ -35,8 +35,8 @@ data class HomeState(
     override fun toString() = printed(server, connection, rows, callBar, tabs, notice, restored, hasGaps, removedFrom, servers, sheet)
 }
 
-/** [mentionsElsewhere]: in the other servers of this phone. [writesAs]: the handle, for five seconds after the person came here from another instance. */
-data class ServerHead(val name: String, val online: Int, val inVoice: Int, val mentionsElsewhere: Int, val writesAs: String? = null) { override fun toString() = printed(name, online, inVoice, mentionsElsewhere, writesAs) }
+/** [id]: which server, as two can have the same name. [mentionsElsewhere]: in the other servers of this phone. [writesAs]: the handle, for five seconds after the person came here from another instance. */
+data class ServerHead(val id: RemoteId, val name: String, val online: Int, val inVoice: Int, val mentionsElsewhere: Int, val writesAs: String? = null) { override fun toString() = printed(name, online, inVoice, mentionsElsewhere, writesAs, id = id) }
 
 /** The servers of this phone by their instance. With one instance no name of it is shown: most people have no other. */
 data class ServersState(val groups: List<InstanceGroup>)

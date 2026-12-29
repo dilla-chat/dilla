@@ -64,7 +64,7 @@ private val foldedHome = main.copy(rows = HomeRows.Ready(listOf(
     officers, channel(Cast.Channels.officers).copy(isPrivate = true), afk,
 )))
 private val vanaheim = main.copy(
-    server = ServerHead(Cast.vanaheim.name, online = 2, inVoice = 0, mentionsElsewhere = 0),
+    server = ServerHead(Cast.vanaheim.at, Cast.vanaheim.name, online = 2, inVoice = 0, mentionsElsewhere = 0),
     rows = HomeRows.Ready(listOf(
         channel(Cast.Channels.market), channel(Cast.Channels.trades, LastMessage(Cast.kari.name, excerptOf(Cast.Messages.twoTorches)), Mark.New(1)), HomeRow.Voice(idOf("hall"), Cast.Rooms.hall, emptyList()),
     )),
@@ -86,7 +86,7 @@ internal fun afterOn(state: HomeState, action: HomeAction): HomeState = when (ac
     is HomeAction.OpenServer -> when (action.id) {
         Cast.midgard.at -> main
         Cast.vanaheim.at -> vanaheim
-        else -> vanaheim.copy(server = ServerHead(Cast.bridgeWatch.name, online = 1, inVoice = 3, mentionsElsewhere = 2, writesAs = Cast.bridgeWatch.handle))
+        else -> vanaheim.copy(server = ServerHead(Cast.bridgeWatch.at, Cast.bridgeWatch.name, online = 1, inVoice = 3, mentionsElsewhere = 2, writesAs = Cast.bridgeWatch.handle))
     }
     is HomeAction.ServerActions -> state.copy(sheet = HomeSheet.Server(action.id, serverOf(action.id).name, isUnread = action.id != Cast.midgard.at, muted = false, isOwner = action.id == Cast.midgard.at, reachable = state.servers!!.groups.single { it.instance == action.id.instance }.reachable))
     is HomeAction.ChannelActions -> state.row(action.id)?.run { state.copy(sheet = HomeSheet.Channel(id, name, state.server!!.name, mark != Mark.None, muted, notify = null)) } ?: state

@@ -77,7 +77,7 @@ private val afk = HomeRow.Voice(idOf("afk"), Cast.Rooms.afk, emptyList(), isAfk 
 
 private val marks = TabMarks(messages = Mark.New(2), activity = Mark.Mention(3))
 internal val main = HomeState(
-    ServerHead(Cast.midgard.name, online = 4, inVoice = 3, mentionsElsewhere = 2), connection = null,
+    ServerHead(Cast.midgard.at, Cast.midgard.name, online = 4, inVoice = 3, mentionsElsewhere = 2), connection = null,
     HomeRows.Ready(listOf(lounge, general, raids, loot, longName, officers, harbour, afk)), callBar = null, marks, notice = null,
 )
 
