@@ -64,6 +64,9 @@ class Models : ViewModel() {
         open = shown
     }
 
+    /** What was left for good begins anew when it is opened again. */
+    fun forget(name: String) { kept.remove(name) }
+
     @Suppress("UNCHECKED_CAST") // One name is one model of one fixture, which always asks for the same types.
     fun <S, A> model(name: String, make: () -> FixtureModel<S, A>) = kept.getOrPut(name, make) as FixtureModel<S, A>
 }

@@ -74,6 +74,7 @@ import chat.dilla.join.Terms
 import chat.dilla.join.after
 import chat.dilla.join.asked
 import chat.dilla.join.startOver
+import chat.dilla.join.startingOver
 import chat.dilla.join.whileForgetting
 import chat.dilla.model.Forget
 import chat.dilla.model.Held
@@ -85,6 +86,7 @@ import chat.dilla.model.Secret
 import chat.dilla.model.SignUpCall
 import chat.dilla.model.toContinue
 import chat.dilla.model.toForget
+import chat.dilla.signin.AfterAsking
 import chat.dilla.signin.InstanceRow
 import chat.dilla.signin.PasskeyWay
 import chat.dilla.signin.SignInAction
@@ -95,6 +97,8 @@ import chat.dilla.signin.StartAction
 import chat.dilla.signin.StartScreen
 import chat.dilla.signin.StartState
 import chat.dilla.signin.Unfinished
+import chat.dilla.signin.after
+import chat.dilla.signin.asked
 import chat.dilla.signin.atNextStart
 import java.io.File
 import org.json.JSONObject
@@ -300,8 +304,9 @@ class JoinTest : OnPhone(join) {
     @Test fun everyAnswerLeadsWhereTheTableSays() {
         val cases = theTable("cases")
         val pairs = cases.groupBy({ it.getString("case") }, { kindOf(it["answer"]) to it.getString("held") })
-        val complete = listOf("made", "refused", "noAccount", "lost", "notSent", "tooManyTries", "tooManyTries", "otherInstance", "failed").flatMap { answer -> listOf("nothing", "keys", "unsure", "unfinished", "unread").map { answer to it } }
+        val complete = everyAnswer.flatMap { answer -> everythingHeld.map { answer to it } }
         assertEquals("cases with every answer and all that is held", 3, pairs.values.count { it == complete })
+        assertEquals("made, and not to be read", everyAnswer.map { it to "unread" }, pairs["the account was made, and held() cannot be read"])
         val wrong = cases.mapNotNull { case ->
             val next = case.getJSONObject("next")
             val leads = keyState(case.getJSONObject("before")).after(answerOf(case["answer"]), heldOf(case.getString("held")))
@@ -315,12 +320,71 @@ class JoinTest : OnPhone(join) {
         } + theTable("asked").mapNotNull { case ->
             val leads = keyState(case.getJSONObject("before")).asked()
             "$case\n  leads to $leads".takeIf { leads != keyState(case.getJSONObject("next")) }
+        } + theTable("startOverPressed").mapNotNull { case ->
+            val leads = keyState(case.getJSONObject("before")).startingOver()
+            "$case\n  leads to $leads".takeIf { leads != keyState(case.getJSONObject("next")) }
         } + theTable("startOver").mapNotNull { case ->
             val next = case.getJSONObject("next")
             val leads = keyState(case.getJSONObject("before")).startOver(heldOf(case.getString("held")))
             "$case\n  leads to $leads".takeIf { leads != when (next.getString("to")) { "keyIsVoid" -> AfterKey.KeyIsVoid(null); "asks" -> AfterKey.Asks(keyState(next.getJSONObject("state"))); else -> AfterKey.Stays(keyState(next.getJSONObject("state"))) } }
         }
         assertEquals(wrong.joinToString("\n"), 0, wrong.size)
+        // A row that is missing is no row that is right.
+        for ((part, whole) in listOf("forgetResumed" to complete, "askAgain" to complete + everyAnswer.map { it to "unread" })) assertEquals(part, whole, theTable(part).map { kindOf(it["answer"]) to it.getString("held") })
+        assertEquals(List(everyAnswer.size) { "made" }, theTable("askAgain").drop(complete.size).map { it.getString("before") })
+        assertEquals(listOf("keys", "keys connectionDropped", "keys otherInstance", "keys failed", "keys tooManyTries", "unsure connectionDropped", "unfinished tooManyTries"), theTable("asked").map { it.getJSONObject("before").run { listOfNotNull(optString("held", "keys"), opt("failure")?.let { kindOf(it) }).joinToString(" ") } })
+        assertEquals(listOf("connectionDropped", "otherInstance", "failed", "tooManyTries", "tooManyTries"), theTable("startOverPressed").map { kindOf(it.getJSONObject("before")["failure"]) })
+        assertEquals(everythingHeld + "unread", theTable("startOver").map { it.getString("held") })
+    }
+
+    /** The app was ended in doubt, and Start asks the instance again. */
+    @Test fun startSaysWhatCameOfAskingAgain() {
+        for (case in theTable("askAgain")) {
+            val next = case.getJSONObject("next")
+            val should = if (next.getString("to") == "made") AfterAsking.Made else AfterAsking.Shows(
+                if (next.getString("unfinished") == "noAccount") Unfinished.NoAccount else Unfinished.Unknown(HOST, isMade = next.getString("unfinished") == "made", failure = keyState(JSONObject().put("failure", next.opt("failure"))).failure),
+            )
+            assertEquals("$case", should, Unfinished.Unknown(HOST, isMade = case.optString("before") == "made").asked().after(answerOf(case["answer"]), heldOf(case.getString("held"))))
+        }
+        assertEquals("the question stays open", AfterAsking.Shows(Unfinished.Unknown(HOST, forget = Forget.Asked, failure = AccountFailure.ConnectionDropped)), Unfinished.Unknown(HOST, asking = true, forget = Forget.Asked).after(AccountAnswer.Lost, Held.Unsure))
+        assertEquals(Unfinished.Unknown(HOST, asking = true), Unfinished.Unknown(HOST, failure = AccountFailure.OtherInstance).asked())
+    }
+
+    /** Else a person asks for ever, and nobody tells them that there is nothing left to ask. */
+    @Test fun startSaysWhyAskingCameToNothing() {
+        val another = "There is another Dilla instance at this address now. The account you started cannot be finished here. If the change is permanent, forget this device."
+        val says = listOf(
+            AccountFailure.OtherInstance to another, AccountFailure.ConnectionDropped to "The connection dropped. Check it and try again.", AccountFailure.Failed("E_STORE") to "That did not work (E_STORE). Try again.",
+            AccountFailure.Failed("call 0900") to "That didn’t work. Try again.", AccountFailure.TooManyTries(null) to null, AccountFailure.TooManyTries(42) to "42",
+        )
+        for ((failure, text) in says) for (isMade in listOf(false, true)) {
+            val sent = mutableListOf<StartAction>()
+            show({ StartScreen(DOUBT.copy(unfinished = Unfinished.Unknown(HOST, isMade = isMade, failure = failure))) { sent += it } }) {
+                assertTrue("$failure: ${said()}", said().any { plain(it) == if (isMade) NOT_FINISHED else UNKNOWN } && (text == null || said().any { text in it }))
+                button("Forget this device").performScrollTo().performClick()
+                val waits = failure == AccountFailure.TooManyTries(42)
+                val again = compose.onAllNodes(hasText("Try again") and hasClickAction())
+                assertEquals("$failure", if (waits) 0 else 1, again.fetchSemanticsNodes().size)
+                if (!waits) again[0].performScrollTo().performClick()
+                assertEquals(listOf(StartAction.ForgetDevice, StartAction.AskAgain).take(if (waits) 1 else 2), sent)
+            }
+        }
+    }
+
+    /** From the press on: held() is asked, and what follows takes a while. */
+    @Test fun startOverIsPressedOnce() {
+        for (failure in listOf(AccountFailure.OtherInstance, AccountFailure.ConnectionDropped, AccountFailure.Failed("E_STORE"))) {
+            val sent = mutableListOf<RecoveryKeyAction>()
+            var state by mutableStateOf(KEY.copy(saved = true, failure = failure))
+            show({ RecoveryKeyScreen(state) { sent += it; if (it == RecoveryKeyAction.StartOver) state = state.startingOver() } }) {
+                button("Start over").performScrollTo().performClick()
+                compose.waitForIdle()
+                assertTrue(isOff("Start over") && isOff("I saved it"))
+                compose.onAllNodes(hasText("Start over") or hasText("I saved it") or hasText("Try again")).run { for (at in fetchSemanticsNodes().indices) get(at).performTouchInput { click() } }
+                assertEquals("$failure", listOf<RecoveryKeyAction>(RecoveryKeyAction.StartOver), sent)
+                assertTrue("${said()}", said().none { it == "Creating account…" })
+            }
+        }
     }
 
     /** A finished account leaves nothing, as do keys that were thrown away. Which of the two it is only the engine can find out. */
@@ -962,6 +1026,8 @@ class JoinTest : OnPhone(join) {
         const val NOT_FINISHED = "Your account was made, but it is not finished yet. Keep your recovery key, and try again."
         const val MADE_AND_LOST = "Your account was made, but it is not finished, and only this phone can finish it. If you forget it here, nobody can sign in to that account, and its name may stay taken."
 
+        val everyAnswer = listOf("made", "refused", "noAccount", "lost", "notSent", "tooManyTries", "tooManyTries", "otherInstance", "failed")
+        val everythingHeld = listOf("nothing", "keys", "unsure", "unfinished", "unread")
         fun theTable(part: String) = JSONObject(File("../../phone-core/cases/after-key.json").readText()).getJSONArray(part).let { all -> List(all.length()) { all.getJSONObject(it) } }
         /** A line of the table. What it does not name is false or null, and what is held are the keys. */
         fun keyState(from: JSONObject): RecoveryKeyState {

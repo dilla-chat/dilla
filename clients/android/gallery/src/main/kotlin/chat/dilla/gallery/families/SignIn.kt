@@ -51,6 +51,7 @@ import chat.dilla.signin.StartProblem
 import chat.dilla.signin.StartScreen
 import chat.dilla.signin.StartState
 import chat.dilla.signin.Unfinished
+import chat.dilla.signin.asked
 
 private const val HOST = Cast.Hosts.midgard
 private val HANDLE = Cast.ada.handle
@@ -85,6 +86,7 @@ private fun typed(state: StartState, action: StartAction) = when (action) {
     is StartAction.EditInvite -> state.copy(invite = action.invite, inviteHost = hostOf(action.invite.text), problem = null)
     is StartAction.EditAddress -> state.copy(address = action.text, problem = null)
     StartAction.PasteInvite -> state.copy(invite = Secret(Cast.Invites.raid), inviteHost = hostOf(Cast.Invites.raid), problem = null)
+    StartAction.AskAgain -> state.copy(unfinished = (state.unfinished as? Unfinished.Unknown)?.asked() ?: state.unfinished)
     StartAction.ForgetDevice -> state.asking(true)
     StartAction.KeepSignUp -> state.asking(false)
     StartAction.ForgetSignUp -> state.copy(unfinished = null)

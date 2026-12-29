@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.click
@@ -25,6 +26,7 @@ import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
+import chat.dilla.components.Attachments
 import chat.dilla.components.ChannelRow
 import chat.dilla.components.DmRowView
 import chat.dilla.components.MessageField
@@ -35,13 +37,14 @@ import chat.dilla.home.DmRow
 import chat.dilla.home.HomeRow
 import chat.dilla.home.LastMessage
 import chat.dilla.model.Emoji
+import chat.dilla.model.Enclosed
 import chat.dilla.model.Excerpt
 import chat.dilla.model.FieldAction
 import chat.dilla.model.FieldPlace
 import chat.dilla.model.FieldState
 import chat.dilla.model.FileCard
 import chat.dilla.model.FileState
-import chat.dilla.model.Enclosed
+import chat.dilla.model.Host
 import chat.dilla.model.Link
 import chat.dilla.model.LinkPreview
 import chat.dilla.model.Mark
@@ -59,6 +62,7 @@ import chat.dilla.model.Span
 import chat.dilla.model.ThreadChip
 import chat.dilla.model.UploadStep
 import chat.dilla.model.excerpt
+import chat.dilla.model.uploadFailed
 import java.io.File
 import java.util.jar.JarFile
 import org.junit.Assert.assertEquals
@@ -164,12 +168,12 @@ class MessageTest : OnStage() {
         val sent = mutableListOf<MessageAction>()
         val files = listOf(
             FileCard.Picture("one", PictureRef("one"), PictureState.Ready), FileCard.Picture("two", PictureRef("two"), PictureState.Loading), FileCard.Picture("three", PictureRef("three"), PictureState.Waits("14 MB")),
-            FileCard.File("plan", "plan.pdf", "1.2 MB", FileState.Ready), FileCard.File("old", "old.png", "2 MB", FileState.Gone), FileCard.Upload("up", "up.mov", null, UploadStep.Failed("E-502")),
+            FileCard.File("plan", "plan.pdf", "1.2 MB", FileState.Ready), FileCard.File("old", "old.png", "2 MB", FileState.Gone), FileCard.Upload("up", "up.mov", null, UploadStep.Failed("E_NETWORK")),
         )
         val preview = LinkPreview(link(1), "A bridge", "And its troll.", picture = null)
         show { MessageView(packing.copy(actions = emptyList(), files = files, preview = preview), { sent += it }) }
         val parts = listOf("picture, 1 of 3", "picture, 2 of 3 · loading", "picture, 3 of 3 · 14 MB · tap to load", "plan.pdf · Save", "up.mov · Retry", "Remove up.mov", "good.example · A bridge · And its troll.")
-        assertEquals("one stop, which says them", listOf(listOf("Mira, 20:11", Cast.Messages.shortList) + parts.take(3) + listOf("plan.pdf · 1.2 MB", "old.png · This file is no longer available.", "up.mov · failed (E-502)") + parts.last()).map { it.joinToString(" · ") }, stops().map { it.speech().joinToString(" · ") })
+        assertEquals("one stop, which says them", listOf(listOf("Mira, 20:11", Cast.Messages.shortList) + parts.take(3) + listOf("plan.pdf · 1.2 MB", "old.png · This file is no longer available.", "up.mov · failed (E_NETWORK)") + parts.last()).map { it.joinToString(" · ") }, stops().map { it.speech().joinToString(" · ") })
         assertEquals(parts, actionsOf(stops().single()))
         val drawn = listOf(MessageAction.OpenPicture("one"), MessageAction.OpenPicture("two"), MessageAction.LoadPicture("three"), MessageAction.SaveFile("plan"), MessageAction.RetryFile("up"), MessageAction.RemoveFile("up"), MessageAction.OpenPreview)
         for (action in stops().single().does()) action.press()
@@ -320,6 +324,27 @@ class MessageTest : OnStage() {
             val names = type.declaredFields.filterNot { java.lang.reflect.Modifier.isStatic(it.modifiers) }.map { it.name }
             val given = build.parameterTypes.mapIndexed { at, each -> if (each.simpleName == "DefaultConstructorMarker") null else if (names.getOrNull(at) in setOf("to", "link")) "good.example/$text".replace(' ', '-') else if (names.getOrNull(at) == "host") text.replace(' ', '-') else if (each == String::class.java && names.getOrNull(at) in setOf("id", "instanceId", "file") || type == UploadStep.Failed::class.java) "id" else filled(each, text).first() }
             listOf(build.newInstance(*given.toTypedArray()))
+        }
+    }
+
+    /** A text of somebody else is no code. */
+    @Test fun aFileThatFailedShowsOnlyOurOwnCodes() {
+        for ((code, says) in listOf("E_NETWORK" to "failed (E_NETWORK)", "call 0900 123" to "failed")) {
+            show { Attachments(listOf(FileCard.Upload("up", "up.mov", null, UploadStep.Failed(code))), {}) }
+            assertTrue("${said()}", said().any { says in it } && said().none { "0900" in it })
+            activity.close()
+        }
+    }
+
+    /** Such a file never goes, however often it is tried. */
+    @Test fun aFileThatIsTooLargeIsNotTriedAgain() {
+        val host = checkNotNull(Host.of(Cast.Hosts.midgard))
+        assertEquals(listOf(UploadStep.TooLarge(), UploadStep.TooLarge(host), UploadStep.Failed("E_ATTACHMENT_READ")), listOf("E_ATTACHMENT_TOO_LARGE", "E_TOO_LARGE", "E_ATTACHMENT_READ").map { uploadFailed(it, host) })
+        for ((code, says) in listOf("E_ATTACHMENT_TOO_LARGE" to "Over 25 MB", "E_TOO_LARGE" to "This file is larger than chat.midgard.example allows.")) {
+            show { Attachments(listOf(FileCard.Upload("up", "up.mov", null, uploadFailed(code, host))), {}) }
+            assertTrue("${said()}", said().any { says in it } && (says == "Over 25 MB" || said().none { "25" in it }))
+            assertTrue("${said()}", nodes().none { node -> "retry" in "${node.speech()} ${node.config.getOrNull(SemanticsActions.CustomActions).orEmpty().map { it.label }}" })
+            activity.close()
         }
     }
 }

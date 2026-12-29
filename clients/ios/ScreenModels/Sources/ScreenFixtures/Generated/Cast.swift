@@ -225,9 +225,9 @@ public enum Cast {
     public static let node = "eu-north-2"
     public static let quality = "1080p60"
     public static let lowerQuality = "720p30"
-    public static let startError = "E-START-07"
-    public static let reportError = "E-403"
-    public static let error = "E-1042"
-    public static let otherError = "E-502"
+    public static let startError = "E_UNAVAILABLE"
+    public static let reportError = "E_FORBIDDEN"
+    public static let error = "E_STORE"
+    public static let otherError = "E_NETWORK"
   }
 }

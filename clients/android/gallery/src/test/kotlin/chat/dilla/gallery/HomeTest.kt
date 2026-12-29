@@ -13,6 +13,7 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
@@ -27,6 +28,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import chat.dilla.design.Colors
 import chat.dilla.design.Sizes
 import chat.dilla.design.plain
@@ -359,5 +361,38 @@ class HomeTest : OnPhone(home) {
         tab("Activity")
         tab("Home")
         assertTrue("${said()}", said().any { "Midgard Crew" in it })
+    } }
+
+    /** Another tab, the search and whom to write to lie over a page: it is where it was when they are gone. */
+    @Test fun aTabStaysWhereItWasLeft() = Models().let { models -> show({ CompositionLocalProvider(LocalModels provides models) { ConnectedHome() } }, width = 360, height = 480) {
+        fun tab(name: String) { compose.onNode(hasContentDescription(name, substring = true) and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)).performClick(); compose.waitForIdle() }
+        fun place(): Float { compose.waitForIdle(); return compose.onNode(hasScrollToIndexAction()).fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value() }
+        val left = listOf("Home", "Messages", "Activity").associateWith { name ->
+            tab(name)
+            compose.onNode(hasScrollToIndexAction()).performTouchInput { swipeUp() }
+            place().also { assertTrue("$name does not scroll", it > 0) }
+        }
+        for ((name, at) in left) { tab(name); assertEquals(name, at, place()) }
+        for (name in listOf("Home", "Messages")) {
+            tab(name)
+            compose.onNodeWithContentDescription("Search").performClick()
+            compose.onNode(hasSetTextAction()).performTextInput("map")
+            compose.onNodeWithText("Cancel").performClick()
+            assertEquals("$name after a search", left[name], place())
+        }
+        compose.onNodeWithContentDescription("Message someone").performClick()
+        back()
+        assertEquals(left["Messages"], place())
+    } }
+
+    @Test fun aSearchThatWasLeftBeginsAnew() = Models().let { models -> show({ CompositionLocalProvider(LocalModels provides models) { ConnectedHome() } }) {
+        for (leave in listOf({ compose.onNodeWithText("Cancel").performClick(); Unit }, ::back)) {
+            compose.onNodeWithContentDescription("Search").performClick()
+            compose.onNode(hasSetTextAction()).run { performTextInput("map"); assertTextContains("map") }
+            leave()
+            compose.onNodeWithContentDescription("Search").performClick()
+            assertTyped("the search", "", androidx.compose.ui.text.TextRange.Zero)
+            compose.onNodeWithText("Cancel").performClick()
+        }
     } }
 }

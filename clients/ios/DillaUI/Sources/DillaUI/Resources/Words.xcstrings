@@ -3928,6 +3928,17 @@
         }
       }
     },
+    "e.file_is_larger_than": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This file is larger than %1$@ allows."
+          }
+        }
+      }
+    },
     "e.paused": {
       "extractionState": "manual",
       "localizations": {
@@ -4863,6 +4874,17 @@
         }
       }
     },
+    "g5.the_newest_n_are_shown": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The newest %1$lld messages are shown."
+          }
+        }
+      }
+    },
     "g5.this_phone_holds_messages_since": {
       "extractionState": "manual",
       "localizations": {
@@ -4870,6 +4892,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "This phone holds messages since %1$@. Older ones may be on your other devices."
+          }
+        }
+      }
+    },
+    "g5.this_search_text_is_too": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This search text is too long. Use fewer words."
           }
         }
       }
@@ -8555,6 +8588,39 @@
           "stringUnit": {
             "state": "translated",
             "value": "Compare"
+          }
+        }
+      }
+    },
+    "settingsRedesign.search.results.other": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%#@n@"
+          },
+          "substitutions": {
+            "n": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "%arg result"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "%arg results"
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       }

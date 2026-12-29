@@ -16,26 +16,24 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.isSpecified
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import chat.dilla.components.AccountUnknown
-import chat.dilla.components.ForgetSignUp
-import chat.dilla.components.accountIsUnknown
 import chat.dilla.components.BannerBlock
 import chat.dilla.components.Brand
 import chat.dilla.components.ButtonKind
@@ -48,6 +46,7 @@ import chat.dilla.components.FactorChoice
 import chat.dilla.components.FieldCount
 import chat.dilla.components.FieldError
 import chat.dilla.components.FieldKind
+import chat.dilla.components.ForgetSignUp
 import chat.dilla.components.Gap
 import chat.dilla.components.Hint
 import chat.dilla.components.LabelledField
@@ -64,6 +63,7 @@ import chat.dilla.components.StepTitle
 import chat.dilla.components.TextButton
 import chat.dilla.components.Touch
 import chat.dilla.components.WarningCard
+import chat.dilla.components.accountIsUnknown
 import chat.dilla.components.letterByLetter
 import chat.dilla.components.pageTitle
 import chat.dilla.components.placeOf
@@ -77,6 +77,8 @@ import chat.dilla.design.SecretPage
 import chat.dilla.design.Sizes
 import chat.dilla.design.Type
 import chat.dilla.design.Words
+import chat.dilla.join.NotMade
+import chat.dilla.join.hasToWait
 import chat.dilla.model.BannerKind
 import chat.dilla.model.SecondFactor
 import chat.dilla.model.Secret
@@ -106,7 +108,8 @@ private fun StartPage(state: StartState, send: (StartAction) -> Unit) = Onboardi
         null -> Unit
         Unfinished.NoAccount -> BannerBlock(BannerKind.Warning, Words.a3NoAccountStartOver(), under)
         is Unfinished.Unknown -> {
-            AccountUnknown(unfinished.instance.shown, under, onAskAgain = if (unfinished.asking) null else ({ send(StartAction.AskAgain) }), unfinished.isMade)
+            NotMade(unfinished.failure, unfinished.instance, onTryAgain = null, mayExist = true)
+            AccountUnknown(unfinished.instance.shown, under, onAskAgain = if (unfinished.asking || unfinished.failure.hasToWait) null else ({ send(StartAction.AskAgain) }), unfinished.isMade)
             TextButton(Words.bootRevokedAction(), { send(StartAction.ForgetDevice) }, Modifier.fillMaxWidth(), quiet = true)
         }
     }

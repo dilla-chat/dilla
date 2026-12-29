@@ -226,6 +226,7 @@
     "settingsRedesign.nav.voiceAudio",
     "settingsRedesign.privacy.group.blocked",
     "settingsRedesign.safety.compare",
+    "settingsRedesign.search.results.other",
     "settingsRedesign.signin.group.factors",
     "settingsRedesign.sync.label",
     "shell.attachment.gif",
@@ -358,6 +359,8 @@
     "workspace.signOut"
   ],
   "own": {
+    "g5.this_search_text_is_too": { "text": "This search text is too long. Use fewer words.", "where": "States-G-3" },
+    "g5.the_newest_n_are_shown": { "text": "The newest {n} messages are shown.", "where": "States-G-3" },
     "a1_start.your_people": { "text": "Your people.", "where": "Start" },
     "a1_start.your_instance": { "text": "Your instance.", "where": "Start" },
     "a1_start.connect_to_the_dilla_address": { "text": "Connect to the Dilla address your community uses. Your account and conversations stay with that instance.", "where": "Start" },
@@ -434,6 +437,7 @@
     "d_e_a.attach": { "text": "Attach", "where": "DM" },
     "d_e_a.back_to_messages": { "text": "Back to messages", "where": "DM" },
     "d_e_a.call_name": { "text": "Call {name}", "where": "DM" },
+    "e.file_is_larger_than": { "text": "This file is larger than {instance} allows.", "where": "T-E" },
     "d_e_a.conversation_info": { "text": "Conversation info", "where": "DM" },
     "d_e_a.picture_file": { "text": "Picture: {file}", "where": "DM" },
     "d2.blocked_message": { "text": "Blocked message", "where": "ChannelReport" },
@@ -619,6 +623,7 @@
     "notify.channel.default": { "text": "default", "why": "the phone writes it small, as the value of a row" }
   },
   "neverOne": {
+    "g5.the_newest_n_are_shown": "how many a search shows at most, which is 50",
     "voice.volumeValue": "a share, not a count",
     "a2_step_1.sign_in_step_n_of": "the number of a step",
     "d4.n": "a number alone",

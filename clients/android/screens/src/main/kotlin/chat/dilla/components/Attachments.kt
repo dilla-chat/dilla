@@ -166,18 +166,18 @@ private fun Modifier.saidBy(action: String, silent: Boolean) = if (silent) seman
 
 /** What the state of a file on its way out is called, and whether it is a fault. */
 @Composable
-private fun UploadStep.words(): Pair<String, Boolean> = when (this) {
+private fun UploadStep.words(): Pair<String, Boolean> = when (val step = this) {
     is UploadStep.Uploading -> Words.shellTrayUploading() to false
     UploadStep.Reading -> Words.shellTrayReading() to false
     UploadStep.Preparing -> Words.shellTrayPreparing() to false
     UploadStep.Paused -> Words.ePaused() to false
     UploadStep.Waiting -> Words.eWaitingForTheConnection() to false
-    is UploadStep.Failed -> Words.shellTrayFailed(code) to true
-    UploadStep.TooLarge -> Words.shellTrayOverLimit() to true
+    is UploadStep.Failed -> didNotWork(code, unknown = Words.s48Failed()) { Words.shellTrayFailed(it) } to true
+    is UploadStep.TooLarge -> (if (step.instance == null) Words.shellTrayOverLimit() else Words.eFileIsLargerThan(isolated(step.instance.shown))) to true
     is UploadStep.Ready -> Words.dEASizeReadyToSend(size) to false
 }
 /** Whether it only needs time. */
-private val UploadStep.isOnItsWay: Boolean get() = when (this) { UploadStep.Reading, UploadStep.Preparing, is UploadStep.Uploading, UploadStep.Paused, UploadStep.Waiting -> true; is UploadStep.Failed, UploadStep.TooLarge, is UploadStep.Ready -> false }
+private val UploadStep.isOnItsWay: Boolean get() = when (this) { UploadStep.Reading, UploadStep.Preparing, is UploadStep.Uploading, UploadStep.Paused, UploadStep.Waiting -> true; is UploadStep.Failed, is UploadStep.TooLarge, is UploadStep.Ready -> false }
 /** How much of the line along its lower edge is filled. */
 private val UploadStep.part: Float get() = when (this) { is UploadStep.Uploading -> part; is UploadStep.Failed -> 1f; else -> 0f }
 private fun Modifier.progress(step: UploadStep): Modifier = drawWithContent {

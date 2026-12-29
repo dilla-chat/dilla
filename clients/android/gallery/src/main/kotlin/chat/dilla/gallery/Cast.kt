@@ -216,9 +216,9 @@ object Cast {
         const val node = "eu-north-2"
         const val quality = "1080p60"
         const val lowerQuality = "720p30"
-        const val startError = "E-START-07"
-        const val reportError = "E-403"
-        const val error = "E-1042"
-        const val otherError = "E-502"
+        const val startError = "E_UNAVAILABLE"
+        const val reportError = "E_FORBIDDEN"
+        const val error = "E_STORE"
+        const val otherError = "E_NETWORK"
     }
 }

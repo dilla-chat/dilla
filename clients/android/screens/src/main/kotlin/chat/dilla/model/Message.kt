@@ -166,8 +166,16 @@ sealed interface UploadStep {
     data object Paused : UploadStep
     data object Waiting : UploadStep
     data class Failed(val code: String) : UploadStep
-    data object TooLarge : UploadStep
+    /** It never goes. [instance]: whose own limit it is over; null for the limit of Dilla. */
+    data class TooLarge(val instance: Host? = null) : UploadStep
     data class Ready(val size: String) : UploadStep { override fun toString() = printed(size) }
+}
+
+/** What a file that did not go to the [instance] shows, by the [code] of the engine or of the instance: one that is too large is not tried again. */
+fun uploadFailed(code: String, instance: Host): UploadStep = when (code) {
+    "E_ATTACHMENT_TOO_LARGE" -> UploadStep.TooLarge()
+    "E_TOO_LARGE" -> UploadStep.TooLarge(instance)
+    else -> UploadStep.Failed(code)
 }
 
 /** What a page tells about itself. Where it is comes from the [link], not from the page. */
