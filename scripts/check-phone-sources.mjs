@@ -3,7 +3,8 @@
  * The phones' views hold no word and no value of their own: those come from the design's data (gen-phone-design.mjs).
  * Refuses in .kt and .swift files a text, a colour, a length other than 0 and 1, a text style of the system's, a resource
  * taken by hand (R.string, stringResource), a tap without a role, a log call, the network, and what tells the phone which file
- * plays or keeps files by itself (a media session, Now Playing, the disk cache of a loader).
+ * plays or keeps files by itself (a media session, Now Playing, the disk cache of a loader). For the last it reads the settings of
+ * the apps too: what Gradle and Swift packages bring in, Info.plist and what it is made from, and the manifests.
  *   - Signs without a letter or a digit (‹ · +) are no text: the design draws them, and its data has no word for them.
  *   - A colour or a length that changes when the phone asks for more contrast comes from the look, not from Colors or Sizes.
  *   - The mark of a camera gets two words in one call: “cam”, which is drawn, and “camera”, which is said.
@@ -255,9 +256,30 @@ const NETWORK = {
 };
 /** What tells the phone which file plays, or keeps files on its disk by itself: a lock screen would show the name of what somebody sent, and nobody would clear the copy. */
 const KEEPS_OR_TELLS = {
-  kt: /\bMedia(?:Library|Browser)?Session\w*|\bMedia(?:Browser|Controller)\w*|\bMediaStyle\b|\bSimpleCache\b|\bCacheDataSource\b|\bcoil3?\.|\bbumptech\b|\bsquareup\.picasso\b|\bDownloadManager\b/g,
-  swift: /\bAVPlayerViewController\b|\bVideoPlayer\b|\bMPNowPlaying\w*|\bMPRemoteCommand\w*|\bupdatesNowPlayingInfoCenter\s*=\s*true\b|\bURLCache\b|\bAVAssetDownload\w*|\bimport\s+(?:Kingfisher|SDWebImage\w*|Nuke\w*)\b/g,
+  kt: /\bMedia(?:Library|Browser)?Session\w*|\bMedia(?:Browser|Controller)\w*|\bMediaStyle\b|\bSimpleCache\b|\bCacheDataSource\b|\bcoil3?\.|\bbumptech\b|\bsquareup\.picasso\b|\bDownloadManager\b|\bDownloadService\b|\bPlayerNotificationManager\b|\bcom\.facebook\.(?:fresco|drawee|imagepipeline)\b/g,
+  swift: /\bAVPlayerViewController\b|\bVideoPlayer\b|\bMPNowPlaying\w*|\bMPRemoteCommand\w*|\bupdatesNowPlayingInfoCenter\s*=\s*true\b|\bURLCache\b|\bAVAssetDownload\w*|\bAVPictureInPicture\w*|\b(?:allowsPictureInPicturePlayback|canStartPictureInPicture\w*)\b(?!\s*=\s*false\b)|\bimport\s+(?:Kingfisher|SDWebImage\w*|Nuke\w*)\b/g,
 };
+const TELLS = 'a player or a loader that tells the phone what it plays, or keeps it on the disk';
+/** The same as a dependency. */
+const ARTIFACTS = /\bmedia3-(?:session|ui)\b|\bandroidx\.media:media\b|\bcom\.facebook\.fresco\b|\bio\.coil-kt\b|\bbumptech\b|\bsquareup\.picasso\b|\b(?:Kingfisher|SDWebImage\w*|Nuke)(?:\.git)?["']/g;
+/** What lets a sound go on once the app is left. A call will need it (M3): then it is allowed for the app by name, and the players still stop. */
+const GOES_ON = {
+  plist: /<key>\s*UIBackgroundModes\s*<\/key>\s*<array>(?:(?!<\/array>)[^])*?<string>\s*audio\s*<\/string>/g,
+  yml: /\b(?:INFOPLIST_KEY_)?UIBackgroundModes\b["']?\s*:\s*(?:["']?audio\b|\[[^\]]*\baudio\b|(?:\s*-\s*["']?\w[\w-]*["']?[ \t]*\n)*\s*-\s*["']?audio\b)/g,
+  xml: /\bforegroundServiceType\s*=\s*"[^"]*\bmediaPlayback\b/g,
+};
+/** What a setting of an app holds that it may not: [{ line, what }]. `name`: of its file. */
+export function checkSettings(source, name) {
+  const kind = /\.(kts|gradle|swift|toml|plist|yml|xml)$/.exec(name)?.[1];
+  const blank = (text) => text.replace(/[^\n]/g, ' ');
+  // A text in quotes stays: an address has two strokes in it as a comment has.
+  const code = ['plist', 'xml'].includes(kind) ? source.replace(/<!--[^]*?-->/g, blank)
+    : ['toml', 'yml'].includes(kind) ? source.replace(/("[^"\n]*"|'[^'\n]*')|(?<!\S)#[^\n]*/g, (all, text) => text ?? blank(all))
+      : source.replace(/("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|\/\/[^\n]*|\/\*[^]*?\*\//g, (all, text) => text ?? blank(all));
+  const at = (index, what) => ({ line: source.slice(0, index).split('\n').length, what });
+  if (GOES_ON[kind]) return [...code.matchAll(GOES_ON[kind])].map((m) => at(m.index, 'a sound that goes on in the background'));
+  return [...code.matchAll(ARTIFACTS)].map((m) => at(m.index, TELLS));
+}
 /** Before a string that is a name for the code, not a text. */
 const NAMES = /(?:\b(?:testTag|layoutId|SemanticsPropertyKey(?:<\w+>)?|ContentType)\(\s*(?:\w+\s*=\s*)?|\b(?:key|contentType|layoutId)\s*=\s*(?:\{\s*)?|\.(?:accessibilityIdentifier|id|named)\(\s*|\.(?:matchedGeometryEffect\(\s*id|coordinateSpace\(\s*name):\s*|\b(?:Font\.custom|UIFont)\(\s*(?:name:\s*)?|(?<![\w.])error\(\s*)$/;
 const ANIMATIONS = /^(?:animate\w*|Animated\w*|Crossfade|\w*Transition)$/;
@@ -312,25 +334,29 @@ export function check(source, language, { rules = 'views', palette = false, keys
   }
   for (const m of code.matchAll(LOGS[language])) add(m.index, 'a log call: the shell logs nothing');
   for (const m of code.matchAll(NETWORK[language])) add(m.index, 'the network: the shell calls nothing');
-  for (const m of code.matchAll(KEEPS_OR_TELLS[language])) add(m.index, 'a player or a loader that tells the phone what it plays, or keeps it on the disk');
+  for (const m of code.matchAll(KEEPS_OR_TELLS[language])) add(m.index, TELLS);
   return [...found.values()].sort((a, b) => a.line - b.line);
 }
 
-/** The sources below a folder, without what a build leaves there (build, .build, .gradle). */
-const sourcesOf = (folder) => readdirSync(folder, { withFileTypes: true }).flatMap((entry) => {
+/** The files below a folder whose name fits `which`, without what a build leaves there (build, .build, .gradle). */
+const sourcesOf = (folder, which) => readdirSync(folder, { withFileTypes: true }).flatMap((entry) => {
   const path = join(folder, entry.name);
-  if (entry.isDirectory()) return entry.name === 'build' || entry.name.startsWith('.') ? [] : sourcesOf(path);
-  return entry.isFile() && /\.(kt|swift)$/.test(entry.name) ? [path] : [];
+  if (entry.isDirectory()) return entry.name === 'build' || entry.name.startsWith('.') ? [] : sourcesOf(path, which);
+  return entry.isFile() && which.test(entry.name) ? [path] : [];
 }).sort();
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const given = process.argv.slice(2).map((folder) => resolve(folder));
   let files = 0, wrong = 0;
   for (const folder of given.length > 0 ? given : ['clients/android', 'clients/ios'].map((each) => join(ROOT, each))) {
-    const paths = existsSync(folder) && statSync(folder).isDirectory() ? sourcesOf(folder) : [];
+    const paths = existsSync(folder) && statSync(folder).isDirectory() ? sourcesOf(folder, /\.(kt|swift)$/) : [];
     if (paths.length === 0) {
       console.error(`no Kotlin or Swift source in ${relative(ROOT, folder) || folder}`);
       process.exit(2);
+    }
+    for (const path of sourcesOf(folder, /(?:\.gradle|\.gradle\.kts|\.versions\.toml|\.plist|^project\.yml|^Package\.swift|^AndroidManifest\.xml)$/)) for (const { line, what } of checkSettings(readFileSync(path, 'utf8'), path)) {
+      wrong += 1;
+      console.error(`${relative(process.cwd(), path)}:${line}: ${what}`);
     }
     const named = (path) => relative(ROOT, path).replaceAll('\\', '/');
     for (const path of paths.filter((each) => !GENERATED.has(named(each)))) {

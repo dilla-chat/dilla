@@ -1,5 +1,6 @@
 package chat.dilla.model
 
+import chat.dilla.design.fileName
 import java.io.File
 import java.util.UUID
 
@@ -11,14 +12,13 @@ import java.util.UUID
 class OpenCopies(private val folder: File) {
     private val of = mutableMapOf<String, MutableList<File>>()
 
-    /** A copy of what the engine has opened of the [message]. [name] is somebody else's text: only its last part is used, and it leads nowhere. */
+    /** A copy of what the engine has opened of the [message]. [name] is somebody else's text: it leads nowhere, and the other app shows it as Dilla does. */
     @Synchronized fun put(message: String, name: String, bytes: ByteArray): File {
         val place = File(folder, UUID.randomUUID().toString())
         // Known before it is written, so that a half of one goes as well.
         of.getOrPut(message, ::mutableListOf) += place
         check(place.mkdirs())
-        val last = name.substringAfterLast('/').filterNot { it.isISOControl() }.trimStart('.').takeLast(LONGEST).ifBlank { UNNAMED }
-        return File(place, last).also { it.writeBytes(bytes) }
+        return File(place, fileName(name, UNNAMED)).also { it.writeBytes(bytes) }
     }
 
     @Synchronized fun remove(message: String) { of.remove(message)?.forEach { it.deleteRecursively() } }
@@ -31,8 +31,6 @@ class OpenCopies(private val folder: File) {
 
     override fun toString() = printed(of.size)
     private companion object {
-        /** In characters: a name of 255 bytes is the most that a phone takes, and one can have three. */
-        const val LONGEST = 80
         const val UNNAMED = "file"
     }
 }

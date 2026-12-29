@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { buildsPalette, keysRows, check, rulesOf } from './check-phone-sources.mjs';
+import { buildsPalette, keysRows, check, checkSettings, rulesOf } from './check-phone-sources.mjs';
 
 const refused = (language, what, sources) => {
   for (const source of sources) {
@@ -229,11 +229,51 @@ test('a network import is refused', () => {
 });
 
 test('what tells the phone which file plays, or keeps it, is refused', () => {
-  refused('kt', /tells the phone/, ['val s = MediaSession(context, name)', 'import androidx.media3.session.MediaSessionService', 'class A : MediaLibraryService.MediaLibrarySession.Callback', 'Notification.MediaStyle()', 'val c = SimpleCache(a, b)', 'import coil3.compose.AsyncImage', 'import com.bumptech.glide.Glide']);
-  refused('swift', /tells the phone/, ['let v = AVPlayerViewController()', 'VideoPlayer(player: a)', 'MPNowPlayingInfoCenter.default()', 'MPRemoteCommandCenter.shared()', 'v.updatesNowPlayingInfoCenter = true', 'URLCache.shared', 'AVAssetDownloadTask()', 'import Kingfisher']);
+  refused('kt', /tells the phone/, ['val s = MediaSession(context, name)', 'import androidx.media3.session.MediaSessionService', 'class A : MediaLibraryService.MediaLibrarySession.Callback', 'Notification.MediaStyle()', 'val c = SimpleCache(a, b)', 'import coil3.compose.AsyncImage', 'import com.bumptech.glide.Glide', 'import com.squareup.picasso.Picasso', 'val c = CacheDataSource.Factory()', 'context.getSystemService(DownloadManager::class.java)', 'val c = MediaController.Builder(a)',
+    'PlayerNotificationManager.Builder(a, 1, b)', 'import com.facebook.drawee.view.SimpleDraweeView', 'import com.facebook.fresco.vito.Vito', 'import com.facebook.imagepipeline.core.ImagePipeline', 'class A : DownloadService(1)']);
+  refused('swift', /tells the phone/, ['let v = AVPlayerViewController()', 'VideoPlayer(player: a)', 'MPNowPlayingInfoCenter.default()', 'MPRemoteCommandCenter.shared()', 'v.updatesNowPlayingInfoCenter = true', 'URLCache.shared', 'AVAssetDownloadTask()', 'import Kingfisher', 'import SDWebImageSwiftUI', 'import NukeUI', 'let p = AVPictureInPictureController(playerLayer: a)', 'v.allowsPictureInPicturePlayback = true', 'v.canStartPictureInPictureAutomaticallyFromInline = true']);
   allowed('kt', ['val media = MediaStep.Stopped', 'import chat.dilla.model.MediaKind', '// MediaSession: never']);
-  allowed('swift', ['v.updatesNowPlayingInfoCenter = false', 'let player = AVPlayer(playerItem: a)', '// no VideoPlayer']);
+  allowed('swift', ['v.updatesNowPlayingInfoCenter = false', 'v.allowsPictureInPicturePlayback = false', 'let player = AVPlayer(playerItem: a)', '// no VideoPlayer']);
   assert.equal(check('val s = MediaSession(a)', 'kt', { rules: 'code' }).length, 1);
+});
+
+test('no setting of an app brings such a player or loader, or lets sound go on in the background', () => {
+  const settings = (name, text) => checkSettings(text, name).map(({ line }) => line);
+  const artifacts = ['androidx.media3:media3-session:1.8.0', 'androidx.media3:media3-ui:1.8.0', 'androidx.media:media:1.7.0', 'com.facebook.fresco:fresco:3.6.0', 'io.coil-kt.coil3:coil-compose:3.3.0', 'com.github.bumptech.glide:glide:5.0.0', 'com.squareup.picasso:picasso:2.8'];
+  for (const artifact of artifacts) {
+    assert.deepEqual(settings('build.gradle.kts', `dependencies {\n    implementation("${artifact}")\n}`), [2], artifact);
+    assert.deepEqual(settings('build.gradle', `dependencies {\n    implementation '${artifact}'\n}`), [2], artifact);
+    assert.deepEqual(settings('libs.versions.toml', `[libraries]\na = { module = "${artifact.split(':').slice(0, 2).join(':')}", version = "1" }`), [2], artifact);
+  }
+  assert.deepEqual(settings('build.gradle.kts', '// media3-session: never\n/* fresco */\nimplementation("androidx.media3:media3-exoplayer:1.8.0")\nmaven("https://maven.example/fresco-free")'), []);
+  for (const name of ['onevcat/Kingfisher.git', 'SDWebImage/SDWebImageSwiftUI', 'kean/Nuke']) assert.deepEqual(settings('Package.swift', `let a = 1\n.package(url: "https://github.com/${name}", from: "8.0.0")`), [2], name);
+  const plist = (modes) => `<plist><dict>\n<key>UIBackgroundModes</key>\n<array>${modes.map((mode) => `<string>${mode}</string>`).join('\n')}</array>\n<key>A</key><string>audio</string></dict></plist>`;
+  assert.deepEqual([['audio'], ['fetch', 'audio'], ['fetch'], []].map((modes) => settings('Info.plist', plist(modes)).length), [1, 1, 0, 0]);
+  assert.deepEqual(settings('Info.plist', '<!-- <key>UIBackgroundModes</key><array><string>audio</string></array> -->'), []);
+  // The gallery's Info.plist is made from here.
+  for (const modes of ['[audio]', '[fetch, audio]', '\n  - fetch\n  - audio', '\n  - "audio"']) assert.deepEqual(settings('project.yml', `a: 1\nUIBackgroundModes: ${modes}\nb: 2`), [2], modes);
+  assert.deepEqual(settings('project.yml', 'INFOPLIST_KEY_UIBackgroundModes: audio'), [1]);
+  assert.deepEqual(settings('project.yml', '# UIBackgroundModes: [audio]\nUIBackgroundModes: [fetch]\nname: audio'), []);
+  assert.deepEqual(settings('AndroidManifest.xml', '<service\n android:name=".A"\n android:foregroundServiceType="mediaPlayback" />'), [3]);
+  assert.deepEqual(settings('AndroidManifest.xml', '<service android:foregroundServiceType="microphone" />'), []);
+});
+
+test('the settings of the apps are read from their folders', () => {
+  const folder = mkdtempSync(join(tmpdir(), 'phone-settings-'));
+  try {
+    mkdirSync(join(folder, 'build'));
+    writeFileSync(join(folder, 'A.kt'), 'val a = 1\n');
+    const run = () => spawnSync(process.execPath, [fileURLToPath(new URL('./check-phone-sources.mjs', import.meta.url)), folder], { encoding: 'utf8' });
+    writeFileSync(join(folder, 'build', 'build.gradle.kts'), 'implementation("com.facebook.fresco:fresco:3.6.0")\n');
+    assert.equal(run().status, 0);
+    for (const [name, text] of [['build.gradle.kts', 'implementation("com.facebook.fresco:fresco:3.6.0")'], ['libs.versions.toml', 'a = "com.facebook.fresco:fresco:3.6.0"'], ['Info.plist', '<key>UIBackgroundModes</key><array><string>audio</string></array>'], ['project.yml', 'UIBackgroundModes: [audio]'], ['Package.swift', '.package(url: "https://github.com/kean/Nuke", from: "12.0.0")'], ['AndroidManifest.xml', '<a android:foregroundServiceType="mediaPlayback" />']]) {
+      writeFileSync(join(folder, name), text);
+      const { status, stderr } = run();
+      assert.equal(status, 1, name);
+      assert.match(stderr, /tells the phone|in the background/, name);
+      rmSync(join(folder, name));
+    }
+  } finally { rmSync(folder, { recursive: true }); }
 });
 
 test('a preview and a test tag are allowed', () => {

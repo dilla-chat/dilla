@@ -48,16 +48,35 @@ internal var SemanticsPropertyReceiver.spokenName: String
  * The name of a file, as the desktop's `safe_name` has it: no signs that turn it, no controls, `_` for what divides a path, and
  * at most 255 bytes. [unnamed] when nothing is left. "\u202Egnp.exe" would read as a picture otherwise.
  */
-fun safeName(name: String, unnamed: String): String {
-    val clean = name.filterNot { it in TURNS || it.isISOControl() }.map { if (it == '/' || it == '\\') '_' else it }.joinToString("").trim { it.isWhitespace() }
+fun safeName(name: String, unnamed: String): String = cleanName(name).cutToBytes(MOST_BYTES).ifEmpty { unnamed }
+
+/**
+ * [safeName] for a file that is written: another app shows its name, and it is to be the same one. A dot in front would hide it, and goes with all that cannot be seen there, and a long name keeps its ending, which says what it is.
+ * [unnamed] where nothing is left.
+ */
+fun fileName(name: String, unnamed: String): String {
+    val clean = cleanName(name).withoutDotInFront()
+    val dot = clean.lastIndexOf('.')
+    val ending = if (dot > 0 && clean.length - dot <= LONGEST_ENDING) clean.substring(dot) else ""
+    val whole = if (clean.bytes() <= MOST_BYTES) clean else clean.dropLast(ending.length).cutToBytes(MOST_BYTES - ending.bytes()).trimEnd() + ending
+    return whole.withoutDotInFront().ifEmpty { unnamed }
+}
+
+private fun cleanName(name: String) = name.filterNot { it in TURNS || it.isISOControl() }.map { if (it == '/' || it == '\\') '_' else it }.joinToString("").trim { it.isWhitespace() }
+private fun String.withoutDotInFront() = trimStart { it == '.' || it.isWhitespace() || it.category == CharCategory.FORMAT }
+private fun String.bytes() = toByteArray().size
+/** Never a half of a sign. */
+private fun String.cutToBytes(most: Int): String {
     var bytes = 0
     var end = 0
-    while (end < clean.length) {
-        val sign = clean.codePointAt(end)
+    while (end < length) {
+        val sign = codePointAt(end)
         bytes += when { sign < 0x80 -> 1; sign < 0x800 -> 2; sign < 0x10000 -> 3; else -> 4 }
-        if (bytes > MOST_BYTES) break
+        if (bytes > most) break
         end += Character.charCount(sign)
     }
-    return clean.substring(0, end).ifEmpty { unnamed }
+    return substring(0, end)
 }
+/** With its dot, in characters. What is longer is no ending. */
+private const val LONGEST_ENDING = 16
 private const val MOST_BYTES = 255

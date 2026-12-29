@@ -511,15 +511,15 @@ Pages: `D-5.3`, `44-2.2`, `Open2-1.2` (the same as `D-5.3`), `D-5.2`, and on no 
 - **The phone is not told what plays.** No media session, no notification, nothing on the lock screen, in Now Playing, on a watch or in a car: the name of a file is somebody's message. Two defaults of the platforms do it by themselves and are out:
   - Android: `MediaSession`, with Media3's `MediaSessionService`.
   - iPhone: `AVPlayerViewController`, and SwiftUI's `VideoPlayer`, which is one. Use an `AVPlayerLayer`, and no audio session that goes on in the background. Now Playing for a call is M3, and has no name of a file.
-- **Copies.** A decrypted file is written only for what cannot read memory, as the share sheet. It lies in a folder of the app's own that holds nothing else and is in no backup, under a random name of a folder, and only the last part of the file's own name is used. It goes when the sheet is closed, when it stops playing, when the message is removed or its author is blocked, when the conversation is left, and at every start. On Android that is `OpenCopies`, with its tests; the iPhone needs the same. Only Save puts something elsewhere.
+- **Copies.** A decrypted file is written only for what cannot read memory, as the share sheet. It lies in a folder of the app's own that holds nothing else and is in no backup, in a folder with a random name. **The file is named as Dilla shows it,** as another app shows that name: `safeName`, so without signs that turn letters round (U+202A to U+202E, U+2066 to U+206F, U+200E, U+200F, U+061C), without controls, and with `_` for what divides a path. A joiner within an emoji stays, as in the row. Then no dot, blank or invisible sign in front, also not after it was shortened; at most 255 bytes, where the middle goes and the ending stays; "file" if nothing is left that can be seen. It goes when the sheet is closed, when it stops playing, when the message is removed or its author is blocked, when the conversation is left, and at every start. On Android that is `OpenCopies` and `fileName`, with their tests; the iPhone needs the same. Only Save puts something elsewhere.
 - `at` and `part` change once a second at most.
 - `play` first loads the file if it is not there: `loading`, and `pause` then gives it up.
 - Save: a picture or a video goes to the photos, another file where the person says. **The permission is asked for only at the tap.** Share is the phone's own sheet. For what is written for it, see the copies above.
 
 ### Held by tests
-- `node scripts/check-phone-sources.mjs` refuses the names above in the sources of both phones.
+- `node scripts/check-phone-sources.mjs` refuses the names above in the sources of both phones, and with them `PlayerNotificationManager`, `DownloadService`, Fresco and picture in picture. It reads what Gradle and Swift packages bring in, `Info.plist` and `project.yml` (no `audio` in `UIBackgroundModes`), and the manifests. A call needs that mode (M3): then it is allowed by name, and what plays a file still stops.
 - A long press, and a swipe, do not begin on a row that has gone. A viewer that has nothing to show closes itself.
-- Once there is a view-model: after a removal no file is left and nothing plays.
+- **Owed with the view-model,** on both phones, for a file that plays and one that is shared: after each of removal, block, leaving the conversation, background, screen lock and a new start, nothing plays, no copy is left in the folder, no session is open, and no notification was posted. In the background and behind a lock the copy for an open share sheet may stay until the sheet is closed.
 
 ### What the engine gives today, and what is open
 | The page shows | The engine has it | Until then |
