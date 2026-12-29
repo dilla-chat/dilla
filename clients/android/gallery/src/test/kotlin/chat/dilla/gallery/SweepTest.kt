@@ -52,7 +52,7 @@ class SweepTest {
         val BY_PLACE = setOf(nothingLeavesTheSides, noTextIsCut, everyTextIsSeen)
 
         /** By id, the texts that keep their size at every text size, such as initials: what a view marks with fixedSize(). */
-        val DO_NOT_GROW: Map<String, Set<String>> = listOf("Start", "A-1.1", "A-1.2", "A-1.3", "Join", "Start:state=noaccount", "Start:state=unknown", "Start:state=unfinished", "Start:state=unknowninvite", "Start:state=forget").associateWith { setOf("D") } + mapOf(
+        val DO_NOT_GROW: Map<String, Set<String>> = listOf("Start", "A-1.1", "A-1.2", "A-1.3", "Join", "Start:state=noaccount", "Start:state=unknown", "Start:state=otherinstance", "Start:state=wait", "Start:state=madeinvite", "Start:state=unfinished", "Start:state=unknowninvite", "Start:state=forget").associateWith { setOf("D") } + mapOf(
             "Main" to setOf("MI", "SA", "BJ"), "Servers" to setOf("MI", "SA", "BJ", "MC", "VA", "BW"), "C-5.1" to setOf("MI", "SA", "BJ", "MC", "VA", "BW"),
             "C-3.1" to setOf("MI", "SA", "BJ"), "C-3.2" to setOf("MI", "SA", "BJ"), "C-4.1" to setOf("MI", "SA", "BJ"), "C-4.2" to setOf("MI", "SA", "BJ"), "C-5.2" to setOf("MI", "SA", "BJ"),
             "K-1-navigation:part=headers" to setOf("MI"), "K-1-navigation:part=servers" to setOf("MC", "VA", "BW"),

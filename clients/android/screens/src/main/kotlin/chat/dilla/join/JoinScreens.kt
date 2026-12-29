@@ -203,7 +203,7 @@ private fun ColumnScope.NewAccount(state: AccountState, send: (AccountAction) ->
 
 /** Why the last try came to nothing. [onTryAgain]: null where a banner below this one has the button. With [mayExist] nobody knows that no account was made. */
 @Composable
-private fun NotMade(failure: AccountFailure?, instance: Host, onTryAgain: (() -> Unit)?, mayExist: Boolean = false) {
+internal fun NotMade(failure: AccountFailure?, instance: Host, onTryAgain: (() -> Unit)?, mayExist: Boolean = false) {
     val top = Modifier.padding(top = Sizes.formTitleTop)
     when (failure) {
         null -> Unit
@@ -214,7 +214,7 @@ private fun NotMade(failure: AccountFailure?, instance: Host, onTryAgain: (() ->
         is AccountFailure.Failed -> BannerBlock(BannerKind.Error, didNotWork(failure.code) { if (mayExist) Words.settingsErrorOther(it) else Words.onboardingErrorOther(it) }, top)
     }
 }
-private val AccountFailure?.hasToWait get() = (this as? AccountFailure.TooManyTries)?.seconds != null
+internal val AccountFailure?.hasToWait get() = (this as? AccountFailure.TooManyTries)?.seconds != null
 /** A lost connection has its own button to try again. */
 private val AccountFailure?.leavesTheButton get() = this != AccountFailure.ConnectionDropped && !hasToWait
 
@@ -271,7 +271,7 @@ private fun RecoveryKeyPage(state: RecoveryKeyState, send: (RecoveryKeyAction) -
     Beside(Words.a3Step3SaveToFiles(), { send(RecoveryKeyAction.SaveToFiles) }, Words.onboardingKeysPrint(), { send(RecoveryKeyAction.Print) })
     Hint(Words.a3Step3DillaNeverKeepsThisKey(), Modifier.padding(top = Sizes.fieldPadding))
     val tryAgain = { send(RecoveryKeyAction.Continue) }
-    NotMade(state.failure, state.instance, tryAgain.takeIf { !state.mayExist }, state.mayExist)
+    NotMade(state.failure, state.instance, tryAgain.takeIf { !state.mayExist && !state.busy }, state.mayExist)
     // Said until the instance has answered, whatever went wrong since. Then the way on is in its banner, and the way out below it.
     if (state.mayExist) {
         if (state.failure == null && state.refusal != null) BannerBlock(BannerKind.Error, state.refusal.words(state), Modifier.padding(top = Sizes.formTitleTop))
@@ -279,10 +279,10 @@ private fun RecoveryKeyPage(state: RecoveryKeyState, send: (RecoveryKeyAction) -
         TextButton(Words.bootRevokedAction(), { send(RecoveryKeyAction.ForgetDevice) }, Modifier.fillMaxWidth(), quiet = true)
     }
     // No account has these keys, so they go without a question.
-    else if (state.failure != null) TextButton(Words.a3StartOver(), { send(RecoveryKeyAction.StartOver) }, Modifier.fillMaxWidth(), quiet = true)
+    else if (state.failure != null) TextButton(Words.a3StartOver(), { send(RecoveryKeyAction.StartOver) }, Modifier.fillMaxWidth(), enabled = !state.busy, quiet = true)
     // The box is for the key alone. Once the account was asked for, nobody takes it back.
     val isAsked = state.busy || state.failure != null || state.mayExist
-    val isMade = state.busy && !state.mayExist
+    val isMade = state.busy && !state.mayExist && state.failure == null
     Ticked(
         Words.onboardingKeysAcknowledge(), state.saved, { send(RecoveryKeyAction.Tick(it)) }, if (isMade) Words.onboardingKeysSubmitting() else Words.a3Step3ISavedIt(), { send(RecoveryKeyAction.Continue) },
         canTick = !isAsked, canGoOn = state.failure.leavesTheButton && !state.mayExist, busy = state.busy, saysBusy = isMade,

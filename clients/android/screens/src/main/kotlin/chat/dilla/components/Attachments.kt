@@ -172,7 +172,7 @@ private fun UploadStep.words(): Pair<String, Boolean> = when (this) {
     UploadStep.Preparing -> Words.shellTrayPreparing() to false
     UploadStep.Paused -> Words.ePaused() to false
     UploadStep.Waiting -> Words.eWaitingForTheConnection() to false
-    is UploadStep.Failed -> Words.shellTrayFailed(code) to true
+    is UploadStep.Failed -> didNotWork(code, unknown = Words.s48Failed()) { Words.shellTrayFailed(it) } to true
     UploadStep.TooLarge -> Words.shellTrayOverLimit() to true
     is UploadStep.Ready -> Words.dEASizeReadyToSend(size) to false
 }

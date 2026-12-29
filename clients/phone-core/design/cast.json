@@ -187,10 +187,10 @@
       "node": "eu-north-2",
       "quality": "1080p60",
       "lowerQuality": "720p30",
-      "startError": "E-START-07",
-      "reportError": "E-403",
-      "error": "E-1042",
-      "otherError": "E-502"
+      "startError": "E_UNAVAILABLE",
+      "reportError": "E_FORBIDDEN",
+      "error": "E_STORE",
+      "otherError": "E_NETWORK"
     }
   },
   "lists": {

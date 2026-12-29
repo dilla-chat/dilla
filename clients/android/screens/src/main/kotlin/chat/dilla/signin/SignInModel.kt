@@ -1,5 +1,8 @@
 package chat.dilla.signin
 
+import chat.dilla.join.AccountAnswer
+import chat.dilla.join.AccountFailure
+import chat.dilla.join.failure
 import chat.dilla.model.Forget
 import chat.dilla.model.Held
 import chat.dilla.model.Host
@@ -55,9 +58,10 @@ sealed interface Unfinished {
     data object NoAccount : Unfinished
     /**
      * The instance was asked for the account, and its answer never came: it may exist, and with [isMade] it does and is not finished. Only a certain answer ends
-     * this, or the person who forgets it. [asking]: it is asked again. [forget]: the person is asked whether to forget it.
+     * this, or the person who forgets it. [asking]: it is asked again. [forget]: the person is asked whether to forget it. [failure]: why the last asking came to nothing, with which it is as
+     * unknown as before. While that is a wait with seconds, it is not asked.
      */
-    data class Unknown(val instance: Host, val asking: Boolean = false, val forget: Forget? = null, val isMade: Boolean = false) : Unfinished { override fun toString() = printed(instance, asking, forget, isMade) }
+    data class Unknown(val instance: Host, val asking: Boolean = false, val forget: Forget? = null, val isMade: Boolean = false, val failure: AccountFailure? = null) : Unfinished { override fun toString() = printed(instance, asking, forget, isMade, failure) }
 }
 /** What Start says after the app was ended while the key was shown, also in the middle of a request. The engine kept it; no screen did. */
 fun Held.atNextStart(instance: Host): Unfinished? = when (this) {
@@ -65,6 +69,22 @@ fun Held.atNextStart(instance: Host): Unfinished? = when (this) {
     Held.Keys -> Unfinished.NoAccount
     Held.Unsure -> Unfinished.Unknown(instance)
     Held.Unfinished -> Unfinished.Unknown(instance, isMade = true)
+}
+/** What [StartAction.AskAgain] does with the page, before the engine's `resume()` is called. */
+fun Unfinished.Unknown.asked(): Unfinished.Unknown = copy(asking = true, failure = null)
+
+/** Where [StartAction.AskAgain] leads. */
+sealed interface AfterAsking {
+    /** To the second factor. */
+    data object Made : AfterAsking
+    /** Start stays, with this. For [Unfinished.NoAccount] the engine's `reset()` goes first, where keys are held. */
+    data class Shows(val unfinished: Unfinished) : AfterAsking
+}
+/** As the page of the key decides (RecoveryKeyState.after), and by the same: [held], what the engine says after this answer. The table of all cases is `askAgain` in `clients/phone-core/cases/after-key.json`. */
+fun Unfinished.Unknown.after(answer: AccountAnswer, held: Held?): AfterAsking = when {
+    answer == AccountAnswer.Made -> AfterAsking.Made
+    held == Held.Keys || held == Held.Nothing && answer == AccountAnswer.NoAccount -> AfterAsking.Shows(Unfinished.NoAccount)
+    else -> AfterAsking.Shows(copy(asking = false, isMade = held == Held.Unfinished, failure = answer.failure(mayExist = true)))
 }
 enum class StartProblem { CouldNotConnect, BadInvite }
 

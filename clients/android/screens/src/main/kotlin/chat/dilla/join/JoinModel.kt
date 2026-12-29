@@ -133,7 +133,7 @@ sealed interface AccountAction {
 
 /**
  * Step 3. [groups]: the 13 groups of four. There is no way to copy it: what is copied, other apps can read. There is no account yet; [busy]: it is being
- * made, or with [mayExist] asked for. [held]: what the engine said of the keys after the last answer. [failure]: why the last try came to nothing.
+ * made, or with [mayExist] asked for, or with a [failure] the person starts over. [held]: what the engine said of the keys after the last answer. [failure]: why the last try came to nothing.
  * [refusal]: what the instance refused last, for as long as the account is in doubt. [forget]: the person is asked whether to forget the sign-up.
  */
 data class RecoveryKeyState(
@@ -198,27 +198,31 @@ fun RecoveryKeyState.after(answer: AccountAnswer, held: Held?): AfterKey {
     val saysNo = answer is AccountAnswer.Refused || answer == AccountAnswer.NoAccount
     if (held == Held.Keys && saysNo || held == Held.Nothing && answer == AccountAnswer.NoAccount) return AfterKey.KeyIsVoid(refusal)
     val now = if (held == null || held == Held.Nothing) Held.Unsure else held
-    val failure = when (answer) {
-        // With keys that no account can have, nothing went out.
-        AccountAnswer.Lost -> AccountFailure.ConnectionDropped.takeIf { now == Held.Keys }
-        AccountAnswer.NotSent -> AccountFailure.ConnectionDropped
-        is AccountAnswer.TooManyTries -> AccountFailure.TooManyTries(answer.seconds)
-        AccountAnswer.OtherInstance -> AccountFailure.OtherInstance
-        is AccountAnswer.Failed -> AccountFailure.Failed(answer.code)
-        AccountAnswer.Made, AccountAnswer.NoAccount, is AccountAnswer.Refused -> null
-    }
     // An account that was made was not refused.
-    return AfterKey.Stays(copy(busy = false, failure = failure, held = now, refusal = refusal.takeIf { now != Held.Unfinished }))
+    return AfterKey.Stays(copy(busy = false, failure = answer.failure(mayExist = now != Held.Keys), held = now, refusal = refusal.takeIf { now != Held.Unfinished }))
 }
 
+/** What a page says went wrong. An answer that was lost leaves an account that [mayExist] in doubt, which says it; without one nothing went out. */
+internal fun AccountAnswer.failure(mayExist: Boolean): AccountFailure? = when (this) {
+    AccountAnswer.Lost -> AccountFailure.ConnectionDropped.takeIf { !mayExist }
+    AccountAnswer.NotSent -> AccountFailure.ConnectionDropped
+    is AccountAnswer.TooManyTries -> AccountFailure.TooManyTries(seconds)
+    AccountAnswer.OtherInstance -> AccountFailure.OtherInstance
+    is AccountAnswer.Failed -> AccountFailure.Failed(code)
+    AccountAnswer.Made, AccountAnswer.NoAccount, is AccountAnswer.Refused -> null
+}
+
+/** What [RecoveryKeyAction.StartOver] does with the page at the press, before `held()` is asked: from then on neither it nor [RecoveryKeyAction.Continue] is taken again. */
+fun RecoveryKeyState.startingOver(): RecoveryKeyState = copy(busy = true)
+
 /**
- * What the press of [RecoveryKeyAction.StartOver] does. [held]: asked at the press, and not what the page was drawn with. Only where no account can have the
+ * What the press of [RecoveryKeyAction.StartOver] does, after [startingOver]. [held]: asked at the press, and not what the page was drawn with. Only where no account can have the
  * keys do they go without a question. With nothing held the account may be finished, so that is asked. Else it is the question of [RecoveryKeyAction.ForgetDevice].
  */
 fun RecoveryKeyState.startOver(held: Held?): AfterKey = when (held) {
     Held.Keys -> AfterKey.KeyIsVoid(refusal = null)
     Held.Nothing -> AfterKey.Asks(copy(held = Held.Unsure).asked())
-    null, Held.Unsure, Held.Unfinished -> AfterKey.Stays(copy(held = held ?: Held.Unsure, forget = Forget.Asked))
+    null, Held.Unsure, Held.Unfinished -> AfterKey.Stays(copy(busy = false, held = held ?: Held.Unsure, forget = Forget.Asked))
 }
 
 /** Where "Forget" leads when it became [SignUpCall.Resume]. */

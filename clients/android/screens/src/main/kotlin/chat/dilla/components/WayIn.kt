@@ -104,9 +104,9 @@ internal fun ForgetSignUp(instance: Host, forget: Forget, onKeep: () -> Unit, on
     )
 }
 
-/** That something failed, with its code in [words]. One that is not our own is a text of somebody else, and is not shown. */
+/** That something failed, with its code in [words]. One that is not our own is a text of somebody else, and is not shown: it says what is [unknown] instead. */
 @Composable
-internal fun didNotWork(code: String, words: @Composable (String) -> String): String = ownCode(code)?.let { words(it) } ?: Words.privateResultFailed()
+internal fun didNotWork(code: String, unknown: String = Words.privateResultFailed(), words: @Composable (String) -> String): String = ownCode(code)?.let { words(it) } ?: unknown
 
 /** The two ways to prove at a new device who it is. [passkey]: what the page says of that way. */
 @Composable
