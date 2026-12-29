@@ -8,9 +8,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import chat.dilla.components.Announced
+import chat.dilla.components.name
 import chat.dilla.components.words
 import chat.dilla.components.writtenBy
 import chat.dilla.design.Words
+import chat.dilla.model.Change
+import chat.dilla.model.ChangeStep
 import chat.dilla.model.Excerpt
 import chat.dilla.model.FieldState
 import chat.dilla.model.MessageBody
@@ -87,7 +90,7 @@ internal fun HeardMessages(content: Content) {
 private fun MessageRow.excerpt(): Excerpt? = if (body is MessageBody.Deleted) null else body.excerpt(opened, holds)
 
 /** A message that was not sent, or a [change] of one that was not saved. */
-private data class Failure(val message: MessageRow, val change: MessageMark.NotSaved?)
+private data class Failure(val message: MessageRow, val change: Change?)
 private class Failures {
     private var known: Set<Pair<String, String?>>? = null
     private var oldest: String? = null
@@ -101,7 +104,7 @@ private class Failures {
         val now = mutableListOf<Failure>()
         for (row in rows.asReversed()) {
             val message = (row as? ConversationRow.Message)?.message ?: continue
-            for (mark in message.marks) if (mark == MessageMark.NotSent || mark is MessageMark.NotSaved) now += Failure(message, mark as? MessageMark.NotSaved)
+            if (MessageMark.NotSent in message.marks) now += Failure(message, null) else message.shownChanges.filter { it.step == ChangeStep.Failed }.mapTo(now) { Failure(message, it) }
             if (message.id == oldest) break
         }
         val before = known
@@ -121,7 +124,7 @@ internal fun HeardFailures(content: Content) {
     val number = remember(rows) { if (rows != null) failures.after(rows); failures.number }
     val told = failures.told
     val one = told.singleOrNull()
-    Heard(number, when { told.isEmpty() -> null; one == null -> Words.s48NFailed(told.size); one.change == null -> Words.shellMessageFailed(); else -> one.change.words(one.message.author.name) })
+    Heard(number, when { told.isEmpty() -> null; one == null -> Words.s48NFailed(told.size); one.change == null -> Words.shellMessageFailed(); else -> Words.d2ChangeRowChangeNotSaved(one.change.name(spoken = true)) })
 }
 
 /** How many files came into the tray: not those of a draft that is opened, and not after one was taken away. */

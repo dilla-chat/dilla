@@ -149,7 +149,7 @@ function glow(value) {
 }
 
 const FAMILIES = { mono: ['Mono', false], 'mono, capitals': ['Mono', true], 'serif italic': ['SerifItalic', false] };
-const PLAIN_UNITS = ['% of height', '%', 'lines', 'rows', 'characters', 'parts', 'chips', 'tiles', 'signs'];
+const PLAIN_UNITS = ['% of height', '%', 'lines', 'rows', 'characters', 'parts', 'chips', 'tiles', 'signs', '% of a row'];
 
 /** The four groups of tokens as lines of code: { Colors, Sizes, Type, Motion }, each a list of { name, kotlin, swift }. */
 export function buildValues(tokens, own = {}, grounds = []) {

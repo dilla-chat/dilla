@@ -141,6 +141,7 @@ class Sweep {
                         val from = System.nanoTime()
                         current = visit
                         waitForIdle()
+                        if (visit.fixture.after > 0) mainClock.advanceTimeBy(visit.fixture.after + 100L)
                         runOnUiThread { ViewCompat.dispatchApplyWindowInsets(content, WindowInsetsCompat.CONSUMED) }
                         everyPart(visit.page, checks).forEach { add(Finding(it.check, "${visit.page.name}: ${it.text}")) }
                         times += (System.nanoTime() - from) / 1_000_000

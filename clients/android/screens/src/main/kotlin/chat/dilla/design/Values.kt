@@ -227,6 +227,10 @@ object Sizes {
     val markTagPaddingSideWithBorder: Dp = 4.dp
     val typingLineHeight: Dp = 22.dp
     val callBarOneLineHeight: Dp = 28.dp
+    val sheetContentGapUnderTopBar: Dp = 8.dp
+    /** In % of a row. */
+    val sheetCutRowShare: Int = 50
+    val changeRowHeight: Dp = 48.dp
     val icOffButtonLine: Dp = 1.dp
     /** Square (butt) ends. */
     val icOffButtonDash: Dp = 4.dp
@@ -517,6 +521,16 @@ object Sizes {
     val sheetPaddingBottom: Dp = 8.dp
     /** Read from K-4-sheets. */
     val sheetRowPadding: Dp = 8.dp
+    /** Read from Open2-1. */
+    val sheetScrollMarkWidth: Dp = 3.dp
+    /** Read from Open2-1. */
+    val sheetScrollMarkTop: Dp = 6.dp
+    /** Read from Open2-1. */
+    val sheetScrollMarkRadius: Dp = 2.dp
+    /** Read from Open2-1. Not a button. */
+    val peopleLeftRow: Dp = 44.dp
+    /** Read from Open2-1. So far the changed text is drawn into the row above it. */
+    val changeTextLift: Dp = 6.dp
     /** Read from K-4-sheets. */
     val toastPaddingVertical: Dp = 12.dp
     /** Read from K-4-sheets. */
@@ -853,6 +867,8 @@ object Motion {
     val scrimOut: MotionToken = MotionToken(ms = 220, reducedMs = 120)
     /** Reduced motion: the same. */
     val typingLine: MotionToken = MotionToken(ms = 120, reducedMs = 120)
+    /** Reduced motion: the same. */
+    val changeRowAppearsAfter: MotionToken = MotionToken(ms = 1000, reducedMs = 1000)
     /** Reduced motion: the message does not move. */
     val swipeToReplyBack: MotionToken = MotionToken(ms = 200, reducedMs = 0)
     /** Reduced motion: stands still. */

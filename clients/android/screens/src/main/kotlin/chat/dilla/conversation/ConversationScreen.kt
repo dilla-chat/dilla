@@ -123,7 +123,7 @@ private fun ConversationSheet.stands(state: ConversationState): Boolean = when (
     is ConversationSheet.AskDelete -> state.message(id)?.actions?.contains(MessageActionKind.Delete) == true
     is ConversationSheet.WhoReacted -> state.message(id)?.reactions?.isNotEmpty() == true
     is ConversationSheet.PickEmoji -> state.message(id)?.actions?.contains(MessageActionKind.React) == true
-    is ConversationSheet.AskThrowAway -> (state.field as? FieldState.Open)?.let { it.editing is Editing.Failed && it.writing == writing } == true
+    is ConversationSheet.AskThrowAway -> (state.field as? FieldState.Open)?.let { (it.editing == Editing.Open || it.editing is Editing.Failed) && it.writing == writing } == true
     is ConversationSheet.Attach, is ConversationSheet.TooLarge -> true
 }
 
@@ -308,8 +308,8 @@ private fun Sheet(sheet: ConversationSheet, state: ConversationState, send: (Con
         is ConversationSheet.AskDelete -> Question(Words.shellDeleteTitle(), Words.shellDeleteBody(), SheetAction(Words.shellDeleteConfirm(), danger = true) { send(ConversationAction.Delete(sheet.id)) }, onCancel = close)
         is ConversationSheet.WhoReacted -> WhoReacted(state.message(sheet.id)?.reactions.orEmpty(), sheet.emoji, close)
         is ConversationSheet.AskThrowAway -> Question(
-            Words.eThrowChangeAway(), Words.eTheMessageStaysAsItWas(), SheetAction(Words.eKeepWriting(), onClick = close),
-            SheetAction(Words.eThrowAway(), danger = true) { send(ConversationAction.ThrowChangeAway(sheet.writing)) }, close,
+            Words.e1EditLeftThrowYourChangeAway(), Words.e1EditLeftTheMessageStaysAsIt(), SheetAction(Words.e1EditLeftThrowAway(), danger = true) { send(ConversationAction.ThrowChangeAway(sheet.writing)) },
+            SheetAction(Words.e1EditLeftKeepEditing(), onClick = close), close,
         )
         is ConversationSheet.PickEmoji -> EmojiPicker(sheet.state, { send(ConversationAction.OfEmoji(it)) }, close)
     }

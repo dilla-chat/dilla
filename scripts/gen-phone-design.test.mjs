@@ -39,7 +39,7 @@ const words = (returned, overlay = {}, desktop = {}) => buildWords({
 
 test('every token of the return is in both languages', () => {
   const { colors, type, sizes, motion } = sources.tokens;
-  assert.deepEqual([colors.length, type.length, sizes.length, motion.length], [43, 17, 76, 27]);
+  assert.deepEqual([colors.length, type.length, sizes.length, motion.length], [43, 17, 79, 28]);
   for (const [object, tokens] of Object.entries({ Colors: colors, Type: type, Sizes: sizes, Motion: motion })) {
     const wanted = tokens.map(({ token }) => camel(token));
     assert.deepEqual(kotlin(object).slice(0, wanted.length), wanted, `${object} in Kotlin`);
@@ -74,7 +74,7 @@ test('a token without a unit in px is not a length', () => {
   assert.match(KT.values, /val touchTarget: Dp = 48\.dp/);
   assert.match(SWIFT.values, /static let touchTarget: CGFloat = 44/);
   const plain = sources.tokens.sizes.filter(({ unit }) => !unit.startsWith('px'));
-  assert.equal(plain.length, 8);
+  assert.equal(plain.length, 9);
   for (const { token, android, iphone } of plain) {
     assert.match(KT.values, new RegExp(`val ${camel(token)}: Int = ${android}\\n`));
     assert.match(SWIFT.values, new RegExp(`static let ${camel(token)}: Int = ${iphone}\\n`));
@@ -160,7 +160,7 @@ test('a word of our own is in both languages, and takes the place of no other', 
   assert.match(SWIFT.words, /static func a1StartYourPeople\(\) -> String \{ Self\.text\("a1_start\.your_people"\) \}/);
   assert.equal(SWIFT.strings['a1_start.your_people'].localizations.en.stringUnit.value, 'Your people.');
   // Each is drawn where it says, but for a twin that only Android has, two halves of one sentence, and the words that are only said or stand where no board draws them.
-  const elsewhere = new Set(['e.throw_change_away', 'e.the_message_stays_as_it_was', 'e.throw_away', 'e.keep_writing', 'e.n_to_pick_from', 'e.change_not_saved', 'e.change_not_saved_code', 'g1.something_this_app_cannot_show', 'e.file_is_larger_than', 'g5.this_search_text_is_too', 'g5.the_newest_n_are_shown', 'g1.a_file', 'g1.a_poll', 'g1.n_pictures', 'g4.replied_to_you', 'g4.mentioned_everyone', 'g4.wrote_to_you', 'g4.no_longer_see_that_channel', 'g4.loading_activity', 'g1.n_picked', 'g1.no_answer_yet', 'g1.cannot_receive', 'g1.one_cannot_receive', 'g1.too_many', 'a3.other_instance_forget', 'g1.loading_conversations', 'a2.your_fingerprint_your_face_or', 'a3_step_4.your_fingerprint_your_face_or', 'c2.server_is_set_to_all', 'c2.server_is_set_to_nothing', '4_13.category_expanded', '4_13.category_collapsed', 'd4.n_more', 'd2.original_from_blocked', '4_13.member_actions', 'j3_home_during.name_s_camera_live_room', 'a3.no_account_was_made', 'a3.no_account_start_over', 'a3.account_is_unknown', 'a3.earlier_entry_is_over', 'a3.earlier_codes_are_over', 'a2.code_may_be_used', 'b1.phone_may_be_added', 'a3.forget_sign_up', 'a3.forget_sign_up_text', 'a3.forget_made_sign_up_text', 'a3.account_is_not_finished', 'a3.details_not_accepted', 'a3.other_instance', 'a3.start_over', 'a3.name_is_taken', 'c2.no_answer_yet', 'c3.what_this_phone_holds', 'c3.key_was_not_deleted', 'c3.removal_is_not_finished', 'a3.keep']);
+  const elsewhere = new Set(['d2_change_row.copy_the_text', 'e.throw_change_away', 'e.the_message_stays_as_it_was', 'e.throw_away', 'e.keep_writing', 'e.n_to_pick_from', 'e.change_not_saved', 'e.change_not_saved_code', 'g1.something_this_app_cannot_show', 'e.file_is_larger_than', 'g5.this_search_text_is_too', 'g5.the_newest_n_are_shown', 'g1.a_file', 'g1.a_poll', 'g1.n_pictures', 'g4.replied_to_you', 'g4.mentioned_everyone', 'g4.wrote_to_you', 'g4.no_longer_see_that_channel', 'g4.loading_activity', 'g1.n_picked', 'g1.no_answer_yet', 'g1.cannot_receive', 'g1.one_cannot_receive', 'g1.too_many', 'a3.other_instance_forget', 'g1.loading_conversations', 'a2.your_fingerprint_your_face_or', 'a3_step_4.your_fingerprint_your_face_or', 'c2.server_is_set_to_all', 'c2.server_is_set_to_nothing', '4_13.category_expanded', '4_13.category_collapsed', 'd4.n_more', 'd2.original_from_blocked', '4_13.member_actions', 'j3_home_during.name_s_camera_live_room', 'a3.no_account_was_made', 'a3.no_account_start_over', 'a3.account_is_unknown', 'a3.earlier_entry_is_over', 'a3.earlier_codes_are_over', 'a2.code_may_be_used', 'b1.phone_may_be_added', 'a3.forget_sign_up', 'a3.forget_sign_up_text', 'a3.forget_made_sign_up_text', 'a3.account_is_not_finished', 'a3.details_not_accepted', 'a3.other_instance', 'a3.start_over', 'a3.name_is_taken', 'c2.no_answer_yet', 'c3.what_this_phone_holds', 'c3.key_was_not_deleted', 'c3.removal_is_not_finished', 'a3.keep']);
   const plain = (text) => tidy(text).toLowerCase();
   for (const [key, { text, one, where }] of Object.entries(sources.overlay.own)) {
     const html = readFileSync(join(CANVAS, `${where}.dc.html`), 'utf8');
@@ -337,7 +337,7 @@ const listedIn = (end) => [...file(end).matchAll(/CatalogueEntry\((?:id: )?"([^"
 
 test('every artboard and every drawn state of the index is in the list', () => {
   const index = sources.screens;
-  assert.equal(index.length, 176);
+  assert.equal(index.length, 177);
   const wanted = [];
   let together = 0, values = 0;
   for (const { id, name, kind, states } of index) {
@@ -350,7 +350,7 @@ test('every artboard and every drawn state of the index is in the list', () => {
   }
   // Two parts of a board that the phone draws are ours.
   for (const part of ['icon', 'launch']) wanted.push([`K-6-system:part=${part}`, 'K-6-system', null]);
-  assert.deepEqual([together, values], [220, 92]);
+  assert.deepEqual([together, values], [232, 92]);
   // And two kinds that the index does not have: the sections of the component sheets, and what no artboard draws. The next tests hold them.
   const more = list.filter(({ id, ours }) => ours || /^K-[1-5]-\w+:part=/.test(id)).map(({ id }) => id);
   assert.deepEqual(list.map(({ id }) => id).sort(), [...wanted.map(([id]) => id), ...more].sort());
@@ -512,7 +512,7 @@ test('what is not built says why', () => {
     if (kind === 'later' && id !== 'Channel:messageType=proportional') assert.ok(why.includes(': ') && tidy(said).includes(why.split(': ')[0]), `${id}: “${why}” names no row of HO-6`);
   }
   // What was drawn last waits only as long as its part of the app is not there.
-  for (const { id, kind } of list) if (kind === 'next') assert.match(id, /^Open-[123]\.\d+$/);
+  for (const { id, kind } of list) if (kind === 'next') assert.match(id, /^Open2?-[123]\.\d+$/);
   for (const kind of ['system', 'next']) assert.throws(() => buildCatalogue([{ ...list.find((entry) => entry.kind === kind), why: undefined }]), /why/);
 });
 
@@ -546,7 +546,7 @@ test('every family has a large-text look, a small one and a reading order', () =
   // What is said is a word of the phones or a text of the cast, part by part.
   // A caption of a drawing (“half”, “later”) is drawn, but no phone has a word for it.
   // Before there is a server, the app's own name stands in the place of the server's. A drawn arrow is not read, and what stands behind it is a part of its own.
-  const typed = new Set([...sources.cast.lists.backupCodes.flatMap(inFours), 'Ada: in. I bring the good shields', 'Laughing, 2 reactions', 'Eyes, 1 reaction', 'Dilla. Switch server', 'in 42 s', 'zed', 'You: GIF', 'Lin: 3 files', 'No members match “zed”.', 'Search · rope, torches, snacks, shields, maps, keys, bread, beer and a troll', 'here it is\nand the route for thursday', '3 of 3', '3 of 6', '4 of 6', '5 of 6']);
+  const typed = new Set([...sources.cast.lists.backupCodes.flatMap(inFours), 'Ada: in. I bring the good shields', 'Tor: selling raid carries and gold, cheap. message me, or see carry-shop.example', 'Thumbs up, 3 reactions', 'Laughing, 2 reactions', 'Eyes, 1 reaction', 'Dilla. Switch server', 'in 42 s', 'zed', 'You: GIF', 'Lin: 3 files', 'No members match “zed”.', 'Search · rope, torches, snacks, shields, maps, keys, bread, beer and a troll', 'here it is\nand the route for thursday', '3 of 3', '3 of 6', '4 of 6', '5 of 6']);
   const said = (text) => isValue(text) || typed.has(text) || (sourced(text) && !listed.has(text)) || [...text.matchAll(/ · |, |(?<=:) /g)].some(({ 0: between, index }) => said(text.slice(0, index)) && said(text.slice(index + between.length)));
   assert.deepEqual(list.flatMap(({ id, spoken = [] }) => spoken.flatMap(forms).filter((stop) => !said(stop)).map((stop) => `${id}: ${stop}`)), []);
 });
@@ -714,7 +714,8 @@ function* textsOf(name) {
         if (tidy(kid) !== '') yield { text: tidy(kid), around: around.map((up) => tidy(whole(up))) };
         continue;
       }
-      if (['helmet', 'head'].includes(kid.tag)) continue;
+      // A table for the builders is no screen: it quotes words with holes in them.
+      if (['helmet', 'head'].includes(kid.tag) || 'data-words-table' in kid.attrs) continue;
       if (kid.tag !== 'section') for (const attr of ['aria-label', 'placeholder', 'title', 'value']) if (kid.attrs[attr] && kid.tag !== 'sc-if') yield { text: tidy(kid.attrs[attr]), around: [] };
       if (kid.raw === undefined && !caption(kid)) yield* walk(kid, [kid, ...around].slice(0, 3));
       else if (kid.tag === 'section') yield* walk(kid, []);

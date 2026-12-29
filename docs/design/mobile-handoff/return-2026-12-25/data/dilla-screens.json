@@ -1887,6 +1887,28 @@
   "states": []
  },
  {
+  "id": "Open2-1",
+  "file": "project/Open2-1.dc.html",
+  "name": "Open points 2 · six points from building: report, changes that did not arrive, leaving an edit, who reacted, how high a sheet is, signing in again",
+  "page": "Open points 2",
+  "kind": "states, drawn together",
+  "size": "1664 x 4166",
+  "states": [
+   "1a report · in a message’s actions it is plain, as on the desktop · “Block” stops something, so it stays red and last",
+   "1b report · in the picture viewer it is plain too",
+   "2a a change on its way · a row under the message names it and says “saving…”, once it has taken a second",
+   "2b one change did not arrive · the row says which, with retry and discard",
+   "2c two changes did not arrive · a row each, the oldest first; under an edit stands the changed text",
+   "2d two of the same kind · told apart by what they carry; the one being tried again keeps its place",
+   "3 leaving an edit that was changed · the question and its two answers",
+   "4 who reacted · more people than the phone knows by name · “and 4 more” under the names",
+   "5a a list of actions is as high as its content · seven actions on your own message, “Delete” in sight",
+   "5b when it does not fit (largest text, smallest phone) · the list scrolls, half of the next row shows, the scroll mark stays",
+   "6 signing in again · the sentence names all three: password, second factor, recovery key",
+   "The six points in words · what shows, what TalkBack and VoiceOver say, and the answers"
+  ]
+ },
+ {
   "id": "Calling",
   "file": "project/Calling.dc.html",
   "name": "K2 calling · ringing",

@@ -57,7 +57,12 @@ internal class Writing(val typing: Typing, private var state: FieldState.Open, p
     }
 
     fun typed() {
-        if (pressed != null && isLineOfPress() && enter()) return
+        val press = pressed
+        if (press != null && isLineOfPress() && enter()) {
+            // The line of a second quick press may still come, and must not begin the next message.
+            if (press.times > 1) pressed = Press(typing.value, press.at, press.times - 1)
+            return
+        }
         aim()
         onAction(FieldAction.Edit(written()))
     }
@@ -113,16 +118,18 @@ internal class Writing(val typing: Typing, private var state: FieldState.Open, p
     /** Those that a key can take: of the word that the cursor is in, and not of one that is done and that the app still shows the names for. */
     private val inReach: List<Suggestion> get() = if (word == PICKED || typing.value.run { !selection.collapsed || text.wordAt(selection.end) == null }) emptyList() else suggestions
     /** What stood in the field as Enter went to the input method, and when. Forgotten with the next thing that happens. */
-    private var pressed: Pair<TextFieldValue, Long>? = null
+    private var pressed: Press? = null
+    private class Press(val before: TextFieldValue, val at: Long, val times: Int)
 
     /** Whether the method has written nothing but a line for the key, at the cursor. Then all is as it was before. */
     private fun isLineOfPress(): Boolean {
-        val (before, then) = pressed ?: return false
-        val (now, at) = typing.value to before.selection
+        val press = pressed ?: return false
+        val (now, before) = typing.value to press.before
+        val at = before.selection
         // The end of an open word is no change.
         if (now.text == before.text && now.selection == at) return false
         pressed = null
-        if (SystemClock.uptimeMillis() - then >= ITS_LINE || now.selection != TextRange(at.min + 1) || now.text != before.text.replaceRange(at.min, at.max, "\n")) return false
+        if (SystemClock.uptimeMillis() - press.at >= ITS_LINE || now.selection != TextRange(at.min + 1) || now.text != before.text.replaceRange(at.min, at.max, "\n")) return false
         typing.put(TextFieldValue(before.text, at))
         return true
     }
@@ -147,10 +154,11 @@ internal class Writing(val typing: Typing, private var state: FieldState.Open, p
             return held == key || isEnter
         }
         held = null
+        val last = pressed
         pressed = null
         if (event.isCtrlPressed || event.isAltPressed || event.isMetaPressed || event.isShiftPressed && !isEnter) return false
         if (isBefore) {
-            if (isEnter && !event.isShiftPressed) pressed = typing.value to SystemClock.uptimeMillis()
+            if (isEnter && !event.isShiftPressed) pressed = Press(typing.value, SystemClock.uptimeMillis(), if (last != null && last.before.text == typing.value.text) last.times + 1 else 1)
             return false
         }
         when {

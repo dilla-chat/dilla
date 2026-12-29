@@ -97,7 +97,10 @@ sealed interface ConversationSheet {
     data class AskDelete(val id: String) : ConversationSheet { override fun toString() = printed(id = id) }
     /** Everybody who reacted to the message [id], at one [emoji] or at the first. */
     data class WhoReacted(val id: String, val emoji: Emoji?) : ConversationSheet { override fun toString() = printed(emoji, id = id) }
-    /** Whether a change that was not saved is to be thrown away. [writing]: which text of the field it is; it goes when that is over. */
+    /**
+     * Whether a change is to be thrown away. The app asks where somebody goes back, gives the change up or opens another place, and only if the text differs from the
+     * message. [writing]: which text of the field it is; it goes when that is over.
+     */
     data class AskThrowAway(val writing: Int) : ConversationSheet
     /** Not [cameraIsOpen]: the person has refused it. */
     data class Attach(val cameraIsOpen: Boolean = true) : ConversationSheet
@@ -126,7 +129,7 @@ sealed interface ConversationAction {
     data object CloseSheet : ConversationAction
     /** Asked, and yes. */
     data class Delete(val id: String) : ConversationAction
-    /** The change that was not saved goes, and the draft comes back. */
+    /** Asked, and yes: the change goes, and the draft comes back. */
     data class ThrowChangeAway(val writing: Int) : ConversationAction
     data class Attach(val from: AttachFrom) : ConversationAction
     /** The page of the phone's settings where the camera is allowed. */

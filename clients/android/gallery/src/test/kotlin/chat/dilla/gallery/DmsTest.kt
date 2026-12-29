@@ -358,6 +358,14 @@ class DmsTest : OnPhone(home) {
                 compose.runOnIdle { shown = shown.copy(query = "n") }
                 compose.waitForIdle()
                 stop("Nr 0")
+                // The same once more: the app takes the first sentence away as it starts again, and the second comes into sight as the first did.
+                compose.runOnIdle { shown = shown.copy(opening = true, failure = null) }
+                compose.waitForIdle()
+                compose.runOnIdle { shown = shown.copy(opening = false, failure = failure) }
+                compose.waitForIdle()
+                stops().first { it.speech().any { words -> if (failure == NewDmFailure.NoAnswer) "group was made" in words else "E_INTERNAL" in words } }.let { again ->
+                    assertTrue("again at $text: ${again.boundsInRoot}", again.boundsInRoot.height >= 20 * text * again.density && again.positionInRoot.y >= field().fetchSemanticsNode().boundsInRoot.bottom)
+                }
             }
         }
     }

@@ -27,8 +27,8 @@ import chat.dilla.model.excerpt
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
-/** One entry of the catalogue as a screen with invented data. [sideways]: drawn for a phone on its side. */
-class Fixture(val id: String, val sideways: Boolean = false, val screen: @Composable () -> Unit)
+/** One entry of the catalogue as a screen with invented data. [sideways]: drawn for a phone on its side. [after]: so many milliseconds until it shows what it is for. */
+class Fixture(val id: String, val sideways: Boolean = false, val after: Int = 0, val screen: @Composable () -> Unit)
 
 /** One of the design's nine paths, played by touch. */
 class Walk(val number: Int, val screen: @Composable () -> Unit)
@@ -81,8 +81,8 @@ fun <S, A> keptModel(start: S, name: String = "", next: (S, A) -> S = { state, _
     LocalModels.current.model(name) { FixtureModel(start, next) }
 
 /** A fixture with a model of its own: [start] is what the id draws, [next] what an action does to it. */
-fun <S, A> fixture(id: String, start: S, sideways: Boolean = false, next: (S, A) -> S = { state, _ -> state }, screen: @Composable (S, (A) -> Unit) -> Unit) =
-    Fixture(id, sideways) {
+fun <S, A> fixture(id: String, start: S, sideways: Boolean = false, after: Int = 0, next: (S, A) -> S = { state, _ -> state }, screen: @Composable (S, (A) -> Unit) -> Unit) =
+    Fixture(id, sideways, after) {
         val model = keptModel(start, next = next)
         val state by model.state.collectAsState()
         screen(state, model::send)

@@ -375,6 +375,39 @@
         }
       }
     },
+    "4_13_sheet.n_actions": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%#@n@"
+          },
+          "substitutions": {
+            "n": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "%arg action"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "%arg actions"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "4_2.catching_up": {
       "extractionState": "manual",
       "localizations": {
@@ -3070,6 +3103,17 @@
         }
       }
     },
+    "c3_sign_in.to_sign_in_again_you": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "To sign in again you need your password, your second factor and your recovery key."
+          }
+        }
+      }
+    },
     "c4.sign_in": {
       "extractionState": "manual",
       "localizations": {
@@ -3521,6 +3565,17 @@
         }
       }
     },
+    "d2.reaction": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reaction"
+          }
+        }
+      }
+    },
     "d2.waiting_to_send_no_connection": {
       "extractionState": "manual",
       "localizations": {
@@ -3528,6 +3583,105 @@
           "stringUnit": {
             "state": "translated",
             "value": "Waiting to send · no connection"
+          }
+        }
+      }
+    },
+    "d2_change_row.change_not_saved": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ · not saved"
+          }
+        }
+      }
+    },
+    "d2_change_row.change_saving": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ · saving…"
+          }
+        }
+      }
+    },
+    "d2_change_row.copy_the_text": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "copy the text"
+          }
+        }
+      }
+    },
+    "d2_change_row.discard_change": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Discard %1$@"
+          }
+        }
+      }
+    },
+    "d2_change_row.n_changes_not_saved": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%#@n@ not saved"
+          },
+          "substitutions": {
+            "n": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "%arg change"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "%arg changes"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "d2_change_row.reaction_emoji": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reaction %1$@"
+          }
+        }
+      }
+    },
+    "d2_change_row.retry_change": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Retry %1$@"
           }
         }
       }
@@ -3561,6 +3715,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "Who reacted"
+          }
+        }
+      }
+    },
+    "d4_who_reacted.and_n_more": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "and %1$lld more"
+          }
+        }
+      }
+    },
+    "d4_who_reacted.n_people": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%#@n@"
+          },
+          "substitutions": {
+            "n": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "%arg person"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "%arg people"
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -4170,17 +4368,6 @@
         }
       }
     },
-    "e.keep_writing": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Keep writing"
-          }
-        }
-      }
-    },
     "e.n_to_pick_from": {
       "extractionState": "manual",
       "localizations": {
@@ -4199,39 +4386,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "paused"
-          }
-        }
-      }
-    },
-    "e.the_message_stays_as_it_was": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The message stays as it was."
-          }
-        }
-      }
-    },
-    "e.throw_away": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Throw away"
-          }
-        }
-      }
-    },
-    "e.throw_change_away": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Throw your change away?"
           }
         }
       }
@@ -4320,6 +4474,50 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "e1_edit_left.keep_editing": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep editing"
+          }
+        }
+      }
+    },
+    "e1_edit_left.the_message_stays_as_it": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The message stays as it was."
+          }
+        }
+      }
+    },
+    "e1_edit_left.throw_away": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Throw away"
+          }
+        }
+      }
+    },
+    "e1_edit_left.throw_your_change_away": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Throw your change away?"
           }
         }
       }

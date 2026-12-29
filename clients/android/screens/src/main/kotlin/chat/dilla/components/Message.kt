@@ -1,6 +1,5 @@
 package chat.dilla.components
 
-import android.os.SystemClock
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -109,6 +108,7 @@ import chat.dilla.design.spokenName
 import chat.dilla.design.style
 import chat.dilla.design.time
 import chat.dilla.design.written
+import chat.dilla.model.ChangeStep
 import chat.dilla.model.Emoji
 import chat.dilla.model.Enclosed
 import chat.dilla.model.Excerpt
@@ -161,18 +161,15 @@ fun MessageView(message: MessageRow, onAction: (MessageAction) -> Unit, modifier
             if (MessageMark.NotSent in message.marks) {
                 val (retry, discard) = listOf(MessageActionKind.Retry, MessageActionKind.Discard).map { kind -> MessageAction.Do(kind).takeIf { kind in message.actions } }
                 Failed(Words.shellMessageFailed(), retry, discard, onAction)
-            } else message.notSaved?.let { Failed(it.words(message.author.name), MessageAction.RetryChange(it.id), MessageAction.DiscardChange(it.id), onAction) }
+            }
             if (message.files.isNotEmpty()) Attachments(message.files, onAction, Modifier.padding(top = Sizes.attachmentGap), silent = isOne)
             if (message.preview != null) PreviewCard(message.preview, { onAction(MessageAction.OpenPreview) }, Modifier.padding(top = Sizes.attachmentGap), silent = isOne)
             if (message.reactions.isNotEmpty()) Reactions(message.reactions, canReact, onAction, silent = isOne, all = message.opened.reactions, onDown = { held.byPart = true })
             if (message.thread != null) ThreadChipView(message.thread, { onAction(MessageAction.OpenThread) }, silent = isOne)
+            Changes(message.shownChanges, onAction)
         }
     }
 }
-private val MessageRow.notSaved: MessageMark.NotSaved? get() = marks.firstNotNullOfOrNull { it as? MessageMark.NotSaved }
-/** With what it was: of two that failed, one after the other stands there. */
-@Composable
-internal fun MessageMark.NotSaved.words(author: String): String = "${what.words(author)} · ${Words.shellMessageNotSaved()}"
 
 /** Whether the finger that is down is on a part with a long press of its own. */
 private class Held { var byPart = false }
@@ -211,9 +208,18 @@ private fun Written(message: MessageRow, spans: List<Span>?, parts: List<Part>?,
     }
     val hanging = if (parts == null) emptyList() else message.files.spoken() + listOfNotNull(message.preview?.spoken()) + message.reactions.spoken(message.opened.reactions) + listOfNotNull(message.thread?.spoken())
     val canAct = message.actions.isNotEmpty()
+    val failed = message.shownChanges.filter { it.step == ChangeStep.Failed }
     val actions = buildList {
         if (canAct) add(Part(openSheet, MessageAction.OpenActions))
         for (kind in message.actions) add(Part(kind.words(message.author.name), MessageAction.Do(kind)))
+        for (change in failed.take(MOST_CHANGES)) {
+            val name = change.name(spoken = true)
+            for (action in change.actions()) add(Part(when (action) {
+                is MessageAction.RetryChange -> Words.d2ChangeRowRetryChange(name)
+                is MessageAction.CopyChange -> "$name · ${Words.d2ChangeRowCopyTheText()}"
+                else -> Words.d2ChangeRowDiscardChange(name)
+            }, action))
+        }
         // The thread stands below the reactions.
         val (last, others) = parts.orEmpty().partition { it.tap == MessageAction.OpenThread }
         addAll(others)
@@ -231,11 +237,10 @@ private fun Written(message: MessageRow, spans: List<Span>?, parts: List<Part>?,
         val state = when {
             MessageMark.Sending in message.marks -> Words.shellMessagePending()
             MessageMark.Waiting in message.marks -> Words.d2WaitingToSendNoConnection()
-            MessageMark.Saving in message.marks -> Words.shellMessageSaving()
             else -> null
         }
         val stateLine = @Composable { if (state != null) DillaText(state, Type.extraSmall, Modifier.padding(top = Sizes.messageStateGap).unspoken(), Dilla.colors.textQuiet) }
-        val notSaved = message.notSaved?.words(message.author.name)
+        val notSaved = if (failed.isEmpty()) null else Words.d2ChangeRowNChangesNotSaved(failed.size)
         if (spans == null) {
             Box {
                 Quiet(if (message.body == MessageBody.Deleted) Words.shellMessageDeleted() else Words.shellMessageCannotRead())
@@ -249,8 +254,8 @@ private fun Written(message: MessageRow, spans: List<Span>?, parts: List<Part>?,
         val shared = message.marks.firstNotNullOfOrNull { it as? MessageMark.SharedBy }?.let { Words.historySharedBy(it.name) }
         val before = listOfNotNull(listOfNotNull(message.author.name, Tag.Bot.spoken().takeIf { message.author.isBot }, message.time).joinToString(), Words.voiceRoomYou().takeIf { message.own }, Words.d2BlockedMessage().takeIf { message.body is MessageBody.Blocked })
         val after = listOfNotNull(
-            Words.shellMessageEdited().takeIf { MessageMark.Edited in message.marks }, Words.shellMessagePinned().takeIf { MessageMark.Pinned in message.marks }, Words.archiveLabel().takeIf { MessageMark.FromArchive in message.marks }, shared, answers, state, Words.shellMessageFailed().takeIf { MessageMark.NotSent in message.marks }, notSaved,
-        ) + hanging
+            Words.shellMessageEdited().takeIf { MessageMark.Edited in message.marks }, Words.shellMessagePinned().takeIf { MessageMark.Pinned in message.marks }, Words.archiveLabel().takeIf { MessageMark.FromArchive in message.marks }, shared, answers, state, Words.shellMessageFailed().takeIf { MessageMark.NotSent in message.marks },
+        ) + hanging + listOfNotNull(notSaved)
         val isOnItsWay = message.marks.any { it == MessageMark.Sending || it == MessageMark.Waiting || it == MessageMark.NotSent }
         Box(Modifier.padding(top = if (Dilla.look.stacks) Sizes.rowPreviewGap else if (message.startsGroup) Sizes.messagePaddingBottom else 0.dp)) {
             Said(before)
@@ -322,6 +327,9 @@ internal fun Excerpt.words(): String = when (this) {
 @Composable
 internal fun Excerpt.writtenBy(author: String?): String = written(author.takeIf { this != Excerpt.Blocked }, words())
 
+/** An app may give a message 32 actions, and with more of them it has none. */
+private const val MOST_CHANGES = 4
+
 /** T-48: so many letters are in a line at most. */
 private const val MOST_LETTERS = 72
 private const val LETTER = 0.6f
@@ -337,28 +345,15 @@ fun NewMessagesLine(modifier: Modifier = Modifier) = SectionLine(Words.messagesN
 private fun Quiet(text: String) =
     BasicText(text, Modifier.padding(vertical = Sizes.messageStateGap), Type.`interface`.style(Dilla.colors.textQuiet).copy(fontStyle = FontStyle.Italic))
 
-/**
- * [what] did not arrive. Once a change is settled, the next one that failed stands in its place and may look the same. So after a tap the buttons take none for so long that
- * whoever taps again has seen which one it is.
- */
+/** The message did not go. */
 @Composable
 private fun Failed(what: String, retry: MessageAction?, discard: MessageAction?, onAction: (MessageAction) -> Unit) = FlowRow(Modifier.overlapping(Sizes.fieldPadding), itemVerticalAlignment = Alignment.CenterVertically) {
-    val pressed = remember { mutableStateOf<Long?>(null) }
-    val began = remember(retry ?: discard) { SystemClock.uptimeMillis() }
-    val once = { action: MessageAction ->
-        val now = SystemClock.uptimeMillis()
-        val last = pressed.value
-        if (last == null || now - last >= AFTER_A_TAP && now - began >= NEXT_IS_READ) { pressed.value = now; onAction(action) }
-    }
+    val once = rememberOnceRead(retry ?: discard, onAction)
     val type = Type.`interface`
     DillaText(what, type, Modifier.unspoken(), Colors.danger)
     if (retry != null) WordButton(Words.shellMessageRetry(), { once(retry) }, type = type)
     if (discard != null) WordButton(Words.shellMessageDiscard(), { once(discard) }, type = type, color = Colors.textStrong)
 }
-
-/** In milliseconds. */
-private const val AFTER_A_TAP = 1000L
-private const val NEXT_IS_READ = 500L
 
 /** Nothing of it is drawn or said, nor who wrote it, before a tap. */
 @Composable
@@ -534,7 +529,8 @@ fun MessageActionKind.words(name: String): String = when (this) {
     MessageActionKind.Report -> Words.dEAReportThisMessage()
     MessageActionKind.Block -> Words.dEABlockName(name)
 }
-private val DANGEROUS = setOf(MessageActionKind.Discard, MessageActionKind.Delete, MessageActionKind.Report, MessageActionKind.Block)
+/** Red is what takes something away or stops it. A report does neither. */
+private val DANGEROUS = setOf(MessageActionKind.Discard, MessageActionKind.Delete, MessageActionKind.Block)
 
 /** Everything that can be done with a message, with the [recent] five emoji first. [saysWhich]: over them stands who wrote it and how it begins, without what is hidden in it. */
 @Composable

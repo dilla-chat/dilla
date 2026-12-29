@@ -3,17 +3,23 @@ package chat.dilla.gallery
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTouchInput
 import chat.dilla.conversation.Content
 import chat.dilla.conversation.ConversationAction
@@ -21,9 +27,14 @@ import chat.dilla.conversation.ConversationRow
 import chat.dilla.conversation.ConversationScreen
 import chat.dilla.conversation.ConversationSheet
 import chat.dilla.conversation.ConversationState
+import chat.dilla.design.Colors
+import chat.dilla.design.Sizes
 import chat.dilla.gallery.Written.message
 import chat.dilla.gallery.Written.text
 import chat.dilla.gallery.Written.unsent
+import chat.dilla.model.Change
+import chat.dilla.model.ChangeOffer
+import chat.dilla.model.ChangeStep
 import chat.dilla.model.Editing
 import chat.dilla.model.Emoji
 import chat.dilla.model.FieldState
@@ -131,11 +142,14 @@ class HeldMessageTest : OnPhone(conversation) {
     @Test fun whoReactedIsSaidAsFarAsItIsKnown() {
         val cases = listOf(
             by(1, you) to listOf("You reacted with 👍"),
+            by(0, her) to emptyList(),
             by(1, her) to listOf("Mira reacted with 👍"),
             by(2, you, her) to listOf("Mira and you reacted with 👍"),
             by(3, you, her, him) to listOf("Mira, Björn and you reacted with 👍"),
-            by(7, you, her, him) to listOf("Mira, Björn and 5 others reacted with 👍", "and 4 more"),
-            by(4) to listOf("and 4 more"),
+            by(7, you, her, him) to listOf("Mira, Björn, you and 4 more reacted with 👍", "you", "and 4 more"),
+            by(4, her) to listOf("Mira and 3 more reacted with 👍", "and 3 more"),
+            by(2, her) to listOf("Mira and 1 more reacted with 👍", "and 1 more"),
+            by(4) to listOf("4 people"),
             // Once the engine knows everybody.
             by(4, you, her, him, Reactor(Cast.lin.person(), isYou = false)) to listOf("Mira, Björn and 2 others reacted with 👍", "Lin"),
         )
@@ -160,17 +174,18 @@ class HeldMessageTest : OnPhone(conversation) {
         assertTrue("${said()}", isThere("Björn reacted with 🎉"))
     }
 
-    @Test fun aChangeThatWasNotSavedIsNotThrownAwayInPassing() {
+    /** The sheet is answered by the way out that keeps the change, and it goes when it is about nothing any more. */
+    @Test fun aChangeIsNotThrownAwayInPassing() {
         val field = channel.field as FieldState.Open
-        page(with(row("a")).copy(field = field.copy(text = "the good shields", editing = Editing.Failed("E_NETWORK"), writing = 1), sheet = ConversationSheet.AskThrowAway(1))) {
+        for (editing in listOf(Editing.Open, Editing.Failed("E_NETWORK"))) page(with(row("a")).copy(field = field.copy(text = "the good shields", editing = editing, writing = 1), sheet = ConversationSheet.AskThrowAway(1))) {
             assertEquals(listOf("Throw your change away?"), sheet())
-            tap("Keep writing")
+            tap("Keep editing")
             assertEquals(listOf<ConversationAction>(ConversationAction.CloseSheet), sent)
             sent.clear()
             tap("Throw away")
             assertEquals(listOf<ConversationAction>(ConversationAction.ThrowChangeAway(1)), sent)
             val asked = shown
-            change(asked.copy(field = field.copy(text = "another change", editing = Editing.Failed("E_NETWORK"), writing = 3)))
+            change(asked.copy(field = field.copy(text = "another change", editing = editing, writing = 3)))
             assertEquals("that is about another change", emptyList<String>(), sheet())
             change(asked)
             // Somebody has deleted the message meanwhile, and the draft is back: the question is about nothing.
@@ -179,64 +194,210 @@ class HeldMessageTest : OnPhone(conversation) {
         }
     }
 
-    /** What is drawn for the eye stands beside what is said, and a reader passes it by. */
-    private fun isDrawn(words: String) = parts().any { node -> node.layoutInfo.isPlaced && node.isHidden && node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == words } == true }
-    private fun failed(change: String, what: MessageActionKind) = MessageMark.NotSaved(change, what)
+    private fun failed(change: String, what: MessageActionKind) = Change(change, what, ChangeStep.Failed)
+    private fun saving(change: String, what: MessageActionKind) = Change(change, what, ChangeStep.Saving)
+    private fun of(vararg changes: Change) = with(row("a").copy(changes = changes.toList()))
+    private fun pass(ms: Long) { compose.mainClock.advanceTimeBy(ms); compose.waitForIdle() }
 
     /** A removal, a reaction or a pin that did not arrive is said at the message, and can be tried again. */
     @Test fun whatDidNotArriveIsSaidAtTheMessage() {
         // Also at one that this device cannot read.
-        for (body in listOf(text("text of a"), MessageBody.Unreadable)) {
-            page(with(row("a").copy(body = body, marks = setOf(MessageMark.Saving)))) {
-                assertTrue("$body: ${said()}", said().any { "saving…" in it })
-                assertTrue("$body: it is seen", isDrawn("saving…"))
-            }
-            page(with(row("a").copy(body = body, marks = setOf(failed("change 1", MessageActionKind.Delete))))) {
-                assertTrue("$body: ${said()}", said().any { "Delete · not saved" in it })
-                assertTrue("$body: it is seen", isDrawn("Delete · not saved"))
-                assertTrue("it is no message that was not sent", !isThere("not sent"))
-                tap("retry")
-                tap("discard")
-                assertEquals("a quick tap on the other is none", 1, sent.size)
-                later()
-                tap("discard")
-                assertEquals(listOf<ConversationAction>(ConversationAction.Act("a", MessageAction.RetryChange("change 1")), ConversationAction.Act("a", MessageAction.DiscardChange("change 1"))), sent)
+        for (body in listOf(text("text of a"), MessageBody.Unreadable)) page(with(row("a").copy(body = body, changes = listOf(failed("change 1", MessageActionKind.Delete))))) {
+            assertTrue("$body: ${said()}", said().any { it.endsWith("1 change not saved") } && "Delete · not saved" in said())
+            assertTrue("it is no message that was not sent", !isThere("not sent"))
+            assertEquals("for a reader they are the message's too", listOf("Retry Delete", "Discard Delete"), actions().filter { "Delete" in it && it != "Delete" })
+            tap("retry")
+            tap("discard")
+            assertEquals("a quick tap on the other is none", 1, sent.size)
+            later()
+            tap("discard")
+            assertEquals(listOf<ConversationAction>(ConversationAction.Act("a", MessageAction.RetryChange("change 1")), ConversationAction.Act("a", MessageAction.DiscardChange("change 1"))), sent)
+        }
+    }
+    private fun actions() = stops().flatMap { stop -> stop.config.getOrNull(SemanticsActions.CustomActions).orEmpty().map { it.label } }
+
+    /** Most changes arrive at once, and nothing moves for them. One that fails is seen at once. */
+    @Test fun aChangeOnItsWayIsShownAfterASecond() = page(of()) {
+        change(of(saving("change 1", MessageActionKind.Pin)))
+        pass(900)
+        assertTrue("${said()}", !isThere("saving"))
+        pass(200)
+        assertTrue("${said()}", "Pin · saving…" in said())
+        assertTrue("the message itself is not on its way", said().none { "text of a" in it && "saving" in it })
+        change(of(saving("change 2", MessageActionKind.Pin)))
+        assertTrue("another one waits for itself: ${said()}", !isThere("saving"))
+        change(of(failed("change 2", MessageActionKind.Pin)))
+        assertTrue("${said()}", "Pin · not saved" in said())
+        change(of(saving("change 3", MessageActionKind.Edit).copy(text = "the changed text")))
+        pass(1_200)
+        assertTrue("nothing is lost yet, so its text is not shown: ${said()}", "Edit · saving…" in said() && !isThere("changed text"))
+    }
+
+    /** Each says what it is by what it carries. Without that by its kind alone. */
+    @Test fun twoOfAKindAreToldApart() = page(of(
+        failed("1", MessageActionKind.React).copy(emoji = party), failed("2", MessageActionKind.React).copy(emoji = thumbsUp), failed("3", MessageActionKind.React),
+        failed("4", MessageActionKind.Edit).copy(text = "one"), failed("5", MessageActionKind.Edit).copy(text = "two"),
+    )) {
+        assertEquals("${said()}", listOf("Reaction party · not saved", "Reaction thumbs up · not saved", "Reaction · not saved", "Edit · not saved", "“one”", "Edit · not saved", "“two”"), said().filter { "not saved" in it && "text of a" !in it || it.startsWith("“") })
+        assertTrue("it is drawn as itself", isDrawnOrSaid("Reaction 🎉 · not saved"))
+        assertTrue("${said()}", said().any { "5 changes not saved" in it })
+        assertEquals("a reader has the first four as actions of the message", 8, actions().count { it.startsWith("Retry") || it.startsWith("Discard") })
+    }
+    private fun isDrawnOrSaid(words: String) = parts().any { node -> node.layoutInfo.isPlaced && node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == words } == true }
+
+    /** What is tried again keeps its place and height, says so at once and has no buttons. */
+    @Test fun whatIsTriedAgainKeepsItsPlace() {
+        for (text in listOf(1f, 2f)) {
+            val edit = failed("1", MessageActionKind.Edit).copy(text = "the changed text")
+            val pin = failed("2", MessageActionKind.Pin)
+            page(of(edit, pin), text) {
+                fun top(words: String) = stops().single { it.speech().joinToString() == words }.positionInRoot.y
+                val before = listOf(top("Edit · not saved"), top("“the changed text”"), top("Pin · not saved"))
+                change(of(edit.copy(step = ChangeStep.Saving), pin))
+                assertEquals("at $text", before, listOf(top("Edit · saving…"), top("“the changed text”"), top("Pin · not saved")))
+                assertEquals("only the other can be tried", 1, stops().count { it.speech() == listOf("retry") })
+                assertTrue("${said()}", said().any { "1 change not saved" in it })
+                change(of(pin))
+                assertTrue("it has arrived: ${said()}", !isThere("Edit · ") && !isThere("changed text"))
             }
         }
+    }
+
+    /** A later one of the same thing has arrived, and this one would undo it. */
+    @Test fun whatIsOvertakenCanOnlyBeGivenUp() = page(of(failed("1", MessageActionKind.Edit).copy(text = "older", offers = ChangeOffer.Discard))) {
+        assertEquals(listOf("discard"), buttons())
+        assertEquals(listOf("Discard Edit"), actions().filter { "Edit" in it && it != "Edit" })
+    }
+    private fun buttons() = said().filter { it in listOf("retry", "copy the text", "discard") }
+
+    /** Whether it would undo something newer nobody knows after a new start. What was written is not lost all the same. */
+    @Test fun whatMayBeOvertakenCanBeCopied() {
+        val edit = failed("1", MessageActionKind.Edit).copy(text = "older", offers = ChangeOffer.CopyOrDiscard)
+        for (large in listOf(1f, 2f)) page(of(edit), large) {
+            assertEquals(listOf("copy the text", "discard"), buttons())
+            assertEquals(listOf("Edit · copy the text", "Discard Edit"), actions().filter { "Edit" in it && it != "Edit" })
+            tap("copy the text")
+            assertEquals(listOf<ConversationAction>(ConversationAction.Act("a", MessageAction.CopyChange("1"))), sent)
+        }
+        show({ ConversationScreen(of(edit)) { _, _ -> } }, 360, 640) { assertEquals("a small phone has room for it in one line", 1, part("Edit · not saved").layout().lineCount) }
+        page(of(edit.copy(text = null))) { assertEquals("there is no text to copy", listOf("discard"), buttons()) }
+    }
+
+    /** While the field holds the message, both would decide about the same words. */
+    @Test fun whatTheFieldHoldsIsDecidedThere() = page(of(failed("1", MessageActionKind.Edit).copy(text = "older", offers = ChangeOffer.Nothing), failed("2", MessageActionKind.Pin))) {
+        assertTrue("${said()}", "Edit · not saved" in said() && said().any { "2 changes not saved" in it })
+        assertEquals("those of the pin", listOf("retry", "discard"), buttons())
+        assertEquals(listOf("Retry Pin", "Discard Pin"), actions().filter { it.startsWith("Retry") || it.startsWith("Discard") })
+    }
+
+    /** Nothing can be done any more about a message that is gone. */
+    @Test fun aDeletedMessageHasNoChanges() = page(with(row("a").copy(body = MessageBody.Deleted, actions = emptyList(), changes = listOf(failed("1", MessageActionKind.Edit), failed("2", MessageActionKind.Pin))))) {
+        assertTrue("${said()}", isThere("message deleted") && !isThere("not saved"))
+        assertEquals(emptyList<String>(), actions())
+    }
+
+    /** One arrives while a finger comes down, and nobody has tapped before: the button there is that of another change. */
+    @Test fun aRowThatGoesByItselfLeavesTimeToRead() {
+        val (pin, delete, edit) = Triple(saving("1", MessageActionKind.Pin), failed("2", MessageActionKind.Delete), failed("3", MessageActionKind.Edit))
+        page(of(pin, delete, edit)) {
+            pass(1_100)
+            later()
+            assertTrue("${said()}", "Pin · saving…" in said())
+            change(of(delete, edit))
+            ShadowSystemClock.advanceBy(Duration.ofMillis(300))
+            fun first() = compose.onAllNodes(hasText("discard") and hasClickAction()).onFirst()
+            first().performClick()
+            assertEquals("nobody has read that yet", emptyList<ConversationAction>(), sent)
+            ShadowSystemClock.advanceBy(Duration.ofMillis(300))
+            first().performClick()
+            assertEquals(listOf<ConversationAction>(ConversationAction.Act("a", MessageAction.DiscardChange("2"))), sent)
+        }
+        // One that nobody sees yet moves nothing.
+        page(of(delete)) {
+            change(of(delete, saving("4", MessageActionKind.Pin)))
+            tap("discard")
+            assertEquals(1, sent.size)
+        }
+    }
+
+    /** What has waited its second does not wait again because somebody has looked elsewhere. */
+    @Test fun aRowIsThereAgainAfterAnotherLook() {
+        val many = (1..60).map { row("m$it") }
+        page(with(*many.toTypedArray(), row("a").copy(changes = listOf(saving("1", MessageActionKind.Pin))))) {
+            pass(1_100)
+            assertTrue("${said()}", isThere("Pin · saving…"))
+            compose.onNode(hasScrollToIndexAction()).performScrollToIndex(50)
+            assertTrue("it is out of sight", !isThere("Pin · saving…"))
+            compose.mainClock.autoAdvance = false
+            compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
+            compose.mainClock.advanceTimeByFrame()
+            assertTrue("${said()}", isThere("Pin · saving…"))
+            compose.mainClock.autoAdvance = true
+        }
+    }
+
+    /** The first stop counts what is there now. */
+    @Test fun theLengthOfAListIsThatOfNow() {
+        val sheet = ConversationSheet.Actions("a", recent)
+        fun first() = said().single { it.startsWith("Message actions") }
+        page(with(row("a"), sheet = sheet)) {
+            assertEquals("Message actions · 6 actions", first())
+            change(with(row("a").let { it.copy(actions = it.actions - MessageActionKind.Edit) }, sheet = sheet))
+            assertEquals("Message actions · 5 actions", first())
+        }
+    }
+
+    /** While there is more below, a mark at the right says so. */
+    @Test fun aMarkSaysThatTheListGoesOn() {
+        for ((height, goesOn) in listOf(560 to true, 1200 to false)) show({ ConversationScreen(with(row("a").let { it.copy(actions = it.actions + MessageActionKind.Pin) }, sheet = ConversationSheet.Actions("a", recent))) { _, _ -> } }, 360, height, 2f) {
+            assertEquals("at $height", goesOn, marked())
+            compose.runOnUiThread { list().config[SemanticsActions.ScrollBy].action?.invoke(0f, 5_000f) }
+            compose.waitForIdle()
+            assertEquals("at $height, at the end", false, marked())
+        }
+    }
+    /** Whether something of its colour is drawn where the mark goes, beside the rows. */
+    private fun marked(): Boolean {
+        val view = content
+        val drawn = android.graphics.Bitmap.createBitmap(view.width, view.height, android.graphics.Bitmap.Config.ARGB_8888)
+        compose.runOnUiThread { view.draw(android.graphics.Canvas(drawn)) }
+        val row = rowsOfTheSheet().first { it.boundsInRoot.height > 0 }
+        val at = (row.boundsInRoot.right - Sizes.sheetScrollMarkWidth.value * row.density / 2).toInt()
+        val count = (row.boundsInRoot.top.toInt() until view.height).count { drawn.getPixel(at, it) == Colors.controlEdgePhone.toArgb() }
+        return count > Sizes.sheetScrollMarkWidth.value * row.density
     }
 
     /** Two changes of one message have failed. What a person gives up is the one that they read, and never the message. */
     @Test fun eachFailedChangeIsGivenUpByItself() {
-        val waiting = mutableListOf("change 1" to MessageActionKind.Pin, "change 2" to MessageActionKind.Delete)
-        fun now() = row("a").copy(marks = waiting.take(1).map { (id, what) -> failed(id, what) }.toSet())
-        fun start() = page(with(now())) {
+        val waiting = mutableListOf(failed("change 1", MessageActionKind.Pin), failed("change 2", MessageActionKind.Delete))
+        page(of(*waiting.toTypedArray())) {
             answer = { action ->
                 val change = ((action as ConversationAction.Act).action as MessageAction.DiscardChange).id
-                waiting.removeAll { it.first == change }
-                shown = with(now())
+                waiting.removeAll { it.id == change }
+                shown = of(*waiting.toTypedArray())
             }
-            assertTrue("${said()}", said().any { "Pin · not saved" in it })
-            compose.onNode(hasText("discard") and hasClickAction()).performTouchInput { click(); advanceEventTime(80); click() }
+            fun first() = compose.onAllNodes(hasText("discard") and hasClickAction()).onFirst()
+            assertTrue("${said()}", "Pin · not saved" in said() && "Delete · not saved" in said())
+            first().performTouchInput { click(); advanceEventTime(80); click() }
             compose.waitForIdle()
             assertEquals("two quick taps are one", listOf<ConversationAction>(ConversationAction.Act("a", MessageAction.DiscardChange("change 1"))), sent)
-            assertTrue("the other is there and says what it is: ${said()}", said().any { "Delete · not saved" in it })
+            assertTrue("the other is there: ${said()}", "Delete · not saved" in said() && !isThere("Pin · "))
             assertTrue("and so is the message", isThere("text of a"))
             ShadowSystemClock.advanceBy(Duration.ofMillis(700))
-            tap("discard")
+            first().performClick()
             assertEquals("a slower second tap was meant for the first", 1, sent.size)
             later()
-            tap("discard")
+            first().performClick()
             assertEquals(ConversationAction.Act("a", MessageAction.DiscardChange("change 2")), sent.last())
             assertTrue("nothing failed is left: ${said()}", !isThere("not saved"))
         }
-        start()
     }
 
-    /** The app may need longer than that: whoever taps again as the next one comes has not read it. */
-    @Test fun theNextChangeIsReadBeforeItCanBeGivenUp() = page(with(row("a").copy(marks = setOf(failed("change 1", MessageActionKind.Edit))))) {
+    /** The app may need longer than that: whoever taps again as the next one moves up has not read it. */
+    @Test fun theNextChangeIsReadBeforeItCanBeGivenUp() = page(of(failed("change 1", MessageActionKind.Edit))) {
         tap("discard")
         ShadowSystemClock.advanceBy(Duration.ofSeconds(3))
-        change(with(row("a").copy(marks = setOf(failed("change 2", MessageActionKind.Edit)))))
+        change(of(failed("change 2", MessageActionKind.Edit)))
         ShadowSystemClock.advanceBy(Duration.ofMillis(300))
         tap("discard")
         assertEquals(1, sent.size)
@@ -246,10 +407,10 @@ class HeldMessageTest : OnPhone(conversation) {
     }
 
     /** One's own message that was not sent is given up as itself, and a change by its own id. */
-    @Test fun aChangeIsNotItsMessage() = page(with(row("a").copy(marks = setOf(MessageMark.NotSent, failed("change 1", MessageActionKind.Edit)), actions = unsent))) {
-        assertTrue("${said()}", isThere("not sent") && !isThere("not saved · "))
+    @Test fun aChangeIsNotItsMessage() = page(with(row("a").copy(marks = setOf(MessageMark.NotSent), changes = listOf(failed("change 1", MessageActionKind.Edit)), actions = unsent))) {
+        assertTrue("${said()}", isThere("not sent") && !isThere("not saved"))
         tap("discard")
-        change(with(row("a").copy(marks = setOf(failed("change 1", MessageActionKind.Edit)))))
+        change(of(failed("change 1", MessageActionKind.Edit)))
         later()
         tap("discard")
         assertEquals(listOf<ConversationAction>(ConversationAction.Act("a", MessageAction.Do(MessageActionKind.Discard)), ConversationAction.Act("a", MessageAction.DiscardChange("change 1"))), sent)
@@ -297,7 +458,7 @@ class HeldMessageTest : OnPhone(conversation) {
             show({ ConversationScreen(state.copy(sheet = null)) { _, _ -> } }, width, height, text) { bar = compose.onNode(hasContentDescription("Back to Midgard Crew")).fetchSemanticsNode().inDp().bottom }
             show({ ConversationScreen(state) { _, _ -> } }, width, height, text) {
                 val top = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.PaneTitle)).fetchSemanticsNode().inDp().top
-                assertTrue("at $width x $height, $text: the sheet begins at $top, the bar ends at $bar", top >= bar - 1)
+                assertTrue("at $width x $height, $text: the sheet begins at $top, the bar ends at $bar", top >= bar + 7)
             }
         }
     }
@@ -308,6 +469,29 @@ class HeldMessageTest : OnPhone(conversation) {
             val rows = compose.onAllNodes(hasClickAction()).fetchSemanticsNodes().filter { it.layoutInfo.isPlaced && it.config.getOrNull(SemanticsProperties.Text) != null }
             for (row in rows) assertEquals("${row.config[SemanticsProperties.Text]}", row.size.height.toFloat(), row.boundsInRoot.height, 1f)
             assertTrue("${rows.size}", rows.size >= 7)
+        }
+    }
+
+    private fun list() = compose.onAllNodes(hasScrollAction()).fetchSemanticsNodes().first { SemanticsProperties.VerticalScrollAxisRange in it.config && it.layoutInfo.isPlaced && it.above().any { up -> SemanticsProperties.PaneTitle in up.config } }
+    private fun rowsOfTheSheet() = compose.onAllNodes(hasClickAction()).fetchSemanticsNodes().filter { row -> row.layoutInfo.isPlaced && row.config.getOrNull(SemanticsProperties.Text) != null && row.above().any { it.id == list().id } }
+
+    /** Where they do not all fit the last one in sight is cut in its middle, and what stands over them stays. */
+    @Test fun aListThatGoesOnEndsWithinARow() {
+        val state = with(row("a", "in. I bring the good shields").let { it.copy(actions = it.actions + MessageActionKind.Pin) }, sheet = ConversationSheet.Actions("a", recent))
+        for (height in listOf(560, 600, 640, 680, 720)) show({ ConversationScreen(state) { _, _ -> } }, 360, height, 2f) {
+            val cut = rowsOfTheSheet().filter { it.boundsInRoot.height > 0 && it.boundsInRoot.height < it.size.height - 1 }
+            assertEquals("at $height", 1, cut.size)
+            assertEquals("at $height: the middle", 0.5f, cut.single().run { boundsInRoot.height / size.height }, 0.03f)
+            val react = compose.onNode(hasContentDescription("React with party")).fetchSemanticsNode().boundsInRoot
+            compose.onNode(hasText("Delete") and hasClickAction()).performScrollTo()
+            assertWhole("at $height: the last", compose.onNode(hasText("Delete") and hasClickAction()).fetchSemanticsNode(), keyboard = false, height)
+            assertEquals("at $height: the emoji stay", react, compose.onNode(hasContentDescription("React with party")).fetchSemanticsNode().boundsInRoot)
+        }
+        // On its side there would be nothing left of the rows, and all of it scrolls.
+        show({ ConversationScreen(state) { _, _ -> } }, 640, 320, 2f) {
+            compose.onNode(hasText("Delete") and hasClickAction()).performScrollTo()
+            assertWhole("on its side", compose.onNode(hasText("Delete") and hasClickAction()).fetchSemanticsNode(), keyboard = false, 320)
+            assertTrue("the emoji have gone up", compose.onNode(hasContentDescription("React with party")).fetchSemanticsNode().boundsInRoot.height < 1)
         }
     }
 

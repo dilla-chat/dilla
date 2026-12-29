@@ -214,6 +214,35 @@ class KeyboardTest : OnPhone(conversation) {
         }
     }
 
+    /** What cannot be told from a word that was taken is a new line, and never sends half a message. */
+    @Test fun aSlowInputMethodSendsNothingIncomplete() {
+        method = { true }
+        page { press(KeyEvent.KEYCODE_ENTER); write("a"); write("\n"); assertEquals("a letter was still on its way", 0 to "here it isa\n", sends() to written()) }
+        page {
+            compose("nwo")
+            press(KeyEvent.KEYCODE_ENTER)
+            compose.runOnUiThread { keyboard().run { commitText("now", 1); commitText("\n", 1) } }
+            compose.waitForIdle()
+            assertEquals("the last word was corrected", 0 to "here it isnow\n", sends() to written())
+        }
+        page { repeat(2) { press(KeyEvent.KEYCODE_ENTER) }; repeat(2) { write("\n") }; assertEquals("two presses before the first line came", 1 to "", sends() to written()) }
+        page(open.copy(text = "ask @mi", suggestions = names)) {
+            repeat(2) { press(KeyEvent.KEYCODE_ENTER) }
+            repeat(2) { write("\n") }
+            assertEquals("the first took a name, the second sends", Triple(1, 1, ""), Triple(picked().size, sends(), written()))
+        }
+        // A change stays in the field until the app has it.
+        keepsUp = false
+        page(open.copy(editing = Editing.Open)) {
+            repeat(2) { press(KeyEvent.KEYCODE_ENTER) }
+            write("\n")
+            shown = shown.copy(field = open.copy(editing = Editing.Saving))
+            compose.waitForIdle()
+            write("\n")
+            assertEquals("a change is saved once, and keeps its text", 1 to "here it is", sends() to written())
+        }
+    }
+
     /** Many keep the last word open while one types. What they pass on, or write a line for, they did not want for the word. */
     @Test fun aWordThatIsOnlyOpenIsSentWithTheRest() {
         method = { false }

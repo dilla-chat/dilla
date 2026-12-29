@@ -181,22 +181,22 @@ What this does not say: the emulator runs on a fast computer and paints without 
 - `ConversationSheet` has four more: `actions(id, recent)`, `askDelete(id)`, `whoReacted(id, emoji?)`, `askThrowAway(writing)`. Actions: `delete(id)`, `throwChangeAway(writing)`. `writing` is the number of the text in the field.
 - `Reaction(emoji, count, yours, people)`, `Reactor(person, isYou)`. `people` are those who are known; the others are only counted.
 - `MessageActionKind.unpin`, after `pin`.
-- `MessageMark.saving`: something about the message is on its way. `MessageMark.notSaved(id, what)`: it did not arrive. **`id` is that of the change itself, not of the message**, and `what` is the action that was asked for (`edit`, `delete`, `react`, `pin`, `unpin`). Taking a reaction away is `react` too.
+- `MessageRow.changes`: what of this person's is not with the others yet; see (f) 2. It replaces `MessageMark.saving` and `.notSaved`, which are gone.
 - `MessageAction.retryChange(id)` and `.discardChange(id)`, with the id of the change. **`do(retry)` and `do(discard)` mean the message itself, one that was not sent, and never a change of one.**
 
 ### Rules
 - **A sheet about a message holds its id, and shows the message as it is now.** Rows may come and go behind it. When the message is gone or was deleted, or has no reaction left, the sheet goes too and nothing is sent. This holds for `pickEmoji` as well.
 - In the sheet two quick taps are one, on whichever rows they are: a second tap on an emoji would take the reaction away again.
 - Over the sheet's emoji stands who wrote it and how it begins. What is hidden in it, or is from somebody blocked, is not in that line.
-- **Every list of actions is as high as what it holds:** of a message, a channel, a server and a conversation, and what can be attached (`ActionSheet` on Android). **It grows until the bar at the top of the page would no longer be in sight, and from there on it scrolls.** Where the bar takes more than half of a low screen, the list has half. At the token's 50 % "Delete" was below the edge, with nothing that showed it; D-4.1 draws the sheet at about 61 % itself. The other small sheets, such as questions and "Who reacted", keep the 50 %.
+- **Every list of actions is as high as what it holds,** and scrolls where that is more than there is room for; see (f) 5. "Delete" is always in sight, or it is seen that the list goes on.
 - A message that is not sent offers "Copy text", "Retry" (if it failed) and "Discard". Whoever may not write or react has "Copy text", "Mark unread" and "Report this message", and no row of emoji. The page shows what `actions` holds, in its order.
 - "Delete" in the sheet asks first (`askDelete`), and only the button of the question is `delete(id)`.
 - **Who reacted:** what was held stands first, then the others by how many they are. The page changes between them by itself. If the one that is looked at is taken back, the first is shown.
-  - "Mira, Björn and you reacted with 👍", this person last. With more: "Mira, Björn and 5 others reacted with 👍", the known ones as rows, and "and 4 more". Where too few are known for a true sentence there is none. "Mira, Björn and Ada reacted" is for three in all: of more, two are named and the others counted, also when all are known.
+  - "Mira, Björn and you reacted with 👍", this person last. "Mira, Björn and Ada reacted" is for three in all: of more, two are named and the others counted as "2 others", where all are known. Where not all are known, see (f) 4.
   - They keep the places in which they stood as the sheet opened. A new one stands behind them.
-- **Cancel after a change that was not saved asks first:** "Throw your change away?", "Keep writing", "Throw away". Any other Cancel does not ask. The question stands only while the change with that number is still one that failed: if the message is deleted meanwhile, it goes, and the draft that came back is not touched.
-- `saving`: "saving…" under the message. `notSaved`: what it was and "not saved", as "Delete · not saved", with "retry" and "discard" beside it. Both are drawn and said on every message, also on one that this device cannot read. The two buttons are not in the message's sheet, where a "Discard" beside "Delete" would read as if it were about the message.
-- **Several changes of one message can have failed.** The oldest stands there, and the next one once it is settled. Two of one kind look the same, so **after a tap on either button both take none for a second, and none for half a second from when another change stands there:** a slower second tap must not give up a change that nobody has read. Not dimmed: it is over before anybody would see why.
+- **A change that would be lost is asked about first;** see (f) 3.
+- A change on its way or not saved has a row under the message, also under one that this device cannot read; see (f) 2. Its buttons are not in the message's sheet, where a "Discard" beside "Delete" would read as if it were about the message.
+- After a tap, and after a row has come or gone, the buttons of all of these rows take none for a moment; see (f) 2. Not dimmed: it is over before anybody would see why.
 - After "Reply" or "Edit", from the sheet, a swipe or a reader, the field has the cursor once it holds the answer or the change, and the keyboard opens. **Only the tap does that:** not a draft that answered something before, and not when its original is changed or deleted.
 
 ### What the view-model owes this screen
@@ -207,7 +207,7 @@ What this does not say: the emulator runs on a fast computer and paints without 
 ### What the engine gives today, and what is open
 | What the page shows | Today | Open |
 |---|---|---|
-| Who reacted | up to three: this person first, then the newest (`Reaction.reactors`) | everybody; until then "and 4 more" |
+| Who reacted | up to three: this person first, then the newest (`Reaction.reactors`) | everybody; until then "and {n} more" |
 | A removal, a reaction or a pin on its way, or failed | yes (`PendingAction`: its own `msg_id`, `kind`, `failed`, `reason`); `retry` and `discard` take that id. `retry` refuses one that has not failed, but `discard` also drops one that is still on its way | the view-model looks whether that change has failed before it calls `discard` |
 | Retry of a message whose file is gone | a sentence on the desktop (`shell.message.attachmentGone`) | not on this page yet |
 | The five recent emoji | yes: the engine keeps up to 32, newest first, in the account's record (`emoji.recent`), the same on every device. The sheet shows the first five; what is picked is told to the engine (`picked`). The phone keeps no list of its own | the desktop shows no row to a new account. The phones show the five of the board then, `firstEmoji` in `clients/phone-core/design/values.json`, and they fill the row while fewer than five were picked, without one that stands there already |
@@ -251,12 +251,12 @@ The numbers are those of `Open-T`, which has the words and what a reader hears. 
 - **Enter sends only if the key comes from a real keyboard.** Android: the event's device is there, is not virtual and has an alphabetic keyboard, and the event has no flag of a soft keyboard. So a barcode reader or a remote control does not send, unless it says of itself that it is such a keyboard. iPhone: a `UIKeyCommand` or `pressesBegan`, never `\n` in the text. The Enter of the number block counts. In doubt it is a new line.
 - **A word that the input method has open: the two phones differ, because they give the key to the app at different times.**
   - iPhone: while there is a `markedTextRange`, Enter, the arrows, Tab and Escape belong to the input method. The app has the key first there, and would send a word that is not chosen yet.
-  - Android: the input method always has the key first, whether the field knows of a word or not, as some show it in their own bar only. What it hands on counts as the press at once, and so does a line that it writes for Enter within half a second, if the text is then exactly the old text with that one line at the cursor: the line is taken out again. Anything else that it does with the key was its own, and nothing is sent.
+  - Android: the input method always has the key first, whether the field knows of a word or not, as some show it in their own bar only. What it hands on counts as the press at once, and so does a line that it writes for Enter within half a second, if the text is then exactly the old text with that one line at the cursor: the line is taken out again. Anything else that it does with the key was its own, and nothing is sent. So where a letter was still on its way, or the last word was corrected by that Enter, the press becomes a new line: it cannot be told from a word that was taken, and half a message is worse than a second press.
   - Tried in an emulator (Android 15, Google's keyboard, English, key events of its hardware keyboard): letters and Enter, also in one quick run, Enter held down, and Enter with a word open from the keyboard on the screen. It hands on the arrows and Tab, and with its keys on the screen the first Escape closes those. Not tried: Japanese, Chinese and Korean (the image has none; tests stand for them), other makers' keyboards, a real phone.
 - **One press does one thing.** Only its first event counts and never a repeat, and the press must have begun while the field had the cursor. So Enter that takes a name, or that was still held down from a button or a row before the field had the cursor, does not also send.
 - Shift and Enter make a new line. Enter with another key held is not ours.
 - Where Send is off, Enter does nothing, and it makes no new line either.
-- While a message is changed Enter saves and Escape cancels, as the cross does: after a change that was not saved it asks first. Escape also takes a reply away.
+- While a message is changed Enter saves and Escape cancels, as the cross does, and like it asks first where a change would be lost. Escape also takes a reply away.
 - Enter and Escape go to the open list of names first, and only then to the change or the reply.
 - While names to pick from are open, one of them is marked, the first at the beginning; the arrows go through them and around, Enter and Tab take the marked one, and Escape closes the list until another word begins, also one at the same place in the next message. For the keys there is a list only while the cursor is in such a word and none was picked for it: a list that the app has not taken away yet takes no Enter. The mark is only drawn once such a key was used or a keyboard is connected.
 - With a connected keyboard "Enter sends · Shift + Enter makes a new line" stands below the field, unless the height is short, and the field's hint is "Enter sends".
@@ -269,3 +269,53 @@ The numbers are those of `Open-T`, which has the words and what a reader hears. 
 | Waiting to be let back in | yes, the desktop has the state | how long it can last |
 | How many files a message takes | yes (`MAX_ATTACHMENTS`) | |
 | What failed | yes | |
+
+## (f) The design's second answers of 29 December (`Open2-1`)
+
+`Open2-1.2` (the viewer) comes with (c2), and `Open2-1.11` (the sentence about signing in again) with Home's other answers after this task.
+
+### 1 Report
+- "Report this message" is plain, like every other action. Red is what takes something away or stops it: Discard, Delete, Block.
+
+### 2 A change on its way, or not saved
+- `Change(id, what, step, emoji?, text?, offers)`, with `step` `saving` or `failed`. `MessageRow.changes`: the oldest first. `id` is that of the change itself, not of the message; `what` is the action that was asked for, and taking a reaction away is `react` too. Actions: `retryChange(id)`, `discardChange(id)`, `copyChange(id)`.
+- **The message shows what everybody has**, which is what the engine's state shows, as on the desktop. The change stands only in its row.
+- One row for each, below everything else of the message, 44 high (Android 48): "Edit · saving…", or "Edit" in the text's colour, " · not saved" in red, "retry" and "discard". A reaction is "Reaction 🎉", for a reader "Reaction party". **Without `emoji` it is "Reaction".** With large letters the buttons stand below the words.
+- **A row is shown once its change has been on its way for a second, and at once if it has failed.** The second is the page's own, for each `id`; the engine's state is not held back.
+- **A row that is tried again keeps its place and its height,** says "saving…" at once and has no buttons, neither for a finger nor for a reader.
+- Under a failed "Edit" stands `text` in quotes, two lines and then shortened, also while it is tried again. Not while it is on its way for the first time. Without `text` there is no such line.
+- **Nothing newer is ever overwritten by one tap.** What a row offers once it has failed is `offers`:
+  - `retry`: "retry" and "discard". For an edit only while the message reads as it did when the failure was first seen. The view-model remembers that text.
+  - `discard`: only "discard". The message reads differently now.
+  - `copyOrDiscard`: "copy the text", if there is a `text`, and "discard". The app cannot know, as after a new start, until the engine says it. Copying leaves the change where it is. For a reader the action is "Edit · copy the text".
+  - `nothing`: no buttons and no actions. The field is open with that message, and there it is decided.
+- **The buttons of all rows take no tap** for one second after a tap on one of them, and for half a second after a row has come or gone, also by itself and also if nobody has tapped before. Rows that are there from the start wait for nobody, and a change that is not shown yet counts for nothing.
+- **A deleted message has no rows.** The view-model discards its failed changes with it.
+- For a reader: the message's stop ends with "1 change not saved" or "2 changes not saved"; those on their way are not counted and not told. Each row is a stop, and "Retry Delete" and "Discard Delete" are actions of the message too, for the first four that failed. What fails is told once, as in (e) 2.
+- A message that was not sent has its own row and none of these.
+
+### 3 Leaving a change
+- "Throw your change away?", "The message stays as it was.", "Throw away" as the red button and "Keep editing" below it. Pulling the sheet down, a tap beside it and the way back all keep the change.
+- **The view-model asks** (`askThrowAway(writing)`): on `back`, on `cancel` (the cross and Escape) and on anything that opens another place, and only if the text differs from what the field began with. Not from the message: the two write a mention in different ways. Leaving the app asks nothing.
+- **`throwChangeAway(writing)`** also discards the failed edit that the field stood for, and then goes where the person wanted to go.
+- **"Send tries again" is a new edit** with what stands in the field, never `retryChange`. Once it is in the outbox, every failed edit of that message is discarded, in that order: so the words are always in one of the two.
+- **Leaving while the edit is saved** (`editing` is `saving`) asks nothing. It goes on, and if it fails its row says so.
+- The sheet stands while `editing` is `open` or `failed` with that number. If the message is deleted meanwhile, it goes, and the draft that came back is not touched.
+
+### 4 Who reacted
+- Not all are known: up to three names and "and 4 more", in the sentence ("Mira, Lin, Kari and 4 more reacted with 🧌") and as the last row, 44 high and no button. Nobody is known: no sentence, and one row "4 people". The number is all of them less those named.
+
+### 5 How high a sheet is
+- **Small sheets, all of them, are as high as what they hold, until 8 below the bar at the top of the page.** The 50 % of the token holds no more. If the bar takes more than half of a low page, the sheet has half. Beside a keyboard it may cover the bar, on both phones: there is no room to spare.
+- **If a list does not fit,** the handle and what stands above the list stay, the list scrolls, and the sheet is made lower until its edge cuts a row in the middle. A mark 3 wide stands at the right while there is more below. This is for lists of actions and for who reacted; other small sheets scroll whole, with the mark.
+- If less than one and a half rows would be left, what stands above scrolls along.
+- **The first stop says how long the list is: "Message actions, 7 actions"**, for every list of actions, also Home's and what can be attached. It counts the rows, not the emoji above them. The name of the pane itself stays "Message actions". The catalogue has this for all pages.
+- Not done yet: that the sheets which open at half height also end within a row.
+
+### What the engine gives today, and what is open
+| What the page shows | Today | Open |
+|---|---|---|
+| Several changes of one message | yes, one entry each, and a newer one replaces none (`PendingAction`) | |
+| Which reaction, and the text of an edit | not in `PendingAction` | on the list for the desktop's next release. Until then the view-model fills in `emoji` and `text` from what it sent itself since the start; else they are null. `text` is in the form of the field (`@mira`), and the outbox has another one |
+| That a later change of the same thing has arrived | not said | on the same list. Until then `retry` only for what failed since the start, by the text that the view-model remembers, and `copyOrDiscard` for the edits before that |
+| Who reacted | up to three names and the number | everybody |

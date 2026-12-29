@@ -69,6 +69,7 @@ import chat.dilla.design.Type
 import chat.dilla.design.systemLook
 import java.io.File
 import kotlin.coroutines.resume
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 
 /** What stands in the file `drawn` before an id that has no screen yet, or that the catalogue does not know. */
@@ -175,6 +176,7 @@ internal fun Gallery(request: Request, files: File, models: Models, fixtures: Li
                 val turned = (LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE) == sideways
                 val view = LocalView.current
                 if (turned) LaunchedEffect(look) {
+                    delay(fixture?.after?.toLong() ?: 0L)
                     repeat(FRAMES_TO_SETTLE) { withFrameNanos {} }
                     val more = (view as RootForTest).moveOn(request.part - 1)
                     if (request.pictures) view.waitForDisplay() else repeat(FRAMES_TO_SETTLE) { withFrameNanos {} }

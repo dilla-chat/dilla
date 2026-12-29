@@ -60,7 +60,8 @@
     "the fight, from saturday",
     "what a view",
     "TEXT",
-    "The Midgard Raiding Company"
+    "The Midgard Raiding Company",
+    "“in. I bring the good shields and rope”"
   ],
   "system": [
     "return", "Remind Me",
@@ -248,6 +249,7 @@
     "Voice connected, Lounge. Return to the call": "j3_home_during.voice_connected_in_room_return",
     "Sound output:": "voice_room.sound_output_route_change",
     "Replying to": "shell.composer.replying",
-    "It is removed for everyone in this conversation.": "shell.delete.body"
+    "It is removed for everyone in this conversation.": "shell.delete.body",
+    "Mira, Lin, Kari and 4 more reacted with 🧌": "shell.message.reactedWith"
   }
 }

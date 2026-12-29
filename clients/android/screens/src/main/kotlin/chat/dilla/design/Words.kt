@@ -178,6 +178,11 @@ object Words {
     fun s413ZoomOut(): String =
         stringResource(R.string.s4_13_zoom_out)
 
+    /** {n} actions · for one: {n} action */
+    @Composable
+    fun s413SheetNActions(n: Int): String =
+        pluralStringResource(R.plurals.s4_13_sheet_n_actions, n, n)
+
     /** Catching up… */
     @Composable
     fun s42CatchingUp(): String =
@@ -1433,6 +1438,11 @@ object Words {
     fun c3RemoveInstanceMessagesStillWaitingToBe(): String =
         stringResource(R.string.c3_remove_instance_messages_still_waiting_to_be)
 
+    /** To sign in again you need your password, your second factor and your recovery key. */
+    @Composable
+    fun c3SignInToSignInAgainYou(): String =
+        stringResource(R.string.c3_sign_in_to_sign_in_again_you)
+
     /** Sign in */
     @Composable
     fun c4SignIn(): String =
@@ -1638,10 +1648,50 @@ object Words {
     fun d2OriginalFromBlocked(): String =
         stringResource(R.string.d2_original_from_blocked)
 
+    /** Reaction */
+    @Composable
+    fun d2Reaction(): String =
+        stringResource(R.string.d2_reaction)
+
     /** Waiting to send · no connection */
     @Composable
     fun d2WaitingToSendNoConnection(): String =
         stringResource(R.string.d2_waiting_to_send_no_connection)
+
+    /** {change} · not saved */
+    @Composable
+    fun d2ChangeRowChangeNotSaved(change: String): String =
+        stringResource(R.string.d2_change_row_change_not_saved, change)
+
+    /** {change} · saving… */
+    @Composable
+    fun d2ChangeRowChangeSaving(change: String): String =
+        stringResource(R.string.d2_change_row_change_saving, change)
+
+    /** copy the text */
+    @Composable
+    fun d2ChangeRowCopyTheText(): String =
+        stringResource(R.string.d2_change_row_copy_the_text)
+
+    /** Discard {change} */
+    @Composable
+    fun d2ChangeRowDiscardChange(change: String): String =
+        stringResource(R.string.d2_change_row_discard_change, change)
+
+    /** {n} changes not saved · for one: {n} change not saved */
+    @Composable
+    fun d2ChangeRowNChangesNotSaved(n: Int): String =
+        pluralStringResource(R.plurals.d2_change_row_n_changes_not_saved, n, n)
+
+    /** Reaction {emoji} */
+    @Composable
+    fun d2ChangeRowReactionEmoji(emoji: String): String =
+        stringResource(R.string.d2_change_row_reaction_emoji, emoji)
+
+    /** Retry {change} */
+    @Composable
+    fun d2ChangeRowRetryChange(change: String): String =
+        stringResource(R.string.d2_change_row_retry_change, change)
 
     /** +{n} */
     @Composable
@@ -1657,6 +1707,16 @@ object Words {
     @Composable
     fun d4WhoReacted(): String =
         stringResource(R.string.d4_who_reacted)
+
+    /** and {n} more */
+    @Composable
+    fun d4WhoReactedAndNMore(n: Int): String =
+        stringResource(R.string.d4_who_reacted_and_n_more, n)
+
+    /** {n} people · for one: {n} person */
+    @Composable
+    fun d4WhoReactedNPeople(n: Int): String =
+        pluralStringResource(R.plurals.d4_who_reacted_n_people, n, n)
 
     /** {n} of {total} */
     @Composable
@@ -1898,11 +1958,6 @@ object Words {
     fun eFileIsLargerThan(instance: String): String =
         stringResource(R.string.e_file_is_larger_than, instance)
 
-    /** Keep writing */
-    @Composable
-    fun eKeepWriting(): String =
-        stringResource(R.string.e_keep_writing)
-
     /** {n} to pick from */
     @Composable
     fun eNToPickFrom(n: Int): String =
@@ -1912,21 +1967,6 @@ object Words {
     @Composable
     fun ePaused(): String =
         stringResource(R.string.e_paused)
-
-    /** The message stays as it was. */
-    @Composable
-    fun eTheMessageStaysAsItWas(): String =
-        stringResource(R.string.e_the_message_stays_as_it_was)
-
-    /** Throw away */
-    @Composable
-    fun eThrowAway(): String =
-        stringResource(R.string.e_throw_away)
-
-    /** Throw your change away? */
-    @Composable
-    fun eThrowChangeAway(): String =
-        stringResource(R.string.e_throw_change_away)
 
     /** waiting for the connection */
     @Composable
@@ -1947,6 +1987,26 @@ object Words {
     @Composable
     fun e1NCharactersTooMany(n: Int): String =
         pluralStringResource(R.plurals.e1_n_characters_too_many, n, n)
+
+    /** Keep editing */
+    @Composable
+    fun e1EditLeftKeepEditing(): String =
+        stringResource(R.string.e1_edit_left_keep_editing)
+
+    /** The message stays as it was. */
+    @Composable
+    fun e1EditLeftTheMessageStaysAsIt(): String =
+        stringResource(R.string.e1_edit_left_the_message_stays_as_it)
+
+    /** Throw away */
+    @Composable
+    fun e1EditLeftThrowAway(): String =
+        stringResource(R.string.e1_edit_left_throw_away)
+
+    /** Throw your change away? */
+    @Composable
+    fun e1EditLeftThrowYourChangeAway(): String =
+        stringResource(R.string.e1_edit_left_throw_your_change_away)
 
     /** Enter sends */
     @Composable
