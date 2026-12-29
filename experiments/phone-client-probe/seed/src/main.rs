@@ -1,7 +1,7 @@
 //! probe-seed <public> <control> <invite of the author> <invite of the reader> <new folder> <messages a channel>
 //! One server with 49 text channels and one direct message, 50 groups, written by one person and read by another, each
 //! with the desktop's client against a running test host. The reader's data folder is `<folder>/reader`, its keys (test
-//! keys) `<folder>/keys.txt`, one `<name> <hex>` a line.
+//! keys) `<folder>/keys.txt`, the author's `<folder>/author` and `<folder>/author-keys.txt` for `probe-writer`; one `<name> <hex>` a line.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -147,16 +147,28 @@ async fn main() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     tokio::time::sleep(Duration::from_secs(1)).await;
-    let keys: String = reader
-        .kc
-        .accounts()
-        .iter()
-        .map(|name| {
-            let secret = reader.kc.get(name).ok().flatten().expect("a key");
-            format!("{name} {}\n", hex(&secret))
-        })
-        .collect();
-    std::fs::write(out.join("keys.txt"), keys).expect("keys written");
+    for (person, file) in [(&reader, "keys.txt"), (&author, "author-keys.txt")] {
+        let keys: String = person
+            .kc
+            .accounts()
+            .iter()
+            .map(|name| {
+                let secret = person.kc.get(name).ok().flatten().expect("a key");
+                format!("{name} {}\n", hex(&secret))
+            })
+            .collect();
+        private(&out.join(file), &keys);
+    }
+}
+
+/// Only this account may read it.
+fn private(path: &Path, text: &str) {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = std::fs::OpenOptions::new();
+    let file = file.write(true).create_new(true).mode(0o600).open(path);
+    file.and_then(|mut f| f.write_all(text.as_bytes()))
+        .expect("keys written");
 }
 
 /// The server with its channels, and the reader in it. Answers how many channels it has.

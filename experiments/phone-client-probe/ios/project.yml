@@ -1,0 +1,45 @@
+# The probe's app for the iPhone, and an empty one to stand in front of it, as XcodeGen reads them. The project it makes is
+# never committed. First scripts/build.sh. No team is named here: who signs picks it in Xcode, in the generated project only.
+name: Probe
+options:
+  deploymentTarget:
+    iOS: "18.0"
+packages:
+  binding:
+    path: ../../../target/probe/ios/binding
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    GENERATE_INFOPLIST_FILE: YES
+    INFOPLIST_KEY_UILaunchScreen_Generation: YES
+    MARKETING_VERSION: "0.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  Probe:
+    type: application
+    platform: iOS
+    sources: [App]
+    dependencies:
+      - package: binding
+        product: phone_client_probe
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: chat.dilla.m0 # never chat.dilla.app
+        CODE_SIGN_ENTITLEMENTS: App/Probe.entitlements
+        OTHER_LDFLAGS: ["-framework", "Security", "-framework", "SystemConfiguration", "-liconv"]
+  Stand:
+    type: application
+    platform: iOS
+    sources: [Stand]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: chat.dilla.m0.stand
+schemes:
+  Probe:
+    build:
+      targets:
+        Probe: all
+        Stand: all
+    run:
+      config: Release # A debug build's numbers do not count.
