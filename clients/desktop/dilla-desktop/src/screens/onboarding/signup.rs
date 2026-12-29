@@ -33,7 +33,7 @@ use dilla_client::features::signup::{
     Submitted,
 };
 use dilla_client::instances::Instances;
-use dilla_client::seams::{InstanceConfig, Keychain};
+use dilla_client::seams::{InstanceConfig, InstanceId, Keychain};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, Subscription,
@@ -85,6 +85,7 @@ pub enum Step {
 // the instance manager's in one module (Task 27's `instances::copy`).
 use crate::screens::instances::copy::{
     CANCEL as CONFIRM_CANCEL, CONFIRM_CONNECT, CONFIRM_DETAIL, CONFIRM_INSTANCE, CONFIRM_TITLE,
+    ERROR_IN_USE,
 };
 
 #[derive(Clone)]
@@ -126,6 +127,8 @@ type Printing =
 
 pub struct SignupView {
     root: Option<PathBuf>,
+    /// The instance that this window holds.
+    own: Option<InstanceId>,
     keychain: Arc<dyn Keychain>,
     step: Step,
     busy: bool,
@@ -239,6 +242,11 @@ fn refusal_view(
             let banner = banner(BannerTone::Danger, text, true);
             (None, FieldErrors::default(), banner)
         }
+        SignupError::InUse => (
+            None,
+            FieldErrors::default(),
+            banner(BannerTone::Danger, ERROR_IN_USE.to_owned(), true),
+        ),
         other => (
             None,
             FieldErrors::default(),
@@ -252,9 +260,11 @@ fn refusal_view(
 }
 
 impl SignupView {
-    /// `invite`: an invite handed in (Task 27's `Launch.invite`, the GPUI form of `/welcome?invite=`), shown in step 1.
+    /// `own`: the instance that the window holds. `invite`: an invite handed in (Task 27's `Launch.invite`, the GPUI form
+    /// of `/welcome?invite=`), shown in step 1.
     pub fn new(
         root: Option<PathBuf>,
+        own: Option<InstanceId>,
         keychain: Arc<dyn Keychain>,
         invite: Option<String>,
         window: &mut Window,
@@ -305,6 +315,7 @@ impl SignupView {
         invite_field.update(cx, |s, cx| s.focus(window, cx));
         Self {
             root,
+            own,
             keychain,
             step: Step::Connect,
             busy: false,
@@ -440,7 +451,7 @@ impl SignupView {
         let unfinished = self.held == Held::Unfinished;
         let named = matches!(
             e,
-            SignupError::OtherInstance | SignupError::RateLimited { .. }
+            SignupError::OtherInstance | SignupError::RateLimited { .. } | SignupError::InUse
         );
         if unfinished && !named {
             // The account is there, whatever went wrong now.
@@ -499,6 +510,10 @@ impl SignupView {
     /// Enter outside a field. In a field the field's own Enter (`PressEnter`) submits, and the frame's binding sees the
     /// same keystroke: it is ignored there, so one Enter never takes two steps (step 1 then straight past "Connect").
     fn submit_from_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.leaving.is_some() || self.made.is_some() {
+            // The key is for the dialog's button.
+            return cx.propagate();
+        }
         let in_field = [&self.invite, &self.username, &self.password]
             .iter()
             .any(|f| f.focus_handle(cx).contains_focused(window, cx));
@@ -538,7 +553,10 @@ impl SignupView {
             Some(cfg) => cfg.clone(),
             None => instances.add(server)?,
         };
-        Signup::new(cfg, self.keychain.clone())
+        let own = self.own == Some(cfg.id);
+        let mut flow = Signup::new(cfg, self.keychain.clone())?;
+        flow.window_holds_it(own);
+        Ok(flow)
     }
 
     /// Step 1's Continue: the link is checked (`parse_invite_link`, policy.ts `canonicalInstance`) and nothing is stored
@@ -606,7 +624,6 @@ impl SignupView {
                     this.instance = Some(info);
                     this.finish(submitted, cx);
                 }
-                Ok((Some(Resumed::SigningIn), _)) => cx.emit(WantsSignIn),
                 Ok((Some(Resumed::NotKnown), info)) => {
                     this.instance = Some(info);
                     this.keys_kept(true, window, cx);
@@ -749,7 +766,6 @@ impl SignupView {
                     this.go(Step::Identity, window, cx);
                 }
                 Ok(Resumed::NotKnown) => this.keys_kept(true, window, cx),
-                Ok(Resumed::SigningIn) => cx.emit(WantsSignIn),
                 Err(e) => this.apply_refusal(&e, window, cx),
             },
             window,
@@ -1278,6 +1294,10 @@ impl Render for SignupView {
             Held::Unfinished => "onboarding.startOver.unfinished",
             _ => "onboarding.startOver.unsure",
         };
+        // The one the keys are for: at the invite the link may name another.
+        let keys_for =
+            (self.flow.as_ref()).map_or_else(String::new, |f| host_of(&f.config().server));
+        let known = tf(known, &[("instance", &keys_for)]);
         let (title, loss) = match self.leaving {
             Some(Leaving::SignIn) => (
                 "onboarding.startOver.signInTitle",
@@ -1328,7 +1348,7 @@ impl Render for SignupView {
                     ConfirmDialog::new(
                         "onboarding-start-over",
                         t(title),
-                        format!("{} {}", t(known), t(loss)),
+                        format!("{known} {}", t(loss)),
                         t("onboarding.startOver.confirm"),
                         t("onboarding.startOver.confirm"),
                         t("onboarding.startOver.keep"),
@@ -1380,8 +1400,14 @@ mod tests {
         let seen = handed.clone();
         let (host, vcx) = cx.add_window_view(|window, cx| {
             let view = cx.new(|cx| {
-                let mut v =
-                    SignupView::new(None, Arc::new(MemoryKeychain::new()), None, window, cx);
+                let mut v = SignupView::new(
+                    None,
+                    None,
+                    Arc::new(MemoryKeychain::new()),
+                    None,
+                    window,
+                    cx,
+                );
                 v.instance = Some(InstanceInfo {
                     id: [1; 16],
                     name: "home".into(),
@@ -1800,8 +1826,14 @@ mod tests {
             vcx.run_until_parked();
             if sent_again {
                 assert_eq!(*went_on.lock().unwrap(), None);
-                vcx.simulate_keystrokes("escape");
-                vcx.run_until_parked();
+                // Down and up: a button acts when the key is let go.
+                let keystroke = gpui::Keystroke::parse("enter").unwrap();
+                vcx.simulate_event(gpui::KeyDownEvent {
+                    keystroke: keystroke.clone(),
+                    is_held: false,
+                    prefer_character_input: false,
+                });
+                vcx.simulate_event(gpui::KeyUpEvent { keystroke });
             }
             assert_eq!(went_on.lock().unwrap().as_deref(), Some("first"));
         }

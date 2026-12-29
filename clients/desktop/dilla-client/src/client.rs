@@ -18,6 +18,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use crate::account::Upkeep;
 use crate::auth::AuthToken;
 use crate::features::Area;
+use crate::features::signup::ACCOUNT_SENT_KEY;
 use crate::gateway::frames::Frame;
 use crate::gateway::{GatewayOptions, Refusal, WsGateway};
 use crate::http::ReqwestHttp;
@@ -2582,6 +2583,10 @@ async fn start_steps(
     if !list_published(core).await {
         publish_own_list(api, core, user, device).await?;
     }
+    // The account is finished: no sign-up may take it for one of its own any more, also when its list is open again.
+    with_core(core, |c| c.setting_delete(ACCOUNT_SENT_KEY))
+        .await
+        .map_err(|e| ClientError::Sync(e.code.to_string()))?;
     // controller.ts `enterReady`'s factor gate: an account that owes a second factor stops at factor setup, with no
     // gateway (the instance refuses it until a factor is added).
     let owed = factors_owed(api).await?;

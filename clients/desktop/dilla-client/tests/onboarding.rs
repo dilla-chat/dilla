@@ -11,7 +11,8 @@ use std::time::Duration;
 use dilla_client::Client;
 use dilla_client::features::enrol::{Enrol, check_key};
 use dilla_client::features::signup::{
-    InstanceInfo, NewChannelKind, RegistrationMode, Resumed, Signup, SignupError, channel_name,
+    Held, InstanceInfo, NewChannelKind, RegistrationMode, Resumed, Signup, SignupError,
+    channel_name,
 };
 use dilla_client::http::routes::{self as r, Raw};
 use dilla_client::http::{AuthToken, ReqwestHttp};
@@ -410,6 +411,33 @@ async fn an_account_whose_answer_was_lost_is_finished() {
     }
     added.expect("the written key opens the account");
     stop(client).await;
+}
+
+/// An account that the client's start finishes is finished for good: when its device list is open again later (a failed
+/// removal of a device), no sign-up takes it for one that it may give up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs dillad"]
+async fn a_start_that_finishes_the_account_ends_the_sign_up() {
+    let host = tokio::task::spawn_blocking(|| host::start_host("t25-ended", "127.0.0.1:0", None))
+        .await
+        .unwrap();
+    let invite = host.invites.last().unwrap().clone();
+    let (cfg, kc, _root) = new_device(&host, "ended");
+    let mut signup = Signup::new(cfg.clone(), kc.clone()).unwrap();
+    signup.begin().await.expect("keys");
+    signup.lose_next_device_list();
+    let lost = signup.submit(&invite, "ended", Some(PASSWORD)).await;
+    assert_eq!(lost, Err(SignupError::Stalled));
+    assert_eq!(signup.held(), Ok(Held::Unfinished));
+    drop(signup);
+    stop(start_cfg(&cfg, &kc).await).await;
+
+    open_store(&cfg, kc.as_ref())
+        .unwrap()
+        .device_list_drop()
+        .unwrap();
+    let mut signup = Signup::new(cfg, kc).unwrap();
+    assert_eq!(signup.held(), Ok(Held::Nothing));
 }
 
 /// Another account took the name while the request was lost on its way: it is not taken for one's own, and another name

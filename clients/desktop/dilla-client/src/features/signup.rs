@@ -29,8 +29,9 @@ use crate::client::{Client, ClientError, Inner, REVOKE_CONFIRM};
 use crate::gateway::frames::Value;
 use crate::http::ReqwestHttp;
 use crate::http::routes::{self as r, NoBody, Raw, Secret};
-use crate::instances::Instances;
+use crate::instances::{InstanceError, Instances, empty_instance};
 use crate::seams::{Http, HttpError, InstanceConfig, Keychain, Route};
+use crate::signin::drop_enrolment;
 use crate::state::{ChannelId, CommunityId, UserId};
 use crate::store::{StoreError, open_store};
 use crate::sync::api::{ApiError, Identity, device_refused};
@@ -51,11 +52,12 @@ pub const INVITE_TTL_DAYS: u64 = 7;
 pub const AFK_BUILTIN_POSITION: u64 = 1 << 30;
 /// The store setting a sign-up keeps its join in until the factor is paid (state/settings.ts `PENDING_JOIN_KEY`).
 pub const PENDING_JOIN_KEY: &str = "signup.pendingJoin";
-/// The store's note about the pending keys' account request: [`NOT_SENT`], or [`SENT`] before it goes out. From then on
-/// the instance may have made the account, and the keys are the only way into it. Keys without a note (an app before
-/// desktop alpha.51 made them) count as sent. [`SENT_AGAIN`]: an earlier one may have made it. The note goes when the
-/// finished account is answered.
-const ACCOUNT_SENT_KEY: &str = "signup.accountSent";
+/// The store's note about the account request of this device's keys, whose device id it ends with: [`NOT_SENT`], or
+/// [`SENT`] before it goes out. From then on the instance may have made the account, and the keys are the only way into
+/// it. Pending keys without a note (an app before desktop alpha.51 made them) count as sent. [`SENT_AGAIN`]: an earlier
+/// one may have made it. While the note says "sent", the account is this sign-up's and not finished; it goes when the
+/// account is finished, here or by the client's start.
+pub(crate) const ACCOUNT_SENT_KEY: &str = "signup.accountSent";
 const NOT_SENT: &str = "0";
 const SENT: &str = "1";
 const SENT_AGAIN: &str = "2";
@@ -521,6 +523,9 @@ pub enum SignupError {
     /// The instance could not be reached before anything was created.
     #[error("the instance could not be reached")]
     Network,
+    /// Another window has the instance open: its store stays.
+    #[error("the instance is open in another window")]
+    InUse,
     /// The local store failed.
     #[error("the local store failed: {0}")]
     Store(String),
@@ -539,6 +544,7 @@ impl SignupError {
             Self::RateLimited { .. } => "E_RATE_LIMITED",
             Self::Stalled | Self::Network => "E_NETWORK",
             Self::OtherInstance => "E_CORE_STATE",
+            Self::InUse => "E_IN_USE",
             Self::Store(_) => "E_STORE",
             Self::Other(code) => code,
         }
@@ -548,6 +554,15 @@ impl SignupError {
 impl From<StoreError> for SignupError {
     fn from(e: StoreError) -> Self {
         Self::Store(e.to_string())
+    }
+}
+
+impl From<InstanceError> for SignupError {
+    fn from(e: InstanceError) -> Self {
+        match e {
+            InstanceError::InUse => Self::InUse,
+            e => Self::Store(e.to_string()),
+        }
     }
 }
 
@@ -639,8 +654,6 @@ pub enum Resumed {
     NotKnown,
     /// The account exists and its device list is published: the client can start.
     Done(Submitted),
-    /// A sign-in of this device is under way: it goes on there.
-    SigningIn,
 }
 
 /// The keys that a sign-up holds on this device.
@@ -669,10 +682,16 @@ pub struct Signup {
     instance: Option<InstanceInfo>,
     /// The instance asked to be left alone until then ([`Signup::prove`]).
     wait_until: Option<Instant>,
+    /// The window of this sign-up holds the instance ([`Signup::window_holds_it`]).
+    held_here: bool,
+    /// [`Signup::drop_account`] erased the key, and the folder could not go: it does before the store is opened again.
+    folder_left: bool,
     #[cfg(feature = "testing")]
     fault_account_decode: bool,
     #[cfg(feature = "testing")]
     fault_account_lost: bool,
+    #[cfg(feature = "testing")]
+    fault_list_lost: bool,
 }
 
 impl std::fmt::Debug for Signup {
@@ -734,11 +753,21 @@ impl Signup {
             core: None,
             instance: None,
             wait_until: None,
+            held_here: false,
+            folder_left: false,
             #[cfg(feature = "testing")]
             fault_account_decode: false,
             #[cfg(feature = "testing")]
             fault_account_lost: false,
+            #[cfg(feature = "testing")]
+            fault_list_lost: false,
         })
+    }
+
+    /// Whether the window that runs this sign-up is the one that holds the instance ([`Instances::hold`]). Any other
+    /// holder keeps [`Signup::start_over`] from emptying the store.
+    pub fn window_holds_it(&mut self, held_here: bool) {
+        self.held_here = held_here;
     }
 
     /// The instance this sign-up is for.
@@ -749,6 +778,12 @@ impl Signup {
     fn core(&mut self) -> Result<Arc<Mutex<ClientCore>>, SignupError> {
         if let Some(core) = &self.core {
             return Ok(core.clone());
+        }
+        if self.folder_left {
+            if !empty_instance(self.kc.as_ref(), &self.cfg)? {
+                return Err(SignupError::Store("the data folder could not go".into()));
+            }
+            self.folder_left = false;
         }
         let core = Arc::new(Mutex::new(open_store(&self.cfg, self.kc.as_ref())?));
         self.core = Some(core.clone());
@@ -792,10 +827,8 @@ impl Signup {
     pub async fn begin(&mut self) -> Result<RecoveryKey, SignupError> {
         let instance = self.instance().await?;
         self.reset()?;
-        let key = self.with_core(|c| {
-            c.setting_put(ACCOUNT_SENT_KEY, NOT_SENT)?;
-            c.signup_begin(&instance.id).map(Zeroizing::new)
-        })?;
+        let key = self.with_core(|c| c.signup_begin(&instance.id).map(Zeroizing::new))?;
+        self.note(NOT_SENT)?;
         RecoveryKey::new(key)
     }
 
@@ -822,16 +855,30 @@ impl Signup {
     /// What this device holds of a sign-up. Also after a restart.
     pub fn held(&mut self) -> Result<Held, SignupError> {
         let id = self.identity()?;
-        match id.phase {
-            1 => {}
-            2 if !id.list_published => return Ok(Held::Unfinished),
-            _ => return Ok(Held::Nothing),
-        }
-        let settings = self.with_core(|c| c.settings())?;
-        Ok(match stored_setting(&settings, ACCOUNT_SENT_KEY) {
-            Some(note) if note == NOT_SENT => Held::Keys,
-            _ => Held::Unsure,
+        let noted = self.noted()?;
+        Ok(match (id.phase, noted.as_deref()) {
+            (1, Some(NOT_SENT)) => Held::Keys,
+            (1, _) => Held::Unsure,
+            // An open device list alone says nothing: a finished account has one after a failed removal of a device, and
+            // after a sign-in whose last step failed.
+            (2, Some(SENT | SENT_AGAIN)) if !id.list_published => Held::Unfinished,
+            _ => Held::Nothing,
         })
+    }
+
+    /// What [`ACCOUNT_SENT_KEY`] says of the keys on this device; `None` without a note, or with one of other keys.
+    fn noted(&mut self) -> Result<Option<String>, SignupError> {
+        let own = self.identity()?.device_id.map(|id| hex(&id));
+        let settings = self.with_core(|c| c.settings())?;
+        let note = stored_setting(&settings, ACCOUNT_SENT_KEY);
+        Ok(own
+            .zip(note)
+            .and_then(|(own, note)| note.strip_suffix(&own).map(str::to_owned)))
+    }
+
+    fn note(&mut self, what: &str) -> Result<(), SignupError> {
+        let own = self.identity()?.device_id.ok_or(SignupError::Stalled)?;
+        self.with_core(|c| c.setting_put(ACCOUNT_SENT_KEY, &format!("{what}{}", hex(&own))))
     }
 
     /// A stop in between leaves keys that are asked about, never keys that count as not sent.
@@ -847,18 +894,24 @@ impl Signup {
         })
     }
 
-    /// The core never gives up the keys of an account: its whole store goes, and the instance is listed afresh.
+    /// The core never gives up the keys of an account, so its whole store goes. Refused for any account but the one that
+    /// this sign-up made and never finished, whoever asks, and while another window has the instance open.
     fn drop_account(&mut self) -> Result<(), SignupError> {
+        if self.held()? != Held::Unfinished {
+            return Err(SignupError::Stalled);
+        }
+        let _hold = if self.held_here {
+            None
+        } else {
+            let root = (self.cfg.data_dir.ancestors().nth(2))
+                .ok_or_else(|| SignupError::Store("an instance outside its root".into()))?;
+            Some(Instances::load(root)?.hold(self.cfg.id)?)
+        };
+        // The last handle of the core: dropping it closes the store before its files go.
+        self.core = None;
+        self.folder_left = !empty_instance(self.kc.as_ref(), &self.cfg)?;
         self.auth.clear();
         self.instance = None;
-        self.core = None;
-        let root = (self.cfg.data_dir.ancestors().nth(2))
-            .ok_or_else(|| SignupError::Store("an instance outside its root".into()))?;
-        let mut instances = Instances::load(root)?;
-        instances
-            .remove_erasing(self.cfg.id, &self.cfg.server, self.kc.as_ref())
-            .map_err(|e| SignupError::Store(e.to_string()))?;
-        self.cfg = instances.add(self.cfg.server.clone())?;
         Ok(())
     }
 
@@ -915,7 +968,7 @@ impl Signup {
             Held::Unsure => SENT_AGAIN,
             _ => SENT,
         };
-        self.with_core(|c| c.setting_put(ACCOUNT_SENT_KEY, note))?;
+        self.note(note)?;
         #[cfg(feature = "testing")]
         if std::mem::take(&mut self.fault_account_lost) {
             return Err(SignupError::Stalled);
@@ -939,11 +992,9 @@ impl Signup {
         let finished = async {
             let (user_id, token, expires) =
                 decode_account(&answer.0).ok_or(SignupError::Stalled)?;
-            self.with_core(|c| {
-                // This request made it, whatever went out before.
-                c.setting_put(ACCOUNT_SENT_KEY, SENT)?;
-                c.session_store(&token, expires, expires)
-            })?;
+            // This request made it, whatever went out before.
+            self.note(SENT)?;
+            self.with_core(|c| c.session_store(&token, expires, expires))?;
             self.auth.set(token.as_str());
             drop(token);
             let signer = self.authenticated_signer().await?;
@@ -970,7 +1021,7 @@ impl Signup {
         }
         // Keys that were in doubt before this request stay in doubt.
         if before != Held::Unsure {
-            self.with_core(|c| c.setting_put(ACCOUNT_SENT_KEY, NOT_SENT))?;
+            self.note(NOT_SENT)?;
         }
         Err(refused)
     }
@@ -985,11 +1036,8 @@ impl Signup {
     #[cfg(feature = "testing")]
     pub fn hold_for_test(&mut self, id: [u8; 16], held: Held) {
         let note = if held == Held::Keys { NOT_SENT } else { SENT };
-        self.with_core(|c| {
-            c.setting_put(ACCOUNT_SENT_KEY, note)?;
-            c.signup_begin(&id)
-        })
-        .expect("keys");
+        self.with_core(|c| c.signup_begin(&id)).expect("keys");
+        self.note(note).expect("a note");
         if held == Held::Unfinished {
             let mut signer = [0x66; 32];
             signer[0] = 0x58;
@@ -1013,9 +1061,16 @@ impl Signup {
         self.fault_account_lost = true;
     }
 
+    /// Test fault (feature `testing`): the next device list is lost before it reaches the instance.
+    #[cfg(feature = "testing")]
+    pub fn lose_next_device_list(&mut self) {
+        self.fault_list_lost = true;
+    }
+
     /// signup.ts `resume`: an account registered but not finished (the answer was lost, the app closed) is finished
     /// with the stored session, or with one that the device's key opens ([`Signup::prove`]); keys that were never sent
-    /// are dropped; a published account is [`Resumed::Done`].
+    /// are dropped, and so is a sign-in that was cut short. An account that is not a sign-up's to finish is
+    /// [`Resumed::Done`]: the client's start sees to its device list.
     pub async fn resume(&mut self) -> Result<Resumed, SignupError> {
         let id = self.identity()?;
         match id.phase {
@@ -1024,9 +1079,12 @@ impl Signup {
                 self.drop_keys()?;
                 return Ok(Resumed::Fresh);
             }
-            2 if id.list_published => return Ok(Resumed::Done(self.submitted()?)),
+            2 if self.held()? != Held::Unfinished => return Ok(Resumed::Done(self.submitted()?)),
             1 | 2 => {}
-            _ => return Ok(Resumed::SigningIn),
+            _ => {
+                self.with_core(drop_enrolment)?;
+                return Ok(Resumed::Fresh);
+            }
         }
         // A refusal does not unmake an account that was made.
         let refused = || match id.phase {
@@ -1071,6 +1129,10 @@ impl Signup {
             let (user_id, username) =
                 decode_me(&me).ok_or_else(|| SignupError::Other("E_DECODE account".into()))?;
             let signer = self.authenticated_signer().await?;
+            // Keys of an app that wrote no note: they have made an account now.
+            if self.noted()?.is_none() {
+                self.note(SENT)?;
+            }
             let now = self.http.server_now_s();
             self.complete(&user_id, &username, now, &signer)?;
         }
@@ -1079,11 +1141,12 @@ impl Signup {
 
     /// The finished account, as this device has it. Its request is pending no more.
     fn submitted(&mut self) -> Result<Submitted, SignupError> {
+        let sent_again = self.noted()?.as_deref() == Some(SENT_AGAIN);
         let settings = self.with_core(|c| c.settings())?;
         let submitted = Submitted {
             username: self.identity()?.username,
             pending_join: stored_pending_join(&settings).map(|(c, _)| c),
-            sent_again: stored_setting(&settings, ACCOUNT_SENT_KEY).as_deref() == Some(SENT_AGAIN),
+            sent_again,
         };
         self.with_core(|c| c.setting_delete(ACCOUNT_SENT_KEY))?;
         Ok(submitted)
@@ -1207,6 +1270,10 @@ impl Signup {
             .ok_or_else(|| SignupError::Other("E_CORE_NO_IDENTITY".into()))?;
         let body = self.with_core(|c| c.device_list_body())?;
         let candidate = list_version(&body);
+        #[cfg(feature = "testing")]
+        if std::mem::take(&mut self.fault_list_lost) {
+            return Err(SignupError::Stalled);
+        }
         match self
             .http
             .call::<r::PutDeviceList>(&[&hex(&user)], Raw(body))
@@ -2541,6 +2608,158 @@ mod tests {
         drop(app);
         let mut app = Signup::new(cfg, host.kc.clone()).unwrap();
         assert_eq!(app.identity().unwrap().device_id, own);
+    }
+
+    /// A store that is finished, or was never this sign-up's, is not emptied by "Start over", also not when the function
+    /// that empties it is called directly: whatever the device list and an old note say.
+    #[tokio::test]
+    async fn no_finished_account_is_ever_dropped() {
+        /// An account that is finished here.
+        async fn finished(host: &Asking) -> Signup {
+            host.makes_it();
+            let mut app = host.app();
+            app.begin().await.expect("keys");
+            let made = app.submit("", "ada", Some("a long password")).await;
+            assert_eq!(made.map(|s| s.username), Ok("ada".into()));
+            app
+        }
+        /// A sign-in to another account on `app`'s store, whose device list was not published.
+        fn signed_in(app: &mut Signup) {
+            use crate::sync::value;
+            let store = rusqlite::Connection::open_in_memory().unwrap();
+            let mut other = ClientCore::open(Arc::new(Mutex::new(store))).unwrap();
+            let key = other.signup_begin(&[1; 16]).unwrap();
+            let signer = crate::client::tests::seed_signer();
+            let list = other
+                .signup_complete(&[2; 16], "dag", 1, &signer)
+                .expect("the other account");
+            let sealed = value::decode(&other.sealed_objects().unwrap()).unwrap();
+            let sealed = value::arr(&sealed, 3).unwrap();
+            let root = value::bytes(&sealed[0]).unwrap();
+            app.with_core(|c| {
+                c.enrol_begin(&[1; 16])?;
+                c.enrol_registered(&[2; 16])?;
+                c.enrol_complete(&key, &root, &[], &list, "dag", 2)
+            })
+            .expect("the sign-in");
+        }
+        async fn stays(mut app: Signup, case: &str) {
+            let before = app.identity().unwrap();
+            assert_eq!((before.phase, before.list_published), (2, false), "{case}");
+            assert_eq!(app.held(), Ok(Held::Nothing), "{case}");
+            assert_eq!(app.drop_account(), Err(SignupError::Stalled), "{case}");
+            assert_eq!(app.start_over(), Ok(()), "{case}");
+            let done = app.resume().await;
+            assert!(matches!(done, Ok(Resumed::Done(_))), "{case}: {done:?}");
+            let after = app.identity().unwrap();
+            assert_eq!(after.device_id, before.device_id, "{case}");
+        }
+
+        let host = Asking::new().await;
+        let mut app = finished(&host).await;
+        app.with_core(|c| c.device_list_drop()).unwrap();
+        stays(app, "a revocation failed").await;
+
+        let host = Asking::new().await;
+        host.makes_it();
+        host.answers.lock().unwrap().list = (502, Vec::new());
+        let mut app = host.app();
+        app.begin().await.expect("keys");
+        let made = app.submit("", "ada", Some("a long password")).await;
+        assert_eq!(made, Err(SignupError::Stalled));
+        app.with_core(|c| c.setting_delete(ACCOUNT_SENT_KEY))
+            .unwrap();
+        stays(app, "no note, as an app before alpha.51 leaves it").await;
+
+        // Another account of the instance, on a store where the app was stopped while a sign-up was given up.
+        for note in [None, Some(NOT_SENT), Some(SENT), Some(SENT_AGAIN)] {
+            let host = Asking::new().await;
+            host.sent().await;
+            let mut app = host.app();
+            let of_old = app.with_core(|c| c.settings()).unwrap();
+            let of_old = stored_setting(&of_old, ACCOUNT_SENT_KEY).unwrap();
+            app.with_core(|c| c.signup_reset()).unwrap();
+            let note = note.map(|n| of_old.replacen(SENT, n, 1));
+            app.with_core(|c| match &note {
+                None => c.setting_delete(ACCOUNT_SENT_KEY),
+                Some(note) => c.setting_put(ACCOUNT_SENT_KEY, note),
+            })
+            .unwrap();
+            signed_in(&mut app);
+            stays(app, &format!("a sign-in, with the note {note:?}")).await;
+        }
+    }
+
+    /// The store is emptied where it is: the instance keeps its place in the list, also with a lower one free, and its
+    /// window keeps its hold. An instance that another window holds is left alone.
+    #[tokio::test]
+    async fn starting_over_leaves_the_instance_in_its_window() {
+        let host = Asking::new().await;
+        let root = host.cfg.data_dir.ancestors().nth(2).unwrap().to_path_buf();
+        let mut instances = crate::instances::Instances::load(&root).unwrap();
+        let server = |n: u8| url::Url::parse(&format!("https://{n}.dilla.test/")).unwrap();
+        let mine = instances.add(server(1)).unwrap();
+        instances.remove(host.cfg.id).unwrap();
+        assert!(host.cfg.id.0 < mine.id.0, "a lower place is free");
+        let window = instances.hold(mine.id).unwrap();
+
+        let mut app = Signup::new(mine.clone(), host.kc.clone()).unwrap();
+        app.hold_for_test([1; 16], Held::Unfinished);
+        let keys = app.identity().unwrap().device_id;
+        assert_eq!(app.start_over(), Err(SignupError::InUse));
+        assert_eq!(app.held(), Ok(Held::Unfinished));
+        assert_eq!(app.identity().unwrap().device_id, keys);
+
+        app.window_holds_it(true);
+        assert_eq!(app.start_over(), Ok(()));
+        assert_eq!(app.held(), Ok(Held::Nothing));
+        assert_eq!(app.identity().unwrap().phase, 0);
+        let listed = crate::instances::Instances::load(&root).unwrap();
+        let [listed] = listed.list() else {
+            panic!("one instance")
+        };
+        assert_eq!((listed.id, &listed.server), (mine.id, &mine.server));
+        assert_eq!(app.config().id, mine.id);
+        drop(window);
+    }
+
+    /// The key is gone and the folder could not go: the account is given up all the same, and the rest goes before the
+    /// store is opened again.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_folder_that_stayed_goes_before_the_next_open() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let host = Asking::new().await;
+        let mut app = host.app();
+        app.hold_for_test([1; 16], Held::Unfinished);
+        let stuck = host.cfg.data_dir.join("stuck");
+        std::fs::create_dir(&stuck).unwrap();
+        std::fs::write(stuck.join("file"), b"x").unwrap();
+        let mode = |m| std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(m));
+        mode(0o500).unwrap();
+        assert_eq!(app.start_over(), Ok(()));
+        assert!(host.kc.accounts().is_empty(), "the key is gone");
+        assert!(matches!(app.held(), Err(SignupError::Store(_))));
+        mode(0o700).unwrap();
+        assert_eq!(app.held(), Ok(Held::Nothing));
+        assert!(!stuck.exists());
+    }
+
+    /// A sign-in that was closed at the recovery key holds the key of no account: a sign-up starts afresh over it.
+    #[tokio::test]
+    async fn a_sign_in_that_was_cut_short_is_no_hindrance() {
+        let host = Asking::new().await;
+        let mut app = host.app();
+        app.with_core(|c| {
+            c.enrol_begin(&[1; 16])?;
+            c.enrol_registered(&[2; 16])?;
+            c.session_store("pending", 1 << 40, 1 << 40)
+        })
+        .unwrap();
+        assert_eq!(app.resume().await, Ok(Resumed::Fresh));
+        assert_eq!(app.identity().unwrap().phase, 0);
+        assert_eq!(app.stored_session(), Ok(None));
+        app.begin().await.expect("keys");
     }
 
     /// Which request made the account is not known once a second one went out, so the person is told the name it has: once,

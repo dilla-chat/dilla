@@ -395,6 +395,17 @@ pub fn delete_instance_key(kc: &dyn Keychain, cfg: &InstanceConfig) -> Result<()
     kc.delete(&account).map_err(|_| InstanceError::Keychain)
 }
 
+/// Empties instance `cfg` where it is: its key goes first ([`delete_instance_key`]), so nothing that stays can be read,
+/// then its data dir. It stays listed, and its next open makes a new store. For a caller that has closed the store and
+/// knows that nobody else has it open. On an error nothing is gone; `false`: the key is, and the folder could not go.
+pub(crate) fn empty_instance(
+    kc: &dyn Keychain,
+    cfg: &InstanceConfig,
+) -> Result<bool, InstanceError> {
+    delete_instance_key(kc, cfg)?;
+    Ok(remove_dir_if_present(&cfg.data_dir).is_ok())
+}
+
 /// Reads and parses the list under `root`; a missing list is empty and has no install id yet.
 fn read_listing(root: &Path) -> Result<Listing, StoreError> {
     match fs::read(root.join(LIST_FILE)) {

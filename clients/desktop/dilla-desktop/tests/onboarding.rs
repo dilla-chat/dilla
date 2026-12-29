@@ -513,6 +513,181 @@ fn invite_name_written_key_lands_in_server() {
     std::thread::spawn(move || stopped.stop()).join().unwrap();
 }
 
+/// The sign-up as the shipped app shows it: instance `cfg` of `launch` in a window that holds it.
+fn sign_up_window(
+    cx: &mut TestAppContext,
+    launch: &dilla_desktop::Launch,
+    cfg: &dilla_client::seams::InstanceConfig,
+) -> VisualTestContext {
+    let open = cx.windows();
+    cx.update(|cx| {
+        dilla_desktop::windows::open_instance(cx, launch, cfg.clone(), None, true).expect("opens");
+    });
+    let windows = cx.windows();
+    let window = windows.iter().find(|w| !open.contains(w)).unwrap();
+    let mut vcx = VisualTestContext::from_window(*window, cx);
+    until(&mut vcx, "the sign-up", |vcx| {
+        shown(vcx, "onboarding-invite")
+    });
+    vcx
+}
+
+fn shown(vcx: &mut VisualTestContext, id: &'static str) -> bool {
+    vcx.update(|window, _| window.refresh());
+    vcx.run_until_parked();
+    vcx.debug_bounds(id).is_some()
+}
+
+/// Whether the window says `text`.
+fn says(vcx: &mut VisualTestContext, text: &str) -> bool {
+    vcx.update(|window, _| {
+        window.activate_a11y_for_test();
+        window.refresh();
+    });
+    vcx.run_until_parked();
+    let tree = vcx.update(|window, _| window.a11y_tree_update());
+    let mut nodes = tree.iter().flat_map(|t| &t.nodes);
+    nodes.any(|(_, n)| {
+        let texts = [n.label(), n.value(), n.description()];
+        texts.iter().flatten().any(|l| l.contains(text))
+    })
+}
+
+fn until(
+    vcx: &mut VisualTestContext,
+    what: &str,
+    mut done: impl FnMut(&mut VisualTestContext) -> bool,
+) {
+    let deadline = std::time::Instant::now() + WAIT;
+    while !done(vcx) {
+        assert!(std::time::Instant::now() < deadline, "timed out: {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn press(vcx: &mut VisualTestContext, id: &'static str) {
+    assert!(shown(vcx, id), "{id}");
+    let at = vcx.debug_bounds(id).unwrap();
+    vcx.simulate_click(at.center(), gpui::Modifiers::none());
+    vcx.run_until_parked();
+}
+
+/// "Start over", and yes to its question (the caret is on "Keep trying"), which names the instance `at`.
+fn start_over(vcx: &mut VisualTestContext, at: &str) {
+    press(vcx, "onboarding-banner-secondary");
+    assert!(shown(vcx, "confirm-tone-onboarding-start-over-danger"));
+    let question =
+        dilla_desktop::strings::tf("onboarding.startOver.unfinished", &[("instance", at)]);
+    assert!(says(vcx, &question));
+    vcx.simulate_keystrokes("tab");
+    // Down and up: a button acts when the key is let go.
+    let keystroke = gpui::Keystroke::parse("enter").unwrap();
+    vcx.simulate_event(gpui::KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    vcx.simulate_event(gpui::KeyUpEvent { keystroke });
+    assert!(!shown(vcx, "confirm-tone-onboarding-start-over-danger"));
+}
+
+/// A device with two instances in its list: another one, then `host`.
+fn two_instances(
+    host: &world::Host,
+    tag: &str,
+) -> (
+    ScratchDir,
+    dilla_desktop::Launch,
+    Arc<dilla_client::keychain::MemoryKeychain>,
+    [dilla_client::seams::InstanceConfig; 2],
+) {
+    let root = scratch_dir(tag);
+    let mut list = dilla_client::instances::Instances::load(&root).unwrap();
+    let mut add = |server: &str| list.add(url::Url::parse(server).unwrap()).unwrap();
+    let cfgs = [add("https://other.dilla.test/"), add(&host.public)];
+    let kc = Arc::new(dilla_client::keychain::MemoryKeychain::new());
+    let launch = dilla_desktop::Launch::live(Some(root.to_path_buf()), kc.clone());
+    (root, launch, kc, cfgs)
+}
+
+/// An account that the instance made and this device did not finish, given up in the shipped app's windows: the window of
+/// another instance says why it cannot, and the instance's own window, which holds it, does it and goes on with a new
+/// sign-up of the same place in the list.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_made_account_is_given_up_in_its_own_window(cx: &mut TestAppContext) {
+    use dilla_client::features::signup::{Held, Signup, SignupError};
+    let host = world::start_host("t8-over", "127.0.0.1:0", None);
+    let invite = host.invites.last().unwrap().clone();
+    let link = format!("{}/i/{invite}", host.public.trim_end_matches('/'));
+    let (root, launch, kc, [other, cfg]) = two_instances(&host, "t8-over");
+    install(cx);
+    cx.executor().allow_parking();
+    let mut own = sign_up_window(cx, &launch, &cfg);
+    let mut elsewhere = sign_up_window(cx, &launch, &other);
+
+    let signup = || Signup::new(cfg.clone(), kc.clone()).unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let mut signup = signup();
+        signup.begin().await.expect("keys");
+        signup.lose_next_device_list();
+        let made = signup.submit(&invite, "given.up", Some(world::PASSWORD));
+        assert_eq!(made.await, Err(SignupError::Stalled));
+    });
+    assert_eq!(signup().held(), Ok(Held::Unfinished));
+    // From here on the instance does not answer.
+    drop(host);
+
+    let made = dilla_desktop::strings::t("onboarding.error.unfinished");
+    let in_use = dilla_desktop::screens::instances::copy::ERROR_IN_USE;
+    for vcx in [&mut elsewhere, &mut own] {
+        vcx.simulate_input(&link);
+        vcx.simulate_keystrokes("enter");
+        until(vcx, "what the device knows", |vcx| says(vcx, made));
+    }
+    let at = cfg.server.authority();
+    start_over(&mut elsewhere, at);
+    assert!(says(&mut elsewhere, in_use));
+    assert_eq!(signup().held(), Ok(Held::Unfinished));
+
+    start_over(&mut own, at);
+    assert!(!says(&mut own, made) && !says(&mut own, in_use));
+    assert!(shown(&mut own, "onboarding-invite"));
+    assert_eq!(signup().held(), Ok(Held::Nothing));
+    let list = dilla_client::instances::Instances::load(&root).unwrap();
+    let ids: Vec<_> = list.list().iter().map(|c| c.id).collect();
+    assert_eq!(ids, [other.id, cfg.id]);
+    assert!(list.hold(cfg.id).is_err(), "its window holds it still");
+    cx.update(dilla_desktop::windows::release_all);
+}
+
+/// A sign-in that was closed at the recovery key does not stand in the way of a new account.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_sign_in_that_was_cut_short_leaves_the_sign_up_open(cx: &mut TestAppContext) {
+    let host = world::start_host("t8-cut", "127.0.0.1:0", None);
+    let invite = host.invites.last().unwrap().clone();
+    let (_root, launch, kc, [_, cfg]) = two_instances(&host, "t8-cut");
+    {
+        let mut core = dilla_client::store::open_store(&cfg, kc.as_ref()).unwrap();
+        core.enrol_begin(&[1; 16]).unwrap();
+        core.enrol_registered(&[2; 16]).unwrap();
+    }
+    install(cx);
+    cx.executor().allow_parking();
+    let mut vcx = sign_up_window(cx, &launch, &cfg);
+    vcx.simulate_input(&format!("{}/i/{invite}", host.public.trim_end_matches('/')));
+    vcx.simulate_keystrokes("enter");
+    until(&mut vcx, "the account step", |vcx| {
+        shown(vcx, "onboarding-username")
+    });
+    cx.update(dilla_desktop::windows::release_all);
+}
+
 /// Final review M11: a create or join opened from a window's own control opens in that window, whichever window is
 /// active: with two instance windows, the "+" of the one behind never runs through the front one's client.
 #[gpui::test]

@@ -353,6 +353,16 @@ pub fn normalise_recovery_key(typed: &str) -> Zeroizing<String> {
     key
 }
 
+/// An enrolment that is not finished goes, with its pending session: it holds the keys of no account.
+pub(crate) fn drop_enrolment(c: &mut ClientCore) -> Result<(), dilla_core::client::ClientError> {
+    let id = c.identity()?;
+    if crate::sync::api::Identity::decode(&id).is_some_and(|i| i.phase == 3) {
+        c.enrol_reset()?;
+        c.session_clear()?;
+    }
+    Ok(())
+}
+
 impl SignIn {
     /// A sign-in against `cfg`'s instance; nothing is sent yet.
     pub fn new(cfg: InstanceConfig, kc: Arc<dyn Keychain>) -> Result<Self, SignInError> {
@@ -430,14 +440,7 @@ impl SignIn {
         self.bound_first_factor = false;
         self.used_passkey = false;
         if self.core.is_some() {
-            let _ = self.with_core(|c| {
-                let id = c.identity()?;
-                if crate::sync::api::Identity::decode(&id).is_some_and(|i| i.phase == 3) {
-                    c.enrol_reset()?;
-                    c.session_clear()?;
-                }
-                Ok(())
-            });
+            let _ = self.with_core(drop_enrolment);
         }
         self.auth.clear();
     }
@@ -746,9 +749,12 @@ impl SignIn {
                 match crate::sync::api::Identity::decode(&c.identity()?) {
                     // An unregistered enrolment left by an earlier attempt is reused.
                     Some(i) if i.phase == 3 && i.user_id.is_none() => Ok(i.device_id),
-                    _ => c
-                        .enrol_begin(&instance.0)
-                        .map(|pair| decode_device_id(&pair)),
+                    // A registered one whose session this ceremony does not hold is of no use: the app was closed on it.
+                    _ => {
+                        drop_enrolment(c)?;
+                        c.enrol_begin(&instance.0)
+                            .map(|pair| decode_device_id(&pair))
+                    }
                 }
             })?
             .ok_or_else(|| SignInError::Other("E_CORE_DECODE".into()))?;
@@ -914,11 +920,9 @@ impl SignIn {
     fn wipe(&mut self) -> Result<(), SignInError> {
         // The last handle of the core: dropping it closes the store before its files go.
         self.core = None;
-        crate::instances::delete_instance_key(self.kc.as_ref(), &self.cfg)
-            .map_err(|e| SignInError::Store(e.to_string()))?;
-        match std::fs::remove_dir_all(&self.cfg.data_dir) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        match crate::instances::empty_instance(self.kc.as_ref(), &self.cfg) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(SignInError::Store("the data folder could not go".into())),
             Err(e) => Err(SignInError::Store(e.to_string())),
         }
     }
@@ -1185,6 +1189,51 @@ mod tests {
             .enrol_complete(&key, &root, &state, &list, "dag", 1_700_000_100)
             .map_err(|e| complete_error(&e));
         assert_eq!(e, Err(SignInError::Other("E_CORE_STATE".into())));
+    }
+
+    /// The app was closed at the recovery key, with the device registered: the next sign-in registers it afresh at once.
+    #[tokio::test]
+    async fn a_sign_in_that_was_cut_short_starts_again() {
+        use crate::client::tests::{challenge_answer, http_host};
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        let mut document = dilla_core::cbor::Encoder::new();
+        document.array(11).null().null().null().bytes(&[1; 16]);
+        document.uint(1).text("home").uint(1).array(1).uint(0);
+        document.uint(1).null();
+        document.bytes(&crate::client::tests::seed_signer());
+        let document = document.into_vec();
+        let server = http_host(move |r| {
+            seen.lock().unwrap().push(r.path.clone());
+            match r.path.as_str() {
+                "/v1/instance" => (200, document.clone()),
+                p if p.ends_with("/sessions/challenge") => (200, challenge_answer()),
+                _ => (502, Vec::new()),
+            }
+        })
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = crate::instances::Instances::load(dir.path())
+            .unwrap()
+            .add(server)
+            .unwrap();
+        let kc = Arc::new(crate::keychain::MemoryKeychain::new());
+        let mut flow = SignIn::new(cfg, kc).unwrap();
+        let old = flow
+            .with_core(|c| {
+                let pair = c.enrol_begin(&[1; 16])?;
+                c.enrol_registered(&[2; 16])?;
+                c.session_store("pending", 1 << 40, 1 << 40)?;
+                Ok(decode_device_id(&pair).unwrap())
+            })
+            .unwrap();
+        flow.hold(Zeroizing::new("login".into()), Owed::Nothing);
+        let refused = flow.register().await;
+        assert_eq!(refused, Err(SignInError::Other("E_HTTP".into())));
+        let asked = asked.lock().unwrap();
+        let session = asked.iter().find(|p| p.ends_with("/sessions"));
+        let session = session.expect("the device asks for its session");
+        assert!(!session.contains(&hex(&old)), "with new keys");
     }
 
     #[test]

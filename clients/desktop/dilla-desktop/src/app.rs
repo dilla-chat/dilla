@@ -630,7 +630,8 @@ impl AppView {
     /// The sign-up (Task 25), with the invite this window was opened with (Task 27's `Launch.invite`) in step 1.
     fn show_signup(&mut self, invite: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let (root, keychain) = (self.launch.root.clone(), self.launch.keychain.clone());
-        let view = cx.new(|cx| SignupView::new(root, keychain, invite, window, cx));
+        let own = self.launch.instance;
+        let view = cx.new(|cx| SignupView::new(root, own, keychain, invite, window, cx));
         self._subscriptions = vec![
             cx.subscribe_in(&view, window, |this, _, done: &SignedUp, window, cx| {
                 this.after_signup = true;
