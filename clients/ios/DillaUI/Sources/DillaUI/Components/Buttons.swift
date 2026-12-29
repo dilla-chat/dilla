@@ -18,6 +18,9 @@ struct WideButton: View {
   var off = false
   let action: () -> Void
 
+  /// An arrow at the end is a drawing.
+  private var spokenTitle: String { title.hasSuffix(" →") ? String(title.dropLast(2)) : title }
+
   var body: some View {
     Button(action: action) {
       HStack(spacing: Sizes.buttonGap) {
@@ -33,7 +36,7 @@ struct WideButton: View {
     }
     .buttonStyle(.plain)
     .disabled(isOff)
-    .accessibilityLabel(Text(said: title.replacing(" →", with: "").plain)).accessibilityValue(Text(said: busy && !saysBusy ? Words.s41CheckingWithTheServer() : ""))
+    .accessibilityLabel(Text(said: spokenTitle.plain)).accessibilityValue(Text(said: busy && !saysBusy ? Words.s41CheckingWithTheServer() : ""))
   }
 
   private var isOff: Bool { off || busy }

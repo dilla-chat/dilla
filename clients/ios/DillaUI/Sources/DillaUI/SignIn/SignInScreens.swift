@@ -19,6 +19,9 @@ struct StartScreen: View {
 
   private var asksToForget: Bool { if case .unknown(_, _, forgetting: true) = state.unfinished { true } else { false } }
 
+  /// While something is checked or wrong, the page is about that alone.
+  private var isAtRest: Bool { !state.checking && state.problem == nil }
+
   private var page: some View {
     FormScreen(title: Words.a1StartYourPeople()) {
       BrandHeader()
@@ -26,7 +29,7 @@ struct StartScreen: View {
         Text(verbatim: Words.a1StartYourPeople()).type(Type.welcome)
         HStack(alignment: .center, spacing: Sizes.fieldGap) {
           Text(verbatim: Words.a1StartYourInstance()).type(Type.welcome)
-          if !look.isLarge && state.problem == nil && !state.checking { Caret() } // no room beside the largest text
+          if !look.isLarge && isAtRest { Caret() } // no room beside the largest text
         }
       }
       .foregroundStyle(Colors.text).padding(.top, Sizes.startTitleTop)
@@ -38,7 +41,7 @@ struct StartScreen: View {
         TextButton(title: Words.bootRevokedAction(), quiet: true) { send(.forgetDevice) }.disabled(state.checking).frame(maxWidth: .infinity)
       case nil: EmptyView()
       }
-      Text(verbatim: Words.a1StartConnectToTheDillaAddress()).type(Type.body).foregroundStyle(look.colors.textQuiet).padding(.top, Sizes.fieldBelow)
+      if isAtRest { Text(verbatim: Words.a1StartConnectToTheDillaAddress()).type(Type.body).foregroundStyle(look.colors.textQuiet).padding(.top, Sizes.fieldBelow) }
 
       LabelledField(
         label: Words.onboardingConnectInvite(), text: state.invite.text, kind: .invite, placeholder: Words.a1StartHttps(),
@@ -46,7 +49,7 @@ struct StartScreen: View {
         helper: (Words.a1StartPaste(), { send(.pasteInvite) }), submit: { send(.connect) }
       ) { send(.editInvite(Secret($0))) }
       .padding(.top, Sizes.formFieldTop)
-      Text(verbatim: Words.a1StartTheQuickestWayInTap()).type(Type.interface).foregroundStyle(look.colors.textQuiet).padding(.top, Sizes.fieldLabelGap)
+      if isAtRest { Text(verbatim: Words.a1StartTheQuickestWayInTap()).type(Type.interface).foregroundStyle(look.colors.textQuiet).padding(.top, Sizes.fieldLabelGap) }
 
       GroupLabel(text: Words.keyboardOr(), centered: true).padding(.vertical, Sizes.groupLabelPaddingTop)
       LabelledField(
@@ -55,8 +58,8 @@ struct StartScreen: View {
       ) { send(.editAddress($0)) }
     } foot: {
       VStack(alignment: .leading, spacing: 0) {
-        GroupLabel(text: Words.a1StartYourInstances())
-        if state.instances.isEmpty {
+        if isAtRest || !state.instances.isEmpty { GroupLabel(text: Words.a1StartYourInstances()) }
+        if isAtRest && state.instances.isEmpty {
           Text(verbatim: Words.a1StartAnInstanceYouConnectTo()).type(Type.interface).foregroundStyle(look.colors.textQuiet).padding(.top, Sizes.fieldLabelGap)
         }
         ForEach(state.instances) { instance in
@@ -141,17 +144,24 @@ struct SignInScreen: View {
       }
       .padding(.top, Sizes.formButtonTop)
 
-      GroupLabel(text: Words.a2Step1OtherWays()).padding(.top, Sizes.formFieldTop).padding(.bottom, Sizes.fieldBelow)
-      if state.passkey == .notPossibleHere {
-        Text(verbatim: Words.aPasskeysCantBeUsedWith()).type(Type.interface).foregroundStyle(look.colors.textQuiet).padding(.bottom, Sizes.buttonGap)
-      } else {
-        WideButton(title: Words.factorSigninUsePasskey(), kind: .secondary, off: state.busy) { send(.usePasskey) }.padding(.bottom, Sizes.buttonGap)
-      }
-      WideButton(title: Words.factorSigninOidcSubmit(), kind: .secondary, isLight: true, off: state.busy) { send(.useIdentityProvider) }
-      Text(ours: Words.a2Step1BothOpenInstanceInA(instance: instance)).type(Type.interface).foregroundStyle(look.colors.textQuiet).padding(.top, Sizes.rowGap)
+      if isOpen { otherWays }
     } foot: {
-      if !state.accountMayExist { TextButton(title: Words.a2Step1HaveAnInviteCreateAn()) { send(.createAccount) }.disabled(state.busy) }
+      if state.problem == nil && !state.accountMayExist { TextButton(title: Words.a2Step1HaveAnInviteCreateAn()) { send(.createAccount) }.disabled(state.busy) }
     }
+  }
+
+  /// While something is wrong with this way, the page is about that alone. An account that may exist is nothing wrong with it.
+  private var isOpen: Bool { state.problem == nil || state.problem == .accountMayExist }
+
+  @ViewBuilder private var otherWays: some View {
+    GroupLabel(text: Words.a2Step1OtherWays()).padding(.top, Sizes.formFieldTop).padding(.bottom, Sizes.fieldBelow)
+    if state.passkey == .notPossibleHere {
+      Text(verbatim: Words.aPasskeysCantBeUsedWith()).type(Type.interface).foregroundStyle(look.colors.textQuiet).padding(.bottom, Sizes.buttonGap)
+    } else {
+      WideButton(title: Words.factorSigninUsePasskey(), kind: .secondary, off: state.busy) { send(.usePasskey) }.padding(.bottom, Sizes.buttonGap)
+    }
+    WideButton(title: Words.factorSigninOidcSubmit(), kind: .secondary, isLight: true, off: state.busy) { send(.useIdentityProvider) }
+    Text(ours: Words.a2Step1BothOpenInstanceInA(instance: instance)).type(Type.interface).foregroundStyle(look.colors.textQuiet).padding(.top, Sizes.rowGap)
   }
 
   /// While the instance's page lies over the app.
@@ -193,7 +203,7 @@ struct SignInScreen: View {
 
   private var secondFactor: some View {
     StepPage(place: state.place, step: .signIn(2), title: Words.factorChooseTitle(), text: Words.factorChooseRequired(instance: instance)) {
-      FactorChoice(instance: instance, chosen: $factor).padding(.top, Sizes.fieldPadding)
+      FactorChoice(passkey: Words.a2FaceIdTouchIdOrA(), chosen: $factor).padding(.top, Sizes.fieldPadding)
     } foot: {
       WideButton(title: Words.a5Continue(), arrow: !state.busy, busy: state.busy) { send(.addSecondFactor(factor)) }
     }
@@ -338,11 +348,7 @@ struct AddDeviceScreen: View {
 
   @ViewBuilder private var note: some View {
     if let wrong {
-      VStack(alignment: .leading, spacing: Sizes.fieldErrorGap) {
-        ProblemLine(text: wrong)
-        if case .wrongKey(let groups) = state.problem, let words = groupsToLookAt(groups) { Text(verbatim: words).type(Type.interface).foregroundStyle(Colors.textStrong) }
-      }
-      .padding(.top, Sizes.fieldPadding)
+      ProblemLine(text: wrong, after: whereToLook).padding(.top, Sizes.fieldPadding)
     } else if state.problem == .connectionDropped {
       Dropped(isBusy: state.adding) { send(.add) }.padding(.top, Sizes.formTitleTop)
     } else if state.problem == .tooManyDevices {
@@ -350,10 +356,12 @@ struct AddDeviceScreen: View {
       BannerView(kind: .warning, text: state.mayHaveArrived ? Words.b1PhoneMayBeAdded() : tooMany, detail: state.mayHaveArrived ? tooMany : nil, button: (Words.j1TryAgain(), { send(.add) }), isBusy: state.adding).padding(.top, Sizes.formTitleTop)
     } else if case .tooManyTries(let seconds) = state.problem {
       BannerView(kind: .warning, text: seconds.map { Words.signinErrorTooMany(seconds: $0) } ?? Words.onboardingErrorRateLimitedNoWait(), isCountdown: seconds != nil).padding(.top, Sizes.formTitleTop)
-    } else {
+    } else if !state.adding {
       Text(verbatim: Words.b1ItIsThe52Characters()).type(Type.interface).foregroundStyle(look.colors.textQuiet).padding(.top, Sizes.fieldPadding)
     }
   }
+
+  private var whereToLook: String? { if case .wrongKey(let groups) = state.problem { groupsToLookAt(groups) } else { nil } }
 
   private func groupsToLookAt(_ groups: [Int]) -> String? {
     guard groups.count != 1 else { return Words.b1LookAtGroup(group: String(groups[0])) }

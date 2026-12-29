@@ -1,8 +1,6 @@
 // The pages of the gallery that show the design's component sheets, one for each heading of a sheet. No screen of the client uses
 // these: they only gather the states of the components that the screens are made of.
 
-public enum SheetHeight: Equatable, Sendable, CaseIterable { case small, half, full }
-
 /// The banners of the sheet.
 public enum SampleBanner: Banner, CaseIterable {
   case messageGone, numberChanged, reportRefused
@@ -45,7 +43,8 @@ public enum ComponentPage: Equatable, Sendable, Discreet {
   case attach
   case emoji(EmojiState)
   // Components 4
-  case sheet(SheetHeight)
+  /// The three heights: what a long press on a channel opens, who is in it, and a form.
+  case actionSheet, memberSheet([MemberRow]), formSheet(invite: String)
   case question
   case explainer(room: String)
   case toasts([Toast])

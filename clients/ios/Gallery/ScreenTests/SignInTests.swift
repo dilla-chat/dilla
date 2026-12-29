@@ -61,7 +61,7 @@ private let largest = 3.1
     try check("typing")
     // Each with a text that only it shows, so that the state is known to be on the screen.
     let problems: [(KeyProblem?, String)] = [
-      (.wrongKey(wrongGroups: [4]), "Look at group 4."), (.wrongKey(wrongGroups: []), Words.signinErrorWrongKey()), (.damagedData, Words.s46B1TheRecoveryDataStoredFor()),
+      (.wrongKey(wrongGroups: [4]), "\(Words.signinErrorWrongKey()) · Look at group 4."), (.wrongKey(wrongGroups: []), Words.signinErrorWrongKey()), (.damagedData, Words.s46B1TheRecoveryDataStoredFor()),
       (.tooShort, Words.signinErrorKeyLength()), (.backupCodeTyped, Words.signInKeyIsBackupCode()), (.tooManyDevices, Words.signinErrorDeviceCap(instance: Cast.midgard.host)), (nil, Words.b1ItIsThe52Characters()),
     ]
     for (problem, words) in problems {
@@ -491,11 +491,11 @@ private let largest = 3.1
 
   @Test func aWrongGroupIsMarkedInWordsToo() async throws {
     let one = await key(Cast.Secrets.recoveryKey, .wrongKey(wrongGroups: [4])).spoken
-    #expect(one.contains(Words.signinErrorWrongKey()) && one.contains("Look at group 4."), "\(one)")
+    #expect(one.contains("\(Words.signinErrorWrongKey()) · Look at group 4."), "\(one)")
     let some = await key(Cast.Secrets.recoveryKey, .wrongKey(wrongGroups: [4, 7])).spoken
-    #expect(some.contains("Look at groups 4 and 7."), "\(some)")
+    #expect(some.contains("\(Words.signinErrorWrongKey()) · Look at groups 4 and 7."), "\(some)")
     let none = await key(Cast.Secrets.recoveryKey, .wrongKey(wrongGroups: [])).spoken
-    #expect(none.contains(Words.signinErrorWrongKey()) && !none.contains { $0.hasPrefix("Look at") }, "\(none)")
+    #expect(none.contains(Words.signinErrorWrongKey()) && !none.contains { $0.contains("Look at") }, "\(none)")
   }
 
   @Test func theButtonWaitsForTheWholeKey() async throws {

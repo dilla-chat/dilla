@@ -5,8 +5,8 @@ import SwiftUI
 
 /// The two ways to prove at a new device who it is.
 struct FactorChoice: View {
-  /// Isolated.
-  let instance: String
+  /// What the page says of a passkey.
+  let passkey: String
   @Binding var chosen: SecondFactor
   var passkeyPossible = true
 
@@ -14,7 +14,7 @@ struct FactorChoice: View {
     VStack(spacing: Sizes.fieldPadding) {
       ChoiceCard(title: Words.factorChooseApp(), text: Words.a3Step4ASixDigitCodeThat(), isChosen: chosen == .authenticatorApp) { chosen = .authenticatorApp }
       if passkeyPossible {
-        ChoiceCard(title: Words.factorChoosePasskey(), text: Words.a3Step4FaceIdTouchIdOr(instance: instance), isChosen: chosen == .passkey) { chosen = .passkey }
+        ChoiceCard(title: Words.factorChoosePasskey(), text: passkey, isChosen: chosen == .passkey) { chosen = .passkey }
       }
     }
   }

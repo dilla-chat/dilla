@@ -290,7 +290,14 @@ private let small = CGSize(width: 360, height: 640)
     asked.busy = true
     func after(_ next: AccountAnswer?) throws -> RecoveryKeyState {
       var state = asked
-      for answer in [.lost, next].compactMap(\.self) { if case .stays(let kept) = state.after(answer) { state = kept } else { Issue.record("\(answer) left the page") } }
+      for answer in [.lost, next].compactMap(\.self) {
+        switch state.after(answer) {
+        case .stays(let kept): state = kept
+        // The instance is asked about the account, and that answer is lost as well.
+        case .asks(let asking): if case .stays(let kept) = asking.after(.lost) { state = kept } else { Issue.record("\(answer) left the page") }
+        case .made, .keyIsVoid: Issue.record("\(answer) left the page")
+        }
+      }
       return state
     }
     let taken = AccountAnswer.refused(try #require(Refusal.of(status: 409, code: "E_INVALID_REQUEST")))

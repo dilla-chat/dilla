@@ -43,7 +43,9 @@ struct HomeScreen: View {
 
   @ViewBuilder private var list: some View {
     switch state.rows {
-    case .loading: ScrollView { ChannelSkeleton().padding(.top, Sizes.listPadding) }.scrollDisabled(true)
+    case .loading: 
+      // Under the server's name it stands already that they are loading.
+      ScrollView { ChannelSkeleton().padding(.top, Sizes.listPadding) }.scrollDisabled(true).accessibilityHidden(state.server != nil)
     case .failed:
       ScrollView {
         VStack(spacing: Sizes.emptyMarkBelow) {

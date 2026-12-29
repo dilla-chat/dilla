@@ -104,21 +104,29 @@ import ScreenModels
   @Test func onlyTheInstanceEndsTheDoubt() throws {
     func then(_ state: RecoveryKeyState, _ answers: AccountAnswer...) throws -> RecoveryKeyState {
       try answers.reduce(state) { state, answer in
-        guard case .stays(let next) = state.after(answer) else { throw Left() }
-        return next
+        switch state.after(answer) {
+        case .stays(let next), .asks(let next): return next
+        case .made, .keyIsVoid: throw Left()
+        }
       }
     }
     let asked = key(busy: true)
     let taken = AccountAnswer.refused(try #require(Refusal.of(status: 409, code: "E_INVALID_REQUEST")))
     for between in [AccountAnswer.notSent, .lost, .tooManyTries(seconds: nil), .tooManyTries(seconds: 42), taken] {
       let doubt = try then(asked, .lost, between)
-      #expect(doubt.mayExist && doubt.saved && !doubt.busy && doubt.groups == asked.groups, "\(between)")
+      #expect(doubt.mayExist && doubt.saved && doubt.busy == (between == taken) && doubt.groups == asked.groups, "\(between)")
       #expect(doubt.after(.made) == .made && doubt.after(.notMade) == .keyIsVoid, "\(between)")
     }
     #expect(try then(asked, .lost, .notSent).failure == .connectionDropped && then(asked, .lost, .tooManyTries(seconds: 3)).failure == .tooManyTries(seconds: 3))
     #expect(try then(asked, .lost, taken).failure == nil, "the name may be taken by this very account")
-    // Without a lost answer a refusal is certain, also after a try that never arrived.
-    for before in try [asked, then(asked, .notSent), then(asked, .tooManyTries(seconds: 3))] { #expect(!before.mayExist && before.after(taken) == .keyIsVoid) }
+    // Also the first refusal ends nothing: the instance is asked about this account at once, and only its answer to that does.
+    for before in try [asked, then(asked, .notSent), then(asked, .tooManyTries(seconds: 3)), then(asked, .lost)] {
+      guard case .asks(let asking) = before.after(taken) else { Issue.record("it was not asked"); continue }
+      #expect(asking.busy && asking.mayExist && asking.failure == nil && asking.groups == asked.groups && !asking.takes(.continue))
+      #expect(asking.after(.notMade) == .keyIsVoid && asking.after(.made) == .made)
+      guard case .stays(let doubt) = asking.after(.lost) else { Issue.record("a lost answer ended it"); continue }
+      #expect(doubt.mayExist && doubt.takes(.continue), "it may be asked again")
+    }
   }
   private struct Left: Error {}
 

@@ -270,7 +270,7 @@ struct FactorScreen: View {
 
   var body: some View {
     StepPage(place: place(state.instance, state.handle), step: .join(4, withTerms: state.withTerms), title: Words.factorChooseTitle(), text: Words.a3Step4RequiredForSigningInOn()) {
-      FactorChoice(instance: state.instance.shown.isolated, chosen: $chosen, passkeyPossible: state.passkeyPossible).padding(.top, Sizes.formFieldTop)
+      FactorChoice(passkey: Words.a3Step4FaceIdTouchIdOr(instance: state.instance.shown.isolated), chosen: $chosen, passkeyPossible: state.passkeyPossible).padding(.top, Sizes.formFieldTop)
     } foot: {
       WideButton(title: Words.a5Continue(), arrow: !state.busy, busy: state.busy) { send(.continue(state.passkeyPossible ? chosen : .authenticatorApp)) }
       TextButton(title: Words.bootRevokedAction()) { send(.forgetDevice) }.disabled(state.busy).padding(.top, Sizes.buttonBelow)

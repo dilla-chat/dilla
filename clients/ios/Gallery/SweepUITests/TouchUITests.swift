@@ -75,7 +75,7 @@ import XCTest
 
   func testAFingerPullsASheetAway() {
     open("probe-pulled")
-    let title = app.staticTexts["Compare"].firstMatch
+    let title = app.staticTexts["Members"].firstMatch
     XCTAssertTrue(title.waitForExistence(timeout: 5))
     let at = title.frame
     point(x: at.midX, y: at.midY).press(forDuration: 0, thenDragTo: point(x: at.midX, y: at.midY + 30), withVelocity: .slow, thenHoldForDuration: 0.3)

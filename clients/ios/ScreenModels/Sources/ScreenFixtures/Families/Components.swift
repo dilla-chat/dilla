@@ -201,7 +201,12 @@ extension Fixtures {
   // MARK: 4
 
   private static let sheets: [Fixture] = [
-    page("K-4-sheets", .sheet(.small)), page("K-4-sheets:part=half", .sheet(.half)), page("K-4-sheets:part=full", .sheet(.full)),
+    page("K-4-sheets", .actionSheet),
+    page("K-4-sheets:part=half", .memberSheet([
+      MemberRow(person: mira, isOwner: true), MemberRow(person: Person(Cast.bjorn, .idle)), MemberRow(person: Person(Cast.sam, .doNotDisturb)), MemberRow(person: ada, you: true),
+      MemberRow(person: Person(Cast.lin, .offline)), MemberRow(person: Person(Cast.kari, .offline)), MemberRow(person: rota),
+    ])),
+    page("K-4-sheets:part=full", .formSheet(invite: Cast.Invites.vanaheim)),
     page("K-4-sheets:part=question", .question), page("K-4-sheets:part=explainer", .explainer(room: Cast.Rooms.lounge)),
     page("K-4-sheets:part=toasts", .toasts([
       Toast(id: "1", says: .didNotWork(code: Cast.Technical.error)), Toast(id: "2", says: .blocked(name: Cast.tor.name)), Toast(id: "3", says: .noLongerInRoom(Cast.Rooms.lounge)),

@@ -16,7 +16,7 @@ private struct ComponentsScreen: View {
 
   var body: some View {
     switch page {
-    case .messageSheet, .attach, .emoji, .sheet, .question, .explainer, .outputs: over(sheet)
+    case .messageSheet, .attach, .emoji, .actionSheet, .memberSheet, .formSheet, .question, .explainer, .outputs: over(sheet)
     case .launch: LaunchView()
     // No list: these are moved with a finger, and a list would take them along.
     case .floating: calls.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).background { Colors.ground.ignoresSafeArea() }
@@ -36,9 +36,22 @@ private struct ComponentsScreen: View {
     case .messageSheet(let message, let recent): MessageActions(message: message, recent: recent, onAction: { send(.message(id: message.id, $0)) }, onClose: press)
     case .attach: AttachSheet(choose: { _ in press() }, onClose: press)
     case .emoji(let state): EmojiPicker(state: state, onAction: { send(.emoji($0)) }, onClose: press)
-    case .sheet(let height):
-      BottomSheet(size: height == .small ? .small : height == .half ? .half : .full, title: Words.settingsRedesignSafetyCompare(), onClose: press) {
-        Text(verbatim: Words.s46ThisIsRareItCan()).type(Type.body).foregroundStyle(look.colors.textBody).padding(.horizontal, Sizes.sheetRowPadding)
+    case .actionSheet:
+      ActionSheet(title: Words.s413ChannelActions(), titled: .heading, actions: [
+        SheetAction(title: Words.shellChannelsMarkRead(), action: press), SheetAction(title: Words.androidMute(), action: press),
+        SheetAction(title: Words.c2Notify(), detail: Words.notifyChannelDefault(), side: "›", action: press),
+        SheetAction(title: Words.shellPinsOpen(), action: press), SheetAction(title: Words.messagesLinkCopy(), action: press),
+      ], onClose: press)
+    case .memberSheet(let rows):
+      BottomSheet(size: .half, title: Words.layoutHeaderMembers(), onClose: press) { ForEach(rows, id: \.person.id) { MemberRowView(row: $0, open: press, actions: press) } }
+    case .formSheet(let invite):
+      BottomSheet(size: .full, title: Words.joinTitle(), onClose: press) {
+        VStack(spacing: Sizes.cardPadding) {
+          LabelledField(label: Words.joinInviteHint(), text: invite, kind: .invite) { _ in }
+          WideButton(title: Words.joinSubmit(), action: press)
+          TextButton(title: Words.adminCancel(), quiet: true, action: press)
+        }
+        .padding(.horizontal, Sizes.sheetRowPadding).padding(.top, Sizes.fieldPadding)
       }
     case .question: Question(title: Words.shellDeleteTitle(), text: Words.shellDeleteBody(), main: SheetAction(title: Words.shellDeleteConfirm(), isDanger: true, action: press), onCancel: press)
     case .explainer(let room):

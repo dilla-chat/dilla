@@ -149,7 +149,7 @@ extension Fixtures {
     Fixture("Main", HomeState(server: head(mentionsElsewhere: 2), rows: .ready(channels), tabs: marks), next: folding(channels)),
     Fixture("C-1.1", HomeState(server: head(), rows: .loading, tabs: marks), next: folding([])),
     Fixture("C-1.2", HomeState(server: head(mentionsElsewhere: 2), connection: .offline, rows: .ready(sixRows), tabs: marks), next: folding(sixRows)),
-    Fixture("410-1.1", HomeState(server: head(), rows: .ready(fewer.filter { if case .category = $0 { false } else { true } })), next: folding([])),
+    Fixture("410-1.1", HomeState(server: head(), rows: .ready([.voice(VoiceRow(id: "lounge", name: Cast.Rooms.lounge, count: 3)), general, loot, long])), next: folding([])),
   ]
 
   static func head(mentionsElsewhere: Int = 0) -> ServerHead {

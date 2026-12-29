@@ -115,7 +115,7 @@ public struct AccountState: Equatable, Sendable, Discreet {
   public var failure: AccountFailure?
   /// The keys are being made on this phone.
   public var busy: Bool
-  /// The person has seen a recovery key, and the instance then clearly refused the account. That key is over; a new one is made.
+  /// The person has seen a recovery key, and the instance then said that its account was not made. That key is over; a new one is made.
   public var keyIsVoid: Bool
 
   public init(instance: Host, name: String = "", password: Secret = Secret(""), nameProblem: NameProblem? = nil, passwordTooShort: Bool = false, terms: Terms? = nil, failure: AccountFailure? = nil, busy: Bool = false, keyIsVoid: Bool = false) {
@@ -186,7 +186,8 @@ public struct RecoveryKeyState: Equatable, Sendable, Discreet {
 /// What came of `RecoveryKeyAction.continue`.
 public enum AccountAnswer: Equatable, Sendable {
   case made
-  /// The instance was asked about an account that may exist: it does not, and no earlier request can still arrive.
+  /// The engine asked with this device's own keys and has proof: this account was not made, and no earlier request can still arrive. A
+  /// refusal, a timeout, a 404 or an instance that cannot be reached is no proof.
   case notMade
   /// Nothing reached the instance, for certain.
   case notSent
@@ -195,12 +196,15 @@ public enum AccountAnswer: Equatable, Sendable {
   /// Whatever is in doubt is this.
   case lost
   case tooManyTries(seconds: Int?)
-  /// The instance itself said no: the name is taken, the invite is used up, the details are refused. Without a `Refusal` it is `lost`.
+  /// The instance itself said no: the name is taken, the invite is used up, the details are refused. It ends no key, see `after`; what it
+  /// said is shown once the key is over. Without a `Refusal` it is `lost`.
   case refused(Refusal)
 }
 
 public enum AfterKey: Equatable, Sendable {
   case stays(RecoveryKeyState)
+  /// The page stays, and the instance is asked at once whether this account is there. That answer goes through `after` too.
+  case asks(RecoveryKeyState)
   /// To the second factor.
   case made
   /// For certain there is no account. Back to the account with `AccountState.keyIsVoid`, or to the invite if that was refused.
@@ -208,16 +212,18 @@ public enum AfterKey: Equatable, Sendable {
 }
 
 extension RecoveryKeyState {
-  /// The one place that decides whether a key is over. A refusal of the first request by the instance itself says that there
-  /// is no account. A refusal after
-  /// a lost answer does not: the name may be taken, and the invite used up, by this very account.
+  /// The one place that decides whether a key is over: only the engine's proof that this very account was not made ends it, or the person
+  /// who forgets the sign-up after a question that says what is lost. No refusal does, not even of the first request: the name may be taken, and the invite
+  /// used up, by this account. So whoever is refused asks.
   public func after(_ answer: AccountAnswer) -> AfterKey {
     var next = self
     (next.busy, next.failure) = (false, nil)
     switch answer {
     case .made: return .made
     case .notMade: return .keyIsVoid
-    case .refused: if !mayExist { return .keyIsVoid }
+    case .refused:
+      (next.busy, next.mayExist) = (true, true)
+      return .asks(next)
     case .notSent: next.failure = .connectionDropped
     case .lost: next.mayExist = true
     case .tooManyTries(let seconds): next.failure = .tooManyTries(seconds: seconds)

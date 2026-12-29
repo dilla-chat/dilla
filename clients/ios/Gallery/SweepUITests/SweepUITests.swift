@@ -53,12 +53,12 @@ import XCTest
     return all.enumerated().filter { $0.offset % numbers[1] == numbers[0] - 1 }.map(\.element)
   }
 
-  private struct Entry { let id: String, looks: [Look], spoken: [String] }
+  private struct Entry { let id: String, looks: [Look], spoken: [String], isListed: Bool }
 
   /// What is on the design's list, and the pages that are built but not on it yet: these in every look.
   private func entries(of family: Family) -> [Entry] {
-    let listed = Catalogue.of(family).map { Entry(id: $0.id, looks: $0.looks, spoken: $0.heard) }
-    return listed + Fixtures.of(family).map(\.id).filter { id in !listed.contains { $0.id == id } }.map { Entry(id: $0, looks: Look.allCases, spoken: []) }
+    let listed = Catalogue.of(family).map { Entry(id: $0.id, looks: $0.looks, spoken: $0.read, isListed: true) }
+    return listed + Fixtures.of(family).map(\.id).filter { id in !listed.contains { $0.id == id } }.map { Entry(id: $0, looks: Look.allCases, spoken: [], isListed: false) }
   }
 
   private func write(_ spoken: [String], of id: String) {
@@ -75,7 +75,8 @@ import XCTest
   /// Each of the four looks for everything that can be wrong; they differ in how the phone is set and in what the system's audit adds.
   func testEveryScreenAsItIs() {
     sweep(.normal, OpenRequest(), [.sufficientElementDescription, .trait, .hitRegion]) { entry, found in
-      if !entry.spoken.isEmpty { XCTAssertEqual(found.order.spoken, entry.spoken, entry.id) }
+      // Whoever builds a listed page has its order written down.
+      if entry.isListed { XCTAssertEqual(found.order.spoken, entry.spoken, entry.id) }
       write(found.order.spoken, of: entry.id)
     }
   }

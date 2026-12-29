@@ -100,7 +100,12 @@ struct ProblemLine: View {
   let text: String
   /// What a person has to know before it. One stop and one announcement with it, so that a reader does not say it last.
   var before: String?
+  /// Where to look, below it. Of the same stop.
+  var after: String?
   var turn = Turn.usual
+
+  /// First what is read as the name of the stop, then the rest.
+  private var parts: [String] { [before, text, after].compactMap(\.self) }
 
   var body: some View {
     VStack(alignment: .leading, spacing: Sizes.fieldErrorGap) {
@@ -110,13 +115,14 @@ struct ProblemLine: View {
         Text(ours: text)
       }
       .foregroundStyle(Colors.danger)
+      if let after { Text(ours: after).foregroundStyle(Colors.textStrong) }
     }
     .type(Type.interface)
     .fixedSize(horizontal: false, vertical: true)
     .frame(maxWidth: .infinity, alignment: .leading)
     .accessibilityElement(children: .ignore)
-    .accessibilityLabel(Text(said: before ?? text)).accessibilityValue(Text(said: before == nil ? "" : text))
-    .announced([before, text].compactMap(\.self).joined(separator: " "), turn: turn)
+    .accessibilityLabel(Text(said: parts[0])).accessibilityValue(Text(said: parts.dropFirst().joined(separator: " ")))
+    .announced(parts.joined(separator: " "), turn: turn)
   }
 }
 
