@@ -163,19 +163,24 @@ Read `2026-12-25-phone-screens-iphone-after-task-6.md` and the file for task 7 f
 ## Part (d): search
 
 ### Shared data that changed
-- Words: the desktop's `search.loading`, `search.failed`. Colour `tint-found`, sizes `found-row` 52 and `found-row-gap` 10. The cast has one more channel (`maps`) and one more message (`mapInLoot`).
-- Four screens that no board draws: `States-G-3:state=searching`, `:state=failed`, `:state=gone`, `:state=conversation`. All six ids have a reading order, and with them the family `home` is complete: the generator's test holds it to one from now on.
+- Words: the desktop's `search.loading`, `search.failed`, `settingsRedesign.search.results.other` ("3 results"), and two of our own: "This search text is too long. Use fewer words." and "The newest 50 messages are shown." Colour `tint-found`, sizes `found-row` 52 and `found-row-gap` 10. The cast has one more channel (`maps`) and one more message (`mapInLoot`).
+- Five screens that no board draws: `States-G-3:state=searching`, `:state=failed`, `:state=gone`, `:state=conversation`, `:state=toolong`. All seven ids have a reading order, and with them the family `home` is complete: the generator's test holds it to one from now on.
 
 ### Types
-- `SearchState(query, scopes, scope, channels, people, messages: Loadable, since?)`; `foundNothing` follows from it. `since` is the day of the oldest message on this phone, if it does not hold all of them.
+- `SearchState(query, scopes, scope, channels, people, answer: SearchAnswer, since?)`. `SearchAnswer(query, scope, hits, stage)` with the stages `Searching`, `Ended`, `Failed`: **the hits and the stage together**, as the engine gives hits while it still searches and keeps them when it fails. From these follow `messages` (the answer, if it belongs to what stands there now), `asks`, `isTooLong`, `found`, `foundNothing`. `since` is the day of the oldest message on this phone, if it does not hold all of them.
 - `SearchScope`: `Everywhere`, `Channel(id, name)`, `DirectMessages`, `ThisConversation(id)`. The screen draws the ones it is given: from a channel the second is chosen already, from a conversation it is "In this conversation".
-- `FoundChannel(id, name, server)`, `Hit(id, author?, channel?, time, excerpt?)`: no author is the person themselves, no channel a direct message, no excerpt a message that is gone.
+- `FoundChannel(id, name, server, isVoice)`: a voice channel has no "#". `Hit(id, author: HitAuthor, place: HitPlace, time, excerpt?)`; no excerpt is a message that is gone. `HitAuthor`: `You`, `Named(name)`, `Unknown`. **`You` only where the engine says that it is this account**; without a name it is `Unknown`, "@unknown user". `HitPlace`: `Channel(name)`, `Direct`, `Group(name)`.
 - Actions: `Cancel`, `Search(query)`, `Choose(scope)`, `OpenChannel`, `OpenPerson`, `OpenMessage`, `TryAgain`.
 - `matches(text, query)`: what is marked. Each word of the query is the beginning of a word of the text, whatever its capitals and accents, as the engine finds it.
 
 ### Rules
 - **Nothing that is typed leaves the phone**, and it is never printed.
-- Channels and people are there at once. Messages follow: "Searching your messages" with a spinner under the filters. "Nothing on this device matches" stands only once all three have answered.
+- Channels and people are there at once. Messages follow as they are found, under "Searching your messages" with a spinner. "Nothing on this device matches" stands only once all three have answered. After a failure the banner stands over what was found by then.
+- **An answer counts only for the text and the filter it was asked with** (spaces around the text aside). The state compares them itself: until the right answer is there, the page searches. An old answer that comes late does nothing.
+- More than 128 bytes (UTF-8, trimmed) or more than eight words: the page says that the text is too long, and nothing of matches. The view-model asks nothing then. Signs without a letter or a digit are treated as nothing typed.
+- With 50 messages, the most that an engine gives, "The newest 50 messages are shown." stands under them.
+- **A reader hears "Searching your messages", and once how many were found ("3 results"), of all three groups together.** Nothing for each hit, and not again when a row goes later. It is said by one small element that is always there, over the list and before it in the order, whose words change: one that lies under the list, or comes and goes, is not surely heard. "Nothing on this device matches" and "too long" are read as they come.
+- The line with the spinner comes and goes over the rows, but not while a finger is on them.
 - Before something is typed there is only the sentence on what is searched.
 - A message that is gone leads nowhere, and its row says so.
 - What was found is marked by a ground. With high contrast it is also underlined. A reader hears the text without a word on the mark.
@@ -184,7 +189,21 @@ Read `2026-12-25-phone-screens-iphone-after-task-6.md` and the file for task 7 f
 
 ### What the view-model owes this screen
 - Rows of people who are blocked are not among the messages.
-- An excerpt is made from the whole message, as everywhere.
+- An excerpt is a piece around the match, cut after what is hidden was taken out of the whole message. The row has no limit of lines.
+- Channels and people are found as on the desktop: by any part of the name, a channel also by its server's name. The filter is for the messages only.
+- Each instance has a store of its own. "Everywhere" asks all of them; it has ended when the last one has, and it failed when one of them did.
+
+### What the engine gives today, and what is open
+| What the page shows | Today | Open |
+|---|---|---|
+| The hits while it searches, and after a failure | yes | |
+| The newest 50 | yes, of one instance | more than that |
+| "Direct messages" as a filter | no: everywhere, or one conversation | a search over all direct messages. **Until then this filter is not offered**: to sort the 50 newest afterwards would hide older matches |
+| "This phone holds messages since …" | no | the day of the oldest message, and whether there are older ones. Until then `since` is null |
+| A result that is gone, in its place | no: it leaves the list | nothing needed; the row is for a tap that comes too late |
+| The text of a hit | the first 160 characters | a piece around the match, with what is hidden taken out before. Until then a match further on shows no mark |
+| Only signs, or more than eight words | an error | nothing: the page does not ask |
+| Letters with accents of their own sign | found | the mark is missing there, on both phones |
 
 ### In the gallery
-- `ConnectedHome`: Home, Messages and Activity by the tabs, search and whom to write to from there, and back. Both ways in end there. "You" has no screen yet and does nothing.
+- `ConnectedHome`: Home, Messages and Activity by the tabs, search and whom to write to from there, and back. **A page is where it was scrolled to when another tab, the search or whom to write to was over it. "Cancel", and the way back, end a search: the next one is empty.** This is a rule for the app too. Both ways in end there. "You" has no screen yet and does nothing.

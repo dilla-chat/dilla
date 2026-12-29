@@ -5,6 +5,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import chat.dilla.design.initialsOf
 import chat.dilla.home.ActivityAction
@@ -137,20 +138,31 @@ internal val home = Built(
 
 private enum class Aside { Search, NewDm }
 
-/** The four tabs, search and whom to write to, as they lead to each other. The first look after both ways in. The tab "You" has no screen yet. */
+/**
+ * The four tabs, search and whom to write to, as they lead to each other. The first look after both ways in. A page stays where it was scrolled to while another is
+ * in its place. A search that was left is over, and the next one is empty. The tab "You" has no screen yet.
+ */
 @Composable
 internal fun ConnectedHome() {
     var tab by rememberSaveable { mutableStateOf(HomeTab.Home) }
     var aside by rememberSaveable { mutableStateOf<Aside?>(null) }
+    val pages = rememberSaveableStateHolder()
+    val models = LocalModels.current
     fun open(to: HomeTab) { if (to != HomeTab.You) tab = to }
-    BackHandler(enabled = aside != null || tab != HomeTab.Home) { if (aside != null) aside = null else tab = HomeTab.Home }
+    fun leave(from: Aside) {
+        if (from == Aside.Search) models.forget("search")
+        aside = null
+    }
+    BackHandler(enabled = aside != null || tab != HomeTab.Home) { aside.let { if (it != null) leave(it) else tab = HomeTab.Home } }
     when (aside) {
-        Aside.Search -> SearchPage { if (it == SearchAction.Cancel) aside = null }
-        Aside.NewDm -> NewDmPage { if (it == NewDmAction.Back) aside = null }
-        null -> when (tab) {
-            HomeTab.Home -> Shown("home", main, ::afterOn) { state, send -> HomeScreen(state) { send(it); if (it is HomeAction.Tab) open(it.tab) else if (it == HomeAction.Search) aside = Aside.Search } }
-            HomeTab.Messages -> DmsPage { if (it is DmsAction.Tab) open(it.tab) else if (it == DmsAction.Search) aside = Aside.Search else if (it == DmsAction.New) aside = Aside.NewDm }
-            else -> ActivityPage { if (it is ActivityAction.Tab) open(it.tab) }
+        Aside.Search -> SearchPage { if (it == SearchAction.Cancel) leave(Aside.Search) }
+        Aside.NewDm -> NewDmPage { if (it == NewDmAction.Back) leave(Aside.NewDm) }
+        null -> pages.SaveableStateProvider(tab) {
+            when (tab) {
+                HomeTab.Home -> Shown("home", main, ::afterOn) { state, send -> HomeScreen(state) { send(it); if (it is HomeAction.Tab) open(it.tab) else if (it == HomeAction.Search) aside = Aside.Search } }
+                HomeTab.Messages -> DmsPage { if (it is DmsAction.Tab) open(it.tab) else if (it == DmsAction.Search) aside = Aside.Search else if (it == DmsAction.New) aside = Aside.NewDm }
+                else -> ActivityPage { if (it is ActivityAction.Tab) open(it.tab) }
+            }
         }
     }
 }

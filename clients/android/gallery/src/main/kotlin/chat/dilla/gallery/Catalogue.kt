@@ -2346,6 +2346,7 @@ object Catalogue {
             "Everywhere",
             "In #general",
             "Direct messages",
+            "5 results",
             "Channels",
             "maps · Midgard Crew",
             "People",
@@ -2578,6 +2579,7 @@ object Catalogue {
             "Everywhere",
             "In #general",
             "Direct messages",
+            "5 results",
             "Channels",
             "maps · Midgard Crew",
             "People",
@@ -2635,6 +2637,15 @@ object Catalogue {
                 "Sam, Lin, Björn · 1 mention · Lin: 3 files · Tue" to listOf("Conversation actions", "Mark as read"),
                 "Kari · a poll · 12 Dec · muted" to listOf("Conversation actions"),
             )),
+        CatalogueEntry("States-G-3:state=toolong", "G5 search · the text is longer than a search takes · no board", Family.Home, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), listOf(
+            "Search · rope, torches, snacks, shields, maps, keys, bread, beer and a troll",
+            "Cancel",
+            "Everywhere",
+            "In #general",
+            "Direct messages",
+            "This search text is too long. Use fewer words.",
+            "Searches messages held on this device",
+        )),
     )
 
     private val conversation: List<CatalogueEntry> = listOf(

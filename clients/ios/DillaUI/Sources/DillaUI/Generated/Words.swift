@@ -1277,8 +1277,14 @@ public enum Words {
   /// In #{channel}
   public static func g5InChannel(channel: String) -> String { Self.text("g5.in_channel", channel) }
 
+  /// The newest {n} messages are shown.
+  public static func g5TheNewestNAreShown(n: Int) -> String { Self.text("g5.the_newest_n_are_shown", n) }
+
   /// This phone holds messages since {date}. Older ones may be on your other devices.
   public static func g5ThisPhoneHoldsMessagesSince(date: String) -> String { Self.text("g5.this_phone_holds_messages_since", date) }
+
+  /// This search text is too long. Use fewer words.
+  public static func g5ThisSearchTextIsToo() -> String { Self.text("g5.this_search_text_is_too") }
 
   /// no longer in {server}
   public static func hNoLongerInServer(server: String) -> String { Self.text("h.no_longer_in_server", server) }
@@ -2260,6 +2266,9 @@ public enum Words {
 
   /// Compare
   public static func settingsRedesignSafetyCompare() -> String { Self.text("settingsRedesign.safety.compare") }
+
+  /// {n} results · for one: {n} result
+  public static func settingsRedesignSearchResultsOther(n: Int) -> String { Self.text("settingsRedesign.search.results.other", n) }
 
   /// Second factors
   public static func settingsRedesignSigninGroupFactors() -> String { Self.text("settingsRedesign.signin.group.factors") }

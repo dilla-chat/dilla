@@ -36,6 +36,8 @@ import chat.dilla.design.Words
 import chat.dilla.design.isolated
 import chat.dilla.design.spokenName
 import chat.dilla.home.Hit
+import chat.dilla.home.HitAuthor
+import chat.dilla.home.HitPlace
 import chat.dilla.model.Excerpt
 import chat.dilla.model.matches
 
@@ -84,10 +86,10 @@ private const val FOUND_BESIDE = 0.46f
 internal fun HitRow(hit: Hit, query: String, onOpen: () -> Unit, modifier: Modifier = Modifier) {
     val large = Dilla.look.stacks
     val quiet = Dilla.colors.textQuiet
-    val author = hit.author ?: Words.workspaceGroupYou()
+    val author = when (hit.author) { HitAuthor.You -> Words.workspaceGroupYou(); is HitAuthor.Named -> hit.author.name; HitAuthor.Unknown -> Words.mentionUnknownUser() }
     val text = hit.excerpt?.words()
     val gone = Words.searchUnavailable()
-    val place = hit.channel ?: Words.activityDm()
+    val place = when (hit.place) { is HitPlace.Channel -> hit.place.name; HitPlace.Direct -> Words.activityDm(); is HitPlace.Group -> hit.place.name }
     val said = listOf(isolated(author), isolated(place), isolated(text ?: gone), hit.time).joinToString(" · ")
     val press = if (text == null) Modifier else Modifier.clickable(null, Touch.raised(Sizes.radiusRow), role = Role.Button, onClick = onOpen)
     Column(
@@ -95,7 +97,7 @@ internal fun HitRow(hit: Hit, query: String, onOpen: () -> Unit, modifier: Modif
         Arrangement.spacedBy(Sizes.rowPreviewGap),
     ) {
         val name: @Composable (Modifier) -> Unit = { DillaText(author, Type.`interface`.copy(weight = BOLD), it.unspoken(), Colors.text, TextAlign.Left, Shortening.Name, maxLines = 1) }
-        val where = if (hit.channel == null) place else "#${isolated(place)}"
+        val where = if (hit.place is HitPlace.Channel) "#${isolated(place)}" else place
         val time: @Composable (Modifier) -> Unit = { DillaText(hit.time, Type.`interface`, it.unspoken(), quiet) }
         if (large) {
             name(Modifier)

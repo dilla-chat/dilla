@@ -13,6 +13,8 @@ fun matches(text: String, query: String): List<IntRange> {
         wanted.filter { word.startsWith(it) }.maxOfOrNull { it.length }?.let { at.first until at.first + it }
     }
 }
+/** How many words the engine would look for. */
+fun wordsIn(query: String): Int = words(query).size
 private fun words(text: String): List<IntRange> = buildList {
     var from = -1
     for (at in 0..text.length) {

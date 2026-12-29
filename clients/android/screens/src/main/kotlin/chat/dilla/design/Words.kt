@@ -2173,10 +2173,20 @@ object Words {
     fun g5InChannel(channel: String): String =
         stringResource(R.string.g5_in_channel, channel)
 
+    /** The newest {n} messages are shown. */
+    @Composable
+    fun g5TheNewestNAreShown(n: Int): String =
+        stringResource(R.string.g5_the_newest_n_are_shown, n)
+
     /** This phone holds messages since {date}. Older ones may be on your other devices. */
     @Composable
     fun g5ThisPhoneHoldsMessagesSince(date: String): String =
         stringResource(R.string.g5_this_phone_holds_messages_since, date)
+
+    /** This search text is too long. Use fewer words. */
+    @Composable
+    fun g5ThisSearchTextIsToo(): String =
+        stringResource(R.string.g5_this_search_text_is_too)
 
     /** no longer in {server} */
     @Composable
@@ -3797,6 +3807,11 @@ object Words {
     @Composable
     fun settingsRedesignSafetyCompare(): String =
         stringResource(R.string.settingsRedesign_safety_compare)
+
+    /** {n} results · for one: {n} result */
+    @Composable
+    fun settingsRedesignSearchResultsOther(n: Int): String =
+        pluralStringResource(R.plurals.settingsRedesign_search_results_other, n, n)
 
     /** Second factors */
     @Composable

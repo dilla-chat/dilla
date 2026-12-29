@@ -464,7 +464,9 @@
     <string name="g5_direct_messages">Direct messages</string>
     <string name="g5_everywhere">Everywhere</string>
     <string name="g5_in_channel">In #%1$s</string>
+    <string name="g5_the_newest_n_are_shown">The newest %1$,d messages are shown.</string>
     <string name="g5_this_phone_holds_messages_since">This phone holds messages since %1$s. Older ones may be on your other devices.</string>
+    <string name="g5_this_search_text_is_too">This search text is too long. Use fewer words.</string>
     <string name="h_no_longer_in_server">no longer in %1$s</string>
     <string name="h_unblock">Unblock</string>
     <string name="h1_no_notification_reaches_this_phone">No notification reaches this phone and no call rings. A missed call leaves a quiet line in the conversation. It applies to all your devices.</string>
@@ -801,6 +803,10 @@
     <string name="settingsRedesign_nav_voiceAudio">Voice &amp; audio</string>
     <string name="settingsRedesign_privacy_group_blocked">Blocked people</string>
     <string name="settingsRedesign_safety_compare">Compare</string>
+    <plurals name="settingsRedesign_search_results_other">
+        <item quantity="one">%1$,d result</item>
+        <item quantity="other">%1$,d results</item>
+    </plurals>
     <string name="settingsRedesign_signin_group_factors">Second factors</string>
     <string name="settingsRedesign_sync_label">Sync</string>
     <string name="shell_attachment_gif">GIF</string>
