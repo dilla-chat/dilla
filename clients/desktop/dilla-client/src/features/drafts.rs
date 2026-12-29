@@ -399,6 +399,18 @@ mod tests {
         assert!(!format!("{next:?}").contains("thought"));
     }
 
+    /// Another channel's field does not show it, and emptying that one leaves it.
+    #[test]
+    fn a_draft_belongs_to_one_channel() {
+        let store = Store::new();
+        let kept = store.open();
+        let other = ChannelId([0xb1; 16]);
+        kept.drafts.set_channel(A, "half a thought");
+        assert_eq!(kept.drafts.channel(other), "");
+        kept.drafts.set_channel(other, "");
+        assert_eq!(kept.drafts.channel(A), "half a thought");
+    }
+
     /// The texts of an older app are moved once, and nothing else of its file is touched. A stop after the store had them
     /// and before the file let go doubles nothing.
     #[test]
