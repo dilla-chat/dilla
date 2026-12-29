@@ -124,9 +124,11 @@
     <string name="a3_ask_the_person_who_invited">Ask the person who invited you, or the host.</string>
     <string name="a3_earlier_codes_are_over">The backup codes you saved before for this account no longer work. Save these.</string>
     <string name="a3_earlier_entry_is_over">If you already added %1$s@%2$s to your authenticator app, delete that entry. It no longer works. Add this one.</string>
+    <string name="a3_forget_made_sign_up_text">Your account was made, but it is not finished, and only this phone can finish it. If you forget it here, nobody can sign in to that account, and its name may stay taken.</string>
     <string name="a3_forget_sign_up">Forget this sign-up?</string>
     <string name="a3_forget_sign_up_text">Dilla does not know whether your account was made. If it was, only this phone can finish it. If you forget it here, nobody can sign in to that account, and its name may stay taken.</string>
     <string name="a3_keep">Keep</string>
+    <string name="a3_name_is_taken">The name @%1$s is taken on %2$s.</string>
     <string name="a3_no_account_start_over">Your account was not made. Throw away the recovery key you saved, and open your invite again to start over.</string>
     <string name="a3_no_account_was_made">No account was made. Throw away the recovery key you saved. You will get a new one.</string>
     <string name="a3_nothing_is_lost_your_name">Nothing is lost. Your name, password and recovery key are kept for this sign-up.</string>
@@ -730,6 +732,7 @@
     <string name="search_note">Searches messages held on this device</string>
     <string name="search_unavailable">That message is no longer available</string>
     <string name="settings_editing_save">Save</string>
+    <string name="settings_error_other">That did not work (%1$s). Try again.</string>
     <string name="settings_nav_appearance">Appearance</string>
     <string name="settings_nav_diagnostics">Diagnostics</string>
     <string name="settings_nav_privacy">Privacy</string>

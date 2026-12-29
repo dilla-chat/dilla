@@ -123,7 +123,10 @@ sealed interface AccountAction {
 /**
  * Step 3. [groups]: the 13 groups of four. There is no way to copy it: what is copied, other apps can read. There is no account yet; [busy]: it is being
  * made, or with [mayExist] asked for, and then there is no [failure]. [mayExist]: an answer was lost, so the account may be there. [failure]: why the last
- * try came to nothing, and no more than that: a connection or too many tries. [RecoveryKeyAction.Continue] tries again, and never makes a second account.
+ * try came to nothing, and no more than that: a connection or too many tries. [RecoveryKeyAction.Continue] tries again, and never makes a second account:
+ * it sets [busy] and takes [failure] away, and leaves the rest. [refusal]: what the instance refused last, known until the key is over; the page shows it
+ * while [mayExist] holds, and the page after it has it for its field. [asking]: that refusal is being checked. [forgetting]: the person is asked whether to
+ * forget the sign-up.
  */
 data class RecoveryKeyState(
     val instance: Host,
@@ -134,11 +137,14 @@ data class RecoveryKeyState(
     val failure: AccountFailure? = null,
     val withTerms: Boolean = false,
     val mayExist: Boolean = false,
+    val refusal: Refusal? = null,
+    val asking: Boolean = false,
+    val forgetting: Boolean = false,
 ) {
-    override fun toString() = printed(instance, handle, groups, saved, busy, failure, withTerms, mayExist)
+    override fun toString() = printed(instance, handle, groups, saved, busy, failure, withTerms, mayExist, refusal, asking, forgetting)
 }
 
-/** What came of [RecoveryKeyAction.Continue]. */
+/** What came of [RecoveryKeyAction.Continue], or of the question of [AfterKey.Asks]: that has any answer but [Refused], as the engine says [Lost] where it cannot settle it. */
 sealed interface AccountAnswer {
     data object Made : AccountAnswer
     /**
@@ -159,25 +165,36 @@ sealed interface AccountAnswer {
 }
 sealed interface AfterKey {
     data class Stays(val state: RecoveryKeyState) : AfterKey
-    /** The page stays, and the instance is asked at once whether this account is there. That answer goes through [after] too. */
+    /** The page stays, and the instance is asked at once whether this account is there. That answer goes through [after] too. The refusal is in [state]. */
     data class Asks(val state: RecoveryKeyState) : AfterKey
     /** To the second factor. */
     data object Made : AfterKey
-    /** For certain there is no account. Back to the account with [AccountState.keyIsVoid], or to the invite if that was refused. */
+    /**
+     * For certain there is no account. Back to the account with [AccountState.keyIsVoid] and what [RecoveryKeyState.refusal] says, or to the invite if that was
+     * refused. The key is thrown away, also where only the name was taken: another name gets another key.
+     */
     data object KeyIsVoid : AfterKey
 }
 /**
  * The one place that decides whether a key is over: only the engine's proof that this very account was not made ends it, or the person who forgets the
  * sign-up after a question that says what is lost. No refusal does, not even of the first request: the name may be taken, and the invite used up, by this
- * account. So whoever is refused asks.
+ * account. So whoever is refused asks, once: a refusal while asking settles nothing, and is taken for a lost answer, or it would ask for ever.
+ *
+ * [RecoveryKeyState.mayExist] begins with a lost answer, and with a check that came to nothing for whatever reason. While the first refusal is still being
+ * checked it is not there yet: most checks end within seconds, and need no alarm. `clients/phone-core/cases/after-key.json` has every case, for both phones.
  */
-fun RecoveryKeyState.after(answer: AccountAnswer): AfterKey = when (answer) {
-    AccountAnswer.Made -> AfterKey.Made
-    AccountAnswer.NotMade -> AfterKey.KeyIsVoid
-    AccountAnswer.NotSent -> AfterKey.Stays(copy(busy = false, failure = AccountFailure.ConnectionDropped))
-    AccountAnswer.Lost -> AfterKey.Stays(copy(busy = false, failure = null, mayExist = true))
-    is AccountAnswer.TooManyTries -> AfterKey.Stays(copy(busy = false, failure = AccountFailure.TooManyTries(answer.seconds)))
-    is AccountAnswer.Refused -> AfterKey.Asks(copy(busy = true, failure = null, mayExist = true))
+fun RecoveryKeyState.after(answer: AccountAnswer): AfterKey {
+    val kept = copy(busy = false, asking = false, mayExist = mayExist || asking)
+    return when (answer) {
+        AccountAnswer.Made -> AfterKey.Made
+        AccountAnswer.NotMade -> AfterKey.KeyIsVoid
+        AccountAnswer.NotSent -> AfterKey.Stays(kept.copy(failure = AccountFailure.ConnectionDropped))
+        AccountAnswer.Lost -> AfterKey.Stays(kept.copy(failure = null, mayExist = true))
+        is AccountAnswer.TooManyTries -> AfterKey.Stays(kept.copy(failure = AccountFailure.TooManyTries(answer.seconds)))
+        is AccountAnswer.Refused ->
+            if (asking) AfterKey.Stays(kept.copy(failure = null, refusal = answer.by))
+            else AfterKey.Asks(copy(busy = true, asking = true, failure = null, refusal = answer.by))
+    }
 }
 sealed interface RecoveryKeyAction {
     /** By the phone's own page for it. The person chooses the place. */
@@ -186,16 +203,24 @@ sealed interface RecoveryKeyAction {
     data class Tick(val saved: Boolean) : RecoveryKeyAction
     /** Makes the account. */
     data object Continue : RecoveryKeyAction
+    /** Asks first, with [RecoveryKeyState.forgetting]. Nothing goes yet. */
+    data object ForgetDevice : RecoveryKeyAction
+    /** As [chat.dilla.signin.StartAction.ForgetSignUp], and leads to Start. */
+    data object ForgetSignUp : RecoveryKeyAction
+    data object KeepSignUp : RecoveryKeyAction
 }
 
-/** Step 4. From here on the account is there. Without [passkeyPossible] the app is the one way. */
-data class FactorState(val instance: Host, val handle: String, val passkeyPossible: Boolean, val busy: Boolean = false, val withTerms: Boolean = false) {
-    override fun toString() = printed(instance, handle, passkeyPossible, busy, withTerms)
+/** Step 4. From here on the account is there. Without [passkeyPossible] the app is the one way. [forgetting]: the person is asked whether to forget it here. */
+data class FactorState(val instance: Host, val handle: String, val passkeyPossible: Boolean, val busy: Boolean = false, val withTerms: Boolean = false, val forgetting: Boolean = false) {
+    override fun toString() = printed(instance, handle, passkeyPossible, busy, withTerms, forgetting)
 }
 sealed interface FactorAction {
     data class Continue(val factor: SecondFactor) : FactorAction
-    /** The account stays without a factor, and this phone without the account. Whoever does it asks first. */
+    /** Asks first, with [FactorState.forgetting]. Nothing goes yet. */
     data object ForgetDevice : FactorAction
+    /** The account stays without a factor, and this phone without the account. */
+    data object ForgetSignUp : FactorAction
+    data object KeepSignUp : FactorAction
 }
 
 /**

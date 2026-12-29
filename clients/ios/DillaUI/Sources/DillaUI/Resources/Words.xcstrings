@@ -1354,6 +1354,17 @@
         }
       }
     },
+    "a3.forget_made_sign_up_text": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your account was made, but it is not finished, and only this phone can finish it. If you forget it here, nobody can sign in to that account, and its name may stay taken."
+          }
+        }
+      }
+    },
     "a3.forget_sign_up": {
       "extractionState": "manual",
       "localizations": {
@@ -1383,6 +1394,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Keep"
+          }
+        }
+      }
+    },
+    "a3.name_is_taken": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The name @%1$@ is taken on %2$@."
           }
         }
       }
@@ -7796,6 +7818,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Save"
+          }
+        }
+      }
+    },
+    "settings.error.other": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "That did not work (%1$@). Try again."
           }
         }
       }

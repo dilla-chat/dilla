@@ -34,6 +34,7 @@ import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import chat.dilla.components.AccountUnknown
+import chat.dilla.components.ForgetSignUp
 import chat.dilla.components.accountIsUnknown
 import chat.dilla.components.BannerBlock
 import chat.dilla.components.Brand
@@ -53,9 +54,7 @@ import chat.dilla.components.LabelledField
 import chat.dilla.components.OnboardingPage
 import chat.dilla.components.Push
 import chat.dilla.components.Restoring
-import chat.dilla.components.Question
 import chat.dilla.components.SectionLine
-import chat.dilla.components.SheetAction
 import chat.dilla.components.SheetOver
 import chat.dilla.components.Sign
 import chat.dilla.components.SmallButton
@@ -93,15 +92,8 @@ private fun Step(n: Int) {
 @Composable
 fun StartScreen(state: StartState, send: (StartAction) -> Unit) {
     val asks = (state.unfinished as? Unfinished.Unknown)?.forgetting == true
-    SheetOver(if (asks) ({ ForgetSignUp(send) }) else null) { StartPage(state, send) }
+    SheetOver(if (asks) ({ ForgetSignUp({ send(StartAction.KeepSignUp) }, { send(StartAction.ForgetSignUp) }) }) else null) { StartPage(state, send) }
 }
-
-/** The account may exist, and then it is lost with this. So Keep is the main answer, and nothing here says that there is no account. */
-@Composable
-private fun ForgetSignUp(send: (StartAction) -> Unit) = Question(
-    Words.a3ForgetSignUp(), Words.a3ForgetSignUpText(),
-    SheetAction(Words.a3Keep()) { send(StartAction.KeepSignUp) }, SheetAction(Words.bootRevokedConfirmAction(), danger = true) { send(StartAction.ForgetSignUp) }, onClose = { send(StartAction.KeepSignUp) },
-)
 
 @Composable
 private fun StartPage(state: StartState, send: (StartAction) -> Unit) = OnboardingPage(place = null, onBack = null, "${Words.a1StartYourPeople()} ${Words.a1StartYourInstance()}") {

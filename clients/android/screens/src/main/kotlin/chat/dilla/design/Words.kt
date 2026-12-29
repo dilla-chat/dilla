@@ -608,6 +608,11 @@ object Words {
     fun a3EarlierEntryIsOver(name: String, instance: String): String =
         stringResource(R.string.a3_earlier_entry_is_over, name, instance)
 
+    /** Your account was made, but it is not finished, and only this phone can finish it. If you forget it here, nobody can sign in to that account, and its name may stay taken. */
+    @Composable
+    fun a3ForgetMadeSignUpText(): String =
+        stringResource(R.string.a3_forget_made_sign_up_text)
+
     /** Forget this sign-up? */
     @Composable
     fun a3ForgetSignUp(): String =
@@ -622,6 +627,11 @@ object Words {
     @Composable
     fun a3Keep(): String =
         stringResource(R.string.a3_keep)
+
+    /** The name @{name} is taken on {instance}. */
+    @Composable
+    fun a3NameIsTaken(name: String, instance: String): String =
+        stringResource(R.string.a3_name_is_taken, name, instance)
 
     /** Your account was not made. Throw away the recovery key you saved, and open your invite again to start over. */
     @Composable
@@ -3472,6 +3482,11 @@ object Words {
     @Composable
     fun settingsEditingSave(): String =
         stringResource(R.string.settings_editing_save)
+
+    /** That did not work ({code}). Try again. */
+    @Composable
+    fun settingsErrorOther(code: String): String =
+        stringResource(R.string.settings_error_other, code)
 
     /** Appearance */
     @Composable

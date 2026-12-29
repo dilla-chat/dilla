@@ -374,6 +374,9 @@ public enum Words {
   /// If you already added {name}@{instance} to your authenticator app, delete that entry. It no longer works. Add this one.
   public static func a3EarlierEntryIsOver(name: String, instance: String) -> String { Self.text("a3.earlier_entry_is_over", name, instance) }
 
+  /// Your account was made, but it is not finished, and only this phone can finish it. If you forget it here, nobody can sign in to that account, and its name may stay taken.
+  public static func a3ForgetMadeSignUpText() -> String { Self.text("a3.forget_made_sign_up_text") }
+
   /// Forget this sign-up?
   public static func a3ForgetSignUp() -> String { Self.text("a3.forget_sign_up") }
 
@@ -382,6 +385,9 @@ public enum Words {
 
   /// Keep
   public static func a3Keep() -> String { Self.text("a3.keep") }
+
+  /// The name @{name} is taken on {instance}.
+  public static func a3NameIsTaken(name: String, instance: String) -> String { Self.text("a3.name_is_taken", name, instance) }
 
   /// Your account was not made. Throw away the recovery key you saved, and open your invite again to start over.
   public static func a3NoAccountStartOver() -> String { Self.text("a3.no_account_start_over") }
@@ -2065,6 +2071,9 @@ public enum Words {
 
   /// Save
   public static func settingsEditingSave() -> String { Self.text("settings.editing.save") }
+
+  /// That did not work ({code}). Try again.
+  public static func settingsErrorOther(code: String) -> String { Self.text("settings.error.other", code) }
 
   /// Appearance
   public static func settingsNavAppearance() -> String { Self.text("settings.nav.appearance") }

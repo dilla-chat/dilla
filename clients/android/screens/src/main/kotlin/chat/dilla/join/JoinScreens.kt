@@ -42,7 +42,6 @@ import androidx.compose.ui.semantics.traversalIndex
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import chat.dilla.components.AccountUnknown
-import chat.dilla.components.accountIsUnknown
 import chat.dilla.components.BannerBlock
 import chat.dilla.components.BottomSheet
 import chat.dilla.components.Brand
@@ -56,18 +55,21 @@ import chat.dilla.components.Dropped
 import chat.dilla.components.FactorChoice
 import chat.dilla.components.FieldError
 import chat.dilla.components.FieldKind
+import chat.dilla.components.ForgetSignUp
 import chat.dilla.components.Gap
 import chat.dilla.components.Hint
 import chat.dilla.components.LabelledField
 import chat.dilla.components.OnboardingPage
 import chat.dilla.components.Push
 import chat.dilla.components.SEMI_BOLD
+import chat.dilla.components.SheetOver
 import chat.dilla.components.SheetSize
 import chat.dilla.components.SmallButton
 import chat.dilla.components.StepLine
 import chat.dilla.components.StepTitle
 import chat.dilla.components.TextButton
 import chat.dilla.components.WordButton
+import chat.dilla.components.accountIsUnknown
 import chat.dilla.components.letterByLetter
 import chat.dilla.components.placeOf
 import chat.dilla.components.stacks
@@ -82,6 +84,7 @@ import chat.dilla.design.isolated
 import chat.dilla.design.plain
 import chat.dilla.model.BannerKind
 import chat.dilla.model.Host
+import chat.dilla.model.Refusal
 import chat.dilla.model.SecondFactor
 import chat.dilla.model.Secret
 
@@ -247,7 +250,12 @@ private const val GROUPS_IN_A_ROW = 4
 
 /** No way leads back: this is the one time that the key is shown. The account is made with the way on, and not before. */
 @Composable
-fun RecoveryKeyScreen(state: RecoveryKeyState, send: (RecoveryKeyAction) -> Unit) = OnboardingPage(placeOf(state.instance, state.handle), onBack = null, Words.onboardingKeysTitle()) {
+fun RecoveryKeyScreen(state: RecoveryKeyState, send: (RecoveryKeyAction) -> Unit) = SheetOver(
+    if (state.forgetting) ({ ForgetSignUp({ send(RecoveryKeyAction.KeepSignUp) }, { send(RecoveryKeyAction.ForgetSignUp) }) }) else null,
+) { RecoveryKeyPage(state, send) }
+
+@Composable
+private fun RecoveryKeyPage(state: RecoveryKeyState, send: (RecoveryKeyAction) -> Unit) = OnboardingPage(placeOf(state.instance, state.handle), onBack = null, Words.onboardingKeysTitle()) {
     SecretPage()
     Step(3, state.withTerms)
     StepTitle(Words.onboardingKeysTitle(), Words.onboardingKeysBody())
@@ -257,8 +265,12 @@ fun RecoveryKeyScreen(state: RecoveryKeyState, send: (RecoveryKeyAction) -> Unit
     Hint(Words.a3Step3DillaNeverKeepsThisKey(), Modifier.padding(top = Sizes.fieldPadding))
     val tryAgain = { send(RecoveryKeyAction.Continue) }
     NotMade(state.failure, state.instance, tryAgain.takeIf { !state.mayExist })
-    // Said until the instance has answered, whatever went wrong since. Then the way on is in its banner.
-    if (state.mayExist) AccountUnknown(state.instance.shown, Modifier.padding(top = Sizes.formTitleTop), tryAgain.takeIf { !state.busy && !state.failure.hasToWait })
+    // Said until the instance has answered, whatever went wrong since. Then the way on is in its banner, and the way out below it.
+    if (state.mayExist) {
+        if (state.failure == null && state.refusal != null) BannerBlock(BannerKind.Error, state.refusal.words(state), Modifier.padding(top = Sizes.formTitleTop))
+        AccountUnknown(state.instance.shown, Modifier.padding(top = Sizes.formTitleTop), tryAgain.takeIf { !state.busy && !state.failure.hasToWait })
+        TextButton(Words.bootRevokedAction(), { send(RecoveryKeyAction.ForgetDevice) }, Modifier.fillMaxWidth(), quiet = true)
+    }
     // The box is for the key alone. Once the account was asked for, nobody takes it back.
     val isAsked = state.busy || state.failure != null || state.mayExist
     val isMade = state.busy && !state.mayExist
@@ -266,6 +278,17 @@ fun RecoveryKeyScreen(state: RecoveryKeyState, send: (RecoveryKeyAction) -> Unit
         Words.onboardingKeysAcknowledge(), state.saved, { send(RecoveryKeyAction.Tick(it)) }, if (isMade) Words.onboardingKeysSubmitting() else Words.a3Step3ISavedIt(), { send(RecoveryKeyAction.Continue) },
         canTick = !isAsked, canGoOn = state.failure.leavesTheButton && !state.mayExist, busy = state.busy, saysBusy = isMade,
     )
+}
+
+/** Why the instance refused, while nobody knows whether the account is there: the last of them does not say that it is not. */
+@Composable
+private fun Refusal.words(state: RecoveryKeyState): String = when (reason) {
+    // Not the words of the account’s page: there is no field here to try another name in.
+    Refusal.Reason.NameTaken -> Words.a3NameIsTaken(isolated(state.handle), isolated(state.instance.shown))
+    Refusal.Reason.DetailsRefused -> Words.onboardingErrorDetailsRefused(isolated(state.instance.shown))
+    Refusal.Reason.InviteInvalid -> Words.onboardingErrorInviteInvalid()
+    Refusal.Reason.NoNewAccounts -> Words.onboardingClosedTitle(isolated(state.instance.shown))
+    Refusal.Reason.Other -> Words.settingsErrorOther(plain(code))
 }
 
 /**
@@ -333,7 +356,12 @@ private fun ColumnScope.Ticked(text: String, ticked: Boolean, onTick: (Boolean) 
 // Step 4
 
 @Composable
-fun FactorScreen(state: FactorState, send: (FactorAction) -> Unit) = OnboardingPage(placeOf(state.instance, state.handle), onBack = null, Words.factorChooseTitle()) {
+fun FactorScreen(state: FactorState, send: (FactorAction) -> Unit) = SheetOver(
+    if (state.forgetting) ({ ForgetSignUp({ send(FactorAction.KeepSignUp) }, { send(FactorAction.ForgetSignUp) }, isMade = true) }) else null,
+) { FactorPage(state, send) }
+
+@Composable
+private fun FactorPage(state: FactorState, send: (FactorAction) -> Unit) = OnboardingPage(placeOf(state.instance, state.handle), onBack = null, Words.factorChooseTitle()) {
     var chosen by rememberSaveable { mutableStateOf(SecondFactor.AuthenticatorApp) }
     val factor = if (state.passkeyPossible) chosen else SecondFactor.AuthenticatorApp
     Step(4, state.withTerms)

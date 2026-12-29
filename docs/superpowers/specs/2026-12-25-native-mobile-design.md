@@ -956,7 +956,9 @@ the filtering permission; look for the old Android key; create the Apple push ke
     (`ClipDescription.EXTRA_IS_SENSITIVE`; on the iPhone a local item that expires). The recovery key is never copied.
   - *Order:* the account is made by "I saved it", never before. No refusal
     ends the key by itself, not even that of the first request: the name may be taken, and the invite used up, by this account. After
-    each one the engine asks at once about this very account (`AfterKey.Asks`); meanwhile the page stays as it is and is busy. The key is
+    each one the engine asks at once about this very account (`AfterKey.Asks`); meanwhile the page stays as it is and is busy. The
+    engine answers that question with made, not made, lost, not sent or too many tries, never with a refusal: what it cannot settle is
+    lost, and the page shows the refusal beside it. The key is
     over (`keyIsVoid`, and the next try makes a new one) only on the engine's proof that the account was not made (`Signup::prove`), or by
     the person's choice after a question that says what is lost. What the instance refused is shown then, with the name or the invite.
   - *A lost answer:* the account may be there although no answer came. The core writes a mark that lasts before it sends the
@@ -977,8 +979,8 @@ the filtering permission; look for the old Android key; create the Apple push ke
     their clock, and no refusal of a repeated request. "Username taken" may be the person's own account, and an invite may be
     used up by it. While it holds, the page of the key says that Dilla does not know yet, together with what went wrong last; the
     key stays in sight and the tick stays as it is; and nothing says that no account was made or that the key is to be thrown away
-    (`keyIsVoid`, `noAccount`). Both phones have one function that decides this from the answer (`after` in `JoinModel.kt`),
-    with a test each for the dropped connection, the clock that ran out and the taken name.
+    (`keyIsVoid`, `noAccount`). "Forget this device" on that page is the way out, with the question that Start has. Both phones have one
+    function that decides this from the answer (`after` in `JoinModel.kt`), and one table of its cases, `clients/phone-core/cases/after-key.json`.
   - *No second account meanwhile:* while the account may exist, none can be begun on that instance. On Start an invite
     that leads there can be typed and pasted, and then the field says why, and Connect is off. An invite link from outside opens Start with
     the invite filled in, not Join. On Join an invite changed to one that leads there is refused in the same words, with

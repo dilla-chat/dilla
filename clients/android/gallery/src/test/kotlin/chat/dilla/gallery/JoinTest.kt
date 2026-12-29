@@ -55,6 +55,9 @@ import chat.dilla.join.AuthenticatorState
 import chat.dilla.join.BackupCodesScreen
 import chat.dilla.join.BackupCodesState
 import chat.dilla.join.InviteProblem
+import chat.dilla.join.FactorAction
+import chat.dilla.join.FactorScreen
+import chat.dilla.join.FactorState
 import chat.dilla.join.JoinAction
 import chat.dilla.join.JoinScreen
 import chat.dilla.join.JoinServerAction
@@ -82,6 +85,8 @@ import chat.dilla.signin.StartAction
 import chat.dilla.signin.StartScreen
 import chat.dilla.signin.StartState
 import chat.dilla.signin.Unfinished
+import java.io.File
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -278,28 +283,106 @@ class JoinTest : OnPhone(join) {
     }
 
     /** The name may be taken by this very account, so the instance is asked about it at once. The person waits at the key, and presses nothing. */
-    @Test fun aNameThatIsTakenIsNoNo() {
-        for (answers in listOf(listOf(AccountAnswer.Refused(TAKEN)), listOf(AccountAnswer.Lost, AccountAnswer.Refused(TAKEN)))) show({ RecoveryKeyScreen(ASKED.then(*answers.toTypedArray())) {} }) {
-            assertKeyIsKept()
+    @Test fun aNameThatIsTakenIsNoNo() = show({ RecoveryKeyScreen(ASKED.then(AccountAnswer.Lost, AccountAnswer.Refused(TAKEN))) {} }) {
+        assertKeyIsKept()
+        tryAgain().assertDoesNotExist()
+    }
+
+    /**
+     * The table is for both phones. An answer about the account ends the key only where the engine has proof, no refusal does, and a refusal while the instance is
+     * asked about one does not ask once more: that would go on for ever, with nobody there to stop it.
+     */
+    @Test fun everyAnswerLeadsWhereTheTableSays() {
+        val cases = JSONObject(File("../../phone-core/cases/after-key.json").readText()).getJSONArray("cases").let { all -> List(all.length()) { all.getJSONObject(it) } }
+        val answers = cases.groupBy({ it.getString("case") }, { kindOf(it["answer"]) })
+        assertEquals("every state is with every answer", emptyMap<String, Any>(), answers.filterValues { it.sorted() != listOf("lost", "made", "notMade", "notSent", "refused", "tooManyTries", "tooManyTries") })
+        assertTrue(answers.size >= 6)
+        val wrong = cases.mapNotNull { case ->
+            val next = case.getJSONObject("next")
+            val should = when (next.getString("to")) {
+                "made" -> AfterKey.Made
+                "keyIsVoid" -> AfterKey.KeyIsVoid
+                "asks" -> AfterKey.Asks(keyState(next.getJSONObject("state")))
+                "stays" -> AfterKey.Stays(keyState(next.getJSONObject("state")))
+                else -> throw AssertionError("$next")
+            }
+            val leads = keyState(case.getJSONObject("before")).after(answerOf(case["answer"]))
+            "$case\n  leads to $leads".takeIf { leads != should }
+        }
+        assertEquals(wrong.joinToString("\n"), 0, wrong.size)
+    }
+
+    /** Most checks end well within seconds, so the page raises no alarm meanwhile. */
+    @Test fun theFirstRefusalIsCheckedWithoutAnAlarm() {
+        var state by mutableStateOf(ASKED.then(AccountAnswer.Refused(TAKEN)))
+        show({ RecoveryKeyScreen(state) {} }) {
+            compose.onNodeWithText("Creating account…").assertExists()
+            assertFalse("${said()}", said().any { "Dilla does not know" in it || "taken" in it })
             tryAgain().assertDoesNotExist()
+            compose.onNodeWithText("Forget this device").assertDoesNotExist()
+            // The check is lost: now both are said, first why and then what is to be done.
+            state = state.then(AccountAnswer.Lost)
+            compose.waitForIdle()
+            assertKeyIsKept()
+            val said = said().map(::plain)
+            assertEquals("$said", 1, said.indexOf(UNKNOWN) - said.indexOf(NAME_TAKEN))
+            tryAgain().assertExists()
         }
     }
 
-    /** It may exist until the instance has said for certain, whatever comes between. */
-    @Test fun onlyTheInstanceEndsTheDoubt() {
-        for (between in listOf(AccountAnswer.NotSent, AccountAnswer.Lost, AccountAnswer.TooManyTries(3), AccountAnswer.TooManyTries(null), AccountAnswer.Refused(TAKEN))) {
-            val doubt = ASKED.then(AccountAnswer.Lost, between)
-            assertTrue("$between", doubt.mayExist && doubt.saved && doubt.busy == (between is AccountAnswer.Refused))
-            assertEquals("$between", doubt.groups, KEY.groups)
-            assertEquals("$between", AfterKey.Made, doubt.after(AccountAnswer.Made))
-            assertEquals("$between", AfterKey.KeyIsVoid, doubt.after(AccountAnswer.NotMade))
+    @Test fun aRefusalIsSaidInItsOwnWords() {
+        for ((status, code, says) in listOf(
+            Triple(409, "E_INVALID_REQUEST", NAME_TAKEN),
+            Triple(400, "E_INVALID_REQUEST", "${Cast.Hosts.midgard} did not accept these details. Check the username and the password."),
+            Triple(404, "E_INVITE_INVALID", "This invite is expired, used up or unknown. Ask for a new one."),
+            Triple(403, "E_FORBIDDEN", "${Cast.Hosts.midgard} is not taking new accounts"),
+            // Not the desktop's "could not be created": nobody knows that here.
+            Triple(418, "E_TEAPOT", "That did not work (E_TEAPOT). Try again."),
+        )) show({ RecoveryKeyScreen(ASKED.then(AccountAnswer.Refused(checkNotNull(Refusal.of(status, code))), AccountAnswer.Lost)) {} }) {
+            assertKeyIsKept()
+            assertTrue("$code: ${said()}", said().any { plain(it) == says })
         }
-        // Also the first refusal ends nothing: the instance is asked about this account at once, and only its answer to that does.
-        for (before in listOf(ASKED, ASKED.then(AccountAnswer.NotSent), ASKED.then(AccountAnswer.TooManyTries(3)), ASKED.then(AccountAnswer.Lost))) {
-            val asking = before.copy(busy = true, failure = null).after(AccountAnswer.Refused(TAKEN))
-            assertEquals(AfterKey.Asks(ASKED.copy(mayExist = true)), asking)
-            val state = (asking as AfterKey.Asks).state
-            assertEquals(listOf(AfterKey.Made, AfterKey.KeyIsVoid, AfterKey.Stays(ASKED.copy(busy = false, mayExist = true))), listOf(AccountAnswer.Made, AccountAnswer.NotMade, AccountAnswer.Lost).map(state::after))
+        // What went wrong last stands in its place.
+        show({ RecoveryKeyScreen(ASKED.then(AccountAnswer.Refused(TAKEN), AccountAnswer.NotSent)) {} }) {
+            assertKeyIsKept()
+            compose.onNodeWithText("The connection dropped. Check it and try again.").assertExists()
+            assertFalse(said().any { "taken" in it })
+        }
+    }
+
+    /** Nobody has to end the app to get away from a key whose account nobody can tell of. */
+    @Test fun thePageOfTheKeyHasAWayOut() {
+        val sent = mutableListOf<RecoveryKeyAction>()
+        var state by mutableStateOf(ASKED.then(AccountAnswer.Refused(TAKEN), AccountAnswer.Lost))
+        show({ RecoveryKeyScreen(state) { sent += it } }) {
+            button("Forget this device").performScrollTo().performClick()
+            assertEquals(listOf<RecoveryKeyAction>(RecoveryKeyAction.ForgetDevice), sent)
+            state = state.copy(forgetting = true)
+            compose.waitForIdle()
+            assertEquals(listOf("Forget this sign-up?", FORGET_SIGN_UP, "Keep", "Forget"), said())
+            sent.clear()
+            button("Keep").performClick()
+            button("Forget").performClick()
+            assertEquals(listOf(RecoveryKeyAction.KeepSignUp, RecoveryKeyAction.ForgetSignUp), sent)
+        }
+        // Before anything is in doubt there is nothing to forget.
+        for (certain in listOf(KEY, ASKED, ASKED.then(AccountAnswer.NotSent))) show({ RecoveryKeyScreen(certain) {} }) { compose.onNodeWithText("Forget this device").assertDoesNotExist() }
+    }
+
+    /** The account is there, so the question may not say that nobody knows. */
+    @Test fun aMadeAccountIsNotForgottenInPassing() {
+        val sent = mutableListOf<FactorAction>()
+        var state by mutableStateOf(FactorState(HOST, Cast.ada.handle, passkeyPossible = true))
+        show({ FactorScreen(state) { sent += it } }) {
+            button("Forget this device").performScrollTo().performClick()
+            assertEquals(listOf<FactorAction>(FactorAction.ForgetDevice), sent)
+            state = state.copy(forgetting = true)
+            compose.waitForIdle()
+            assertEquals(listOf("Forget this sign-up?", "Your account was made, but it is not finished, and only this phone can finish it. If you forget it here, nobody can sign in to that account, and its name may stay taken.", "Keep", "Forget"), said())
+            sent.clear()
+            button("Keep").performClick()
+            button("Forget").performClick()
+            assertEquals(listOf(FactorAction.KeepSignUp, FactorAction.ForgetSignUp), sent)
         }
     }
 
@@ -342,12 +425,11 @@ class JoinTest : OnPhone(join) {
 
     /** The recovery key opens nothing here, so it is not named. And the account may exist: nobody is told that none was made, there or after it. */
     @Test fun forgettingASignUpPromisesNothing() {
-        val question = "Dilla does not know whether your account was made. If it was, only this phone can finish it. If you forget it here, nobody can sign in to that account, and its name may stay taken."
         fun assertNoKeyIsVoid() = assertFalse("${said()}", said().any { "Throw away" in it || "not made" in it || "No account" in it })
         open("Start:state=unknown") {
             button("Forget this device").performScrollTo().performClick()
             compose.waitForIdle()
-            assertEquals(listOf("Forget this sign-up?", question, "Keep", "Forget"), said())
+            assertEquals(listOf("Forget this sign-up?", FORGET_SIGN_UP, "Keep", "Forget"), said())
             button("Keep").performClick()
             compose.waitForIdle()
             assertSaysUnknown()
@@ -612,7 +694,7 @@ class JoinTest : OnPhone(join) {
     }
 
     @Test fun aPageWithASecretIsCoveredAndNoOther() {
-        for (id in listOf("RecoveryKey", "Code", "Done", "A-6.2", "RecoveryKey:state=dropped", "RecoveryKey:state=unknown")) assertTrue(id, isCovered("id" to id))
+        for (id in listOf("RecoveryKey", "Code", "Done", "A-6.2", "RecoveryKey:state=dropped", "RecoveryKey:state=unknown", "RecoveryKey:state=forget")) assertTrue(id, isCovered("id" to id))
         for (id in listOf("Join", "Account", "SecondFactor", "A-5.1", "A-7.1")) assertFalse(id, isCovered("id" to id))
     }
 
@@ -683,7 +765,7 @@ class JoinTest : OnPhone(join) {
         for ((id, button) in listOf(
             "Join" to "Connect", "Account" to "Create account", "RecoveryKey" to "I saved it", "SecondFactor" to "Continue", "Code" to "Verify", "Done" to "Open Dilla",
             "A-5.1" to "Continue", "A-5.2" to "Connect", "A-5.3" to "Create account", "A-6.2" to "Verify", "A-7.1" to "Join a server", "C-6.1" to "Join", "C-6.2" to "Join",
-            "RecoveryKey:state=dropped" to "Try again", "RecoveryKey:state=unknown" to "Try again", "Start:state=unknown" to "Connect", "Code:state=again" to "Verify", "Done:state=again" to "Open Dilla", "States-C-6:state=signedout" to "Sign in", "Account:state=void" to "Create account",
+            "RecoveryKey:state=dropped" to "Try again", "RecoveryKey:state=unknown" to "Try again", "RecoveryKey:state=refused" to "Forget this device", "RecoveryKey:state=forget" to "Forget", "SecondFactor:state=forget" to "Forget", "Start:state=unknown" to "Connect", "Code:state=again" to "Verify", "Done:state=again" to "Open Dilla", "States-C-6:state=signedout" to "Sign in", "Account:state=void" to "Create account",
         )) assertReachable(id, button)
     }
 
@@ -747,6 +829,8 @@ class JoinTest : OnPhone(join) {
     private val SemanticsNode.isGroup get() = speech().singleOrNull()?.matches(Regex("[0-9A-Z]{4}")) == true
 
     private companion object {
+        const val NAME_TAKEN = "The name @ada is taken on ${Cast.Hosts.midgard}."
+        const val FORGET_SIGN_UP = "Dilla does not know whether your account was made. If it was, only this phone can finish it. If you forget it here, nobody can sign in to that account, and its name may stay taken."
         const val VOID = "No account was made. Throw away the recovery key you saved. You will get a new one."
         val HOST = checkNotNull(Host.of(Cast.Hosts.midgard))
         val JOIN = JoinState(Secret(Cast.Invites.raid), HOST, known = false, problem = null, busy = false)
@@ -762,6 +846,28 @@ class JoinTest : OnPhone(join) {
                 AfterKey.Made, AfterKey.KeyIsVoid -> throw AssertionError("$answer leads away from the key")
             }
         }
+        /** A line of the table. What it does not name is false or null. */
+        fun keyState(from: JSONObject): RecoveryKeyState {
+            val known = setOf("busy", "failure", "mayExist", "refusal", "asking", "forgetting")
+            assertEquals("$from", emptySet<String>(), from.keys().asSequence().toSet() - known)
+            return KEY.copy(
+                saved = true, busy = from.optBoolean("busy"), mayExist = from.optBoolean("mayExist"), asking = from.optBoolean("asking"), forgetting = from.optBoolean("forgetting"),
+                failure = when (val failure = from.opt("failure")) { null -> null; "connectionDropped" -> AccountFailure.ConnectionDropped; else -> AccountFailure.TooManyTries(secondsOf(failure)) },
+                refusal = from.optJSONObject("refusal")?.let(::refusalOf),
+            )
+        }
+        fun kindOf(answer: Any) = if (answer is JSONObject) answer.keys().asSequence().single() else answer as String
+        fun answerOf(answer: Any): AccountAnswer = when (kindOf(answer)) {
+            "made" -> AccountAnswer.Made
+            "notMade" -> AccountAnswer.NotMade
+            "lost" -> AccountAnswer.Lost
+            "notSent" -> AccountAnswer.NotSent
+            "tooManyTries" -> AccountAnswer.TooManyTries(secondsOf(answer))
+            "refused" -> AccountAnswer.Refused(refusalOf((answer as JSONObject).getJSONObject("refused")))
+            else -> throw AssertionError("$answer")
+        }
+        private fun secondsOf(from: Any) = (from as JSONObject).run { if (isNull("tooManyTries")) null else getInt("tooManyTries") }
+        private fun refusalOf(from: JSONObject) = checkNotNull(Refusal.of(from.getInt("status"), from.getString("code")))
         val TAKEN = checkNotNull(Refusal.of(409, "E_INVALID_REQUEST"))
         const val UNKNOWN = "Dilla does not know yet whether your account was made. Keep your recovery key, and ask ${Cast.Hosts.midgard} again."
         val DOUBT = start.copy(unfinished = Unfinished.Unknown(HOST))

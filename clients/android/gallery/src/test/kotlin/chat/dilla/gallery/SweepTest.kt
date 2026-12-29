@@ -44,7 +44,9 @@ class SweepTest {
 
     private companion object {
         /** Ids of a family that show the same on purpose, the first of them first, each with the reason. */
-        val SHOW_THE_SAME: Map<Pair<String, String>, String> = emptyMap()
+        val SHOW_THE_SAME: Map<Pair<String, String>, String> = mapOf(
+            ("RecoveryKey:state=making" to "RecoveryKey:state=checking") to "While the first refusal is checked nothing is known to be wrong, so the page says nothing new.",
+        )
 
         /** Pages with rows as a finger holds them, partly beyond the edge. The same rows stand in their place on other pages, where these checks see them. */
         val HELD_ASIDE = setOf("K-2-rows:part=swipes")

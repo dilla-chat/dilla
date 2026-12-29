@@ -83,6 +83,16 @@ internal fun accountIsUnknown(instance: String): String = Words.a3AccountIsUnkno
 internal fun AccountUnknown(instance: String, modifier: Modifier, onAskAgain: (() -> Unit)?) =
     BannerBlock(BannerKind.Warning, accountIsUnknown(instance), modifier, button = Words.j1TryAgain().takeIf { onAskAgain != null }, onButton = onAskAgain ?: {})
 
+/**
+ * The account may exist, and with [isMade] it does, and then it is lost with this. So Keep is the main answer, and nothing here says that there is no
+ * account. The recovery key is not named, as it opens nothing yet: its backup goes to the instance only after the second factor.
+ */
+@Composable
+internal fun ForgetSignUp(onKeep: () -> Unit, onForget: () -> Unit, isMade: Boolean = false) = Question(
+    Words.a3ForgetSignUp(), if (isMade) Words.a3ForgetMadeSignUpText() else Words.a3ForgetSignUpText(),
+    SheetAction(Words.a3Keep(), onClick = onKeep), SheetAction(Words.bootRevokedConfirmAction(), danger = true, onClick = onForget), onClose = onKeep,
+)
+
 /** The two ways to prove at a new device who it is. [passkey]: what the page says of that way. */
 @Composable
 internal fun FactorChoice(passkey: String, chosen: SecondFactor, onChoose: (SecondFactor) -> Unit, passkeyPossible: Boolean = true) = Column(Modifier.selectableGroup(), Arrangement.spacedBy(Sizes.pickRowGap)) {
