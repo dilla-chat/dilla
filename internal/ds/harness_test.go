@@ -631,6 +631,13 @@ func (r *failingRepo) PutWelcomes(ctx context.Context, rows []store.WelcomeRow) 
 	return r.Repository.PutWelcomes(ctx, rows)
 }
 
+func (r *failingRepo) QueuePendingJoins(ctx context.Context, groupID id.ID, devices []id.ID, now int64) error {
+	if r.take("QueuePendingJoins") {
+		return errInjected
+	}
+	return r.Repository.QueuePendingJoins(ctx, groupID, devices, now)
+}
+
 // welcomeQueueReads is how many `ListWelcomes` round trips the store has served so far.
 func (h *dsHarness) welcomeQueueReads() int64 { return h.repo.welcomeReads.Load() }
 

@@ -477,7 +477,8 @@ func (d *DS) removeEndedLocked(ctx context.Context, row store.GroupRow, ends map
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return n, err
 		}
-		if user.Kind != 0 {
+		isBot := user.Kind != 0
+		if isBot {
 			if back, err := d.hasOrdinaryKeyPackage(ctx, m.DeviceID, now.Add(comesBackWithin)); err != nil {
 				return n, err
 			} else if !back || !d.mayRejoin(row.GroupID, m.DeviceID, now) {
@@ -498,6 +499,9 @@ func (d *DS) removeEndedLocked(ctx context.Context, row store.GroupRow, ends map
 		}
 		if err := d.proposeRemoveOfLocked(ctx, row.GroupID, m.LeafIndex, &m.DeviceID, id.New()); err != nil {
 			return n, err
+		}
+		if isBot {
+			d.noteRejoin(row.GroupID, m.DeviceID, now)
 		}
 		leavesOf[m.UserID]--
 		n++
@@ -635,16 +639,18 @@ func (d *DS) inTheWay(groupID id.ID, ends map[uint32]uint64, wanted bool, now ti
 	return since
 }
 
-// mayRejoin reports whether the Bot was not removed to be added again for a day, and notes that it now is.
+// mayRejoin reports whether the Bot was not removed to be added again for a day.
 func (d *DS) mayRejoin(groupID, bot id.ID, now time.Time) bool {
 	d.leafLives.mu.Lock()
 	defer d.leafLives.mu.Unlock()
-	g := d.leafLives.of(groupID)
-	if now.Sub(g.asked[bot].at).Abs() < 24*time.Hour {
-		return false
-	}
-	g.asked[bot] = renewalRecord{at: now}
-	return true
+	return now.Sub(d.leafLives.of(groupID).asked[bot].at).Abs() >= 24*time.Hour
+}
+
+// noteRejoin notes that the Bot is removed to be added again.
+func (d *DS) noteRejoin(groupID, bot id.ID, now time.Time) {
+	d.leafLives.mu.Lock()
+	defer d.leafLives.mu.Unlock()
+	d.leafLives.of(groupID).asked[bot] = renewalRecord{at: now}
 }
 
 // endedLeafGoes is the rule for the ended leaf of a person's device. gone is since when the device has no

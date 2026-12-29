@@ -350,6 +350,96 @@ func TestTheBotIsRemovedAndAddedAgain(t *testing.T) {
 	}
 }
 
+// botWhoseLeafEnds is the group with a Bot at leaf 5 that has a KeyPackage and whose leaf ends in six days, and
+// with a member online that can commit.
+func (h *dsHarness) botWhoseLeafEnds(t *testing.T) (*dsMessageGroup, id.ID, func()) {
+	t.Helper()
+	ctx := context.Background()
+	g := h.group(t)
+	bot := h.eligibleDeviceWithKeyPackage(t)
+	h.markBot(bot)
+	user := id.New()
+	if err := h.repo.CreateUser(ctx, store.UserRow{ID: user, Username: "bot", Display: "bot", Kind: 1,
+		UMKPub: bytes.Repeat([]byte{1}, 32), SSKPub: bytes.Repeat([]byte{2}, 32), SigUMKSSK: bytes.Repeat([]byte{3}, 64),
+		Created: h.clk.Now().Unix()}); err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	members, err := h.repo.ListMembers(ctx, g.id)
+	if err != nil {
+		t.Fatalf("ListMembers: %v", err)
+	}
+	for i := range members {
+		if members[i].LeafIndex == 5 {
+			members[i].DeviceID, members[i].UserID = bot, user
+		}
+	}
+	if err := h.repo.ReplaceMembers(ctx, g.id, g.epoch, members); err != nil {
+		t.Fatalf("ReplaceMembers: %v", err)
+	}
+	h.online(h.connectable(t, g, 3).DeviceID)
+	end := uint64(h.clk.Now().Add(6 * day).Unix())
+	return g, bot, func() {
+		ds.SetLeafEndsForTest(h.ds, g.id, g.epoch, map[uint32]uint64{5: end})
+		ds.SweepLeafLivesForTest(ctx, h.ds)
+	}
+}
+
+// A member that has read the Bot's Remove may still commit it after it ran out, so the Bot stays queued and
+// is then added again.
+func TestTheBotIsAddedAgainWhenItsRemoveRanOutBeforeTheCommit(t *testing.T) {
+	h := newDSHarness(t)
+	ctx := context.Background()
+	g, bot, sweep := h.botWhoseLeafEnds(t)
+	sweep()
+	if rows := h.proposalsAt(t, g.id, g.epoch, false); len(rows) != 1 {
+		t.Fatalf("%d proposals, want the Bot's Remove", len(rows))
+	}
+	h.offline(h.memberSession(t, g.id, 3).DeviceID)
+	h.clk.Advance(25 * time.Hour)
+	if _, err := h.ds.Sweep(ctx); err != nil {
+		t.Fatalf("Sweep: %v", err)
+	}
+	rows := h.proposalsAt(t, g.id, g.epoch, true)
+	if len(rows) != 1 || rows[0].VoidAt == nil {
+		t.Fatalf("proposals %+v, want the Bot's Remove, run out", rows)
+	}
+	// What the commit of the Remove leaves behind.
+	h.dropMember(t, g.id, 5)
+	if err := h.repo.DeleteProposals(ctx, g.id, [][]byte{rows[0].Ref}); err != nil {
+		t.Fatalf("DeleteProposals: %v", err)
+	}
+	if _, err := ds.DrainPendingJoinsForTest(ctx, h.ds, g.id); err != nil {
+		t.Fatalf("DrainPendingJoins: %v", err)
+	}
+	if adds := h.outstandingAdds(t, g.id); len(adds) != 1 || *adds[0].TargetDevice != bot {
+		t.Errorf("Adds %+v, want one of the Bot", adds)
+	}
+}
+
+// A failure of the store does not use up the Bot's one renewal of the day.
+func TestTheBotsRenewalIsTriedAgainAfterAFailure(t *testing.T) {
+	for _, fault := range []string{"QueuePendingJoins", "AppendHandshake"} {
+		t.Run(fault, func(t *testing.T) {
+			h := newDSHarness(t)
+			g, bot, sweep := h.botWhoseLeafEnds(t)
+			h.repo.failNext(fault)
+			sweep()
+			if rows := h.proposalsAt(t, g.id, g.epoch, false); len(rows) != 0 {
+				t.Fatalf("%d proposals with %s failing, want none", len(rows), fault)
+			}
+			h.clk.Advance(time.Minute)
+			sweep()
+			if rows := h.proposalsAt(t, g.id, g.epoch, false); len(rows) != 1 {
+				t.Errorf("%d proposals a sweep later, want the Bot's Remove", len(rows))
+			}
+			queued, err := h.repo.ListPendingJoins(context.Background(), g.id, 10)
+			if err != nil || !slices.Equal(queued, []id.ID{bot}) {
+				t.Errorf("queued = %v, %v; want the Bot", queued, err)
+			}
+		})
+	}
+}
+
 // After a start the groups are looked at a few trees a sweep, and a few devices are asked.
 func TestTheGroupsAreNotAllLookedAtInOneSweep(t *testing.T) {
 	h := newDSHarness(t)

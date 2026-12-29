@@ -63,7 +63,8 @@ func (d *DS) stillEligible(ctx context.Context, groupID, deviceID id.ID, now int
 type groupSnapshot struct {
 	live    map[id.ID]bool
 	pending map[id.ID]bool
-	// leaving is the devices whose leaf an outstanding instance Remove takes out.
+	// leaving is the devices whose leaf an instance Remove of this epoch takes out, also one that ran out: a
+	// member that has read it may still commit it.
 	leaving map[id.ID]bool
 	// adds is the number of outstanding, non-void instance Adds at the group's epoch: what is left
 	// of MaxAddsPerCommit is the room the next slice may take.
@@ -92,12 +93,12 @@ func (d *DS) groupSnapshot(ctx context.Context, groupID id.ID) (groupSnapshot, e
 	// epoch 0 a `ListProposals(…, 0, …)` sees nothing, the room is always the full 256, and
 	// successive batches push straight past MaxAddsPerCommit — which is the one thing the batching
 	// exists to prevent.
-	outstanding, err := d.opts.Store.ListProposals(ctx, groupID, row.Epoch, false)
+	proposals, err := d.opts.Store.ListProposals(ctx, groupID, row.Epoch, true)
 	if err != nil {
 		return groupSnapshot{}, err
 	}
-	for _, p := range outstanding {
-		if p.TargetLeaf != nil && p.TargetDevice != nil && isInstanceRemoveOf(p, *p.TargetLeaf) {
+	for _, p := range proposals {
+		if p.Origin == 0 && p.TargetDevice != nil && p.Kind == uint8(mlswasi.ProposalRemove) {
 			snap.leaving[*p.TargetDevice] = true
 		}
 		if p.Origin != 0 || p.VoidAt != nil || p.Kind != uint8(mlswasi.ProposalAdd) {
