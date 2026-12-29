@@ -1,5 +1,6 @@
 package chat.dilla.components
 
+import android.content.res.Configuration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -13,22 +14,30 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
@@ -48,6 +57,7 @@ import chat.dilla.design.Words
 import chat.dilla.design.isolated
 import chat.dilla.design.plain
 import chat.dilla.design.spokenName
+import chat.dilla.model.BannerKind
 import chat.dilla.model.Editing
 import chat.dilla.model.FieldAction
 import chat.dilla.model.FieldClosed
@@ -65,18 +75,26 @@ import kotlin.math.min
 fun MessageField(state: FieldState, onAction: (FieldAction) -> Unit, modifier: Modifier = Modifier) {
     val writing = rememberWriting(state, onAction)
     Column(modifier.fillMaxWidth().semantics { isTraversalGroup = true }) {
-        val suggestions = (state as? FieldState.Open)?.suggestions.orEmpty()
-        if (suggestions.isNotEmpty()) Suggestions(suggestions, Modifier.padding(start = Sizes.composerPadding, end = Sizes.composerPadding, bottom = Sizes.composerGap)) { writing?.pick(it) }
+        val suggestions = writing?.suggestions.orEmpty()
+        if (suggestions.isNotEmpty()) Suggestions(suggestions, writing?.mark(), Modifier.padding(start = Sizes.composerPadding, end = Sizes.composerPadding, bottom = Sizes.composerGap)) { writing?.pick(it) }
         AboveField(state, onAction)
         FieldItself(state, writing, onAction)
     }
 }
 
-/** The last line, which is always whole: the field and its two buttons, or the reason why there is none. */
+/** The last line, which is always whole: the field and its two buttons, or the reason why there is none. [isShort]: what the keys do is not said. */
 @Composable
-internal fun FieldItself(state: FieldState, writing: Writing?, onAction: (FieldAction) -> Unit) {
+internal fun FieldItself(state: FieldState, writing: Writing?, onAction: (FieldAction) -> Unit, isShort: Boolean = false) {
     if (state is FieldState.Closed) FieldNotice(state.reason.words(), Modifier)
-    else if (state is FieldState.Open && writing != null) FieldRow(state, writing, onAction)
+    else if (state is FieldState.Open && writing != null) {
+        if (isShort || !hasKeyboard()) FieldRow(state, writing, onAction, isShort)
+        // Where a field of many lines has to be lower, the line below it stays whole.
+        else Layout({ FieldRow(state, writing, onAction, isShort); KeysHint() }) { (field, hint), room ->
+            val below = hint.measure(room.copy(minHeight = 0))
+            val itself = field.measure(room.copy(minHeight = 0, maxHeight = if (room.hasBoundedHeight) (room.maxHeight - below.height).coerceAtLeast(0) else room.maxHeight))
+            layout(itself.width, itself.height + below.height) { itself.place(0, 0); below.place(0, itself.height) }
+        }
+    }
 }
 
 @Composable
@@ -91,6 +109,8 @@ private fun FieldClosed.words(): String = when (this) {
         TrustStop.NothingToCompare -> Words.s46SendingIsPausedHereThere()
     }
     FieldClosed.WaitsForUpdate -> Words.s43WaitingForAnUpdate()
+    is FieldClosed.HasLeft -> Words.g3SomeoneLeftNameHasLeftYouCan(isolated(name))
+    FieldClosed.WaitsToBeLetIn -> Words.s42WaitingYouCanWriteHereAgain()
 }
 
 @Composable
@@ -106,6 +126,8 @@ private fun FieldNotice(text: String, modifier: Modifier) {
 /** What belongs to the message and stands over the field. [isShort]: the page has little room, and the files show small. */
 @Composable
 internal fun AboveField(state: FieldState, onAction: (FieldAction) -> Unit, modifier: Modifier = Modifier, isShort: Boolean = false) = Column(modifier.fillMaxWidth()) {
+    if (state is FieldState.Closed && state.reason == FieldClosed.WaitsToBeLetIn)
+        BannerBlock(BannerKind.News, Words.s42WaitingThisPhoneIsWaitingTo(), Modifier.padding(start = Sizes.marginBanner, end = Sizes.marginBanner, bottom = Sizes.composerGap), second = Words.s42WaitingItRejoinsByItselfNobody(), isBusy = true)
     if (state !is FieldState.Open) return@Column
     val side = Modifier.padding(horizontal = Sizes.composerPadding)
     val above = when (val editing = state.editing) {
@@ -115,7 +137,7 @@ internal fun AboveField(state: FieldState, onAction: (FieldAction) -> Unit, modi
         null -> (state.reply as? ReplyLine.To)?.let { Words.shellComposerReplying(isolated(it.author)) }
     }
     if (above != null) ReplyStrip(above, if (state.editing != null) Words.adminCancel() else Words.shellComposerReplyCancel(), side.padding(bottom = Sizes.composerGap), state.editing) { onAction(FieldAction.Cancel(state.writing)) }
-    if (state.files.isNotEmpty()) Tray(state.files, state.filesAreFull, isShort, { onAction(FieldAction.RetryFile(it)) }, { onAction(FieldAction.RemoveFile(it)) }, side.padding(bottom = Sizes.chipGap))
+    if (state.files.isNotEmpty()) Tray(state.files, state.mostFiles, state.filesAreFull, isShort, { onAction(FieldAction.RetryFile(it)) }, { onAction(FieldAction.RemoveFile(it)) }, side.padding(bottom = Sizes.chipGap))
     if (state.fetchesPreview) FetchingPreview(side.padding(bottom = Sizes.composerGap)) { onAction(FieldAction.RemovePreview) }
     val left = state.left
     if (left != null) DillaText(
@@ -126,11 +148,14 @@ internal fun AboveField(state: FieldState, onAction: (FieldAction) -> Unit, modi
 }
 
 @Composable
-private fun FieldRow(state: FieldState.Open, writing: Writing, onAction: (FieldAction) -> Unit) {
+private fun FieldRow(state: FieldState.Open, writing: Writing, onAction: (FieldAction) -> Unit, isShort: Boolean) {
     val large = Dilla.look.stacks
     val high = if (large) Sizes.largestField else Sizes.messageField
+    // By what stands here, which the app may not have shown yet.
+    val canSend = state.copy(text = writing.typing.value.text).canSend
+    val hasKeyboard = hasKeyboard()
     // What stands beside the field stays at its last line.
-    Row(Modifier.fillMaxWidth().padding(start = Sizes.composerPadding - Sizes.composerGap, end = Sizes.composerPadding, bottom = Sizes.composerPadding), Arrangement.spacedBy(Sizes.composerGap), Alignment.Bottom) {
+    Row(Modifier.fillMaxWidth().padding(start = Sizes.composerPadding - Sizes.composerGap, end = Sizes.composerPadding, bottom = if (hasKeyboard && !isShort) Sizes.rowPreviewGap else Sizes.composerPadding), Arrangement.spacedBy(Sizes.composerGap), Alignment.Bottom) {
         SignButton(Words.dAChannelAttachAPhotoOrFile(), { onAction(FieldAction.Attach) }, Modifier.height(high)) {
             DillaText("+", Type.heading.copy(weight = Type.body.weight), Modifier.padding(start = Sizes.composerGap).unspoken(), Colors.textStrong)
         }
@@ -143,7 +168,7 @@ private fun FieldRow(state: FieldState.Open, writing: Writing, onAction: (FieldA
         val tooLong = state.left?.takeIf { it < 0 }?.let { Words.e1NCharactersTooMany(-it) }
         val keyboard = KeyboardOptions(KeyboardCapitalization.Sentences, autoCorrectEnabled = true, KeyboardType.Text, ImeAction.Default)
         Field(
-            state.text, {}, Modifier.weight(1f).focusRequester(writing.focus), busy = state.editing == Editing.Saving, isSecret = false, Type.field, tooLong, name = null, state = null, content = null, keyboard, onDone = null,
+            state.text, {}, Modifier.weight(1f).focusRequester(writing.focus).onPreviewKeyEvent { writing.takes(it, canSend) }, busy = state.editing == Editing.Saving, isSecret = false, Type.field, tooLong, name = null, state = if (hasKeyboard) Words.e1KeyboardConnectedEnterSends() else null, content = null, keyboard, onDone = null,
             lines = if (large) Sizes.largestMessageFieldMaxLines else Sizes.messageFieldMaxLines,
             written = writing.typing, onWritten = writing::typed,
         ) { isFocused, inner ->
@@ -156,8 +181,6 @@ private fun FieldRow(state: FieldState.Open, writing: Writing, onAction: (FieldA
                 }
             }
         }
-        // By what stands here, which the app may not have shown yet.
-        val canSend = state.copy(text = writing.typing.value.text).canSend
         val send = if (large) Sizes.largestSend else Sizes.touchTarget
         val name = Words.shellComposerSend()
         Box(
@@ -167,6 +190,15 @@ private fun FieldRow(state: FieldState.Open, writing: Writing, onAction: (FieldA
         ) { Sign(Icons.send, if (large) Sizes.largestRowSign else Sizes.rowSign, if (canSend) Colors.inkOnAccent else Dilla.colors.textQuiet) }
     }
 }
+/** What the keys of a connected keyboard do, below the field. */
+@Composable
+private fun KeysHint() = DillaText(Words.e1KeyboardConnectedEnterSendsShiftEnterMakes(), Type.extraSmall, Modifier.padding(start = Sizes.marginRow, end = Sizes.marginRow, bottom = Sizes.composerPadding), Dilla.colors.textQuiet)
+/** Of its own, or connected: one with letters, which is not folded away. */
+@Composable
+private fun hasKeyboard(): Boolean = LocalConfiguration.current.run { keyboard == Configuration.KEYBOARD_QWERTY && hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO }
+/** Which name the keys of a keyboard would take, once there is a reason to show it. */
+@Composable
+internal fun Writing.mark(): Int? = marked.takeIf { usesKeys || hasKeyboard() }
 
 /** What the message answers, or that it changes one. */
 @Composable
@@ -194,15 +226,18 @@ private fun FetchingPreview(modifier: Modifier, onRemove: () -> Unit) {
     }
 }
 
-/** What a typed sign may mean, the likeliest first. */
+/** What a typed sign may mean, the likeliest first. [marked]: which one Enter on a connected keyboard takes. */
 @Composable
-internal fun Suggestions(suggestions: List<Suggestion>, modifier: Modifier, onPick: (Suggestion) -> Unit) {
+internal fun Suggestions(suggestions: List<Suggestion>, marked: Int?, modifier: Modifier, onPick: (Suggestion) -> Unit) {
     val shape = RoundedCornerShape(Sizes.radiusCard)
     val scroll = rememberScrollState()
     Column(modifier.fillMaxWidth().heightIn(max = Sizes.touchTarget * Sizes.mentionListMaxRows * (if (Dilla.look.stacks) 2 else 1)).background(Colors.surface2, shape).border(1.dp, Dilla.colors.cardEdge, shape).clip(shape).verticalScroll(scroll, enabled = scroll.maxValue > 0)) {
-        for (suggestion in suggestions) {
+        suggestions.forEachIndexed { at, suggestion ->
+            val isMarked = at == marked
+            val view = remember { BringIntoViewRequester() }
+            if (isMarked) LaunchedEffect(suggestion) { view.bringIntoView() }
             Row(
-                Modifier.fillMaxWidth().heightIn(min = Sizes.touchTarget).clickable(null, Touch.raised(Sizes.radiusCard), role = Role.Button) { onPick(suggestion) }.padding(horizontal = Sizes.fieldPadding, vertical = Sizes.rowPreviewGap),
+                Modifier.fillMaxWidth().bringIntoViewRequester(view).then(if (isMarked) Modifier.background(Colors.surfaceHigh).semantics { selected = true } else Modifier).heightIn(min = Sizes.touchTarget).clickable(null, Touch.raised(Sizes.radiusCard), role = Role.Button) { onPick(suggestion) }.padding(horizontal = Sizes.fieldPadding, vertical = Sizes.rowPreviewGap),
                 Arrangement.spacedBy(Sizes.rowGap), Alignment.CenterVertically,
             ) {
                 when (suggestion) {

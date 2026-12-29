@@ -37,6 +37,25 @@ import chat.dilla.model.CallBarState
 import chat.dilla.model.CallPlace
 import kotlin.math.min
 
+/** The same in the least room there is: only what it is, and whether one is heard. It is too low for a finger, so it does nothing. */
+@Composable
+internal fun CallLine(bar: CallBar, modifier: Modifier = Modifier) {
+    val where = when (val place = bar.place) { is CallPlace.Room -> place.name; is CallPlace.Dm -> place.title }
+    val rejoining = bar.state == CallBarState.Rejoining
+    Row(
+        modifier.fillMaxWidth().heightIn(min = Sizes.callBarOneLineHeight).background(Colors.ground2).lineBelow(Dilla.colors.hairline).semantics(mergeDescendants = true) {}.padding(horizontal = Sizes.marginRow),
+        Arrangement.spacedBy(Sizes.connectionGap), Alignment.CenterVertically,
+    ) {
+        Dot(if (rejoining) Colors.warn else Colors.live, Sizes.connectionDot)
+        DillaText(if (rejoining) Words.j3RejoiningRoom(isolated(where)) else "${Words.voiceDockConnected()} · ${isolated(where)}", Type.extraSmall, Modifier.weight(1f), if (rejoining) Colors.warn else Colors.liveText, shorten = Shortening.Header)
+        if (rejoining) return@Row
+        val muted = bar.state == CallBarState.Muted
+        Sign(if (muted) Icons.microphoneOff else Icons.microphone, Sizes.spinner, Colors.textStrong)
+        // Whether one is heard is never cut: the name beside it is.
+        DillaText(if (muted) Words.voiceRoomMuted() else Words.s48CallMicrophoneOn(), Type.extraSmall, color = Colors.textStrong, maxLines = 1)
+    }
+}
+
 /** The call that goes on behind another page, above the tabs or the field. Its left part leads back to it. */
 @Composable
 fun CallBarView(bar: CallBar, onAction: (CallBarAction) -> Unit, modifier: Modifier = Modifier) {

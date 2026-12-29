@@ -6,6 +6,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.click
@@ -24,11 +25,14 @@ import androidx.compose.ui.text.TextRange
 import androidx.test.platform.app.InstrumentationRegistry
 import chat.dilla.conversation.Content
 import chat.dilla.conversation.ConversationAction
+import chat.dilla.conversation.ConversationRow
 import chat.dilla.conversation.ConversationScreen
 import chat.dilla.conversation.ConversationSheet
 import chat.dilla.conversation.ConversationState
 import chat.dilla.conversation.Place
 import chat.dilla.conversation.Typing
+import chat.dilla.gallery.Written.message
+import chat.dilla.gallery.Written.text
 import chat.dilla.model.CallBar
 import chat.dilla.model.CallBarState
 import chat.dilla.model.CallPlace
@@ -40,10 +44,12 @@ import chat.dilla.model.FieldClosed
 import chat.dilla.model.FieldPlace
 import chat.dilla.model.FieldState
 import chat.dilla.model.FileCard
+import chat.dilla.model.MessageBody
 import chat.dilla.model.PictureRef
 import chat.dilla.model.RemoteId
 import chat.dilla.model.ReplyLine
 import chat.dilla.model.Returned
+import chat.dilla.model.Span
 import chat.dilla.model.Suggestion
 import chat.dilla.model.UploadStep
 import chat.dilla.model.Written
@@ -491,10 +497,10 @@ class DraftTest : OnPhone(conversation) {
                 assertWhole("the field, $where", field().fetchSemanticsNode())
                 assertWhole("Send, $where", compose.onNode(hasContentDescription("Send")).fetchSemanticsNode())
                 // The header is there only where a line of the conversation is as well.
-                val list = compose.onNode(hasScrollToIndexAction()).fetchSemanticsNode()
+                val list = compose.onAllNodes(hasScrollToIndexAction()).fetchSemanticsNodes().firstOrNull { it.layoutInfo.isPlaced }
                 val back = compose.onNode(hasContentDescription("Back to messages")).fetchSemanticsNode()
-                if (back.layoutInfo.isPlaced) assertTrue("$where: ${list.boundsInRoot}", list.boundsInRoot.height >= 20 * text * list.layoutInfo.density.density && back.boundsInRoot.bottom <= list.boundsInRoot.top)
-                else assertTrue("$where: the header is only away on its side", width > height)
+                if (back.layoutInfo.isPlaced && list != null) assertTrue("$where: ${list.boundsInRoot}", list.boundsInRoot.height >= 20 * text * list.layoutInfo.density.density && back.boundsInRoot.bottom <= list.boundsInRoot.top)
+                else assertTrue("$where: an answer alone leaves it there upright", state !== answers || width > height)
                 // Nothing lies over them.
                 val top = field().fetchSemanticsNode().boundsInRoot.top
                 // Whoever answers must see it before they send.
@@ -516,11 +522,11 @@ class DraftTest : OnPhone(conversation) {
             assertWhole("the field", field().fetchSemanticsNode())
             val name = compose.onAllNodes(hasText("@mira", substring = true) and hasClickAction()).fetchSemanticsNodes().single().boundsInRoot
             assertTrue("a whole name: $name", name.height >= 48 * compose.density.density)
-            assertTrue("the call makes room", !isThere("12:04"))
+            assertTrue("the call is there in one line", isThere("Voice connected · ") && !isThere("12:04"))
             compose.runOnIdle { state = room.copy(field = (room.field as FieldState.Open).copy(suggestions = emptyList(), reply = null)) }
             compose.waitForIdle()
             assertTrue("the files are there", isThere("map.jpg") || isThere("3 files"))
-            assertTrue("the call is back", isThere("12:04"))
+            assertTrue("the call is there", isThere("Voice connected"))
         }
     }
 
@@ -548,11 +554,99 @@ class DraftTest : OnPhone(conversation) {
             val names = compose.onAllNodes(hasText("@mira", substring = true) and hasClickAction()).fetchSemanticsNodes().single().boundsInRoot
             assertTrue("a name can be picked at $text: $names", names.height >= 48 * compose.density.density)
             // Of the conversation a line is seen, above all that stands over the field.
-            val list = compose.onNode(hasScrollToIndexAction()).fetchSemanticsNode()
-            val line = compose.onAllNodes(hasText("packing list", substring = true)).fetchSemanticsNodes().first().boundsInRoot
-            val seen = minOf(line.bottom, list.boundsInRoot.bottom) - maxOf(line.top, list.boundsInRoot.top)
-            assertTrue("a line at $text: $seen", seen / list.layoutInfo.density.density >= 20 * text)
-            assertTrue("and nothing lies over it at $text", list.boundsInRoot.bottom <= names.top)
+            val line = compose.onAllNodes(hasText("packing list", substring = true)).fetchSemanticsNodes().first { it.layoutInfo.isPlaced }
+            assertTrue("a line at $text: ${line.boundsInRoot}", line.boundsInRoot.height / line.layoutInfo.density.density >= 20 * text)
+            assertTrue("and nothing lies over it at $text", minOf(line.boundsInRoot.bottom, compose.onAllNodes(hasScrollToIndexAction()).fetchSemanticsNodes().firstOrNull { it.layoutInfo.isPlaced }?.boundsInRoot?.bottom ?: Float.MAX_VALUE) <= names.top)
+        }
+    }
+
+    private fun file(id: String, size: String, picture: Boolean = true) = FileCard.Upload(id, id, if (picture) PictureRef(id) else null, UploadStep.Ready(size), isCleaned = true)
+
+    @Test fun severalFilesAreCountedAndSaidOneByOne() {
+        val two = with("Mira").let { it.copy(field = (it.field as FieldState.Open).copy(mostFiles = 10, files = listOf(file("map.jpg", "2.1 MB"), file("fight.mov", "18 MB", picture = false)))) }
+        for (text in listOf(1f, 2f)) show({ ConversationScreen(two) { _, _ -> } }, text = text) {
+            for (words in listOf("Attachments, 2 of 10 files", "picture, 1 of 2, 2.1 MB", "Remove map.jpg", "fight.mov, 2 of 2, 18 MB", "Remove fight.mov")) assertEquals("$words at $text: ${said()}", 1, said().count { it == words })
+        }
+        page(two.copy(field = (two.field as FieldState.Open).run { copy(files = files.take(1)) })) { assertTrue("one is not counted: ${said()}", said().none { "of 10" in it } && said().any { it.startsWith("map.jpg, 2.1 MB") }) }
+        page(two.copy(field = (two.field as FieldState.Open).copy(mostFiles = null))) { assertTrue("nobody has said how many: ${said()}", said().none { "Attachments" in it }) }
+    }
+
+    @Test fun whatIsAddedIsToldOnce() {
+        fun told() = compose.onAllNodes(hasText("added", substring = true)).fetchSemanticsNodes().map { it.config[SemanticsProperties.Text].joinToString() }
+        val files = listOf(file("map.jpg", "2.1 MB"), file("sunset.jpg", "840 KB"))
+        fun state(files: List<FileCard>, writing: Int = 0) = with("Mira").let { it.copy(field = (it.field as FieldState.Open).copy(files = files, writing = writing)) }
+        page(state(files)) { assertEquals("they were there", emptyList<String>(), told()) }
+        page(state(emptyList())) {
+            change(state(files))
+            assertEquals(listOf("2 files added"), told())
+            compose.mainClock.advanceTimeBy(10_000)
+            compose.waitForIdle()
+            change(state(files.take(1)))
+            assertEquals("one was taken away", emptyList<String>(), told())
+            change(state(files, writing = 1))
+            assertEquals("of another draft", emptyList<String>(), told())
+        }
+    }
+
+    /** What gives way on a low page, and what never does. */
+    @Test fun theCallAndTheAnswerAreThereWhateverTheHeight() {
+        val call = CallBar(CallPlace.Room("Lounge", "Midgard Crew"), time = null, CallBarState.Connected)
+        val answers = with("Mira", "in. I bring the good shields").let { it.copy(content = writingAtTheWorst.content, callBar = call, field = (it.field as FieldState.Open).copy(reply = ReplyLine.To("Björn", excerptOf("raid tonight")))) }
+        fun seen(words: String) = compose.onAllNodes(hasText(words, substring = true) or hasContentDescription(words, substring = true)).fetchSemanticsNodes().filter { it.layoutInfo.isPlaced && it.boundsInRoot.height > 0 }
+        for (text in listOf(1f, 2f)) for (keyboard in if (text > 1f) listOf(160, 180) else listOf(160, 180, 200)) show({ ConversationScreen(answers) { _, _ -> } }, 640, 360, text, keyboard) {
+            val where = "at $text, a keyboard of $keyboard"
+            val line = seen("Voice connected").single()
+            assertEquals("$where, the call is one line at the top", Bars.STATUS.toFloat(), line.inDp().top, 2f)
+            assertTrue("$where: ${line.speech()}", line.speech().joinToString().endsWith("microphone on"))
+            assertTrue("$where, it is no button", SemanticsActions.OnClick !in line.config)
+            assertWhole("$where, the answer", seen("Replying to").first(), keyboard = false, height = 360 - keyboard)
+            assertWhole("$where, Send", compose.onNode(hasContentDescription("Send")).fetchSemanticsNode(), keyboard = false, height = 360 - keyboard)
+            assertTrue("$where, the header is gone", seen("Back to messages").isEmpty())
+        }
+        show({ ConversationScreen(answers) { _, _ -> } }, 360, 640, 1f, KEYBOARD) { assertTrue("upright all of it is there", seen("Back to messages").isNotEmpty() && seen("Mute").isNotEmpty()) }
+        show({ ConversationScreen(answers.copy(callBar = call.copy(state = CallBarState.Rejoining))) { _, _ -> } }, 640, 360, 1f, 180) { assertTrue(seen("Rejoining").single().speech().none { "microphone" in it }) }
+        show({ ConversationScreen(answers.copy(callBar = call.copy(state = CallBarState.Muted))) { _, _ -> } }, 640, 360, 1f, 180) { assertTrue(seen("Voice connected").single().speech().joinToString().endsWith("muted")) }
+    }
+
+    /** Where the conversation has no height to be scrolled, its newest messages are one line each, and say no more than they may. */
+    @Test fun aLowPageHasTheNewestMessagesInOneLineEach() {
+        fun of(id: String, body: MessageBody) = ConversationRow.Message(message(id, Cast.mira.person(), "20:11", body))
+        val answers = with("Mira", "yes").let { it.copy(field = (it.field as FieldState.Open).copy(reply = ReplyLine.To("Björn", excerptOf("raid tonight")))) }
+        fun lines(vararg rows: ConversationRow): List<String> {
+            var said = emptyList<String>()
+            show({ ConversationScreen(answers.copy(content = Content.Rows(rows.toList()))) { _, _ -> } }, 640, 360, 1f, 160) {
+                assertTrue("no list", compose.onAllNodes(hasScrollToIndexAction()).fetchSemanticsNodes().none { it.layoutInfo.isPlaced })
+                said = said()
+            }
+            return said
+        }
+        assertEquals("the newest is the last", listOf("Mira, two", "Mira, three"), lines(of("1", text("one")), of("2", text("two")), of("3", text("three"))).take(2))
+        assertEquals(listOf("Mira, Hidden text"), lines(of("1", text(Span.Spoiler("the end")))).take(1))
+        val blocked = lines(of("1", MessageBody.Blocked(null)))
+        assertEquals("nobody is named: $blocked", "Blocked message", blocked.first())
+    }
+
+    /** The page behind is as dark as the sheet is far up, and takes touches once both are gone. */
+    @Test fun theDimmingLeavesWithTheSheet() {
+        val open = with("Mira").copy(content = writingAtTheWorst.content, sheet = ConversationSheet.Attach())
+        fun ground(): Int = android.graphics.Color.blue(painted(parts().first()).getPixel(content.width / 2, (Bars.STATUS + 2) * content.resources.displayMetrics.density.toInt()))
+        page(open.copy(sheet = null)) {
+            val light = ground()
+            change(open)
+            compose.mainClock.advanceTimeBy(1_000)
+            val dark = ground()
+            assertTrue("$dark in $light", dark < light)
+            compose.mainClock.autoAdvance = false
+            compose.runOnUiThread { shown = open.copy(sheet = null) }
+            val steps = (0..20).map { compose.mainClock.advanceTimeByFrame(); ground() }
+            compose.mainClock.autoAdvance = true
+            compose.waitForIdle()
+            assertEquals("$steps", steps.sorted(), steps)
+            assertTrue("between the two: $steps", steps.any { it in dark + 1 until light })
+            assertEquals("after 220 ms it is gone: $steps", light, steps[15])
+            sent.clear()
+            compose.onNode(hasContentDescription("Attach a photo or file")).performClick()
+            assertEquals(1, sent.size)
         }
     }
 }

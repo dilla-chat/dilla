@@ -260,7 +260,7 @@ sealed interface FieldState {
      * [text]: what the field begins with. From then on the field knows its own words, and the app never writes over them: it follows [Written]. [writing]: which
      * text it is. With another number another text begins, such as a message that is changed, or the draft after that.
      * [returned]: words that the app gives back. The field puts them before its own, once, and says so.
-     * [filesAreFull]: more were picked than a message takes, and those did not come along.
+     * [filesAreFull]: more were picked than a message takes, and those did not come along. [mostFiles]: how many it takes, from the engine.
      */
     data class Open(
         val text: String,
@@ -275,6 +275,7 @@ sealed interface FieldState {
         val writing: Int = 0,
         val returned: List<Returned> = emptyList(),
         val filesAreFull: Boolean = false,
+        val mostFiles: Int? = null,
     ) : FieldState {
         /** Slow mode holds back what would be sent now. */
         val waits: Boolean get() = slowFor != null && editing == null
@@ -291,6 +292,10 @@ sealed interface FieldClosed {
     data class TimedOut(val until: String) : FieldClosed { override fun toString() = printed(until) }
     data class Paused(val stop: TrustStop) : FieldClosed
     data object WaitsForUpdate : FieldClosed
+    /** Of the last server that both were in, or their account is gone. */
+    data class HasLeft(val name: String) : FieldClosed { override fun toString() = printed(name) }
+    /** This phone is out of the conversation, and comes back by itself. */
+    data object WaitsToBeLetIn : FieldClosed
 }
 
 /** A draft that was read late, or a message that could not be sent. [number]: higher than of all before it in this conversation. */

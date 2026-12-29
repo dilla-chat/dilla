@@ -45,7 +45,7 @@ public enum Cast {
   public static let pickerEmoji: [String] = ["😀", "😂", "🥲", "😎", "🤔", "😴", "🙃", "😡", "👍", "👎", "👏", "🙏", "💪", "👀", "🔥", "✨", "🎉", "❤", "🧌", "🛡", "🗝"]
   public static let backupCodes: [String] = ["MBM77-4G7OW-KL4IQ-VPI7A-WECF4-H", "YCTOH-4ZK7Y-BLRIZ-LXWYW-BOCPG-Y", "XEBFY-FRDBR-KBSKB-TEPXV-ZLBT5-R", "4CDOK-GWHDM-LR6EM-WWCSL-FNA2M-R", "YHO27-GBKHE-B5CNO-KBIUO-MYGKG-P", "UTWJU-SDPBT-4ZJXO-MAV2S-33KVO-2", "ZACX4-2OFZ3-FJVRL-OV4ZU-VH5KF-P", "5YGTJ-E3H5L-OPQUO-FXCUI-HICEQ-S", "66EXN-MSQZL-BVND5-NWSDF-LBVVY-W", "MLM6L-IVKGG-7FYQV-RMBFG-Q4K2W-X"]
   public static let safetyNumber: [String] = ["40713", "95518", "02264", "77190", "38452", "61037", "25986", "14703", "80649", "53271", "09935", "66418"]
-  public static let days: [String] = ["Thursday 26 November", "Monday 21 December"]
+  public static let days: [String] = ["Thursday 26 November", "Monday 21 December", "Saturday 19 December"]
   public static let times: [String] = ["Tue", "Mon", "12 Dec", "25 November", "21 December", "Mon 18:02", "Mon 21:41", "today 19:41", "today 19:58", "today 20:12", "today 20:21"]
 
   public enum Hosts {
@@ -155,6 +155,12 @@ public enum Cast {
     public static let whereTheMapIs = "@Ada the map is in #loot, see maps.midgard.example/bridge and ask @Björn"
     public static let rotaLooksRight = "@Ada saw your note about the rota, it looks right to me"
     public static let mapInLoot = "@Ada the map from saturday is in #loot"
+    public static let routeForThursday = "and the route for thursday"
+    public static let raidMoved = "raid moved to thursday 20:00"
+    public static let bringTorches = "bring torches. the bridge is dark this time of year"
+    public static let otherSide = "see you on the other side"
+    public static let takeCare = "take care"
+    public static let hereItIs = "here it is"
   }
 
   public enum Drafts {

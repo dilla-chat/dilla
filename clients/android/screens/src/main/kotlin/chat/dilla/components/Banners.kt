@@ -33,10 +33,10 @@ import kotlin.math.min
 
 /**
  * One block under the header or in a form, with at most one button. Of several problems a screen shows only the most severe. A
- * reader is told of it as it comes. [counts]: a number in the [text] runs down, and that is not told again each time.
+ * reader is told of it as it comes. [counts]: a number in the [text] runs down, and that is not told again each time. [isBusy]: what it says goes on by itself.
  */
 @Composable
-fun BannerBlock(kind: BannerKind, text: String, modifier: Modifier = Modifier, second: String? = null, button: String? = null, counts: Boolean = false, onButton: () -> Unit = {}) {
+fun BannerBlock(kind: BannerKind, text: String, modifier: Modifier = Modifier, second: String? = null, button: String? = null, counts: Boolean = false, isBusy: Boolean = false, onButton: () -> Unit = {}) {
     val side = when (kind) {
         BannerKind.News -> Dilla.colors.decorationFaint
         BannerKind.Warning -> Colors.warn
@@ -52,6 +52,7 @@ fun BannerBlock(kind: BannerKind, text: String, modifier: Modifier = Modifier, s
             .padding(start = Sizes.bannerEdge + Sizes.bannerPaddingStart, top = Sizes.bannerPadding, end = Sizes.bannerPadding, bottom = Sizes.bannerPadding),
         Arrangement.spacedBy(Sizes.bannerGap), Alignment.CenterVertically,
     ) {
+        if (isBusy) Spinner()
         Column(Modifier.weight(1f)) {
             Column(Modifier.semantics(mergeDescendants = true) { if (isNews) liveRegion = if (kind == BannerKind.Error) LiveRegionMode.Assertive else LiveRegionMode.Polite }) {
                 DillaText(text, Type.interfaceLarge, color = Colors.text)
