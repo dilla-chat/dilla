@@ -663,6 +663,11 @@ object Words {
     fun a3OtherInstance(): String =
         stringResource(R.string.a3_other_instance)
 
+    /** There is another Dilla instance at this address now. The account you started cannot be finished here. If the change is permanent, forget this device. */
+    @Composable
+    fun a3OtherInstanceForget(): String =
+        stringResource(R.string.a3_other_instance_forget)
+
     /** Start over */
     @Composable
     fun a3StartOver(): String =

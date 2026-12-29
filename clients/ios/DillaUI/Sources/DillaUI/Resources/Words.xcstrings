@@ -1475,6 +1475,17 @@
         }
       }
     },
+    "a3.other_instance_forget": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "There is another Dilla instance at this address now. The account you started cannot be finished here. If the change is permanent, forget this device."
+          }
+        }
+      }
+    },
     "a3.start_over": {
       "extractionState": "manual",
       "localizations": {

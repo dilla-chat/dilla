@@ -202,7 +202,7 @@ private fun ColumnScope.NameAndPassword(state: SignInState, send: (SignInAction)
     if (wrong != null) FieldError(wrong)
     if (wait != null) TooMany(wait)
     if (state.problem == SignInProblem.ConnectionDropped) Dropped(signIn)
-    if (state.problem == SignInProblem.AccountMayExist) AccountUnknown(state.instance, Modifier.padding(top = Sizes.formTitleTop), onAskAgain = null)
+    if (state.problem == SignInProblem.AccountMayExist) AccountUnknown(state.instance, Modifier.padding(top = Sizes.formTitleTop), onAskAgain = null, state.accountIsMade)
     Gap(Sizes.formButtonTop)
     DillaButton(if (wait == null) Words.a5Continue() else Words.a2ContinueInSecondsS(wait), signIn, enabled = wait == null, busy = state.busy, arrow = wait == null)
     // While something is wrong with this way, the page is about that alone. An account that may exist is nothing wrong with it: every way goes on.

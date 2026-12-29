@@ -407,6 +407,9 @@ public enum Words {
   /// There is another Dilla instance at this address now. The account you started cannot be finished here. If the change is permanent, start over.
   public static func a3OtherInstance() -> String { Self.text("a3.other_instance") }
 
+  /// There is another Dilla instance at this address now. The account you started cannot be finished here. If the change is permanent, forget this device.
+  public static func a3OtherInstanceForget() -> String { Self.text("a3.other_instance_forget") }
+
   /// Start over
   public static func a3StartOver() -> String { Self.text("a3.start_over") }
 

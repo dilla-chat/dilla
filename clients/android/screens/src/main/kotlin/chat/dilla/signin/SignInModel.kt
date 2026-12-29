@@ -7,6 +7,7 @@ import chat.dilla.model.Progress
 import chat.dilla.model.SecondFactor
 import chat.dilla.model.Secret
 import chat.dilla.model.printed
+import chat.dilla.model.toForget
 
 // What the screens of signing in show, and what a person can do there. Every failure is a case by name; the screen has the words.
 //
@@ -77,7 +78,7 @@ sealed interface StartAction {
     /** Asks first, with [Unfinished.Unknown.forget]. Nothing goes yet. */
     data object ForgetDevice : StartAction
     /**
-     * `start_over()`, which can fail: see [Forget]. The keys of [Unfinished.Unknown] and all that is known of it go from this phone. [StartState.unfinished] is null after it, now and at every next
+     * By [toForget], which can fail: see [Forget]. The keys of [Unfinished.Unknown] and all that is known of it go from this phone. [StartState.unfinished] is null after it, now and at every next
      * start, and never [Unfinished.NoAccount]: the account may exist. Only these keys could finish it, and the recovery key opens nothing before that.
      * An answer that comes after it changes nothing, and it does nothing itself once the instance has answered.
      */
@@ -89,7 +90,7 @@ sealed interface StartAction {
 /**
  * [name] is only what was typed, which with a passkey is nothing. [atProvider]: the page of the identity provider is open.
  * While that or a passkey is waited for there is no [problem]: the page would not show it. [accountMayExist]: one was asked for here and the answer
- * was lost, so no other can be begun from this page. Signing in stays open. A sign-in with the name of that sign-up is the certain answer
+ * was lost, so no other can be begun from this page. [accountIsMade]: it was made for certain, and is not finished. Signing in stays open. A sign-in with the name of that sign-up is the certain answer
  * "made" only if the account has its device or keys, which the instance is asked with the device's own key. Then the sign-up is finished with them, from
  * the second factor on. If the account has others, this is a sign-in as any other, and the sign-up stays. With another name see
  * [SignInProblem.AccountMayExist].
@@ -103,8 +104,9 @@ data class SignInState(
     val busy: Boolean,
     val atProvider: Boolean = false,
     val accountMayExist: Boolean = false,
+    val accountIsMade: Boolean = false,
 ) {
-    override fun toString() = printed(instance, name, password, passkey, problem, busy, atProvider, accountMayExist)
+    override fun toString() = printed(instance, name, password, passkey, problem, busy, atProvider, accountMayExist, accountIsMade)
 }
 sealed interface SignInProblem {
     data object WrongPassword : SignInProblem

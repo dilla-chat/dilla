@@ -6,7 +6,10 @@ import chat.dilla.model.Host
 import chat.dilla.model.Refusal
 import chat.dilla.model.SecondFactor
 import chat.dilla.model.Secret
+import chat.dilla.model.SignUpCall
 import chat.dilla.model.printed
+import chat.dilla.model.toContinue
+import chat.dilla.model.toForget
 
 // What the screens of joining by an invite and of making an account show, and what a person can do there. Every failure is a case by
 // name; the screen has the words. The rules at the head of SignInModel hold here as well: what is pressed twice, what is typed, the way back.
@@ -44,7 +47,8 @@ import chat.dilla.model.printed
 
 /**
  * Step 1. [host]: where the invite leads, read from it on this phone; null while it leads nowhere. The person sees it before anything is sent
- * there. [known]: this phone is at that instance already, so there is nothing to ask. [leadsBack]: false where a link from outside opened the app here.
+ * there. [known]: this phone is at that instance already, so there is nothing to ask. [accountIsMade]: with [InviteProblem.AccountMayExist], it does and is not
+ * finished. [keyIsVoid]: as [AccountState.keyIsVoid], where the way back leads here. [leadsBack]: false where a link from outside opened the app here.
  */
 data class JoinState(
     val invite: Secret,
@@ -54,6 +58,8 @@ data class JoinState(
     val busy: Boolean,
     val leadsBack: Boolean = true,
     val withTerms: Boolean = false,
+    val accountIsMade: Boolean = false,
+    val keyIsVoid: Boolean = false,
 )
 enum class InviteProblem {
     /** Or used up, or unknown. */
@@ -163,6 +169,8 @@ sealed interface AccountAnswer {
 }
 sealed interface AfterKey {
     data class Stays(val state: RecoveryKeyState) : AfterKey
+    /** The page waits with [state], `resume()` is called, and its answer goes through [after]. */
+    data class Asks(val state: RecoveryKeyState) : AfterKey
     /** To the second factor. */
     data object Made : AfterKey
     /**
@@ -182,13 +190,13 @@ fun RecoveryKeyState.asked(): RecoveryKeyState = copy(busy = true, failure = nul
  * The one place that decides whether a key is over. [held]: what the engine says after this answer, null where it could not. What is not known is in doubt.
  *
  * A key ends by the engine's proof that this very account was not made, or by the person who forgets the sign-up. No refusal alone ends it: the name may be
- * taken, and the invite used up, by this account. `clients/phone-core/cases/after-key.json` has every case, for both phones.
+ * taken, and the invite used up, by this account. Nothing held is no proof either, as a finished account leaves nothing: only `resume()` finds that there is none. `clients/phone-core/cases/after-key.json` has every case, for both phones.
  */
 fun RecoveryKeyState.after(answer: AccountAnswer, held: Held?): AfterKey {
     if (answer == AccountAnswer.Made) return AfterKey.Made
     val refusal = (answer as? AccountAnswer.Refused)?.by ?: refusal
     val saysNo = answer is AccountAnswer.Refused || answer == AccountAnswer.NoAccount
-    if (saysNo && (held == Held.Keys || held == Held.Nothing)) return AfterKey.KeyIsVoid(refusal)
+    if (held == Held.Keys && saysNo || held == Held.Nothing && answer == AccountAnswer.NoAccount) return AfterKey.KeyIsVoid(refusal)
     val now = if (held == null || held == Held.Nothing) Held.Unsure else held
     val failure = when (answer) {
         // With keys that no account can have, nothing went out.
@@ -205,22 +213,43 @@ fun RecoveryKeyState.after(answer: AccountAnswer, held: Held?): AfterKey {
 
 /**
  * What the press of [RecoveryKeyAction.StartOver] does. [held]: asked at the press, and not what the page was drawn with. Only where no account can have the
- * keys do they go without a question. Else it is the question of [RecoveryKeyAction.ForgetDevice].
+ * keys do they go without a question. With nothing held the account may be finished, so that is asked. Else it is the question of [RecoveryKeyAction.ForgetDevice].
  */
-fun RecoveryKeyState.startOver(held: Held?): AfterKey =
-    if (held == Held.Keys || held == Held.Nothing) AfterKey.KeyIsVoid(refusal = null) else AfterKey.Stays(copy(held = held ?: Held.Unsure, forget = Forget.Asked))
+fun RecoveryKeyState.startOver(held: Held?): AfterKey = when (held) {
+    Held.Keys -> AfterKey.KeyIsVoid(refusal = null)
+    Held.Nothing -> AfterKey.Asks(copy(held = Held.Unsure).asked())
+    null, Held.Unsure, Held.Unfinished -> AfterKey.Stays(copy(held = held ?: Held.Unsure, forget = Forget.Asked))
+}
+
+/** Where "Forget" leads when it became [SignUpCall.Resume]. */
+sealed interface Forgetting {
+    /** To Start. */
+    data object Forgotten : Forgetting
+    /** The account is finished: the question goes, and the page goes on to the second factor. There "Forget this device" signs the device out. */
+    data object Made : Forgetting
+    /** The question stays, with this. */
+    data class Stays(val forget: Forget) : Forgetting
+}
+fun AccountAnswer.whileForgetting(held: Held?): Forgetting = when (this) {
+    AccountAnswer.Made -> Forgetting.Made
+    AccountAnswer.NoAccount -> if (held == Held.Nothing) Forgetting.Forgotten else Forgetting.Stays(Forget.Asked)
+    AccountAnswer.Lost, AccountAnswer.NotSent -> Forgetting.Stays(Forget.ConnectionDropped)
+    is AccountAnswer.Failed -> Forgetting.Stays(Forget.Failed(code))
+    // `resume()` does not say these. Nothing went, so the question is open again.
+    AccountAnswer.OtherInstance, is AccountAnswer.Refused, is AccountAnswer.TooManyTries -> Forgetting.Stays(Forget.Asked)
+}
 sealed interface RecoveryKeyAction {
     /** By the phone's own page for it. The person chooses the place. */
     data object SaveToFiles : RecoveryKeyAction
     data object Print : RecoveryKeyAction
     data class Tick(val saved: Boolean) : RecoveryKeyAction
-    /** Makes the account. */
+    /** Makes the account, or finds out about it: [toContinue]. */
     data object Continue : RecoveryKeyAction
     /** With a [RecoveryKeyState.failure] and nothing in doubt. See [startOver]: `held()` is asked at the press, then `reset()`, and to the account with [AccountState.keyIsVoid]. */
     data object StartOver : RecoveryKeyAction
     /** Asks first, with [RecoveryKeyState.forget]. Nothing goes yet. */
     data object ForgetDevice : RecoveryKeyAction
-    /** `start_over()`, as [chat.dilla.signin.StartAction.ForgetSignUp]. Leads to Start once it has worked. */
+    /** By [toForget], as [chat.dilla.signin.StartAction.ForgetSignUp]. Leads to Start once it has worked. */
     data object ForgetSignUp : RecoveryKeyAction
     data object KeepSignUp : RecoveryKeyAction
 }

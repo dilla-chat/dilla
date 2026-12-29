@@ -114,11 +114,12 @@ fun JoinScreen(state: JoinState, send: (JoinAction) -> Unit) = OnboardingPage(
     val host = state.host?.shown
     val wrong = when (state.problem) {
         null, InviteProblem.NoNewAccounts, InviteProblem.Failed -> null
-        InviteProblem.AccountMayExist -> state.host?.let { accountIsUnknown(it.shown) }
+        InviteProblem.AccountMayExist -> state.host?.let { accountIsUnknown(it.shown, state.accountIsMade) }
         InviteProblem.NotAnInvite -> Words.a1CouldNotJoinPasteA()
         InviteProblem.Expired -> Words.onboardingErrorInviteInvalid()
     }
     StepTitle(Words.onboardingConnectTitle(), if (host != null && wrong == null) Words.a3Step1YouOpenedAnInviteCheck() else Words.onboardingConnectBody())
+    if (state.keyIsVoid) KeyIsVoid()
     Gap(Sizes.formFieldTop)
     val canConnect = host != null && state.problem == null
     LabelledField(
@@ -140,6 +141,10 @@ fun JoinScreen(state: JoinState, send: (JoinAction) -> Unit) = OnboardingPage(
         SignInInstead(enabled = !state.busy) { send(JoinAction.SignIn) }
     }
 }
+
+/** The one that was saved. */
+@Composable
+private fun KeyIsVoid() = BannerBlock(BannerKind.Warning, Words.a3NoAccountWasMade(), Modifier.padding(top = Sizes.formTitleTop))
 
 /** Before anything is sent there. */
 @Composable
@@ -181,7 +186,7 @@ private fun ColumnScope.NewAccount(state: AccountState, send: (AccountAction) ->
         asked = false
         (if (name != null) nameField else passwordField).requestFocus()
     }
-    if (state.keyIsVoid) BannerBlock(BannerKind.Warning, Words.a3NoAccountWasMade(), Modifier.padding(top = Sizes.formTitleTop))
+    if (state.keyIsVoid) KeyIsVoid()
     Gap(Sizes.formFieldTop)
     LabelledField(Words.onboardingIdentityUsername(), state.name, { send(AccountAction.EditName(it)) }, FieldKind.NewUsername, Modifier.focusRequester(nameField), busy = state.busy, error = name)
     if (name != null) FieldError(name)
@@ -205,7 +210,7 @@ private fun NotMade(failure: AccountFailure?, instance: Host, onTryAgain: (() ->
         AccountFailure.ConnectionDropped -> Dropped(onTryAgain)
         is AccountFailure.TooManyTries -> BannerBlock(BannerKind.Warning, if (failure.seconds == null) Words.onboardingErrorRateLimitedNoWait() else Words.onboardingErrorRateLimited(failure.seconds), top, counts = true)
         AccountFailure.DetailsRefused -> BannerBlock(BannerKind.Error, Words.onboardingErrorDetailsRefused(isolated(instance.shown)), top)
-        AccountFailure.OtherInstance -> BannerBlock(BannerKind.Error, Words.a3OtherInstance(), top)
+        AccountFailure.OtherInstance -> BannerBlock(BannerKind.Error, if (mayExist) Words.a3OtherInstanceForget() else Words.a3OtherInstance(), top)
         is AccountFailure.Failed -> BannerBlock(BannerKind.Error, didNotWork(failure.code) { if (mayExist) Words.settingsErrorOther(it) else Words.onboardingErrorOther(it) }, top)
     }
 }

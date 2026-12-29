@@ -57,6 +57,7 @@ import chat.dilla.join.BackupCodesState
 import chat.dilla.join.FactorAction
 import chat.dilla.join.FactorScreen
 import chat.dilla.join.FactorState
+import chat.dilla.join.Forgetting
 import chat.dilla.join.InviteProblem
 import chat.dilla.join.JoinAction
 import chat.dilla.join.JoinScreen
@@ -73,6 +74,7 @@ import chat.dilla.join.Terms
 import chat.dilla.join.after
 import chat.dilla.join.asked
 import chat.dilla.join.startOver
+import chat.dilla.join.whileForgetting
 import chat.dilla.model.Forget
 import chat.dilla.model.Held
 import chat.dilla.model.Host
@@ -80,6 +82,9 @@ import chat.dilla.model.OWN_CODES
 import chat.dilla.model.Progress
 import chat.dilla.model.Refusal
 import chat.dilla.model.Secret
+import chat.dilla.model.SignUpCall
+import chat.dilla.model.toContinue
+import chat.dilla.model.toForget
 import chat.dilla.signin.InstanceRow
 import chat.dilla.signin.PasskeyWay
 import chat.dilla.signin.SignInAction
@@ -313,9 +318,38 @@ class JoinTest : OnPhone(join) {
         } + theTable("startOver").mapNotNull { case ->
             val next = case.getJSONObject("next")
             val leads = keyState(case.getJSONObject("before")).startOver(heldOf(case.getString("held")))
-            "$case\n  leads to $leads".takeIf { leads != if (next.getString("to") == "keyIsVoid") AfterKey.KeyIsVoid(null) else AfterKey.Stays(keyState(next.getJSONObject("state"))) }
+            "$case\n  leads to $leads".takeIf { leads != when (next.getString("to")) { "keyIsVoid" -> AfterKey.KeyIsVoid(null); "asks" -> AfterKey.Asks(keyState(next.getJSONObject("state"))); else -> AfterKey.Stays(keyState(next.getJSONObject("state"))) } }
         }
         assertEquals(wrong.joinToString("\n"), 0, wrong.size)
+    }
+
+    /** A finished account leaves nothing, as do keys that were thrown away. Which of the two it is only the engine can find out. */
+    @Test fun nothingHeldIsNoProof() {
+        val calls = mapOf("submit" to SignUpCall.Submit, "resume" to SignUpCall.Resume, "startOver" to SignUpCall.StartOver)
+        val press = theTable("press")
+        assertEquals(listOf("nothing", "keys", "unsure", "unfinished", "unread"), press.map { it.getString("held") })
+        for (case in press) {
+            val held = heldOf(case.getString("held"))
+            assertEquals("$case", calls.getValue(case.getString("continue")), held.toContinue())
+            assertEquals("$case", if (case.isNull("forget")) null else calls.getValue(case.getString("forget")), held.toForget())
+        }
+        for (case in theTable("forgetResumed")) {
+            val should = when (val next = case["next"]) {
+                "made" -> Forgetting.Made
+                "forgotten" -> Forgetting.Forgotten
+                else -> Forgetting.Stays(when (val stays = (next as JSONObject)["stays"]) { "asked" -> Forget.Asked; "connectionDropped" -> Forget.ConnectionDropped; else -> Forget.Failed((stays as JSONObject).getString("failed")) })
+            }
+            assertEquals("$case", should, answerOf(case["answer"]).whileForgetting(heldOf(case.getString("held"))))
+        }
+    }
+
+    /** The phone could not write after the account was made. Its invite is used up by that, and nobody may be told that it is expired. */
+    @Test fun aStoreThatFailsAtTheLastStepEndsNoAccount() {
+        val failed = KEY.copy(saved = true).asked().then(AccountAnswer.Failed("E_STORE"), held = Held.Nothing)
+        show({ RecoveryKeyScreen(failed) {} }) { assertKeyIsKept() }
+        assertEquals(SignUpCall.Resume, Held.Nothing.toContinue())
+        assertEquals(AfterKey.Made, failed.asked().after(AccountAnswer.Made, Held.Nothing))
+        show({ RecoveryKeyScreen(failed.then(AccountAnswer.Refused(Refusal.InviteInvalid), held = Held.Nothing)) {} }) { assertKeyIsKept() }
     }
 
     /** An earlier request is in doubt, the next is refused, and the instance knows no such account now. It may still arrive. */
@@ -364,6 +398,18 @@ class JoinTest : OnPhone(join) {
         show({ StartScreen(start.copy(unfinished = Unfinished.Unknown(HOST, isMade = true, forget = Forget.Asked))) {} }) { assertTrue(MADE_AND_LOST in said()) }
     }
 
+    /** The same account on the other pages that speak of it. */
+    @Test fun anAccountThatIsNotFinishedIsNoRiddleAnywhere() {
+        show({ JoinScreen(JOIN.copy(problem = InviteProblem.AccountMayExist, accountIsMade = true)) {} }) { assertTrue("${said()}", said().any { plain(it) == NOT_FINISHED } && said().none { "does not know" in it }) }
+        val signIn = SignInState(Cast.Hosts.midgard, Cast.mira.handle, Secret(Cast.Secrets.password), PasskeyWay.Offered, SignInProblem.AccountMayExist, busy = false, accountMayExist = true, accountIsMade = true)
+        show({ SignInScreen(signIn) {} }) { assertTrue("${said()}", said().any { plain(it) == NOT_FINISHED } && said().none { "does not know" in it }) }
+    }
+
+    /** Also where an invite is the reason, and the way back leads to it. */
+    @Test fun theInvitesPageSaysThatTheKeyIsVoid() = show({ JoinScreen(JOIN.copy(problem = InviteProblem.NoNewAccounts, keyIsVoid = true)) {} }) {
+        assertTrue("${said()}", "No account was made. Throw away the recovery key you saved. You will get a new one." in said())
+    }
+
     /** Nobody has to end the app to get away from a key: whatever went wrong, there is a way on and a way out. */
     @Test fun everyFailureHasAWayOnAndAWayOut() {
         val failures = listOf(AccountAnswer.NotSent, AccountAnswer.TooManyTries(null), AccountAnswer.TooManyTries(42), AccountAnswer.OtherInstance, AccountAnswer.Failed("E_STORE"))
@@ -386,7 +432,8 @@ class JoinTest : OnPhone(join) {
         val another = "There is another Dilla instance at this address now. The account you started cannot be finished here. If the change is permanent, start over."
         fun assertSays(answer: AccountAnswer, held: Held, says: String) = show({ RecoveryKeyScreen(ASKED.then(answer, held = held)) {} }) { assertTrue("${said()}", says in said()) }
         assertSays(AccountAnswer.OtherInstance, Held.Keys, another)
-        assertSays(AccountAnswer.OtherInstance, Held.Unsure, another)
+        // It names the button that stands below it.
+        assertSays(AccountAnswer.OtherInstance, Held.Unsure, another.replace("start over", "forget this device"))
         assertSays(AccountAnswer.Failed("E_STORE"), Held.Keys, "The account could not be created (E_STORE). Try again.")
         // Nobody knows here whether it was.
         assertSays(AccountAnswer.Failed("E_STORE"), Held.Unsure, "That did not work (E_STORE). Try again.")

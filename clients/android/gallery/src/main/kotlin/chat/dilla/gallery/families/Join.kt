@@ -146,6 +146,7 @@ internal val join = Built(
         start("Start:state=forget", start.copy(unfinished = Unfinished.Unknown(HOST, forget = Forget.Asked))),
         start("Start:state=unknowninvite", start.copy(unfinished = Unfinished.Unknown(HOST), invite = Secret(Cast.Invites.raid), inviteHost = HOST)),
         join("Join:state=unknown", opened.copy(problem = InviteProblem.AccountMayExist, leadsBack = true)),
+        join("Join:state=void", opened.copy(problem = InviteProblem.Expired, leadsBack = true, keyIsVoid = true)),
         signIn("SignIn:state=mayexist", signInForm.copy(name = Cast.mira.handle, problem = SignInProblem.AccountMayExist, accountMayExist = true)),
     ),
     walks = listOf(Walk(1) { JoinWalk() }),

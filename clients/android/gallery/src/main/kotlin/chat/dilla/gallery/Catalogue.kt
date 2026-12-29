@@ -2052,6 +2052,18 @@ object Catalogue {
             "Already have an account? Sign in",
             "Use another instance",
         )),
+        CatalogueEntry("Join:state=void", "A3 Step 1 · the invite was refused after the key was shown · no board", Family.Join, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), listOf(
+            "Back",
+            "chat.midgard.example",
+            "New account · step 1 of 6",
+            "Join with an invite",
+            "Paste the link someone sent you.",
+            "No account was made. Throw away the recovery key you saved. You will get a new one.",
+            "Invite link · https://chat.midgard.example/i/k7f2-raid",
+            "This invite is expired, used up or unknown. Ask for a new one.",
+            "Connect",
+            "Already have an account? Sign in",
+        )),
         CatalogueEntry("SignIn:state=mayexist", "A2 another name signs in where an account may exist · no board", Family.Join, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), listOf(
             "Back",
             "Instances",

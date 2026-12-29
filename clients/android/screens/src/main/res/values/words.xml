@@ -135,6 +135,7 @@
     <string name="a3_no_account_was_made">No account was made. Throw away the recovery key you saved. You will get a new one.</string>
     <string name="a3_nothing_is_lost_your_name">Nothing is lost. Your name, password and recovery key are kept for this sign-up.</string>
     <string name="a3_other_instance">There is another Dilla instance at this address now. The account you started cannot be finished here. If the change is permanent, start over.</string>
+    <string name="a3_other_instance_forget">There is another Dilla instance at this address now. The account you started cannot be finished here. If the change is permanent, forget this device.</string>
     <string name="a3_start_over">Start over</string>
     <string name="a3_use_another_instance">Use another instance</string>
     <string name="a3_step_1_already_have_an_account_sign">Already have an account? Sign in</string>
