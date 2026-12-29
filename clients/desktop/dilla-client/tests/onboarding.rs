@@ -352,7 +352,8 @@ async fn a_second_request_finds_the_account_of_the_first() {
     let lost = signup.submit(&invite, "first", Some(PASSWORD)).await;
     assert_eq!(lost, Err(SignupError::Stalled));
     let found = signup.submit(&invite, "other", Some(PASSWORD)).await;
-    assert_eq!(found.map(|s| s.username), Ok("first".into()));
+    let found = found.expect("the account of the first");
+    assert_eq!((found.username.as_str(), found.sent_again), ("first", true));
     assert!(matches!(signup.resume().await, Ok(Resumed::Done(_))));
 }
 

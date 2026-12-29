@@ -922,19 +922,25 @@ Tick "I saved my recovery key somewhere safe", then press **I saved it**. That c
 ("Creating your account on {instance}…").
 
 - If the username is taken, you are back on step 2 with "That username is taken. Try another." Other refusals bring
-  you back to step 2 too, with the reason. The recovery key you saved stays the same: choose another name and press
-  **Create account** again. If you did not save it, press **Start over**, and the next **Create account** makes a new one.
+  you back to step 2 too, with the reason. The recovery key you were shown stays the same for the next try: choose
+  another name and press **Create account** again. If you did not save it, press **Start over**: no account has that key,
+  so Dilla does not ask, and the next **Create account** makes a new one. If you close the app here, you get a new key
+  the next time too.
 - **Back** throws the key away, and so does closing the app before **I saved it**: nothing was created, and the next
   visit starts at step 1.
 - If no answer comes while the account is created, the step says "Dilla could not find out whether your account was
   made." Keep the key you saved and press **Try again**: Dilla asks the instance.
   - If the account was made, the sign-up goes on with it, and your key is the right one.
-  - If the instance does not know the account, you are back on step 2. Enter a username and a password again. The key you
-    saved stays the same.
+  - If the instance says that it does not know the account, you are back on step 2. Enter a username and a password
+    again. The key stays the same.
   - You can also close the app. Connect with the same invite link later, and Dilla asks then.
-- **Start over** is there while the account is in doubt. Use it if you no longer have the recovery key, if the instance
-  is gone for good, or if another instance answers at its address. Dilla asks first: if the account was made after all,
-  only this device can finish it. After you start over nobody can sign in to that account, and its name may stay taken.
+- If the account was made and only the last part failed, the step says "Your account was made, but this device has not
+  finished it yet." Press **Try again**. Nothing is lost, and you do not enter anything again.
+- If you tried more than once, Dilla tells you the name of the account before it goes on: "Your account was made as
+  {name}". The username and the password of the first try that the instance accepted hold.
+- **Start over** is also there while the account is in doubt or not finished. Use it if you no longer have the recovery
+  key, if the instance is gone for good, or if another instance answers at its address. Dilla asks first, because only
+  this device can finish the account. After you start over nobody can sign in to it, and its name may stay taken.
 
 ### Step 4 of 6: Add a second factor
 

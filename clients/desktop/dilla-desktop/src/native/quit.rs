@@ -32,14 +32,8 @@ use std::rc::Rc;
 use dilla_client::Client;
 use dilla_client::calls::CallPhase;
 use dilla_client::seams::InstanceId;
-use dilla_desktop_ui::components::confirm_dialog::{ConfirmDialog, Tone};
-use dilla_desktop_ui::components::dialog::{Dialog as Modal, DialogKind, InitialFocus};
-use dilla_desktop_ui::text::{line_height, paragraph};
-use dilla_desktop_ui::tokens::{color, text};
-use gpui::{
-    AnyElement, AnyWindowHandle, App, Global, IntoElement, ParentElement, Styled, Window, WindowId,
-    div,
-};
+use dilla_desktop_ui::components::confirm_dialog::{ConfirmDialog, Tone, notice};
+use gpui::{AnyElement, AnyWindowHandle, App, Global, IntoElement, Window, WindowId};
 
 use super::{GuardState, NativeShell, QuitAnswer, QuitReason, QuitRequest, WindowEvent};
 
@@ -378,7 +372,7 @@ pub fn overlay(window: &Window, cx: &App) -> Option<AnyElement> {
     Some(element(dialog, call, draft))
 }
 
-/// The Signal confirmation for `dialog`: [`ConfirmDialog`] for a question, a [`Modal`] with only the safe button for
+/// The Signal confirmation for `dialog`: [`ConfirmDialog`] for a question, a [`notice`] with only the safe button for
 /// "Dilla is still in use".
 pub fn element(dialog: Dialog, call: bool, draft: bool) -> AnyElement {
     let body = dialog.body_for(call, draft);
@@ -395,24 +389,9 @@ pub fn element(dialog: Dialog, call: bool, draft: bool) -> AnyElement {
         .on_confirm(|_, cx| answer(QuitAnswer::Quit, cx))
         .on_close(|_, cx| answer(QuitAnswer::Stay, cx))
         .into_any_element(),
-        None => {
-            // ConfirmDialog's head and body without its confirm button.
-            let description = div().flex().flex_col().children(paragraph(
-                &body,
-                text::UI,
-                line_height(text::UI, 1.5),
-                color::FG_2,
-                440.0 - 36.0,
-            ));
-            Modal::new(DIALOG_ID, dialog.title(), dialog.stay_label())
-                .kind(DialogKind::Confirm)
-                .description(description)
-                .a11y_description(body)
-                .body(div())
-                .initial_focus(InitialFocus::Close)
-                .on_close(|_, cx| answer(QuitAnswer::Stay, cx))
-                .into_any_element()
-        }
+        None => notice(DIALOG_ID, dialog.title(), &body, dialog.stay_label())
+            .on_close(|_, cx| answer(QuitAnswer::Stay, cx))
+            .into_any_element(),
     }
 }
 
@@ -431,7 +410,9 @@ fn host_window(cx: &App) -> Option<AnyWindowHandle> {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Context, Render, TestAppContext, VisualTestContext};
+    use gpui::{
+        Context, ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext, div,
+    };
 
     use super::*;
 

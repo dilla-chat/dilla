@@ -29,6 +29,7 @@ use crate::client::{Client, ClientError, Inner, REVOKE_CONFIRM};
 use crate::gateway::frames::Value;
 use crate::http::ReqwestHttp;
 use crate::http::routes::{self as r, NoBody, Raw, Secret};
+use crate::instances::Instances;
 use crate::seams::{Http, HttpError, InstanceConfig, Keychain, Route};
 use crate::state::{ChannelId, CommunityId, UserId};
 use crate::store::{StoreError, open_store};
@@ -52,10 +53,12 @@ pub const AFK_BUILTIN_POSITION: u64 = 1 << 30;
 pub const PENDING_JOIN_KEY: &str = "signup.pendingJoin";
 /// The store's note about the pending keys' account request: [`NOT_SENT`], or [`SENT`] before it goes out. From then on
 /// the instance may have made the account, and the keys are the only way into it. Keys without a note (an app before
-/// desktop alpha.51 made them) count as sent. The note goes when the account is finished here.
+/// desktop alpha.51 made them) count as sent. [`SENT_AGAIN`]: an earlier one may have made it. The note goes when the
+/// finished account is answered.
 const ACCOUNT_SENT_KEY: &str = "signup.accountSent";
 const NOT_SENT: &str = "0";
 const SENT: &str = "1";
+const SENT_AGAIN: &str = "2";
 /// How long nothing is asked after a "too many attempts" that names no wait.
 const RATE_WAIT: Duration = Duration::from_secs(60);
 
@@ -589,6 +592,14 @@ fn session_refusal(e: &HttpError) -> SignupError {
     }
 }
 
+/// What went wrong while the instance was asked about an account that may exist. Only these say more than "try again".
+fn unsettled(e: SignupError) -> SignupError {
+    match e {
+        SignupError::Store(_) | SignupError::OtherInstance | SignupError::RateLimited { .. } => e,
+        _ => SignupError::Stalled,
+    }
+}
+
 fn core_error(e: &dilla_core::client::ClientError) -> SignupError {
     SignupError::Other(e.code.to_string())
 }
@@ -613,6 +624,9 @@ pub struct Submitted {
     pub username: String,
     /// The server the invite names, kept in the store for [`Onboarding::finish_signup`].
     pub pending_join: Option<CommunityId>,
+    /// More than one request went out, and which of them made the account is not known: its name and password may be other
+    /// ones than those given last. Said once.
+    pub sent_again: bool,
 }
 
 /// What [`Signup::resume`] found.
@@ -625,8 +639,8 @@ pub enum Resumed {
     NotKnown,
     /// The account exists and its device list is published: the client can start.
     Done(Submitted),
-    /// The account was made and finished here, and the instance refuses this device now; or a sign-in is under way.
-    Revoked,
+    /// A sign-in of this device is under way: it goes on there.
+    SigningIn,
 }
 
 /// The keys that a sign-up holds on this device.
@@ -639,6 +653,9 @@ pub enum Held {
     Keys,
     /// Pending keys that an account may have: only [`Signup::start_over`] forgets them.
     Unsure,
+    /// The keys of an account that was made and is not finished, so no other device can open it: only
+    /// [`Signup::start_over`] forgets them.
+    Unfinished,
 }
 
 /// One sign-up on a new device of one instance. Each network step is `async` (reqwest needs a tokio runtime); the
@@ -788,7 +805,7 @@ impl Signup {
         match self.held()? {
             Held::Nothing => Ok(()),
             Held::Keys => self.drop_keys(),
-            Held::Unsure => Err(SignupError::Stalled),
+            Held::Unsure | Held::Unfinished => Err(SignupError::Stalled),
         }
     }
 
@@ -798,13 +815,17 @@ impl Signup {
         match self.held()? {
             Held::Nothing => Ok(()),
             Held::Keys | Held::Unsure => self.drop_keys(),
+            Held::Unfinished => self.drop_account(),
         }
     }
 
     /// What this device holds of a sign-up. Also after a restart.
     pub fn held(&mut self) -> Result<Held, SignupError> {
-        if self.identity()?.phase != 1 {
-            return Ok(Held::Nothing);
+        let id = self.identity()?;
+        match id.phase {
+            1 => {}
+            2 if !id.list_published => return Ok(Held::Unfinished),
+            _ => return Ok(Held::Nothing),
         }
         let settings = self.with_core(|c| c.settings())?;
         Ok(match stored_setting(&settings, ACCOUNT_SENT_KEY) {
@@ -826,14 +847,30 @@ impl Signup {
         })
     }
 
+    /// The core never gives up the keys of an account: its whole store goes, and the instance is listed afresh.
+    fn drop_account(&mut self) -> Result<(), SignupError> {
+        self.auth.clear();
+        self.instance = None;
+        self.core = None;
+        let root = (self.cfg.data_dir.ancestors().nth(2))
+            .ok_or_else(|| SignupError::Store("an instance outside its root".into()))?;
+        let mut instances = Instances::load(root)?;
+        instances
+            .remove_erasing(self.cfg.id, &self.cfg.server, self.kc.as_ref())
+            .map_err(|e| SignupError::Store(e.to_string()))?;
+        self.cfg = instances.add(self.cfg.server.clone())?;
+        Ok(())
+    }
+
     /// The worker's `signupSubmit` and signup.ts `submit`: the invite is read first (a refused one is
     /// [`SignupError::InviteInvalid`] before anything is created), then the account is created with the keys of
     /// [`Signup::begin`], the device list signed and published, and the invite's server kept for the join after the
     /// factor. `invite` is a code (already extracted from a link); `password` is `None` for an instance with no
     /// password sign-up. There is no display name at sign-up (Jonas, task 3b).
     ///
-    /// The keys stay after every refusal, for the next try. A name or an invite that is taken may have been taken by this
-    /// very sign-up (an earlier request, or one that a proxy sent twice), so the device's key asks first.
+    /// The keys stay after every refusal, for the next try. What is refused may be the repeat of a request that worked (an
+    /// earlier one, or one that a proxy sent twice), so the device's key asks first. They go to no other instance than the
+    /// one they were made for.
     pub async fn submit(
         &mut self,
         invite: &str,
@@ -841,6 +878,15 @@ impl Signup {
         password: Option<&str>,
     ) -> Result<Submitted, SignupError> {
         let held = self.held()?;
+        if held == Held::Unfinished {
+            return Err(SignupError::Stalled);
+        }
+        match self.authenticated_signer().await {
+            Ok(_) => {}
+            // Nothing went out, and nothing is in doubt.
+            Err(SignupError::Stalled) if held != Held::Unsure => return Err(SignupError::Network),
+            Err(e) => return Err(e),
+        }
         let invite = invite.trim();
         let username = username_of(username);
         let mut community = None;
@@ -851,7 +897,7 @@ impl Signup {
                     let refused = SignupError::InviteInvalid;
                     return match held {
                         Held::Unsure => self.own_account_or(refused, held).await,
-                        Held::Nothing | Held::Keys => Err(refused),
+                        _ => Err(refused),
                     };
                 }
                 // Any other failure of this read: the instance stays the authority at registration.
@@ -865,7 +911,11 @@ impl Signup {
         // Kept before the POST, so an account whose later steps stall still joins after its factor; a refused POST
         // forgets it with the keys (`reset`).
         self.keep_pending_join(community, invite)?;
-        self.with_core(|c| c.setting_put(ACCOUNT_SENT_KEY, SENT))?;
+        let note = match held {
+            Held::Unsure => SENT_AGAIN,
+            _ => SENT,
+        };
+        self.with_core(|c| c.setting_put(ACCOUNT_SENT_KEY, note))?;
         #[cfg(feature = "testing")]
         if std::mem::take(&mut self.fault_account_lost) {
             return Err(SignupError::Stalled);
@@ -878,13 +928,7 @@ impl Signup {
         let answer = match answer {
             Ok(answer) => answer,
             Err(SignupError::Stalled) => return Err(SignupError::Stalled),
-            Err(taken @ (SignupError::UsernameTaken | SignupError::InviteInvalid)) => {
-                return self.own_account_or(taken, held).await;
-            }
-            Err(refused) => {
-                self.not_made(held)?;
-                return Err(refused);
-            }
+            Err(refused) => return self.own_account_or(refused, held).await,
         };
         #[cfg(feature = "testing")]
         let answer = if std::mem::take(&mut self.fault_account_decode) {
@@ -895,7 +939,11 @@ impl Signup {
         let finished = async {
             let (user_id, token, expires) =
                 decode_account(&answer.0).ok_or(SignupError::Stalled)?;
-            self.with_core(|c| c.session_store(&token, expires, expires))?;
+            self.with_core(|c| {
+                // This request made it, whatever went out before.
+                c.setting_put(ACCOUNT_SENT_KEY, SENT)?;
+                c.session_store(&token, expires, expires)
+            })?;
             self.auth.set(token.as_str());
             drop(token);
             let signer = self.authenticated_signer().await?;
@@ -907,14 +955,10 @@ impl Signup {
         }
         .await;
         finished.map_err(|_| SignupError::Stalled)?;
-        Ok(Submitted {
-            username,
-            pending_join: community.map(CommunityId),
-        })
+        self.submitted()
     }
 
-    /// The instance refused the account because of something that this sign-up may have used itself: the account is its own
-    /// when the device's key opens it. Otherwise `refused` holds.
+    /// The instance refused the account: it is there all the same when the device's key opens it. Otherwise `refused` holds.
     async fn own_account_or(
         &mut self,
         refused: SignupError,
@@ -924,16 +968,11 @@ impl Signup {
             self.adopt().await.map_err(|_| SignupError::Stalled)?;
             return self.submitted();
         }
-        self.not_made(before)?;
-        Err(refused)
-    }
-
-    /// The instance's own no to the request that just went out. Keys that were in doubt before it stay in doubt.
-    fn not_made(&mut self, before: Held) -> Result<(), SignupError> {
+        // Keys that were in doubt before this request stay in doubt.
         if before != Held::Unsure {
             self.with_core(|c| c.setting_put(ACCOUNT_SENT_KEY, NOT_SENT))?;
         }
-        Ok(())
+        Err(refused)
     }
 
     /// Feature `testing`: the instance's clock is `ahead` seconds ahead of this device's ([`ReqwestHttp::pin_server_ahead_s`]).
@@ -942,15 +981,24 @@ impl Signup {
         self.http.pin_server_ahead_s(ahead);
     }
 
-    /// Feature `testing`: pending keys for the instance `id`, made without asking it; `sent` as after a lost request.
+    /// Feature `testing`: what a sign-up at the instance `id` holds, made without asking it.
     #[cfg(feature = "testing")]
-    pub fn hold_keys_for_test(&mut self, id: [u8; 16], sent: bool) {
-        let note = if sent { SENT } else { NOT_SENT };
+    pub fn hold_for_test(&mut self, id: [u8; 16], held: Held) {
+        let note = if held == Held::Keys { NOT_SENT } else { SENT };
         self.with_core(|c| {
             c.setting_put(ACCOUNT_SENT_KEY, note)?;
             c.signup_begin(&id)
         })
         .expect("keys");
+        if held == Held::Unfinished {
+            let mut signer = [0x66; 32];
+            signer[0] = 0x58;
+            self.with_core(|c| c.session_store("opened", 1 << 40, 1 << 40))
+                .expect("a session");
+            self.complete(&[2; 16], "ada", 1, &signer)
+                .expect("an account");
+        }
+        assert_eq!(self.held(), Ok(held));
     }
 
     /// Test fault (feature `testing`): the next account POST's answer reads as undecodable, as a garbled answer would.
@@ -978,11 +1026,12 @@ impl Signup {
             }
             2 if id.list_published => return Ok(Resumed::Done(self.submitted()?)),
             1 | 2 => {}
-            _ => return Ok(Resumed::Revoked),
+            _ => return Ok(Resumed::SigningIn),
         }
-        let refused = match id.phase {
-            1 => Resumed::NotKnown,
-            _ => Resumed::Revoked,
+        // A refusal does not unmake an account that was made.
+        let refused = || match id.phase {
+            1 => Ok(Resumed::NotKnown),
+            _ => Err(SignupError::Stalled),
         };
         let proved = match self.stored_session()? {
             Some(token) => {
@@ -990,13 +1039,13 @@ impl Signup {
                 false
             }
             None if self.prove().await? => true,
-            None => return Ok(refused),
+            None => return refused(),
         };
         // A session that ran out says nothing about the device, whose key opens another. One that was just opened is not
         // asked about again.
         if let Err(e) = self.adopt().await {
             if e != SignupError::Other(SESSION_REFUSED.into()) {
-                return Err(e);
+                return Err(unsettled(e));
             }
             self.auth.clear();
             self.with_core(|c| c.session_clear())?;
@@ -1004,7 +1053,7 @@ impl Signup {
                 return Err(SignupError::Stalled);
             }
             if !self.prove().await? {
-                return Ok(refused);
+                return refused();
             }
             self.adopt().await.map_err(|_| SignupError::Stalled)?;
         }
@@ -1028,12 +1077,16 @@ impl Signup {
         self.publish_device_list().await
     }
 
-    /// The finished account, as this device has it.
+    /// The finished account, as this device has it. Its request is pending no more.
     fn submitted(&mut self) -> Result<Submitted, SignupError> {
-        Ok(Submitted {
+        let settings = self.with_core(|c| c.settings())?;
+        let submitted = Submitted {
             username: self.identity()?.username,
-            pending_join: self.pending_join()?.map(|(c, _)| c),
-        })
+            pending_join: stored_pending_join(&settings).map(|(c, _)| c),
+            sent_again: stored_setting(&settings, ACCOUNT_SENT_KEY).as_deref() == Some(SENT_AGAIN),
+        };
+        self.with_core(|c| c.setting_delete(ACCOUNT_SENT_KEY))?;
+        Ok(submitted)
     }
 
     /// Whether the instance made the account of these keys, asked with the device's own key: only the account that these
@@ -1056,8 +1109,7 @@ impl Signup {
                 self.wait_until = Instant::now().checked_add(wait);
                 return Err(SignupError::RateLimited { retry_after_ms });
             }
-            Err(e @ (SignupError::Store(_) | SignupError::OtherInstance)) => return Err(e),
-            Err(_) => return Err(SignupError::Stalled),
+            Err(e) => return Err(unsettled(e)),
             Ok(answer) => answer,
         };
         let Some(answer) = answer else {
@@ -1101,7 +1153,7 @@ impl Signup {
         Ok(None)
     }
 
-    /// The account is this device's: the keys are pending no more, and neither is the request.
+    /// The account is this device's: the keys are pending no more.
     fn complete(
         &mut self,
         user_id: &[u8; 16],
@@ -1109,10 +1161,8 @@ impl Signup {
         now: u64,
         signer: &[u8; 32],
     ) -> Result<(), SignupError> {
-        self.with_core(|c| {
-            c.signup_complete(user_id, username, now, signer)?;
-            c.setting_delete(ACCOUNT_SENT_KEY)
-        })
+        self.with_core(|c| c.signup_complete(user_id, username, now, signer))?;
+        Ok(())
     }
 
     fn stored_session(&mut self) -> Result<Option<Zeroizing<String>>, SignupError> {
@@ -1196,11 +1246,6 @@ impl Signup {
             }
             _ => self.with_core(|core| core.setting_delete(PENDING_JOIN_KEY)),
         }
-    }
-
-    fn pending_join(&mut self) -> Result<Option<(CommunityId, String)>, SignupError> {
-        let raw = self.with_core(|c| c.settings())?;
-        Ok(stored_pending_join(&raw))
     }
 }
 
@@ -2262,6 +2307,7 @@ mod tests {
     struct Answers {
         instance: [u8; 16],
         account: (u16, Vec<u8>),
+        list: (u16, Vec<u8>),
         /// What the device's proof gets; `(200, _)` is a session for the device that asks.
         session: (u16, Vec<u8>),
         /// The scope of that session, and whether it names another device.
@@ -2278,6 +2324,7 @@ mod tests {
             let answers = Arc::new(Mutex::new(Answers {
                 instance: [1; 16],
                 account: (502, Vec::new()),
+                list: (200, Vec::new()),
                 session: (401, refusal("E_UNAUTHENTICATED")),
                 scope: 0,
                 for_another: false,
@@ -2311,7 +2358,7 @@ mod tests {
                         e.array(2).bytes(&[2; 16]).text("ada");
                         (200, e.into_vec())
                     }
-                    p if p.ends_with("/device-list") => (200, Vec::new()),
+                    p if p.ends_with("/device-list") => a.list.clone(),
                     _ => (SILENT, Vec::new()),
                 }
             })
@@ -2339,6 +2386,14 @@ mod tests {
             app.begin().await.expect("keys");
             let sent = app.submit("", "ada", Some("a long password")).await;
             assert_eq!(sent, Err(SignupError::Stalled));
+        }
+
+        /// The instance makes the account at the next request.
+        fn makes_it(&self) {
+            let mut e = dilla_core::cbor::Encoder::new();
+            e.array(4).bytes(&[2; 16]).bytes(&[3; 16]).text("opened");
+            e.uint(1 << 40);
+            self.answers.lock().unwrap().account = (200, e.into_vec());
         }
 
         /// When `what` was asked.
@@ -2447,10 +2502,99 @@ mod tests {
         let signer = crate::client::tests::seed_signer();
         app.complete(&[2; 16], "ada", 1, &signer).unwrap();
         host.answers.lock().unwrap().sessions_refused = 1;
-        assert_eq!(app.resume().await, Ok(Resumed::Revoked));
+        assert_eq!(app.resume().await, Err(SignupError::Stalled));
+        assert_eq!(app.held(), Ok(Held::Unfinished));
         host.answers.lock().unwrap().session.0 = 200;
         let done = app.resume().await;
         assert!(matches!(done, Ok(Resumed::Done(_))), "{done:?}");
+    }
+
+    /// The instance made the account and refused its device list: the keys are the only way into it, so nothing but the
+    /// person's own decision drops them, no second request goes out, and every refusal means "try again".
+    #[tokio::test]
+    async fn an_account_that_is_made_and_not_finished_is_held() {
+        use crate::client::tests::refusal;
+        let host = Asking::new().await;
+        host.makes_it();
+        host.answers.lock().unwrap().list = (403, refusal("E_FORBIDDEN"));
+        let mut app = host.app();
+        app.begin().await.expect("keys");
+        for _ in 0..2 {
+            let answer = app.submit("", "ada", Some("a long password")).await;
+            assert_eq!(answer, Err(SignupError::Stalled));
+            assert_eq!(app.held(), Ok(Held::Unfinished));
+        }
+        assert_eq!(host.at("/v1/accounts").len(), 1);
+        assert_eq!(app.resume().await, Err(SignupError::Stalled));
+        assert_eq!(app.reset(), Err(SignupError::Stalled));
+        assert_eq!(app.begin().await.err(), Some(SignupError::Stalled));
+        let keys = app.identity().unwrap().device_id;
+
+        app.start_over().expect("the person's own decision");
+        assert_eq!(app.held(), Ok(Held::Nothing));
+        assert_eq!(app.resume().await, Ok(Resumed::Fresh));
+        app.begin().await.expect("new keys");
+        assert_ne!(app.identity().unwrap().device_id, keys);
+        // The new keys are the ones that the next start of the app finds.
+        let own = app.identity().unwrap().device_id;
+        let cfg = app.config().clone();
+        drop(app);
+        let mut app = Signup::new(cfg, host.kc.clone()).unwrap();
+        assert_eq!(app.identity().unwrap().device_id, own);
+    }
+
+    /// Which request made the account is not known once a second one went out, so the person is told the name it has: once,
+    /// and not when there was only one, or when the last one is known to have made it.
+    #[tokio::test]
+    async fn an_account_found_after_a_second_request_says_so() {
+        let again = |done: Result<Resumed, SignupError>| match done {
+            Ok(Resumed::Done(s)) => s.sent_again,
+            other => panic!("{other:?}"),
+        };
+        let host = Asking::new().await;
+        host.sent().await;
+        host.answers.lock().unwrap().session.0 = 200;
+        assert!(!again(host.app().resume().await), "one request");
+
+        let host = Asking::new().await;
+        host.sent().await;
+        let mut app = host.app();
+        let lost = app.submit("", "other", Some("another password")).await;
+        assert_eq!(lost, Err(SignupError::Stalled));
+        host.answers.lock().unwrap().session.0 = 200;
+        assert!(again(app.resume().await), "the second was lost too");
+        assert!(!again(app.resume().await), "said once");
+
+        let host = Asking::new().await;
+        host.sent().await;
+        {
+            let mut answers = host.answers.lock().unwrap();
+            answers.account = (409, crate::client::tests::refusal("E_INVALID_REQUEST"));
+            answers.session.0 = 200;
+        }
+        let mut app = host.app();
+        let found = app.submit("", "other", Some("another password")).await;
+        let found = found.expect("the account of the first");
+        assert_eq!((found.username.as_str(), found.sent_again), ("ada", true));
+
+        let host = Asking::new().await;
+        host.sent().await;
+        host.makes_it();
+        let mut app = host.app();
+        let made = app.submit("", "other", Some("another password")).await;
+        let made = made.expect("made by the second");
+        assert_eq!((made.username.as_str(), made.sent_again), ("other", false));
+    }
+
+    /// The kept keys, the name and the password go to no other instance than the one the keys were made for.
+    #[tokio::test]
+    async fn kept_keys_go_to_their_own_instance_only() {
+        let host = Asking::new().await;
+        host.sent().await;
+        host.answers.lock().unwrap().instance = [9; 16];
+        let answer = host.app().submit("", "ada", Some("a long password")).await;
+        assert_eq!(answer, Err(SignupError::OtherInstance));
+        assert_eq!(host.at("/v1/accounts").len(), 1);
     }
 
     /// An app before desktop alpha.51 wrote no note: its keys are asked about.
@@ -2523,14 +2667,15 @@ mod tests {
         assert_eq!(host.at("/sessions").len(), 1);
         assert_eq!(
             host.at("/v1/instance").len(),
-            2,
-            "one for the keys, one now"
+            3,
+            "one for the keys, one before the request, one now"
         );
         assert_eq!(app.identity().unwrap().phase, 1);
     }
 
     /// Keys that were never sent are dropped without a question. After a refusal that is the instance's own they are kept
-    /// for the next try, and nothing is in doubt; for a name that is taken the device's key asks first.
+    /// for the next try, and nothing is in doubt once the device's key was refused too: a proxy may have sent the request
+    /// twice, and the refusal be the second one's.
     #[tokio::test]
     async fn what_was_never_sent_starts_afresh_without_asking() {
         let host = Asking::new().await;
@@ -2538,9 +2683,9 @@ mod tests {
         assert_eq!(host.app().resume().await, Ok(Resumed::Fresh));
 
         for (status, code, refused, asked) in [
-            (403, "E_FORBIDDEN", SignupError::Closed, 0),
-            (409, "E_INVALID_REQUEST", SignupError::UsernameTaken, 2),
-            (410, "E_INVITE_INVALID", SignupError::InviteInvalid, 4),
+            (403, "E_FORBIDDEN", SignupError::Closed, 2),
+            (409, "E_INVALID_REQUEST", SignupError::UsernameTaken, 4),
+            (410, "E_INVITE_INVALID", SignupError::InviteInvalid, 6),
         ] {
             host.answers.lock().unwrap().account = (status, crate::client::tests::refusal(code));
             let mut app = host.app();

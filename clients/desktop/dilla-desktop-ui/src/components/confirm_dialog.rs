@@ -16,7 +16,7 @@ use super::dialog::{Dialog, DialogKind, InitialFocus};
 use crate::a11y::{Accessible, Live, Role};
 use crate::icon::Icon;
 use crate::icon_names::IconName;
-use crate::text::{line, paragraph};
+use crate::text::{line, line_height, paragraph};
 use crate::tokens::{color, text};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -47,6 +47,28 @@ pub fn confirm_state(busy: bool, can_confirm: bool) -> (bool, bool) {
 /// Whether a refusal just arrived: the action was busy last frame, is not now, and there is an error to show.
 pub fn refusal_arrived(was_busy: bool, busy: bool, error: bool) -> bool {
     was_busy && !busy && error
+}
+
+/// What the person only has to read: [`ConfirmDialog`]'s head and body with the one button `close`, which has the focus.
+pub fn notice(
+    id: impl Into<ElementId>,
+    title: impl Into<SharedString>,
+    body: &str,
+    close: impl Into<SharedString>,
+) -> Dialog {
+    let description = div().flex().flex_col().children(paragraph(
+        body,
+        text::UI,
+        line_height(text::UI, 1.5),
+        color::FG_2,
+        440.0 - 36.0,
+    ));
+    Dialog::new(id, title, close)
+        .kind(DialogKind::Confirm)
+        .description(description)
+        .a11y_description(body.to_owned())
+        .body(div())
+        .initial_focus(InitialFocus::Close)
 }
 
 type Handler = Rc<dyn Fn(&mut Window, &mut App) + 'static>;

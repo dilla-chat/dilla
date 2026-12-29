@@ -45,7 +45,7 @@ export const desktopOverrides = {
   'factor.passkey.body': 'Your system asks where to keep the passkey: on this computer, your phone or a security key. Keep it on this computer only if no one else uses it.',
   'factorSignin.passkey.unusable': 'This device cannot use passkeys here. Use a backup code instead, or sign in from a device that can.',
   'onboarding.done.note': 'Messages sent before another device joins are not shown there.',
-  'onboarding.error.network': 'The connection dropped while creating your account. Try again to finish.',
+  'onboarding.error.network': '{instance} could not be reached. Try again.',
   'onboarding.error.reload': 'Try again',
   'onboarding.keys.body': 'Shown once. You need it to add another device.',
   'onboarding.keys.fileBody': 'Your Dilla recovery key for {instance}. You need it to add another device to your account. Keep this file away from this computer, and delete it here once it is stored elsewhere.',
