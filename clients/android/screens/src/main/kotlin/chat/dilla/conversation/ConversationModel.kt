@@ -60,10 +60,10 @@ sealed interface Content {
     data class Rows(val rows: List<ConversationRow>, val older: Older = Older.None, val startAt: StartAt = StartAt.Newest, val joinedLater: Boolean = true) : Content
 }
 /**
- * Offered: there are more, and the page asks for them by itself when the oldest are near. NotNow: there are more, and the last try did not bring them or there is no
- * connection; a person can ask again.
+ * Offered: there are more, and the page asks for them by itself when the oldest are near. Failed: there are more, and the last try did not bring them. The page
+ * says so and asks again, by a tap or when a person comes back to where it says it.
  */
-enum class Older { None, Offered, Loading, NotNow }
+enum class Older { None, Offered, Loading, Failed }
 
 sealed interface StartAt {
     data object Newest : StartAt
@@ -84,9 +84,6 @@ sealed interface ConversationRow {
     /** The oldest row there is. */
     data object Beginning : ConversationRow
 }
-/** The page puts it below the newest, so it moves nobody who reads further up. */
-internal data class TypingRow(val typing: Typing) : ConversationRow
-
 sealed interface Typing {
     data class One(val name: String) : Typing { override fun toString() = printed(name) }
     data object Many : Typing

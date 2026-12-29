@@ -1,10 +1,17 @@
 package chat.dilla.conversation
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -12,25 +19,34 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import chat.dilla.components.AboveField
-import chat.dilla.components.Announced
 import chat.dilla.components.AttachSheet
 import chat.dilla.components.CallBarView
+import chat.dilla.components.CallLine
 import chat.dilla.components.CentredPage
 import chat.dilla.components.ConnectionLineView
 import chat.dilla.components.EmojiPicker
@@ -46,26 +62,39 @@ import chat.dilla.components.Suggestions
 import chat.dilla.components.Waiting
 import chat.dilla.components.WhoReacted
 import chat.dilla.components.isLowWindow
+import chat.dilla.components.mark
 import chat.dilla.components.rememberWriting
+import chat.dilla.components.stacks
+import chat.dilla.components.words
 import chat.dilla.design.Colors
 import chat.dilla.design.Dilla
 import chat.dilla.design.DillaText
 import chat.dilla.design.Icons
+import chat.dilla.design.Motion
+import chat.dilla.design.Shortening
 import chat.dilla.design.Sizes
 import chat.dilla.design.Type
 import chat.dilla.design.Words
+import chat.dilla.design.at
 import chat.dilla.design.isolated
+import chat.dilla.design.plain
 import chat.dilla.design.safeName
 import chat.dilla.design.style
 import chat.dilla.model.Editing
+import chat.dilla.model.Excerpt
 import chat.dilla.model.FieldAction
+import chat.dilla.model.FieldClosed
 import chat.dilla.model.FieldState
 import chat.dilla.model.MessageAction
 import chat.dilla.model.MessageActionKind
 import chat.dilla.model.MessageRow
+import chat.dilla.model.Presence
 import chat.dilla.model.RemoteId
+import chat.dilla.model.excerpt
+import chat.dilla.model.holds
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 
 /** What people have written, and the field to write in. [onAction] is told with each action for which conversation it is: the app may have gone on to another meanwhile. */
 @Composable
@@ -105,27 +134,30 @@ private fun Conversation(state: ConversationState, writesNext: Boolean, onWrites
         if (state.connection != null) ConnectionLineView(state.connection)
         val isShort = isShort()
         val onField = { action: FieldAction -> send(ConversationAction.Field(action)) }
-        val suggestions = (state.field as? FieldState.Open)?.suggestions.orEmpty()
         val writing = rememberWriting(state.field, onField)
+        val suggestions = writing?.suggestions.orEmpty()
         val holds = (state.field as? FieldState.Open)?.run { reply != null || editing != null } == true
         LaunchedEffect(writesNext, holds) {
             if (!writesNext || !holds) return@LaunchedEffect
             writing?.focus?.requestFocus()
             onWrites()
         }
-        // Told once for each list, and not again as it gets shorter.
-        val offered = remember(suggestions.isEmpty()) { suggestions.size }
-        Heard(suggestions.isEmpty(), if (offered > 0) Words.eNToPickFrom(offered) else null)
+        HeardHere(state, suggestions.size)
+        val hold = remember { Hold() }
+        val rows = (state.content as? Content.Rows)?.rows.orEmpty()
         Shared(
             Modifier.weight(1f),
             // A window that is low by itself has both in one line.
-            header = { Header(state.place, isShort && !isLowWindow(), send) },
-            messages = { Messages(state, send) },
-            // Among the messages who is typing is a row of theirs.
-            between = { Column { if ((state.content as? Content.Rows)?.rows.isNullOrEmpty()) state.seenTyping?.let { TypingLine(it) }; if (state.callBar != null) CallBarView(state.callBar, { send(ConversationAction.OnCall(it)) }) } },
-            suggestions = { if (suggestions.isNotEmpty()) Suggestions(suggestions, Modifier.padding(start = Sizes.composerPadding, end = Sizes.composerPadding, bottom = Sizes.composerGap)) { writing?.pick(it) } },
+            header = { Header(state, isShort && !isLowWindow(), send) },
+            messages = { Messages(state, hold, send) },
+            lines = if (rows.isEmpty()) null else ({ NewestLines(rows) }),
+            typing = { TypingPart(state.seenTyping, hold) },
+            call = { if (state.callBar != null) CallBarView(state.callBar, { send(ConversationAction.OnCall(it)) }) },
+            callLine = { if (state.callBar != null) CallLine(state.callBar) },
+            suggestions = { if (suggestions.isNotEmpty()) Suggestions(suggestions, writing?.mark(), Modifier.padding(start = Sizes.composerPadding, end = Sizes.composerPadding, bottom = Sizes.composerGap)) { writing?.pick(it) } },
             above = { AboveField(state.field, onField, Modifier.verticalScroll(rememberScrollState()), isShort) },
-            field = { FieldItself(state.field, writing, onField) },
+            field = { FieldItself(state.field, writing, onField, isShort) },
+            strips = (state.field as? FieldState.Open)?.run { listOf(holds, files.isNotEmpty()).count { it } } ?: 0, hold,
         )
     }
 }
@@ -138,51 +170,128 @@ private fun isShort(): Boolean {
     return isShort
 }
 
+/** What a reader is told as it comes. It stands beside the page, so that it lives through all that the page shows, and each beside the other: a reader does not find what is covered. */
+@Composable
+private fun HeardHere(state: ConversationState, offered: Int) = Row {
+    // Told once for each list, and not again as it gets shorter.
+    val first = remember(offered == 0) { offered }
+    Heard(offered == 0, if (first > 0) Words.eNToPickFrom(first) else null)
+    HeardMessages(state.content)
+    HeardFailures(state.content)
+    HeardFiles(state.field)
+    val loading = state.content as? Content.Loading
+    HeardAsItComes(loading?.slow == false, Words.shellLogLoading(), atFirst = true)
+    // Whoever hears the page has no other way to know that it goes on.
+    HeardAsItComes(loading?.slow == true, Words.s41CheckingWithTheServer())
+    HeardAsItComes((state.content as? Content.Rows)?.older == Older.Failed, Words.d1OlderMessagesOlderMessagesCouldNotBe())
+    var wasOut by remember { mutableStateOf(false) }
+    val isOut = (state.field as? FieldState.Closed)?.reason == FieldClosed.WaitsToBeLetIn
+    var isBack by remember { mutableStateOf(false) }
+    // Told once: whoever is stopped for another reason after that was not out.
+    SideEffect {
+        if (isOut) { wasOut = true; isBack = false } else if (state.field is FieldState.Open) isBack = wasOut else if (isBack) { wasOut = false; isBack = false }
+    }
+    HeardAsItComes(wasOut && state.field is FieldState.Open, Words.s42WaitingThisPhoneIsBackIn())
+}
+
 /**
- * The height of the page, for all that wants some of it. The [field] comes first and is always whole. Then the first of what stands [above] it, as nobody may send without
- * seeing what they answer or change. Then the [header], which goes where not even one line of the conversation would be left, on its side with a keyboard: the phone's
- * own way back is still there. Then that line, then one of the [suggestions], then the rest above the field, which scrolls in what it gets, then more of the suggestions; the messages have the rest. What stands [between] goes while the suggestions
- * would have no room for one.
+ * The height of the page, for all that wants some of it. Where all of it fits in its least form, all is there: the [field] with one line, the [strips] above it (the
+ * reply or the change, the count of the files), the call in one line, one of the [suggestions], one line of the conversation, and the [header] and who is [typing].
+ * If not, the header goes, and then who is typing. What is left over goes to the field first, then to the call, to what stands [above] the field, to the
+ * suggestions, and last to the messages. Where not even the least fits, what is written, the first strip and the call come before the rest. [lines]: the
+ * newest messages, for where a list has no room to be scrolled; null where there are none.
  */
 @Composable
 private fun Shared(
-    modifier: Modifier, header: @Composable () -> Unit, messages: @Composable () -> Unit, between: @Composable () -> Unit, suggestions: @Composable () -> Unit, above: @Composable () -> Unit, field: @Composable () -> Unit,
+    modifier: Modifier, header: @Composable () -> Unit, messages: @Composable () -> Unit, lines: (@Composable () -> Unit)?, typing: @Composable () -> Unit, call: @Composable () -> Unit, callLine: @Composable () -> Unit,
+    suggestions: @Composable () -> Unit, above: @Composable () -> Unit, field: @Composable () -> Unit, strips: Int, hold: Hold,
 ) {
     val text = Type.body.style(Colors.text)
-    Layout(listOf(header, messages, between, suggestions, above, field).map { part -> { Box(propagateMinConstraints = true) { part() } } }, modifier) { parts, room ->
-        val (top, list, line, names, extra) = parts.map { it.single() }
-        val wide = room.copy(minHeight = 0)
-        fun Measurable.within(high: Int) = measure(wide.copy(maxHeight = high.coerceAtLeast(0)))
-        val least = (text.fontSize.toPx() * text.lineHeight.value + Sizes.messagePaddingBottom.toPx() + Sizes.listPadding.toPx()).roundToInt()
-        // The first of what stands over the field says what is answered or changed.
-        val strip = minOf(extra.maxIntrinsicHeight(room.maxWidth), Sizes.touchTarget.roundToPx())
-        // For that a field of several lines has fewer, and scrolls.
-        val written = parts.last().single().within(maxOf(room.maxHeight - strip, (Sizes.largestField + Sizes.composerPadding).roundToPx()))
-        val head = top.within(room.maxHeight)
-        val hasHead = room.maxHeight - written.height - head.height >= least + strip
-        val start = if (hasHead) head.height else 0
-        val rest = (room.maxHeight - written.height - start).coerceAtLeast(0)
-        val free = rest - minOf(least, (rest - strip).coerceAtLeast(0))
-        val oneName = minOf(names.maxIntrinsicHeight(room.maxWidth), Sizes.touchTarget.roundToPx() * 3 / 2)
+    val typingHeight = typingHeight()
+    val oneLine = if (Dilla.look.stacks) Sizes.largestField else Sizes.messageField
+    // The lines are only there while they are drawn. The list is always there, so that it keeps its place.
+    SubcomposeLayout(modifier) { room ->
+        fun part(which: Part, content: @Composable () -> Unit) = subcompose(which) { Box(propagateMinConstraints = true) { content() } }.single()
+        val (top, list, types) = listOf(part(Part.Header, header), part(Part.Messages, messages), part(Part.Typing, typing))
+        val (bar, barLine) = listOf(part(Part.Call, call), part(Part.CallLine, callLine))
+        val (names, extra, writes) = listOf(part(Part.Suggestions, suggestions), part(Part.Above, above), part(Part.Field, field))
+        val (width, height) = room.maxWidth to room.maxHeight
+        fun Measurable.wants() = maxIntrinsicHeight(width)
+        fun Measurable.within(high: Int) = measure(Constraints(minWidth = room.minWidth, maxWidth = width, maxHeight = high.coerceAtLeast(0)))
+        val touch = Sizes.touchTarget.roundToPx()
+        val line = (text.fontSize.toPx() * text.lineHeight.value + Sizes.messagePaddingBottom.toPx() + Sizes.listPadding.toPx()).roundToInt()
+        val strip = minOf(extra.wants(), touch)
+        val small = minOf(extra.wants(), strips.coerceAtLeast(1) * (Sizes.touchTarget + Sizes.composerGap).roundToPx())
+        val oneName = minOf(names.wants(), touch * 3 / 2)
+        val oneCall = barLine.wants()
+        val oneWritten = minOf(writes.wants(), (oneLine + Sizes.composerPadding).roundToPx())
+        val least = oneWritten + small + oneCall + oneName + line
+        // Kept free whether somebody types or not: nothing but the list may change with that.
+        val typed = typingHeight.roundToPx()
+        val high = top.wants()
+        val hasHead = high + typed + least <= height
+        val hasTyping = hasHead || typed + least <= height
+        val head = if (hasHead) top.within(high) else null
+        val typing = if (hasTyping) types.within(typed) else null
+        val kept = if (hasTyping) typed else 0
+        var left = height - (head?.height ?: 0) - kept
+        val written = writes.within(maxOf(oneWritten, left - (least - oneWritten)))
+        left -= written.height
+        val isWhole = left - small - oneName - line >= bar.wants()
+        val called = (if (isWhole) bar else barLine).within(minOf(left, bar.wants()))
+        left -= called.height
+        val free = left - minOf(line, (left - strip).coerceAtLeast(0))
         val with = extra.within(maxOf(free - oneName, minOf(strip, free)))
-        val middle = line.within(free - with.height)
-        val hides = oneName > 0 && free - with.height - middle.height < oneName
-        val listed = names.within(free - with.height - if (hides) 0 else middle.height)
-        val fieldAt = room.maxHeight - written.height
+        val listed = names.within(free - with.height)
+        val start = (head?.height ?: 0) + if (isWhole) 0 else called.height
+        val fieldAt = height - written.height
         val withAt = fieldAt - with.height
         val listedAt = withAt - listed.height
-        val end = listedAt - if (hides) 0 else middle.height
-        val read = list.measure(Constraints.fixed(room.maxWidth, (end - start).coerceAtLeast(0)))
-        layout(room.maxWidth, room.maxHeight) {
-            if (hasHead) head.place(0, 0)
+        val barAt = listedAt - if (isWhole) called.height else 0
+        val end = barAt - (typing?.height ?: 0)
+        val inside = Constraints.fixed(width, (end - start).coerceAtLeast(0))
+        // Whoever has gone up keeps what they read, however little of it is seen. While a finger is on the list it does not turn into lines.
+        val isList = lines == null || barAt - kept - start >= touch * 3 / 2 || !hold.isAtNewest
+        if (isList && typing != null) hold.becomes(typing.height)
+        val read = (if (isList) list else part(Part.Lines, lines)).measure(inside)
+        layout(width, height) {
+            if (!isWhole) called.place(0, 0)
+            head?.place(0, if (isWhole) 0 else called.height)
             read.place(0, start)
-            if (!hides) middle.place(0, end)
+            typing?.place(0, end)
+            if (isWhole) called.place(0, barAt)
             listed.place(0, listedAt)
             with.place(0, withAt)
             written.place(0, fieldAt)
         }
     }
 }
+
+private enum class Part { Header, Messages, Lines, Typing, Call, CallLine, Suggestions, Above, Field }
+
+/** The newest messages with one line each, as many as there is room for whole. */
+@Composable
+private fun NewestLines(rows: List<ConversationRow>) {
+    val newest = remember(rows) { rows.asReversed().asSequence().mapNotNull { (it as? ConversationRow.Message)?.message }.mapNotNull { message -> message.body.excerpt(message.opened, message.holds)?.let { message.author.name to it } }.take(LINES).toList().asReversed() }
+    Layout({
+        for ((author, excerpt) in newest) Row(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}, Arrangement.spacedBy(Sizes.fieldGap)) {
+            if (excerpt != Excerpt.Blocked) DillaText(isolated(author.cutTo(TYPING_NAME)), Type.body.copy(weight = Type.large.weight), color = Colors.text, maxLines = 1)
+            DillaText(excerpt.words(), Type.body, Modifier.weight(1f), Colors.text, shorten = Shortening.Header)
+        }
+    }, Modifier.padding(horizontal = Sizes.marginRow)) { parts, room ->
+        val lines = parts.map { it.measure(Constraints(maxWidth = room.maxWidth)) }.asReversed()
+        // One that is not whole is not there.
+        val seen = lines.indices.takeWhile { at -> lines.take(at + 1).sumOf { it.height } <= room.maxHeight }.map { lines[it] }
+        layout(room.maxWidth, room.maxHeight) {
+            val high = seen.sumOf { it.height }
+            var at = room.maxHeight - high - minOf(Sizes.messagePaddingBottom.roundToPx(), room.maxHeight - high)
+            // In the order in which they are read.
+            for (line in seen.asReversed()) { line.place(0, at); at += line.height }
+        }
+    }
+}
+/** In less than one and a half touch targets there are never more. */
+private const val LINES = 4
 
 @Composable
 private fun Sheet(sheet: ConversationSheet, state: ConversationState, send: (ConversationAction) -> Unit) {
@@ -207,9 +316,9 @@ private fun Sheet(sheet: ConversationSheet, state: ConversationState, send: (Con
 }
 
 @Composable
-private fun Header(place: Place, isShort: Boolean, send: (ConversationAction) -> Unit) {
+private fun Header(state: ConversationState, isShort: Boolean, send: (ConversationAction) -> Unit) {
     val back = { send(ConversationAction.Back) }
-    when (place) {
+    when (val place = state.place) {
         is Place.Channel -> PhoneHeader(
             place.name, back, sign = "# ", about = if (isShort) null else listOfNotNull(isolated(place.server), place.members?.let { Words.settingsRedesignMembersCountOther(it) }).joinToString(" · "), backName = Words.dAChannelBackToServer(place.server),
             actions = listOf(
@@ -217,7 +326,10 @@ private fun Header(place: Place, isShort: Boolean, send: (ConversationAction) ->
                 HeaderAction(Words.dAChannelChannelInfoAndMembers(), Icons.info) { send(ConversationAction.OpenInfo) },
             ),
         )
-        is Place.Dm -> PhoneHeader(place.person.name, back, about = place.about.takeIf { !isShort }, person = place.person, backName = Words.dEABackToMessages(), actions = callAndInfo(place.person.name, send))
+        // Of somebody who has left nobody knows how they are, and nobody can call them.
+        is Place.Dm -> if ((state.field as? FieldState.Closed)?.reason is FieldClosed.HasLeft) PhoneHeader(
+            place.person.name, back, about = if (isShort) null else "@${isolated(place.person.handle)}", person = place.person.copy(presence = Presence.Offline), backName = Words.dEABackToMessages(), actions = callAndInfo(place.person.name, send).drop(1),
+        ) else PhoneHeader(place.person.name, back, about = place.about.takeIf { !isShort }, person = place.person, backName = Words.dEABackToMessages(), actions = callAndInfo(place.person.name, send))
         is Place.Group -> PhoneHeader(place.title, back, about = if (isShort) null else Words.settingsRedesignSafetyCountOther(place.people), backName = Words.dEABackToMessages(), actions = callAndInfo(place.title, send))
     }
 }
@@ -229,29 +341,58 @@ private fun callAndInfo(name: String, send: (ConversationAction) -> Unit) = list
 )
 
 @Composable
-private fun Messages(state: ConversationState, send: (ConversationAction) -> Unit) = Box(Modifier.fillMaxSize().clipToBounds().semantics { isTraversalGroup = true }) {
+private fun Messages(state: ConversationState, hold: Hold, send: (ConversationAction) -> Unit) = Box(Modifier.fillMaxSize().clipToBounds().semantics { isTraversalGroup = true }) {
     // Rows that were not there from the start come in softly.
     val waited = remember { state.content !is Content.Rows }
     when (val content = state.content) {
-        is Content.Loading -> CentredPage { if (content.slow) Waiting(Words.s41CheckingWithTheServer(), Words.s41ThisIsTakingLongerThan()) else Waiting(Words.shellLogLoading()) }
+        is Content.Loading -> CentredPage { if (content.slow) Waiting(Words.s41CheckingWithTheServer(), Words.s41ThisIsTakingLongerThan()) else OlderLine() }
         Content.WaitsForConnection -> CentredPage { EmptyPage(icon = null, Words.shellLogWaiting(), if (state.field is FieldState.Closed) Words.d1MessagesShowOnceChecked() else Words.d1MessagesShowAsSoonAs()) }
         is Content.Rows ->
-            if (content.rows.isEmpty()) CentredPage { EmptyPage(icon = null, Words.shellLogEmptyMade(), if (content.joinedLater) Words.d1MessagesSentBeforeThisDevice() else null) }
-            else MessageList(state.place, content, state.seenTyping, hasNews = state.news != null, comesIn = waited, send)
+            if (content.rows.isEmpty() && content.joinedLater) CentredPage { EmptyPage(icon = null, Words.shellLogEmptyMade(), Words.d1MessagesSentBeforeThisDevice()) }
+            // Where the first message will come.
+            else if (content.rows.isEmpty()) BoxWithConstraints { Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = maxHeight), Arrangement.Bottom) { Beginning(state.place, isAll = true) } }
+            else MessageList(state.place, content, hold, hasNews = state.news != null, comesIn = waited, send)
     }
-    HeardMessages(state.content)
-    // Whoever hears the page has no other way to know that it goes on.
-    val slow = (state.content as? Content.Loading)?.slow == true
-    val wasSlow = remember { slow }
-    Announced(if (slow && !wasSlow) Words.s41CheckingWithTheServer() else null)
     NewsLine(state.news, send)
 }
 
+/** The line comes and goes at once, and its words softly. It waits while the list moves or a finger is on it. */
 @Composable
-fun TypingLine(typing: Typing) = DillaText(
-    when (typing) { is Typing.One -> Words.typingOne(isolated(typing.name.cutTo(TYPING_NAME))); Typing.Many -> Words.typingMany() },
-    Type.extraSmall, Modifier.padding(start = Sizes.marginRow, end = Sizes.marginRow, bottom = Sizes.messagePaddingBottom), Dilla.colors.textQuiet,
-)
+private fun TypingPart(typing: Typing?, hold: Hold) {
+    var shown by remember { mutableStateOf(typing) }
+    val light = remember { Animatable(if (typing == null) 0f else 1f) }
+    val time = Dilla.tween<Float>(Motion.typingLine)
+    LaunchedEffect(typing) {
+        suspend fun isStill() = snapshotFlow { hold.isMoving }.first { !it }
+        if (typing == null) { if (shown != null) light.animateTo(0f, time) } else if (shown == null) isStill()
+        if (typing == null) isStill()
+        shown = typing
+        if (typing != null) light.animateTo(1f, time)
+    }
+    shown?.let { TypingLine(it, Modifier.graphicsLayer { alpha = light.value }) }
+}
+
+/** Always one line, and always as high: where a name is too long for it, the name is cut and not what it says. */
+@Composable
+fun TypingLine(typing: Typing, modifier: Modifier = Modifier) {
+    val name = (typing as? Typing.One)?.let { isolated(it.name.cutTo(TYPING_NAME)) }
+    val words = if (name == null) Words.typingMany() else Words.typingOne(name)
+    val at = if (name == null) -1 else words.indexOf(name)
+    val quiet = Dilla.colors.textQuiet
+    Row(modifier.fillMaxWidth().height(typingHeight()).padding(start = Sizes.marginRow, end = Sizes.marginRow, bottom = Sizes.messagePaddingBottom).clearAndSetSemantics { text = AnnotatedString(plain(words)) }) {
+        if (name == null || at < 0) DillaText(words, Type.extraSmall, color = quiet, shorten = Shortening.Name, maxLines = 1)
+        else {
+            if (at > 0) DillaText(words.take(at), Type.extraSmall, color = quiet, maxLines = 1)
+            DillaText(name, Type.extraSmall, Modifier.weight(1f, fill = false), quiet, shorten = Shortening.Name, maxLines = 1)
+            DillaText(words.drop(at + name.length), Type.extraSmall, color = quiet, maxLines = 1)
+        }
+    }
+}
+@Composable
+private fun typingHeight(): Dp {
+    val type = Type.extraSmall.at(Dilla.look.textFactor)
+    return maxOf(Sizes.typingLineHeight, type.line.dp + Sizes.messagePaddingBottom)
+}
 /** So much of a name stands in the line: a long one would push out what it says. */
 private const val TYPING_NAME = 24
 private fun String.cutTo(count: Int): String = if (codePointCount(0, length) <= count) this else substring(0, offsetByCodePoints(0, count)).trimEnd() + "…"

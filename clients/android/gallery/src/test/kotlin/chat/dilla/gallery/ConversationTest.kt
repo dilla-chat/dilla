@@ -12,6 +12,7 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onRoot
@@ -45,6 +46,7 @@ import chat.dilla.model.FieldClosed
 import chat.dilla.model.FieldState
 import chat.dilla.model.FileCard
 import chat.dilla.model.MessageAction
+import chat.dilla.model.MessageActionKind
 import chat.dilla.model.MessageBody
 import chat.dilla.model.MessageMark
 import chat.dilla.model.MessageRow
@@ -52,6 +54,8 @@ import chat.dilla.model.PictureRef
 import chat.dilla.model.PictureState
 import chat.dilla.model.ReplyLine
 import chat.dilla.model.Span
+import chat.dilla.model.Suggestion
+import chat.dilla.model.UploadStep
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -84,7 +88,7 @@ class ConversationTest : OnPhone(conversation) {
     private fun topOf(words: String): Float? = parts().firstOrNull { node -> node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == words } == true && node.config.getOrNull(SemanticsActions.GetTextLayoutResult) != null }?.takeIf { it.boundsInRoot.height > 0 }?.positionInRoot?.y
     private fun seen(range: IntRange) = range.filter { at -> top(at) != null }
     /** What the places for a reader say. They are there before there is anything to say. */
-    private fun told(): String = parts().filter { it.config.getOrNull(SemanticsProperties.LiveRegion) != null && it.size.height <= it.density }.also { assertEquals(4, it.size) }.joinToString("") { it.config.getOrNull(SemanticsProperties.Text).orEmpty().joinToString() }
+    private fun told(): String = parts().filter { it.config.getOrNull(SemanticsProperties.LiveRegion) != null && it.size.height <= it.density }.also { assertEquals(9, it.size) }.joinToString("") { it.config.getOrNull(SemanticsProperties.Text).orEmpty().joinToString() }
 
     @Test fun itOpensAtTheNewestMessage() = page(state(rows(1..200))) { assertEquals(200, seen(1..200).last()) }
 
@@ -110,14 +114,14 @@ class ConversationTest : OnPhone(conversation) {
         assertTrue("${said()}", said().none { "viewing older" in it })
     }
 
-    /** Who is typing stands below all messages and is none: it counts nowhere. */
+    /** Who is typing takes a line from the list, and no more. */
     @Test fun whoTypesChangesNothingOfWhereItOpens() {
         val new = state(rows(1..100) + ConversationRow.New + rows(101..200), startAt = StartAt.New)
         val led = state(rows(1..300), startAt = StartAt.Message("m150"))
         for ((page, words) in listOf(new to "New messages", led to "number 150")) {
             var at = 0f
             page(page) { at = checkNotNull(topOf(words)) }
-            page(page.copy(typing = Typing.Many)) { assertEquals(words, at, checkNotNull(topOf(words)), 1f) }
+            page(page.copy(typing = Typing.Many)) { assertEquals(words, at, checkNotNull(topOf(words)), Sizes.typingLineHeight.value) }
         }
     }
 
@@ -308,7 +312,7 @@ class ConversationTest : OnPhone(conversation) {
         page(channel.copy(content = Content.Loading(slow = false))) { assertTrue("${said()}", said().any { it == "loading messages…" }) }
         page(channel.copy(content = Content.Loading(slow = true))) { assertTrue("${said()}", said().any { it == "checking with the server…" } && said().any { "Nothing is wrong with your messages." in it }) }
         page(channel.copy(content = Content.WaitsForConnection)) { assertTrue("${said()}", said().any { it == "waiting for the connection…" }) }
-        page(state(emptyList()).copy(content = Content.Rows(emptyList(), joinedLater = false))) { assertTrue("${said()}", said().any { it == "nothing here yet." } && said().none { "before this device" in it }) }
+        page(state(emptyList()).copy(content = Content.Rows(emptyList(), joinedLater = false))) { assertTrue("${said()}", said().any { it.startsWith("Welcome to #general") && it.endsWith("nothing here yet.") } && said().none { "before this device" in it }) }
         page(channel.copy(content = Content.Rows(emptyList()))) { assertTrue("${said()}", said().any { it == "Messages sent before this device joined are not shown." }) }
         // Nobody is told to write where they may not.
         page(channel.copy(content = Content.WaitsForConnection, field = FieldState.Closed(FieldClosed.ReadOnly("general")))) { assertTrue("${said()}", said().none { "You can write now" in it } && said().any { "checked them with the server" in it }) }
@@ -472,7 +476,7 @@ class ConversationTest : OnPhone(conversation) {
     }
 
     @Test fun whoeverHearsThePageIsToldThatItTakesLonger() {
-        page(channel.copy(content = Content.Loading(slow = false))) { assertEquals("", told()); change(channel.copy(content = Content.Loading(slow = true))); assertEquals("checking with the server…", told()) }
+        page(channel.copy(content = Content.Loading(slow = false))) { assertEquals("loading messages…", told()); change(channel.copy(content = Content.Loading(slow = true))); assertEquals("checking with the server…", told()) }
         page(channel.copy(content = Content.Loading(slow = true))) { assertEquals("the page says it already", "", told()) }
     }
 
@@ -523,16 +527,169 @@ class ConversationTest : OnPhone(conversation) {
         assertTrue("${said()}", said().any { "viewing older" in it })
     }
 
-    @Test fun olderOnesThatDidNotComeAreAskedForByAPerson() = page(state(rows(1..5), Older.NotNow)) {
+    @Test fun olderOnesThatDidNotComeAreAskedForByAPerson() = page(state(rows(1..5), Older.Failed)) {
         assertEquals(emptyList<ConversationAction>(), sent)
         assertTrue("${said()}", said().none { "loading" in it })
+        assertEquals("it did not fail just now", "", told())
         assertEquals(-1, list().fetchSemanticsNode().asAndroidAsks(compose)?.collectionInfo?.rowCount)
-        button("Load earlier").performClick()
+        button("Try again").performClick()
         assertEquals(listOf<ConversationAction>(ConversationAction.LoadOlder), sent)
     }
 
     @Test fun nothingOfAMessageIsPrinted() {
         val printed = "${channel.copy(news = News("n1", mira, "Mira", NewsPlace.Channel("loot", "Midgard Crew"), "now"))} ${ConversationAction.Act("m1", MessageAction.OpenActions)}"
         for (text in listOf("raid tonight", "Mira", "Björn", "general", "Midgard", "loot")) assertFalse("$text in $printed", text in printed)
+    }
+
+    /** It has its own line above the field: the list ends higher while it is there, and lower again after it. */
+    @Test fun whoTypesTakesALineBelowTheList() = page(state(rows(1..100))) {
+        fun high() = list().fetchSemanticsNode().inDp().height
+        val (before, newest) = high() to checkNotNull(top(100))
+        change(shown.copy(typing = Typing.One("Mira")))
+        val line = stops().first { it.speech().firstOrNull() == "Mira is typing…" }
+        assertEquals(before - Sizes.typingLineHeight.value, high(), 0.5f)
+        assertEquals("the newest rises with it", newest - Sizes.typingLineHeight.value * line.density, checkNotNull(top(100)), 1f)
+        assertTrue("below the list", line.inDp().top >= list().fetchSemanticsNode().inDp().bottom - 0.5f)
+        change(shown.copy(typing = null))
+        assertEquals(before, high(), 0.5f)
+        assertEquals(newest, checkNotNull(top(100)), 1f)
+    }
+
+    @Test fun whoTypesIsSeenAlsoWhereNothingWasWritten() {
+        for (joinedLater in listOf(true, false)) page(channel.copy(content = Content.Rows(emptyList(), joinedLater = joinedLater), typing = Typing.Many)) { assertTrue("${said()}", "Several people are typing…" in said()) }
+    }
+
+    /** The place where the first message will come, as one stop. */
+    @Test fun whereNobodyHasWrittenItSaysWhatThisIs() {
+        val empty = Content.Rows(emptyList(), joinedLater = false)
+        for ((place, words) in listOf(
+            Place.Channel("general", "Midgard Crew", 5) to "Welcome to #general, This is where the channel begins., nothing here yet.",
+            Place.Dm(mira, "@mira · online") to "Mira, @mira, This is the start of your conversation.",
+            Place.Group("Sam, Lin", people = 3) to "Sam, Lin, This is the start of your conversation.",
+        )) page(channel.copy(place = place, content = empty, typing = null)) {
+            assertEquals("${said()}", 1, said().count { it == words })
+            assertTrue("above the field", stops().first { it.speech().joinToString() == words }.inDp().bottom > content.height / 2f / content.resources.displayMetrics.density)
+        }
+        // It stays above the first message, in a channel and with a person.
+        page(state(listOf(ConversationRow.Beginning) + rows(1..1)).copy(place = Place.Dm(mira, "online"))) { assertTrue("${said()}", said().any { "This is the start of your conversation." in it }) }
+    }
+
+    @Test fun olderOnesThatFailAreToldOnceAndMoveNothing() = page(state(rows(1..100), Older.Loading)) {
+        list().performScrollToIndex(99)
+        compose.waitForIdle()
+        val at = seen(1..100).last()
+        val before = checkNotNull(top(at))
+        change(state(rows(1..100), Older.Failed))
+        assertEquals("Older messages could not be loaded.", told())
+        assertEquals(before, checkNotNull(top(at)), 1f)
+        assertTrue("${said()}", "Older messages could not be loaded." in said())
+        assertEquals("nobody asked", 0, sent.count { it == ConversationAction.LoadOlder })
+        // Pulled again and again at the top it is not asked for.
+        list().performTouchInput { swipeDown() }
+        compose.waitForIdle()
+        assertEquals(0, sent.count { it == ConversationAction.LoadOlder })
+        list().performScrollToIndex(0)
+        compose.waitForIdle()
+        assertEquals(0, sent.count { it == ConversationAction.LoadOlder })
+        list().performScrollToIndex(100)
+        compose.waitForIdle()
+        assertEquals("whoever comes back asks", 1, sent.count { it == ConversationAction.LoadOlder })
+    }
+
+    @Test fun whoHasLeftCannotBeCalled() = page(channel.copy(place = Place.Dm(mira, "@mira · online"), field = FieldState.Closed(FieldClosed.HasLeft("Mira")))) {
+        assertTrue("${said()}", "Mira has left. You can read this conversation, but no longer write in it." in said())
+        assertTrue("${said()}", said().none { "Call" in it || "online" in it } && "Mira, @mira" in said())
+    }
+
+    @Test fun whoIsLetBackInIsToldSo() {
+        val out = state(rows(1..3)).copy(field = FieldState.Closed(FieldClosed.WaitsToBeLetIn))
+        page(out) {
+            assertTrue("${said()}", said().any { it.startsWith("This phone is waiting to be let back into this conversation.") } && "You can write here again when this phone is back in." in said())
+            assertEquals("", told())
+            change(out.copy(field = channel.field))
+            assertEquals("This phone is back in. You can write here again.", told())
+        }
+        page(state(rows(1..3)).copy(field = FieldState.Closed(FieldClosed.TimedOut("21:30")))) { change(shown.copy(field = channel.field)); assertEquals("after another reason nobody was out", "", told()) }
+    }
+
+    @Test fun whatFailsIsToldOnce() {
+        fun failed(at: Int, vararg marks: MessageMark) = row(at, own = true).let { it.copy(message = it.message.copy(marks = marks.toSet())) }
+        val notDeleted = MessageMark.NotSaved("x1", MessageActionKind.Delete)
+        page(state(rows(1..3) + sending(4) + sending(5))) {
+            assertEquals("", told())
+            change(state(rows(1..3) + failed(4, MessageMark.NotSent) + sending(5)))
+            assertEquals("not sent", told())
+            compose.mainClock.advanceTimeBy(10_000)
+            change(state(rows(1..3) + failed(4, MessageMark.NotSent) + row(5, own = true)))
+            assertEquals("what is known is not told again", "", told())
+            change(state(rows(1..3) + sending(4) + row(5, own = true)))
+            change(state(rows(1..3) + failed(4, MessageMark.NotSent) + row(5, own = true)))
+            assertEquals("after another try it is", "not sent", told())
+            change(state(rows(1..3) + row(5, own = true)))
+            assertEquals("given up", "", told())
+        }
+        page(state(rows(1..3) + row(4, own = true))) { change(state(rows(1..3) + failed(4, notDeleted))); assertEquals("Delete · not saved", told()) }
+        page(state(rows(1..3) + sending(4) + row(5, own = true))) { change(state(rows(1..3) + failed(4, MessageMark.NotSent) + failed(5, notDeleted))); assertEquals("2 failed", told()) }
+        page(state(rows(1..3) + failed(4, MessageMark.NotSent))) {
+            assertEquals("what had failed before is not news", "", told())
+            change(state(listOf(failed(-1, notDeleted)) + rows(1..3) + failed(4, MessageMark.NotSent)))
+            assertEquals("nor in older ones", "", told())
+        }
+    }
+
+    /** With a call, files, an answer and four lines there is just room for the whole call bar. Somebody who types may not take it away, nor move anything else. */
+    @Test fun whoTypesMovesNothingButTheList() {
+        val open = channel.field as FieldState.Open
+        val files = listOf("map.jpg", "sunset.jpg").map { FileCard.Upload(it, it, PictureRef(it), UploadStep.Ready("2 MB"), isCleaned = true) }
+        val names = listOf(Typing.One("Mira"), Typing.One("Nameaslongasnamescangetas"), Typing.Many)
+        for ((text, lines) in listOf(1f to 4, 1f to 1, 2f to 1)) for (withFiles in listOf(true, false)) for (keyboard in listOf(0, KEYBOARD, 280)) for (up in listOf(false, true)) {
+            val field = open.copy(text = List(lines) { "line $it" }.joinToString("\n"), reply = ReplyLine.To("Mira", excerptOf("send me the map")), files = if (withFiles) files else emptyList(), mostFiles = 10)
+            page(state(rows(1..100)).copy(typing = null), 360, 640, text, keyboard) {
+                if (up) { list().performScrollToIndex(60); compose.waitForIdle() }
+                change(shown.copy(callBar = CallBar(CallPlace.Room("Lounge", "Midgard Crew"), null, CallBarState.Connected), field = field))
+                val where = "at $text, $lines lines, files $withFiles, a keyboard of $keyboard, up $up"
+                fun places() = listOf("Voice connected", "Back to", "Send", "Cancel reply").associateWith { words ->
+                    compose.onAllNodes(hasText(words, substring = true) or hasContentDescription(words, substring = true)).fetchSemanticsNodes().filter { it.layoutInfo.isPlaced && it.boundsInRoot.height > 0 }.map { it.boundsInRoot }
+                }
+                fun read() = (1..100).mapNotNull { at -> top(at)?.let { at to it } }.toMap()
+                val (before, reads) = places() to read()
+                for (typing in names + null) {
+                    change(shown.copy(typing = typing))
+                    compose.mainClock.advanceTimeBy(500)
+                    assertEquals("$where, $typing", before, places())
+                    if (up) for ((at, y) in read()) reads[at]?.let { assertEquals("$where, $typing, number $at", it, y, 1f) }
+                    if (typing is Typing.One) stops().firstOrNull { it.speech().any { words -> "is typing" in words } }?.let { assertTrue("$where: one line, ${it.inDp()}", it.inDp().height < 22 * text + 1) }
+                }
+            }
+        }
+    }
+
+    /** Whatever makes it low. But whoever has gone up to read something keeps that. */
+    @Test fun theNewestStandAsLinesOnlyForWhoIsThere() {
+        val open = channel.field as FieldState.Open
+        val names = List(4) { Suggestion.Someone(mira.copy(id = idOf("m$it"))) }
+        val field = open.copy(text = "ask @mi", reply = ReplyLine.To("Mira", excerptOf("send me the map")), suggestions = names)
+        for (up in listOf(false, true)) page(state(rows(1..100)).copy(field = open), 360, 640, 2f, KEYBOARD) {
+            if (up) { list().performScrollToIndex(60); compose.waitForIdle() }
+            val at = seen(1..100)
+            change(shown.copy(field = field))
+            val isList = compose.onAllNodes(hasScrollToIndexAction()).fetchSemanticsNodes().any { it.layoutInfo.isPlaced }
+            assertEquals("up $up", up, isList)
+            if (up) assertTrue("what was read is there: ${seen(1..100)} of $at", seen(1..100).any { it in at }) else assertTrue("${said()}", said().any { it.endsWith("number 100") })
+            change(shown.copy(field = open))
+            assertEquals("and all is as it was", at, seen(1..100))
+        }
+    }
+
+    @Test fun whoIsBackInIsToldOnlyThen() {
+        val out = state(rows(1..3)).copy(field = FieldState.Closed(FieldClosed.WaitsToBeLetIn))
+        page(out) {
+            change(out.copy(field = channel.field))
+            assertEquals("This phone is back in. You can write here again.", told())
+            compose.mainClock.advanceTimeBy(10_000)
+            change(shown.copy(field = FieldState.Closed(FieldClosed.TimedOut("21:30"))))
+            change(shown.copy(field = channel.field))
+            assertEquals("this time nobody was out", "", told())
+        }
     }
 }

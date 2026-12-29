@@ -3,6 +3,7 @@ package chat.dilla.gallery
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
@@ -18,6 +19,7 @@ import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
@@ -160,6 +162,48 @@ class DmsTest : OnPhone(home) {
         }
     }
 
+    /** The conversation that is the highest in sight gets a message, and goes to the top without the reader. */
+    @Test fun nobodyFollowsTheRowThatMovesUp() {
+        var shown by mutableStateOf(List(100) { row("Nr $it") })
+        show({ DmsScreen(dms.copy(rows = Loadable.Ready(shown))) { sent += it } }) {
+            val list = compose.onNode(hasScrollToIndexAction())
+            fun places() = stops().filter { it.config.getOrNull(SemanticsProperties.CollectionItemInfo) != null }.associate { it.speech().first().substringBefore(" · ") to it.positionInRoot.y }
+            for ((at, down) in listOf(60 to 0f, 60 to 30f, 1 to 0f)) {
+                compose.runOnIdle { shown = List(100) { row("Nr $it") } }
+                list.performScrollToIndex(at)
+                if (down > 0) list.performTouchInput { down(center); moveBy(Offset(0f, -viewConfiguration.touchSlop - down)); up() }
+                compose.waitForIdle()
+                val before = places()
+                // Of the row above it a little is seen in the space at the top.
+                val highest = "Nr $at"
+                val below = before.filterValues { it > before.getValue(highest) }
+                compose.runOnIdle { shown = shown.first { it.title == highest }.let { listOf(it) + (shown - it) } }
+                compose.waitForIdle()
+                val after = places()
+                assertFalse("$highest has gone up", after.any { (name, y) -> name == highest && y >= before.getValue(highest) - 1 })
+                for ((name, y) in below) assertEquals("$name, from $at", y, after.getValue(name), 1f)
+                // The two that are the highest now, at once.
+                val next = after.filterValues { it >= before.getValue(highest) - 1 }.entries.sortedBy { it.value }.take(2).map { it.key }
+                compose.runOnIdle { shown = shown.filter { it.title in next } + shown.filter { it.title !in next } }
+                compose.waitForIdle()
+                val last = places()
+                for ((name, y) in below - next.toSet()) assertEquals("$name after two, from $at", y, last.getValue(name), 1f)
+            }
+        }
+    }
+
+    /** One for the conversation that is first already, and one for the highest row in sight. */
+    @Test fun twoMessagesAtOncePullNobodyAlong() {
+        var shown by mutableStateOf(List(100) { row("Nr $it") })
+        show({ DmsScreen(dms.copy(rows = Loadable.Ready(shown))) { sent += it } }) {
+            compose.onNode(hasScrollToIndexAction()).performScrollToIndex(60)
+            val before = stop("Nr 61").positionInRoot.y
+            compose.runOnIdle { shown = listOf(shown[0], shown[60]) + shown.filterIndexed { at, _ -> at != 0 && at != 60 } }
+            compose.waitForIdle()
+            assertEquals(before, stop("Nr 61").positionInRoot.y, 1f)
+        }
+    }
+
     // Whom to write to
 
     private val people = (whom.people as Loadable.Ready).value
@@ -288,6 +332,33 @@ class DmsTest : OnPhone(home) {
             val start = hasText("Start group")
             if (compose.onAllNodes(start).fetchSemanticsNodes().none { it.boundsInRoot.height >= it.size.height }) compose.onNode(hasScrollToIndexAction()).performScrollToNode(start)
             assertWhole("$width x $height at $text", compose.onNode(start).fetchSemanticsNode(), keyboard = height > width, height)
+        }
+    }
+
+    /** The sentence makes the foot higher than the list has room for, and it becomes the last row: whoever has pressed the button sees both. */
+    @Test fun aGroupThatFailsSaysSoInSight() {
+        val many = whom.copy(people = Loadable.Ready(List(30) { Pickable(Cast.sam.person().copy(id = idOf("p$it"), name = "Nr $it"), picked = it < 2) }))
+        for (text in listOf(1f, 2f)) for (failure in listOf(NewDmFailure.NoAnswer, NewDmFailure.Failed("E_INTERNAL"))) {
+            var shown by mutableStateOf(many)
+            show({ NewDmScreen(shown) { asked += it } }, 360, 640, text) {
+                field().performClick()
+                showKeyboard()
+                val start = hasText("Start group")
+                if (compose.onAllNodes(start).fetchSemanticsNodes().isEmpty()) compose.onNode(hasScrollToIndexAction()).performScrollToNode(start)
+                compose.runOnIdle { shown = many.copy(opening = true) }
+                compose.waitForIdle()
+                compose.runOnIdle { shown = many.copy(failure = failure) }
+                compose.waitForIdle()
+                val sentence = stops().first { it.speech().any { words -> if (failure == NewDmFailure.NoAnswer) "group was made" in words else "E_INTERNAL" in words } }
+                val under = field().fetchSemanticsNode().boundsInRoot.bottom
+                assertTrue("the sentence at $text begins at ${sentence.positionInRoot.y}, the field ends at $under", sentence.positionInRoot.y >= under && sentence.boundsInRoot.height >= 20 * text * sentence.density)
+                if (text == 1f) { assertWhole("the button", compose.onNode(start).fetchSemanticsNode()); assertWhole("the sentence", sentence) }
+                // It is no hold: who scrolls away stays away.
+                compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
+                compose.runOnIdle { shown = shown.copy(query = "n") }
+                compose.waitForIdle()
+                stop("Nr 0")
+            }
         }
     }
 

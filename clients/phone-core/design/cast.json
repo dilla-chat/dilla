@@ -124,7 +124,13 @@
       "shortList": "packing list: rope, torches",
       "whereTheMapIs": "@Ada the map is in #loot, see maps.midgard.example/bridge and ask @Björn",
       "rotaLooksRight": "@Ada saw your note about the rota, it looks right to me",
-      "mapInLoot": "@Ada the map from saturday is in #loot"
+      "mapInLoot": "@Ada the map from saturday is in #loot",
+      "routeForThursday": "and the route for thursday",
+      "raidMoved": "raid moved to thursday 20:00",
+      "bringTorches": "bring torches. the bridge is dark this time of year",
+      "otherSide": "see you on the other side",
+      "takeCare": "take care",
+      "hereItIs": "here it is"
     },
     "drafts": {
       "shieldsAndRope": "in. I bring the good shields and rope",
@@ -208,7 +214,7 @@
       "MLM6L-IVKGG-7FYQV-RMBFG-Q4K2W-X"
     ],
     "safetyNumber": ["40713", "95518", "02264", "77190", "38452", "61037", "25986", "14703", "80649", "53271", "09935", "66418"],
-    "days": ["Thursday 26 November", "Monday 21 December"],
+    "days": ["Thursday 26 November", "Monday 21 December", "Saturday 19 December"],
     "times": ["Tue", "Mon", "12 Dec", "25 November", "21 December", "Mon 18:02", "Mon 21:41", "today 19:41", "today 19:58", "today 20:12", "today 20:21"]
   }
 }

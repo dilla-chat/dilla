@@ -1,16 +1,25 @@
 package chat.dilla.gallery
 
+import android.content.res.Configuration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import chat.dilla.components.MessageField
 import chat.dilla.conversation.Content
 import chat.dilla.conversation.ConversationAction
@@ -197,6 +206,24 @@ internal val writingAtTheWorst = states.with(today, ConversationRow.Message(list
     )
 }
 
+/** A page on its side with a keyboard that takes half of the smallest phone. The gallery opens none, so its place is only kept free. */
+private fun lowConversation(id: String, state: ConversationState) = fixture(id, state, sideways = true, next = ::afterOn) { shown, send ->
+    Column {
+        Box(Modifier.height(Sizes.lowWindow * LEFT_BY_KEYBOARD).consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))) { ConversationScreen(shown) { _, action -> send(action) } }
+        Box(Modifier.fillMaxSize().background(Colors.surface))
+    }
+}
+private const val LEFT_BY_KEYBOARD = 0.385f
+/** With a keyboard that is connected and folded out, as the phone tells it. */
+private fun withKeyboard(id: String, state: ConversationState) = fixture(id, state, next = ::afterOn) { shown, send ->
+    val phone = LocalConfiguration.current
+    CompositionLocalProvider(LocalConfiguration provides remember(phone) { Configuration(phone).apply { keyboard = Configuration.KEYBOARD_QWERTY; hardKeyboardHidden = Configuration.HARDKEYBOARDHIDDEN_NO } }) { ConversationScreen(shown) { _, action -> send(action) } }
+}
+private val hereItIs = message("here", ada, "20:14", text(Cast.Messages.hereItIs), marks = setOf(MessageMark.Waiting), actions = unsent)
+private val leftDm = dm(mira.copy(presence = Presence.Offline), "@${mira.handle}")
+/** Someone looks at what was written the day before, and much came since. */
+private val longAgo = states.with(ConversationRow.Day("monday", Cast.days[1]), *rows(key, chest, lunchbox, noKey).toTypedArray(), today, *rows(raid, shields, theMap, packed, message("bring", ada, "20:20", text(Cast.Messages.bringTheRope)), message("tonight", sam, "20:24", text(Cast.Messages.comingTonight)), message("yes", lin, "20:25", text(Cast.Messages.agreed)), message("there", bjorn, "20:26", text(Cast.Messages.seeYouThere))).toTypedArray(), startAt = StartAt.Message("nokey"))
+
 private val raided = states.with(today, *rows(raid, shields).toTypedArray())
 private fun withPin(actions: List<MessageActionKind>) = actions.flatMap { if (it == MessageActionKind.MarkUnread) listOf(it, MessageActionKind.Pin) else listOf(it) }
 /** With the sheet of the message, and all that it offers there. */
@@ -234,7 +261,8 @@ private fun photoAfter(state: ConversationState, action: ConversationAction): Co
     action is ConversationAction.Attach -> state.copy(sheet = null).field { copy(files = listOf(readyPhoto)) }
     action is ConversationAction.Field && action.action is FieldAction.Send && (state.field as FieldState.Open).canSend -> afterOn(state, action).let { sent ->
         val field = state.field as FieldState.Open
-        val photo = message("photo", ada, "20:14", text(field.text)).copy(files = listOf(FileCard.Picture("map", PictureRef(Cast.Files.map), PictureState.Ready)), marks = setOf(MessageMark.Sending), actions = unsent)
+        val files = if (field.files.isEmpty()) emptyList() else listOf(FileCard.Picture("map", PictureRef(Cast.Files.map), PictureState.Ready))
+        val photo = message("photo${(sent.content as Content.Rows).rows.size}", ada, "20:14", text(field.text)).copy(files = files, marks = setOf(MessageMark.Sending), actions = unsent)
         sent.copy(content = (sent.content as Content.Rows).run { copy(rows = rows + ConversationRow.Message(photo)) })
     }
     else -> afterOn(state, action)
@@ -277,7 +305,6 @@ internal val conversation = Built(
         conversation("K-4.2", dm(sam, "@${sam.handle} · online").with(today, ConversationRow.Message(message("coming", sam, "18:40", text(Cast.Messages.comingTonight))), ConversationRow.MissedCall("call", "19:02"), ConversationRow.Message(message("tried", sam, "19:03", text(Cast.Messages.triedToCall))))),
         conversation("AN1-1.2", withNew),
         conversation("AN1-1.3", withNew),
-        conversation("Channel:state=loading", states.copy(content = Content.Loading(slow = false))),
         conversation("DM:state=group", miraDm.with(today, *rows(message("tonight", sam, "18:40", text(Cast.Messages.comingTonight)), message("agreed", lin, "19:12", text(Cast.Messages.agreed)), message("there", ada, "20:04", text(Cast.Messages.seeYouThere))).toTypedArray())
             .copy(id = idOf("room-3"), place = Place.Group("${sam.name}, ${lin.name}, ${bjorn.name}", people = 4), field = FieldState.Open("", FieldPlace.Room("${sam.name}, ${lin.name}, ${bjorn.name}")))),
         conversation("States-I-3:where=channel", miraDm.copy(news = News("news", lin, lin.name, NewsPlace.Channel(Cast.Channels.loot, Cast.midgard.name), "now"))),
@@ -308,6 +335,24 @@ internal val conversation = Built(
         conversation("E-3.2", asked.field { copy(files = listOf(readyPhoto)) }),
         conversation("44-2.1", asked.copy(sheet = ConversationSheet.Attach(cameraIsOpen = false))),
         conversation("48-1.1", writingAtTheWorst),
+        conversation("Open-1.1", states.with(today, *rows(raid, shields, list).toTypedArray()).copy(typing = Typing.One(bjorn.name))),
+        conversation("Open-1.2", longAgo.copy(typing = Typing.Many)),
+        conversation("Open-1.3", states.copy(content = Content.Rows(emptyList(), joinedLater = false))),
+        conversation("Open-1.4", dm(mira, "@${mira.handle} · online").copy(content = Content.Rows(emptyList(), joinedLater = false))),
+        conversation("Open-1.5", states.copy(content = Content.Loading(slow = false))),
+        conversation("Open-1.6", longAgo.copy(content = (longAgo.content as Content.Rows).copy(older = Older.Failed))),
+        conversation("Open-1.7", leftDm.with(today, *rows(sendMap.copy(startsGroup = true), hereItIs, hereItIs.copy(id = "route", time = "20:15", body = text(Cast.Messages.routeForThursday))).toTypedArray()).copy(connection = ConnectionLine.Offline)),
+        conversation("Open-1.8", states.copy(id = idOf("room-4"), place = general.copy(name = Cast.Channels.announcements), field = FieldState.Closed(FieldClosed.ReadOnly(Cast.Channels.announcements)))
+            .with(today, *rows(message("moved", lin, "18:30", text(Cast.Messages.raidMoved)), message("torches", lin, "18:31", text(Cast.Messages.bringTorches))).toTypedArray())),
+        conversation("Open-1.9", states.with(today, *rows(raid, shields, list).toTypedArray()).copy(field = FieldState.Closed(FieldClosed.TimedOut("21:30")))),
+        // Whatever the app still has of how they are, somebody who left shows nothing of it.
+        conversation("Open-1.10", dm(mira, "@${mira.handle} · online").with(ConversationRow.Day("saturday", Cast.days[2]), *rows(message("side", mira, "19:58", text(Cast.Messages.otherSide)), message("care", ada, "20:02", text(Cast.Messages.takeCare))).toTypedArray()).copy(field = FieldState.Closed(FieldClosed.HasLeft(mira.name)))),
+        conversation("Open-1.11", states.with(ConversationRow.Day("monday", Cast.days[1]), *rows(key, chest).toTypedArray()).copy(field = FieldState.Closed(FieldClosed.WaitsToBeLetIn))),
+        conversation("Open-2.6", asked.field { copy(text = Cast.Messages.hereTheyAre, mostFiles = 10, files = listOf(readyPhoto.copy(step = UploadStep.Ready("2.1 MB")), FileCard.Upload("sunset", Cast.Files.sunset, PictureRef("sunset"), UploadStep.Ready("840 KB"), isCleaned = true))) }),
+        lowConversation("Open-3.7", states.with(today, *rows(list, raid).toTypedArray()).field { copy(text = Cast.Messages.shields, reply = ReplyLine.To(bjorn.name, excerptOf(Cast.Messages.raidTonight))) }),
+        lowConversation("Open-3.8", calls.copy(typing = null).with(today, ConversationRow.Message(list)).field { copy(text = Cast.Drafts.shieldsAndRope, editing = Editing.Open) }),
+        conversation("Open-3.9", asked.field { copy(text = "${Cast.Messages.hereItIs}\n${Cast.Messages.routeForThursday}") }),
+        withKeyboard("Open-3.10", asked.field { copy(text = Cast.Messages.hereItIs) }),
         conversation("States-D-3:message=unknown", states.with(today, *rows(
             raid, message("unknown", mira, "20:02", text("")).run { copy(actions = actions - MessageActionKind.CopyText) }, message("missing", lin, "20:03", text(Cast.Messages.agreed), replyTo = ReplyLine.Missing), message("gone", bjorn, "20:04", text(Cast.Messages.seeYouThere), replyTo = ReplyLine.Deleted),
         ).toTypedArray())),

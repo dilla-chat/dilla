@@ -172,7 +172,7 @@ fun MessageView(message: MessageRow, onAction: (MessageAction) -> Unit, modifier
 private val MessageRow.notSaved: MessageMark.NotSaved? get() = marks.firstNotNullOfOrNull { it as? MessageMark.NotSaved }
 /** With what it was: of two that failed, one after the other stands there. */
 @Composable
-private fun MessageMark.NotSaved.words(author: String): String = "${what.words(author)} · ${Words.shellMessageNotSaved()}"
+internal fun MessageMark.NotSaved.words(author: String): String = "${what.words(author)} · ${Words.shellMessageNotSaved()}"
 
 /** Whether the finger that is down is on a part with a long press of its own. */
 private class Held { var byPart = false }

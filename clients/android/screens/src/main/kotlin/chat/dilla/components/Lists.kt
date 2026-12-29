@@ -27,41 +27,51 @@ internal fun Modifier.listOfItems(count: Int): Modifier = semantics { collection
 internal fun Modifier.itemOfList(at: Int): Modifier = semantics { collectionItemInfo = CollectionItemInfo(rowIndex = at, rowSpan = 1, columnIndex = 0, columnSpan = 1) }
 
 /** The [rows] to draw, in the [list] that has the modifier [touch]. */
-internal class Still<T>(val rows: List<T>, val list: LazyListState, val touch: Modifier)
+internal class Still<T>(val rows: List<T>, val list: LazyListState, val touch: Modifier, val isTouched: Boolean)
 
 /**
  * For a list whose rows change places by themselves, the latest first. While a finger is on it, it stays as the finger found it: a press opens the row that it began on.
  * Whoever is at the top, or no further from it than the [edge] within the first row, sees what comes there. Whoever has gone down stays where they are.
- * [isBelow]: the first row is none of them but stands before them, such as who is typing. It comes and goes, and only whoever is at the very start sees that.
  */
 @Composable
-internal fun <T> rememberStill(now: List<T>, list: LazyListState = rememberLazyListState(), edge: Dp = Dp.Infinity, isBelow: (T) -> Boolean = { false }, id: (T) -> Any): Still<T> {
+internal fun <T> rememberStill(now: List<T>, list: LazyListState = rememberLazyListState(), edge: Dp = Dp.Infinity, id: (T) -> Any): Still<T> {
     var isTouched by remember { mutableStateOf(false) }
     val drawn = remember { Drawn(now) }
     val near = with(LocalDensity.current) { if (edge == Dp.Infinity) Int.MAX_VALUE else edge.roundToPx() }
     if (!isTouched) {
         val before = drawn.rows
-        val (hadBelow, hasBelow) = listOf(before, now).map { rows -> if (rows.firstOrNull()?.let(isBelow) == true) 1 else 0 }
-        val isNew = before.getOrNull(hadBelow)?.let(id) != now.getOrNull(hasBelow)?.let(id)
-        val moved = isNew || hadBelow != hasBelow
         drawn.rows = now
-        // By itself the list would keep the row that was the first in its place, and what came above it out of sight.
-        if (moved) SideEffect {
+        // By itself the list would keep the highest row in sight in its place: what came above it would be out of sight, and if that row went up the reader would go with it.
+        if (before !== now) SideEffect {
             Snapshot.withoutReadObservation {
-                val (first, hidden) = list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset
-                if (first < hadBelow || first == 0 && hidden == 0) list.requestScrollToItem(0, if (hadBelow == hasBelow) hidden else 0)
-                // Not quite at the start: what is new comes into sight, and what only stands below moves nothing.
-                else if (isNew && first == hadBelow && hidden <= near) list.requestScrollToItem(hasBelow, hidden)
+                if (list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > near) list.holdWithout(before, now, id)
+                else if (before.firstOrNull()?.let(id) != now.firstOrNull()?.let(id)) list.requestScrollToItem(0, list.firstVisibleItemScrollOffset)
             }
         }
     }
-    return Still(drawn.rows, list, Modifier.pointerInput(Unit) {
+    val touch = Modifier.pointerInput(Unit) {
         awaitEachGesture {
             awaitFirstDown(requireUnconsumed = false, PointerEventPass.Initial)
             isTouched = true
             // After the rows have had it: the press is over then.
             try { while (awaitPointerEvent(PointerEventPass.Final).changes.any { it.pressed }) Unit } finally { isTouched = false }
         }
-    })
+    }
+    return Still(drawn.rows, list, touch, isTouched)
 }
 private class Drawn<T>(var rows: List<T>)
+
+/** Where a row in sight has gone up past others: the highest that has not, and is not cut by the upper edge, stays in its place. */
+private fun <T> LazyListState.holdWithout(before: List<T>, now: List<T>, id: (T) -> Any) {
+    val inSight = layoutInfo.visibleItemsInfo.filter { it.index in before.indices }
+    // Mostly rows came above or below them all, and those in sight are as they were. That is seen without a look at every row.
+    fun haveMoved(by: Int) = inSight.any { row -> now.getOrNull(row.index + by)?.let(id) != id(before[row.index]) }
+    if (!haveMoved(0) || !haveMoved(now.size - before.size)) return
+    val places = now.withIndex().associate { (at, row) -> id(row) to at }
+    fun hasGoneUp(at: Int): Boolean { val place = places[id(before[at])] ?: return false; return (0 until at).any { (places[id(before[it])] ?: -1) > place } }
+    val (gone, rest) = inSight.partition { hasGoneUp(it.index) }
+    if (gone.isEmpty()) return
+    val stay = rest.filter { id(before[it.index]) in places }
+    val held = stay.firstOrNull { it.offset >= 0 } ?: stay.firstOrNull() ?: return
+    requestScrollToItem(places.getValue(id(before[held.index])), -held.offset)
+}
