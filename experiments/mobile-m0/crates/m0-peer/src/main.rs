@@ -4,7 +4,7 @@
 //! - `m0-peer --world <file>`: the desktop. The file holds the line `run-host.mjs` printed, in a folder of its own under
 //!   `$M0_OUT/state` (`m0_peer::peer`).
 //!   Built with the feature `calls` it can call (`m0_peer::call`), and `--clock wall` is for a server that is no test host.
-//! - `m0-peer seed-host --world <file> --out <dir> [--small]`: no lines; a server full of messages, and a phone's store of it.
+//! - `m0-peer seed-host --world <file> --out <dir> [--small | --phone]`: no lines; a server full of messages, and a phone's store of it.
 //! - `m0-peer rounds --world <file> --phone <dir> --n <rounds> --membership <changes> -- <command>`: pushes for that phone.
 //! - `m0-peer client --secrets <file> --data <dir>`: the client under test, for the check's own proof (`m0_peer::phone`).
 

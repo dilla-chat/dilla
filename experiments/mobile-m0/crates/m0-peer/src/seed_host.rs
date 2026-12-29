@@ -3,7 +3,9 @@
 //!
 //! The phone is an account whose first device is this program's until it is done. Then its store goes to `--out` with a header
 //! iOS can read, beside its key and the name of the key as the Swift client keeps them: `store.db`, `store.db.id`,
-//! `store-<name>.key`, and `phone.json`. This program's copy is never opened again.
+//! `store-<name>.key`, and `phone.json`. This program's copy stays in `people/p000`, as the desktop's client keeps it, with its keys in
+//! `phone-keys.txt` beside `people/`: for a phone that runs that client (the iPhone test). Both copies are one device, so only one
+//! of them may ever be opened again.
 //!
 //! What `rounds` needs stays beside the world file, in `people/` and `people.json`. Keys lie there in files of mode 0600, for
 //! throwaway accounts only.
@@ -63,6 +65,14 @@ impl Plan {
         big: 900,
         channel: 300,
         dm: 12,
+    };
+
+    /// The iPhone test's (`phone-client-probe/iphone-test.md`): FULL's people, with few messages.
+    pub const PHONE: Self = Self {
+        big: 500,
+        channel: 60,
+        dm: 60,
+        ..Self::FULL
     };
 
     fn groups(&self) -> usize {
@@ -236,8 +246,9 @@ pub async fn main(args: &[&str]) -> std::process::ExitCode {
     let (world, out, plan) = match args {
         ["--world", world, "--out", out] => (world, out, Plan::FULL),
         ["--world", world, "--out", out, "--small"] => (world, out, Plan::SMALL),
+        ["--world", world, "--out", out, "--phone"] => (world, out, Plan::PHONE),
         _ => {
-            eprintln!("usage: m0-peer seed-host --world <file> --out <dir> [--small]");
+            eprintln!("usage: m0-peer seed-host --world <file> --out <dir> [--small | --phone]");
             return std::process::ExitCode::from(2);
         }
     };
@@ -510,6 +521,7 @@ pub async fn seed(world: &Path, out: &Path, plan: Plan) -> Result<(), String> {
     }
     let info = json!({ "server": public, "user": hex(&phone.user.0), "shape": shape });
     write_private(&out.join("phone.json"), info.to_string().as_bytes()).map_err(|_| "E_FILE")?;
+    save_keys(&dir.join("phone-keys.txt"), &phone.keys)?;
     let friend = people.last().ok_or("E_OTHER")?;
     // The last file: with it the seeding is whole.
     let left = json!({
@@ -518,6 +530,17 @@ pub async fn seed(world: &Path, out: &Path, plan: Plan) -> Result<(), String> {
     });
     write_private(&dir.join("people.json"), left.to_string().as_bytes()).map_err(|_| "E_FILE")?;
     Ok(())
+}
+
+/// Keeps a throwaway account's keys, a line `<name> <hex>` each: `probe-seed`'s form, which `probe-ledger` reads.
+pub fn save_keys(file: &Path, keys: &MemoryKeychain) -> Result<(), String> {
+    use dilla_client::seams::Keychain as _;
+    let mut lines = String::new();
+    for name in keys.accounts() {
+        let key = keys.get(&name).map_err(|_| "E_NO_KEY")?.ok_or("E_NO_KEY")?;
+        lines += &format!("{name} {}\n", hex(&key));
+    }
+    Ok(write_private(file, lines.as_bytes()).map_err(|_| "E_FILE")?)
 }
 
 /// Where people arrive.
