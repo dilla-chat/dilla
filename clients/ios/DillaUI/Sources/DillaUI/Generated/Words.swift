@@ -533,6 +533,9 @@ public enum Words {
   /// Hear about messages and calls
   public static func a5NotificationsHearAboutMessagesAndCalls() -> String { Self.text("a5_notifications.hear_about_messages_and_calls") }
 
+  /// Direct message
+  public static func activityDm() -> String { Self.text("activity.dm") }
+
   /// Nothing new
   public static func activityEmptyTitle() -> String { Self.text("activity.emptyTitle") }
 
@@ -1175,11 +1178,38 @@ public enum Words {
   /// On for everyone here.
   public static func gOnForEveryoneHere() -> String { Self.text("g.on_for_everyone_here") }
 
+  /// a file
+  public static func g1AFile() -> String { Self.text("g1.a_file") }
+
+  /// a poll
+  public static func g1APoll() -> String { Self.text("g1.a_poll") }
+
+  /// The person you picked cannot receive messages. Pick somebody else.
+  public static func g1CannotReceive() -> String { Self.text("g1.cannot_receive") }
+
   /// in a call · {time}
   public static func g1InACallTime(time: String) -> String { Self.text("g1.in_a_call_time", time) }
 
+  /// Loading conversations…
+  public static func g1LoadingConversations() -> String { Self.text("g1.loading_conversations") }
+
+  /// {n} picked
+  public static func g1NPicked(n: Int) -> String { Self.text("g1.n_picked", n) }
+
+  /// {n} pictures · for one: a picture
+  public static func g1NPictures(n: Int) -> String { Self.text("g1.n_pictures", n) }
+
+  /// No answer yet. Dilla does not know whether the group was made. Look in your conversations before you start it again.
+  public static func g1NoAnswerYet() -> String { Self.text("g1.no_answer_yet") }
+
   /// No messages yet
   public static func g1NoMessagesYet() -> String { Self.text("g1.no_messages_yet") }
+
+  /// One of the people you picked cannot receive messages. Pick somebody else.
+  public static func g1OneCannotReceive() -> String { Self.text("g1.one_cannot_receive") }
+
+  /// The group is too large. Pick fewer people.
+  public static func g1TooMany() -> String { Self.text("g1.too_many") }
 
   /// {online} online · {conversations} conversations · for one: {online} online · {conversations} conversation
   public static func g1MessagesNOnlineNConversations(online: Int, conversations: Int) -> String { Self.text("g1_messages.n_online_n_conversations", online, conversations) }
@@ -1202,8 +1232,23 @@ public enum Words {
   /// To report something, press and hold the message.
   public static func g3ToReportSomethingPressAnd() -> String { Self.text("g3.to_report_something_press_and") }
 
+  /// Loading activity…
+  public static func g4LoadingActivity() -> String { Self.text("g4.loading_activity") }
+
+  /// mentioned everyone:
+  public static func g4MentionedEveryone() -> String { Self.text("g4.mentioned_everyone") }
+
   /// Mentions, direct messages and missed calls show up here.
   public static func g4MentionsDirectMessagesAndMissed() -> String { Self.text("g4.mentions_direct_messages_and_missed") }
+
+  /// You can no longer see that channel.
+  public static func g4NoLongerSeeThatChannel() -> String { Self.text("g4.no_longer_see_that_channel") }
+
+  /// replied to you:
+  public static func g4RepliedToYou() -> String { Self.text("g4.replied_to_you") }
+
+  /// wrote to you:
+  public static func g4WroteToYou() -> String { Self.text("g4.wrote_to_you") }
 
   /// Earlier
   public static func g4ActivityEarlier() -> String { Self.text("g4_activity.earlier") }
@@ -1835,6 +1880,12 @@ public enum Words {
   /// loading
   public static func mediaLoading() -> String { Self.text("media.loading") }
 
+  /// Loading members…
+  public static func membersLoading() -> String { Self.text("members.loading") }
+
+  /// @unknown user
+  public static func mentionUnknownUser() -> String { Self.text("mention.unknownUser") }
+
   /// Copy link
   public static func messagesLinkCopy() -> String { Self.text("messages.link.copy") }
 
@@ -2090,6 +2141,9 @@ public enum Words {
   /// Nothing on this device matches “{query}”.
   public static func searchEmpty(query: String) -> String { Self.text("search.empty", query) }
 
+  /// Your messages could not be searched
+  public static func searchFailed() -> String { Self.text("search.failed") }
+
   /// Messages
   public static func searchGroup() -> String { Self.text("search.group") }
 
@@ -2098,6 +2152,9 @@ public enum Words {
 
   /// People
   public static func searchGroupPeople() -> String { Self.text("search.group.people") }
+
+  /// Searching your messages
+  public static func searchLoading() -> String { Self.text("search.loading") }
 
   /// Searches messages held on this device
   public static func searchNote() -> String { Self.text("search.note") }
@@ -2174,6 +2231,9 @@ public enum Words {
   /// {n} members · for one: {n} member
   public static func settingsRedesignMembersCountOther(n: Int) -> String { Self.text("settingsRedesign.members.count.other", n) }
 
+  /// No members match “{query}”.
+  public static func settingsRedesignMembersNoMatch(query: String) -> String { Self.text("settingsRedesign.members.noMatch", query) }
+
   /// Devices & sync
   public static func settingsRedesignNavDevicesSync() -> String { Self.text("settingsRedesign.nav.devicesSync") }
 
@@ -2207,6 +2267,9 @@ public enum Words {
   /// Sync
   public static func settingsRedesignSyncLabel() -> String { Self.text("settingsRedesign.sync.label") }
 
+  /// GIF
+  public static func shellAttachmentGif() -> String { Self.text("shell.attachment.gif") }
+
   /// too large to open here
   public static func shellAttachmentTooLarge() -> String { Self.text("shell.attachment.tooLarge") }
 
@@ -2215,6 +2278,9 @@ public enum Words {
 
   /// This server needs a newer client. Update the app.
   public static func shellBannerClientTooOld() -> String { Self.text("shell.banner.clientTooOld") }
+
+  /// That did not work ({code}). Try again.
+  public static func shellBannerCommandError(code: String) -> String { Self.text("shell.banner.commandError", code) }
 
   /// Dismiss
   public static func shellBannerDismiss() -> String { Self.text("shell.banner.dismiss") }
@@ -2261,6 +2327,9 @@ public enum Words {
   /// Message {name}
   public static func shellDmPlaceholder(name: String) -> String { Self.text("shell.dm.placeholder", name) }
 
+  /// No one else is in this server yet. Invite people first, then message them here.
+  public static func shellDmsAlone() -> String { Self.text("shell.dms.alone") }
+
   /// {n} conversations · for one: {n} conversation
   public static func shellDmsCount(n: Int) -> String { Self.text("shell.dms.count", n) }
 
@@ -2275,6 +2344,9 @@ public enum Words {
 
   /// Pick a member of this server.
   public static func shellDmsNewBody() -> String { Self.text("shell.dms.newBody") }
+
+  /// Message
+  public static func shellDmsOpen() -> String { Self.text("shell.dms.open") }
 
   /// Start group
   public static func shellDmsStartGroup() -> String { Self.text("shell.dms.startGroup") }

@@ -83,11 +83,19 @@ sealed interface Excerpt {
     /** Something in it is hidden, so nothing of it stands here. */
     data object Hidden : Excerpt
     data object Blocked : Excerpt
+    /** There is no text: what it holds is named in its place. [count] of them. */
+    data class Holds(val what: Enclosed, val count: Int = 1) : Excerpt
 }
-/** [opened]: once a person has opened all that is hidden in it, it stands here as well. Null for what has no text. */
-fun MessageBody.excerpt(opened: Opened = Opened()): Excerpt? = when (this) {
-    is MessageBody.Text -> if (spans.withIndex().any { (at, span) -> span is Span.Spoiler && at !in opened.hidden }) Excerpt.Hidden else Excerpt.Text(spans.joinToString("") { it.words })
-    is MessageBody.Blocked -> shown?.excerpt(opened) ?: Excerpt.Blocked
+/** Pictures and other files together are files. */
+enum class Enclosed { Picture, Gif, File, Poll }
+
+/**
+ * [opened]: once a person has opened all that is hidden in it, it stands here as well. [holds]: what the message has besides a text. Null where there is
+ * nothing to show of it. The whole message is needed: of one that was cut nobody can say what was hidden in it.
+ */
+fun MessageBody.excerpt(opened: Opened = Opened(), holds: Excerpt.Holds? = null): Excerpt? = when (this) {
+    is MessageBody.Text -> if (spans.withIndex().any { (at, span) -> span is Span.Spoiler && at !in opened.hidden }) Excerpt.Hidden else spans.joinToString("") { it.words }.let { if (it.isBlank()) holds else Excerpt.Text(it) }
+    is MessageBody.Blocked -> if (shown == null) Excerpt.Blocked else shown.excerpt(opened, holds)
     MessageBody.Deleted, MessageBody.Unreadable -> null
 }
 private val Span.words: String

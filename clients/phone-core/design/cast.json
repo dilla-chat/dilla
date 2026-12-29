@@ -42,6 +42,7 @@
       "patchNotes": "patch-notes",
       "market": "market",
       "trades": "trades",
+      "maps": "maps",
       "longName": "screenshots-and-clips-from-saturday"
     },
     "rooms": {
@@ -121,7 +122,9 @@
       "raidQuestion": "raid tonight at 20:00?",
       "tookEverything": "last time the troll took everything",
       "shortList": "packing list: rope, torches",
-      "whereTheMapIs": "@Ada the map is in #loot, see maps.midgard.example/bridge and ask @Björn"
+      "whereTheMapIs": "@Ada the map is in #loot, see maps.midgard.example/bridge and ask @Björn",
+      "rotaLooksRight": "@Ada saw your note about the rota, it looks right to me",
+      "mapInLoot": "@Ada the map from saturday is in #loot"
     },
     "drafts": {
       "shieldsAndRope": "in. I bring the good shields and rope",

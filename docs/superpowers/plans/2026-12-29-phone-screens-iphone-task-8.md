@@ -55,3 +55,136 @@ Read `2026-12-25-phone-screens-iphone-after-task-6.md` and the file for task 7 f
 - No board says where "Remove this instance?" is opened from. The long press is what stands until the design answers.
 - `C-4` offers an owner "Leave"; Android does not, as above.
 - A voice channel's sheet comes with the voice screens.
+
+## Part (b): Messages, and whom to write to
+
+### Shared data that changed
+- Words from the desktop: `members.loading`, `settingsRedesign.members.noMatch`, `shell.dms.alone`, `shell.dms.open`, `shell.banner.commandError`. Our own: `g1.loading_conversations`, `g1.n_picked`, `g1.no_answer_yet`, `g1.cannot_receive`, `g1.one_cannot_receive`, `g1.too_many`. Size: `pick-person-row`.
+- Nine screens that no board draws: `DMs:state=loading`, `:state=failed`, `:state=actions`, `:state=notify`, `States-G-1:state=alone`, `:state=nomatch`, `:state=refused`, `:state=noanswer`, `:state=noserver`. The ids of the part have a reading order.
+
+### Types
+- `DmsState(rows: Loadable, online, connection?, callBar?, tabs, sheet?)`; `DmSheet`: `Actions(id, title, isUnread, muted, notify?)`, `Notify(id, state, failed?)`. Actions: `Open`, `Actions`, `MarkRead`, `Mute(id, on)`, `AskNotify`, `Notify(id, choice?)`, `CloseSheet`, `New`, `Search`, `TryAgain`, `Tab`, `OnCall`.
+- `NotifyChoiceState.Conversation(title, choice?, phoneChoice)`: no `choice` means "as the phone's own setting".
+- `NewDmState(query, people: Loadable, chosen, opening, failure?, hasServer, most = 10)`. `isFull` and `button` (off, message, start a group) follow from `chosen`; `canStart` from it and the failure; `hidesChosen`: more are ticked than are in sight.
+- `NewDmFailure`: `NoAnswer`, `CannotReceive`, `TooMany`, `Failed(code)`. **The next pick takes it away.** Actions: `Back`, `Search(query)`, `Pick(id, on)`, `Start`, `TryAgain`.
+
+### Rules
+- **A list whose rows change places stays still under a finger:** a press opens the row it began on. Whoever is at the top sees what comes there; whoever has gone down stays where they are. The same holds for Activity.
+- Loading: grey bars, and the header says "Loading conversations…". Without a connection the rows stay as they were, below the line that says so. With nobody online the header has only the number of conversations and no dot.
+- The two buttons of the header are read after the title and its line, "Search" first.
+- `most` counts the person too: nine others at most. Then the rows that are not ticked are off. `chosen` counts also those that the search does not show now.
+- A person is told by name, handle and presence, and is a checkbox.
+- A search without a match says so under the field, politely, and the field keeps the keyboard. The page is another one where there is nobody to write to at all, and where the person is in no server: "You are not in a server yet" and "Join one with an invite someone sent you." (`shell.noServer.title`, `a4.join_one_with_an_invite`), without a field and without a button. The way to an invite is on Home.
+- "2 picked" stands over the button when the search hides somebody who is ticked. The button without anybody is off and says "Message".
+- The button stands under the list. Where that leaves no room for the rows, as beside a keyboard, it comes after them. On its side beside a keyboard the line under the title also goes from the header to the top of the list. The field stays in sight.
+- **What went wrong**, and what the person is told, over the button:
+
+  | The engine | Case | Sentence | Button |
+  |---|---|---|---|
+  | `Network`, or any error after the instance had said yes (the list could not be read again) | `NoAnswer` | group: "No answer yet. Dilla does not know whether the group was made. Look in your conversations before you start it again."; one person: "Couldn’t reach the server. Try again.", as it is the same conversation at every try | on |
+  | `E_FORBIDDEN`, `E_NOT_FOUND` | `CannotReceive` | one: "The person you picked cannot receive messages. Pick somebody else."; more: "One of the people you picked …". The instance does not say who | off until the choice changes |
+  | `E_INVALID_REQUEST` | `TooMany` | "The group is too large. Pick fewer people." | off until the choice changes |
+  | any other code, for a group | `NoAnswer`, as the engine gives the same `Sync(code)` for a refusal and for a list that did not load afterwards. **Open:** the engine is to tell them apart (backlog, with the key) | as above | on |
+  | the rest | `Failed(code)` | the desktop's sentence with the code, never the server's words | on |
+
+- **A try again for a group makes a second group today:** the engine takes a new key for each request. It is to keep one key for one choice (backlog, desktop and phones). Then `NoAnswer` may say "Try again" for a group as well: only `NewDmFailure.words` changes, no type.
+- While the conversation is opened nothing is pressed twice.
+- **Under a title (`PhoneHeader`) stands a sentence, `sub`, or names, `about`.** A sentence wraps and is never cut; the header grows with it. Names, as "Midgard Crew · 5 members", take two lines at most and then end in "…". The title itself is one line.
+- **Every sheet with a field needs a button that leaves:** where the title is dropped, its action "Close" is gone with it.
+- **A small sheet beside a keyboard on its side** drops its title where there is no room for it and for what the person is at; for a reader the sheet keeps its name.
+
+### What the view-model owes these screens
+- The conversation with one person who is blocked is not in `rows`. A group with them in it stays.
+- `online`: how many people are online, and not idle, of the conversations with one person. Nobody of a group is counted.
+- `people` is everybody of the open server but the person, the bots, and those they have blocked: the conversation with them would not be in the list. (The desktop still offers them.)
+- Somebody who is ticked and then leaves the server is no longer in `chosen`: there is no row to take the tick from.
+- `most` is what the instance allows (`livekit.max_voice_participants`). No instance tells its clients today; until then it is 10, the board's number, and an instance that allows fewer answers with `TooMany`. The desktop takes 25.
+
+### For the design
+- The titles take the tokens: 32/36, where `DMs` draws 30/32 and `States-G-1` 30/36.
+- `G-1.1` draws the tab without a mark beside "0 conversations"; Android does the same.
+- `T-C` and `T-G` have the sentence "Couldn’t reach the server. Try again." and beside it the button "Try again". So have both phones: the last two words are there twice.
+- "2 picked", over the button when the search hides somebody who is ticked, is drawn on no board. Is it right, and should it stand there always?
+- "That did not work ({code}). Try again." is the desktop's own sentence, without its "or reload the page". A code tells a person nothing: a wish for both.
+
+## Part (c): Activity
+
+### Shared data that changed
+- Words: the desktop's `activity.dm`; our own `g4.loading_activity`. The cast has one more message, `rotaLooksRight`.
+- Three screens that no board draws: `Activity:state=failed`, `Activity:state=kinds`, `Activity:state=gone`. The six ids have a reading order. In part (b) `DMs:state=notext` came with them.
+- Words for these: the desktop's `mention.unknownUser`, `shell.attachment.gif`; our own `g1.a_file`, `g1.a_poll`, `g1.n_pictures`, `g4.replied_to_you`, `g4.mentioned_everyone`, `g4.wrote_to_you`, `g4.no_longer_see_that_channel`.
+
+### Types
+- `ActivityState(fresh: Loadable, earlier, older, connection?, callBar?, tabs)`. A row is unread because it is in `fresh`; there is no field for it. `older`: `None`, `Offered`, `Loading`.
+- `ActivityRow`: `Entry(id, person?, place, time, what)`, `Gone(id, channel?)`. `ActivityPlace`: `Channel(name, server)`, `Direct`, `Group(name)`. `What`: `Mentioned(excerpt, how)`, `Wrote(excerpt)`, `MissedCall`, `Deleted`.
+- `Addressed` (`how`): `ByName` "mentioned you:", `Reply` "replied to you:", `Everyone` "mentioned everyone:", `Unknown` "wrote to you:", which is true of all three.
+- `Excerpt.Holds(what: Enclosed, count)` is new **in the shared model, for every place that shows a line of a message** (quotes, Home, Messages, Activity, search): a message without a text is named by what it holds: "a picture", "2 pictures", "GIF", "a file", "3 files", "a poll". `Enclosed`: `Picture`, `Gif`, `File`, `Poll`; pictures and other files together are files. `excerpt(opened, holds)` gives it where the text is empty or blank; what is hidden or blocked stays that. The words are made in one place, `Excerpt.words()`.
+- Actions: `Open(id)`, `CallBack(id)`, `Dismiss(id)`, `ShowOlder`, `TryAgain`, `Tab`, `OnCall`.
+
+### Rules
+- "Nothing new" stands only where there is nothing at all: no new rows, no earlier ones and none to ask for. Else the earlier ones stand there without the label "New".
+- A row is one stop: "unread", who, where, what, when. The "#" is drawn and not read. "Call back" is a stop of its own after the row.
+- What is new has a dot and the word "unread"; a missed call is told by its words, and its colour only adds to that.
+- **A deleted message:** the sentence in its place, and a tap still opens the conversation at that time.
+- **A channel that the person can no longer see:** neither who wrote nor what. A tap does nothing; a swipe to the left takes the row away, and a reader has the action "Dismiss".
+- The first line: the name at its own width, but no more than 0.6 of the line; the place has the rest and ends in "…"; the time stands at the right edge.
+- While they load, the grey bars are one stop: "Loading activity…". A channel that is gone is one stop as well. On Android a name alone did not make them one.
+- With the largest text the name, the place and the time stand under each other, and "Call back" under the row.
+- The list stays still under a finger, as the conversations do. Its count for a reader is of the rows, without the two labels and "Show older".
+- "Show older" is off while they are on their way.
+
+### What the view-model owes this screen
+- Rows of people who are blocked are in neither list.
+- Whether a message is deleted or a channel is gone is known when the list is made, not at the tap. Nothing of what was said there is handed to the screen.
+- **The excerpt is made by the engine from the whole message, never by the phone from a cut one.** Today the inbox gives the first 120 characters of the raw text: a hidden passage that ends after the cut is no longer known as hidden, and would be shown. Until the engine gives an excerpt with what is hidden in it, the view-model takes the whole message by its id, and `Excerpt.Hidden` where it cannot.
+- The latest row stands first. A row is in one of the two lists, never in both: the lists take its id as their key.
+- A row is seen once the channel, thread or conversation has been read, not when the tab is opened. A gone one cannot be read: it stays new, and in the number on the tab, until it is taken away.
+- `person` has the last name that this phone knew, also of somebody who has left; null where it never knew one ("@unknown user"). `channel` of a gone row in the same way ("You can no longer see that channel.").
+- In a group the row has the group's name in the place of "Direct message", and "Call back" calls the group.
+- `Failed` only where this phone holds nothing. Else the rows stay, with the line on the connection. Where "Show older" fails, `older` is `Offered` again.
+
+### What the engine gives today, and what it has to learn
+| Row | Today | Open |
+|---|---|---|
+| A mention, a reply, a message to everyone | all three in one inbox, without saying which | which of them it is. Until then `Unknown` |
+| An unread direct message | yes, from the conversations | |
+| Pictures, GIFs, files, a poll without a text | an empty excerpt | what the message holds |
+| A channel that can no longer be seen | the row is left out | the row with the channel's last name, and a way to take it away for good |
+| A deleted message | the row is left out | the row with who, where and when |
+| A missed call | nothing found that keeps them | all of it |
+| Somebody who has left | an id | the last name known |
+
+**The phone shows none of the open rows until the engine gives them.** The screens are ready for them.
+
+### For the design
+- The title takes the token 24/30; `Activity` draws that, `States-G-2` 22/28.
+- The sentence at the top of an empty page has no full stop, as on the desktop; the board has one.
+
+## Part (d): search
+
+### Shared data that changed
+- Words: the desktop's `search.loading`, `search.failed`. Colour `tint-found`, sizes `found-row` 52 and `found-row-gap` 10. The cast has one more channel (`maps`) and one more message (`mapInLoot`).
+- Four screens that no board draws: `States-G-3:state=searching`, `:state=failed`, `:state=gone`, `:state=conversation`. All six ids have a reading order, and with them the family `home` is complete: the generator's test holds it to one from now on.
+
+### Types
+- `SearchState(query, scopes, scope, channels, people, messages: Loadable, since?)`; `foundNothing` follows from it. `since` is the day of the oldest message on this phone, if it does not hold all of them.
+- `SearchScope`: `Everywhere`, `Channel(id, name)`, `DirectMessages`, `ThisConversation(id)`. The screen draws the ones it is given: from a channel the second is chosen already, from a conversation it is "In this conversation".
+- `FoundChannel(id, name, server)`, `Hit(id, author?, channel?, time, excerpt?)`: no author is the person themselves, no channel a direct message, no excerpt a message that is gone.
+- Actions: `Cancel`, `Search(query)`, `Choose(scope)`, `OpenChannel`, `OpenPerson`, `OpenMessage`, `TryAgain`.
+- `matches(text, query)`: what is marked. Each word of the query is the beginning of a word of the text, whatever its capitals and accents, as the engine finds it.
+
+### Rules
+- **Nothing that is typed leaves the phone**, and it is never printed.
+- Channels and people are there at once. Messages follow: "Searching your messages" with a spinner under the filters. "Nothing on this device matches" stands only once all three have answered.
+- Before something is typed there is only the sentence on what is searched.
+- A message that is gone leads nowhere, and its row says so.
+- What was found is marked by a ground. With high contrast it is also underlined. A reader hears the text without a word on the mark.
+- The count for a reader is of the rows of all three groups, without their labels.
+- Under a keyboard on its side the filters and the last sentence scroll with the rows. The field stays, and keeps the keyboard.
+
+### What the view-model owes this screen
+- Rows of people who are blocked are not among the messages.
+- An excerpt is made from the whole message, as everywhere.
+
+### In the gallery
+- `ConnectedHome`: Home, Messages and Activity by the tabs, search and whom to write to from there, and back. Both ways in end there. "You" has no screen yet and does nothing.

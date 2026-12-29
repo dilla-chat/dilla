@@ -135,6 +135,7 @@ fun TypeToken.style(color: Color = Color.Unspecified, align: TextAlign = TextAli
  * "…": then after [maxLines], and at a larger text not before the lines that T-410 gives it. A style in capitals only draws
  * them: a screen reader gets the text as it is written, and does not spell it. Nor does it get the signs of [isolated]. Signs that
  * turn letters round are never drawn, whoever wrote them. [strong]: a name that was put in with [isolated] stands out.
+ * [marks]: what else does, of the text as it is drawn.
  */
 @Composable
 fun DillaText(
@@ -146,13 +147,14 @@ fun DillaText(
     shorten: Shortening? = null,
     maxLines: Int = shorten?.lines ?: Int.MAX_VALUE,
     strong: Boolean = false,
+    marks: ((String) -> List<AnnotatedString.Range<SpanStyle>>)? = null,
     onLayout: ((TextLayoutResult) -> Unit)? = null,
 ) {
     val shown = plainButIsolates(text)
     val said = plain(shown)
     val written = if (type.capitals || said != shown) Modifier.semantics { this.text = AnnotatedString(said) } else Modifier
     val isName = shorten == Shortening.File && Dilla.look.textFactor <= 1f
-    val standsOut = if (strong) shown.isolates().map { AnnotatedString.Range(SpanStyle(Colors.text, fontWeight = FontWeight.Bold), it.first, it.last + 1) } else emptyList()
+    val standsOut = if (strong) shown.isolates().map { AnnotatedString.Range(SpanStyle(Colors.text, fontWeight = FontWeight.Bold), it.first, it.last + 1) } else marks?.invoke(shown).orEmpty()
     BasicText(
         text = AnnotatedString(if (type.capitals) shown.uppercase(Locale.ROOT) else shown, standsOut),
         modifier = modifier.then(written).then(if (shorten == null) Modifier else Modifier.semantics { mayShorten = true }),

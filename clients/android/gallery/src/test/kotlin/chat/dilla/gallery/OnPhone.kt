@@ -63,10 +63,10 @@ abstract class OnPhone(private val family: Built) {
     @Before fun aReaderRuns() = screenReaderOn(RuntimeEnvironment.getApplication())
 
     /** Nothing of it is cut, and it stands between the clock and the keyboard. */
-    protected fun assertWhole(what: String, node: SemanticsNode, keyboard: Boolean = true) {
+    protected fun assertWhole(what: String, node: SemanticsNode, keyboard: Boolean = true, height: Int = 640) {
         val place = node.inDp().run { Rect(left, top, right, bottom) }
         assertEquals("$what is whole", node.size.height / node.density, place.height, 1f)
-        assertTrue("$what at $place", place.top >= Bars.STATUS - 1 && place.bottom <= 640 - (if (keyboard) KEYBOARD else 0) + 1)
+        assertTrue("$what at $place", place.top >= Bars.STATUS - 1 && place.bottom <= height - (if (keyboard) KEYBOARD else 0) + 1)
     }
 
     protected fun button(text: String) = compose.onNode(hasText(text) and hasClickAction() and !hasSetTextAction())
@@ -87,7 +87,7 @@ abstract class OnPhone(private val family: Built) {
         show({ CompositionLocalProvider(LocalModels provides Models().of(id)) { family.fixtures.single { it.id == id }.screen() } }, width, height, text, keyboard, test)
 
     protected fun show(screen: @Composable () -> Unit, width: Int = 412, height: Int = 915, text: Float = 1f, keyboard: Int = 0, test: () -> Unit) {
-        RuntimeEnvironment.setQualifiers("w${width}dp-h${height}dp-port-xhdpi")
+        RuntimeEnvironment.setQualifiers("w${width}dp-h${height}dp-${if (width > height) "land" else "port"}-xhdpi")
         ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
             // A model of a fixture is made while it is shown: once, not at each recomposition.
             scenario.onActivity { activity ->
@@ -152,9 +152,10 @@ abstract class OnPhone(private val family: Built) {
             }
             val main = compose.onAllNodes(hasText(button) and hasClickAction()).onLast().performScrollTo().fetchSemanticsNode()
             val place = main.inDp()
-            val room = height - (if (last >= 0) KEYBOARD else 0) - Bars.STATUS
-            if (height > width) assertWhole("$where, the button", main, keyboard = last >= 0)
-            else assertTrue("$where, the button at $place, with $room", place.height >= minOf(room, 48) - 1)
+            val end = height - (if (last >= 0) KEYBOARD else 0)
+            // On its side there may be less room beside a keyboard than the button is high. It has all of that then, and is not behind the keyboard.
+            if (height > width || main.size.height <= (end - Bars.STATUS) * main.density) assertWhole("$where, the button", main, keyboard = last >= 0, height)
+            else assertTrue("$where, the button at $place, with ${end - Bars.STATUS}", minOf(place.bottom, end.toFloat()) - place.top >= minOf(end - Bars.STATUS, 48) - 1)
         }
     }
 

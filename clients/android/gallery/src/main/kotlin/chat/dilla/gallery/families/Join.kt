@@ -172,6 +172,6 @@ private fun JoinWalk() {
             AuthenticatorScreen(state) { send(it); when (it) { AuthenticatorAction.Verify -> at = JoinStep.Done; AuthenticatorAction.Back -> back(); else -> Unit } }
         }
         JoinStep.Done -> Shown("done", backupCodes, ::ticked) { state, send -> BackupCodesScreen(state) { send(it); if (it == BackupCodesAction.OpenDilla) at = JoinStep.Home } }
-        JoinStep.Home -> Shown("home", main, ::afterOn) { state, send -> HomeScreen(state, send) }
+        JoinStep.Home -> ConnectedHome()
     }
 }

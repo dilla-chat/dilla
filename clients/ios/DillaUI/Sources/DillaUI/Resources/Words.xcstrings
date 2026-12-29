@@ -1937,6 +1937,17 @@
         }
       }
     },
+    "activity.dm": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Direct message"
+          }
+        }
+      }
+    },
     "activity.emptyTitle": {
       "extractionState": "manual",
       "localizations": {
@@ -4445,6 +4456,39 @@
         }
       }
     },
+    "g1.a_file": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "a file"
+          }
+        }
+      }
+    },
+    "g1.a_poll": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "a poll"
+          }
+        }
+      }
+    },
+    "g1.cannot_receive": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The person you picked cannot receive messages. Pick somebody else."
+          }
+        }
+      }
+    },
     "g1.in_a_call_time": {
       "extractionState": "manual",
       "localizations": {
@@ -4456,6 +4500,72 @@
         }
       }
     },
+    "g1.loading_conversations": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loading conversations…"
+          }
+        }
+      }
+    },
+    "g1.n_picked": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$lld picked"
+          }
+        }
+      }
+    },
+    "g1.n_pictures": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%#@n@"
+          },
+          "substitutions": {
+            "n": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "a picture"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "%arg pictures"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "g1.no_answer_yet": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No answer yet. Dilla does not know whether the group was made. Look in your conversations before you start it again."
+          }
+        }
+      }
+    },
     "g1.no_messages_yet": {
       "extractionState": "manual",
       "localizations": {
@@ -4463,6 +4573,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "No messages yet"
+          }
+        }
+      }
+    },
+    "g1.one_cannot_receive": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "One of the people you picked cannot receive messages. Pick somebody else."
+          }
+        }
+      }
+    },
+    "g1.too_many": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The group is too large. Pick fewer people."
           }
         }
       }
@@ -4566,6 +4698,28 @@
         }
       }
     },
+    "g4.loading_activity": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loading activity…"
+          }
+        }
+      }
+    },
+    "g4.mentioned_everyone": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "mentioned everyone:"
+          }
+        }
+      }
+    },
     "g4.mentions_direct_messages_and_missed": {
       "extractionState": "manual",
       "localizations": {
@@ -4573,6 +4727,39 @@
           "stringUnit": {
             "state": "translated",
             "value": "Mentions, direct messages and missed calls show up here."
+          }
+        }
+      }
+    },
+    "g4.no_longer_see_that_channel": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You can no longer see that channel."
+          }
+        }
+      }
+    },
+    "g4.replied_to_you": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "replied to you:"
+          }
+        }
+      }
+    },
+    "g4.wrote_to_you": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "wrote to you:"
           }
         }
       }
@@ -6953,6 +7140,28 @@
         }
       }
     },
+    "members.loading": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loading members…"
+          }
+        }
+      }
+    },
+    "mention.unknownUser": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "@unknown user"
+          }
+        }
+      }
+    },
     "messages.link.copy": {
       "extractionState": "manual",
       "localizations": {
@@ -7888,6 +8097,17 @@
         }
       }
     },
+    "search.failed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your messages could not be searched"
+          }
+        }
+      }
+    },
     "search.group": {
       "extractionState": "manual",
       "localizations": {
@@ -7917,6 +8137,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "People"
+          }
+        }
+      }
+    },
+    "search.loading": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Searching your messages"
           }
         }
       }
@@ -8218,6 +8449,17 @@
         }
       }
     },
+    "settingsRedesign.members.noMatch": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No members match “%1$@”."
+          }
+        }
+      }
+    },
     "settingsRedesign.nav.devicesSync": {
       "extractionState": "manual",
       "localizations": {
@@ -8339,6 +8581,17 @@
         }
       }
     },
+    "shell.attachment.gif": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GIF"
+          }
+        }
+      }
+    },
     "shell.attachment.tooLarge": {
       "extractionState": "manual",
       "localizations": {
@@ -8368,6 +8621,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "This server needs a newer client. Update the app."
+          }
+        }
+      }
+    },
+    "shell.banner.commandError": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "That did not work (%1$@). Try again."
           }
         }
       }
@@ -8537,6 +8801,17 @@
         }
       }
     },
+    "shell.dms.alone": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No one else is in this server yet. Invite people first, then message them here."
+          }
+        }
+      }
+    },
     "shell.dms.count": {
       "extractionState": "manual",
       "localizations": {
@@ -8610,6 +8885,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Pick a member of this server."
+          }
+        }
+      }
+    },
+    "shell.dms.open": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Message"
           }
         }
       }

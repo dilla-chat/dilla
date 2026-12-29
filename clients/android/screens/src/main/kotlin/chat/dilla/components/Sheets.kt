@@ -269,7 +269,7 @@ fun BottomSheet(size: SheetSize, title: String, onClose: () -> Unit, modifier: M
                 .focusRequester(turn.focus).focusProperties { onExit = { if (isOpen) cancelFocusChange() } }.focusTarget().semantics { paneTitle = title; isTraversalGroup = true }
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)).padding(horizontal = Sizes.sheetPaddingHorizontal),
         ) {
-            SheetHead(title, look, onClose = { close() }) {
+            SheetHead(title, look, onClose = { close() }, if (size == SheetSize.Small) Modifier.leavesRoom() else Modifier) {
                 if (size == SheetSize.Half) SheetHandle(place.isUp) { to -> scope.launch { move(to) } }
             }
             if (size == SheetSize.Small) Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(bottom = Sizes.sheetPaddingBottom)) { content() }
@@ -282,9 +282,16 @@ internal const val FAINT = 0.01f
 /** In dp a second: from here on a finger throws the sheet rather than lays it down. */
 private const val FAST = 600f
 
+/** On a phone on its side the keyboard leaves room for one of the two: the title, or the field or button that somebody is at. The title goes then; a reader still has it as the name of the sheet. */
+private fun Modifier.leavesRoom(): Modifier = layout { measurable, room ->
+    val head = measurable.measure(room)
+    val fits = room.maxHeight - head.height >= Sizes.fieldHeight.roundToPx()
+    layout(head.width, if (fits) head.height else 0) { if (fits) head.place(0, 0) }
+}
+
 /** The short line to pull at, and the title. The title is read first, then what the line can do. */
 @Composable
-private fun SheetHead(title: String, look: SheetTitle, onClose: () -> Unit, handle: @Composable BoxScope.() -> Unit) = Column(Modifier.fillMaxWidth().semantics { isTraversalGroup = true }) {
+private fun SheetHead(title: String, look: SheetTitle, onClose: () -> Unit, modifier: Modifier = Modifier, handle: @Composable BoxScope.() -> Unit) = Column(modifier.fillMaxWidth().semantics { isTraversalGroup = true }) {
     val closing = Words.shellLightboxClose()
     val leaves = listOf(CustomAccessibilityAction(closing) { onClose(); true })
     Box(Modifier.fillMaxWidth().semantics { traversalIndex = if (look == SheetTitle.Unseen) 0f else 1f }, Alignment.TopCenter) {

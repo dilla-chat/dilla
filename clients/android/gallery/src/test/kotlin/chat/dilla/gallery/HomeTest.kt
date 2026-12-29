@@ -1,10 +1,13 @@
 package chat.dilla.gallery
 
+import androidx.activity.ComponentActivity
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -14,6 +17,7 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.longClick
@@ -21,6 +25,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import chat.dilla.design.Colors
 import chat.dilla.design.Sizes
@@ -331,4 +336,28 @@ class HomeTest : OnPhone(home) {
 
     @Test fun everyControlDoesSomething() = pressEveryControl()
     @Test fun nothingIsReadTwice() = assertNothingIsReadTwice()
+
+    /** The tabs, the server switch, search and whom to write to lead to each other, and back. */
+    @Test fun theFourTabsAreConnected() = Models().let { models -> show({ CompositionLocalProvider(LocalModels provides models) { ConnectedHome() } }) {
+        fun back() { compose.runOnUiThread { (content.context as ComponentActivity).onBackPressedDispatcher.onBackPressed() }; compose.waitForIdle() }
+        fun tab(name: String) = compose.onNode(hasContentDescription(name, substring = true) and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)).performClick()
+        fun assertTitle(text: String) = assertTrue("$text: ${said()}", said().any { text in it })
+        tab("Messages")
+        assertTitle("Direct messages")
+        compose.onNodeWithContentDescription("Message someone").performClick()
+        assertTitle("Pick a member of this server.")
+        back()
+        compose.onNodeWithContentDescription("Search").performClick()
+        compose.onNode(hasSetTextAction()).performTextInput("map")
+        assertTitle("People")
+        compose.onNodeWithText("Cancel").performClick()
+        assertTitle("Direct messages")
+        tab("Activity")
+        assertTitle("Mentions, unread direct messages and missed calls.")
+        back()
+        assertTrue("${said()}", said().any { "Midgard Crew" in it })
+        tab("Activity")
+        tab("Home")
+        assertTrue("${said()}", said().any { "Midgard Crew" in it })
+    } }
 }

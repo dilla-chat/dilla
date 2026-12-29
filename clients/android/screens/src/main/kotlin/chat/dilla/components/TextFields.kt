@@ -35,6 +35,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.error
@@ -63,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import chat.dilla.design.Colors
 import chat.dilla.design.Dilla
 import chat.dilla.design.DillaText
+import chat.dilla.design.Icons
 import chat.dilla.design.Sizes
 import chat.dilla.design.Type
 import chat.dilla.design.TypeToken
@@ -182,6 +184,21 @@ internal fun FieldBox(isFocused: Boolean, isWrong: Boolean, high: Dp, around: Dp
         inner()
     }
     after?.invoke()
+}
+
+/** It finds as somebody types. [label] says what, in the field until something is typed. */
+@Composable
+internal fun SearchField(label: String, query: String, onQuery: (String) -> Unit, modifier: Modifier = Modifier) {
+    val keyboard = KeyboardOptions(KeyboardCapitalization.None, autoCorrectEnabled = false, KeyboardType.Text, ImeAction.Search)
+    val focus = LocalFocusManager.current
+    Field(query, onQuery, modifier.fillMaxWidth(), busy = false, isSecret = false, Type.field, error = null, name = null, state = null, content = null, keyboard, onDone = { focus.clearFocus() }) { isFocused, inner ->
+        Box {
+            Box(Modifier.matchParentSize().semantics { text = AnnotatedString(label) })
+            FieldBox(isFocused, isWrong = false, Sizes.touchTarget, Sizes.fieldGap, inner, before = { Sign(Icons.search, Sizes.rowIcon, Dilla.colors.textQuiet) }) {
+                if (query.isEmpty()) DillaText(label, Type.field, Modifier.unspoken(), Dilla.colors.textQuiet)
+            }
+        }
+    }
 }
 
 /** What the keyboard is for. The password manager and the keyboard's suggestions go by it. */

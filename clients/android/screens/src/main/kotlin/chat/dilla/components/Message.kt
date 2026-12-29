@@ -107,6 +107,7 @@ import chat.dilla.design.style
 import chat.dilla.design.time
 import chat.dilla.design.written
 import chat.dilla.model.Emoji
+import chat.dilla.model.Enclosed
 import chat.dilla.model.Excerpt
 import chat.dilla.model.MessageAction
 import chat.dilla.model.MessageActionKind
@@ -282,7 +283,17 @@ private fun ReplyLineView(reply: ReplyLine, silent: Boolean, onOpen: () -> Unit)
 
 /** What is hidden or from a blocked person is said to be so, and nothing else of it. */
 @Composable
-internal fun Excerpt.words(): String = when (this) { is Excerpt.Text -> text; Excerpt.Hidden -> Words.d2HiddenText(); Excerpt.Blocked -> Words.d2BlockedMessage() }
+internal fun Excerpt.words(): String = when (this) {
+    is Excerpt.Text -> text
+    Excerpt.Hidden -> Words.d2HiddenText()
+    Excerpt.Blocked -> Words.d2BlockedMessage()
+    is Excerpt.Holds -> when (what) {
+        Enclosed.Picture -> Words.g1NPictures(count)
+        Enclosed.Gif -> Words.shellAttachmentGif()
+        Enclosed.File -> if (count == 1) Words.g1AFile() else Words.s48NFiles(count)
+        Enclosed.Poll -> Words.g1APoll()
+    }
+}
 /** With who wrote it in front, but for a blocked person, who is not named. */
 @Composable
 internal fun Excerpt.writtenBy(author: String?): String = written(author.takeIf { this != Excerpt.Blocked }, words())

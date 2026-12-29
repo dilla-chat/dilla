@@ -151,8 +151,8 @@ fun SmallButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier
 
 /** A way that is not the main one. [quiet]: it leads back, not on. [danger]: it cannot be undone. [align]: how it stands on two lines, at the start where it belongs to a field. */
 @Composable
-fun TextButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, quiet: Boolean = false, enabled: Boolean = true, align: TextAlign = TextAlign.Center, danger: Boolean = false) = Box(
-    modifier.heightIn(min = Sizes.touchTarget).clip(RoundedCornerShape(Sizes.radiusButton)).clickable(null, Touch.raised(Sizes.radiusButton), enabled = enabled, role = Role.Button, onClick = oncePer(text to enabled, onClick)),
+fun TextButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, quiet: Boolean = false, enabled: Boolean = true, align: TextAlign = TextAlign.Center, danger: Boolean = false, beside: Dp = 0.dp) = Box(
+    modifier.heightIn(min = Sizes.touchTarget).clip(RoundedCornerShape(Sizes.radiusButton)).clickable(null, Touch.raised(Sizes.radiusButton), enabled = enabled, role = Role.Button, onClick = oncePer(text to enabled, onClick)).padding(horizontal = beside),
     Alignment.Center,
 ) { DillaText(text, Type.body, color = if (!enabled) Dilla.colors.textQuiet else if (danger) Colors.danger else if (quiet) Colors.textStrong else Dilla.colors.accentSign, align = align) }
 

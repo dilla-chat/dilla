@@ -873,6 +873,11 @@ object Words {
     fun a5NotificationsHearAboutMessagesAndCalls(): String =
         stringResource(R.string.a5_notifications_hear_about_messages_and_calls)
 
+    /** Direct message */
+    @Composable
+    fun activityDm(): String =
+        stringResource(R.string.activity_dm)
+
     /** Nothing new */
     @Composable
     fun activityEmptyTitle(): String =
@@ -2003,15 +2008,60 @@ object Words {
     fun gOnForEveryoneHere(): String =
         stringResource(R.string.g_on_for_everyone_here)
 
+    /** a file */
+    @Composable
+    fun g1AFile(): String =
+        stringResource(R.string.g1_a_file)
+
+    /** a poll */
+    @Composable
+    fun g1APoll(): String =
+        stringResource(R.string.g1_a_poll)
+
+    /** The person you picked cannot receive messages. Pick somebody else. */
+    @Composable
+    fun g1CannotReceive(): String =
+        stringResource(R.string.g1_cannot_receive)
+
     /** in a call · {time} */
     @Composable
     fun g1InACallTime(time: String): String =
         stringResource(R.string.g1_in_a_call_time, time)
 
+    /** Loading conversations… */
+    @Composable
+    fun g1LoadingConversations(): String =
+        stringResource(R.string.g1_loading_conversations)
+
+    /** {n} picked */
+    @Composable
+    fun g1NPicked(n: Int): String =
+        stringResource(R.string.g1_n_picked, n)
+
+    /** {n} pictures · for one: a picture */
+    @Composable
+    fun g1NPictures(n: Int): String =
+        pluralStringResource(R.plurals.g1_n_pictures, n, n)
+
+    /** No answer yet. Dilla does not know whether the group was made. Look in your conversations before you start it again. */
+    @Composable
+    fun g1NoAnswerYet(): String =
+        stringResource(R.string.g1_no_answer_yet)
+
     /** No messages yet */
     @Composable
     fun g1NoMessagesYet(): String =
         stringResource(R.string.g1_no_messages_yet)
+
+    /** One of the people you picked cannot receive messages. Pick somebody else. */
+    @Composable
+    fun g1OneCannotReceive(): String =
+        stringResource(R.string.g1_one_cannot_receive)
+
+    /** The group is too large. Pick fewer people. */
+    @Composable
+    fun g1TooMany(): String =
+        stringResource(R.string.g1_too_many)
 
     /** {online} online · {conversations} conversations · for one: {online} online · {conversations} conversation */
     @Composable
@@ -2048,10 +2098,35 @@ object Words {
     fun g3ToReportSomethingPressAnd(): String =
         stringResource(R.string.g3_to_report_something_press_and)
 
+    /** Loading activity… */
+    @Composable
+    fun g4LoadingActivity(): String =
+        stringResource(R.string.g4_loading_activity)
+
+    /** mentioned everyone: */
+    @Composable
+    fun g4MentionedEveryone(): String =
+        stringResource(R.string.g4_mentioned_everyone)
+
     /** Mentions, direct messages and missed calls show up here. */
     @Composable
     fun g4MentionsDirectMessagesAndMissed(): String =
         stringResource(R.string.g4_mentions_direct_messages_and_missed)
+
+    /** You can no longer see that channel. */
+    @Composable
+    fun g4NoLongerSeeThatChannel(): String =
+        stringResource(R.string.g4_no_longer_see_that_channel)
+
+    /** replied to you: */
+    @Composable
+    fun g4RepliedToYou(): String =
+        stringResource(R.string.g4_replied_to_you)
+
+    /** wrote to you: */
+    @Composable
+    fun g4WroteToYou(): String =
+        stringResource(R.string.g4_wrote_to_you)
 
     /** Earlier */
     @Composable
@@ -3088,6 +3163,16 @@ object Words {
     fun mediaLoading(): String =
         stringResource(R.string.media_loading)
 
+    /** Loading members… */
+    @Composable
+    fun membersLoading(): String =
+        stringResource(R.string.members_loading)
+
+    /** @unknown user */
+    @Composable
+    fun mentionUnknownUser(): String =
+        stringResource(R.string.mention_unknownUser)
+
     /** Copy link */
     @Composable
     fun messagesLinkCopy(): String =
@@ -3513,6 +3598,11 @@ object Words {
     fun searchEmpty(query: String): String =
         stringResource(R.string.search_empty, query)
 
+    /** Your messages could not be searched */
+    @Composable
+    fun searchFailed(): String =
+        stringResource(R.string.search_failed)
+
     /** Messages */
     @Composable
     fun searchGroup(): String =
@@ -3527,6 +3617,11 @@ object Words {
     @Composable
     fun searchGroupPeople(): String =
         stringResource(R.string.search_group_people)
+
+    /** Searching your messages */
+    @Composable
+    fun searchLoading(): String =
+        stringResource(R.string.search_loading)
 
     /** Searches messages held on this device */
     @Composable
@@ -3653,6 +3748,11 @@ object Words {
     fun settingsRedesignMembersCountOther(n: Int): String =
         pluralStringResource(R.plurals.settingsRedesign_members_count_other, n, n)
 
+    /** No members match “{query}”. */
+    @Composable
+    fun settingsRedesignMembersNoMatch(query: String): String =
+        stringResource(R.string.settingsRedesign_members_noMatch, query)
+
     /** Devices & sync */
     @Composable
     fun settingsRedesignNavDevicesSync(): String =
@@ -3708,6 +3808,11 @@ object Words {
     fun settingsRedesignSyncLabel(): String =
         stringResource(R.string.settingsRedesign_sync_label)
 
+    /** GIF */
+    @Composable
+    fun shellAttachmentGif(): String =
+        stringResource(R.string.shell_attachment_gif)
+
     /** too large to open here */
     @Composable
     fun shellAttachmentTooLarge(): String =
@@ -3722,6 +3827,11 @@ object Words {
     @Composable
     fun shellBannerClientTooOld(): String =
         stringResource(R.string.shell_banner_clientTooOld)
+
+    /** That did not work ({code}). Try again. */
+    @Composable
+    fun shellBannerCommandError(code: String): String =
+        stringResource(R.string.shell_banner_commandError, code)
 
     /** Dismiss */
     @Composable
@@ -3798,6 +3908,11 @@ object Words {
     fun shellDmPlaceholder(name: String): String =
         stringResource(R.string.shell_dm_placeholder, name)
 
+    /** No one else is in this server yet. Invite people first, then message them here. */
+    @Composable
+    fun shellDmsAlone(): String =
+        stringResource(R.string.shell_dms_alone)
+
     /** {n} conversations · for one: {n} conversation */
     @Composable
     fun shellDmsCount(n: Int): String =
@@ -3822,6 +3937,11 @@ object Words {
     @Composable
     fun shellDmsNewBody(): String =
         stringResource(R.string.shell_dms_newBody)
+
+    /** Message */
+    @Composable
+    fun shellDmsOpen(): String =
+        stringResource(R.string.shell_dms_open)
 
     /** Start group */
     @Composable

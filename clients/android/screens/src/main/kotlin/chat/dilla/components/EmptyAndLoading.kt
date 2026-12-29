@@ -9,24 +9,24 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.semantics.CollectionInfo
-import androidx.compose.ui.semantics.CollectionItemInfo
-import androidx.compose.ui.semantics.collectionInfo
-import androidx.compose.ui.semantics.collectionItemInfo
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
@@ -39,12 +39,18 @@ import chat.dilla.design.Sizes
 import chat.dilla.design.Type
 import chat.dilla.design.time
 
+/** What stands alone on a page: in the middle, and it scrolls where that is not room enough. */
+@Composable
+internal fun CentredPage(content: @Composable () -> Unit) = BoxWithConstraints {
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = maxHeight), Arrangement.Center, Alignment.CenterHorizontally) { content() }
+}
+
 /** Where a list would be: a sign, what it is, one sentence, and at most one thing to do about it. */
 @Composable
-fun EmptyPage(icon: Int, title: String, text: String, modifier: Modifier = Modifier, button: String? = null, onButton: () -> Unit = {}) = Column(
+fun EmptyPage(icon: Int?, title: String, text: String, modifier: Modifier = Modifier, button: String? = null, onButton: () -> Unit = {}) = Column(
     modifier.fillMaxWidth().padding(Sizes.emptyPadding), horizontalAlignment = Alignment.CenterHorizontally,
 ) {
-    Ring(icon, Dilla.colors.textQuiet, Modifier.padding(bottom = Sizes.emptyMarkBelow))
+    if (icon != null) Ring(icon, Dilla.colors.textQuiet, Modifier.padding(bottom = Sizes.emptyMarkBelow))
     DillaText(title, Type.medium, Modifier.semantics { heading() }, Colors.text, TextAlign.Center)
     DillaText(text, Type.interfaceLarge, Modifier.padding(top = Sizes.fieldGap), Dilla.colors.textQuiet, TextAlign.Center)
     if (button != null) DillaButton(button, onButton, Modifier.padding(top = Sizes.formButtonTop))
@@ -69,7 +75,3 @@ private val STILL = mutableStateOf(1f)
 private const val DIMMED = 0.5f
 /** How much of the width a name and a text take, as drawn. */
 private val SKELETON = listOf(0.62f to 0.52f, 0.44f to 0.70f, 0.78f to 0.38f, 0.52f to 0.58f, 0.70f to 0.48f, 0.38f to 0.62f, 0.58f to 0.44f, 0.48f to 0.78f)
-
-/** Of a list of rows, how many there are: it draws only those in sight, and a reader would hear no more of them. Each says with [itemOfList] which it is. */
-internal fun Modifier.listOfItems(count: Int): Modifier = semantics { collectionInfo = CollectionInfo(rowCount = count, columnCount = 1) }
-internal fun Modifier.itemOfList(at: Int): Modifier = semantics { collectionItemInfo = CollectionItemInfo(rowIndex = at, rowSpan = 1, columnIndex = 0, columnSpan = 1) }

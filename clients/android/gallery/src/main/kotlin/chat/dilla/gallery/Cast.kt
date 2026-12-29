@@ -57,6 +57,7 @@ object Cast {
         const val patchNotes = "patch-notes"
         const val market = "market"
         const val trades = "trades"
+        const val maps = "maps"
         const val longName = "screenshots-and-clips-from-saturday"
     }
 
@@ -143,6 +144,8 @@ object Cast {
         const val tookEverything = "last time the troll took everything"
         const val shortList = "packing list: rope, torches"
         const val whereTheMapIs = "@Ada the map is in #loot, see maps.midgard.example/bridge and ask @Björn"
+        const val rotaLooksRight = "@Ada saw your note about the rota, it looks right to me"
+        const val mapInLoot = "@Ada the map from saturday is in #loot"
     }
 
     object Drafts {

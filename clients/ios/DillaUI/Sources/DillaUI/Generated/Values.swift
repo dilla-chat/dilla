@@ -131,6 +131,8 @@ public enum Colors {
   public static let avatarInitials: Color = Color(.sRGB, red: 255 / 255, green: 255 / 255, blue: 255 / 255, opacity: 1)
   /// Read from K-2-rows.
   public static let knob: Color = Color(.sRGB, red: 242 / 255, green: 244 / 255, blue: 247 / 255, opacity: 1)
+  /// Read from States-G-3.
+  public static let tintFound: Color = Color(.sRGB, red: 90 / 255, green: 168 / 255, blue: 230 / 255, opacity: 0.22)
   /// Read from T-414.
   public static let icChipOnPicture: Color = Color(.sRGB, red: 0 / 255, green: 0 / 255, blue: 0 / 255, opacity: 1)
   /// Read from T-414.
@@ -385,6 +387,8 @@ public enum Sizes {
   public static let unreadCountPadding: CGFloat = 6
   /// Read from K-2-rows.
   public static let tagPaddingHorizontal: CGFloat = 4
+  /// Read from States-G-1.
+  public static let pickPersonRow: CGFloat = 60
   /// Read from K-2-rows.
   public static let memberRowGap: CGFloat = 12
   /// Read from K-2-rows.
@@ -671,6 +675,10 @@ public enum Sizes {
   public static let memberStatusDot: CGFloat = 9
   /// Read from States-G-3.
   public static let searchChip: CGFloat = 36
+  /// Read from States-G-3.
+  public static let foundRow: CGFloat = 52
+  /// Read from States-G-3.
+  public static let foundRowGap: CGFloat = 10
   /// Read from States-G-3.
   public static let searchHeaderPadding: CGFloat = 6
   /// Read from States-D-3.

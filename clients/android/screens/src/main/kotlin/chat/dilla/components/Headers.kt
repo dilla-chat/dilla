@@ -40,6 +40,7 @@ import chat.dilla.design.Icons
 import chat.dilla.design.Shortening
 import chat.dilla.design.Sizes
 import chat.dilla.design.Type
+import chat.dilla.design.TypeToken
 import chat.dilla.design.Words
 import chat.dilla.design.isolated
 import chat.dilla.design.spokenName
@@ -60,9 +61,12 @@ fun BackButton(onClick: () -> Unit, modifier: Modifier = Modifier) =
 /** An action at the right of a header. A header has room for two. */
 class HeaderAction(val name: String, val icon: Int, val onClick: () -> Unit)
 
-/** The header of every screen but Home. [sign]: the "#" of a channel. [person]: whose conversation it is, with how they are. */
+/**
+ * The header of every screen but Home. [sign]: the "#" of a channel. [person]: whose conversation it is, with how they are. Under the title stands a
+ * sentence, [sub], or names, [about]: a sentence is never cut, names end in "…" after two lines.
+ */
 @Composable
-fun PhoneHeader(title: String, onBack: () -> Unit, modifier: Modifier = Modifier, sub: String? = null, sign: String = "", person: Person? = null, actions: List<HeaderAction> = emptyList()) = Row(
+fun PhoneHeader(title: String, onBack: () -> Unit, modifier: Modifier = Modifier, sub: String? = null, about: String? = null, sign: String = "", person: Person? = null, actions: List<HeaderAction> = emptyList()) = Row(
     modifier.fillMaxWidth().heightIn(min = if (Dilla.look.stacks) Sizes.largestHeader else Sizes.header).lineBelow(Dilla.colors.hairline).padding(horizontal = Sizes.headerPadding).semantics { isTraversalGroup = true },
     verticalAlignment = Alignment.CenterVertically,
 ) {
@@ -71,12 +75,13 @@ fun PhoneHeader(title: String, onBack: () -> Unit, modifier: Modifier = Modifier
         Avatar(person, Sizes.avatarHeader)
         StatusDot(person.presence, Sizes.headerStatusDot + Sizes.statusDotEdge * 2, Modifier.align(Alignment.BottomEnd).offset(Sizes.statusDotEdge, Sizes.statusDotEdge))
     }
-    Column(Modifier.weight(1f).semantics(mergeDescendants = true) { heading() }) {
+    Column(Modifier.weight(1f).padding(vertical = Sizes.headerPadding).semantics(mergeDescendants = true) { heading() }) {
         Row {
             if (sign.isNotEmpty()) DillaText(sign, Type.row, Modifier.unspoken(), Dilla.colors.textQuiet)
             DillaText(title, Type.row.copy(weight = BOLD), Modifier.weight(1f, fill = false), Colors.text, shorten = Shortening.Header)
         }
-        if (sub != null) DillaText(sub, Type.extraSmall, color = Dilla.colors.textQuiet, shorten = Shortening.Header)
+        if (sub != null) DillaText(sub, Type.extraSmall, color = Dilla.colors.textQuiet)
+        if (about != null) DillaText(about, Type.extraSmall, color = Dilla.colors.textQuiet, shorten = Shortening.About)
     }
     for (action in actions) SignButton(action.name, action.onClick) { Sign(action.icon, Sizes.headerIcon, Colors.textStrong) }
 }
@@ -97,18 +102,41 @@ private fun ServerName(name: String, modifier: Modifier) = BoxWithConstraints(mo
 fun HomeHeader(server: ServerHead?, loading: Boolean, onServers: () -> Unit, onSearch: (() -> Unit)?, modifier: Modifier = Modifier, isOpen: Boolean = false, account: String? = null) {
     val large = Dilla.look.stacks
     Row(
-        modifier.fillMaxWidth().lineBelow(Dilla.colors.hairline).semantics { isTraversalGroup = true }
-            .padding(start = Sizes.headerHomePaddingStart, top = if (large) Sizes.listPadding else Sizes.headerHomePaddingTop, end = Sizes.headerHomePaddingEnd, bottom = if (large) Sizes.largestRowPadding else Sizes.headerHomePaddingBottom),
+        modifier.tabHeader(large),
         Arrangement.spacedBy(Sizes.serverSwitchGap, Alignment.End), if (large) Alignment.Top else Alignment.CenterVertically,
     ) {
         if (server != null) HomeName(
             server.name, server.mentionsElsewhere, if (loading) Words.c1LoadingChannels() else server.writesAs?.let { Words.cAsName(isolated(it)) } ?: ServerCount(server.online, server.inVoice).words(), isLive = !loading, isOpen, onServers, Modifier.weight(1f),
         ) else if (account != null) HomeName(Words.settingsRedesignAboutGroupDilla(), 0, account, isLive = false, isOpen, onServers, Modifier.weight(1f))
         // After the name also where both begin at the same height. Without a server there is nothing to search.
-        if (account == null && onSearch != null) SignButton(Words.signalSettingsKeyboardSearch(), onSearch, Modifier.semantics { traversalIndex = 1f }) {
-            val drawn = if (large) Sizes.touchTarget else Sizes.searchButton
-            Box(Modifier.size(drawn).border(1.dp, Dilla.colors.controlEdge, RoundedCornerShape(Sizes.radiusButton)), Alignment.Center) { Sign(Icons.search, if (large) Sizes.tabIcon else Sizes.searchIcon, Colors.text) }
+        if (account == null && onSearch != null) TabHeaderButton(HeaderAction(Words.signalSettingsKeyboardSearch(), Icons.search, onSearch), Modifier.semantics { traversalIndex = 1f }, hasEdge = true)
+    }
+}
+
+@Composable
+private fun Modifier.tabHeader(large: Boolean): Modifier = fillMaxWidth().lineBelow(Dilla.colors.hairline).semantics { isTraversalGroup = true }
+    .padding(start = Sizes.headerHomePaddingStart, top = if (large) Sizes.listPadding else Sizes.headerHomePaddingTop, end = Sizes.headerHomePaddingEnd, bottom = if (large) Sizes.largestRowPadding else Sizes.headerHomePaddingBottom)
+
+@Composable
+private fun TabHeaderButton(action: HeaderAction, modifier: Modifier, hasEdge: Boolean) = SignButton(action.name, action.onClick, modifier) {
+    val large = Dilla.look.stacks
+    val edge = if (hasEdge) Modifier.border(1.dp, Dilla.colors.controlEdge, RoundedCornerShape(Sizes.radiusButton)) else Modifier
+    Box(Modifier.size(if (large) Sizes.touchTarget else Sizes.searchButton).then(edge), Alignment.Center) { Sign(action.icon, if (large) Sizes.tabIcon else Sizes.searchIcon, Colors.text) }
+}
+
+/** The header of the tabs beside Home: what is there, and a line [below] with a dot where that [isLive]. The last of the [actions] has an edge, as on the board. */
+@Composable
+internal fun TabHeader(title: String, type: TypeToken, below: String?, modifier: Modifier = Modifier, isLive: Boolean = false, actions: List<HeaderAction> = emptyList()) {
+    val large = Dilla.look.stacks
+    Row(modifier.tabHeader(large), Arrangement.spacedBy(Sizes.fieldGap), if (large) Alignment.Top else Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            DillaText(title, type, Modifier.semantics { heading() }, Colors.text)
+            if (below != null) Row(Modifier.padding(top = Sizes.rowPreviewGap), Arrangement.spacedBy(Sizes.connectionGap), Alignment.CenterVertically) {
+                if (isLive) Dot(Colors.live, Sizes.onlineDot)
+                DillaText(below, Type.`interface`, color = Dilla.colors.textQuiet)
+            }
         }
+        for (action in actions) TabHeaderButton(action, Modifier.semantics { traversalIndex = 1f }, hasEdge = action == actions.last())
     }
 }
 
