@@ -6,8 +6,9 @@
 //! counts. A guard reads the instance's state at once ([`instance_guard`]):
 //! - `active_call`: its client's own call is not idle (joining, live or reconnecting; Shell.tsx `call.channelId !==
 //!   null || call.recoveryChannelId !== null`);
-//! - `unsaved_draft`: files in one of its attachment trays (lost at quit), or composer text not written to the
-//!   instance's prefs yet, or a message no outbox holds yet (it would not be sent, but be a draft again) (the composer writes its draft 400 ms after the last change; the web's `pendingInput()`).
+//! - `unsaved_draft`: files in one of its attachment trays (lost at quit); composer text that is not kept yet (the
+//!   composer writes its draft 400 ms after the last change; the web's `pendingInput()`); or a message no outbox holds yet
+//!   (it would not be sent, but be a draft again).
 //!   A draft already in the prefs is not at risk: the native composer keeps drafts across restarts, which the web's
 //!   in-memory drafts did not;
 //! - `answered`: always, since a guard runs on the UI thread. The shell's "not responding" path stays for a provider
@@ -42,7 +43,8 @@ use gpui::{
 
 use super::{GuardState, NativeShell, QuitAnswer, QuitReason, QuitRequest, WindowEvent};
 
-/// beta.5 `main.ts` copy, word for word (none of it is in the web client's string catalogue).
+/// beta.5 `main.ts` copy (none of it is in the web client's string catalogue). What it said of unsent text is not true
+/// here, where a draft is kept: those two say what is.
 pub mod copy {
     pub const NOT_RESPONDING_TITLE: &str = "Dilla is not responding";
     pub const NOT_RESPONDING_MESSAGE: &str =
@@ -52,10 +54,10 @@ pub mod copy {
     pub const KEEP_OPEN: &str = "Keep Dilla open";
     pub const QUIT_ANYWAY: &str = "Quit anyway";
     pub const IN_USE_TITLE: &str = "Quit Dilla?";
-    pub const IN_USE_MESSAGE: &str =
-        "Quitting leaves your call and discards text you haven’t sent.";
+    pub const IN_USE_MESSAGE: &str = "Quitting leaves your call. Something is not sent yet. Text is kept as a draft. Files are not kept.";
     pub const IN_USE_CALL: &str = "Quitting leaves your call.";
-    pub const IN_USE_DRAFT: &str = "Quitting discards text you haven’t sent.";
+    pub const IN_USE_DRAFT: &str =
+        "Something is not sent yet. Text is kept as a draft. Files are not kept.";
     pub const CANCEL: &str = "Cancel";
     pub const QUIT: &str = "Quit";
     pub const STILL_IN_USE_TITLE: &str = "Dilla is still in use";
@@ -614,11 +616,11 @@ mod tests {
         );
         assert_eq!(
             Dialog::InUse.body_for(false, true),
-            "Quitting discards text you haven’t sent."
+            "Something is not sent yet. Text is kept as a draft. Files are not kept."
         );
         assert_eq!(
             Dialog::InUse.body_for(true, true),
-            "Quitting leaves your call and discards text you haven’t sent."
+            "Quitting leaves your call. Something is not sent yet. Text is kept as a draft. Files are not kept."
         );
         assert_eq!(Dialog::InUse.body(), Dialog::InUse.body_for(true, true));
         for dialog in [Dialog::NotResponding, Dialog::InUse, Dialog::StillInUse] {

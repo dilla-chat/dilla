@@ -4,7 +4,7 @@
 
 /// Every string, sorted by key.
 #[rustfmt::skip]
-pub static STRINGS: [(&str, &str); 2841] = [
+pub static STRINGS: [(&str, &str); 2844] = [
     ("activity.dm", "Direct message"),
     ("activity.empty", "Nothing new. Mentions and direct messages show up here."),
     ("activity.emptyTitle", "Nothing new"),
@@ -2372,6 +2372,9 @@ pub static STRINGS: [(&str, &str); 2841] = [
     ("shell.rail.itemLabel", "{name}, unread {unread}, mentions {mentions}"),
     ("shell.rail.label", "servers"),
     ("shell.rail.settings", "settings"),
+    ("shell.send.filesGone", "The files were not kept. Add them again."),
+    ("shell.send.placeGone", "{place} is gone. Copy your text to keep it."),
+    ("shell.send.textBack", "Your text is back in the message field of {place}."),
     ("shell.status.devices", "devices"),
     ("shell.status.unknown", "–"),
     ("shell.tabs.channels", "channels"),

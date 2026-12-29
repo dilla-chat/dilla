@@ -17,7 +17,6 @@
 
 use std::time::Duration;
 
-use dilla_client::features::sending::Held;
 use dilla_client::state::{Channel, ChannelId, Member};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -715,32 +714,32 @@ impl Composer {
         }
     }
 
-    /// A post of this field was refused before the outbox had it: what was typed comes back, before what is there now. The
-    /// draft has it if the field is another channel's by then.
-    pub fn take_back(&mut self, held: Held, cx: &mut Context<Self>) {
-        if self.loaded != Some(held.channel()) {
-            return held.into_draft();
+    /// Posts to this channel that were refused before the outbox had them: what was typed comes back into the field, before
+    /// what is there now. Whichever field shows the channel next takes it, also one of a window opened since.
+    fn take_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(client), Some(channel)) = (self.slots.client.clone(), self.loaded) else {
+            return;
+        };
+        let field = self.input.read(cx).focus_handle(cx);
+        let wid = window.window_handle().window_id();
+        // A command being filled in is text again, behind what comes back.
+        let there = || {
+            crate::screens::commands::chips::draft(&self.slots, &field, wid, cx)
+                .unwrap_or_else(|| self.input.read(cx).value().to_string())
+        };
+        if let Some(whole) = client.messages().take_back(channel, there) {
+            self.save = None;
+            self.put_text(&whole, window, cx);
         }
-        let (this, window) = (cx.weak_entity(), self.window);
-        cx.defer(move |cx| {
-            let _ = window.update(cx, |_, window, cx| {
-                this.update(cx, |this, cx| {
-                    if this.loaded != Some(held.channel()) {
-                        return held.into_draft();
-                    }
-                    let Some(whole) = held.typed_before(&this.value(cx)) else {
-                        return;
-                    };
-                    this.previews.sync(&whole);
-                    this.input
-                        .update(cx, |s, cx| s.set_value(whole, window, cx));
-                    this.save = None;
-                    this.write_draft(cx);
-                    held.returned();
-                    cx.notify();
-                })
-            });
-        });
+    }
+
+    /// `text` as if it had been typed: the command picker reads it anew.
+    fn put_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_text(text, None, window, cx);
+        let field = self.input.read(cx).focus_handle(cx);
+        let wid = window.window_handle().window_id();
+        crate::screens::commands::set_composer(wid, &field, cx);
+        crate::screens::commands::draft_changed(wid, text, cx);
     }
 
     /// The channel changed: its draft goes to the prefs, the next one is read back into the field.
@@ -799,10 +798,7 @@ impl Composer {
             })
         });
         if let Some(text) = text {
-            self.set_text(&text, None, window, cx);
-            let field = self.input.read(cx).focus_handle(cx);
-            crate::screens::commands::set_composer(wid, &field, cx);
-            crate::screens::commands::draft_changed(wid, &text, cx);
+            self.put_text(&text, window, cx);
         }
     }
 
@@ -1018,6 +1014,7 @@ impl Composer {
                 crate::screens::commands::SendDecision::Post(text) => text,
                 crate::screens::commands::SendDecision::Handled => {
                     self.clear_sent(window, cx);
+                    self.write_draft(cx);
                     cx.notify();
                     return;
                 }
@@ -1071,7 +1068,8 @@ impl Composer {
         cx.notify();
     }
 
-    /// The draft went (posted, or answered privately): the field empties, typing stops and the stored draft goes.
+    /// The draft went (posted, or answered privately): the field empties and typing stops. A post's stored draft goes with
+    /// the write that keeps the post (`Messages::hold`), so that the disk always has one of the two.
     fn clear_sent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.input.update(cx, |s, cx| s.set_value("", window, cx));
         self.mentions.dismissed = None;
@@ -1080,7 +1078,6 @@ impl Composer {
             client.messages().typing(channel, false);
         }
         self.save = None;
-        self.write_draft(cx);
     }
 
     /// The keys the textarea would take itself, offered to the mention list and the edit shortcut first.
@@ -1466,6 +1463,7 @@ impl Render for Composer {
         dilla_desktop_ui::ledge::begin(window, cx);
         self.switch_channel(window, cx);
         self.reopen(window, cx);
+        self.take_back(window, cx);
         // ComposerArea.tsx: a reply started (the toolbar's Reply) puts the keyboard in the field.
         let reply = crate::screens::threads::replying_of(&self.slots, cx)
             .filter(|r| Some(r.channel) == self.slots.channel)

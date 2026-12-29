@@ -1,8 +1,9 @@
 //! Messages that no outbox holds yet. A send opens its channel first, which can wait for the connection for as long as it
 //! takes, and the person's field is empty by then. Until the outbox has the message, its row is in the state
 //! ([`crate::state::messages::MessagesState::sending`]), and what was typed is in the prefs beside the drafts
-//! (`sending.<channel>.<id>`). A client that starts turns what an earlier one left there into the channel's draft; it is
-//! never sent by itself.
+//! (`sending.<channel>.<id>`). A send that is refused before that leaves its text for whichever message field shows the
+//! channel next ([`Messages::take_back`]). A client that starts turns what an earlier one left into the channel's draft. No
+//! such text is ever sent by itself.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -42,6 +43,8 @@ pub struct Post<'a> {
 pub struct Held {
     id: u64,
     channel: ChannelId,
+    /// What was typed. The disk can refuse the copy in the prefs; this one still comes back.
+    typed: Arc<str>,
     prefs: Prefs,
     returned: Returned,
     /// Whether the client ended. It gives nothing back then: what waited stays kept, and the next start has all of it in
@@ -49,19 +52,23 @@ pub struct Held {
     ended: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
-/// By channel, what the person got back, by id, as it stands before what they wrote. Messages that wait together are
-/// refused together, in any order, and are to stand in the order they were written.
+/// What was refused, by channel.
 #[derive(Clone, Default)]
-pub(crate) struct Returned(Arc<Mutex<HashMap<ChannelId, BTreeMap<u64, String>>>>);
+pub(crate) struct Returned(Arc<Mutex<HashMap<ChannelId, Refused>>>);
 
-impl Returned {
-    /// `there` with `typed`, message `id` of `channel`, put before it, or to its place among what came back.
-    fn put(&self, channel: ChannelId, id: u64, typed: &str, there: &str) -> String {
-        let mut all = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let back = all.entry(channel).or_default();
+#[derive(Default)]
+struct Refused {
+    /// Refused, and in no field yet: by id, what was typed.
+    waits: BTreeMap<u64, Arc<str>>,
+    /// What the person got back, by id, as it stands before what they wrote. Messages that wait together are refused
+    /// together, in any order, and are to stand in the order they were written.
+    back: BTreeMap<u64, Arc<str>>,
+}
+
+impl Refused {
+    /// `there` with `typed`, message `id`, put before it, or to its place among what came back.
+    fn put(&mut self, id: u64, typed: Arc<str>, there: &str) -> String {
+        let back = &mut self.back;
         // The person sent or changed what came back: it is theirs now.
         let rest = there.strip_prefix(&joined(back));
         let rest = rest.and_then(|r| {
@@ -75,14 +82,36 @@ impl Returned {
             back.clear();
         }
         let rest = rest.unwrap_or(there);
-        back.insert(id, typed.to_owned());
+        back.insert(id, typed);
         before(&joined(back), rest)
     }
 }
 
+impl Returned {
+    fn of(&self) -> std::sync::MutexGuard<'_, HashMap<ChannelId, Refused>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// `there` with all that waits for `channel` put before it, and its ids; `None` when nothing waits.
+    fn take(
+        &self,
+        channel: ChannelId,
+        there: impl FnOnce() -> String,
+    ) -> Option<(String, Vec<u64>)> {
+        let mut all = self.of();
+        let refused = all.get_mut(&channel).filter(|r| !r.waits.is_empty())?;
+        let waits = std::mem::take(&mut refused.waits);
+        let ids = waits.keys().copied().collect();
+        let put = |there: String, (id, typed)| refused.put(id, typed, &there);
+        Some((waits.into_iter().fold(there(), put), ids))
+    }
+}
+
 /// `back`, oldest first, as it stands in a field.
-fn joined(back: &BTreeMap<u64, String>) -> String {
-    let texts: Vec<_> = back.values().map(String::as_str).collect();
+fn joined(back: &BTreeMap<u64, Arc<str>>) -> String {
+    let texts: Vec<&str> = back.values().map(AsRef::as_ref).collect();
     texts.join("\n\n")
 }
 
@@ -109,21 +138,57 @@ fn next_id() -> u64 {
 
 impl Messages {
     /// Shows `post` as a message that waits, and keeps what was typed, until the send that [`Held::run`] starts is queued.
+    /// The channel's draft was this text: it goes in the same write.
     pub fn hold(&self, post: &Post<'_>) -> Held {
         let held = Held {
             id: next_id(),
             channel: post.channel,
+            typed: post.typed.into(),
             prefs: self.inner().prefs().clone(),
             returned: self.inner().returned.clone(),
             ended: self.inner().ended(),
         };
-        if !post.typed.trim().is_empty() {
-            let _ = held.prefs.set(&held.key(), &post.typed);
-        }
+        held.keep();
         let row = row_of(held.id, post, &self.inner().snapshot());
         self.inner().publish(move |s| s.messages.sending.push(row));
         held
     }
+
+    /// What was refused in `channel`, put before `there`, what its field holds now: for the field to show. It is the
+    /// channel's draft from here on. `None` when nothing was refused, and from an ended client.
+    pub fn take_back(&self, channel: ChannelId, there: impl FnOnce() -> String) -> Option<String> {
+        if self.inner().ended()() {
+            return None;
+        }
+        give_back(&self.inner().returned, self.inner().prefs(), channel, there)
+    }
+}
+
+fn give_back(
+    returned: &Returned,
+    prefs: &Prefs,
+    channel: ChannelId,
+    there: impl FnOnce() -> String,
+) -> Option<String> {
+    let (whole, ids) = returned.take(channel, there)?;
+    let kept = prefs.update(|map| {
+        map.insert(draft_key(channel), whole.as_str().into());
+        for id in ids {
+            map.remove(&key(channel, id));
+        }
+    });
+    if kept.is_err() {
+        log::warn!("sending: a refused text could not be written to its draft");
+    }
+    Some(whole)
+}
+
+fn draft_key(channel: ChannelId) -> String {
+    format!("drafts.{}", channel.hex())
+}
+
+fn key(channel: ChannelId, id: u64) -> String {
+    format!("{PREFIX}{}.{id:016x}", channel.hex())
 }
 
 fn row_of(id: u64, post: &Post<'_>, state: &AppState) -> Sending {
@@ -174,12 +239,25 @@ fn row_of(id: u64, post: &Post<'_>, state: &AppState) -> Sending {
 }
 
 impl Held {
-    fn key(&self) -> String {
-        format!("{PREFIX}{}.{:016x}", self.channel.hex(), self.id)
+    /// Whether there is text to give back (a message can be files alone).
+    fn has_text(&self) -> bool {
+        !self.typed.trim().is_empty()
+    }
+
+    fn keep(&self) {
+        let kept = self.prefs.update(|map| {
+            if self.has_text() {
+                map.insert(key(self.channel, self.id), (*self.typed).into());
+            }
+            map.remove(&draft_key(self.channel));
+        });
+        if kept.is_err() {
+            log::warn!("sending: the text of a message that waits could not be written");
+        }
     }
 
     /// Starts the send of this message: `send` spawns it on this thread. Once it is queued nothing is held any more; if it
-    /// is refused before that, what was typed stays kept for [`Held::typed_before`] or [`Held::into_draft`].
+    /// is refused before that, what was typed waits for [`Messages::take_back`].
     pub fn run<T>(&self, send: impl FnOnce() -> T) -> T {
         /// Clears the mark, also when `send` unwinds.
         struct Clear;
@@ -193,9 +271,17 @@ impl Held {
         send()
     }
 
+    pub fn channel(&self) -> ChannelId {
+        self.channel
+    }
+
+    pub fn typed(&self) -> &str {
+        &self.typed
+    }
+
     /// The outbox has the message.
     pub(crate) fn queued(&self) {
-        let _ = self.prefs.remove(&self.key());
+        let _ = self.prefs.remove(&key(self.channel, self.id));
     }
 
     /// Takes the row away: the message's own pending row is there, or it was refused.
@@ -203,41 +289,19 @@ impl Held {
         state.messages.sending.retain(|s| s.id != self.id);
     }
 
-    pub fn channel(&self) -> ChannelId {
-        self.channel
-    }
-
-    /// What was typed, while it is kept, put before `there`, what the person has written since. `None` from an ended client.
-    pub fn typed_before(&self, there: &str) -> Option<String> {
-        if (self.ended)() {
-            return None;
+    /// The send was refused before the outbox had the message. An ended client leaves its text to the next start.
+    pub(crate) fn refused(&self) {
+        if self.comes_back() {
+            let mut all = self.returned.of();
+            let waits = &mut all.entry(self.channel).or_default().waits;
+            waits.insert(self.id, self.typed.clone());
         }
-        let typed: String = self.prefs.get(&self.key())?;
-        Some(self.returned.put(self.channel, self.id, &typed, there))
     }
 
-    /// The caller has put what was typed where it is kept.
-    pub fn returned(&self) {
-        self.queued();
+    /// Whether a refusal gives text back to the message field.
+    pub fn comes_back(&self) -> bool {
+        self.has_text() && !(self.ended)()
     }
-
-    /// Puts what was typed before its channel's draft; an ended client leaves that to the next start.
-    pub fn into_draft(&self) {
-        if (self.ended)() {
-            return;
-        }
-        let (own, put) = (self.key(), &self.returned);
-        to_drafts(
-            &self.prefs,
-            |key| key == own,
-            |typed, there| put.put(self.channel, self.id, typed, there),
-        );
-    }
-}
-
-/// What an earlier client of this instance could not queue becomes the drafts of its channels.
-pub(crate) fn restore(prefs: &Prefs) {
-    to_drafts(prefs, |key| key.starts_with(PREFIX), before);
 }
 
 /// `typed` put before what is in a field or a draft.
@@ -255,10 +319,10 @@ pub fn place(key: &str) -> Option<(&str, u64)> {
     Some((channel, u64::from_str_radix(id, 16).ok()?))
 }
 
-/// Moves the kept texts whose key is `chosen` into the drafts, oldest first, in one write; `put` puts one to a draft.
-fn to_drafts(prefs: &Prefs, chosen: impl Fn(&str) -> bool, put: impl Fn(&str, &str) -> String) {
+/// What an earlier client of this instance could not queue becomes the drafts of its channels, oldest first, in one write.
+pub(crate) fn restore(prefs: &Prefs) {
     let mut kept: Vec<_> = prefs.text_values();
-    kept.retain(|(key, _)| chosen(key));
+    kept.retain(|(key, _)| key.starts_with(PREFIX));
     if kept.is_empty() {
         return;
     }
@@ -271,7 +335,7 @@ fn to_drafts(prefs: &Prefs, chosen: impl Fn(&str) -> bool, put: impl Fn(&str, &s
             };
             let draft = format!("drafts.{channel}");
             let there = map.get(&draft).and_then(|v| v.as_str()).unwrap_or_default();
-            let whole = put(typed, there);
+            let whole = before(typed, there);
             map.insert(draft, whole.into());
             map.remove(key);
         }
@@ -290,69 +354,133 @@ mod tests {
     /// Refused in any order, they stand as they were written, before what was typed since.
     #[test]
     fn what_was_refused_comes_back_in_order() {
-        let (returned, channel) = (Returned::default(), ChannelId([1; 16]));
-        let field = returned.put(channel, 5, "second", "since");
-        let field = returned.put(channel, 3, "first", &field);
-        let field = returned.put(channel, 6, "last", &field);
+        let mut refused = Refused::default();
+        let mut put = |id, typed: &str, there: &str| refused.put(id, typed.into(), there);
+        let field = put(5, "second", "since");
+        let field = put(3, "first", &field);
+        let field = put(6, "last", &field);
         assert_eq!(field, "first\n\nsecond\n\nlast\n\nsince");
         // The person sent it or changed it: the next one stands before all.
-        assert_eq!(returned.put(channel, 7, "third", "new"), "third\n\nnew");
-        assert_eq!(returned.put(channel, 9, "fourth", ""), "fourth");
-        let field = returned.put(channel, 8, "fifth", "fourth more");
+        assert_eq!(put(7, "third", "new"), "third\n\nnew");
+        assert_eq!(put(9, "fourth", ""), "fourth");
+        let field = put(8, "fifth", "fourth more");
         assert_eq!(field, "fifth\n\nfourth more");
+    }
+
+    /// One client's messages over the prefs in a folder.
+    struct Desk {
+        prefs: Prefs,
+        returned: Returned,
+        over: Arc<AtomicBool>,
+    }
+
+    impl Desk {
+        fn new(dir: &std::path::Path) -> Self {
+            Self {
+                prefs: Prefs::instance(dir),
+                returned: Returned::default(),
+                over: Arc::default(),
+            }
+        }
+
+        fn hold(&self, channel: ChannelId, typed: &str) -> Held {
+            let over = self.over.clone();
+            let held = Held {
+                id: next_id(),
+                channel,
+                typed: typed.into(),
+                prefs: self.prefs.clone(),
+                returned: self.returned.clone(),
+                ended: Arc::new(move || over.load(Ordering::Acquire)),
+            };
+            held.keep();
+            held
+        }
+
+        fn take_back(&self, channel: ChannelId, there: &str) -> Option<String> {
+            give_back(&self.returned, &self.prefs, channel, || there.to_owned())
+        }
+
+        fn draft(&self, channel: ChannelId) -> Option<String> {
+            self.prefs.get(&draft_key(channel))
+        }
+
+        fn kept(&self) -> Vec<String> {
+            let all = self.prefs.text_values().into_iter();
+            let kept = all.filter(|(key, _)| key.starts_with(PREFIX));
+            kept.map(|(_, typed)| typed).collect()
+        }
     }
 
     #[test]
     fn what_was_never_queued_becomes_the_draft_oldest_first() {
         let dir = tempfile::tempdir().unwrap();
-        let prefs = Prefs::instance(dir.path());
+        let desk = Desk::new(dir.path());
         let (a, b) = (ChannelId([0xa1; 16]), ChannelId([0xb2; 16]));
-        let returned = Returned::default();
-        let over = Arc::new(AtomicBool::new(false));
-        let hold = |channel, typed: &str| {
-            let id = next_id();
-            let prefs = prefs.clone();
-            let returned = returned.clone();
-            let over = over.clone();
-            let held = Held {
-                id,
-                channel,
-                prefs,
-                returned,
-                ended: Arc::new(move || over.load(Ordering::Acquire)),
-            };
-            held.prefs.set(&held.key(), &typed).unwrap();
-            held
-        };
-        let draft = |c: ChannelId| prefs.get::<String>(&format!("drafts.{}", c.hex()));
-        prefs
-            .set(&format!("drafts.{}", a.hex()), &"half a thought")
-            .unwrap();
-        let (_first, sent, third) = (hold(a, "first"), hold(a, "sent"), hold(a, "third"));
-        let other = hold(b, "elsewhere");
+        let (_first, sent, third) = (
+            desk.hold(a, "first"),
+            desk.hold(a, "sent"),
+            desk.hold(a, "third"),
+        );
+        desk.prefs.set(&draft_key(a), &"half a thought").unwrap();
+        let other = desk.hold(b, "elsewhere");
         sent.queued();
-        assert_eq!(sent.typed_before("since"), None);
 
-        // Two that were refused, one after the other.
-        let more = hold(b, "and more");
-        other.into_draft();
-        assert_eq!(draft(b).as_deref(), Some("elsewhere"));
-        more.into_draft();
-        assert_eq!(draft(b).as_deref(), Some("elsewhere\n\nand more"));
-        assert_eq!(draft(a).as_deref(), Some("half a thought"));
+        // Two that were refused with no field to show them, and a third once a field has them.
+        let (more, late) = (desk.hold(b, "and more"), desk.hold(b, "late"));
+        assert_eq!(desk.take_back(b, "since"), None, "nothing is refused yet");
+        more.refused();
+        other.refused();
+        assert_eq!(desk.kept().len(), 5, "kept until a field has it");
+        let field = desk.take_back(b, "since").unwrap();
+        assert_eq!(field, "elsewhere\n\nand more\n\nsince");
+        assert_eq!(desk.draft(b), Some(field.clone()));
+        assert_eq!(desk.take_back(b, &field), None, "once");
+        late.refused();
+        let field = desk.take_back(b, &field).unwrap();
+        assert_eq!(field, "elsewhere\n\nand more\n\nlate\n\nsince");
+        assert_eq!(desk.draft(a).as_deref(), Some("half a thought"));
 
         // The client ends, and refuses one of two that wait: it stays with the other.
-        over.store(true, Ordering::Release);
-        third.into_draft();
-        assert_eq!(third.typed_before("since"), None);
-        assert_eq!(draft(a).as_deref(), Some("half a thought"));
+        desk.over.store(true, Ordering::Release);
+        third.refused();
+        assert!(!third.comes_back());
+        assert_eq!(desk.take_back(a, "since"), None);
 
-        restore(&prefs);
+        restore(&desk.prefs);
         let all = Some("first\n\nthird\n\nhalf a thought");
-        assert_eq!(draft(a).as_deref(), all);
-        restore(&prefs);
-        assert_eq!(draft(a).as_deref(), all, "once");
-        let mut keys = prefs.text_values().into_iter().map(|(key, _)| key);
-        assert!(keys.all(|key| !key.starts_with(PREFIX)));
+        assert_eq!(desk.draft(a).as_deref(), all);
+        restore(&desk.prefs);
+        assert_eq!(desk.draft(a).as_deref(), all, "once");
+        assert_eq!(desk.kept(), Vec::<String>::new());
+    }
+
+    /// At no moment is the text on the disk neither as the draft nor as a message that waits.
+    #[test]
+    fn the_draft_goes_in_the_write_that_keeps_the_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let desk = Desk::new(dir.path());
+        let a = ChannelId([0xa1; 16]);
+        desk.prefs.set(&draft_key(a), &"typed").unwrap();
+        let _held = desk.hold(a, "typed");
+        assert_eq!((desk.draft(a), desk.kept()), (None, vec!["typed".into()]));
+        // Files alone: nothing to keep.
+        let files = desk.hold(a, " ");
+        assert!(!files.comes_back());
+        assert_eq!(desk.kept().len(), 1);
+    }
+
+    #[test]
+    fn a_text_that_the_disk_did_not_take_comes_back_too() {
+        let dir = tempfile::tempdir().unwrap();
+        // A file stands where the folder is to be: no write succeeds.
+        let blocked = dir.path().join("data");
+        std::fs::write(&blocked, "").unwrap();
+        let desk = Desk::new(&blocked);
+        let a = ChannelId([0xa1; 16]);
+        let held = desk.hold(a, "typed");
+        assert_eq!(desk.kept(), Vec::<String>::new());
+        held.refused();
+        assert_eq!(desk.take_back(a, "").as_deref(), Some("typed"));
     }
 }

@@ -2312,8 +2312,13 @@ async fn send_task<T>(
         tx: Some(tx),
         answer: Some(answer),
     };
-    if let Some(held) = held.as_ref().filter(|_| queued) {
-        held.queued();
+    if let Some(held) = &held {
+        if queued {
+            held.queued();
+        } else {
+            // Before its row goes: a field that draws then takes the text back.
+            held.refused();
+        }
     }
     let unshow = move |s: &mut AppState| {
         if let Some(held) = held {

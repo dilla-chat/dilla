@@ -999,8 +999,13 @@ impl TwoDevices {
         let host = world::start_host(tag, "127.0.0.1:0", None);
         let invite = host.invites.last().unwrap().clone();
         let mut ada = rt.block_on(world::sign_up(&host, &invite, "ada", "Ada", tag));
-        let community =
-            world::community_with(&host, &ada, "Two devices", &[], &[(0, "later", None)]);
+        let community = world::community_with(
+            &host,
+            &ada,
+            "Two devices",
+            &[],
+            &[(0, "later", None), (1, "Lounge", None)],
+        );
         world::clear_session(&ada);
         let second = rt.block_on(world::second_device(&host, &mut ada, tag));
         Self {
@@ -1348,56 +1353,144 @@ fn a_message_that_waits_when_the_app_quits_is_a_draft_again(cx: &mut TestAppCont
     next.stop();
 }
 
-/// A message that is refused before the outbox has it is not lost and not sent: its channel's draft has the text, and in the
-/// field it stands before what was typed since.
+/// A message to `channel` with the text `typed`, whose send is refused before the outbox has it: it goes to a voice
+/// channel, which takes no text.
+fn refuse(client: &dilla_client::Client, channel: dilla_client::state::ChannelId, typed: &str) {
+    let held = client
+        .messages()
+        .hold(&dilla_client::features::sending::Post {
+            channel,
+            typed,
+            body: typed,
+            files: &[],
+            reply: None,
+        });
+    let state = client.state().borrow().clone();
+    let lounge = state.channels.iter().find(|c| !c.is_text()).unwrap().id;
+    drop(held.run(|| client.send_text(lounge, typed.to_owned())));
+}
+
+/// A message that is refused before the outbox has it is not lost and not sent: its text is in the field again, before what
+/// was typed since, and is the channel's draft.
 #[gpui::test]
 #[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
 fn a_refused_message_is_the_persons_again(cx: &mut TestAppContext) {
-    use dilla_client::features::sending::Post;
+    use dilla_desktop::screens::commands;
     let two = TwoDevices::new("qf-refused");
     let (app, vcx) = boot_window(cx, &two.root(), two.ada.kc.clone());
     let client = online(&app, vcx);
     let later = unopened(&client, vcx);
-    // Deleted before this device opens it. A group that is open already would take the message.
+    let shell = write_in(&app, vcx, later, &two);
+    let field = |vcx: &mut VisualTestContext| shell.read_with(vcx, |s, cx| s.composer_value(cx));
+    let draft = |client: &dilla_client::Client| {
+        let key = format!("drafts.{}", later.hex());
+        client.prefs().get::<String>(&key).unwrap_or_default()
+    };
+
+    vcx.simulate_input("typed since");
+    refuse(&client, later, "refused");
+    let whole = "refused\n\ntyped since";
+    until_screen(vcx, "the text is back", |vcx| field(vcx) == whole);
+    assert_eq!(draft(&client), whole);
+    assert_eq!(
+        boot::unsent_text(&client.prefs(), &[]).as_deref(),
+        Some(whole),
+        "once"
+    );
+
+    // A command that is being filled in is not run with the text, and not lost.
+    vcx.simulate_keystrokes("ctrl-a backspace");
+    vcx.run_until_parked();
+    let picked = |vcx: &mut VisualTestContext, chips: Option<commands::chips::Chips>| {
+        vcx.update(|window, cx| {
+            let state = commands::picker_state_mut(window.window_handle().window_id(), cx);
+            match chips {
+                Some(chips) => state.chips.insert(chips).command.clone(),
+                None => state
+                    .chips
+                    .as_ref()
+                    .map_or_else(String::new, |c| c.command.clone()),
+            }
+        })
+    };
+    let mut chips = commands::chips::Chips::new("shrug".into());
+    chips.values = vec!["hi".into()];
+    assert_eq!(picked(vcx, Some(chips)), "shrug");
+    refuse(&client, later, "refused too");
+    until_screen(vcx, "the second text is back", |vcx| {
+        field(vcx) == "refused too\n\n/shrug text:\"hi\""
+    });
+    assert_eq!(picked(vcx, None), "");
+
+    // The whole way, and the words. The device does not know yet that the channel is gone.
+    let name = client.state().borrow().channel(later).unwrap().name.clone();
     let second = two.second.as_ref().unwrap();
     let gone = second.server_admin().delete_channel(later);
     two.rt.block_on(gone.wait()).expect("deleted");
-    let shell = write_in(&app, vcx, later, &two);
-
-    vcx.simulate_input("typed since");
-    let held = client.messages().hold(&Post {
-        channel: later,
-        typed: "refused",
-        body: "refused",
-        files: &[],
-        reply: None,
-    });
-    let composer = shell.read_with(vcx, |s, _| s.composer());
-    composer.update(vcx, |c, cx| c.take_back(held, cx));
-    vcx.run_until_parked();
-    let whole = "refused\n\ntyped since";
-    assert_eq!(shell.read_with(vcx, |s, cx| s.composer_value(cx)), whole);
-    let draft = |client: &dilla_client::Client| {
-        let key = format!("drafts.{}", later.hex());
-        client.prefs().get::<String>(&key)
-    };
-    assert_eq!(draft(&client).as_deref(), Some(whole));
-
-    // The whole way: the device does not know yet that the channel is gone.
     vcx.simulate_keystrokes("ctrl-a backspace");
     vcx.run_until_parked();
     press_enter(vcx, "to a channel that goes");
     client.reconnect();
-    until_screen(vcx, "the text is a draft", |_| {
-        draft(&client).as_deref() == Some("to a channel that goes")
+    let mut said = String::new();
+    until_screen(vcx, "the refusal is said", |vcx| {
+        let toast = vcx.update(|window, cx| {
+            let id = window.window_handle().window_id();
+            dilla_desktop_ui::components::toast::current_in(id, cx)
+        });
+        said = toast.map(|t| t.to_string()).unwrap_or_default();
+        !said.is_empty()
     });
-    assert_eq!(
-        log_of(&client, later)
-            .iter()
-            .filter(|(_, waits)| !waits)
-            .count(),
-        0
-    );
+    // Whether the device has heard by then that the channel is gone is not fixed.
+    let place = format!("#{name}");
+    let strings = ["shell.send.textBack", "shell.send.placeGone"];
+    let ends = strings.map(|key| dilla_desktop::strings::tf(key, &[("place", &place)]));
+    assert!(ends.iter().any(|end| said.ends_with(end)), "{said}");
+    let sent = log_of(&client, later).iter().any(|(_, waits)| !waits);
+    assert!(!sent);
+}
+
+/// The window closes and the client runs on. A refusal then reaches the next window that shows the channel.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_message_refused_without_a_window_is_in_the_field_of_the_next(cx: &mut TestAppContext) {
+    let two = TwoDevices::new("qf-no-window");
+    cx.executor().allow_parking();
+    cx.update(dilla_desktop::install);
+    let mut launch = dilla_desktop::app::Launch::live(Some(two.root()), two.ada.kc.clone());
+    launch.shipping = false;
+    // As the app opens an instance: its client outlives the window.
+    let open = |cx: &mut TestAppContext| {
+        let window = cx.update(|cx| {
+            dilla_desktop::windows::open_instance(cx, &launch, two.cfg().clone(), None, true)
+                .expect("opened");
+            let mut windows = cx.windows().into_iter();
+            windows.find_map(|w| w.downcast::<dilla_desktop::app::AppView>())
+        });
+        let window = window.expect("a window of the instance");
+        let app = window.root(cx).unwrap();
+        (app, VisualTestContext::from_window(window.into(), cx))
+    };
+    let (app, mut vcx) = open(cx);
+    let client = online(&app, &mut vcx);
+    let later = unopened(&client, &mut vcx);
+    drop(app);
+    vcx.update(|window, _| window.remove_window());
+    vcx.run_until_parked();
+    refuse(&client, later, "refused in the tray");
+
+    let (app, mut vcx) = open(cx);
+    let vcx = &mut vcx;
+    until_screen(vcx, "the shell", |vcx| {
+        app.read_with(vcx, |a, _| a.shell().is_some())
+    });
+    // The window goes to a channel of its own choice as it starts, so it is sent there until it stays.
+    until_screen(vcx, "the text is in the field", |vcx| {
+        let shell = write_in(&app, vcx, later, &two);
+        shell.read_with(vcx, |s, cx| s.composer_value(cx)) == "refused in the tray"
+    });
+    let running = vcx.update(|_, cx| dilla_desktop::windows::running_client(cx, two.cfg().id));
+    let same = running.is_some_and(|c| std::rc::Rc::ptr_eq(&c, &client));
+    assert!(same, "no restart brought it back");
 }
 
 /// With nothing unsent the late end of that sign-out is what the person asked for: the store goes, then the sign-in.

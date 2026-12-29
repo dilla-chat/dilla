@@ -1103,19 +1103,15 @@ impl ShellView {
                 client.send_text_with_previews(channel, text, previews)
             }
         });
-        let (composer, mut later) = (self.composer.downgrade(), cx.to_async());
-        let queued = async move {
-            let answer = queued.await;
-            // Refused: the person has the text back. Without this shell it stays kept, for the next start.
-            if matches!(answer, Ok(Err(_))) {
-                let _ = composer.update(&mut later, |c, cx| c.take_back(held, cx));
-            }
-            answer
-        };
         self.pinned = true;
         // An error before the outbox took the post (too many files, a blob confirm refused, no group) is the command error
         // toast; once queued, a failure is the row's Failed state with Retry.
-        crate::screens::messages::actions::report_send(self.window_id, client, channel, queued, cx);
+        let loss = crate::screens::messages::actions::Refused {
+            held,
+            files: !files.is_empty(),
+            place: self.composer.read(cx).target().to_owned().into(),
+        };
+        crate::screens::messages::actions::report_send(self.window_id, client, loss, queued, cx);
     }
 
     // ---- panes ------------------------------------------------------------------------------------------------

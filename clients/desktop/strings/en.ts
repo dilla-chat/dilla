@@ -350,6 +350,10 @@ export const en = {
     'Your message was not sent, because this device cannot show this channel’s messages. Sending it again will not help.',
   'shell.banner.unreachable': 'Couldn’t reach the server. Try again.',
   'shell.banner.unavailable': 'The server can’t do this right now. Try again in a moment.',
+  // Quiet failures Task 9 (new copy, for Jonas's approval): behind the reason a message was not sent.
+  'shell.send.textBack': 'Your text is back in the message field of {place}.',
+  'shell.send.placeGone': '{place} is gone. Copy your text to keep it.',
+  'shell.send.filesGone': 'The files were not kept. Add them again.',
   'update.required': 'Update dilla to continue',
   'update.requiredAction': 'Update',
   'update.requiredFailed': 'The update did not install. Try again.',

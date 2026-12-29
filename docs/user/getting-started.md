@@ -1037,7 +1037,8 @@ From left to right:
   how many are left. While a message is on its way it shows "sending…"; one that could not be sent shows "not sent" with
   **retry** and **discard**. You can also send without a connection: the message goes when the connection is back. If you
   quit Dilla while it still waits for its channel, Dilla asks first, and the text is in that channel's message field the
-  next time.
+  next time. If a message is refused in that time, its text is back in the channel's message field, and the app offers
+  **Copy unsent text**. Its files are not kept: add them again.
 - **The side panel.** The member list, a thread or the pins, in a column on the right while the window is wide.
 - **There is no status bar.** The instance, the connection and the generation number are in [Settings →
   Diagnostics](#diagnostics). When the connection drops, a line at the top of the app says "Offline. Reconnecting…",

@@ -9,11 +9,13 @@ use std::rc::Rc;
 
 use dilla_client::Area;
 use dilla_client::features::moderation::may_remove_for_everyone;
+use dilla_client::features::sending::Held;
 use dilla_client::state::{TimelineItem, TimelineItemState, UserId};
 use gpui::SharedString;
 use zeroize::Zeroizing;
 
 use dilla_desktop_ui::IconName;
+use dilla_desktop_ui::components::toast::{self, ToastAction, ToastKind};
 
 use super::ui;
 use crate::slots::MessageAction;
@@ -56,12 +58,49 @@ pub fn report_when_done<T: 'static, E: 'static>(
     .detach();
 }
 
-/// [`report_when_done`] for a message sent to `channel`. A channel whose messages cannot be shown refuses the send with the
-/// same code: then it says that nothing was sent and that sending again does not help.
+/// What the person is told of a message that was refused before the outbox had it.
+pub struct Refused {
+    pub held: Held,
+    /// Whether files went with it.
+    pub files: bool,
+    /// Whose message field has the text again (`#general`).
+    pub place: gpui::SharedString,
+}
+
+/// Where the text of a refused message is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TextIs {
+    /// There was none, or its client ended and the next start has it.
+    Unsaid,
+    /// In the channel's message field.
+    Back,
+    /// In no field: the channel is not there any more.
+    Nowhere,
+}
+
+/// `why` a message to `place` was not sent, then where its text is, then that its files are gone.
+fn said(why: String, place: &str, text: TextIs, files: bool) -> String {
+    let text = match text {
+        TextIs::Unsaid => None,
+        TextIs::Back => Some("shell.send.textBack"),
+        TextIs::Nowhere => Some("shell.send.placeGone"),
+    };
+    let mut all = why;
+    if let Some(text) = text {
+        all = format!("{all} {}", tf(text, &[("place", place)]));
+    }
+    if files {
+        all = format!("{all} {}", t("shell.send.filesGone"));
+    }
+    all
+}
+
+/// [`report_when_done`] for a message. A channel whose messages cannot be shown refuses the send with the same code: then it
+/// says that nothing was sent and that sending again does not help.
 pub fn report_send<T: 'static, E: 'static>(
     window: gpui::WindowId,
     client: &std::rc::Rc<dilla_client::Client>,
-    channel: dilla_client::state::ChannelId,
+    refused: Refused,
     answered: impl std::future::Future<Output = Result<Result<T, dilla_client::ClientError>, E>>
     + 'static,
     cx: &mut gpui::App,
@@ -71,17 +110,34 @@ pub fn report_send<T: 'static, E: 'static>(
         let Some(code) = failure_code(&answered.await) else {
             return;
         };
-        let why = client.upgrade().and_then(|c| {
-            c.state()
-                .borrow()
-                .messages
-                .unavailable
-                .get(&channel)
-                .cloned()
+        let channel = refused.held.channel();
+        let (why, there) = client.upgrade().map_or((None, false), |c| {
+            let states = c.state();
+            let state = states.borrow();
+            let why = state.messages.unavailable.get(&channel).cloned();
+            (why, state.channel(channel).is_some())
         });
-        let text = send_failure_text(&code, why.as_ref());
+        let is = match (refused.held.comes_back(), there) {
+            (false, _) => TextIs::Unsaid,
+            (true, true) => TextIs::Back,
+            (true, false) => TextIs::Nowhere,
+        };
+        let why = send_failure_text(&code, why.as_ref());
+        let text = said(why, &refused.place, is, refused.files);
         cx.update(|cx| {
-            dilla_desktop_ui::components::toast::show_error_toast_in(Some(window), text, cx)
+            if is == TextIs::Unsaid {
+                return toast::show_error_toast_in(Some(window), text, cx);
+            }
+            // Also while the channel is there: it may be gone a moment later, and its field with it.
+            let action = ToastAction {
+                id: "refused-send-copy".into(),
+                label: t("boot.unsent.copy").into(),
+                on_press: Rc::new(move |_, cx| {
+                    let typed = refused.held.typed().to_owned();
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(typed));
+                }),
+            };
+            toast::show_toast_with_action_in(Some(window), text, ToastKind::Error, action, cx);
         });
     })
     .detach();
@@ -380,6 +436,20 @@ mod tests {
             );
         }
         assert!(!said.contains("Try again"));
+    }
+
+    #[test]
+    fn a_refused_message_says_where_its_text_is() {
+        let why = || "Why.".to_owned();
+        let back = tf("shell.send.textBack", &[("place", "#general")]);
+        let gone = t("shell.send.filesGone");
+        let nowhere = tf("shell.send.placeGone", &[("place", "#general")]);
+        let said = |text, files| said(why(), "#general", text, files);
+        assert_eq!(said(TextIs::Back, false), format!("Why. {back}"));
+        assert_eq!(said(TextIs::Back, true), format!("Why. {back} {gone}"));
+        assert_eq!(said(TextIs::Nowhere, false), format!("Why. {nowhere}"));
+        assert_eq!(said(TextIs::Unsaid, true), format!("Why. {gone}"));
+        assert_eq!(said(TextIs::Unsaid, false), "Why.");
     }
 
     #[gpui::test]
