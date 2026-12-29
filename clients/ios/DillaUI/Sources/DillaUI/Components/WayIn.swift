@@ -56,7 +56,7 @@ struct ForgetSignUp: View {
     Question(
       title: Words.a3ForgetSignUp(), text: isMade ? Words.a3ForgetMadeSignUpText() : Words.a3ForgetSignUpText(), main: SheetAction(title: Words.a3Keep(), action: keep),
       other: SheetAction(title: runs ? Words.factorSettingsRemoveBusy() : forget == .asked ? Words.bootRevokedConfirmAction() : Words.j1TryAgain(), isDanger: true, action: forgetIt),
-      wrong: wrong, otherIsBusy: runs, onCancel: keep)
+      wrong: wrong, busy: runs ? .other : nil, onCancel: keep)
   }
 
   private var wrong: String? {

@@ -48,9 +48,9 @@ import ScreenModels
   /// What comes from an instance or a person is kept without the signs that turn letters.
   @Test func namesAreKeptPlain() {
     let bad = "a\u{202E}b"
-    let row = InstanceRow(id: "1", host: bad, handle: bad), group = InstanceGroup(host: bad, handle: bad, lastSeen: bad, servers: [])
+    let row = InstanceRow(id: "1", host: bad, handle: bad), group = InstanceGroup(instance: Host.of("a.example")!, handle: bad, lastSeen: bad, servers: [])
     let signIn = SignInState(instance: bad, handle: bad), code = CodeState(instance: bad, handle: bad), key = AddDeviceState(instance: bad, handle: bad), added = AddedState(instance: bad, handle: bad, deviceName: bad)
-    let kept = [row.host, row.handle, group.host, group.handle, group.lastSeen, StartState(checkedHost: bad).checkedHost, signIn.instance, signIn.handle, code.instance, code.handle, key.instance, key.handle, added.instance, added.handle, added.deviceName]
+    let kept = [row.host, row.handle, group.handle, group.lastSeen, StartState(checkedHost: bad).checkedHost, signIn.instance, signIn.handle, code.instance, code.handle, key.instance, key.handle, added.instance, added.handle, added.deviceName]
     #expect(kept == Array(repeating: "ab", count: kept.count))
   }
 

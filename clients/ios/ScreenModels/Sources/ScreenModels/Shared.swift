@@ -9,7 +9,7 @@ public struct PictureRef: Equatable, Hashable, Sendable {
 public enum Presence: Equatable, Sendable, CaseIterable { case online, idle, doNotDisturb, offline }
 
 public struct Person: Equatable, Identifiable, Sendable, Discreet {
-  public let id: String
+  public let id: RemoteId
   public let name: String
   public let handle: String
   public let initials: String
@@ -17,7 +17,7 @@ public struct Person: Equatable, Identifiable, Sendable, Discreet {
   public let isBot: Bool
   public let presence: Presence
 
-  public init(id: String, name: String, handle: String, initials: String, picture: PictureRef? = nil, isBot: Bool = false, presence: Presence = .offline) {
+  public init(id: RemoteId, name: String, handle: String, initials: String, picture: PictureRef? = nil, isBot: Bool = false, presence: Presence = .offline) {
     self.id = id
     self.name = name.plain
     self.handle = handle.plain
@@ -123,7 +123,7 @@ public struct VoicePerson: Equatable, Identifiable, Sendable {
   public let speaking: Bool
   public let voice: VoiceMark
   public let sharing: Bool
-  public var id: String { person.id }
+  public var id: RemoteId { person.id }
 
   public init(person: Person, you: Bool = false, speaking: Bool = false, voice: VoiceMark = .none, sharing: Bool = false) {
     self.person = person

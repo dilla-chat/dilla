@@ -114,6 +114,42 @@ import XCTest
     }
   }
 
+  /// Beside the open list of servers a tap closes it and does nothing else. Held, a row or the name of an instance asks what to do.
+  func testAFingerOnTheListOfServers() {
+    let has = { (start: String) in self.app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", start)).firstMatch }
+    for (held, opens) in [("Vanaheim", "Server actions"), ("watch.example", "Remove this instance?")] {
+      app.terminate()
+      open("Servers")
+      let row = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", held)).firstMatch
+      XCTAssertTrue(row.waitForExistence(timeout: 5), held)
+      point(x: row.frame.midX, y: row.frame.midY).press(forDuration: 1)
+      XCTAssertTrue(has(opens).waitForExistence(timeout: 5), held)
+    }
+    app.terminate()
+    open("Servers")
+    XCTAssertTrue(has("Midgard Crew. Close the server list").waitForExistence(timeout: 5))
+    let below = has("Join a server").frame.maxY + 250
+    point(x: 200, y: min(below, app.frame.maxY - 60)).tap()
+    XCTAssertTrue(has("Midgard Crew. Switch server").waitForExistence(timeout: 5), "it is closed, and the tab under the finger was not pressed")
+  }
+
+  /// The instance has not answered, so nothing closes the question.
+  func testATapBesideAQuestionUnderWayDoesNothing() {
+    open("Servers") // the pages that begin with a sheet keep it whatever happens
+    let row = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Vanaheim'")).firstMatch
+    XCTAssertTrue(row.waitForExistence(timeout: 5))
+    point(x: row.frame.midX, y: row.frame.midY).press(forDuration: 1)
+    for start in ["Leave ", "Leave"] {
+      let button = app.buttons.matching(NSPredicate(format: start == "Leave" ? "label == %@" : "label BEGINSWITH %@", start)).firstMatch
+      XCTAssertTrue(button.waitForExistence(timeout: 5), start)
+      button.tap()
+    }
+    let busy = app.buttons["Leaving…"].firstMatch
+    XCTAssertTrue(busy.waitForExistence(timeout: 5))
+    point(x: 200, y: 200).tap()
+    XCTAssertFalse(busy.waitForNonExistence(timeout: 2), "it was closed")
+  }
+
   private var message: XCUIElement { app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Björn, 19:52")).firstMatch }
 
   private func open(_ id: String) {

@@ -91,17 +91,18 @@ struct TextButton: View {
   var isDanger = false
   /// It is under way, and the title says so.
   var busy = false
+  var off = false
   let action: () -> Void
 
   var body: some View {
     Button(action: action) {
       HStack(spacing: Sizes.buttonGap) {
         if busy { Spinner() }
-        Text(ours: title).type(Type.body).foregroundStyle(busy ? look.colors.textQuiet : isDanger ? Colors.danger : quiet ? Colors.textStrong : look.colors.accentSign).multilineTextAlignment(.center)
+        Text(ours: title).type(Type.body).foregroundStyle(busy || off ? look.colors.textQuiet : isDanger ? Colors.danger : quiet ? Colors.textStrong : look.colors.accentSign).multilineTextAlignment(.center)
       }
       .frame(minHeight: Sizes.buttonSmall).contentShape(Rectangle())
     }
-    .buttonStyle(WordsStyle(busy: busy)).disabled(busy)
+    .buttonStyle(WordsStyle(busy: busy)).disabled(busy || off)
     .accessibilityLabel(Text(ours: title))
   }
 }

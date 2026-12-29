@@ -8,16 +8,33 @@ struct HomeScreen: View {
   let send: (HomeAction) -> Void
 
   var body: some View {
-    VStack(spacing: 0) {
+    page.withSheet(isOpen: state.sheet != nil, onClose: { if state.sheet?.isBusy == false { send(.closeSheet) } }) {
+      if let sheet = state.sheet { HomeSheetView(sheet: sheet, send: send) }
+    }
+  }
+
+  private var page: some View {
+    let isOpen = state.servers != nil, openServers = { send(isOpen ? .closeServers : .openServers) }
+    return VStack(spacing: 0) {
       if let line = state.connection { ConnectionLineView(line: line) }
       if let server = state.server {
-        HomeHeader(name: server.name, mentionsElsewhere: server.mentionsElsewhere, line: line(of: server), isLive: state.rows != .loading, openServers: { send(.openServers) }, search: { send(.search) })
+        HomeHeader(name: server.name, mentionsElsewhere: server.mentionsElsewhere, line: line(of: server), isLive: state.rows != .loading, isOpen: isOpen, openServers: openServers, search: isOpen ? nil : { send(.search) })
       } else if case .noServer(let instance, let handle) = state.rows {
-        HomeHeader(name: Words.settingsRedesignAboutGroupDilla(), mentionsElsewhere: 0, line: Words.a4InstanceName(instance: instance.shown.isolated, name: handle.isolated), isLive: false, openServers: { send(.openServers) }, search: nil)
+        HomeHeader(name: Words.settingsRedesignAboutGroupDilla(), mentionsElsewhere: 0, line: Words.a4InstanceName(instance: instance.shown.isolated, name: handle.isolated), isLive: false, isOpen: isOpen, openServers: openServers, search: nil)
       }
-      if case .channelGone(let channel) = state.notice {
-        BannerView(kind: .news, text: Words.cYouCanNoLongerSee(channel: channel.isolated)).padding(.top, Sizes.bannerMarginTop).padding(.horizontal, Sizes.marginBanner)
+      ZStack(alignment: .top) {
+        // Nothing below the open list is read or pressed.
+        channels.accessibilityElement(children: .contain).accessibilityHidden(isOpen)
+        if let servers = state.servers { ServerMenu(state: servers, send: send) }
       }
+    }
+    .background { Colors.ground.ignoresSafeArea() }
+    .announced(state.connection)
+  }
+
+  private var channels: some View {
+    VStack(spacing: 0) {
+      banner.padding(.top, Sizes.bannerMarginTop).padding(.horizontal, Sizes.marginBanner)
       Group {
         if state.hasGaps {
           WarningCard(title: Words.restoreGaps(), text: Words.b3YouCanUseDillaAs()) { send(.closeHistory) }
@@ -28,17 +45,31 @@ struct HomeScreen: View {
       .padding(.top, Sizes.listPadding).padding(.horizontal, Sizes.marginBanner)
       list.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
       if let bar = state.callBar { CallBarView(bar: bar) { send(.openCall) } mute: { send(.toggleMute) } leave: { send(.leaveCall) }.transition(look.reducedMotion ? .identity : .move(edge: .bottom)) }
-      TabsBar(active: .home, marks: state.tabs) { send(.tab($0)) }
+      TabsBar(active: .home, marks: state.tabs, isCovered: state.servers != nil) { send(.tab($0)) }
     }
-    .background { Colors.ground.ignoresSafeArea() }
-    .announced(state.connection)
+  }
+
+  /// One at a time, the graver one: a notice says why the list did not come, and a removal waits until that is over.
+  @ViewBuilder private var banner: some View {
+    let failed = state.rows == .failed, tryAgain = failed ? (title: Words.j1TryAgain(), action: { send(.tryAgain) }) : nil
+    switch state.notice {
+    case .appTooOld: BannerView(kind: .error, text: Words.shellBannerClientTooOld(), button: tryAgain)
+    case .instanceTooOld: BannerView(kind: .error, text: Words.shellBannerInstanceTooOld(), button: tryAgain)
+    case .channelGone(let channel) where !failed: BannerView(kind: .news, text: Words.cYouCanNoLongerSee(channel: channel.isolated))
+    default:
+      if failed {
+        BannerView(kind: .error, text: Words.shellBannerUnreachable(), button: tryAgain)
+      } else if let server = state.removedFrom {
+        BannerView(kind: .news, text: Words.removedNotice(server: server.isolated), button: (Words.shellBannerDismiss(), { send(.closeRemoved) }))
+      }
+    }
   }
 
   private func line(of server: ServerHead) -> String? {
-    if case .signedInAs(let handle) = state.notice { return Words.cAsName(name: handle.isolated) }
     if state.rows == .loading { return Words.c1LoadingChannels() }
+    if let handle = server.writesAs { return Words.cAsName(name: handle.isolated) }
     if state.rows == .failed { return nil }
-    return "\(Words.layoutSidebarOnline(n: server.online)) · \(Words.layoutSidebarInVoice(n: server.inVoice))"
+    return ServerCount(online: server.online, inVoice: server.inVoice).words
   }
 
   @ViewBuilder private var list: some View {
@@ -46,14 +77,7 @@ struct HomeScreen: View {
     case .loading: 
       // Under the server's name it stands already that they are loading.
       ScrollView { ChannelSkeleton().padding(.top, Sizes.listPadding) }.scrollDisabled(true).accessibilityHidden(state.server != nil)
-    case .failed:
-      ScrollView {
-        VStack(spacing: Sizes.emptyMarkBelow) {
-          Text(verbatim: Words.shellBannerUnreachable()).type(Type.body).foregroundStyle(Colors.text).multilineTextAlignment(.center)
-          SmallButton(title: Words.j1TryAgain()) { send(.tryAgain) }
-        }
-        .padding(Sizes.emptyPadding).frame(maxWidth: .infinity)
-      }
+    case .failed: Color.clear // the banner says it
     case .noServer: NoServer { send(.joinServer) }
     case .ready(let rows):
       ScrollView {

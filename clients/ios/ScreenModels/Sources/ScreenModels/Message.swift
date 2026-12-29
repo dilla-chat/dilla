@@ -3,8 +3,8 @@
 /// A piece of a message's text. People and channels lead by their id, never by the name: two can be called the same.
 public enum Span: Equatable, Sendable, Discreet {
   case plain(String)
-  case mention(id: String, name: String, you: Bool)
-  case channelLink(id: String, name: String)
+  case mention(id: RemoteId, name: String, you: Bool)
+  case channelLink(id: RemoteId, name: String)
   case link(Link)
   /// Hidden until it is touched.
   case spoiler(String)
@@ -278,8 +278,8 @@ public enum MessageAction: Equatable, Hashable, Sendable {
   /// The page that the preview is of.
   case openPreview
   case openLink(Link)
-  case openChannel(id: String)
-  case openPerson(id: String)
+  case openChannel(id: RemoteId)
+  case openPerson(id: RemoteId)
   /// The hidden text at this place among the spans.
   case showHidden(at: Int)
   case showBlocked

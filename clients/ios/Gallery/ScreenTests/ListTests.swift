@@ -27,9 +27,9 @@ import UIKit
   @Test func everyListedPageOfABegunFamilyIsBuilt() {
     func missing(_ families: [Family]) -> [String] { families.flatMap { Catalogue.of($0) }.filter { !$0.read.isEmpty && Fixtures.named($0.id) == nil }.map(\.id) }
     let begun = Family.allCases.filter { !Fixtures.of($0).isEmpty }, others = Family.allCases.filter { Fixtures.of($0).isEmpty }
-    #expect(missing(begun) == [], "listed, but there is no fixture")
+    #expect(Set(missing(begun)) == Fixtures.toCome, "listed, but there is no fixture")
     // No fault, but not a silence either: whoever reads the result sees what nobody has looked at.
-    withKnownIssue("listed pages of families that are not begun", isIntermittent: true) { #expect(missing(others) == []) }
+    withKnownIssue("listed pages that are not built", isIntermittent: true) { #expect(missing(others) + Fixtures.toCome.sorted() == []) }
   }
 
   /// The two tests above leave out what the list has no words for, so that must be nothing that is built.

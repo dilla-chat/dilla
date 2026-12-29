@@ -114,8 +114,10 @@ private let whole = ["שָׁלוֹם מי בא?", "مرحبا.pdf", "👩‍👩
     let everything: [Any] = [
       spans, excerpt, message, field, FieldState.open(field), FieldClosed.mayNotWrite(channel: secret), FieldClosed.safety(.personChanged(name: secret)), FieldAction.edit(secret), FieldAction.choose(.channel(secret)),
       MessageAction.openLink(address), MessageAction.react(emoji), EmojiState(query: secret, tab: .all, server: secret, groups: [EmojiGroup(emoji: [emoji])]), EmojiAction.search(secret), EmojiAction.choose(emoji),
-      rows, dms, DmRow(id: "id", people: [somebody], title: secret, preview: .noMessages, time: ""), MemberRow(person: somebody), server, ServersState(groups: [InstanceGroup(host: secret, handle: secret, servers: [server])]),
-      ServerHead(name: secret, online: 1, inVoice: 1), HeaderState(title: secret, line: secret), CallBar(place: .room(name: secret, server: secret), state: .muted), CallBar(place: .dm(title: secret), state: .muted),
+      rows, dms, DmRow(id: "id", people: [somebody], title: secret, preview: .noMessages, time: ""), MemberRow(person: somebody), server, ServersState(groups: [InstanceGroup(instance: Host.of("chat.midgard.example")!, handle: secret, servers: [server])]),
+      ServerHead(name: secret, online: 1, inVoice: 1, writesAs: secret), HomeState(server: nil, rows: .loading, removedFrom: secret), HomeSheet.channel(id: "id", name: secret, server: secret, isUnread: true, muted: false),
+      HomeSheet.server(id: "id", name: secret, isUnread: true, muted: false), HomeSheet.notify(id: "id", .channel(name: secret, server: secret, choice: nil, serverChoice: .all), failed: secret), HomeSheet.notify(id: "id", .server(name: secret, choice: .all)),
+      HomeSheet.leave(id: "id", server: secret, .failed(code: secret)), HeaderState(title: secret, line: secret), CallBar(place: .room(name: secret, server: secret), state: .muted), CallBar(place: .dm(title: secret), state: .muted),
       share, Output.Way.bluetooth(name: secret), Toast(id: "id", says: .blocked(name: secret)), Toast(id: "id", says: .noLongerInRoom(secret)), NewsLine.direct(person: secret), NewsLine.mention(person: secret, channel: secret, server: secret),
       SignInState(instance: secret, name: secret, password: Secret(secret)), SignInAction.editPassword(Secret(secret)), CodeState(instance: secret, handle: secret), StartState(invite: Secret(secret), address: secret), StartAction.editInvite(Secret(secret)),
       AddDeviceState(instance: secret, handle: secret, key: Secret(secret)), AddDeviceAction.edit(Secret(secret)), CodeAction.edit(Secret(secret)),
@@ -125,6 +127,20 @@ private let whole = ["שָׁלוֹם מי בא?", "مرحبا.pdf", "👩‍👩
       #expect(!printed.contains("troll") && !printed.contains("lunchbox"), "\(type(of: each))")
     }
     #expect("\(spans[4])" == "spoiler(\(length))" || "\(spans[4])".contains(length), "it tells the kind and the length")
-    #expect("\(spans[1])".contains("id: id"))
+    #expect("\(spans[1])".contains("id: RemoteId(id, 20)"), "an id, and no more of the instance than how long its name is")
+  }
+
+  /// Each instance picks its own ids, and one can pick those of another on purpose.
+  @Test func anIdIsOfItsInstance() {
+    let (mine, theirs) = (RemoteId(Host.of("one.example")!, "1"), RemoteId(Host.of("two.example")!, "1"))
+    #expect(mine != theirs && mine.key != theirs.key && !"\(theirs)".contains("two"))
+    #expect(HomeRow.channel(ChannelRow(id: mine, name: "a")).id != HomeRow.channel(ChannelRow(id: theirs, name: "a")).id && HomeRow.channel(ChannelRow(id: mine, name: "a")).id != HomeRow.voice(VoiceRow(id: mine, name: "a")).id)
+    #expect(ServerRow(id: mine, name: "a", initials: "A") != ServerRow(id: theirs, name: "a", initials: "A"))
+  }
+
+  @Test func onlyWhatIsUnderWayKeepsItsSheet() {
+    for state in [LeaveState.asked, .leaving, .failed(code: "x"), .noAnswer, .owner] { #expect(HomeSheet.leave(id: "a", server: "a", state).isBusy == (state == .leaving)) }
+    for state in RemoveState.allCases { #expect(HomeSheet.removeInstance(Host.of("one.example")!, state).isBusy == (state == .removing)) }
+    #expect(!HomeSheet.notify(id: "a", .server(name: "a", choice: .all)).isBusy)
   }
 }

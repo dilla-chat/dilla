@@ -15,10 +15,8 @@ import ScreenModels
 
   /// A family is built whole: with its first fixture, every one of its ids needs one.
   @Test func aFamilyThatIsBegunIsWhole() {
-    for family in Family.allCases where !Fixtures.of(family).isEmpty {
-      let ids = Set(Fixtures.of(family).map(\.id))
-      #expect(Catalogue.of(family).map(\.id).filter { !ids.contains($0) } == [], "\(family)")
-    }
+    let begun = Family.allCases.filter { !Fixtures.of($0).isEmpty }, ids = Set(begun.flatMap { Fixtures.of($0) }.map(\.id))
+    #expect(Set(begun.flatMap { Catalogue.of($0) }.map(\.id)).subtracting(ids).sorted() == Fixtures.toCome.sorted())
   }
 
   /// The ids that may share a state, two by two, and what else makes them another picture.

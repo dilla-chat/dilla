@@ -6,6 +6,8 @@ struct TabsBar: View {
   @Environment(\.look) private var look
   let active: HomeTab
   let marks: TabMarks
+  /// Something lies over the page, which hides it from the reader. A bar of tabs has to be told, or a test still finds it.
+  var isCovered = false
   let open: (HomeTab) -> Void
 
   var body: some View {
@@ -37,6 +39,7 @@ struct TabsBar: View {
     .accessibilityLabel(Text(said: name(tab)))
     .accessibilityValue(Text(said: said(mark)))
     .accessibilityAddTraits(isActive ? .isSelected : [])
+    .outOfReach(if: isCovered)
     .accessibilityShowsLargeContentViewer { Label { Text(verbatim: name(tab)) } icon: { icon(tab) } }
   }
 

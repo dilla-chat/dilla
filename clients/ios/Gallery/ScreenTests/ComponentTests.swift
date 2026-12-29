@@ -224,7 +224,7 @@ import UIKit
   /// Twelve things to press are in the list of the message. With one more, each is a stop of its own after it, in the order in which
   /// they are drawn.
   @Test(arguments: [12, 13]) func manyPartsAreStopsOfTheirOwn(count: Int) async throws {
-    let channels = (2..<count).flatMap { [Span.channelLink(id: "\($0)", name: "c\($0)"), .plain(" ")] }
+    let channels = (2..<count).flatMap { [Span.channelLink(id: idOf("\($0)"), name: "c\($0)"), .plain(" ")] }
     let message = MessageRow(
       id: "1", author: person(Cast.mira), time: "20:11", body: .text(channels), replyTo: .to(author: "Sam", quote("hello")), files: [.file(id: "f", name: "plan.pdf", about: "1 MB", .ready)], actions: [.reply])
     let sent = Played<MessageRow, MessageAction>(message)

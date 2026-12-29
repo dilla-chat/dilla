@@ -162,16 +162,14 @@ struct HomeHeader: View {
         VStack(alignment: .leading, spacing: Sizes.rowPreviewGap) {
           HStack(spacing: Sizes.serverSwitchGap) {
             ServerName(name: name)
-            if !look.isLarge {
-              (isOpen ? Icons.chevronUp : Icons.chevronDown).resizable().frame(width: Sizes.serverSwitchIcon, height: Sizes.serverSwitchIcon).foregroundStyle(isOpen ? look.colors.accentSign : Colors.textStrong)
-                .frame(width: Sizes.serverSwitchMark, height: Sizes.serverSwitchMark).background(isOpen ? Colors.tintAccent : .clear, in: Circle()).overlay { Circle().strokeBorder(isOpen ? look.colors.accentSign : look.colors.controlEdge) }
-            }
-            if mentionsElsewhere > 0 { MarkTag(mark: .mention(mentionsElsewhere)) }
+            if !look.isLarge { sign }
           }
           if let line { HStack(spacing: Sizes.connectionGap) {
             Circle().fill(isLive ? Colors.live : look.colors.textQuiet).frame(width: Sizes.onlineDot, height: Sizes.onlineDot)
             Text(ours: line).type(Type.interface).foregroundStyle(look.colors.textQuiet).multilineTextAlignment(.leading).anchorPreference(key: LinePlace.self, value: .bounds) { $0 }
           } }
+          // The name needs all of its line then. That it opens something is still to be seen.
+          if look.isLarge { HStack(spacing: Sizes.serverSwitchGap) { sign } }
         }
         .frame(maxWidth: .infinity, minHeight: Sizes.touchTarget, alignment: .leading).contentShape(Rectangle())
       }
@@ -203,6 +201,13 @@ struct HomeHeader: View {
     }
     .padding(EdgeInsets(top: Sizes.headerHomePaddingTop, leading: Sizes.headerHomePaddingStart, bottom: Sizes.headerHomePaddingBottom, trailing: Sizes.headerHomePaddingEnd))
     .overlay(alignment: .bottom) { look.colors.hairline.frame(height: 1) }
+  }
+
+  /// That the name opens a list, and how often this person was mentioned in the others. The open list says itself in which.
+  @ViewBuilder private var sign: some View {
+    (isOpen ? Icons.chevronUp : Icons.chevronDown).resizable().frame(width: Sizes.serverSwitchIcon, height: Sizes.serverSwitchIcon).foregroundStyle(isOpen ? look.colors.accentSign : Colors.textStrong)
+      .frame(width: Sizes.serverSwitchMark, height: Sizes.serverSwitchMark).background(isOpen ? Colors.tintAccent : .clear, in: Circle()).overlay { Circle().strokeBorder(isOpen ? look.colors.accentSign : look.colors.controlEdge) }
+    if mentionsElsewhere > 0 && !isOpen { MarkTag(mark: .mention(mentionsElsewhere)) }
   }
 }
 

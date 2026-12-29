@@ -99,6 +99,9 @@ extension View {
   /// The same for a part that is a stop of its own elsewhere.
   @ViewBuilder func unheard(if isPart: Bool) -> some View { if isPart { unheard() } else { self } }
 
+  /// Under something that has to be closed first, and so neither read nor pressed. The sweep passes it over.
+  @ViewBuilder func outOfReach(if isCovered: Bool) -> some View { if isCovered { accessibilityHidden(true).accessibilityIdentifier(OutOfReach.identifier) } else { self } }
+
   /// For a button with a label of its own: one stop for the reader, whose texts the system's audit still sees. Under a label alone
   /// it would not look at them, and with its children left out the button could not be pressed without a finger.
   func isOneButton() -> some View { accessibilityElement(children: .combine) }
@@ -113,6 +116,9 @@ public enum Sideways { public static let identifier = String(describing: Sideway
 
 /// The mark of what a test sees and a reader does not hear: see `unheard()`.
 public enum Unheard { public static let identifier = String(describing: Unheard.self) }
+
+/// The mark of what lies under something that has to be closed first: see `outOfReach(if:)`.
+public enum OutOfReach { public static let identifier = String(describing: OutOfReach.self) }
 
 /// The mark of a group with a name: what is in it are the stops, and the group itself is none.
 public enum NamedGroup { public static let identifier = String(describing: NamedGroup.self) }

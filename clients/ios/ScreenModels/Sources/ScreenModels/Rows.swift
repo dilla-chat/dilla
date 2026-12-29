@@ -11,7 +11,7 @@ public enum DmPreview: Equatable, Sendable, Discreet {
 }
 
 public struct DmRow: Equatable, Identifiable, Sendable, Discreet {
-  public let id: String
+  public let id: RemoteId
   /// Without this person; more than one is a group.
   public let people: [Person]
   public let title: String
@@ -22,7 +22,7 @@ public struct DmRow: Equatable, Identifiable, Sendable, Discreet {
   /// How long the call lasts that goes on in it.
   public let callTime: String?
 
-  public init(id: String, people: [Person], title: String, preview: DmPreview, time: String, mark: Mark = .none, muted: Bool = false, callTime: String? = nil) {
+  public init(id: RemoteId, people: [Person], title: String, preview: DmPreview, time: String, mark: Mark = .none, muted: Bool = false, callTime: String? = nil) {
     self.id = id
     self.people = people
     self.title = title.plain
@@ -38,7 +38,7 @@ public struct MemberRow: Equatable, Identifiable, Sendable {
   public let person: Person
   public let you: Bool
   public let isOwner: Bool
-  public var id: String { person.id }
+  public var id: RemoteId { person.id }
 
   public init(person: Person, you: Bool = false, isOwner: Bool = false) {
     self.person = person
@@ -59,15 +59,16 @@ public struct ServerCount: Equatable, Sendable {
 }
 
 public struct ServerRow: Equatable, Identifiable, Sendable, Discreet {
-  public let id: String
+  public let id: RemoteId
   public let name: String
   public let initials: String
   public let picture: PictureRef?
   public let count: ServerCount?
   public let mark: Mark
   public let isOpen: Bool
+  public let muted: Bool
 
-  public init(id: String, name: String, initials: String, picture: PictureRef? = nil, count: ServerCount? = nil, mark: Mark = .none, isOpen: Bool = false) {
+  public init(id: RemoteId, name: String, initials: String, picture: PictureRef? = nil, count: ServerCount? = nil, mark: Mark = .none, isOpen: Bool = false, muted: Bool = false) {
     self.id = id
     self.name = name.plain
     self.initials = initials.plain
@@ -75,20 +76,22 @@ public struct ServerRow: Equatable, Identifiable, Sendable, Discreet {
     self.count = count
     self.mark = mark
     self.isOpen = isOpen
+    self.muted = muted
   }
 }
 
 /// The servers of one account.
 public struct InstanceGroup: Equatable, Identifiable, Sendable, Discreet {
-  public let host: String
+  public let instance: Host
   public let handle: String
   public let reachable: Bool
+  /// When this phone was last connected to an instance that is not reachable now. Nobody may know, as where it never answered.
   public let lastSeen: String?
   public let servers: [ServerRow]
-  public var id: String { "\(handle) \(host)" }
+  public var id: Host { instance }
 
-  public init(host: String, handle: String, reachable: Bool = true, lastSeen: String? = nil, servers: [ServerRow]) {
-    self.host = host.plain
+  public init(instance: Host, handle: String, reachable: Bool = true, lastSeen: String? = nil, servers: [ServerRow]) {
+    self.instance = instance
     self.handle = handle.plain
     self.reachable = reachable
     self.lastSeen = lastSeen?.plain

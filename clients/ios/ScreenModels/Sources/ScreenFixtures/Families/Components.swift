@@ -59,7 +59,7 @@ extension Fixtures {
     ])),
     page("K-1-navigation:part=servers", .home(
       ServerHead(name: Cast.midgard.name, online: 4, inVoice: 3, mentionsElsewhere: 2),
-      ServersState(groups: [InstanceGroup(host: Cast.midgard.host, handle: Cast.midgard.handle, servers: [
+      ServersState(groups: [InstanceGroup(instance: Cast.midgard.at.instance, handle: Cast.midgard.handle, servers: [
         server(Cast.midgard, isOpen: true), server(Cast.vanaheim, .mention(2)), server(Cast.bridgeWatch, .new(5), ServerCount(online: 1, inVoice: 3)),
       ])]),
       isOpen: true)),
@@ -71,37 +71,37 @@ extension Fixtures {
   ]
 
   private static func server(_ server: CastServer, _ mark: Mark = .none, _ count: ServerCount? = nil, isOpen: Bool = false) -> ServerRow {
-    ServerRow(id: server.id, name: server.name, initials: AvatarRule.initials(of: server.name), count: count, mark: mark, isOpen: isOpen)
+    ServerRow(id: server.at, name: server.name, initials: AvatarRule.initials(of: server.name), count: count, mark: mark, isOpen: isOpen)
   }
 
   // MARK: 2
 
-  private static let unread = ChannelRow(id: "unread", name: Cast.Channels.general, last: LastMessage(author: Cast.mira.name, quote(Cast.Messages.shortList)), mark: .new(3))
-  private static let loot = ChannelRow(id: "loot", name: Cast.Channels.loot, last: LastMessage(author: Cast.lin.name, quote("@\(Cast.ada.name) \(Cast.Messages.whichChest)")), mark: .mention(1))
+  private static let unread = ChannelRow(id: idOf("unread"), name: Cast.Channels.general, last: LastMessage(author: Cast.mira.name, quote(Cast.Messages.shortList)), mark: .new(3))
+  private static let loot = ChannelRow(id: idOf("loot"), name: Cast.Channels.loot, last: LastMessage(author: Cast.lin.name, quote("@\(Cast.ada.name) \(Cast.Messages.whichChest)")), mark: .mention(1))
   private static let inLounge = [
     VoicePerson(person: mira, speaking: true), VoicePerson(person: sam, sharing: true), VoicePerson(person: bjorn, voice: .muted), VoicePerson(person: lin, voice: .deafened),
   ]
 
   private static let rows: [Fixture] = [
     page("K-2-rows", .channels([
-      .channel(ChannelRow(id: "rest", name: Cast.Channels.general)), .channel(unread), .channel(loot), .channel(ChannelRow(id: "selected", name: Cast.Channels.general)),
-      .channel(ChannelRow(id: "officers", name: Cast.Channels.officers, isPrivate: true)), .channel(ChannelRow(id: "patch-notes", name: Cast.Channels.patchNotes, muted: true)),
-      .voice(VoiceRow(id: "lounge", name: Cast.Rooms.lounge, count: 3)), .channel(ChannelRow(id: "long", name: Cast.Channels.longName, mark: .new(12))),
-      .channel(ChannelRow(id: "planning", name: Cast.Channels.planning, checking: true)),
+      .channel(ChannelRow(id: idOf("rest"), name: Cast.Channels.general)), .channel(unread), .channel(loot), .channel(ChannelRow(id: idOf("selected"), name: Cast.Channels.general)),
+      .channel(ChannelRow(id: idOf("officers"), name: Cast.Channels.officers, isPrivate: true)), .channel(ChannelRow(id: idOf("patch-notes"), name: Cast.Channels.patchNotes, muted: true)),
+      .voice(VoiceRow(id: idOf("lounge"), name: Cast.Rooms.lounge, count: 3)), .channel(ChannelRow(id: idOf("long"), name: Cast.Channels.longName, mark: .new(12))),
+      .channel(ChannelRow(id: idOf("planning"), name: Cast.Channels.planning, checking: true)),
     ], selected: "selected")),
     page("K-2-rows:part=categories", .categories([
-      .category(CategoryRow(id: "raids", name: Cast.Categories.raids, shown: 1, total: 1)), .channel(ChannelRow(id: "loot", name: Cast.Channels.loot)),
-      .category(CategoryRow(id: "archive", name: Cast.Categories.archive, folded: true, shown: 0, total: 2)),
+      .category(CategoryRow(id: idOf("raids"), name: Cast.Categories.raids, shown: 1, total: 1)), .channel(ChannelRow(id: idOf("loot"), name: Cast.Channels.loot)),
+      .category(CategoryRow(id: idOf("archive"), name: Cast.Categories.archive, folded: true, shown: 0, total: 2)),
     ], [
-      .voice(VoiceRow(id: "lounge", name: Cast.Rooms.lounge, people: inLounge)), .voice(VoiceRow(id: "harbour", name: Cast.Rooms.harbour, people: [VoicePerson(person: ada, you: true)])),
+      .voice(VoiceRow(id: idOf("lounge"), name: Cast.Rooms.lounge, people: inLounge)), .voice(VoiceRow(id: idOf("harbour"), name: Cast.Rooms.harbour, people: [VoicePerson(person: ada, you: true)])),
     ])),
     page("K-2-rows:part=dms", .dms([
-      DmRow(id: "mira", people: [mira], title: Cast.mira.name, preview: .fromThem(quote(Cast.Messages.sendTheMap)), time: "20:14", mark: .new(2)),
-      DmRow(id: "bjorn", people: [Person(Cast.bjorn, .idle)], title: Cast.bjorn.name, preview: .fromYou(quote(Cast.Messages.atTheBridge)), time: "18:02"),
-      DmRow(id: "kari", people: [Person(Cast.kari, .offline)], title: Cast.kari.name, preview: .fromThem(quote(Cast.Messages.patchNotes)), time: Cast.times[2], muted: true),
-      DmRow(id: "group", people: [sam, lin, bjorn], title: "\(Cast.sam.name), \(Cast.lin.name), \(Cast.bjorn.name)", preview: .fromMember(name: Cast.lin.name, quote(Cast.Messages.whoBringsSnacks)), time: Cast.times[0], mark: .mention(1)),
-      DmRow(id: "call", people: [mira], title: Cast.mira.name, preview: .fromThem(quote(Cast.Messages.sendTheMap)), time: "now", callTime: "02:14"),
-      DmRow(id: "long", people: [Person(id: "long", name: Cast.Profiles.longName, handle: "max", initials: AvatarRule.initials(of: Cast.Profiles.longName))], title: Cast.Profiles.longName, preview: .noMessages, time: ""),
+      DmRow(id: idOf("mira"), people: [mira], title: Cast.mira.name, preview: .fromThem(quote(Cast.Messages.sendTheMap)), time: "20:14", mark: .new(2)),
+      DmRow(id: idOf("bjorn"), people: [Person(Cast.bjorn, .idle)], title: Cast.bjorn.name, preview: .fromYou(quote(Cast.Messages.atTheBridge)), time: "18:02"),
+      DmRow(id: idOf("kari"), people: [Person(Cast.kari, .offline)], title: Cast.kari.name, preview: .fromThem(quote(Cast.Messages.patchNotes)), time: Cast.times[2], muted: true),
+      DmRow(id: idOf("group"), people: [sam, lin, bjorn], title: "\(Cast.sam.name), \(Cast.lin.name), \(Cast.bjorn.name)", preview: .fromMember(name: Cast.lin.name, quote(Cast.Messages.whoBringsSnacks)), time: Cast.times[0], mark: .mention(1)),
+      DmRow(id: idOf("call"), people: [mira], title: Cast.mira.name, preview: .fromThem(quote(Cast.Messages.sendTheMap)), time: "now", callTime: "02:14"),
+      DmRow(id: idOf("long"), people: [Person(id: idOf("long"), name: Cast.Profiles.longName, handle: "max", initials: AvatarRule.initials(of: Cast.Profiles.longName))], title: Cast.Profiles.longName, preview: .noMessages, time: ""),
     ])),
     page("K-2-rows:part=members", .members([
       MemberRow(person: Person(Cast.sam, .doNotDisturb)), MemberRow(person: rota), MemberRow(person: mira, isOwner: true), MemberRow(person: Person(Cast.bjorn, .idle)),
@@ -138,7 +138,7 @@ extension Fixtures {
     return MessageRow(id: id, author: author, own: isMine, time: time, startsGroup: startsGroup, body: body, replyTo: replyTo, reactions: reactions, thread: thread, marks: marks, actions: actions ?? (isMine ? yours : theirs))
   }
   private static func to(_ person: Person, you: Bool = false) -> Span { .mention(id: person.id, name: person.name, you: you) }
-  private static let lootLink = Span.channelLink(id: "loot", name: Cast.Channels.loot)
+  private static let lootLink = Span.channelLink(id: idOf("loot"), name: Cast.Channels.loot)
 
   private static let theMap: [Span] = [to(ada, you: true), .plain(" the map is in "), lootLink, .plain(", see "), .link(link("\(Cast.Hosts.maps)/bridge")), .plain(" and ask "), to(bjorn)]
   private static let packing = message("packing", mira, "20:11", text(Cast.Messages.shortList))

@@ -65,7 +65,7 @@ import XCTest
   private static func collect(_ nodes: [XCUIElementSnapshot], inList: Bool, isSideways: Bool = false, into found: inout [Stop], _ filled: inout [CGRect], _ sideways: inout [CGRect]) {
     for node in nodes {
       let isControl = controls.contains(node.elementType)
-      if node.label.hasPrefix("Vertical scroll bar") || node.label.hasPrefix("Horizontal scroll bar") { continue }
+      if node.label.hasPrefix("Vertical scroll bar") || node.label.hasPrefix("Horizontal scroll bar") || node.identifier == OutOfReach.identifier { continue }
       let value = spokenValue(of: node)
       let parts = [node.label, value].filter { !$0.isEmpty }
       if isControl || (!lists.contains(node.elementType) && node.identifier != NamedGroup.identifier && !parts.isEmpty) {

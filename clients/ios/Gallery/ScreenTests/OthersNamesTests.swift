@@ -26,13 +26,17 @@ import Testing
     for place in places { for state in CallBar.State.allCases { await check(bad, "the call bar \(state)", CallBarView(bar: CallBar(place: place, time: "1:02", state: state), open: {}, mute: {}, leave: {})) } }
     for news in [NewsLine.direct(person: bad), .mention(person: bad, channel: bad, server: bad)] { await check(bad, "the news", NewsLineView(news: news, person: person(bad), open: {})) }
     await check(bad, "the sound output", OutputSheet(state: OutputState(outputs: [Output(id: "1", way: .bluetooth(name: bad))]), choose: { _ in }, more: {}, onClose: {}))
-    for notice in [HomeNotice.channelGone(bad), .signedInAs(handle: bad)] {
-      await check(bad, "Home", HomeScreen(state: HomeState(server: ServerHead(name: "x", online: 1, inVoice: 0), rows: .ready([]), notice: notice), send: { _ in }))
-    }
+    let head = ServerHead(name: "x", online: 1, inVoice: 0)
+    let homes = [
+      HomeState(server: head, rows: .ready([]), notice: .channelGone(bad)), HomeState(server: head, rows: .ready([]), removedFrom: bad), HomeState(server: ServerHead(name: "x", online: 1, inVoice: 0, writesAs: bad), rows: .ready([])),
+      HomeState(server: head, rows: .ready([]), sheet: .channel(id: "1", name: bad, server: bad, isUnread: true, muted: false)), HomeState(server: head, rows: .ready([]), sheet: .server(id: "1", name: bad, isUnread: true, muted: false, isOwner: true)),
+      HomeState(server: head, rows: .ready([]), sheet: .notify(id: "1", .channel(name: bad, server: bad, choice: nil, serverChoice: .all))), HomeState(server: head, rows: .ready([]), sheet: .leave(id: "1", server: bad, .asked)),
+    ]
+    for home in homes { await check(bad, "Home", HomeScreen(state: home, send: { _ in })) }
     await check(bad, "a banner", BannerView(kind: .news, text: "it is \(bad.isolated)", detail: "of \(bad.isolated)", button: ("to \(bad.isolated)", {})))
     await check(bad, "the explainer", names: 2, Explainer(icon: Icons.microphone, title: "in \(bad.isolated)", text: "of \(bad.isolated)", main: SheetAction(title: "x", action: {}), other: SheetAction(title: "y", action: {}), onClose: {}))
     await check(bad, "a question", names: 2, Question(title: "in \(bad.isolated)", text: "of \(bad.isolated)", main: SheetAction(title: "x", action: {}), onCancel: {}))
-    await check(bad, "the servers", names: 2, ServersDropdown(state: ServersState(groups: [group(bad, "1"), InstanceGroup(host: "y", handle: bad, servers: [])]), open: { _ in }, actions: { _ in }))
+    await check(bad, "the servers", names: 2, ServersDropdown(state: ServersState(groups: [group(bad, "1"), InstanceGroup(instance: Host.of("y.example")!, handle: bad, servers: [])]), open: { _ in }, actions: { _ in }, remove: { _ in }) {})
     await check(bad, "a header", PhoneHeader(state: HeaderState(title: bad, person: person(bad)), back: {}, press: { _ in }))
     await check(bad, "a header with a line", PhoneHeader(state: HeaderState(title: "x", line: bad), back: {}, press: { _ in }))
     await check(bad, "a member", MemberRowView(row: MemberRow(person: person(bad)), open: {}, actions: {}))
@@ -78,7 +82,7 @@ import Testing
     #expect(bar(.dm(title: bad)).detail == Words.k3DmDuringCallWithNameTime(name: alone, time: "1:02"))
     #expect(bar(.dm(title: bad), .rejoining).title == Words.j3RejoiningRoom(room: alone))
     #expect(NewsLineView(news: .mention(person: bad, channel: bad, server: bad), person: nil, open: {}).place == Words.iMentionedYouChannelServer(channel: alone, server: alone))
-    #expect(ServersDropdown.line(of: group(bad, "1")) == "\(alone) · \("@\(bad)".isolated)")
+    #expect(InstanceHeading(group: group(bad, "1"), remove: {}).line == "\("x.example".isolated) · \("@\(bad)".isolated)")
     #expect(MemberRowView(row: MemberRow(person: person(bad)), open: {}, actions: {}).line.contains("@\(bad)".isolated))
     #expect(PhoneHeader(state: HeaderState(title: "x", person: person(bad)), back: {}, press: { _ in }).line?.contains("@\(bad)".isolated) == true)
     #expect(SignInState(instance: bad, handle: bad).place == Words.a4InstanceName(instance: alone, name: alone))
@@ -86,5 +90,5 @@ import Testing
   }
 
   private func quote(_ text: String) -> Excerpt { MessageBody.text([.plain(text)]).excerpt()! }
-  private func group(_ bad: String, _ id: String) -> InstanceGroup { InstanceGroup(host: bad, handle: bad, servers: [ServerRow(id: id, name: "x", initials: "X")]) }
+  private func group(_ bad: String, _ id: String) -> InstanceGroup { InstanceGroup(instance: Host.of("x.example")!, handle: bad, servers: [ServerRow(id: RemoteId(Host.of("x.example")!, id), name: "x", initials: "X")]) }
 }

@@ -1,0 +1,163 @@
+import ScreenModels
+import SwiftUI
+
+/// What was asked for by holding something, and the questions that follow.
+struct HomeSheetView: View {
+  let sheet: HomeSheet
+  let send: (HomeAction) -> Void
+
+  var body: some View {
+    let close = { send(.closeSheet) }
+    switch sheet {
+    case .channel(let id, let name, let server, let isUnread, let muted, let notify):
+      ActionSheet(title: Words.s413ChannelActions(), actions: read(id, isUnread) + [
+        SheetAction(title: muted ? Words.cUnmute() : Words.androidMute()) { send(.mute(id: id, on: !muted)) },
+        SheetAction(title: Words.c2Notify(), side: "›", value: word(notify)) { send(.askNotify(id: id)) },
+        SheetAction(title: Words.shellPinsOpen()) { send(.openPins(id: id)) },
+        SheetAction(title: Words.messagesLinkCopy()) { send(.copyLink(id: id)) },
+      ], onClose: close) { About(name: name, server: server) }
+    case .server(let id, let name, let isUnread, let muted, let isOwner, let reachable):
+      let leave = SheetAction(
+        title: Words.settingsRedesignDangerLeave(server: name.isolated), detail: reachable ? Words.settingsRedesignDangerLeaveHint() : Words.c3CantBeReached(), isDanger: true, isOff: !reachable
+      ) { send(.askLeave(id: id)) }
+      ActionSheet(title: Words.createActions(), actions: read(id, isUnread) + [
+        SheetAction(title: muted ? Words.cUnmute() : Words.signalSettingsMenuMuteServer()) { send(.mute(id: id, on: !muted)) },
+        SheetAction(title: Words.c2Notify(), side: "›") { send(.askNotify(id: id)) },
+      ] + (isOwner ? [] : [leave]), onClose: close) { About(name: name) } below: { if isOwner { YouOwn(server: name) } }
+    case .notify(let id, let state, let failed): NotifySheet(state: state, failed: failed, choose: { send(.notify(id: id, $0)) }, onClose: close)
+    case .leave(let id, let server, let state): LeaveSheet(server: server.isolated, state: state, leave: { send(.leave(id: id)) }, onClose: close)
+    case .removeInstance(let instance, let state): RemoveSheet(host: instance.shown.isolated, state: state, remove: { send(.removeInstance(instance)) }, onClose: close)
+    }
+  }
+
+  private func read(_ id: RemoteId, _ isUnread: Bool) -> [SheetAction] { isUnread ? [SheetAction(title: Words.shellChannelsMarkRead()) { send(.markRead(id: id)) }] : [] }
+
+  private func word(_ choice: NotifyChoice?) -> String {
+    switch choice {
+    case nil: Words.notifyChannelDefault()
+    case .all: Words.c2AllMessages()
+    case .mentions: Words.c2MentionsOnly()
+    case .nothing: Words.c2Nothing()
+    }
+  }
+}
+
+/// What a sheet is about: a channel in its server, or a server alone.
+private struct About: View {
+  @Environment(\.look) private var look
+  let name: String
+  var server: String?
+
+  var body: some View {
+    let layout = look.isLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+    layout {
+      Text(verbatim: server == nil ? name : "# \(name)").type(Type.interface.semibold).foregroundStyle(Colors.textStrong)
+      if let server { Text(verbatim: look.isLarge ? server : " · \(server)").type(Type.interface).foregroundStyle(look.colors.textQuiet) }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .accessibilityElement(children: .ignore).accessibilityLabel(Text(said: [name, server].compactMap(\.self).joined(separator: " · "))).accessibilityAddTraits(.isStaticText)
+    .padding(EdgeInsets(top: Sizes.chipGap, leading: Sizes.sheetRowPadding, bottom: Sizes.fieldGap, trailing: Sizes.sheetRowPadding))
+  }
+}
+
+/// It stays open after a choice, so that a person sees what was chosen.
+private struct NotifySheet: View {
+  @Environment(\.look) private var look
+  let state: NotifyChoiceState
+  let failed: String?
+  let choose: (NotifyChoice?) -> Void
+  let onClose: () -> Void
+
+  var body: some View {
+    BottomSheet(size: .small, title: Words.c2Notify(), titled: .spoken, mayGrow: true, onClose: onClose) {
+      Text(verbatim: title.drawn).type(Type.large).foregroundStyle(Colors.text).accessibilityLabel(Text(said: title.name)).accessibilityAddTraits(.isHeader)
+        .padding(EdgeInsets(top: Sizes.chipGap, leading: Sizes.sheetRowPadding, bottom: Sizes.fieldGap, trailing: Sizes.sheetRowPadding))
+      if let failed { ProblemLine(text: didNotWork(failed) { Words.settingsErrorOther(code: $0) }).padding(.horizontal, Sizes.sheetRowPadding).padding(.bottom, Sizes.fieldGap) }
+      if case .channel(_, let server, let choice, let ofServer) = state {
+        PickRow(title: Words.signalSettingsMenuNotifyDefault(), detail: set(server.isolated, to: ofServer), isChosen: choice == nil) { choose(nil) }
+      }
+      PickRow(title: Words.signalSettingsMenuNotifyAll(), isChosen: state.choice == .all) { choose(.all) }
+      PickRow(title: Words.signalSettingsMenuNotifyMentions(), isChosen: state.choice == .mentions) { choose(.mentions) }
+      PickRow(title: Words.signalSettingsMenuNotifyNothing(), isChosen: state.choice == .nothing) { choose(.nothing) }
+      Text(verbatim: Words.c2OnThisIphoneChannelsNotify()).type(Type.interface).foregroundStyle(look.colors.textQuiet).fixedSize(horizontal: false, vertical: true)
+        .padding(.top, Sizes.fieldGap).padding(.horizontal, Sizes.sheetRowPadding)
+    }
+  }
+
+  private var title: (drawn: String, name: String) {
+    switch state {
+    case .channel(let name, _, _, _): ("# \(name)", name)
+    case .server(let name, _): (name, name)
+    }
+  }
+
+  private func set(_ server: String, to choice: NotifyChoice) -> String {
+    switch choice {
+    case .all: Words.c2ServerIsSetToAll(server: server)
+    case .mentions: Words.c2MidgardCrewIsSetTo(server: server)
+    case .nothing: Words.c2ServerIsSetToNothing(server: server)
+    }
+  }
+}
+
+private var whatAnOwnerDoes: String { "\(Words.c2HandItToAnotherMember()) \(Words.c2BothAreDoneInThe())" }
+
+/// In the place of leaving. The two sentences are one stop, and nothing to press.
+private struct YouOwn: View {
+  @Environment(\.look) private var look
+  let server: String
+
+  var body: some View {
+    let title = Words.c2YouOwnServer(server: server.isolated)
+    VStack(alignment: .leading, spacing: Sizes.textGapSmall) {
+      Text(ours: title).type(Type.interfaceLarge).foregroundStyle(Colors.text)
+      Text(verbatim: whatAnOwnerDoes).type(Type.interface).foregroundStyle(look.colors.textQuiet)
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .padding(.horizontal, Sizes.sheetRowPadding).padding(.vertical, Sizes.dropdownPadding).frame(minHeight: Sizes.sheetAction)
+    .overlay(alignment: .top) { look.colors.hairline.frame(height: 1) }
+    .accessibilityElement(children: .ignore).accessibilityLabel(Text(said: title.plain)).accessibilityValue(Text(said: whatAnOwnerDoes)).accessibilityAddTraits(.isStaticText)
+  }
+}
+
+private struct LeaveSheet: View {
+  let server: String
+  let state: LeaveState
+  let leave: () -> Void
+  let onClose: () -> Void
+
+  var body: some View {
+    switch state {
+    case .owner: Question(title: Words.c2YouOwnServer(server: server), text: whatAnOwnerDoes, main: SheetAction(title: Words.i1Ok(), action: onClose), hasOneAnswer: true, onCancel: onClose)
+    case .noAnswer: Question(title: title, text: Words.c2NoAnswerYet(), main: SheetAction(title: Words.j1TryAgain(), action: leave), other: SheetAction(title: Words.shellLightboxClose(), action: onClose), onCancel: onClose)
+    case .asked, .leaving, .failed:
+      let leaving = state == .leaving
+      Question(title: title, text: Words.adminLeaveBody(server: server), main: SheetAction(title: leaving ? Words.cLeaving() : Words.androidLeave(), isDanger: true, action: leave), wrong: wrong, busy: leaving ? .main : nil, onCancel: onClose)
+    }
+  }
+
+  private var title: String { Words.adminLeaveTitle(server: server) }
+  private var wrong: String? { if case .failed(let code) = state { didNotWork(code) { Words.adminLeaveErrorOther(code: $0) } } else { nil } }
+}
+
+private struct RemoveSheet: View {
+  let host: String
+  let state: RemoveState
+  let remove: () -> Void
+  let onClose: () -> Void
+
+  var body: some View {
+    let removing = state == .removing
+    Question(
+      title: Words.c3RemoveThisInstance(), text: Words.c3WhatThisPhoneHolds(host: host), main: SheetAction(title: removing ? Words.factorSettingsRemoveBusy() : Words.c3Remove(), isDanger: true, action: remove),
+      wrong: wrong, busy: removing ? .main : nil, onCancel: onClose)
+  }
+
+  private var wrong: String? {
+    switch state {
+    case .asked, .removing: nil
+    case .keyKept: Words.c3KeyWasNotDeleted(host: host)
+    case .unfinished: Words.c3RemovalIsNotFinished()
+    }
+  }
+}

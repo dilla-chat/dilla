@@ -40,3 +40,18 @@ public struct Host: Equatable, Hashable, Sendable, CustomStringConvertible, Cust
   public var description: String { "Host(\(shown.count))" }
   public var debugDescription: String { description }
 }
+
+/// What an instance calls something of its own: a server, a channel, a person or a conversation. Each instance picks its ids itself, and
+/// one can pick those of another on purpose, so an id alone names nothing.
+public struct RemoteId: Equatable, Hashable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
+  public let instance: Host
+  public let id: String
+
+  public init(_ instance: Host, _ id: String) { (self.instance, self.id) = (instance, id) }
+
+  /// What a list keeps of a row. No host has a space in it.
+  public var key: String { "\(instance.shown) \(id)" }
+
+  public var description: String { "RemoteId(\(id), \(instance.shown.count))" }
+  public var debugDescription: String { description }
+}

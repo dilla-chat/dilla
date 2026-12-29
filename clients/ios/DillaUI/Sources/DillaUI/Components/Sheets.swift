@@ -63,8 +63,8 @@ struct BottomSheet<Content: View>: View {
     VStack(spacing: 0) {
       Capsule().fill(Colors.controlEdge).frame(width: Sizes.sheetHandleWidth, height: Sizes.sheetHandleHeight)
       switch titled {
-      case .heading: Text(ours: title).type(Type.large).foregroundStyle(Colors.text).padding(EdgeInsets(top: Sizes.sheetTitleGap, leading: Sizes.sheetRowPadding, bottom: Sizes.sheetTitleGap, trailing: Sizes.sheetRowPadding)).frame(maxWidth: .infinity, alignment: .leading)
-      case .label: Text(ours: title).type(Type.micro).foregroundStyle(look.colors.textQuiet).padding(EdgeInsets(top: Sizes.sheetTitleGap, leading: Sizes.sheetRowPadding, bottom: Sizes.sheetTitleGap, trailing: Sizes.sheetRowPadding)).frame(maxWidth: .infinity, alignment: .leading)
+      case .heading: Text(ours: title).type(Type.large).foregroundStyle(Colors.text).padding(EdgeInsets(top: Sizes.sheetTitleGap, leading: Sizes.sheetRowPadding, bottom: Sizes.sheetTitleGap, trailing: Sizes.sheetRowPadding)).frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+      case .label: Text(ours: title).type(Type.micro).foregroundStyle(look.colors.textQuiet).padding(EdgeInsets(top: Sizes.sheetTitleGap, leading: Sizes.sheetRowPadding, bottom: Sizes.sheetTitleGap, trailing: Sizes.sheetRowPadding)).frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
       case .spoken: Color.clear.frame(height: Sizes.sheetTitleGap)
       }
     }
@@ -87,7 +87,7 @@ struct SheetPull {
 }
 
 /// As high as what is in it wants to be, up to a height; or always that high.
-private struct AtMost: Layout {
+struct AtMost: Layout {
   let height: CGFloat
   let fills: Bool
 
@@ -152,9 +152,7 @@ private struct WithSheet<Sheet: View>: ViewModifier {
           }
           .animation(isOpen ? Motion.sheetUp.animation(look) : leaves.map { .linear(duration: $0) } ?? Motion.sheetDown.animation(look), value: isOpen)
         }
-        // From when it begins to leave a sheet takes no finger any more, and until it is gone the page does not either: what it asked is
-        // answered, or is no question now.
-        .overlay { if isThere && !isOpen { Color.clear.contentShape(Rectangle()).ignoresSafeArea().accessibilityHidden(true) } }
+        // Until a sheet that leaves is gone, the page takes no finger either.
         .allowsHitTesting(isOpen || isThere)
       }
       .task(id: isOpen) {
@@ -189,7 +187,10 @@ struct SheetAction {
   var detail: String?
   /// Written after the title and as quietly as the detail: a state, or a "›" where something else opens.
   var side: String?
+  /// What is chosen now, before `side`. It is said too.
+  var value: String?
   var isDanger = false
+  var isOff = false
   let action: () -> Void
 }
 
@@ -201,39 +202,49 @@ struct SheetRow: View {
     Button(action: row.action) {
       HStack(spacing: Sizes.settingsRowGap) {
         VStack(alignment: .leading, spacing: Sizes.textGapSmall) {
-          Text(verbatim: row.title).type(Type.row).foregroundStyle(row.isDanger ? Colors.danger : Colors.text)
+          Text(verbatim: row.title).type(Type.row).foregroundStyle(row.isOff ? look.colors.textQuiet : row.isDanger ? Colors.danger : Colors.text)
           if let detail = row.detail { Text(verbatim: detail).type(Type.interface).foregroundStyle(look.colors.textQuiet) }
         }
         .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+        if let value = row.value { Text(verbatim: value).type(Type.interface).foregroundStyle(look.colors.textQuiet) }
         if let side = row.side { Text(verbatim: side).type(Type.interface).foregroundStyle(look.colors.textQuiet).accessibilityHidden(true) }
       }
       .padding(.horizontal, Sizes.sheetRowPadding).padding(.vertical, Sizes.dropdownPadding).frame(minHeight: Sizes.sheetAction)
     }
-    .buttonStyle(RowStyle())
+    .buttonStyle(RowStyle()).disabled(row.isOff)
     .isOneButton()
-    .accessibilityLabel(Text(said: row.title)).accessibilityValue(Text(said: row.detail ?? ""))
+    .accessibilityLabel(Text(said: row.title)).accessibilityValue(Text(said: [row.value, row.detail].compactMap(\.self).joined(separator: " · ")))
     .overlay(alignment: .top) { look.colors.hairline.frame(height: 1) }
   }
 }
 
 /// The sheet of a long press, and any other that is a list of things to do. What is dangerous stands last, and in red.
-struct ActionSheet<Top: View>: View {
+struct ActionSheet<Top: View, Below: View>: View {
   let title: String
   var titled = SheetTitle.spoken
   let actions: [SheetAction]
   let onClose: () -> Void
   /// Above the rows, such as the reactions of a message.
   @ViewBuilder let top: Top
+  /// After the rows, where something is said and not offered.
+  @ViewBuilder let below: Below
 
   var body: some View {
     BottomSheet(size: .small, title: title, titled: titled, mayGrow: true, onClose: onClose) {
       top
       ForEach(actions.indices, id: \.self) { SheetRow(row: actions[$0]) }
+      below
     }
   }
 }
 
-extension ActionSheet where Top == EmptyView {
+extension ActionSheet where Below == EmptyView {
+  init(title: String, titled: SheetTitle = .spoken, actions: [SheetAction], onClose: @escaping () -> Void, @ViewBuilder top: () -> Top) {
+    self.init(title: title, titled: titled, actions: actions, onClose: onClose, top: top) { EmptyView() }
+  }
+}
+
+extension ActionSheet where Top == EmptyView, Below == EmptyView {
   init(title: String, titled: SheetTitle = .spoken, actions: [SheetAction], onClose: @escaping () -> Void) {
     self.init(title: title, titled: titled, actions: actions, onClose: onClose) { EmptyView() }
   }
@@ -242,6 +253,8 @@ extension ActionSheet where Top == EmptyView {
 /// Asks before something that cannot be taken back. The main answer stands out, and the other below it does not: that is the way out,
 /// or on purpose the dangerous one, which nobody takes in passing then.
 struct Question: View {
+  enum Answer { case main, other }
+
   @Environment(\.look) private var look
   let title: String
   let text: String
@@ -250,17 +263,19 @@ struct Question: View {
   var other: SheetAction?
   /// Why the last answer came to nothing. It stands over the buttons.
   var wrong: String?
-  /// What was asked for is under way, and `other` says so: nothing takes it back, and nothing closes the sheet.
-  var otherIsBusy = false
+  /// What was asked for is under way, and this answer says so: nothing takes it back, and nothing closes the sheet.
+  var busy: Answer?
+  /// There is nothing to decide, only to read.
+  var hasOneAnswer = false
   let onCancel: () -> Void
 
   var body: some View {
-    BottomSheet(size: .small, title: title, mayGrow: true, onClose: { if !otherIsBusy { onCancel() } }) {
+    BottomSheet(size: .small, title: title, mayGrow: true, onClose: { if busy == nil { onCancel() } }) {
       VStack(spacing: Sizes.composerGap) {
         Text(ours: text).type(Type.interfaceLarge).foregroundStyle(look.colors.textQuiet).frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, Sizes.sheetPaddingBottom)
         if let wrong { ProblemLine(text: wrong).padding(.bottom, Sizes.sheetPaddingHorizontal - Sizes.composerGap) }
-        WideButton(title: main.title, kind: main.isDanger ? .danger : .main, off: otherIsBusy, action: main.action)
-        TextButton(title: other?.title ?? Words.adminCancel(), quiet: true, isDanger: other?.isDanger == true, busy: otherIsBusy, action: other?.action ?? onCancel)
+        WideButton(title: main.title, kind: main.isDanger ? .danger : .main, busy: busy == .main, saysBusy: true, off: busy != nil, action: main.action)
+        if !hasOneAnswer { TextButton(title: other?.title ?? Words.adminCancel(), quiet: true, isDanger: other?.isDanger == true, busy: busy == .other, off: busy != nil, action: other?.action ?? onCancel) }
       }
       .padding(.horizontal, Sizes.sheetRowPadding)
     }

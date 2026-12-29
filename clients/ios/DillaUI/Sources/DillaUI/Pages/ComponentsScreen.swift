@@ -83,8 +83,8 @@ private struct ComponentsScreen: View {
     case .tabs(let states): stack(states) { state in TabsBar(active: state.active, marks: state.marks) { _ in press() } }
     case .headers(let states): stack(states) { state in PhoneHeader(state: state.title.isEmpty ? HeaderState(title: Words.notifyTitle()) : state, back: press) { _ in press() } }
     case .home(let server, let servers, let isOpen):
-      HomeHeader(name: server.name, mentionsElsewhere: server.mentionsElsewhere, line: "\(Words.layoutSidebarOnline(n: server.online)) · \(Words.layoutSidebarInVoice(n: server.inVoice))", isLive: true, isOpen: isOpen, openServers: { send(.servers(isOpen: !isOpen)) }, search: press)
-      if isOpen { ServersDropdown(state: servers) { _ in send(.servers(isOpen: false)) } actions: { _ in press() } }
+      HomeHeader(name: server.name, mentionsElsewhere: server.mentionsElsewhere, line: ServerCount(online: server.online, inVoice: server.inVoice).words, isLive: true, isOpen: isOpen, openServers: { send(.servers(isOpen: !isOpen)) }, search: press)
+      if isOpen { ServersDropdown(state: servers) { _ in send(.servers(isOpen: false)) } actions: { _ in press() } remove: { _ in press() } below: {} }
     case .callBars(let bars): stack(bars) { bar in CallBarView(bar: bar, open: press, mute: press, leave: press) }
     case .lines(let lines, let banners, let name, let instance, let code):
       if let first = lines.first { ConnectionLineView(line: first) }
@@ -128,7 +128,7 @@ private struct ComponentsScreen: View {
 
   @ViewBuilder private func row(_ row: HomeRow, selected: String = "") -> some View {
     switch row {
-    case .channel(let channel): ChannelRowView(row: channel, isSelected: channel.id == selected, open: press, actions: press, markRead: press)
+    case .channel(let channel): ChannelRowView(row: channel, isSelected: channel.id.id == selected, open: press, actions: press, markRead: press)
     case .voice(let voice): VoiceRowView(row: voice, isLive: true, open: press, actions: press)
     case .category(let category): CategoryRowView(row: category, toggle: press)
     }

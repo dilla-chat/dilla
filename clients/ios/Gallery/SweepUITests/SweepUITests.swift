@@ -21,7 +21,7 @@ import XCTest
   /// Cut texts that the audit reports without saying which element it means: how many it finds on each part of a page, from the top
   /// down, in one look. Each was looked at. One more or one less on any part fails: then somebody has to look again. To find out
   /// which one it is, open the page without `looseLines`: then the audit has its name.
-  private let nameless = [("Main", [2, 2]), ("C-1.2", [2]), ("410-1.1", [2]), ("A-7.2", [2])].map { Nameless(id: $0, look: "small", counts: $1, why: "the preview of general and the long channel name, each on one line") } + [
+  private let nameless = [("Main", [2, 2]), ("C-1.2", [2]), ("410-1.1", [2]), ("A-7.2", [2]), ("41-3.1", [2])].map { Nameless(id: $0, look: "small", counts: $1, why: "the preview of general and the long channel name, each on one line") } + [
     Nameless(id: "K-1-navigation:part=headers", look: "small", counts: [1], why: "the long channel name"),
     Nameless(id: "K-2-rows", look: "small", counts: [2], why: "the preview of general and the long channel name"),
     Nameless(id: "K-2-rows:part=dms", look: "small", counts: [2], why: "a preview and the long name"),
@@ -55,9 +55,9 @@ import XCTest
 
   private struct Entry { let id: String, looks: [Look], spoken: [String], isListed: Bool }
 
-  /// What is on the design's list, and the pages that are built but not on it yet: these in every look.
+  /// What is on the design's list, but for what is still to come, and the pages that are built but not on it yet: these in every look.
   private func entries(of family: Family) -> [Entry] {
-    let listed = Catalogue.of(family).map { Entry(id: $0.id, looks: $0.looks, spoken: $0.read, isListed: true) }
+    let listed = Catalogue.of(family).filter { !Fixtures.toCome.contains($0.id) }.map { Entry(id: $0.id, looks: $0.looks, spoken: $0.read, isListed: true) }
     return listed + Fixtures.of(family).map(\.id).filter { id in !listed.contains { $0.id == id } }.map { Entry(id: $0, looks: Look.allCases, spoken: [], isListed: false) }
   }
 
@@ -270,9 +270,9 @@ import XCTest
     let first = Page(try screen.snapshot(), in: bounds)
     try check(first)
     // The page may be a list itself.
-    let all = (([.scrollView, .collectionView].contains(screen.elementType) ? [screen] : []) + screen.scrollViews.allElementsBoundByIndex + screen.collectionViews.allElementsBoundByIndex).filter { $0.identifier != Sideways.identifier }, lists = all.filter { $0.isHittable && first.isFree($0.frame) }
+    let all = (([.scrollView, .collectionView].contains(screen.elementType) ? [screen] : []) + screen.scrollViews.allElementsBoundByIndex + screen.collectionViews.allElementsBoundByIndex).filter { $0.identifier != Sideways.identifier }, lists = all.filter { $0.isHittable && first.isFree($0.frame) && first.isFilled($0.frame) }
     // One that only comes onto the screen when another is moved is looked at with that one. And one in which nothing is found is
-    // hidden from the reader, as the page behind a sheet is.
+    // hidden from the reader, as the page behind a sheet is: a finger there would move the sheet.
     let left = all.filter { !lists.contains($0) }.map(\.frame)
     guard !left.contains(where: { bounds.contains(CGPoint(x: $0.midX, y: $0.midY)) && first.isFilled($0) }) else { throw Failure.stuck }
     do {

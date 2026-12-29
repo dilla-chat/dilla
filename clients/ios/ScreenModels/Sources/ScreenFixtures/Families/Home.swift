@@ -1,3 +1,164 @@
+import ScreenModels
+
+// Home, with the list of servers and the sheets over it. Messages, Activity and search are not built yet.
 extension Fixtures {
-  static let home: [Fixture] = []
+  /// Of the families that are begun, what is still to come. It has to be exactly that: a page that is built leaves this list.
+  public static let toCome: Set<String> = [
+    "DMs", "DMs:state=loading", "DMs:state=failed", "DMs:state=actions", "DMs:state=notify", "DMs:state=notext",
+    "G-1.1", "G-1.2", "G-1.3", "States-G-1:state=alone", "States-G-1:state=nomatch", "States-G-1:state=refused", "States-G-1:state=noanswer", "States-G-1:state=noserver",
+    "Activity", "Activity:state=failed", "Activity:state=gone", "Activity:state=kinds", "G-2.2", "G-2.3",
+    "G-3.1", "G-3.2", "States-G-3:state=searching", "States-G-3:state=failed", "States-G-3:state=gone", "States-G-3:state=conversation",
+  ]
+
+  static let home: [Fixture] = [
+    here("Servers", open()),
+    here("41-3.1", catchingUp),
+    here("C-2.1", removed),
+    Fixture("C-2.2", folding(folded)(with(rows: folded), .toggleCategory(id: raids.id)), next: onHome(folded)),
+    here("C-3.1", asking(.channel(id: idOf(Cast.Channels.loot), name: Cast.Channels.loot, server: Cast.midgard.name, isUnread: true, muted: false))),
+    here("C-3.2", asking(.notify(id: idOf(Cast.Channels.loot), .channel(name: Cast.Channels.loot, server: Cast.midgard.name, choice: .all, serverChoice: .mentions)))),
+    here("C-4.1", asking(.leave(id: Cast.midgard.at, server: Cast.midgard.name, .asked))),
+    here("C-4.2", asking(.leave(id: Cast.midgard.at, server: Cast.midgard.name, .owner))),
+    here("C-5.1", open(lost("19:40"))),
+    here("C-5.2", asking(.removeInstance(Cast.bridgeWatch.at.instance, .asked))),
+    here("States-C-4:state=actions", asking(.server(id: Cast.vanaheim.at, name: Cast.vanaheim.name, isUnread: true, muted: false), over: servers)),
+    here("States-C-4:state=owner", asking(.server(id: Cast.midgard.at, name: Cast.midgard.name, isUnread: false, muted: false, isOwner: true), over: servers)),
+    here("States-C-4:state=noanswer", asking(.leave(id: Cast.midgard.at, server: Cast.midgard.name, .noAnswer))),
+    here("States-C-5:state=never", open(lost(nil))),
+    here("States-C-5:state=failed", asking(.removeInstance(Cast.bridgeWatch.at.instance, .keyKept))),
+    here("States-C-5:state=unfinished", asking(.removeInstance(Cast.bridgeWatch.at.instance, .unfinished))),
+  ]
+
+  private static func here(_ id: String, _ state: HomeState) -> Fixture {
+    switch state.sheet {
+    // The finger that moves the page may begin on a button, and the question would be another one after it.
+    case .leave, .removeInstance: return Fixture(id, state, sends: HomeAction.self)
+    default: break
+    }
+    // Nor does a pull close a sheet here: the sweep would go on behind it.
+    return state.sheet == nil ? Fixture(id, state, next: onHome(channels)) : Fixture(id, state) { state, action in action == .closeSheet ? state : onHome(channels)(state, action) }
+  }
+
+  // MARK: The servers
+
+  public static let servers = ServersState(groups: [
+    group(Cast.midgard, row(Cast.midgard, ServerCount(online: 4, inVoice: 3), isOpen: true), row(Cast.vanaheim, ServerCount(online: 2, inVoice: 0), .mention(2))),
+    group(Cast.bridgeWatch, row(Cast.bridgeWatch, ServerCount(online: 1, inVoice: 3), .new(5))),
+  ])
+
+  private static func lost(_ lastSeen: String?) -> ServersState {
+    ServersState(groups: [
+      group(Cast.midgard, row(Cast.midgard, ServerCount(online: 4, inVoice: 3), isOpen: true), row(Cast.vanaheim, ServerCount(online: 2, inVoice: 0))),
+      InstanceGroup(instance: Cast.bridgeWatch.at.instance, handle: Cast.bridgeWatch.handle, reachable: false, lastSeen: lastSeen, servers: [row(Cast.bridgeWatch, nil)]),
+    ])
+  }
+
+  private static func group(_ of: CastServer, _ servers: ServerRow...) -> InstanceGroup { InstanceGroup(instance: of.at.instance, handle: of.handle, servers: servers) }
+  private static func row(_ server: CastServer, _ count: ServerCount?, _ mark: Mark = .none, isOpen: Bool = false) -> ServerRow {
+    ServerRow(id: server.at, name: server.name, initials: AvatarRule.initials(of: server.name), count: count, mark: mark, isOpen: isOpen)
+  }
+  private static func named(_ id: RemoteId) -> String { Cast.servers.first { $0.at == id }?.name ?? "" }
+
+  // MARK: What Home shows
+
+  private static func with(rows: [HomeRow]) -> HomeState {
+    var next = atHome
+    next.rows = .ready(rows)
+    return next
+  }
+  private static func open(_ list: ServersState = servers) -> HomeState {
+    var next = atHome
+    next.servers = list
+    return next
+  }
+  private static func asking(_ sheet: HomeSheet, over list: ServersState? = nil) -> HomeState {
+    var next = atHome
+    (next.servers, next.sheet) = (list, sheet)
+    return next
+  }
+
+  private static let raids = CategoryRow(id: idOf("raids"), name: Cast.Categories.raids, shown: 6, total: 6)
+  private static func channel(_ name: String, by author: String? = nil, _ last: String? = nil, _ mark: Mark = .none, isPrivate: Bool = false, isSlow: Bool = false, checking: Bool = false) -> HomeRow {
+    .channel(ChannelRow(id: idOf(name), name: name, last: last.map { LastMessage(author: author, quote($0)) }, mark: mark, isPrivate: isPrivate, isSlow: isSlow, checking: checking))
+  }
+  /// As the boards of the states draw it: without the people.
+  private static let counted = HomeRow.voice(VoiceRow(id: idOf("lounge"), name: Cast.Rooms.lounge, count: 3))
+
+  private static let folded: [HomeRow] = [
+    counted, channel(Cast.Channels.general), channel(Cast.Channels.announcements, isSlow: true), .category(raids),
+    channel(Cast.Channels.loot, by: Cast.lin.name, "@\(Cast.ada.name) \(Cast.Messages.whichChest)", .mention(1)), channel(Cast.Channels.planning, by: Cast.bjorn.name, Cast.Messages.thursdayThen, .new(4)),
+    channel(Cast.Channels.longName), channel(Cast.Channels.patchNotes), channel(Cast.Channels.random), channel(Cast.Channels.market),
+    .category(CategoryRow(id: idOf("officers-category"), name: Cast.Categories.officers, shown: 1, total: 1)), channel(Cast.Channels.officers, isPrivate: true),
+    .voice(VoiceRow(id: idOf("afk"), name: Cast.Rooms.afk, isAfk: true)),
+  ]
+
+  private static let ofVanaheim: [HomeRow] = [
+    channel(Cast.Channels.market), channel(Cast.Channels.trades, by: Cast.kari.name, Cast.Messages.twoTorches, .new(1)), .voice(VoiceRow(id: idOf("hall"), name: Cast.Rooms.hall)),
+  ]
+  private static let removed: HomeState = {
+    var next = with(rows: ofVanaheim)
+    (next.server, next.removedFrom) = (ServerHead(name: Cast.vanaheim.name, online: 2, inVoice: 0), Cast.midgard.name)
+    return next
+  }()
+
+  private static let catchingUp: HomeState = {
+    var next = with(rows: [
+      counted, channels[1], channels[2], channel(Cast.Channels.loot, by: Cast.lin.name, Cast.Messages.whichChest, checking: true), channel(Cast.Channels.longName, checking: true),
+      .voice(VoiceRow(id: idOf("harbour"), name: Cast.Rooms.harbour)),
+    ])
+    next.connection = .catchingUp
+    return next
+  }()
+
+  // MARK: What a touch does
+
+  /// As far as this one screen shows it. `whole`: every row, for a category that is opened again.
+  static func onHome(_ whole: [HomeRow]) -> @Sendable (HomeState, HomeAction) -> HomeState {
+    { state, action in
+      var next = state
+      func change(_ id: RemoteId, _ row: (ChannelRow) -> ChannelRow) {
+        guard case .ready(let rows) = state.rows else { return }
+        next.rows = .ready(rows.map { if case .channel(let channel) = $0, channel.id == id { .channel(row(channel)) } else { $0 } })
+      }
+      switch action {
+      case .toggleCategory: return folding(whole)(state, action)
+      case .openServers: if state.server != nil { next.servers = servers }
+      case .closeServers: next.servers = nil
+      case .openServer(let id):
+        if id == Cast.midgard.at { return atHome }
+        next = with(rows: ofVanaheim)
+        next.server = id == Cast.vanaheim.at ? removed.server : ServerHead(name: Cast.bridgeWatch.name, online: 1, inVoice: 3, mentionsElsewhere: 2, writesAs: Cast.bridgeWatch.handle)
+      case .serverActions(let id):
+        let group = state.servers?.groups.first { $0.instance == id.instance }, isOurs = id == Cast.midgard.at
+        next.sheet = .server(id: id, name: named(id), isUnread: group?.servers.first { $0.id == id }?.mark != Mark.none, muted: false, isOwner: isOurs, reachable: group?.reachable != false)
+      case .channelActions(let id):
+        guard case .ready(let rows) = state.rows, let server = state.server else { break }
+        for case .channel(let row) in rows where row.id == id { next.sheet = .channel(id: id, name: row.name, server: server.name, isUnread: row.mark != .none, muted: row.muted) }
+      case .markRead(let id):
+        next.sheet = nil
+        change(id) { ChannelRow(id: $0.id, name: $0.name, last: $0.last, isPrivate: $0.isPrivate, isSlow: $0.isSlow, muted: $0.muted, checking: $0.checking) }
+      case .mute(let id, let on):
+        next.sheet = nil
+        change(id) { ChannelRow(id: $0.id, name: $0.name, last: $0.last, mark: $0.mark, isPrivate: $0.isPrivate, isSlow: $0.isSlow, muted: on, checking: $0.checking) }
+      case .askNotify(let id):
+        if case .channel(_, let name, let server, _, _, let notify) = state.sheet { next.sheet = .notify(id: id, .channel(name: name, server: server, choice: notify, serverChoice: .mentions)) }
+        else { next.sheet = .notify(id: id, .server(name: named(id), choice: .mentions)) }
+      case .notify(let id, let choice):
+        switch state.sheet {
+        case .notify(_, .channel(let name, let server, _, let ofServer), _): next.sheet = .notify(id: id, .channel(name: name, server: server, choice: choice, serverChoice: ofServer))
+        case .notify(_, .server(let name, let before), _): next.sheet = .notify(id: id, .server(name: name, choice: choice ?? before))
+        default: break
+        }
+      case .askLeave(let id): next.sheet = .leave(id: id, server: named(id), id == Cast.midgard.at ? .owner : .asked)
+      case .leave(let id): next.sheet = .leave(id: id, server: named(id), .leaving)
+      case .askRemoveInstance(let instance): next.sheet = .removeInstance(instance, .asked)
+      case .removeInstance(let instance): next.sheet = .removeInstance(instance, .removing)
+      case .openPins, .copyLink, .closeSheet: next.sheet = nil
+      case .closeRemoved: next.removedFrom = nil
+      case .closeHistory: next.hasGaps = false
+      default: break
+      }
+      return next
+    }
+  }
 }

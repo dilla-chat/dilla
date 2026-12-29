@@ -145,31 +145,33 @@ extension Fixtures {
 
   static let marks = TabMarks(messages: .new(2), activity: .mention(3))
 
+  public static let atHome = HomeState(server: head(mentionsElsewhere: 2), rows: .ready(channels), tabs: marks)
+
   private static let main: [Fixture] = [
-    Fixture("Main", HomeState(server: head(mentionsElsewhere: 2), rows: .ready(channels), tabs: marks), next: folding(channels)),
+    Fixture("Main", atHome, next: onHome(channels)),
     Fixture("C-1.1", HomeState(server: head(), rows: .loading, tabs: marks), next: folding([])),
     Fixture("C-1.2", HomeState(server: head(mentionsElsewhere: 2), connection: .offline, rows: .ready(sixRows), tabs: marks), next: folding(sixRows)),
-    Fixture("410-1.1", HomeState(server: head(), rows: .ready([.voice(VoiceRow(id: "lounge", name: Cast.Rooms.lounge, count: 3)), general, loot, long])), next: folding([])),
+    Fixture("410-1.1", HomeState(server: head(), rows: .ready([.voice(VoiceRow(id: idOf("lounge"), name: Cast.Rooms.lounge, count: 3)), general, loot, long])), next: folding([])),
   ]
 
   static func head(mentionsElsewhere: Int = 0) -> ServerHead {
     ServerHead(name: Cast.midgard.name, online: 4, inVoice: 3, mentionsElsewhere: mentionsElsewhere)
   }
 
-  private static let lounge = HomeRow.voice(VoiceRow(id: "lounge", name: Cast.Rooms.lounge, people: [
+  private static let lounge = HomeRow.voice(VoiceRow(id: idOf("lounge"), name: Cast.Rooms.lounge, people: [
     VoicePerson(person: Person(Cast.mira), speaking: true), VoicePerson(person: Person(Cast.sam), sharing: true), VoicePerson(person: Person(Cast.bjorn), voice: .muted),
   ]))
-  private static let general = HomeRow.channel(ChannelRow(id: "general", name: Cast.Channels.general, last: LastMessage(author: Cast.mira.name, quote(Cast.Messages.packingList)), mark: .new(3)))
-  private static let raids = HomeRow.category(CategoryRow(id: "raids", name: Cast.Categories.raids, shown: 3, total: 3))
-  private static let loot = HomeRow.channel(ChannelRow(id: "loot", name: Cast.Channels.loot, last: LastMessage(author: Cast.lin.name, quote("@\(Cast.ada.name) \(Cast.Messages.whichChest)")), mark: .mention(1)))
-  private static let long = HomeRow.channel(ChannelRow(id: "long", name: Cast.Channels.longName))
+  private static let general = HomeRow.channel(ChannelRow(id: idOf("general"), name: Cast.Channels.general, last: LastMessage(author: Cast.mira.name, quote(Cast.Messages.packingList)), mark: .new(3)))
+  private static let raids = HomeRow.category(CategoryRow(id: idOf("raids"), name: Cast.Categories.raids, shown: 3, total: 3))
+  private static let loot = HomeRow.channel(ChannelRow(id: idOf("loot"), name: Cast.Channels.loot, last: LastMessage(author: Cast.lin.name, quote("@\(Cast.ada.name) \(Cast.Messages.whichChest)")), mark: .mention(1)))
+  private static let long = HomeRow.channel(ChannelRow(id: idOf("long"), name: Cast.Channels.longName))
 
   private static let fewer: [HomeRow] = [lounge, general, raids, loot, long]
   /// As the boards draw it: fewer channels than there are.
-  static let sixRows: [HomeRow] = fewer + [.voice(VoiceRow(id: "harbour", name: Cast.Rooms.harbour))]
-  private static let channels: [HomeRow] = fewer + [
-    .channel(ChannelRow(id: "officers", name: Cast.Channels.officers, isPrivate: true)),
-    .voice(VoiceRow(id: "harbour", name: Cast.Rooms.harbour)), .voice(VoiceRow(id: "afk", name: Cast.Rooms.afk, isAfk: true)),
+  static let sixRows: [HomeRow] = fewer + [.voice(VoiceRow(id: idOf("harbour"), name: Cast.Rooms.harbour))]
+  static let channels: [HomeRow] = fewer + [
+    .channel(ChannelRow(id: idOf("officers"), name: Cast.Channels.officers, isPrivate: true)),
+    .voice(VoiceRow(id: idOf("harbour"), name: Cast.Rooms.harbour)), .voice(VoiceRow(id: idOf("afk"), name: Cast.Rooms.afk, isAfk: true)),
   ]
 
   /// Folds a category and opens it again. Folded, it keeps its channels with something new.
