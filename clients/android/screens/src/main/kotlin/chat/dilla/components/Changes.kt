@@ -37,6 +37,7 @@ import chat.dilla.design.isolated
 import chat.dilla.design.spokenName
 import chat.dilla.design.time
 import chat.dilla.model.Change
+import chat.dilla.model.ChangeOffer
 import chat.dilla.model.ChangeStep
 import chat.dilla.model.Emoji
 import chat.dilla.model.MessageAction
@@ -56,24 +57,36 @@ internal fun Emoji.written(spoken: Boolean = false): String = when (this) {
     is Emoji.Own -> if (spoken) isolated(name) else ":$name:"
 }
 
+/** What its row offers once it has failed, in this order. */
+internal fun Change.actions(): List<MessageAction> = when (offers) {
+    ChangeOffer.Retry -> listOf(MessageAction.RetryChange(id), MessageAction.DiscardChange(id))
+    ChangeOffer.Discard -> listOf(MessageAction.DiscardChange(id))
+    ChangeOffer.CopyOrDiscard -> listOfNotNull(if (text != null) MessageAction.CopyChange(id) else null, MessageAction.DiscardChange(id))
+    ChangeOffer.Nothing -> emptyList()
+}
+
 /** Under a message: each of its [changes] that is on its way or did not arrive, in a row of its own. They keep their order, and one that is tried again its place. */
 @Composable
 internal fun Changes(changes: List<Change>, onAction: (MessageAction) -> Unit) {
     if (changes.isEmpty()) return
-    // One guard for all of them: as a row goes, the next one stands under the finger.
-    val once = rememberOnceRead(changes.filter { it.step == ChangeStep.Failed }.map { it.id }, onAction)
-    Column(Modifier.padding(top = Sizes.textGapSmall)) { for (change in changes) key(change.id) { ChangeRow(change, once) } }
+    // Those that have been in sight. They stay so, also when the row of the message was scrolled away.
+    var seen by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    val shown = changes.filter { it.step == ChangeStep.Failed || it.id in seen }
+    // One guard for all of them: as a row comes or goes, another one stands under the finger.
+    val once = rememberOnceRead(shown.map { it.id }, onAction)
+    Column(Modifier.padding(top = Sizes.textGapSmall)) { for (change in changes) key(change.id) { ChangeRow(change, change in shown, once) { if (change.id !in seen) seen = ArrayList(seen + change.id) } } }
 }
 
 @Composable
-private fun ChangeRow(change: Change, once: (MessageAction) -> Unit) {
+private fun ChangeRow(change: Change, isShown: Boolean, once: (MessageAction) -> Unit, onSeen: () -> Unit) {
     val failed = change.step == ChangeStep.Failed
-    val (isOld, hasFailed) = rememberSaveable { mutableStateOf(failed) } to rememberSaveable { mutableStateOf(failed) }
+    val hasFailed = rememberSaveable { mutableStateOf(failed) }
+    val see by rememberUpdatedState(onSeen)
     // Most arrive at once, and then nothing moves for them.
     val wait = Dilla.time(Motion.changeRowAppearsAfter).toLong()
-    LaunchedEffect(Unit) { if (!isOld.value) { delay(wait); isOld.value = true } }
-    SideEffect { if (failed) { isOld.value = true; hasFailed.value = true } }
-    if (!isOld.value && !failed) return
+    LaunchedEffect(Unit) { if (!isShown) { delay(wait); see() } }
+    SideEffect { if (failed) { see(); hasFailed.value = true } }
+    if (!isShown) return
     val (name, said) = change.name() to change.name(spoken = true)
     val type = Type.`interface`
     val words: @Composable (Modifier) -> Unit = { modifier ->
@@ -87,8 +100,11 @@ private fun ChangeRow(change: Change, once: (MessageAction) -> Unit) {
     // While it is tried again they are not there, and the row stays as high as it was.
     val buttons: @Composable () -> Unit = {
         if (failed || hasFailed.value) Row(if (failed) Modifier else Modifier.clearAndSetSemantics {}.keepsPlace()) {
-            if (change.canRetry) WordButton(Words.shellMessageRetry(), { once(MessageAction.RetryChange(change.id)) }, type = type)
-            WordButton(Words.shellMessageDiscard(), { once(MessageAction.DiscardChange(change.id)) }, type = type, color = Colors.textStrong)
+            for (action in change.actions()) when (action) {
+                is MessageAction.DiscardChange -> WordButton(Words.shellMessageDiscard(), { once(action) }, type = type, color = Colors.textStrong)
+                is MessageAction.CopyChange -> WordButton(Words.d2ChangeRowCopyTheText(), { once(action) }, type = type)
+                else -> WordButton(Words.shellMessageRetry(), { once(action) }, type = type)
+            }
         }
     }
     if (Dilla.look.stacks) Column(Modifier.fillMaxWidth().heightIn(min = Sizes.changeRowHeight).padding(top = Sizes.rowPreviewGap)) { words(Modifier); Box(Modifier.offset(x = -Sizes.toastButtonPadding)) { buttons() } }
@@ -110,18 +126,19 @@ private fun Modifier.lifted(): Modifier = layout { measurable, room ->
 }
 
 /**
- * Once something is settled, the next one that failed stands in its place and may look the same. So after a tap, and after [what] is there has changed, the buttons take
- * none for so long that whoever taps again has seen which one it is.
+ * Once something is settled, by a tap or by itself, the next one stands in its place and may look the same. So after a tap, and after [what] is there has changed, the
+ * buttons take none for so long that whoever taps has seen which one it is. What is there at first has moved nothing, and waits for nobody.
  */
 @Composable
 internal fun rememberOnceRead(what: Any?, onAction: (MessageAction) -> Unit): (MessageAction) -> Unit {
     val act by rememberUpdatedState(onAction)
     val pressed = remember { mutableStateOf<Long?>(null) }
-    val began = remember(what) { SystemClock.uptimeMillis() }
+    val isFirst = remember { booleanArrayOf(true) }
+    val began = remember(what) { if (isFirst[0]) null.also { isFirst[0] = false } else SystemClock.uptimeMillis() }
     return { action ->
         val now = SystemClock.uptimeMillis()
         val last = pressed.value
-        if (last == null || now - last >= AFTER_A_TAP && now - began >= NEXT_IS_READ) { pressed.value = now; act(action) }
+        if ((last == null || now - last >= AFTER_A_TAP) && (began == null || now - began >= NEXT_IS_READ)) { pressed.value = now; act(action) }
     }
 }
 /** In milliseconds. */

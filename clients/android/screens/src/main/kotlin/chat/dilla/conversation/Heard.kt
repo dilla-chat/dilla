@@ -104,7 +104,7 @@ private class Failures {
         val now = mutableListOf<Failure>()
         for (row in rows.asReversed()) {
             val message = (row as? ConversationRow.Message)?.message ?: continue
-            if (MessageMark.NotSent in message.marks) now += Failure(message, null) else message.changes.filter { it.step == ChangeStep.Failed }.mapTo(now) { Failure(message, it) }
+            if (MessageMark.NotSent in message.marks) now += Failure(message, null) else message.shownChanges.filter { it.step == ChangeStep.Failed }.mapTo(now) { Failure(message, it) }
             if (message.id == oldest) break
         }
         val before = known

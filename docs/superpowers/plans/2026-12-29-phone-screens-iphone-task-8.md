@@ -71,7 +71,7 @@ Read `2026-12-25-phone-screens-iphone-after-task-6.md` and the file for task 7 f
 - `DmsState(rows: Loadable, online, connection?, callBar?, tabs, sheet?)`; `DmSheet`: `Actions(id, title, isUnread, muted, notify?)`, `Notify(id, state, failed?)`. Actions: `Open`, `Actions`, `MarkRead`, `Mute(id, on)`, `AskNotify`, `Notify(id, choice?)`, `CloseSheet`, `New`, `Search`, `TryAgain`, `Tab`, `OnCall`.
 - `NotifyChoiceState.Conversation(title, choice?, phoneChoice)`: no `choice` means "as the phone's own setting".
 - `NewDmState(query, people: Loadable, chosen, opening, failure?, hasServer, most = 10)`. `isFull` and `button` (off, message, start a group) follow from `chosen`; `canStart` from it and the failure; `hidesChosen`: more are ticked than are in sight.
-- `NewDmFailure`: `NoAnswer`, `CannotReceive`, `TooMany`, `Failed(code)`. **The next pick takes it away.** Actions: `Back`, `Search(query)`, `Pick(id, on)`, `Start`, `TryAgain`.
+- `NewDmFailure`: `NoAnswer`, `CannotReceive`, `TooMany`, `Failed(code)`. **The next pick takes it away, and so does `opening`:** the same failure twice then comes into sight twice, and is told once each time. Actions: `Back`, `Search(query)`, `Pick(id, on)`, `Start`, `TryAgain`.
 
 ### Rules
 - **A list whose rows change places stays still under a finger:** a press opens the row it began on. Whoever is at the top sees what comes there; whoever has gone down stays where they are. **Also when the highest row in sight is one that goes up,** to the top or below a row that stands there already: the list must not follow it, and the rows below it stay to the pixel. The same holds for Activity. The rows of Home do not change places by themselves.
@@ -133,7 +133,7 @@ Read `2026-12-25-phone-screens-iphone-after-task-6.md` and the file for task 7 f
 - A row is one stop: "unread", who, where, what, when. The "#" is drawn and not read. "Call back" is a stop of its own after the row.
 - What is new has a dot and the word "unread"; a missed call is told by its words, and its colour only adds to that.
 - **A deleted message:** the sentence in its place, and a tap still opens the conversation at that time.
-- **A channel that the person can no longer see:** neither who wrote nor what. A tap does nothing; a swipe to the left takes the row away, and a reader has the action "Dismiss".
+- **A channel that the person can no longer see:** neither who wrote nor what. A tap does nothing; a swipe to the left takes the row away, and a reader has the action "Dismiss". If the server refuses, the view-model brings the row back in its place, and nothing else happens.
 - The first line: the name at its own width, but no more than 0.6 of the line; the place has the rest and ends in "…"; the time stands at the right edge.
 - While they load, the grey bars are one stop: "Loading activity…". A channel that is gone is one stop as well. On Android a name alone did not make them one.
 - With the largest text the name, the place and the time stand under each other, and "Call back" under the row.

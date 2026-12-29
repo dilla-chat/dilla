@@ -112,6 +112,19 @@ class ActivityTest : OnPhone(home) {
             compose.waitForIdle()
             assertEquals(listOf(ActivityAction.Dismiss(gone.id)), sent)
         }
+        // The app has taken it away, and the answer was no: it is back where it was, as it was.
+        var shown by mutableStateOf(activity.copy(fresh = Loadable.Ready(listOf(gone) + fresh)))
+        show({ ActivityScreen(shown) { sent += it } }) {
+            fun place() = stop("unread · You can no longer see #officers.").boundsInRoot
+            val before = place()
+            compose.onNodeWithContentDescription("You can no longer see", substring = true).performTouchInput { swipeLeft() }
+            compose.runOnIdle { shown = shown.copy(fresh = Loadable.Ready(fresh)) }
+            compose.waitForIdle()
+            assertTrue(said().none { "officers" in it })
+            compose.runOnIdle { shown = shown.copy(fresh = Loadable.Ready(listOf(gone) + fresh)) }
+            compose.waitForIdle()
+            assertEquals(before, place())
+        }
     }
 
     /** What is new is told by a dot and by a word, and a missed call by its words and not by its colour alone. */

@@ -3609,6 +3609,17 @@
         }
       }
     },
+    "d2_change_row.copy_the_text": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "copy the text"
+          }
+        }
+      }
+    },
     "d2_change_row.discard_change": {
       "extractionState": "manual",
       "localizations": {

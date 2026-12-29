@@ -3,6 +3,7 @@ package chat.dilla.gallery
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -11,12 +12,14 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTouchInput
 import chat.dilla.conversation.Content
 import chat.dilla.conversation.ConversationAction
@@ -24,10 +27,13 @@ import chat.dilla.conversation.ConversationRow
 import chat.dilla.conversation.ConversationScreen
 import chat.dilla.conversation.ConversationSheet
 import chat.dilla.conversation.ConversationState
+import chat.dilla.design.Colors
+import chat.dilla.design.Sizes
 import chat.dilla.gallery.Written.message
 import chat.dilla.gallery.Written.text
 import chat.dilla.gallery.Written.unsent
 import chat.dilla.model.Change
+import chat.dilla.model.ChangeOffer
 import chat.dilla.model.ChangeStep
 import chat.dilla.model.Editing
 import chat.dilla.model.Emoji
@@ -136,6 +142,7 @@ class HeldMessageTest : OnPhone(conversation) {
     @Test fun whoReactedIsSaidAsFarAsItIsKnown() {
         val cases = listOf(
             by(1, you) to listOf("You reacted with 👍"),
+            by(0, her) to emptyList(),
             by(1, her) to listOf("Mira reacted with 👍"),
             by(2, you, her) to listOf("Mira and you reacted with 👍"),
             by(3, you, her, him) to listOf("Mira, Björn and you reacted with 👍"),
@@ -257,9 +264,107 @@ class HeldMessageTest : OnPhone(conversation) {
     }
 
     /** A later one of the same thing has arrived, and this one would undo it. */
-    @Test fun whatIsOvertakenCanOnlyBeGivenUp() = page(of(failed("1", MessageActionKind.Edit).copy(text = "older", canRetry = false))) {
-        assertTrue("${said()}", "discard" in said() && "retry" !in said())
+    @Test fun whatIsOvertakenCanOnlyBeGivenUp() = page(of(failed("1", MessageActionKind.Edit).copy(text = "older", offers = ChangeOffer.Discard))) {
+        assertEquals(listOf("discard"), buttons())
         assertEquals(listOf("Discard Edit"), actions().filter { "Edit" in it && it != "Edit" })
+    }
+    private fun buttons() = said().filter { it in listOf("retry", "copy the text", "discard") }
+
+    /** Whether it would undo something newer nobody knows after a new start. What was written is not lost all the same. */
+    @Test fun whatMayBeOvertakenCanBeCopied() {
+        val edit = failed("1", MessageActionKind.Edit).copy(text = "older", offers = ChangeOffer.CopyOrDiscard)
+        for (large in listOf(1f, 2f)) page(of(edit), large) {
+            assertEquals(listOf("copy the text", "discard"), buttons())
+            assertEquals(listOf("Edit · copy the text", "Discard Edit"), actions().filter { "Edit" in it && it != "Edit" })
+            tap("copy the text")
+            assertEquals(listOf<ConversationAction>(ConversationAction.Act("a", MessageAction.CopyChange("1"))), sent)
+        }
+        show({ ConversationScreen(of(edit)) { _, _ -> } }, 360, 640) { assertEquals("a small phone has room for it in one line", 1, part("Edit · not saved").layout().lineCount) }
+        page(of(edit.copy(text = null))) { assertEquals("there is no text to copy", listOf("discard"), buttons()) }
+    }
+
+    /** While the field holds the message, both would decide about the same words. */
+    @Test fun whatTheFieldHoldsIsDecidedThere() = page(of(failed("1", MessageActionKind.Edit).copy(text = "older", offers = ChangeOffer.Nothing), failed("2", MessageActionKind.Pin))) {
+        assertTrue("${said()}", "Edit · not saved" in said() && said().any { "2 changes not saved" in it })
+        assertEquals("those of the pin", listOf("retry", "discard"), buttons())
+        assertEquals(listOf("Retry Pin", "Discard Pin"), actions().filter { it.startsWith("Retry") || it.startsWith("Discard") })
+    }
+
+    /** Nothing can be done any more about a message that is gone. */
+    @Test fun aDeletedMessageHasNoChanges() = page(with(row("a").copy(body = MessageBody.Deleted, actions = emptyList(), changes = listOf(failed("1", MessageActionKind.Edit), failed("2", MessageActionKind.Pin))))) {
+        assertTrue("${said()}", isThere("message deleted") && !isThere("not saved"))
+        assertEquals(emptyList<String>(), actions())
+    }
+
+    /** One arrives while a finger comes down, and nobody has tapped before: the button there is that of another change. */
+    @Test fun aRowThatGoesByItselfLeavesTimeToRead() {
+        val (pin, delete, edit) = Triple(saving("1", MessageActionKind.Pin), failed("2", MessageActionKind.Delete), failed("3", MessageActionKind.Edit))
+        page(of(pin, delete, edit)) {
+            pass(1_100)
+            later()
+            assertTrue("${said()}", "Pin · saving…" in said())
+            change(of(delete, edit))
+            ShadowSystemClock.advanceBy(Duration.ofMillis(300))
+            fun first() = compose.onAllNodes(hasText("discard") and hasClickAction()).onFirst()
+            first().performClick()
+            assertEquals("nobody has read that yet", emptyList<ConversationAction>(), sent)
+            ShadowSystemClock.advanceBy(Duration.ofMillis(300))
+            first().performClick()
+            assertEquals(listOf<ConversationAction>(ConversationAction.Act("a", MessageAction.DiscardChange("2"))), sent)
+        }
+        // One that nobody sees yet moves nothing.
+        page(of(delete)) {
+            change(of(delete, saving("4", MessageActionKind.Pin)))
+            tap("discard")
+            assertEquals(1, sent.size)
+        }
+    }
+
+    /** What has waited its second does not wait again because somebody has looked elsewhere. */
+    @Test fun aRowIsThereAgainAfterAnotherLook() {
+        val many = (1..60).map { row("m$it") }
+        page(with(*many.toTypedArray(), row("a").copy(changes = listOf(saving("1", MessageActionKind.Pin))))) {
+            pass(1_100)
+            assertTrue("${said()}", isThere("Pin · saving…"))
+            compose.onNode(hasScrollToIndexAction()).performScrollToIndex(50)
+            assertTrue("it is out of sight", !isThere("Pin · saving…"))
+            compose.mainClock.autoAdvance = false
+            compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
+            compose.mainClock.advanceTimeByFrame()
+            assertTrue("${said()}", isThere("Pin · saving…"))
+            compose.mainClock.autoAdvance = true
+        }
+    }
+
+    /** The first stop counts what is there now. */
+    @Test fun theLengthOfAListIsThatOfNow() {
+        val sheet = ConversationSheet.Actions("a", recent)
+        fun first() = said().single { it.startsWith("Message actions") }
+        page(with(row("a"), sheet = sheet)) {
+            assertEquals("Message actions · 6 actions", first())
+            change(with(row("a").let { it.copy(actions = it.actions - MessageActionKind.Edit) }, sheet = sheet))
+            assertEquals("Message actions · 5 actions", first())
+        }
+    }
+
+    /** While there is more below, a mark at the right says so. */
+    @Test fun aMarkSaysThatTheListGoesOn() {
+        for ((height, goesOn) in listOf(560 to true, 1200 to false)) show({ ConversationScreen(with(row("a").let { it.copy(actions = it.actions + MessageActionKind.Pin) }, sheet = ConversationSheet.Actions("a", recent))) { _, _ -> } }, 360, height, 2f) {
+            assertEquals("at $height", goesOn, marked())
+            compose.runOnUiThread { list().config[SemanticsActions.ScrollBy].action?.invoke(0f, 5_000f) }
+            compose.waitForIdle()
+            assertEquals("at $height, at the end", false, marked())
+        }
+    }
+    /** Whether something of its colour is drawn where the mark goes, beside the rows. */
+    private fun marked(): Boolean {
+        val view = content
+        val drawn = android.graphics.Bitmap.createBitmap(view.width, view.height, android.graphics.Bitmap.Config.ARGB_8888)
+        compose.runOnUiThread { view.draw(android.graphics.Canvas(drawn)) }
+        val row = rowsOfTheSheet().first { it.boundsInRoot.height > 0 }
+        val at = (row.boundsInRoot.right - Sizes.sheetScrollMarkWidth.value * row.density / 2).toInt()
+        val count = (row.boundsInRoot.top.toInt() until view.height).count { drawn.getPixel(at, it) == Colors.controlEdgePhone.toArgb() }
+        return count > Sizes.sheetScrollMarkWidth.value * row.density
     }
 
     /** Two changes of one message have failed. What a person gives up is the one that they read, and never the message. */

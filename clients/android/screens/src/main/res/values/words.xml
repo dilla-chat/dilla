@@ -345,6 +345,7 @@
     <string name="d2_waiting_to_send_no_connection">Waiting to send · no connection</string>
     <string name="d2_change_row_change_not_saved">%1$s · not saved</string>
     <string name="d2_change_row_change_saving">%1$s · saving…</string>
+    <string name="d2_change_row_copy_the_text">copy the text</string>
     <string name="d2_change_row_discard_change">Discard %1$s</string>
     <plurals name="d2_change_row_n_changes_not_saved">
         <item quantity="one">%1$,d change not saved</item>

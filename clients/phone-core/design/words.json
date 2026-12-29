@@ -374,6 +374,7 @@
     "workspace.signOut"
   ],
   "own": {
+    "d2_change_row.copy_the_text": { "text": "copy the text", "where": "Open2-1" },
     "g5.this_search_text_is_too": { "text": "This search text is too long. Use fewer words.", "where": "States-G-3" },
     "g5.the_newest_n_are_shown": { "text": "The newest {n} messages are shown.", "where": "States-G-3" },
     "a1_start.your_people": { "text": "Your people.", "where": "Start" },

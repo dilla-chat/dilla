@@ -70,7 +70,7 @@ fun WhoReacted(reactions: List<Reaction>, first: Emoji?, onClose: () -> Unit) {
 private fun who(people: List<Reactor>, count: Int): String? {
     val names = people.mapIndexed { at, person -> if (!person.isYou) isolated(person.person.name) else if (at == 0) Words.shellMessageReactorYou() else Words.voiceRoomYou() }
     return when {
-        names.isEmpty() -> null
+        names.isEmpty() || count < 1 -> null
         names.size < count -> names.take(NAMED).let { "${it.joinToString()} ${Words.d4WhoReactedAndNMore(count - it.size)}" }
         count == 1 -> Words.shellMessageReactorsOne(names[0])
         count == 2 -> Words.shellMessageReactorsTwo(names[0], names[1])

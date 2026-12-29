@@ -1668,6 +1668,11 @@ object Words {
     fun d2ChangeRowChangeSaving(change: String): String =
         stringResource(R.string.d2_change_row_change_saving, change)
 
+    /** copy the text */
+    @Composable
+    fun d2ChangeRowCopyTheText(): String =
+        stringResource(R.string.d2_change_row_copy_the_text)
+
     /** Discard {change} */
     @Composable
     fun d2ChangeRowDiscardChange(change: String): String =

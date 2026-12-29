@@ -166,7 +166,7 @@ fun MessageView(message: MessageRow, onAction: (MessageAction) -> Unit, modifier
             if (message.preview != null) PreviewCard(message.preview, { onAction(MessageAction.OpenPreview) }, Modifier.padding(top = Sizes.attachmentGap), silent = isOne)
             if (message.reactions.isNotEmpty()) Reactions(message.reactions, canReact, onAction, silent = isOne, all = message.opened.reactions, onDown = { held.byPart = true })
             if (message.thread != null) ThreadChipView(message.thread, { onAction(MessageAction.OpenThread) }, silent = isOne)
-            if (MessageMark.NotSent !in message.marks) Changes(message.changes, onAction)
+            Changes(message.shownChanges, onAction)
         }
     }
 }
@@ -208,13 +208,17 @@ private fun Written(message: MessageRow, spans: List<Span>?, parts: List<Part>?,
     }
     val hanging = if (parts == null) emptyList() else message.files.spoken() + listOfNotNull(message.preview?.spoken()) + message.reactions.spoken(message.opened.reactions) + listOfNotNull(message.thread?.spoken())
     val canAct = message.actions.isNotEmpty()
-    val failed = if (MessageMark.NotSent in message.marks) emptyList() else message.changes.filter { it.step == ChangeStep.Failed }
+    val failed = message.shownChanges.filter { it.step == ChangeStep.Failed }
     val actions = buildList {
         if (canAct) add(Part(openSheet, MessageAction.OpenActions))
         for (kind in message.actions) add(Part(kind.words(message.author.name), MessageAction.Do(kind)))
         for (change in failed.take(MOST_CHANGES)) {
-            if (change.canRetry) add(Part(Words.d2ChangeRowRetryChange(change.name(spoken = true)), MessageAction.RetryChange(change.id)))
-            add(Part(Words.d2ChangeRowDiscardChange(change.name(spoken = true)), MessageAction.DiscardChange(change.id)))
+            val name = change.name(spoken = true)
+            for (action in change.actions()) add(Part(when (action) {
+                is MessageAction.RetryChange -> Words.d2ChangeRowRetryChange(name)
+                is MessageAction.CopyChange -> "$name · ${Words.d2ChangeRowCopyTheText()}"
+                else -> Words.d2ChangeRowDiscardChange(name)
+            }, action))
         }
         // The thread stands below the reactions.
         val (last, others) = parts.orEmpty().partition { it.tap == MessageAction.OpenThread }
