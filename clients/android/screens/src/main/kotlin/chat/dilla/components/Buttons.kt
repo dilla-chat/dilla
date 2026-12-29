@@ -97,7 +97,7 @@ enum class ButtonKind { Main, Secondary, Aside, Danger, Join }
 /**
  * The wide button of a form. While it is off it keeps its place, raised and quiet; the reason stands near it. [busy]: it is off
  * because the instance was asked, which a reader is told unless the words themselves say it ([saysBusy]). [arrow]: the "→" of the way
- * on, which nobody hears. [light]: a way beside the main one, lower and in regular letters.
+ * on. An arrow is a drawing, also inside of [text]: nobody hears it, and what stands behind it is a part of its own. [light]: a way beside the main one, lower and in regular letters.
  */
 @Composable
 fun DillaButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, kind: ButtonKind = ButtonKind.Main, enabled: Boolean = true, busy: Boolean = false, saysBusy: Boolean = false, arrow: Boolean = false, light: Boolean = false) {
@@ -131,7 +131,8 @@ fun DillaButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier
         Arrangement.spacedBy(Sizes.buttonGap, Alignment.CenterHorizontally), Alignment.CenterVertically,
     ) {
         if (busy) Spinner()
-        DillaText(text, type, Modifier.weight(1f, fill = false), ink, TextAlign.Center)
+        val said = text.replace(" → ", ", ").removeSuffix(" →")
+        DillaText(text, type, Modifier.weight(1f, fill = false).then(if (said == text) Modifier else Modifier.semantics { spokenName = said }), ink, TextAlign.Center)
         if (arrow) DillaText("→", type, Modifier.unspoken(), ink)
     }
 }

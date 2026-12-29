@@ -168,6 +168,37 @@ class ComponentTest : OnStage() {
         assertEquals(listOf("Before", "Opens it"), said())
     }
 
+    /** Opened again before it was gone, it hears again. What a finger began on the leaving sheet comes to nothing. */
+    @Test fun aSheetOpenedAgainWhileItLeavesHears() {
+        var size by mutableStateOf(SheetSize.Small)
+        var isOpen by mutableStateOf(false)
+        val done = mutableListOf<String>()
+        show { SheetOver(if (isOpen) ({ BottomSheet(size, "Sheet", { done += "closed" }) { DillaButton("Inside", { done += "inside" }) } }) else null) { Box(Modifier.fillMaxSize().clickable { done += "page" }) } }
+        for (each in SheetSize.entries) for (held in listOf(false, true)) {
+            size = each
+            isOpen = true
+            done.clear()
+            compose.waitForIdle()
+            val root = compose.onAllNodes(isRoot())[0]
+            val at = compose.onNodeWithText("Inside").fetchSemanticsNode().boundsInRoot.center
+            fun turn(open: Boolean, frames: Int) { compose.runOnUiThread { isOpen = open }; repeat(frames) { compose.waitForIdle(); compose.mainClock.advanceTimeByFrame() } }
+            compose.mainClock.autoAdvance = false
+            // Two frames: the button has moved, and is still under the finger.
+            turn(open = false, frames = 2)
+            if (held) root.performTouchInput { down(at) }
+            turn(open = true, frames = 2)
+            if (held) root.performTouchInput { up() }
+            compose.mainClock.autoAdvance = true
+            compose.waitForIdle()
+            assertEquals("$size, held $held: from before", emptyList<String>(), done)
+            root.performTouchInput { click(at) }
+            compose.waitForIdle()
+            assertEquals("$size, held $held: a new tap", listOf("inside"), done)
+            isOpen = false
+            compose.waitForIdle()
+        }
+    }
+
     /** What it asked was answered, or is no question any more. Neither a new tap nor a finger that lay on a button when it began to leave does anything. */
     @Test fun aSheetThatLeavesTakesNoTap() {
         var size by mutableStateOf(SheetSize.Small)
@@ -315,13 +346,13 @@ class ComponentTest : OnStage() {
         assertEquals("the sheet's list, in its order", inTheSheet, twins.filterNot { it == "React" })
 
         val asked = mutableListOf<String>()
-        val dm = DmRow("mira", listOf(Cast.mira.person()), "Mira", DmPreview.NoMessages, "", Mark.New(2), muted = false, callTime = null)
+        val dm = DmRow(idOf("mira"), listOf(Cast.mira.person()), "Mira", DmPreview.NoMessages, "", Mark.New(2), muted = false, callTime = null)
         show {
             Column {
-                ChannelRow(HomeRow.Channel("general", "general", null, Mark.New(3)), {}, { asked += "channel" }, { asked += "read channel" })
+                ChannelRow(HomeRow.Channel(idOf("general"), "general", null, Mark.New(3)), {}, { asked += "channel" }, { asked += "read channel" })
                 DmRowView(dm, {}, { asked += "dm" }, { asked += "read dm" })
                 MemberRow(Cast.sam.person(), {}, { asked += "person" })
-                ServerList(listOf(ServerRow("crew", "Midgard Crew", "MC", null, Mark.None, isOpen = false)), {}, { asked += "server $it" })
+                ServerList(listOf(ServerRow(idOf("crew"), "Midgard Crew", "MC", null, Mark.None, isOpen = false)), {}, { asked += "server ${it.id}" })
             }
         }
         for (row in listOf("general, channel", "Mira · 2 new")) {
@@ -414,7 +445,7 @@ class ComponentTest : OnStage() {
             override fun iterator(): Iterator<T> = all.iterator().also { times++ }
         }
         val people = Asked(listOf(VoicePerson(Cast.mira.person())))
-        val room = HomeRow.Voice("lounge", "Lounge", people)
+        val room = HomeRow.Voice(idOf("lounge"), "Lounge", people)
         var home by mutableStateOf(HomeState(ServerHead("Midgard Crew", 4, 1, 0), null, HomeRows.Ready(listOf(room)), CallBar(CallPlace.Dm("Mira"), "02:14", CallBarState.Connected), TabMarks(Mark.None, Mark.None), null))
         val actions = Asked(listOf(MessageActionKind.CopyText))
         var field by mutableStateOf(FieldState.Open("", FieldPlace.Thread).copy(slowFor = "0:42"))
@@ -553,7 +584,7 @@ class ComponentTest : OnStage() {
         // And as many of them are drawn, not only said.
         val drawn = compose.onAllNodes(isRoot(), useUnmergedTree = true).fetchSemanticsNodes().flatMap { it.withAllBelow() }.mapNotNull { it.config.getOrNull(SemanticsProperties.Text)?.joinToString() }
         for (word in listOf("Mute", "Unmute", "Mic off", "Muted", "Deafen", "Undeafen", "Headset", "On", "Off", "online · @mira", "idle · @mira", "do not disturb · @mira", "offline · @mira")) assertTrue("$word in $drawn", word in drawn)
-        show { Column { for (mark in listOf(Mark.New(3), Mark.Mention(1))) DmRowView(DmRow("mira", listOf(Cast.mira.person()), "Mira", DmPreview.NoMessages, "", mark, muted = false, callTime = null), {}, {}, {}) } }
+        show { Column { for (mark in listOf(Mark.New(3), Mark.Mention(1))) DmRowView(DmRow(idOf("mira"), listOf(Cast.mira.person()), "Mira", DmPreview.NoMessages, "", mark, muted = false, callTime = null), {}, {}, {}) } }
         assertEquals(listOf("Mira · 3 new", "Mira · 1 mention"), said().filter { it.startsWith("Mira") && "new" in it || "mention" in it }.map { it.substringBefore(" · No") })
     }
 

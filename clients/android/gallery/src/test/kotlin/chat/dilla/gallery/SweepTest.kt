@@ -16,7 +16,7 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class SweepTest {
     @Test fun everyIdOfTheFamilyOpens() {
-        for (family in families) assertEquals(family.id, Catalogue.of(family).map { it.id }.sorted(), family.built.fixtures.map { it.id }.sorted())
+        for (family in families) assertEquals(family.id, Catalogue.of(family).map { it.id }.sorted(), (family.built.fixtures.map { it.id } + family.built.later).sorted())
         none(found.filter { it.check == null }.map { it.text } + families.flatMap { family -> likeness.problems(family.built.fixtures.map { it.id }, SHOW_THE_SAME) })
     }
 
@@ -44,20 +44,24 @@ class SweepTest {
 
     private companion object {
         /** Ids of a family that show the same on purpose, the first of them first, each with the reason. */
-        val SHOW_THE_SAME: Map<Pair<String, String>, String> = emptyMap()
+        val SHOW_THE_SAME: Map<Pair<String, String>, String> = mapOf(
+        )
 
         /** Pages with rows as a finger holds them, partly beyond the edge. The same rows stand in their place on other pages, where these checks see them. */
         val HELD_ASIDE = setOf("K-2-rows:part=swipes")
         val BY_PLACE = setOf(nothingLeavesTheSides, noTextIsCut, everyTextIsSeen)
 
         /** By id, the texts that keep their size at every text size, such as initials: what a view marks with fixedSize(). */
-        val DO_NOT_GROW: Map<String, Set<String>> = listOf("Start", "A-1.1", "A-1.2", "A-1.3", "Join", "Start:state=noaccount", "Start:state=unknown", "Start:state=unknowninvite", "Start:state=forget").associateWith { setOf("D") } + mapOf(
-            "Main" to setOf("MI", "SA", "BJ"),
+        val DO_NOT_GROW: Map<String, Set<String>> = listOf("Start", "A-1.1", "A-1.2", "A-1.3", "Join", "Start:state=noaccount", "Start:state=unknown", "Start:state=unfinished", "Start:state=unknowninvite", "Start:state=forget").associateWith { setOf("D") } + mapOf(
+            "Main" to setOf("MI", "SA", "BJ"), "Servers" to setOf("MI", "SA", "BJ", "MC", "VA", "BW"), "C-5.1" to setOf("MI", "SA", "BJ", "MC", "VA", "BW"),
+            "C-3.1" to setOf("MI", "SA", "BJ"), "C-3.2" to setOf("MI", "SA", "BJ"), "C-4.1" to setOf("MI", "SA", "BJ"), "C-4.2" to setOf("MI", "SA", "BJ"), "C-5.2" to setOf("MI", "SA", "BJ"),
             "K-1-navigation:part=headers" to setOf("MI"), "K-1-navigation:part=servers" to setOf("MC", "VA", "BW"),
             "K-2-rows:part=categories" to setOf("MI", "SA", "BJ", "LI", "AD"), "K-2-rows:part=dms" to setOf("MI", "BJ", "KA", "SA", "LI", "MV"),
             "K-2-rows:part=members" to setOf("SA", "RB", "MI", "BJ", "AD", "LI"), "K-2-rows:part=swipes" to setOf("MI"),
             "K-3-messages" to setOf("BJ", "AD", "MI", "LI", "RB", "VE", "SA", "KA"), "K-3-messages:part=cards" to setOf("MI", "RB"), "K-3-messages:part=field" to setOf("MI"), "K-3-messages:part=actions" to setOf("MI"),
             "K-5-calls:part=people" to setOf("AD", "MI", "SA", "BJ", "LI", "KA", "TO", "ED", "FI"),
+            "States-C-4:state=actions" to setOf("MI", "SA", "BJ", "MC", "VA", "BW"), "States-C-4:state=owner" to setOf("MI", "SA", "BJ", "MC", "VA", "BW"), "States-C-5:state=never" to setOf("MI", "SA", "BJ", "MC", "VA", "BW"),
+            "States-C-4:state=noanswer" to setOf("MI", "SA", "BJ"), "States-C-5:state=failed" to setOf("MI", "SA", "BJ"), "States-C-5:state=unfinished" to setOf("MI", "SA", "BJ"),
             "K-4-sheets:part=half" to setOf("MI", "BJ", "SA", "AD", "LI", "KA", "RB"),
         )
 

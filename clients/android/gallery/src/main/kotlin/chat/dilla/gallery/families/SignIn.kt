@@ -24,6 +24,7 @@ import chat.dilla.home.TabsAction
 import chat.dilla.home.TabsState
 import chat.dilla.home.VoicePerson
 import chat.dilla.model.ConnectionLine
+import chat.dilla.model.Forget
 import chat.dilla.model.Mark
 import chat.dilla.model.Progress
 import chat.dilla.model.Secret
@@ -62,16 +63,16 @@ private val code = CodeState(HOST, HANDLE, CodeKind.Authenticator, Secret(Cast.S
 private val addDevice = AddDeviceState.EnterKey(HOST, HANDLE, key = Secret(KEY.take(22)), helpers = KeyHelper.entries.toSet(), problem = null, adding = false)
 private val added = AddedState(HOST, HANDLE, Cast.Devices.phone, restored = Progress(3, 10))
 
-private val lounge = HomeRow.Voice("lounge", Cast.Rooms.lounge, listOf(
+private val lounge = HomeRow.Voice(idOf("lounge"), Cast.Rooms.lounge, listOf(
     VoicePerson(Cast.mira.person(), speaking = true), VoicePerson(Cast.sam.person(), live = true), VoicePerson(Cast.bjorn.person(), microphoneOff = true),
 ))
-private val general = HomeRow.Channel("general", Cast.Channels.general, LastMessage(Cast.mira.name, excerptOf(Cast.Messages.packingList)), Mark.New(3))
-private val raids = HomeRow.Category("raids", Cast.Categories.raids, folded = false, shown = 2, total = 2)
-private val loot = HomeRow.Channel("loot", Cast.Channels.loot, LastMessage(Cast.lin.name, excerptOf("@${Cast.ada.name} ${Cast.Messages.whichChest}")), Mark.Mention(1))
-private val longName = HomeRow.Channel("long", Cast.Channels.longName, last = null, mark = Mark.None)
-private val officers = HomeRow.Channel("officers", Cast.Channels.officers, last = null, mark = Mark.None, isPrivate = true)
-private val harbour = HomeRow.Voice("harbour", Cast.Rooms.harbour, emptyList())
-private val afk = HomeRow.Voice("afk", Cast.Rooms.afk, emptyList(), isAfk = true)
+private val general = HomeRow.Channel(idOf("general"), Cast.Channels.general, LastMessage(Cast.mira.name, excerptOf(Cast.Messages.packingList)), Mark.New(3))
+private val raids = HomeRow.Category(idOf("raids"), Cast.Categories.raids, folded = false, shown = 2, total = 2)
+private val loot = HomeRow.Channel(idOf("loot"), Cast.Channels.loot, LastMessage(Cast.lin.name, excerptOf("@${Cast.ada.name} ${Cast.Messages.whichChest}")), Mark.Mention(1))
+private val longName = HomeRow.Channel(idOf("long"), Cast.Channels.longName, last = null, mark = Mark.None)
+private val officers = HomeRow.Channel(idOf("officers"), Cast.Channels.officers, last = null, mark = Mark.None, isPrivate = true)
+private val harbour = HomeRow.Voice(idOf("harbour"), Cast.Rooms.harbour, emptyList())
+private val afk = HomeRow.Voice(idOf("afk"), Cast.Rooms.afk, emptyList(), isAfk = true)
 
 private val marks = TabMarks(messages = Mark.New(2), activity = Mark.Mention(3))
 internal val main = HomeState(
@@ -89,7 +90,7 @@ private fun typed(state: StartState, action: StartAction) = when (action) {
     StartAction.ForgetSignUp -> state.copy(unfinished = null)
     else -> state
 }
-private fun StartState.asking(whether: Boolean) = copy(unfinished = (unfinished as? Unfinished.Unknown)?.copy(forgetting = whether) ?: unfinished)
+private fun StartState.asking(whether: Boolean) = copy(unfinished = (unfinished as? Unfinished.Unknown)?.copy(forget = Forget.Asked.takeIf { whether }) ?: unfinished)
 private fun typed(state: SignInState, action: SignInAction) = when (action) {
     is SignInAction.EditName -> state.copy(name = action.text)
     is SignInAction.EditPassword -> state.copy(password = action.password)
@@ -115,7 +116,7 @@ internal fun signIn(id: String, state: SignInState) = fixture(id, state, next = 
 private fun enterCode(id: String, state: CodeState) = fixture(id, state, next = ::typed) { shown, send -> CodeScreen(shown, send) }
 private fun done(id: String, state: AddedState) = fixture(id, state) { shown, send: (AddedAction) -> Unit -> AddedScreen(shown, send) }
 private fun addDevice(id: String, state: AddDeviceState) = fixture(id, state, next = ::typed) { shown, send -> AddDeviceScreen(shown, send) }
-internal fun home(id: String, state: HomeState) = fixture(id, state, next = ::folded) { shown, send -> HomeScreen(shown, send) }
+internal fun home(id: String, state: HomeState, next: (HomeState, HomeAction) -> HomeState = ::afterOn) = fixture(id, state, next = next) { shown, send -> HomeScreen(shown, send) }
 private fun tabs(active: HomeTab, id: String) = fixture("Tabs:active=$id", TabsState(active, marks), next = { state, action: TabsAction -> if (action is TabsAction.Tab) state.copy(active = action.tab) else state }) { shown, send ->
     Box(Modifier.fillMaxSize()) { TabBar(shown, Modifier.align(Alignment.BottomCenter)) { send(TabsAction.Tab(it)) } }
 }
@@ -189,6 +190,6 @@ private fun SignInWalk() {
             AddDeviceScreen(state) { send(it); when (it) { AddDeviceAction.Add -> at = Step.Added; AddDeviceAction.Back -> back(); else -> Unit } }
         }
         Step.Added -> AddedScreen(added) { at = Step.Home }
-        Step.Home -> Shown("home", main, ::folded) { state, send -> HomeScreen(state, send) }
+        Step.Home -> Shown("home", main, ::afterOn) { state, send -> HomeScreen(state, send) }
     }
 }

@@ -65,9 +65,9 @@ fun DmRowView(row: DmRow, onOpen: () -> Unit, onActions: () -> Unit, onRead: () 
         presence?.takeIf { it != Presence.Offline }?.word(), Words.cMuted().takeIf { row.muted },
     ).joinToString(" · ")
     val (openSheet, markRead) = Words.s413ConversationActions() to Words.shellChannelsMarkRead()
-    SwipeToRead(isUnread, markRead, onRead, modifier) {
+    SwipeToRead(isUnread, markRead, onRead) {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = Sizes.dmRow).then(if (large) Modifier.lineBelow(Dilla.colors.hairline) else Modifier)
+            modifier.fillMaxWidth().heightIn(min = Sizes.dmRow).then(if (large) Modifier.lineBelow(Dilla.colors.hairline) else Modifier)
                 .combinedClickable(null, Touch.raised(Sizes.radiusRow), role = Role.Button, onLongClickLabel = openSheet, onLongClick = onActions, onClick = onOpen).semantics {
                     spokenName = said
                     customActions = listOfNotNull(

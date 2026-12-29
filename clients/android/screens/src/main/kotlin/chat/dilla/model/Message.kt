@@ -63,8 +63,8 @@ sealed interface MessageBody {
 /** A piece of a message's text. People and channels lead by their [Mention.id], never by the name: two can be called the same. */
 sealed interface Span {
     data class Plain(val text: String) : Span { override fun toString() = printed(text) }
-    data class Mention(val id: String, val name: String, val you: Boolean) : Span { override fun toString() = printed(name) }
-    data class ChannelLink(val id: String, val name: String) : Span { override fun toString() = printed(name) }
+    data class Mention(val id: RemoteId, val name: String, val you: Boolean) : Span { override fun toString() = printed(name) }
+    data class ChannelLink(val id: RemoteId, val name: String) : Span { override fun toString() = printed(name) }
     data class Link(val to: chat.dilla.model.Link) : Span
     data class Spoiler(val text: String) : Span { override fun toString() = printed(text) }
     data class Code(val text: String) : Span { override fun toString() = printed(text) }
@@ -185,8 +185,8 @@ sealed interface MessageAction {
     /** The page that the preview is of. */
     data object OpenPreview : MessageAction
     data class OpenLink(val to: Link) : MessageAction
-    data class OpenChannel(val id: String) : MessageAction
-    data class OpenPerson(val id: String) : MessageAction
+    data class OpenChannel(val id: RemoteId) : MessageAction
+    data class OpenPerson(val id: RemoteId) : MessageAction
     /** The hidden text at this place among the spans. */
     data class ShowHidden(val at: Int) : MessageAction
     data object ShowBlocked : MessageAction

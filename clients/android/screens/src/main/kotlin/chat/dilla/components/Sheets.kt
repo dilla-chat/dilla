@@ -318,15 +318,16 @@ private fun BoxScope.SheetHandle(isUp: Boolean, onMove: (Float) -> Unit) {
 
 /**
  * Something that can be done, in a sheet. [hint] stands at its right, [second] below it. [danger]: it cannot be undone, or it is about somebody.
- * [leadsOn]: another page or the phone's own comes next.
+ * [leadsOn]: another page or the phone's own comes next. Not [enabled]: [second] says why.
  */
-class SheetAction(val text: String, val hint: String? = null, val second: String? = null, val danger: Boolean = false, val leadsOn: Boolean = false, val onClick: () -> Unit)
+class SheetAction(val text: String, val hint: String? = null, val second: String? = null, val danger: Boolean = false, val leadsOn: Boolean = false, val enabled: Boolean = true, val onClick: () -> Unit)
 
 /** The one list of what can be done with something. [look]: the title of most says only to a reader what the list is about. */
 @Composable
-fun ActionSheet(title: String, actions: List<SheetAction>, onClose: () -> Unit, look: SheetTitle = SheetTitle.Unseen, above: (@Composable () -> Unit)? = null) = BottomSheet(SheetSize.Small, title, onClose, look = look) {
+fun ActionSheet(title: String, actions: List<SheetAction>, onClose: () -> Unit, look: SheetTitle = SheetTitle.Unseen, above: (@Composable () -> Unit)? = null, below: (@Composable () -> Unit)? = null) = BottomSheet(SheetSize.Small, title, onClose, look = look) {
     above?.invoke()
     for (action in actions) SheetRow(action)
+    below?.invoke()
 }
 
 /** A row of a sheet under a line. [press]: what a tap on it does. */
@@ -342,9 +343,9 @@ internal fun SheetLine(high: Dp, gap: Dp, press: Modifier, content: @Composable 
 @Composable
 private fun SheetRow(action: SheetAction) {
     val large = Dilla.look.stacks
-    SheetLine(Sizes.sheetAction, Sizes.settingsRowGap, Modifier.clickable(null, Touch.raised(Sizes.radiusCard), role = Role.Button, onClick = action.onClick)) {
+    SheetLine(Sizes.sheetAction, Sizes.settingsRowGap, Modifier.clickable(null, Touch.raised(Sizes.radiusCard), action.enabled, role = Role.Button, onClick = action.onClick)) {
         Column(Modifier.weight(1f), Arrangement.spacedBy(Sizes.textGapSmall)) {
-            DillaText(action.text, Type.row, color = if (action.danger) Colors.danger else Colors.text)
+            DillaText(action.text, Type.row, color = if (!action.enabled) Dilla.colors.textQuiet else if (action.danger) Colors.danger else Colors.text)
             if (action.second != null) DillaText(action.second, Type.`interface`, color = Dilla.colors.textQuiet)
             if (action.hint != null && large) DillaText(action.hint, Type.`interface`, color = Dilla.colors.textQuiet)
         }
@@ -357,13 +358,19 @@ private fun SheetRow(action: SheetAction) {
 @Composable
 fun Question(title: String, text: String, main: SheetAction, onCancel: () -> Unit) = Question(title, text, main, SheetAction(Words.adminCancel(), onClick = onCancel), onCancel)
 
-/** The [main] answer stands out, and the [other] below it does not. Where the dangerous one is the other, that is on purpose: nobody takes it in passing. */
+/**
+ * The [main] answer stands out, and the [other] below it does not. Where the dangerous one is the other, that is on purpose: nobody takes it in passing.
+ * [busy]: the main answer was given and is on its way, which its text says; until it is there nobody takes anything back. [otherIsBusy]: the same for the
+ * other. [wrong]: what became of it.
+ */
 @Composable
-fun Question(title: String, text: String, main: SheetAction, other: SheetAction, onClose: () -> Unit) = BottomSheet(SheetSize.Small, title, onClose) {
+fun Question(title: String, text: String, main: SheetAction, other: SheetAction?, onClose: () -> Unit, busy: Boolean = false, otherIsBusy: Boolean = false, wrong: String? = null) = BottomSheet(SheetSize.Small, title, { if (!busy && !otherIsBusy) onClose() }) {
     Column(Modifier.padding(horizontal = Sizes.sheetRowPadding)) {
         DillaText(text, Type.interfaceLarge, Modifier.padding(bottom = Sizes.sheetPaddingHorizontal), Dilla.colors.textQuiet)
-        DillaButton(main.text, main.onClick, kind = if (main.danger) ButtonKind.Danger else ButtonKind.Main)
-        TextButton(other.text, other.onClick, Modifier.padding(top = Sizes.rowPreviewGap).fillMaxWidth(), quiet = true, danger = other.danger)
+        if (wrong != null) FieldError(wrong, Modifier.padding(bottom = Sizes.sheetPaddingHorizontal))
+        DillaButton(main.text, main.onClick, kind = if (main.danger) ButtonKind.Danger else ButtonKind.Main, enabled = main.enabled, busy = busy, saysBusy = true)
+        if (other != null && otherIsBusy) DillaButton(other.text, other.onClick, Modifier.padding(top = Sizes.rowPreviewGap), ButtonKind.Danger, busy = true, saysBusy = true)
+        else if (other != null) TextButton(other.text, other.onClick, Modifier.padding(top = Sizes.rowPreviewGap).fillMaxWidth(), quiet = true, enabled = !busy, danger = other.danger)
     }
 }
 

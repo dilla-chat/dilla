@@ -28,19 +28,22 @@ import chat.dilla.join.FactorState
 import chat.dilla.join.InviteProblem
 import chat.dilla.join.JoinAction
 import chat.dilla.join.JoinScreen
-import chat.dilla.join.JoinState
 import chat.dilla.join.JoinServerAction
 import chat.dilla.join.JoinServerProblem
 import chat.dilla.join.JoinServerSheet
 import chat.dilla.join.JoinServerState
+import chat.dilla.join.JoinState
 import chat.dilla.join.NameProblem
 import chat.dilla.join.RecoveryKeyAction
 import chat.dilla.join.RecoveryKeyScreen
 import chat.dilla.join.RecoveryKeyState
 import chat.dilla.join.Terms
+import chat.dilla.model.Forget
+import chat.dilla.model.Held
 import chat.dilla.model.Host
 import chat.dilla.model.Mark
 import chat.dilla.model.Progress
+import chat.dilla.model.Refusal
 import chat.dilla.model.SecondFactor
 import chat.dilla.model.Secret
 import chat.dilla.signin.SignInProblem
@@ -54,6 +57,8 @@ private const val SHORTEST_PASSWORD = 12
 private val opened = JoinState(Secret(Cast.Invites.raid), HOST, known = false, problem = null, busy = false, leadsBack = false)
 private val account = AccountState(HOST, HANDLE, Secret(Cast.Secrets.password), nameProblem = null, passwordTooShort = false, terms = null, failure = null, busy = false)
 private val recoveryKey = RecoveryKeyState(HOST, HANDLE, Cast.Secrets.recoveryKey.chunked(4).map { Secret(it) }, saved = false)
+private val inDoubt = recoveryKey.copy(saved = true, held = Held.Unsure)
+private val asks = inDoubt.copy(refusal = Refusal.NameTaken, forget = Forget.Asked)
 private val factor = FactorState(HOST, HANDLE, passkeyPossible = true)
 private val authenticator = AuthenticatorState(HOST, HANDLE, Secret(Cast.Secrets.setupKey), digits = Secret("481204"), problem = null, busy = false)
 private val backupCodes = BackupCodesState(HOST, HANDLE, Cast.backupCodes.map { Secret(it) }, saved = false)
@@ -71,20 +76,31 @@ internal fun typed(state: AccountState, action: AccountAction) = when (action) {
 }
 /** Only the clock ends a wait. */
 private val AccountFailure?.afterAnEdit get() = takeIf { it is AccountFailure.TooManyTries }
-private fun ticked(state: RecoveryKeyState, action: RecoveryKeyAction) = if (action is RecoveryKeyAction.Tick) state.copy(saved = action.saved) else state
+private fun next(state: RecoveryKeyState, action: RecoveryKeyAction) = when (action) {
+    is RecoveryKeyAction.Tick -> state.copy(saved = action.saved)
+    RecoveryKeyAction.ForgetDevice -> state.copy(forget = Forget.Asked)
+    RecoveryKeyAction.KeepSignUp, RecoveryKeyAction.ForgetSignUp -> state.copy(forget = null)
+    else -> state
+}
+private fun next(state: FactorState, action: FactorAction) = when (action) {
+    FactorAction.ForgetDevice -> state.copy(forget = Forget.Asked)
+    FactorAction.KeepSignUp, FactorAction.ForgetSignUp -> state.copy(forget = null)
+    is FactorAction.Continue -> state
+}
 private fun typed(state: AuthenticatorState, action: AuthenticatorAction) = if (action is AuthenticatorAction.Edit) state.copy(digits = action.digits, problem = null) else state
 private fun ticked(state: BackupCodesState, action: BackupCodesAction) = if (action is BackupCodesAction.Tick) state.copy(saved = action.saved) else state
 
 private fun join(id: String, state: JoinState) = fixture(id, state, next = ::typed) { shown, send -> JoinScreen(shown, send) }
 private fun account(id: String, state: AccountState) = fixture(id, state, next = ::typed) { shown, send -> AccountScreen(shown, send) }
-private fun recoveryKey(id: String, state: RecoveryKeyState) = fixture(id, state, next = ::ticked) { shown, send -> RecoveryKeyScreen(shown, send) }
+private fun recoveryKey(id: String, state: RecoveryKeyState) = fixture(id, state, next = ::next) { shown, send -> RecoveryKeyScreen(shown, send) }
+private fun factor(id: String, state: FactorState) = fixture(id, state, next = ::next) { shown, send -> FactorScreen(shown, send) }
 private fun backupCodes(id: String, state: BackupCodesState) = fixture(id, state, next = ::ticked) { shown, send -> BackupCodesScreen(shown, send) }
 private fun authenticator(id: String, state: AuthenticatorState) = fixture(id, state, next = ::typed) { shown, send -> AuthenticatorScreen(shown, send) }
 
 private fun typed(state: JoinServerState, action: JoinServerAction) = if (action is JoinServerAction.Edit) state.copy(invite = action.invite, problem = state.problem.takeIf { it == JoinServerProblem.SignedOut }) else state
 
 /** Home as these boards draw it: fewer channels, and nobody by name in the voice channel. */
-private val overHome = main.copy(rows = HomeRows.Ready((main.rows as HomeRows.Ready).rows.filterNot { it.id == "officers" || it.id == "afk" }.map { if (it is HomeRow.Voice) it.copy(people = emptyList(), count = it.count) else it }))
+private val overHome = main.copy(rows = HomeRows.Ready((main.rows as HomeRows.Ready).rows.filterNot { it.id == idOf("officers") || it.id == idOf("afk") }.map { if (it is HomeRow.Voice) it.copy(people = emptyList(), count = it.count) else it }))
 private val opensServer = JoinServerState(Secret(Cast.Invites.vanaheim), HOST, HANDLE, problem = null, busy = false)
 private fun joinServer(id: String, state: JoinServerState) = fixture(id, state, next = ::typed) { shown, send -> SheetOver({ JoinServerSheet(shown, send) }) { HomeScreen(overHome) {} } }
 
@@ -94,7 +110,7 @@ internal val join = Built(
         join("Join", opened),
         account("Account", account),
         recoveryKey("RecoveryKey", recoveryKey),
-        fixture("SecondFactor", factor) { shown, send: (FactorAction) -> Unit -> FactorScreen(shown, send) },
+        factor("SecondFactor", factor),
         authenticator("Code", authenticator),
         backupCodes("Done", backupCodes),
         account("A-5.1", account.copy(terms = Terms(ticked = true, done = false))),
@@ -109,17 +125,28 @@ internal val join = Built(
         account("Account:state=void", account.copy(nameProblem = NameProblem.Taken, keyIsVoid = true)),
         recoveryKey("RecoveryKey:state=making", recoveryKey.copy(saved = true, busy = true)),
         recoveryKey("RecoveryKey:state=dropped", recoveryKey.copy(saved = true, failure = AccountFailure.ConnectionDropped)),
-        recoveryKey("RecoveryKey:state=unknown", recoveryKey.copy(saved = true, mayExist = true)),
-        recoveryKey("RecoveryKey:state=unknowndropped", recoveryKey.copy(saved = true, failure = AccountFailure.ConnectionDropped, mayExist = true)),
-        recoveryKey("RecoveryKey:state=unknownwaiting", recoveryKey.copy(saved = true, failure = AccountFailure.TooManyTries(42), mayExist = true)),
+        recoveryKey("RecoveryKey:state=unknown", inDoubt),
+        recoveryKey("RecoveryKey:state=unknowndropped", inDoubt.copy(failure = AccountFailure.ConnectionDropped)),
+        recoveryKey("RecoveryKey:state=unknownwaiting", inDoubt.copy(failure = AccountFailure.TooManyTries(42))),
+        recoveryKey("RecoveryKey:state=refused", inDoubt.copy(refusal = Refusal.NameTaken)),
+        recoveryKey("RecoveryKey:state=otherinstance", recoveryKey.copy(saved = true, failure = AccountFailure.OtherInstance)),
+        recoveryKey("RecoveryKey:state=phonefailed", recoveryKey.copy(saved = true, failure = AccountFailure.Failed("E_STORE"))),
+        recoveryKey("RecoveryKey:state=unfinished", recoveryKey.copy(saved = true, held = Held.Unfinished)),
+        recoveryKey("RecoveryKey:state=forget", asks),
+        recoveryKey("RecoveryKey:state=forgetting", asks.copy(forget = Forget.Running)),
+        recoveryKey("RecoveryKey:state=forgetfailed", asks.copy(forget = Forget.KeyKept)),
+        factor("SecondFactor:state=forget", factor.copy(forget = Forget.Asked)),
+        factor("SecondFactor:state=forgetfailed", factor.copy(forget = Forget.ConnectionDropped)),
         authenticator("Code:state=again", authenticator.copy(digits = Secret(""), replacesEarlier = true)),
         backupCodes("Done:state=again", backupCodes.copy(replacesEarlier = true)),
         joinServer("States-C-6:state=signedout", opensServer.copy(problem = JoinServerProblem.SignedOut)),
         start("Start:state=noaccount", start.copy(unfinished = Unfinished.NoAccount)),
         start("Start:state=unknown", start.copy(unfinished = Unfinished.Unknown(HOST))),
-        start("Start:state=forget", start.copy(unfinished = Unfinished.Unknown(HOST, forgetting = true))),
+        start("Start:state=unfinished", start.copy(unfinished = Unfinished.Unknown(HOST, isMade = true))),
+        start("Start:state=forget", start.copy(unfinished = Unfinished.Unknown(HOST, forget = Forget.Asked))),
         start("Start:state=unknowninvite", start.copy(unfinished = Unfinished.Unknown(HOST), invite = Secret(Cast.Invites.raid), inviteHost = HOST)),
         join("Join:state=unknown", opened.copy(problem = InviteProblem.AccountMayExist, leadsBack = true)),
+        join("Join:state=void", opened.copy(problem = InviteProblem.Expired, leadsBack = true, keyIsVoid = true)),
         signIn("SignIn:state=mayexist", signInForm.copy(name = Cast.mira.handle, problem = SignInProblem.AccountMayExist, accountMayExist = true)),
     ),
     walks = listOf(Walk(1) { JoinWalk() }),
@@ -139,12 +166,12 @@ private fun JoinWalk() {
         JoinStep.Account -> Shown("account", account.copy(name = "", password = Secret("")), ::typed) { state, send ->
             AccountScreen(state) { send(it); if (it == AccountAction.Create && state.password.text.length >= SHORTEST_PASSWORD) at = JoinStep.RecoveryKey else if (it == AccountAction.Back) back() }
         }
-        JoinStep.RecoveryKey -> Shown("key", recoveryKey, ::ticked) { state, send -> RecoveryKeyScreen(state) { send(it); if (it == RecoveryKeyAction.Continue) at = JoinStep.Factor } }
-        JoinStep.Factor -> FactorScreen(factor) { if (it is FactorAction.Continue) at = if (it.factor == SecondFactor.Passkey) JoinStep.Done else JoinStep.Code }
+        JoinStep.RecoveryKey -> Shown("key", recoveryKey, ::next) { state, send -> RecoveryKeyScreen(state) { send(it); if (it == RecoveryKeyAction.Continue) at = JoinStep.Factor } }
+        JoinStep.Factor -> Shown("factor", factor, ::next) { state, send -> FactorScreen(state) { send(it); if (it is FactorAction.Continue) at = if (it.factor == SecondFactor.Passkey) JoinStep.Done else JoinStep.Code } }
         JoinStep.Code -> Shown("code", authenticator.copy(digits = Secret("")), ::typed) { state, send ->
             AuthenticatorScreen(state) { send(it); when (it) { AuthenticatorAction.Verify -> at = JoinStep.Done; AuthenticatorAction.Back -> back(); else -> Unit } }
         }
         JoinStep.Done -> Shown("done", backupCodes, ::ticked) { state, send -> BackupCodesScreen(state) { send(it); if (it == BackupCodesAction.OpenDilla) at = JoinStep.Home } }
-        JoinStep.Home -> Shown("home", main, ::folded) { state, send -> HomeScreen(state, send) }
+        JoinStep.Home -> Shown("home", main, ::afterOn) { state, send -> HomeScreen(state, send) }
     }
 }

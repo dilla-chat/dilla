@@ -271,6 +271,16 @@ object Sizes {
     val dropdownRowPadding: Dp = 8.dp
     /** Read from K-1-navigation. */
     val dropdownRowGap: Dp = 12.dp
+    /** Read from Servers. */
+    val dropdownInstance: Dp = 30.dp
+    /** Read from Servers. */
+    val dropdownLineGap: Dp = 10.dp
+    /** Read from Servers. */
+    val dropdownAdd: Dp = 52.dp
+    /** Read from Servers. The list begins at 126, and the header ends at 135. */
+    val dropdownOverlap: Dp = 9.dp
+    /** In %. Read from States-C-5. */
+    val unreachableTileOpacity: Int = 50
     /** Read from K-1-navigation. */
     val serverTile: Dp = 40.dp
     /** Read from K-1-navigation. */

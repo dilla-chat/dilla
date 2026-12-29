@@ -69,6 +69,8 @@ abstract class OnPhone(private val family: Built) {
         assertTrue("$what at $place", place.top >= Bars.STATUS - 1 && place.bottom <= 640 - (if (keyboard) KEYBOARD else 0) + 1)
     }
 
+    protected fun button(text: String) = compose.onNode(hasText(text) and hasClickAction() and !hasSetTextAction())
+    protected fun isOff(text: String) = SemanticsProperties.Disabled in button(text).fetchSemanticsNode().config
     protected fun field() = compose.onNode(hasSetTextAction())
     protected fun assertTyped(where: String, text: String, cursor: TextRange) {
         // It may be off while the instance is asked, and then takes no text, but it shows what was typed.

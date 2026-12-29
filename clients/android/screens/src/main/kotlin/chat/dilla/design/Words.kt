@@ -588,6 +588,11 @@ object Words {
     fun a2Step2YourPhoneCanFillThe(): String =
         stringResource(R.string.a2_step_2_your_phone_can_fill_the)
 
+    /** Your account was made, but it is not finished yet. Keep your recovery key, and try again. */
+    @Composable
+    fun a3AccountIsNotFinished(): String =
+        stringResource(R.string.a3_account_is_not_finished)
+
     /** Dilla does not know yet whether your account was made. Keep your recovery key, and ask {instance} again. */
     @Composable
     fun a3AccountIsUnknown(instance: String): String =
@@ -598,6 +603,11 @@ object Words {
     fun a3AskThePersonWhoInvited(): String =
         stringResource(R.string.a3_ask_the_person_who_invited)
 
+    /** {instance} did not accept the username or the password. */
+    @Composable
+    fun a3DetailsNotAccepted(instance: String): String =
+        stringResource(R.string.a3_details_not_accepted, instance)
+
     /** The backup codes you saved before for this account no longer work. Save these. */
     @Composable
     fun a3EarlierCodesAreOver(): String =
@@ -607,6 +617,11 @@ object Words {
     @Composable
     fun a3EarlierEntryIsOver(name: String, instance: String): String =
         stringResource(R.string.a3_earlier_entry_is_over, name, instance)
+
+    /** Your account was made, but it is not finished, and only this phone can finish it. If you forget it here, nobody can sign in to that account, and its name may stay taken. */
+    @Composable
+    fun a3ForgetMadeSignUpText(): String =
+        stringResource(R.string.a3_forget_made_sign_up_text)
 
     /** Forget this sign-up? */
     @Composable
@@ -623,6 +638,11 @@ object Words {
     fun a3Keep(): String =
         stringResource(R.string.a3_keep)
 
+    /** The name @{name} is taken on {instance}. */
+    @Composable
+    fun a3NameIsTaken(name: String, instance: String): String =
+        stringResource(R.string.a3_name_is_taken, name, instance)
+
     /** Your account was not made. Throw away the recovery key you saved, and open your invite again to start over. */
     @Composable
     fun a3NoAccountStartOver(): String =
@@ -637,6 +657,21 @@ object Words {
     @Composable
     fun a3NothingIsLostYourName(): String =
         stringResource(R.string.a3_nothing_is_lost_your_name)
+
+    /** There is another Dilla instance at this address now. The account you started cannot be finished here. If the change is permanent, start over. */
+    @Composable
+    fun a3OtherInstance(): String =
+        stringResource(R.string.a3_other_instance)
+
+    /** There is another Dilla instance at this address now. The account you started cannot be finished here. If the change is permanent, forget this device. */
+    @Composable
+    fun a3OtherInstanceForget(): String =
+        stringResource(R.string.a3_other_instance_forget)
+
+    /** Start over */
+    @Composable
+    fun a3StartOver(): String =
+        stringResource(R.string.a3_start_over)
 
     /** Use another instance */
     @Composable
@@ -862,6 +897,11 @@ object Words {
     @Composable
     fun adminLeaveBody(server: String): String =
         stringResource(R.string.admin_leave_body, server)
+
+    /** Could not leave ({code}). Try again. */
+    @Composable
+    fun adminLeaveErrorOther(code: String): String =
+        stringResource(R.string.admin_leave_error_other, code)
 
     /** You own {server}, so you cannot leave it. Hand it to another member or delete it. */
     @Composable
@@ -1213,15 +1253,40 @@ object Words {
     fun c1HomeServerSwitchServerNMentions(server: String, n: Int): String =
         pluralStringResource(R.plurals.c1_home_server_switch_server_n_mentions, n, server, n)
 
+    /** all messages */
+    @Composable
+    fun c2AllMessages(): String =
+        stringResource(R.string.c2_all_messages)
+
     /** Both are done in the desktop app. */
     @Composable
     fun c2BothAreDoneInThe(): String =
         stringResource(R.string.c2_both_are_done_in_the)
 
+    /** Hand it to another member or delete it. */
+    @Composable
+    fun c2HandItToAnotherMember(): String =
+        stringResource(R.string.c2_hand_it_to_another_member)
+
+    /** mentions only */
+    @Composable
+    fun c2MentionsOnly(): String =
+        stringResource(R.string.c2_mentions_only)
+
     /** {server} is set to mentions only */
     @Composable
     fun c2MidgardCrewIsSetTo(server: String): String =
         stringResource(R.string.c2_midgard_crew_is_set_to, server)
+
+    /** No answer yet. Dilla does not know whether you left. */
+    @Composable
+    fun c2NoAnswerYet(): String =
+        stringResource(R.string.c2_no_answer_yet)
+
+    /** nothing */
+    @Composable
+    fun c2Nothing(): String =
+        stringResource(R.string.c2_nothing)
 
     /** Notify */
     @Composable
@@ -1238,6 +1303,16 @@ object Words {
     fun c2ServerIsSetToNothing(server: String): String =
         stringResource(R.string.c2_server_is_set_to_nothing, server)
 
+    /** You own {server}, so you cannot leave it. */
+    @Composable
+    fun c2YouOwnServer(server: String): String =
+        stringResource(R.string.c2_you_own_server, server)
+
+    /** Can’t be reached right now. */
+    @Composable
+    fun c3CantBeReached(): String =
+        stringResource(R.string.c3_cant_be_reached)
+
     /** Can’t be reached right now. Last connected {time}. */
     @Composable
     fun c3CantBeReachedRightNow(time: String): String =
@@ -1247,6 +1322,16 @@ object Words {
     @Composable
     fun c3DirectMessagesStayReadable(): String =
         stringResource(R.string.c3_direct_messages_stay_readable)
+
+    /** This phone could not delete the key of {host}, so nothing was removed. Try again. */
+    @Composable
+    fun c3KeyWasNotDeleted(host: String): String =
+        stringResource(R.string.c3_key_was_not_deleted, host)
+
+    /** The removal is not finished. Remove it again in a moment. */
+    @Composable
+    fun c3RemovalIsNotFinished(): String =
+        stringResource(R.string.c3_removal_is_not_finished)
 
     /** Remove */
     @Composable
@@ -1262,6 +1347,11 @@ object Words {
     @Composable
     fun c3ThisPhoneSignsOutOf(instance: String): String =
         stringResource(R.string.c3_this_phone_signs_out_of, instance)
+
+    /** Everything this phone holds for {host} is deleted: messages, keys, and texts that were not sent yet. Your account stays, and this phone stays in its list of devices until you remove it there. To come back you need your password, your second factor and your recovery key. */
+    @Composable
+    fun c3WhatThisPhoneHolds(host: String): String =
+        stringResource(R.string.c3_what_this_phone_holds, host)
 
     /** Sign in */
     @Composable
@@ -1827,6 +1917,11 @@ object Words {
     @Composable
     fun factorSettingsPasskeysAdd(): String =
         stringResource(R.string.factorSettings_passkeys_add)
+
+    /** Removing… */
+    @Composable
+    fun factorSettingsRemoveBusy(): String =
+        stringResource(R.string.factorSettings_removeBusy)
 
     /** Type your password to change how you sign in. */
     @Composable
@@ -3313,6 +3408,11 @@ object Words {
     fun privacyVerify(): String =
         stringResource(R.string.privacy_verify)
 
+    /** That didn’t work. Try again. */
+    @Composable
+    fun privateResultFailed(): String =
+        stringResource(R.string.privateResult_failed)
+
     /** Bio */
     @Composable
     fun profileBioLabel(): String =
@@ -3443,6 +3543,11 @@ object Words {
     fun settingsEditingSave(): String =
         stringResource(R.string.settings_editing_save)
 
+    /** That did not work ({code}). Try again. */
+    @Composable
+    fun settingsErrorOther(code: String): String =
+        stringResource(R.string.settings_error_other, code)
+
     /** Appearance */
     @Composable
     fun settingsNavAppearance(): String =
@@ -3512,6 +3617,16 @@ object Words {
     @Composable
     fun settingsRedesignAppearanceAnimationsSystem(): String =
         stringResource(R.string.settingsRedesign_appearance_animations_system)
+
+    /** Leave {server} */
+    @Composable
+    fun settingsRedesignDangerLeave(server: String): String =
+        stringResource(R.string.settingsRedesign_danger_leave, server)
+
+    /** You can rejoin with a new invite. */
+    @Composable
+    fun settingsRedesignDangerLeaveHint(): String =
+        stringResource(R.string.settingsRedesign_danger_leaveHint)
 
     /** Other devices */
     @Composable
@@ -3902,6 +4017,11 @@ object Words {
     @Composable
     fun signalSettingsKeyboardSearch(): String =
         stringResource(R.string.signalSettings_keyboard_search)
+
+    /** Mute server */
+    @Composable
+    fun signalSettingsMenuMuteServer(): String =
+        stringResource(R.string.signalSettings_menu_muteServer)
 
     /** Notify: all messages */
     @Composable

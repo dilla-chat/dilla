@@ -1310,6 +1310,17 @@
         }
       }
     },
+    "a3.account_is_not_finished": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your account was made, but it is not finished yet. Keep your recovery key, and try again."
+          }
+        }
+      }
+    },
     "a3.account_is_unknown": {
       "extractionState": "manual",
       "localizations": {
@@ -1332,6 +1343,17 @@
         }
       }
     },
+    "a3.details_not_accepted": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@ did not accept the username or the password."
+          }
+        }
+      }
+    },
     "a3.earlier_codes_are_over": {
       "extractionState": "manual",
       "localizations": {
@@ -1350,6 +1372,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "If you already added %1$@@%2$@ to your authenticator app, delete that entry. It no longer works. Add this one."
+          }
+        }
+      }
+    },
+    "a3.forget_made_sign_up_text": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your account was made, but it is not finished, and only this phone can finish it. If you forget it here, nobody can sign in to that account, and its name may stay taken."
           }
         }
       }
@@ -1387,6 +1420,17 @@
         }
       }
     },
+    "a3.name_is_taken": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The name @%1$@ is taken on %2$@."
+          }
+        }
+      }
+    },
     "a3.no_account_start_over": {
       "extractionState": "manual",
       "localizations": {
@@ -1416,6 +1460,39 @@
           "stringUnit": {
             "state": "translated",
             "value": "Nothing is lost. Your name, password and recovery key are kept for this sign-up."
+          }
+        }
+      }
+    },
+    "a3.other_instance": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "There is another Dilla instance at this address now. The account you started cannot be finished here. If the change is permanent, start over."
+          }
+        }
+      }
+    },
+    "a3.other_instance_forget": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "There is another Dilla instance at this address now. The account you started cannot be finished here. If the change is permanent, forget this device."
+          }
+        }
+      }
+    },
+    "a3.start_over": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Start over"
           }
         }
       }
@@ -1911,6 +1988,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "You leave every channel and call of %1$@. To come back you need an invite."
+          }
+        }
+      }
+    },
+    "admin.leave.error.other": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not leave (%1$@). Try again."
           }
         }
       }
@@ -2575,6 +2663,17 @@
         }
       }
     },
+    "c2.all_messages": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "all messages"
+          }
+        }
+      }
+    },
     "c2.both_are_done_in_the": {
       "extractionState": "manual",
       "localizations": {
@@ -2586,6 +2685,28 @@
         }
       }
     },
+    "c2.hand_it_to_another_member": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hand it to another member or delete it."
+          }
+        }
+      }
+    },
+    "c2.mentions_only": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "mentions only"
+          }
+        }
+      }
+    },
     "c2.midgard_crew_is_set_to": {
       "extractionState": "manual",
       "localizations": {
@@ -2593,6 +2714,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "%1$@ is set to mentions only"
+          }
+        }
+      }
+    },
+    "c2.no_answer_yet": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No answer yet. Dilla does not know whether you left."
+          }
+        }
+      }
+    },
+    "c2.nothing": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "nothing"
           }
         }
       }
@@ -2641,6 +2784,28 @@
         }
       }
     },
+    "c2.you_own_server": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You own %1$@, so you cannot leave it."
+          }
+        }
+      }
+    },
+    "c3.cant_be_reached": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Can’t be reached right now."
+          }
+        }
+      }
+    },
     "c3.cant_be_reached_right_now": {
       "extractionState": "manual",
       "localizations": {
@@ -2659,6 +2824,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "direct messages stay readable"
+          }
+        }
+      }
+    },
+    "c3.key_was_not_deleted": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This phone could not delete the key of %1$@, so nothing was removed. Try again."
+          }
+        }
+      }
+    },
+    "c3.removal_is_not_finished": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The removal is not finished. Remove it again in a moment."
           }
         }
       }
@@ -2692,6 +2879,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "This phone signs out of %1$@. Your account there stays, and so do your other devices."
+          }
+        }
+      }
+    },
+    "c3.what_this_phone_holds": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Everything this phone holds for %1$@ is deleted: messages, keys, and texts that were not sent yet. Your account stays, and this phone stays in its list of devices until you remove it there. To come back you need your password, your second factor and your recovery key."
           }
         }
       }
@@ -4056,6 +4254,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Add passkey"
+          }
+        }
+      }
+    },
+    "factorSettings.removeBusy": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Removing…"
           }
         }
       }
@@ -7448,6 +7657,17 @@
         }
       }
     },
+    "privateResult.failed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "That didn’t work. Try again."
+          }
+        }
+      }
+    },
     "profile.bio.label": {
       "extractionState": "manual",
       "localizations": {
@@ -7734,6 +7954,17 @@
         }
       }
     },
+    "settings.error.other": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "That did not work (%1$@). Try again."
+          }
+        }
+      }
+    },
     "settings.nav.appearance": {
       "extractionState": "manual",
       "localizations": {
@@ -7884,6 +8115,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "Match system"
+          }
+        }
+      }
+    },
+    "settingsRedesign.danger.leave": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Leave %1$@"
+          }
+        }
+      }
+    },
+    "settingsRedesign.danger.leaveHint": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You can rejoin with a new invite."
           }
         }
       }
@@ -8786,6 +9039,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Search"
+          }
+        }
+      }
+    },
+    "signalSettings.menu.muteServer": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mute server"
           }
         }
       }

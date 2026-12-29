@@ -954,8 +954,12 @@ the filtering permission; look for the old Android key; create the Apple push ke
 - **What the finished screens ask of step 1** (each with a test):
   - *Clipboard:* the setup key and the backup codes are copied with the system's mark for something sensitive
     (`ClipDescription.EXTRA_IS_SENSITIVE`; on the iPhone a local item that expires). The recovery key is never copied.
-  - *Order:* the account is made by "I saved it", never before. A clear
-    refusal voids the key, and the next try makes a new one (`keyIsVoid`). Too many tries is the one refusal that does not.
+  - *Order:* the account is made by "I saved it", never before. No refusal ends the key by itself, not even that of the first request: the
+    name may be taken, and the invite used up, by this account. The engine asks about this very account before it hands on a refusal
+    (`Signup::submit`), and `Signup::held()` after every answer says whether an account may be there. That alone decides. A negative
+    `prove` is no proof: an earlier request may still arrive, and then the engine keeps the doubt. The key is over (`keyIsVoid`, and the
+    next try makes a new one) only when nothing is in doubt, or by the person's choice after a question that says what is lost. What the
+    instance refused is shown then, with the name or the invite. The calls and their answers are in rule 15a of the iPhone's plan for task 7.
   - *A lost answer:* the account may be there although no answer came. The core writes a mark that lasts before it sends the
     request, keeps the keys until the instance has answered for certain, and finds out: by signing in with the same name and
     password, or by a request that the instance knows as the same one. Tests: the request
@@ -965,8 +969,8 @@ the filtering permission; look for the old Android key; create the Apple push ke
     a code), a proxy's page, or something that cannot be read, also where the status says that all went well. `Refused` is only a refusal that
     the instance itself gives in its own form: a 4xx with its error code, other than 429. In doubt it is `Lost`: taken for a refusal, it
     would call a key void whose account may exist. `NotSent` is only for a request of which certainly nothing left the phone.
-    - The type holds it: `AccountAnswer.Refused` needs a `Refusal`, and `Refusal.of(status, code)` gives none for anything else.
-    - The desktop does the same (`refusal` with `creating` in `dilla-client/src/features/signup.rs`), and the phones use that engine.
+    - The engine decides it (`refusal` with `creating` in `dilla-client/src/features/signup.rs`), for the desktop and for the phones. No screen
+      reads a status or a code. A code is shown only if it is on our own list, `clients/phone-core/cases/codes.json`.
     - The same line holds for the backup code and for adding the phone: whatever is lost there begins `mayHaveArrived`.
   - *"The account may exist"* (`mayExist`) is a fact of its own, apart from the last failure. It begins when an answer is lost, in the sense above.
     Only the instance ends it, with one of two answers about that very account: it was made, or it was not made and no
@@ -974,8 +978,8 @@ the filtering permission; look for the old Android key; create the Apple push ke
     their clock, and no refusal of a repeated request. "Username taken" may be the person's own account, and an invite may be
     used up by it. While it holds, the page of the key says that Dilla does not know yet, together with what went wrong last; the
     key stays in sight and the tick stays as it is; and nothing says that no account was made or that the key is to be thrown away
-    (`keyIsVoid`, `noAccount`). Both phones have one function that decides this from the answer (`after` in `JoinModel.kt`),
-    with a test each for the dropped connection, the clock that ran out and the taken name.
+    (`keyIsVoid`, `noAccount`). "Forget this device" on that page is the way out, with the question that Start has. Both phones have one
+    function that decides this from the answer (`after` in `JoinModel.kt`), and one table of its cases, `clients/phone-core/cases/after-key.json`.
   - *No second account meanwhile:* while the account may exist, none can be begun on that instance. On Start an invite
     that leads there can be typed and pasted, and then the field says why, and Connect is off. An invite link from outside opens Start with
     the invite filled in, not Join. On Join an invite changed to one that leads there is refused in the same words, with
@@ -986,6 +990,8 @@ the filtering permission; look for the old Android key; create the Apple push ke
     forget it here, nobody can sign in to that account, and its name may stay taken." "Keep" is the main button, "Forget" the destructive one.
     - Why: the request for the account carries no recovery data. The sealed root and the device list go up only after the answer, so until
       then the recovery key opens nothing, and signing in ends at "no recovery data". No screen may promise otherwise.
+    - It can fail, and then the question stays with what went wrong and "Try again": nothing says that anything is forgotten which is still there.
+      On the page of the second factor it is another act: the device is signed out at the instance, then the store is deleted.
     - After "Forget" the engine drops the keys and the mark, and from then on it knows nothing: `unfinished` is null, now and at every
       next start, and **never `noAccount`**, as the account may exist. An answer that arrives after that changes nothing.
     - The other way round: the answer may arrive while the question is open. Then the question goes, and `ForgetSignUp` does nothing.

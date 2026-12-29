@@ -362,17 +362,26 @@ public enum Words {
   /// Your phone can fill the code in. If the authenticator is another app on this phone, go and fetch it: this step waits for you.
   public static func a2Step2YourPhoneCanFillThe() -> String { Self.text("a2_step_2.your_phone_can_fill_the") }
 
+  /// Your account was made, but it is not finished yet. Keep your recovery key, and try again.
+  public static func a3AccountIsNotFinished() -> String { Self.text("a3.account_is_not_finished") }
+
   /// Dilla does not know yet whether your account was made. Keep your recovery key, and ask {instance} again.
   public static func a3AccountIsUnknown(instance: String) -> String { Self.text("a3.account_is_unknown", instance) }
 
   /// Ask the person who invited you, or the host.
   public static func a3AskThePersonWhoInvited() -> String { Self.text("a3.ask_the_person_who_invited") }
 
+  /// {instance} did not accept the username or the password.
+  public static func a3DetailsNotAccepted(instance: String) -> String { Self.text("a3.details_not_accepted", instance) }
+
   /// The backup codes you saved before for this account no longer work. Save these.
   public static func a3EarlierCodesAreOver() -> String { Self.text("a3.earlier_codes_are_over") }
 
   /// If you already added {name}@{instance} to your authenticator app, delete that entry. It no longer works. Add this one.
   public static func a3EarlierEntryIsOver(name: String, instance: String) -> String { Self.text("a3.earlier_entry_is_over", name, instance) }
+
+  /// Your account was made, but it is not finished, and only this phone can finish it. If you forget it here, nobody can sign in to that account, and its name may stay taken.
+  public static func a3ForgetMadeSignUpText() -> String { Self.text("a3.forget_made_sign_up_text") }
 
   /// Forget this sign-up?
   public static func a3ForgetSignUp() -> String { Self.text("a3.forget_sign_up") }
@@ -383,6 +392,9 @@ public enum Words {
   /// Keep
   public static func a3Keep() -> String { Self.text("a3.keep") }
 
+  /// The name @{name} is taken on {instance}.
+  public static func a3NameIsTaken(name: String, instance: String) -> String { Self.text("a3.name_is_taken", name, instance) }
+
   /// Your account was not made. Throw away the recovery key you saved, and open your invite again to start over.
   public static func a3NoAccountStartOver() -> String { Self.text("a3.no_account_start_over") }
 
@@ -391,6 +403,15 @@ public enum Words {
 
   /// Nothing is lost. Your name, password and recovery key are kept for this sign-up.
   public static func a3NothingIsLostYourName() -> String { Self.text("a3.nothing_is_lost_your_name") }
+
+  /// There is another Dilla instance at this address now. The account you started cannot be finished here. If the change is permanent, start over.
+  public static func a3OtherInstance() -> String { Self.text("a3.other_instance") }
+
+  /// There is another Dilla instance at this address now. The account you started cannot be finished here. If the change is permanent, forget this device.
+  public static func a3OtherInstanceForget() -> String { Self.text("a3.other_instance_forget") }
+
+  /// Start over
+  public static func a3StartOver() -> String { Self.text("a3.start_over") }
 
   /// Use another instance
   public static func a3UseAnotherInstance() -> String { Self.text("a3.use_another_instance") }
@@ -526,6 +547,9 @@ public enum Words {
 
   /// You leave every channel and call of {server}. To come back you need an invite.
   public static func adminLeaveBody(server: String) -> String { Self.text("admin.leave.body", server) }
+
+  /// Could not leave ({code}). Try again.
+  public static func adminLeaveErrorOther(code: String) -> String { Self.text("admin.leave.error.other", code) }
 
   /// You own {server}, so you cannot leave it. Hand it to another member or delete it.
   public static func adminLeaveOwner(server: String) -> String { Self.text("admin.leave.owner", server) }
@@ -695,11 +719,26 @@ public enum Words {
   /// {server}. Switch server. {n} mentions in other servers · for one: {server}. Switch server. {n} mention in other servers
   public static func c1HomeServerSwitchServerNMentions(server: String, n: Int) -> String { Self.text("c1_home.server_switch_server_n_mentions", server, n) }
 
+  /// all messages
+  public static func c2AllMessages() -> String { Self.text("c2.all_messages") }
+
   /// Both are done in the desktop app.
   public static func c2BothAreDoneInThe() -> String { Self.text("c2.both_are_done_in_the") }
 
+  /// Hand it to another member or delete it.
+  public static func c2HandItToAnotherMember() -> String { Self.text("c2.hand_it_to_another_member") }
+
+  /// mentions only
+  public static func c2MentionsOnly() -> String { Self.text("c2.mentions_only") }
+
   /// {server} is set to mentions only
   public static func c2MidgardCrewIsSetTo(server: String) -> String { Self.text("c2.midgard_crew_is_set_to", server) }
+
+  /// No answer yet. Dilla does not know whether you left.
+  public static func c2NoAnswerYet() -> String { Self.text("c2.no_answer_yet") }
+
+  /// nothing
+  public static func c2Nothing() -> String { Self.text("c2.nothing") }
 
   /// Notify
   public static func c2Notify() -> String { Self.text("c2.notify") }
@@ -713,11 +752,23 @@ public enum Words {
   /// {server} is set to nothing
   public static func c2ServerIsSetToNothing(server: String) -> String { Self.text("c2.server_is_set_to_nothing", server) }
 
+  /// You own {server}, so you cannot leave it.
+  public static func c2YouOwnServer(server: String) -> String { Self.text("c2.you_own_server", server) }
+
+  /// Can’t be reached right now.
+  public static func c3CantBeReached() -> String { Self.text("c3.cant_be_reached") }
+
   /// Can’t be reached right now. Last connected {time}.
   public static func c3CantBeReachedRightNow(time: String) -> String { Self.text("c3.cant_be_reached_right_now", time) }
 
   /// direct messages stay readable
   public static func c3DirectMessagesStayReadable() -> String { Self.text("c3.direct_messages_stay_readable") }
+
+  /// This phone could not delete the key of {host}, so nothing was removed. Try again.
+  public static func c3KeyWasNotDeleted(host: String) -> String { Self.text("c3.key_was_not_deleted", host) }
+
+  /// The removal is not finished. Remove it again in a moment.
+  public static func c3RemovalIsNotFinished() -> String { Self.text("c3.removal_is_not_finished") }
 
   /// Remove
   public static func c3Remove() -> String { Self.text("c3.remove") }
@@ -727,6 +778,9 @@ public enum Words {
 
   /// This phone signs out of {instance}. Your account there stays, and so do your other devices.
   public static func c3ThisPhoneSignsOutOf(instance: String) -> String { Self.text("c3.this_phone_signs_out_of", instance) }
+
+  /// Everything this phone holds for {host} is deleted: messages, keys, and texts that were not sent yet. Your account stays, and this phone stays in its list of devices until you remove it there. To come back you need your password, your second factor and your recovery key.
+  public static func c3WhatThisPhoneHolds(host: String) -> String { Self.text("c3.what_this_phone_holds", host) }
 
   /// Sign in
   public static func c4SignIn() -> String { Self.text("c4.sign_in") }
@@ -1069,6 +1123,9 @@ public enum Words {
 
   /// Add passkey
   public static func factorSettingsPasskeysAdd() -> String { Self.text("factorSettings.passkeys.add") }
+
+  /// Removing…
+  public static func factorSettingsRemoveBusy() -> String { Self.text("factorSettings.removeBusy") }
 
   /// Type your password to change how you sign in.
   public static func factorSettingsStepUpBody() -> String { Self.text("factorSettings.stepUp.body") }
@@ -1970,6 +2027,9 @@ public enum Words {
   /// Mark as verified
   public static func privacyVerify() -> String { Self.text("privacy.verify") }
 
+  /// That didn’t work. Try again.
+  public static func privateResultFailed() -> String { Self.text("privateResult.failed") }
+
   /// Bio
   public static func profileBioLabel() -> String { Self.text("profile.bio.label") }
 
@@ -2048,6 +2108,9 @@ public enum Words {
   /// Save
   public static func settingsEditingSave() -> String { Self.text("settings.editing.save") }
 
+  /// That did not work ({code}). Try again.
+  public static func settingsErrorOther(code: String) -> String { Self.text("settings.error.other", code) }
+
   /// Appearance
   public static func settingsNavAppearance() -> String { Self.text("settings.nav.appearance") }
 
@@ -2089,6 +2152,12 @@ public enum Words {
 
   /// Match system
   public static func settingsRedesignAppearanceAnimationsSystem() -> String { Self.text("settingsRedesign.appearance.animations.system") }
+
+  /// Leave {server}
+  public static func settingsRedesignDangerLeave(server: String) -> String { Self.text("settingsRedesign.danger.leave", server) }
+
+  /// You can rejoin with a new invite.
+  public static func settingsRedesignDangerLeaveHint() -> String { Self.text("settingsRedesign.danger.leaveHint") }
 
   /// Other devices
   public static func settingsRedesignDevicesGroupOther() -> String { Self.text("settingsRedesign.devices.group.other") }
@@ -2323,6 +2392,9 @@ public enum Words {
 
   /// Search
   public static func signalSettingsKeyboardSearch() -> String { Self.text("signalSettings.keyboard.search") }
+
+  /// Mute server
+  public static func signalSettingsMenuMuteServer() -> String { Self.text("signalSettings.menu.muteServer") }
 
   /// Notify: all messages
   public static func signalSettingsMenuNotifyAll() -> String { Self.text("signalSettings.menu.notifyAll") }
