@@ -1,3 +1,3 @@
-Pictures of the iPhone screens at ebdd5bf01 of feat/phone-screens-ios, made with clients/ios/scripts/shoot.sh.
-The folder ios/home is newer: b01d17e5b with the next commit, the contract for joining, on top. Only the normal look so far.
+Pictures of the iPhone screens at bebe9951a of feat/phone-screens-ios, made with clients/ios/scripts/shoot.sh.
+The folders are home, components, signin and join, each in the normal, small, large and contrast looks that the catalogue asks for.
 All names and data in them are invented. This branch is for looking only and is never merged.
