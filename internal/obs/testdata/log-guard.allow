@@ -22,6 +22,7 @@ internal/bot/service/role_panel_interactions.go value: reason=refusalReason(err)
 internal/desktopdownload/download.go value: reason=verified.storeRejected # a fixed word; the refused value is never logged
 internal/dillad/server.go value: path=o.Config.Metrics.Path # the operator's configured metrics route
 internal/ds/commit.go message: err.Error() # not a log call: refuse is a parameter that builds the client's refusal
+internal/ds/leaf.go message: err.Error() # not a log call: refuse is a parameter that builds the client's refusal, of fixed sentences
 internal/gateway/writer.go value: reason=reason # a literal, "write: " and socketErrorKind, or an encoder error the redactor masks
 internal/ops/doctor.go logger: turn.ClientConfig without LoggerFactory # `dillad doctor` writes to the operator's terminal
 internal/server/tlslog.go logger: slog.New(certLog{next: log.Handler(), hosts: hosts}) # a filter in front of the handler it is given, which is dillad's own

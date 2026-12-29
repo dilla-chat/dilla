@@ -800,6 +800,32 @@ func (h *Host) ListOtherwise(ctx context.Context, device id.ID) error {
 	return nil
 }
 
+// TakeNewIdentity gives device's account the identity that the device's credential names, its master key and the
+// signature on its signing key, and writes nothing else. No route does this: an account keeps the identity it signed
+// up with, and the instance takes a device only under it. It is how a test shows an app a person whose identity
+// changed.
+func (h *Host) TakeNewIdentity(ctx context.Context, device id.ID) error {
+	write, err := sqlite.OpenWrite(h.cfg.DB.Path)
+	if err != nil {
+		return fmt.Errorf("dilladtest: %w", err)
+	}
+	defer func() { _ = write.Close() }()
+	// protocol/03 section Credential: umk_pub is the 32 bytes at 5 and sig_umk_ssk the 64 at 110, counted from 1.
+	res, err := write.ExecContext(ctx, `UPDATE users SET umk_pub = substr(d.credential_blob, 5, 32),
+		sig_umk_ssk = substr(d.credential_blob, 110, 64) FROM devices d WHERE d.id = ? AND users.id = d.user_id`, device)
+	if err != nil {
+		return fmt.Errorf("dilladtest: the identity of %s: %w", device, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("dilladtest: the identity of %s: %w", device, err)
+	}
+	if n != 1 {
+		return fmt.Errorf("dilladtest: the identity of %s: %w", device, store.ErrNotFound)
+	}
+	return nil
+}
+
 // RecordLeafCredential writes the credential that device's KeyPackages carry on its row, where a Bot's
 // enrolment puts it and where a commit compares a Bot's leaf with it. A seeded device has a placeholder there.
 func (h *Host) RecordLeafCredential(ctx context.Context, device id.ID) error {

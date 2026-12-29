@@ -16,7 +16,7 @@ use dilla_core::mls::{DillaBinding, GroupKind, external_senders};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::ds::remote::{HttpDs, ServedDeviceList, instance_document};
+use crate::ds::remote::{HttpDs, ServedDeviceList, control_post, instance_document};
 use crate::{DeliveryService, DsError, Received, Runner, TestClient, TestkitError};
 
 const GROUP: &str = "text";
@@ -1366,6 +1366,12 @@ impl WebDriver {
             &rotated.device(),
             &rotated.registration(),
             &assertion,
+        )?;
+        // No route gives an account a new identity, and the instance takes a device only under its account's: the test
+        // host's control listener gives this one account the replacement's.
+        control_post(
+            "/debug/new-identity",
+            &json!({"device": rotated.device_id().to_hex()}).to_string(),
         )?;
         let served = pending.get_device_list(&user)?;
         let prev = Self::served_list(&served.blob, served.version)?;
