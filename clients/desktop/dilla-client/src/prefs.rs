@@ -4,7 +4,8 @@
 //!
 //! A write keeps every key it did not set, also keys this build does not know (a newer build's, another area's written
 //! through another handle): it reads the file again, changes its one key and replaces the file whole (written to a
-//! temporary file, then renamed). A missing or unreadable file reads as empty.
+//! temporary file, then renamed). A missing or broken file reads as empty. One that is there and cannot be read, as when
+//! another program has it open, is read as soon as it can be, and is not written before.
 //!
 //! The files are not encrypted, so nothing that a person writes goes there: unsent text is in the encrypted store
 //! ([`crate::features::drafts`]).
@@ -28,6 +29,12 @@ pub enum PrefsError {
     Io(String),
 }
 
+impl From<std::io::Error> for PrefsError {
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e.to_string())
+    }
+}
+
 impl PrefsError {
     /// The code for a log line, never the text (a path or an OS message).
     pub fn code(&self) -> &'static str {
@@ -43,12 +50,13 @@ impl PrefsError {
 #[derive(Clone)]
 pub struct Prefs {
     path: PathBuf,
-    cache: Arc<Mutex<Map<String, Value>>>,
+    /// What the file holds; `None` until it could be read.
+    cache: Arc<Mutex<Option<Map<String, Value>>>>,
 }
 
 impl std::fmt::Debug for Prefs {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let keys = self.cache.lock().map_or(0, |c| c.len());
+        let keys = (self.cache.lock()).map_or(0, |c| c.as_ref().map_or(0, Map::len));
         f.debug_struct("Prefs")
             .field("path", &self.path)
             .field("keys", &keys)
@@ -70,9 +78,9 @@ impl Prefs {
         Self::open(root.join("desktop.json"))
     }
 
-    /// The preferences in `path`, read once now.
+    /// The preferences in `path`, read once now, or as soon as they can be.
     pub fn open(path: PathBuf) -> Prefs {
-        let cache = Arc::new(Mutex::new(read(&path)));
+        let cache = Arc::new(Mutex::new(patiently(|| load(&path)).ok()));
         Prefs { path, cache }
     }
 
@@ -82,25 +90,41 @@ impl Prefs {
 
     /// The value under `key`, or `None` when it is absent or not a `T`.
     pub fn get<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
-        let cache = self
+        let value = self.cached(|map| map.get(key).cloned())?;
+        serde_json::from_value(value?).ok()
+    }
+
+    /// `f` of what the file holds; `None` while it cannot be read.
+    fn cached<T>(&self, f: impl FnOnce(&Map<String, Value>) -> T) -> Option<T> {
+        let mut cache = self
             .cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        cache
-            .get(key)
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
+        if cache.is_none() {
+            *cache = load(&self.path).ok();
+        }
+        cache.as_ref().map(f)
+    }
+
+    /// Reads the file again.
+    pub(crate) fn reload(&self) -> Result<(), PrefsError> {
+        let map = load(&self.path)?;
+        self.keep(map);
+        Ok(())
+    }
+
+    fn keep(&self, map: Map<String, Value>) {
+        *self
+            .cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(map);
     }
 
     /// Every key that holds a text value, with it (account sync seeds the synced ones when it is turned on).
     pub fn text_values(&self) -> Vec<(String, String)> {
-        let cache = self
-            .cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        cache
-            .iter()
-            .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
-            .collect()
+        let text = |(k, v): (&String, &Value)| Some((k.clone(), v.as_str()?.to_owned()));
+        self.cached(|map| map.iter().filter_map(text).collect())
+            .unwrap_or_default()
     }
 
     /// Writes `v` under `key`, keeping every other key in the file.
@@ -126,25 +150,22 @@ impl Prefs {
         })
     }
 
-    /// Removes every key that `of` names, also from what a write that never ended left beside the file. `Ok` when the
-    /// disk has it so, and a power cut cannot bring the old file back.
-    pub(crate) fn forget(&self, of: impl Fn(&str) -> bool) -> Result<(), PrefsError> {
-        let io = |e: std::io::Error| PrefsError::Io(e.to_string());
-        if load(&self.path).map_err(io)?.keys().any(|key| of(key)) {
-            self.update(|map| map.retain(|key, _| !of(key)))?;
-            let file = std::fs::OpenOptions::new().write(true).open(&self.path);
-            file.and_then(|f| f.sync_all()).map_err(io)?;
+    /// Removes every text that `of` names by its key and itself, as the file has them now, also what a write that never
+    /// ended left beside the file. `Ok` when the disk has it so, and a power cut cannot bring the old file back.
+    pub(crate) fn forget(&self, of: impl Fn(&str, &str) -> bool) -> Result<(), PrefsError> {
+        let of = |key: &str, value: &Value| value.as_str().is_some_and(|text| of(key, text));
+        if load(&self.path)?.iter().any(|(key, value)| of(key, value)) {
+            self.update(|map| map.retain(|key, value| !of(key, value)))?;
+            let file = std::fs::OpenOptions::new().write(true).open(&self.path)?;
+            file.sync_all()?;
             #[cfg(unix)]
             if let Some(dir) = self.path.parent() {
-                let dir = std::fs::File::open(dir);
-                dir.and_then(|d| d.sync_all()).map_err(io)?;
+                std::fs::File::open(dir)?.sync_all()?;
             }
             return Ok(());
         }
         match std::fs::remove_file(self.unfinished()) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                Err(PrefsError::Io(e.to_string()))
-            }
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
             _ => Ok(()),
         }
     }
@@ -154,35 +175,38 @@ impl Prefs {
         self.path.with_extension("json.tmp")
     }
 
-    /// One read, change and write of the file.
+    /// One read, change and write of the file. What cannot be read is never replaced: that would drop all it holds.
     pub(crate) fn update(&self, f: impl FnOnce(&mut Map<String, Value>)) -> Result<(), PrefsError> {
         let _write = WRITE
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut map = load(&self.path).map_err(|e| PrefsError::Io(e.to_string()))?;
+        let mut map = patiently(|| load(&self.path))?;
         f(&mut map);
         let bytes = serde_json::to_vec_pretty(&Value::Object(map.clone()))
             .map_err(|e| PrefsError::Encode(e.to_string()))?;
         if let Some(dir) = self.path.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| PrefsError::Io(e.to_string()))?;
+            std::fs::create_dir_all(dir)?;
         }
         let tmp = self.unfinished();
-        std::fs::write(&tmp, bytes).map_err(|e| PrefsError::Io(e.to_string()))?;
-        std::fs::rename(&tmp, &self.path).map_err(|e| PrefsError::Io(e.to_string()))?;
-        *self
-            .cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = map;
+        std::fs::write(&tmp, bytes)?;
+        patiently(|| std::fs::rename(&tmp, &self.path))?;
+        self.keep(map);
         Ok(())
     }
 }
 
-fn read(path: &Path) -> Map<String, Value> {
-    load(path).unwrap_or_default()
+/// Tries `f` up to five times in 80 ms: a virus scanner or a backup can have the file open for a moment.
+fn patiently<T>(f: impl Fn() -> std::io::Result<T>) -> std::io::Result<T> {
+    for _ in 0..4 {
+        if let Ok(done) = f() {
+            return Ok(done);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    f()
 }
 
-/// What the file holds; empty when there is none or it is broken. An error when it is there and cannot be read now:
-/// whoever writes it then would drop all that it holds.
+/// What the file holds; empty when there is none or it is broken, an error when it is there and cannot be read now.
 fn load(path: &Path) -> std::io::Result<Map<String, Value>> {
     let bytes = match std::fs::read(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),
@@ -457,17 +481,36 @@ mod tests {
         dir
     }
 
-    /// R21: no value reaches the preferences' Debug output.
     /// A file that is there and cannot be read is not taken for an empty one: nothing says that a key is gone from it.
     #[test]
     fn a_file_that_cannot_be_read_has_forgotten_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let prefs = Prefs::instance(dir.path());
-        assert!(prefs.forget(|_| true).is_ok(), "there is none");
+        assert!(prefs.forget(|_, _| true).is_ok(), "there is none");
         std::fs::create_dir(prefs.path()).unwrap();
-        assert!(prefs.forget(|_| true).is_err());
+        assert!(prefs.forget(|_, _| true).is_err());
     }
 
+    /// The file could not be read when it was opened, and can be now: what it holds is there, and a write keeps it.
+    #[test]
+    fn a_file_that_could_not_be_read_is_read_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prefs.json");
+        std::fs::create_dir(&path).unwrap();
+        let prefs = Prefs::instance(dir.path());
+        assert_eq!(prefs.get::<u32>("a"), None);
+        assert!(prefs.set("b", &2u32).is_err());
+        assert!(path.is_dir(), "nothing took its place");
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, r#"{"a": 1, "c": "text"}"#).unwrap();
+        assert_eq!(prefs.get::<u32>("a"), Some(1));
+        prefs.set("b", &2u32).unwrap();
+        let again = Prefs::instance(dir.path());
+        assert_eq!((again.get("a"), again.get("b")), (Some(1), Some(2)));
+        assert_eq!(again.text_values(), [("c".to_owned(), "text".to_owned())]);
+    }
+
+    /// R21: no value reaches the preferences' Debug output.
     #[test]
     fn a_value_stays_out_of_debug() {
         let dir = scratch("debug");
