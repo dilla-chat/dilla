@@ -17,8 +17,8 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.requestFocus
+import androidx.compose.ui.test.swipeUp
 import chat.dilla.home.FoundChannel
 import chat.dilla.home.Hit
 import chat.dilla.home.HitAuthor
@@ -30,6 +30,9 @@ import chat.dilla.home.SearchScreen
 import chat.dilla.home.SearchStage
 import chat.dilla.home.SearchState
 import chat.dilla.model.matches
+import chat.dilla.model.wordsIn
+import java.io.File
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -127,6 +130,19 @@ class SearchTest : OnPhone(home) {
         search(nothing) { assertTrue("${told()}", told().map { it.second }.none { "result" in it } && told().isNotEmpty()) }
     }
 
+    /** These pages come in the place of the rows. What says it has been there before, as only that is sure to be heard. */
+    @Test fun aReaderHearsThatNothingWasFoundOrAsked() {
+        var shown by mutableStateOf(search.at(SearchStage.Searching))
+        fun told() = parts().filter { it.config.getOrNull(SemanticsProperties.LiveRegion) != null }.map { it.id to it.config.getOrNull(SemanticsProperties.Text).orEmpty().joinToString() }
+        show({ SearchScreen(shown) {} }) {
+            fun after(next: SearchState): Pair<Int, String> { compose.runOnIdle { shown = next }; compose.waitForIdle(); return told().single() }
+            val (id, _) = told().single()
+            assertEquals(id to "Nothing on this device matches “zed”", after(nothing.copy(query = "zed").with(emptyList())).run { first to second.removeSuffix(".") })
+            assertEquals(id to "This search text is too long. Use fewer words.", after(search.copy(query = "word ".repeat(9))))
+            assertEquals(id to "5 results", after(search))
+        }
+    }
+
     /** What came for "ma" is no answer to "map", nor what came from everywhere one for a channel. */
     @Test fun anAnswerToAnotherQuestionIsNotShown() {
         for (state in listOf(search.copy(query = "ma"), search.copy(scope = search.scopes[1]))) for (old in listOf(hits, emptyList())) {
@@ -211,6 +227,18 @@ class SearchTest : OnPhone(home) {
         assertEquals(emptyList<String>(), marked("anything", " .,"))
         assertEquals("another script is not taken apart", emptyList<String>(), marked("한국", "하"))
         assertEquals(listOf("한"), marked("한국", "한"))
+    }
+
+    /** Counted in another way than the engine does, a short text in Hindi is too long. */
+    @Test fun wordsAreCountedAsTheEngineDoes() {
+        val cases = JSONObject(File("../../phone-core/cases/search-words.json").readText()).getJSONArray("cases").let { list -> List(list.length()) { list.getJSONObject(it) } }
+        assertTrue(cases.size >= 15)
+        for (case in cases) assertEquals("$case", case.getInt("words"), wordsIn(case.getString("text")))
+        search(search.copy(query = "हिन्दी में संदेश भेजो")) { assertTrue("${said()}", said().none { "too long" in it }) }
+        fun marked(text: String, query: String) = matches(text, query).map { text.substring(it) }
+        assertEquals("an accent of its own sign", listOf("scho\u0308n"), marked("scho\u0308ner", "schön"))
+        assertEquals(listOf("संदेश"), marked("में संदेश", "संदेश"))
+        assertEquals(listOf("Việt"), marked("Việt Nam", "viet"))
     }
 
     /** The field keeps the keyboard while what stands below it changes. */

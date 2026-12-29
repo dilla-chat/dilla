@@ -202,7 +202,7 @@ fun RecoveryKeyState.after(answer: AccountAnswer, held: Held?): AfterKey {
     return AfterKey.Stays(copy(busy = false, failure = answer.failure(mayExist = now != Held.Keys), held = now, refusal = refusal.takeIf { now != Held.Unfinished }))
 }
 
-/** What a page says went wrong. An answer that was lost leaves an account that [mayExist] in doubt, which says it; without one nothing went out. */
+/** What a page says went wrong. Where an account [mayExist], the page says so when an answer was lost, and nothing of the connection. */
 internal fun AccountAnswer.failure(mayExist: Boolean): AccountFailure? = when (this) {
     AccountAnswer.Lost -> AccountFailure.ConnectionDropped.takeIf { !mayExist }
     AccountAnswer.NotSent -> AccountFailure.ConnectionDropped

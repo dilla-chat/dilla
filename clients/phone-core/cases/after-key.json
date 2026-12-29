@@ -10,7 +10,7 @@
     "press: which call of the engine Continue and Forget become, by what held() says at the press: Held?.toContinue() and Held?.toForget(). null: nothing is called, and the forgetting has failed.",
     "forgetResumed: where Forget leads when it became resume(): AccountAnswer.whileForgetting(held).",
     "startOverPressed: what the press of Start over does to the page at once, before held() is asked: RecoveryKeyState.startingOver(). While busy, Start over and Continue are ignored.",
-    "askAgain: what Start shows after Try again, which is resume(): Unfinished.Unknown.after(answer, held). start with noAccount: the engine's reset() goes first where keys are held. A failure stands with unknown or made and never ends it.",
+    "askAgain: what Start shows after Try again, which is resume(): Unfinished.Unknown.after(answer, held). start with noAccount: the engine's reset() goes first where keys are held. A failure stands with unknown or made and never ends it. before, where it is there: what Start said until then; else unknown. An account that was made stays made where held() cannot be read.",
     "nextStart: what Start shows when the app was ended while the key was shown, also in the middle of a request: Held.atNextStart(instance)."
   ],
   "cases": [
@@ -246,11 +246,11 @@
     {"answer": "noAccount", "held": "unsure", "next": {"to": "start", "unfinished": "unknown"}},
     {"answer": "noAccount", "held": "unfinished", "next": {"to": "start", "unfinished": "made"}},
     {"answer": "noAccount", "held": "unread", "next": {"to": "start", "unfinished": "unknown"}},
-    {"answer": "lost", "held": "nothing", "next": {"to": "start", "unfinished": "unknown"}},
+    {"answer": "lost", "held": "nothing", "next": {"to": "start", "unfinished": "unknown", "failure": "connectionDropped"}},
     {"answer": "lost", "held": "keys", "next": {"to": "start", "unfinished": "noAccount"}},
-    {"answer": "lost", "held": "unsure", "next": {"to": "start", "unfinished": "unknown"}},
-    {"answer": "lost", "held": "unfinished", "next": {"to": "start", "unfinished": "made"}},
-    {"answer": "lost", "held": "unread", "next": {"to": "start", "unfinished": "unknown"}},
+    {"answer": "lost", "held": "unsure", "next": {"to": "start", "unfinished": "unknown", "failure": "connectionDropped"}},
+    {"answer": "lost", "held": "unfinished", "next": {"to": "start", "unfinished": "made", "failure": "connectionDropped"}},
+    {"answer": "lost", "held": "unread", "next": {"to": "start", "unfinished": "unknown", "failure": "connectionDropped"}},
     {"answer": "notSent", "held": "nothing", "next": {"to": "start", "unfinished": "unknown", "failure": "connectionDropped"}},
     {"answer": "notSent", "held": "keys", "next": {"to": "start", "unfinished": "noAccount"}},
     {"answer": "notSent", "held": "unsure", "next": {"to": "start", "unfinished": "unknown", "failure": "connectionDropped"}},
@@ -275,7 +275,16 @@
     {"answer": {"failed": "E_STORE"}, "held": "keys", "next": {"to": "start", "unfinished": "noAccount"}},
     {"answer": {"failed": "E_STORE"}, "held": "unsure", "next": {"to": "start", "unfinished": "unknown", "failure": {"failed": "E_STORE"}}},
     {"answer": {"failed": "E_STORE"}, "held": "unfinished", "next": {"to": "start", "unfinished": "made", "failure": {"failed": "E_STORE"}}},
-    {"answer": {"failed": "E_STORE"}, "held": "unread", "next": {"to": "start", "unfinished": "unknown", "failure": {"failed": "E_STORE"}}}
+    {"answer": {"failed": "E_STORE"}, "held": "unread", "next": {"to": "start", "unfinished": "unknown", "failure": {"failed": "E_STORE"}}},
+    {"before": "made", "answer": "made", "held": "unread", "next": {"to": "made"}},
+    {"before": "made", "answer": {"refused": "nameTaken"}, "held": "unread", "next": {"to": "start", "unfinished": "made"}},
+    {"before": "made", "answer": "noAccount", "held": "unread", "next": {"to": "start", "unfinished": "made"}},
+    {"before": "made", "answer": "lost", "held": "unread", "next": {"to": "start", "unfinished": "made", "failure": "connectionDropped"}},
+    {"before": "made", "answer": "notSent", "held": "unread", "next": {"to": "start", "unfinished": "made", "failure": "connectionDropped"}},
+    {"before": "made", "answer": {"tooManyTries": 42}, "held": "unread", "next": {"to": "start", "unfinished": "made", "failure": {"tooManyTries": 42}}},
+    {"before": "made", "answer": {"tooManyTries": null}, "held": "unread", "next": {"to": "start", "unfinished": "made", "failure": {"tooManyTries": null}}},
+    {"before": "made", "answer": "otherInstance", "held": "unread", "next": {"to": "start", "unfinished": "made", "failure": "otherInstance"}},
+    {"before": "made", "answer": {"failed": "E_STORE"}, "held": "unread", "next": {"to": "start", "unfinished": "made", "failure": {"failed": "E_STORE"}}}
   ],
   "nextStart": [
     {"held": "nothing", "unfinished": null},

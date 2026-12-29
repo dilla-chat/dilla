@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.click
@@ -60,6 +61,7 @@ import chat.dilla.model.Span
 import chat.dilla.model.ThreadChip
 import chat.dilla.model.UploadStep
 import chat.dilla.model.excerpt
+import chat.dilla.model.uploadFailed
 import java.io.File
 import java.util.jar.JarFile
 import org.junit.Assert.assertEquals
@@ -331,5 +333,13 @@ class MessageTest : OnStage() {
             assertTrue("${said()}", said().any { says in it } && said().none { "0900" in it })
             activity.close()
         }
+    }
+
+    /** Such a file never goes, however often it is tried. */
+    @Test fun aFileThatIsTooLargeIsNotTriedAgain() {
+        for (code in listOf("E_ATTACHMENT_TOO_LARGE", "E_TOO_LARGE")) assertEquals(UploadStep.TooLarge, uploadFailed(code))
+        assertEquals(UploadStep.Failed("E_ATTACHMENT_READ"), uploadFailed("E_ATTACHMENT_READ"))
+        show { Attachments(listOf(FileCard.Upload("up", "up.mov", null, uploadFailed("E_ATTACHMENT_TOO_LARGE"))), {}) }
+        assertTrue("${said()}", nodes().none { node -> "retry" in "${node.speech()} ${node.config.getOrNull(SemanticsActions.CustomActions).orEmpty().map { it.label }}" })
     }
 }

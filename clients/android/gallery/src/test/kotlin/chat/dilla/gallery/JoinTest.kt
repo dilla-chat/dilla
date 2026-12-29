@@ -329,7 +329,8 @@ class JoinTest : OnPhone(join) {
         }
         assertEquals(wrong.joinToString("\n"), 0, wrong.size)
         // A row that is missing is no row that is right.
-        for (part in listOf("forgetResumed", "askAgain")) assertEquals(part, complete, theTable(part).map { kindOf(it["answer"]) to it.getString("held") })
+        for ((part, whole) in listOf("forgetResumed" to complete, "askAgain" to complete + everyAnswer.map { it to "unread" })) assertEquals(part, whole, theTable(part).map { kindOf(it["answer"]) to it.getString("held") })
+        assertEquals(List(everyAnswer.size) { "made" }, theTable("askAgain").drop(complete.size).map { it.getString("before") })
         assertEquals(listOf("keys", "keys connectionDropped", "keys otherInstance", "keys failed", "keys tooManyTries", "unsure connectionDropped", "unfinished tooManyTries"), theTable("asked").map { it.getJSONObject("before").run { listOfNotNull(optString("held", "keys"), opt("failure")?.let { kindOf(it) }).joinToString(" ") } })
         assertEquals(listOf("connectionDropped", "otherInstance", "failed", "tooManyTries", "tooManyTries"), theTable("startOverPressed").map { kindOf(it.getJSONObject("before")["failure"]) })
         assertEquals(everythingHeld, theTable("startOver").map { it.getString("held") })
@@ -342,9 +343,9 @@ class JoinTest : OnPhone(join) {
             val should = if (next.getString("to") == "made") AfterAsking.Made else AfterAsking.Shows(
                 if (next.getString("unfinished") == "noAccount") Unfinished.NoAccount else Unfinished.Unknown(HOST, isMade = next.getString("unfinished") == "made", failure = keyState(JSONObject().put("failure", next.opt("failure"))).failure),
             )
-            assertEquals("$case", should, Unfinished.Unknown(HOST).asked().after(answerOf(case["answer"]), heldOf(case.getString("held"))))
+            assertEquals("$case", should, Unfinished.Unknown(HOST, isMade = case.optString("before") == "made").asked().after(answerOf(case["answer"]), heldOf(case.getString("held"))))
         }
-        assertEquals("the question stays open", AfterAsking.Shows(Unfinished.Unknown(HOST, forget = Forget.Asked)), Unfinished.Unknown(HOST, asking = true, forget = Forget.Asked).after(AccountAnswer.Lost, Held.Unsure))
+        assertEquals("the question stays open", AfterAsking.Shows(Unfinished.Unknown(HOST, forget = Forget.Asked, failure = AccountFailure.ConnectionDropped)), Unfinished.Unknown(HOST, asking = true, forget = Forget.Asked).after(AccountAnswer.Lost, Held.Unsure))
         assertEquals(Unfinished.Unknown(HOST, asking = true), Unfinished.Unknown(HOST, failure = AccountFailure.OtherInstance).asked())
     }
 

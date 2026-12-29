@@ -170,6 +170,9 @@ sealed interface UploadStep {
     data class Ready(val size: String) : UploadStep { override fun toString() = printed(size) }
 }
 
+/** What a file that did not go shows, by the [code] of the engine or of the instance: one that is too large is not tried again. */
+fun uploadFailed(code: String): UploadStep = if (code == "E_ATTACHMENT_TOO_LARGE" || code == "E_TOO_LARGE") UploadStep.TooLarge else UploadStep.Failed(code)
+
 /** What a page tells about itself. Where it is comes from the [link], not from the page. */
 data class LinkPreview(val link: Link, val title: String, val text: String?, val picture: PictureRef?) { override fun toString() = printed(title, text) }
 

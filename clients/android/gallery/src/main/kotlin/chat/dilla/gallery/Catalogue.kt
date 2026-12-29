@@ -2414,6 +2414,7 @@ object Catalogue {
             "In #general",
             "Direct messages",
             "Nothing on this device matches “bridge troll”.",
+            "Nothing on this device matches “bridge troll”.",
             "This phone holds messages since 21 December. Older ones may be on your other devices.",
         )),
         CatalogueEntry("States-C-4:state=actions", "C2 actions on a server · no board", Family.Home, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), listOf(
@@ -2693,6 +2694,7 @@ object Catalogue {
             "Everywhere",
             "In #general",
             "Direct messages",
+            "This search text is too long. Use fewer words.",
             "This search text is too long. Use fewer words.",
             "Searches messages held on this device",
         )),

@@ -80,11 +80,14 @@ sealed interface AfterAsking {
     /** Start stays, with this. For [Unfinished.NoAccount] the engine's `reset()` goes first, where keys are held. */
     data class Shows(val unfinished: Unfinished) : AfterAsking
 }
-/** As the page of the key decides (RecoveryKeyState.after), and by the same: [held], what the engine says after this answer. The table of all cases is `askAgain` in `clients/phone-core/cases/after-key.json`. */
+/**
+ * As the page of the key decides (RecoveryKeyState.after), and by the same: [held], what the engine says after this answer. Only that an
+ * answer was lost is said here as well: nothing else on Start says that there is no connection. The table of all cases is `askAgain` in `clients/phone-core/cases/after-key.json`.
+ */
 fun Unfinished.Unknown.after(answer: AccountAnswer, held: Held?): AfterAsking = when {
     answer == AccountAnswer.Made -> AfterAsking.Made
     held == Held.Keys || held == Held.Nothing && answer == AccountAnswer.NoAccount -> AfterAsking.Shows(Unfinished.NoAccount)
-    else -> AfterAsking.Shows(copy(asking = false, isMade = held == Held.Unfinished, failure = answer.failure(mayExist = true)))
+    else -> AfterAsking.Shows(copy(asking = false, isMade = if (held == null) isMade else held == Held.Unfinished, failure = answer.failure(mayExist = false)))
 }
 enum class StartProblem { CouldNotConnect, BadInvite }
 

@@ -3792,6 +3792,7 @@ public enum Catalogue {
       "In #general",
       "Direct messages",
       "Nothing on this device matches “bridge troll”.",
+      "Nothing on this device matches “bridge troll”.",
       "This phone holds messages since 21 December. Older ones may be on your other devices.",
     ], read: [
       "Search · bridge troll",
@@ -3799,6 +3800,7 @@ public enum Catalogue {
       "Everywhere",
       "In #general",
       "Direct messages",
+      "Nothing on this device matches “bridge troll”.",
       "Nothing on this device matches “bridge troll”.",
       "This phone holds messages since 21 December. Older ones may be on your other devices.",
     ], actions: [:]),
@@ -4263,6 +4265,7 @@ public enum Catalogue {
       "In #general",
       "Direct messages",
       "This search text is too long. Use fewer words.",
+      "This search text is too long. Use fewer words.",
       "Searches messages held on this device",
     ], read: [
       "Search · rope, torches, snacks, shields, maps, keys, bread, beer and a troll",
@@ -4270,6 +4273,7 @@ public enum Catalogue {
       "Everywhere",
       "In #general",
       "Direct messages",
+      "This search text is too long. Use fewer words.",
       "This search text is too long. Use fewer words.",
       "Searches messages held on this device",
     ], actions: [:]),
