@@ -121,27 +121,27 @@ private const val SOON = 500L
 /** How much of the width a name and a text take, as drawn. */
 private val PINS_TO_COME = listOf(0.30f to 0.72f, 0.22f to 0.54f, 0.36f to 0.64f)
 
-/** To a reader it is one stop, and the button the next. Whoever is blocked is not named. */
+/** To a reader it is one stop, and the button the next. Of whoever is blocked it has neither the name nor the time. */
 @Composable
 private fun PinRow(pin: Pin, onOpen: () -> Unit, modifier: Modifier) {
     val large = Dilla.look.stacks
     val isBlocked = pin.excerpt == Excerpt.Blocked
     val words = pin.excerpt?.words() ?: Words.d6MessageCannotBeShownHere()
-    val said = listOfNotNull(if (isBlocked) pin.time else "${isolated(pin.author.name)}, ${pin.time}", isolated(words)).joinToString(" · ")
+    val said = listOfNotNull(if (isBlocked) null else "${isolated(pin.author.name)}, ${pin.time}", isolated(words)).joinToString(" · ")
     val name: @Composable (Modifier) -> Unit = { at ->
         Row(at, Arrangement.spacedBy(Sizes.fieldGap), Alignment.CenterVertically) {
             if (!isBlocked) {
                 Avatar(pin.author, Sizes.avatarVoiceRow)
                 DillaText(pin.author.name, Type.interfaceLarge.copy(weight = BOLD), Modifier.weight(1f, fill = false).unspoken(), Colors.text, shorten = Shortening.Name, maxLines = 1)
             }
-            if (!large) DillaText(pin.time, Type.extraSmall, Modifier.unspoken(), Dilla.colors.textQuiet)
+            if (!large && !isBlocked) DillaText(pin.time, Type.extraSmall, Modifier.unspoken(), Dilla.colors.textQuiet)
         }
     }
     val button: @Composable (Modifier) -> Unit = { WordButton(Words.shellPinsJump(), onOpen, it, type = Type.`interface`) }
     Column(modifier.fillMaxWidth().lineAbove(Dilla.colors.hairline).semantics(mergeDescendants = true) { spokenName = said }.padding(horizontal = Sizes.sheetRowPadding, vertical = Sizes.fieldPadding), Arrangement.spacedBy(Sizes.chipGap)) {
         if (large) {
-            name(Modifier)
-            DillaText(pin.time, Type.extraSmall, Modifier.unspoken(), Dilla.colors.textQuiet)
+            if (!isBlocked) name(Modifier)
+            if (!isBlocked) DillaText(pin.time, Type.extraSmall, Modifier.unspoken(), Dilla.colors.textQuiet)
         } else Row(verticalAlignment = Alignment.CenterVertically) { name(Modifier.weight(1f)); button(Modifier.overlapping(Sizes.fieldPadding)) }
         DillaText(words, Type.body, Modifier.unspoken(), if (pin.excerpt is Excerpt.Text) Dilla.colors.textBody else Dilla.colors.textQuiet)
         if (large) Box(Modifier.offset(x = -Sizes.toastButtonPadding)) { button(Modifier) }

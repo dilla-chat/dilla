@@ -153,14 +153,14 @@ fun DillaText(
     val shown = plainButIsolates(text)
     val said = plain(shown)
     val written = if (type.capitals || said != shown) Modifier.semantics { this.text = AnnotatedString(said) } else Modifier
-    val isName = shorten == Shortening.File && Dilla.look.textFactor <= 1f
+    val losesMiddle = shorten == Shortening.Handle || (shorten == Shortening.File && Dilla.look.textFactor <= 1f)
     val standsOut = if (strong) shown.isolates().map { AnnotatedString.Range(SpanStyle(Colors.text, fontWeight = FontWeight.Bold), it.first, it.last + 1) } else marks?.invoke(shown).orEmpty()
     BasicText(
         text = AnnotatedString(if (type.capitals) shown.uppercase(Locale.ROOT) else shown, standsOut),
         modifier = modifier.then(written).then(if (shorten == null) Modifier else Modifier.semantics { mayShorten = true }),
         style = type.style(color, align),
-        overflow = if (isName) TextOverflow.MiddleEllipsis else if (shorten == null || shorten == Shortening.File) TextOverflow.Clip else TextOverflow.Ellipsis,
-        softWrap = !isName,
+        overflow = if (losesMiddle) TextOverflow.MiddleEllipsis else if (shorten == null || shorten == Shortening.File) TextOverflow.Clip else TextOverflow.Ellipsis,
+        softWrap = !losesMiddle,
         maxLines = if (shorten != null && Dilla.look.textFactor > 1f) maxOf(maxLines, shorten.lines) else maxLines,
         onTextLayout = onLayout,
     )

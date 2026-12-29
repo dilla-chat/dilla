@@ -92,11 +92,12 @@ private fun Threads(threads: List<ThreadRow>, send: (ThreadsAction) -> Unit) {
 @Composable
 private fun ThreadView(thread: ThreadRow, onOpen: () -> Unit, modifier: Modifier) {
     val first = thread.first
-    val mark = if (thread.unread > 0) Mark.New(thread.unread) else Mark.None
+    val unread = thread.unread ?: 0
+    val mark = if (unread > 0) Mark.New(unread) else Mark.None
     val chip = ThreadChip(thread.replies, thread.last)
     val answers = if (thread.replies == 0) Words.threadNoReplies() else "${Words.threadSummaryOther(thread.replies)} · ${Words.threadSummaryLast(thread.last)}"
     val newest = thread.newest?.takeIf { thread.replies > 0 }
-    val by = newest?.run { if (excerpt == Excerpt.Blocked) null else author?.let { isolated(it) } ?: Words.workspaceGroupYou() }
+    val by = newest?.run { if (excerpt == Excerpt.Blocked) null else when (by) { Newest.By.You -> Words.workspaceGroupYou(); is Newest.By.Named -> isolated(by.name) } }
     val start = when (first) {
         is ThreadStart.Said -> listOfNotNull(if (first.excerpt == Excerpt.Blocked) first.time else "${isolated(first.author.name)}, ${first.time}", isolated(first.excerpt.words()))
         ThreadStart.Missing -> listOf(Words.threadRootMissing())
@@ -110,7 +111,7 @@ private fun ThreadView(thread: ThreadRow, onOpen: () -> Unit, modifier: Modifier
     ) {
         if (first is ThreadStart.Said) {
             ThreadHead(first, mark)
-            DillaText(first.excerpt.words(), Type.body, Modifier.padding(top = Sizes.messagePaddingBottom).unspoken(), if (first.excerpt !is Excerpt.Text) Dilla.colors.textQuiet else if (thread.unread > 0) Colors.text else Colors.textStrong, shorten = Shortening.Preview)
+            DillaText(first.excerpt.words(), Type.body, Modifier.padding(top = Sizes.messagePaddingBottom).unspoken(), if (first.excerpt !is Excerpt.Text) Dilla.colors.textQuiet else if (unread > 0) Colors.text else Colors.textStrong, shorten = Shortening.Preview)
         } else Row(Modifier.heightIn(min = Sizes.avatarMessage), Arrangement.spacedBy(Sizes.fieldGap), Alignment.CenterVertically) {
             BasicText(start.single(), Modifier.weight(1f).unspoken(), Type.interfaceLarge.style(Dilla.colors.textQuiet).copy(fontStyle = FontStyle.Italic))
             MarkChip(mark, large = Dilla.look.stacks)

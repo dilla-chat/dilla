@@ -337,11 +337,13 @@
     <string name="d1_messages_show_once_checked">Messages show as soon as Dilla has checked them with the server.</string>
     <string name="d1_this_is_where_the_channel">This is where the channel begins.</string>
     <string name="d1_older_messages_older_messages_could_not_be">Older messages could not be loaded.</string>
+    <string name="d2_add_reaction">Add reaction</string>
     <string name="d2_blocked_message">Blocked message</string>
     <string name="d2_hidden_text">Hidden text</string>
     <string name="d2_hidden_text_tap_to_show">Hidden text. Tap to show</string>
     <string name="d2_original_from_blocked">the original message is from someone you blocked</string>
     <string name="d2_reaction">Reaction</string>
+    <string name="d2_remove_reaction">Remove reaction</string>
     <string name="d2_waiting_to_send_no_connection">Waiting to send · no connection</string>
     <string name="d2_change_row_add_reaction_emoji">Add reaction %1$s</string>
     <string name="d2_change_row_change_not_saved">%1$s · not saved</string>

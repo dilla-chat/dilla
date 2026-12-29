@@ -3521,6 +3521,17 @@
         }
       }
     },
+    "d2.add_reaction": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add reaction"
+          }
+        }
+      }
+    },
     "d2.blocked_message": {
       "extractionState": "manual",
       "localizations": {
@@ -3572,6 +3583,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Reaction"
+          }
+        }
+      }
+    },
+    "d2.remove_reaction": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove reaction"
           }
         }
       }

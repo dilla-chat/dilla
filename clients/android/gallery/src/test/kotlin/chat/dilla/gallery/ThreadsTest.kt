@@ -35,6 +35,7 @@ import chat.dilla.conversation.ThreadStart
 import chat.dilla.conversation.ThreadsAction
 import chat.dilla.conversation.ThreadsScreen
 import chat.dilla.conversation.ThreadsState
+import chat.dilla.conversation.threadStart
 import chat.dilla.gallery.Written.message
 import chat.dilla.gallery.Written.text
 import chat.dilla.model.Enclosed
@@ -42,9 +43,14 @@ import chat.dilla.model.Excerpt
 import chat.dilla.model.FieldAction
 import chat.dilla.model.FieldPlace
 import chat.dilla.model.FieldState
+import chat.dilla.model.FileCard
+import chat.dilla.model.FileState
 import chat.dilla.model.Loadable
 import chat.dilla.model.MessageBody
+import chat.dilla.model.MessageRow
 import chat.dilla.model.Person
+import chat.dilla.model.PictureRef
+import chat.dilla.model.PictureState
 import chat.dilla.model.ThreadChip
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -72,7 +78,7 @@ class ThreadsTest : OnPhone(conversation) {
         show({ ThreadsScreen(ThreadsState(idOf("room-1"), "general", "Midgard Crew", listed)) { asked += it } }, text = text, test = test)
     }
     private fun said(words: String, by: Person = mira) = ThreadStart.Said(by, "20:11", excerptOf(words))
-    private fun answered(id: String, words: String, replies: Int = 1, last: String = "Tue") = ThreadRow(id, said(words), null, replies, last)
+    private fun answered(id: String, words: String, replies: Int = 1, last: String = "Tue") = ThreadRow(id, said(words), null, replies, last, unread = null)
     private fun stop(start: String): SemanticsNode = stops().first { it.speech().joinToString(" · ").startsWith(start) }
     private fun speech() = stops().map { it.speech().joinToString(" · ") }.filter { it.isNotEmpty() }
     private fun top(words: String) = stop(words).boundsInRoot.top
@@ -110,8 +116,8 @@ class ThreadsTest : OnPhone(conversation) {
     }
 
     @Test fun theThreadsOfAChannelOpen() = list(Loadable.Ready(listOf(
-        ThreadRow("a", said("the map"), Newest("Sam", excerptOf("found it")), 2, "20:14", unread = 1), ThreadRow("b", ThreadStart.Missing, Newest(null, excerptOf("so be it")), 1, "Tue"),
-        ThreadRow("c", ThreadStart.Said(Cast.tor.person(), "20:02", Excerpt.Blocked), Newest("Tor", Excerpt.Blocked), 3, "Mon"), ThreadRow("d", ThreadStart.Removed, null, 0, "Mon"),
+        ThreadRow("a", said("the map"), Newest(Newest.By.Named("Sam"), excerptOf("found it")), 2, "20:14", unread = 1), ThreadRow("b", ThreadStart.Missing, Newest(Newest.By.You, excerptOf("so be it")), 1, "Tue", unread = 0),
+        ThreadRow("c", ThreadStart.Said(Cast.tor.person(), "20:02", Excerpt.Blocked), Newest(Newest.By.Named("Tor"), Excerpt.Blocked), 3, "Mon", unread = null), ThreadRow("d", ThreadStart.Removed, null, 0, "Mon", unread = null),
     ))) {
         assertEquals(listOf(
             "Back to #general", "Threads · general · Midgard Crew", "Mira, 20:11 · the map · Newest reply, Sam: found it · 2 replies · last 20:14 · 1 new",
@@ -138,7 +144,7 @@ class ThreadsTest : OnPhone(conversation) {
 
     @Test fun whatIsPinnedLeadsToItsMessage() = page(pinned(Loadable.Ready(listOf(Pin("a", mira, "Mon 18:02", excerptOf("the rules")), Pin("b", Cast.tor.person(), "Tue 9:00", Excerpt.Blocked), Pin("c", mira, "Wed 9:00", null))))) {
         assertEquals(listOf("Pinned in #general", "Mira, Mon 18:02 · the rules", "Go to message"), speech().drop(1).take(3))
-        assertTrue("${speech()}", speech().none { "Tor" in it } && speech().any { it.startsWith("Tue 9:00 · ") } && speech().any { it.startsWith("Mira, Wed 9:00 · ") })
+        assertTrue("${speech()}", speech().none { "Tor" in it } && speech().none { "Tue 9:00" in it } && speech().any { it.startsWith("Mira, Wed 9:00 · ") })
         for (go in stops().filter { it.speech() == listOf("Go to message") }) { later(); go.press() }
         assertEquals(listOf<ConversationAction>(ConversationAction.ToMessage("a"), ConversationAction.ToMessage("b"), ConversationAction.ToMessage("c")), sent)
     }
@@ -247,6 +253,23 @@ class ThreadsTest : OnPhone(conversation) {
         assertEquals(before, told())
     }
 
+    /** The engine's list says nothing of a message without words, so the row is made from the message itself. It never has an empty line. */
+    @Test fun aThreadCanBeginWithAPicture() {
+        val picture = message("a", mira, "20:11", text("")).copy(files = listOf(FileCard.Picture("p", PictureRef("p"), PictureState.Ready)))
+        fun first(message: MessageRow?) = threadStart(message, "Mon 20:11")
+        assertEquals(ThreadStart.Said(mira, "Mon 20:11", excerptOf("the map")), first(message("a", mira, "20:11", text("the map"))))
+        assertEquals(listOf(ThreadStart.Missing, ThreadStart.Missing, ThreadStart.Removed), listOf(null, picture.copy(body = MessageBody.Unreadable), picture.copy(body = MessageBody.Deleted)).map { first(it) })
+        assertEquals("of whoever is blocked nothing is said", ThreadStart.Said(mira, "Mon 20:11", Excerpt.Blocked), first(picture.copy(body = MessageBody.Blocked(null))))
+        for ((message, words) in listOf(picture to "a picture", picture.copy(files = listOf(FileCard.File("f", "map.pdf", "1 MB", FileState.Ready))) to "a file")) list(Loadable.Ready(listOf(answered("a", "it").copy(first = first(message))))) {
+            assertTrue("${speech()}", "Mira, Mon 20:11 · $words · 1 reply · last Tue" in speech())
+        }
+    }
+
+    /** What is new in it is a number only where the app knows it, and nobody is told of "0 new". */
+    @Test fun whatIsNotKnownToBeNewIsNoNumber() {
+        for (unread in listOf(null, 0)) list(Loadable.Ready(listOf(answered("a", "the map").copy(unread = unread)))) { nowhere(" new") }
+    }
+
     /** Whoever blocks somebody while the list is open: their words are gone at once, and nothing moves. */
     @Test fun whoIsBlockedGoesFromTheOpenPins() {
         val (rota, last) = Pin("b", mira, "Tue 9:00", excerptOf("the rota ".repeat(12))) to Pin("c", Cast.tor.person(), "Wed 9:00", excerptOf("the last"))
@@ -256,10 +279,12 @@ class ThreadsTest : OnPhone(conversation) {
             compose.runOnIdle { shown = pinned(Loadable.Ready(listOf(rota.copy(excerpt = Excerpt.Blocked), last))) }
             repeat(3) { compose.mainClock.advanceTimeByFrame(); compose.waitForIdle() }
             nowhere("the rota")
-            assertTrue("${speech()}", speech().none { it.startsWith("Mira") })
+            nowhere("Mira")
+            nowhere("Tue 9:00")
             compose.mainClock.autoAdvance = true
             compose.waitForIdle()
             assertEquals(before, top("Tor, Wed 9:00"), 0f)
+            assertTrue("once it has faded, nor to see", parts().none { node -> node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { "Tue 9:00" in it.text || "the rota" in it.text } })
             // And back: as it was, with nothing left over it.
             change(pinned(Loadable.Ready(listOf(rota, last))))
             assertEquals("${speech()}", 1, speech().count { "the rota" in it })

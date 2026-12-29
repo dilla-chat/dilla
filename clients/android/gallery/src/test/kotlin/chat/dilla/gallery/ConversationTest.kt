@@ -24,6 +24,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.style.TextOverflow
 import chat.dilla.conversation.Content
 import chat.dilla.conversation.ConversationAction
 import chat.dilla.conversation.ConversationRow
@@ -222,6 +223,7 @@ class ConversationTest : OnPhone(conversation) {
         for ((width, height) in listOf(360 to 640, 412 to 915)) page(state(rows(1..3)).copy(place = Place.Dm(person, "@${person.handle} · online")), width, height, text = 2f) {
             assertTrue("${said()}", "Kari Nordmann, @kari.nordmann.of.midgard · online" in said())
             assertEquals("the name and the handle", listOf(1, 1), listOf("Kari Nordmann", "@${person.handle}").map { part(it).layout().lineCount })
+            assertEquals("its end tells them apart", TextOverflow.MiddleEllipsis, part("@${person.handle}").layout().layoutInput.overflow)
             val first = checkNotNull(parts().first { SemanticsActions.ScrollToIndex in it.config }.inDp())
             assertEquals("the header is 92 high", Bars.STATUS + 92f, first.top, 1f)
         }

@@ -1,8 +1,17 @@
 package chat.dilla.gallery
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performTouchInput
 import chat.dilla.conversation.Content
+import chat.dilla.conversation.ConversationAction
+import chat.dilla.conversation.ConversationRow
 import chat.dilla.conversation.ConversationScreen
 import chat.dilla.conversation.ConversationSheet
 import chat.dilla.conversation.Pin
@@ -10,6 +19,10 @@ import chat.dilla.conversation.ThreadRow
 import chat.dilla.conversation.ThreadStart
 import chat.dilla.conversation.ThreadsScreen
 import chat.dilla.conversation.ThreadsState
+import chat.dilla.gallery.Written.message
+import chat.dilla.gallery.Written.text
+import chat.dilla.home.ActivityPlace
+import chat.dilla.home.ActivityRow
 import chat.dilla.home.ActivityScreen
 import chat.dilla.home.DmsScreen
 import chat.dilla.home.HomeRows
@@ -17,8 +30,11 @@ import chat.dilla.home.HomeScreen
 import chat.dilla.home.NewDmScreen
 import chat.dilla.home.SearchScreen
 import chat.dilla.home.ServersState
+import chat.dilla.home.What
 import chat.dilla.model.Loadable
+import chat.dilla.model.ThreadChip
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** The rows come from several instances and lists, and one of them can come twice. A list would end the app at the second. */
@@ -32,6 +48,51 @@ class ListsTest : OnPhone(home) {
         }
         assertEquals(heard[0], heard[1])
     }
+    /**
+     * What has left the list keeps its room while a finger is there, but nothing of it can be pressed: neither by that finger as it lifts nor by another one. [words]: of the row that
+     * leaves. [state]: with it, and then without it. [below]: from the lower edge of what is read, where the finger presses.
+     */
+    private fun <S : Any> whatHasGoneIsNotPressed(words: String, state: List<S>, below: Float = -60f, screen: @Composable (S, (Any) -> Unit) -> Unit) {
+        val pressed = mutableListOf<Any>()
+        var now by mutableStateOf(state[0])
+        fun row() = stops().first { it.speech().any { words in it } }.boundsInRoot
+        show({ screen(now) { pressed += it } }) {
+            // So a finger does open it, and the place is right.
+            val place = row().run { Offset(left + 120f, bottom + below) }
+            compose.onRoot().performTouchInput { click(place) }
+            compose.waitForIdle()
+            assertEquals("$words is there to be pressed: $pressed", 1, pressed.size)
+            pressed.clear()
+            later()
+            compose.onRoot().performTouchInput { down(0, place) }
+            compose.runOnIdle { now = state[1] }
+            compose.waitForIdle()
+            assertTrue("${said()}", said().none { words in it })
+            compose.onRoot().performTouchInput { down(1, place + Offset(10f, 0f)); advanceEventTime(50); up(1) }
+            compose.waitForIdle()
+            compose.onRoot().performTouchInput { up(0) }
+            compose.waitForIdle()
+            assertEquals(words, emptyList<Any>(), pressed)
+        }
+    }
+    @Test fun goneInMessages() {
+        val rows = (dms.rows as Loadable.Ready).value
+        whatHasGoneIsNotPressed("Björn", listOf(rows, rows.filter { "Björn" !in it.title }).map { dms.copy(rows = Loadable.Ready(it)) }) { state, send -> DmsScreen(state, send) }
+    }
+    @Test fun goneInActivity() {
+        val rows = listOf("the map", "the rope", "the key").map { ActivityRow.Entry(idOf(it), Cast.mira.person(), ActivityPlace.Direct, "20:11", What.Wrote(excerptOf(it))) }
+        whatHasGoneIsNotPressed("the rope", listOf(rows, rows - rows[1]).map { activity.copy(fresh = Loadable.Ready(it), earlier = emptyList()) }) { state, send -> ActivityScreen(state, send) }
+    }
+    @Test fun goneInSearch() = whatHasGoneIsNotPressed("Maple Syrup", listOf(search, search.copy(people = emptyList()))) { state, send -> SearchScreen(state, send) }
+    @Test fun goneInTheListOfThreads() {
+        val rows = listOf("the map", "the rope", "the key").map { ThreadRow(it, ThreadStart.Said(Cast.mira.person(), "20:11", excerptOf(it)), null, 2, "20:14", unread = 0) }
+        whatHasGoneIsNotPressed("the rope", listOf(rows, rows - rows[1])) { threads, send -> ThreadsScreen(ThreadsState(idOf("room-1"), "general", "Midgard Crew", Loadable.Ready(threads)), send) }
+    }
+    @Test fun goneInAConversation() {
+        val rows = listOf("the map", "the rope", "the key").map { ConversationRow.Message(message(it, Cast.mira.person(), "20:11", text(it)).copy(thread = ThreadChip(2, "20:14"))) }
+        whatHasGoneIsNotPressed("the rope", listOf(rows, rows - rows[1]).map { channel.copy(typing = null, content = Content.Rows(it)) }, below = 46f) { state, send -> ConversationScreen(state) { _, action -> if (action !is ConversationAction.AtNewest) send(action) } }
+    }
+
     /** The same two, and all of them once more at the end. */
     private fun <T> List<T>.with(twice: Boolean) = if (twice) take(1) + this + this else this
 
@@ -56,7 +117,7 @@ class ListsTest : OnPhone(home) {
         ConversationScreen(channel.copy(sheet = ConversationSheet.Pins(Loadable.Ready(pins.with(twice))))) { _, _ -> }
     }
     @Test fun inTheListOfThreads() = twiceIsOnce { twice ->
-        val threads = listOf("a", "b").map { ThreadRow(it, ThreadStart.Said(Cast.mira.person(), "20:11", excerptOf("text of $it")), null, 2, "20:14") }
+        val threads = listOf("a", "b").map { ThreadRow(it, ThreadStart.Said(Cast.mira.person(), "20:11", excerptOf("text of $it")), null, 2, "20:14", unread = null) }
         ThreadsScreen(ThreadsState(idOf("room-1"), "general", "Midgard Crew", Loadable.Ready(threads.with(twice)))) {}
     }
     @Test fun inAConversation() = twiceIsOnce { twice ->

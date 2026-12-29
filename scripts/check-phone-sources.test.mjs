@@ -73,6 +73,9 @@ test('rows get their keys in one place, which takes each only once', () => {
     assert.deepEqual(check(source, 'kt', { keys: true }), [], source);
   }
   for (const source of ['items(group.emoji) { a(it) }', 'rows(once) { at, it -> a(it) }', 'item(key = Row::class) { a() }', 'listOfItems(3, true)', '// items(list, key = { it.id })']) assert.deepEqual(check(source, 'kt'), [], source);
+  // Without the rest of what holds still, one that has gone would still be seen and pressed.
+  assert.deepEqual(check('rows(still.once) { at, it -> a(it) }', 'kt').map(({ what }) => what.split(':')[0]), ['rows that hold still']);
+  assert.deepEqual(check('rows(still) { at, it -> a(it) }', 'kt'), []);
   // One row with a key that comes from what it shows is the same, as soon as it stands in a loop.
   for (const source of ['item(group.name) { a() }', 'item(contentType = Row::class, key = group.name) { a() }', 'item(key) { a() }', 'item(key = "group $name") { a() }', 'item("group ${it.name}") { a() }']) assert.deepEqual(check(source, 'kt', { rules: 'views' }).map(({ what }) => what.split(':')[0]).filter((what) => what === 'rows with a key'), ['rows with a key'], source);
   for (const source of ['item { a() }', 'item(contentType = Row::class) { a() }', 'item(key = "last") { a() }', 'item(Group.People, contentType = Row::class) { a() }', 'MenuItem(name) { a() }']) assert.deepEqual(check(source, 'kt').filter(({ what }) => what.startsWith('rows with')), [], source);

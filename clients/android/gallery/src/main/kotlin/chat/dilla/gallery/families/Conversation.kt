@@ -288,11 +288,11 @@ private val torches = message("torches", sam, "20:31", text(Cast.Messages.bringT
 private val inThread = rows(stain, turnLeft).toTypedArray()
 private fun started(by: Person, time: String, words: String) = ThreadStart.Said(by, time, excerptOf(words))
 private val someThreads = listOf(
-    ThreadRow("list", started(mira, "20:11", Cast.Messages.packingList), Newest(sam.name, excerptOf(Cast.Messages.complete)), 4, "20:32", unread = 2),
-    ThreadRow("raid", started(bjorn, "19:52", Cast.Messages.raidTonight), Newest(null, excerptOf(Cast.Messages.shields)), 3, "19:58"),
-    ThreadRow("snacks", started(lin, "Mon 18:02", Cast.Messages.whoBringsSnacks), Newest(sam.name, excerptOf(Cast.Messages.asAlways)), 12, Cast.times[0]),
-    ThreadRow("missing", ThreadStart.Missing, Newest(Cast.kari.name, excerptOf(Cast.Messages.seeThePatchNotes)), 2, Cast.times[2]),
-    ThreadRow("removed", ThreadStart.Removed, Newest(lin.name, excerptOf(Cast.Messages.secondKey)), 6, Cast.times.last()),
+    ThreadRow("list", started(mira, "20:11", Cast.Messages.packingList), Newest(Newest.By.Named(sam.name), excerptOf(Cast.Messages.complete)), 4, "20:32", unread = 2),
+    ThreadRow("raid", started(bjorn, "19:52", Cast.Messages.raidTonight), Newest(Newest.By.You, excerptOf(Cast.Messages.shields)), 3, "19:58", unread = 0),
+    ThreadRow("snacks", started(lin, "Mon 18:02", Cast.Messages.whoBringsSnacks), Newest(Newest.By.Named(sam.name), excerptOf(Cast.Messages.asAlways)), 12, Cast.times[0], unread = 0),
+    ThreadRow("missing", ThreadStart.Missing, Newest(Newest.By.Named(Cast.kari.name), excerptOf(Cast.Messages.seeThePatchNotes)), 2, Cast.times[2], unread = 0),
+    ThreadRow("removed", ThreadStart.Removed, Newest(Newest.By.Named(lin.name), excerptOf(Cast.Messages.secondKey)), 6, Cast.times.last(), unread = 0),
 )
 /** What is [before] becomes [then] while one looks at it. */
 private fun removed(id: String, before: ConversationState, then: ConversationState) = Fixture(id, after = Motion.toast.ms) {

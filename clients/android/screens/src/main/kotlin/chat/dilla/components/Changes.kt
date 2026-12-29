@@ -58,8 +58,8 @@ import kotlinx.coroutines.delay
 @Composable
 internal fun Change.name(spoken: Boolean = false): String = when {
     what != MessageActionKind.React -> what.words("")
-    emoji == null -> Words.d2Reaction()
-    // The eye has a sign for that, see [ReactionSign].
+    // The eye has a sign for whether it was to be added, see [ReactionSign].
+    emoji == null -> if (!spoken) Words.d2Reaction() else if (removes) Words.d2RemoveReaction() else Words.d2AddReaction()
     spoken -> if (removes) Words.d2ChangeRowRemoveReactionEmoji(emoji.written(spoken)) else Words.d2ChangeRowAddReactionEmoji(emoji.written(spoken))
     else -> Words.d2ChangeRowReactionEmoji(emoji.written())
 }

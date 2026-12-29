@@ -232,7 +232,7 @@ Pages: `D-6.2`, `F-1.1`, `F-1.2`. The states that were on no board are drawn now
 - Whoever is blocked is not named and has no picture. What is hidden stays hidden here.
 - "Unpin" is in the message's own sheet, not here.
 - A pinned message without words is called by what it holds, `excerpt.holds(picture)`: "a picture". Without an `excerpt` the row says "This message cannot be shown here.", which is true of one that this phone cannot read and of one that the app knows nothing about.
-- **One that is removed while the list is open keeps its place and its height.** The rows are `Pinned`: `Pin`, or `PinRemoved(id)`, which has no words, no name and no time. The row then reads what the conversation reads for that removal ("message deleted"), and "Go to message" is gone. It is a row like every other, but nothing is told. At the next opening it is not among the rows. One that is only unpinned meanwhile stays as it is until then. **One whose author is blocked meanwhile is followed in the same way:** its words, name and time are gone at once, and it keeps its place and height.
+- **One that is removed while the list is open keeps its place and its height.** The rows are `Pinned`: `Pin`, or `PinRemoved(id)`, which has no words, no name and no time. The row then reads what the conversation reads for that removal ("message deleted"), and "Go to message" is gone. It is a row like every other, but nothing is told. At the next opening it is not among the rows. One that is only unpinned meanwhile stays as it is until then. **One whose author is blocked meanwhile is followed in the same way:** its words, name and time are gone at once, and it keeps its place and height. "Go to message" stays. A pin of somebody who was blocked before the sheet was opened has no name and no time either.
 - **The words are out of reach at once.** They fade for the eye in 220 ms (`toast`; with reduced motion they are gone at once), as a picture that no reader finds and no finger can use. After that the page has them nowhere.
 - An answer that is removed in the open thread keeps its height in the same way, as long as it is drawn. **The fade and the height are only for the thread and the pins:** in a conversation the words are gone in the next frame and the row gets lower, as before.
 
@@ -266,7 +266,7 @@ For a search, a notification, a pin, a reply and an answer in a thread alike, wh
 
 **Blocking somebody, or hiding their messages, while a page is open is followed like a removal,** and so is the way back: the state has the new `excerpt` (or `body`) at once, on every open page.
 
-**Under a finger the rows keep their order and nothing else** (`StillList` on the iPhone). Each is drawn in its newest state. One that is no longer in the list keeps its height and is empty: nothing to see, to read or to tap. What is new comes in once the finger is up.
+**Under a finger the rows keep their order and nothing else** (`StillList` on the iPhone). Each is drawn in its newest state. One that is no longer in the list keeps its height and is empty: nothing to see, to read or to tap, **neither for the finger that lies on it as it lifts nor for another one**. What is new comes in once the finger is up.
 
 | Open | After a removal | After an edit |
 |---|---|---|
@@ -377,7 +377,7 @@ The numbers are those of `Open-T`, which has the words and what a reader hears. 
   - `discard`: the same without the sentence. The app cannot know, as after a new start, until the engine says it. **Without a `text` there is only "discard".** Copying leaves the change where it is. For a reader the action is "Copy the unsaved text". **Once it is copied "copied" stands there with a tick for two seconds, as wide as before, and is no button; it is said once,** also after the action of the message: older phones show nothing of their own.
   - `nothing`: no buttons and no actions. The field is open with that message, and there it is decided.
 - **The buttons of all rows take no tap** for one second after a tap on one of them, and for half a second after a row has come or gone, also by itself and also if nobody has tapped before. The first row that comes to a message counts too, also one that comes already failed. Rows that are there from the start wait for nobody, and a change that is not shown yet counts for nothing.
-- **A deleted message has no rows but one: a failed edit that has a `text`,** with "copy the text" and "discard", as the text is the person's own. The view-model discards the other failed changes with the message, but not where the removal could not be checked (`E_REMOVAL_UNVERIFIED`): there they are only hidden.
+- **A deleted message has no rows but those of failed edits that have a `text`,** with "copy the text" and "discard", as the text is the person's own. The view-model discards the other failed changes with the message, but not where the removal could not be checked (`E_REMOVAL_UNVERIFIED`): there they are only hidden.
 - For a reader: the message's stop ends with "1 change not saved" or "2 changes not saved"; those on their way are not counted and not told. Each row is a stop, and "Retry Delete" and "Discard Delete" are actions of the message too, for the first four that failed. What fails is told once, as in (e) 2. **The same words twice within the five seconds in which they stand there** ("copied" for one edit and then for another) are said twice: they are taken away for a moment first.
 - A message that was not sent has its own row and none of these.
 
@@ -416,7 +416,8 @@ The numbers are those of `Open-T`, which has the words and what a reader hears. 
 Seventeen boards in `docs/design/mobile-handoff/return-2026-12-29-3/`. Its README has the rulings, which go before the boards. `Open2-1.2` (the viewer) is the next part.
 
 ### Types
-- `ThreadRow(id, first, newest?, replies, last, unread)`. `first` is `ThreadStart`: `said(author, time, excerpt)`, `missing` (this phone does not have it) or `removed`. `newest` is `Newest(author?, excerpt)`: `author` is a name, and null for the person's own. `unread`: how many answers of others are new.
+- `ThreadRow(id, first, newest?, replies, last, unread)`. `first` is `ThreadStart`: `said(author, time, excerpt)`, `missing` (this phone does not have it) or `removed`. `newest` is `Newest(by, excerpt)`, and `by` is `you` or `named(name)`. **It is there only where both are known,** who wrote it and what: an author that this phone does not know is never "You". `unread`: how many answers of others are new, **or null where that is not known.** It has no default, and neither null nor 0 is ever drawn or said as a number.
+- `threadStart(message, time)` makes `first` from the message as this phone has loaded it: null or unreadable is `missing`, deleted is `removed`, and one without words is called by what it holds ("a picture", "a file"), as elsewhere. **Never `said` with an empty text.**
 - `ThreadChip(replies, last, unread)` under a message, and `Place.channel(…, newThreads)`: in how many threads of the channel something is new.
 - `Change.removes`: a reaction that was to be taken away. `ChangeOffer.overtaken` beside `discard`.
 
@@ -448,14 +449,14 @@ As it was: the name of the channel in one line, and both buttons. Their signs ar
 
 ### B1 A reaction that was not saved
 - A plus or a minus in a small frame before "Reaction 🎉". A reader hears "Add reaction party" or "Remove reaction thumbs up", in the row, in its actions and in what is told. While it is on its way it is the same.
-- Without `emoji` a reader has only "Reaction", as there are no words for more. The sign is drawn all the same.
+- Without `emoji` the eye has the sign and "Reaction", and a reader "Add reaction" or "Remove reaction".
 
 ### B2 An edit that something newer has overtaken
 - "The message has changed since you wrote this." under the row, **only with `overtaken`**. For a reader it belongs to the stop of the row.
 - **"discard" stays where it is as "copy the text" becomes "copied":** the first has at least `copy-button-width` (124), and "copied" as much as "copy the text" had. At the largest text too.
 
 ### C1 Two people of one name
-- From text factor 1.5 on: the name in one line, the `@name` below it in one, in a header 92 high (`largest-header-of-two-lines`), without the picture. Presence is not drawn. For a reader as before: "Kari Nordmann · @kari · online".
+- From text factor 1.5 on: the name in one line, the `@name` below it in one, **which loses its middle and not its end where it is too long** (`truncationMode(.middle)`), in a header 92 high (`largest-header-of-two-lines`), without the picture. Presence is not drawn. For a reader as before: "Kari Nordmann · @kari · online".
 - Only for a conversation with one person.
 
 ### What the engine gives today, and what is open
@@ -466,9 +467,9 @@ By the names in `dilla-client`: `state/threads.rs`, `features/threads.rs`.
 | Threads by their last answer, how many answers, when the last came | `ThreadState::list` of `ThreadListEntry { root, count, last_ts, excerpt }`, at most 50, by `Threads::list(channel)` and followed until `unlist` | |
 | Who began a thread, and when | not in the entry | from the message `root`, if it is among those that this phone has loaded. Else the view-model has to load it: `said` needs a name and a time |
 | A thread whose first message this phone does not have | not in the list at all | such a thread is missing there, and `ThreadStart.missing` never comes. The thread itself opens, with `ThreadData::root` as `None` |
-| That the first message was removed | as an empty `excerpt` | `removed`, but only once the message itself is known to be deleted: one without words can be empty too |
+| That the first message was removed | as an empty `excerpt`, and a thread that begins with a picture alone has one too | `threadStart` with the loaded message, never the `excerpt` by itself. Empty and the message not loaded: `missing` |
 | The newest answer: who, and what | not in the entry | `newest` null, and the line is not there |
-| What is new in a thread | `ThreadSummary { count, last_ts, unread, mentions }` in `ThreadState::summaries`, for the channels given to `Threads::track`, **and there only for the first messages on the page of the conversation that is loaded** | the chip is right. In the list only for threads whose first message is on that page, else 0. `newThreads` counts those that are known, so the dot can be missing and is never wrong |
+| What is new in a thread | `ThreadSummary { count, last_ts, unread, mentions }` in `ThreadState::summaries`, for the channels given to `Threads::track`, **and there only for the first messages on the page of the conversation that is loaded** | the chip is right. In the list only for threads whose first message is on that page, else null. `newThreads` counts those that are known, so the dot can be missing and is never wrong |
 | Read by opening, and where the new ones begin | `Threads::open` and `ThreadData { channel, root, replies, has_earlier, count }` | the view-model looks at `unread` before it opens, and puts "New messages" before the last `unread` answers of others |
 | Mark unread | `Threads::mark_unread(channel, root, seq)` | |
 | An answer that was removed | the engine takes it out of `replies` | the view-model keeps its row, as `deleted`, until the thread is opened again. `count` is right at once |

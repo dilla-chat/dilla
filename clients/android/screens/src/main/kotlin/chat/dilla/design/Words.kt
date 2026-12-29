@@ -1628,6 +1628,11 @@ object Words {
     fun d1OlderMessagesOlderMessagesCouldNotBe(): String =
         stringResource(R.string.d1_older_messages_older_messages_could_not_be)
 
+    /** Add reaction */
+    @Composable
+    fun d2AddReaction(): String =
+        stringResource(R.string.d2_add_reaction)
+
     /** Blocked message */
     @Composable
     fun d2BlockedMessage(): String =
@@ -1652,6 +1657,11 @@ object Words {
     @Composable
     fun d2Reaction(): String =
         stringResource(R.string.d2_reaction)
+
+    /** Remove reaction */
+    @Composable
+    fun d2RemoveReaction(): String =
+        stringResource(R.string.d2_remove_reaction)
 
     /** Waiting to send · no connection */
     @Composable

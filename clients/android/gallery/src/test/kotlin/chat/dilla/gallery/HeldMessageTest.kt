@@ -259,7 +259,7 @@ class HeldMessageTest : OnPhone(conversation) {
         failed("1", MessageActionKind.React).copy(emoji = party), failed("2", MessageActionKind.React).copy(emoji = thumbsUp, removes = true), failed("3", MessageActionKind.React),
         failed("4", MessageActionKind.Edit).copy(text = "one"), failed("5", MessageActionKind.Edit).copy(text = "two"),
     )) {
-        assertEquals("${said()}", listOf("Add reaction party · not saved", "Remove reaction thumbs up · not saved", "Reaction · not saved", "Edit · not saved", "“one”", "Edit · not saved", "“two”"), said().filter { "not saved" in it && "text of a" !in it || it.startsWith("“") })
+        assertEquals("${said()}", listOf("Add reaction party · not saved", "Remove reaction thumbs up · not saved", "Add reaction · not saved", "Edit · not saved", "“one”", "Edit · not saved", "“two”"), said().filter { "not saved" in it && "text of a" !in it || it.startsWith("“") })
         assertTrue("it is drawn as itself", isDrawnOrSaid("Reaction 🎉 · not saved"))
         assertTrue("${said()}", said().any { "5 changes not saved" in it })
         assertEquals("a reader has the first four as actions of the message", 8, actions().count { it.startsWith("Retry") || it.startsWith("Discard") })

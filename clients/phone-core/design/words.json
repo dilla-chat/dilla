@@ -469,6 +469,8 @@
     "d2.hidden_text_tap_to_show": { "text": "Hidden text. Tap to show", "where": "States-D-3" },
     "d2.hidden_text": { "text": "Hidden text", "where": "States-D-3" },
     "d2.original_from_blocked": { "text": "the original message is from someone you blocked", "where": "States-D-3" },
+    "d2.add_reaction": { "text": "Add reaction", "where": "Open2-1" },
+    "d2.remove_reaction": { "text": "Remove reaction", "where": "Open2-1" },
     "d2.reaction": { "text": "Reaction", "where": "Open2-1" },
     "d4.n_more": { "text": "{n} more", "where": "K-3-messages" },
     "d4.who_reacted": { "text": "Who reacted", "where": "States-D-5" },

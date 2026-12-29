@@ -102,7 +102,7 @@ fun PhoneHeader(title: String, onBack: () -> Unit, modifier: Modifier = Modifier
             }
             if (large && saidAbout != null) Said(listOf(saidAbout))
         }
-        if (large && handle != null) DillaText(handle, Type.extraSmall, Modifier.unspoken(), Colors.textStrong, shorten = Shortening.Header)
+        if (large && handle != null) DillaText(handle, Type.extraSmall, Modifier.unspoken(), Colors.textStrong, shorten = Shortening.Handle)
         if (sub != null) DillaText(sub, Type.extraSmall, color = Dilla.colors.textQuiet)
         if (about != null && !large) DillaText(about, Type.extraSmall, if (saidAbout == null || saidAbout == about) Modifier else Modifier.semantics { text = AnnotatedString(plain(saidAbout)) }, color = Dilla.colors.textQuiet, shorten = Shortening.About)
     }

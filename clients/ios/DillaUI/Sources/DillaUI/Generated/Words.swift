@@ -947,6 +947,9 @@ public enum Words {
   /// Older messages could not be loaded.
   public static func d1OlderMessagesOlderMessagesCouldNotBe() -> String { Self.text("d1_older_messages.older_messages_could_not_be") }
 
+  /// Add reaction
+  public static func d2AddReaction() -> String { Self.text("d2.add_reaction") }
+
   /// Blocked message
   public static func d2BlockedMessage() -> String { Self.text("d2.blocked_message") }
 
@@ -961,6 +964,9 @@ public enum Words {
 
   /// Reaction
   public static func d2Reaction() -> String { Self.text("d2.reaction") }
+
+  /// Remove reaction
+  public static func d2RemoveReaction() -> String { Self.text("d2.remove_reaction") }
 
   /// Waiting to send · no connection
   public static func d2WaitingToSendNoConnection() -> String { Self.text("d2.waiting_to_send_no_connection") }
