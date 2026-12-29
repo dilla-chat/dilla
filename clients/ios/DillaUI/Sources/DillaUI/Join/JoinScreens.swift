@@ -414,6 +414,7 @@ struct JoinServerSheet: View {
     let isSignedOut = state.problem == .signedOut
     BottomSheet(size: .small, title: Words.joinTitle(), mayGrow: true, onClose: { send(.cancel) }) {
       VStack(alignment: .leading, spacing: 0) {
+        // The keyboard's Go does what the button does, also where that is to try again after a lost connection.
         LabelledField(label: Words.joinInviteHint(), text: state.invite.text, kind: .invite, problem: wrong, isOff: state.busy, submit: { send(isSignedOut ? .signIn : .join) }) { send(.edit(Secret($0))) }
         whoJoins(isSignedOut)
           .type(Type.interface).foregroundStyle(Colors.textStrong).frame(maxWidth: .infinity, alignment: .leading)

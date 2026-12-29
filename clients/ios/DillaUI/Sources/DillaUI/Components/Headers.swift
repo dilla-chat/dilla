@@ -68,11 +68,14 @@ struct PhoneHeader: View {
           if state.isChannel { Text(verbatim: "# ").type(Type.row).foregroundStyle(look.colors.textQuiet) }
           Text(verbatim: state.title).type(Type.row.bold).foregroundStyle(Colors.text).lineLimit(1).mayShorten()
         }
-        if let line, !look.isLarge { Text(ours: line).type(Type.extraSmall).foregroundStyle(look.colors.textQuiet).lineLimit(1).mayShorten() }
+        // Names end in "…" after two lines. A sentence wraps, and the header grows with it.
+        if let line { Text(ours: line).type(Type.extraSmall).foregroundStyle(look.colors.textQuiet).lineLimit(2).mayShorten() }
+        if let sentence = state.sentence { Text(ours: sentence).type(Type.extraSmall).foregroundStyle(look.colors.textQuiet) }
       }
-      .frame(maxWidth: .infinity, minHeight: Sizes.touchTarget, alignment: .leading)
+      .fixedSize(horizontal: false, vertical: true)
+      .frame(maxWidth: .infinity, minHeight: Sizes.touchTarget, alignment: .leading).padding(.vertical, Sizes.headerPadding)
       .accessibilityElement(children: .combine) // with the texts left out, the audit finds a cut one that is not there
-      .accessibilityLabel(Text(said: state.title)).accessibilityValue(Text(said: line?.plain ?? "")).accessibilityAddTraits(.isHeader)
+      .accessibilityLabel(Text(said: state.title)).accessibilityValue(Text(said: [line, state.sentence].compactMap(\.self).joined(separator: " · "))).accessibilityAddTraits(.isHeader)
       ForEach(state.buttons, id: \.self) { button in
         Button { press(button) } label: {
           button.icon.resizable().frame(width: Sizes.headerIcon, height: Sizes.headerIcon).foregroundStyle(Colors.textStrong).frame(width: Sizes.touchTarget, height: Sizes.touchTarget).contentShape(Rectangle())
@@ -80,7 +83,7 @@ struct PhoneHeader: View {
         .buttonStyle(.plain).accessibilityLabel(Text(said: button.name))
       }
     }
-    .padding(.horizontal, Sizes.headerPadding).frame(height: look.isLarge ? Sizes.largestHeader : Sizes.header)
+    .padding(.horizontal, Sizes.headerPadding).frame(minHeight: look.isLarge ? Sizes.largestHeader : Sizes.header)
     .overlay(alignment: .bottom) { look.colors.hairline.frame(height: 1) }
   }
 
@@ -142,6 +145,57 @@ struct ListLine: View {
   }
 }
 
+/// Something to do at the right of a header.
+struct HeaderAction {
+  let name: String
+  let icon: Image
+  let action: () -> Void
+}
+
+/// The header of the tabs beside Home: what is there, and a line with a dot where somebody is. The last of the actions has an edge.
+struct TabHeader: View {
+  @Environment(\.look) private var look
+  let title: String
+  var line: String?
+  var isLive = false
+  var actions: [HeaderAction] = []
+
+  var body: some View {
+    HStack(alignment: look.isLarge ? .top : .center, spacing: Sizes.fieldGap) {
+      VStack(alignment: .leading, spacing: Sizes.rowPreviewGap) {
+        Text(verbatim: title).type(Type.serverName).foregroundStyle(Colors.text).accessibilityAddTraits(.isHeader)
+        if let line {
+          HStack(spacing: Sizes.connectionGap) {
+            if isLive { Circle().fill(Colors.live).frame(width: Sizes.onlineDot, height: Sizes.onlineDot) }
+            Text(ours: line).type(Type.interface).foregroundStyle(look.colors.textQuiet)
+          }
+        }
+      }
+      .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+      .accessibilityElement(children: .contain) // both of them before what stands beside them
+      ForEach(actions.indices, id: \.self) { at in SquareButton(action: actions[at], hasEdge: at == actions.count - 1) }
+    }
+    .padding(EdgeInsets(top: Sizes.headerHomePaddingTop, leading: Sizes.headerHomePaddingStart, bottom: Sizes.headerHomePaddingBottom, trailing: Sizes.headerHomePaddingEnd))
+    .overlay(alignment: .bottom) { look.colors.hairline.frame(height: 1) }
+  }
+}
+
+private struct SquareButton: View {
+  @Environment(\.look) private var look
+  let action: HeaderAction
+  var hasEdge = true
+
+  var body: some View {
+    Button(action: action.action) {
+      action.icon.resizable().frame(width: Sizes.searchIcon, height: Sizes.searchIcon).foregroundStyle(Colors.text)
+        .frame(width: Sizes.searchButton, height: Sizes.searchButton)
+        .overlay { if hasEdge { RoundedRectangle(cornerRadius: Sizes.radiusButton).strokeBorder(look.colors.controlEdge) } }
+        .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain).accessibilityLabel(Text(said: action.name))
+  }
+}
+
 /// The head of a server's channels: its name opens the list of servers.
 struct HomeHeader: View {
   @Environment(\.look) private var look
@@ -189,15 +243,7 @@ struct HomeHeader: View {
         }
       }
       .accessibilityElement(children: .contain) // both of them before what stands beside them
-      if let search {
-        Button(action: search) {
-          Icons.searchHeader.resizable().frame(width: Sizes.searchIcon, height: Sizes.searchIcon).foregroundStyle(Colors.text)
-            .frame(width: Sizes.searchButton, height: Sizes.searchButton)
-            .overlay { RoundedRectangle(cornerRadius: Sizes.radiusButton).strokeBorder(look.colors.controlEdge) }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain).accessibilityLabel(Text(said: Words.signalSettingsKeyboardSearch()))
-      }
+      if let search { SquareButton(action: HeaderAction(name: Words.signalSettingsKeyboardSearch(), icon: Icons.searchHeader, action: search)) }
     }
     .padding(EdgeInsets(top: Sizes.headerHomePaddingTop, leading: Sizes.headerHomePaddingStart, bottom: Sizes.headerHomePaddingBottom, trailing: Sizes.headerHomePaddingEnd))
     .overlay(alignment: .bottom) { look.colors.hairline.frame(height: 1) }

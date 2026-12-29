@@ -43,3 +43,32 @@ struct MemberRowView: View {
   /// "do not disturb · @sam"
   var line: String { [row.person.presence.word, "@\(row.person.handle)".isolated, row.you ? Words.voiceRoomYou() : ""].filter { !$0.isEmpty }.joined(separator: " · ") }
 }
+
+/// Somebody to choose among others.
+struct PersonPick: View {
+  @Environment(\.look) private var look
+  let person: Person
+  let isPicked: Bool
+  var isOff = false
+  let toggle: () -> Void
+
+  var body: some View {
+    let line = "\("@\(person.handle)".isolated) · \(person.presence.word)"
+    Button(action: toggle) {
+      HStack(spacing: Sizes.memberRowGap) {
+        Avatar(person: person, size: Sizes.avatarMember)
+        VStack(alignment: .leading, spacing: Sizes.textGapSmall) {
+          Text(verbatim: person.name).type(Type.body).foregroundStyle(isOff ? look.colors.textQuiet : Colors.text).lineLimit(look.isLarge ? 2 : 1).mayShorten()
+          Text(ours: line).type(Type.extraSmall).foregroundStyle(look.colors.textQuiet)
+        }
+        .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+        TickBox(isTicked: isPicked)
+      }
+      .padding(.horizontal, Sizes.marginRow).padding(.vertical, Sizes.chipGap).frame(minHeight: Sizes.pickPersonRow)
+    }
+    .buttonStyle(RowStyle()).disabled(isOff)
+    .isOneButton()
+    .accessibilityLabel(Text(said: person.name)).accessibilityValue(Text(said: line)).accessibilityAddTraits(isPicked ? .isSelected : [])
+    .overlay(alignment: .bottom) { look.colors.hairline.frame(height: 1) }
+  }
+}

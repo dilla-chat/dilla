@@ -12,7 +12,7 @@ struct HomeSheetView: View {
     case .channel(let id, let name, let server, let isUnread, let muted, let notify):
       ActionSheet(title: Words.s413ChannelActions(), actions: read(id, isUnread) + [
         SheetAction(title: muted ? Words.cUnmute() : Words.androidMute()) { send(.mute(id: id, on: !muted)) },
-        SheetAction(title: Words.c2Notify(), side: "›", value: word(notify)) { send(.askNotify(id: id)) },
+        SheetAction(title: Words.c2Notify(), side: "›", value: notify.word) { send(.askNotify(id: id)) },
         SheetAction(title: Words.shellPinsOpen()) { send(.openPins(id: id)) },
         SheetAction(title: Words.messagesLinkCopy()) { send(.copyLink(id: id)) },
       ], onClose: close) { About(name: name, server: server) }
@@ -31,9 +31,12 @@ struct HomeSheetView: View {
   }
 
   private func read(_ id: RemoteId, _ isUnread: Bool) -> [SheetAction] { isUnread ? [SheetAction(title: Words.shellChannelsMarkRead()) { send(.markRead(id: id)) }] : [] }
+}
 
-  private func word(_ choice: NotifyChoice?) -> String {
-    switch choice {
+extension NotifyChoice? {
+  /// In a line; without a choice it does as what is above it.
+  var word: String {
+    switch self {
     case nil: Words.notifyChannelDefault()
     case .all: Words.c2AllMessages()
     case .mentions: Words.c2MentionsOnly()
@@ -56,7 +59,7 @@ extension HomeSheet {
 }
 
 /// What a sheet is about: a channel in its server, or a server alone.
-private struct About: View {
+struct About: View {
   @Environment(\.look) private var look
   let name: String
   var server: String?
@@ -74,7 +77,7 @@ private struct About: View {
 }
 
 /// It stays open after a choice, so that a person sees what was chosen.
-private struct NotifySheet: View {
+struct NotifySheet: View {
   @Environment(\.look) private var look
   let state: NotifyChoiceState
   let failed: String?
@@ -89,21 +92,25 @@ private struct NotifySheet: View {
       if case .channel(_, let server, let choice, let ofServer) = state {
         PickRow(title: Words.signalSettingsMenuNotifyDefault(), detail: set(server.isolated, to: ofServer), isChosen: choice == nil) { choose(nil) }
       }
+      if case .conversation(_, let choice, let ofPhone) = state {
+        PickRow(title: Words.signalSettingsMenuNotifyDefault(), detail: NotifyChoice?.some(ofPhone).word, isChosen: choice == nil) { choose(nil) }
+      }
       PickRow(title: Words.signalSettingsMenuNotifyAll(), isChosen: state.choice == .all) { choose(.all) }
       PickRow(title: Words.signalSettingsMenuNotifyMentions(), isChosen: state.choice == .mentions) { choose(.mentions) }
       PickRow(title: Words.signalSettingsMenuNotifyNothing(), isChosen: state.choice == .nothing) { choose(.nothing) }
-      Text(verbatim: Words.c2OnThisIphoneChannelsNotify()).type(Type.interface).foregroundStyle(look.colors.textQuiet).fixedSize(horizontal: false, vertical: true)
-        .padding(.top, Sizes.fieldGap).padding(.horizontal, Sizes.sheetRowPadding)
+      if case .channel = state {
+        Text(verbatim: Words.c2OnThisIphoneChannelsNotify()).type(Type.interface).foregroundStyle(look.colors.textQuiet).fixedSize(horizontal: false, vertical: true)
+          .padding(.top, Sizes.fieldGap).padding(.horizontal, Sizes.sheetRowPadding)
+      }
     }
   }
 
   private var title: (drawn: String, name: String) {
     switch state {
     case .channel(let name, _, _, _): ("# \(name)", name)
-    case .server(let name, _): (name, name)
+    case .server(let name, _), .conversation(let name, _, _): (name, name)
     }
   }
-
   private func set(_ server: String, to choice: NotifyChoice) -> String {
     switch choice {
     case .all: Words.c2ServerIsSetToAll(server: server)

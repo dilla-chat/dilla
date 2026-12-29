@@ -38,11 +38,15 @@ public enum MessageBody: Equatable, Sendable {
     }
   }
 
-  /// `opened`: once a person has opened all that is hidden in it, it stands in the excerpt as well. Nil for what has no text.
-  public func excerpt(opened: Opened = Opened()) -> Excerpt? {
+  /// `opened`: once a person has opened all that is hidden in it, it stands in the excerpt as well. `holds`: what the message has besides a text,
+  /// named where it has none. Nil for what has nothing to show. The whole message is needed: of one that was cut nobody can say what was
+  /// hidden in it.
+  public func excerpt(opened: Opened = Opened(), holds: Enclosed? = nil) -> Excerpt? {
     guard let spans else { return if case .blocked = self { Excerpt(.blocked) } else { nil } }
     let isHidden = spans.enumerated().contains { at, span in if case .spoiler = span { !opened.hidden.contains(at) } else { false } }
-    return Excerpt(isHidden ? .hidden : .text(spans.map(\.words).joined().plain))
+    if isHidden { return Excerpt(.hidden) }
+    let words = spans.map(\.words).joined().plain
+    return words.allSatisfy(\.isWhitespace) ? holds.map { Excerpt(.holds($0)) } : Excerpt(.text(words))
   }
 }
 
@@ -54,11 +58,20 @@ public struct Excerpt: Equatable, Sendable {
     /// Something in it is hidden, so nothing of it stands here.
     case hidden
     case blocked
+    case holds(Enclosed)
   }
 
   public let kind: Kind
 
   init(_ kind: Kind) { self.kind = kind }
+}
+
+/// What a message without a text has. Pictures and other files together are files.
+public enum Enclosed: Equatable, Sendable {
+  case pictures(Int)
+  case gif
+  case files(Int)
+  case poll
 }
 
 /// What a message answers, or what is about to be answered.

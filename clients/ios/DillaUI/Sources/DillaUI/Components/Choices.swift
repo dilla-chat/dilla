@@ -27,6 +27,24 @@ struct PickRow: View {
   }
 }
 
+struct TickBox: View {
+  @Environment(\.look) private var look
+  let isTicked: Bool
+
+  var body: some View {
+    let shape = RoundedRectangle(cornerRadius: Sizes.radiusSmall)
+    ZStack {
+      if isTicked {
+        shape.fill(Colors.accent)
+        Icons.check.resizable().frame(width: Sizes.serverSwitchIcon, height: Sizes.serverSwitchIcon).foregroundStyle(Colors.inkOnAccent)
+      } else {
+        shape.strokeBorder(look.colors.controlEdge)
+      }
+    }
+    .frame(width: Sizes.checkbox, height: Sizes.checkbox)
+  }
+}
+
 /// Something a person confirms. A tick shows it, not the colour alone.
 struct TickRow: View {
   @Environment(\.look) private var look
@@ -38,18 +56,9 @@ struct TickRow: View {
   let toggle: () -> Void
 
   var body: some View {
-    let shape = RoundedRectangle(cornerRadius: Sizes.radiusSmall)
     Button(action: toggle) {
       HStack(spacing: Sizes.pickRowGap) {
-        ZStack {
-          if isTicked {
-            shape.fill(Colors.accent)
-            Icons.check.resizable().frame(width: Sizes.serverSwitchIcon, height: Sizes.serverSwitchIcon).foregroundStyle(Colors.inkOnAccent)
-          } else {
-            shape.strokeBorder(look.colors.controlEdge)
-          }
-        }
-        .frame(width: Sizes.checkbox, height: Sizes.checkbox)
+        TickBox(isTicked: isTicked)
         Text(verbatim: title).type(isInForm ? Type.interfaceLarge : Type.body).foregroundStyle(isOff ? look.colors.textQuiet : Colors.text).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
       }
       .padding(.horizontal, isInForm ? 0 : Sizes.marginRow).padding(.vertical, Sizes.settingsRowPadding).frame(minHeight: Sizes.checkboxRow)

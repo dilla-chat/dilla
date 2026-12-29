@@ -36,15 +36,18 @@ public struct HeaderState: Equatable, Sendable, Discreet {
   public let isChannel: Bool
   /// Under the title. With a person it is their handle and how they are.
   public let line: String?
+  /// Under the title too, in the place of names: it wraps, and is never cut.
+  public let sentence: String?
   /// How many are in the channel.
   public let members: Int?
   public let person: Person?
   public let buttons: [HeaderButton]
 
-  public init(title: String, isChannel: Bool = false, line: String? = nil, members: Int? = nil, person: Person? = nil, buttons: [HeaderButton] = []) {
+  public init(title: String, isChannel: Bool = false, line: String? = nil, sentence: String? = nil, members: Int? = nil, person: Person? = nil, buttons: [HeaderButton] = []) {
     self.title = title.plain
     self.isChannel = isChannel
     self.line = line?.plain
+    self.sentence = sentence?.plain
     self.members = members
     self.person = person
     self.buttons = buttons

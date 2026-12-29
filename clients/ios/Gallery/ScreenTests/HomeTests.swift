@@ -331,7 +331,23 @@ import UIKit
     #expect(page.spoken.contains { $0.contains("That did not work (E_STORE). Try again.") }, "\(page.spoken)")
   }
 
+  /// What the board says of a channel it does not say of a whole server.
+  @Test func onlyAChannelSaysWhenItNotifies() async throws {
+    let sentence = "On this iPhone, channels notify only while Dilla is open."
+    #expect(await open(asking(.notify(id: loot, .channel(name: "loot", server: "Midgard Crew", choice: nil, serverChoice: .all)))).spoken.contains(sentence))
+    let server = await open(asking(.notify(id: Cast.vanaheim.at, .server(name: "Vanaheim", choice: .all))))
+    #expect(!server.spoken.contains(sentence) && server.spoken.contains { $0.contains("mentions only") }, "\(server.spoken)")
+  }
+
   // MARK: Removing an instance
+
+  /// The line below the names is text, and nothing to do.
+  @Test func onlyTheHeadingOfAnInstanceOffersRemove() async throws {
+    let page = try await Hosted.open("C-5.1")
+    let line = try #require(page.stops.first { $0.label.hasPrefix("Can’t be reached right now. Last connected") }, "\(page.spoken)")
+    #expect(line.traits.contains(.staticText) && line.traits.isDisjoint(with: [.header, .button]) && line.element.accessibilityCustomActions?.isEmpty != false)
+    #expect(page.stops.filter { $0.element.accessibilityCustomActions?.contains { $0.name == "Remove" } == true }.map { $0.traits.contains(.header) } == [true, true])
+  }
 
   @Test func anInstanceIsRemovedAfterAQuestion() async throws {
     let list = played { $0.servers = Fixtures.servers }, heading = await open(list)

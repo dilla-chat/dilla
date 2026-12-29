@@ -1,11 +1,9 @@
 import ScreenModels
 
-// Home, with the list of servers and the sheets over it. Messages, Activity and search are not built yet.
+// Home, with the list of servers and the sheets over it. Activity and search are not built yet.
 extension Fixtures {
   /// Of the families that are begun, what is still to come. It has to be exactly that: a page that is built leaves this list.
   public static let toCome: Set<String> = [
-    "DMs", "DMs:state=loading", "DMs:state=failed", "DMs:state=actions", "DMs:state=notify", "DMs:state=notext",
-    "G-1.1", "G-1.2", "G-1.3", "States-G-1:state=alone", "States-G-1:state=nomatch", "States-G-1:state=refused", "States-G-1:state=noanswer", "States-G-1:state=noserver",
     "Activity", "Activity:state=failed", "Activity:state=gone", "Activity:state=kinds", "G-2.2", "G-2.3",
     "G-3.1", "G-3.2", "States-G-3:state=searching", "States-G-3:state=failed", "States-G-3:state=gone", "States-G-3:state=conversation", "States-G-3:state=toolong",
   ]

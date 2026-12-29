@@ -52,7 +52,7 @@ public enum Fixtures {
     case .signin: signIn
     case .components: components
     case .join: join
-    case .home: home
+    case .home: home + dms
     case .conversation: conversation
     case .people: people
     case .voice: voice

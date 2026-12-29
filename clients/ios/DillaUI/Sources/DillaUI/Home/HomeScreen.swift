@@ -98,24 +98,16 @@ struct HomeScreen: View {
   }
 }
 
-/// It stands in the middle, and scrolls where that is not room enough.
 private struct NoServer: View {
   @Environment(\.look) private var look
   let join: () -> Void
 
   var body: some View {
-    GeometryReader { space in
-      ScrollView {
-        VStack(spacing: 0) {
-          Text(verbatim: Words.shellNoServerTitle()).type(Type.medium).foregroundStyle(Colors.text).accessibilityAddTraits(.isHeader)
-          Text(verbatim: Words.a4JoinOneWithAnInvite()).type(Type.interfaceLarge).foregroundStyle(look.colors.textQuiet).padding(.top, Sizes.fieldGap)
-          WideButton(title: Words.joinTitle(), action: join).padding(.top, Sizes.formButtonTop)
-          Text(verbatim: Words.a4NewServerInTheDesktopApp()).type(Type.interface).foregroundStyle(look.colors.textQuiet).padding(.top, Sizes.fieldBelow)
-        }
-        .multilineTextAlignment(.center).padding(.horizontal, Sizes.emptyPadding).padding(.vertical, Sizes.listPadding)
-        .frame(maxWidth: .infinity, minHeight: space.size.height)
+    CentredPage {
+      VStack(spacing: 0) {
+        EmptyNote(title: Words.shellNoServerTitle(), text: Words.a4JoinOneWithAnInvite(), button: (Words.joinTitle(), join))
+        Text(verbatim: Words.a4NewServerInTheDesktopApp()).type(Type.interface).foregroundStyle(look.colors.textQuiet).multilineTextAlignment(.center).padding(.top, Sizes.fieldBelow).padding(.horizontal, Sizes.emptyPadding)
       }
-      .scrollBounceBehavior(.basedOnSize)
     }
   }
 }

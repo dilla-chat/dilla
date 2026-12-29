@@ -11,3 +11,9 @@ func link(_ address: String) -> Link {
   guard let link = Link.of(address) else { preconditionFailure("no link") }
   return link
 }
+
+/// A message without a text.
+func holds(_ what: Enclosed) -> Excerpt {
+  guard let excerpt = MessageBody.text([]).excerpt(holds: what) else { preconditionFailure("it holds something") }
+  return excerpt
+}

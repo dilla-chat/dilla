@@ -162,11 +162,14 @@ public enum NotifyChoiceState: Equatable, Sendable, Discreet {
   /// No choice: as the server, which is set to `serverChoice`.
   case channel(name: String, server: String, choice: NotifyChoice?, serverChoice: NotifyChoice)
   case server(name: String, choice: NotifyChoice)
+  /// No choice: as the phone's own setting, which is `phoneChoice`.
+  case conversation(title: String, choice: NotifyChoice?, phoneChoice: NotifyChoice)
 
   public var choice: NotifyChoice? {
     switch self {
     case .channel(_, _, let choice, _): choice
     case .server(_, let choice): choice
+    case .conversation(_, let choice, _): choice
     }
   }
 }

@@ -193,6 +193,10 @@ extension Excerpt {
     case .text(let text): text
     case .hidden: Words.d2HiddenText()
     case .blocked: Words.d2BlockedMessage()
+    case .holds(.pictures(let count)): Words.g1NPictures(n: count)
+    case .holds(.gif): Words.shellAttachmentGif()
+    case .holds(.files(let count)): count == 1 ? Words.g1AFile() : Words.s48NFiles(n: count)
+    case .holds(.poll): Words.g1APoll()
     }
   }
   /// With who wrote it in front, but for a blocked person, who is not named.

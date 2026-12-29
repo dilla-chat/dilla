@@ -15,19 +15,30 @@ struct RoundMark: View {
 /// Where nothing is yet: what will be here, in one sentence, and at most one way to begin.
 struct EmptyNote: View {
   @Environment(\.look) private var look
-  let icon: Image
+  var icon: Image?
   let title: String
   var text: String?
   var button: (title: String, action: () -> Void)?
 
   var body: some View {
     VStack(spacing: 0) {
-      RoundMark(icon: icon, ink: look.colors.textQuiet).padding(.bottom, Sizes.emptyMarkBelow)
+      if let icon { RoundMark(icon: icon, ink: look.colors.textQuiet).padding(.bottom, Sizes.emptyMarkBelow) }
       Text(verbatim: title).type(Type.medium).foregroundStyle(Colors.text).accessibilityAddTraits(.isHeader)
       if let text { Text(verbatim: text).type(Type.interfaceLarge).foregroundStyle(look.colors.textQuiet).padding(.top, Sizes.sheetTitleGap) }
       if let button { WideButton(title: button.title, action: button.action).padding(.top, Sizes.formButtonTop) }
     }
     .multilineTextAlignment(.center).padding(.horizontal, Sizes.emptyPadding).frame(maxWidth: .infinity)
+  }
+}
+
+/// What stands alone on a page: in the middle, and it scrolls where that is not room enough.
+struct CentredPage<Content: View>: View {
+  @ViewBuilder let content: Content
+
+  var body: some View {
+    GeometryReader { space in
+      ScrollView { VStack(spacing: 0) { content }.padding(.vertical, Sizes.listPadding).frame(maxWidth: .infinity, minHeight: space.size.height) }.scrollBounceBehavior(.basedOnSize)
+    }
   }
 }
 

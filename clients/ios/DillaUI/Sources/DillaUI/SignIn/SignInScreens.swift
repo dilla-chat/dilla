@@ -34,6 +34,7 @@ struct StartScreen: View {
       case .unknown(let instance, let asking, _, let isMade, let failure):
         if let failure { NotMade(failure: failure, instance: instance, mayExist: true, tryAgain: nil).padding(.top, Sizes.fieldBelow) }
         AccountUnknown(instance: instance.shown, askAgain: asking || failure?.isWait == true ? nil : { send(.askAgain) }, isMade: isMade).padding(.top, Sizes.fieldBelow)
+        // Off while an address is checked: the answer would come to a page that is gone.
         TextButton(title: Words.bootRevokedAction(), quiet: true) { send(.forgetDevice) }.disabled(state.checking).frame(maxWidth: .infinity)
       case nil: EmptyView()
       }

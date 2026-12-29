@@ -33,9 +33,11 @@ import UIKit
     window = UIWindow(frame: CGRect(origin: .zero, size: size))
     window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
     window.frame = CGRect(origin: .zero, size: size)
-    host.additionalSafeAreaInsets.bottom = keyboard
     window.rootViewController = host
     window.makeKeyAndVisible()
+    // A phone on its side has no bar at the top; the scene of the tests stands upright.
+    let bars = window.safeAreaInsets, isOnItsSide = size.width > size.height
+    host.additionalSafeAreaInsets = UIEdgeInsets(top: isOnItsSide ? -bars.top : 0, left: 0, bottom: isOnItsSide && keyboard > 0 ? keyboard - bars.bottom : keyboard, right: 0)
     await settle()
   }
 

@@ -7,6 +7,14 @@ extension HomeState: ScreenState {
   @MainActor public static func screen(_ model: any ScreenModel<HomeState, HomeAction>) -> some View { Observed(model: model) { HomeScreen(state: $0, send: $1) } }
 }
 
+extension DmsState: ScreenState {
+  @MainActor public static func screen(_ model: any ScreenModel<DmsState, DmsAction>) -> some View { Observed(model: model) { DmsScreen(state: $0, send: $1) } }
+}
+
+extension NewDmState: ScreenState {
+  @MainActor public static func screen(_ model: any ScreenModel<NewDmState, NewDmAction>) -> some View { Observed(model: model) { NewDmScreen(state: $0, send: $1) } }
+}
+
 extension TabsState: ScreenState {
   @MainActor public static func screen(_ model: any ScreenModel<TabsState, TabsAction>) -> some View {
     Observed(model: model) { state, send in

@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 /// What is typed into a field: chooses the keyboard, what the phone offers to fill in, and what it leaves alone.
-enum FieldKind { case invite, address, username, password, newPassword, code, backupCode, key }
+enum FieldKind { case invite, address, username, password, newPassword, code, backupCode, key, search }
 
 extension FieldKind {
   /// A password is what was typed. Everything else is shown and taken without the signs that turn letters.
@@ -68,6 +68,26 @@ struct LabelledField: View {
         ProblemLine(text: problem, before: before, turn: turn).padding(.top, Sizes.fieldErrorGap)
       }
     }
+  }
+}
+
+/// It finds as somebody types. The label says what, in the field until something is typed.
+struct SearchField: View {
+  @Environment(\.look) private var look
+  @State private var focused = false
+  let label: String
+  let query: String
+  var isOff = false
+  let edit: (String) -> Void
+
+  var body: some View {
+    HStack(spacing: 0) {
+      Icons.search.resizable().frame(width: Sizes.rowIcon, height: Sizes.rowIcon).foregroundStyle(look.colors.textQuiet).padding(.leading, Sizes.fieldPadding)
+      TextInput(text: query, label: label, value: nil, placeholder: "", hint: label, kind: .search, token: Type.field, isOff: isOff, clean: FieldKind.search.clean, submit: {}, focus: { focused = $0 }, edit: edit)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+    .frame(height: look.isLarge ? Sizes.largestField : Sizes.touchTarget)
+    .fieldBox(focused ? .inUse : .atRest, isInUse: focused)
   }
 }
 
@@ -167,6 +187,8 @@ private struct TextInput: UIViewRepresentable {
   let label: String
   let value: String?
   let placeholder: String
+  /// The label again, while nothing is typed. As a placeholder it would be read twice.
+  var hint = ""
   let kind: FieldKind
   let token: TypeToken
   var isDrawn = true
@@ -204,6 +226,7 @@ private struct TextInput: UIViewRepresentable {
     case .password: (field.returnKeyType, field.textContentType, field.isSecureTextEntry) = (.go, .password, true)
     case .newPassword: (field.returnKeyType, field.textContentType, field.isSecureTextEntry) = (.go, .newPassword, true)
     case .code: (field.keyboardType, field.textContentType) = (.numberPad, .oneTimeCode)
+    case .search: field.returnKeyType = .search
     case .backupCode, .key: (field.keyboardType, field.autocapitalizationType, field.returnKeyType) = (.asciiCapable, .allCharacters, .go)
     }
     return field
@@ -220,11 +243,13 @@ private struct TextInput: UIViewRepresentable {
       field.defaultTextAttributes = style
       style[.foregroundColor] = look.colors.textQuiet.forTheSystem
       field.attributedPlaceholder = NSAttributedString(string: placeholder, attributes: style)
+      (field.hint.font, field.hint.textColor) = (style[.font] as? UIFont, look.colors.textQuiet.forTheSystem)
       field.tintColor = isDrawn ? look.colors.accentSign.forTheSystem : .clear
     }
     field.isRefusing = refuses
     field.accessibilityLabel = label
     field.spokenValue = value
+    (field.hint.text, field.hint.isHidden) = (hint, !text.isEmpty)
     if field.text != text, field.markedTextRange == nil { field.write(text, cursor: text.utf16.count) } // letters that are being composed stay
     context.coordinator.held = text
     if context.coordinator.called != called {
@@ -295,6 +320,7 @@ private struct TextInput: UIViewRepresentable {
 
     func textFieldShouldReturn(_ field: UITextField) -> Bool {
       if input.refuses { return false }
+      if field.returnKeyType == .search { return field.resignFirstResponder() } // it finds as somebody types
       if field.returnKeyType == .next { (field as? InsetField)?.following?.becomeFirstResponder() } else { input.submit() }
       return false
     }
@@ -302,6 +328,7 @@ private struct TextInput: UIViewRepresentable {
 }
 
 final class InsetField: UITextField {
+  let hint = UILabel()
   var inset: CGFloat = 0
   /// Its cursor is not drawn, so it may not be anywhere else.
   var staysAtEnd = false
@@ -312,10 +339,15 @@ final class InsetField: UITextField {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
+    addSubview(hint)
     NotificationCenter.default.addObserver(self, selector: #selector(comeIntoView), name: UIResponder.keyboardDidShowNotification, object: nil)
   }
   required init?(coder: NSCoder) { nil }
 
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    hint.frame = textRect(forBounds: bounds)
+  }
   override func textRect(forBounds bounds: CGRect) -> CGRect { super.textRect(forBounds: bounds).insetBy(dx: inset, dy: 0) }
   override func editingRect(forBounds bounds: CGRect) -> CGRect { super.editingRect(forBounds: bounds).insetBy(dx: inset, dy: 0) }
   override func placeholderRect(forBounds bounds: CGRect) -> CGRect { textRect(forBounds: bounds) }
