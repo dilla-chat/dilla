@@ -90,6 +90,16 @@ class SweepTest {
             "K-4-sheets:part=half" to setOf("MI", "BJ", "SA", "AD", "LI", "KA", "RB"),
         )
 
+        /** Where little of the conversation is left: so many of its newest messages stand there with one line each, and nothing else of it. */
+        val HAS_LINES = mapOf(
+            "48-1.1, 360 x 640, text 1.0" to 1, "48-1.1, 360 x 640, text 2.0" to 1, "48-1.1, 412 x 915, text 2.0" to 1, "DM:start=photo, 360 x 640, text 2.0" to 2, "E-2.1, 360 x 640, text 2.0" to 1, "Open-2.6, 360 x 640, text 2.0" to 1,
+        )
+        private val MESSAGE = Regex("([^,·]+), \\d\\d:\\d\\d · (you · )?(.*)")
+        private fun List<String>.withLines(lines: Int): List<String> {
+            val messages = filter { MESSAGE.matches(it) }
+            return filterNot { it == "Today" || it == "New messages" || it in messages.dropLast(lines) }.map { stop -> if (stop in messages) MESSAGE.replace(stop, "\$1 · \$3") else stop }
+        }
+
         val families = familiesToSweep(System.getProperty("dilla.family").orEmpty())
         val likeness = Likeness()
         val floats = Floating()
@@ -98,6 +108,7 @@ class SweepTest {
         val order = readInOrder({ spoken[it]?.actions }) { page ->
             // The emoji picker is a whole sheet at the largest text, and has no other size to go to.
             spoken[page.id]?.read?.filterNot { stop -> page.factor > 1f && GIVES_WAY[page.id].orEmpty().any { stop.startsWith(it) } }
+                ?.let { stops -> HAS_LINES[page.name]?.let { stops.withLines(it) } ?: stops }
         }
 
         /** One walk through every page for all the tests: opening a page costs more than looking at it. */

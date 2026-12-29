@@ -212,6 +212,9 @@ class SweepCheckTest {
     }
 
     @Test fun placesThatShareNothingStayInTheirOrder() {
+        // Capitals are in a list of their own, below the other.
+        assertEquals("abcRST", Reading().apply { for (place in listOf("abRS", "bcST")) add(place.map { it.code to "$it" }, upwards = false, lists = place.associate { it.code to if (it.isUpperCase()) 2 else 1 }) }.said.joinToString(""))
+        assertEquals("abcRST", Reading().apply { for (place in listOf("abRS", "abST", "bcST")) add(place.map { it.code to "$it" }, upwards = false, lists = place.associate { it.code to if (it.isUpperCase()) 2 else 1 }) }.said.joinToString(""))
         fun read(vararg places: String, upwards: Boolean = false) = Reading().apply { for (place in places) add(place.map { it.code to "$it" }, upwards) }.said.joinToString("")
         assertEquals("abcd", read("ab", "bcd"))
         // A tall part can take the whole step, and then nothing is seen twice.

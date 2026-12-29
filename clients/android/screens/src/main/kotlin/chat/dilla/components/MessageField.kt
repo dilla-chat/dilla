@@ -29,6 +29,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.input.key.onPreInterceptKeyBeforeSoftKeyboard
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalConfiguration
@@ -168,7 +169,7 @@ private fun FieldRow(state: FieldState.Open, writing: Writing, onAction: (FieldA
         val tooLong = state.left?.takeIf { it < 0 }?.let { Words.e1NCharactersTooMany(-it) }
         val keyboard = KeyboardOptions(KeyboardCapitalization.Sentences, autoCorrectEnabled = true, KeyboardType.Text, ImeAction.Default)
         Field(
-            state.text, {}, Modifier.weight(1f).focusRequester(writing.focus).onPreviewKeyEvent { writing.takes(it, canSend) }, busy = state.editing == Editing.Saving, isSecret = false, Type.field, tooLong, name = null, state = if (hasKeyboard) Words.e1KeyboardConnectedEnterSends() else null, content = null, keyboard, onDone = null,
+            state.text, {}, Modifier.weight(1f).focusRequester(writing.focus).onPreInterceptKeyBeforeSoftKeyboard { writing.takes(it, isBefore = true) }.onPreviewKeyEvent { writing.takes(it, isBefore = false) }, busy = state.editing == Editing.Saving, isSecret = false, Type.field, tooLong, name = null, state = if (hasKeyboard) Words.e1KeyboardConnectedEnterSends() else null, content = null, keyboard, onDone = null,
             lines = if (large) Sizes.largestMessageFieldMaxLines else Sizes.messageFieldMaxLines,
             written = writing.typing, onWritten = writing::typed,
         ) { isFocused, inner ->

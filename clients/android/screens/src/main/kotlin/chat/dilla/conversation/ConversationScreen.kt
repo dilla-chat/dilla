@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -34,9 +35,14 @@ import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import chat.dilla.components.AboveField
 import chat.dilla.components.AttachSheet
 import chat.dilla.components.CallBarView
@@ -69,7 +75,9 @@ import chat.dilla.design.Shortening
 import chat.dilla.design.Sizes
 import chat.dilla.design.Type
 import chat.dilla.design.Words
+import chat.dilla.design.at
 import chat.dilla.design.isolated
+import chat.dilla.design.plain
 import chat.dilla.design.safeName
 import chat.dilla.design.style
 import chat.dilla.model.Editing
@@ -142,8 +150,7 @@ private fun Conversation(state: ConversationState, writesNext: Boolean, onWrites
             // A window that is low by itself has both in one line.
             header = { Header(state, isShort && !isLowWindow(), send) },
             messages = { Messages(state, hold, send) },
-            // On a page with height enough a list that has little of it can still be scrolled.
-            lines = if (rows.isEmpty() || !isShort) null else ({ NewestLines(rows) }),
+            lines = if (rows.isEmpty()) null else ({ NewestLines(rows) }),
             typing = { TypingPart(state.seenTyping, hold) },
             call = { if (state.callBar != null) CallBarView(state.callBar, { send(ConversationAction.OnCall(it)) }) },
             callLine = { if (state.callBar != null) CallLine(state.callBar) },
@@ -179,7 +186,11 @@ private fun HeardHere(state: ConversationState, offered: Int) = Row {
     HeardAsItComes((state.content as? Content.Rows)?.older == Older.Failed, Words.d1OlderMessagesOlderMessagesCouldNotBe())
     var wasOut by remember { mutableStateOf(false) }
     val isOut = (state.field as? FieldState.Closed)?.reason == FieldClosed.WaitsToBeLetIn
-    if (isOut) SideEffect { wasOut = true }
+    var isBack by remember { mutableStateOf(false) }
+    // Told once: whoever is stopped for another reason after that was not out.
+    SideEffect {
+        if (isOut) { wasOut = true; isBack = false } else if (state.field is FieldState.Open) isBack = wasOut else if (isBack) { wasOut = false; isBack = false }
+    }
     HeardAsItComes(wasOut && state.field is FieldState.Open, Words.s42WaitingThisPhoneIsBackIn())
 }
 
@@ -188,7 +199,7 @@ private fun HeardHere(state: ConversationState, offered: Int) = Row {
  * reply or the change, the count of the files), the call in one line, one of the [suggestions], one line of the conversation, and the [header] and who is [typing].
  * If not, the header goes, and then who is typing. What is left over goes to the field first, then to the call, to what stands [above] the field, to the
  * suggestions, and last to the messages. Where not even the least fits, what is written, the first strip and the call come before the rest. [lines]: the
- * newest messages, for where a list has no room to be scrolled; null where there are none, or the page is not low.
+ * newest messages, for where a list has no room to be scrolled; null where there are none.
  */
 @Composable
 private fun Shared(
@@ -196,6 +207,7 @@ private fun Shared(
     suggestions: @Composable () -> Unit, above: @Composable () -> Unit, field: @Composable () -> Unit, strips: Int, hold: Hold,
 ) {
     val text = Type.body.style(Colors.text)
+    val typingHeight = typingHeight()
     val oneLine = if (Dilla.look.stacks) Sizes.largestField else Sizes.messageField
     // The lines are only there while they are drawn. The list is always there, so that it keeps its place.
     SubcomposeLayout(modifier) { room ->
@@ -214,14 +226,15 @@ private fun Shared(
         val oneCall = barLine.wants()
         val oneWritten = minOf(writes.wants(), (oneLine + Sizes.composerPadding).roundToPx())
         val least = oneWritten + small + oneCall + oneName + line
-        // Whether somebody types right now does not make the header come and go.
-        val typed = maxOf(types.wants(), Sizes.typingLineHeight.roundToPx())
+        // Kept free whether somebody types or not: nothing but the list may change with that.
+        val typed = typingHeight.roundToPx()
         val high = top.wants()
         val hasHead = high + typed + least <= height
         val hasTyping = hasHead || typed + least <= height
         val head = if (hasHead) top.within(high) else null
         val typing = if (hasTyping) types.within(typed) else null
-        var left = height - (head?.height ?: 0) - (typing?.height ?: 0)
+        val kept = if (hasTyping) typed else 0
+        var left = height - (head?.height ?: 0) - kept
         val written = writes.within(maxOf(oneWritten, left - (least - oneWritten)))
         left -= written.height
         val isWhole = left - small - oneName - line >= bar.wants()
@@ -237,7 +250,8 @@ private fun Shared(
         val barAt = listedAt - if (isWhole) called.height else 0
         val end = barAt - (typing?.height ?: 0)
         val inside = Constraints.fixed(width, (end - start).coerceAtLeast(0))
-        val isList = lines == null || inside.maxHeight >= touch * 3 / 2
+        // Whoever has gone up keeps what they read, however little of it is seen. While a finger is on the list it does not turn into lines.
+        val isList = lines == null || barAt - kept - start >= touch * 3 / 2 || !hold.isAtNewest
         if (isList && typing != null) hold.becomes(typing.height)
         val read = (if (isList) list else part(Part.Lines, lines)).measure(inside)
         layout(width, height) {
@@ -358,11 +372,27 @@ private fun TypingPart(typing: Typing?, hold: Hold) {
     shown?.let { TypingLine(it, Modifier.graphicsLayer { alpha = light.value }) }
 }
 
+/** Always one line, and always as high: where a name is too long for it, the name is cut and not what it says. */
 @Composable
-fun TypingLine(typing: Typing, modifier: Modifier = Modifier) = DillaText(
-    when (typing) { is Typing.One -> Words.typingOne(isolated(typing.name.cutTo(TYPING_NAME))); Typing.Many -> Words.typingMany() },
-    Type.extraSmall, modifier.heightIn(min = Sizes.typingLineHeight).padding(start = Sizes.marginRow, end = Sizes.marginRow, bottom = Sizes.messagePaddingBottom), Dilla.colors.textQuiet,
-)
+fun TypingLine(typing: Typing, modifier: Modifier = Modifier) {
+    val name = (typing as? Typing.One)?.let { isolated(it.name.cutTo(TYPING_NAME)) }
+    val words = if (name == null) Words.typingMany() else Words.typingOne(name)
+    val at = if (name == null) -1 else words.indexOf(name)
+    val quiet = Dilla.colors.textQuiet
+    Row(modifier.fillMaxWidth().height(typingHeight()).padding(start = Sizes.marginRow, end = Sizes.marginRow, bottom = Sizes.messagePaddingBottom).clearAndSetSemantics { text = AnnotatedString(plain(words)) }) {
+        if (name == null || at < 0) DillaText(words, Type.extraSmall, color = quiet, shorten = Shortening.Name, maxLines = 1)
+        else {
+            if (at > 0) DillaText(words.take(at), Type.extraSmall, color = quiet, maxLines = 1)
+            DillaText(name, Type.extraSmall, Modifier.weight(1f, fill = false), quiet, shorten = Shortening.Name, maxLines = 1)
+            DillaText(words.drop(at + name.length), Type.extraSmall, color = quiet, maxLines = 1)
+        }
+    }
+}
+@Composable
+private fun typingHeight(): Dp {
+    val type = Type.extraSmall.at(Dilla.look.textFactor)
+    return maxOf(Sizes.typingLineHeight, type.line.dp + Sizes.messagePaddingBottom)
+}
 /** So much of a name stands in the line: a long one would push out what it says. */
 private const val TYPING_NAME = 24
 private fun String.cutTo(count: Int): String = if (codePointCount(0, length) <= count) this else substring(0, offsetByCodePoints(0, count)).trimEnd() + "…"

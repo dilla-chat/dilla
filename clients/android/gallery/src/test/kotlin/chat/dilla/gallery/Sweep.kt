@@ -397,15 +397,17 @@ class Reading {
 
     /**
      * What is new goes on below what was read before and above the next known stop, such as the bar at the lower edge. [upwards]: the
-     * list is built from its lower end, so the new stands above the old and below the known stop before it, such as a header.
+     * list is built from its lower end, so the new stands above the old and below the known stop before it, such as a header. [lists]: by the stop, the
+     * list that it is in. Next to a stop of its own list it goes on there: of another list below it the first stops may be out of sight.
      */
-    fun add(read: List<Pair<Int, String>>, upwards: Boolean, offered: Map<Int, List<String>> = emptyMap()) {
+    fun add(read: List<Pair<Int, String>>, upwards: Boolean, offered: Map<Int, List<String>> = emptyMap(), lists: Map<Int, Int> = emptyMap()) {
         actions += offered
         fun placeOf(id: Int) = stops.indexOfFirst { it.first == id }.takeIf { it >= 0 }
         for ((at, stop) in read.withIndex()) if (placeOf(stop.first) == null) {
             val above = read.getOrNull(at - 1)?.let { placeOf(it.first) }?.plus(1)
             val below = read.drop(at + 1).firstNotNullOfOrNull { placeOf(it.first) }
-            stops.add(if (upwards) above ?: below ?: before else below ?: above ?: after, stop)
+            val goesOn = lists[stop.first]?.let { list -> read.getOrNull(at - 1)?.first?.let { lists[it] } == list } == true
+            stops.add(if (upwards || goesOn) above ?: below ?: before else below ?: above ?: after, stop)
         }
         if (read.isEmpty()) return
         before = placeOf(read.first().first) ?: 0
@@ -449,7 +451,8 @@ fun readInOrder(actions: (String) -> Map<String, List<String>>? = { null }, want
             val (hidden, free) = shown.stops.filter { it.id !in floating && !it.hasNoRoom }.partition { stop -> stop.scrolls() && over.any { it.overlaps(stop.boundsInRoot) } }
             shown.page.covered += hidden.map { it.speech().joinToString().spokenAlike() }
             shown.page.free += free.map { it.speech().joinToString().spokenAlike() }
-            shown.page.reading.add(read.filterNot { (id, words) -> shown.page.factor > 1f && id in floating && order.none { it.spokenAlike() == words.spokenAlike() } }, shown.growsUpwards, shown.stops.associate { stop -> stop.id to stop.config.getOrNull(SemanticsActions.CustomActions).orEmpty().map { it.label } }.filterValues { it.isNotEmpty() })
+            shown.page.reading.add(read.filterNot { (id, words) -> shown.page.factor > 1f && id in floating && order.none { it.spokenAlike() == words.spokenAlike() } }, shown.growsUpwards, shown.stops.associate { stop -> stop.id to stop.config.getOrNull(SemanticsActions.CustomActions).orEmpty().map { it.label } }.filterValues { it.isNotEmpty() },
+                shown.stops.mapNotNull { stop -> stop.above().firstOrNull { SemanticsActions.ScrollBy in it.config }?.let { stop.id to it.id } }.toMap())
             return@Check emptyList()
         }
         without += shown.page.id

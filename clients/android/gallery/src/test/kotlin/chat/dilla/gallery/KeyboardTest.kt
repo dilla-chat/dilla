@@ -52,6 +52,7 @@ class KeyboardTest : OnPhone(conversation) {
         return builder.javaClass.getMethod("build").invoke(builder) as InputDevice
     }
 
+    private var keepsUp = true
     private fun page(field: FieldState.Open = open, height: Int = 915, test: () -> Unit) {
         shown = shown.copy(field = field)
         sent.clear()
@@ -59,7 +60,7 @@ class KeyboardTest : OnPhone(conversation) {
             ConversationScreen(shown) { _, action ->
                 if (action !is ConversationAction.Field) return@ConversationScreen
                 sent += action.action
-                shown = shown.copy(field = fieldAfter(shown.field as FieldState.Open, action.action))
+                if (keepsUp) shown = shown.copy(field = fieldAfter(shown.field as FieldState.Open, action.action))
             }
         }, height = height) {
             field().performClick()
@@ -69,9 +70,19 @@ class KeyboardTest : OnPhone(conversation) {
         }
     }
     private fun event(action: Int, key: Int, repeat: Int = 0, meta: Int = 0, device: Int = KEYBOARD_ID, flags: Int = 0) {
-        compose.runOnUiThread { content.dispatchKeyEvent(KeyEvent(0, 0, action, key, repeat, meta, device, 0, flags, InputDevice.SOURCE_KEYBOARD)) }
+        // As the phone does it: first who wants it before the input method, then the method, and then the field.
+        val event = KeyEvent(0, 0, action, key, repeat, meta, device, 0, flags, InputDevice.SOURCE_KEYBOARD)
+        compose.runOnUiThread { if (!content.dispatchKeyEventPreIme(event) && !method(event)) content.dispatchKeyEvent(event) }
         compose.waitForIdle()
     }
+    /** What the phone's input method does with a key. Whether it keeps it. */
+    private var method: (KeyEvent) -> Boolean = { false }
+    /** One that writes everything itself, as Google's does: no key gets to the field. */
+    private fun writesAll(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) keyboard().run { finishComposingText(); commitText(if (event.keyCode == KeyEvent.KEYCODE_ENTER) "\n" else event.unicodeChar.toChar().toString(), 1) }
+        return true
+    }
+    private fun compose(word: String) { compose.runOnUiThread { keyboard().setComposingText(word, 1) }; compose.waitForIdle() }
     private fun down(key: Int, repeat: Int = 0, meta: Int = 0, device: Int = KEYBOARD_ID, flags: Int = 0) = event(KeyEvent.ACTION_DOWN, key, repeat, meta, device, flags)
     private fun press(key: Int, meta: Int = 0, device: Int = KEYBOARD_ID, flags: Int = 0) { down(key, 0, meta, device, flags); event(KeyEvent.ACTION_UP, key, 0, meta, device, flags) }
     private fun written() = field().fetchSemanticsNode().config[SemanticsProperties.EditableText].text
@@ -130,17 +141,84 @@ class KeyboardTest : OnPhone(conversation) {
         assertEquals("the next press sends", 1, sends())
     }
 
-    /** Japanese and others: Enter takes the word that the input method offers. */
-    @Test fun aWordOfTheInputMethodIsNotSent() {
-        // The method keeps the word open until it has taken it, and each key is tried with one.
-        fun compose(word: String) { compose.runOnUiThread { keyboard().setComposingText(word, 1) }; compose.waitForIdle() }
+    /** The one of the emulator does. Without a word that it has open, Enter is the page's before it is the method's. */
+    @Test fun enterSendsAlsoWhereTheInputMethodWouldWriteALine() {
+        method = ::writesAll
         page {
-            for (key in listOf(KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_ESCAPE)) { compose(" はし"); press(key) }
+            press(KeyEvent.KEYCODE_A)
+            assertEquals("letters are the method's", "here it isa", written())
+            press(KeyEvent.KEYCODE_ENTER)
+            assertEquals(1 to "", sends() to written())
+        }
+        page(open.copy(text = "ask @mi", suggestions = names)) { press(KeyEvent.KEYCODE_ENTER); assertEquals(1 to 0, picked().size to sends()) }
+    }
+
+    /** Japanese and others: Enter takes the word that the input method offers, and the next one sends. */
+    @Test fun aWordOfTheInputMethodIsNotSent() {
+        method = { event -> if (event.action == KeyEvent.ACTION_DOWN && event.keyCode == KeyEvent.KEYCODE_ENTER) keyboard().commitText("橋", 1); true }
+        page {
+            compose("はし")
+            down(KeyEvent.KEYCODE_ENTER)
+            for (repeat in 1..3) down(KeyEvent.KEYCODE_ENTER, repeat)
+            event(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER)
+            assertEquals("the word is taken, once", 0 to "here it is橋", sends() to written())
+            press(KeyEvent.KEYCODE_ENTER)
+            assertEquals(1, sends())
+        }
+        // Its Escape gives up the word, and not the answer.
+        method = { true }
+        page(open.copy(reply = ReplyLine.To("Mira", excerptOf("send me the map")))) { compose("はし"); press(KeyEvent.KEYCODE_ESCAPE); assertEquals(0, sent.count { it is FieldAction.Cancel }) }
+    }
+
+    /** Many keep the last word open while one types. What they pass on, or write a line for, they did not want for the word. */
+    @Test fun aWordThatIsOnlyOpenIsSentWithTheRest() {
+        method = { false }
+        page { compose(" now"); press(KeyEvent.KEYCODE_ENTER); assertEquals("passed on", 1 to "", sends() to written()) }
+        method = ::writesAll
+        page {
+            compose(" now")
+            press(KeyEvent.KEYCODE_ENTER)
+            assertEquals("written as a line", 1 to "", sends() to written())
+            assertEquals("without the line", "here it is now", (sent.last { it is FieldAction.Send } as FieldAction.Send).written.text)
+        }
+        page(open.copy(text = "ask ", suggestions = names)) { compose("@mi"); press(KeyEvent.KEYCODE_ENTER); assertEquals("a name goes first", 1 to 0, picked().size to sends()) }
+        page { compose(" now"); press(KeyEvent.KEYCODE_ENTER, meta = KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON); assertEquals("with Shift it stays a line", 0 to "here it is now\n", sends() to written()) }
+        // Long after the key the line is one from the screen.
+        page {
+            method = { true }
+            compose(" now")
+            press(KeyEvent.KEYCODE_ENTER)
+            later()
+            compose.runOnUiThread { keyboard().commitText("\n", 1) }
+            compose.waitForIdle()
             assertEquals(0, sends())
         }
-        page(open.copy(text = "ask ", suggestions = names, reply = ReplyLine.To("Mira", excerptOf("send me the map")))) {
-            for (key in listOf(KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_TAB, KeyEvent.KEYCODE_ESCAPE)) { compose("@mi"); press(key) }
-            assertEquals("no name and no answer goes either", emptyList<FieldAction>(), sent.filter { it !is FieldAction.Edit })
+    }
+
+    /** The word that was closed is gone with its message. */
+    @Test fun theNextMessageHasNamesAgain() = page(open.copy(text = "@mi", suggestions = names)) {
+        press(KeyEvent.KEYCODE_ESCAPE)
+        press(KeyEvent.KEYCODE_ENTER)
+        assertEquals(1, sends())
+        shown = shown.copy(field = (shown.field as FieldState.Open).copy(suggestions = names))
+        compose.runOnUiThread { keyboard().commitText("@", 1) }
+        compose.waitForIdle()
+        assertEquals("${said()}", 1, said().count { "@bjorn" in it })
+    }
+
+    /** An app that is slow still has the names of a word that is done. */
+    @Test fun aListThatIsLateTakesNoEnter() {
+        keepsUp = false
+        page(open.copy(text = "ask @mi", suggestions = names)) {
+            press(KeyEvent.KEYCODE_ENTER)
+            press(KeyEvent.KEYCODE_ENTER)
+            assertEquals("the second one sends", 1 to 1, picked().size to sends())
+        }
+        page(open.copy(text = "ask @mi", suggestions = names)) {
+            compose.runOnUiThread { keyboard().commitText(" ", 1) }
+            compose.waitForIdle()
+            press(KeyEvent.KEYCODE_ENTER)
+            assertEquals("behind the word there is none to take", 0 to 1, picked().size to sends())
         }
     }
 

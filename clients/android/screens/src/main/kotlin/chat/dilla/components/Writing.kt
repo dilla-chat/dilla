@@ -48,7 +48,7 @@ internal class Writing(val typing: Typing, private var state: FieldState.Open, p
         val isAnother = state.writing != this.state.writing
         if (state.suggestions != this.state.suggestions) marked = 0
         this.state = state
-        if (isAnother) { typing.begin(state.text); word = null } else typing.given(state.text)
+        if (isAnother) { typing.begin(state.text); word = null; closedFor = null } else typing.given(state.text)
         takeReturned()
     }
 
@@ -57,6 +57,13 @@ internal class Writing(val typing: Typing, private var state: FieldState.Open, p
     }
 
     fun typed() {
+        val (text, cursor) = typing.value.text to typing.value.selection.end
+        // The input method took the key for a line of its own.
+        if (SystemClock.uptimeMillis() - (enterAt ?: Long.MIN_VALUE / 2) < ITS_LINE && text.getOrNull(cursor - 1) == '\n' && text.count { it == '\n' } == linesThen + 1) {
+            enterAt = null
+            typing.put(TextFieldValue(text.removeRange(cursor - 1, cursor), TextRange(cursor - 1)))
+            if (enter()) return
+        }
         aim()
         onAction(FieldAction.Edit(written()))
     }
@@ -70,7 +77,7 @@ internal class Writing(val typing: Typing, private var state: FieldState.Open, p
         sentAt = now
         onAction(FieldAction.Send(written()))
         // A changed message stays until it is saved.
-        if (state.editing == null) { typing.put(TextFieldValue()); word = null }
+        if (state.editing == null) { typing.put(TextFieldValue()); word = null; closedFor = null }
     }
 
     /** Where the word begins that a name is picked for: the last one with a sign that the cursor was in, wherever it is now. Null: the cursor was in none yet. */
@@ -109,37 +116,56 @@ internal class Writing(val typing: Typing, private var state: FieldState.Open, p
     /** Where the word begins for which nobody wants to pick a name. */
     private var closedFor by mutableStateOf<Int?>(null)
     val suggestions: List<Suggestion> get() = if (closedFor == null) state.suggestions else emptyList()
+    /** Those that a key can take: of the word that the cursor is in, and not of one that is done and that the app still shows the names for. */
+    private val inReach: List<Suggestion> get() = if (word == PICKED || typing.value.run { !selection.collapsed || text.wordAt(selection.end) == null }) emptyList() else suggestions
+    /** When Enter went to the input method, which had a word open, and how many lines there were. */
+    private var enterAt: Long? = null
+    private var linesThen = 0
     /** The key that is down and did something here. Until it is up it does nothing more. */
     private var held: Key? = null
 
     /**
      * Whether a key of a connected keyboard was meant for this page, and not for the text. A press does one thing, with its first event: one that began elsewhere, or
-     * took a name, sends nothing by going on. While the phone's input method is at a word all keys are its own.
+     * took a name, sends nothing by going on.
+     * [isBefore] the phone's input method has seen it: many methods keep every key and write a line for Enter. While one has a word open the key is its own, as it may
+     * take that word with it. If it passes the key on, or writes a line for it, it did not want it for the word.
      */
-    fun takes(event: KeyEvent, canSend: Boolean): Boolean {
+    fun takes(event: KeyEvent, isBefore: Boolean): Boolean {
         if (!event.isOfKeyboard()) return false
         val key = event.key
         val isEnter = key == Key.Enter || key == Key.NumPadEnter
         if (event.type != KeyEventType.KeyDown) return (held == key).also { if (it) held = null }
-        val names = suggestions
+        val names = inReach
         val step = when (key) { Key.DirectionUp -> -1; Key.DirectionDown -> 1; else -> 0 }
         if (event.nativeKeyEvent.repeatCount > 0) {
             if (held == key && step != 0 && names.isNotEmpty()) marked = (marked + step).mod(names.size)
             return held == key || isEnter
         }
         held = null
-        if (typing.value.composition != null || event.isCtrlPressed || event.isAltPressed || event.isMetaPressed || event.isShiftPressed && !isEnter) return false
+        if (event.isCtrlPressed || event.isAltPressed || event.isMetaPressed || event.isShiftPressed && !isEnter) return false
+        if (isBefore && typing.value.composition != null) {
+            enterAt = if (isEnter && !event.isShiftPressed) SystemClock.uptimeMillis() else null
+            linesThen = typing.value.text.count { it == '\n' }
+            return false
+        }
+        enterAt = null
         when {
             isEnter && event.isShiftPressed -> newLine()
             names.isNotEmpty() && step != 0 -> marked = (marked + step).mod(names.size)
-            names.isNotEmpty() && (isEnter || key == Key.Tab) -> pick(names[marked.coerceAtMost(names.lastIndex)])
+            isEnter -> enter()
+            names.isNotEmpty() && key == Key.Tab -> pick(names[marked.coerceAtMost(names.lastIndex)])
             names.isNotEmpty() && key == Key.Escape -> closedFor = word?.takeIf { it != PICKED } ?: typing.value.run { text.wordAt(selection.end) } ?: NOWHERE
-            isEnter -> if (canSend) send()
             key == Key.Escape && (state.reply != null || state.editing != null) -> if (state.editing != Editing.Saving) onAction(FieldAction.Cancel(state.writing))
             else -> return false
         }
         if (names.isNotEmpty()) usesKeys = true
         held = key
+        return true
+    }
+    /** Whether there was something for it to do. */
+    private fun enter(): Boolean {
+        val names = inReach
+        if (names.isNotEmpty()) pick(names[marked.coerceAtMost(names.lastIndex)]) else if (state.copy(text = typing.value.text).canSend) send() else return false
         return true
     }
     private fun newLine() {
@@ -172,6 +198,9 @@ private const val BETWEEN = "\n\n"
 private const val PICKED = -1
 private const val NOWHERE = -2
 /** Not the one on the screen, and none that only has a few keys: a remote control and a barcode reader send Enter as well. */
+/** So long, in milliseconds, a method may take to write the line for a key. */
+private const val ITS_LINE = 500L
+
 private fun KeyEvent.isOfKeyboard(): Boolean = nativeKeyEvent.run { flags and android.view.KeyEvent.FLAG_SOFT_KEYBOARD == 0 && InputDevice.getDevice(deviceId)?.let { !it.isVirtual && it.keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC } == true }
 private const val SIGNS = "@#:"
 /** What a sign may follow, besides a space: as on the desktop. */

@@ -530,6 +530,20 @@ class DraftTest : OnPhone(conversation) {
         }
     }
 
+    /** All at once on the smallest phone, beside the keyboard: with the largest letters too the answer, the call, what is written and the button are there. */
+    @Test fun nothingThatOneWritesWithIsLostOnASmallPhone() {
+        val full = writingAtTheWorst.copy(callBar = CallBar(CallPlace.Dm(Cast.lin.name), "12:04", CallBarState.Connected), typing = Typing.One("Nameaslongasnamescangetas"))
+        for (text in listOf(1f, 2f)) for (typing in listOf(null, full.typing)) show({ ConversationScreen(full.copy(typing = typing)) { _, _ -> } }, 360, 640, text, KEYBOARD) {
+            fun there(words: String) = compose.onAllNodes(hasText(words, substring = true) or hasContentDescription(words, substring = true)).fetchSemanticsNodes().filter { it.layoutInfo.isPlaced && it.boundsInRoot.height > 0 }
+            assertWhole("the field at $text", field().fetchSemanticsNode())
+            assertWhole("Send at $text", compose.onNode(hasContentDescription("Send")).fetchSemanticsNode())
+            assertWhole("the way out of the answer at $text", there("Cancel reply").first())
+            assertWhole("the call at $text", there("Voice connected").first())
+            val name = compose.onAllNodes(hasText("@mira", substring = true) and hasClickAction()).fetchSemanticsNodes().single()
+            assertTrue("a whole name at $text", name.inDp().height >= 48)
+        }
+    }
+
     /** Path 4: a photo for Mira, with a line of text that was there before the photo. */
     @Test fun pathFourCanBeWalkedByTouch() = gallery("walk" to "4") {
         fun tap(name: String) = compose.onNode((hasText(name, substring = true) or hasContentDescription(name)) and hasClickAction()).performClick()

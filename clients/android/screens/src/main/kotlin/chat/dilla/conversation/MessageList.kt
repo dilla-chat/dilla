@@ -146,7 +146,9 @@ internal fun MessageList(place: Place, content: Content.Rows, hold: Hold, hasNew
 internal class Hold {
     private var list by mutableStateOf<LazyListState?>(null)
     private var isTouched by mutableStateOf(false)
-    private var isDown = true
+    private var isDown by mutableStateOf(true)
+    /** At rest at the newest message. */
+    val isAtNewest: Boolean get() = isDown && !isMoving
     private var height: Int? = null
     /** What comes or goes meanwhile waits: it would move what is under a finger. */
     val isMoving: Boolean get() = isTouched || list?.isScrollInProgress == true

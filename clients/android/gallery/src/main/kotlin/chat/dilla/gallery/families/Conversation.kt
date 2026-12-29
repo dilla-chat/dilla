@@ -261,7 +261,8 @@ private fun photoAfter(state: ConversationState, action: ConversationAction): Co
     action is ConversationAction.Attach -> state.copy(sheet = null).field { copy(files = listOf(readyPhoto)) }
     action is ConversationAction.Field && action.action is FieldAction.Send && (state.field as FieldState.Open).canSend -> afterOn(state, action).let { sent ->
         val field = state.field as FieldState.Open
-        val photo = message("photo", ada, "20:14", text(field.text)).copy(files = listOf(FileCard.Picture("map", PictureRef(Cast.Files.map), PictureState.Ready)), marks = setOf(MessageMark.Sending), actions = unsent)
+        val files = if (field.files.isEmpty()) emptyList() else listOf(FileCard.Picture("map", PictureRef(Cast.Files.map), PictureState.Ready))
+        val photo = message("photo${(sent.content as Content.Rows).rows.size}", ada, "20:14", text(field.text)).copy(files = files, marks = setOf(MessageMark.Sending), actions = unsent)
         sent.copy(content = (sent.content as Content.Rows).run { copy(rows = rows + ConversationRow.Message(photo)) })
     }
     else -> afterOn(state, action)

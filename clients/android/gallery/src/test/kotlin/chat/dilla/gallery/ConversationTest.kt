@@ -12,6 +12,7 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onRoot
@@ -53,6 +54,8 @@ import chat.dilla.model.PictureRef
 import chat.dilla.model.PictureState
 import chat.dilla.model.ReplyLine
 import chat.dilla.model.Span
+import chat.dilla.model.Suggestion
+import chat.dilla.model.UploadStep
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -631,6 +634,62 @@ class ConversationTest : OnPhone(conversation) {
             assertEquals("what had failed before is not news", "", told())
             change(state(listOf(failed(-1, notDeleted)) + rows(1..3) + failed(4, MessageMark.NotSent)))
             assertEquals("nor in older ones", "", told())
+        }
+    }
+
+    /** With a call, files, an answer and four lines there is just room for the whole call bar. Somebody who types may not take it away, nor move anything else. */
+    @Test fun whoTypesMovesNothingButTheList() {
+        val open = channel.field as FieldState.Open
+        val files = listOf("map.jpg", "sunset.jpg").map { FileCard.Upload(it, it, PictureRef(it), UploadStep.Ready("2 MB"), isCleaned = true) }
+        val names = listOf(Typing.One("Mira"), Typing.One("Nameaslongasnamescangetas"), Typing.Many)
+        for ((text, lines) in listOf(1f to 4, 1f to 1, 2f to 1)) for (withFiles in listOf(true, false)) for (keyboard in listOf(0, KEYBOARD, 280)) for (up in listOf(false, true)) {
+            val field = open.copy(text = List(lines) { "line $it" }.joinToString("\n"), reply = ReplyLine.To("Mira", excerptOf("send me the map")), files = if (withFiles) files else emptyList(), mostFiles = 10)
+            page(state(rows(1..100)).copy(typing = null), 360, 640, text, keyboard) {
+                if (up) { list().performScrollToIndex(60); compose.waitForIdle() }
+                change(shown.copy(callBar = CallBar(CallPlace.Room("Lounge", "Midgard Crew"), null, CallBarState.Connected), field = field))
+                val where = "at $text, $lines lines, files $withFiles, a keyboard of $keyboard, up $up"
+                fun places() = listOf("Voice connected", "Back to", "Send", "Cancel reply").associateWith { words ->
+                    compose.onAllNodes(hasText(words, substring = true) or hasContentDescription(words, substring = true)).fetchSemanticsNodes().filter { it.layoutInfo.isPlaced && it.boundsInRoot.height > 0 }.map { it.boundsInRoot }
+                }
+                fun read() = (1..100).mapNotNull { at -> top(at)?.let { at to it } }.toMap()
+                val (before, reads) = places() to read()
+                for (typing in names + null) {
+                    change(shown.copy(typing = typing))
+                    compose.mainClock.advanceTimeBy(500)
+                    assertEquals("$where, $typing", before, places())
+                    if (up) for ((at, y) in read()) reads[at]?.let { assertEquals("$where, $typing, number $at", it, y, 1f) }
+                    if (typing is Typing.One) stops().firstOrNull { it.speech().any { words -> "is typing" in words } }?.let { assertTrue("$where: one line, ${it.inDp()}", it.inDp().height < 22 * text + 1) }
+                }
+            }
+        }
+    }
+
+    /** Whatever makes it low. But whoever has gone up to read something keeps that. */
+    @Test fun theNewestStandAsLinesOnlyForWhoIsThere() {
+        val open = channel.field as FieldState.Open
+        val names = List(4) { Suggestion.Someone(mira.copy(id = idOf("m$it"))) }
+        val field = open.copy(text = "ask @mi", reply = ReplyLine.To("Mira", excerptOf("send me the map")), suggestions = names)
+        for (up in listOf(false, true)) page(state(rows(1..100)).copy(field = open), 360, 640, 2f, KEYBOARD) {
+            if (up) { list().performScrollToIndex(60); compose.waitForIdle() }
+            val at = seen(1..100)
+            change(shown.copy(field = field))
+            val isList = compose.onAllNodes(hasScrollToIndexAction()).fetchSemanticsNodes().any { it.layoutInfo.isPlaced }
+            assertEquals("up $up", up, isList)
+            if (up) assertTrue("what was read is there: ${seen(1..100)} of $at", seen(1..100).any { it in at }) else assertTrue("${said()}", said().any { it.endsWith("number 100") })
+            change(shown.copy(field = open))
+            assertEquals("and all is as it was", at, seen(1..100))
+        }
+    }
+
+    @Test fun whoIsBackInIsToldOnlyThen() {
+        val out = state(rows(1..3)).copy(field = FieldState.Closed(FieldClosed.WaitsToBeLetIn))
+        page(out) {
+            change(out.copy(field = channel.field))
+            assertEquals("This phone is back in. You can write here again.", told())
+            compose.mainClock.advanceTimeBy(10_000)
+            change(shown.copy(field = FieldState.Closed(FieldClosed.TimedOut("21:30"))))
+            change(shown.copy(field = channel.field))
+            assertEquals("this time nobody was out", "", told())
         }
     }
 }
