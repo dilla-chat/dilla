@@ -136,3 +136,32 @@ Read `2026-12-25-phone-screens-iphone-after-task-6.md` and the file for task 7 f
 ### For the design
 - The title takes the token 24/30; `Activity` draws that, `States-G-2` 22/28.
 - The sentence at the top of an empty page has no full stop, as on the desktop; the board has one.
+
+## Part (d): search
+
+### Shared data that changed
+- Words: the desktop's `search.loading`, `search.failed`. Colour `tint-found`, sizes `found-row` 52 and `found-row-gap` 10. The cast has one more channel (`maps`) and one more message (`mapInLoot`).
+- Four screens that no board draws: `States-G-3:state=searching`, `:state=failed`, `:state=gone`, `:state=conversation`. All six ids have a reading order, and with them the family `home` is complete: the generator's test holds it to one from now on.
+
+### Types
+- `SearchState(query, scopes, scope, channels, people, messages: Loadable, since?)`; `foundNothing` follows from it. `since` is the day of the oldest message on this phone, if it does not hold all of them.
+- `SearchScope`: `Everywhere`, `Channel(id, name)`, `DirectMessages`, `ThisConversation(id)`. The screen draws the ones it is given: from a channel the second is chosen already, from a conversation it is "In this conversation".
+- `FoundChannel(id, name, server)`, `Hit(id, author?, channel?, time, excerpt?)`: no author is the person themselves, no channel a direct message, no excerpt a message that is gone.
+- Actions: `Cancel`, `Search(query)`, `Choose(scope)`, `OpenChannel`, `OpenPerson`, `OpenMessage`, `TryAgain`.
+- `matches(text, query)`: what is marked. Each word of the query is the beginning of a word of the text, whatever its capitals and accents, as the engine finds it.
+
+### Rules
+- **Nothing that is typed leaves the phone**, and it is never printed.
+- Channels and people are there at once. Messages follow: "Searching your messages" with a spinner under the filters. "Nothing on this device matches" stands only once all three have answered.
+- Before something is typed there is only the sentence on what is searched.
+- A message that is gone leads nowhere, and its row says so.
+- What was found is marked by a ground. With high contrast it is also underlined. A reader hears the text without a word on the mark.
+- The count for a reader is of the rows of all three groups, without their labels.
+- Under a keyboard on its side the filters and the last sentence scroll with the rows. The field stays, and keeps the keyboard.
+
+### What the view-model owes this screen
+- Rows of people who are blocked are not among the messages.
+- An excerpt is made from the whole message, as everywhere.
+
+### In the gallery
+- `ConnectedHome`: Home, Messages and Activity by the tabs, search and whom to write to from there, and back. Both ways in end there. "You" has no screen yet and does nothing.

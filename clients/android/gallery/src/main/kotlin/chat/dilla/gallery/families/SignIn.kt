@@ -190,6 +190,6 @@ private fun SignInWalk() {
             AddDeviceScreen(state) { send(it); when (it) { AddDeviceAction.Add -> at = Step.Added; AddDeviceAction.Back -> back(); else -> Unit } }
         }
         Step.Added -> AddedScreen(added) { at = Step.Home }
-        Step.Home -> Shown("home", main, ::afterOn) { state, send -> HomeScreen(state, send) }
+        Step.Home -> ConnectedHome()
     }
 }

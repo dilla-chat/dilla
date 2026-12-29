@@ -747,9 +747,11 @@
     <string name="room_chat_after_open_the_chat_of_room">Open the chat of %1$s</string>
     <string name="search_action_settings">Open settings</string>
     <string name="search_empty">Nothing on this device matches “%1$s”.</string>
+    <string name="search_failed">Your messages could not be searched</string>
     <string name="search_group">Messages</string>
     <string name="search_group_channels">Channels</string>
     <string name="search_group_people">People</string>
+    <string name="search_loading">Searching your messages</string>
     <string name="search_note">Searches messages held on this device</string>
     <string name="search_unavailable">That message is no longer available</string>
     <string name="settings_editing_save">Save</string>

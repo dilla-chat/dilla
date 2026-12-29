@@ -2117,6 +2117,9 @@ public enum Words {
   /// Nothing on this device matches “{query}”.
   public static func searchEmpty(query: String) -> String { Self.text("search.empty", query) }
 
+  /// Your messages could not be searched
+  public static func searchFailed() -> String { Self.text("search.failed") }
+
   /// Messages
   public static func searchGroup() -> String { Self.text("search.group") }
 
@@ -2125,6 +2128,9 @@ public enum Words {
 
   /// People
   public static func searchGroupPeople() -> String { Self.text("search.group.people") }
+
+  /// Searching your messages
+  public static func searchLoading() -> String { Self.text("search.loading") }
 
   /// Searches messages held on this device
   public static func searchNote() -> String { Self.text("search.note") }

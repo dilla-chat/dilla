@@ -3558,6 +3558,11 @@ object Words {
     fun searchEmpty(query: String): String =
         stringResource(R.string.search_empty, query)
 
+    /** Your messages could not be searched */
+    @Composable
+    fun searchFailed(): String =
+        stringResource(R.string.search_failed)
+
     /** Messages */
     @Composable
     fun searchGroup(): String =
@@ -3572,6 +3577,11 @@ object Words {
     @Composable
     fun searchGroupPeople(): String =
         stringResource(R.string.search_group_people)
+
+    /** Searching your messages */
+    @Composable
+    fun searchLoading(): String =
+        stringResource(R.string.search_loading)
 
     /** Searches messages held on this device */
     @Composable

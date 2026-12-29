@@ -68,7 +68,8 @@ private fun SettingsFrame(title: String, second: String?, modifier: Modifier, co
         control?.invoke()
     }
 }
-private fun Modifier.atMost(part: Float) = layout { measurable, room ->
+/** No wider than this [part] of the room there is, and no wider than it needs. A weight would keep what it does not use from the others. */
+internal fun Modifier.atMost(part: Float) = layout { measurable, room ->
     val inside = measurable.measure(room.copy(minWidth = 0, maxWidth = (room.maxWidth * part).roundToInt()))
     layout(inside.width, inside.height) { inside.place(0, 0) }
 }

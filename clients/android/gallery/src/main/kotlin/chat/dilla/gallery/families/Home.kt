@@ -1,16 +1,28 @@
 package chat.dilla.gallery
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import chat.dilla.design.initialsOf
+import chat.dilla.home.ActivityAction
+import chat.dilla.home.DmsAction
 import chat.dilla.home.HomeAction
 import chat.dilla.home.HomeRow
 import chat.dilla.home.HomeRows
+import chat.dilla.home.HomeScreen
 import chat.dilla.home.HomeSheet
 import chat.dilla.home.HomeState
+import chat.dilla.home.HomeTab
 import chat.dilla.home.InstanceGroup
 import chat.dilla.home.LastMessage
 import chat.dilla.home.LeaveState
+import chat.dilla.home.NewDmAction
 import chat.dilla.home.NotifyChoiceState
 import chat.dilla.home.RemoveState
+import chat.dilla.home.SearchAction
 import chat.dilla.home.ServerCount
 import chat.dilla.home.ServerHead
 import chat.dilla.home.ServerRow
@@ -120,7 +132,25 @@ internal val home = Built(
         home("States-C-5:state=never", main.copy(servers = oneIsLost(lastSeen = null))),
         home("States-C-5:state=failed", main.copy(sheet = HomeSheet.RemoveInstance(Cast.bridgeWatch.at.instance, RemoveState.KeyKept))),
         home("States-C-5:state=unfinished", main.copy(sheet = HomeSheet.RemoveInstance(Cast.bridgeWatch.at.instance, RemoveState.Unfinished))),
-    ) + dmFixtures + activityFixtures,
-    // Search comes in the next part of this task.
-    later = setOf("G-3.1", "G-3.2"),
+    ) + dmFixtures + activityFixtures + searchFixtures,
 )
+
+private enum class Aside { Search, NewDm }
+
+/** The four tabs, search and whom to write to, as they lead to each other. The first look after both ways in. The tab "You" has no screen yet. */
+@Composable
+internal fun ConnectedHome() {
+    var tab by rememberSaveable { mutableStateOf(HomeTab.Home) }
+    var aside by rememberSaveable { mutableStateOf<Aside?>(null) }
+    fun open(to: HomeTab) { if (to != HomeTab.You) tab = to }
+    BackHandler(enabled = aside != null || tab != HomeTab.Home) { if (aside != null) aside = null else tab = HomeTab.Home }
+    when (aside) {
+        Aside.Search -> SearchPage { if (it == SearchAction.Cancel) aside = null }
+        Aside.NewDm -> NewDmPage { if (it == NewDmAction.Back) aside = null }
+        null -> when (tab) {
+            HomeTab.Home -> Shown("home", main, ::afterOn) { state, send -> HomeScreen(state) { send(it); if (it is HomeAction.Tab) open(it.tab) else if (it == HomeAction.Search) aside = Aside.Search } }
+            HomeTab.Messages -> DmsPage { if (it is DmsAction.Tab) open(it.tab) else if (it == DmsAction.Search) aside = Aside.Search else if (it == DmsAction.New) aside = Aside.NewDm }
+            else -> ActivityPage { if (it is ActivityAction.Tab) open(it.tab) }
+        }
+    }
+}

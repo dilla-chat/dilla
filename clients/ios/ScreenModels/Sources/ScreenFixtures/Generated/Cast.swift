@@ -66,6 +66,7 @@ public enum Cast {
     public static let patchNotes = "patch-notes"
     public static let market = "market"
     public static let trades = "trades"
+    public static let maps = "maps"
     public static let longName = "screenshots-and-clips-from-saturday"
   }
 
@@ -153,6 +154,7 @@ public enum Cast {
     public static let shortList = "packing list: rope, torches"
     public static let whereTheMapIs = "@Ada the map is in #loot, see maps.midgard.example/bridge and ask @Björn"
     public static let rotaLooksRight = "@Ada saw your note about the rota, it looks right to me"
+    public static let mapInLoot = "@Ada the map from saturday is in #loot"
   }
 
   public enum Drafts {

@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
@@ -98,9 +97,5 @@ private fun Activity(isNew: Boolean, modifier: Modifier, below: (@Composable () 
     else Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) { frame(Modifier.weight(1f)); Box(Modifier.padding(end = Sizes.marginRow)) { below() } }
 }
 
-/** No wider than this [part] of the room there is, and no wider than it needs. A weight would keep what it does not use from the others. */
-private fun Modifier.atMost(part: Float) = layout { measurable, room ->
-    val shown = measurable.measure(room.copy(maxWidth = (room.maxWidth * part).toInt()))
-    layout(shown.width, shown.height) { shown.place(0, 0) }
-}
-private const val NAME = 0.6f
+/** The part of a first line that a name takes at most. */
+internal const val NAME = 0.6f

@@ -1,5 +1,6 @@
 package chat.dilla.gallery
 
+import androidx.compose.runtime.Composable
 import chat.dilla.home.ActivityAction
 import chat.dilla.home.ActivityPlace
 import chat.dilla.home.ActivityRow
@@ -43,3 +44,6 @@ internal val activityFixtures = listOf(
     activity("Activity:state=failed", nothing.copy(fresh = Loadable.Failed)),
     activity("Activity:state=gone", nothing.copy(fresh = Loadable.Ready(listOf(ActivityRow.Gone(idOf("mention-officers"), Cast.Channels.officers))), tabs = TabMarks(activity.tabs.messages, Mark.Mention(1)))),
 )
+
+@Composable
+internal fun ActivityPage(onto: (ActivityAction) -> Unit) = Shown("activity", activity, ::afterOn) { state, send -> ActivityScreen(state) { send(it); onto(it) } }

@@ -1,5 +1,6 @@
 package chat.dilla.gallery
 
+import androidx.compose.runtime.Composable
 import chat.dilla.design.initialsOf
 import chat.dilla.home.DmPreview
 import chat.dilla.home.DmRow
@@ -75,3 +76,9 @@ internal val dmFixtures = listOf(
     whom("States-G-1:state=noanswer", whom.copy(failure = NewDmFailure.NoAnswer)),
     whom("States-G-1:state=noserver", whom.copy(people = Loadable.Ready(emptyList()), chosen = 0, hasServer = false)),
 )
+
+@Composable
+internal fun DmsPage(onto: (DmsAction) -> Unit) = Shown("messages", dms, ::afterOn) { state, send -> DmsScreen(state) { send(it); onto(it) } }
+
+@Composable
+internal fun NewDmPage(onto: (NewDmAction) -> Unit) = Shown("new", whom, ::afterOn) { state, send -> NewDmScreen(state) { send(it); onto(it) } }

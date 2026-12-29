@@ -7987,6 +7987,17 @@
         }
       }
     },
+    "search.failed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your messages could not be searched"
+          }
+        }
+      }
+    },
     "search.group": {
       "extractionState": "manual",
       "localizations": {
@@ -8016,6 +8027,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "People"
+          }
+        }
+      }
+    },
+    "search.loading": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Searching your messages"
           }
         }
       }

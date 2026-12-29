@@ -127,6 +127,8 @@ object Colors {
     val avatarInitials: Color = Color(0xFFFFFFFF)
     /** Read from K-2-rows. */
     val knob: Color = Color(0xFFF2F4F7)
+    /** Read from States-G-3. */
+    val tintFound: Color = Color(0x385AA8E6)
     /** Read from T-414. */
     val icChipOnPicture: Color = Color(0xFF000000)
     /** Read from T-414. */
@@ -669,6 +671,10 @@ object Sizes {
     val memberStatusDot: Dp = 9.dp
     /** Read from States-G-3. */
     val searchChip: Dp = 36.dp
+    /** Read from States-G-3. */
+    val foundRow: Dp = 52.dp
+    /** Read from States-G-3. */
+    val foundRowGap: Dp = 10.dp
     /** Read from States-G-3. */
     val searchHeaderPadding: Dp = 6.dp
     /** Read from States-D-3. */
