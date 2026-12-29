@@ -34,16 +34,17 @@ import kotlin.math.min
 /**
  * One block under the header or in a form, with at most one button. Of several problems a screen shows only the most severe. A
  * reader is told of it as it comes. [counts]: a number in the [text] runs down, and that is not told again each time. [isBusy]: what it says goes on by itself.
+ * [isTold]: the page tells it itself, as where the block can be out of sight.
  */
 @Composable
-fun BannerBlock(kind: BannerKind, text: String, modifier: Modifier = Modifier, second: String? = null, button: String? = null, counts: Boolean = false, isBusy: Boolean = false, onButton: () -> Unit = {}) {
+fun BannerBlock(kind: BannerKind, text: String, modifier: Modifier = Modifier, second: String? = null, button: String? = null, counts: Boolean = false, isBusy: Boolean = false, isTold: Boolean = false, onButton: () -> Unit = {}) {
     val side = when (kind) {
         BannerKind.News -> Dilla.colors.decorationFaint
         BannerKind.Warning -> Colors.warn
         BannerKind.Error -> Colors.danger
     }
     val first = remember { text }
-    val isNews = !counts || text == first
+    val isNews = !isTold && (!counts || text == first)
     val shape = RoundedCornerShape(Sizes.radiusButton)
     val edge = if (Dilla.look.contrast && kind == BannerKind.Warning) Colors.warn else Dilla.colors.cardEdge
     Row(

@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,6 +48,7 @@ import chat.dilla.components.dashed
 import chat.dilla.components.dropdown
 import chat.dilla.components.itemOfList
 import chat.dilla.components.listOfItems
+import chat.dilla.components.once
 import chat.dilla.components.placeOf
 import chat.dilla.components.stacks
 import chat.dilla.components.unspoken
@@ -69,11 +71,12 @@ internal fun ServerMenu(state: ServersState, isInFront: Boolean, send: (HomeActi
     val title = Words.c1C3ServerYourServers()
     // It begins over the edge of the header, unless that is as low as with large text.
     val raised = if (Dilla.look.stacks) Modifier else Modifier.offset(y = -Sizes.dropdownOverlap)
-    val isNamed = state.groups.size > 1
+    val groups = remember(state) { state.groups.once { it.instance }.map { it.copy(servers = it.servers.once { server -> server.id }) } }
+    val isNamed = groups.size > 1
     val clear = Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)).padding(bottom = Sizes.dropdownMargin)
-    LazyColumn(clear.then(raised).semantics { paneTitle = title }.listOfItems(state.groups.sumOf { it.servers.size }).dropdown()) {
+    LazyColumn(clear.then(raised).semantics { paneTitle = title }.listOfItems(groups.sumOf { it.servers.size }).dropdown()) {
         var before = 0
-        for (group in state.groups) {
+        for (group in groups) {
             val first = before
             before += group.servers.size
             if (isNamed) item(group.instance.shown, contentType = InstanceGroup::class) { InstanceLine(group) { send(HomeAction.AskRemoveInstance(group.instance)) } }

@@ -2,6 +2,8 @@
 
 Read `2026-12-25-phone-screens-iphone-after-task-6.md` and the file for task 7 first: all of their rules hold here. This file grows with the parts of the task. Nothing here was run on a Mac.
 
+**For every list of the app:** of rows with the same id only the first is shown, and counted. They come from several instances and lists. In Activity a row that is new is not among the earlier ones as well.
+
 ## Part (a): the list of servers, the sheets of Home, leaving
 
 ### Shared data that changed
@@ -188,6 +190,8 @@ Read `2026-12-25-phone-screens-iphone-after-task-6.md` and the file for task 7 f
   - What a word is: the text in small letters; loose accents (U+0300-036F, 1AB0-1AFF, 1DC0-1DFF, 20D0-20FF, FE20-FE2F) are left out and end no word; a word is a run of characters that Unicode calls Alphabetic, which has the vowel signs of Hindi, Arabic and Thai, or that are numbers (Nd, Nl, No). Swift: `scalar.properties.isAlphabetic` and `numericType`/`generalCategory`, by scalars and not by `Character`. `clients/phone-core/cases/search-words.json` has the rule and the examples; the tests of both phones read it. The marks in a found text use the same words.
 - With 50 messages, the most that an engine gives, "The newest 50 messages are shown." stands under them.
 - **A reader hears "Searching your messages", and once how many were found ("3 results"), of all three groups together.** Nothing for each hit, and not again when a row goes later. It is said by one small element that is always there, over the list and before it in the order, whose words change: one that lies under the list, or comes and goes, is not surely heard. "Nothing on this device matches …" and "This search text is too long. …" are said by the same element, and stand on the page as well: so whoever goes through the page hears them twice. **All this is Android's way. The iPhone announces the same sentences at the same moments, with no element for it**: in the list the stops of that element are marked as Android's alone (`"ios": null`).
+- **"Your messages could not be searched" is told wherever one is in the list,** by the same element, as its banner is the first row and can be far out of sight. The banner itself tells nothing.
+- **What is found for another text, or with another filter, begins at the top of the list.** A space before or after the text asks for nothing else, and what still comes for the same text moves nothing.
 - The pictures have the filter "Direct messages", as the board does. The app does not offer it yet (see the table).
 - The line with the spinner comes and goes over the rows, but not while a finger is on them.
 - Before something is typed there is only the sentence on what is searched.

@@ -32,6 +32,7 @@ import chat.dilla.components.TabHeader
 import chat.dilla.components.TextButton
 import chat.dilla.components.itemOfList
 import chat.dilla.components.listOfItems
+import chat.dilla.components.once
 import chat.dilla.components.rememberStill
 import chat.dilla.design.Colors
 import chat.dilla.design.Icons
@@ -78,7 +79,10 @@ private sealed interface Line {
 }
 
 @Composable
-private fun Rows(fresh: List<ActivityRow>, earlier: List<ActivityRow>, older: Older, send: (ActivityAction) -> Unit) {
+private fun Rows(new: List<ActivityRow>, old: List<ActivityRow>, older: Older, send: (ActivityAction) -> Unit) {
+    // What is new is not among the earlier ones as well, and counts once.
+    val fresh = new.once { it.id }
+    val earlier = (fresh + old).once { it.id }.drop(fresh.size)
     val lines = buildList {
         if (fresh.isNotEmpty()) add(Line.Label(fresh.size))
         fresh.forEachIndexed { at, row -> add(Line.Row(row, isNew = true, at)) }

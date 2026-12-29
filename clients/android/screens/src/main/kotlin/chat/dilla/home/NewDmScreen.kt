@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -36,6 +37,7 @@ import chat.dilla.components.SearchField
 import chat.dilla.components.didNotWork
 import chat.dilla.components.itemOfList
 import chat.dilla.components.listOfItems
+import chat.dilla.components.once
 import chat.dilla.components.stacks
 import chat.dilla.design.Colors
 import chat.dilla.design.Dilla
@@ -64,7 +66,7 @@ fun NewDmScreen(state: NewDmState, send: (NewDmAction) -> Unit) = BoxWithConstra
             people == Loadable.Failed -> BannerBlock(
                 BannerKind.Error, Words.shellBannerUnreachable(), Modifier.padding(start = Sizes.marginBanner, top = Sizes.bannerMarginTop, end = Sizes.marginBanner), button = Words.j1TryAgain(), onButton = { send(NewDmAction.TryAgain) },
             )
-            people is Loadable.Ready -> People(state, people.value, hint.takeIf { inList }, isLow, send)
+            people is Loadable.Ready -> People(state, remember(people) { people.value.once { it.person.id } }, hint.takeIf { inList }, isLow, send)
             else -> LoadingRows(Modifier.padding(top = Sizes.listPadding), pictures = true)
         }
     }

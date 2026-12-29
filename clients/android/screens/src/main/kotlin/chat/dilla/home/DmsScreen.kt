@@ -34,6 +34,7 @@ import chat.dilla.components.TabBar
 import chat.dilla.components.TabHeader
 import chat.dilla.components.itemOfList
 import chat.dilla.components.listOfItems
+import chat.dilla.components.once
 import chat.dilla.components.rememberStill
 import chat.dilla.design.Colors
 import chat.dilla.design.Icons
@@ -48,7 +49,7 @@ import chat.dilla.model.Loadable
 fun DmsScreen(state: DmsState, send: (DmsAction) -> Unit) = SheetOver(state.sheet?.let { sheet -> { DmSheetView(sheet, send) } }) {
     Column(Modifier.fillMaxSize().background(Colors.ground).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
         if (state.connection != null) ConnectionLineView(state.connection)
-        val count = (state.rows as? Loadable.Ready)?.value?.size
+        val count = (state.rows as? Loadable.Ready)?.value?.once { it.id }?.size
         TabHeader(
             Words.g5DirectMessages(), Type.serverName,
             below = when {
