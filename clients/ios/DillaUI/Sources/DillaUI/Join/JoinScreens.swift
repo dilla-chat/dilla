@@ -46,7 +46,7 @@ struct JoinScreen: View {
     switch state.problem {
     case .notAnInvite: Words.a1CouldNotJoinPasteA()
     case .expired: Words.onboardingErrorInviteInvalid()
-    case .accountMayExist: state.host.map(AccountUnknown.words)
+    case .accountMayExist: state.host.map { AccountUnknown.words($0.shown) }
     case .noNewAccounts, .failed, nil: nil
     }
   }
@@ -199,7 +199,7 @@ struct RecoveryKeyScreen: View {
       Hint(text: Words.a3Step3DillaNeverKeepsThisKey()).padding(.top, Sizes.fieldPadding)
       if let failure = state.failure { NotMade(failure: failure, instance: state.instance, busy: state.busy, tryAgain: state.mayExist ? nil : tryAgain).padding(.top, Sizes.formTitleTop) }
       // Said until the instance has answered, whatever went wrong since. Then the way on is in its banner.
-      if state.mayExist { AccountUnknown(instance: state.instance, askAgain: state.takes(.continue) ? tryAgain : nil).padding(.top, Sizes.formTitleTop) }
+      if state.mayExist { AccountUnknown(instance: state.instance.shown, askAgain: state.takes(.continue) ? tryAgain : nil).padding(.top, Sizes.formTitleTop) }
     } foot: {
       Kept(text: Words.onboardingKeysAcknowledge(), isKept: state.saved, isOff: state.isAsked) { send(.tick(!state.saved)) }
       WideButton(title: isMade ? Words.onboardingKeysSubmitting() : Words.a3Step3ISavedIt(), arrow: !state.busy, busy: state.busy, saysBusy: isMade, off: !state.saved || state.mayExist || !state.failure.leavesTheButton) { send(.continue) }

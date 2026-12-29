@@ -7,7 +7,7 @@ enum Probe: String, View {
   case untouchable = "probe-untouchable", under = "probe-under", end = "probe-end", shortens = "probe-shortens", fixed = "probe-fixed", field = "probe-field"
   case onTop = "probe-on-top", last = "probe-last", sheet = "probe-sheet", stuck = "probe-stuck", inside = "probe-inside", header = "probe-header", away = "probe-away"
   case swiped = "probe-swiped", pulled = "probe-pulled", onlyList = "probe-only-list", unheard = "probe-unheard", sideways = "probe-sideways"
-  case sidewaysWide = "probe-sideways-wide", sidewaysStill = "probe-sideways-still"
+  case sidewaysWide = "probe-sideways-wide", sidewaysStill = "probe-sideways-still", leaving = "probe-leaving"
 
   var body: some View {
     switch self {
@@ -22,6 +22,8 @@ enum Probe: String, View {
         }
         .accessibilityIdentifier(Sideways.identifier)
       }
+    case .leaving:
+      LeavingSheet()
     case .sidewaysWide: // a row that is moved, with a tile that no place of it shows whole
       row([100, 500, 100])
     case .sidewaysStill: // says that it is moved, and is not

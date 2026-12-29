@@ -21,7 +21,9 @@ extension Fixtures {
     case .editInvite(let text): (next.invite, next.inviteHost) = (text, whereto(text))
     case .editAddress(let text): next.address = text
     case .pasteInvite: (next.invite, next.inviteHost) = (Secret(Cast.Invites.raid), whereto(Secret(Cast.Invites.raid)))
-    case .forgetDevice: next.unfinished = nil
+    case .forgetDevice, .keepSignUp:
+      if case .unknown(let instance, let asking, _) = state.unfinished { next.unfinished = .unknown(instance: instance, asking: asking, forgetting: action == .forgetDevice) }
+    case .forgetSignUp: next.unfinished = nil
     case .connect, .open, .askAgain: break
     }
     return next
@@ -45,7 +47,7 @@ extension Fixtures {
     SignInState(instance: instance, name: handle, password: Secret(Cast.Secrets.password), passkey: passkey, problem: problem)
   }
 
-  private static func typing(_ state: SignInState, _ action: SignInAction) -> SignInState {
+  static func typing(_ state: SignInState, _ action: SignInAction) -> SignInState {
     var next = state
     switch action {
     case .editName(let text): next.name = text
@@ -68,12 +70,12 @@ extension Fixtures {
     Fixture("SI-1.2", asked("4812"), next: typing),
     Fixture("SI-1.3", asked(Cast.backupCodes[0], .backup), next: typing),
     Fixture("SI-1.4", asked(Cast.Secrets.refusedBackupCode, .backup, problem: .wrong), next: typing),
-    Fixture("States-SI-1:state=maybeused", asked(Cast.Secrets.refusedBackupCode, .backup, problem: .wrong, mayHaveArrived: true), next: typing),
+    Fixture("States-SI-1:state=maybeused", asked(Cast.Secrets.refusedBackupCode, .backup, problem: .wrong, unanswered: Secret(Cast.Secrets.refusedBackupCode)), next: typing),
     Fixture("SI-2.1", asked(Cast.Secrets.signInCode, problem: .connectionDropped), next: typing),
   ]
 
-  private static func asked(_ code: String, _ kind: CodeKind = .authenticator, problem: CodeProblem? = nil, mayHaveArrived: Bool = false) -> CodeState {
-    CodeState(instance: instance, handle: handle, kind: kind, code: Secret(code), problem: problem, mayHaveArrived: mayHaveArrived)
+  private static func asked(_ code: String, _ kind: CodeKind = .authenticator, problem: CodeProblem? = nil, unanswered: Secret? = nil) -> CodeState {
+    CodeState(instance: instance, handle: handle, kind: kind, code: Secret(code), problem: problem, unanswered: unanswered)
   }
 
   private static func typing(_ state: CodeState, _ action: CodeAction) -> CodeState {

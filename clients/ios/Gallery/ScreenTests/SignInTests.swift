@@ -222,6 +222,11 @@ private let largest = 3.1
     #expect(damaged.sent == [.add], "the same key works once another device has repaired the data")
     let (waits, clock) = try await open("States-SI-2:state=waiting")
     #expect(try clock.isOff("Add device") && !clock.spoken.contains("Try again") && waits.state.isWhole)
+    waits.state.problem = .tooManyTries(seconds: nil)
+    await clock.settle()
+    #expect(clock.spoken.contains(Words.onboardingErrorRateLimitedNoWait()))
+    try await clock.press("Add device")
+    #expect(waits.sent == [.add], "nobody knows how long")
     let (model, page) = try await open("SI-2.3")
     #expect(page.views(UITextField.self).isEmpty && !page.spoken.contains("Back"))
     try await page.press("Sign in again")
@@ -252,15 +257,16 @@ private let largest = 3.1
 
   /// "Try another one" alone would send somebody to their next code, although the first try may have worked.
   @Test func aCodeThatMayBeUsedIsSaidToBeSo() async throws {
-    let used = "The connection dropped on your first try, so this code may already be used."
-    let heard = Heard(), model = Played<CodeState, CodeAction>(CodeState(instance: Cast.midgard.host, handle: "ada", kind: .backup, code: Secret(Cast.Secrets.refusedBackupCode), mayHaveArrived: true)), page = await Hosted(CodeState.screen(model), heard: heard)
-    #expect(!page.spoken.contains(used), "it is not said before it matters")
+    let used = "The connection dropped on an earlier try, so this code may already be used."
+    let heard = Heard(), model = Played<CodeState, CodeAction>(CodeState(instance: Cast.midgard.host, handle: "ada", kind: .backup, code: Secret(Cast.Secrets.refusedBackupCode), unanswered: Secret(Cast.Secrets.refusedBackupCode))), page = await Hosted(CodeState.screen(model), heard: heard)
+    #expect(!page.spoken.contains { $0.contains(used) }, "it is not said before it matters")
     model.state.problem = .wrong
     await page.settle()
-    #expect(page.spoken.contains(used) && heard.said == [used, Words.a2BackupCodeThatBackupCodeDidNot()], "\(heard.said)")
-    model.state.mayHaveArrived = false
+    let wrong = Words.a2BackupCodeThatBackupCodeDidNot()
+    #expect(page.spoken.contains("\(used) · \(wrong)") && heard.said == ["\(used) \(wrong)"], "\(heard.said)")
+    model.state.code = Secret(Cast.backupCodes[0])
     await page.settle()
-    #expect(!page.spoken.contains(used))
+    #expect(page.spoken.contains(wrong))
   }
 
   @Test func theGapsStayUntilTheyAreClosed() async throws {
@@ -445,7 +451,7 @@ private let largest = 3.1
     #expect(signIn.views(UITextField.self).last?.isSecureTextEntry == true)
   }
 
-  @Test(arguments: [SignInProblem.wrongPassword, .tooManyTries(seconds: 42), .passkeyClosed, .passkeyUnknown, .passkeyOfAnotherAccount, .noSecondFactor, .noRecoveryData, .connectionDropped])
+  @Test(arguments: [SignInProblem.wrongPassword, .tooManyTries(seconds: 42), .passkeyClosed, .passkeyUnknown, .passkeyOfAnotherAccount, .noSecondFactor, .noRecoveryData, .connectionDropped, .accountMayExist])
   func everyProblemIsSaidInWords(problem: SignInProblem) async throws {
     let host = Cast.midgard.host
     let words = switch problem {
@@ -457,6 +463,7 @@ private let largest = 3.1
     case .noSecondFactor: Words.factorChooseRequired(instance: host)
     case .noRecoveryData: Words.signinErrorNoBackup(instance: host)
     case .connectionDropped: Words.signinErrorNetwork()
+    case .accountMayExist: Words.a3AccountIsUnknown(instance: host)
     }
     let hosted = await Hosted(SignInState.screen(Played<SignInState, SignInAction>(SignInState(instance: host, name: "ada", problem: problem))))
     #expect(hosted.spoken.contains(words), "\(hosted.spoken)")

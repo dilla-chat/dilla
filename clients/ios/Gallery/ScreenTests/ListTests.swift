@@ -43,12 +43,9 @@ import UIKit
   /// lines is found here: each is asked itself. A page that is a little too high for the screen is where one gives way, so it is
   /// looked at in many heights.
   @Test(arguments: Family.allCases.flatMap { family in Fixtures.of(family).map { ($0.id, [.join, .signin].contains(family)) } }) func noTextIsCutWithTheDesignsLines(id: String, isForm: Bool) async throws {
-    for (text, widths) in [(1, [320.0, 360, 390]), (3.1, [360])] {
+    for (text, widths) in [(1, [320.0, 360, 390]), (1.2, [320]), (1.5, [360]), (2, [320]), (3.1, [360])] {
       guard case .found(let screen) = screen(of: try #require(Fixtures.named(id)).model()) else { throw Hosted.NoScreen(id: id) }
-      let texts = Texts()
-      let page = await Hosted(screen.environment(\.scenePhase, .active).onPreferenceChange(Text.LayoutKey.self) { found in
-        MainActor.assumeIsolated { (texts.all, texts.cut) = (found.count, found.filter(\.layout.isTruncated).count) }
-      }, text: text)
+      let texts = Texts(), page = await texts.open(screen.environment(\.scenePhase, .active), text: text)
       for width in widths {
         for height in isForm && text == 1 ? Array(stride(from: 480.0, through: 860, by: 20)) : [568.0, 640, 844] {
           page.window.frame = CGRect(x: 0, y: 0, width: width, height: height)
@@ -58,5 +55,23 @@ import UIKit
       }
     }
   }
-  private final class Texts { var all = 0, cut = 0 }
+
+  /// The check itself: a text that gives way is found at every size, and one that has its room is not.
+  @Test(arguments: [1, 1.2, 1.5, 2, 3.1]) func aCutTextIsFound(text: Double) async {
+    let long = Text(verbatim: "No account was made. Throw away the recovery key you saved. You will get a new one.").type(DillaUI.`Type`.body)
+    for (page, isCut) in [(AnyView(VStack { long.frame(height: 30) }), true), (AnyView(long), false)] {
+      let texts = Texts(), hosted = await texts.open(page.frame(width: 280), text: text)
+      #expect(texts.all == 1 && (texts.cut == 1) == isCut, "\(texts.cut) at \(text), \(hosted.window.bounds.width) wide")
+    }
+  }
+
+  @MainActor private final class Texts {
+    var all = 0, cut = 0
+
+    func open(_ page: some View, text: Double) async -> Hosted {
+      await Hosted(page.onPreferenceChange(Text.LayoutKey.self) { found in
+        MainActor.assumeIsolated { (self.all, self.cut) = (found.count, found.filter(\.layout.isTruncated).count) }
+      }, text: text)
+    }
+  }
 }

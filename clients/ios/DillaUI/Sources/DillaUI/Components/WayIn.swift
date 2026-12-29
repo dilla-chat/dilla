@@ -31,11 +31,11 @@ struct Dropped: View {
 
 /// Whether an account was made is not known: the answer was lost. `asking`: the instance is asked again.
 struct AccountUnknown: View {
-  let instance: Host
-  /// Nil while the instance is asked, or has to wait.
+  let instance: String
+  /// Nil where there is nothing to press: while the instance is asked, or has to wait.
   let askAgain: (() -> Void)?
 
-  static func words(_ instance: Host) -> String { Words.a3AccountIsUnknown(instance: instance.shown.isolated) }
+  static func words(_ instance: String) -> String { Words.a3AccountIsUnknown(instance: instance.isolated) }
 
   var body: some View { BannerView(kind: .warning, text: Self.words(instance), button: askAgain.map { (Words.j1TryAgain(), $0) }) }
 }

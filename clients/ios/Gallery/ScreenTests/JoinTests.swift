@@ -44,7 +44,7 @@ private let small = CGSize(width: 360, height: 640)
     #expect(try reader.moves.last??.accessibilityFrame == page.stop("Create your account").frame, "the title that is on the screen")
   }
 
-  @Test(arguments: (Fixtures.of(.join) + Fixtures.of(.signin)).map(\.id).filter { id in !["A-7", "C-6", "States-C-6", "Main", "Tabs", "410", "C-1"].contains { id.hasPrefix($0) } }) func everyPageIsReadFromItsTitle(id: String) async throws {
+  @Test(arguments: (Fixtures.of(.join) + Fixtures.of(.signin)).map(\.id).filter { id in !["A-7", "C-6", "States-C-6", "Main", "Tabs", "410", "C-1", "Start:state=forget"].contains { id.hasPrefix($0) } }) func everyPageIsReadFromItsTitle(id: String) async throws {
     let reader = Reader(), page = try await Hosted.open(id, reader: reader), title = try #require(page.stops.first { $0.traits.contains(.header) }).label
     #expect(reader.moves.map { $0?.accessibilityLabel } == [title])
   }
@@ -274,7 +274,7 @@ private let small = CGSize(width: 360, height: 640)
     start.state.unfinished = .unknown(instance: host, asking: false)
     await first.settle()
     try await first.press("Forget this device")
-    #expect(start.sent == [.askAgain, .forgetDevice])
+    #expect(start.sent == [.askAgain, .forgetDevice], "that only asks")
     #expect(try await !Hosted.open("Start:state=noaccount").spoken.contains("Forget this device"))
   }
 
@@ -293,9 +293,10 @@ private let small = CGSize(width: 360, height: 640)
       for answer in [.lost, next].compactMap(\.self) { if case .stays(let kept) = state.after(answer) { state = kept } else { Issue.record("\(answer) left the page") } }
       return state
     }
+    let taken = AccountAnswer.refused(try #require(Refusal.of(status: 409, code: "E_INVALID_REQUEST")))
     let cases: [(AccountAnswer?, String?, Bool)] = [
       (.notSent, "The connection dropped. Check it and try again.", true), (.tooManyTries(seconds: 1), "Too many attempts from this network. Try again in 1 s.", false),
-      (.tooManyTries(seconds: nil), "Too many attempts from this network. Wait a few minutes, then try again.", true), (.refused, nil, true),
+      (.tooManyTries(seconds: nil), "Too many attempts from this network. Wait a few minutes, then try again.", true), (taken, nil, true),
     ]
     for (answer, words, mayTry) in cases {
       let model = played(try after(answer)), page = await Hosted(RecoveryKeyState.screen(model))
@@ -338,6 +339,40 @@ private let small = CGSize(width: 360, height: 640)
     signIn.state.accountMayExist = true
     await second.settle()
     #expect(try !second.spoken.contains(create) && !second.isOff("Continue"))
+  }
+
+  /// The account may be there, and is lost for good with this: so Keep is the main answer, and nothing says that there is none.
+  @Test func aSignUpIsForgottenOnlyAfterAQuestion() async throws {
+    let model = Played(StartState(address: host.shown, unfinished: .unknown(instance: host))) { (state: StartState, action: StartAction) in
+      var next = state
+      if action == .forgetDevice || action == .keepSignUp { next.unfinished = .unknown(instance: host, forgetting: action == .forgetDevice) }
+      if action == .forgetSignUp { next.unfinished = nil }
+      return next
+    }
+    let page = await Hosted(StartState.screen(model)), question = ["Forget this sign-up?", Words.a3ForgetSignUpText(), "Keep", "Forget"]
+    try await page.press("Forget this device")
+    #expect(page.spoken == question, "nothing behind it is reached")
+    #expect(!page.spoken.contains { $0.contains("recovery key") || $0.contains("not made") }, "that key does not bring the account back")
+    try await page.press("Keep")
+    saysOnlyThat(page)
+    try await page.press("Forget this device")
+    let forget = try page.stop("Forget").element
+    try await page.press("Forget")
+    #expect(!page.spoken.contains(unknown) && !page.spoken.contains(Words.a3NoAccountStartOver()) && page.spoken.contains("Connect"))
+    #expect(model.sent == [.forgetDevice, .keepSignUp, .forgetDevice, .forgetSignUp])
+    // The instance answers while the question is open. The sheet that leaves still takes a finger.
+    model.state.unfinished = .noAccount
+    _ = forget.accessibilityActivate()
+    #expect(model.sent.count == 4 && model.state.unfinished == .noAccount)
+  }
+
+  /// Somebody else signs in where an account may exist: it is said once, and does not stand in the way.
+  @Test func anotherNameMaySignIn() async throws {
+    let model = played(SignInState(instance: host.shown, name: "mira", password: Secret(Cast.Secrets.password), problem: .accountMayExist, accountMayExist: true)), page = await Hosted(SignInState.screen(model))
+    saysOnlyThat(page)
+    #expect(!page.spoken.contains("Try again") && !page.spoken.contains("Have an invite? Create an account"))
+    for way in ["Continue", "Sign in with a passkey", "Sign in with your identity provider"] { try await page.press(way) }
+    #expect(model.sent == [.signIn, .usePasskey, .useIdentityProvider], "every way stays open")
   }
 
   /// The backup codes come once, with the answer: whoever has gone back by then never sees them.
@@ -523,7 +558,7 @@ private let small = CGSize(width: 360, height: 640)
   @Test(arguments: [
     ("Join", "Connect"), ("Account", "Create account"), ("RecoveryKey", "I saved it"), ("SecondFactor", "Continue"), ("Code", "Verify"), ("Done", "Open Dilla"), ("A-5.1", "Continue"), ("A-5.2", "Connect"), ("A-5.3", "Create account"),
     ("A-6.1", "Already have an account? Sign in"), ("A-6.2", "Verify"), ("A-7.1", "Join a server"), ("C-6.1", "Join"), ("C-6.2", "Join"), ("Account:state=void", "Create account"), ("RecoveryKey:state=dropped", "Try again"),
-    ("RecoveryKey:state=unknown", "Try again"), ("Code:state=again", "Verify"), ("Done:state=again", "Open Dilla"), ("States-C-6:state=signedout", "Sign in"), ("Start:state=unknown", "Connect"), ("Start:state=unknowninvite", "Forget this device"), ("Join:state=unknown", "Use another instance"), ("RecoveryKey:state=unknowndropped", "Try again"), ("RecoveryKey:state=unknownwaiting", "I saved it"),
+    ("RecoveryKey:state=unknown", "Try again"), ("Code:state=again", "Verify"), ("Done:state=again", "Open Dilla"), ("States-C-6:state=signedout", "Sign in"), ("Start:state=unknown", "Connect"), ("Start:state=unknowninvite", "Forget this device"), ("Start:state=forget", "Keep"), ("Start:state=forget", "Forget"), ("SignIn:state=mayexist", "Continue"), ("Join:state=unknown", "Use another instance"), ("RecoveryKey:state=unknowndropped", "Try again"), ("RecoveryKey:state=unknownwaiting", "I saved it"),
     ("SI-1.1", "Verify"), ("SI-1.3", "Verify"), ("SI-1.4", "Use your authenticator app instead"), ("SI-2.1", "Try again"), ("SI-2.2", "Try again"), ("SI-2.3", "Sign in again"), ("SI-3.1", "Cancel"), ("SI-3.2", "Use username and password"),
     ("SI-4.1", "Add device"), ("SI-4.2", "Add device"), ("SI-4.3", "Back to instances"), ("SI-5.1", "Open Dilla"), ("SI-5.2", "Open Dilla"),
     ("States-SI-1:state=maybeused", "Verify"), ("States-SI-4:state=maybeadded", "Try again"), ("States-SI-2:state=waiting", "Add device"), ("States-44-5:state=damaged", "Add device"),

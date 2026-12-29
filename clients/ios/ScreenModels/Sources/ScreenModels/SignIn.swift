@@ -18,8 +18,9 @@ public struct InstanceRow: Equatable, Identifiable, Sendable, Discreet {
 public enum Unfinished: Equatable, Sendable, Discreet {
   /// None was made. The recovery key that was shown is over.
   case noAccount
-  /// The answer was lost, so it may be there. Only a certain answer ends this. `asking`: the instance is asked again.
-  case unknown(instance: Host, asking: Bool)
+  /// The answer was lost, so it may be there. Only a certain answer ends this, or the person who forgets it. `asking`: the
+  /// instance is asked again. `forgetting`: the person is asked whether to forget it.
+  case unknown(instance: Host, asking: Bool = false, forgetting: Bool = false)
 }
 
 public enum StartProblem: Equatable, Sendable, CaseIterable { case couldNotConnect, badInvite }
@@ -49,13 +50,15 @@ public struct StartState: Equatable, Sendable, Discreet {
 
   /// The invite leads to where an account may be already, so it is not used: a second key would take the place of the first. An
   /// address leads to signing in, and an invite to another instance to an account there: both stay open.
-  public var isRefused: Bool { if case .unknown(let instance, _) = unfinished { inviteHost == instance } else { false } }
+  public var isRefused: Bool { if case .unknown(let instance, _, _) = unfinished { inviteHost == instance } else { false } }
 
   /// Whether the action means anything now. A second tap may come before the screen shows that the first one is under way.
   public func takes(_ action: StartAction) -> Bool {
     switch (action, unfinished) {
-    case (.askAgain, .unknown(_, asking: false)), (.forgetDevice, .unknown): !checking
-    case (.askAgain, _), (.forgetDevice, _): false
+    case (.askAgain, .unknown(_, asking: false, _)), (.forgetDevice, .unknown(_, _, forgetting: false)): !checking
+    // The question that is leaving still takes a finger. Once the instance has answered there is nothing to forget.
+    case (.forgetSignUp, .unknown(_, _, forgetting: true)), (.keepSignUp, .unknown(_, _, forgetting: true)): true
+    case (.askAgain, _), (.forgetDevice, _), (.forgetSignUp, _), (.keepSignUp, _): false
     case (.connect, _): !checking && !isRefused
     default: !checking
     }
@@ -70,8 +73,12 @@ public enum StartAction: Equatable, Sendable, Discreet {
   case open(instanceId: String)
   /// Whether the account of `Unfinished.unknown` is there.
   case askAgain
-  /// The keys of `Unfinished.unknown` go from this phone, whether there is an account or not. Whoever does it asks first.
+  /// Asks first, with `forgetting`. Nothing goes yet.
   case forgetDevice
+  /// The keys of `Unfinished.unknown` and all that is known of it go from this phone. `unfinished` is nil after it, now and at every
+  /// next start, and never `noAccount`: the account may exist. Only these keys could finish it.
+  case forgetSignUp
+  case keepSignUp
 }
 
 // MARK: Name and password, or a passkey
@@ -96,6 +103,9 @@ public enum SignInProblem: Equatable, Sendable {
   /// Nothing on this phone can help: the account has to be opened on its first device.
   case noRecoveryData
   case connectionDropped
+  /// Somebody else signs in where an account may exist. Said once, before that sign-in goes on; `signIn` then goes on, on the way that
+  /// was begun. What is known of the sign-up stays, with its keys.
+  case accountMayExist
 }
 
 public struct SignInState: Equatable, Sendable, Discreet {
@@ -109,7 +119,8 @@ public struct SignInState: Equatable, Sendable, Discreet {
   public var busy: Bool
   /// The page of the identity provider is open. While that or a passkey is waited for there is no problem: the page would not show it.
   public var atProvider: Bool
-  /// One was asked for here and the answer was lost, so no other can be begun from this page.
+  /// One was asked for here and the answer was lost, so no other can be begun from this page. Signing in stays open. With the name of
+  /// that sign-up it is the certain answer "made" only if the account has its device or keys, which the instance is asked.
   public var accountMayExist: Bool
 
   public init(instance: String, name: String = "", handle: String? = nil, password: Secret = Secret(""), passkey: PasskeyWay = .offered, problem: SignInProblem? = nil, busy: Bool = false, atProvider: Bool = false, accountMayExist: Bool = false) {
@@ -181,32 +192,35 @@ public struct CodeState: Equatable, Sendable, Discreet {
   public var code: Secret
   public var problem: CodeProblem?
   public var busy: Bool
-  /// The answer to a try with this very code was lost. A backup code works once, so that try may have used it up. It goes with the
-  /// code: see `with`.
-  public var mayHaveArrived: Bool
+  /// The last code that was sent and got no answer of the instance, as it was sent. It stays through every refusal and every edit.
+  public var unanswered: Secret?
 
-  public init(instance: String, handle: String, kind: CodeKind = .authenticator, code: Secret = Secret(""), problem: CodeProblem? = nil, busy: Bool = false, mayHaveArrived: Bool = false) {
+  public init(instance: String, handle: String, kind: CodeKind = .authenticator, code: Secret = Secret(""), problem: CodeProblem? = nil, busy: Bool = false, unanswered: Secret? = nil) {
     self.instance = instance.plain
     self.handle = handle.plain
     self.kind = kind
     self.code = code
     self.problem = problem
     self.busy = busy
-    self.mayHaveArrived = mayHaveArrived
+    self.unanswered = unanswered
   }
 
-  /// With what is typed now, and nothing wrong with it. A wait ends only with the clock. A dash more or a small letter does not make
-  /// it another code.
-  public func with(_ typed: Secret) -> CodeState {
+  /// A backup code works once, and a try whose answer was lost may have used it. That is so for this very code, however it is written
+  /// and also when it is typed anew, and for no other.
+  public var mayHaveArrived: Bool {
     func signs(_ code: Secret) -> [Unicode.Scalar] { code.text.uppercased().unicodeScalars.filter(\.isLetterOrDigit) }
+    return kind == .backup && unanswered.map { signs($0) == signs(code) } == true
+  }
+
+  /// With what is typed now, and nothing wrong with it. A wait ends only with the clock.
+  public func with(_ typed: Secret) -> CodeState {
     var next = self
     next.code = typed
     if case .tooManyTries = problem {} else { next.problem = nil }
-    next.mayHaveArrived = mayHaveArrived && signs(typed) == signs(code)
     return next
   }
 
-  /// The other kind of code starts empty, and with nothing known of it but a wait.
+  /// The other kind of code starts empty. A wait stays.
   public func with(_ kind: CodeKind) -> CodeState {
     var next = with(Secret(""))
     next.kind = kind
@@ -262,8 +276,9 @@ public enum KeyProblem: Equatable, Sendable {
   case connectionDropped
   /// The sign-in is only good for a while. The key goes with it: the state drops it.
   case signInRanOut
-  /// The key stays. Only the clock ends it, and not an edit.
-  case tooManyTries(seconds: Int)
+  /// The key stays. Only the clock ends it, and neither an edit nor a helper. Nil when the instance does not say how long: then it may
+  /// be tried again.
+  case tooManyTries(seconds: Int?)
 }
 
 public struct AddDeviceState: Equatable, Sendable, Discreet {
@@ -308,7 +323,7 @@ public struct AddDeviceState: Equatable, Sendable, Discreet {
   public func takes(_ action: AddDeviceAction) -> Bool {
     switch action {
     case .back, .backToInstances: true
-    case .add: !adding && isWhole && [nil, .tooManyDevices, .damagedData, .connectionDropped].contains(problem)
+    case .add: !adding && isWhole && [nil, .tooManyDevices, .damagedData, .connectionDropped, .tooManyTries(seconds: nil)].contains(problem)
     case .edit, .use, .keyLeft, .signInAgain: !adding
     }
   }

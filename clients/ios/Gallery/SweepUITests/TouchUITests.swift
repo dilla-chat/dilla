@@ -84,6 +84,25 @@ import XCTest
     XCTAssertTrue(app.staticTexts["Closed"].waitForExistence(timeout: 5))
   }
 
+  /// What it asked was answered, or is no question any more. The finger that lay on a button when it began to leave does nothing, nor
+  /// does the next one, on the button or beside the sheet, and none of them reaches the page.
+  func testASheetThatLeavesTakesNoTap() {
+    for beside in [false, true] {
+      app.terminate()
+      open("probe-leaving")
+      let inside = app.buttons["Keep"].firstMatch
+      XCTAssertTrue(inside.waitForExistence(timeout: 5))
+      let at = beside ? point(x: 200, y: 200) : point(x: inside.frame.midX, y: inside.frame.midY)
+      at.press(forDuration: 0.5)
+      XCTAssertEqual(did, "Leaving: ", "a finger that lay there, beside: \(beside)")
+      at.tap()
+      XCTAssertEqual(did, "Leaving: ", "a new one, beside: \(beside)")
+      let page = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in MainActor.assumeIsolated { at.tap(); return self.did == "Leaving: page" } }, object: nil)
+      wait(for: [page], timeout: 20) // the page is there again
+    }
+  }
+  private var did: String { app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Leaving:' OR label BEGINSWITH 'Open:'")).firstMatch.label }
+
   /// The text of a field is lower than a finger needs: its whole box takes the tap.
   func testATapBesideTheTextOfAFieldIsForTheField() {
     for (id, name, x, y) in [("K-3-messages:part=field", "Message #general", 8.0, -7.0), ("K-3-messages:part=emoji", "Search emoji", 8.0, 4.0)] {

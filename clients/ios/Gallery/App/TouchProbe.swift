@@ -2,6 +2,7 @@ import DillaUI
 import ScreenFixtures
 import ScreenModels
 import SwiftUI
+import UIKit
 
 /// A message on a page that can be gone back from: what a swipe over it does, and what the way back does.
 struct SwipedMessage: View {
@@ -26,5 +27,57 @@ struct PulledAway: View {
 
   var body: some View {
     if isOpen { ComponentsState.screen(page.on { _ in isOpen = false }) } else { Text(verbatim: "Closed") }
+  }
+}
+
+/// A sheet that begins to leave while a finger lies on it, as if the instance had answered then, and takes long to go. What a finger
+/// did is written above it. It fades where it stands, so that the finger stays over its button.
+struct LeavingSheet: View {
+  @State private var isOpen = true
+  @State private var done: [String] = []
+
+  var body: some View {
+    DillaTheme(look: LookSettings(textFactor: 1, contrast: false, reducedMotion: true), pictures: DrawnPictures()) {
+      VStack(spacing: 0) {
+        Text(verbatim: "\(isOpen ? "Open" : "Leaving"): \(done.joined(separator: ", "))").foregroundStyle(Colors.text)
+        SheetTrial(isOpen: isOpen, leavesIn: 8, onClose: { done.append("closed") }, onInside: { done.append("inside") }, onPage: { done.append("page") })
+      }
+      .background { FirstTouch { isOpen = false } }
+    }
+  }
+}
+
+/// Tells of a finger that lies on the window, and leaves it to whatever it is on.
+private struct FirstTouch: UIViewRepresentable {
+  let onTouch: () -> Void
+
+  func makeCoordinator() -> Coordinator { Coordinator(onTouch) }
+  func makeUIView(context: Context) -> Placed { Placed(context.coordinator) }
+  func updateUIView(_ view: Placed, context: Context) {}
+
+  final class Placed: UIView {
+    private let coordinator: Coordinator
+    init(_ coordinator: Coordinator) {
+      self.coordinator = coordinator
+      super.init(frame: .zero)
+      isUserInteractionEnabled = false
+    }
+    required init?(coder: NSCoder) { nil }
+
+    override func didMoveToWindow() {
+      let press = UILongPressGestureRecognizer(target: coordinator, action: #selector(Coordinator.pressed))
+      press.minimumPressDuration = 0.2 // by then the finger is the button's
+      press.cancelsTouchesInView = false
+      press.delegate = coordinator
+      window?.addGestureRecognizer(press)
+    }
+  }
+
+  final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+    private let onTouch: () -> Void
+    init(_ onTouch: @escaping () -> Void) { self.onTouch = onTouch }
+
+    @objc func pressed(_ press: UILongPressGestureRecognizer) { if press.state == .began { onTouch() } }
+    func gestureRecognizer(_ one: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
   }
 }

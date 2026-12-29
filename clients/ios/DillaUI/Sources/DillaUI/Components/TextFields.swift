@@ -20,7 +20,7 @@ struct LabelledField: View {
   /// At the right of the label, and what a screen reader hears as the field's value.
   var count: (text: String, isWhole: Bool)?
   var problem: String?
-  /// What has to be known before the problem.
+  /// What has to be known before the problem: see `ProblemLine`.
   var before: String?
   /// Marks the field when the problem is told elsewhere.
   var isWrong = false
@@ -65,8 +65,7 @@ struct LabelledField: View {
       .frame(height: look.isLarge ? Sizes.largestField : Sizes.fieldHeight)
       .fieldBox(isWrong || problem != nil ? .wrong : focused ? .inUse : .atRest, isInUse: focused)
       if let problem {
-        if let before { Text(ours: before).type(Type.interface).foregroundStyle(Colors.textStrong).padding(.top, Sizes.fieldErrorGap).announced(before) }
-        ProblemLine(text: problem, turn: before == nil ? turn : .after).padding(.top, Sizes.fieldErrorGap)
+        ProblemLine(text: problem, before: before, turn: turn).padding(.top, Sizes.fieldErrorGap)
       }
     }
   }
@@ -99,17 +98,25 @@ private struct FieldBox: ViewModifier {
 /// What is wrong, in red and with a sign, so that the colour does not say it alone. A screen reader says it when it comes.
 struct ProblemLine: View {
   let text: String
+  /// What a person has to know before it. One stop and one announcement with it, so that a reader does not say it last.
+  var before: String?
   var turn = Turn.usual
 
   var body: some View {
-    HStack(alignment: .firstTextBaseline, spacing: Sizes.fieldErrorGap) {
-      Text(verbatim: "!").accessibilityHidden(true)
-      Text(ours: text)
+    VStack(alignment: .leading, spacing: Sizes.fieldErrorGap) {
+      if let before { Text(ours: before).foregroundStyle(Colors.textStrong) }
+      HStack(alignment: .firstTextBaseline, spacing: Sizes.fieldErrorGap) {
+        Text(verbatim: "!").accessibilityHidden(true)
+        Text(ours: text)
+      }
+      .foregroundStyle(Colors.danger)
     }
-    .type(Type.interface).foregroundStyle(Colors.danger)
+    .type(Type.interface)
     .fixedSize(horizontal: false, vertical: true)
     .frame(maxWidth: .infinity, alignment: .leading)
-    .announced(text, turn: turn)
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel(Text(said: before ?? text)).accessibilityValue(Text(said: before == nil ? "" : text))
+    .announced([before, text].compactMap(\.self).joined(separator: " "), turn: turn)
   }
 }
 

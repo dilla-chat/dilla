@@ -8,6 +8,18 @@ struct StartScreen: View {
   let send: (StartAction) -> Void
 
   var body: some View {
+    page.withSheet(isOpen: asksToForget, onClose: { send(.keepSignUp) }) {
+      // The account may exist, and then it is lost with this. So Keep is the main answer, and nothing here says that there is none.
+      Question(
+        title: Words.a3ForgetSignUp(), text: Words.a3ForgetSignUpText(), main: SheetAction(title: Words.a3Keep()) { send(.keepSignUp) },
+        other: SheetAction(title: Words.bootRevokedConfirmAction(), isDanger: true) { send(.forgetSignUp) }, onCancel: { send(.keepSignUp) }
+      )
+    }
+  }
+
+  private var asksToForget: Bool { if case .unknown(_, _, forgetting: true) = state.unfinished { true } else { false } }
+
+  private var page: some View {
     FormScreen(title: Words.a1StartYourPeople()) {
       BrandHeader()
       VStack(alignment: .leading, spacing: 0) {
@@ -21,8 +33,8 @@ struct StartScreen: View {
       .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
       switch state.unfinished {
       case .noAccount: BannerView(kind: .warning, text: Words.a3NoAccountStartOver()).padding(.top, Sizes.fieldBelow)
-      case .unknown(let instance, let asking):
-        AccountUnknown(instance: instance, askAgain: asking ? nil : { send(.askAgain) }).padding(.top, Sizes.fieldBelow)
+      case .unknown(let instance, let asking, _):
+        AccountUnknown(instance: instance.shown, askAgain: asking ? nil : { send(.askAgain) }).padding(.top, Sizes.fieldBelow)
         TextButton(title: Words.bootRevokedAction(), quiet: true) { send(.forgetDevice) }.disabled(state.checking).frame(maxWidth: .infinity)
       case nil: EmptyView()
       }
@@ -64,7 +76,7 @@ struct StartScreen: View {
   }
 
   private var inviteProblem: String? {
-    if state.isRefused, let host = state.inviteHost { return AccountUnknown.words(host) }
+    if state.isRefused, let host = state.inviteHost { return AccountUnknown.words(host.shown) }
     return state.problem == .badInvite ? Words.a1CouldNotJoinPasteA() : nil
   }
 }
@@ -117,6 +129,7 @@ struct SignInScreen: View {
       switch state.problem {
       case .tooManyTries(let seconds): BannerView(kind: .warning, text: Words.signinErrorTooMany(seconds: seconds), isCountdown: true).padding(.top, Sizes.formTitleTop)
       case .connectionDropped: BannerView(kind: .warning, text: Words.signinErrorNetwork(), button: (Words.j1TryAgain(), { send(.signIn) }), isBusy: state.busy).padding(.top, Sizes.formTitleTop)
+      case .accountMayExist: AccountUnknown(instance: state.instance, askAgain: nil).padding(.top, Sizes.formTitleTop)
       default: EmptyView()
       }
       Group {
@@ -336,7 +349,7 @@ struct AddDeviceScreen: View {
       let tooMany = Words.signinErrorDeviceCap(instance: state.instance.isolated)
       BannerView(kind: .warning, text: state.mayHaveArrived ? Words.b1PhoneMayBeAdded() : tooMany, detail: state.mayHaveArrived ? tooMany : nil, button: (Words.j1TryAgain(), { send(.add) }), isBusy: state.adding).padding(.top, Sizes.formTitleTop)
     } else if case .tooManyTries(let seconds) = state.problem {
-      BannerView(kind: .warning, text: Words.signinErrorTooMany(seconds: seconds), isCountdown: true).padding(.top, Sizes.formTitleTop)
+      BannerView(kind: .warning, text: seconds.map { Words.signinErrorTooMany(seconds: $0) } ?? Words.onboardingErrorRateLimitedNoWait(), isCountdown: seconds != nil).padding(.top, Sizes.formTitleTop)
     } else {
       Text(verbatim: Words.b1ItIsThe52Characters()).type(Type.interface).foregroundStyle(look.colors.textQuiet).padding(.top, Sizes.fieldPadding)
     }

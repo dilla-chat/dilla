@@ -111,6 +111,8 @@ private struct SheetRoom: Equatable {
 
 extension EnvironmentValues {
   @Entry fileprivate var sheetRoom = SheetRoom()
+  /// How long a sheet takes to leave, in seconds; nil: the design's time. Only `SheetTrial` sets it.
+  @Entry var sheetLeaves: Double?
 }
 
 extension View {
@@ -122,7 +124,11 @@ extension View {
 private struct WithSheet<Sheet: View>: ViewModifier {
   @Environment(\.look) private var look
   @Environment(\.readerFocus) private var reader
+  @Environment(\.sheetLeaves) private var leaves
   @State private var opener: NSObject?
+  /// Still in sight, also while it leaves.
+  @State private var isThere = false
+  @State private var leaving = Leaving()
   let isOpen: Bool
   let onClose: () -> Void
   let sheet: Sheet
@@ -136,26 +142,43 @@ private struct WithSheet<Sheet: View>: ViewModifier {
           ZStack(alignment: .bottom) {
             Color.clear
             if isOpen {
-              look.colors.scrim.ignoresSafeArea()
-                // no role: the way out for a finger beside the sheet. A reader has the escape gesture, and does not see this.
-                .onTapGesture(perform: onClose)
+              // no role: the way out for a finger beside the sheet. A reader has the escape gesture, and does not see this.
+              DeafWhenLeaving(leaving: leaving, content: look.colors.scrim.ignoresSafeArea().onTapGesture(perform: onClose))
                 .accessibilityHidden(true)
                 .transition(.opacity)
-              sheet.environment(\.sheetRoom, SheetRoom(half: half, full: full, isLow: whole < Sizes.lowPhone))
+              DeafWhenLeaving(leaving: leaving, content: sheet).environment(\.sheetRoom, SheetRoom(half: half, full: full, isLow: whole < Sizes.lowPhone))
                 .transition(look.reducedMotion ? .opacity : .move(edge: .bottom).combined(with: .offset(y: edges.bottom)))
             }
           }
-          .animation((isOpen ? Motion.sheetUp : Motion.sheetDown).animation(look), value: isOpen)
+          .animation(isOpen ? Motion.sheetUp.animation(look) : leaves.map { .linear(duration: $0) } ?? Motion.sheetDown.animation(look), value: isOpen)
         }
-        .allowsHitTesting(isOpen)
+        // From when it begins to leave a sheet takes no finger any more, and until it is gone the page does not either: what it asked is
+        // answered, or is no question now.
+        .overlay { if isThere && !isOpen { Color.clear.contentShape(Rectangle()).ignoresSafeArea().accessibilityHidden(true) } }
+        .allowsHitTesting(isOpen || isThere)
+      }
+      .task(id: isOpen) {
+        if !isOpen && isThere { try? await Task.sleep(for: .seconds(leaves ?? Motion.sheetDown.seconds(look))) }
+        if !Task.isCancelled { isThere = isOpen }
       }
       .onChange(of: isOpen) {
+        leaving.now = !isOpen
         if isOpen { opener = reader.current() }
         let next = isOpen ? nil : opener
         // The tree for the reader follows with the next turn: what was behind the sheet is not there yet.
         Task { reader.move(next) }
       }
   }
+}
+
+/// Whether a sheet is leaving. Then a button on it does nothing, also not for a finger that was on it before: refusing new touches
+/// alone would let that one through. A view that is being taken away is given nothing new any more, but it still sees what it watches.
+@MainActor @Observable private final class Leaving { var now = false }
+
+private struct DeafWhenLeaving<Content: View>: View {
+  let leaving: Leaving
+  let content: Content
+  var body: some View { content.disabled(leaving.now) }
 }
 
 // MARK: What stands in a sheet
@@ -216,12 +239,15 @@ extension ActionSheet where Top == EmptyView {
   }
 }
 
-/// Asks before something that cannot be taken back. What it does stands first, the way out last.
+/// Asks before something that cannot be taken back. The main answer stands out, and the other below it does not: that is the way out,
+/// or on purpose the dangerous one, which nobody takes in passing then.
 struct Question: View {
   @Environment(\.look) private var look
   let title: String
   let text: String
   let main: SheetAction
+  /// Nil: "Cancel".
+  var other: SheetAction?
   let onCancel: () -> Void
 
   var body: some View {
@@ -229,7 +255,7 @@ struct Question: View {
       VStack(spacing: Sizes.composerGap) {
         Text(ours: text).type(Type.interfaceLarge).foregroundStyle(look.colors.textQuiet).frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, Sizes.sheetPaddingBottom)
         WideButton(title: main.title, kind: main.isDanger ? .danger : .main, action: main.action)
-        TextButton(title: Words.adminCancel(), quiet: true, action: onCancel)
+        TextButton(title: other?.title ?? Words.adminCancel(), quiet: true, isDanger: other?.isDanger == true, action: other?.action ?? onCancel)
       }
       .padding(.horizontal, Sizes.sheetRowPadding)
     }

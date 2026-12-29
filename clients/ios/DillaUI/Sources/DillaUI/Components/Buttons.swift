@@ -84,11 +84,13 @@ struct TextButton: View {
   @Environment(\.look) private var look
   let title: String
   var quiet = false
+  /// It cannot be undone.
+  var isDanger = false
   let action: () -> Void
 
   var body: some View {
     Button(action: action) {
-      Text(ours: title).type(Type.body).foregroundStyle(quiet ? Colors.textStrong : look.colors.accentSign).multilineTextAlignment(.center)
+      Text(ours: title).type(Type.body).foregroundStyle(isDanger ? Colors.danger : quiet ? Colors.textStrong : look.colors.accentSign).multilineTextAlignment(.center)
         .frame(minHeight: Sizes.buttonSmall).contentShape(Rectangle())
     }
     .buttonStyle(.plain)

@@ -183,21 +183,20 @@ public struct RecoveryKeyState: Equatable, Sendable, Discreet {
   }
 }
 
-/// There is none to copy the key: what is copied, other apps can read.
 /// What came of `RecoveryKeyAction.continue`.
-public enum AccountAnswer: Equatable, Sendable, CaseIterable {
+public enum AccountAnswer: Equatable, Sendable {
   case made
   /// The instance was asked about an account that may exist: it does not, and no earlier request can still arrive.
   case notMade
-  /// Nothing reached the instance.
+  /// Nothing reached the instance, for certain.
   case notSent
-  /// It was sent, and no answer came.
+  /// It was sent, and what came back is not the instance's own word: nothing, half of an answer, a fault of a server (5xx), the page of
+  /// a proxy, or something that cannot be read, also where it says that all went well. The account may have been made behind it.
+  /// Whatever is in doubt is this.
   case lost
   case tooManyTries(seconds: Int?)
-  /// Any other refusal: the name is taken, the invite is used up, the details are refused.
-  case refused
-
-  public static let allCases: [AccountAnswer] = [.made, .notMade, .notSent, .lost, .tooManyTries(seconds: nil), .tooManyTries(seconds: 42), .refused]
+  /// The instance itself said no: the name is taken, the invite is used up, the details are refused. Without a `Refusal` it is `lost`.
+  case refused(Refusal)
 }
 
 public enum AfterKey: Equatable, Sendable {
@@ -209,7 +208,8 @@ public enum AfterKey: Equatable, Sendable {
 }
 
 extension RecoveryKeyState {
-  /// The one place that decides whether a key is over. A refusal of the first request says that there is no account. A refusal after
+  /// The one place that decides whether a key is over. A refusal of the first request by the instance itself says that there
+  /// is no account. A refusal after
   /// a lost answer does not: the name may be taken, and the invite used up, by this very account.
   public func after(_ answer: AccountAnswer) -> AfterKey {
     var next = self
@@ -226,6 +226,7 @@ extension RecoveryKeyState {
   }
 }
 
+/// There is none to copy the key: what is copied, other apps can read.
 public enum RecoveryKeyAction: Equatable, Sendable {
   case saveToFiles
   case print

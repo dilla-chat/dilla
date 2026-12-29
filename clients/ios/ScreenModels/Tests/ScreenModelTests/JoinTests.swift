@@ -109,17 +109,32 @@ import ScreenModels
       }
     }
     let asked = key(busy: true)
-    for between in AccountAnswer.allCases where between != .made && between != .notMade {
+    let taken = AccountAnswer.refused(try #require(Refusal.of(status: 409, code: "E_INVALID_REQUEST")))
+    for between in [AccountAnswer.notSent, .lost, .tooManyTries(seconds: nil), .tooManyTries(seconds: 42), taken] {
       let doubt = try then(asked, .lost, between)
       #expect(doubt.mayExist && doubt.saved && !doubt.busy && doubt.groups == asked.groups, "\(between)")
       #expect(doubt.after(.made) == .made && doubt.after(.notMade) == .keyIsVoid, "\(between)")
     }
     #expect(try then(asked, .lost, .notSent).failure == .connectionDropped && then(asked, .lost, .tooManyTries(seconds: 3)).failure == .tooManyTries(seconds: 3))
-    #expect(try then(asked, .lost, .refused).failure == nil, "the name may be taken by this very account")
+    #expect(try then(asked, .lost, taken).failure == nil, "the name may be taken by this very account")
     // Without a lost answer a refusal is certain, also after a try that never arrived.
-    for before in try [asked, then(asked, .notSent), then(asked, .tooManyTries(seconds: 3))] { #expect(!before.mayExist && before.after(.refused) == .keyIsVoid) }
+    for before in try [asked, then(asked, .notSent), then(asked, .tooManyTries(seconds: 3))] { #expect(!before.mayExist && before.after(taken) == .keyIsVoid) }
   }
   private struct Left: Error {}
+
+  /// Behind any other answer than the instance's own no an account may have been made, and its key would be called over.
+  @Test func onlyTheInstanceItselfRefuses() {
+    let others: [(Int, String?)] = [
+      (502, nil), (504, nil), (503, "E_UNAVAILABLE"), (500, "E_INTERNAL"), (599, "E_INVALID_REQUEST"), (403, nil), (404, nil), (409, ""), (403, "<html>"), (400, "Bad Request"), (400, "E_"), (400, "E_1"),
+      (403, "E_FORBIDDEN\n"), (403, "E_FORBIDDEN\u{301}"), (403, "e_forbidden"), (200, nil), (200, "E_INVALID_REQUEST"), (302, "E_FORBIDDEN"), (429, nil), (429, "E_RATE_LIMITED"), (0, "E_FORBIDDEN"),
+    ]
+    for (status, code) in others { #expect(Refusal.of(status: status, code: code) == nil, "\(status) \(code ?? "")") }
+    for (status, code) in [(409, "E_INVALID_REQUEST"), (400, "E_INVALID_REQUEST"), (404, "E_INVITE_INVALID"), (403, "E_FORBIDDEN"), (418, "E_TEAPOT"), (499, "E_V2_ONLY"), (400, "E_X")] {
+      let refusal = Refusal.of(status: status, code: code)
+      #expect(refusal?.code == code)
+      #expect(!"\(String(describing: refusal)) \(refusal.debugDescription)".contains(code))
+    }
+  }
 
   /// A second key would take the place of the first.
   @Test func noSecondAccountIsBegunWhereOneMayBe() throws {
@@ -132,6 +147,17 @@ import ScreenModels
     }
     #expect(start(.noAccount, host).takes(.connect) && !start(.noAccount, host).takes(.forgetDevice) && !StartState().takes(.forgetDevice))
     #expect(SignInState(instance: "").takes(.createAccount) && !SignInState(instance: "", accountMayExist: true).takes(.createAccount) && SignInState(instance: "", accountMayExist: true).takes(.signIn))
+  }
+
+  /// Nothing goes before the question is answered, and nothing once the instance has answered while it was open.
+  @Test func aSignUpIsForgottenOnlyByItsQuestion() {
+    func start(_ unfinished: Unfinished?) -> StartState { StartState(unfinished: unfinished) }
+    let open = start(.unknown(instance: host, forgetting: true)), closed = start(.unknown(instance: host))
+    for action in [StartAction.forgetSignUp, .keepSignUp] {
+      #expect(open.takes(action) && start(.unknown(instance: host, asking: true, forgetting: true)).takes(action))
+      for state in [closed, start(.noAccount), start(nil)] { #expect(!state.takes(action)) }
+    }
+    #expect(closed.takes(.forgetDevice) && !open.takes(.forgetDevice), "it is asked once")
   }
 
   @Test func whatTurnsTheButtonOff() {

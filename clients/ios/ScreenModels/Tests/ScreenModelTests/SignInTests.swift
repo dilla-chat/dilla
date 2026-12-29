@@ -66,7 +66,7 @@ import ScreenModels
     func takes(_ problem: CodeProblem?) -> Bool { CodeState(instance: "", handle: "", code: Secret("481204"), problem: problem).takes(.verify) }
     #expect(takes(nil) && takes(.wrong) && takes(.connectionDropped) && !takes(.tooManyTries(seconds: 42)))
     let key = Secret(String(repeating: "A", count: AddDeviceState.length))
-    for (problem, may) in [(KeyProblem.connectionDropped, true), (.tooManyDevices, true), (.damagedData, true), (.tooManyTries(seconds: 42), false), (.wrongKey(wrongGroups: []), false), (.backupCodeTyped, false), (.signInRanOut, false)] {
+    for (problem, may) in [(KeyProblem.connectionDropped, true), (.tooManyDevices, true), (.damagedData, true), (.tooManyTries(seconds: 42), false), (.tooManyTries(seconds: nil), true), (.wrongKey(wrongGroups: []), false), (.backupCodeTyped, false), (.signInRanOut, false)] {
       #expect(AddDeviceState(instance: "", handle: "", key: key, problem: problem).takes(.add) == may, "\(problem)")
     }
     #expect(SignInState(instance: "", busy: true, atProvider: true).takes(.cancelProvider))
@@ -74,9 +74,11 @@ import ScreenModels
 
   /// A backup code works once, and the lost try may have used it. That is known of this code alone.
   @Test func whatIsKnownOfACodeGoesWithIt() {
-    let code = CodeState(instance: "", handle: "", kind: .backup, code: Secret("MBM77-4G7OW"), problem: .wrong, mayHaveArrived: true)
-    #expect(code.with(Secret("mbm77 4g7ow")).mayHaveArrived && code.with(Secret("mbm77 4g7ow")).problem == nil)
-    #expect(!code.with(Secret("MBM77-4G7O")).mayHaveArrived && !code.with(.authenticator).mayHaveArrived)
+    let code = CodeState(instance: "", handle: "", kind: .backup, code: Secret("MBM77-4G7OW"), problem: .wrong, unanswered: Secret("MBM77-4G7OW"))
+    #expect(code.mayHaveArrived && code.with(Secret("mbm77 4g7ow")).mayHaveArrived && code.with(Secret("mbm77 4g7ow")).problem == nil)
+    #expect(!code.with(Secret("MBM77-4G7O")).mayHaveArrived && !code.with(.authenticator).with(code.code).mayHaveArrived)
+    #expect(code.with(Secret("MBM77-4G7O")).with(code.code).mayHaveArrived && code.with(.authenticator).with(.backup).with(code.code).mayHaveArrived, "typed anew it is the same code")
+    #expect(!CodeState(instance: "", handle: "", kind: .backup, code: code.code).mayHaveArrived)
     var waiting = code
     waiting.problem = .tooManyTries(seconds: 42)
     #expect(waiting.with(Secret("x")).problem == waiting.problem && waiting.with(.authenticator).problem == waiting.problem, "only the clock ends it")
