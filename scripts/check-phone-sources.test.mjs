@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { buildsPalette, check, rulesOf } from './check-phone-sources.mjs';
+import { buildsPalette, keysRows, check, rulesOf } from './check-phone-sources.mjs';
 
 const refused = (language, what, sources) => {
   for (const source of sources) {
@@ -65,6 +65,15 @@ test('every phone source is read, by the rules of its place, and a new folder by
   for (const path of [`${android}main/kotlin/chat/dilla/gallery/families/Call.kt`, `${ios}Gallery/App/Probe.swift`, `${ios}ScreenModels/Sources/ScreenFixtures/Families/Call.swift`]) assert.equal(rulesOf(path), 'gallery', path);
   for (const path of [`${android}test/kotlin/chat/dilla/gallery/Sweep.kt`, 'clients/android/screens/src/main/kotlin/chat/dilla/model/Link.kt', `${ios}Gallery/SweepUITests/Page.swift`, `${ios}ScreenModels/Sources/ScreenModels/Shared.swift`]) assert.equal(rulesOf(path), 'code', path);
   for (const path of ['clients/android/app/src/main/kotlin/Main.kt', `${ios}App/Main.swift`, `${ios}DillaUI/Sources/DillaUI/Home/Home.swift`]) assert.equal(rulesOf(path), 'views', path);
+});
+
+test('rows get their keys in one place, which takes each only once', () => {
+  for (const source of ['items(list, key = { it.id }) { a(it) }', 'itemsIndexed(list, { _, it -> it.id }, { _, _ -> Row::class }) { at, it -> a(it) }', 'items(list, contentType = { Row::class }) { a(it) }']) {
+    assert.deepEqual(check(source, 'kt').map(({ what }) => what.split(':')[0]), ['rows with a key'], source);
+    assert.deepEqual(check(source, 'kt', { keys: true }), [], source);
+  }
+  for (const source of ['items(group.emoji) { a(it) }', 'rows(once) { at, it -> a(it) }', 'item(key = Row::class) { a() }', 'listOfItems(3, true)', '// items(list, key = { it.id })']) assert.deepEqual(check(source, 'kt'), [], source);
+  assert.deepEqual(['Lists.kt', 'Other.kt'].map((name) => keysRows(`clients/android/screens/src/main/kotlin/chat/dilla/components/${name}`)), [true, false]);
 });
 
 test('the gallery may invent texts and lengths, and nothing else', () => {

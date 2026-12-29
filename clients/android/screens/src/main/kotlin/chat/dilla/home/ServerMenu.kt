@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -50,6 +49,7 @@ import chat.dilla.components.itemOfList
 import chat.dilla.components.listOfItems
 import chat.dilla.components.once
 import chat.dilla.components.placeOf
+import chat.dilla.components.rows
 import chat.dilla.components.stacks
 import chat.dilla.components.unspoken
 import chat.dilla.design.Colors
@@ -71,16 +71,16 @@ internal fun ServerMenu(state: ServersState, isInFront: Boolean, send: (HomeActi
     val title = Words.c1C3ServerYourServers()
     // It begins over the edge of the header, unless that is as low as with large text.
     val raised = if (Dilla.look.stacks) Modifier else Modifier.offset(y = -Sizes.dropdownOverlap)
-    val groups = remember(state) { state.groups.once { it.instance }.map { it.copy(servers = it.servers.once { server -> server.id }) } }
+    val groups = remember(state) { state.groups.once { it.instance.shown }.rows.map { it to it.servers.once { server -> server.id.key } } }
     val isNamed = groups.size > 1
     val clear = Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)).padding(bottom = Sizes.dropdownMargin)
-    LazyColumn(clear.then(raised).semantics { paneTitle = title }.listOfItems(groups.sumOf { it.servers.size }).dropdown()) {
+    LazyColumn(clear.then(raised).semantics { paneTitle = title }.listOfItems(groups.sumOf { (_, servers) -> servers.rows.size }).dropdown()) {
         var before = 0
-        for (group in groups) {
+        for ((group, servers) in groups) {
             val first = before
-            before += group.servers.size
+            before += servers.rows.size
             if (isNamed) item(group.instance.shown, contentType = InstanceGroup::class) { InstanceLine(group) { send(HomeAction.AskRemoveInstance(group.instance)) } }
-            itemsIndexed(group.servers, { _, it -> it.id.key }, { _, _ -> ServerRow::class }) { at, server ->
+            rows(servers) { at, server ->
                 ServerItem(server, { send(HomeAction.OpenServer(server.id)) }, { send(HomeAction.ServerActions(server.id)) }, Modifier.itemOfList(first + at), isReachable = group.reachable)
             }
         }

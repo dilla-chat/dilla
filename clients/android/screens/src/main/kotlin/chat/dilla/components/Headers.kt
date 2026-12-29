@@ -57,6 +57,7 @@ import kotlin.math.min
 
 /** The line under a bar, a header or a row, inside of its height. */
 internal fun Modifier.lineBelow(color: Color): Modifier = drawBehind { drawRect(color, Offset(0f, size.height - 1.dp.toPx()), Size(size.width, 1.dp.toPx())) }
+internal fun Modifier.lineAbove(color: Color): Modifier = drawBehind { drawRect(color, size = Size(size.width, 1.dp.toPx())) }
 
 @Composable
 fun BackButton(onClick: () -> Unit, modifier: Modifier = Modifier, name: String = Words.factorBack()) =
@@ -72,9 +73,10 @@ class HeaderAction(val name: String, val icon: Int, val onClick: () -> Unit)
 /**
  * The header of every screen but Home. [sign]: the "#" of a channel. [person]: whose conversation it is, with how they are. [backName]: where the way back leads, for a reader. Under the title stands a
  * sentence, [sub], or names, [about]: a sentence is never cut, names end in "…" after two lines. With large letters the title needs the room, and only a reader has the names.
+ * [saidAbout]: the names without their signs. [onTitle]: what a tap on the title does, if anything.
  */
 @Composable
-fun PhoneHeader(title: String, onBack: () -> Unit, modifier: Modifier = Modifier, sub: String? = null, about: String? = null, sign: String = "", person: Person? = null, actions: List<HeaderAction> = emptyList(), backName: String? = null) = Row(
+fun PhoneHeader(title: String, onBack: () -> Unit, modifier: Modifier = Modifier, sub: String? = null, about: String? = null, sign: String = "", person: Person? = null, actions: List<HeaderAction> = emptyList(), backName: String? = null, saidAbout: String? = about, onTitle: (() -> Unit)? = null) = Row(
     modifier.fillMaxWidth().heightIn(min = if (Dilla.look.stacks) Sizes.largestHeader else if (isLowWindow()) Sizes.touchTarget else Sizes.header).barOfPage().lineBelow(Dilla.colors.hairline).padding(horizontal = Sizes.headerPadding).semantics { isTraversalGroup = true },
     verticalAlignment = Alignment.CenterVertically,
 ) {
@@ -83,22 +85,23 @@ fun PhoneHeader(title: String, onBack: () -> Unit, modifier: Modifier = Modifier
         Avatar(person, Sizes.avatarHeader)
         StatusDot(person.presence, Sizes.headerStatusDot + Sizes.statusDotEdge * 2, Modifier.align(Alignment.BottomEnd).offset(Sizes.statusDotEdge, Sizes.statusDotEdge))
     }
-    if (isLowWindow() && !Dilla.look.stacks) Row(Modifier.weight(1f).semantics(mergeDescendants = true) { heading() }, verticalAlignment = Alignment.CenterVertically) {
+    val press = if (onTitle == null) Modifier else Modifier.heightIn(min = Sizes.touchTarget).clickable(null, Touch.raised(Sizes.radiusButton), role = Role.Button, onClick = onTitle)
+    if (isLowWindow() && !Dilla.look.stacks) Row(Modifier.weight(1f).then(press).semantics(mergeDescendants = true) { heading() }, verticalAlignment = Alignment.CenterVertically) {
         if (sign.isNotEmpty()) DillaText(sign, Type.row, Modifier.unspoken(), Dilla.colors.textQuiet)
         DillaText(title, Type.row.copy(weight = BOLD), Modifier.weight(1f, fill = false), Colors.text, shorten = Shortening.Header, maxLines = 1)
         val beside = listOfNotNull(sub, about).joinToString(" · ")
-        if (beside.isNotEmpty()) DillaText(" · $beside", Type.extraSmall, Modifier.weight(1f, fill = false).semantics { text = AnnotatedString(plain(beside)) }, Dilla.colors.textQuiet, shorten = Shortening.About, maxLines = 1)
-    } else Column(Modifier.weight(1f).padding(vertical = Sizes.headerPadding).semantics(mergeDescendants = true) { heading() }) {
+        if (beside.isNotEmpty()) DillaText(" · $beside", Type.extraSmall, Modifier.weight(1f, fill = false).semantics { text = AnnotatedString(plain(listOfNotNull(sub, saidAbout).joinToString(" · "))) }, Dilla.colors.textQuiet, shorten = Shortening.About, maxLines = 1)
+    } else Column(Modifier.weight(1f).then(press).padding(vertical = Sizes.headerPadding).semantics(mergeDescendants = true) { heading() }, Arrangement.Center) {
         val large = Dilla.look.stacks
         Box {
             Row {
                 if (sign.isNotEmpty()) DillaText(sign, Type.row, Modifier.unspoken(), Dilla.colors.textQuiet)
                 DillaText(title, Type.row.copy(weight = BOLD), Modifier.weight(1f, fill = false), Colors.text, shorten = Shortening.Header)
             }
-            if (large && about != null) Said(listOf(about))
+            if (large && saidAbout != null) Said(listOf(saidAbout))
         }
         if (sub != null) DillaText(sub, Type.extraSmall, color = Dilla.colors.textQuiet)
-        if (about != null && !large) DillaText(about, Type.extraSmall, color = Dilla.colors.textQuiet, shorten = Shortening.About)
+        if (about != null && !large) DillaText(about, Type.extraSmall, if (saidAbout == null || saidAbout == about) Modifier else Modifier.semantics { text = AnnotatedString(plain(saidAbout)) }, color = Dilla.colors.textQuiet, shorten = Shortening.About)
     }
     for (action in actions) SignButton(action.name, action.onClick) { Sign(action.icon, Sizes.headerIcon, Colors.textStrong) }
 }

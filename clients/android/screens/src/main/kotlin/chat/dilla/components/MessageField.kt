@@ -156,8 +156,9 @@ private fun FieldRow(state: FieldState.Open, writing: Writing, onAction: (FieldA
     val canSend = state.copy(text = writing.typing.value.text).canSend
     val hasKeyboard = hasKeyboard()
     // What stands beside the field stays at its last line.
-    Row(Modifier.fillMaxWidth().padding(start = Sizes.composerPadding - Sizes.composerGap, end = Sizes.composerPadding, bottom = if (hasKeyboard && !isShort) Sizes.rowPreviewGap else Sizes.composerPadding), Arrangement.spacedBy(Sizes.composerGap), Alignment.Bottom) {
-        SignButton(Words.dAChannelAttachAPhotoOrFile(), { onAction(FieldAction.Attach) }, Modifier.height(high)) {
+    Row(Modifier.fillMaxWidth().padding(start = if (state.place == FieldPlace.Thread) Sizes.composerPadding else Sizes.composerPadding - Sizes.composerGap, end = Sizes.composerPadding, bottom = if (hasKeyboard && !isShort) Sizes.rowPreviewGap else Sizes.composerPadding), Arrangement.spacedBy(Sizes.composerGap), Alignment.Bottom) {
+        // An answer in a thread takes no files.
+        if (state.place != FieldPlace.Thread) SignButton(Words.dAChannelAttachAPhotoOrFile(), { onAction(FieldAction.Attach) }, Modifier.height(high)) {
             DillaText("+", Type.heading.copy(weight = Type.body.weight), Modifier.padding(start = Sizes.composerGap).unspoken(), Colors.textStrong)
         }
         val label = when (val place = state.place) {

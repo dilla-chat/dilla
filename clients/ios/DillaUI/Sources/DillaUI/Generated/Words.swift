@@ -2636,14 +2636,26 @@ public enum Words {
   /// You are not in a server yet
   public static func shellNoServerTitle() -> String { Self.text("shell.noServer.title") }
 
+  /// Nothing is pinned here yet.
+  public static func shellPinsEmpty() -> String { Self.text("shell.pins.empty") }
+
+  /// Couldn’t load pinned messages.
+  public static func shellPinsFailed() -> String { Self.text("shell.pins.failed") }
+
   /// Go to message
   public static func shellPinsJump() -> String { Self.text("shell.pins.jump") }
+
+  /// Loading pinned messages…
+  public static func shellPinsLoading() -> String { Self.text("shell.pins.loading") }
 
   /// Pinned messages
   public static func shellPinsOpen() -> String { Self.text("shell.pins.open") }
 
   /// Pinned in #{channel}
   public static func shellPinsTitle(channel: String) -> String { Self.text("shell.pins.title", channel) }
+
+  /// Pinned with {name}
+  public static func shellPinsTitleDm(name: String) -> String { Self.text("shell.pins.titleDm", name) }
 
   /// failed ({code})
   public static func shellTrayFailed(code: String) -> String { Self.text("shell.tray.failed", code) }
@@ -2770,6 +2782,12 @@ public enum Words {
 
   /// Reply to a message in a thread and it shows up here.
   public static func threadListEmptyHint() -> String { Self.text("thread.list.emptyHint") }
+
+  /// No replies yet.
+  public static func threadNoReplies() -> String { Self.text("thread.noReplies") }
+
+  /// The message that started this thread cannot be shown here.
+  public static func threadRootMissing() -> String { Self.text("thread.rootMissing") }
 
   /// last {time}
   public static func threadSummaryLast(time: String) -> String { Self.text("thread.summary.last", time) }

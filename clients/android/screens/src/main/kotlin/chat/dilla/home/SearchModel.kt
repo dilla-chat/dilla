@@ -1,6 +1,5 @@
 package chat.dilla.home
 
-import chat.dilla.components.once
 import chat.dilla.model.Excerpt
 import chat.dilla.model.Person
 import chat.dilla.model.RemoteId
@@ -26,7 +25,7 @@ data class SearchState(
     val isTooLong: Boolean get() = query.trim().toByteArray().size > MOST_BYTES || wordsIn(query) > MOST_WORDS
     /** The answer to what stands here now. One to an older text or to another choice is none: until its own comes, this search goes on. */
     val messages: SearchAnswer get() = if (answer.query.trim() == query.trim() && answer.scope == scope) answer else SearchAnswer(query, scope, emptyList(), SearchStage.Searching)
-    val found: Int get() = channels.once { it.id }.size + people.once { it.id }.size + messages.hits.once { it.id }.size
+    val found: Int get() = channels.distinctBy { it.id }.size + people.distinctBy { it.id }.size + messages.hits.distinctBy { it.id }.size
     val foundNothing: Boolean get() = asks && messages.stage == SearchStage.Ended && found == 0
     override fun toString() = printed(query, scopes, scope, channels, people, answer, since)
 

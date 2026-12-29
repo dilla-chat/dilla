@@ -32,15 +32,18 @@ private fun afterOn(state: SearchState, action: SearchAction): SearchState = whe
     SearchAction.TryAgain -> state.with(hits)
     else -> state
 }
-private fun search(id: String, state: SearchState) = fixture(id, state, next = ::afterOn) { shown, send -> SearchScreen(shown, send) }
+/** [isTold]: what the page says is told as it comes as well, and only there after a while. */
+private fun search(id: String, state: SearchState, isTold: Boolean = false) = fixture(id, state, after = if (isTold) TOLD else 0, next = ::afterOn) { shown, send -> SearchScreen(shown, send) }
+
+private const val TOLD = 5000
 
 internal val searchFixtures = listOf(
     search("G-3.1", search),
-    search("G-3.2", nothing.copy(query = "bridge troll", scope = inGeneral, since = Cast.times[4]).with(emptyList())),
+    search("G-3.2", nothing.copy(query = "bridge troll", scope = inGeneral, since = Cast.times[4]).with(emptyList()), isTold = true),
     search("States-G-3:state=searching", search.with(emptyList(), SearchStage.Searching)),
-    search("States-G-3:state=failed", search.with(emptyList(), SearchStage.Failed)),
+    search("States-G-3:state=failed", search.with(emptyList(), SearchStage.Failed), isTold = true),
     search("States-G-3:state=gone", search.with(listOf(hits[0].copy(excerpt = null)) + hits.drop(1))),
-    search("States-G-3:state=toolong", nothing.copy(query = "rope, torches, snacks, shields, maps, keys, bread, beer and a troll")),
+    search("States-G-3:state=toolong", nothing.copy(query = "rope, torches, snacks, shields, maps, keys, bread, beer and a troll"), isTold = true),
     search("States-G-3:state=conversation", nothing.copy(query = "", scopes = listOf(SearchScope.Everywhere, inThisOne, SearchScope.DirectMessages), scope = inThisOne)),
 )
 

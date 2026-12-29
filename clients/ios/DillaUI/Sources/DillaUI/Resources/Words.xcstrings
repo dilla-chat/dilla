@@ -10110,6 +10110,28 @@
         }
       }
     },
+    "shell.pins.empty": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nothing is pinned here yet."
+          }
+        }
+      }
+    },
+    "shell.pins.failed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t load pinned messages."
+          }
+        }
+      }
+    },
     "shell.pins.jump": {
       "extractionState": "manual",
       "localizations": {
@@ -10117,6 +10139,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Go to message"
+          }
+        }
+      }
+    },
+    "shell.pins.loading": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loading pinned messages…"
           }
         }
       }
@@ -10139,6 +10172,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Pinned in #%1$@"
+          }
+        }
+      }
+    },
+    "shell.pins.titleDm": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pinned with %1$@"
           }
         }
       }
@@ -10601,6 +10645,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "Reply to a message in a thread and it shows up here."
+          }
+        }
+      }
+    },
+    "thread.noReplies": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No replies yet."
+          }
+        }
+      }
+    },
+    "thread.rootMissing": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The message that started this thread cannot be shown here."
           }
         }
       }

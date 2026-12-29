@@ -2,8 +2,13 @@ package chat.dilla.gallery
 
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.test.hasScrollToIndexAction
-import chat.dilla.conversation.ConversationScreen
 import chat.dilla.conversation.Content
+import chat.dilla.conversation.ConversationScreen
+import chat.dilla.conversation.ConversationSheet
+import chat.dilla.conversation.Pin
+import chat.dilla.conversation.ThreadRow
+import chat.dilla.conversation.ThreadsScreen
+import chat.dilla.conversation.ThreadsState
 import chat.dilla.home.ActivityScreen
 import chat.dilla.home.DmsScreen
 import chat.dilla.home.HomeRows
@@ -44,6 +49,14 @@ class ListsTest : OnPhone(home) {
     }
     @Test fun inSearch() = twiceIsOnce { twice ->
         SearchScreen(search.copy(channels = search.channels.with(twice), people = search.people.with(twice), answer = search.answer.copy(hits = search.answer.hits.with(twice)))) {}
+    }
+    @Test fun inWhatIsPinned() = twiceIsOnce { twice ->
+        val pins = listOf("a", "b").map { Pin(it, Cast.mira.person(), "Mon 18:02", excerptOf("text of $it")) }
+        ConversationScreen(channel.copy(sheet = ConversationSheet.Pins(Loadable.Ready(pins.with(twice))))) { _, _ -> }
+    }
+    @Test fun inTheListOfThreads() = twiceIsOnce { twice ->
+        val threads = listOf("a", "b").map { ThreadRow(it, "Mira", excerptOf("text of $it"), 2, "20:14") }
+        ThreadsScreen(ThreadsState(idOf("room-1"), "general", "Midgard Crew", Loadable.Ready(threads.with(twice)))) {}
     }
     @Test fun inAConversation() = twiceIsOnce { twice ->
         val rows = channel.content as Content.Rows

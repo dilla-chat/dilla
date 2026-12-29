@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
@@ -24,13 +23,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.text
-import chat.dilla.components.Announced
 import chat.dilla.components.BannerBlock
 import chat.dilla.components.CentredPage
 import chat.dilla.components.EmptyPage
 import chat.dilla.components.Filters
 import chat.dilla.components.FoundRow
 import chat.dilla.components.GroupLabel
+import chat.dilla.components.Heard
 import chat.dilla.components.HitRow
 import chat.dilla.components.SearchField
 import chat.dilla.components.Spinner
@@ -40,6 +39,7 @@ import chat.dilla.components.lineBelow
 import chat.dilla.components.listOfItems
 import chat.dilla.components.once
 import chat.dilla.components.rememberStill
+import chat.dilla.components.rows
 import chat.dilla.components.stacks
 import chat.dilla.components.unspoken
 import chat.dilla.design.Colors
@@ -101,7 +101,7 @@ private enum class Group { Channels, People, Messages }
 /** The three groups, under a word on messages that are on their way or did not come. That word comes and goes: not while a finger is on a row. */
 @Composable
 private fun Results(now: SearchState, isLow: Boolean, send: (SearchAction) -> Unit) {
-    val still = rememberStill(listOf(now)) { SearchState }
+    val still = rememberStill(listOf(now).once { SearchState })
     val state = still.rows.single()
     // What is found for another text, or in another place, begins at the top.
     val question = state.query.trim() to state.scope
@@ -109,37 +109,40 @@ private fun Results(now: SearchState, isLow: Boolean, send: (SearchAction) -> Un
     SideEffect { if (asked[0] != question) { asked[0] = question; still.list.requestScrollToItem(0) } }
     LazyColumn(Modifier.fillMaxSize().then(still.touch).listOfItems(if (state.asks) state.found else 0), still.list) {
         if (isLow) item(key = "scopes", contentType = SearchAction.Choose::class) { Scopes(state, send) }
-        if (state.asks) rows(state, send)
+        if (state.asks) found(state, send)
         if (isLow) item(key = "note", contentType = SearchAction.Cancel::class) { Note() }
     }
 }
-/** What a reader hears of the search: that it goes on, and once how much it found, or what the page says [instead]. It is one place whose words change, as only that is sure to be heard. */
+/**
+ * What a reader hears of the search: that it goes on, and once how much it found, or what the page says [instead]. It is one place whose words change, as only that is sure to be heard.
+ * What stands on the page as well goes from here after a while, so that whoever goes through the page meets it once.
+ */
 @Composable
 private fun Told(state: SearchState, instead: String?) {
     val stage = state.messages.stage
     val found = remember(state.query.trim(), state.scope, stage) { state.found }
     val words = instead ?: if (!state.asks) null else when (stage) { SearchStage.Searching -> Words.searchLoading(); SearchStage.Ended -> Words.settingsRedesignSearchResultsOther(found); SearchStage.Failed -> Words.searchFailed() }
-    Announced(words)
+    Heard(words, words, stays = instead == null && stage != SearchStage.Failed)
 }
-private fun LazyListScope.rows(state: SearchState, send: (SearchAction) -> Unit) {
+private fun LazyListScope.found(state: SearchState, send: (SearchAction) -> Unit) {
     val (_, _, given, stage) = state.messages
-    val (channels, persons, hits) = Triple(state.channels.once { it.id }, state.people.once { it.id }, given.once { it.id })
-    val people = channels.size
-    val first = people + persons.size
+    val (channels, persons, hits) = Triple(state.channels.once { Group.Channels to it.id.key }, state.people.once { Group.People to it.id.key }, given.once { Group.Messages to it.id.key })
+    val people = channels.rows.size
+    val first = people + persons.rows.size
     if (stage == SearchStage.Searching) item(key = "loading", contentType = SearchStage::class) { Searching() }
     if (stage == SearchStage.Failed) item(key = "failed", contentType = BannerKind::class) {
         BannerBlock(BannerKind.Error, Words.searchFailed(), Modifier.padding(start = Sizes.marginBanner, top = Sizes.bannerMarginTop, end = Sizes.marginBanner), button = Words.j1TryAgain(), isTold = true, onButton = { send(SearchAction.TryAgain) })
     }
-    if (channels.isNotEmpty()) label(Group.Channels) { Words.searchGroupChannels() }
-    itemsIndexed(channels, key = { _, it -> Pair(Group.Channels, it.id.key) }, contentType = { _, _ -> FoundChannel::class }) { at, it ->
+    if (channels.rows.isNotEmpty()) label(Group.Channels) { Words.searchGroupChannels() }
+    rows(channels) { at, it ->
         FoundRow(it.name, it.server, state.query, { send(SearchAction.OpenChannel(it.id)) }, Modifier.itemOfList(at), before = if (it.isVoice) "" else "# ")
     }
-    if (persons.isNotEmpty()) label(Group.People) { Words.searchGroupPeople() }
-    itemsIndexed(persons, key = { _, it -> Pair(Group.People, it.id.key) }, contentType = { _, _ -> FoundChannel::class }) { at, it ->
+    if (persons.rows.isNotEmpty()) label(Group.People) { Words.searchGroupPeople() }
+    rows(persons, type = { FoundChannel::class }) { at, it ->
         FoundRow(it.name, "@${it.handle}", state.query, { send(SearchAction.OpenPerson(it.id)) }, Modifier.itemOfList(people + at))
     }
-    if (hits.isNotEmpty()) label(Group.Messages) { Words.searchGroup() }
-    itemsIndexed(hits, key = { _, it -> Pair(Group.Messages, it.id.key) }, contentType = { _, _ -> Hit::class }) { at, it ->
+    if (hits.rows.isNotEmpty()) label(Group.Messages) { Words.searchGroup() }
+    rows(hits) { at, it ->
         HitRow(it, state.query, { send(SearchAction.OpenMessage(it.id)) }, Modifier.itemOfList(first + at))
     }
     if (stage == SearchStage.Ended && given.size >= SearchState.MOST) item(key = "most", contentType = SearchAnswer::class) {

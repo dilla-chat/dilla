@@ -13,12 +13,12 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -52,6 +52,7 @@ import chat.dilla.components.Avatar
 import chat.dilla.components.DayLine
 import chat.dilla.components.MessageView
 import chat.dilla.components.NewMessagesLine
+import chat.dilla.components.Once
 import chat.dilla.components.SEMI_BOLD
 import chat.dilla.components.Sign
 import chat.dilla.components.Spinner
@@ -60,8 +61,8 @@ import chat.dilla.components.Touch
 import chat.dilla.components.WordButton
 import chat.dilla.components.itemOfList
 import chat.dilla.components.listOfItems
-import chat.dilla.components.once
 import chat.dilla.components.rememberStill
+import chat.dilla.components.rows
 import chat.dilla.components.shadowed
 import chat.dilla.components.stacks
 import chat.dilla.components.unspoken
@@ -84,43 +85,54 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
-private enum class RowKind { Day, New, Message, MissedCall, Beginning, Older }
+private enum class RowKind { Replies, FirstMissing, Day, New, Message, MissedCall, Beginning, Older }
 /** What a list keeps of a row: it has to fit into a saved state. */
-private val ConversationRow.key: Any get() = when (this) {
+internal val ConversationRow.key: Any get() = when (this) {
     is ConversationRow.Day -> RowKind.Day to id
     ConversationRow.New -> RowKind.New
     is ConversationRow.Message -> RowKind.Message to message.id
     is ConversationRow.MissedCall -> RowKind.MissedCall to id
     ConversationRow.Beginning -> RowKind.Beginning
+    is ConversationRow.Replies -> RowKind.Replies
+    ConversationRow.FirstMissing -> RowKind.FirstMissing
 }
 
 /**
  * The newest is at the bottom, and the list is laid from there: so nothing moves when older ones come at its other end, nor when the keyboard takes room.
  * The first place is the newest row, in the list and in all numbers here. Whoever is at the bottom sees what comes there; whoever has gone up stays where they are.
- * [hold] keeps them there also while something comes and goes below the list.
+ * [given]: the rows of the [content]. [hold] keeps them there also while something comes and goes below the list.
  */
 @Composable
-internal fun MessageList(place: Place, content: Content.Rows, hold: Hold, hasNews: Boolean, comesIn: Boolean, send: (ConversationAction) -> Unit) = BoxWithConstraints(Modifier.fillMaxSize().then(fadingIn(comesIn))) {
+internal fun MessageList(place: Place, content: Content.Rows, given: Once<ConversationRow>, hold: Hold, hasNews: Boolean, comesIn: Boolean, send: (ConversationAction) -> Unit) = BoxWithConstraints(Modifier.fillMaxSize().then(fadingIn(comesIn))) {
     val room = with(LocalDensity.current) { maxHeight.roundToPx() }
-    val now = remember(content.rows) { content.rows.once { it.key }.asReversed() }
+    val now = remember(given) { given.reversed() }
     // Only the first composition asks where it begins.
-    val drawn = remember { DrawnRows(now) }
-    val list = rememberSaveable(saver = drawn.saver { startOf(content, now, room) }) { startOf(content, now, room) }
-    val still = rememberStill(now, list, edge = Sizes.touchTarget) { it.key }
+    val drawn = remember { DrawnRows(now.rows) }
+    val list = rememberSaveable(saver = drawn.saver { startOf(content, now.rows, room) }) { startOf(content, now.rows, room) }
+    val still = rememberStill(now, list, edge = Sizes.touchTarget)
     val rows = still.rows
     SideEffect { drawn.rows = rows }
     // Of how many messages each row is, and which. The lines between them are none.
     val places = remember(still.rows) { var before = 0; IntArray(rows.size).also { for (at in rows.indices.reversed()) it[at] = if (rows[at] is ConversationRow.Message) before++ else -1 } }
     val count = if (content.older == Older.None) places.count { it >= 0 } else -1
-    val found = (content.startAt as? StartAt.Message)?.id
+    val goal = content.startAt as? StartAt.Message
+    val found = goal?.id
+    // Whether it was there from the start, or how often somebody was led somewhere since.
+    var reached by rememberSaveable { mutableStateOf(goal?.number) }
     var isTinted by rememberSaveable { mutableStateOf(found != null) }
-    if (isTinted) LaunchedEffect(Unit) { delay(TINT); isTinted = false }
+    if (isTinted) LaunchedEffect(reached) { delay(TINT); isTinted = false }
+    val at = remember(rows, goal) { if (goal == null || goal.number == reached) -1 else rows.indexOfFirst { it is ConversationRow.Message && it.message.id == goal.id } }
+    if (at >= 0) LaunchedEffect(goal) {
+        list.scrollToItem(at, -(room * IN_THE_MIDDLE).toInt())
+        isTinted = true
+        reached = goal?.number
+    }
     val tell by rememberUpdatedState(send)
     AskForOlder(list, rows, content.older, send)
     if (content.older == Older.Failed) AskOnComingBack(list) { tell(ConversationAction.LoadOlder) }
     FollowOwn(list, rows)
-    LazyColumn(Modifier.fillMaxSize().then(still.touch).listOfItems(count), list, contentPadding = PaddingValues(top = if (hasNews) Sizes.listPadding + Sizes.fileCard * (if (Dilla.look.stacks) 2 else 1) + Sizes.shadowFloatingBlur else Sizes.listPadding / 2, bottom = Sizes.listPadding / 2), reverseLayout = true) {
-        itemsIndexed(rows, key = { _, row -> row.key }, contentType = { _, row -> row::class }) { at, row ->
+    LazyColumn(Modifier.fillMaxSize().then(still.touch).listOfItems(count), list, contentPadding = PaddingValues(top = if (hasNews) Sizes.listPadding + Sizes.fileCard * (if (Dilla.look.stacks) 2 else 1) + Sizes.shadowFloatingBlur else Sizes.listPadding / 2, bottom = Sizes.listPadding / 2), reverseLayout = true, verticalArrangement = if (place is Place.Thread) Arrangement.Top else Arrangement.Bottom) {
+        rows(still.once) { at, row ->
             when (row) {
                 is ConversationRow.Day -> DayLine(row.day)
                 ConversationRow.New -> NewMessagesLine()
@@ -131,6 +143,8 @@ internal fun MessageList(place: Place, content: Content.Rows, hold: Hold, hasNew
                 }
                 is ConversationRow.MissedCall -> MissedCall(row.time) { send(ConversationAction.CallBack(row.id)) }
                 ConversationRow.Beginning -> Beginning(place)
+                is ConversationRow.Replies -> RepliesLine(row.count)
+                ConversationRow.FirstMissing -> FirstMissing()
             }
         }
         if (content.older != Older.None) item(key = RowKind.Older, contentType = Older::class) { if (content.older == Older.Failed) AskAgain { send(ConversationAction.LoadOlder) } else OlderLine() }
@@ -293,7 +307,7 @@ private const val ROWS_AWAY = 3
 internal fun Beginning(place: Place, modifier: Modifier = Modifier, isAll: Boolean = false) = Column(
     modifier.fillMaxWidth().then(if (isAll) Modifier.semantics(mergeDescendants = true) {} else Modifier).padding(start = Sizes.marginRow, end = Sizes.marginRow, bottom = Sizes.messageAvatarGap),
 ) {
-    val title = when (place) { is Place.Channel -> Words.shellLogWelcome(isolated(place.name)); is Place.Dm -> isolated(place.person.name); is Place.Group -> isolated(place.title) }
+    val title = when (place) { is Place.Channel -> Words.shellLogWelcome(isolated(place.name)); is Place.Dm -> isolated(place.person.name); is Place.Group -> isolated(place.title); is Place.Thread -> Words.threadTitle() }
     if (place is Place.Channel) Box(Modifier.size(Sizes.beginningDisc).background(Colors.surfaceHigh, CircleShape), Alignment.Center) { DillaText("#", Type.heading, Modifier.unspoken(), Colors.textStrong) }
     if (place is Place.Dm) Avatar(place.person, Sizes.beginningDisc)
     DillaText(title, Type.large, Modifier.padding(top = Sizes.marginRow).semantics { heading() }, Colors.text)
@@ -301,6 +315,18 @@ internal fun Beginning(place: Place, modifier: Modifier = Modifier, isAll: Boole
     DillaText(if (place is Place.Channel) Words.d1ThisIsWhereTheChannel() else Words.shellLogWelcomeDmBody(), Type.interfaceLarge, Modifier.padding(top = if (place is Place.Channel) Sizes.messagePaddingBottom else Sizes.fieldGap), Dilla.colors.textQuiet)
     if (isAll && place is Place.Channel) BasicText(Words.shellLogEmptyMade(), Modifier.padding(top = Sizes.fieldGap), Type.`interface`.style(Dilla.colors.textQuiet).copy(fontStyle = FontStyle.Italic))
 }
+
+/** What was answered begins here. */
+@Composable
+private fun RepliesLine(count: Int) = Row(
+    Modifier.fillMaxWidth().padding(start = Sizes.marginRow, top = Sizes.messagePaddingTop, end = Sizes.marginRow, bottom = Sizes.rowPreviewGap).semantics(mergeDescendants = true) {}, Arrangement.spacedBy(Sizes.rowGap), Alignment.CenterVertically,
+) {
+    DillaText(if (count == 0) Words.threadNoReplies() else Words.threadSummaryOther(count), Type.extraSmall, color = Dilla.colors.textQuiet)
+    Box(Modifier.weight(1f).height(1.dp).background(Dilla.colors.hairline))
+}
+
+@Composable
+private fun FirstMissing() = BasicText(Words.threadRootMissing(), Modifier.padding(horizontal = Sizes.marginRow, vertical = Sizes.messagePaddingTop), Type.`interface`.style(Dilla.colors.textQuiet).copy(fontStyle = FontStyle.Italic))
 
 @Composable
 private fun MissedCall(time: String, onCallBack: () -> Unit) = Row(

@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
@@ -46,6 +45,7 @@ import chat.dilla.components.itemOfList
 import chat.dilla.components.listOfItems
 import chat.dilla.components.once
 import chat.dilla.components.placeOf
+import chat.dilla.components.rows
 import chat.dilla.components.stacks
 import chat.dilla.components.words
 import chat.dilla.design.Colors
@@ -116,12 +116,12 @@ private fun HomeNotice.words(): String = when (this) {
 }
 
 @Composable
-private fun Rows(given: List<HomeRow>, isCurrent: Boolean, send: (HomeAction) -> Unit) {
-    val rows = remember(given) { given.once { it.id } }
+private fun Rows(rows: List<HomeRow>, isCurrent: Boolean, send: (HomeAction) -> Unit) {
+    val once = remember(rows) { rows.once { it.id.key } }
     // With large text the rows go from edge to edge, and lines part them.
     val sides = if (Dilla.look.stacks) PaddingValues() else PaddingValues(Sizes.listPadding)
-    LazyColumn(Modifier.fillMaxSize().listOfItems(rows.size), contentPadding = sides) {
-        itemsIndexed(rows, key = { _, it -> it.id.key }, contentType = { _, it -> it::class }) { at, row ->
+    LazyColumn(Modifier.fillMaxSize().listOfItems(once.rows.size), contentPadding = sides) {
+        rows(once) { at, row ->
             val item = Modifier.itemOfList(at)
             when (row) {
                 is HomeRow.Channel -> ChannelRow(row, { send(HomeAction.OpenChannel(row.id)) }, { send(HomeAction.ChannelActions(row.id)) }, { send(HomeAction.MarkRead(row.id)) }, item)

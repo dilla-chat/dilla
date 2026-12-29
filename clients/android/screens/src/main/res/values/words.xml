@@ -950,9 +950,13 @@
     <string name="shell_message_unpin">Unpin</string>
     <string name="shell_moderation_done">Done</string>
     <string name="shell_noServer_title">You are not in a server yet</string>
+    <string name="shell_pins_empty">Nothing is pinned here yet.</string>
+    <string name="shell_pins_failed">Couldn’t load pinned messages.</string>
     <string name="shell_pins_jump">Go to message</string>
+    <string name="shell_pins_loading">Loading pinned messages…</string>
     <string name="shell_pins_open">Pinned messages</string>
     <string name="shell_pins_title">Pinned in #%1$s</string>
+    <string name="shell_pins_titleDm">Pinned with %1$s</string>
     <string name="shell_tray_failed">failed (%1$s)</string>
     <string name="shell_tray_notReady">Waiting for uploads to finish</string>
     <string name="shell_tray_overLimit">Over 25 MB</string>
@@ -995,6 +999,8 @@
     <string name="thread_composer">Reply in thread</string>
     <string name="thread_list_empty">No threads yet</string>
     <string name="thread_list_emptyHint">Reply to a message in a thread and it shows up here.</string>
+    <string name="thread_noReplies">No replies yet.</string>
+    <string name="thread_rootMissing">The message that started this thread cannot be shown here.</string>
     <string name="thread_summary_last">last %1$s</string>
     <plurals name="thread_summary_other">
         <item quantity="one">%1$,d reply</item>

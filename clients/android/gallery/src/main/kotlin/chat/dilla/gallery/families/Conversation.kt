@@ -17,7 +17,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import chat.dilla.components.MessageField
@@ -30,8 +34,12 @@ import chat.dilla.conversation.ConversationState
 import chat.dilla.conversation.News
 import chat.dilla.conversation.NewsPlace
 import chat.dilla.conversation.Older
+import chat.dilla.conversation.Pin
 import chat.dilla.conversation.Place
 import chat.dilla.conversation.StartAt
+import chat.dilla.conversation.ThreadRow
+import chat.dilla.conversation.ThreadsScreen
+import chat.dilla.conversation.ThreadsState
 import chat.dilla.conversation.Typing
 import chat.dilla.conversation.TypingLine
 import chat.dilla.design.Colors
@@ -63,6 +71,7 @@ import chat.dilla.model.FieldState
 import chat.dilla.model.FileCard
 import chat.dilla.model.FileState
 import chat.dilla.model.LinkPreview
+import chat.dilla.model.Loadable
 import chat.dilla.model.MessageAction
 import chat.dilla.model.MessageActionKind
 import chat.dilla.model.MessageBody
@@ -161,6 +170,8 @@ private val ConversationState.losesAChange: Boolean
 
 private fun afterOn(state: ConversationState, action: ConversationAction): ConversationState = when (action) {
     is ConversationAction.NewsGone, is ConversationAction.OpenNews -> state.copy(news = null)
+    // Another number each time, so that the page goes there also if it has been there.
+    is ConversationAction.ToMessage -> state.copy(sheet = null, content = (state.content as Content.Rows).run { copy(startAt = StartAt.Message(action.id, ((startAt as? StartAt.Message)?.number ?: 0) + 1)) })
     ConversationAction.CloseSheet, is ConversationAction.SendSmaller -> state.copy(sheet = null)
     is ConversationAction.Delete -> state.copy(sheet = null).changed(action.id) { copy(body = MessageBody.Deleted, reactions = emptyList(), files = emptyList(), thread = null, actions = emptyList()) }
     is ConversationAction.ThrowChangeAway -> state.copy(sheet = null).field { fieldAfter(this, FieldAction.Cancel(action.writing)) }
@@ -255,6 +266,14 @@ private val manyTrolls = listOf(
     reactions[0], Reaction(Emoji.Sign("😂", Cast.Reactions.laughing), 2, yours = false),
 )
 
+/** What was answered to the map, as a page of its own. Whoever writes there can not answer into another thread. */
+private val stain = message("stain", bjorn, "20:13", text(Cast.Messages.foundTheStain))
+private fun thread(vararg rows: ConversationRow) = states.copy(id = idOf("thread-1"), place = Place.Thread(Cast.Channels.general, Cast.midgard.name), field = FieldState.Open("", FieldPlace.Thread))
+    .with(*rows.map { row -> if (row is ConversationRow.Message) row.copy(message = row.message.run { copy(actions = actions - MessageActionKind.ReplyInThread) }) else row }.toTypedArray())
+private val turnLeft = message("left", lin, "20:14", text(Cast.Messages.turnLeft))
+private fun pins(pins: Loadable<List<Pin>>) = raided.copy(sheet = ConversationSheet.Pins(pins))
+private fun threads(id: String, threads: Loadable<List<ThreadRow>>) = fixture(id, ThreadsState(idOf("room-1"), Cast.Channels.general, Cast.midgard.name, threads)) { state, send -> ThreadsScreen(state, send) }
+
 /** Every state of the field, one below the other as on the board. */
 @Composable
 private fun Fields() = Column(Modifier.fillMaxSize().background(Colors.ground).windowInsetsPadding(WindowInsets.safeDrawing).verticalScroll(rememberScrollState()), Arrangement.spacedBy(Sizes.chipGap)) {
@@ -271,6 +290,22 @@ private fun Fields() = Column(Modifier.fillMaxSize().background(Colors.ground).w
     TypedField("one", FieldState.Open("", person))
     TypingLine(Typing.Many)
     TypedField("many", FieldState.Open("", FieldPlace.Channel(Cast.Channels.general)))
+}
+
+/** Path 3: from a notification to the message, a reply, and back to Home. The notification is the system's own. */
+@Composable
+private fun ReplyWalk() {
+    var isRead by rememberSaveable { mutableStateOf(false) }
+    if (isRead) ConnectedHome() else Shown("reply", states.with(today, *rows(raid, shields, shortMap).toTypedArray(), startAt = StartAt.Message("map")), ::replyAfter) { state, send ->
+        ConversationScreen(state) { _, action -> if (action == ConversationAction.Back && !state.losesAChange) isRead = true else send(action) }
+    }
+}
+private fun replyAfter(state: ConversationState, action: ConversationAction): ConversationState {
+    val field = state.field as FieldState.Open
+    if (action !is ConversationAction.Field || action.action !is FieldAction.Send || field.editing != null || !field.canSend) return afterOn(state, action)
+    val rows = (state.content as Content.Rows).rows
+    val answer = message("answer${rows.size}", ada, "20:14", text(field.text), replyTo = field.reply, marks = setOf(MessageMark.Sending), actions = unsent)
+    return afterOn(state, action).copy(content = Content.Rows(rows + ConversationRow.Message(answer), startAt = StartAt.Newest))
 }
 
 /** Path 4: a photo for Mira. The picker is the phone's own, so one button stands for it. */
@@ -320,6 +355,13 @@ internal val conversation = Built(
             message("bridge-page", mira, "20:11", linkTo(Cast.Links.map)).copy(preview = preview(Cast.Hosts.maps, Cast.Links.mapTitle, Cast.Links.mapText, PictureRef(Cast.Files.map))),
             message("guide", lin, "20:13", linkTo(Cast.Links.guide)).copy(preview = preview("wiki.midgard.example", Cast.Links.guideTitle, Cast.Links.guideText, picture = null)),
         ).toTypedArray()).copy(field = FieldState.Open(Cast.Drafts.shop, FieldPlace.Channel(Cast.Channels.general), fetchesPreview = true))),
+        conversation("D-6.2", pins(Loadable.Ready(listOf(Pin("rota", lin, "today 19:41", excerptOf(Cast.Messages.rotaIsUp)), Pin("rules", mira, "Mon 18:02", excerptOf(Cast.Messages.rules)))))),
+        conversation("States-D-6:pins=none", pins(Loadable.Ready(emptyList()))),
+        conversation("F-1.1", thread(ConversationRow.Message(shortMap), ConversationRow.Replies(2), *rows(stain, turnLeft).toTypedArray())),
+        conversation("States-F-1:thread=new", thread(ConversationRow.Message(shortMap), ConversationRow.Replies(0))),
+        conversation("States-F-1:thread=missing", thread(ConversationRow.FirstMissing, ConversationRow.Replies(2), *rows(stain, turnLeft).toTypedArray())),
+        threads("F-1.2", Loadable.Ready(emptyList())),
+        threads("States-F-1:threads=some", Loadable.Ready(listOf(ThreadRow("map", mira.name, theMap.body.excerpt(), 2, "20:14"), ThreadRow("removed", null, null, 1, "Tue"), ThreadRow("bridge", ada.name, excerptOf(Cast.Messages.atTheBridge), 12, "12 Dec")))),
         conversation("I-3.2", loot.copy(news = News("news", mira, mira.name, NewsPlace.Dm, "now"))),
         conversation("K-4.2", dm(sam, "@${sam.handle} · online").with(today, ConversationRow.Message(message("coming", sam, "18:40", text(Cast.Messages.comingTonight))), ConversationRow.MissedCall("call", "19:02"), ConversationRow.Message(message("tried", sam, "19:03", text(Cast.Messages.triedToCall))))),
         conversation("AN1-1.2", withNew),
@@ -388,6 +430,6 @@ internal val conversation = Built(
             raid, message("unknown", mira, "20:02", text("")).run { copy(actions = actions - MessageActionKind.CopyText) }, message("missing", lin, "20:03", text(Cast.Messages.agreed), replyTo = ReplyLine.Missing), message("gone", bjorn, "20:04", text(Cast.Messages.seeYouThere), replyTo = ReplyLine.Deleted),
         ).toTypedArray())),
     ),
-    walks = listOf(Walk(4) { PhotoWalk() }),
-    later = setOf("41-3.2", "41-4.3", "44-2.2", "D-3.2", "D-5.3", "D-6.2", "F-1.1", "F-1.2", "I-3.1"),
+    walks = listOf(Walk(3) { ReplyWalk() }, Walk(4) { PhotoWalk() }),
+    later = setOf("41-3.2", "41-4.3", "44-2.2", "D-3.2", "D-5.3", "I-3.1"),
 )

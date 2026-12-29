@@ -143,6 +143,19 @@ class SearchTest : OnPhone(home) {
         }
     }
 
+    /** What stands on the page as well is told as it comes. Whoever goes through the page after that meets it once; what stands nowhere else stays. */
+    @Test fun whatThePageSaysItselfIsToldForAWhile() {
+        val cases = listOf(nothing to false, search.copy(query = "word ".repeat(9)) to false, search.at(SearchStage.Failed) to false, search to true, search.at(SearchStage.Searching) to true)
+        for ((state, stays) in cases) search(state) {
+            fun told() = parts().filter { it.config.getOrNull(SemanticsProperties.LiveRegion) != null }.joinToString { it.config.getOrNull(SemanticsProperties.Text).orEmpty().joinToString() }
+            val first = told()
+            assertTrue(first.isNotEmpty())
+            compose.mainClock.advanceTimeBy(5_100)
+            assertEquals(if (stays) first else "", told())
+            if (!stays) assertEquals(1, said().count { it == first })
+        }
+    }
+
     /** Whoever had gone down, went back to the field and typed on would see what is found from its middle. */
     @Test fun whatIsFoundForAnotherTextBeginsAtTheTop() {
         val many = search.copy(channels = List(60) { search.channels[0].copy(id = idOf("c$it"), name = "map $it") }, people = emptyList())

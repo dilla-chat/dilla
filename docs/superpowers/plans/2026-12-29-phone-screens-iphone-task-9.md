@@ -215,6 +215,50 @@ What this does not say: the emulator runs on a fast computer and paints without 
 | The five recent emoji | yes: the engine keeps up to 32, newest first, in the account's record (`emoji.recent`), the same on every device. The sheet shows the first five; what is picked is told to the engine (`picked`). The phone keeps no list of its own | the desktop shows no row to a new account. The phones show the five of the board then, `firstEmoji` in `clients/phone-core/design/values.json`, and they fill the row while fewer than five were picked, without one that stands there already |
 | Sound and video in place | not part of this | comes with the viewer, (c2) |
 
+## (c2) Pins and threads
+
+Pages: `D-6.2`, `F-1.1`, `F-1.2`, and on no board `States-D-6:pins=none`, `States-F-1:thread=new`, `States-F-1:thread=missing`, `States-F-1:threads=some`. Path 3 can be walked: a message, a reply, back to Home.
+
+### Types
+- `ConversationSheet.Pins(pins: Loadable<List<Pin>>)`. `Pin(id, author, time, excerpt?)`: `id` is the message's, `time` a finished short text with its day, no `excerpt` where this phone cannot read it. Actions: `ToMessage(id)`, and `LoadPins` for "Try again".
+- `Place.Thread(channel, server)`: a thread is the same page as a conversation. Two rows are its own: `Replies(count)`, how many answers there are, also of those that have not come yet, and `FirstMissing`, in the place of the first message.
+- `ThreadsState(id, channel, server, threads: Loadable<List<ThreadRow>>)`, `ThreadRow(id, author?, excerpt?, replies, last)`, `ThreadsAction`: `Back`, `Open(id)`, `TryAgain`. `id` is that of the message that started it.
+- `StartAt.Message(id, number)`: another `number` while the page is open leads there again.
+
+### Pins
+- A sheet of half the height, over the conversation: "Pinned in #general", in a conversation "Pinned with Mira". Each row is a stop for a reader ("Lin, today 19:41 · rota for the week is up") and "Go to message" the next. With large letters the time and the button have lines of their own.
+- **"Go to message" closes the sheet, brings the message to the middle and tints it for two seconds,** as from a search. If it has not come yet, the page stays where it is until it has. New messages meanwhile lead nobody anywhere.
+- Three sentences that are not the same: loading, "Nothing is pinned here yet.", and that they did not come, with "Try again".
+- Whoever is blocked is not named and has no picture. What is hidden stays hidden here.
+- "Unpin" is in the message's own sheet, not here.
+
+### Threads
+- The header says "Thread", and under it "# general · Midgard Crew". **It is a button that leads back, like the arrow** ("Back to #general"), and stays a heading for a reader, who hears no "#". With large letters only "Thread" is drawn.
+- **A short thread begins under the header, not over the field.** A longer one opens at its last answer.
+- Under the first message: "2 replies" and a line, or "No replies yet." While older answers are still to come (`older` is not none), neither the first message nor this line is among the rows.
+- "The message that started this thread cannot be shown here." stands in its place; the answers stay, and one can answer.
+- The field says "Reply in thread" and **has no button for files**, also in the sheet of the components (`K-3-messages:part=field`).
+- The messages of a thread offer no "Reply in thread" and have no chip.
+- The list of threads: the first message in one line, two with large letters, by whom ("Mira: …"), and under it "2 replies · last 20:14". The whole row is one button. Whoever is blocked is not named. An answer brings its thread to the top, but not away from under a finger.
+
+### What the view-model owes this screen
+- **Each id once, and in its newest state,** in every list. Android's lists drop the later ones, but that is only a net: the first may be the older state.
+- The way back from a thread leads to its channel, at the message that started it. A new `number` for each `ToMessage`, and the older messages, if the one that is meant has not come.
+- What is pinned can be an answer in a thread: then `ToMessage` opens that thread, at the answer. The engine says which thread.
+- "Pinned messages" in the sheet of a channel in Home opens the conversation with this sheet over it.
+- The pins and the threads anew each time they are opened.
+
+### What the engine gives today, and what is open
+
+| The page shows | The engine has it | Until then |
+|---|---|---|
+| Who wrote what is pinned, when, and the beginning of it | yes, as text only | |
+| That a part of it is hidden, or that it is a picture or a poll | not surely: the beginning comes as plain text | the text as it comes, and nothing where it is empty: then this phone cannot read it |
+| Threads, the last one answered first, how many answers and when | yes, 50 at most | |
+| Who started a thread | not in the list | the row without a name |
+| That the first message was removed | as an empty text | "The message that started this thread cannot be shown here." |
+| What is unread in a thread, and mentions there | yes | no board draws it; it is on the design list |
+
 ## (e) The design's answers of 29 December
 
 The numbers are those of `Open-T`, which has the words and what a reader hears. This part holds what the page and the view-model do. Points 3, 4 and 10 come with the screens they belong to. Of point 6, 6a (the title of a conversation at the largest text: one line, shortened, in a header 64 high without a second line; a reader has the full name) and 6c (the title of a sheet wraps and is never shortened) belong to this page and stand at the end of this part; 6b (the name of a server) belongs to Home and comes after Task 9.

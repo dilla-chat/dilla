@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -31,6 +30,7 @@ import chat.dilla.components.DillaButton
 import chat.dilla.components.EmptyPage
 import chat.dilla.components.FieldError
 import chat.dilla.components.LoadingRows
+import chat.dilla.components.Once
 import chat.dilla.components.PersonPick
 import chat.dilla.components.PhoneHeader
 import chat.dilla.components.SearchField
@@ -38,6 +38,7 @@ import chat.dilla.components.didNotWork
 import chat.dilla.components.itemOfList
 import chat.dilla.components.listOfItems
 import chat.dilla.components.once
+import chat.dilla.components.rows
 import chat.dilla.components.stacks
 import chat.dilla.design.Colors
 import chat.dilla.design.Dilla
@@ -66,7 +67,7 @@ fun NewDmScreen(state: NewDmState, send: (NewDmAction) -> Unit) = BoxWithConstra
             people == Loadable.Failed -> BannerBlock(
                 BannerKind.Error, Words.shellBannerUnreachable(), Modifier.padding(start = Sizes.marginBanner, top = Sizes.bannerMarginTop, end = Sizes.marginBanner), button = Words.j1TryAgain(), onButton = { send(NewDmAction.TryAgain) },
             )
-            people is Loadable.Ready -> People(state, remember(people) { people.value.once { it.person.id } }, hint.takeIf { inList }, isLow, send)
+            people is Loadable.Ready -> People(state, remember(people) { people.value.once { it.person.id.key } }, hint.takeIf { inList }, isLow, send)
             else -> LoadingRows(Modifier.padding(top = Sizes.listPadding), pictures = true)
         }
     }
@@ -78,28 +79,28 @@ fun NewDmScreen(state: NewDmState, send: (NewDmAction) -> Unit) = BoxWithConstra
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ColumnScope.People(state: NewDmState, people: List<Pickable>, hint: String?, isLow: Boolean, send: (NewDmAction) -> Unit) {
+private fun ColumnScope.People(state: NewDmState, people: Once<Pickable>, hint: String?, isLow: Boolean, send: (NewDmAction) -> Unit) {
     val list = rememberLazyListState()
     // The sentence can make the foot the last row of the list, or higher than it was. Whoever has pressed its button sees both. With large letters there may be no room for that:
     // then the sentence is seen from its beginning, as it says what a second try would do.
     LaunchedEffect(state.failure) {
         if (state.failure == null || !isLow) return@LaunchedEffect
-        val last = snapshotFlow { list.layoutInfo.totalItemsCount }.first { it > people.size + 2 } - 1
+        val last = snapshotFlow { list.layoutInfo.totalItemsCount }.first { it > people.rows.size + 2 } - 1
         list.scrollToItem(last)
         // The field lies over the upper end of the list.
         list.scrollToItem(last, -(list.layoutInfo.visibleItemsInfo.firstOrNull { it.contentType == NewDmAction.Search::class }?.size ?: 0))
     }
-    LazyColumn(Modifier.weight(1f).fillMaxWidth().listOfItems(people.size), list) {
+    LazyColumn(Modifier.weight(1f).fillMaxWidth().listOfItems(people.rows.size), list) {
         if (hint != null) item(key = "hint", contentType = NewDmAction.Back::class) { DillaText(hint, Type.extraSmall, Modifier.padding(start = Sizes.marginRow, top = Sizes.rowGap, end = Sizes.marginRow), Dilla.colors.textQuiet) }
         stickyHeader(key = "search", contentType = NewDmAction.Search::class) {
             Box(Modifier.background(Colors.ground).padding(start = Sizes.marginRow, top = Sizes.rowGap, end = Sizes.marginRow, bottom = Sizes.chipGap)) {
                 SearchField(Words.g2SearchMembers(), state.query, { send(NewDmAction.Search(it)) })
             }
         }
-        if (people.isEmpty()) item(key = "nobody", contentType = NewDmAction.TryAgain::class) {
+        if (people.rows.isEmpty()) item(key = "nobody", contentType = NewDmAction.TryAgain::class) {
             DillaText(Words.settingsRedesignMembersNoMatch(state.query), Type.interfaceLarge, Modifier.padding(horizontal = Sizes.marginRow, vertical = Sizes.rowGap).semantics { liveRegion = LiveRegionMode.Polite }, Dilla.colors.textQuiet)
         }
-        itemsIndexed(people, key = { _, it -> it.person.id.key }, contentType = { _, _ -> Pickable::class }) { at, it ->
+        rows(people) { at, it ->
             PersonPick(it.person, it.picked, { on -> send(NewDmAction.Pick(it.person.id, on)) }, Modifier.itemOfList(at), enabled = !state.opening && (it.picked || !state.isFull))
         }
         if (isLow) {

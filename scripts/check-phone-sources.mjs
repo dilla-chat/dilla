@@ -39,6 +39,8 @@ const GENERATED = new Set(['Values', 'Words', 'Icons', 'Fonts'].flatMap((name) =
 /** The files that build the palette: they alone take the colours and lengths that change with contrast from Colors and Sizes. */
 const PALETTES = new Set([`${SOURCES[0]}/chat/dilla/design/Look.kt`, `${SOURCES[1]}/Design/Look.swift`]);
 export const buildsPalette = (path) => PALETTES.has(path);
+/** The one that gives the rows of a list their keys. */
+export const keysRows = (path) => path === `${SOURCES[0]}/chat/dilla/components/Lists.kt`;
 
 /** The code with every comment and every string's text blanked at the same place, and the strings: { at, text } without what they interpolate. */
 function read(source, language) {
@@ -266,7 +268,7 @@ function isName(code, at) {
 const unescaped = (text) => text.replace(/\\u\{?([0-9A-Fa-f]{1,8})\}?/g, (whole, code) => (parseInt(code, 16) <= 0x10FFFF ? String.fromCodePoint(parseInt(code, 16)) : whole)).replace(/\\[nrt]/g, '');
 
 /** What a source holds that it may not: [{ line, what }]. */
-export function check(source, language, { rules = 'views', palette = false } = {}) {
+export function check(source, language, { rules = 'views', palette = false, keys = false } = {}) {
   const { code, texts } = read(source, language);
   const found = new Map();
   const line = (at) => source.slice(0, at).split('\n').length;
@@ -290,6 +292,10 @@ export function check(source, language, { rules = 'views', palette = false } = {
     if (language === 'swift') for (const m of code.matchAll(SYSTEM_STYLES)) if (inView(m.index)) add(m.index, "a text style of the system's: styles come from Type");
     if (language === 'kt') for (const m of code.matchAll(RESOURCES)) add(m.index, 'a resource taken by hand: Words and the values have them all');
     if (views) for (const at of language === 'kt' ? kotlinLengths(code) : swiftLengths(code)) if (inView(at)) add(at, 'a length: lengths come from Sizes and Type');
+  }
+  if (views && language === 'kt' && !keys) for (const m of code.matchAll(/\bitems(?:Indexed)?\s*\(/g)) {
+    const given = [...argumentsOf(code, m.index + m[0].length - 1)];
+    if (given.length > 1) add(m.index, 'rows with a key: they come through rows(…) of Lists.kt, as a list ends the app where one key comes twice');
   }
   for (const m of code.matchAll(LOGS[language])) add(m.index, 'a log call: the shell logs nothing');
   for (const m of code.matchAll(NETWORK[language])) add(m.index, 'the network: the shell calls nothing');
@@ -315,7 +321,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const named = (path) => relative(ROOT, path).replaceAll('\\', '/');
     for (const path of paths.filter((each) => !GENERATED.has(named(each)))) {
       files += 1;
-      for (const { line, what } of check(readFileSync(path, 'utf8'), path.endsWith('.kt') ? 'kt' : 'swift', { rules: given.length > 0 ? 'views' : rulesOf(named(path)), palette: buildsPalette(named(path)) })) {
+      for (const { line, what } of check(readFileSync(path, 'utf8'), path.endsWith('.kt') ? 'kt' : 'swift', { rules: given.length > 0 ? 'views' : rulesOf(named(path)), palette: buildsPalette(named(path)), keys: keysRows(named(path)) })) {
         wrong += 1;
         console.error(`${relative(process.cwd(), path)}:${line}: ${what}`);
       }

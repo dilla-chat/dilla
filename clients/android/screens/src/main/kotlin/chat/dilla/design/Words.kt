@@ -4423,10 +4423,25 @@ object Words {
     fun shellNoServerTitle(): String =
         stringResource(R.string.shell_noServer_title)
 
+    /** Nothing is pinned here yet. */
+    @Composable
+    fun shellPinsEmpty(): String =
+        stringResource(R.string.shell_pins_empty)
+
+    /** Couldn’t load pinned messages. */
+    @Composable
+    fun shellPinsFailed(): String =
+        stringResource(R.string.shell_pins_failed)
+
     /** Go to message */
     @Composable
     fun shellPinsJump(): String =
         stringResource(R.string.shell_pins_jump)
+
+    /** Loading pinned messages… */
+    @Composable
+    fun shellPinsLoading(): String =
+        stringResource(R.string.shell_pins_loading)
 
     /** Pinned messages */
     @Composable
@@ -4437,6 +4452,11 @@ object Words {
     @Composable
     fun shellPinsTitle(channel: String): String =
         stringResource(R.string.shell_pins_title, channel)
+
+    /** Pinned with {name} */
+    @Composable
+    fun shellPinsTitleDm(name: String): String =
+        stringResource(R.string.shell_pins_titleDm, name)
 
     /** failed ({code}) */
     @Composable
@@ -4647,6 +4667,16 @@ object Words {
     @Composable
     fun threadListEmptyHint(): String =
         stringResource(R.string.thread_list_emptyHint)
+
+    /** No replies yet. */
+    @Composable
+    fun threadNoReplies(): String =
+        stringResource(R.string.thread_noReplies)
+
+    /** The message that started this thread cannot be shown here. */
+    @Composable
+    fun threadRootMissing(): String =
+        stringResource(R.string.thread_rootMissing)
 
     /** last {time} */
     @Composable

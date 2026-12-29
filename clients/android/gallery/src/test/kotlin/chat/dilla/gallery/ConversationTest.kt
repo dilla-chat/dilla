@@ -94,6 +94,16 @@ class ConversationTest : OnPhone(conversation) {
 
     @Test fun itOpensAtTheNewestMessage() = page(state(rows(1..200))) { assertEquals(200, seen(1..200).last()) }
 
+    /** What comes twice is one message, and one that failed. */
+    @Test fun whatComesTwiceIsToldOnce() {
+        val failed = row(5, own = true).let { it.copy(message = it.message.copy(marks = setOf(MessageMark.NotSent))) }
+        fun toldOf(vararg come: ConversationRow): String { var said = ""; page(state(rows(1..3))) { change(state(rows(1..3) + come)); said = told() }; return said }
+        for (row in listOf(row(4), failed)) {
+            assertTrue(toldOf(row).isNotEmpty())
+            assertEquals(toldOf(row), toldOf(row, row))
+        }
+    }
+
     @Test fun itOpensAtWhatIsNew() {
         page(state(rows(1..100) + ConversationRow.New + rows(101..200), startAt = StartAt.New)) {
             val line = checkNotNull(topOf("New messages"))
@@ -220,6 +230,23 @@ class ConversationTest : OnPhone(conversation) {
         compose.waitForIdle()
         assertTrue("within the same message: ${seen(1..99)}", seen(1..99).isEmpty())
         assertTrue("${said()}", said().any { "viewing older" in it })
+    }
+
+    /** From what is pinned, or from the original of an answer, while the page is open: also to one where they have been before. */
+    @Test fun whoeverIsLedToAMessageGoesThere() = page(state(rows(1..300))) {
+        fun lead(to: Int, number: Int) = change(state(rows(1..300), startAt = StartAt.Message("m$to", number)))
+        lead(150, 1)
+        assertTrue("${seen(1..300)}", top(150) != null && top(149) != null && top(151) != null)
+        list().performScrollToIndex(0)
+        change(state(rows(1..301), startAt = StartAt.Message("m150", 1)))
+        assertTrue("a new message leads nowhere: ${seen(1..301)}", top(150) == null)
+        lead(150, 2)
+        assertTrue("again: ${seen(1..300)}", top(150) != null)
+        // It has not come yet: the page waits where it is, and goes once it is there.
+        change(state(rows(1..300), startAt = StartAt.Message("m-20", 3)))
+        assertTrue("${seen(1..300)}", top(150) != null)
+        change(state(rows(-50..300), startAt = StartAt.Message("m-20", 3)))
+        assertTrue("${seen(-50..300)}", top(-20) != null)
     }
 
     @Test fun theMessageSomebodyWasLedToIsTintedForAMoment() = page(state(rows(1..300), startAt = StartAt.Message("m150"))) {

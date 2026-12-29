@@ -34,6 +34,7 @@ import androidx.compose.ui.semantics.traversalIndex
 import androidx.compose.ui.unit.dp
 import chat.dilla.components.Avatar
 import chat.dilla.components.BOLD
+import chat.dilla.components.Heard
 import chat.dilla.components.Touch
 import chat.dilla.components.shadowed
 import chat.dilla.design.Colors

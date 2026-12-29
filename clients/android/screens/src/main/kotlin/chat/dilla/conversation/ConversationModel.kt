@@ -7,8 +7,10 @@ import chat.dilla.model.ConnectionLine
 import chat.dilla.model.Emoji
 import chat.dilla.model.EmojiPickerAction
 import chat.dilla.model.EmojiPickerState
+import chat.dilla.model.Excerpt
 import chat.dilla.model.FieldAction
 import chat.dilla.model.FieldState
+import chat.dilla.model.Loadable
 import chat.dilla.model.MessageAction
 import chat.dilla.model.MessageRow
 import chat.dilla.model.Person
@@ -46,6 +48,8 @@ sealed interface Place {
     data class Dm(val person: Person, val about: String) : Place { override fun toString() = printed(person, about) }
     /** [people]: how many they are, this person among them. */
     data class Group(val title: String, val people: Int) : Place { override fun toString() = printed(title, people) }
+    /** What was answered to one message of a [channel]. */
+    data class Thread(val channel: String, val server: String) : Place { override fun toString() = printed(channel, server) }
 }
 
 sealed interface Content {
@@ -69,8 +73,8 @@ sealed interface StartAt {
     data object Newest : StartAt
     /** At the line of the new messages, or the newest where there is none. */
     data object New : StartAt
-    /** From a search, a pin, a reply or a notification. It is tinted for a moment. */
-    data class Message(val id: String) : StartAt
+    /** From a search, a pin, a reply or a notification. It is tinted for a moment. With another [number] the page goes there also while it is open; it waits until the row has come. */
+    data class Message(val id: String, val number: Int = 0) : StartAt { override fun toString() = printed(id = id) }
 }
 
 sealed interface ConversationRow {
@@ -83,11 +87,18 @@ sealed interface ConversationRow {
     data class MissedCall(val id: String, val time: String) : ConversationRow { override fun toString() = printed(time, id = id) }
     /** The oldest row there is. */
     data object Beginning : ConversationRow
+    /** In a thread, between the message that started it and its answers: how many there are, also of those that have not come yet. */
+    data class Replies(val count: Int) : ConversationRow
+    /** In a thread, in the place of the message that started it: this phone does not have it, or may not show it. */
+    data object FirstMissing : ConversationRow
 }
 sealed interface Typing {
     data class One(val name: String) : Typing { override fun toString() = printed(name) }
     data object Many : Typing
 }
+
+/** A message that is pinned. [time]: finished short text with its day. [excerpt] is null where this phone cannot read it. */
+data class Pin(val id: String, val author: Person, val time: String, val excerpt: Excerpt?) { override fun toString() = printed(author, time, excerpt, id = id) }
 
 /** What lies over the conversation. The field keeps what stands in it. A sheet about a message shows it as it is now, and goes with it. */
 sealed interface ConversationSheet {
@@ -106,6 +117,8 @@ sealed interface ConversationSheet {
     data class Attach(val cameraIsOpen: Boolean = true) : ConversationSheet
     /** [size] is over what a message takes, finished short text. [smaller]: how large a smaller version would be; null if none can be made. */
     data class TooLarge(val file: String, val name: String, val size: String, val smaller: String?) : ConversationSheet { override fun toString() = printed(name, size) }
+    /** What is pinned here, as the app orders it. */
+    data class Pins(val pins: Loadable<List<Pin>>) : ConversationSheet { override fun toString() = printed(pins) }
     /** Every emoji, for a reaction to the message [id]. */
     data class PickEmoji(val id: String, val state: EmojiPickerState) : ConversationSheet { override fun toString() = printed(state, id = id) }
 }
@@ -127,6 +140,10 @@ sealed interface ConversationAction {
     data class Act(val id: String, val action: MessageAction) : ConversationAction
     data class Field(val action: FieldAction) : ConversationAction
     data object CloseSheet : ConversationAction
+    /** From what is pinned to the message itself. */
+    data class ToMessage(val id: String) : ConversationAction
+    /** What is pinned did not come. */
+    data object LoadPins : ConversationAction
     /** Asked, and yes. */
     data class Delete(val id: String) : ConversationAction
     /** Asked, and yes: the change goes, and the draft comes back. */
