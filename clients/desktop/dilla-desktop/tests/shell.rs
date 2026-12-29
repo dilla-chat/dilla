@@ -1574,7 +1574,6 @@ fn keeps_what_was_typed(
     tag: &str,
     quit: impl FnOnce(&mut TestAppContext),
 ) {
-    use dilla_desktop::native::NativeShell;
     let two = TwoDevices::new(tag);
     cx.executor().allow_parking();
     cx.update(dilla_desktop::install);
@@ -1597,7 +1596,6 @@ fn keeps_what_was_typed(
     drop((shell, app));
 
     quit(cx);
-    assert!(cx.update(|cx| NativeShell::is_quitting(cx)));
     let kept = dilla_client::features::drafts::Drafts::stored(two.cfg(), two.ada.kc.as_ref());
     let kept: Vec<_> = kept.into_iter().map(|(_, text)| text).collect();
     assert_eq!(kept, ["typed at the end"]);
@@ -1615,6 +1613,16 @@ fn closing_the_last_window_keeps_what_was_just_typed(cx: &mut TestAppContext) {
             let closed = windows[0].update(cx, |_, window, _| window.remove_window());
             closed.unwrap();
         }
+        assert!(cx.update(|cx| dilla_desktop::native::NativeShell::is_quitting(cx)));
+    });
+}
+
+/// The system ends the app (a logout): nobody asks and nothing else runs before it.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_quit_by_the_system_keeps_what_was_just_typed(cx: &mut TestAppContext) {
+    keeps_what_was_typed(cx, "qf-system-quit", |cx| {
+        cx.update(dilla_desktop::windows::on_quit);
     });
 }
 

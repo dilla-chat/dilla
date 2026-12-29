@@ -80,6 +80,8 @@ struct State {
     tried: u64,
     /// Whether the store takes changes. Not for texts in memory only, nor after the client let go.
     writes: bool,
+    /// The app quits: no [`Drafts::flush`] waits longer than this.
+    ends: Option<Instant>,
     /// Whether the writer's thread runs: after the client let go it still ends what is under way.
     runs: bool,
 }
@@ -241,17 +243,40 @@ impl Drafts {
     /// Waits until a write has tried all that the store does not have, [`FLUSH`] at most. Whether the store has it now:
     /// not while a write is still under way, which has taken its texts out of `unwritten`.
     pub fn flush(&self) -> bool {
-        self.flush_within(FLUSH)
+        self.flush_by(Instant::now() + FLUSH)
     }
 
-    fn flush_within(&self, wait: Duration) -> bool {
+    /// The app quits: all its stores write at the same time, and have until `by`, together and for good. Whether every one
+    /// has all now.
+    pub fn flush_last(all: &[Self], by: Instant) -> bool {
+        for drafts in all {
+            drafts.0.state().ends = Some(by);
+            drafts.ask();
+        }
+        // Each has its time, also after one that did not make it.
+        let mut kept = true;
+        for drafts in all {
+            kept &= drafts.flush_by(by);
+        }
+        kept
+    }
+
+    /// Asks for a write of all that the store does not have; answers the change it has to reach.
+    fn ask(&self) -> u64 {
         let mut state = self.0.state();
         if !state.unwritten.is_empty() {
             // Also what a write has failed on: it is tried again now.
             state.changes += 1;
             self.0.wake.notify_all();
         }
-        let changes = state.changes;
+        state.changes
+    }
+
+    fn flush_by(&self, by: Instant) -> bool {
+        let changes = self.ask();
+        let state = self.0.state();
+        let by = state.ends.map_or(by, |ends| ends.min(by));
+        let wait = by.saturating_duration_since(Instant::now());
         let (state, _) = self
             .0
             .tried
@@ -739,11 +764,17 @@ mod tests {
         for (text, lets_go) in [("typed", false), ("typed more", true)] {
             other.execute_batch("BEGIN IMMEDIATE").unwrap();
             kept.drafts.set_channel(A, text);
-            assert!(!kept.drafts.flush_within(SHORT), "{text}: it is held");
+            assert!(
+                !kept.drafts.flush_by(Instant::now() + SHORT),
+                "{text}: it is held"
+            );
             if lets_go {
                 kept.drafts.0.state().writes = false;
                 kept.drafts.0.wake.notify_all();
-                assert!(!kept.drafts.flush_within(SHORT), "the last one is held");
+                assert!(
+                    !kept.drafts.flush_by(Instant::now() + SHORT),
+                    "the last one is held"
+                );
             }
             assert_ne!(
                 read(&other)
@@ -755,6 +786,32 @@ mod tests {
             other.execute_batch("COMMIT").unwrap();
             assert!(kept.drafts.flush());
             assert_eq!(read(&other).unwrap()[&channel_key(A)], text);
+        }
+    }
+
+    /// At a quit three stores that are held cost one wait, not three, and none is waited for again. One that is free has
+    /// its text.
+    #[test]
+    fn at_a_quit_all_stores_share_one_wait() {
+        const WAIT: Duration = Duration::from_millis(700);
+        let stores: Vec<_> = (0..4).map(|_| Store::new()).collect();
+        let kept: Vec<_> = stores.iter().map(Store::open).collect();
+        let held: Vec<_> = stores[..3].iter().map(Store::conn).collect();
+        for other in &held {
+            other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        }
+        let drafts: Vec<_> = kept.iter().map(|k| k.drafts.clone()).collect();
+        for d in &drafts {
+            d.set_channel(A, "typed");
+        }
+        let start = Instant::now();
+        assert!(!Drafts::flush_last(&drafts, start + WAIT));
+        assert!(drafts[3].flush(), "the free one");
+        assert!(drafts[..3].iter().all(|d| !d.flush()));
+        let took = start.elapsed();
+        assert!(took >= WAIT && took < WAIT * 2, "{took:?}");
+        for other in &held {
+            other.execute_batch("COMMIT").unwrap();
         }
     }
 

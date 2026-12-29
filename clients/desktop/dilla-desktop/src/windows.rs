@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
+use dilla_client::features::drafts::Drafts;
 use dilla_client::instances::{InstanceError, InstanceGuard, Instances};
 use dilla_client::keychain::QuietKeychain;
 use dilla_client::seams::{InstanceConfig, InstanceId, Keychain};
@@ -137,8 +138,11 @@ pub fn running_client(cx: &App, id: InstanceId) -> Option<Rc<Client>> {
         .and_then(|l| l.client.clone())
 }
 
-/// The app quits, asked or not: the clients stop, and then the stores take what was typed until now.
-pub fn halt_clients(cx: &App) {
+/// The app quits, asked or not, also when the system ends it: what is typed is kept, the calls are left and the clients
+/// stop. All of it waits [`crate::screens::voice::QUIT_WAIT`] at most.
+pub fn on_quit(cx: &mut App) {
+    keep_drafts(cx);
+    let _ = crate::screens::voice::on_quit(cx);
     for id in running_instances(cx) {
         if let Some(client) = running_client(cx, id) {
             client.halt();
@@ -147,17 +151,18 @@ pub fn halt_clients(cx: &App) {
 }
 
 /// The app is about to quit and every client is let go next: their stores have what is typed in the windows until now.
-/// The clients go on, since a call is still to be left.
+/// The calls are left first, and their leaves go on beside the wait for the stores.
 pub fn keep_drafts(cx: &mut App) {
+    let by = crate::screens::voice::begin_quit(cx);
     for window in cx.windows() {
         crate::screens::composer::keep_typed(window.window_id(), cx);
     }
-    for id in running_instances(cx) {
-        if let Some(client) = running_client(cx, id)
-            && !client.drafts().flush()
-        {
-            log::warn!("dilla-desktop: unsent text could not be kept before the quit");
-        }
+    let clients = running_instances(cx).into_iter();
+    let drafts: Vec<_> = clients
+        .filter_map(|id| Some(running_client(cx, id)?.drafts()))
+        .collect();
+    if !Drafts::flush_last(&drafts, by) {
+        log::warn!("dilla-desktop: unsent text could not be kept before the quit");
     }
 }
 

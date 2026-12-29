@@ -4550,6 +4550,66 @@ fn removing_an_instance_in_a_call_leaves_the_call(cx: &mut TestAppContext) {
     drop(media);
 }
 
+/// The person quits during a call while the store is held: the call's media ends before the wait for the store, which is
+/// let go here only then. So a quit that waits first does not keep the text.
+#[gpui::test]
+#[ignore = "needs dillad: target/dilla-testhost and the wasi core (the desktop-gpui CI job runs it with --ignored on Linux)"]
+fn a_quit_ends_the_call_before_it_waits_for_the_store(cx: &mut TestAppContext) {
+    use dilla_desktop::{AppView, Launch, windows};
+    let tag = "t-quit-held";
+    let _media = media_slot();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let host = call_world::start_host_reachable(tag);
+    let invite = host.invites.last().unwrap().clone();
+    let alice = rt.block_on(call_world::sign_up(&host, &invite, "alice", tag));
+    let (_, lounge) = call_world::voice_community(&host, &alice, &[]);
+    let lounge = ChannelId(lounge);
+    call_world::clear_session(&alice);
+    let root = alice.cfg.data_dir.ancestors().nth(2).unwrap().to_path_buf();
+    let launch = Launch::live(Some(root), alice.kc.clone());
+    cx.update(dilla_desktop::install);
+    cx.executor().allow_parking();
+    cx.update(|cx| windows::open_instance(cx, &launch, alice.cfg.clone(), None, false))
+        .expect("the instance window opens");
+    let deadline = std::time::Instant::now() + CALL_WAIT;
+    let (client, window) = loop {
+        cx.run_until_parked();
+        let shell = cx.windows().into_iter().find(|w| {
+            let app = w.downcast::<AppView>();
+            let shows = app.map(|w| w.read_with(cx, |v, _| v.screen_name() == "shell"));
+            matches!(shows, Some(Ok(true)))
+        });
+        let client = cx.update(|cx| windows::running_client(cx, alice.cfg.id));
+        if let (Some(w), Some(c)) = (shell, client) {
+            break (c, w.window_id());
+        }
+        assert!(std::time::Instant::now() < deadline, "the shell showed");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    pump(cx, &rt, &client, "the voice channel is listed", |s| {
+        s.channel(lounge).is_some()
+    });
+    cx.update(|cx| voice::join(lounge, window, cx));
+    pump(cx, &rt, &client, "the call's media is live", |s| {
+        s.voice.call.phase == CallPhase::In && !media_free_within(std::time::Duration::ZERO)
+    });
+
+    let store = dilla_client::store::open_side_connection(&alice.cfg, alice.kc.as_ref()).unwrap();
+    store.execute_batch("BEGIN IMMEDIATE").unwrap();
+    client.drafts().set_channel(lounge, "typed at the end");
+    drop(client);
+    let held = std::thread::spawn(move || {
+        let ended = media_free_within(voice::QUIT_WAIT * 2);
+        store.execute_batch("COMMIT").unwrap();
+        ended
+    });
+    cx.update(dilla_desktop::native::NativeShell::quit_now);
+    let kept = dilla_client::features::drafts::Drafts::stored(&alice.cfg, alice.kc.as_ref());
+    let kept: Vec<_> = kept.into_iter().map(|(_, text)| text).collect();
+    assert_eq!(kept, ["typed at the end"]);
+    assert!(held.join().unwrap(), "the call's media ended");
+}
+
 /// Review L I3: a leave that answers an error, or whose answer is dropped, is no successful quit.
 #[test]
 fn a_failed_leave_fails_the_quit_s_wait() {
