@@ -61,8 +61,7 @@ internal fun Emoji.written(spoken: Boolean = false): String = when (this) {
 /** What its row offers once it has failed, in this order. */
 internal fun Change.actions(): List<MessageAction> = when (offers) {
     ChangeOffer.Retry -> listOf(MessageAction.RetryChange(id), MessageAction.DiscardChange(id))
-    ChangeOffer.Discard -> listOf(MessageAction.DiscardChange(id))
-    ChangeOffer.CopyOrDiscard -> listOfNotNull(if (text != null) MessageAction.CopyChange(id) else null, MessageAction.DiscardChange(id))
+    ChangeOffer.Discard -> listOfNotNull(if (text != null) MessageAction.CopyChange(id) else null, MessageAction.DiscardChange(id))
     ChangeOffer.Nothing -> emptyList()
 }
 

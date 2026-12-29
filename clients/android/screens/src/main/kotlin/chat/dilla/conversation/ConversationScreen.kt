@@ -113,7 +113,11 @@ private fun Page(state: ConversationState, send: (ConversationAction) -> Unit) {
     var copies by remember { mutableIntStateOf(0) }
     if (copied != null) LaunchedEffect(copies) { delay(COPIED); copied = null }
     val act = remember(send) { { action: ConversationAction ->
-        ((action as? ConversationAction.Act)?.action as? MessageAction.CopyChange)?.let { copied = it.id; copies++ }
+        when (val done = (action as? ConversationAction.Act)?.action) {
+            is MessageAction.CopyChange -> { copied = done.id; copies++ }
+            is MessageAction.Do -> if (done.kind == MessageActionKind.CopyText) copies++
+            else -> Unit
+        }
         if (action is ConversationAction.Act && action.action.let { it is MessageAction.Do && (it.kind == MessageActionKind.Reply || it.kind == MessageActionKind.Edit) }) writesNext = true
         send(action)
     } }

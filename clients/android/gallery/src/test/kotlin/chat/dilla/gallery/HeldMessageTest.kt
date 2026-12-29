@@ -263,16 +263,11 @@ class HeldMessageTest : OnPhone(conversation) {
         }
     }
 
-    /** A later one of the same thing has arrived, and this one would undo it. */
-    @Test fun whatIsOvertakenCanOnlyBeGivenUp() = page(of(failed("1", MessageActionKind.Edit).copy(text = "older", offers = ChangeOffer.Discard))) {
-        assertEquals(listOf("discard"), buttons())
-        assertEquals(listOf("Discard Edit"), actions().filter { "Edit" in it && it != "Edit" })
-    }
     private fun buttons() = stops().filter { SemanticsActions.OnClick in it.config }.flatMap { it.speech() }.filter { it in listOf("retry", "copy the text", "copied", "discard") }
 
-    /** Whether it would undo something newer nobody knows after a new start. What was written is not lost all the same. */
+    /** Something newer stands there, or nobody knows after a new start. It cannot be tried again, but what was written is not lost. */
     @Test fun whatMayBeOvertakenCanBeCopied() {
-        val edit = failed("1", MessageActionKind.Edit).copy(text = "older", offers = ChangeOffer.CopyOrDiscard)
+        val edit = failed("1", MessageActionKind.Edit).copy(text = "older", offers = ChangeOffer.Discard)
         for (large in listOf(1f, 2f)) page(of(edit), large) {
             assertEquals(listOf("copy the text", "discard"), buttons())
             assertEquals(listOf("Edit · copy the text", "Discard Edit"), actions().filter { "Edit" in it && it != "Edit" })
@@ -280,7 +275,7 @@ class HeldMessageTest : OnPhone(conversation) {
             assertEquals(listOf<ConversationAction>(ConversationAction.Act("a", MessageAction.CopyChange("1"))), sent)
         }
         // It says so for two seconds, and "discard" does not come under the finger meanwhile. A reader is told once, also after the action of the message.
-        for (large in listOf(1f, 2f)) page(of(edit, failed("2", MessageActionKind.Edit).copy(text = "newer", offers = ChangeOffer.CopyOrDiscard)), large) {
+        for (large in listOf(1f, 2f)) page(of(edit, failed("2", MessageActionKind.Edit).copy(text = "newer", offers = ChangeOffer.Discard)), large) {
             fun discards() = compose.onAllNodes(hasText("discard") and hasClickAction()).fetchSemanticsNodes().map { it.boundsInRoot }
             fun told() = compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion)).fetchSemanticsNodes().count { node -> node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == "copied" } == true }
             val before = discards()
@@ -293,6 +288,13 @@ class HeldMessageTest : OnPhone(conversation) {
             assertTrue("copied" in buttons())
             pass(300)
             assertTrue("${buttons()}", "copied" !in buttons())
+            // The other one a moment later: the same word is said again, so it has to go first.
+            later()
+            compose.onAllNodes(hasText("copy the text") and hasClickAction())[1].performClick()
+            compose.waitForIdle()
+            assertEquals("the first has been said", 0, told())
+            pass(200)
+            assertEquals("and now the second", 1, told())
             pass(5_000)
             assertEquals(0, told())
             compose.runOnUiThread { compose.onNode(hasText("text of a", substring = true)).fetchSemanticsNode().config[SemanticsActions.CustomActions].last { it.label == "Edit · copy the text" }.action() }
@@ -300,6 +302,13 @@ class HeldMessageTest : OnPhone(conversation) {
             assertEquals(listOf("copy the text", "discard", "copied", "discard") to 1, buttons() to told())
         }
         show({ ConversationScreen(of(edit)) { _, _ -> } }, 360, 640) { assertEquals("a small phone has room for it in one line", 1, part("Edit · not saved").layout().lineCount) }
+        // From the sheet of the message, which closes: only a reader is told.
+        page(with(row("a"), sheet = ConversationSheet.Actions("a", recent))) {
+            answer = { if (it is ConversationAction.Act) shown = shown.copy(sheet = null) }
+            compose.onNode(hasText("Copy text") and hasClickAction()).performClick()
+            pass(1_000)
+            assertEquals(1, stops().count { it.speech() == listOf("copied") })
+        }
         page(of(edit.copy(text = null))) { assertEquals("there is no text to copy", listOf("discard"), buttons()) }
     }
 
