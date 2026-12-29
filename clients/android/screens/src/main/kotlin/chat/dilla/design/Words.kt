@@ -503,6 +503,11 @@ object Words {
     fun a2YouClosedTheSignIn(): String =
         stringResource(R.string.a2_you_closed_the_sign_in)
 
+    /** Your fingerprint, your face or a security key. */
+    @Composable
+    fun a2YourFingerprintYourFaceOr(): String =
+        stringResource(R.string.a2_your_fingerprint_your_face_or)
+
     /** You’re signed in */
     @Composable
     fun a2YoureSignedIn(): String =

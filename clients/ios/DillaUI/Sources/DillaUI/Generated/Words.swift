@@ -275,6 +275,9 @@ public enum Words {
   /// Continue → in {seconds} s
   public static func a2ContinueInSecondsS(seconds: Int) -> String { Self.text("a2.continue_in_seconds_s", seconds) }
 
+  /// Face ID, Touch ID or a security key.
+  public static func a2FaceIdTouchIdOrA() -> String { Self.text("a2.face_id_touch_id_or_a") }
+
   /// Going back to Dilla…
   public static func a2GoingBackToDilla() -> String { Self.text("a2.going_back_to_dilla") }
 

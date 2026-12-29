@@ -2,7 +2,7 @@
 
 The list (`clients/phone-core/design/catalogue.json`) is the whole answer for what a page says: `CatalogueEntry.read` is every stop
 (`spoken`, what the boards draw, with the further states in their places) and `actions` is what a stop offers besides a tap. Compare with
-`read` exactly, not with `spoken`. Not in the list: K-4-sheets, `:part=half`, `:part=full` (content is free) and the K-6 pages.
+`read` exactly, not with `spoken`. Every built page of sign-in, the components and joining has an order, K-4-sheets and the K-6 pages too.
 **Where the actions are compared (N1).** A UI test sees no list of an element's custom actions, so `actions` needs a test inside the app's
 own process, beside `Gallery/ScreenTests`: it opens each page, walks the accessibility elements and compares their
 `accessibilityCustomActions`, names and order, with the list. `read` may stay with the UI test (`SweepUITests`), which must compare it in

@@ -264,7 +264,7 @@ private fun AddSecondFactor(state: SignInState, handle: String, send: (SignInAct
     Step(2)
     StepTitle(Words.factorChooseTitle(), Words.factorChooseRequired(state.instance))
     Gap(Sizes.pickRowGap)
-    FactorChoice(state.instance, chosen, { chosen = it })
+    FactorChoice(Words.a2YourFingerprintYourFaceOr(), chosen, { chosen = it })
     Push()
     Gap(Sizes.formButtonTop)
     DillaButton(Words.a5Continue(), { send(SignInAction.AddSecondFactor(chosen)) }, busy = state.busy, arrow = true)
@@ -408,7 +408,7 @@ private fun ColumnScope.KeyForm(state: AddDeviceState.EnterKey, send: (AddDevice
     if (!tooMany) Helpers(state, send)
     Gap(Sizes.pickRowGap)
     KeyGroups(key, wrongGroups, isTyping = !isWhole && !state.adding && state.problem == null)
-    if (wrong != null) FieldError(wrong, Modifier.padding(top = Sizes.fieldErrorGap), look) else if (state.problem == null) Hint(Words.b1ItIsThe52Characters(), Modifier.padding(top = Sizes.pickRowGap))
+    if (wrong != null) FieldError(wrong, Modifier.padding(top = Sizes.fieldErrorGap), look) else if (state.problem == null && !state.adding) Hint(Words.b1ItIsThe52Characters(), Modifier.padding(top = Sizes.pickRowGap))
     if (state.problem == KeyProblem.ConnectionDropped) Dropped { send(AddDeviceAction.Add) }
     if (state.problem is KeyProblem.TooManyTries) TooMany(state.problem.seconds)
     if (tooMany) {

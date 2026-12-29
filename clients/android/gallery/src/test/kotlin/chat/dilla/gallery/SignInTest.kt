@@ -648,13 +648,15 @@ class SignInTest : OnPhone(signIn) {
     @Test fun aLongChannelNameWrapsAtTheLargestTextAndIsSpokenWhole() = open("410-1.1", width = 360, height = 640, text = 2f) {
         val (general, mark) = part(Cast.Channels.general).inDp() to part("3 new").inDp()
         assertTrue("$mark under $general", mark.top >= general.bottom)
-        // Nobody is left out because the text is large.
-        for (person in listOf(Cast.mira, Cast.sam, Cast.bjorn)) part(person.name)
         compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText(Cast.Channels.longName))
         assertTrue("${said()}", "${Cast.Channels.longName}, channel" in said())
         val name = part(Cast.Channels.longName)
         assertFalse("it is whole", name.layout().run { didOverflowHeight || didOverflowWidth || (0 until lineCount).any { isLineEllipsized(it) } })
         assertTrue("on several lines", name.layout().lineCount > 1)
+    }
+
+    @Test fun nobodyInVoiceIsLeftOutBecauseTheTextIsLarge() = open("Main", width = 360, height = 640, text = 2f) {
+        for (person in listOf(Cast.mira, Cast.sam, Cast.bjorn)) part(person.name)
     }
 
     /** Three lines, then "…", and the reader gets all of it. */

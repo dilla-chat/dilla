@@ -162,7 +162,7 @@ internal val signIn = Built(
         home("C-1.1", main.copy(server = main.server?.copy(online = 0, inVoice = 0, mentionsElsewhere = 0), rows = HomeRows.Loading)),
         home("C-1.2", main.copy(connection = ConnectionLine.Offline, rows = HomeRows.Ready(listOf(lounge, general, raids, loot, longName, harbour)))),
         home("AN1-1.1", main.copy(rows = HomeRows.Ready(listOf(lounge.copy(people = emptyList(), count = 3), general, raids, loot, longName, officers, harbour)))),
-        home("410-1.1", main.copy(server = main.server?.copy(mentionsElsewhere = 0), rows = HomeRows.Ready(listOf(lounge, general, loot, longName)))),
+        home("410-1.1", main.copy(server = main.server?.copy(mentionsElsewhere = 0), rows = HomeRows.Ready(listOf(lounge.copy(people = emptyList(), count = 3), general, loot, longName)), tabs = TabMarks(Mark.None, Mark.None))),
         tabs(HomeTab.Home, "home"), tabs(HomeTab.Messages, "dms"), tabs(HomeTab.Activity, "activity"), tabs(HomeTab.You, "you"),
     ),
     walks = listOf(Walk(2) { SignInWalk() }),

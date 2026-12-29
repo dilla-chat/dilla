@@ -134,6 +134,19 @@ All pages of joining are in the shared list now (`spoken` in `catalogue.json`), 
 
 **How a switch stands** is in the list for the iPhone ("· On", "· Off"), so `heard` needs no cases for `K-2-rows:part=choices` and `RecoveryKey`.
 
+**No page without an order.** Every built page of `signin`, `components` and `join` has one now, taken from the boards. A page of these without one is an error: the list's own test says so, and the sweep of each phone has to as well (Android: "the list has no order for it"). What the iPhone may have to change for it:
+
+| Page | What the list has |
+| --- | --- |
+| A-3.3 | the passkey's text ends after "a security key." (`a2.face_id_touch_id_or_a`). The sentence about the sheet is only on `SecondFactor` |
+| B-1.2 | no "It is the 52 characters you saved…" while the phone is being added. The hint stands only while nothing is wrong and nothing runs |
+| 44-5.3 | "This phone is new…" stays under the title, as on B-1.1, which is the same state; the board of 44-5 leaves it out |
+| 410-1.1 | Lounge without the people under it, no marks on the tabs, no mention elsewhere, no category |
+| K-4-sheets | the five actions of the board States-C-3 |
+| K-4-sheets:part=half | the seven members of the board States-H-1, in its order, without the headings |
+| K-4-sheets:part=full | a form: "Join a server" with its field, "Join" and "Cancel" |
+| K-6-system:part=icon, :part=launch | one stop each: "Dilla", "Starting Dilla". The "D" of the launch screen is not read |
+
 Walk 1: Join, Account (empty at first), RecoveryKey, SecondFactor, Code or straight to Done with a passkey, Done, Home (`Main`).
 
 ## Also with Task 7, from the re-check of 5B and 6B

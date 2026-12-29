@@ -503,7 +503,7 @@ internal val components = Built(
         },
         Fixture("K-4-sheets") { WithSheet(Words.s413ChannelActions()) { close -> ActionSheet(Words.s413ChannelActions(), channelActions(), close, SheetTitle.Large) } },
         Fixture("K-4-sheets:part=half") { WithSheet(Words.layoutHeaderMembers()) { close -> BottomSheet(SheetSize.Half, Words.layoutHeaderMembers(), close) { People() } } },
-        Fixture("K-4-sheets:part=full") { WithSheet(Words.layoutHeaderThreads()) { close -> BottomSheet(SheetSize.Full, Words.layoutHeaderMembers(), close) { People() } } },
+        Fixture("K-4-sheets:part=full") { WithSheet(Words.joinTitle()) { close -> BottomSheet(SheetSize.Full, Words.joinTitle(), close) { InviteForm() } } },
         Fixture("K-4-sheets:part=question") {
             WithSheet(Words.shellDeleteConfirm()) { close -> Question(Words.shellDeleteTitle(), Words.shellDeleteBody(), SheetAction(Words.shellDeleteConfirm(), danger = true, onClick = close), close) }
         },
@@ -599,8 +599,19 @@ internal val components = Built(
 
 @Composable
 private fun channelActions() = listOf(
-    SheetAction(Words.shellChannelsMarkRead(), onClick = none), SheetAction(Words.notifyTitle(), hint = Words.notifyModeNothing(), leadsOn = true, onClick = none), SheetAction(Words.dAChannelChannelInfoAndMembers(), leadsOn = true, onClick = none),
+    SheetAction(Words.shellChannelsMarkRead(), onClick = none), SheetAction(Words.androidMute(), onClick = none), SheetAction(Words.c2Notify(), hint = Words.notifyChannelDefault(), leadsOn = true, onClick = none),
+    SheetAction(Words.shellPinsOpen(), onClick = none), SheetAction(Words.messagesLinkCopy(), onClick = none),
 )
 
 @Composable
-private fun People() = LazyColumn(contentPadding = PaddingValues(bottom = 8.dp)) { items(Cast.people, key = { it.id }) { MemberRow(it.person(), none, none) } }
+private fun People() = LazyColumn(contentPadding = PaddingValues(bottom = 8.dp)) {
+    items(listOf(mira, bjorn, sam, ada, offline, Cast.kari.person(Presence.Offline), rota), key = { it.id }) { MemberRow(it, none, none, isOwner = it == mira, isYou = it == ada) }
+}
+
+@Composable
+private fun InviteForm() = Column(Modifier.padding(16.dp), Arrangement.spacedBy(14.dp)) {
+    val (invite, type) = kept("invite", Cast.Invites.vanaheim)
+    LabelledField(Words.joinInviteHint(), invite, type, FieldKind.Invite)
+    DillaButton(Words.joinSubmit(), none)
+    TextButton(Words.adminCancel(), none, Modifier.fillMaxWidth(), quiet = true)
+}
