@@ -176,7 +176,10 @@
   ],
   "forgetResumed": [
     {"answer": "made", "held": "nothing", "next": "made"},
+    {"answer": "made", "held": "unread", "next": "made"},
     {"answer": "noAccount", "held": "nothing", "next": "forgotten"},
+    {"answer": "noAccount", "held": "keys", "next": {"stays": "asked"}},
+    {"answer": "noAccount", "held": "unfinished", "next": {"stays": "asked"}},
     {"answer": "noAccount", "held": "unsure", "next": {"stays": "asked"}},
     {"answer": "noAccount", "held": "unread", "next": {"stays": "asked"}},
     {"answer": "lost", "held": "nothing", "next": {"stays": "connectionDropped"}},
