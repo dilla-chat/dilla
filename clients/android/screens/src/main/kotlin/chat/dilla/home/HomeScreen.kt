@@ -83,7 +83,7 @@ private fun ColumnScope.Channels(state: HomeState, send: (HomeAction) -> Unit) {
     if (state.notice != null || failed) BannerBlock(
         state.notice?.kind ?: BannerKind.Error, state.notice?.words() ?: Words.shellBannerUnreachable(), banner,
         button = Words.j1TryAgain().takeIf { failed }, onButton = { send(HomeAction.TryAgain) },
-    ) else if (state.removedFrom != null) BannerBlock(BannerKind.News, Words.removedNotice(isolated(state.removedFrom)), banner, button = Words.shellBannerDismiss(), onButton = { send(HomeAction.CloseRemoved) })
+    ) else if (state.removedFrom != null || state.lostChannel != null) BannerBlock(BannerKind.News, state.removedFrom?.let { Words.removedNotice(isolated(it)) } ?: Words.cYouCanNoLongerSee(isolated(state.lostChannel.orEmpty())), banner, button = Words.shellBannerDismiss(), onButton = { send(HomeAction.CloseRemoved) })
     if (state.hasGaps) WarningCard(Words.restoreGaps(), Words.b3YouCanUseDillaAs(), { send(HomeAction.CloseHistory) }, history)
     else if (state.restored != null) Restoring(state.restored, history, short = true)
     Box(Modifier.weight(1f).clipToBounds().semantics { isTraversalGroup = true }) {

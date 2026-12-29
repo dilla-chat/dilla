@@ -54,6 +54,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import chat.dilla.components.AboveField
 import chat.dilla.components.AttachSheet
+import chat.dilla.components.BannerBlock
 import chat.dilla.components.CallBarView
 import chat.dilla.components.CallLine
 import chat.dilla.components.CentredPage
@@ -96,6 +97,7 @@ import chat.dilla.design.isolated
 import chat.dilla.design.plain
 import chat.dilla.design.safeName
 import chat.dilla.design.style
+import chat.dilla.model.BannerKind
 import chat.dilla.model.Editing
 import chat.dilla.model.Excerpt
 import chat.dilla.model.FieldAction
@@ -146,7 +148,7 @@ private const val COPIED = 2000L
 private const val ANSWERED_WITHIN = 1000L
 
 /** For what lies over the page: nothing does over a message that was deleted. */
-private fun ConversationState.message(id: String): MessageRow? = (content as? Content.Rows)?.rows?.firstNotNullOfOrNull { row -> (row as? ConversationRow.Message)?.message?.takeIf { it.id == id && it.body != MessageBody.Deleted } }
+private fun ConversationState.message(id: String): MessageRow? = (content as? Content.Rows)?.rows?.firstNotNullOfOrNull { row -> (row as? ConversationRow.Message)?.message?.takeIf { it.id == id && it.body !is MessageBody.Deleted } }
 /** Whether what it is about is still there, and can still be done. */
 private fun ConversationSheet.stands(state: ConversationState): Boolean = when (this) {
     is ConversationSheet.Pins -> true
@@ -190,6 +192,7 @@ private fun Conversation(given: ConversationState, writesNext: Boolean, onWrites
             Modifier.weight(1f),
             // A window that is low by itself has both in one line.
             header = { Header(state, isShort && !isLowWindow(), send) },
+            banner = { AboveMessages(state, hold.leadsToRemoved, send) },
             messages = { Messages(state, once, hold, send) },
             lines = if (once.rows.isEmpty()) null else ({ NewestLines(once.rows) }),
             typing = { TypingPart(state.seenTyping, hold) },
@@ -197,7 +200,7 @@ private fun Conversation(given: ConversationState, writesNext: Boolean, onWrites
             callLine = { if (state.callBar != null) CallLine(state.callBar) },
             suggestions = { if (suggestions.isNotEmpty()) Suggestions(suggestions, writing?.mark(), Modifier.padding(start = Sizes.composerPadding, end = Sizes.composerPadding, bottom = Sizes.composerGap)) { writing?.pick(it) } },
             above = { AboveField(state.field, onField, Modifier.verticalScroll(rememberScrollState()), isShort) },
-            field = { FieldItself(state.field, writing, onField, isShort) },
+            field = { FieldItself(state.field, writing, onField, isShort, isWhySaid = state.content is Content.WaitsForUpdate) },
             strips = (state.field as? FieldState.Open)?.run { listOf(holds, files.isNotEmpty()).count { it } } ?: 0, hold,
         )
     }
@@ -279,12 +282,12 @@ private fun HeardHere(state: ConversationState, offered: Int, copies: Int) = Row
  * The height of the page, for all that wants some of it. Where all of it fits in its least form, all is there: the [field] with one line, the [strips] above it (the
  * reply or the change, the count of the files), the call in one line, one of the [suggestions], one line of the conversation, and the [header] and who is [typing].
  * If not, the header goes, and then who is typing. What is left over goes to the field first, then to the call, to what stands [above] the field, to the
- * suggestions, and last to the messages. Where not even the least fits, what is written, the first strip and the call come before the rest. [lines]: the
+ * suggestions, and last to the messages, of which the [banner] takes a part only where enough is left. Where not even the least fits, what is written, the first strip and the call come before the rest. [lines]: the
  * newest messages, for where a list has no room to be scrolled; null where there are none.
  */
 @Composable
 private fun Shared(
-    modifier: Modifier, header: @Composable () -> Unit, messages: @Composable () -> Unit, lines: (@Composable () -> Unit)?, typing: @Composable () -> Unit, call: @Composable () -> Unit, callLine: @Composable () -> Unit,
+    modifier: Modifier, header: @Composable () -> Unit, banner: @Composable () -> Unit, messages: @Composable () -> Unit, lines: (@Composable () -> Unit)?, typing: @Composable () -> Unit, call: @Composable () -> Unit, callLine: @Composable () -> Unit,
     suggestions: @Composable () -> Unit, above: @Composable () -> Unit, field: @Composable () -> Unit, strips: Int, hold: Hold,
 ) {
     val text = Type.body.style(Colors.text)
@@ -324,12 +327,16 @@ private fun Shared(
         val free = left - minOf(line, (left - strip).coerceAtLeast(0))
         val with = extra.within(maxOf(free - oneName, minOf(strip, free)))
         val listed = names.within(free - with.height)
-        val start = (head?.height ?: 0) + if (isWhole) 0 else called.height
+        val under = (head?.height ?: 0) + if (isWhole) 0 else called.height
         val fieldAt = height - written.height
         val withAt = fieldAt - with.height
         val listedAt = withAt - listed.height
         val barAt = listedAt - if (isWhole) called.height else 0
         val end = barAt - (typing?.height ?: 0)
+        // It waits for as long as the keyboard leaves no room for it, and it never takes all of the messages.
+        val spare = barAt - kept - under
+        val told = if (spare >= touch * 4) part(Part.Banner, banner).within(spare - touch * 3 / 2) else null
+        val start = under + (told?.height ?: 0)
         val inside = Constraints.fixed(width, (end - start).coerceAtLeast(0))
         // Whoever has gone up keeps what they read, however little of it is seen. While a finger is on the list it does not turn into lines.
         val isList = lines == null || barAt - kept - start >= touch * 3 / 2 || !hold.isAtNewest
@@ -338,6 +345,7 @@ private fun Shared(
         layout(width, height) {
             if (!isWhole) called.place(0, 0)
             head?.place(0, if (isWhole) 0 else called.height)
+            told?.place(0, under)
             read.place(0, start)
             typing?.place(0, end)
             if (isWhole) called.place(0, barAt)
@@ -348,7 +356,7 @@ private fun Shared(
     }
 }
 
-private enum class Part { Header, Messages, Lines, Typing, Call, CallLine, Suggestions, Above, Field }
+private enum class Part { Header, Banner, Messages, Lines, Typing, Call, CallLine, Suggestions, Above, Field }
 
 /** The newest messages with one line each, as many as there is room for whole. */
 @Composable
@@ -401,6 +409,24 @@ private fun Sheet(sheet: ConversationSheet, state: ConversationState, send: (Con
     }
 }
 
+/** What there is to know of the whole conversation, one at a time: why nothing shows, then why somebody does not find what they were led to. */
+@Composable
+private fun AboveMessages(state: ConversationState, leadsToRemoved: Boolean, send: (ConversationAction) -> Unit) {
+    val old = (state.content as? Content.WaitsForUpdate)?.old
+    val which = if (old != null) old else if (leadsToRemoved) NewsOfPage.Removed else if (state.wasAway) NewsOfPage.Away else return
+    val place = Modifier.padding(start = Sizes.marginBanner, top = Sizes.bannerMarginTop, end = Sizes.marginBanner)
+    Column(Modifier.verticalScroll(rememberScrollState())) {
+        key(which) {
+            when (which) {
+                NewsOfPage.Removed -> BannerBlock(BannerKind.News, Words.searchUnavailable(), place, second = Words.i3ItWasDeletedThisIs())
+                NewsOfPage.Away -> BannerBlock(BannerKind.News, Words.s42ThisPhoneWasAwayFor(), place, second = Words.s42NobodyHasToAddIt(), button = Words.i1Ok(), onButton = { send(ConversationAction.CloseAway) })
+                else -> BannerBlock(BannerKind.Warning, if (old == Outdated.App) Words.shellBannerClientTooOld() else Words.shellBannerInstanceTooOld(), place, button = Words.s43Details(), onButton = { send(ConversationAction.OpenUpdate) })
+            }
+        }
+    }
+}
+private enum class NewsOfPage { Removed, Away }
+
 @Composable
 private fun Header(state: ConversationState, isShort: Boolean, send: (ConversationAction) -> Unit) {
     val back = { send(ConversationAction.Back) }
@@ -438,6 +464,7 @@ private fun Messages(state: ConversationState, once: Once<ConversationRow>, hold
     when (val content = state.content) {
         is Content.Loading -> CentredPage { if (content.slow) Waiting(Words.s41CheckingWithTheServer(), Words.s41ThisIsTakingLongerThan()) else OlderLine() }
         Content.WaitsForConnection -> CentredPage { EmptyPage(icon = null, Words.shellLogWaiting(), if (state.field is FieldState.Closed) Words.d1MessagesShowOnceChecked() else Words.d1MessagesShowAsSoonAs()) }
+        is Content.WaitsForUpdate -> CentredPage { EmptyPage(icon = null, Words.s43WaitingForAnUpdate(), if (content.old == Outdated.App) Words.s43YourDirectMessagesStayReadable() else Words.s43MessagesShowOnceInstanceIs(isolated(content.instance))) }
         is Content.Rows ->
             if (content.rows.isEmpty() && content.joinedLater) CentredPage { EmptyPage(icon = null, Words.shellLogEmptyMade(), Words.d1MessagesSentBeforeThisDevice()) }
             // Where the first message will come.

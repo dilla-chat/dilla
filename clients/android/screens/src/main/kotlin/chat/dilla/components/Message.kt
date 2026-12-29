@@ -242,7 +242,8 @@ private fun Written(message: MessageRow, spans: List<Span>?, parts: List<Part>?,
         val notSaved = if (failed.isEmpty()) null else Words.d2ChangeRowNChangesNotSaved(failed.size)
         if (spans == null) {
             Box {
-                RemovedWords(if (message.body == MessageBody.Deleted) Words.shellMessageDeleted() else Words.shellMessageCannotRead())
+                val body = message.body
+                RemovedWords(if (body is MessageBody.Deleted) removedWords(body.isChecked) else Words.shellMessageCannotRead())
                 Said(listOfNotNull(state, notSaved))
             }
             stateLine()
@@ -339,7 +340,10 @@ fun DayLine(day: String, modifier: Modifier = Modifier) = SectionLine(day, modif
 @Composable
 fun NewMessagesLine(modifier: Modifier = Modifier) = SectionLine(Words.messagesNewDivider(), modifier.padding(horizontal = Sizes.marginRow, vertical = Sizes.dayLinePaddingVertical).semantics(mergeDescendants = true) { heading() }, accent = true)
 
-/** For what is no text of anybody. */
+/** Who shared the messages that follow. */
+@Composable
+internal fun SharedByLine(name: String) = DillaText(Words.historySharedBy(isolated(name)), Type.micro, Modifier.padding(start = Sizes.marginRow, top = Sizes.dayLinePaddingVertical, end = Sizes.marginRow).semantics { heading() }, Dilla.colors.textQuiet)
+
 /** The message did not go. */
 @Composable
 private fun Failed(what: String, retry: MessageAction?, discard: MessageAction?, onAction: (MessageAction) -> Unit) = FlowRow(Modifier.overlapping(Sizes.fieldPadding), itemVerticalAlignment = Alignment.CenterVertically) {

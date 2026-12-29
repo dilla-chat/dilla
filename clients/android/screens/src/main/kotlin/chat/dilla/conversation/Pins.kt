@@ -28,18 +28,19 @@ import chat.dilla.components.Avatar
 import chat.dilla.components.BOLD
 import chat.dilla.components.BottomSheet
 import chat.dilla.components.CentredPage
+import chat.dilla.components.EdgeButton
 import chat.dilla.components.Heard
 import chat.dilla.components.RemovedInPlace
 import chat.dilla.components.RemovedWords
 import chat.dilla.components.Ring
 import chat.dilla.components.SheetSize
-import chat.dilla.components.EdgeButton
 import chat.dilla.components.WordButton
 import chat.dilla.components.itemOfList
 import chat.dilla.components.lineAbove
 import chat.dilla.components.listOfItems
 import chat.dilla.components.once
 import chat.dilla.components.overlapping
+import chat.dilla.components.removedWords
 import chat.dilla.components.rows
 import chat.dilla.components.stacks
 import chat.dilla.components.unspoken
@@ -91,7 +92,7 @@ internal fun PinsSheet(place: Place, pins: Loadable<List<Pinned>>, send: (Conver
                         RemovedInPlace(row, { it is PinRemoved || (it as? Pin)?.excerpt == Excerpt.Blocked }) { now, isLive ->
                             when (now) {
                                 is Pin -> PinRow(now, { if (isLive) send(ConversationAction.ToMessage(now.id)) }, Modifier.itemOfList(at))
-                                is PinRemoved -> Box(Modifier.itemOfList(at).fillMaxWidth().lineAbove(Dilla.colors.hairline).semantics(mergeDescendants = true) {}.padding(horizontal = Sizes.sheetRowPadding, vertical = Sizes.fieldPadding)) { RemovedWords(Words.shellMessageDeleted()) }
+                                is PinRemoved -> Box(Modifier.itemOfList(at).fillMaxWidth().lineAbove(Dilla.colors.hairline).semantics(mergeDescendants = true) {}.padding(horizontal = Sizes.sheetRowPadding, vertical = Sizes.fieldPadding)) { RemovedWords(removedWords(now.isChecked)) }
                             }
                         }
                     }

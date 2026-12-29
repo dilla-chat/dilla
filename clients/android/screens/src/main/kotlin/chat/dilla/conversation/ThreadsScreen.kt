@@ -38,6 +38,7 @@ import chat.dilla.components.listOfItems
 import chat.dilla.components.once
 import chat.dilla.components.rememberOrder
 import chat.dilla.components.rememberStill
+import chat.dilla.components.removedWords
 import chat.dilla.components.rows
 import chat.dilla.components.spoken
 import chat.dilla.components.stacks
@@ -101,7 +102,7 @@ private fun ThreadView(thread: ThreadRow, onOpen: () -> Unit, modifier: Modifier
     val start = when (first) {
         is ThreadStart.Said -> listOfNotNull(if (first.excerpt == Excerpt.Blocked) first.time else "${isolated(first.author.name)}, ${first.time}", isolated(first.excerpt.words()))
         ThreadStart.Missing -> listOf(Words.threadRootMissing())
-        ThreadStart.Removed -> listOf(Words.shellMessageDeleted())
+        is ThreadStart.Removed -> listOf(removedWords(first.isChecked))
     }
     val said = (start + listOfNotNull(
         newest?.run { "${Words.fThreadsRowNewestReply()}${if (by == null) ": " else ", $by: "}${isolated(excerpt.words())}" }, if (thread.replies == 0) answers else chip.spoken(), mark.spoken(),

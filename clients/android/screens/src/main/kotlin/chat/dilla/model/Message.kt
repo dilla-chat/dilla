@@ -30,7 +30,7 @@ data class MessageRow(
     /** Those that stand under it. One that was not sent has a row of its own, and one that was deleted has nothing left to change. */
     val shownChanges: List<Change> get() = when {
         MessageMark.NotSent in marks -> emptyList()
-        body == MessageBody.Deleted -> changes.filter { it.what == MessageActionKind.Edit && it.step == ChangeStep.Failed && it.text != null }.map { if (it.offers == ChangeOffer.Nothing) it else it.copy(offers = ChangeOffer.Discard) }
+        body is MessageBody.Deleted -> changes.filter { it.what == MessageActionKind.Edit && it.step == ChangeStep.Failed && it.text != null }.map { if (it.offers == ChangeOffer.Nothing) it else it.copy(offers = ChangeOffer.Discard) }
         else -> changes
     }
     override fun toString() = printed(author, own, time, startsGroup, body, replyTo, files, preview, reactions, thread, marks, actions, opened, changes, id = id)
@@ -61,7 +61,8 @@ data class OpenedParts(private val of: Map<String, Opened> = emptyMap()) {
 
 sealed interface MessageBody {
     data class Text(val spans: List<Span>) : MessageBody
-    data object Deleted : MessageBody
+    /** Not [isChecked]: this device could not check who removed it. */
+    data class Deleted(val isChecked: Boolean = true) : MessageBody
     /** This device has no key for it. */
     data object Unreadable : MessageBody
     /** Of somebody this person has blocked. [shown] is there only once they asked for it. */
@@ -104,7 +105,7 @@ enum class Enclosed { Picture, Gif, File, Poll, Other }
 fun MessageBody.excerpt(opened: Opened = Opened(), holds: Excerpt.Holds? = null): Excerpt? = when (this) {
     is MessageBody.Text -> if (spans.withIndex().any { (at, span) -> span is Span.Spoiler && at !in opened.hidden }) Excerpt.Hidden else spans.joinToString("") { it.words }.let { if (it.isBlank()) holds else Excerpt.Text(it) }
     is MessageBody.Blocked -> if (shown == null) Excerpt.Blocked else shown.excerpt(opened, holds)
-    MessageBody.Deleted, MessageBody.Unreadable -> null
+    is MessageBody.Deleted, MessageBody.Unreadable -> null
 }
 /** What stands for the message where it has no text; null where it is gone or cannot be read. Other: nothing that this app can name. */
 val MessageRow.holds: Excerpt.Holds?

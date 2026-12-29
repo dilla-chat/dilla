@@ -16,7 +16,7 @@ import chat.dilla.model.printed
 
 /**
  * Without a [server] this phone is in none yet, and the [rows] are [HomeRows.NoServer]. [removedFrom]: a server that this account was taken out of, until
- * the person closes that. [servers]: the list under the header, while it is open. [sheet]: what lies over all of it, also over that list. [restored]: how much of the history is here, after this phone was
+ * the person closes that. [lostChannel]: a channel that this account can no longer see, or that is gone; of both the server is told. [servers]: the list under the header, while it is open. [sheet]: what lies over all of it, also over that list. [restored]: how much of the history is here, after this phone was
  * added; once all of it is, the view-model takes it away after five seconds. [hasGaps]: some of it could not be restored, until the person closes that.
  */
 data class HomeState(
@@ -29,10 +29,11 @@ data class HomeState(
     val restored: Progress? = null,
     val hasGaps: Boolean = false,
     val removedFrom: String? = null,
+    val lostChannel: String? = null,
     val servers: ServersState? = null,
     val sheet: HomeSheet? = null,
 ) {
-    override fun toString() = printed(server, connection, rows, callBar, tabs, notice, restored, hasGaps, removedFrom, servers, sheet)
+    override fun toString() = printed(server, connection, rows, callBar, tabs, notice, restored, hasGaps, removedFrom, lostChannel, servers, sheet)
 }
 
 /** [id]: which server, as two can have the same name. [mentionsElsewhere]: in the other servers of this phone. [writesAs]: the handle, for five seconds after the person came here from another instance. */
@@ -191,6 +192,7 @@ sealed interface HomeAction {
     data class ServerActions(val id: RemoteId) : HomeAction
     /** To sign in at one more. */
     data object AddInstance : HomeAction
+    /** That a server or a channel is gone has been read. */
     data object CloseRemoved : HomeAction
     /** The sheet that is open goes, and nothing is done. */
     data object CloseSheet : HomeAction

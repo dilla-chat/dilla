@@ -38,6 +38,7 @@ import chat.dilla.conversation.Newest
 import chat.dilla.conversation.News
 import chat.dilla.conversation.NewsPlace
 import chat.dilla.conversation.Older
+import chat.dilla.conversation.Outdated
 import chat.dilla.conversation.Pin
 import chat.dilla.conversation.PinRemoved
 import chat.dilla.conversation.Pinned
@@ -50,6 +51,7 @@ import chat.dilla.conversation.ThreadsScreen
 import chat.dilla.conversation.ThreadsState
 import chat.dilla.conversation.Typing
 import chat.dilla.conversation.TypingLine
+import chat.dilla.conversation.WhyGap
 import chat.dilla.design.Colors
 import chat.dilla.design.Motion
 import chat.dilla.design.Sizes
@@ -191,7 +193,8 @@ private fun afterOn(state: ConversationState, action: ConversationAction): Conve
     // Another number each time, so that the page goes there also if it has been there.
     is ConversationAction.ToMessage -> state.copy(sheet = null, content = (state.content as Content.Rows).run { copy(startAt = StartAt.Message(action.id, ((startAt as? StartAt.Message)?.number ?: 0) + 1)) })
     ConversationAction.CloseSheet, is ConversationAction.SendSmaller -> state.copy(sheet = null)
-    is ConversationAction.Delete -> state.copy(sheet = null).changed(action.id) { copy(body = MessageBody.Deleted, reactions = emptyList(), files = emptyList(), thread = null, actions = emptyList()) }
+    is ConversationAction.Delete -> state.copy(sheet = null).changed(action.id) { copy(body = MessageBody.Deleted(), reactions = emptyList(), files = emptyList(), thread = null, actions = emptyList()) }
+    ConversationAction.CloseAway -> state.copy(wasAway = false)
     is ConversationAction.ThrowChangeAway -> state.copy(sheet = null).field { fieldAfter(this, FieldAction.Cancel(action.writing)) }
     is ConversationAction.OfEmoji -> state.copy(sheet = (state.sheet as? ConversationSheet.PickEmoji)?.let { sheet ->
         when (val picked = action.action) { is EmojiPickerAction.Search -> sheet.copy(state = sheet.state.copy(query = picked.query)); is EmojiPickerAction.ShowTab -> sheet.copy(state = sheet.state.copy(tab = picked.tab)); is EmojiPickerAction.Pick -> null }
@@ -301,7 +304,7 @@ private val someThreads = listOf(
     ThreadRow("raid", started(bjorn, "19:52", Cast.Messages.raidTonight), Newest(Newest.By.You, excerptOf(Cast.Messages.shields)), 3, "19:58", unread = 0),
     ThreadRow("snacks", started(lin, "Mon 18:02", Cast.Messages.whoBringsSnacks), Newest(Newest.By.Named(sam.name), excerptOf(Cast.Messages.asAlways)), 12, Cast.times[0], unread = 0),
     ThreadRow("missing", ThreadStart.Missing, Newest(Newest.By.Named(Cast.kari.name), excerptOf(Cast.Messages.seeThePatchNotes)), 2, Cast.times[2], unread = 0),
-    ThreadRow("removed", ThreadStart.Removed, Newest(Newest.By.Named(lin.name), excerptOf(Cast.Messages.secondKey)), 6, Cast.times.last(), unread = 0),
+    ThreadRow("removed", ThreadStart.Removed(), Newest(Newest.By.Named(lin.name), excerptOf(Cast.Messages.secondKey)), 6, Cast.times.last(), unread = 0),
 )
 /** What is [before] becomes [then] while one looks at it. */
 private fun removed(id: String, before: ConversationState, then: ConversationState) = Fixture(id, after = Motion.toast.ms) {
@@ -377,6 +380,18 @@ internal val conversation = Built(
         conversation("41-1.2", states.copy(content = Content.WaitsForConnection, connection = ConnectionLine.Offline)),
         conversation("41-2.1", states.copy(content = Content.Loading(slow = true), connection = ConnectionLine.Connecting(Cast.Technical.node))),
         conversation("41-2.2", justCame),
+        conversation("41-3.2", states.with(ConversationRow.NotOnThisPhone(Cast.times[3]), ConversationRow.Day("thursday", Cast.days[0]), *rows(key, chest).toTypedArray(), today, ConversationRow.Message(list)).copy(wasAway = true)),
+        conversation("41-4.3", states.copy(content = Content.WaitsForUpdate(Cast.midgard.host, Outdated.Instance), field = FieldState.Closed(FieldClosed.WaitsForUpdate))),
+        conversation("States-41-4:old=app", states.copy(content = Content.WaitsForUpdate(Cast.midgard.host, Outdated.App), field = FieldState.Closed(FieldClosed.WaitsForUpdate))),
+        conversation("D-3.2", states.with(
+            ConversationRow.GettingEarlier, ConversationRow.Gap("gap", WhyGap.NotShared), ConversationRow.SharedBy("shared", mira.name), *rows(chest.copy(time = Cast.times[6], marks = setOf(MessageMark.SharedBy(mira.name)))).toTypedArray(), today,
+            *rows(
+                message("unreadable", mira, "20:01", MessageBody.Unreadable, actions = emptyList()), message("blocked", Cast.vex.person(), "20:02", MessageBody.Blocked(null)),
+                message("boss", lin, "20:05", text(Span.Plain("${Cast.Messages.bossDrops} "), Span.Spoiler(Cast.Messages.turnLeft), Span.Plain(" ${Cast.Messages.everyTime}"))), message("spoilers", mira, "20:06", text(Cast.Messages.spoilers)),
+            ).toTypedArray(),
+        )),
+        conversation("States-D-3:message=unchecked", states.with(ConversationRow.Gap("unchecked", WhyGap.Unchecked), today, *rows(raid, message("removed", lin, "19:53", MessageBody.Deleted(isChecked = false), actions = emptyList()), shields).toTypedArray())),
+        conversation("I-3.1", loot.with(today, *rows(message("which", lin, "20:01", text(Cast.Messages.whichChest)), message("gone", mira, "20:04", MessageBody.Deleted(), actions = emptyList()), message("behind", bjorn, "20:09", text(Cast.Messages.behindTheTroll))).toTypedArray(), startAt = StartAt.Message("gone"))),
         conversation("48-1.2", states.with(today, *rows(raid, shields, list).toTypedArray()), sideways = true),
         conversation("410-1.2", states.with(*rows(message("short", bjorn, "19:52", text(Cast.Messages.raidQuestion)), shields, shortMap).toTypedArray())),
         conversation("414-1.1", inContrast),
@@ -388,7 +403,7 @@ internal val conversation = Built(
         conversation("D-3.1", states.with(today, *rows(
             message("thursday", mira, "19:40", text(Cast.Messages.thursdayWorks), marks = setOf(MessageMark.Edited)),
             message("rota", lin, "19:41", text(Cast.Messages.rotaIsUp), marks = setOf(MessageMark.Pinned)),
-            message("deleted", mira, "19:45", MessageBody.Deleted, actions = emptyList()),
+            message("deleted", mira, "19:45", MessageBody.Deleted(), actions = emptyList()),
             message("then", bjorn, "19:52", text(Cast.Messages.thursdayItIs), replyTo = ReplyLine.To(mira.name, excerptOf(Cast.Messages.thursdayWorks))),
             message("agreed", lin, "19:53", text(Cast.Messages.agreed), replyTo = ReplyLine.Deleted),
             message("planning", ada, "20:02", text(Span.Plain("the rota is in "), Span.ChannelLink(idOf("planning"), Cast.Channels.planning)), marks = setOf(MessageMark.Waiting), actions = unsent),
@@ -478,11 +493,11 @@ internal val conversation = Built(
         conversation("Open3-A2-pins-not-loaded", pins(Loadable.Failed)),
         conversation("Open3-A3-thread-no-replies", thread(shortList, ConversationRow.Replies(0))),
         conversation("Open3-A3-thread-first-missing", thread(ConversationRow.FirstMissing, ConversationRow.Replies(2), *inThread)),
-        conversation("Open3-A3-thread-first-removed", thread(ConversationRow.Message(list.copy(startsGroup = true, body = MessageBody.Deleted, actions = emptyList())), ConversationRow.Replies(2), *inThread)),
+        conversation("Open3-A3-thread-first-removed", thread(ConversationRow.Message(list.copy(startsGroup = true, body = MessageBody.Deleted(), actions = emptyList())), ConversationRow.Replies(2), *inThread)),
         conversation("Open3-A4-unread-in-thread", thread(shortList, ConversationRow.Replies(4), *inThread, ConversationRow.New, *rows(torches, message("complete", mira, "20:32", text(Cast.Messages.complete))).toTypedArray(), startAt = StartAt.New)),
         conversation("Open3-A4-unread-at-message", states.copy(place = general.copy(newThreads = 1)).with(today, *rows(raid.copy(thread = ThreadChip(3, "19:58")), shields, list.copy(startsGroup = true, thread = ThreadChip(4, "20:32", unread = 2))).toTypedArray())),
         removed("Open3-A5-removed-in-pins", pins(Loadable.Ready(listOf(pinnedRota, pinnedMap, pinnedRules))), pins(Loadable.Ready(listOf(pinnedRota, PinRemoved(pinnedMap.id), pinnedRules)))),
-        removed("Open3-A5-removed-in-thread", thread(shortList, ConversationRow.Replies(3), *rows(stain, turnLeft, torches).toTypedArray()), thread(shortList, ConversationRow.Replies(2), *rows(stain, turnLeft.copy(body = MessageBody.Deleted, actions = emptyList()), torches).toTypedArray())),
+        removed("Open3-A5-removed-in-thread", thread(shortList, ConversationRow.Replies(3), *rows(stain, turnLeft, torches).toTypedArray()), thread(shortList, ConversationRow.Replies(2), *rows(stain, turnLeft.copy(body = MessageBody.Deleted(), actions = emptyList()), torches).toTypedArray())),
         conversation("Open3-A6-header-largest-text", states.copy(id = idOf("room-6"), place = general.copy(name = Cast.Channels.planningTheRaid, newThreads = 1), field = FieldState.Open("", FieldPlace.Channel(Cast.Channels.planningTheRaid)))
             .with(*rows(message("sunset", lin, "20:21", text(Cast.Messages.bridgeAtSunset)), message("view", ada, "20:24", text(Cast.Messages.whatAView))).toTypedArray())),
         conversation("Open3-B1-reaction-added-or-removed", states.with(today, *rows(
@@ -499,5 +514,5 @@ internal val conversation = Built(
         ).toTypedArray())),
     ),
     walks = listOf(Walk(3) { ReplyWalk() }, Walk(4) { PhotoWalk() }),
-    later = setOf("41-3.2", "41-4.3", "D-3.2", "I-3.1"),
+    later = emptySet(),
 )

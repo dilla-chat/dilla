@@ -28,6 +28,8 @@ data class ConversationState(
     val typing: Typing? = null,
     val news: News? = null,
     val sheet: ConversationSheet? = null,
+    /** This phone was away for so long that messages may be missing. It stands there once, in the first conversation that is opened, until it is closed. */
+    val wasAway: Boolean = false,
 ) {
     /** Without a connection nobody can be seen typing. */
     val seenTyping: Typing? get() = typing.takeIf { connection == null }
@@ -57,6 +59,8 @@ sealed interface Content {
     data class Loading(val slow: Boolean) : Content
     /** Nothing of it is on this phone, and there is no connection. */
     data object WaitsForConnection : Content
+    /** Nothing of a channel shows before the instance is asked, and [instance] and this app do not understand each other. [old]: which of the two has to be updated. */
+    data class WaitsForUpdate(val instance: String, val old: Outdated) : Content { override fun toString() = printed(instance, old) }
     /**
      * [rows] from the oldest to the newest. [older]: what is before them. [startAt]: where it opens, which counts only then. Empty rows: nothing was ever
      * written there, or, with [joinedLater], not since this device came. That is so until it is known that nothing was there before.
@@ -68,6 +72,8 @@ sealed interface Content {
  * says so and asks again, by a tap or when a person comes back to where it says it.
  */
 enum class Older { None, Offered, Loading, Failed }
+
+enum class Outdated { App, Instance }
 
 sealed interface StartAt {
     data object Newest : StartAt
@@ -87,11 +93,22 @@ sealed interface ConversationRow {
     data class MissedCall(val id: String, val time: String) : ConversationRow { override fun toString() = printed(time, id = id) }
     /** The oldest row there is. */
     data object Beginning : ConversationRow
+    /** The oldest row there is on this phone: what was written before [date], finished short text, is not on it. */
+    data class NotOnThisPhone(val date: String) : ConversationRow { override fun toString() = printed(date) }
+    /** The oldest row, while somebody else's app is sending what was written before. */
+    data object GettingEarlier : ConversationRow
+    /** Before the messages that [name] shared, one for each run of them. */
+    data class SharedBy(val id: String, val name: String) : ConversationRow { override fun toString() = printed(name, id = id) }
+    /** Messages that are not there, one for each run. [why]: only for these two reasons. */
+    data class Gap(val id: String, val why: WhyGap) : ConversationRow { override fun toString() = printed(why, id = id) }
     /** In a thread, between the message that started it and its answers: how many there are, also of those that have not come yet. */
     data class Replies(val count: Int) : ConversationRow
     /** In a thread, in the place of the message that started it: this phone does not have it, or may not show it. */
     data object FirstMissing : ConversationRow
 }
+/** NotShared: whoever shared the rest did not have them, or did not send them. Unchecked: they are here, and the app asks by itself until it can check who wrote them. */
+enum class WhyGap { NotShared, Unchecked }
+
 sealed interface Typing {
     data class One(val name: String) : Typing { override fun toString() = printed(name) }
     data object Many : Typing
@@ -100,7 +117,7 @@ sealed interface Typing {
 /** A row of what is pinned. */
 sealed interface Pinned { val id: String }
 /** It was there as the list opened and is removed since. It keeps its place until the list is opened again. */
-data class PinRemoved(override val id: String) : Pinned { override fun toString() = printed(id = id) }
+data class PinRemoved(override val id: String, val isChecked: Boolean = true) : Pinned { override fun toString() = printed(id = id) }
 /** A message that is pinned. [time]: finished short text with its day. [excerpt] is null where this phone cannot read it. */
 data class Pin(override val id: String, val author: Person, val time: String, val excerpt: Excerpt?) : Pinned { override fun toString() = printed(author, time, excerpt, id = id) }
 
@@ -148,6 +165,10 @@ sealed interface ConversationAction {
     data class AtNewest(val isThere: Boolean) : ConversationAction
     data class Act(val id: String, val action: MessageAction) : ConversationAction
     data class Field(val action: FieldAction) : ConversationAction
+    /** That this phone was away has been read. */
+    data object CloseAway : ConversationAction
+    /** What has to be updated, on the page of the instance. */
+    data object OpenUpdate : ConversationAction
     data object CloseSheet : ConversationAction
     /** In the viewer, to another [file] of the message [id]. */
     data class View(val id: String, val file: String) : ConversationAction { override fun toString() = printed(id = id) }

@@ -30,7 +30,8 @@ sealed interface ThreadStart {
     data class Said(val author: Person, val time: String, val excerpt: Excerpt) : ThreadStart { override fun toString() = printed(author, time, excerpt) }
     /** This phone does not have it, or cannot read it. */
     data object Missing : ThreadStart
-    data object Removed : ThreadStart
+    /** Not [isChecked]: see [MessageBody.Deleted]. */
+    data class Removed(val isChecked: Boolean = true) : ThreadStart
 }
 /**
  * Of the [message] that started a thread, as this phone has loaded it. [time]: finished short text with its day. The beginning that the engine's list gives says too little: it is empty for one that
@@ -38,7 +39,7 @@ sealed interface ThreadStart {
  */
 fun threadStart(message: MessageRow?, time: String): ThreadStart = when {
     message == null -> ThreadStart.Missing
-    message.body == MessageBody.Deleted -> ThreadStart.Removed
+    message.body is MessageBody.Deleted -> ThreadStart.Removed(message.body.isChecked)
     else -> message.body.excerpt(message.opened, message.holds)?.let { ThreadStart.Said(message.author, time, it) } ?: ThreadStart.Missing
 }
 /** It stands there only where both are known, who wrote it and what. */

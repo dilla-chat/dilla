@@ -98,7 +98,7 @@ class HeldMessageTest : OnPhone(conversation) {
     @Test fun aSheetGoesWithItsMessage() {
         val reacted = row("b").copy(reactions = listOf(Reaction(thumbsUp, 1, yours = false, listOf(Reactor(mira, isYou = false)))))
         for (sheet in listOf(ConversationSheet.Actions("b", recent), ConversationSheet.AskDelete("b"), ConversationSheet.WhoReacted("b", thumbsUp))) {
-            for (after in listOf(arrayOf(row("a")), arrayOf(row("a"), reacted.copy(body = MessageBody.Deleted, reactions = emptyList(), actions = emptyList())))) {
+            for (after in listOf(arrayOf(row("a")), arrayOf(row("a"), reacted.copy(body = MessageBody.Deleted(), reactions = emptyList(), actions = emptyList())))) {
                 page(with(row("a"), reacted, sheet = sheet)) {
                     assertEquals("$sheet", 1, sheet().size)
                     sent.clear()
@@ -113,7 +113,7 @@ class HeldMessageTest : OnPhone(conversation) {
     /** Somebody has removed it while one chose: the sheet closes and one says why, once. Who closes a sheet themselves is told nothing. */
     @Test fun aMessageThatGoesUnderItsSheetIsSaidOnce() {
         val words = "That message is no longer available"
-        val gone = row("b").copy(body = MessageBody.Deleted, actions = emptyList())
+        val gone = row("b").copy(body = MessageBody.Deleted(), actions = emptyList())
         for (sheet in listOf(ConversationSheet.Actions("b", recent), ConversationSheet.AskDelete("b"))) page(with(row("a"), row("b"), sheet = sheet)) {
             assertTrue(!isThere(words))
             change(with(row("a"), gone, sheet = sheet))
@@ -353,14 +353,14 @@ class HeldMessageTest : OnPhone(conversation) {
 
     /** The text is this person's own, whatever became of the message. */
     @Test fun anUnsavedTextOutlivesItsMessage() = page(of(failed("1", MessageActionKind.Edit).copy(text = "older", offers = ChangeOffer.Overtaken), failed("2", MessageActionKind.Pin))) {
-        change(with(row("a").copy(body = MessageBody.Deleted, actions = emptyList(), changes = shown.content.let { (it as Content.Rows).rows }.firstNotNullOf { (it as? ConversationRow.Message)?.message }.changes)))
+        change(with(row("a").copy(body = MessageBody.Deleted(), actions = emptyList(), changes = shown.content.let { (it as Content.Rows).rows }.firstNotNullOf { (it as? ConversationRow.Message)?.message }.changes)))
         assertTrue("${said()}", isThere("message deleted") && "Edit · not saved" in said() && "“older”" in said() && !isThere("has changed since") && !isThere("Pin"))
         assertEquals(listOf("copy the text", "discard"), buttons())
         assertEquals(listOf("Copy the unsaved text", "Discard Edit"), actions())
     }
 
     /** Nothing else can be done any more about a message that is gone. */
-    @Test fun aDeletedMessageHasNoChanges() = page(with(row("a").copy(body = MessageBody.Deleted, actions = emptyList(), changes = listOf(failed("1", MessageActionKind.Edit), failed("2", MessageActionKind.Pin))))) {
+    @Test fun aDeletedMessageHasNoChanges() = page(with(row("a").copy(body = MessageBody.Deleted(), actions = emptyList(), changes = listOf(failed("1", MessageActionKind.Edit), failed("2", MessageActionKind.Pin))))) {
         assertTrue("${said()}", isThere("message deleted") && !isThere("not saved"))
         assertEquals(emptyList<String>(), actions())
     }

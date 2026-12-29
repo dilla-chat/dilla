@@ -43,7 +43,7 @@ data class CatalogueEntry(
 
 /** Every screen, state and component of the design that is built on Android. */
 object Catalogue {
-    private val signin: List<CatalogueEntry> = listOf(
+    private fun signin1(): List<CatalogueEntry> = listOf(
         CatalogueEntry("Main", "C1 Home · channels of one server", Family.Signin, listOf(Look.Normal, Look.Large, Look.Small), listOf(
             "Midgard Crew. Switch server. 2 mentions in other servers",
             "4 online · 3 in voice",
@@ -337,6 +337,9 @@ object Catalogue {
             "Use a backup code",
             "Verify",
         )),
+    )
+
+    private fun signin2(): List<CatalogueEntry> = listOf(
         CatalogueEntry("SI-1.2", "A2 SignInCode · a code that is too short · no error: “Verify” stays off until six digits are there", Family.Signin, listOf(Look.Normal, Look.Large, Look.Small), listOf(
             "Back",
             "chat.midgard.example · @ada",
@@ -675,6 +678,9 @@ object Catalogue {
                 "officers, channel · private" to listOf("Channel actions"),
                 "Harbour, voice channel, 0 in voice" to listOf("Channel actions"),
             )),
+    )
+
+    private fun signin3(): List<CatalogueEntry> = listOf(
         CatalogueEntry("Tabs:active=home", "Component · bottom bar · active: home", Family.Signin, listOf(Look.Normal, Look.Large, Look.Small), listOf(
             "Home",
             "Messages · 2 new",
@@ -701,7 +707,7 @@ object Catalogue {
         )),
     )
 
-    private val components: List<CatalogueEntry> = listOf(
+    private fun components1(): List<CatalogueEntry> = listOf(
         CatalogueEntry("K-1-navigation", "Components 1 · Navigation and bars", Family.Components, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), listOf(
             "Home",
             "Messages · 2 new",
@@ -1153,6 +1159,9 @@ object Catalogue {
             actions = mapOf(
                 "Attach · up to 10, 25 MB each · 3 actions" to listOf("Close"),
             )),
+    )
+
+    private fun components2(): List<CatalogueEntry> = listOf(
         CatalogueEntry("K-3-messages:part=emoji", "Components 3 · Emoji picker", Family.Components, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), listOf(
             "Emoji",
             "Search emoji",
@@ -1399,7 +1408,7 @@ object Catalogue {
         )),
     )
 
-    private val join: List<CatalogueEntry> = listOf(
+    private fun join1(): List<CatalogueEntry> = listOf(
         CatalogueEntry("Join", "A1/A3 Step 1 · opened from an invite", Family.Join, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), listOf(
             "Dilla",
             "New account · step 1 of 6",
@@ -1734,6 +1743,9 @@ object Catalogue {
             "I saved my recovery key somewhere safe",
             "I saved it",
         )),
+    )
+
+    private fun join2(): List<CatalogueEntry> = listOf(
         CatalogueEntry("RecoveryKey:state=unknownwaiting", "A3 Step 3 · the account may be there, and there were too many tries · no board", Family.Join, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), listOf(
             "chat.midgard.example · @ada",
             "New account · step 3 of 6",
@@ -2063,6 +2075,9 @@ object Catalogue {
             "Connect",
             "Already have an account? Sign in",
         )),
+    )
+
+    private fun join3(): List<CatalogueEntry> = listOf(
         CatalogueEntry("SignIn:state=mayexist", "A2 another name signs in where an account may exist · no board", Family.Join, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), listOf(
             "Back",
             "Instances",
@@ -2130,7 +2145,7 @@ object Catalogue {
         )),
     )
 
-    private val home: List<CatalogueEntry> = listOf(
+    private fun home1(): List<CatalogueEntry> = listOf(
         CatalogueEntry("DMs", "G1 Messages · direct messages", Family.Home, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), listOf(
             "Direct messages",
             "2 online · 4 conversations",
@@ -2214,6 +2229,25 @@ object Catalogue {
             "2 online",
             "Search",
             "You are no longer in Midgard Crew.",
+            "Dismiss",
+            "market, channel",
+            "trades, channel · 1 new · Kari: selling two torches",
+            "Hall, voice channel, 0 in voice",
+            "Home",
+            "Messages · 2 new",
+            "Activity · 3 new",
+            "You",
+        ),
+            actions = mapOf(
+                "market, channel" to listOf("Channel actions"),
+                "trades, channel · 1 new · Kari: selling two torches" to listOf("Channel actions", "Mark as read"),
+                "Hall, voice channel, 0 in voice" to listOf("Channel actions"),
+            )),
+        CatalogueEntry("States-C-2:lost=channel", "I3 you can no longer see a channel · no board", Family.Home, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), listOf(
+            "Vanaheim. Switch server",
+            "2 online",
+            "Search",
+            "You can no longer see #announcements.",
             "Dismiss",
             "market, channel",
             "trades, channel · 1 new · Kari: selling two torches",
@@ -2415,6 +2449,9 @@ object Catalogue {
             "Nothing on this device matches “bridge troll”.",
             "This phone holds messages since 21 December. Older ones may be on your other devices.",
         )),
+    )
+
+    private fun home2(): List<CatalogueEntry> = listOf(
         CatalogueEntry("States-C-4:state=actions", "C2 actions on a server · no board", Family.Home, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), listOf(
             "Server actions · 4 actions",
             "Vanaheim",
@@ -2639,6 +2676,9 @@ object Catalogue {
             "You · Direct message · found it, sending the map in a minute · 20:16",
             "Searches messages held on this device",
         )),
+    )
+
+    private fun home3(): List<CatalogueEntry> = listOf(
         CatalogueEntry("States-G-3:state=conversation", "G5 search · opened from a conversation, nothing typed yet · no board", Family.Home, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), listOf(
             "Search",
             "Cancel",
@@ -2697,7 +2737,7 @@ object Catalogue {
         )),
     )
 
-    private val conversation: List<CatalogueEntry> = listOf(
+    private fun conversation1(): List<CatalogueEntry> = listOf(
         CatalogueEntry("Channel:call=none", "D1 Conversation · call: none", Family.Conversation, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), listOf(
             "Back to Midgard Crew",
             "general · Midgard Crew · 4 members",
@@ -2937,8 +2977,50 @@ object Catalogue {
                 "Ada, 19:54 · you · in. I bring the good shields" to listOf("Message actions", "React", "Reply", "Reply in thread", "Copy text", "Mark unread", "Edit", "Delete"),
                 "Mira, 20:11 · @Ada the map from saturday is in #loot" to listOf("Message actions", "React", "Reply", "Reply in thread", "Copy text", "Mark unread", "Report this message", "Block Mira", "#loot"),
             )),
-        CatalogueEntry("41-3.2", "4.2 older messages are missing · said where they would be", Family.Conversation, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
-        CatalogueEntry("41-4.3", "4.3 a channel of that instance · it says what it waits for", Family.Conversation, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
+        CatalogueEntry("41-3.2", "4.2 older messages are missing · said where they would be", Family.Conversation, listOf(Look.Normal, Look.Large, Look.Small), listOf(
+            "Back to Midgard Crew",
+            "general · Midgard Crew · 5 members",
+            "Threads",
+            "Channel info and members",
+            "This phone was away for more than 90 days. It has rejoined your conversations by itself. · Nobody has to add it again. Messages from the time between may be missing.",
+            "OK",
+            "Messages before 25 November are not on this phone · They come only from your own history backup. Turn it on in Devices & sync on a device that still has them.",
+            "Thursday 26 November",
+            "Lin, 21:40 · who has the bridge key?",
+            "Björn, 21:41 · me. it is in the chest behind the troll",
+            "Today",
+            "Mira, 20:11 · packing list: rope, torches, snacks for Björn",
+            "Attach a photo or file",
+            "Message #general",
+            "Send",
+        ),
+            actions = mapOf(
+                "Lin, 21:40 · who has the bridge key?" to listOf("Message actions", "React", "Reply", "Reply in thread", "Copy text", "Mark unread", "Report this message", "Block Lin"),
+                "Björn, 21:41 · me. it is in the chest behind the troll" to listOf("Message actions", "React", "Reply", "Reply in thread", "Copy text", "Mark unread", "Report this message", "Block Björn"),
+                "Mira, 20:11 · packing list: rope, torches, snacks for Björn" to listOf("Message actions", "React", "Reply", "Reply in thread", "Copy text", "Mark unread", "Report this message", "Block Mira"),
+            )),
+        CatalogueEntry("41-4.3", "4.3 a channel of that instance · it says what it waits for", Family.Conversation, listOf(Look.Normal, Look.Large, Look.Small), listOf(
+            "Back to Midgard Crew",
+            "general · Midgard Crew · 5 members",
+            "Threads",
+            "Channel info and members",
+            "This server needs an update before this app can connect. Ask its admin.",
+            "Details",
+            "waiting for an update…",
+            "Messages show once chat.midgard.example is updated and Dilla has checked them with it.",
+            "You can write here again after the update.",
+        )),
+        CatalogueEntry("States-41-4:old=app", "4.3 a channel while the app is too old · no board", Family.Conversation, listOf(Look.Normal, Look.Large, Look.Small), listOf(
+            "Back to Midgard Crew",
+            "general · Midgard Crew · 5 members",
+            "Threads",
+            "Channel info and members",
+            "This server needs a newer client. Update the app.",
+            "Details",
+            "waiting for an update…",
+            "Your direct messages stay readable. Channels of this instance wait for the update.",
+            "You can write here again after the update.",
+        )),
         CatalogueEntry("44-2.1", "4.5 the camera was refused · photos and files still work", Family.Conversation, listOf(Look.Normal, Look.Large, Look.Small), listOf(
             "Attach · up to 10, 25 MB each · 3 actions",
             "Photos · Pick from your library. Dilla sees only what you pick.",
@@ -3024,6 +3106,9 @@ object Catalogue {
                 "Ada, 19:54 · you · in. I bring the good shields" to listOf("Message actions", "React", "Reply", "Reply in thread", "Copy text", "Mark unread", "Edit", "Delete"),
                 "Mira, 20:11 · @Ada the map from saturday is in #loot" to listOf("Message actions", "React", "Reply", "Reply in thread", "Copy text", "Mark unread", "Report this message", "Block Mira", "#loot"),
             )),
+    )
+
+    private fun conversation2(): List<CatalogueEntry> = listOf(
         CatalogueEntry("414-1.1", "4.14 as it is · a conversation with a selected row, a mention and the message field", Family.Conversation, listOf(Look.Normal, Look.Large, Look.Small), listOf(
             "Back to Midgard Crew",
             "general · Midgard Crew · 5 members",
@@ -3172,7 +3257,47 @@ object Catalogue {
                 "Ada, 20:03 · you · and bring the rope · not sent" to listOf("Message actions", "Copy text", "Retry", "Discard"),
                 "Ada, 20:04 · you · see you there · sending…" to listOf("Message actions", "Copy text", "Retry", "Discard"),
             )),
-        CatalogueEntry("D-3.2", "D2 states of a message · cannot be read, blocked, shared, spoiler", Family.Conversation, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
+        CatalogueEntry("D-3.2", "D2 states of a message · cannot be read, blocked, shared, spoiler", Family.Conversation, listOf(Look.Normal, Look.Large, Look.Small), listOf(
+            "Back to Midgard Crew",
+            "general · Midgard Crew · 5 members",
+            "Threads",
+            "Channel info and members",
+            "Getting earlier messages…",
+            "Some earlier messages weren’t shared",
+            "Shared by Mira",
+            "Björn, Mon 21:41 · me. it is in the chest behind the troll · Shared by Mira",
+            "Today",
+            "This message could not be read on this device.",
+            "Blocked message — show",
+            "Lin, 20:05 · the boss drops Hidden text. Tap to show every time",
+            "Mira, 20:06 · lin!! spoilers",
+            "Attach a photo or file",
+            "Message #general",
+            "Send",
+        ),
+            actions = mapOf(
+                "Björn, Mon 21:41 · me. it is in the chest behind the troll · Shared by Mira" to listOf("Message actions", "React", "Reply", "Reply in thread", "Copy text", "Mark unread", "Report this message", "Block Björn"),
+                "Lin, 20:05 · the boss drops Hidden text. Tap to show every time" to listOf("Message actions", "React", "Reply", "Reply in thread", "Copy text", "Mark unread", "Report this message", "Block Lin", "Hidden text. Tap to show"),
+                "Mira, 20:06 · lin!! spoilers" to listOf("Message actions", "React", "Reply", "Reply in thread", "Copy text", "Mark unread", "Report this message", "Block Mira"),
+            )),
+        CatalogueEntry("States-D-3:message=unchecked", "D2 messages that wait to be checked, and a removal that could not be · no board", Family.Conversation, listOf(Look.Normal, Look.Large, Look.Small), listOf(
+            "Back to Midgard Crew",
+            "general · Midgard Crew · 5 members",
+            "Threads",
+            "Channel info and members",
+            "Some messages could not be checked yet.",
+            "Today",
+            "Björn, 19:52 · raid tonight at 20:00? last time the bridge troll took everything we had",
+            "message removed. This device could not check who removed it.",
+            "Ada, 19:54 · you · in. I bring the good shields",
+            "Attach a photo or file",
+            "Message #general",
+            "Send",
+        ),
+            actions = mapOf(
+                "Björn, 19:52 · raid tonight at 20:00? last time the bridge troll took everything we had" to listOf("Message actions", "React", "Reply", "Reply in thread", "Copy text", "Mark unread", "Report this message", "Block Björn"),
+                "Ada, 19:54 · you · in. I bring the good shields" to listOf("Message actions", "React", "Reply", "Reply in thread", "Copy text", "Mark unread", "Edit", "Delete"),
+            )),
         CatalogueEntry("D-4.1", "D3 actions on your own message · long press", Family.Conversation, listOf(Look.Normal, Look.Large, Look.Small), listOf(
             "Message actions · 7 actions",
             "Ada: in. I bring the good shields",
@@ -3415,6 +3540,9 @@ object Catalogue {
                 "Emoji" to listOf("Close"),
                 "Sheet size · Half" to listOf("Expand"),
             )),
+    )
+
+    private fun conversation3(): List<CatalogueEntry> = listOf(
         CatalogueEntry("E-2.1", "E3 three attachments · uploading, failed, too large", Family.Conversation, listOf(Look.Normal, Look.Large, Look.Small), listOf(
             "Back to messages",
             "Mira · @mira · online",
@@ -3494,7 +3622,24 @@ object Catalogue {
             "No threads yet",
             "Reply to a message in a thread and it shows up here.",
         )),
-        CatalogueEntry("I-3.1", "I3 after the tap · the message is gone", Family.Conversation, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
+        CatalogueEntry("I-3.1", "I3 after the tap · the message is gone", Family.Conversation, listOf(Look.Normal, Look.Large, Look.Small), listOf(
+            "Back to Midgard Crew",
+            "loot · Midgard Crew · 5 members",
+            "Threads",
+            "Channel info and members",
+            "That message is no longer available · It was deleted. This is where it was.",
+            "Today",
+            "Lin, 20:01 · which chest was it?",
+            "message deleted",
+            "Björn, 20:09 · the one behind the troll",
+            "Attach a photo or file",
+            "Message #loot",
+            "Send",
+        ),
+            actions = mapOf(
+                "Lin, 20:01 · which chest was it?" to listOf("Message actions", "React", "Reply", "Reply in thread", "Copy text", "Mark unread", "Report this message", "Block Lin"),
+                "Björn, 20:09 · the one behind the troll" to listOf("Message actions", "React", "Reply", "Reply in thread", "Copy text", "Mark unread", "Report this message", "Block Björn"),
+            )),
         CatalogueEntry("I-3.2", "I3 a message elsewhere while Dilla is open · a small line under the header", Family.Conversation, listOf(Look.Normal, Look.Large, Look.Small), listOf(
             "Back to Midgard Crew",
             "loot · Midgard Crew · 5 members",
@@ -3743,6 +3888,9 @@ object Catalogue {
             "Message #general",
             "Send",
         )),
+    )
+
+    private fun conversation4(): List<CatalogueEntry> = listOf(
         CatalogueEntry("Open-1.4", "2b empty · a direct message nobody has written in yet", Family.Conversation, listOf(Look.Normal, Look.Large, Look.Small), listOf(
             "Back to messages",
             "Mira · @mira · online",
@@ -4067,6 +4215,9 @@ object Catalogue {
                 "Ada, 19:54 · you · in. I bring the good shields · 2 changes not saved" to listOf("Message actions", "React", "Reply", "Reply in thread", "Copy text", "Mark unread", "Edit", "Delete", "Retry Edit", "Discard Edit", "Retry Pin", "Discard Pin"),
                 "Mira, 20:11 · packing list: rope, torches, snacks for Björn" to listOf("Message actions", "React", "Reply", "Reply in thread", "Copy text", "Mark unread", "Report this message", "Block Mira"),
             )),
+    )
+
+    private fun conversation5(): List<CatalogueEntry> = listOf(
         CatalogueEntry("Open2-1.6", "2d two of the same kind · told apart by what they carry; the one being tried again keeps its place", Family.Conversation, listOf(Look.Normal, Look.Large, Look.Small), listOf(
             "Back to Midgard Crew",
             "general · Midgard Crew · 5 members",
@@ -4379,6 +4530,9 @@ object Catalogue {
                 "Ada, 19:54 · you · in. I bring the good shields and the map · edited · 1 change not saved" to listOf("Message actions", "React", "Reply", "Reply in thread", "Copy text", "Mark unread", "Edit", "Delete", "Copy the unsaved text", "Discard Edit"),
                 "Mira, 20:11 · packing list: rope, torches, snacks for Björn" to listOf("Message actions", "React", "Reply", "Reply in thread", "Copy text", "Mark unread", "Report this message", "Block Mira"),
             )),
+    )
+
+    private fun conversation6(): List<CatalogueEntry> = listOf(
         CatalogueEntry("Open3-C1-same-name-one", "C1 · a direct conversation’s header at the largest text", Family.Conversation, listOf(Look.Normal, Look.Large, Look.Small), listOf(
             "Back to messages",
             "Kari Nordmann · @kari · online",
@@ -4411,7 +4565,7 @@ object Catalogue {
             )),
     )
 
-    private val people: List<CatalogueEntry> = listOf(
+    private fun people1(): List<CatalogueEntry> = listOf(
         CatalogueEntry("ChannelReport:start=none", "H2/H3 Report and block · start: none", Family.People, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
         CatalogueEntry("ChannelReport:start=actions", "H2/H3 Report and block · start: actions", Family.People, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
         CatalogueEntry("ChannelReport:start=report", "H2/H3 Report and block · start: report", Family.People, listOf(Look.Normal, Look.Large, Look.Small), listOf(
@@ -4462,6 +4616,9 @@ object Catalogue {
         CatalogueEntry("44-5.2", "4.6 stop · nothing to compare yet", Family.People, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
         CatalogueEntry("G-2.1", "G3 a DM’s info · call, mute, the history switch", Family.People, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
         CatalogueEntry("H-1.1", "H1 members · by role, online, offline, bots", Family.People, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
+    )
+
+    private fun people2(): List<CatalogueEntry> = listOf(
         CatalogueEntry("H-1.2", "H1 a profile · message, call, mute, report, block", Family.People, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
         CatalogueEntry("H-1.3", "H1 your own status · and what do not disturb does", Family.People, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
         CatalogueEntry("H-2.1", "H2 report · what is sent, who reads it, block beside it", Family.People, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
@@ -4474,7 +4631,7 @@ object Catalogue {
         CatalogueEntry("H-4.2", "H3 blocked without a question · with the way back", Family.People, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
     )
 
-    private val voice: List<CatalogueEntry> = listOf(
+    private fun voice1(): List<CatalogueEntry> = listOf(
         CatalogueEntry("VoicePreview", "J1 Voice channel · before joining", Family.Voice, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
         CatalogueEntry("VoiceRoom:people=1", "J2 Voice channel · people: 1", Family.Voice, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
         CatalogueEntry("VoiceRoom:people=2", "J2 Voice channel · people: 2", Family.Voice, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
@@ -4495,6 +4652,9 @@ object Catalogue {
         CatalogueEntry("VoiceRoom:banner=left", "J2 Voice channel · banner: left", Family.Voice, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
         CatalogueEntry("VoiceRoom:banner=weak", "J2 Voice channel · banner: weak", Family.Voice, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
         CatalogueEntry("VoiceRoom:banner=rejoin", "J2 Voice channel · banner: rejoin", Family.Voice, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
+    )
+
+    private fun voice2(): List<CatalogueEntry> = listOf(
         CatalogueEntry("VoiceRoom:banner=moved", "J2 Voice channel · banner: moved", Family.Voice, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
         CatalogueEntry("VoiceRoom:banner=modmuted", "J2 Voice channel · banner: modmuted", Family.Voice, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
         CatalogueEntry("VoiceRoom:banner=nomic", "J2 Voice channel · banner: nomic", Family.Voice, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
@@ -4515,6 +4675,9 @@ object Catalogue {
         CatalogueEntry("VoiceRoom:ended=lost", "J2 Voice channel · ended: lost", Family.Voice, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
         CatalogueEntry("VoiceRoom:ended=closed", "J2 Voice channel · ended: closed", Family.Voice, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
         CatalogueEntry("VoiceRoom:ended=takenover", "J2 Voice channel · ended: takenover", Family.Voice, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
+    )
+
+    private fun voice3(): List<CatalogueEntry> = listOf(
         CatalogueEntry("VoiceRoom:ended=disconnected", "J2 Voice channel · ended: disconnected", Family.Voice, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
         CatalogueEntry("VoiceRoom:ended=removed", "J2 Voice channel · ended: removed", Family.Voice, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
         CatalogueEntry("HomeVoice", "J3 Home while in voice", Family.Voice, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
@@ -4552,6 +4715,9 @@ object Catalogue {
         CatalogueEntry("RoomWide:controls=on", "L Turned · full screen · controls: on", Family.Voice, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
         CatalogueEntry("RoomWide:controls=off", "L Turned · full screen · controls: off", Family.Voice, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
         CatalogueEntry("RoomWide:mic=on", "L Turned · full screen · mic: on", Family.Voice, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
+    )
+
+    private fun voice4(): List<CatalogueEntry> = listOf(
         CatalogueEntry("RoomWide:mic=off", "L Turned · full screen · mic: off", Family.Voice, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
         CatalogueEntry("RoomWideZoom", "L Turned · zoomed 2×, controls hidden, you are muted", Family.Voice, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
         CatalogueEntry("RoomTwo", "L Two shares · pick and switch", Family.Voice, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
@@ -4572,6 +4738,9 @@ object Catalogue {
         CatalogueEntry("J-3.2", "J2 no microphone · you can listen", Family.Voice, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
         CatalogueEntry("J-3.3", "J2 paused · a safety number changed", Family.Voice, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
         CatalogueEntry("J-4.1", "J2 paused · a device could not be checked yet", Family.Voice, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
+    )
+
+    private fun voice5(): List<CatalogueEntry> = listOf(
         CatalogueEntry("J-4.2", "J2 interrupted by an ordinary phone call", Family.Voice, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
         CatalogueEntry("J-4.3", "J2 lost for good · designed here, the desktop says nothing", Family.Voice, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
         CatalogueEntry("J-5.1", "J2 the call was closed · designed here", Family.Voice, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
@@ -4584,7 +4753,7 @@ object Catalogue {
         CatalogueEntry("L-2.1", "L a camera held upright", Family.Voice, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
     )
 
-    private val call: List<CatalogueEntry> = listOf(
+    private fun call1(): List<CatalogueEntry> = listOf(
         CatalogueEntry("Call:start=live", "K3 DM call · our own screen · start: live", Family.Call, listOf(Look.Normal, Look.Large, Look.Small), listOf(
             "To the conversation with Mira. The call goes on",
             "Mira · speaking",
@@ -4611,7 +4780,7 @@ object Catalogue {
         CatalogueEntry("Calling", "K2 calling · ringing", Family.Call, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
     )
 
-    private val you: List<CatalogueEntry> = listOf(
+    private fun you1(): List<CatalogueEntry> = listOf(
         CatalogueEntry("You", "You · profile, status, settings", Family.You, listOf(Look.Normal, Look.Large, Look.Small), listOf(
             "Ada · @ada · chat.midgard.example",
             "Status: online. Change status",
@@ -4655,10 +4824,13 @@ object Catalogue {
         CatalogueEntry("M-3.3", "M/H4 About · version, the instance, the host’s contact", Family.You, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
         CatalogueEntry("M-4.1", "M/4.7 Storage · what Dilla uses on the phone, and freeing it", Family.You, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
         CatalogueEntry("M-4.2", "M Diagnostics · small", Family.You, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
+    )
+
+    private fun you2(): List<CatalogueEntry> = listOf(
         CatalogueEntry("M-4.3", "M confirm it is you · before any change to sign-in", Family.You, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
     )
 
-    private val systemMessages: List<CatalogueEntry> = listOf(
+    private fun systemMessages1(): List<CatalogueEntry> = listOf(
         CatalogueEntry("41-4.1", "4.3 the app is too old · a button to the store, and the words when the store has nothing yet", Family.SystemMessages, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
         CatalogueEntry("41-4.2", "4.3 the instance is too old · nothing to do but wait or tell the host", Family.SystemMessages, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
         CatalogueEntry("44-1.1", "4.4 signed out from elsewhere", Family.SystemMessages, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
@@ -4683,7 +4855,7 @@ object Catalogue {
         CatalogueEntry("AN5-3.1", "Android without Google’s services · only outside Google Play (open, 7.3)", Family.SystemMessages, listOf(Look.Normal, Look.Large, Look.Small), emptyList()),
     )
 
-    val entries: List<CatalogueEntry> = listOf(signin, components, join, home, conversation, people, voice, call, you, systemMessages).flatten()
+    val entries: List<CatalogueEntry> = listOf(signin1(), signin2(), signin3(), components1(), components2(), join1(), join2(), join3(), home1(), home2(), home3(), conversation1(), conversation2(), conversation3(), conversation4(), conversation5(), conversation6(), people1(), people2(), voice1(), voice2(), voice3(), voice4(), voice5(), call1(), you1(), you2(), systemMessages1()).flatten()
 
     /** Always in the same order, so part i of n of a sweep is every n-th entry from i on. */
     fun of(family: Family): List<CatalogueEntry> = entries.filter { it.family == family }

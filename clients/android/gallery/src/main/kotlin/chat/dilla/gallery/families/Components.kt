@@ -248,7 +248,7 @@ private val messages = listOf(
     message("sending", ada, "20:14", text(Cast.Messages.agreed), marks = setOf(MessageMark.Sending), actions = unsent),
     message("bridge", ada, "20:15", text(Cast.Messages.atTheBridge), marks = setOf(MessageMark.Waiting), actions = unsent),
     message("rope", ada, "20:16", text(Cast.Messages.bringTheRope), marks = setOf(MessageMark.NotSent), actions = unsent),
-    message("deleted", mira, "20:17", MessageBody.Deleted, actions = emptyList()),
+    message("deleted", mira, "20:17", MessageBody.Deleted(), actions = emptyList()),
     message("unreadable", mira, "20:18", MessageBody.Unreadable, actions = emptyList()),
     message("blocked", Cast.vex.person(), "20:19", MessageBody.Blocked(shown = null)),
     message("shown", Cast.vex.person(), "20:20", MessageBody.Blocked(text(Cast.Messages.cheapGold))),

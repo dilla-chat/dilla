@@ -670,6 +670,9 @@ const READ = 'the same with the stops of the states that no board draws, so all 
 const OFFERED = 'by its stop, what a reader is offered there besides a tap, in this order.';
 const kotlinStops = (stops) => `listOf(\n${stops.map((stop) => `            ${kotlinText(stop)},\n`).join('')}        )`;
 const swiftStops = (stops) => (stops.length === 0 ? '[]' : `[\n${stops.map((stop) => `      ${swiftText(stop)},\n`).join('')}    ]`);
+/** The entries of each family in pieces with a function each: all of them together are more than one function on Android may hold. */
+const IN_A_PIECE = 20;
+const piecesOf = (families) => [...families].flatMap(([family, entries]) => Array.from({ length: Math.ceil(entries.length / IN_A_PIECE) }, (_, at) => ({ name: `${camel(family)}${at + 1}`, family, entries: entries.slice(at * IN_A_PIECE, (at + 1) * IN_A_PIECE) })));
 const kotlinCatalogue = (families) => `// ${MADE}
 package chat.dilla.gallery
 
@@ -698,11 +701,11 @@ data class CatalogueEntry(
 
 /** Every screen, state and component of the design that is built on Android. */
 object Catalogue {
-${[...families].map(([family, entries]) => `    private val ${camel(family)}: List<CatalogueEntry> = listOf(
+${piecesOf(families).map(({ name, family, entries }) => `    private fun ${name}(): List<CatalogueEntry> = listOf(
 ${entries.map(({ id, title, looks, spoken, read, actions }) => `        CatalogueEntry(${kotlinText(id)}, ${kotlinText(title)}, Family.${capital(camel(family))}, listOf(${looks.map((look) => `Look.${capital(look)}`).join(', ')}), ${spoken.length === 0 ? 'emptyList()' : kotlinStops(spoken)}${read.length === spoken.length ? '' : `,\n            read = ${kotlinStops(read)}`}${actions.length === 0 ? '' : `,\n            actions = mapOf(\n${actions.map(([stop, names]) => `                ${kotlinText(stop)} to listOf(${names.map(kotlinText).join(', ')}),\n`).join('')}            )`}),`).join('\n')}
     )
 `).join('\n')}
-    val entries: List<CatalogueEntry> = listOf(${[...families.keys()].map(camel).join(', ')}).flatten()
+    val entries: List<CatalogueEntry> = listOf(${piecesOf(families).map(({ name }) => `${name}()`).join(', ')}).flatten()
 
     /** Always in the same order, so part i of n of a sweep is every n-th entry from i on. */
     fun of(family: Family): List<CatalogueEntry> = entries.filter { it.family == family }

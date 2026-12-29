@@ -45,7 +45,7 @@ internal var SemanticsPropertyReceiver.spokenName: String
     set(value) { contentDescription = plain(value) }
 
 /**
- * The name of a file, as the desktop's `safe_name` has it: no signs that turn it, no controls, `_` for what divides a path, and
+ * The name of a file, as the desktop's `safe_name` has it: no signs that turn it, none that nobody sees (the desktop's leaves those), no controls, `_` for what divides a path, and
  * at most 255 bytes. [unnamed] when nothing is left. "\u202Egnp.exe" would read as a picture otherwise.
  */
 fun safeName(name: String, unnamed: String): String = cleanName(name).cutToBytes(MOST_BYTES).ifEmpty { unnamed }
@@ -57,13 +57,43 @@ fun safeName(name: String, unnamed: String): String = cleanName(name).cutToBytes
 fun fileName(name: String, unnamed: String): String {
     val clean = cleanName(name).withoutDotInFront()
     val dot = clean.lastIndexOf('.')
-    val ending = if (dot > 0 && clean.length - dot <= LONGEST_ENDING) clean.substring(dot) else ""
-    val whole = if (clean.bytes() <= MOST_BYTES) clean else clean.dropLast(ending.length).cutToBytes(MOST_BYTES - ending.bytes()).trimEnd() + ending
+    // As one sees it: what is hidden in it does not make it longer.
+    val ending = clean.substring(dot.coerceAtLeast(0)).seen().takeIf { dot > 0 && it.length <= LONGEST_ENDING }.orEmpty()
+    val whole = if (clean.bytes() <= MOST_BYTES) clean else (if (ending.isEmpty()) clean else clean.substring(0, dot)).cutToBytes(MOST_BYTES - ending.bytes()).trimEnd() + ending
     return whole.withoutDotInFront().ifEmpty { unnamed }
 }
 
-private fun cleanName(name: String) = name.filterNot { it in TURNS || it.isISOControl() }.map { if (it == '/' || it == '\\') '_' else it }.joinToString("").trim { it.isWhitespace() }
+private fun cleanName(name: String) = name.withoutHidden().filterNot { it in TURNS || it.isISOControl() }.map { if (it == '/' || it == '\\') '_' else it }.joinToString("").trim { it.isWhitespace() }
 private fun String.withoutDotInFront() = trimStart { it == '.' || it.isWhitespace() || it.category == CharCategory.FORMAT }
+/** Signs that nobody sees, as they could carry a text of their own. Those that make a word or an emoji what it is stay: [MAKERS], and the letters of a flag as far as they are one. */
+private fun String.withoutHidden(): String {
+    if (all { it in ' '..'~' }) return this
+    val signs = codePoints().toArray()
+    val kept = StringBuilder(length)
+    var at = 0
+    while (at < signs.size) {
+        val sign = signs[at]
+        if (sign.isKept()) kept.appendCodePoint(sign)
+        at++
+        if (sign == BLACK_FLAG) {
+            var end = at
+            while (end < signs.size && signs[end] in FLAG_LETTERS) end++
+            if (end - at in 3..6 && signs.getOrNull(end) == END_OF_FLAG) while (at <= end) kept.appendCodePoint(signs[at++])
+        }
+    }
+    return kept.toString()
+}
+private fun Int.isKept() = this in MAKERS || !(HIDDEN.any { this in it } || (Character.getType(this) == Character.FORMAT.toInt() && this !in SEEN))
+/** Joiner, non-joiner, and whether a sign is drawn as a text or as an emoji. */
+private val MAKERS = setOf(0x200D, 0x200C, 0xFE0E, 0xFE0F)
+/** They have the kind of the hidden ones, and are drawn: signs of Arabic, Syriac and Kaithi that stand around a number. */
+private val SEEN = (0x0600..0x0605).toSet() + setOf(0x06DD, 0x070F, 0x0890, 0x0891, 0x08E2, 0x110BD, 0x110CD)
+/** Of another kind, and not drawn either: fillers, the other selectors, and what Unicode keeps free for such signs. */
+private val HIDDEN = listOf(0x034F..0x034F, 0x115F..0x1160, 0x17B4..0x17B5, 0x180B..0x180F, 0x2060..0x206F, 0x3164..0x3164, 0xFE00..0xFE0F, 0xFFA0..0xFFA0, 0xFFF0..0xFFFB, 0xE0000..0xE0FFF)
+private const val BLACK_FLAG = 0x1F3F4
+private val FLAG_LETTERS = (0xE0030..0xE0039).toSet() + (0xE0061..0xE007A)
+private const val END_OF_FLAG = 0xE007F
+private fun String.seen() = filterNot { it.code in MAKERS }
 private fun String.bytes() = toByteArray().size
 /** Never a half of a sign. */
 private fun String.cutToBytes(most: Int): String {

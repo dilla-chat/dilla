@@ -83,10 +83,10 @@ fun MessageField(state: FieldState, onAction: (FieldAction) -> Unit, modifier: M
     }
 }
 
-/** The last line, which is always whole: the field and its two buttons, or the reason why there is none. [isShort]: what the keys do is not said. */
+/** The last line, which is always whole: the field and its two buttons, or the reason why there is none. [isShort]: what the keys do is not said. [isWhySaid]: the page says already what it waits for. */
 @Composable
-internal fun FieldItself(state: FieldState, writing: Writing?, onAction: (FieldAction) -> Unit, isShort: Boolean = false) {
-    if (state is FieldState.Closed) FieldNotice(state.reason.words(), Modifier)
+internal fun FieldItself(state: FieldState, writing: Writing?, onAction: (FieldAction) -> Unit, isShort: Boolean = false, isWhySaid: Boolean = false) {
+    if (state is FieldState.Closed) FieldNotice(if (isWhySaid && state.reason == FieldClosed.WaitsForUpdate) Words.s43YouCanWriteHereAgain() else state.reason.words(), Modifier)
     else if (state is FieldState.Open && writing != null) {
         if (isShort || !hasKeyboard()) FieldRow(state, writing, onAction, isShort)
         // Where a field of many lines has to be lower, the line below it stays whole.

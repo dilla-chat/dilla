@@ -959,6 +959,9 @@ public enum Words {
   /// Hidden text. Tap to show
   public static func d2HiddenTextTapToShow() -> String { Self.text("d2.hidden_text_tap_to_show") }
 
+  /// Some messages could not be checked yet.
+  public static func d2NotChecked() -> String { Self.text("d2.not_checked") }
+
   /// the original message is from someone you blocked
   public static func d2OriginalFromBlocked() -> String { Self.text("d2.original_from_blocked") }
 
@@ -2614,6 +2617,9 @@ public enum Words {
 
   /// message deleted
   public static func shellMessageDeleted() -> String { Self.text("shell.message.deleted") }
+
+  /// message removed. This device could not check who removed it.
+  public static func shellMessageDeletedUnverified() -> String { Self.text("shell.message.deletedUnverified") }
 
   /// discard
   public static func shellMessageDiscard() -> String { Self.text("shell.message.discard") }

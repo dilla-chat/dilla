@@ -1648,6 +1648,11 @@ object Words {
     fun d2HiddenTextTapToShow(): String =
         stringResource(R.string.d2_hidden_text_tap_to_show)
 
+    /** Some messages could not be checked yet. */
+    @Composable
+    fun d2NotChecked(): String =
+        stringResource(R.string.d2_not_checked)
+
     /** the original message is from someone you blocked */
     @Composable
     fun d2OriginalFromBlocked(): String =
@@ -4387,6 +4392,11 @@ object Words {
     @Composable
     fun shellMessageDeleted(): String =
         stringResource(R.string.shell_message_deleted)
+
+    /** message removed. This device could not check who removed it. */
+    @Composable
+    fun shellMessageDeletedUnverified(): String =
+        stringResource(R.string.shell_message_deletedUnverified)
 
     /** discard */
     @Composable

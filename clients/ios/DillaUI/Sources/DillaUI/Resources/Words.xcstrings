@@ -3565,6 +3565,17 @@
         }
       }
     },
+    "d2.not_checked": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Some messages could not be checked yet."
+          }
+        }
+      }
+    },
     "d2.original_from_blocked": {
       "extractionState": "manual",
       "localizations": {
@@ -10029,6 +10040,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "message deleted"
+          }
+        }
+      }
+    },
+    "shell.message.deletedUnverified": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "message removed. This device could not check who removed it."
           }
         }
       }

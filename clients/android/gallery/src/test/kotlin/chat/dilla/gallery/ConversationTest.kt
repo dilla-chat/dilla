@@ -412,7 +412,7 @@ class ConversationTest : OnPhone(conversation) {
         assertEquals("Mira: hello", heard(with(text("hello"))))
         assertEquals("Mira: Hidden text", heard(with(text(Span.Spoiler("the end")))))
         assertEquals("nobody is named", "", heard(with(MessageBody.Blocked(null))))
-        assertEquals("", heard(with(MessageBody.Deleted)))
+        assertEquals("", heard(with(MessageBody.Deleted())))
         assertEquals("Mira: 2 pictures", heard(with(text("")) { it.copy(files = (1..2).map { at -> FileCard.Picture("$at", PictureRef("$at"), PictureState.Ready) }) }))
         assertEquals("your own you know", "", heard(state(rows(1..3) + row(4, own = true))))
         assertEquals("older ones are not new", "", heard(state(rows(-9..3))))
@@ -595,7 +595,7 @@ class ConversationTest : OnPhone(conversation) {
         page(state(rows(1..3))) {
             change(state(rows(1..3) + of(text("a secret"))))
             assertEquals("Mira: a secret", told())
-            change(state(rows(1..3) + of(MessageBody.Deleted)))
+            change(state(rows(1..3) + of(MessageBody.Deleted())))
             assertEquals("", told())
         }
     }

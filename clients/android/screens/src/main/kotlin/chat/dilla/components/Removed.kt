@@ -22,6 +22,7 @@ import chat.dilla.design.Dilla
 import chat.dilla.design.Motion
 import chat.dilla.design.Sizes
 import chat.dilla.design.Type
+import chat.dilla.design.Words
 import chat.dilla.design.style
 
 /**
@@ -56,3 +57,6 @@ internal fun <T : Any> RemovedInPlace(now: T, removed: (T) -> Boolean, row: @Com
 /** What stands in the place of a message that nobody can read any more. */
 @Composable
 internal fun RemovedWords(text: String) = BasicText(text, Modifier.padding(vertical = Sizes.messageStateGap), Type.`interface`.style(Dilla.colors.textQuiet).copy(fontStyle = FontStyle.Italic))
+
+@Composable
+internal fun removedWords(isChecked: Boolean): String = if (isChecked) Words.shellMessageDeleted() else Words.shellMessageDeletedUnverified()

@@ -117,7 +117,7 @@ class ThreadsTest : OnPhone(conversation) {
 
     @Test fun theThreadsOfAChannelOpen() = list(Loadable.Ready(listOf(
         ThreadRow("a", said("the map"), Newest(Newest.By.Named("Sam"), excerptOf("found it")), 2, "20:14", unread = 1), ThreadRow("b", ThreadStart.Missing, Newest(Newest.By.You, excerptOf("so be it")), 1, "Tue", unread = 0),
-        ThreadRow("c", ThreadStart.Said(Cast.tor.person(), "20:02", Excerpt.Blocked), Newest(Newest.By.Named("Tor"), Excerpt.Blocked), 3, "Mon", unread = null), ThreadRow("d", ThreadStart.Removed, null, 0, "Mon", unread = null),
+        ThreadRow("c", ThreadStart.Said(Cast.tor.person(), "20:02", Excerpt.Blocked), Newest(Newest.By.Named("Tor"), Excerpt.Blocked), 3, "Mon", unread = null), ThreadRow("d", ThreadStart.Removed(), null, 0, "Mon", unread = null),
     ))) {
         assertEquals(listOf(
             "Back to #general", "Threads · general · Midgard Crew", "Mira, 20:11 · the map · Newest reply, Sam: found it · 2 replies · last 20:14 · 1 new",
@@ -213,7 +213,7 @@ class ThreadsTest : OnPhone(conversation) {
         val finger = compose.onNode(hasContentDescription("the rope", substring = true))
         finger.performTouchInput { down(center) }
         val before = top("Mira, 20:11 · the key")
-        compose.runOnIdle { listed = Loadable.Ready(listOf(answered("a", "the map"), answered("c", "the key").copy(first = ThreadStart.Removed))) }
+        compose.runOnIdle { listed = Loadable.Ready(listOf(answered("a", "the map"), answered("c", "the key").copy(first = ThreadStart.Removed()))) }
         compose.waitForIdle()
         nowhere("the key")
         nowhere("the rope")
@@ -258,7 +258,7 @@ class ThreadsTest : OnPhone(conversation) {
         val picture = message("a", mira, "20:11", text("")).copy(files = listOf(FileCard.Picture("p", PictureRef("p"), PictureState.Ready)))
         fun first(message: MessageRow?) = threadStart(message, "Mon 20:11")
         assertEquals(ThreadStart.Said(mira, "Mon 20:11", excerptOf("the map")), first(message("a", mira, "20:11", text("the map"))))
-        assertEquals(listOf(ThreadStart.Missing, ThreadStart.Missing, ThreadStart.Removed), listOf(null, picture.copy(body = MessageBody.Unreadable), picture.copy(body = MessageBody.Deleted)).map { first(it) })
+        assertEquals(listOf(ThreadStart.Missing, ThreadStart.Missing, ThreadStart.Removed()), listOf(null, picture.copy(body = MessageBody.Unreadable), picture.copy(body = MessageBody.Deleted())).map { first(it) })
         assertEquals("of whoever is blocked nothing is said", ThreadStart.Said(mira, "Mon 20:11", Excerpt.Blocked), first(picture.copy(body = MessageBody.Blocked(null))))
         for ((message, words) in listOf(picture to "a picture", picture.copy(files = listOf(FileCard.File("f", "map.pdf", "1 MB", FileState.Ready))) to "a file")) list(Loadable.Ready(listOf(answered("a", "it").copy(first = first(message))))) {
             assertTrue("${speech()}", "Mira, Mon 20:11 · $words · 1 reply · last Tue" in speech())
@@ -292,7 +292,7 @@ class ThreadsTest : OnPhone(conversation) {
     }
 
     private fun nowhere(words: String) = assertTrue("${speech()}", speech().none { words in it })
-    private fun gone(id: String) = row(id).let { it.copy(message = it.message.copy(body = MessageBody.Deleted, actions = emptyList())) }
+    private fun gone(id: String) = row(id).let { it.copy(message = it.message.copy(body = MessageBody.Deleted(), actions = emptyList())) }
 
     /** While one reads it, by whoever: its words are nowhere, and what others have answered stays. */
     @Test fun whatIsRemovedGoesFromAnOpenThread() = page(thread(row("a"), ConversationRow.Replies(2), row("b"), row("c"))) {
@@ -348,7 +348,7 @@ class ThreadsTest : OnPhone(conversation) {
     }
 
     @Test fun whatIsRemovedGoesFromTheOpenListOfThreads() = list(Loadable.Ready(listOf(answered("a", "the map", 2, "20:14"), answered("b", "the rope")))) {
-        compose.runOnIdle { listed = Loadable.Ready(listOf(answered("a", "the map", 2, "20:14").copy(first = ThreadStart.Removed), answered("b", "the rope"))) }
+        compose.runOnIdle { listed = Loadable.Ready(listOf(answered("a", "the map", 2, "20:14").copy(first = ThreadStart.Removed()), answered("b", "the rope"))) }
         compose.waitForIdle()
         nowhere("the map")
         assertTrue("${speech()}", speech().any { it.startsWith("message deleted · 2 replies") })

@@ -341,6 +341,7 @@
     <string name="d2_blocked_message">Blocked message</string>
     <string name="d2_hidden_text">Hidden text</string>
     <string name="d2_hidden_text_tap_to_show">Hidden text. Tap to show</string>
+    <string name="d2_not_checked">Some messages could not be checked yet.</string>
     <string name="d2_original_from_blocked">the original message is from someone you blocked</string>
     <string name="d2_reaction">Reaction</string>
     <string name="d2_remove_reaction">Remove reaction</string>
@@ -943,6 +944,7 @@
     <string name="shell_log_welcomeDmBody">This is the start of your conversation.</string>
     <string name="shell_message_cannotRead">This message could not be read on this device.</string>
     <string name="shell_message_deleted">message deleted</string>
+    <string name="shell_message_deletedUnverified">message removed. This device could not check who removed it.</string>
     <string name="shell_message_discard">discard</string>
     <string name="shell_message_edit">Edit</string>
     <string name="shell_message_edited">edited</string>

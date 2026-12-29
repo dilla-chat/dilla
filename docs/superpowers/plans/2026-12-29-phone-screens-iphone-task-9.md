@@ -511,7 +511,7 @@ Pages: `D-5.3`, `44-2.2`, `Open2-1.2` (the same as `D-5.3`), `D-5.2`, and on no 
 - **The phone is not told what plays.** No media session, no notification, nothing on the lock screen, in Now Playing, on a watch or in a car: the name of a file is somebody's message. Two defaults of the platforms do it by themselves and are out:
   - Android: `MediaSession`, with Media3's `MediaSessionService`.
   - iPhone: `AVPlayerViewController`, and SwiftUI's `VideoPlayer`, which is one. Use an `AVPlayerLayer`, and no audio session that goes on in the background. Now Playing for a call is M3, and has no name of a file.
-- **Copies.** A decrypted file is written only for what cannot read memory, as the share sheet. It lies in a folder of the app's own that holds nothing else and is in no backup, in a folder with a random name. **The file is named as Dilla shows it,** as another app shows that name: `safeName`, so without signs that turn letters round (U+202A to U+202E, U+2066 to U+206F, U+200E, U+200F, U+061C), without controls, and with `_` for what divides a path. A joiner within an emoji stays, as in the row. Then no dot, blank or invisible sign in front, also not after it was shortened; at most 255 bytes, where the middle goes and the ending stays; "file" if nothing is left that can be seen. It goes when the sheet is closed, when it stops playing, when the message is removed or its author is blocked, when the conversation is left, and at every start. On Android that is `OpenCopies` and `fileName`, with their tests; the iPhone needs the same. Only Save puts something elsewhere.
+- **Copies.** A decrypted file is written only for what cannot read memory, as the share sheet. It lies in a folder of the app's own that holds nothing else and is in no backup, in a folder with a random name. **The file is named as Dilla shows it,** as another app shows that name: `safeName`, so without signs that turn letters round (U+202A to U+202E, U+2066 to U+206F, U+200E, U+200F, U+061C), without controls, and with `_` for what divides a path. **`safeName` also drops what nobody sees,** on the pages and on copies alike, as it could carry a text: all format characters, selectors, fillers and tag characters (U+2060 to U+2065, U+180E, U+200B, U+FEFF, U+00AD, U+3164, U+E0000 to U+E0FFF and the like; the list is `HIDDEN` in `OthersWords.kt`). Only these stay: U+200D and U+200C, U+FE0E and U+FE0F, tag characters that make a whole flag (U+1F3F4, three to six letters or digits, U+E007F), and the few signs of that kind that are drawn (U+0600 to U+0605, U+06DD and so on). Then no dot, blank or invisible sign in front, also not after it was shortened; at most 255 bytes, where the middle goes and the ending stays, up to 16 characters with its dot, counted without the hidden ones, which are dropped from it then; "file" if nothing is left that can be seen. It goes when the sheet is closed, when it stops playing, when the message is removed or its author is blocked, when the conversation is left, and at every start. On Android that is `OpenCopies` and `fileName`, with their tests; the iPhone needs the same. Only Save puts something elsewhere.
 - `at` and `part` change once a second at most.
 - `play` first loads the file if it is not there: `loading`, and `pause` then gives it up.
 - Save: a picture or a video goes to the photos, another file where the person says. **The permission is asked for only at the tap.** Share is the phone's own sheet. For what is written for it, see the copies above.
@@ -531,3 +531,50 @@ Pages: `D-5.3`, `44-2.2`, `Open2-1.2` (the same as `D-5.3`), `D-5.2`, and on no 
 | A picture of a video | only if its sender sent one | the sign for a video |
 | Play, pause, how far | no: that is the desktop's own player | each phone's own, without `MediaSessionService` and without `AVPlayerViewController`: see above |
 | Save to a path | `Attachments::save` | the photos and the share sheet are the phone's |
+
+## (i) Gaps and honesty
+
+`41-3.2`, `41-4.3`, `D-3.2`, `I-3.1`, and on no board: `States-41-4:old=app`, `States-D-3:message=unchecked`, `States-C-2:lost=channel`. The page says what is missing, and why only as far as this phone knows it.
+
+### Types
+- `ConversationState.wasAway`: this phone was away for more than 90 days. Actions `closeAway`, `openUpdate`.
+- `Content.waitsForUpdate(instance, old)`, `old` is `app` or `instance`: which of the two has to be updated.
+- Rows, all of them no messages: `notOnThisPhone(date)` and `gettingEarlier` (the oldest row), `sharedBy(id, name)` before a run of shared messages, `gap(id, why)` with `why` `notShared` or `unchecked`, one for each run.
+- `MessageBody.deleted(isChecked)`, `ThreadStart.removed(isChecked)`, `PinRemoved(id, isChecked)`. True is "message deleted". False is "message removed. This device could not check who removed it.", and then it nowhere says "deleted".
+- `HomeState.lostChannel`: "You can no longer see #…", closed by `closeRemoved`. `removedFrom`, of a whole server, comes before it.
+- None of these prints a name, a date or an address.
+
+### The news above the messages
+- Under the header, and **one at a time:** an update that is needed, then that somebody was led to a message that is gone, then that this phone was away. What has to wait is not lost.
+- It has room only where four touch targets (192) are left for it and the messages, and it leaves the messages one and a half (72). If it is higher than its part it scrolls, and its button can be reached. With the keyboard open there is often no room: it comes once the keyboard has gone.
+- **The messages do not move** as it comes or goes: it takes its room at their upper end.
+- "That message is no longer available" is made by the page itself: somebody was led to a message (from a pin, a search, a reply), and its row is a deleted one. It goes for good once its place is scrolled out of sight, as "This is where it was" is true only there. Without being led there the row alone says it.
+- `waitsForUpdate`: the news says which of the two is old, with "Details"; the page has "waiting for an update…" and the field only "You can write here again after the update." Where the messages can be read, there is no news and the field says all of it.
+
+### What a reader has
+- Each of the news is told as it comes, and is one stop with its button behind it.
+- A gap, `sharedBy`, `gettingEarlier` and `notOnThisPhone` are one stop each, without actions, and are not counted as messages of the list.
+- What nobody can see of a hidden text stays hidden in what is spoken: "Hidden text. Tap to show", as an action of its message too.
+
+### What the view-model owes this screen
+- `wasAway` is for the first conversation that is opened after it, and is false for all of them after `closeAway`.
+- A run of messages that are missing for one reason is one row, and its `id` stays the same while the run grows or shrinks at an end.
+- An `unchecked` row goes by itself as soon as its messages can be checked: nobody has to ask again.
+- A channel that is gone, or that this account can no longer see: leave its page, open Home of its server, and set `lostChannel`. Which of the two it was is not said.
+
+### What the engine gives today, and what is open
+| The page shows | The engine has it | Until then |
+|---|---|---|
+| Some earlier messages weren't shared | `TimelineItem::is_history_gap` | |
+| Some messages could not be checked yet. | comes with a later engine | no such row |
+| Shared by … | `TimelineItem::shared_by`, a user's id | the view-model finds the name, and puts the line where the person changes |
+| Getting earlier messages… | `AppState::shared_imports`: `SharedImport::Importing`, `Done`, `Failed` | |
+| This message could not be read on this device. | `TimelineItemState::CannotRead` that is no gap | |
+| message removed. This device could not check who removed it. | `TimelineItem::is_unverified_removal` | for a pin and the first message of a thread only if that message is loaded; else "message deleted" |
+| Who removed it | not said | "message deleted" |
+| Which of the two is too old | `AccountPhase::VersionRefused { upgrade, instance }`, for the whole account | the same for all channels of that instance |
+| That this phone was away for 90 days | not said | `wasAway` is false |
+| Messages before … are not on this phone | the date is not said | no such row; `joinedLater` as in (a) |
+| That a channel is gone | it is no longer among the channels, and a send fails with `E_CHANNEL_GONE` | the view-model compares, and keeps the last name that it knew |
+
+For the engine's list: since when this phone has the messages of a channel, that it was away for too long, and for a pin or a thread whether its removal was checked.

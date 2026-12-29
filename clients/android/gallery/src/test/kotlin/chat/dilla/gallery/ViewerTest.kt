@@ -154,7 +154,7 @@ class ViewerTest : OnPhone(conversation) {
     /** With it goes the page over it, and one says why. Also where only the picture has gone. */
     @Test fun aRemovedMessageTakesTheViewerWithIt() = on(page(three, "two")) {
         compose.mainClock.autoAdvance = false
-        compose.runOnIdle { shown = page(three.copy(body = MessageBody.Deleted, files = emptyList(), actions = emptyList()), "two") }
+        compose.runOnIdle { shown = page(three.copy(body = MessageBody.Deleted(), files = emptyList(), actions = emptyList()), "two") }
         repeat(3) { pass(500) }
         assertTrue("${said()}", !has("Close") && has("message deleted") && has("That message is no longer available"))
         compose.mainClock.autoAdvance = true
