@@ -1174,8 +1174,75 @@ fn a_judge_that_has_kept_keys_answers_as_one_that_reads_them_all() {
     assert!(merged > 20, "only {merged} merges were compared");
 }
 
+impl Room {
+    fn alices_key(&self) -> Vec<u8> {
+        encryption_key(self.ds.leaf(LeafNodeIndex::new(0)).expect("Alice's leaf"))
+    }
+
+    /// A commit of Alice's that rotates her leaf, staged at the instance. She drops it herself.
+    fn staged(&mut self) -> Box<StagedCommit> {
+        let bundle = self
+            .alice
+            .self_update(&self.alice_p, &self.alice_signer)
+            .expect("self_update");
+        self.alice
+            .clear_pending_commit(&self.alice_p)
+            .expect("clear");
+        match self
+            .ds
+            .process_message(&RustCrypto::default(), protocol(&bundle.commit))
+        {
+            Ok(PublicProcessed::StagedCommit { staged, .. }) => staged,
+            other => panic!("the instance does not take the commit: {other:?}"),
+        }
+    }
+
+    /// Whether a new device's Add fits that has `key`.
+    fn fits_with(&mut self, key: &[u8]) -> bool {
+        let mut package = Package::honest(0xc1);
+        package.encryption = key.to_vec();
+        let add = self.add(&package);
+        let fits = self.judge(core::slice::from_ref(&add)) == [QueueVerdict::Fits];
+        let queued = self.ds.queued_proposals().expect("queued_proposals");
+        for (reference, _) in queued {
+            self.ds.remove_proposal(&reference).expect("remove");
+        }
+        fits
+    }
+}
+
+/// The keys of the tree that count are those of the tree the handle has now.
+#[test]
+fn the_same_epoch_with_another_tree_is_read_again() {
+    let mut room = room();
+    let (first, second) = (room.staged(), room.staged());
+    room.ds.merge_commit(*first).expect("merge");
+    let (epoch, first_key) = (room.ds.epoch(), room.alices_key());
+    assert!(!room.fits_with(&first_key));
+    room.ds.merge_commit(*second).expect("merge");
+    assert_eq!(room.ds.epoch(), epoch);
+    let second_key = room.alices_key();
+    assert_ne!(first_key, second_key);
+    assert!(!room.fits_with(&second_key));
+    assert!(room.fits_with(&first_key));
+}
+
+#[test]
+fn a_commit_that_is_staged_and_dropped_changes_no_answer() {
+    let mut room = room();
+    let key = room.alices_key();
+    assert!(!room.fits_with(&key));
+    let staged = room.staged();
+    let new_key = encryption_key(staged.update_path_leaf_node().expect("a path"));
+    assert!(!room.fits_with(&key));
+    assert!(room.fits_with(&new_key));
+    drop(staged);
+    assert!(!room.fits_with(&key));
+    assert!(room.fits_with(&new_key));
+}
+
 /// Every Add is judged when it is queued, against all that are queued before it. That takes one decoding
-/// for each, so twice the Adds are twice the work.
+/// for each, so twice the Adds are twice the decodings.
 #[cfg(feature = "test-hooks")]
 #[test]
 fn an_add_is_decoded_once_however_many_are_queued() {
