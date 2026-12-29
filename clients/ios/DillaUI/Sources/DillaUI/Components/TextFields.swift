@@ -161,6 +161,8 @@ struct CodeField: View {
 /// The system's own field. The text is the model's, so a model must have taken an edit when `send` returns. SwiftUI's would put the cursor at the end whenever a typed letter is changed, as those of a key are.
 private struct TextInput: UIViewRepresentable {
   @Environment(\.look) private var look
+  /// Not on a sheet that is leaving.
+  @Environment(\.isEnabled) private var isEnabled
   let text: String
   let label: String
   let value: String?
@@ -174,6 +176,9 @@ private struct TextInput: UIViewRepresentable {
   let submit: () -> Void
   let focus: (Bool) -> Void
   let edit: (String) -> Void
+
+  /// It takes nothing now.
+  private var refuses: Bool { isOff || !isEnabled }
 
   func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -217,7 +222,7 @@ private struct TextInput: UIViewRepresentable {
       field.attributedPlaceholder = NSAttributedString(string: placeholder, attributes: style)
       field.tintColor = isDrawn ? look.colors.accentSign.forTheSystem : .clear
     }
-    field.isRefusing = isOff
+    field.isRefusing = refuses
     field.accessibilityLabel = label
     field.spokenValue = value
     if field.text != text, field.markedTextRange == nil { field.write(text, cursor: text.utf16.count) } // letters that are being composed stay
@@ -247,11 +252,11 @@ private struct TextInput: UIViewRepresentable {
 
     /// While something is under way the field stays in use, with its keyboard, and takes nothing. A field that is switched off lets
     /// go of the keyboard and does not get it back.
-    func textField(_ field: UITextField, shouldChangeCharactersIn range: NSRange, replacementString string: String) -> Bool { !input.isOff }
-    func textFieldShouldBeginEditing(_ field: UITextField) -> Bool { !input.isOff }
+    func textField(_ field: UITextField, shouldChangeCharactersIn range: NSRange, replacementString string: String) -> Bool { !input.refuses }
+    func textFieldShouldBeginEditing(_ field: UITextField) -> Bool { !input.refuses }
 
     @objc func changed(_ field: InsetField) {
-      if input.isOff { return field.text == held ? () : field.write(held, cursor: held.utf16.count) }
+      if input.refuses { return field.text == held ? () : field.write(held, cursor: held.utf16.count) }
       let typed = field.text ?? "", kept = input.clean(typed)
       if field.markedTextRange != nil {
         if kept == typed { tell(kept) }
@@ -289,6 +294,7 @@ private struct TextInput: UIViewRepresentable {
     }
 
     func textFieldShouldReturn(_ field: UITextField) -> Bool {
+      if input.refuses { return false }
       if field.returnKeyType == .next { (field as? InsetField)?.following?.becomeFirstResponder() } else { input.submit() }
       return false
     }

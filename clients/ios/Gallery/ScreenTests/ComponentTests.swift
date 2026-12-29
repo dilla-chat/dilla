@@ -47,6 +47,51 @@ import UIKit
     #expect(try page.stop("Inside").frame.maxY <= page.window.bounds.maxY)
   }
 
+  /// The keyboard of a field on a sheet is still up when the sheet begins to leave. Its Return sends nothing any more, nor does a letter.
+  @Test func aLeavingSheetIsDeafForTheKeyboardToo() async throws {
+    let model = Played<Bool, String>(true), page = await Hosted(FieldSheet(model: model)), field = try #require(page.views(UITextField.self).first)
+    field.becomeFirstResponder()
+    _ = field.delegate?.textFieldShouldReturn?(field)
+    #expect(model.sent == ["go"])
+    model.state = false
+    await page.settle()
+    #expect(field.window != nil, "it is still leaving")
+    _ = field.delegate?.textFieldShouldReturn?(field)
+    field.insertText("x")
+    #expect(model.sent == ["go"])
+  }
+
+  /// The question can come back before its sheet is gone. It is the same sheet then, and hears again.
+  @Test func aSheetThatIsOpenedWhileItLeavesHearsAgain() async throws {
+    let model = Played<Bool, String>(true), page = await Hosted(FieldSheet(model: model, leavesIn: 0.2))
+    model.state = false
+    await page.settle(frames: 2)
+    model.state = true
+    await page.settle(frames: 30) // longer than the first leaving would have taken
+    try await page.press("Go on")
+    let field = try #require(page.views(UITextField.self).last)
+    _ = field.delegate?.textFieldShouldReturn?(field)
+    #expect(model.sent == ["pressed", "go"] && page.spoken.first == "Sheet")
+    model.state = false
+    await page.settle(frames: 30)
+    #expect(page.spoken == ["Behind"])
+    try await page.press("Behind")
+    #expect(model.sent == ["pressed", "go", "behind"], "the page takes a finger again")
+  }
+
+  @Test(arguments: HomeTab.allCases) func eachTabIsThereAndSaysWhichIsOpen(tab: HomeTab) async throws {
+    let names = ["Home", "Messages", "Activity", "You"], at = try #require(HomeTab.allCases.firstIndex(of: tab))
+    let model = Played<HomeTab, HomeTab>(tab) { $1 }
+    let page = await Hosted(Watched(model: model) { state, send in TabsBar(active: state, marks: TabMarks(), open: send) })
+    #expect(page.spoken == names)
+    #expect(page.stops.map { $0.traits.contains(.selected) } == names.indices.map { $0 == at })
+    for (other, name) in zip(HomeTab.allCases, names) {
+      try await page.press(name)
+      #expect(model.sent.last == other)
+      #expect(try page.stop(name).traits.contains(.selected))
+    }
+  }
+
   /// Every row of a sheet has a place of its own, one under the other.
   @Test(arguments: ["K-3-messages:part=actions", "K-3-messages:part=attach", "K-5-calls:part=output", "K-4-sheets:part=question", "K-4-sheets:part=explainer"], [1.0, 3.1])
   func whatStandsInASheetDoesNotOverlap(id: String, text: Double) async throws {
@@ -416,6 +461,23 @@ private struct SheetPage: View {
         Text(verbatim: "Inside").frame(height: 100).background { Marked() }
       }
     }
+  }
+}
+
+/// A sheet with a field and a button, over a page with one.
+private struct FieldSheet: View {
+  let model: Played<Bool, String>
+  var leavesIn = 5.0
+
+  var body: some View {
+    Button { model.send("behind") } label: { Text(verbatim: "Behind").frame(maxWidth: .infinity, maxHeight: .infinity) }
+      .withSheet(isOpen: model.state, onClose: {}) {
+        BottomSheet(size: .small, title: "Sheet", onClose: {}) {
+          LabelledField(label: "Field", text: "", kind: .invite, submit: { model.send("go") }) { model.send($0) }
+          WideButton(title: "Go on") { model.send("pressed") }
+        }
+      }
+      .environment(\.sheetLeaves, leavesIn)
   }
 }
 

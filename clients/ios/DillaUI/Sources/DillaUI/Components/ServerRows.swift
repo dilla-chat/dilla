@@ -64,7 +64,7 @@ struct ServerRowView: View {
     // no role: "Server actions" in the list of the row.
     .highPriorityGesture(LongPressGesture().onEnded { _ in actions() })
     .isOneButton()
-    .accessibilityLabel(Text(said: row.name)).accessibilityValue(Text(said: [row.isOpen ? Words.c1C3ServerOpenNow() : "", row.mark.spoken, count ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")))
+    .accessibilityLabel(Text(said: row.name)).accessibilityValue(Text(said: [row.isOpen ? Words.c1C3ServerOpenNow() : "", count ?? "", row.mark.spoken].filter { !$0.isEmpty }.joined(separator: " · ")))
     .offers([ReaderAction(Words.createActions(), actions)])
   }
 

@@ -178,9 +178,9 @@ struct HomeHeader: View {
       .buttonStyle(.plain)
       .isOneButton()
       .accessibilityLabel(Text(said: spoken)).accessibilityAddTraits(.isHeader)
-      // A stop of its own: the name says where it leads, not who is there. A finger goes through it.
+      // A stop of its own: the name says where it leads, not who is there. A finger goes through it. The open list says it for each server.
       .overlayPreferenceValue(LinePlace.self) { place in
-        if let place, let line {
+        if let place, let line, !isOpen {
           GeometryReader { space in
             // The middle of the button is the name's, also where a large line reaches over it.
             let top = max(space[place].minY, space.size.height / 2 + 1)
