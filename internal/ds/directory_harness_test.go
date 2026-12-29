@@ -114,6 +114,7 @@ func (h *dsHarness) keyPackageOwner(t *testing.T) (id.ID, auth.Session, []byte, 
 	if len(info.SignatureKey) != 32 {
 		t.Fatalf("the fixture KeyPackage's leaf key is %d bytes, want 32", len(info.SignatureKey))
 	}
+	h.fixtureUser(t, user, device)
 	h.accountWithKey(t, user, device, info.SignatureKey)
 	return device, auth.Session{UserID: user, DeviceID: device, Scope: auth.ScopeEnrolled}, blob, info
 }

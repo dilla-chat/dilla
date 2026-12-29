@@ -1,14 +1,15 @@
 //! Group configuration: the ciphersuite, the three GroupContext extensions, the leaf capabilities
 //! and the KeyPackage builder (protocol/01-groups.md, R11).
 
-use super::{DILLA_BINDING, DillaBinding, DillaProvider, GroupKind, MlsError, past_epoch_policy};
+use super::{
+    CIPHERSUITE, DillaBinding, DillaProvider, GroupKind, MlsError, context_extensions,
+    leaf_capabilities, past_epoch_policy,
+};
 use crate::error::ProtocolError;
 use openmls::extensions::ExternalSendersExtension;
 use openmls::prelude::*;
 use openmls_basic_credential::SignatureKeyPair;
 
-/// The mandatory-to-implement suite, the only one at v1 (protocol/01-groups.md).
-pub const CIPHERSUITE: Ciphersuite = Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519;
 /// Application ciphertext is padded to a multiple of this (RFC 9420 section 6.3.1).
 pub const PADDING_SIZE: usize = 256;
 /// Clients publish KeyPackages with a 90-day lifetime (protocol/01 "Joining").
@@ -19,13 +20,7 @@ pub const INACTIVITY_REMOVE_DAYS: u64 = 90;
 /// The DS batches at most this many Adds into one commit.
 pub const MAX_ADDS_PER_COMMIT: usize = 256;
 
-/// Builds the three GroupContext extensions, in this order:
-///   1. `RequiredCapabilities` naming only `ExtensionType::Unknown(0xF001)` (D2)
-///   2. `ExternalSenders`, only when `ext_senders` is `Some`
-///   3. `Unknown(0xF001, UnknownExtension(binding.encode()))` - the payload
-///
-/// `Extensions` preserves insertion order and rejects duplicate types, so this order is the wire
-/// order; do not build a second set and expect byte-identity unless you preserve it.
+/// `context_extensions` for a group of the binding's kind: external senders only where it has them.
 pub fn group_context_extensions(
     binding: &DillaBinding,
     ext_senders: Option<ExternalSendersExtension>,
@@ -33,38 +28,7 @@ pub fn group_context_extensions(
     if ext_senders.is_some() && !binding.kind.has_external_sender() {
         return Err(ProtocolError::ExternalSenderForbidden.into());
     }
-    let mut items = vec![Extension::RequiredCapabilities(
-        RequiredCapabilitiesExtension::new(&[DILLA_BINDING], &[], &[CredentialType::Basic]),
-    )];
-    if let Some(senders) = ext_senders {
-        items.push(Extension::ExternalSenders(senders));
-    }
-    items.push(binding.to_extension());
-    Extensions::try_from(items).map_err(|e| MlsError::OpenMls(format!("{e:?}")))
-}
-
-/// Every dilla leaf advertises 0xF001. A KeyPackage that does not is rejected on Add with
-/// `ProposalValidationError::InsufficientCapabilities` (gap-4 section 5).
-///
-/// It also advertises `last_resort` (type 10). RFC 9420 section 10.1 requires every extension a
-/// KeyPackage carries to be listed in its leaf's capabilities, and `last_resort` is not one of the
-/// default types exempt from that (gap-5 section 4.2): without it `KeyPackageIn::validate` refuses
-/// every package `build_key_package(.., true)` builds with `UnsupportedExtension`, and each device
-/// must keep one last-resort package on the instance (protocol/01, "Joining").
-pub fn leaf_capabilities() -> Capabilities {
-    Capabilities::new(
-        None,
-        // Preserve the three suites advertised by OpenMLS 0.9.0's default list on the wire.
-        // Dilla creates groups with CIPHERSUITE; the other two remain capability declarations.
-        Some(&[
-            CIPHERSUITE,
-            Ciphersuite::MLS_128_DHKEMP256_AES128GCM_SHA256_P256,
-            Ciphersuite::MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519,
-        ]),
-        Some(&[DILLA_BINDING, ExtensionType::LastResort]),
-        None,
-        Some(&[CredentialType::Basic]),
-    )
+    context_extensions(binding, ext_senders).map_err(|e| MlsError::OpenMls(format!("{e:?}")))
 }
 
 pub fn create_config(
@@ -238,11 +202,10 @@ pub fn rotate_external_senders_extensions(
 #[cfg(test)]
 mod tests {
     use super::*;
-    // Named only by the tests below: the module's own code reaches the type through
-    // `DILLA_BINDING`, so importing the id at module level would be an unused import under
+    // Named only by the tests below, so importing them at module level would be an unused import under
     // `-D warnings`.
     use crate::ids::InstanceId;
-    use crate::mls::DILLA_BINDING_ID;
+    use crate::mls::{DILLA_BINDING, DILLA_BINDING_ID};
 
     fn binding(kind: GroupKind) -> DillaBinding {
         DillaBinding {

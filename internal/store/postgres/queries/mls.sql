@@ -157,8 +157,9 @@ SELECT * FROM mls_members WHERE group_id = $1 AND removed_epoch IS NULL ORDER BY
 
 -- name: ListBarredMembers :many
 SELECT m.* FROM mls_members m JOIN devices d ON d.id = m.device_id
+  JOIN users u ON u.id = d.user_id
 WHERE m.group_id = $1 AND m.removed_epoch IS NULL
-  AND (d.quarantined_at IS NOT NULL OR d.revoked_at IS NOT NULL)
+  AND (d.quarantined_at IS NOT NULL OR d.revoked_at IS NOT NULL OR u.deleted_at IS NOT NULL)
 ORDER BY m.leaf_index;
 
 -- name: GroupsForDevice :many
@@ -177,6 +178,9 @@ WHERE device_id = $1 AND last_resort = 1 AND kp_ref <> $2;
 -- name: DeleteKeyPackage :exec
 DELETE FROM key_packages WHERE device_id = $1 AND kp_ref = $2;
 
+-- name: ReturnKeyPackage :exec
+UPDATE key_packages SET consumed_at = NULL WHERE device_id = $1 AND kp_ref = $2;
+
 -- name: TakeKeyPackage :one
 -- FOR UPDATE SKIP LOCKED is the one difference from the SQLite form: on Postgres two concurrent
 -- takes for one device read the same snapshot, and a join storm makes that routine.
@@ -184,7 +188,7 @@ UPDATE key_packages SET consumed_at = sqlc.arg(now)
 WHERE key_packages.device_id = sqlc.arg(device_id) AND key_packages.kp_ref = (
   SELECT kp.kp_ref FROM key_packages kp
   WHERE kp.device_id = sqlc.arg(device_id) AND kp.consumed_at IS NULL AND kp.last_resort = 0
-        AND kp.expires > sqlc.arg(now)
+        AND kp.expires > sqlc.arg(outlives)
   ORDER BY kp.expires DESC, kp.kp_ref LIMIT 1
   FOR UPDATE SKIP LOCKED)
 RETURNING *;

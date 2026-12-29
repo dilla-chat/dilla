@@ -444,6 +444,8 @@ type Devices interface {
 	RevokeDevice(ctx context.Context, deviceID id.ID, at int64) error
 	PutDeviceList(ctx context.Context, l DeviceListRow) error
 	GetDeviceList(ctx context.Context, userID id.ID) (DeviceListRow, error)
+	// DeviceListHistorySize is how many lists the user has published and their blobs' bytes.
+	DeviceListHistorySize(ctx context.Context, userID id.ID) (DeviceListHistorySize, error)
 	// ListDeviceListsAfter is the history read of GET /v1/users/{id}/device-list?after= (L-HTTP-56).
 	ListDeviceListsAfter(ctx context.Context, userID id.ID, after uint64, limit int32) ([]DeviceListRow, error)
 	// CountLiveDevicesByUser counts the user's unrevoked devices (the per-user cap, Q04).
@@ -467,6 +469,8 @@ type Sessions interface {
 	DeleteSessionsByDevice(ctx context.Context, deviceID id.ID) (int64, error)
 	DeleteSessionsByUser(ctx context.Context, userID id.ID) (int64, error)
 	CountSessionsByDevice(ctx context.Context, deviceID id.ID) (int64, error)
+	// DeviceHasSession reports whether the device holds a session of the scope that is good at now.
+	DeviceHasSession(ctx context.Context, deviceID id.ID, scope uint8, now int64) (bool, error)
 	DeleteOldestSessionForDevice(ctx context.Context, deviceID id.ID) error
 	PruneSessions(ctx context.Context, now int64) (int64, error)
 }
@@ -612,8 +616,8 @@ type MLS interface {
 	ReissueProposal(ctx context.Context, oldRef []byte, p ProposalRow) error // keeps action_id
 	ReplaceMembers(ctx context.Context, groupID id.ID, epoch uint64, m []MemberRow) error
 	ListMembers(ctx context.Context, groupID id.ID) ([]MemberRow, error)
-	// ListBarredMembers is the group's live leaves whose device is quarantined or revoked: the
-	// reconcile sweeper's one query per group for the Removes those devices are owed.
+	// ListBarredMembers is the group's live leaves whose device is quarantined or revoked, or whose
+	// account is deleted: the reconcile sweeper's one query per group for the Removes they are owed.
 	ListBarredMembers(ctx context.Context, groupID id.ID) ([]MemberRow, error)
 	GroupsForDevice(ctx context.Context, deviceID id.ID) ([]id.ID, error)
 	// GroupsForTarget is Plan 2's P2-D3: the OPEN groups of one kind bound to one
@@ -627,9 +631,14 @@ type MLS interface {
 	// limit of them.
 	ListIdleCallGroups(ctx context.Context, cutoff int64, limit int32) ([]GroupRow, error)
 	PutKeyPackages(ctx context.Context, deviceID id.ID, kps []KeyPackageRow) error
-	TakeKeyPackage(ctx context.Context, deviceID id.ID, now int64) (KeyPackageRow, error)
-	CountKeyPackages(ctx context.Context, deviceID id.ID, now int64) (int64, error)
-	HasCurrentLastResortKeyPackage(ctx context.Context, deviceID id.ID, now int64) (bool, error)
+	// TakeKeyPackage, CountKeyPackages and HasCurrentLastResortKeyPackage see only packages that
+	// expire after outlives: KeyPackageTakeable for one that is about to be used, KeyPackageStocked
+	// for what a device is told it has left.
+	TakeKeyPackage(ctx context.Context, deviceID id.ID, now, outlives int64) (KeyPackageRow, error)
+	CountKeyPackages(ctx context.Context, deviceID id.ID, outlives int64) (int64, error)
+	HasCurrentLastResortKeyPackage(ctx context.Context, deviceID id.ID, outlives int64) (bool, error)
+	// ReturnKeyPackage makes a taken package available again: it was not used.
+	ReturnKeyPackage(ctx context.Context, deviceID id.ID, kpRef []byte) error
 	// DeleteKeyPackage removes one package from a device's directory, consumed or not, last
 	// resort or not. Deleting a package that is not there is not an error.
 	DeleteKeyPackage(ctx context.Context, deviceID id.ID, kpRef []byte) error

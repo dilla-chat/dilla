@@ -52,6 +52,8 @@ type Options struct {
 	// ProductionACL runs the instance with the seams production wires (dilladtest.HostOptions):
 	// the scenario builds community structure and its kicks and revocations go through /v1.
 	ProductionACL bool
+	// MarkRevoked is dilladtest.HostOptions.MarkRevoked.
+	MarkRevoked func(ctx context.Context, h *dilladtest.Host, device id.ID) error
 	// SFU starts the harness call service for native voice signal fixtures.
 	SFU bool
 }
@@ -95,6 +97,7 @@ func Start(tb testing.TB, o Options) *Harness {
 		Clock:         o.Clock,
 		LogLevel:      o.LogLevel,
 		ProductionACL: o.ProductionACL,
+		MarkRevoked:   o.MarkRevoked,
 		SFU:           o.SFU,
 		// Free ports, never the 7880/7882 default: parallel shards and jobs each start their own SFU.
 		// The host leases them and holds them until the SFU stops, so no other test takes one.

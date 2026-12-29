@@ -268,7 +268,9 @@ func (d *DS) AcceptBotMessage(ctx context.Context, r BotMessageRequest) (BotMess
 }
 
 // ResolveBotMessage consults the immutable receipt first. A missing attempt is
-// durably closed at the current generation, or marked unknown after restore.
+// durably closed at the current generation, or marked unknown after restore. It takes the Bot's leaf in the
+// group, or its access: between the commit that removes its leaf and the one that adds it again
+// (leaflife.go) a refused send must be closed too, or the operation could never have a successor.
 func (d *DS) ResolveBotMessage(ctx context.Context, r BotMessageResolveRequest) (BotMessageResult, error) {
 	if err := validateBotResolveRequest(r); err != nil {
 		return BotMessageResult{}, err
@@ -277,6 +279,7 @@ func (d *DS) ResolveBotMessage(ctx context.Context, r BotMessageResolveRequest) 
 	if err != nil {
 		return BotMessageResult{}, err
 	}
+	access, accessErr := d.opts.ACL.Eligible(ctx, r.GroupID, r.Session.UserID)
 	var result BotMessageResult
 	err = d.opts.Store.Tx(ctx, func(tx store.Repository) error {
 		installation, _, err := d.lockManagedKeyPackageAuthority(ctx, tx, r.Session, r.InstallationID)
@@ -315,7 +318,10 @@ func (d *DS) ResolveBotMessage(ctx context.Context, r BotMessageResolveRequest) 
 		if err != nil {
 			return err
 		}
-		if !currentLeaf {
+		if !currentLeaf && accessErr != nil {
+			return accessErr
+		}
+		if !currentLeaf && !access {
 			return errLeafNotCurrent()
 		}
 		if err := d.requireGroupCapabilityTx(ctx, tx, r.Session, group); err != nil {

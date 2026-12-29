@@ -50,12 +50,12 @@ func TestSubInterfacesMatchTheContract(t *testing.T) {
 			"RevokeDevice", "SetDeviceLabel", "TouchDevice", "UpdateDeviceCredential", "FinalizeBotDeviceCredential",
 			// dilla-web-2a task 5 (L-SQL-21): the device-list history read (L-HTTP-56) and the
 			// per-user device cap and enrolment rate (L-HTTP-54, Q04).
-			"CountLiveDevicesByUser", "ListDeviceCreationsSince", "ListDeviceListsAfter",
+			"CountLiveDevicesByUser", "DeviceListHistorySize", "ListDeviceCreationsSince", "ListDeviceListsAfter",
 			"LockUserForDeviceRegistration", "CountLiveUnlistedDevicesByUser", "ListLiveDeviceCreationsSince",
 		}},
 		{"Sessions", reflect.TypeOf((*store.Sessions)(nil)).Elem(), []string{
 			"CountSessionsByDevice", "CreateSession", "DeleteOldestSessionForDevice",
-			"DeleteSession", "DeleteSessionsByDevice", "DeleteSessionsByUser",
+			"DeleteSession", "DeleteSessionsByDevice", "DeleteSessionsByUser", "DeviceHasSession",
 			"GetSessionByHash", "PruneSessions", "SetSessionVersions", "TouchSession",
 		}},
 		{"Auth", reflect.TypeOf((*store.Auth)(nil)).Elem(), []string{
@@ -115,7 +115,7 @@ func TestSubInterfacesMatchTheContract(t *testing.T) {
 			// DeleteKeyPackage is the hardening-C follow-up's: ProposeAdd deletes a directory
 			// package that is not bound to its device (one stored before uploads were bound)
 			// instead of proposing it, and a last-resort package has no other way out.
-			"DeleteKeyPackage",
+			"DeleteKeyPackage", "ReturnKeyPackage",
 			// The pending-join queue: deviation B13 names QueuePendingJoins/TakePendingJoins,
 			// and Plan 2 task 7 (Plan 1 follow-up card 8) lands them with the length its tests
 			// and the debug state read and the paged walk the sweeper re-drives a stalled

@@ -1708,9 +1708,9 @@ impl WebDriver {
 
     /// `forge_device` → `{device_id, version}` (task 10's forged-list case): a second device of the peer, enrolled as
     /// `enrol` enrols one, whose signed-list entry names it with its id and DSK but at tier Native while its MLS
-    /// credential says Browser. The instance checks a joiner's id, key and listing (`checkExternalJoiner`), not its
-    /// tier, so it admits the device's leaf; a validating client fails it (`check_leaf`, `E_TIER_MISMATCH`). The
-    /// device acts as `actor: "second"`.
+    /// credential says Browser. A validating client fails such a leaf (`check_leaf`, `E_TIER_MISMATCH`), and the
+    /// instance does not take the device, so the verb answers its refusal. A device that is taken
+    /// acts as `actor: "second"`.
     fn forge_device(&mut self) -> Result<Value, TestkitError> {
         let name = self.peer().name.clone();
         let password = self

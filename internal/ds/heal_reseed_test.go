@@ -15,12 +15,16 @@ package ds_test
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"errors"
+	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/dilla-chat/dilla/internal/auth"
 	"github.com/dilla-chat/dilla/internal/cborx"
 	"github.com/dilla-chat/dilla/internal/ds"
+	"github.com/dilla-chat/dilla/internal/ds/dstest"
 	"github.com/dilla-chat/dilla/internal/id"
 	"github.com/dilla-chat/dilla/internal/mlswasi"
 	"github.com/dilla-chat/dilla/internal/store"
@@ -42,7 +46,7 @@ func TestAReseedAheadOfRestoredEpochIsRefusedEvenWithAnIncompleteTail(t *testing
 		inst.Release()
 		t.Fatal(err)
 	}
-	processed, err := advanced.Process(ctx, fixtureFile(t, "commits/09.mls"))
+	processed, err := advanced.Process(ctx, g.own.nextCommit)
 	if err != nil || processed.Staged == nil {
 		t.Fatalf("process advancing commit: staged=%v err=%v", processed.Staged, err)
 	}
@@ -208,18 +212,22 @@ const (
 	enrolOtherKey
 	// enrolUnlisted: the device is registered under its leaf key, but its user's list omits it.
 	enrolUnlisted
+	// enrolOtherTier: the device's user's list gives it a tier it does not have.
+	enrolOtherTier
+	// enrolOtherIdentity: the device's account holds another device's identity keys, and lists it.
+	enrolOtherIdentity
 )
 
 // enrolLeaves makes the devices of a seeded group's leaves devices of this instance, as signup and
-// pairing leave them: one user per distinct user id with an SSK, one device row per leaf, one
-// signed device list per user. how decides each leaf's enrolment; nil is enrolHonest for all.
+// pairing leave them: one user per distinct user id, under the identity of its first leaf
+// (dstest.FixtureIdentity), one device row per leaf, one signed device list per user. how decides each leaf's enrolment; nil is enrolHonest for all.
 func (h *dsHarness) enrolLeaves(t *testing.T, groupID id.ID, how func(leaf uint32) leafEnrolment) {
 	t.Helper()
 	members, err := h.repo.ListMembers(context.Background(), groupID)
 	if err != nil {
 		t.Fatalf("ListMembers: %v", err)
 	}
-	ssk := testSSK(0x75)
+	signers := map[id.ID]ed25519.PrivateKey{}
 	lists := map[id.ID][]listEntry{}
 	var order []id.ID
 	for _, m := range members {
@@ -230,9 +238,11 @@ func (h *dsHarness) enrolLeaves(t *testing.T, groupID id.ID, how func(leaf uint3
 		if _, seen := lists[m.UserID]; !seen {
 			order = append(order, m.UserID)
 			lists[m.UserID] = nil
-			if _, err := h.repo.GetUser(context.Background(), m.UserID); err != nil {
-				h.userWithSSK(t, m.UserID, ssk)
+			identity := m.DeviceID
+			if e == enrolOtherIdentity {
+				identity = id.New()
 			}
+			signers[m.UserID] = h.fixtureUser(t, m.UserID, identity)
 		}
 		switch e {
 		case enrolNone:
@@ -245,26 +255,30 @@ func (h *dsHarness) enrolLeaves(t *testing.T, groupID id.ID, how func(leaf uint3
 			h.accountWithKey(t, m.UserID, m.DeviceID, m.SignatureKey)
 		default:
 			h.accountWithKey(t, m.UserID, m.DeviceID, m.SignatureKey)
-			lists[m.UserID] = append(lists[m.UserID], listEntry{DeviceID: m.DeviceID[:], DSKPub: m.SignatureKey, AddedAt: 1})
+			entry := listEntry{DeviceID: m.DeviceID[:], DSKPub: m.SignatureKey, AddedAt: 1}
+			if e == enrolOtherTier {
+				entry.Tier = 1
+			}
+			lists[m.UserID] = append(lists[m.UserID], entry)
 		}
 	}
 	for _, user := range order {
-		h.publishDeviceList(t, user, signedDeviceList(t, ssk, user, lists[user]))
+		h.publishDeviceList(t, user, signedDeviceList(t, signers[user], user, lists[user]))
 	}
 }
 
-// enrolledGroup is h.group with every leaf of the fixture a real device of this instance: a reseed
-// adopts the uploaded tree only when every leaf passes the Add clause (G2b), so a test of an
-// accepted reseed needs the fixture's 1,500 devices to exist as signup left them.
+// enrolledGroup is an honestly registered group of the registration fixture, with a commit to follow.
+// A reseed adopts the uploaded tree only when every leaf passes the Add clause (G2b), so a test of an
+// accepted reseed needs every leaf to be a real device of this instance. The 1,500-leaf fixture
+// cannot be that: it gives one user's devices different identity keys (dstest.FixtureIdentity).
 func (h *dsHarness) enrolledGroup(t *testing.T) *dsMessageGroup {
 	t.Helper()
-	got, session := h.mustRegister(t)
-	h.enrolLeaves(t, got.GroupID, nil)
-	row, err := h.repo.GetGroup(context.Background(), got.GroupID)
-	if err != nil {
-		t.Fatalf("GetGroup: %v", err)
-	}
-	g := &dsMessageGroup{id: got.GroupID, device: session.DeviceID, session: session, epoch: row.Epoch}
+	got, session := h.mustRegisterOneLeaf(t, "self-update")
+	h.acl.allow(session.UserID)
+	f := registrationFixture(t).groups["self-update"]
+	g := &dsMessageGroup{id: got.GroupID, device: session.DeviceID, session: session, own: &reseedMaterial{
+		tree: f.ratchetTree, groupInfo: f.groupInfo, nextCommit: f.commit, nextGroupInfo: f.commitGroupInfo,
+	}}
 	if h.sessions == nil {
 		h.sessions = map[id.ID]auth.Session{}
 	}
@@ -272,12 +286,49 @@ func (h *dsHarness) enrolledGroup(t *testing.T) *dsMessageGroup {
 	return g
 }
 
+// seededOneLeafGroup is the registration fixture's group written straight to the store: an instance
+// refuses to register a leaf that a test wants to see refused later.
+func (h *dsHarness) seededOneLeafGroup(t *testing.T, s auth.Session) *dsMessageGroup {
+	t.Helper()
+	return h.seededGroup(t, "self-update", s)
+}
+
+func (h *dsHarness) seededGroup(t *testing.T, name string, s auth.Session) *dsMessageGroup {
+	t.Helper()
+	f := registrationFixture(t).groups[name]
+	if err := dstest.SeedGroup(context.Background(), h.ds, h.repo, h.wasm, testInstanceKeys(t).ExternalSenderKeyID,
+		h.clk.Now().Unix(), dstest.Group{
+			GroupID: f.groupID, Binding: f.binding, GroupInfo: f.groupInfo, RatchetTree: f.ratchetTree,
+		}); err != nil {
+		t.Fatalf("seed the group: %v", err)
+	}
+	return &dsMessageGroup{id: f.groupID, device: s.DeviceID, session: s,
+		own: &reseedMaterial{tree: f.ratchetTree, groupInfo: f.groupInfo}}
+}
+
+// enrolledGroupAfterACommit is enrolledGroup one epoch on: its next commit accepted.
+func (h *dsHarness) enrolledGroupAfterACommit(t *testing.T) *dsMessageGroup {
+	t.Helper()
+	ctx := context.Background()
+	g := h.enrolledGroup(t)
+	if _, err := h.ds.Commit(ctx, g.session, g.id, ds.CommitRequest{
+		Epoch: g.epoch, Commit: g.own.nextCommit, GroupInfo: g.own.nextGroupInfo,
+	}); err != nil {
+		t.Fatalf("the group's self-update: %v", err)
+	}
+	tree, err := h.ds.Tree(ctx, g.id, g.session)
+	if err != nil {
+		t.Fatalf("Tree: %v", err)
+	}
+	g.epoch++
+	g.own = &reseedMaterial{tree: tree.RatchetTree, groupInfo: g.own.nextGroupInfo, pastCommit: g.own.nextCommit}
+	return g
+}
+
 // G2b: a reseed whose tree holds a leaf that would not pass the Add clause is refused, and the group
 // is left exactly as the restore left it (epoch-unknown, the restored member rows, no handshake
-// row). Each case spoils one leaf - leaf 7, not the healer's - of an otherwise honest group; the
-// honest reseed of the same group is accepted (TestAHealWithNoBlobReseedsFromTheSuppliedTree).
+// row). Each case spoils the one leaf of an otherwise honest group; the honest reseed of the same group is accepted (TestAHealWithNoBlobReseedsFromTheSuppliedTree).
 func TestAReseedRefusesATreeWithALeafThatWouldNotPassTheAddClause(t *testing.T) {
-	const spoiled = 7
 	for _, c := range []struct {
 		name string
 		how  leafEnrolment
@@ -291,35 +342,22 @@ func TestAReseedRefusesATreeWithALeafThatWouldNotPassTheAddClause(t *testing.T) 
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newDSHarness(t)
-			got, session := h.mustRegister(t)
-			h.enrolLeaves(t, got.GroupID, func(leaf uint32) leafEnrolment {
-				if leaf == spoiled {
-					return c.how
-				}
-				return enrolHonest
-			})
-			members, err := h.repo.ListMembers(context.Background(), got.GroupID)
+			ctx := context.Background()
+			f := registrationFixture(t)
+			session := auth.Session{UserID: f.userID, DeviceID: f.deviceID, Scope: auth.ScopeEnrolled}
+			h.registrationChannel(t, 0, 0)
+			g := h.seededOneLeafGroup(t, session)
+			h.enrolLeaves(t, g.id, func(uint32) leafEnrolment { return c.how })
+			members, err := h.repo.ListMembers(ctx, g.id)
 			if err != nil {
 				t.Fatalf("ListMembers: %v", err)
 			}
+			tree, groupInfo := h.restoreWithoutBlob(t, g)
 			if c.acl {
-				for _, m := range members {
-					if m.LeafIndex == spoiled {
-						h.acl.forbid(m.UserID)
-					}
-				}
+				h.acl.forbid(f.userID)
 			}
-			g := &dsMessageGroup{id: got.GroupID, device: session.DeviceID, session: session, epoch: 6}
-			tree := h.currentTree(t, g)
-			groupInfo := h.groupInfoAt(t, g, g.Epoch())
-			if err := h.ds.OnRestore(context.Background(), h.generation(t)+1); err != nil {
-				t.Fatalf("OnRestore: %v", err)
-			}
-			h.destroyStateBlob(t, g)
 
-			_, err = h.ds.Heal(context.Background(), session, g.id, ds.HealRequest{
-				GroupInfo: groupInfo, RatchetTree: tree,
-			})
+			_, err = h.ds.Heal(ctx, session, g.id, ds.HealRequest{GroupInfo: groupInfo, RatchetTree: tree})
 			if !hasRule(err, c.rule) {
 				t.Fatalf("got %v, want E_COMMIT_INVALID/%s", err, c.rule)
 			}
@@ -335,6 +373,112 @@ func TestAReseedRefusesATreeWithALeafThatWouldNotPassTheAddClause(t *testing.T) 
 			}
 		})
 	}
+}
+
+// A reseed judges every leaf of the tree, under its own user's account and list: three members of three
+// accounts are adopted, and one bad leaf refuses the tree whoever holds it.
+func TestAReseedJudgesEveryMembersLeaf(t *testing.T) {
+	f := registrationFixture(t)
+	for _, c := range []struct {
+		name string
+		how  leafEnrolment
+	}{
+		{"honest", enrolHonest},
+		{"unknown device", enrolNone},
+		{"another key", enrolOtherKey},
+		{"not in the list", enrolUnlisted},
+		{"another tier in the list", enrolOtherTier},
+		{"another account's identity keys", enrolOtherIdentity},
+	} {
+		for bad := range uint32(3) {
+			t.Run(fmt.Sprintf("%s, leaf %d", c.name, bad), func(t *testing.T) {
+				onEachEngine(t, func(t *testing.T, h *dsHarness) {
+					session := auth.Session{UserID: f.userID, DeviceID: f.deviceID, Scope: auth.ScopeEnrolled}
+					h.registrationChannel(t, 0, 0)
+					g := h.seededGroup(t, "three-members", session)
+					h.enrolLeaves(t, g.id, func(leaf uint32) leafEnrolment {
+						if leaf == bad {
+							return c.how
+						}
+						return enrolHonest
+					})
+					members, err := h.repo.ListMembers(context.Background(), g.id)
+					if err != nil || len(members) != 3 {
+						t.Fatalf("%d members (%v), want 3", len(members), err)
+					}
+					for _, m := range members {
+						h.acl.allow(m.UserID)
+					}
+					tree, groupInfo := h.restoreWithoutBlob(t, g)
+					_, err = h.ds.Heal(context.Background(), session, g.id, ds.HealRequest{GroupInfo: groupInfo, RatchetTree: tree})
+					if c.how == enrolHonest {
+						if err != nil || h.epochUnknown(t, g.id) {
+							t.Fatalf("an honest reseed: %v (epoch unknown: %v)", err, h.epochUnknown(t, g.id))
+						}
+						return
+					}
+					if !hasRule(err, "add_key_package") {
+						t.Fatalf("got %v, want E_COMMIT_INVALID/add_key_package", err)
+					}
+					if !h.epochUnknown(t, g.id) {
+						t.Fatal("a refused reseed must leave the group epoch-unknown")
+					}
+				})
+			})
+		}
+	}
+}
+
+// The resync of an account that was deleted after it: the replay takes it, the live route does not, and
+// the leaf is owed a Remove by the next sweep.
+func TestAReplayedResyncOfADeletedAccountIsTakenAndItsLeafIsRemoved(t *testing.T) {
+	f := registrationFixture(t)
+	onEachEngine(t, func(t *testing.T, h *dsHarness) {
+		ctx := context.Background()
+		session := auth.Session{UserID: f.userID, DeviceID: f.deviceID, Scope: auth.ScopeEnrolled}
+		h.registrationChannel(t, 0, 0)
+		g := h.seededGroup(t, "three-members", session)
+		h.enrolLeaves(t, g.id, nil)
+		members, err := h.repo.ListMembers(ctx, g.id)
+		if err != nil {
+			t.Fatalf("ListMembers: %v", err)
+		}
+		before := map[uint32][2]id.ID{}
+		for _, m := range members {
+			h.acl.allow(m.UserID)
+			before[m.LeafIndex] = [2]id.ID{m.DeviceID, m.UserID}
+		}
+		gone := members[1]
+		identity, _, _ := h.memberIdentity(t, g.id, gone.LeafIndex)
+		landed := landedAt(identity, gone.SignatureKey)
+		applied := []mlswasi.AppliedProposal{{Kind: mlswasi.ProposalRemove, TargetLeaf: &gone.LeafIndex}}
+		replay := func() error {
+			_, err := ds.CheckHealedExternalCommitForTest(h.ds, ctx, g.id, before, landed, applied)
+			return err
+		}
+		if err := h.repo.TombstoneUser(ctx, gone.UserID, h.clk.Now().Unix()); err != nil {
+			t.Fatalf("TombstoneUser: %v", err)
+		}
+		if err := replay(); err != nil {
+			t.Fatalf("the replayed resync: %v", err)
+		}
+		if err := ds.CheckExternalJoinerForTest(h.ds, ctx, auth.Session{UserID: gone.UserID, DeviceID: gone.DeviceID, Scope: auth.ScopeEnrolled},
+			g.id, landed, 1_500, false); !hasRule(err, "external_joiner") {
+			t.Fatalf("a live resync: got %v, want E_COMMIT_INVALID/external_joiner", err)
+		}
+		if _, err := h.ds.Sweep(ctx); err != nil {
+			t.Fatalf("Sweep: %v", err)
+		}
+		rows, err := h.repo.ListProposals(ctx, g.id, h.groupRow(t, g.id).Epoch, true)
+		if err != nil {
+			t.Fatalf("ListProposals: %v", err)
+		}
+		if !slices.ContainsFunc(rows, func(r store.ProposalRow) bool {
+			return r.Origin == 0 && r.TargetDevice != nil && *r.TargetDevice == gone.DeviceID && r.KeyPackage == nil
+		}) {
+			t.Fatalf("no Remove of the deleted account's leaf among %d proposals", len(rows))
+		}
+	})
 }
 
 // T2: the key check on a replayed resync (checkHealedExternalCommit) is pinned. A replayed external

@@ -28,6 +28,16 @@ type dsMessageGroup struct {
 	device  id.ID
 	session auth.Session
 	epoch   uint64
+	// own is the group's own handshake material, for a group that is not the ds-1500 fixture's.
+	own *reseedMaterial
+}
+
+// reseedMaterial is what a healer of an enrolledGroup uploads: the group's current tree and GroupInfo,
+// and the next commit with the GroupInfo of the epoch it makes, where the fixture holds one.
+type reseedMaterial struct {
+	tree, groupInfo           []byte
+	nextCommit, nextGroupInfo []byte
+	pastCommit                []byte
 }
 
 func (g *dsMessageGroup) Epoch() uint64 { return g.epoch }

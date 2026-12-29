@@ -68,9 +68,8 @@ func (d *DS) Sweep(ctx context.Context) (SweepReport, error) {
 	}
 	report.ProposalsVoided = voided + closedVoided
 
-	// After the void, which frees the room a voided Add held: a join storm no commit re-drives —
-	// its Adds voided by invariant 6's TTL, or its tail carried across a restart — takes its next
-	// slice here.
+	// A join storm no commit re-drives, such as one whose tail was carried across a restart, takes its
+	// next slice here, if its epoch has room.
 	drained, err := d.drainStalledJoins(ctx)
 	if err != nil {
 		return report, err
@@ -84,6 +83,7 @@ func (d *DS) Sweep(ctx context.Context) (SweepReport, error) {
 		return report, err
 	}
 	report.LeavesReconciled = reconciled
+	d.countUnacceptedLeaves(ctx)
 	d.sweepLeafLives(ctx)
 
 	removed, err := d.removeInactive(ctx)

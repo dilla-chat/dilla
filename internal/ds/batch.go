@@ -66,8 +66,8 @@ type groupSnapshot struct {
 	// leaving is the devices whose leaf an instance Remove of this epoch takes out, also one that ran out: a
 	// member that has read it may still commit it.
 	leaving map[id.ID]bool
-	// adds is the number of outstanding, non-void instance Adds at the group's epoch: what is left
-	// of MaxAddsPerCommit is the room the next slice may take.
+	// adds is the number of instance Adds at the group's epoch, withdrawn ones too, since a commit may
+	// carry those: what is left of MaxAddsPerCommit is the room the next slice may take.
 	adds int
 }
 
@@ -101,11 +101,11 @@ func (d *DS) groupSnapshot(ctx context.Context, groupID id.ID) (groupSnapshot, e
 		if p.Origin == 0 && p.TargetDevice != nil && p.Kind == uint8(mlswasi.ProposalRemove) {
 			snap.leaving[*p.TargetDevice] = true
 		}
-		if p.Origin != 0 || p.VoidAt != nil || p.Kind != uint8(mlswasi.ProposalAdd) {
+		if p.Origin != 0 || p.Kind != uint8(mlswasi.ProposalAdd) {
 			continue
 		}
 		snap.adds++
-		if p.TargetDevice != nil {
+		if p.VoidAt == nil && p.TargetDevice != nil {
 			snap.pending[*p.TargetDevice] = true
 		}
 	}
@@ -143,9 +143,9 @@ func (d *DS) eligibleNow(ctx context.Context, snap groupSnapshot, groupID, devic
 	return d.opts.ACL.Eligible(ctx, groupID, dev.UserID)
 }
 
-// hasOrdinaryKeyPackage reports whether an Add can take a KeyPackage of the device that is still good at the
-// time at. The last-resort one does not count: no Add of a queued device takes it.
+// hasOrdinaryKeyPackage reports whether an Add can take a KeyPackage of the device at the time at. The
+// last-resort one does not count: no Add of a queued device takes it.
 func (d *DS) hasOrdinaryKeyPackage(ctx context.Context, deviceID id.ID, at time.Time) (bool, error) {
-	n, err := d.opts.Store.CountKeyPackages(ctx, deviceID, at.Unix())
+	n, err := d.opts.Store.CountKeyPackages(ctx, deviceID, store.KeyPackageTakeable(at.Unix()))
 	return n > 0, err
 }

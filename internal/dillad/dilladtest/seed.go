@@ -250,7 +250,7 @@ func ControlHandler(h *Host) http.Handler {
 			http.Error(w, "device: "+err.Error(), http.StatusBadRequest)
 			return
 		}
-		if err := h.MarkRevoked(r.Context(), device); err != nil {
+		if err := h.markRevoked(r.Context(), device); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}

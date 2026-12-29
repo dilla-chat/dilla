@@ -117,16 +117,7 @@ func newStateCache(w *mlswasi.Runtime) *stateCache {
 // The import is lazy and per group: a restart with 10,000 groups costs nothing until a request
 // arrives for one of them.
 func (d *DS) withGroup(ctx context.Context, groupID id.ID, fn func(*mlswasi.PublicGroup) error) error {
-	live, err := d.states.acquire(ctx, groupID, func() ([]byte, error) {
-		row, err := d.opts.Store.GetGroup(ctx, groupID)
-		if err != nil {
-			return nil, err
-		}
-		if len(row.PublicGroupState) == 0 {
-			return nil, fmt.Errorf("group %s has no state blob", groupID)
-		}
-		return row.PublicGroupState, nil
-	})
+	live, err := d.states.acquire(ctx, groupID, func() ([]byte, error) { return d.storedState(ctx, groupID) })
 	if err != nil {
 		return err
 	}
@@ -135,9 +126,19 @@ func (d *DS) withGroup(ctx context.Context, groupID id.ID, fn func(*mlswasi.Publ
 	// the whole call sequence. Two concurrent GET /tree on one group — the ordinary joiner path —
 	// would otherwise call api.Function.Call on one module at once and corrupt the guest
 	// allocator, which -race cannot see.
-	live.mu.Lock()
-	defer live.mu.Unlock()
-	return fn(live.group)
+	poisoned := false
+	err = func() error {
+		live.mu.Lock()
+		defer live.mu.Unlock()
+		defer func() { poisoned = live.inst.Poisoned() }()
+		return fn(live.group)
+	}()
+	if poisoned {
+		// A trapped instance answers nothing more, so the next request imports the group anew. Close
+		// has nothing left to close and fails.
+		_ = d.states.evict(context.WithoutCancel(ctx), groupID)
+	}
+	return err
 }
 
 func (c *stateCache) acquire(ctx context.Context, groupID id.ID, load func() ([]byte, error)) (*liveGroup, error) {
@@ -497,4 +498,16 @@ func callIDOf(b Binding) *id.ID {
 	}
 	target := b.TargetID
 	return &target
+}
+
+// storedState is the state blob of the group's last commit.
+func (d *DS) storedState(ctx context.Context, groupID id.ID) ([]byte, error) {
+	row, err := d.opts.Store.GetGroup(ctx, groupID)
+	if err != nil {
+		return nil, err
+	}
+	if len(row.PublicGroupState) == 0 {
+		return nil, fmt.Errorf("group %s has no state blob", groupID)
+	}
+	return row.PublicGroupState, nil
 }

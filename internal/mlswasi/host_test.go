@@ -216,8 +216,8 @@ func TestABIReportsVersionEleven(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ABI: %v", err)
 	}
-	if info.ABIVersion != 11 {
-		t.Errorf("ABIVersion = %d, want 11", info.ABIVersion)
+	if info.ABIVersion != 12 {
+		t.Errorf("ABIVersion = %d, want 12", info.ABIVersion)
 	}
 	if info.E2EEVersion != 1 || info.MediaVersion != 1 {
 		t.Errorf("E2EEVersion/MediaVersion = %d/%d, want 1/1", info.E2EEVersion, info.MediaVersion)
@@ -765,12 +765,12 @@ func TestNewNamesTheMissingExport(t *testing.T) {
 	}
 }
 
-func TestABIVersionIsElevenAndTwentySixExportsAndTheReactorEntryAreRequired(t *testing.T) {
-	if ABIVersion != 11 {
-		t.Fatalf("ABIVersion = %d, want 11", ABIVersion)
+func TestABIVersionIsTwelveAndTwentyNineExportsAndTheReactorEntryAreRequired(t *testing.T) {
+	if ABIVersion != 12 {
+		t.Fatalf("ABIVersion = %d, want 12", ABIVersion)
 	}
-	if len(RequiredExports) != 27 {
-		t.Fatalf("RequiredExports has %d names, want the 26 ABI exports and _initialize", len(RequiredExports))
+	if len(RequiredExports) != 30 {
+		t.Fatalf("RequiredExports has %d names, want the 29 ABI exports and _initialize", len(RequiredExports))
 	}
 	for _, name := range []string{
 		"_initialize",
@@ -781,6 +781,9 @@ func TestABIVersionIsElevenAndTwentySixExportsAndTheReactorEntryAreRequired(t *t
 		"public_group_proposal_inspect",
 		"welcome_key_package_refs",
 		"public_group_roster_extract",
+		"public_group_queue_judge",
+		"public_group_group_info_serves",
+		"public_group_broken_nodes",
 		"private_message_aad",
 		"verify_credential",
 	} {
@@ -799,14 +802,14 @@ func TestABIVersionIsElevenAndTwentySixExportsAndTheReactorEntryAreRequired(t *t
 	if err != nil {
 		t.Fatalf("ABI: %v", err)
 	}
-	if info.ABIVersion != 11 {
-		t.Fatalf("dilla_abi reports abi_version %d, want 11", info.ABIVersion)
+	if info.ABIVersion != 12 {
+		t.Fatalf("dilla_abi reports abi_version %d, want 12", info.ABIVersion)
 	}
 }
 
-// ABI v11 fails closed against an older module. A request built at version 10 against this module is
+// ABI v12 fails closed against an older module. A request built at version 11 against this module is
 // refused the same way, which is the guest's half of the mismatch check.
-func TestAVersionTenRequestIsRefusedByTheVersionElevenModule(t *testing.T) {
+func TestAVersionElevenRequestIsRefusedByTheVersionTwelveModule(t *testing.T) {
 	ctx := context.Background()
 	r := newTestRuntime(t, Options{PoolSize: 1})
 	inst, err := r.Acquire(ctx)
@@ -814,17 +817,17 @@ func TestAVersionTenRequestIsRefusedByTheVersionElevenModule(t *testing.T) {
 		t.Fatalf("Acquire: %v", err)
 	}
 	defer inst.Release()
-	req, err := encodeRequestVersion(10)
+	req, err := encodeRequestVersion(11)
 	if err != nil {
 		t.Fatalf("encodeRequestVersion: %v", err)
 	}
 	resp, err := inst.Call(ctx, "dilla_abi", req)
 	if err != nil {
-		t.Fatalf("dilla_abi at version 10: %v", err)
+		t.Fatalf("dilla_abi at version 11: %v", err)
 	}
 	var abiErr *ABIError
 	if _, err := responseElements(resp); !errors.As(err, &abiErr) || abiErr.Code != "E_ABI_VERSION" {
-		t.Fatalf("a version-10 request gave %v, want an *ABIError with code E_ABI_VERSION", err)
+		t.Fatalf("a version-11 request gave %v, want an *ABIError with code E_ABI_VERSION", err)
 	}
 }
 

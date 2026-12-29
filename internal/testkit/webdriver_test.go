@@ -41,6 +41,7 @@ import (
 	"github.com/dilla-chat/dilla/internal/cborx"
 	"github.com/dilla-chat/dilla/internal/id"
 	"github.com/dilla-chat/dilla/internal/store"
+	"github.com/dilla-chat/dilla/internal/store/sqlite"
 	"github.com/dilla-chat/dilla/internal/testkit"
 )
 
@@ -98,7 +99,8 @@ func TestWebDriverTypingRespectsAudience(t *testing.T) {
 }
 
 func TestWebDriverTrustListAndRotationUseSignedHistory(t *testing.T) {
-	h := testkit.Start(t, testkit.Options{DataDir: t.TempDir(), ProductionACL: true})
+	dataDir := t.TempDir()
+	h := testkit.Start(t, testkit.Options{DataDir: dataDir, ProductionACL: true})
 	t.Cleanup(h.Stop)
 	alice := startWebDriver(t, h, h.BaseURL(), "alice", 0xa11cea)
 	bob := startWebDriver(t, h, h.BaseURL(), "bob", 0xb0ba)
@@ -116,6 +118,7 @@ func TestWebDriverTrustListAndRotationUseSignedHistory(t *testing.T) {
 	// The rotation publishes two lists: version 2 adds the replacement device under the new key, version 3 revokes the
 	// replaced device (so the instance removes its leaves everywhere, as an app's device replacement does). It answers
 	// the newest, and bob reads that one.
+	followRotation(t, dataDir)
 	rotated := alice.ok("rotate_umk", map[string]any{"user": sa["user_id"]})
 	if rotated["user"] != sa["user_id"] || rotated["version"] != float64(3) {
 		t.Fatalf("rotation = %v", rotated)
@@ -130,7 +133,8 @@ func TestWebDriverTrustListAndRotationUseSignedHistory(t *testing.T) {
 // from the old device is refused with E_LEAF_NOT_CURRENT. The browser specs (task 10) have the changed contact send
 // after its rotation and read the browser's answer, and the witness pendingUmk is the replacement's public UMK.
 func TestWebDriverRotatedPeerSendsAndReadsFromItsNewDevice(t *testing.T) {
-	h := testkit.Start(t, testkit.Options{DataDir: t.TempDir(), ProductionACL: true})
+	dataDir := t.TempDir()
+	h := testkit.Start(t, testkit.Options{DataDir: dataDir, ProductionACL: true})
 	t.Cleanup(h.Stop)
 	alice := startWebDriver(t, h, h.BaseURL(), "alice", 0xa11ced)
 	bob := startWebDriver(t, h, h.BaseURL(), "bob", 0xb0bb)
@@ -149,6 +153,7 @@ func TestWebDriverRotatedPeerSendsAndReadsFromItsNewDevice(t *testing.T) {
 	if first := bob.ok("trust_list", map[string]any{"user": sa["user_id"]}); first["changed"] != nil {
 		t.Fatalf("first sight = %v", first)
 	}
+	followRotation(t, dataDir)
 	alice.ok("rotate_umk", nil)
 	alice.ok("send", map[string]any{"body": "after rotation"})
 	row := bob.waitFor("after rotation")
@@ -324,7 +329,8 @@ func TestWebDriverCallStartRingsADMPeer(t *testing.T) {
 // it before the replacement rejoins; where the old device was alone (the DM's call group) the replacement's rejoin
 // leaves it out. The voice channel and the DM's call group both end without the old device.
 func TestWebDriverRotationLeavesTheCallGroups(t *testing.T) {
-	h := testkit.Start(t, testkit.Options{DataDir: t.TempDir(), ProductionACL: true})
+	dataDir := t.TempDir()
+	h := testkit.Start(t, testkit.Options{DataDir: dataDir, ProductionACL: true})
 	t.Cleanup(h.Stop)
 	peer := startWebDriver(t, h, h.BaseURL(), "peer", 0xca11d)
 	bob := startWebDriver(t, h, h.BaseURL(), "bob", 0xb0bca11)
@@ -350,6 +356,7 @@ func TestWebDriverRotationLeavesTheCallGroups(t *testing.T) {
 	}
 
 	peer.ok("sync", nil) // bob's external join moved the text group's epoch
+	followRotation(t, dataDir)
 	peer.ok("rotate_umk", nil)
 	// Rotation ends by revoking the replaced device in the peer's next list, as an app's device replacement does
 	// (wire 8: otherwise the old device stays in, or is later added to, groups the peer's driver never tracks, such as
@@ -397,41 +404,42 @@ func waitRosterWithout(t *testing.T, d *webDriver, channel id.ID, gone string, k
 	}
 }
 
-// Task 4 fix round N1 (for task 10's forged-list case): forge_device gives the peer a device whose signed-list entry
-// does not match its leaf. The instance admits its call_join; a validating client (the peer's trust core, after the
-// signed-list refresh a browser runs) sees the leaf fail and blocks the call group.
-func TestWebDriverForgedDeviceIsAdmittedButFailsTheSignedListCheck(t *testing.T) {
+// forge_device gives the peer a device its signed list names under another tier than its credential's. A validating
+// client refuses such a leaf (E_TIER_MISMATCH), so the instance does not take the device: it never gets an enrolled
+// session, and the peer's call group stays as it was.
+func TestWebDriverADeviceListedUnderAnotherTierIsNotTaken(t *testing.T) {
 	h := testkit.Start(t, testkit.Options{DataDir: t.TempDir(), ProductionACL: true})
 	t.Cleanup(h.Stop)
 	peer := startWebDriver(t, h, h.BaseURL(), "peer", 0xca11e)
-	sp := peer.ok("setup", map[string]any{"community": "forged voice", "channel": "general",
+	sp := peer.ok("setup", map[string]any{"community": "tiers in voice", "channel": "general",
 		"password": "correct horse battery staple", "voice": true})
 	voice := mustID(t, sp["voice_channel_id"])
 	peerDev := sp["device_id"].(string)
 	peer.ok("call_join", map[string]any{"actor": "peer", "channel": voice.String()})
+	if a := peer.call("forge_device", nil); a["ok"] == true || !strings.Contains(fmt.Sprint(a["error"]), "E_INVALID_REQUEST") {
+		t.Fatalf("forge_device answered %v, want the instance's refusal", a)
+	}
+	waitCallMembers(t, peer, "peer", voice, peerDev)
 	if c := peer.ok("call_check", map[string]any{"actor": "peer", "channel": voice.String()}); c["code"] != nil {
 		t.Fatalf("call_check of the peer's own call group answered %v, want no block", c)
 	}
-	forged := peer.ok("forge_device", nil)
-	forgedDev := forged["device_id"].(string)
-	if dev, err := h.Repo().GetDevice(context.Background(), mustID(t, forgedDev)); err != nil || dev.RevokedAt != nil {
-		t.Fatalf("the forged device row = %+v, %v; want a live device of the peer", dev, err)
+}
+
+// followRotation lets rotate_umk through: it signs a new device under a new master key, which no route of the instance
+// gives an existing account, so the account's row is given the new key as that device registers. The instance takes a
+// leaf only under its account's identity keys.
+func followRotation(t *testing.T, dataDir string) {
+	t.Helper()
+	db, err := sqlite.OpenWrite(filepath.Join(dataDir, "dilla.db"))
+	if err != nil {
+		t.Fatalf("open the instance's database: %v", err)
 	}
-	if j := peer.ok("call_join", map[string]any{"actor": "second", "channel": voice.String()}); j["leaf"] != float64(1) {
-		t.Fatalf("the forged device's call_join answered %v, want leaf 1 (the instance admits it)", j)
-	}
-	waitCallMembers(t, peer, "peer", voice, peerDev, forgedDev)
-	c := peer.ok("call_check", map[string]any{"actor": "peer", "channel": voice.String()})
-	if c["code"] != "E_TIER_MISMATCH" {
-		t.Fatalf("call_check after the forged join answered %v, want the call group blocked with E_TIER_MISMATCH", c)
-	}
-	failed := false
-	for _, l := range c["leaves"].([]any) {
-		leaf := l.(map[string]any)
-		failed = failed || (leaf["leaf"] == float64(1) && leaf["outcome"] == "E_TIER_MISMATCH")
-	}
-	if !failed {
-		t.Fatalf("call_check answered %v; want the forged leaf 1 refreshed to E_TIER_MISMATCH", c)
+	defer func() { _ = db.Close() }()
+	// protocol/03 section Credential: umk_pub is the 32 bytes at 5 and sig_umk_ssk the 64 at 110, counted from 1.
+	if _, err := db.ExecContext(context.Background(), `CREATE TRIGGER test_follow_rotation AFTER INSERT ON devices BEGIN
+		UPDATE users SET umk_pub = substr(NEW.credential_blob, 5, 32), sig_umk_ssk = substr(NEW.credential_blob, 110, 64)
+		WHERE id = NEW.user_id; END`); err != nil {
+		t.Fatalf("create the trigger: %v", err)
 	}
 }
 

@@ -9,8 +9,8 @@
 use dilla_core::cbor::Encoder;
 use dilla_core::identity::CredentialIdentity;
 use dilla_core::public_group::{
-    DillaPublicGroup, PublicProcessed, external_propose_add, external_propose_remove,
-    validate_key_package,
+    DillaPublicGroup, PublicProcessed, QueueVerdict, QueuedRef, external_propose_add,
+    external_propose_remove, validate_key_package,
 };
 // `BasicCredential` lives in `openmls::credentials` (facts-openmls §7), not in
 // `openmls_basic_credential`, which exports only `SignatureKeyPair`. `ProposalRef` is
@@ -52,6 +52,9 @@ pub fn dispatch(export: &str, req: &[u8]) -> Vec<u8> {
         "public_group_staged_group_info_validate" => {
             public_group_staged_group_info_validate(req, t)
         }
+        "public_group_queue_judge" => public_group_queue_judge(req, t),
+        "public_group_group_info_serves" => public_group_group_info_serves(req, t),
+        "public_group_broken_nodes" => public_group_broken_nodes(req, t),
         "public_group_proposal_inspect" => public_group_proposal_inspect(req, t),
         "private_message_aad" => private_message_aad(req, t),
         "validate_key_package" => validate_key_package_export(req, t),
@@ -214,6 +217,9 @@ fn public_group_create(req: &[u8], t: &mut Table) -> Result<Vec<u8>, AbiError> {
         tls::ratchet_tree_in(tree)?,
         tls::verifiable_group_info(group_info)?,
     )?;
+    if group.broken_nodes(&crypto) != 0 {
+        return Err(dilla_core::ProtocolError::Credential.into());
+    }
     let gi_bytes = tls::group_info_out(&gi)?;
     let epoch = group.epoch();
     let group_id = group.group_id().as_slice().to_vec();
@@ -533,9 +539,10 @@ fn public_group_state(req: &[u8], t: &mut Table) -> Result<Vec<u8>, AbiError> {
     // `[credential_type, credential, signature_key]` (empty when the extension is absent). The host
     // decides what a group of each kind may carry; the core only reports it (DS-MEMBERSHIP-01).
     //
-    // ABI v11: each member carries when its leaf's lifetime ends (null for a leaf without one).
+    // ABI v11: each member carries when its leaf's lifetime ends (null for a leaf without one). ABI v12:
+    // element 9 says whether suite, version and context extensions are exactly the core's own.
     let mut e = Encoder::new();
-    e.array(8)
+    e.array(9)
         .uint(0)
         .uint(group.epoch())
         .bytes(group.group_id().as_slice())
@@ -557,6 +564,7 @@ fn public_group_state(req: &[u8], t: &mut Table) -> Result<Vec<u8>, AbiError> {
             .bytes(&s.credential)
             .bytes(&s.signature_key);
     }
+    e.uint(u64::from(group.context_is_dillas()));
     Ok(e.into_vec())
 }
 
@@ -625,6 +633,38 @@ fn public_group_proposal_list(req: &[u8], t: &mut Table) -> Result<Vec<u8>, AbiE
     e.array(2).uint(0).array(queued.len());
     for (r, message) in &queued {
         e.array(2).bytes(&proposal_ref_bytes(r)).bytes(message);
+    }
+    Ok(e.into_vec())
+}
+
+/// ABI v12: `[abi, handle, against_queue, judged]` -> `[0, [[verdict, rule], ..]]`, one verdict for each of
+/// `judged` in its order: 0 a member can commit it, 1 none can (`rule` says why), 2 the queue does not
+/// hold it. `against_queue` is 0 or 1 and `judged` an array of `[reference, rehearsed]`;
+/// `DillaPublicGroup::judge_queue` defines both.
+fn public_group_queue_judge(req: &[u8], t: &mut Table) -> Result<Vec<u8>, AbiError> {
+    let mut d = abi::open(req, 4)?;
+    let handle = abi::read_handle(&mut d)?;
+    let against_queue = d.uint()? != 0;
+    let mut judged = Vec::new();
+    for _ in 0..d.array_len()? {
+        d.array(2)?;
+        judged.push(QueuedRef {
+            reference: d.bytes()?,
+            rehearsed: d.uint()? != 0,
+        });
+    }
+    d.finish()?;
+
+    let verdicts = t.group(handle)?.judge_queue(against_queue, &judged)?;
+    let mut e = Encoder::new();
+    e.array(2).uint(0).array(verdicts.len());
+    for verdict in &verdicts {
+        let (code, rule) = match verdict {
+            QueueVerdict::Fits => (0, ""),
+            QueueVerdict::Refused(rule) => (1, *rule),
+            QueueVerdict::Missing => (2, ""),
+        };
+        e.array(2).uint(code).text(rule);
     }
     Ok(e.into_vec())
 }
@@ -708,6 +748,36 @@ fn public_group_staged_group_info_validate(req: &[u8], t: &mut Table) -> Result<
     Ok(e.into_vec())
 }
 
+/// ABI v12: `[abi, handle, group_info, signer_leaf]` -> `[0, 0 or 1]`,
+/// `DillaPublicGroup::group_info_serves`: asked of the merged group, once the signature is verified.
+fn public_group_group_info_serves(req: &[u8], t: &mut Table) -> Result<Vec<u8>, AbiError> {
+    let mut d = abi::open(req, 4)?;
+    let handle = abi::read_handle(&mut d)?;
+    let group_info = d.bytes()?;
+    let signer_leaf = abi::read_handle(&mut d)?;
+    d.finish()?;
+
+    let info = tls::verifiable_group_info(group_info)?;
+    let serves = t
+        .group(handle)?
+        .group_info_serves(&RustCrypto::default(), &info, signer_leaf)?;
+    let mut e = Encoder::new();
+    e.array(2).uint(0).uint(u64::from(serves));
+    Ok(e.into_vec())
+}
+
+/// ABI v12: `[abi, handle]` -> `[0, count]`, `DillaPublicGroup::broken_nodes`.
+fn public_group_broken_nodes(req: &[u8], t: &mut Table) -> Result<Vec<u8>, AbiError> {
+    let mut d = abi::open(req, 2)?;
+    let handle = abi::read_handle(&mut d)?;
+    d.finish()?;
+
+    let count = t.group(handle)?.broken_nodes(&RustCrypto::default());
+    let mut e = Encoder::new();
+    e.array(2).uint(0).uint(count as u64);
+    Ok(e.into_vec())
+}
+
 /// ABI v2 §3.3. Called on `POST /v1/groups/{id}/proposal` only: for its own proposals the instance
 /// knows kind and target by construction.
 ///
@@ -775,7 +845,10 @@ fn validate_key_package_export(req: &[u8], _t: &mut Table) -> Result<Vec<u8>, Ab
     d.finish()?;
 
     let crypto = RustCrypto::default();
-    let kp = validate_key_package(&crypto, tls::key_package_in(bytes)?)?;
+    // The package is what a device chose, so every way it can fail is an answer about it.
+    let kp = tls::key_package_in(bytes)
+        .and_then(|kp| Ok(validate_key_package(&crypto, kp)?))
+        .map_err(AbiError::about_key_package)?;
     let identity = CredentialIdentity::decode(&leaf_credential_bytes(&kp)?)?;
 
     // ABI v2 §3.5: the DS keys its KeyPackage table by the RFC 9420 `KeyPackageRef`, so the module
@@ -1404,7 +1477,7 @@ mod tests {
         let (got_epoch, got_group_id, got_tree_hash, members, leaf_count, senders) = decode_strict(
             &dispatch("public_group_state", &r),
             |d: &mut Decoder<'_>| {
-                d.array(8)?;
+                d.array(9)?;
                 assert_eq!(d.uint()?, 0);
                 let epoch = d.uint()?;
                 let group_id = d.bytes()?.to_vec();
@@ -1412,14 +1485,19 @@ mod tests {
                 // Deviation A2-13: element 5 is a byte string wrapping the 8-element binding array.
                 let binding = d.bytes()?.to_vec();
                 let members = d.array_len()?;
+                let mut lifetimes = 0;
                 for _ in 0..members {
-                    // ABI v11: element 4, when the leaf ends; null for one from its device's own commit.
                     d.array(4)?;
                     d.uint()?;
                     d.bytes()?;
                     d.bytes()?;
-                    d.opt_uint()?;
+                    // ABI v11: when the leaf's lifetime ends, null for the committer's own leaf.
+                    lifetimes += usize::from(d.opt_uint()?.is_some());
                 }
+                assert!(
+                    lifetimes > 0 && lifetimes < members,
+                    "{lifetimes} of {members}"
+                );
                 assert!(
                     !binding.is_empty(),
                     "dilla_binding must survive the state round-trip"
@@ -1436,6 +1514,8 @@ mod tests {
                     let key = d.bytes()?.to_vec();
                     senders.push((credential_type, credential, key));
                 }
+                // ABI v12: element 9, the context is the core's own.
+                assert_eq!(d.uint()?, 1);
                 Ok((epoch, group_id, tree_hash, members, leaf_count, senders))
             },
         )
@@ -1622,10 +1702,12 @@ mod tests {
     /// `public_group_state` grew `leaf_count` (hardening G); 6 since it grew `external_senders`
     /// (DS-MEMBERSHIP-01); 7 since `verify_credential` was exported (DILLA-BOT-04); 8 since
     /// `validate_key_package` appended the leaf credential identity (DILLA-BOT-04 Task5); 9 since
-    /// `public_group_roster_extract` was exported; 10 adds strict Welcome recipient-ref inspection; 11 since
-    /// `public_group_state` reports each leaf's `not_after`.
+    /// `public_group_roster_extract` was exported; 10 adds strict Welcome recipient-ref inspection; 11
+    /// since `public_group_state` reports each leaf's `not_after`; 12 since
+    /// `public_group_queue_judge`, `public_group_broken_nodes` and `public_group_group_info_serves`
+    /// were exported and the state grew the context's verdict.
     #[test]
-    fn dilla_abi_reports_version_eleven() {
+    fn dilla_abi_reports_version_twelve() {
         let out = dispatch("dilla_abi", &version_only());
         let abi = decode_strict(&out, |d: &mut Decoder<'_>| {
             d.array(6)?;
@@ -1642,10 +1724,10 @@ mod tests {
         })
         .unwrap();
         assert_eq!(
-            abi, 11,
-            "ABI v11: public_group_state reports when each leaf ends"
+            abi, 12,
+            "ABI v12: the queue judge, broken_nodes, group_info_serves, and the context's verdict in the state"
         );
-        assert_eq!(dilla_core::ABI_VERSION, 11);
+        assert_eq!(dilla_core::ABI_VERSION, 12);
     }
 
     /// An older ABI request must now be refused outright — there is no compatibility

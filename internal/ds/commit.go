@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"sync"
 	"time"
 
 	"github.com/dilla-chat/dilla/internal/auth"
@@ -211,6 +213,7 @@ func (d *DS) commitLocked(ctx context.Context, s Session, groupID id.ID, c Commi
 	// again — and withGroup's handle lock is a plain sync.Mutex. Running either inside the closure
 	// would deadlock this group's request goroutine for the life of the process.
 	var applied []mlswasi.AppliedProposal
+	var withdrawn []id.ID // checkAppliedProposals' barred devices
 	oldEpoch := row.Epoch
 	err = d.withGroup(ctx, groupID, func(g *mlswasi.PublicGroup) error {
 		// (4) structural validation.
@@ -272,7 +275,7 @@ func (d *DS) commitLocked(ctx context.Context, s Session, groupID id.ID, c Commi
 
 		// (5) invariant 4's clauses over the applied list. satisfied is every outstanding instance
 		// Remove the commit did not reference but removes the device of all the same (clause 1).
-		satisfied, err := d.checkAppliedProposals(ctx, g, groupID, row, s, processed, o)
+		satisfied, barred, err := d.checkAppliedProposals(ctx, g, groupID, row, s, processed, o)
 		if err != nil {
 			return err
 		}
@@ -281,6 +284,12 @@ func (d *DS) commitLocked(ctx context.Context, s Session, groupID id.ID, c Commi
 		if err := checkAddressedWelcomes(processed.Applied, c.Welcomes); err != nil {
 			return err
 		}
+
+		// A device whose Add was withdrawn is taken out again below, and gets no Welcome.
+		withdrawn = barred
+		c.Welcomes = slices.DeleteFunc(slices.Clone(c.Welcomes), func(w WelcomeFor) bool {
+			return slices.Contains(barred, w.DeviceID)
+		})
 
 		// (6) the GroupInfo: epoch n+1, signed by the committer.
 		//
@@ -402,6 +411,13 @@ func (d *DS) commitLocked(ctx context.Context, s Session, groupID id.ID, c Commi
 				return errCommitInvalid("group_info",
 					"the GroupInfo's tree_hash is not the tree this commit merges to")
 			}
+			signer := processed.SenderLeaf
+			if o.external {
+				signer = processed.NewLeaf
+			}
+			if err := checkGroupInfoServes(ctx, g, c.GroupInfo, *signer); err != nil {
+				return err
+			}
 			// The joiner's own leaf is checked against the session that uploaded it, on the
 			// merged state because that is the first place the leaf exists. A refusal here rolls
 			// the transaction back and the stale handle is evicted below, as for any failure
@@ -413,11 +429,11 @@ func (d *DS) commitLocked(ctx context.Context, s Session, groupID id.ID, c Commi
 			}
 			// An external commit's joiner starts a new membership (added_epoch = this epoch) even
 			// when it lands at the index it held before an own-leaf resync (R-3 of the DS re-review).
-			var joined []uint32
+			var joinerLeaf []uint32
 			if o.external && processed.NewLeaf != nil {
-				joined = append(joined, *processed.NewLeaf)
+				joinerLeaf = append(joinerLeaf, *processed.NewLeaf)
 			}
-			members, err = d.replaceMembersTx(ctx, tx, groupID, row.Kind, state, joined...)
+			members, err = d.replaceMembersTx(ctx, tx, groupID, row.Kind, state, joinerLeaf...)
 			if err != nil {
 				return err
 			}
@@ -426,8 +442,11 @@ func (d *DS) commitLocked(ctx context.Context, s Session, groupID id.ID, c Commi
 			// history request is raised with the commit or not at all, and an observer error refuses
 			// the commit.
 			joinsHeard = false
-			if d.opts.Joins != nil && len(members.added) > 0 {
-				if err := d.opts.Joins.JoinedTx(ctx, tx, lockedGroup, epoch, members.added); err != nil {
+			joined := slices.DeleteFunc(slices.Clone(members.added), func(m store.MemberRow) bool {
+				return slices.Contains(barred, m.DeviceID)
+			})
+			if d.opts.Joins != nil && len(joined) > 0 {
+				if err := d.opts.Joins.JoinedTx(ctx, tx, lockedGroup, epoch, joined); err != nil {
 					return err
 				}
 				joinsHeard, joinsGroup = true, lockedGroup
@@ -538,6 +557,16 @@ func (d *DS) commitLocked(ctx context.Context, s Session, groupID id.ID, c Commi
 				"group", groupID, "err", rerr)
 		}
 	}
+	d.unwelcomed.drop(groupID, s.DeviceID)
+	// The Removes of the devices that a withdrawn Add brought in, before the group's lock is given up: the
+	// freeze then holds, and no message is sent in an epoch such a device is in. Behind it are the next
+	// sweep's reconcile and the access that a resync is asked for (resyncLocked).
+	if len(withdrawn) > 0 {
+		if rerr := d.removeBarredLocked(context.WithoutCancel(ctx), groupID, withdrawn); rerr != nil {
+			d.log().Error("proposing the Remove of a device whose Add was withdrawn failed; the sweeper retries it",
+				"group", groupID.String()[:8], "err", rerr)
+		}
+	}
 	// And the next slice of a join storm, once this commit has landed. Without it a 1,000-device
 	// batch stalls after its first 256. It runs after EVERY accepted commit, not only one that
 	// applied Adds: a commit of Removes, or one after the storm's own Adds were voided, frees room
@@ -580,11 +609,12 @@ func (d *DS) takeStaleAfterFailedMerge(groupID id.ID) bool {
 
 // checkAppliedProposals is invariant 4's clauses over the applied list. The clause numbers are
 // protocol/02's own. It answers the refs of the outstanding instance Removes the commit satisfied
-// without referencing them (clause 1), which the commit's transaction deletes with the applied ones.
-func (d *DS) checkAppliedProposals(ctx context.Context, g DeviceListVerifier, groupID id.ID, row store.GroupRow, s Session, p mlswasi.Processed, o commitOptions) ([][]byte, error) {
+// without referencing them (clause 1), which the commit's transaction deletes with the applied ones,
+// and the devices of the Adds that the instance withdrew because their user lost access.
+func (d *DS) checkAppliedProposals(ctx context.Context, g LeafVerifier, groupID id.ID, row store.GroupRow, s Session, p mlswasi.Processed, o commitOptions) (satisfied [][]byte, barred []id.ID, err error) {
 	outstanding, err := d.opts.Store.ListProposals(ctx, groupID, row.Epoch, false)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	applied := map[string]struct{}{}
 	removed := map[uint32]struct{}{}
@@ -594,7 +624,6 @@ func (d *DS) checkAppliedProposals(ctx context.Context, g DeviceListVerifier, gr
 			removed[*a.TargetLeaf] = struct{}{}
 		}
 	}
-	var satisfied [][]byte
 	// Clause 1: every outstanding non-void DS proposal is referenced — or, for a DS Remove, the
 	// commit applies another Remove of its leaf (I1 of the task-9 review).
 	//
@@ -627,7 +656,7 @@ func (d *DS) checkAppliedProposals(ctx context.Context, g DeviceListVerifier, gr
 	// which only `Resync` sets, is what decides case 2.
 	exemptFromClause1, err := d.clause1Exempt(ctx, groupID, row.Epoch, o)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, pending := range outstanding {
 		if pending.Origin != 0 || pending.VoidAt != nil {
@@ -641,68 +670,56 @@ func (d *DS) checkAppliedProposals(ctx context.Context, g DeviceListVerifier, gr
 		}
 		ok, err := d.removeSatisfiedBy(ctx, groupID, pending, removed)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if !ok {
 			if !o.external {
 				d.endDelay(groupID, s.DeviceID, pending.Ref)
 			}
-			return nil, errCommitInvalid("outstanding_proposals",
+			return nil, nil, errCommitInvalid("outstanding_proposals",
 				fmt.Sprintf("the commit does not reference the outstanding proposal %x", pending.Ref))
 		}
 		satisfied = append(satisfied, pending.Ref)
 	}
+	userOf := func(leaf uint32) (id.ID, error) { return d.userOfLeaf(ctx, groupID, leaf) }
 	for _, a := range p.Applied {
-		switch a.Kind {
-		case mlswasi.ProposalUpdate:
-			// Clause 2: no Update from the committer. A committer who wants to rotate its own
-			// leaf uses the commit's UpdatePath, which is not a proposal.
-			if a.SenderLeaf != nil && p.SenderLeaf != nil && *a.SenderLeaf == *p.SenderLeaf {
-				return nil, errCommitInvalid("committer_update", "the commit carries the committer's own Update")
+		// Clauses 2 and 3, and that the instance proposed every Add.
+		if err := checkCommittedKind(row.Kind, p, a, userOf); err != nil {
+			return nil, nil, err
+		}
+		if a.Kind == mlswasi.ProposalAdd {
+			// Clause 4: its KeyPackage validates, its user is eligible and its DSK is in the newest device
+			// list.
+			err := d.checkAddedMember(ctx, g, groupID, a)
+			if isCommitInvalid(err) {
+				// AN ADD THAT WENT OUT STAYS COMMITTABLE for its whole epoch, whatever became of its device,
+				// account, list or access since. It is in the queue of every client that read it, and a client
+				// cannot leave it out, so the commit is taken. To withdraw it means no Welcome, and the Remove
+				// right after (removeBarredLocked).
+				issued, ierr := d.isInstanceAdd(ctx, groupID, row.Epoch, a.ProposalRef)
+				if ierr != nil {
+					return nil, nil, ierr
+				}
+				device, _, derr := decodeCredentialIdentity(a.CredentialIdentity)
+				if issued && derr == nil {
+					barred = append(barred, device)
+					continue
+				}
 			}
-		case mlswasi.ProposalRemove:
-			// Clause 3: every member-originated Remove targets its proposer's own user — the
-			// committer's for a Remove the commit carries by value, the proposing member's for a
-			// member Remove proposal the commit references. The second is how a member leaves
-			// (protocol/01 "Leaving", DEV-47): a device cannot commit its own removal, so it
-			// proposes it and another member commits it. Proposal already refused a member proposal
-			// that removes anybody else.
-			//
-			// The proposer is the sender the PublicGroup authenticated for that proposal — OpenMLS
-			// attributes a by-value proposal to the committer's own leaf and a referenced one to
-			// the leaf that signed it — never a value the uploading client supplied.
-			if a.SenderLeaf == nil || a.TargetLeaf == nil {
-				continue // an instance Remove, which invariant 6 governs instead
-			}
-			target, err := d.userOfLeaf(ctx, groupID, *a.TargetLeaf)
 			if err != nil {
-				return nil, err
-			}
-			owner, err := d.userOfLeaf(ctx, groupID, *a.SenderLeaf)
-			if err != nil {
-				return nil, err
-			}
-			if target != owner {
-				return nil, errCommitInvalid("member_remove_scope",
-					"a member-originated Remove may only target its proposer's own user")
-			}
-		case mlswasi.ProposalAdd:
-			// Clause 4: the added KeyPackage validates, its user is eligible and its DSK is in
-			// the newest device list.
-			if err := d.checkAddedMember(ctx, g, groupID, a); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 	}
 	if o.external {
 		// R25: an external commit may remove nobody but the joiner's own prior leaf.
 		if err := d.checkExternalCommitScope(ctx, groupID, s, p.Applied); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		// …and it must remove that leaf, if the device holds one (one device, one leaf).
-		return satisfied, d.checkExternalCommitReplacesOwnLeaf(ctx, groupID, s, p.Applied)
+		return satisfied, barred, d.checkExternalCommitReplacesOwnLeaf(ctx, groupID, s, p.Applied)
 	}
-	return satisfied, nil
+	return satisfied, barred, nil
 }
 
 // removeSatisfiedBy reports whether the outstanding instance proposal pending is a Remove whose leaf
@@ -853,6 +870,18 @@ func credentialKindVerdict(err error, refuse func(string) error) error {
 	return err
 }
 
+// errBotCredential refuses a Bot's leaf (checkManagedBotCredential).
+var errBotCredential = errors.New("the Bot credential is not the installation's")
+
+// botCredentialVerdict maps checkManagedBotCredential's answer to the caller's refusal, as credentialKindVerdict
+// does: a store that does not answer says nothing about the Bot.
+func botCredentialVerdict(err error, refuse func(string) error) error {
+	if errors.Is(err, errBotCredential) || errors.Is(err, access.ErrIneligible) || errors.Is(err, store.ErrNotFound) {
+		return refuse("the Bot credential is not the current verified installation credential")
+	}
+	return err
+}
+
 // checkManagedBotCredential binds a managed account's MLS identity to the final credential the
 // installation verified. A human account's credential is bound by checkCredentialKind alone.
 // requireCurrent is true at admission points; member-cache rewrites use false so disabling a Bot
@@ -866,7 +895,7 @@ func checkManagedBotCredential(ctx context.Context, repo store.Repository, userI
 		return false, nil
 	}
 	if !bytes.Equal(identity, device.CredentialBlob) {
-		return true, errors.New("the Bot leaf credential differs from the verified device credential")
+		return true, fmt.Errorf("%w: it differs from the verified device credential", errBotCredential)
 	}
 	if requireCurrent {
 		binding, bot, err := access.ForUserDevice(ctx, repo, userID, device.ID)
@@ -874,7 +903,7 @@ func checkManagedBotCredential(ctx context.Context, repo store.Repository, userI
 			if err != nil {
 				return true, err
 			}
-			return true, errors.New("the Bot installation is not currently authorized to admit a leaf")
+			return true, fmt.Errorf("%w: the installation may not admit a leaf now", errBotCredential)
 		}
 	} else {
 		verified, err := hasVerifiedBotCredential(ctx, repo, userID, device.ID)
@@ -882,7 +911,7 @@ func checkManagedBotCredential(ctx context.Context, repo store.Repository, userI
 			return true, err
 		}
 		if !verified {
-			return true, errors.New("the Bot has no verified installation credential")
+			return true, fmt.Errorf("%w: the installation has verified none", errBotCredential)
 		}
 	}
 	return true, nil
@@ -910,37 +939,25 @@ func hasVerifiedBotCredential(ctx context.Context, repo store.Repository, userID
 // checkAddedMember validates one Add's credential against the device list the delivery service
 // holds and the channel ACL. v is the guest the caller already holds, which the device list is
 // verified in (DeviceLists.Entries says why a second instance must not be acquired here).
-func (d *DS) checkAddedMember(ctx context.Context, v DeviceListVerifier, groupID id.ID, a mlswasi.AppliedProposal) error {
-	deviceID, userID, err := decodeCredentialIdentity(a.CredentialIdentity)
-	if err != nil {
-		return errCommitInvalid("add_key_package", "undecodable credential identity")
-	}
-	device, err := d.opts.Store.GetDevice(ctx, deviceID)
-	if errors.Is(err, store.ErrNotFound) {
-		return errCommitInvalid("add_key_package", "the added device is unknown to this instance")
-	}
+func (d *DS) checkAddedMember(ctx context.Context, v LeafVerifier, groupID id.ID, a mlswasi.AppliedProposal) error {
+	device, err := d.addedDevice(ctx, a)
 	if err != nil {
 		return err
 	}
-	if device.UserID != userID {
-		return errCommitInvalid("add_key_package", "the credential's user does not own the device")
-	}
-	if device.RevokedAt != nil {
-		return errCommitInvalid("add_key_package", "the added device is revoked")
-	}
-	// The added leaf is keyed by the device's registered key. A KeyPackage is self-signed under its
-	// own leaf key, so without this a committer could mint one that names another user's device
-	// under a key of its own, and every clause above and below would pass on the device's records.
-	if !leafKeyIsRegistered(device, a.SignatureKey) {
-		return errCommitInvalid("add_key_package",
-			"the added leaf's signature key is not the device's registered key")
+	userID := device.UserID
+	if device.RevokedAt != nil || device.QuarantinedAt != nil {
+		return errCommitInvalid("add_key_package", "the added device is revoked or quarantined")
 	}
 	if err := credentialKindVerdict(checkCredentialKind(ctx, d.opts.Store, userID, a.CredentialIdentity),
 		func(detail string) error { return errCommitInvalid("add_key_package", detail) }); err != nil {
 		return err
 	}
 	if _, err := checkManagedBotCredential(ctx, d.opts.Store, userID, device, a.CredentialIdentity, true); err != nil {
-		return errCommitInvalid("add_key_package", "the Bot credential is not the current verified installation credential")
+		return botCredentialVerdict(err, func(detail string) error { return errCommitInvalid("add_key_package", detail) })
+	}
+	if err := leafVerdict(checkLeafCredential(ctx, d.opts.Store, v, device, a.CredentialIdentity, a.SignatureKey),
+		func(detail string) error { return errCommitInvalid("add_key_package", detail) }); err != nil {
+		return err
 	}
 
 	// The device-list clause. A substring search over the serialized blob is NOT membership: a
@@ -949,14 +966,17 @@ func (d *DS) checkAddedMember(ctx context.Context, v DeviceListVerifier, groupID
 	// the clause that stops a compromised instance or a stale list from admitting a device the
 	// user never authorised, so the list is decoded, its signature verified, and the comparison
 	// made against a decoded entry.
-	entries, err := d.opts.DeviceLists.Entries(ctx, v, userID)
+	entries, err := d.listEntries(ctx, v, userID)
+	if errors.Is(err, ErrDeviceListUnavailable) || ctx.Err() != nil {
+		return errors.Join(err, ctx.Err()) // no answer
+	}
 	if err != nil {
 		// A missing or unverifiable list is a refusal, never a pass: an Add of an unlisted device
 		// must not be accepted because the user happens to have no device_lists row.
 		return errCommitInvalid("add_key_package",
 			"no verifiable signed device list for the added user: "+err.Error())
 	}
-	if !auth.Listed(entries, device.ID, device.DSKPub) {
+	if !auth.ListedForClients(entries, device.ID, device.DSKPub, device.Tier) {
 		return errCommitInvalid("add_key_package",
 			"the added device's DSK is not in the newest signed device list")
 	}
@@ -964,7 +984,7 @@ func (d *DS) checkAddedMember(ctx context.Context, v DeviceListVerifier, groupID
 	// The ACL clause (protocol/02 invariant 4, spec line 458).
 	ok, err := d.opts.ACL.Eligible(ctx, groupID, userID)
 	if err != nil {
-		return errCommitInvalid("add_acl", "the channel ACL cannot be resolved: "+err.Error())
+		return fmt.Errorf("the channel ACL cannot be resolved: %w", err)
 	}
 	if !ok {
 		return errCommitInvalid("add_acl", "the added user is not eligible under the channel's ACL")
@@ -972,14 +992,163 @@ func (d *DS) checkAddedMember(ctx context.Context, v DeviceListVerifier, groupID
 	return nil
 }
 
+// addedDevice is the device that an Add's credential names: one of this instance, of the credential's user,
+// whose registered key is the leaf's. It asks nothing that can change after the Add was issued.
+func (d *DS) addedDevice(ctx context.Context, a mlswasi.AppliedProposal) (store.DeviceRow, error) {
+	deviceID, userID, err := decodeCredentialIdentity(a.CredentialIdentity)
+	if err != nil {
+		return store.DeviceRow{}, errCommitInvalid("add_key_package", "undecodable credential identity")
+	}
+	device, err := d.opts.Store.GetDevice(ctx, deviceID)
+	if errors.Is(err, store.ErrNotFound) {
+		return store.DeviceRow{}, errCommitInvalid("add_key_package", "the added device is unknown to this instance")
+	}
+	if err != nil {
+		return store.DeviceRow{}, err
+	}
+	if device.UserID != userID {
+		return store.DeviceRow{}, errCommitInvalid("add_key_package", "the credential's user does not own the device")
+	}
+	// The added leaf is keyed by the device's registered key. A KeyPackage is self-signed under its
+	// own leaf key, so without this a committer could mint one that names another user's device
+	// under a key of its own, and every other clause would pass on the device's records.
+	if !leafKeyIsRegistered(device, a.SignatureKey) {
+		return store.DeviceRow{}, errCommitInvalid("add_key_package",
+			"the added leaf's signature key is not the device's registered key")
+	}
+	return device, nil
+}
+
+// isCommitInvalid reports a refusal of what a commit holds, as opposed to a question that found no answer.
+func isCommitInvalid(err error) bool {
+	var refusal *Error
+	return errors.As(err, &refusal) && refusal.Code == "E_COMMIT_INVALID"
+}
+
+// isInstanceAdd reports whether ref is a proposal that the instance issued at epoch, withdrawn since or not.
+// The instance judged that very KeyPackage when it proposed it.
+func (d *DS) isInstanceAdd(ctx context.Context, groupID id.ID, epoch uint64, ref []byte) (bool, error) {
+	row, err := d.proposalRowAt(ctx, groupID, epoch, ref)
+	return row != nil && row.Origin == 0 && row.Kind == uint8(mlswasi.ProposalAdd), err
+}
+
+// removeBarredLocked proposes the Removes of the devices that a commit added though they may not be in the
+// group, with the group's lock held. They are queued to be added again as well: one that regained its place
+// before its Remove lands is a member without a Welcome, and nothing else would bring it back. The drain
+// after the Remove's commit drops those that may still not come in. Whose Remove fails is noted in unwelcomed, and
+// the next drain tries it again.
+func (d *DS) removeBarredLocked(ctx context.Context, groupID id.ID, barred []id.ID) error {
+	d.unwelcomed.add(groupID, barred...)
+	failed := []error{d.opts.Store.QueuePendingJoins(ctx, groupID, barred, d.now())}
+	leaves, going, err := d.barredLeaves(ctx, groupID)
+	if err != nil {
+		return errors.Join(append(failed, err)...)
+	}
+	release := d.suppressElections(groupID)
+	for _, device := range barred {
+		if leaf, ok := leaves[device]; ok && !going[device] {
+			if err := d.proposeRemoveOfLocked(ctx, groupID, leaf, &device, id.New()); err != nil {
+				failed = append(failed, err)
+				continue
+			}
+		}
+		d.unwelcomed.drop(groupID, device)
+	}
+	release()
+	return errors.Join(append(failed, d.RequestCommit(ctx, groupID))...)
+}
+
+// barredLeaves is the group's members with their leaves, and those of them that an instance Remove takes out.
+func (d *DS) barredLeaves(ctx context.Context, groupID id.ID) (leaves map[id.ID]uint32, going map[id.ID]bool, err error) {
+	row, err := d.opts.Store.GetGroup(ctx, groupID)
+	if err != nil {
+		return nil, nil, err
+	}
+	members, err := d.opts.Store.ListMembers(ctx, groupID)
+	if err != nil {
+		return nil, nil, err
+	}
+	outstanding, err := d.opts.Store.ListProposals(ctx, groupID, row.Epoch, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	leaves = make(map[id.ID]uint32, len(members))
+	for _, m := range members {
+		if m.RemovedEpoch == nil {
+			leaves[m.DeviceID] = m.LeafIndex
+		}
+	}
+	going, _ = leaving(outstanding)
+	return leaves, going, nil
+}
+
+// unwelcomedDevices is, by group, the devices that a commit took in without a Welcome and whose Remove could not be
+// stored. A commit of its own shows that a device is in after all. It is in memory.
+type unwelcomedDevices struct {
+	mu     sync.Mutex
+	groups map[id.ID][]id.ID
+}
+
+func (u *unwelcomedDevices) add(groupID id.ID, devices ...id.ID) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.groups == nil {
+		u.groups = map[id.ID][]id.ID{}
+	}
+	for _, device := range devices {
+		if !slices.Contains(u.groups[groupID], device) {
+			u.groups[groupID] = append(u.groups[groupID], device)
+		}
+	}
+}
+
+func (u *unwelcomedDevices) drop(groupID, device id.ID) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	left := slices.DeleteFunc(u.groups[groupID], func(d id.ID) bool { return d == device })
+	if len(left) == 0 {
+		delete(u.groups, groupID)
+		return
+	}
+	u.groups[groupID] = left
+}
+
+func (u *unwelcomedDevices) has(groupID, device id.ID) bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return slices.Contains(u.groups[groupID], device)
+}
+
+func (u *unwelcomedDevices) take(groupID id.ID) []id.ID {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	devices := u.groups[groupID]
+	delete(u.groups, groupID)
+	return devices
+}
+
+// checkGroupInfoServes refuses a GroupInfo that no device could join by. The instance hands the stored
+// one to every device that joins or resyncs until the next commit. g is the group it describes.
+func checkGroupInfoServes(ctx context.Context, g *mlswasi.PublicGroup, groupInfo []byte, signer uint32) error {
+	serves, err := g.GroupInfoServes(ctx, groupInfo, signer)
+	if err != nil {
+		return err
+	}
+	if !serves {
+		return errCommitInvalid("group_info", "a device could not join by the GroupInfo")
+	}
+	return nil
+}
+
 // checkExternalJoiner is invariant 4's Add clause applied to the leaf an external commit creates:
 // an external commit adds its committer, so the leaf must be the uploading session's own device and
 // user — a joiner may not land a leaf in another device's name — keyed by that device's registered
-// key on the join AND the resync path (hardening C: a resync's new leaf is a new leaf like any
-// other), and, for a device joining rather than resyncing, its device must not be revoked, and its
-// DSK must be in the newest signed device list, exactly as for an Add by proposal
-// (`checkAddedMember`). Deviation B36.
-func (d *DS) checkExternalJoiner(ctx context.Context, v DeviceListVerifier, groupID id.ID, s Session, state mlswasi.GroupState, newLeaf *uint32, joining bool) error {
+// key and one every client would accept (checkLeafCredential), on the join AND the resync path
+// (hardening C: a resync's new leaf is a new leaf like any other), and, for a device joining rather
+// than resyncing, its device must not be revoked, and its DSK must be in the newest signed device
+// list, exactly as for an Add by proposal (`checkAddedMember`); for a resync that list must name
+// it as well once there is one (checkListAgrees). Deviation B36.
+func (d *DS) checkExternalJoiner(ctx context.Context, v LeafVerifier, groupID id.ID, s Session, state mlswasi.GroupState, newLeaf *uint32, joining bool) error {
 	if newLeaf == nil {
 		return errCommitInvalid("external_joiner", "the joiner's leaf is unknown")
 	}
@@ -1016,17 +1185,22 @@ func (d *DS) checkExternalJoiner(ctx context.Context, v DeviceListVerifier, grou
 		return err
 	}
 	if _, err := checkManagedBotCredential(ctx, d.opts.Store, userID, device, leaf.CredentialIdentity, true); err != nil {
-		return errCommitInvalid("external_joiner", "the Bot credential is not the current verified installation credential")
+		return botCredentialVerdict(err, func(detail string) error { return errCommitInvalid("external_joiner", detail) })
+	}
+	refuse := func(detail string) error { return errCommitInvalid("external_joiner", detail) }
+	if err := leafVerdict(checkLeafCredential(ctx, d.opts.Store, v, device, leaf.CredentialIdentity, leaf.SignatureKey),
+		refuse); err != nil {
+		return err
 	}
 	if !joining {
-		return nil
+		return leafVerdict(d.checkListAgrees(ctx, v, device, ofMember), refuse)
 	}
-	entries, err := d.opts.DeviceLists.Entries(ctx, v, userID)
+	entries, err := d.listEntries(ctx, v, userID)
 	if err != nil {
 		return errCommitInvalid("external_joiner",
 			"no verifiable signed device list for the joining user: "+err.Error())
 	}
-	if auth.Listed(entries, device.ID, device.DSKPub) {
+	if auth.ListedForClients(entries, device.ID, device.DSKPub, device.Tier) {
 		return nil
 	}
 	return errCommitInvalid("external_joiner",
@@ -1300,36 +1474,27 @@ func (d *DS) queueMemberProposal(ctx context.Context, g *mlswasi.PublicGroup, s 
 	if err != nil {
 		return nil, mlswasi.ProposalDetail{}, err
 	}
-	switch detail.Kind {
-	case mlswasi.ProposalUpdate:
-	case mlswasi.ProposalRemove:
-		if detail.TargetLeaf == nil {
-			return nil, mlswasi.ProposalDetail{}, errForbidden("a member Remove must name its target")
-		}
-		target, err := d.userOfLeaf(ctx, groupID, *detail.TargetLeaf)
-		if err != nil {
-			return nil, mlswasi.ProposalDetail{}, err
-		}
-		if target != s.UserID {
-			return nil, mlswasi.ProposalDetail{}, errForbidden("a member may only Remove its own user's devices")
-		}
-		// A member proposal never cancels, voids, blocks or stands in for an instance proposal.
-		// A member Remove is not mandatory for a commit (invariant 4 clause 1 covers instance
-		// proposals), freezes nothing and elects nobody, so a member whose leaf the instance is
-		// already removing — a kick, a ban, an eviction — who could post its own Remove of that
-		// leaf would make OpenMLS keep the later of the two and keep its leaf by never having it
-		// committed. It is refused instead, with 409 E_REMOVE_PENDING, which the client reads as
-		// "I am being removed".
-		pending, err := d.instanceRemoveOutstanding(ctx, groupID, epoch, *detail.TargetLeaf)
-		if err != nil {
-			return nil, mlswasi.ProposalDetail{}, err
-		}
-		if pending {
-			return nil, mlswasi.ProposalDetail{}, errRemovePending()
-		}
-	default:
-		return nil, mlswasi.ProposalDetail{}, errForbidden(
-			"a member may only propose an Update or a Remove of its own devices")
+	err = checkMemberKind(detail.Kind, detail.SenderLeaf, detail.TargetLeaf,
+		func(leaf uint32) (id.ID, error) { return d.userOfLeaf(ctx, groupID, leaf) })
+	if errors.Is(err, errMemberKind) {
+		return nil, mlswasi.ProposalDetail{}, errForbidden("a member may only propose a Remove of its own devices")
+	}
+	if err != nil {
+		return nil, mlswasi.ProposalDetail{}, err
+	}
+	// A member proposal never cancels, voids, blocks or stands in for an instance proposal.
+	// A member Remove is not mandatory for a commit (invariant 4 clause 1 covers instance
+	// proposals), freezes nothing and elects nobody, so a member whose leaf the instance is
+	// already removing — a kick, a ban, an eviction — who could post its own Remove of that
+	// leaf would make OpenMLS keep the later of the two and keep its leaf by never having it
+	// committed. It is refused instead, with 409 E_REMOVE_PENDING, which the client reads as
+	// "I am being removed".
+	pending, err := d.instanceRemoveOutstanding(ctx, groupID, epoch, *detail.TargetLeaf)
+	if err != nil {
+		return nil, mlswasi.ProposalDetail{}, err
+	}
+	if pending {
+		return nil, mlswasi.ProposalDetail{}, errRemovePending()
 	}
 	accepted = true
 	return ref, detail, nil

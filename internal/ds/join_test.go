@@ -34,6 +34,8 @@ type fakeACL struct {
 	crashOn *id.ID
 	// forbidden users are ineligible whatever else holds (forbid).
 	forbidden map[id.ID]bool
+	// unanswered users have no answer: Eligible fails for them (failFor).
+	unanswered map[id.ID]bool
 	// singles and batches count the questions asked one user at a time and a group at a time.
 	singles, batches int
 }
@@ -77,8 +79,11 @@ func (a *fakeACL) Eligible(ctx context.Context, groupID, userID id.ID) (bool, er
 	a.singles++
 	ok := a.eligible[userID]
 	crash := a.crashOn != nil && *a.crashOn == userID
-	forbidden := a.forbidden[userID]
+	forbidden, unanswered := a.forbidden[userID], a.unanswered[userID]
 	a.mu.Unlock()
+	if unanswered {
+		return false, errors.New("the ACL does not answer")
+	}
 	if forbidden {
 		return false, nil
 	}
@@ -91,10 +96,17 @@ func (a *fakeACL) Eligible(ctx context.Context, groupID, userID id.ID) (bool, er
 	return a.deny.Eligible(ctx, groupID, userID)
 }
 
+func (a *fakeACL) failFor(userID id.ID) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.unanswered = map[id.ID]bool{userID: true}
+}
+
 func (a *fakeACL) allow(userID id.ID) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.eligible[userID] = true
+	delete(a.forbidden, userID)
 }
 
 // forbid makes the user ineligible outright, even where they already hold a leaf: what the real

@@ -437,7 +437,7 @@ func syncGroup(ctx context.Context, repo store.Repository, dsvc DS, g store.Grou
 			if dev.RevokedAt != nil || dev.QuarantinedAt != nil || live[dev.ID] || pendingAdd[dev.ID] {
 				continue
 			}
-			n, err := repo.CountKeyPackages(ctx, dev.ID, now)
+			n, err := repo.CountKeyPackages(ctx, dev.ID, store.KeyPackageTakeable(now))
 			if err != nil {
 				return errors.Join(append(errs, err)...)
 			}

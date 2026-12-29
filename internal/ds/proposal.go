@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 
 	"github.com/dilla-chat/dilla/internal/auth"
@@ -24,8 +25,22 @@ const sweepPage = 512
 func (d *DS) ProposeAdd(ctx context.Context, groupID, deviceID, actionID id.ID) error {
 	unlock := d.lock(groupID)
 	defer unlock()
-	return d.proposeAddLocked(ctx, groupID, deviceID, actionID)
+	return d.proposeOrQueueAdd(ctx, groupID, deviceID, actionID)
 }
+
+// proposeOrQueueAdd is proposeAddLocked for a device that no queue holds: one that has to wait for the
+// next epoch is put into pending_joins, which the commit that starts the epoch drains.
+func (d *DS) proposeOrQueueAdd(ctx context.Context, groupID, deviceID, actionID id.ID) error {
+	err := d.proposeAddLocked(ctx, groupID, deviceID, actionID)
+	if errors.Is(err, errWaitsForEpoch) {
+		return d.opts.Store.QueuePendingJoins(ctx, groupID, []id.ID{deviceID}, d.now())
+	}
+	return err
+}
+
+// errWaitsForEpoch says that a device cannot be proposed before the group's epoch ends: members hold an
+// Add of it that the instance withdrew and cannot issue again.
+var errWaitsForEpoch = errors.New("ds: the device waits for the group's next epoch")
 
 func (d *DS) proposeAddLocked(ctx context.Context, groupID, deviceID, actionID id.ID) error {
 	row, err := d.opts.Store.GetGroup(ctx, groupID)
@@ -53,22 +68,20 @@ func (d *DS) proposeAddLocked(ctx context.Context, groupID, deviceID, actionID i
 			return refusal
 		}
 	}
-	outstanding, err := d.opts.Store.ListProposals(ctx, groupID, row.Epoch, false)
+	issued, err := d.opts.Store.ListProposals(ctx, groupID, row.Epoch, true)
 	if err != nil {
 		return err
 	}
-	for _, p := range outstanding {
-		if p.Origin == 0 && p.VoidAt == nil && p.Kind == uint8(mlswasi.ProposalAdd) &&
-			p.TargetDevice != nil && *p.TargetDevice == deviceID {
+	var withdrawn *store.ProposalRow
+	for i, p := range issued {
+		if p.Origin != 0 || p.Kind != uint8(mlswasi.ProposalAdd) || p.TargetDevice == nil || *p.TargetDevice != deviceID {
+			continue
+		}
+		if p.VoidAt == nil {
 			return nil
 		}
+		withdrawn = &issued[i]
 	}
-
-	inst, err := d.opts.Wasm.Acquire(ctx)
-	if err != nil {
-		return err
-	}
-	defer inst.Release()
 
 	// Invariant 4's device-list clause, checked BEFORE a KeyPackage is spent (invariant 6's
 	// "before proposing"). A device that enrolled and published its KeyPackages before its user's
@@ -76,71 +89,128 @@ func (d *DS) proposeAddLocked(ctx context.Context, groupID, deviceID, actionID i
 	// every member commit that includes the Add is refused by checkAddedMember, every commit that
 	// omits it is refused by clause 1, and the group is frozen until the Add voids, having also
 	// spent the KeyPackage the pairing needed.
-	if err := d.checkListedDevice(ctx, inst, deviceID); err != nil {
+	if err := leafVerdict(d.withGuest(ctx, func(inst *mlswasi.Instance) error {
+		return d.checkListedDevice(ctx, inst, deviceID)
+	}), func(detail string) error { return errInvalid(detail) }); err != nil {
 		return err
 	}
-	kp, err := d.takeBoundKeyPackage(ctx, inst, deviceID)
-	if err != nil {
-		return err
-	}
-	blob, err := inst.ExternalProposeAdd(ctx, groupID[:], row.Epoch, kp.Blob,
-		d.opts.Keys.ExternalSenderPriv[:])
-	if err != nil {
-		return err
-	}
-	return d.storeInstanceProposal(ctx, groupID, row, blob, store.ProposalRow{
-		Kind:         uint8(mlswasi.ProposalAdd),
-		TargetDevice: &deviceID,
-		KeyPackage:   kp.Blob,
-		Origin:       0,
-		ActionID:     actionID,
-	})
-}
-
-// takeBoundKeyPackage takes the device's next directory KeyPackage that is bound to the device —
-// its credential names the device and the device's user, and its leaf is keyed by the device's
-// registered key (leafKeyIsRegistered, the binding PublishKeyPackages applies on upload). A package
-// that is not — one stored before that binding existed — would become an Add no commit can carry
-// (checkAddedMember refuses it, and clause 1 refuses every commit that leaves it out), so it is
-// deleted from the directory before it is spent and the device's next package is tried. Each pass
-// takes a row out of the directory (consumed or deleted), so the loop ends; an empty directory is
-// the same "no usable KeyPackage" refusal as ever. A package that no longer validates at all is
-// refused as before.
-func (d *DS) takeBoundKeyPackage(ctx context.Context, inst *mlswasi.Instance, deviceID id.ID) (store.KeyPackageRow, error) {
 	device, err := d.opts.Store.GetDevice(ctx, deviceID)
 	if err != nil {
-		return store.KeyPackageRow{}, err
+		return err
 	}
-	for {
-		kp, err := d.opts.Store.TakeKeyPackage(ctx, deviceID, d.now())
+	if withdrawn != nil {
+		return d.reissueWithdrawnAdd(ctx, groupID, row, device, *withdrawn, actionID)
+	}
+	// Each pass takes a row out of the directory, so the next one sees another; what only this group
+	// has no use for goes back when the search is over.
+	var unused [][]byte
+	defer func() {
+		for _, ref := range unused {
+			if err := d.opts.Store.ReturnKeyPackage(context.WithoutCancel(ctx), deviceID, ref); err != nil {
+				d.log().Error("a KeyPackage that was not used could not be returned to the directory",
+					"device", deviceID.String()[:8], "err", err)
+			}
+		}
+	}()
+	for range maxKeyPackageTries {
+		kp, err := d.opts.Store.TakeKeyPackage(ctx, deviceID, d.now(), store.KeyPackageTakeable(d.now()))
 		if errors.Is(err, store.ErrNotFound) {
-			return store.KeyPackageRow{}, errInvalid("no usable KeyPackage for that device")
+			return errInvalid("no usable KeyPackage for that device")
 		}
 		if err != nil {
-			return store.KeyPackageRow{}, err
+			return err
 		}
-		info, err := inst.ValidateKeyPackage(ctx, kp.Blob)
-		if err != nil {
-			return store.KeyPackageRow{}, errInvalid("the stored KeyPackage no longer validates: " + err.Error())
-		}
-		if bytes.Equal(info.DeviceID, deviceID[:]) && bytes.Equal(info.UserID, device.UserID[:]) &&
-			leafKeyIsRegistered(device, info.SignatureKey) {
-			// A package stored before the kind binding existed (Task S1) is dropped like an
-			// unbound one: checkAddedMember would refuse the Add that carried it.
-			kindErr := checkCredentialKind(ctx, d.opts.Store, device.UserID, info.Credential)
-			if kindErr == nil {
-				return kp, nil
+		err = d.proposeAddOf(ctx, groupID, row, device, kp, actionID)
+		if errors.Is(err, errUnfitForGroup) {
+			d.log().Warn("a directory KeyPackage does not fit the group; the device's next one is tried",
+				"group", groupID.String()[:8], "device", deviceID.String()[:8], "last_resort", kp.LastResort == 1)
+			if kp.LastResort == 1 { // never consumed, and served only when there is no other
+				break
 			}
-			if !errors.Is(kindErr, errCredentialKind) {
-				return store.KeyPackageRow{}, kindErr
-			}
+			unused = append(unused, kp.KPRef)
+			continue
 		}
-		d.log().Warn("dropping a directory KeyPackage not bound to its device's registered key or account kind",
+		if !errors.Is(err, errLeafRefused) {
+			return err
+		}
+		if kp.Created > d.now() {
+			// The clock is behind the time at which the package was stored, as on a host that has not set its
+			// clock yet: the package may only look as if its life had not begun.
+			d.log().Warn("the clock is behind the KeyPackage directory; a KeyPackage is kept and not used",
+				"device", deviceID.String()[:8])
+			if kp.LastResort == 1 {
+				break
+			}
+			unused = append(unused, kp.KPRef)
+			continue
+		}
+		d.log().Warn("dropping a directory KeyPackage that clients would not accept for its device",
 			"device", deviceID.String()[:8], "last_resort", kp.LastResort == 1)
 		if err := d.opts.Store.DeleteKeyPackage(ctx, deviceID, kp.KPRef); err != nil {
-			return store.KeyPackageRow{}, err
+			return err
 		}
 	}
+	return errInvalid("no usable KeyPackage for that device")
+}
+
+// reissueWithdrawnAdd issues a voided Add again with the KeyPackage it had. The members still hold it, so
+// a second one, with another KeyPackage of the device, could not be committed beside it; the same bytes
+// are the same proposal to them. When it no longer serves, the device waits (errWaitsForEpoch).
+func (d *DS) reissueWithdrawnAdd(ctx context.Context, groupID id.ID, row store.GroupRow, device store.DeviceRow, old store.ProposalRow, actionID id.ID) error {
+	if len(old.KeyPackage) == 0 {
+		return errWaitsForEpoch
+	}
+	err := d.withGuest(ctx, func(inst *mlswasi.Instance) error {
+		info, err := inst.ValidateKeyPackage(ctx, old.KeyPackage)
+		if coreRefused(err) || err == nil && info.NotAfter <= uint64(store.KeyPackageTakeable(d.now())) { //nolint:gosec // G115: a time after 1970
+			return errWaitsForEpoch
+		}
+		return err
+	})
+	if err == nil {
+		err = d.proposeAddOf(ctx, groupID, row, device, store.KeyPackageRow{Blob: old.KeyPackage}, actionID)
+	}
+	if errors.Is(err, errLeafRefused) || errors.Is(err, errUnfitForGroup) {
+		return errWaitsForEpoch
+	}
+	return err
+}
+
+// maxKeyPackageTries bounds how many of a device's KeyPackages one Add looks at.
+const maxKeyPackageTries = 8
+
+// errUnfitForGroup says that the members of this group cannot add a KeyPackage that is good in itself.
+var errUnfitForGroup = errors.New("ds: the KeyPackage does not fit the group")
+
+// proposeAddOf proposes the device with one of its directory KeyPackages. errLeafRefused says that the
+// package itself is not one a client would take, whoever stored it and whenever: the caller drops it.
+// errUnfitForGroup says no more than that this group cannot add it, which may be the group's doing: the
+// caller keeps it.
+func (d *DS) proposeAddOf(ctx context.Context, groupID id.ID, row store.GroupRow, device store.DeviceRow, kp store.KeyPackageRow, actionID id.ID) error {
+	var blob []byte
+	if err := d.withGuest(ctx, func(inst *mlswasi.Instance) error {
+		if err := d.checkKeyPackageOf(ctx, inst, device, kp.Blob); err != nil {
+			return err
+		}
+		var err error
+		blob, err = inst.ExternalProposeAdd(ctx, groupID[:], row.Epoch, kp.Blob, d.opts.Keys.ExternalSenderPriv[:])
+		return err
+	}); err != nil {
+		return err
+	}
+	err := askTwice(ctx, func() error {
+		return d.storeInstanceProposal(ctx, groupID, row, blob, store.ProposalRow{
+			Kind:         uint8(mlswasi.ProposalAdd),
+			TargetDevice: &device.ID,
+			KeyPackage:   kp.Blob,
+			Origin:       0,
+			ActionID:     actionID,
+		})
+	})
+	if errors.Is(err, errLeafRefused) {
+		return fmt.Errorf("%w: %w", errUnfitForGroup, err)
+	}
+	return err
 }
 
 // checkListedDevice answers errInvalid unless the device exists, is live, and its DSK is in the
@@ -175,14 +245,14 @@ func (d *DS) listedDeviceVerdict(ctx context.Context, v DeviceListVerifier, devi
 	if dev.RevokedAt != nil || dev.QuarantinedAt != nil {
 		return "the device is revoked or quarantined", nil
 	}
-	entries, err := d.opts.DeviceLists.Entries(ctx, v, dev.UserID)
+	entries, err := d.listEntries(ctx, v, dev.UserID)
 	if err != nil {
 		if errors.Is(err, ErrDeviceListUnavailable) || ctx.Err() != nil {
 			return "", err
 		}
 		return "no verifiable signed device list for the device's user: " + err.Error(), nil
 	}
-	if auth.Listed(entries, dev.ID, dev.DSKPub) {
+	if auth.ListedForClients(entries, dev.ID, dev.DSKPub, dev.Tier) {
 		return "", nil
 	}
 	return "the device's DSK is not in its user's newest signed device list", nil
@@ -540,9 +610,11 @@ func (d *DS) ProposeAddBatch(ctx context.Context, groupID id.ID, devices []id.ID
 // A device that is no longer eligible, or whose Add the guest or the directory refuses, is DROPPED
 // from the queue and logged, never re-queued: it would only be refused again, and a device that
 // becomes eligible later is queued again by the membership change that made it so
-// (api.SyncGroupMembers). A device the check cannot ANSWER for — a store or ACL fault, or the
-// context ending — stays queued, with every device of the slice after it, and the drain stops: a
-// transient fault must not silently shorten a storm.
+// (api.SyncGroupMembers). A device the eligibility check cannot ANSWER for — a store or ACL fault, or
+// the context ending — stays queued, with every device of the slice after it, and the drain stops: a
+// transient fault must not silently shorten a storm. One whose Add fails in a way that is no answer
+// (anything but an *Error) stays queued too, and so does one that waits for the next epoch
+// (errWaitsForEpoch); the drain goes on with the others.
 //
 // The queue is READ, not taken: a device's row is deleted only once the device is resolved —
 // after its Add is stored, or once it has been judged ineligible or refused. So a process that
@@ -556,6 +628,12 @@ func (d *DS) ProposeAddBatch(ctx context.Context, groupID id.ID, devices []id.ID
 // applied this epoch's Adds is followed by ONE mls.commit_needed for the next slice, never by one
 // per Add.
 func (d *DS) drainPendingJoins(ctx context.Context, groupID id.ID) (int, error) {
+	if devices := d.unwelcomed.take(groupID); len(devices) > 0 {
+		if err := d.removeBarredLocked(ctx, groupID, devices); err != nil {
+			d.log().Error("proposing the Remove of a device whose Add was withdrawn failed again",
+				"group", groupID.String()[:8], "err", err)
+		}
+	}
 	queued, err := d.opts.Store.CountPendingJoins(ctx, groupID)
 	if err != nil || queued == 0 {
 		return 0, err
@@ -582,6 +660,7 @@ func (d *DS) drainSlice(ctx context.Context, groupID id.ID) (int, error) {
 	now := d.now()
 	issued := 0
 	kept := map[id.ID]bool{} // looked at, and still queued
+	var unanswered []error
 	for {
 		snap, err := d.groupSnapshot(ctx, groupID)
 		if err != nil {
@@ -589,7 +668,7 @@ func (d *DS) drainSlice(ctx context.Context, groupID id.ID) (int, error) {
 		}
 		room := d.opts.Policy.MaxAddsPerCommit - snap.adds
 		if room <= 0 {
-			return issued, nil
+			return issued, errors.Join(unanswered...)
 		}
 		queued, err := d.opts.Store.ListPendingJoins(ctx, groupID, int32(room+len(kept))) //nolint:gosec // G115: at most the group's devices
 		if err != nil {
@@ -597,10 +676,10 @@ func (d *DS) drainSlice(ctx context.Context, groupID id.ID) (int, error) {
 		}
 		queued = slices.DeleteFunc(queued, func(device id.ID) bool { return kept[device] })
 		if len(queued) == 0 {
-			return issued, nil
+			return issued, errors.Join(unanswered...)
 		}
 		for _, device := range queued {
-			if snap.leaving[device] {
+			if snap.leaving[device] || snap.live[device] && d.unwelcomed.has(groupID, device) {
 				kept[device] = true // the commit of its Remove drains the queue again
 				continue
 			}
@@ -619,9 +698,13 @@ func (d *DS) drainSlice(ctx context.Context, groupID id.ID) (int, error) {
 				if ctx.Err() != nil {
 					return issued, ctx.Err()
 				}
-				if errors.Is(err, ErrDeviceListUnavailable) {
-					// Unanswered, not refused: the device stays queued.
-					return issued, err
+				var refusal *Error
+				if !errors.As(err, &refusal) {
+					kept[device] = true
+					if !errors.Is(err, errWaitsForEpoch) {
+						unanswered = append(unanswered, err)
+					}
+					continue
 				}
 				// One unusable KeyPackage must not sink the slice: the device is skipped and the
 				// storm continues.
@@ -642,9 +725,9 @@ func (d *DS) drainSlice(ctx context.Context, groupID id.ID) (int, error) {
 }
 
 // drainStalledJoins is the sweeper's half of the drain: every group holding a queue gets one
-// drain, under its lock. It is what re-drives a storm no commit re-drives — one whose outstanding
-// Adds were voided (invariant 6's TTL), and one in flight across a restart. A group whose epoch has
-// no room issues nothing.
+// drain, under its lock. It is what re-drives a storm no commit re-drives, such as one in flight
+// across a restart. A group whose epoch has no room issues nothing: a voided Add keeps its room until
+// the epoch ends, which endWithdrawnEpoch asks for.
 func (d *DS) drainStalledJoins(ctx context.Context) (int, error) {
 	drained := 0
 	after := id.ID{}
@@ -700,6 +783,12 @@ func (d *DS) storeInstanceProposal(ctx context.Context, groupID id.ID, row store
 				d.unqueueProposal(ctx, g, groupID, ref)
 			}
 		}()
+		if mlswasi.ProposalKind(p.Kind) == mlswasi.ProposalAdd {
+			// Before anybody is handed it: a member that holds it can no longer leave it out.
+			if err := d.judgeNewProposal(ctx, g, ref, p.KeyPackage); err != nil {
+				return err
+			}
+		}
 		existing, err := d.proposalRowAt(ctx, groupID, row.Epoch, ref)
 		if err != nil {
 			return err
@@ -890,8 +979,10 @@ func (d *DS) VoidAddsOf(ctx context.Context, groupID id.ID, devices []id.ID) (in
 }
 
 // voidIneligibleAddsLocked is VoidIneligibleAdds with the group lock already held. It answers how
-// many Adds it voided. An eligibility question it cannot answer stops it with the error: an Add is
-// voided only on a definite "no".
+// many proposals it voided: the Adds that are no longer eligible, and then those that no member can
+// commit together with the ones before them (judgeOutstanding). Only a definite "no" voids; a question
+// that cannot be answered leaves its Add standing, does not keep the others from being judged, and is
+// part of the returned error.
 func (d *DS) voidIneligibleAddsLocked(ctx context.Context, groupID id.ID) (int, error) {
 	row, err := d.opts.Store.GetGroup(ctx, groupID)
 	if errors.Is(err, store.ErrNotFound) {
@@ -905,32 +996,57 @@ func (d *DS) voidIneligibleAddsLocked(ctx context.Context, groupID id.ID) (int, 
 		return 0, err
 	}
 	voided := 0
-	for _, r := range rows {
-		if r.Origin != 0 || r.VoidAt != nil || mlswasi.ProposalKind(r.Kind) != mlswasi.ProposalAdd || r.TargetDevice == nil {
-			continue
-		}
-		ok, err := d.addStillEligible(ctx, groupID, *r.TargetDevice)
-		if err != nil {
-			return voided, err
-		}
-		if ok {
-			continue
-		}
+	void := func(r store.ProposalRow, message string) error {
 		if err := d.opts.Store.VoidProposal(ctx, groupID, r.Ref, d.now()); err != nil {
+			return err
+		}
+		voided++
+		if r.Origin == 0 { // the gauge counts live instance proposals only
+			d.gaugeDec(r.Kind)
+		}
+		args := []any{"group", groupID.String()[:8]}
+		if r.TargetDevice != nil {
+			args = append(args, "device", r.TargetDevice.String()[:8])
+		}
+		d.log().Info(message, args...)
+		return nil
+	}
+	var unanswered []error
+	left := make([]store.ProposalRow, 0, len(rows))
+	for _, r := range rows {
+		if r.Origin == 0 && mlswasi.ProposalKind(r.Kind) == mlswasi.ProposalAdd && r.TargetDevice != nil {
+			ok, err := d.addStillEligible(ctx, groupID, r)
+			if ctx.Err() != nil {
+				return voided, ctx.Err()
+			}
+			if err != nil {
+				unanswered = append(unanswered, err)
+			} else if !ok {
+				if err := void(r, "an outstanding Add was voided: its device or user is no longer eligible"); err != nil {
+					return voided, err
+				}
+				continue
+			}
+		}
+		left = append(left, r)
+	}
+	refused, err := d.judgeOutstanding(ctx, groupID, left)
+	if err != nil {
+		unanswered = append(unanswered, err)
+	}
+	for _, r := range refused {
+		if err := void(r, "an outstanding proposal was voided: no member can commit it"); err != nil {
 			return voided, err
 		}
-		d.gaugeDec(r.Kind) // origin 0 and non-void: the loop's guard above
-		d.log().Info("an outstanding Add was voided: its device or user is no longer eligible",
-			"group", groupID.String()[:8], "device", r.TargetDevice.String()[:8])
-		voided++
 	}
-	return voided, nil
+	return voided, errors.Join(unanswered...)
 }
 
 // addStillEligible is the part of invariant 4's Add clause that can change after the Add was
 // proposed: the device must still be live, still named in its user's newest signed device list,
-// and its user still admitted by the channel ACL.
-func (d *DS) addStillEligible(ctx context.Context, groupID, deviceID id.ID) (bool, error) {
+// and its user still admitted by the channel ACL. The proposal's own KeyPackage is judged again too.
+func (d *DS) addStillEligible(ctx context.Context, groupID id.ID, add store.ProposalRow) (bool, error) {
+	deviceID := *add.TargetDevice
 	dev, err := d.opts.Store.GetDevice(ctx, deviceID)
 	if errors.Is(err, store.ErrNotFound) {
 		return false, nil
@@ -941,15 +1057,26 @@ func (d *DS) addStillEligible(ctx context.Context, groupID, deviceID id.ID) (boo
 	if dev.RevokedAt != nil || dev.QuarantinedAt != nil {
 		return false, nil
 	}
-	// The device-list clause: the same test checkAddedMember applies to the commit that would
-	// carry the Add (checkListedDevice acquires its own guest, and no caller holds one here). A
-	// list that no longer names the device, or that does not verify, is a definite "no"; a list
-	// the verifier cannot reach at all is "cannot answer" and stops the pass.
-	if err := d.checkListedDevice(ctx, nil, deviceID); err != nil {
-		var dsErr *Error
-		if errors.As(err, &dsErr) && dsErr.Code == errInvalid("").Code {
-			return false, nil
+	err = d.withGuest(ctx, func(inst *mlswasi.Instance) error { // no caller holds a guest here
+		// The device-list clause: the same test checkAddedMember applies to the commit that would
+		// carry the Add. A list that no longer names the device, or that does not verify, is a
+		// definite "no"; a list the verifier cannot reach at all is "cannot answer".
+		why, err := d.listedDeviceVerdict(ctx, inst, deviceID)
+		if err != nil {
+			return err
 		}
+		if why != "" {
+			return fmt.Errorf("%w: %s", errLeafRefused, why)
+		}
+		if len(add.KeyPackage) == 0 || add.IssuedAt > d.now() { // the clock is behind, as in refuses
+			return nil
+		}
+		return d.checkKeyPackageOf(ctx, inst, dev, add.KeyPackage)
+	})
+	if errors.Is(err, errLeafRefused) {
+		return false, nil
+	}
+	if err != nil {
 		return false, err
 	}
 	return d.opts.ACL.Eligible(ctx, groupID, dev.UserID)
@@ -1028,7 +1155,10 @@ func (d *DS) reissue(ctx context.Context, groupID id.ID, old store.ProposalRow) 
 		// An Add whose device or user is no longer eligible is dropped, never re-proposed: a
 		// fresh copy would be exactly the Add no commit can satisfy (VoidIneligibleAdds), with a
 		// fresh TTL.
-		ok, err := d.addStillEligible(ctx, groupID, *old.TargetDevice)
+		// The replacement carries a KeyPackage of its own, judged when it is taken.
+		judged := old
+		judged.KeyPackage = nil
+		ok, err := d.addStillEligible(ctx, groupID, judged)
 		if err != nil {
 			return err
 		}
@@ -1036,7 +1166,7 @@ func (d *DS) reissue(ctx context.Context, groupID id.ID, old store.ProposalRow) 
 			return d.opts.Store.DeleteProposals(ctx, groupID, [][]byte{old.Ref})
 		}
 		return d.reissueVia(groupID, old.Ref, func() error {
-			return d.proposeAddLocked(ctx, groupID, *old.TargetDevice, old.ActionID)
+			return d.proposeOrQueueAdd(ctx, groupID, *old.TargetDevice, old.ActionID)
 		})
 	case mlswasi.ProposalRemove:
 		if old.TargetLeaf == nil {
@@ -1126,27 +1256,63 @@ func (d *DS) sweepProposals(ctx context.Context) (int, error) {
 		}
 		for _, g := range groups {
 			after = g.GroupID
-			if g.Kind == groupKindCall {
-				n, more, err := d.sweepCallGroup(ctx, g.GroupID)
-				voided += n
-				if err != nil {
-					return voided, err
-				}
-				if more {
-					d.markCallWork(g.GroupID) // a restart's call sweeper may not have found it yet
-				}
-				continue
-			}
-			n, err := d.voidExpired(ctx, g.GroupID, g.Epoch)
+			n, err := d.sweepGroupProposals(ctx, g)
 			voided += n
+			if ctx.Err() != nil {
+				return voided, ctx.Err()
+			}
 			if err != nil {
-				return voided, err
+				d.log().Error("sweeping a group's proposals failed; the next sweep tries again",
+					"group", g.GroupID.String()[:8], "err", err)
 			}
 		}
 		if len(groups) < sweepPage {
 			return voided, nil
 		}
 	}
+}
+
+// sweepGroupProposals is sweepProposals for one open group.
+func (d *DS) sweepGroupProposals(ctx context.Context, g store.GroupRow) (int, error) {
+	voided, err := d.sweepAdds(ctx, g.GroupID, g.Epoch)
+	if err != nil {
+		return voided, err
+	}
+	if g.Kind == groupKindCall {
+		n, more, err := d.sweepCallGroup(ctx, g.GroupID)
+		if err == nil && more {
+			d.markCallWork(g.GroupID) // a restart's call sweeper may not have found it yet
+		}
+		return voided + n, err
+	}
+	n, err := d.voidExpired(ctx, g.GroupID, g.Epoch)
+	if err != nil {
+		return voided + n, err
+	}
+	return voided + n, d.endWithdrawnEpoch(ctx, g)
+}
+
+// sweepAdds voids the group's outstanding Adds that members can no longer commit, so that an Add does
+// not wait for its TTL in a group where nobody commits. A question that has no answer now is asked again
+// at the next sweep.
+func (d *DS) sweepAdds(ctx context.Context, groupID id.ID, epoch uint64) (int, error) {
+	rows, err := d.opts.Store.ListProposals(ctx, groupID, epoch, false)
+	if err != nil {
+		return 0, err
+	}
+	if !slices.ContainsFunc(rows, func(r store.ProposalRow) bool {
+		return r.Origin == 0 && mlswasi.ProposalKind(r.Kind) == mlswasi.ProposalAdd
+	}) {
+		return 0, nil
+	}
+	unlock := d.lock(groupID)
+	defer unlock()
+	voided, err := d.voidIneligibleAddsLocked(ctx, groupID)
+	if err != nil && ctx.Err() == nil {
+		d.log().Warn("sweeping a group's Adds: a question has no answer yet", "group", groupID.String()[:8], "err", err)
+		err = nil
+	}
+	return voided, err
 }
 
 // callSweepBudget bounds how many call groups one call-sweeper tick visits. The groups past it are

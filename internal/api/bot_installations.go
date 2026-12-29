@@ -1495,7 +1495,7 @@ func (d Deps) botReadiness(ctx context.Context, repo store.Repository, row store
 	if !bytes.Equal(entries[0].DSKPub, device.DSKPub) || entries[0].Tier != tierNative {
 		return false, nil, nil
 	}
-	count, err := repo.CountKeyPackages(ctx, *row.DeviceID, d.Clock.Now().Unix())
+	count, err := repo.CountKeyPackages(ctx, *row.DeviceID, store.KeyPackageTakeable(d.Clock.Now().Unix()))
 	if err != nil {
 		return false, nil, err
 	}

@@ -60,6 +60,27 @@ func errKeyPackageDirectoryFull(held int64, adding, limit int) *Error {
 	}
 }
 
+// checkDirectoryRoom refuses to add more ordinary packages than the device's directory may hold: the
+// limit for those the device is told of (store.KeyPackageStocked), and twice the limit for all that
+// have not ended, which leaves room to replace a full stock that has grown old. The caller holds the
+// device's publication lock.
+func (d *DS) checkDirectoryRoom(ctx context.Context, tx store.Repository, deviceID id.ID, adding int) error {
+	now, limit := d.now(), d.maxKeyPackagesPerDevice()
+	for _, room := range []struct {
+		outlives int64
+		limit    int
+	}{{store.KeyPackageStocked(now), limit}, {now, 2 * limit}} {
+		held, err := tx.CountKeyPackages(ctx, deviceID, room.outlives)
+		if err != nil {
+			return err
+		}
+		if held+int64(adding) > int64(room.limit) {
+			return errKeyPackageDirectoryFull(held, adding, room.limit)
+		}
+	}
+	return nil
+}
+
 // checkKeyPackageLifetime refuses a `not_after` (unix seconds, the client's) later than now plus
 // the policy's maximum lifetime. The comparison is in uint64 so no value a client can send
 // overflows or wraps it; `now` is a clock reading and never negative in practice, and a negative
@@ -163,14 +184,7 @@ func (d *DS) PublishKeyPackages(ctx context.Context, s Session, packages [][]byt
 		if err != nil || currentDevice.UserID != s.UserID || currentDevice.RevokedAt != nil || currentDevice.QuarantinedAt != nil || string(currentDevice.DSKPub) != string(device.DSKPub) {
 			return errForbidden("the publishing device authority changed")
 		}
-		held, err := tx.CountKeyPackages(ctx, s.DeviceID, d.now())
-		if err != nil {
-			return err
-		}
-		if held+int64(len(packages)) > int64(d.maxKeyPackagesPerDevice()) {
-			return errKeyPackageDirectoryFull(held, len(packages), d.maxKeyPackagesPerDevice())
-		}
-		return nil
+		return d.checkDirectoryRoom(ctx, tx, s.DeviceID, len(packages))
 	}); err != nil {
 		return 0, err
 	}
@@ -180,6 +194,12 @@ func (d *DS) PublishKeyPackages(ctx context.Context, s Session, packages [][]byt
 		return 0, err
 	}
 	defer inst.Release()
+	if s.Scope != auth.ScopeProvisional {
+		if err := leafVerdict(d.checkListAgrees(ctx, inst, device, ofNewcomer),
+			func(detail string) error { return errCommitInvalid("key_package", detail) }); err != nil {
+			return 0, err
+		}
+	}
 
 	rows := make([]store.KeyPackageRow, 0, len(packages)+1)
 	add := func(blob []byte, last bool) error {
@@ -212,6 +232,14 @@ func (d *DS) PublishKeyPackages(ctx context.Context, s Session, packages [][]byt
 		if err != nil {
 			return errCommitInvalid("key_package",
 				"the package's credential kind is not the publishing account's kind")
+		}
+		// A provisional session's one package goes into its pairing group, where the credential carries
+		// no signatures yet (protocol/03 § Pairing); no other group takes it (checkKeyPackageOf).
+		if s.Scope != auth.ScopeProvisional {
+			if err := leafVerdict(checkLeafCredential(ctx, d.opts.Store, inst, device, info.Credential, info.SignatureKey),
+				func(detail string) error { return errCommitInvalid("key_package", detail) }); err != nil {
+				return err
+			}
 		}
 		if info.LastResort != last {
 			return errCommitInvalid("key_package",
@@ -281,10 +309,6 @@ func (d *DS) PublishKeyPackages(ctx context.Context, s Session, packages [][]byt
 		if currentDevice.UserID != s.UserID || currentDevice.RevokedAt != nil || currentDevice.QuarantinedAt != nil || string(currentDevice.DSKPub) != string(device.DSKPub) {
 			return errForbidden("the publishing device authority changed")
 		}
-		held, err := tx.CountKeyPackages(ctx, s.DeviceID, d.now())
-		if err != nil {
-			return err
-		}
 		adding := 0
 		seen := map[string]struct{}{}
 		for _, row := range rows {
@@ -301,12 +325,12 @@ func (d *DS) PublishKeyPackages(ctx context.Context, s Session, packages [][]byt
 				return err
 			}
 		}
-		if held+int64(adding) > int64(d.maxKeyPackagesPerDevice()) {
-			return errKeyPackageDirectoryFull(held, adding, d.maxKeyPackagesPerDevice())
+		if err := d.checkDirectoryRoom(ctx, tx, s.DeviceID, adding); err != nil {
+			return err
 		}
 		for _, row := range rows {
-			if row.Expires <= d.now() {
-				return errCommitInvalid("key_package", "the package expired before publication was admitted")
+			if row.Expires <= store.KeyPackageStocked(d.now()) {
+				return errCommitInvalid("key_package", "the package has less than seven days left")
 			}
 		}
 		return tx.PutKeyPackages(ctx, s.DeviceID, rows)
@@ -329,7 +353,7 @@ func (d *DS) TakeKeyPackage(ctx context.Context, s Session, target id.ID) (KeyPa
 	if s.Scope != auth.ScopeEnrolled {
 		return KeyPackage{}, errForbidden("taking a KeyPackage needs an enrolled session")
 	}
-	row, err := d.opts.Store.TakeKeyPackage(ctx, target, d.now())
+	row, err := d.opts.Store.TakeKeyPackage(ctx, target, d.now(), store.KeyPackageTakeable(d.now()))
 	if errors.Is(err, store.ErrNotFound) {
 		// The store cannot tell an unknown device from a live one whose directory is empty. A
 		// caller needs to (the Bot treats the second as "refill", the first as "give up"), so the
@@ -371,7 +395,7 @@ func (d *DS) KeyPackageCount(ctx context.Context, s Session) (uint64, bool, erro
 	if err != nil {
 		return 0, false, err
 	}
-	fallback, err := d.opts.Store.HasCurrentLastResortKeyPackage(ctx, s.DeviceID, d.now())
+	fallback, err := d.opts.Store.HasCurrentLastResortKeyPackage(ctx, s.DeviceID, store.KeyPackageStocked(d.now()))
 	if err != nil {
 		return 0, false, err
 	}
@@ -379,10 +403,11 @@ func (d *DS) KeyPackageCount(ctx context.Context, s Session) (uint64, bool, erro
 }
 
 // KeyPackagesRemaining is what the gateway's `ready` frame reports so a client knows to refill. It
-// counts the ORDINARY packages only: the last-resort one is the fallback, not a package a client
+// counts the ORDINARY packages only, those that would still be taken a week from now
+// (store.KeyPackageStocked): the last-resort one is the fallback, not a package a client
 // should stop refilling because of.
 func (d *DS) KeyPackagesRemaining(ctx context.Context, deviceID id.ID) (uint64, error) {
-	n, err := d.opts.Store.CountKeyPackages(ctx, deviceID, d.now())
+	n, err := d.opts.Store.CountKeyPackages(ctx, deviceID, store.KeyPackageStocked(d.now()))
 	if err != nil {
 		return 0, err
 	}

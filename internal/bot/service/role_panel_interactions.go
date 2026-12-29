@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -115,7 +114,7 @@ func (h RolePanelInteractions) publish(ctx context.Context, actor InteractionAct
 	}
 	wait, poll := h.joinTiming()
 	deadline := time.Now().Add(wait)
-	group, err := h.resolveGroup(ctx, channel, deadline, poll)
+	group, err := resolveJoinedGroup(ctx, h.Destination, "role_panels", h.CommunityID, channel, deadline, poll)
 	if err != nil || group.IsZero() {
 		slog.InfoContext(ctx, "bot role panel not posted", "stage", "resolve", "reason", refusalReason(err), "error", fmt.Sprint(err))
 		return InteractionResult{Status: interactionStatusUnavailable}, nil
@@ -143,48 +142,22 @@ func (h RolePanelInteractions) publish(ctx context.Context, actor InteractionAct
 	if err != nil {
 		return InteractionResult{}, err
 	}
-	// A Bot that has just joined a newly marked channel from its kept Welcome sits at that Welcome's epoch until it has
-	// applied the commits since; a post sealed meanwhile is closed, not accepted (the delivery service takes only the
-	// group's current epoch). The closed attempt allows a successor (protocol/10 "Send attempts and resolution"), so
-	// the panel is sent again, as a successor of the attempt before it, until it is accepted or the join wait ends.
-	// Every attempt id derives from the request, so a replayed request walks the same chain and posts at most once.
-	var receipt protocol.SendReceipt
-	var predecessor *id.ID
-	for n := uint64(0); ; n++ {
-		attempt := rolePanelAttemptID(request.RequestID)
-		if n > 0 {
-			attempt = rolePanelSuccessorID(request.RequestID, n)
-		}
-		receipt, err = h.Sender.Send(ctx, h.Session, SendInput{OperationID: request.RequestID, AttemptID: attempt, PredecessorAttemptID: predecessor,
-			GroupID: group, RequestBody: body, OriginalNow: uint64(created), ExpectedGeneration: discovery.Generation})
-		var busy *helper.StatusError
-		if errors.As(err, &busy) && busy.Status == helperStatusBusy {
-			// The coordinator already waited for the Bot's group to settle; it did not. Not confirmed posted; a retry reuses
-			// the same operation and attempt.
-			slog.InfoContext(ctx, "bot role panel not posted", "stage", "send", "reason", "helper_busy", "attempts", n+1)
-			return InteractionResult{Status: interactionStatusUnavailable}, nil
-		}
-		if err != nil {
-			return InteractionResult{}, err
-		}
-		if receipt.OperationID != request.RequestID || receipt.AttemptID != attempt || receipt.CommunityID != h.CommunityID || receipt.GroupID != group || receipt.ExpectedGeneration != discovery.Generation {
-			return InteractionResult{}, client.ErrProtocol
-		}
-		if receipt.Outcome == protocol.ReceiptAccepted && receipt.SendResponse != nil && receipt.SendResponse.Sequence != 0 {
-			break
-		}
-		if receipt.Outcome != protocol.ReceiptClosedNotAccepted || n+1 >= rolePanelMaxAttempts || !time.Now().Add(poll).Before(deadline) {
-			slog.InfoContext(ctx, "bot role panel not posted", "stage", "send", "outcome", receipt.Outcome, "attempts", n+1)
-			return InteractionResult{Status: interactionStatusUnavailable}, nil
-		}
-		slog.InfoContext(ctx, "bot role panel attempt closed; sending a successor", "attempt", n+1)
-		closed := attempt
-		predecessor = &closed
-		select {
-		case <-time.After(poll):
-		case <-ctx.Done():
-			return InteractionResult{}, ctx.Err()
-		}
+	receipt, err := sendUntilAccepted(ctx, h.Sender, h.Session, SendInput{OperationID: request.RequestID, AttemptID: rolePanelAttemptID(request.RequestID),
+		GroupID: group, RequestBody: body, OriginalNow: uint64(created), ExpectedGeneration: discovery.Generation}, h.CommunityID,
+		func(n uint64) id.ID { return rolePanelSuccessorID(request.RequestID, n) }, deadline, poll)
+	var busy *helper.StatusError
+	if errors.As(err, &busy) && busy.Status == helperStatusBusy {
+		// The coordinator already waited for the Bot's group to settle; it did not. Not confirmed posted; a retry reuses
+		// the same operation and attempt.
+		slog.InfoContext(ctx, "bot role panel not posted", "stage", "send", "reason", "helper_busy")
+		return InteractionResult{Status: interactionStatusUnavailable}, nil
+	}
+	if err != nil {
+		return InteractionResult{}, err
+	}
+	if !posted(receipt) {
+		slog.InfoContext(ctx, "bot role panel not posted", "stage", "send", "outcome", receipt.Outcome)
+		return InteractionResult{Status: interactionStatusUnavailable}, nil
 	}
 	data, err := cborx.Marshal([]any{channel, receipt.SendResponse.Sequence})
 	if err != nil {
@@ -193,45 +166,9 @@ func (h RolePanelInteractions) publish(ctx context.Context, actor InteractionAct
 	return InteractionResult{Data: data}, nil
 }
 
-// rolePanelMaxAttempts bounds the successors one publish sends while the Bot catches up with a newly joined group.
-const rolePanelMaxAttempts = 16
-
 // joinTiming is JoinWait and JoinPoll with their defaults, 45 s and 1 s.
 func (h RolePanelInteractions) joinTiming() (wait, poll time.Duration) {
-	wait, poll = h.JoinWait, h.JoinPoll
-	if wait <= 0 {
-		wait = 45 * time.Second
-	}
-	if poll <= 0 {
-		poll = time.Second
-	}
-	return wait, poll
-}
-
-// resolveGroup resolves the channel's group, waiting (until deadline) while the refusal is temporary: the Bot has not
-// joined a newly marked channel yet, or has not learned the Bot channels yet. The post is then sent as soon as the Bot
-// is in.
-func (h RolePanelInteractions) resolveGroup(ctx context.Context, channel id.ID, until time.Time, poll time.Duration) (id.ID, error) {
-	deadline := time.NewTimer(time.Until(until))
-	defer deadline.Stop()
-	logged := false
-	for {
-		group, err := h.Destination.ResolveTextGroup(ctx, h.CommunityID, channel)
-		if err == nil || !errors.Is(err, ErrBotNotJoined) && !errors.Is(err, ErrBotChannelsUnknown) {
-			return group, err
-		}
-		if !logged { // once per publish: the wait polls every second
-			logRefusal(ctx, "role_panels", channel, err)
-			logged = true
-		}
-		select {
-		case <-time.After(poll):
-		case <-deadline.C:
-			return id.ID{}, err
-		case <-ctx.Done():
-			return id.ID{}, ctx.Err()
-		}
-	}
+	return joinTiming(h.JoinWait, h.JoinPoll)
 }
 
 func decodeRolePanelOptions(raw []byte) ([]rolePanelOption, error) {
@@ -297,12 +234,7 @@ func rolePanelMessage(options []rolePanelOption) (string, error) {
 // rolePanelSuccessorID is the n-th successor attempt (n >= 1) of a panel publish: fixed by the request, so a replay
 // reuses the same chain.
 func rolePanelSuccessorID(operation id.ID, n uint64) id.ID {
-	seed := append([]byte("dilla role panel successor v1\x00"), operation[:]...)
-	seed = binary.BigEndian.AppendUint64(seed, n)
-	digest := sha256.Sum256(seed)
-	var attempt id.ID
-	copy(attempt[:], digest[:len(attempt)])
-	return attempt
+	return sendSuccessorID("dilla role panel successor v1\x00", operation, n)
 }
 
 func rolePanelAttemptID(operation id.ID) id.ID {

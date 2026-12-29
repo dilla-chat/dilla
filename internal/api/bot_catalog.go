@@ -674,9 +674,14 @@ func (d Deps) botListedDeviceKey(ctx context.Context, botUser, device id.ID) (ed
 			return err
 		}
 		for _, e := range entries {
-			if bytes.Equal(e.DeviceID, device[:]) && !e.Revoked && len(e.DSKPub) == ed25519.PublicKeySize {
+			if !bytes.Equal(e.DeviceID, device[:]) {
+				continue
+			}
+			// The first entry of an id is the one every client reads.
+			if !e.Revoked && len(e.DSKPub) == ed25519.PublicKeySize {
 				key = ed25519.PublicKey(bytes.Clone(e.DSKPub))
 			}
+			break
 		}
 		return nil
 	})

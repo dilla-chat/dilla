@@ -22,7 +22,13 @@ import (
 // any scenario failure.
 func productionScenario(t *testing.T, name string) *testkit.Harness {
 	t.Helper()
-	h := testkit.Start(t, testkit.Options{DataDir: t.TempDir(), ProductionACL: true})
+	return runProduction(t, name, testkit.Options{})
+}
+
+func runProduction(t *testing.T, name string, o testkit.Options) *testkit.Harness {
+	t.Helper()
+	o.DataDir, o.ProductionACL = t.TempDir(), true
+	h := testkit.Start(t, o)
 	t.Cleanup(h.Stop)
 	result := h.Run(t, filepath.Join("..", "..", "testkit", "scenarios", name))
 	if result.Err != nil {
@@ -183,5 +189,21 @@ func TestAStormWithViewRevokedMidwayRunsThroughTheProductionACL(t *testing.T) {
 	}
 	if live != 299 {
 		t.Errorf("%d current leaves, want 299 (the owner and 298 joiners)", live)
+	}
+}
+
+// protocol/02 invariant 4: a real client's commit that carries an Add the instance withdrew is taken, and
+// the device whose user lost access is out again by the next one (the scenario's 425 is
+// the freeze of its Remove). It was never sent a Welcome.
+func TestACommitThatCarriesAWithdrawnAddIsAccepted(t *testing.T) {
+	h := productionScenario(t, "commit_carries_withdrawn_add.scn")
+	repo := h.Repo()
+	g := textGroupOf(t, repo, "c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7")
+	if n := liveMembers(t, h, g.GroupID); n != 2 {
+		t.Errorf("%d members after alice's commits, want alice and bob", n)
+	}
+	carol := deviceOf(t, repo, "carol").ID
+	if ws, err := repo.ListWelcomes(context.Background(), carol, 0, 16); err != nil || len(ws) != 0 {
+		t.Errorf("carol's Welcomes = %d, %v, want none", len(ws), err)
 	}
 }

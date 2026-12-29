@@ -1340,6 +1340,11 @@ func entry(device id.ID, pub []byte) auth.ListedDevice {
 	return auth.ListedDevice{DeviceID: device, DSKPub: pub}
 }
 
+// browserEntry is entry for a browser-tier device: an assertion registers no other.
+func browserEntry(device id.ID, pub []byte) auth.ListedDevice {
+	return auth.ListedDevice{DeviceID: device, DSKPub: pub, Tier: 1}
+}
+
 func (l *staticLister) fail(err error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -1567,7 +1572,7 @@ func TestPurposeTwoIsRefusedForAnAssertionRegisteredBrowserRow(t *testing.T) {
 	}
 	for _, listed := range []bool{false, true} {
 		if listed {
-			lister.list(user, entry(owner, pubOf(ownerPriv)), entry(reg.DeviceID, reg.DSKPub))
+			lister.list(user, entry(owner, pubOf(ownerPriv)), browserEntry(reg.DeviceID, reg.DSKPub))
 		}
 		_, err := establishOnce(t, s, reg.DeviceID, regPriv, auth.PurposeProvisional)
 		if e := refusal(t, err); e.Code != server.CodeUnauthenticated || e.Status() != http.StatusUnauthorized {
@@ -1658,7 +1663,7 @@ func TestAssertionRegistrationCreatesAPendingBrowserDevice(t *testing.T) {
 	if err != nil || plain.Scope != auth.ScopePending {
 		t.Fatalf("the unlisted registered device: scope %d, err %v; want pending", plain.Scope, err)
 	}
-	lister.list(user, entry(owner, pubOf(priv)), entry(reg.DeviceID, reg.DSKPub))
+	lister.list(user, entry(owner, pubOf(priv)), browserEntry(reg.DeviceID, reg.DSKPub))
 	plain, err = establishOnce(t, s, reg.DeviceID, regPriv, auth.PurposeSession)
 	if err != nil || plain.Scope != auth.ScopeEnrolled {
 		t.Fatalf("the listed registered device: scope %d, err %v; want enrolled", plain.Scope, err)
@@ -1835,7 +1840,7 @@ func TestTheDeviceCapIsEightLiveDevices(t *testing.T) {
 	if _, err := registerWith(t, s, eighth, eighthPriv, assertions.issue(user)); err != nil {
 		t.Fatalf("the eighth live device: %v", err)
 	}
-	lister.list(user, append(listed, entry(eighth.DeviceID, eighth.DSKPub))...)
+	lister.list(user, append(listed, browserEntry(eighth.DeviceID, eighth.DSKPub))...)
 	ninth, ninthPriv := newRegistration(t)
 	_, err := registerWith(t, s, ninth, ninthPriv, assertions.issue(user))
 	if e := refusal(t, err); e.Code != server.CodeForbidden || e.Status() != http.StatusForbidden || e.Detail != "device cap reached" {
@@ -1933,7 +1938,7 @@ func TestTheEnrolmentRateCountsTheAccountsFirstDevice(t *testing.T) {
 		SignerTier: 1, CredentialBlob: []byte{1}, VerifiedAt: &verified, LastSeen: start, Created: start}); err != nil {
 		t.Fatalf("CreateDevice (the account's first device, at start): %v", err)
 	}
-	lister.list(user.ID, entry(firstID, firstPub))
+	lister.list(user.ID, browserEntry(firstID, firstPub))
 
 	var regs []auth.DeviceRegistration
 	for i := int64(1); i <= 2; i++ {

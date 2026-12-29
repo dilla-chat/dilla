@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dilla-chat/dilla/internal/bot/music"
@@ -30,8 +31,21 @@ const (
 // MusicAnnounceLimiter remembers each requester's last announced track, so a retry of that track resumes its send while
 // another track within a minute is refused. One per installation; the zero value is ready.
 type MusicAnnounceLimiter struct {
-	mu   sync.Mutex
-	last map[id.ID]musicAnnounceRecord
+	mu      sync.Mutex
+	last    map[id.ID]musicAnnounceRecord
+	waiting atomic.Bool
+}
+
+// mayWait reports whether a card may wait for the Bot to be in its group, and holds that place until done. There is one,
+// so that commands are answered meanwhile.
+func (l *MusicAnnounceLimiter) mayWait() (done func(), ok bool) {
+	if l == nil {
+		return func() {}, true
+	}
+	if !l.waiting.CompareAndSwap(false, true) {
+		return func() {}, false
+	}
+	return func() { l.waiting.Store(false) }, true
 }
 
 type musicAnnounceRecord struct {
@@ -123,6 +137,9 @@ type MusicAnnouncements struct {
 	Session     *client.Session
 	CommunityID id.ID
 	Now         func() time.Time
+	// JoinWait and JoinPoll are how long a card waits for the Bot to be in the channel's group, a card that was closed
+	// included, and how often it tries (joinTiming).
+	JoinWait, JoinPoll time.Duration
 }
 
 func (h MusicAnnouncements) Handlers() map[protocol.Operation]InteractionHandlerSpec {
@@ -196,9 +213,22 @@ func (h MusicAnnouncements) announce(ctx context.Context, actor InteractionActor
 		return InteractionResult{Status: interactionStatusUnavailable}, nil
 	}
 	ClearNeedsBotChannel(h.CommunityID, "music")
+	clock := time.Now
+	if h.Now != nil {
+		clock = h.Now
+	}
+	// A track has just started or not by when it was asked for: the wait for the group does not count.
+	asked := clock()
 	// The existing request also registers the command's text destination before playback.
 	// Resolve the channel's MLS binding now, before remembering it or acknowledging registration.
-	group, err := h.Destination.ResolveTextGroup(ctx, h.CommunityID, text)
+	wait, poll := joinTiming(h.JoinWait, h.JoinPoll)
+	done, waits := h.Limiter.mayWait()
+	defer done()
+	if !waits {
+		wait = 0
+	}
+	deadline := time.Now().Add(wait)
+	group, err := resolveJoinedGroup(ctx, h.Destination, "music", h.CommunityID, text, deadline, poll)
 	if err != nil || group.IsZero() {
 		return InteractionResult{Status: interactionStatusUnavailable}, nil
 	}
@@ -219,10 +249,6 @@ func (h MusicAnnouncements) announce(ctx context.Context, actor InteractionActor
 		}
 		state = live
 	}
-	clock := time.Now
-	if h.Now != nil {
-		clock = h.Now
-	}
 	// Idle/paused requests only register a destination. Do not sample discovery,
 	// spend an announcement slot or post a started card on this path.
 	if state.Current == nil || state.Paused {
@@ -237,7 +263,7 @@ func (h MusicAnnouncements) announce(ctx context.Context, actor InteractionActor
 	}
 	// Security review L6: only a track that has just started (a stamped playhead within 30 s), and one new track per
 	// requester per minute; a retry of the same track still resumes its first send.
-	if state.PositionAtMS == 0 || music.PlayheadMS(state, clock().UnixMilli()) > musicAnnounceWindowMS {
+	if state.PositionAtMS == 0 || music.PlayheadMS(state, asked.UnixMilli()) > musicAnnounceWindowMS {
 		return InteractionResult{Status: interactionStatusUnavailable}, nil
 	}
 	settle, allowed := h.Limiter.reserve(actor.User, state.Current.ID, clock())
@@ -263,15 +289,13 @@ func (h MusicAnnouncements) announce(ctx context.Context, actor InteractionActor
 		return InteractionResult{}, err
 	}
 	operation, attempt := musicAnnounceIDs(h.CommunityID, voice, state.Current.ID)
-	receipt, err := h.Sender.Send(ctx, h.Session, SendInput{OperationID: operation, AttemptID: attempt, GroupID: group,
-		RequestBody: body, OriginalNow: uint64(created), ExpectedGeneration: discovery.Generation})
+	receipt, err := sendUntilAccepted(ctx, h.Sender, h.Session, SendInput{OperationID: operation, AttemptID: attempt, GroupID: group,
+		RequestBody: body, OriginalNow: uint64(created), ExpectedGeneration: discovery.Generation}, h.CommunityID,
+		func(n uint64) id.ID { return sendSuccessorID("dilla music announce successor v1\x00", operation, n) }, deadline, poll)
 	if err != nil {
 		return InteractionResult{}, err
 	}
-	if receipt.OperationID != operation || receipt.AttemptID != attempt || receipt.CommunityID != h.CommunityID || receipt.GroupID != group {
-		return InteractionResult{}, client.ErrProtocol
-	}
-	if receipt.Outcome != protocol.ReceiptAccepted || receipt.SendResponse == nil || receipt.SendResponse.Sequence == 0 {
+	if !posted(receipt) {
 		return InteractionResult{Status: interactionStatusUnavailable}, nil
 	}
 	// The message is in the channel: the requester's minute is spent, whatever happens to this answer.

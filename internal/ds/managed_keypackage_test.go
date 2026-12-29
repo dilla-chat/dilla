@@ -391,7 +391,7 @@ func runManagedKeyPackageFlow(t *testing.T, repo store.Repository, delivery *ds.
 	}
 	rows := make([]store.KeyPackageRow, len(synthetic))
 	for i, ref := range synthetic {
-		rows[i] = store.KeyPackageRow{DeviceID: device, KPRef: ref, Blob: []byte{1}, Expires: clk.Now().Add(time.Hour).Unix(), Created: clk.Now().Unix()}
+		rows[i] = store.KeyPackageRow{DeviceID: device, KPRef: ref, Blob: []byte{1}, Expires: clk.Now().Add(30 * day).Unix(), Created: clk.Now().Unix()}
 	}
 	if err := repo.Tx(ctx, func(tx store.Repository) error { return tx.PutKeyPackages(ctx, device, rows) }); err != nil {
 		t.Fatal(err)
@@ -876,6 +876,23 @@ func (f nativeBotKeyPackageFixture) rows(t *testing.T) (id.ID, id.ID, []byte, []
 	copy(user[:], userBytes)
 	copy(device[:], deviceBytes)
 	return device, user, f.decode(t, f.CredentialHex), f.Batches
+}
+
+// wireList is the list as it is published. The fixture holds the core's stored form of it, a
+// 4-element array whose second element is that blob.
+func (f nativeBotKeyPackageFixture) wireList(t *testing.T) []byte {
+	t.Helper()
+	var record struct {
+		_        struct{} `cbor:",toarray"`
+		V        uint64
+		List     []byte
+		SigSSK   []byte
+		PrevHash []byte
+	}
+	if err := cborx.Unmarshal(f.decode(t, f.SignedDeviceList), &record); err != nil {
+		t.Fatalf("decode the native fixture's list: %v", err)
+	}
+	return record.List
 }
 
 func (p nativeBotKeyPackage) blob(t *testing.T) []byte {

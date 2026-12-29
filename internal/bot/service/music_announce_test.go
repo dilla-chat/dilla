@@ -43,6 +43,8 @@ type musicAnnounceFixture struct {
 	store                                         *musicInteractionStoreFake
 	authority                                     *musicInteractionAuthorityFake
 	sender                                        *rolePanelSendFake
+	closing                                       *closingSender // instead of sender
+	joins                                         *joinDestination
 	member                                        *musicAnnounceAuthorityFake
 }
 
@@ -74,7 +76,13 @@ func (f *musicAnnounceFixture) run(t *testing.T, actor id.ID) InteractionResult 
 	}
 	h := MusicAnnouncements{Notices: f.notices, Music: musicHandler, Authority: f.member, Channels: f.member, Limiter: f.limiter,
 		Destination: &rolePanelDestinationFake{group: f.group}, Sender: f.sender, Discovery: &rolePanelDiscoveryFake{generation: 7},
-		Session: &client.Session{}, CommunityID: f.community, Now: func() time.Time { return f.now }}
+		Session: &client.Session{}, CommunityID: f.community, Now: func() time.Time { return f.now }, JoinPoll: time.Millisecond}
+	if f.closing != nil {
+		h.Sender = f.closing
+	}
+	if f.joins != nil {
+		h.Destination, h.JoinWait = f.joins, 200*time.Millisecond
+	}
 	zero, expires := uint64(0), uint64(130)
 	result, err := h.Handlers()[protocol.OpMusicAnnounce].Handle(context.Background(), InteractionActor{User: actor}, protocol.Request{
 		RequestID: f.request, CommunityID: f.community, ChannelID: &f.voice, Operation: protocol.OpMusicAnnounce, Revision: &zero, Expires: &expires, Args: []any{f.text}})
@@ -233,7 +241,7 @@ func TestMusicAnnounceLimiterRecordsOnlyAnAcceptedSend(t *testing.T) {
 	f := newMusicAnnounceFixture(actor, false)
 	accepted := f.sender.receipt
 	f.sender.receipt.Outcome = protocol.ReceiptClosedNotAccepted
-	if result := f.run(t, actor); result.Status != interactionStatusUnavailable || f.sender.calls != 1 {
+	if result := f.run(t, actor); result.Status != interactionStatusUnavailable || f.sender.calls != sendMaxAttempts {
 		t.Fatalf("a send that was not accepted: %+v sends=%d", result, f.sender.calls)
 	}
 	next := id.New().String()
@@ -243,14 +251,14 @@ func TestMusicAnnounceLimiterRecordsOnlyAnAcceptedSend(t *testing.T) {
 	operation, attempt := musicAnnounceIDs(f.community, f.voice, next)
 	f.sender.receipt = accepted
 	f.sender.receipt.OperationID, f.sender.receipt.AttemptID = operation, attempt
-	if result := f.run(t, actor); result.Status != 0 || f.sender.calls != 2 {
+	if result := f.run(t, actor); result.Status != 0 || f.sender.calls != sendMaxAttempts+1 {
 		t.Fatalf("the next track after a failed announcement: %+v sends=%d", result, f.sender.calls)
 	}
 	third := id.New().String()
 	f.store.snapshot.State.Current.ID = third
 	f.now = f.now.Add(10 * time.Second)
 	f.store.snapshot.State.PositionAtMS = f.now.UnixMilli()
-	if result := f.run(t, actor); result.Status != interactionStatusUnavailable || f.sender.calls != 2 {
+	if result := f.run(t, actor); result.Status != interactionStatusUnavailable || f.sender.calls != sendMaxAttempts+1 {
 		t.Fatalf("another track within a minute of an accepted announcement: %+v sends=%d", result, f.sender.calls)
 	}
 }
@@ -372,5 +380,73 @@ func TestMusicAnnouncePausedDJRegistrationBypassesAnnouncementLimiter(t *testing
 	}
 	if route := f.notices.destinations[f.voice]; route.text != f.text || route.actor.User != actor || route.group != f.authority.call.GroupID {
 		t.Fatalf("DJ destination not registered: %+v", route)
+	}
+}
+
+// The Bot knows that it is out of the channel's group for now: the card waits for it, and the wait does not make
+// the track's start too long ago.
+func TestMusicAnnounceWaitsUntilTheBotIsInTheGroup(t *testing.T) {
+	f := newMusicAnnounceFixture(id.New(), false)
+	f.joins = &joinDestination{group: f.group, refusals: 3}
+	if result := f.run(t, f.actor); result.Status != 0 || f.sender.calls != 1 {
+		t.Fatalf("announce = %+v after %d sends, want one card once the Bot is in", result, f.sender.calls)
+	}
+	f = newMusicAnnounceFixture(id.New(), false)
+	f.joins = &joinDestination{group: f.group, refusals: 1 << 30}
+	if result := f.run(t, f.actor); result.Status != interactionStatusUnavailable || f.sender.calls != 0 {
+		t.Fatalf("announce = %+v after %d sends, want no card when the Bot stays out", result, f.sender.calls)
+	}
+}
+
+// While one card waits for the Bot, another is sent only if the Bot is in its group already.
+func TestOneMusicAnnounceWaitsAtATime(t *testing.T) {
+	first := newMusicAnnounceFixture(id.New(), false)
+	done, waits := first.limiter.mayWait()
+	if !waits {
+		t.Fatal("the first card may not wait")
+	}
+	out := newMusicAnnounceFixture(id.New(), false)
+	out.limiter, out.joins = first.limiter, &joinDestination{group: out.group, refusals: 1}
+	if result := out.run(t, out.actor); result.Status != interactionStatusUnavailable || out.sender.calls != 0 {
+		t.Errorf("a second card waited: %+v after %d sends", result, out.sender.calls)
+	}
+	in := newMusicAnnounceFixture(id.New(), false)
+	in.limiter = first.limiter
+	if result := in.run(t, in.actor); result.Status != 0 || in.sender.calls != 1 {
+		t.Errorf("a second card that need not wait: %+v after %d sends", result, in.sender.calls)
+	}
+	done()
+	again := newMusicAnnounceFixture(id.New(), false)
+	again.limiter, again.joins = first.limiter, &joinDestination{group: again.group, refusals: 1}
+	if result := again.run(t, again.actor); result.Status != 0 || again.sender.calls != 1 {
+		t.Errorf("a card after the first: %+v after %d sends", result, again.sender.calls)
+	}
+}
+
+// The Bot has no leaf for a moment while it is added again, or is at an old epoch: the card's attempt is closed, and
+// its successors are sent until one is accepted. The requester's minute is spent once.
+func TestMusicAnnounceSendsASuccessorWhenAnAttemptIsClosed(t *testing.T) {
+	f := newMusicAnnounceFixture(id.New(), false)
+	sender := &closingSender{closed: 2, community: f.community}
+	f.closing = sender
+	if result := f.run(t, f.actor); result.Status != 0 {
+		t.Fatalf("announce = %+v, want accepted on a successor", result)
+	}
+	if len(sender.inputs) != 3 || sender.inputs[0].PredecessorAttemptID != nil {
+		t.Fatalf("attempts = %+v, want 2 closed and 1 accepted", sender.inputs)
+	}
+	seen := map[id.ID]bool{}
+	for i, in := range sender.inputs {
+		if seen[in.AttemptID] || in.OperationID != sender.inputs[0].OperationID ||
+			i > 0 && (in.PredecessorAttemptID == nil || *in.PredecessorAttemptID != sender.inputs[i-1].AttemptID) {
+			t.Errorf("attempt %d = %+v, want the successor of the one before", i, in)
+		}
+		seen[in.AttemptID] = true
+	}
+	first := sender.inputs
+	sender.inputs, sender.closed = nil, 2
+	f.run(t, f.actor)
+	if len(sender.inputs) != 3 || sender.inputs[2].AttemptID != first[2].AttemptID {
+		t.Errorf("the same card again went through %+v, want the same attempts", sender.inputs)
 	}
 }

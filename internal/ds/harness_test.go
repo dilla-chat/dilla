@@ -631,6 +631,13 @@ func (r *failingRepo) PutWelcomes(ctx context.Context, rows []store.WelcomeRow) 
 	return r.Repository.PutWelcomes(ctx, rows)
 }
 
+func (r *failingRepo) GetDeviceList(ctx context.Context, user id.ID) (store.DeviceListRow, error) {
+	if r.take("GetDeviceList") {
+		return store.DeviceListRow{}, errInjected
+	}
+	return r.Repository.GetDeviceList(ctx, user)
+}
+
 func (r *failingRepo) QueuePendingJoins(ctx context.Context, groupID id.ID, devices []id.ID, now int64) error {
 	if r.take("QueuePendingJoins") {
 		return errInjected
@@ -690,6 +697,13 @@ func (r *failingRepo) snapshotFailOn() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.failOn
+}
+
+func (r *failingRepo) ListBotInstallationsByDevice(ctx context.Context, deviceID, after id.ID, limit int32) ([]store.BotInstallationRow, error) {
+	if r.take("ListBotInstallationsByDevice") {
+		return nil, errInjected
+	}
+	return r.Repository.ListBotInstallationsByDevice(ctx, deviceID, after, limit)
 }
 
 func (r *failingRepo) CreateGroup(ctx context.Context, row store.GroupRow) error {

@@ -121,29 +121,45 @@ type AssertionSpender interface {
 
 // DeviceLister reads the newest verified device list through the delivery service.
 type DeviceLister interface {
-	// ListedDevices answers the unrevoked entries of the user's newest verified list.
+	// ListedDevices answers the entries of the user's newest verified list, in its order.
 	ListedDevices(ctx context.Context, userID id.ID) ([]ListedDevice, error)
 }
 
-// ListedDevice is one unrevoked entry of a user's newest verified device list: the
-// (device_id, dsk_pub) pair the user's SSK signed. A device row is listed only when both its id
-// and its key match one entry (security review F2): judged by the key alone, a row that copies a
+// ListedDevice is one entry of a user's newest verified device list, as the user's SSK signed it. A
+// device row is listed only when both its id and its key match one entry (security review F2): judged by the key alone, a row that copies a
 // listed key under a new id would pass for listed, never expire, never be evicted, refuse the
 // key-less DELETE and be unrevocable by the owner's client, which revokes list entries by id.
 type ListedDevice struct {
 	DeviceID id.ID
 	DSKPub   []byte
+	Tier     uint8
+	Revoked  bool
 }
 
-// Listed reports whether the newest verified list names exactly this device: its id and its
-// signing key in one unrevoked entry.
-func Listed(entries []ListedDevice, deviceID id.ID, pub []byte) bool {
+// EntryOf is the list's entry for a device: the first with its id, the one every client reads.
+func EntryOf(entries []ListedDevice, deviceID id.ID) (ListedDevice, bool) {
 	for _, e := range entries {
-		if e.DeviceID == deviceID && bytes.Equal(e.DSKPub, pub) {
-			return true
+		if e.DeviceID == deviceID {
+			return e, true
 		}
 	}
-	return false
+	return ListedDevice{}, false
+}
+
+// Listed reports whether the newest verified list names this device: its id and its signing key in one
+// unrevoked entry. A device that is not Listed is revoked for good after 24 hours, so nothing more is
+// asked here; what the device may do with a list that is wrong about it is ListedForClients.
+func Listed(entries []ListedDevice, deviceID id.ID, pub []byte) bool {
+	return slices.ContainsFunc(entries, func(e ListedDevice) bool {
+		return !e.Revoked && e.DeviceID == deviceID && bytes.Equal(e.DSKPub, pub)
+	})
+}
+
+// ListedForClients reports whether every client finds the device in the list: its entry (EntryOf) is not
+// revoked and carries the device's signing key and tier. An enrolled session and a leaf in a group need it.
+func ListedForClients(entries []ListedDevice, deviceID id.ID, pub []byte, tier uint8) bool {
+	e, ok := EntryOf(entries, deviceID)
+	return ok && !e.Revoked && bytes.Equal(e.DSKPub, pub) && e.Tier == tier
 }
 
 // ErrNoDeviceList marks the no-list clause of protocol/02 device sessions.
@@ -607,7 +623,7 @@ func (s *Sessions) scopeFor(ctx context.Context, r EstablishRequest, device stor
 		}
 		return ScopeProvisional, nil
 	}
-	if listed {
+	if ListedForClients(entries, device.ID, device.DSKPub, device.Tier) {
 		return ScopeEnrolled, nil
 	}
 	return ScopePending, nil

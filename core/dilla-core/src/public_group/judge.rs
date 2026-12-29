@@ -1,0 +1,374 @@
+//! Whether the group's members can commit what is queued for them. OpenMLS asks most of this only
+//! when a member builds a commit; the delivery service asks it before it hands a proposal out.
+
+use super::state::{DillaPublicGroup, PublicGroupError, openmls};
+use crate::mls::{CIPHERSUITE, DILLA_BINDING, context_extensions, leaf_capabilities};
+use openmls::messages::group_info::VerifiableGroupInfo;
+use openmls::prelude::*;
+use openmls_basic_credential::SignatureKeyPair;
+use openmls_rust_crypto::OpenMlsRustCrypto;
+use std::collections::{BTreeMap, BTreeSet};
+use tls_codec::{Deserialize as _, Serialize as _, VLBytes};
+
+/// One queued proposal to judge. `rehearsed` skips the rehearsal of an Add that passed it before: the
+/// rehearsal depends on the KeyPackage and the group's fixed context alone.
+#[derive(Clone, Copy, Debug)]
+pub struct QueuedRef<'a> {
+    pub reference: &'a [u8],
+    pub rehearsed: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum QueueVerdict {
+    /// A member can commit it together with those before it.
+    Fits,
+    /// No member can. The text names the rule, never a person or a key.
+    Refused(&'static str),
+    /// The queue holds no proposal with that reference, so there is nothing to judge.
+    Missing,
+}
+
+/// How often each key that a commit needs to be unique occurs. OpenMLS holds an HPKE key against every
+/// other: a leaf's, a parent node's and a queued Add's two.
+#[derive(Default)]
+struct Keys {
+    signature: BTreeMap<Vec<u8>, usize>,
+    hpke: BTreeMap<Vec<u8>, usize>,
+}
+
+impl Keys {
+    fn add(&mut self, signature: Vec<u8>, hpke: impl IntoIterator<Item = Vec<u8>>) {
+        *self.signature.entry(signature).or_default() += 1;
+        for key in hpke {
+            *self.hpke.entry(key).or_default() += 1;
+        }
+    }
+
+    fn add_package(&mut self, kp: &KeyPackage) {
+        self.add(
+            kp.leaf_node().signature_key().as_slice().to_vec(),
+            [
+                encryption_key(kp.leaf_node()),
+                kp.hpke_init_key().as_slice().to_vec(),
+            ],
+        );
+    }
+
+    /// Whether the package's keys occur nowhere else. `counted` says that they are in here once
+    /// themselves.
+    fn fit(&self, kp: &KeyPackage, counted: bool) -> Result<(), &'static str> {
+        let own = usize::from(counted);
+        let elsewhere =
+            |keys: &BTreeMap<Vec<u8>, usize>, key: &[u8]| keys.get(key).is_some_and(|n| *n > own);
+        let encryption = encryption_key(kp.leaf_node());
+        let init = kp.hpke_init_key().as_slice();
+        if elsewhere(&self.signature, kp.leaf_node().signature_key().as_slice()) {
+            return Err("the signature key is in use in the group");
+        }
+        if init == encryption.as_slice() || elsewhere(&self.hpke, init) {
+            return Err("the init key is in use in the group");
+        }
+        if elsewhere(&self.hpke, &encryption) {
+            return Err("the encryption key is in use in the group");
+        }
+        Ok(())
+    }
+}
+
+/// The KeyPackage rules that need no group: suite, version and a leaf that supports what every dilla
+/// group requires.
+pub(super) fn key_package_serves_dilla(kp: &KeyPackage) -> bool {
+    let capabilities = kp.leaf_node().capabilities();
+    kp.ciphersuite() == CIPHERSUITE
+        && capabilities.versions().contains(&ProtocolVersion::Mls10)
+        && capabilities
+            .ciphersuites()
+            .contains(&VerifiableCiphersuite::from(CIPHERSUITE))
+        && capabilities.extensions().contains(&DILLA_BINDING)
+        && capabilities.credentials().contains(&CredentialType::Basic)
+}
+
+/// A leaf's encryption key, read out of its public encoding, one opaque vector: OpenMLS keeps the slice
+/// to itself.
+pub(super) fn encryption_key(leaf: &LeafNode) -> Vec<u8> {
+    first_vector(leaf.encryption_key())
+}
+
+/// A parent node's encryption key, which its encoding (RFC 9420 §7.1) begins with.
+fn parent_key(node: &ParentNode) -> Vec<u8> {
+    first_vector(node)
+}
+
+fn first_vector(value: &impl tls_codec::Serialize) -> Vec<u8> {
+    value
+        .tls_serialize_detached()
+        .and_then(|bytes| VLBytes::tls_deserialize(&mut bytes.as_slice()))
+        .map(Into::into)
+        .unwrap_or_default()
+}
+
+/// The encryption keys of a commit's path above its leaf (RFC 9420 §7.6), read from the framed
+/// `PublicMessage` itself: OpenMLS keeps those of a staged public commit to itself. `leaf` is the
+/// path's leaf as OpenMLS verified it, and `None` a commit without a path.
+fn path_node_keys(
+    message: &[u8],
+    leaf: Option<&LeafNode>,
+) -> Result<Vec<Vec<u8>>, tls_codec::Error> {
+    let Some(leaf) = leaf else {
+        return Ok(Vec::new());
+    };
+    let leaf = leaf.tls_serialize_detached()?;
+    let malformed = || tls_codec::Error::DecodingError("a commit's path".to_owned());
+    let mut rest = message;
+    ProtocolVersion::tls_deserialize(&mut rest)?;
+    WireFormat::tls_deserialize(&mut rest)?;
+    VLBytes::tls_deserialize(&mut rest)?; // group_id
+    u64::tls_deserialize(&mut rest)?; // epoch
+    Sender::tls_deserialize(&mut rest)?;
+    VLBytes::tls_deserialize(&mut rest)?; // authenticated_data
+    ContentType::tls_deserialize(&mut rest)?;
+    VLBytes::tls_deserialize(&mut rest)?; // proposals
+    if u8::tls_deserialize(&mut rest)? != 1 {
+        return Err(malformed());
+    }
+    rest = rest.strip_prefix(leaf.as_slice()).ok_or_else(malformed)?;
+    let nodes = VLBytes::tls_deserialize(&mut rest)?;
+    let mut nodes = nodes.as_slice();
+    let mut keys = Vec::new();
+    while !nodes.is_empty() {
+        keys.push(VLBytes::tls_deserialize(&mut nodes)?.into());
+        VLBytes::tls_deserialize(&mut nodes)?; // encrypted_path_secret
+    }
+    Ok(keys)
+}
+
+/// The questions that `validate_key_package` asks of a published KeyPackage, of one that a commit adds:
+/// the leaf supports what every dilla group requires, and others can encrypt to both keys.
+pub(super) fn add_is_usable(crypto: &impl OpenMlsCrypto, kp: &KeyPackage) -> bool {
+    key_package_serves_dilla(kp)
+        && can_encrypt_to(crypto, kp.hpke_init_key().as_slice())
+        && can_encrypt_to(crypto, &encryption_key(kp.leaf_node()))
+}
+
+/// Whether anybody can encrypt to an HPKE public key: the sealing itself is the test.
+pub(super) fn can_encrypt_to(crypto: &impl OpenMlsCrypto, public_key: &[u8]) -> bool {
+    crypto
+        .hpke_seal(CIPHERSUITE.hpke_config(), public_key, &[], &[], &[])
+        .is_ok()
+}
+
+impl DillaPublicGroup {
+    /// Says of each of `judged` whether a member can commit it with everything else the member holds.
+    /// The queue is what the members were handed: an Add that the instance withdrew is still in the
+    /// queue of every client that read it, so its keys count until the epoch ends. Of two Adds that
+    /// share a key neither fits, so the caller asks before it hands out the second. Without
+    /// `against_queue` an Add is held against the tree alone.
+    pub fn judge_queue(
+        &self,
+        against_queue: bool,
+        judged: &[QueuedRef<'_>],
+    ) -> Result<Vec<QueueVerdict>, PublicGroupError> {
+        let queue: BTreeMap<Vec<u8>, QueuedProposal> = self
+            .group
+            .queued_proposals(&self.store)
+            .map_err(openmls)?
+            .into_iter()
+            .map(|(reference, proposal)| (reference.as_slice().to_vec(), proposal))
+            .collect();
+        let mut keys = Keys::default();
+        for member in self.group.members() {
+            keys.add(member.signature_key, [member.encryption_key]);
+        }
+        for key in self.parent_keys() {
+            *keys.hpke.entry(key).or_default() += 1;
+        }
+        if against_queue {
+            for queued in queue.values() {
+                if let Proposal::Add(add) = queued.proposal() {
+                    keys.add_package(add.key_package());
+                }
+            }
+        }
+        judged
+            .iter()
+            .map(|item| {
+                let Some(queued) = queue.get(item.reference) else {
+                    return Ok(QueueVerdict::Missing);
+                };
+                let verdict = match queued.proposal() {
+                    Proposal::Add(add) => {
+                        let kp = add.key_package();
+                        match keys.fit(kp, against_queue) {
+                            Ok(()) => self.judge_package(kp, item.rehearsed)?,
+                            refused => refused,
+                        }
+                    }
+                    // A member rotates its leaf by a commit. An Update is optional to a commit, so it
+                    // never stands in the way of an Add.
+                    Proposal::Update(_) => Err("a member's Update is not taken"),
+                    _ => Ok(()),
+                };
+                Ok(verdict.map_or_else(QueueVerdict::Refused, |()| QueueVerdict::Fits))
+            })
+            .collect()
+    }
+
+    fn parent_keys(&self) -> impl Iterator<Item = Vec<u8>> {
+        self.group
+            .treesync()
+            .full_parents()
+            .map(|(_, node)| parent_key(node))
+    }
+
+    fn judge_package(
+        &self,
+        kp: &KeyPackage,
+        rehearsed: bool,
+    ) -> Result<Result<(), &'static str>, PublicGroupError> {
+        if self.group.validate_key_package_for_add(kp).is_err() {
+            return Ok(Err("the KeyPackage does not suit the group"));
+        }
+        if !rehearsed && !self.rehearse_add(kp)? {
+            return Ok(Err("a commit cannot be built with the KeyPackage"));
+        }
+        Ok(Ok(()))
+    }
+
+    /// Builds, in a throwaway group of the same context, the commit that adds `kp` and the next one,
+    /// whose path is encrypted to the new leaf. It takes no secret of a member, and leaves nothing out
+    /// that a member's own commit would ask of the KeyPackage itself.
+    fn rehearse_add(&self, kp: &KeyPackage) -> Result<bool, PublicGroupError> {
+        let provider = OpenMlsRustCrypto::default();
+        let signer = SignatureKeyPair::new(SignatureScheme::ED25519).map_err(openmls)?;
+        let config = MlsGroupCreateConfig::builder()
+            .ciphersuite(self.group.ciphersuite())
+            .capabilities(leaf_capabilities())
+            .with_group_context_extensions(self.group.group_context().extensions().clone())
+            .build();
+        let mut group = MlsGroup::new(
+            &provider,
+            &signer,
+            &config,
+            CredentialWithKey {
+                credential: BasicCredential::new(Vec::new()).into(),
+                signature_key: signer.public().into(),
+            },
+        )
+        .map_err(openmls)?;
+        if group
+            .add_members(&provider, &signer, core::slice::from_ref(kp))
+            .is_err()
+        {
+            return Ok(false);
+        }
+        group.merge_pending_commit(&provider).map_err(openmls)?;
+        Ok(group
+            .self_update(&provider, &signer, LeafNodeParameters::default())
+            .is_ok())
+    }
+
+    /// How many nodes of the tree, leaves and parents, nobody can encrypt to or share their key with
+    /// another. In a tree that an honest group has, none.
+    pub fn broken_nodes(&self, crypto: &impl OpenMlsCrypto) -> usize {
+        let mut seen = BTreeSet::new();
+        self.group
+            .members()
+            .map(|member| member.encryption_key)
+            .chain(self.parent_keys())
+            .filter(|key| !can_encrypt_to(crypto, key) || !seen.insert(key.clone()))
+            .count()
+    }
+
+    /// The two questions for every key that a commit brings into the tree: the others can encrypt to
+    /// it, and no other node has it. `message` is the framed commit. OpenMLS has compared the leaves
+    /// with each other. A leaf that the commit removes still counts against the path, whose keys are
+    /// always new, and not against an Add, whose device may come back with the KeyPackage it had.
+    pub(super) fn commit_keys_are_usable(
+        &self,
+        crypto: &impl OpenMlsCrypto,
+        message: &[u8],
+        staged: &StagedCommit,
+    ) -> Result<bool, PublicGroupError> {
+        let leaf = staged.update_path_leaf_node();
+        let mut path = path_node_keys(message, leaf).map_err(openmls)?;
+        path.extend(leaf.map(encryption_key));
+        let parents: BTreeSet<Vec<u8>> = self.parent_keys().collect();
+        let mut taken: BTreeSet<Vec<u8>> = parents.clone();
+        taken.extend(self.group.members().map(|member| member.encryption_key));
+        let path_is_new = path.iter().all(|key| taken.insert(key.clone()));
+
+        let brought: Vec<Vec<u8>> = staged
+            .add_proposals()
+            .map(|p| encryption_key(p.add_proposal().key_package().leaf_node()))
+            .chain(
+                staged
+                    .update_proposals()
+                    .map(|p| encryption_key(p.update_proposal().leaf_node())),
+            )
+            .collect();
+        Ok(path_is_new
+            && brought
+                .iter()
+                .all(|key| !parents.contains(key) && !path.contains(key))
+            && path
+                .iter()
+                .chain(&brought)
+                .all(|key| can_encrypt_to(crypto, key))
+            && staged
+                .add_proposals()
+                .all(|p| add_is_usable(crypto, p.add_proposal().key_package())))
+    }
+
+    /// Whether a device outside the group can join by `info`, signed for the epoch this group is at:
+    /// it describes this group and names `signer`, the key to join by can be encrypted to, and it
+    /// brings no tree of its own, which a joiner would take instead of the instance's.
+    pub fn group_info_serves(
+        &self,
+        crypto: &impl OpenMlsCrypto,
+        info: &VerifiableGroupInfo,
+        signer: u32,
+    ) -> Result<bool, PublicGroupError> {
+        // RFC 9420 §12.4.3: GroupInfoTBS is the context, the extensions, the confirmation tag and the
+        // signer. OpenMLS keeps the last two to itself.
+        let mut tail = self
+            .group
+            .confirmation_tag()
+            .tls_serialize_detached()
+            .map_err(openmls)?;
+        tail.extend(signer.to_be_bytes());
+        let mut head = info
+            .group_context()
+            .tls_serialize_detached()
+            .map_err(openmls)?;
+        info.extensions()
+            .tls_serialize(&mut head)
+            .map_err(openmls)?;
+        let bytes = info.tls_serialize_detached().map_err(openmls)?;
+        Ok(info.group_context() == self.group.group_context()
+            && info.extensions().ratchet_tree().is_none()
+            && info
+                .extensions()
+                .external_pub()
+                .is_some_and(|e| can_encrypt_to(crypto, e.external_pub().as_slice()))
+            && bytes
+                .strip_prefix(head.as_slice())
+                .is_some_and(|rest| rest.starts_with(&tail)))
+    }
+
+    /// Whether the group's suite, version and context extensions are exactly what `DillaGroup::create`
+    /// writes for its binding and external senders.
+    pub fn context_is_dillas(&self) -> bool {
+        let Some(binding) = self.binding() else {
+            return false;
+        };
+        let context = self.group.group_context();
+        let senders = context.extensions().external_senders().cloned();
+        if senders.is_some() && !binding.kind.has_external_sender() {
+            return false;
+        }
+        self.group.ciphersuite() == CIPHERSUITE
+            && self.group.version() == ProtocolVersion::Mls10
+            && context_extensions(binding, senders)
+                .is_ok_and(|written| written == *context.extensions())
+    }
+}

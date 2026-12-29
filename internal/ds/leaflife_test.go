@@ -879,9 +879,12 @@ func TestARenewedLeafIsNoLongerInTheWay(t *testing.T) {
 }
 
 // A connected device whose ended leaf a commit removed is told, for the commit does not go to it: it is asked
-// again, meets E_NOT_FOUND and joins anew. A device that was removed for another reason is not.
+// again, meets E_NOT_FOUND and joins anew. A device that was removed for another reason is not. One that has lost
+// its connection, before the commit or after it, cannot resume it: only a new one says what it is a member of. That
+// new one can be resumed again, and so can the connections of the person's other devices.
 func TestADeviceWhoseEndedLeafIsRemovedIsTold(t *testing.T) {
-	for _, ended := range []bool{true, false} {
+	for _, c := range []struct{ ended, away bool }{{ended: true}, {}, {ended: true, away: true}, {away: true}} {
+		ended := c.ended
 		h := newDSHarness(t)
 		ctx := context.Background()
 		reg, committer := h.mustRegister(t)
@@ -900,7 +903,10 @@ func TestADeviceWhoseEndedLeafIsRemovedIsTold(t *testing.T) {
 		h.sessions = map[id.ID]auth.Session{}
 		member := h.connectable(t, g, out.LeafIndex)
 		h.sessions[committer.DeviceID] = committer
-		h.online(committer.DeviceID, member.DeviceID)
+		other := auth.Session{UserID: out.UserID, DeviceID: id.New(), Scope: auth.ScopeEnrolled}
+		h.account(t, other.UserID, other.DeviceID)
+		h.sessions[other.DeviceID] = other
+		h.online(committer.DeviceID, member.DeviceID, other.DeviceID)
 		// Its Remove has run out, so this commit may leave it out; to a member that read it it still counts.
 		ref := bytes.Repeat([]byte{7}, 32)
 		if err := errors.Join(
@@ -912,12 +918,16 @@ func TestADeviceWhoseEndedLeafIsRemovedIsTold(t *testing.T) {
 		if ended {
 			ds.SetLeafEndsForTest(h.ds, g.id, g.epoch, map[uint32]uint64{out.LeafIndex: uint64(h.clk.Now().Unix())})
 		}
+		if c.away {
+			h.offline(member.DeviceID)
+			h.resumable(t, 1)
+		}
 		committed := make(chan error, 1)
 		go func() {
 			_, err := h.ds.Commit(ctx, committer, g.id, selfUpdateCommit(t))
 			committed <- err
 		}()
-		if ended {
+		if ended && !c.away {
 			payload := h.waitDeviceFrame(t, member.DeviceID, "mls.commit_needed").payload
 			// It reads at once: the store has the commit already.
 			if _, err := h.ds.Proposals(ctx, g.id, member); !hasCode(err, "E_NOT_FOUND") {
@@ -933,11 +943,34 @@ func TestADeviceWhoseEndedLeafIsRemovedIsTold(t *testing.T) {
 		if err := <-committed; err != nil {
 			t.Fatalf("the commit was refused: %v", err)
 		}
-		if n := h.commitNeededFrames(t, member.DeviceID); n != 0 {
-			t.Errorf("its leaf had ended: %t; it was asked %d times more, want none", ended, n)
+		if !c.away {
+			if n := h.commitNeededFrames(t, member.DeviceID); n != 0 {
+				t.Errorf("its leaf had ended: %t; it was asked %d times more, want none", ended, n)
+			}
 		}
 		if n := h.commitNeededFrames(t, committer.DeviceID); n != 0 {
 			t.Errorf("the committer was asked %d times", n)
 		}
+		h.offline(committer.DeviceID, member.DeviceID, other.DeviceID)
+		if !ended {
+			h.resumable(t, 3)
+			continue
+		}
+		h.resumable(t, 2)
+		h.online(member.DeviceID)
+		if _, err := h.ds.Sweep(ctx); err != nil {
+			t.Fatalf("Sweep: %v", err)
+		}
+		h.offline(member.DeviceID)
+		h.resumable(t, 3)
+	}
+}
+
+// resumable checks that n lost connections can be resumed.
+func (h *dsHarness) resumable(t *testing.T, n int) {
+	t.Helper()
+	time.Sleep(100 * time.Millisecond) // expectNoFrames' settle
+	if got := h.gw.Suspended(); got != n {
+		t.Errorf("%d connections can be resumed, want %d", got, n)
 	}
 }

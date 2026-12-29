@@ -17,6 +17,10 @@ import (
 	"github.com/dilla-chat/dilla/internal/id"
 )
 
+// errSendGroupLeft is a group that the Bot is not in now. Nothing was posted, so the same attempt can be made
+// again once it is back; one that was sealed before is then resolved, and a successor sent if it was closed.
+var errSendGroupLeft = errors.New("the bot is not in the send's group")
+
 var ErrSendTerminal = errors.New("bot send attempt is already accepted or unknown")
 
 // ErrSendNotPrepared is a terminal resolve-only result: native cannot replay
@@ -115,7 +119,10 @@ func (s *SendCoordinator) sendGroup(ctx context.Context, in SendInput) (native.G
 	if err != nil {
 		return native.GroupInfo{}, err
 	}
-	if group.ID != in.GroupID || group.State != 2 || group.Community == nil || *group.Community != s.binding.Community || group.Epoch > math.MaxInt64 {
+	if group.ID == in.GroupID && group.State != 2 {
+		return native.GroupInfo{}, errSendGroupLeft
+	}
+	if group.ID != in.GroupID || group.Community == nil || *group.Community != s.binding.Community || group.Epoch > math.MaxInt64 {
 		return native.GroupInfo{}, errors.New("native send group does not match identity binding")
 	}
 	// Bot v2 Task 17: the Bot posts only into a marked Bot channel's group. The gate sits here, below every feature and

@@ -66,6 +66,28 @@ func (q *Queries) CreateDevice(ctx context.Context, arg CreateDeviceParams) erro
 	return err
 }
 
+const deviceListHistorySize = `-- name: DeviceListHistorySize :one
+SELECT COUNT(*) AS versions, CAST(COALESCE(SUM(LENGTH(blob)), 0) AS INTEGER) AS bytes
+FROM device_lists WHERE user_id = ?
+`
+
+type DeviceListHistorySizeParams struct {
+	UserID id.ID
+}
+
+type DeviceListHistorySizeRow struct {
+	Versions int64
+	Bytes    int64
+}
+
+// What a client reads when it walks the whole history: how many lists, and their bytes.
+func (q *Queries) DeviceListHistorySize(ctx context.Context, arg DeviceListHistorySizeParams) (DeviceListHistorySizeRow, error) {
+	row := q.db.QueryRowContext(ctx, deviceListHistorySize, arg.UserID)
+	var i DeviceListHistorySizeRow
+	err := row.Scan(&i.Versions, &i.Bytes)
+	return i, err
+}
+
 const getDevice = `-- name: GetDevice :one
 SELECT id, user_id, dsk_pub, tier, signer_tier, credential_blob, verified_at, revoked_at, quarantined_at, quarantine_reason, last_seen, created, label FROM devices WHERE id = ?
 `

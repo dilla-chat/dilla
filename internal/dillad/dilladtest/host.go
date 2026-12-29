@@ -84,6 +84,9 @@ type HostOptions struct {
 	// routes. The default keeps AllowEveryone and ChannelModes, which the Plan 1 scenarios need
 	// because their groups are bound to targets they invent.
 	ProductionACL bool
+	// MarkRevoked is what `mark_revoked` does to the device; nil means Host.MarkRevoked. A test that runs
+	// one scenario over every way in which a device loses its place sets it.
+	MarkRevoked func(ctx context.Context, h *Host, device id.ID) error
 	// SFU starts an in-process LiveKit beside the instance (testSFUConfig) and hands it to
 	// dillad.Options.SFU, so the call routes mint real tokens and /rtc is proxied. SFUPort and
 	// SFUUDPPort are its signalling and media ports; 0 means 7880 and 7882.
@@ -734,6 +737,14 @@ func (h *Host) PutChannel(ctx context.Context, target id.ID, visibility, mode ui
 	})
 }
 
+// markRevoked is the control listener's mark-revoked: HostOptions.MarkRevoked, or MarkRevoked.
+func (h *Host) markRevoked(ctx context.Context, device id.ID) error {
+	if h.o.MarkRevoked != nil {
+		return h.o.MarkRevoked(ctx, h, device)
+	}
+	return h.MarkRevoked(ctx, device)
+}
+
 // MarkRevoked sets the device row's revoked_at and nothing else. A real revocation
 // (auth.Sessions.RevokeDevice) also deletes the device's sessions in the same transaction; this
 // leaves them, which is the window a request authenticated just before the revocation reaches the
@@ -773,6 +784,41 @@ func (h *Host) MarkBot(ctx context.Context, device id.ID) error {
 		return fmt.Errorf("dilladtest: mark %s a bot: %d rows, %w", device, n, err)
 	}
 	return nil
+}
+
+// ListOtherwise gives device's row another tier than its person's list names, which makes it a device that the
+// list does not name, and writes nothing else. No route does this: the lists are the clients' to sign.
+func (h *Host) ListOtherwise(ctx context.Context, device id.ID) error {
+	write, err := sqlite.OpenWrite(h.cfg.DB.Path)
+	if err != nil {
+		return fmt.Errorf("dilladtest: %w", err)
+	}
+	defer func() { _ = write.Close() }()
+	if _, err := write.ExecContext(ctx, `UPDATE devices SET tier = 1 - tier WHERE id = ?`, device); err != nil {
+		return fmt.Errorf("dilladtest: list %s otherwise: %w", device, err)
+	}
+	return nil
+}
+
+// RecordLeafCredential writes the credential that device's KeyPackages carry on its row, where a Bot's
+// enrolment puts it and where a commit compares a Bot's leaf with it. A seeded device has a placeholder there.
+func (h *Host) RecordLeafCredential(ctx context.Context, device id.ID) error {
+	repo := h.Server().Repo()
+	now := h.clk.Now().Unix()
+	row, err := repo.TakeKeyPackage(ctx, device, now, now)
+	if err != nil {
+		return fmt.Errorf("dilladtest: a KeyPackage of %s: %w", device, err)
+	}
+	guest, err := h.wasm.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer guest.Release()
+	kp, err := guest.ValidateKeyPackage(ctx, row.Blob)
+	if err != nil {
+		return fmt.Errorf("dilladtest: a KeyPackage of %s: %w", device, err)
+	}
+	return repo.UpdateDeviceCredential(ctx, device, kp.Credential)
 }
 
 // ClearPassword deletes the password credential of the account called username and writes nothing

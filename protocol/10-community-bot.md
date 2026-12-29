@@ -1042,7 +1042,9 @@ bounded diagnostic. Every prepared notice also has at most six send/recovery
 attempts, durably reserved before each send so restarting cannot reset the bound.
 Exhausted notices are dropped and logged. Ambiguous native journal
 transactions retain their original transaction ID and body until their outcome
-is known, before a newer notification snapshot is written.
+is known, before a newer notification snapshot is written. An attempt that was
+closed without accepting, while the registration still stands, is followed by its
+successor within the same six attempts.
 
 After playback starts, `music.announce` posts the one public "started music" message: body
 `Music started.\n[dilla-music:v1:<voice_channel>:<requester>:<queue_item>]`,
@@ -1053,7 +1055,8 @@ whose effective permissions in the named text channel (overrides included, no
 owner/administrator shortcut) allow view, send and read history; at most one new
 track per requester per minute. The operation id derives from (community, voice
 channel, queue item), so a repeat resumes the first message instead of posting
-again. A conflict between live and stored state answers 4. Clients draw the live
+again. An attempt that was closed without accepting is followed by a successor,
+at most 16 attempts in 45 seconds; their ids derive from the operation. A conflict between live and stored state answers 4. Clients draw the live
 card only for an unedited message from the community's managed Bot account
 (member kind 1) and only while that queue item plays. Text other members author
 for the Bot to post (announcements, welcome messages, role panels) has
@@ -1816,7 +1819,10 @@ checked before receipt lookup. Current members who lost send permission can
 recover their accepted receipt or close an unused attempt; new acceptance still
 requires current send policy. Revoked or disabled identities, removed membership
 and lost group access refuse. Receipt recovery does not reapply mutable epoch,
-slowmode or send permission to a historical result.
+slowmode or send permission to a historical result. Resolve takes the device's leaf
+in the group or, without one, the Bot's access to the group: while its ended leaf is
+removed and added again (`02` invariant 7), a refused post is closed and gets a
+successor.
 
 The helper refuses a group's next post as busy while one before it has no outcome. A caller that ran out of time and
 makes the same post no more, as a webhook delivery does, or a Bot that stopped, leaves such a post. So when a post is
@@ -1833,7 +1839,7 @@ tick holds up the Bot's other work. When the server refuses to settle a post, a 
 again, then twice as long each time, up to ten minutes. The Bot logs the refusal's code, and no id, once a day for each
 post.
 
-The server answers nothing about a group that the Bot is not in. So when the Bot forgets a group (operation 27), the
+The server answers nothing about a group that the Bot is not in and has no access to. So when the Bot forgets a group (operation 27), the
 helper deletes the text of a post that waits there and lists it no more. Whether the server took it stays open, so the
 attempt is not closed and gets no successor. A receipt that comes after all, once the Bot is back, settles it.
 

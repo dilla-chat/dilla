@@ -1,0 +1,23 @@
+# protocol/02 invariant 11, as heal_add_of_the_backup.scn, with a backup from before carol's Add: the tail holds
+# the Add and the commit that applied it.
+instance dilla
+client alice
+client bob
+client carol
+channel c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7 visibility=private mode=e2ee community=c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8 members=alice,bob
+group chat kind=text target=c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7 community=c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8 creator=alice
+join bob chat via=welcome
+channel c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7 community=c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8 members=carol
+snapshot before
+admit chat carol
+sync alice
+commit alice
+sync alice
+sync bob
+restore_snapshot before
+mark_revoked carol
+heal alice chat
+expect_425 send alice chat while carol holds a leaf
+commit alice
+send alice chat after carol
+expect_decrypts bob chat after carol

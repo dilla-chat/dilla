@@ -271,6 +271,8 @@ type Gateway struct {
 	presence  *presence
 	beat      heartbeatPolicy
 	suspended sync.Map // resume token string -> *conn, inside the resume window
+	// moving holds a connection on its way between reg and suspended, either way, when it may be in neither.
+	moving movingConns
 	// bots indexes the Bot runtime connections by device, live, suspended or mid-resume (bot_feed.go):
 	// DeliverBot reaches a Bot connection through every state change, not only while it is registered.
 	bots botIndex
@@ -586,6 +588,7 @@ func (g *Gateway) suspend(c *conn) {
 	w := c.writer
 	resumable := !c.noResume
 	c.mu.Unlock()
+	defer g.moving.begin(c)()
 	g.removeLive(c)
 	// A connection closed with a non-resumable code (4004 session_revoked, 4009 session_timeout)
 	// is NOT parked in the resume window. readLoop's `defer g.suspend(c)` fires after the close,
@@ -685,6 +688,71 @@ func (g *Gateway) DeliverDevice(deviceID id.ID, f Frame) {
 		})
 	}
 	g.countFrame(f)
+}
+
+// movingConns counts the moves of each connection that is on its way. A client may resume before its connection is
+// wholly parked, so there may be two.
+type movingConns struct {
+	mu    sync.Mutex
+	conns map[*conn]int
+}
+
+// begin notes a move of the connection, until end.
+func (m *movingConns) begin(c *conn) (end func()) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.conns == nil {
+		m.conns = map[*conn]int{}
+	}
+	m.conns[c]++
+	return func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.conns[c]--; m.conns[c] == 0 {
+			delete(m.conns, c)
+		}
+	}
+}
+
+func (m *movingConns) of(deviceID id.ID) (conns []*conn) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for c := range m.conns {
+		if c.deviceID == deviceID {
+			conns = append(conns, c)
+		}
+	}
+	return conns
+}
+
+// DenyResume makes the next connection of the device a new one: its live connections and those in the resume
+// window cannot be resumed any more, and a resume that is in progress is refused. It is for what the device learns
+// only from a fresh `ready`, when a frame that says so is not replayable and may be lost with the socket. That frame
+// is delivered after this call: a resume that this does not refuse is live by then and gets it.
+func (g *Gateway) DenyResume(deviceID id.ID) {
+	live := func() {
+		for _, c := range g.reg.connsOfDevice(deviceID) {
+			c.denyResume()
+		}
+	}
+	moving := func() {
+		for _, c := range g.moving.of(deviceID) {
+			c.denyResume()
+		}
+	}
+	// In the order in which a connection moves, so that none is missed on its way.
+	live()
+	moving()
+	g.suspended.Range(func(k, v any) bool {
+		if c, ok := v.(*conn); ok && c.deviceID == deviceID {
+			c.denyResume()
+			g.suspended.Delete(k)
+			g.bots.drop(c)
+		}
+		return true
+	})
+	moving()
+	live()
 }
 
 // DeliverBot hands a frame for the Bot runtime, a sealed command (op 64, Bot v2 task 10) or a feed
