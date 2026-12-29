@@ -4456,6 +4456,28 @@
         }
       }
     },
+    "g1.a_file": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "a file"
+          }
+        }
+      }
+    },
+    "g1.a_poll": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "a poll"
+          }
+        }
+      }
+    },
     "g1.cannot_receive": {
       "extractionState": "manual",
       "localizations": {
@@ -4496,6 +4518,39 @@
           "stringUnit": {
             "state": "translated",
             "value": "%1$lld picked"
+          }
+        }
+      }
+    },
+    "g1.n_pictures": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%#@n@"
+          },
+          "substitutions": {
+            "n": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "a picture"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "%arg pictures"
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -4654,6 +4709,17 @@
         }
       }
     },
+    "g4.mentioned_everyone": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "mentioned everyone:"
+          }
+        }
+      }
+    },
     "g4.mentions_direct_messages_and_missed": {
       "extractionState": "manual",
       "localizations": {
@@ -4661,6 +4727,39 @@
           "stringUnit": {
             "state": "translated",
             "value": "Mentions, direct messages and missed calls show up here."
+          }
+        }
+      }
+    },
+    "g4.no_longer_see_that_channel": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You can no longer see that channel."
+          }
+        }
+      }
+    },
+    "g4.replied_to_you": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "replied to you:"
+          }
+        }
+      }
+    },
+    "g4.wrote_to_you": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "wrote to you:"
           }
         }
       }
@@ -7052,6 +7151,17 @@
         }
       }
     },
+    "mention.unknownUser": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "@unknown user"
+          }
+        }
+      }
+    },
     "messages.link.copy": {
       "extractionState": "manual",
       "localizations": {
@@ -8467,6 +8577,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Sync"
+          }
+        }
+      }
+    },
+    "shell.attachment.gif": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GIF"
           }
         }
       }

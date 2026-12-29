@@ -31,13 +31,20 @@ import chat.dilla.design.isolated
 import chat.dilla.design.spokenName
 import chat.dilla.home.ActivityPlace
 import chat.dilla.home.ActivityRow
+import chat.dilla.home.Addressed
 import chat.dilla.home.What
 
 /** What somebody did, as one stop that leads there. [isNew]: with a dot. After a missed call stands a button of its own. */
 @Composable
 internal fun ActivityEntry(row: ActivityRow.Entry, isNew: Boolean, onOpen: () -> Unit, onCallBack: () -> Unit, modifier: Modifier = Modifier) {
     val large = Dilla.look.stacks
-    val lead = Words.g4ActivityMentionedYou()
+    val name = row.person?.name ?: Words.mentionUnknownUser()
+    val lead = when ((row.what as? What.Mentioned)?.how) {
+        Addressed.ByName -> Words.g4ActivityMentionedYou()
+        Addressed.Reply -> Words.g4RepliedToYou()
+        Addressed.Everyone -> Words.g4MentionedEveryone()
+        Addressed.Unknown, null -> Words.g4WroteToYou()
+    }
     val text = when (val what = row.what) {
         is What.Mentioned -> "$lead ${what.excerpt.writtenBy(null)}"
         is What.Wrote -> what.excerpt.writtenBy(null)
@@ -46,19 +53,20 @@ internal fun ActivityEntry(row: ActivityRow.Entry, isNew: Boolean, onOpen: () ->
     }
     val (where, spoken) = when (val place = row.place) {
         is ActivityPlace.Channel -> isolated(place.server).let { Pair("#${isolated(place.name)} · $it", "${isolated(place.name)} · $it") }
+        is ActivityPlace.Group -> isolated(place.name).let { Pair(it, it) }
         ActivityPlace.Direct -> Words.activityDm().let { Pair(it, it) }
     }
-    val said = listOfNotNull(Words.activityUnread().takeIf { isNew }, isolated(row.person.name), spoken, text, row.time).joinToString(" · ")
+    val said = listOfNotNull(Words.activityUnread().takeIf { isNew }, isolated(name), spoken, text, row.time).joinToString(" · ")
     val quiet = Dilla.colors.textQuiet
     Activity(isNew, Modifier.lineBelow(Dilla.colors.hairline), below = if (row.what == What.MissedCall) ({ SmallButton(Words.androidCallBack(), onCallBack) }) else null, modifier.clickable(null, Touch.raised(Sizes.radiusRow), role = Role.Button, onClick = onOpen).semantics { spokenName = said }) {
         val time: @Composable () -> Unit = { DillaText(row.time, Type.extraSmall, Modifier.unspoken(), quiet) }
-        val name: @Composable (Modifier) -> Unit = { DillaText(row.person.name, Type.body.copy(weight = if (isNew) BOLD else SEMI_BOLD), it.unspoken(), if (isNew) Colors.text else Colors.textStrong, TextAlign.Left, Shortening.Name, maxLines = 1) }
+        val named: @Composable (Modifier) -> Unit = { DillaText(name, Type.body.copy(weight = if (isNew) BOLD else SEMI_BOLD), it.unspoken(), if (isNew) Colors.text else Colors.textStrong, TextAlign.Left, Shortening.Name, maxLines = 1) }
         if (large) {
-            name(Modifier)
+            named(Modifier)
             DillaText(where, Type.extraSmall, Modifier.unspoken(), quiet)
             time()
         } else Row(horizontalArrangement = Arrangement.spacedBy(Sizes.fieldGap)) {
-            name(Modifier.alignByBaseline().atMost(NAME))
+            named(Modifier.alignByBaseline().atMost(NAME))
             DillaText(where, Type.extraSmall, Modifier.weight(1f).alignByBaseline().unspoken(), quiet, shorten = Shortening.Preview, maxLines = 1)
             Box(Modifier.alignByBaseline()) { time() }
         }
@@ -72,7 +80,7 @@ internal fun ActivityEntry(row: ActivityRow.Entry, isNew: Boolean, onOpen: () ->
 @Composable
 internal fun ActivityGone(row: ActivityRow.Gone, isNew: Boolean, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
     val away = Words.shellBannerDismiss()
-    val text = Words.cYouCanNoLongerSee(isolated(row.channel))
+    val text = row.channel?.let { Words.cYouCanNoLongerSee(isolated(it)) } ?: Words.g4NoLongerSeeThatChannel()
     val said = listOfNotNull(Words.activityUnread().takeIf { isNew }, text).joinToString(" · ")
     SwipeToRead(enabled = true, away, onDismiss) {
         Activity(isNew, Modifier.lineBelow(Dilla.colors.hairline), below = null, modifier.semantics(mergeDescendants = true) {

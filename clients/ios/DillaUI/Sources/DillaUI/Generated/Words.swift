@@ -1178,6 +1178,12 @@ public enum Words {
   /// On for everyone here.
   public static func gOnForEveryoneHere() -> String { Self.text("g.on_for_everyone_here") }
 
+  /// a file
+  public static func g1AFile() -> String { Self.text("g1.a_file") }
+
+  /// a poll
+  public static func g1APoll() -> String { Self.text("g1.a_poll") }
+
   /// The person you picked cannot receive messages. Pick somebody else.
   public static func g1CannotReceive() -> String { Self.text("g1.cannot_receive") }
 
@@ -1189,6 +1195,9 @@ public enum Words {
 
   /// {n} picked
   public static func g1NPicked(n: Int) -> String { Self.text("g1.n_picked", n) }
+
+  /// {n} pictures · for one: a picture
+  public static func g1NPictures(n: Int) -> String { Self.text("g1.n_pictures", n) }
 
   /// No answer yet. Dilla does not know whether the group was made. Look in your conversations before you start it again.
   public static func g1NoAnswerYet() -> String { Self.text("g1.no_answer_yet") }
@@ -1226,8 +1235,20 @@ public enum Words {
   /// Loading activity…
   public static func g4LoadingActivity() -> String { Self.text("g4.loading_activity") }
 
+  /// mentioned everyone:
+  public static func g4MentionedEveryone() -> String { Self.text("g4.mentioned_everyone") }
+
   /// Mentions, direct messages and missed calls show up here.
   public static func g4MentionsDirectMessagesAndMissed() -> String { Self.text("g4.mentions_direct_messages_and_missed") }
+
+  /// You can no longer see that channel.
+  public static func g4NoLongerSeeThatChannel() -> String { Self.text("g4.no_longer_see_that_channel") }
+
+  /// replied to you:
+  public static func g4RepliedToYou() -> String { Self.text("g4.replied_to_you") }
+
+  /// wrote to you:
+  public static func g4WroteToYou() -> String { Self.text("g4.wrote_to_you") }
 
   /// Earlier
   public static func g4ActivityEarlier() -> String { Self.text("g4_activity.earlier") }
@@ -1862,6 +1883,9 @@ public enum Words {
   /// Loading members…
   public static func membersLoading() -> String { Self.text("members.loading") }
 
+  /// @unknown user
+  public static func mentionUnknownUser() -> String { Self.text("mention.unknownUser") }
+
   /// Copy link
   public static func messagesLinkCopy() -> String { Self.text("messages.link.copy") }
 
@@ -2242,6 +2266,9 @@ public enum Words {
 
   /// Sync
   public static func settingsRedesignSyncLabel() -> String { Self.text("settingsRedesign.sync.label") }
+
+  /// GIF
+  public static func shellAttachmentGif() -> String { Self.text("shell.attachment.gif") }
 
   /// too large to open here
   public static func shellAttachmentTooLarge() -> String { Self.text("shell.attachment.tooLarge") }

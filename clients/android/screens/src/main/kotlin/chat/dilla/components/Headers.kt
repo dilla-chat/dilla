@@ -61,9 +61,12 @@ fun BackButton(onClick: () -> Unit, modifier: Modifier = Modifier) =
 /** An action at the right of a header. A header has room for two. */
 class HeaderAction(val name: String, val icon: Int, val onClick: () -> Unit)
 
-/** The header of every screen but Home. [sign]: the "#" of a channel. [person]: whose conversation it is, with how they are. */
+/**
+ * The header of every screen but Home. [sign]: the "#" of a channel. [person]: whose conversation it is, with how they are. Under the title stands a
+ * sentence, [sub], or names, [about]: a sentence is never cut, names end in "…" after two lines.
+ */
 @Composable
-fun PhoneHeader(title: String, onBack: () -> Unit, modifier: Modifier = Modifier, sub: String? = null, sign: String = "", person: Person? = null, actions: List<HeaderAction> = emptyList()) = Row(
+fun PhoneHeader(title: String, onBack: () -> Unit, modifier: Modifier = Modifier, sub: String? = null, about: String? = null, sign: String = "", person: Person? = null, actions: List<HeaderAction> = emptyList()) = Row(
     modifier.fillMaxWidth().heightIn(min = if (Dilla.look.stacks) Sizes.largestHeader else Sizes.header).lineBelow(Dilla.colors.hairline).padding(horizontal = Sizes.headerPadding).semantics { isTraversalGroup = true },
     verticalAlignment = Alignment.CenterVertically,
 ) {
@@ -78,6 +81,7 @@ fun PhoneHeader(title: String, onBack: () -> Unit, modifier: Modifier = Modifier
             DillaText(title, Type.row.copy(weight = BOLD), Modifier.weight(1f, fill = false), Colors.text, shorten = Shortening.Header)
         }
         if (sub != null) DillaText(sub, Type.extraSmall, color = Dilla.colors.textQuiet)
+        if (about != null) DillaText(about, Type.extraSmall, color = Dilla.colors.textQuiet, shorten = Shortening.About)
     }
     for (action in actions) SignButton(action.name, action.onClick) { Sign(action.icon, Sizes.headerIcon, Colors.textStrong) }
 }

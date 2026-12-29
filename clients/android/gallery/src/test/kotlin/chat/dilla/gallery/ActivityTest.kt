@@ -24,6 +24,7 @@ import chat.dilla.home.ActivityPlace
 import chat.dilla.home.ActivityRow
 import chat.dilla.home.ActivityScreen
 import chat.dilla.home.ActivityState
+import chat.dilla.home.Addressed
 import chat.dilla.home.HomeTab
 import chat.dilla.home.Older
 import chat.dilla.home.What
@@ -75,6 +76,23 @@ class ActivityTest : OnPhone(home) {
         assertEquals(listOf(ActivityAction.Open(fresh[0].id), ActivityAction.Open(fresh[2].id), ActivityAction.CallBack(fresh[2].id), ActivityAction.ShowOlder, ActivityAction.Tab(HomeTab.Home)), sent)
     }
 
+    /** Not everything in the inbox has the person's name in it. */
+    @Test fun aRowSaysHowThePersonWasWrittenTo() {
+        for ((how, words) in listOf(Addressed.ByName to "mentioned you:", Addressed.Reply to "replied to you:", Addressed.Everyone to "mentioned everyone:", Addressed.Unknown to "wrote to you:")) {
+            activity(activity.copy(fresh = Loadable.Ready(listOf(fresh[0].let { (it as ActivityRow.Entry).copy(what = What.Mentioned(excerptOf("rope"), how)) })))) {
+                stop("unread · Mira · general · Midgard Crew · $words rope · 20:11")
+                compose.onNodeWithText("$words rope", useUnmergedTree = true).assertExists()
+            }
+        }
+    }
+
+    @Test fun whoAndWhereAreNeverLeftEmpty() {
+        val entry = fresh[0] as ActivityRow.Entry
+        activity(activity.copy(fresh = Loadable.Ready(listOf(entry.copy(person = null))))) { stop("unread · @unknown user · general") }
+        activity(activity.copy(fresh = Loadable.Ready(listOf(entry.copy(place = ActivityPlace.Group("Sam, Lin")))))) { stop("unread · Mira · Sam, Lin · ") }
+        activity(activity.copy(fresh = Loadable.Ready(listOf(ActivityRow.Gone(idOf("gone"), channel = null))))) { stop("unread · You can no longer see that channel.") }
+    }
+
     /** The message is gone, and its row still leads to its time in the conversation. */
     @Test fun aDeletedMessageIsSaidInItsPlace() = activity(activity) {
         val gone = stop("Lin · loot · Midgard Crew · That message is no longer available · Mon")
@@ -114,7 +132,7 @@ class ActivityTest : OnPhone(home) {
             for (time in listOf("20:11", "20:14", "Tue")) assertAtTheEdge(time)
             assertFalse(part("#general · Midgard Crew").layout().isLineEllipsized(0))
         }
-        val long = row("20:15").let { it.copy(what = What.Deleted, person = it.person.copy(name = "Mira who keeps the maps of all the roads")) }
+        val long = row("20:15").let { it.copy(what = What.Deleted, person = it.person!!.copy(name = "Mira who keeps the maps of all the roads")) }
         activity(activity.copy(fresh = Loadable.Ready(listOf(long)), earlier = emptyList())) {
             assertAtTheEdge("20:15")
             part("Direct message").let { assertTrue("${it.size}", it.size.width >= 60 * it.density) }

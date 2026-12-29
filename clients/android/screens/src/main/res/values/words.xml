@@ -425,10 +425,16 @@
     <string name="g_in_this_conversation">In this conversation</string>
     <string name="g_message">Message</string>
     <string name="g_on_for_everyone_here">On for everyone here.</string>
+    <string name="g1_a_file">a file</string>
+    <string name="g1_a_poll">a poll</string>
     <string name="g1_cannot_receive">The person you picked cannot receive messages. Pick somebody else.</string>
     <string name="g1_in_a_call_time">in a call · %1$s</string>
     <string name="g1_loading_conversations">Loading conversations…</string>
     <string name="g1_n_picked">%1$,d picked</string>
+    <plurals name="g1_n_pictures">
+        <item quantity="one">a picture</item>
+        <item quantity="other">%1$,d pictures</item>
+    </plurals>
     <string name="g1_no_answer_yet">No answer yet. Dilla does not know whether the group was made. Look in your conversations before you start it again.</string>
     <string name="g1_no_messages_yet">No messages yet</string>
     <string name="g1_one_cannot_receive">One of the people you picked cannot receive messages. Pick somebody else.</string>
@@ -444,7 +450,11 @@
     <string name="g3_safety">Safety</string>
     <string name="g3_to_report_something_press_and">To report something, press and hold the message.</string>
     <string name="g4_loading_activity">Loading activity…</string>
+    <string name="g4_mentioned_everyone">mentioned everyone:</string>
     <string name="g4_mentions_direct_messages_and_missed">Mentions, direct messages and missed calls show up here.</string>
+    <string name="g4_no_longer_see_that_channel">You can no longer see that channel.</string>
+    <string name="g4_replied_to_you">replied to you:</string>
+    <string name="g4_wrote_to_you">wrote to you:</string>
     <string name="g4_activity_earlier">Earlier</string>
     <string name="g4_activity_mentioned_you">mentioned you:</string>
     <string name="g4_activity_mentions_unread_direct_messages_and">Mentions, unread direct messages and missed calls.</string>
@@ -662,6 +672,7 @@
     <string name="media_error">Dilla cannot play this file.</string>
     <string name="media_loading">loading</string>
     <string name="members_loading">Loading members…</string>
+    <string name="mention_unknownUser">\@unknown user</string>
     <string name="messages_link_copy">Copy link</string>
     <string name="messages_menu_copyText">Copy text</string>
     <string name="messages_newDivider">New messages</string>
@@ -792,6 +803,7 @@
     <string name="settingsRedesign_safety_compare">Compare</string>
     <string name="settingsRedesign_signin_group_factors">Second factors</string>
     <string name="settingsRedesign_sync_label">Sync</string>
+    <string name="shell_attachment_gif">GIF</string>
     <string name="shell_attachment_tooLarge">too large to open here</string>
     <string name="shell_attachment_unnamed">file</string>
     <string name="shell_banner_clientTooOld">This server needs a newer client. Update the app.</string>

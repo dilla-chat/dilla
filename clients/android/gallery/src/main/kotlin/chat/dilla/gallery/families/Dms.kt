@@ -15,6 +15,8 @@ import chat.dilla.home.NewDmState
 import chat.dilla.home.NotifyChoiceState
 import chat.dilla.home.Pickable
 import chat.dilla.home.TabMarks
+import chat.dilla.model.Excerpt
+import chat.dilla.model.Enclosed
 import chat.dilla.model.Loadable
 import chat.dilla.model.Mark
 import chat.dilla.model.NotifyChoice
@@ -66,6 +68,10 @@ internal val dmFixtures = listOf(
         withMira.copy(time = "now", mark = Mark.None, callTime = "02:14"), withBjorn, withThree, withKari, row(long, DmPreview.NoMessages, ""),
     )))),
     whom("G-1.3", whom),
+    dms("DMs:state=notext", dms.copy(rows = Loadable.Ready(listOf(
+        withMira.copy(preview = DmPreview.FromThem(Excerpt.Holds(Enclosed.Picture))), withBjorn.copy(preview = DmPreview.FromYou(Excerpt.Holds(Enclosed.Gif))),
+        withThree.copy(preview = DmPreview.FromMember(lin.name, Excerpt.Holds(Enclosed.File, 3))), withKari.copy(preview = DmPreview.FromThem(Excerpt.Holds(Enclosed.Poll))),
+    )))),
     dms("DMs:state=loading", dms.copy(rows = Loadable.Loading)),
     dms("DMs:state=failed", dms.copy(rows = Loadable.Failed)),
     dms("DMs:state=actions", dms.copy(sheet = DmSheet.Actions(withMira.id, mira.name, isUnread = true, muted = false, notify = null))),

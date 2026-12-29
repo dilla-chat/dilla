@@ -84,11 +84,12 @@ Read `2026-12-25-phone-screens-iphone-after-task-6.md` and the file for task 7 f
   | `Network`, or any error after the instance had said yes (the list could not be read again) | `NoAnswer` | group: "No answer yet. Dilla does not know whether the group was made. Look in your conversations before you start it again."; one person: "Couldn’t reach the server. Try again.", as it is the same conversation at every try | on |
   | `E_FORBIDDEN`, `E_NOT_FOUND` | `CannotReceive` | one: "The person you picked cannot receive messages. Pick somebody else."; more: "One of the people you picked …". The instance does not say who | off until the choice changes |
   | `E_INVALID_REQUEST` | `TooMany` | "The group is too large. Pick fewer people." | off until the choice changes |
+  | any other code, for a group | `NoAnswer`, as the engine gives the same `Sync(code)` for a refusal and for a list that did not load afterwards. **Open:** the engine is to tell them apart (backlog, with the key) | as above | on |
   | the rest | `Failed(code)` | the desktop's sentence with the code, never the server's words | on |
 
 - **A try again for a group makes a second group today:** the engine takes a new key for each request. It is to keep one key for one choice (backlog, desktop and phones). Then `NoAnswer` may say "Try again" for a group as well: only `NewDmFailure.words` changes, no type.
 - While the conversation is opened nothing is pressed twice.
-- **The line under a title (`PhoneHeader`, `sub`) wraps and is never cut.** The header grows with it. Only the title itself is one line.
+- **Under a title (`PhoneHeader`) stands a sentence, `sub`, or names, `about`.** A sentence wraps and is never cut; the header grows with it. Names, as "Midgard Crew · 5 members", take two lines at most and then end in "…". The title itself is one line.
 - **Every sheet with a field needs a button that leaves:** where the title is dropped, its action "Close" is gone with it.
 - **A small sheet beside a keyboard on its side** drops its title where there is no room for it and for what the person is at; for a reader the sheet keeps its name.
 
@@ -96,6 +97,7 @@ Read `2026-12-25-phone-screens-iphone-after-task-6.md` and the file for task 7 f
 - The conversation with one person who is blocked is not in `rows`. A group with them in it stays.
 - `online`: how many people are online, and not idle, of the conversations with one person. Nobody of a group is counted.
 - `people` is everybody of the open server but the person, the bots, and those they have blocked: the conversation with them would not be in the list. (The desktop still offers them.)
+- Somebody who is ticked and then leaves the server is no longer in `chosen`: there is no row to take the tick from.
 - `most` is what the instance allows (`livekit.max_voice_participants`). No instance tells its clients today; until then it is 10, the board's number, and an instance that allows fewer answers with `TooMany`. The desktop takes 25.
 
 ### For the design
@@ -109,11 +111,14 @@ Read `2026-12-25-phone-screens-iphone-after-task-6.md` and the file for task 7 f
 
 ### Shared data that changed
 - Words: the desktop's `activity.dm`; our own `g4.loading_activity`. The cast has one more message, `rotaLooksRight`.
-- Two screens that no board draws: `Activity:state=failed`, `Activity:state=gone`. The five ids have a reading order.
+- Three screens that no board draws: `Activity:state=failed`, `Activity:state=kinds`, `Activity:state=gone`. The six ids have a reading order. In part (b) `DMs:state=notext` came with them.
+- Words for these: the desktop's `mention.unknownUser`, `shell.attachment.gif`; our own `g1.a_file`, `g1.a_poll`, `g1.n_pictures`, `g4.replied_to_you`, `g4.mentioned_everyone`, `g4.wrote_to_you`, `g4.no_longer_see_that_channel`.
 
 ### Types
 - `ActivityState(fresh: Loadable, earlier, older, connection?, callBar?, tabs)`. A row is unread because it is in `fresh`; there is no field for it. `older`: `None`, `Offered`, `Loading`.
-- `ActivityRow`: `Entry(id, person, place, time, what)`, `Gone(id, channel)`. `ActivityPlace`: `Channel(name, server)`, `Direct`. `What`: `Mentioned(excerpt)`, `Wrote(excerpt)`, `MissedCall`, `Deleted`.
+- `ActivityRow`: `Entry(id, person?, place, time, what)`, `Gone(id, channel?)`. `ActivityPlace`: `Channel(name, server)`, `Direct`, `Group(name)`. `What`: `Mentioned(excerpt, how)`, `Wrote(excerpt)`, `MissedCall`, `Deleted`.
+- `Addressed` (`how`): `ByName` "mentioned you:", `Reply` "replied to you:", `Everyone` "mentioned everyone:", `Unknown` "wrote to you:", which is true of all three.
+- `Excerpt.Holds(what: Enclosed, count)` is new **in the shared model, for every place that shows a line of a message** (quotes, Home, Messages, Activity, search): a message without a text is named by what it holds: "a picture", "2 pictures", "GIF", "a file", "3 files", "a poll". `Enclosed`: `Picture`, `Gif`, `File`, `Poll`; pictures and other files together are files. `excerpt(opened, holds)` gives it where the text is empty or blank; what is hidden or blocked stays that. The words are made in one place, `Excerpt.words()`.
 - Actions: `Open(id)`, `CallBack(id)`, `Dismiss(id)`, `ShowOlder`, `TryAgain`, `Tab`, `OnCall`.
 
 ### Rules
@@ -131,7 +136,25 @@ Read `2026-12-25-phone-screens-iphone-after-task-6.md` and the file for task 7 f
 ### What the view-model owes this screen
 - Rows of people who are blocked are in neither list.
 - Whether a message is deleted or a channel is gone is known when the list is made, not at the tap. Nothing of what was said there is handed to the screen.
-- An excerpt goes the way of every message, so hidden text stays hidden.
+- **The excerpt is made by the engine from the whole message, never by the phone from a cut one.** Today the inbox gives the first 120 characters of the raw text: a hidden passage that ends after the cut is no longer known as hidden, and would be shown. Until the engine gives an excerpt with what is hidden in it, the view-model takes the whole message by its id, and `Excerpt.Hidden` where it cannot.
+- The latest row stands first. A row is in one of the two lists, never in both: the lists take its id as their key.
+- A row is seen once the channel, thread or conversation has been read, not when the tab is opened. A gone one cannot be read: it stays new, and in the number on the tab, until it is taken away.
+- `person` has the last name that this phone knew, also of somebody who has left; null where it never knew one ("@unknown user"). `channel` of a gone row in the same way ("You can no longer see that channel.").
+- In a group the row has the group's name in the place of "Direct message", and "Call back" calls the group.
+- `Failed` only where this phone holds nothing. Else the rows stay, with the line on the connection. Where "Show older" fails, `older` is `Offered` again.
+
+### What the engine gives today, and what it has to learn
+| Row | Today | Open |
+|---|---|---|
+| A mention, a reply, a message to everyone | all three in one inbox, without saying which | which of them it is. Until then `Unknown` |
+| An unread direct message | yes, from the conversations | |
+| Pictures, GIFs, files, a poll without a text | an empty excerpt | what the message holds |
+| A channel that can no longer be seen | the row is left out | the row with the channel's last name, and a way to take it away for good |
+| A deleted message | the row is left out | the row with who, where and when |
+| A missed call | nothing found that keeps them | all of it |
+| Somebody who has left | an id | the last name known |
+
+**The phone shows none of the open rows until the engine gives them.** The screens are ready for them.
 
 ### For the design
 - The title takes the token 24/30; `Activity` draws that, `States-G-2` 22/28.

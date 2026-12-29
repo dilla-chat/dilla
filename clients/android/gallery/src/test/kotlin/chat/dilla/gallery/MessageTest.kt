@@ -41,6 +41,7 @@ import chat.dilla.model.FieldPlace
 import chat.dilla.model.FieldState
 import chat.dilla.model.FileCard
 import chat.dilla.model.FileState
+import chat.dilla.model.Enclosed
 import chat.dilla.model.Link
 import chat.dilla.model.LinkPreview
 import chat.dilla.model.Mark
@@ -176,6 +177,23 @@ class MessageTest : OnStage() {
         sent.clear()
         for (name in parts) compose.onNode(hasContentDescription(name), useUnmergedTree = true).performTouchInput { click() }
         assertEquals("and a finger does the same", drawn, sent)
+    }
+
+    /** Wherever a line of a message stands, one without a text is named by what it holds. */
+    @Test fun aMessageWithoutATextIsNamedByWhatItHolds() {
+        val pictures = Excerpt.Holds(Enclosed.Picture, 2)
+        val nothing = MessageBody.Text(emptyList())
+        assertEquals(listOf(pictures, pictures, excerptOf("rope"), Excerpt.Hidden, Excerpt.Blocked, null), listOf(
+            nothing.excerpt(holds = pictures), MessageBody.Text(listOf(Span.Plain(" \n"))).excerpt(holds = pictures), MessageBody.Text(listOf(Span.Plain("rope"))).excerpt(holds = pictures),
+            MessageBody.Text(listOf(Span.Spoiler("a hat"))).excerpt(holds = pictures), MessageBody.Blocked(shown = null).excerpt(holds = pictures), nothing.excerpt(),
+        ))
+        for ((line, words) in listOf(Excerpt.Holds(Enclosed.Picture) to "a picture", pictures to "2 pictures", Excerpt.Holds(Enclosed.Gif) to "GIF", Excerpt.Holds(Enclosed.File) to "a file", Excerpt.Holds(Enclosed.File, 3) to "3 files", Excerpt.Holds(Enclosed.Poll) to "a poll")) show {
+            Column {
+                MessageView(packing.copy(replyTo = ReplyLine.To("vex", line)), {})
+                ChannelRow(HomeRow.Channel(idOf("c"), "general", LastMessage("vex", line), Mark.None), {}, {}, {})
+                DmRowView(DmRow(idOf("d"), listOf(Cast.sam.person()), "Sam", DmPreview.FromThem(line), "", Mark.None, muted = false, callTime = null), {}, {}, {})
+            }
+        }.also { assertEquals(words, 3, stops().count { stop -> stop.speech().any { words in it } }) }
     }
 
     @Test fun aQuoteTellsNothingOfWhatIsHidden() {

@@ -2008,6 +2008,16 @@ object Words {
     fun gOnForEveryoneHere(): String =
         stringResource(R.string.g_on_for_everyone_here)
 
+    /** a file */
+    @Composable
+    fun g1AFile(): String =
+        stringResource(R.string.g1_a_file)
+
+    /** a poll */
+    @Composable
+    fun g1APoll(): String =
+        stringResource(R.string.g1_a_poll)
+
     /** The person you picked cannot receive messages. Pick somebody else. */
     @Composable
     fun g1CannotReceive(): String =
@@ -2027,6 +2037,11 @@ object Words {
     @Composable
     fun g1NPicked(n: Int): String =
         stringResource(R.string.g1_n_picked, n)
+
+    /** {n} pictures · for one: a picture */
+    @Composable
+    fun g1NPictures(n: Int): String =
+        pluralStringResource(R.plurals.g1_n_pictures, n, n)
 
     /** No answer yet. Dilla does not know whether the group was made. Look in your conversations before you start it again. */
     @Composable
@@ -2088,10 +2103,30 @@ object Words {
     fun g4LoadingActivity(): String =
         stringResource(R.string.g4_loading_activity)
 
+    /** mentioned everyone: */
+    @Composable
+    fun g4MentionedEveryone(): String =
+        stringResource(R.string.g4_mentioned_everyone)
+
     /** Mentions, direct messages and missed calls show up here. */
     @Composable
     fun g4MentionsDirectMessagesAndMissed(): String =
         stringResource(R.string.g4_mentions_direct_messages_and_missed)
+
+    /** You can no longer see that channel. */
+    @Composable
+    fun g4NoLongerSeeThatChannel(): String =
+        stringResource(R.string.g4_no_longer_see_that_channel)
+
+    /** replied to you: */
+    @Composable
+    fun g4RepliedToYou(): String =
+        stringResource(R.string.g4_replied_to_you)
+
+    /** wrote to you: */
+    @Composable
+    fun g4WroteToYou(): String =
+        stringResource(R.string.g4_wrote_to_you)
 
     /** Earlier */
     @Composable
@@ -3133,6 +3168,11 @@ object Words {
     fun membersLoading(): String =
         stringResource(R.string.members_loading)
 
+    /** @unknown user */
+    @Composable
+    fun mentionUnknownUser(): String =
+        stringResource(R.string.mention_unknownUser)
+
     /** Copy link */
     @Composable
     fun messagesLinkCopy(): String =
@@ -3767,6 +3807,11 @@ object Words {
     @Composable
     fun settingsRedesignSyncLabel(): String =
         stringResource(R.string.settingsRedesign_sync_label)
+
+    /** GIF */
+    @Composable
+    fun shellAttachmentGif(): String =
+        stringResource(R.string.shell_attachment_gif)
 
     /** too large to open here */
     @Composable
