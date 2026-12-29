@@ -2,6 +2,7 @@
 /**
  * Turns the phone design's data into Swift, Kotlin and platform resources, so that no view holds a value or a word:
  *   docs/design/mobile-handoff/return-2026-12-25/data/dilla-{tokens,words,screens}.json   the design as returned, never edited
+ *   docs/design/mobile-handoff/return-2026-12-29-3/data/dilla-words-3.json                the words of its third answers
  *   clients/desktop/strings/                                                      the words both clients share
  *   clients/desktop/dilla-desktop-ui/{src/components/avatar.rs,assets/fonts}       the grounds of people's initials, and the fonts
  *   clients/phone-core/design/{words,values,icons}.json                           what the two do not hold, or hold otherwise
@@ -47,6 +48,7 @@ import { entries } from './gen-gpui-strings.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const RETURN = 'docs/design/mobile-handoff/return-2026-12-25/data';
+const RETURN_3 = 'docs/design/mobile-handoff/return-2026-12-29-3/data';
 const DESIGN = 'clients/phone-core/design';
 const DESKTOP_FONTS = 'clients/desktop/dilla-desktop-ui/assets/fonts';
 const DESKTOP_AVATAR = 'clients/desktop/dilla-desktop-ui/src/components/avatar.rs';
@@ -72,7 +74,7 @@ const json = (path) => JSON.parse(readFileSync(join(ROOT, path), 'utf8'));
 export async function readSources() {
   return {
     tokens: json(`${RETURN}/dilla-tokens.json`),
-    returned: json(`${RETURN}/dilla-words.json`),
+    returned: [...json(`${RETURN}/dilla-words.json`), ...json(`${RETURN_3}/dilla-words-3.json`)],
     desktop: new Map(await entries()),
     overlay: json(`${DESIGN}/words.json`),
     values: json(`${DESIGN}/values.json`),

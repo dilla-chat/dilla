@@ -533,6 +533,14 @@ public enum Sizes {
   public static let sheetScrollMarkRadius: CGFloat = 2
   /// Read from Open2-1. Not a button.
   public static let peopleLeftRow: CGFloat = 44
+  /// Read from Open3-B1-reaction-added-or-removed.
+  public static let changeSign: CGFloat = 18
+  /// Read from Open3-B1-reaction-added-or-removed.
+  public static let changeSignIcon: CGFloat = 12
+  /// Read from Open3-B2-edit-copy-the-text.
+  public static let copyButtonWidth: CGFloat = 124
+  /// Read from Open3-B2-edit-copied.
+  public static let copiedIcon: CGFloat = 14
   /// Read from Open2-1. So far the changed text is drawn into the row above it.
   public static let changeTextLift: CGFloat = 6
   /// Read from K-4-sheets.
@@ -717,6 +725,16 @@ public enum Sizes {
   public static let mentionEdge: CGFloat = 3
   /// Read from States-410-1.
   public static let largestHeader: CGFloat = 64
+  /// Read from Open3-C1-same-name-one.
+  public static let largestHeaderOfTwoLines: CGFloat = 92
+  /// Read from Open3-A6-header-largest-text.
+  public static let largestHeaderIcon: CGFloat = 28
+  /// Read from Open3-A4-unread-at-message.
+  public static let headerDot: CGFloat = 8
+  /// Read from Open3-A4-unread-at-message. From the top and the right of the button.
+  public static let headerDotInset: CGFloat = 9
+  /// Read from Open3-A4-unread-at-message.
+  public static let headerDotEdge: CGFloat = 2
   /// Read from States-410-1.
   public static let largestField: CGFloat = 64
   /// Read from States-410-1.

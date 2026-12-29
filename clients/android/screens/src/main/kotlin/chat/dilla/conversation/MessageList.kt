@@ -50,6 +50,7 @@ import androidx.compose.ui.semantics.traversalIndex
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.unit.dp
 import chat.dilla.components.Avatar
+import chat.dilla.components.DASH
 import chat.dilla.components.DayLine
 import chat.dilla.components.MessageView
 import chat.dilla.components.NewMessagesLine
@@ -61,6 +62,7 @@ import chat.dilla.components.Spinner
 import chat.dilla.components.TextButton
 import chat.dilla.components.Touch
 import chat.dilla.components.WordButton
+import chat.dilla.components.dashed
 import chat.dilla.components.itemOfList
 import chat.dilla.components.listOfItems
 import chat.dilla.components.rememberStill
@@ -147,7 +149,7 @@ internal fun MessageList(place: Place, content: Content.Rows, given: Once<Conver
     if (content.older == Older.Failed) AskOnComingBack(list) { tell(ConversationAction.LoadOlder) }
     FollowOwn(list, rows)
     LazyColumn(Modifier.fillMaxSize().then(still.touch).listOfItems(count), list, contentPadding = PaddingValues(top = if (hasNews) Sizes.listPadding + Sizes.fileCard * (if (Dilla.look.stacks) 2 else 1) + Sizes.shadowFloatingBlur else Sizes.listPadding / 2, bottom = Sizes.listPadding / 2), reverseLayout = true, verticalArrangement = if (place is Place.Thread) Arrangement.Top else Arrangement.Bottom) {
-        rows(still.once) { at, row ->
+        rows(still) { at, row ->
             when (row) {
                 is ConversationRow.Day -> DayLine(row.day)
                 ConversationRow.New -> NewMessagesLine()
@@ -352,7 +354,9 @@ private fun RepliesLine(count: Int) = Row(
 }
 
 @Composable
-private fun FirstMissing() = BasicText(Words.threadRootMissing(), Modifier.padding(horizontal = Sizes.marginRow, vertical = Sizes.messagePaddingTop), Type.`interface`.style(Dilla.colors.textQuiet).copy(fontStyle = FontStyle.Italic))
+private fun FirstMissing() = Box(
+    Modifier.fillMaxWidth().padding(start = Sizes.marginRow, top = Sizes.messagePaddingTop, end = Sizes.marginRow, bottom = Sizes.messagePaddingBottom).dashed(DASH, Dilla.colors.controlEdge, Sizes.radiusButton).padding(Sizes.fieldPadding),
+) { DillaText(Words.threadRootMissing(), Type.interfaceLarge, color = Colors.textStrong) }
 
 @Composable
 private fun MissedCall(time: String, onCallBack: () -> Unit) = Row(

@@ -256,10 +256,10 @@ class HeldMessageTest : OnPhone(conversation) {
 
     /** Each says what it is by what it carries. Without that by its kind alone. */
     @Test fun twoOfAKindAreToldApart() = page(of(
-        failed("1", MessageActionKind.React).copy(emoji = party), failed("2", MessageActionKind.React).copy(emoji = thumbsUp), failed("3", MessageActionKind.React),
+        failed("1", MessageActionKind.React).copy(emoji = party), failed("2", MessageActionKind.React).copy(emoji = thumbsUp, removes = true), failed("3", MessageActionKind.React),
         failed("4", MessageActionKind.Edit).copy(text = "one"), failed("5", MessageActionKind.Edit).copy(text = "two"),
     )) {
-        assertEquals("${said()}", listOf("Reaction party · not saved", "Reaction thumbs up · not saved", "Reaction · not saved", "Edit · not saved", "“one”", "Edit · not saved", "“two”"), said().filter { "not saved" in it && "text of a" !in it || it.startsWith("“") })
+        assertEquals("${said()}", listOf("Add reaction party · not saved", "Remove reaction thumbs up · not saved", "Reaction · not saved", "Edit · not saved", "“one”", "Edit · not saved", "“two”"), said().filter { "not saved" in it && "text of a" !in it || it.startsWith("“") })
         assertTrue("it is drawn as itself", isDrawnOrSaid("Reaction 🎉 · not saved"))
         assertTrue("${said()}", said().any { "5 changes not saved" in it })
         assertEquals("a reader has the first four as actions of the message", 8, actions().count { it.startsWith("Retry") || it.startsWith("Discard") })
@@ -291,7 +291,7 @@ class HeldMessageTest : OnPhone(conversation) {
         val edit = failed("1", MessageActionKind.Edit).copy(text = "older", offers = ChangeOffer.Discard)
         for (large in listOf(1f, 2f)) page(of(edit), large) {
             assertEquals(listOf("copy the text", "discard"), buttons())
-            assertEquals(listOf("Edit · copy the text", "Discard Edit"), actions().filter { "Edit" in it && it != "Edit" })
+            assertEquals(listOf("Copy the unsaved text", "Discard Edit"), actions().filter { ("Edit" in it || "unsaved" in it) && it != "Edit" })
             tap("copy the text")
             assertEquals(listOf<ConversationAction>(ConversationAction.Act("a", MessageAction.CopyChange("1"))), sent)
         }
@@ -303,12 +303,12 @@ class HeldMessageTest : OnPhone(conversation) {
             assertEquals(0, told())
             compose.onAllNodes(hasText("copy the text") and hasClickAction()).onFirst().performClick()
             compose.waitForIdle()
-            assertEquals("the one that was pressed", listOf("copied", "discard", "copy the text", "discard"), buttons())
+            assertEquals("the one that was pressed, and there is nothing to press now", listOf("discard", "copy the text", "discard") to true, buttons() to ("copied" in said()))
             assertEquals(before to 1, discards() to told())
             pass(1_800)
-            assertTrue("copied" in buttons())
+            assertEquals("the row, and what a reader is told", 2, said().count { it == "copied" })
             pass(300)
-            assertTrue("${buttons()}", "copied" !in buttons())
+            assertEquals("${said()}", 1, said().count { it == "copied" })
             // The other one a moment later: the same word is said again, so it has to go first.
             later()
             compose.onAllNodes(hasText("copy the text") and hasClickAction())[1].performClick()
@@ -318,9 +318,9 @@ class HeldMessageTest : OnPhone(conversation) {
             assertEquals("and now the second", 1, told())
             pass(5_000)
             assertEquals(0, told())
-            compose.runOnUiThread { compose.onNode(hasText("text of a", substring = true)).fetchSemanticsNode().config[SemanticsActions.CustomActions].last { it.label == "Edit · copy the text" }.action() }
+            compose.runOnUiThread { compose.onNode(hasText("text of a", substring = true)).fetchSemanticsNode().config[SemanticsActions.CustomActions].last { it.label == "Copy the unsaved text" }.action() }
             compose.waitForIdle()
-            assertEquals(listOf("copy the text", "discard", "copied", "discard") to 1, buttons() to told())
+            assertEquals(listOf("copy the text", "discard", "discard") to 1, buttons() to told())
         }
         show({ ConversationScreen(of(edit)) { _, _ -> } }, 360, 640) { assertEquals("a small phone has room for it in one line", 1, part("Edit · not saved").layout().lineCount) }
         // From the sheet of the message, which closes: only a reader is told.
@@ -340,7 +340,26 @@ class HeldMessageTest : OnPhone(conversation) {
         assertEquals(listOf("Retry Pin", "Discard Pin"), actions().filter { it.startsWith("Retry") || it.startsWith("Discard") })
     }
 
-    /** Nothing can be done any more about a message that is gone. */
+    /** Why it cannot be tried again. Only where that is the reason, and to a reader in the same breath. */
+    @Test fun whatWasOvertakenSaysWhy() {
+        val why = "The message has changed since you wrote this."
+        val edit = failed("1", MessageActionKind.Edit).copy(text = "older", offers = ChangeOffer.Overtaken)
+        for (large in listOf(1f, 2f)) page(of(edit), large) {
+            assertEquals(listOf("copy the text", "discard"), buttons())
+            assertTrue("${said()}", "Edit · not saved · $why" in said() && "“older”" in said() && isDrawnOrSaid(why))
+        }
+        for (other in listOf(ChangeOffer.Discard, ChangeOffer.Retry)) page(of(edit.copy(offers = other))) { assertTrue("$other", !isThere(why)) }
+    }
+
+    /** The text is this person's own, whatever became of the message. */
+    @Test fun anUnsavedTextOutlivesItsMessage() = page(of(failed("1", MessageActionKind.Edit).copy(text = "older", offers = ChangeOffer.Overtaken), failed("2", MessageActionKind.Pin))) {
+        change(with(row("a").copy(body = MessageBody.Deleted, actions = emptyList(), changes = shown.content.let { (it as Content.Rows).rows }.firstNotNullOf { (it as? ConversationRow.Message)?.message }.changes)))
+        assertTrue("${said()}", isThere("message deleted") && "Edit · not saved" in said() && "“older”" in said() && !isThere("has changed since") && !isThere("Pin"))
+        assertEquals(listOf("copy the text", "discard"), buttons())
+        assertEquals(listOf("Copy the unsaved text", "Discard Edit"), actions())
+    }
+
+    /** Nothing else can be done any more about a message that is gone. */
     @Test fun aDeletedMessageHasNoChanges() = page(with(row("a").copy(body = MessageBody.Deleted, actions = emptyList(), changes = listOf(failed("1", MessageActionKind.Edit), failed("2", MessageActionKind.Pin))))) {
         assertTrue("${said()}", isThere("message deleted") && !isThere("not saved"))
         assertEquals(emptyList<String>(), actions())

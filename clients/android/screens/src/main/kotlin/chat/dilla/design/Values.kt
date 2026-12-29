@@ -529,6 +529,14 @@ object Sizes {
     val sheetScrollMarkRadius: Dp = 2.dp
     /** Read from Open2-1. Not a button. */
     val peopleLeftRow: Dp = 44.dp
+    /** Read from Open3-B1-reaction-added-or-removed. */
+    val changeSign: Dp = 18.dp
+    /** Read from Open3-B1-reaction-added-or-removed. */
+    val changeSignIcon: Dp = 12.dp
+    /** Read from Open3-B2-edit-copy-the-text. */
+    val copyButtonWidth: Dp = 124.dp
+    /** Read from Open3-B2-edit-copied. */
+    val copiedIcon: Dp = 14.dp
     /** Read from Open2-1. So far the changed text is drawn into the row above it. */
     val changeTextLift: Dp = 6.dp
     /** Read from K-4-sheets. */
@@ -713,6 +721,16 @@ object Sizes {
     val mentionEdge: Dp = 3.dp
     /** Read from States-410-1. */
     val largestHeader: Dp = 64.dp
+    /** Read from Open3-C1-same-name-one. */
+    val largestHeaderOfTwoLines: Dp = 92.dp
+    /** Read from Open3-A6-header-largest-text. */
+    val largestHeaderIcon: Dp = 28.dp
+    /** Read from Open3-A4-unread-at-message. */
+    val headerDot: Dp = 8.dp
+    /** Read from Open3-A4-unread-at-message. From the top and the right of the button. */
+    val headerDotInset: Dp = 9.dp
+    /** Read from Open3-A4-unread-at-message. */
+    val headerDotEdge: Dp = 2.dp
     /** Read from States-410-1. */
     val largestField: Dp = 64.dp
     /** Read from States-410-1. */

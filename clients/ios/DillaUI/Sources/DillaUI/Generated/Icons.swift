@@ -28,6 +28,9 @@ public enum Icons {
   public static var person: Image { Image(decorative: "ic_person", bundle: .module) }
   public static var search: Image { Image(decorative: "ic_search", bundle: .module) }
   public static var check: Image { Image(decorative: "ic_check", bundle: .module) }
+  public static var plus: Image { Image(decorative: "ic_plus", bundle: .module) }
+  public static var minus: Image { Image(decorative: "ic_minus", bundle: .module) }
+  public static var pin: Image { Image(decorative: "ic_pin", bundle: .module) }
   public static var lock: Image { Image(decorative: "ic_lock", bundle: .module) }
   public static var chevronRight: Image { Image(decorative: "ic_chevron_right", bundle: .module) }
   public static var soundOff: Image { Image(decorative: "ic_sound_off", bundle: .module) }

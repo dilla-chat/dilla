@@ -93,7 +93,7 @@ private fun Rows(new: List<ActivityRow>, old: List<ActivityRow>, older: Older, s
     // The label over them stays the first, so what is new is told from the rows.
     val still = rememberStill(lines.once { it.key })
     LazyColumn(Modifier.fillMaxSize().then(still.touch).listOfItems(still.rows.count { it is Line.Row }), still.list) {
-        rows(still.once) { _, line ->
+        rows(still) { _, line ->
             when (line) {
                 is Line.Label -> GroupLabel(if (line.new == null) Words.g4ActivityEarlier() else Words.g4ActivityNewN(line.new))
                 is Line.Row -> when (val row = line.row) {

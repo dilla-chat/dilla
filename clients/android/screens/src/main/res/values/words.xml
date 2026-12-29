@@ -343,17 +343,21 @@
     <string name="d2_original_from_blocked">the original message is from someone you blocked</string>
     <string name="d2_reaction">Reaction</string>
     <string name="d2_waiting_to_send_no_connection">Waiting to send · no connection</string>
+    <string name="d2_change_row_add_reaction_emoji">Add reaction %1$s</string>
     <string name="d2_change_row_change_not_saved">%1$s · not saved</string>
     <string name="d2_change_row_change_saving">%1$s · saving…</string>
     <string name="d2_change_row_copied">copied</string>
     <string name="d2_change_row_copy_the_text">copy the text</string>
+    <string name="d2_change_row_copy_the_unsaved_text">Copy the unsaved text</string>
     <string name="d2_change_row_discard_change">Discard %1$s</string>
     <plurals name="d2_change_row_n_changes_not_saved">
         <item quantity="one">%1$,d change not saved</item>
         <item quantity="other">%1$,d changes not saved</item>
     </plurals>
     <string name="d2_change_row_reaction_emoji">Reaction %1$s</string>
+    <string name="d2_change_row_remove_reaction_emoji">Remove reaction %1$s</string>
     <string name="d2_change_row_retry_change">Retry %1$s</string>
+    <string name="d2_change_row_the_message_has_changed_since">The message has changed since you wrote this.</string>
     <string name="d4_n">+%1$,d</string>
     <string name="d4_n_more">%1$,d more</string>
     <string name="d4_who_reacted">Who reacted</string>
@@ -369,6 +373,8 @@
     <string name="d5_size_tap_to_load">%1$s · tap to load</string>
     <string name="d6_getting_a_preview">Getting a preview…</string>
     <string name="d6_message_cannot_be_shown_here">This message cannot be shown here.</string>
+    <string name="d7_pins_loading_pinned_messages">Loading pinned messages…</string>
+    <string name="d7_pins_pinned_messages_could_not_be">Pinned messages could not be loaded.</string>
     <string name="d_a_channel_attach_a_photo_or_file">Attach a photo or file</string>
     <string name="d_a_channel_back_to_server">Back to %1$s</string>
     <string name="d_a_channel_channel_info">Channel info</string>
@@ -459,6 +465,8 @@
     <string name="emoji_picker_tone">Skin tone</string>
     <string name="enrol_expired">Adding this device took longer than 5 minutes, so the sign-in ran out. Sign in again.</string>
     <string name="f_the_newest_n_threads_are_shown">The newest %1$,d threads are shown.</string>
+    <string name="f_threads_button_threads_n_with_new">Threads, %1$,d with new replies</string>
+    <string name="f_threads_row_newest_reply">Newest reply</string>
     <string name="factor_back">Back</string>
     <string name="factor_choose_app">Authenticator app</string>
     <string name="factor_choose_label">Second factor</string>
@@ -953,9 +961,7 @@
     <string name="shell_moderation_done">Done</string>
     <string name="shell_noServer_title">You are not in a server yet</string>
     <string name="shell_pins_empty">Nothing is pinned here yet.</string>
-    <string name="shell_pins_failed">Couldn’t load pinned messages.</string>
     <string name="shell_pins_jump">Go to message</string>
-    <string name="shell_pins_loading">Loading pinned messages…</string>
     <string name="shell_pins_open">Pinned messages</string>
     <string name="shell_pins_title">Pinned in #%1$s</string>
     <string name="shell_pins_titleDm">Pinned with %1$s</string>

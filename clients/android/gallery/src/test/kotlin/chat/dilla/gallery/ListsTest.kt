@@ -7,6 +7,7 @@ import chat.dilla.conversation.ConversationScreen
 import chat.dilla.conversation.ConversationSheet
 import chat.dilla.conversation.Pin
 import chat.dilla.conversation.ThreadRow
+import chat.dilla.conversation.ThreadStart
 import chat.dilla.conversation.ThreadsScreen
 import chat.dilla.conversation.ThreadsState
 import chat.dilla.home.ActivityScreen
@@ -55,7 +56,7 @@ class ListsTest : OnPhone(home) {
         ConversationScreen(channel.copy(sheet = ConversationSheet.Pins(Loadable.Ready(pins.with(twice))))) { _, _ -> }
     }
     @Test fun inTheListOfThreads() = twiceIsOnce { twice ->
-        val threads = listOf("a", "b").map { ThreadRow(it, "Mira", excerptOf("text of $it"), 2, "20:14") }
+        val threads = listOf("a", "b").map { ThreadRow(it, ThreadStart.Said(Cast.mira.person(), "20:11", excerptOf("text of $it")), null, 2, "20:14") }
         ThreadsScreen(ThreadsState(idOf("room-1"), "general", "Midgard Crew", Loadable.Ready(threads.with(twice)))) {}
     }
     @Test fun inAConversation() = twiceIsOnce { twice ->

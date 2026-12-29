@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
@@ -51,6 +50,7 @@ import chat.dilla.design.Type
 import chat.dilla.design.Words
 import chat.dilla.design.isolated
 import chat.dilla.model.BannerKind
+import chat.dilla.model.Person
 
 /** Channels, people and messages that this phone holds. */
 @Composable
@@ -97,20 +97,60 @@ private fun SearchScope.word(): String = when (this) {
 }
 
 private enum class Group { Channels, People, Messages }
+/** What there is one of in the list. */
+private enum class OnlyOne { Scopes, Searching, Failed, Most, Note }
+
+/** What stands in the list, from the top down. [at]: which row of all that was found. */
+private sealed interface SearchLine {
+    val key: Any
+    data class Only(override val key: OnlyOne) : SearchLine
+    data class Label(val of: Group) : SearchLine { override val key get() = of }
+    data class Channel(val found: FoundChannel, val at: Int) : SearchLine { override val key get() = Group.Channels to found.id.key }
+    data class Somebody(val person: Person, val at: Int) : SearchLine { override val key get() = Group.People to person.id.key }
+    data class Message(val hit: Hit, val at: Int) : SearchLine { override val key get() = Group.Messages to hit.id.key }
+}
+private fun SearchState.lines(isLow: Boolean): List<SearchLine> = buildList {
+    if (isLow) add(SearchLine.Only(OnlyOne.Scopes))
+    if (asks) {
+        val (channels, people, hits) = Triple(channels.once { it.id.key }.rows, people.once { it.id.key }.rows, messages.hits.once { it.id.key }.rows)
+        if (messages.stage == SearchStage.Searching) add(SearchLine.Only(OnlyOne.Searching))
+        if (messages.stage == SearchStage.Failed) add(SearchLine.Only(OnlyOne.Failed))
+        if (channels.isNotEmpty()) add(SearchLine.Label(Group.Channels))
+        channels.mapIndexedTo(this) { at, it -> SearchLine.Channel(it, at) }
+        if (people.isNotEmpty()) add(SearchLine.Label(Group.People))
+        people.mapIndexedTo(this) { at, it -> SearchLine.Somebody(it, channels.size + at) }
+        if (hits.isNotEmpty()) add(SearchLine.Label(Group.Messages))
+        hits.mapIndexedTo(this) { at, it -> SearchLine.Message(it, channels.size + people.size + at) }
+        if (messages.stage == SearchStage.Ended && messages.hits.size >= SearchState.MOST) add(SearchLine.Only(OnlyOne.Most))
+    }
+    if (isLow) add(SearchLine.Only(OnlyOne.Note))
+}
 
 /** The three groups, under a word on messages that are on their way or did not come. That word comes and goes: not while a finger is on a row. */
 @Composable
-private fun Results(now: SearchState, isLow: Boolean, send: (SearchAction) -> Unit) {
-    val still = rememberStill(listOf(now).once { SearchState })
-    val state = still.rows.single()
+private fun Results(state: SearchState, isLow: Boolean, send: (SearchAction) -> Unit) {
+    val still = rememberStill(remember(state, isLow) { state.lines(isLow).once { it.key } })
     // What is found for another text, or in another place, begins at the top.
     val question = state.query.trim() to state.scope
     val asked = remember { arrayOf<Any>(question) }
     SideEffect { if (asked[0] != question) { asked[0] = question; still.list.requestScrollToItem(0) } }
     LazyColumn(Modifier.fillMaxSize().then(still.touch).listOfItems(if (state.asks) state.found else 0), still.list) {
-        if (isLow) item(key = "scopes", contentType = SearchAction.Choose::class) { Scopes(state, send) }
-        if (state.asks) found(state, send)
-        if (isLow) item(key = "note", contentType = SearchAction.Cancel::class) { Note() }
+        // A person is drawn as a channel is.
+        rows(still, type = { if (it is SearchLine.Somebody) SearchLine.Channel::class else it::class }) { _, line ->
+            when (line) {
+                is SearchLine.Only -> when (line.key) {
+                    OnlyOne.Scopes -> Scopes(state, send)
+                    OnlyOne.Searching -> Searching()
+                    OnlyOne.Failed -> BannerBlock(BannerKind.Error, Words.searchFailed(), Modifier.padding(start = Sizes.marginBanner, top = Sizes.bannerMarginTop, end = Sizes.marginBanner), button = Words.j1TryAgain(), isTold = true, onButton = { send(SearchAction.TryAgain) })
+                    OnlyOne.Most -> DillaText(Words.g5TheNewestNAreShown(SearchState.MOST), Type.`interface`, Modifier.padding(horizontal = Sizes.marginRow, vertical = Sizes.foundRowGap), Dilla.colors.textQuiet)
+                    OnlyOne.Note -> Note()
+                }
+                is SearchLine.Label -> GroupLabel(when (line.of) { Group.Channels -> Words.searchGroupChannels(); Group.People -> Words.searchGroupPeople(); Group.Messages -> Words.searchGroup() })
+                is SearchLine.Channel -> line.found.run { FoundRow(name, server, state.query, { send(SearchAction.OpenChannel(id)) }, Modifier.itemOfList(line.at), before = if (isVoice) "" else "# ") }
+                is SearchLine.Somebody -> line.person.run { FoundRow(name, "@$handle", state.query, { send(SearchAction.OpenPerson(id)) }, Modifier.itemOfList(line.at)) }
+                is SearchLine.Message -> HitRow(line.hit, state.query, { send(SearchAction.OpenMessage(line.hit.id)) }, Modifier.itemOfList(line.at))
+            }
+        }
     }
 }
 /**
@@ -123,31 +163,6 @@ private fun Told(state: SearchState, instead: String?) {
     val found = remember(state.query.trim(), state.scope, stage) { state.found }
     val words = instead ?: if (!state.asks) null else when (stage) { SearchStage.Searching -> Words.searchLoading(); SearchStage.Ended -> Words.settingsRedesignSearchResultsOther(found); SearchStage.Failed -> Words.searchFailed() }
     Heard(words, words, stays = instead == null && stage != SearchStage.Failed)
-}
-private fun LazyListScope.found(state: SearchState, send: (SearchAction) -> Unit) {
-    val (_, _, given, stage) = state.messages
-    val (channels, persons, hits) = Triple(state.channels.once { Group.Channels to it.id.key }, state.people.once { Group.People to it.id.key }, given.once { Group.Messages to it.id.key })
-    val people = channels.rows.size
-    val first = people + persons.rows.size
-    if (stage == SearchStage.Searching) item(key = "loading", contentType = SearchStage::class) { Searching() }
-    if (stage == SearchStage.Failed) item(key = "failed", contentType = BannerKind::class) {
-        BannerBlock(BannerKind.Error, Words.searchFailed(), Modifier.padding(start = Sizes.marginBanner, top = Sizes.bannerMarginTop, end = Sizes.marginBanner), button = Words.j1TryAgain(), isTold = true, onButton = { send(SearchAction.TryAgain) })
-    }
-    if (channels.rows.isNotEmpty()) item(Group.Channels, contentType = SearchScope::class) { GroupLabel(Words.searchGroupChannels()) }
-    rows(channels) { at, it ->
-        FoundRow(it.name, it.server, state.query, { send(SearchAction.OpenChannel(it.id)) }, Modifier.itemOfList(at), before = if (it.isVoice) "" else "# ")
-    }
-    if (persons.rows.isNotEmpty()) item(Group.People, contentType = SearchScope::class) { GroupLabel(Words.searchGroupPeople()) }
-    rows(persons, type = { FoundChannel::class }) { at, it ->
-        FoundRow(it.name, "@${it.handle}", state.query, { send(SearchAction.OpenPerson(it.id)) }, Modifier.itemOfList(people + at))
-    }
-    if (hits.rows.isNotEmpty()) item(Group.Messages, contentType = SearchScope::class) { GroupLabel(Words.searchGroup()) }
-    rows(hits) { at, it ->
-        HitRow(it, state.query, { send(SearchAction.OpenMessage(it.id)) }, Modifier.itemOfList(first + at))
-    }
-    if (stage == SearchStage.Ended && given.size >= SearchState.MOST) item(key = "most", contentType = SearchAnswer::class) {
-        DillaText(Words.g5TheNewestNAreShown(SearchState.MOST), Type.`interface`, Modifier.padding(horizontal = Sizes.marginRow, vertical = Sizes.foundRowGap), Dilla.colors.textQuiet)
-    }
 }
 
 @Composable

@@ -30,6 +30,9 @@ object Icons {
     val person: Int = R.drawable.ic_person
     val search: Int = R.drawable.ic_search
     val check: Int = R.drawable.ic_check
+    val plus: Int = R.drawable.ic_plus
+    val minus: Int = R.drawable.ic_minus
+    val pin: Int = R.drawable.ic_pin
     val lock: Int = R.drawable.ic_lock
     val chevronRight: Int = R.drawable.ic_chevron_right
     val soundOff: Int = R.drawable.ic_sound_off

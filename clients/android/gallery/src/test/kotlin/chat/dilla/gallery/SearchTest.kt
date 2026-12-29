@@ -29,6 +29,7 @@ import chat.dilla.home.SearchScope
 import chat.dilla.home.SearchScreen
 import chat.dilla.home.SearchStage
 import chat.dilla.home.SearchState
+import chat.dilla.model.Excerpt
 import chat.dilla.model.matches
 import chat.dilla.model.wordsIn
 import java.io.File
@@ -242,6 +243,25 @@ class SearchTest : OnPhone(home) {
             assertEquals(before, compose.onNode(maple).fetchSemanticsNode().boundsInRoot.top, 0f)
             compose.onNode(maple).performTouchInput { up() }
             assertEquals(listOf<SearchAction>(SearchAction.OpenPerson(search.people[0].id)), sent)
+            compose.waitForIdle()
+            assertTrue(compose.onNode(maple).fetchSemanticsNode().boundsInRoot.top < before)
+        }
+    }
+
+    /** The finger keeps their order and nothing else. */
+    @Test fun whatIsRemovedUnderAFingerIsGoneAtOnce() {
+        var shown by mutableStateOf(search)
+        show({ SearchScreen(shown) { sent += it } }) {
+            val words = hits[0].excerpt.let { (it as Excerpt.Text).text }
+            assertTrue("${said()}", said().any { words in it })
+            val maple = hasContentDescription("Maple Syrup", substring = true)
+            compose.onNode(maple).performTouchInput { down(center) }
+            val before = compose.onNode(maple).fetchSemanticsNode().boundsInRoot.top
+            compose.runOnIdle { shown = search.copy(channels = emptyList()).with(hits.drop(1)) }
+            compose.waitForIdle()
+            assertTrue("${said()}", said().none { words in it })
+            assertEquals("nothing moves", before, compose.onNode(maple).fetchSemanticsNode().boundsInRoot.top, 0f)
+            compose.onNode(maple).performTouchInput { up() }
             compose.waitForIdle()
             assertTrue(compose.onNode(maple).fetchSemanticsNode().boundsInRoot.top < before)
         }

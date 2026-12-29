@@ -205,7 +205,7 @@ class ConversationTest : OnPhone(conversation) {
     /** At the largest text the title has the header alone, in one line, and a reader still has all of it. */
     @Test fun aLongTitleKeepsToOneLine() {
         val name = Cast.Channels.longName
-        for ((place, about) in listOf(Place.Channel(name, "Midgard Crew", 5) to "Midgard Crew · 5 members", Place.Dm(mira.copy(name = name), "@mira · online") to "@mira · online", Place.Group(name, 4) to "4 people")) page(state(rows(1..3)).copy(place = place), 360, 640, text = 2f) {
+        for ((place, about) in listOf(Place.Channel(name, "Midgard Crew", 5) to "Midgard Crew · 5 members", Place.Group(name, 4) to "4 people")) page(state(rows(1..3)).copy(place = place), 360, 640, text = 2f) {
             val title = stops().single { node -> SemanticsProperties.Heading in node.config && name in node.speech().joinToString() }
             assertTrue("${title.speech()}", about in title.speech().joinToString())
             val drawn = part(name).layout()
@@ -213,6 +213,17 @@ class ConversationTest : OnPhone(conversation) {
             assertTrue("$about is not drawn", parts().none { node -> SemanticsActions.GetTextLayoutResult in node.config && node.config.getOrNull(SemanticsProperties.Text)?.any { about in it.text } == true })
             val first = checkNotNull(parts().first { SemanticsActions.ScrollToIndex in it.config }.inDp())
             assertEquals("the header is 64 high", Bars.STATUS + 64f, first.top, 1f)
+        }
+    }
+
+    /** Two people can have one name, so at the largest text the handle stands under it, each in one line. */
+    @Test fun twoPeopleOfOneNameAreToldApart() {
+        val person = mira.copy(name = "Kari Nordmann", handle = "kari.nordmann.of.midgard")
+        for ((width, height) in listOf(360 to 640, 412 to 915)) page(state(rows(1..3)).copy(place = Place.Dm(person, "@${person.handle} · online")), width, height, text = 2f) {
+            assertTrue("${said()}", "Kari Nordmann, @kari.nordmann.of.midgard · online" in said())
+            assertEquals("the name and the handle", listOf(1, 1), listOf("Kari Nordmann", "@${person.handle}").map { part(it).layout().lineCount })
+            val first = checkNotNull(parts().first { SemanticsActions.ScrollToIndex in it.config }.inDp())
+            assertEquals("the header is 92 high", Bars.STATUS + 92f, first.top, 1f)
         }
     }
 

@@ -3587,6 +3587,17 @@
         }
       }
     },
+    "d2_change_row.add_reaction_emoji": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add reaction %1$@"
+          }
+        }
+      }
+    },
     "d2_change_row.change_not_saved": {
       "extractionState": "manual",
       "localizations": {
@@ -3627,6 +3638,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "copy the text"
+          }
+        }
+      }
+    },
+    "d2_change_row.copy_the_unsaved_text": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy the unsaved text"
           }
         }
       }
@@ -3686,6 +3708,17 @@
         }
       }
     },
+    "d2_change_row.remove_reaction_emoji": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove reaction %1$@"
+          }
+        }
+      }
+    },
     "d2_change_row.retry_change": {
       "extractionState": "manual",
       "localizations": {
@@ -3693,6 +3726,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Retry %1$@"
+          }
+        }
+      }
+    },
+    "d2_change_row.the_message_has_changed_since": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The message has changed since you wrote this."
           }
         }
       }
@@ -3847,6 +3891,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "This message cannot be shown here."
+          }
+        }
+      }
+    },
+    "d7_pins.loading_pinned_messages": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loading pinned messages…"
+          }
+        }
+      }
+    },
+    "d7_pins.pinned_messages_could_not_be": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pinned messages could not be loaded."
           }
         }
       }
@@ -4782,6 +4848,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "The newest %1$lld threads are shown."
+          }
+        }
+      }
+    },
+    "f_threads_button.threads_n_with_new": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Threads, %1$lld with new replies"
+          }
+        }
+      }
+    },
+    "f_threads_row.newest_reply": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Newest reply"
           }
         }
       }
@@ -10143,17 +10231,6 @@
         }
       }
     },
-    "shell.pins.failed": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Couldn’t load pinned messages."
-          }
-        }
-      }
-    },
     "shell.pins.jump": {
       "extractionState": "manual",
       "localizations": {
@@ -10161,17 +10238,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Go to message"
-          }
-        }
-      }
-    },
-    "shell.pins.loading": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Loading pinned messages…"
           }
         }
       }

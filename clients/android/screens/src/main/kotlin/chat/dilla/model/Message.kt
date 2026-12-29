@@ -28,7 +28,11 @@ data class MessageRow(
     val changes: List<Change> = emptyList(),
 ) {
     /** Those that stand under it. One that was not sent has a row of its own, and one that was deleted has nothing left to change. */
-    val shownChanges: List<Change> get() = if (MessageMark.NotSent in marks || body == MessageBody.Deleted) emptyList() else changes
+    val shownChanges: List<Change> get() = when {
+        MessageMark.NotSent in marks -> emptyList()
+        body == MessageBody.Deleted -> changes.filter { it.what == MessageActionKind.Edit && it.step == ChangeStep.Failed && it.text != null }.map { if (it.offers == ChangeOffer.Nothing) it else it.copy(offers = ChangeOffer.Discard) }
+        else -> changes
+    }
     override fun toString() = printed(author, own, time, startsGroup, body, replyTo, files, preview, reactions, thread, marks, actions, opened, changes, id = id)
 }
 
@@ -147,18 +151,20 @@ sealed interface MessageMark {
 /**
  * An edit, a removal, a reaction or a pin of one's own that is on its way or did not arrive. [id] is its own, with which [MessageAction.RetryChange] and
  * [MessageAction.DiscardChange] name it. [emoji]: of a reaction, and [text]: of an edit, as far as the app knows them; two of a kind are told apart by that.
- * [offers]: what can be done once it has failed.
+ * [removes]: a reaction was to be taken away, not added. [offers]: what can be done once it has failed.
  */
-data class Change(val id: String, val what: MessageActionKind, val step: ChangeStep, val emoji: Emoji? = null, val text: String? = null, val offers: ChangeOffer = ChangeOffer.Retry) {
-    override fun toString() = printed(what, step, emoji, text, offers, id = id)
+data class Change(val id: String, val what: MessageActionKind, val step: ChangeStep, val emoji: Emoji? = null, val text: String? = null, val offers: ChangeOffer = ChangeOffer.Retry, val removes: Boolean = false) {
+    override fun toString() = printed(what, step, emoji, text, offers, removes, id = id)
 }
 enum class ChangeStep { Saving, Failed }
 /** Nothing newer is ever overwritten by one tap. */
 enum class ChangeOffer {
     /** To try it again or to give it up. An edit only while the message reads as it did when that edit was sent. */
     Retry,
-    /** To give it up, and to copy its text if there is one: something else stands there now, which it would undo, or nobody knows, as after a new start of the app. */
+    /** To give it up, and to copy its text if there is one: nobody knows whether something else stands there now, as after a new start of the app. */
     Discard,
+    /** The same, and the page says why: the message reads otherwise now, which this edit would undo. */
+    Overtaken,
     /** Nothing: the field is open with that message, and there it is decided. */
     Nothing,
 }
@@ -176,7 +182,8 @@ sealed interface Emoji {
 /** [people]: who it was, as far as it is known; the others are only counted. */
 data class Reaction(val emoji: Emoji, val count: Int, val yours: Boolean, val people: List<Reactor> = emptyList())
 data class Reactor(val person: Person, val isYou: Boolean)
-data class ThreadChip(val replies: Int, val last: String) { override fun toString() = printed(replies, last) }
+/** [unread]: how many answers of others are new to this person. */
+data class ThreadChip(val replies: Int, val last: String, val unread: Int = 0) { override fun toString() = printed(replies, last, unread) }
 
 /** What hangs on a message, or in the tray above the field. A size is finished short text. */
 sealed interface FileCard {

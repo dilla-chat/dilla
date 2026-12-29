@@ -17,13 +17,16 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import chat.dilla.components.LocalCopied
 import chat.dilla.components.MessageField
 import chat.dilla.conversation.Content
 import chat.dilla.conversation.ConversationAction
@@ -31,13 +34,17 @@ import chat.dilla.conversation.ConversationRow
 import chat.dilla.conversation.ConversationScreen
 import chat.dilla.conversation.ConversationSheet
 import chat.dilla.conversation.ConversationState
+import chat.dilla.conversation.Newest
 import chat.dilla.conversation.News
 import chat.dilla.conversation.NewsPlace
 import chat.dilla.conversation.Older
 import chat.dilla.conversation.Pin
+import chat.dilla.conversation.PinRemoved
+import chat.dilla.conversation.Pinned
 import chat.dilla.conversation.Place
 import chat.dilla.conversation.StartAt
 import chat.dilla.conversation.ThreadRow
+import chat.dilla.conversation.ThreadStart
 import chat.dilla.conversation.ThreadsScreen
 import chat.dilla.conversation.ThreadsState
 import chat.dilla.conversation.Typing
@@ -45,6 +52,7 @@ import chat.dilla.conversation.TypingLine
 import chat.dilla.design.Colors
 import chat.dilla.design.Motion
 import chat.dilla.design.Sizes
+import chat.dilla.gallery.Fixture
 import chat.dilla.gallery.Written.link
 import chat.dilla.gallery.Written.message
 import chat.dilla.gallery.Written.text
@@ -55,6 +63,7 @@ import chat.dilla.model.CallBar
 import chat.dilla.model.CallBarState
 import chat.dilla.model.CallPlace
 import chat.dilla.model.Change
+import chat.dilla.model.ChangeOffer
 import chat.dilla.model.ChangeStep
 import chat.dilla.model.ConnectionLine
 import chat.dilla.model.Editing
@@ -268,11 +277,37 @@ private val manyTrolls = listOf(
 
 /** What was answered to the map, as a page of its own. Whoever writes there can not answer into another thread. */
 private val stain = message("stain", bjorn, "20:13", text(Cast.Messages.foundTheStain))
-private fun thread(vararg rows: ConversationRow) = states.copy(id = idOf("thread-1"), place = Place.Thread(Cast.Channels.general, Cast.midgard.name), field = FieldState.Open("", FieldPlace.Thread))
-    .with(*rows.map { row -> if (row is ConversationRow.Message) row.copy(message = row.message.run { copy(actions = actions - MessageActionKind.ReplyInThread - MessageActionKind.MarkUnread) }) else row }.toTypedArray())
+private fun thread(vararg rows: ConversationRow, startAt: StartAt = StartAt.Newest) = states.copy(id = idOf("thread-1"), place = Place.Thread(Cast.Channels.general, Cast.midgard.name), field = FieldState.Open("", FieldPlace.Thread))
+    .with(*rows.mapIndexed { at, row -> if (row is ConversationRow.Message) row.copy(message = row.message.run { copy(actions = actions - MessageActionKind.ReplyInThread - if (at == 0) setOf(MessageActionKind.MarkUnread) else emptySet()) }) else row }.toTypedArray(), startAt = startAt)
 private val turnLeft = message("left", lin, "20:14", text(Cast.Messages.turnLeft))
-private fun pins(pins: Loadable<List<Pin>>) = raided.copy(sheet = ConversationSheet.Pins(pins))
+private fun pins(pins: Loadable<List<Pinned>>) = raided.copy(sheet = ConversationSheet.Pins(pins))
 private fun threads(id: String, threads: Loadable<List<ThreadRow>>) = fixture(id, ThreadsState(idOf("room-1"), Cast.Channels.general, Cast.midgard.name, threads)) { state, send -> ThreadsScreen(state, send) }
+
+private val shortList = ConversationRow.Message(list.copy(startsGroup = true))
+private val torches = message("torches", sam, "20:31", text(Cast.Messages.bringTheTorches))
+private val inThread = rows(stain, turnLeft).toTypedArray()
+private fun started(by: Person, time: String, words: String) = ThreadStart.Said(by, time, excerptOf(words))
+private val someThreads = listOf(
+    ThreadRow("list", started(mira, "20:11", Cast.Messages.packingList), Newest(sam.name, excerptOf(Cast.Messages.complete)), 4, "20:32", unread = 2),
+    ThreadRow("raid", started(bjorn, "19:52", Cast.Messages.raidTonight), Newest(null, excerptOf(Cast.Messages.shields)), 3, "19:58"),
+    ThreadRow("snacks", started(lin, "Mon 18:02", Cast.Messages.whoBringsSnacks), Newest(sam.name, excerptOf(Cast.Messages.asAlways)), 12, Cast.times[0]),
+    ThreadRow("missing", ThreadStart.Missing, Newest(Cast.kari.name, excerptOf(Cast.Messages.seeThePatchNotes)), 2, Cast.times[2]),
+    ThreadRow("removed", ThreadStart.Removed, Newest(lin.name, excerptOf(Cast.Messages.secondKey)), 6, Cast.times.last()),
+)
+/** What is [before] becomes [then] while one looks at it. */
+private fun removed(id: String, before: ConversationState, then: ConversationState) = Fixture(id, after = Motion.toast.ms) {
+    var isGone by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(Unit) { withFrameNanos {}; isGone = true }
+    ConversationScreen(if (isGone) then else before) { _, _ -> }
+}
+private val pinnedRota = Pin("rota", lin, "today 19:41", excerptOf(Cast.Messages.rotaIsUp))
+private val pinnedRules = Pin("rules", mira, "Mon 18:02", excerptOf(Cast.Messages.rules))
+private val pinnedMap = Pin("map", bjorn, "today 19:41", excerptOf(Cast.Messages.packingList))
+private val overtaken = states.with(today, *rows(
+    raid, shields.copy(body = text(Cast.Messages.shieldsAndMap), marks = setOf(MessageMark.Edited), changes = listOf(edit.copy(offers = ChangeOffer.Overtaken))), list,
+).toTypedArray())
+private val kariNordmann = Cast.kariNordmann.person()
+private val otherKariNordmann = Cast.otherKariNordmann.person()
 
 /** Every state of the field, one below the other as on the board. */
 @Composable
@@ -356,12 +391,8 @@ internal val conversation = Built(
             message("guide", lin, "20:13", linkTo(Cast.Links.guide)).copy(preview = preview("wiki.midgard.example", Cast.Links.guideTitle, Cast.Links.guideText, picture = null)),
         ).toTypedArray()).copy(field = FieldState.Open(Cast.Drafts.shop, FieldPlace.Channel(Cast.Channels.general), fetchesPreview = true))),
         conversation("D-6.2", pins(Loadable.Ready(listOf(Pin("rota", lin, "today 19:41", excerptOf(Cast.Messages.rotaIsUp)), Pin("rules", mira, "Mon 18:02", excerptOf(Cast.Messages.rules)))))),
-        conversation("States-D-6:pins=none", pins(Loadable.Ready(emptyList()))),
         conversation("F-1.1", thread(ConversationRow.Message(shortMap), ConversationRow.Replies(2), *rows(stain, turnLeft).toTypedArray())),
-        conversation("States-F-1:thread=new", thread(ConversationRow.Message(shortMap), ConversationRow.Replies(0))),
-        conversation("States-F-1:thread=missing", thread(ConversationRow.FirstMissing, ConversationRow.Replies(2), *rows(stain, turnLeft).toTypedArray())),
         threads("F-1.2", Loadable.Ready(emptyList())),
-        threads("States-F-1:threads=some", Loadable.Ready(listOf(ThreadRow("map", mira.name, theMap.body.excerpt(), 2, "20:14"), ThreadRow("removed", null, null, 1, "Tue"), ThreadRow("bridge", ada.name, excerptOf(Cast.Messages.atTheBridge), 12, "12 Dec")))),
         conversation("I-3.2", loot.copy(news = News("news", mira, mira.name, NewsPlace.Dm, "now"))),
         conversation("K-4.2", dm(sam, "@${sam.handle} · online").with(today, ConversationRow.Message(message("coming", sam, "18:40", text(Cast.Messages.comingTonight))), ConversationRow.MissedCall("call", "19:02"), ConversationRow.Message(message("tried", sam, "19:03", text(Cast.Messages.triedToCall))))),
         conversation("AN1-1.2", withNew),
@@ -425,6 +456,27 @@ internal val conversation = Built(
         conversation("Open2-1.8", raided.changed("raid") { copy(reactions = manyTrolls) }.copy(sheet = ConversationSheet.WhoReacted("raid", manyTrolls[0].emoji))),
         conversation("Open2-1.9", raided.held("shields", withPin(yours))),
         conversation("Open2-1.10", states.with(today, ConversationRow.Message(shields)).held("shields", withPin(yours))),
+        threads("Open3-A1-threads", Loadable.Ready(someThreads)),
+        conversation("Open3-A2-pins-none", pins(Loadable.Ready(emptyList()))),
+        conversation("Open3-A2-pins-loading", pins(Loadable.Loading)),
+        conversation("Open3-A2-pins-not-loaded", pins(Loadable.Failed)),
+        conversation("Open3-A3-thread-no-replies", thread(shortList, ConversationRow.Replies(0))),
+        conversation("Open3-A3-thread-first-missing", thread(ConversationRow.FirstMissing, ConversationRow.Replies(2), *inThread)),
+        conversation("Open3-A3-thread-first-removed", thread(ConversationRow.Message(list.copy(startsGroup = true, body = MessageBody.Deleted, actions = emptyList())), ConversationRow.Replies(2), *inThread)),
+        conversation("Open3-A4-unread-in-thread", thread(shortList, ConversationRow.Replies(4), *inThread, ConversationRow.New, *rows(torches, message("complete", mira, "20:32", text(Cast.Messages.complete))).toTypedArray(), startAt = StartAt.New)),
+        conversation("Open3-A4-unread-at-message", states.copy(place = general.copy(newThreads = 1)).with(today, *rows(raid.copy(thread = ThreadChip(3, "19:58")), shields, list.copy(startsGroup = true, thread = ThreadChip(4, "20:32", unread = 2))).toTypedArray())),
+        removed("Open3-A5-removed-in-pins", pins(Loadable.Ready(listOf(pinnedRota, pinnedMap, pinnedRules))), pins(Loadable.Ready(listOf(pinnedRota, PinRemoved(pinnedMap.id), pinnedRules)))),
+        removed("Open3-A5-removed-in-thread", thread(shortList, ConversationRow.Replies(3), *rows(stain, turnLeft, torches).toTypedArray()), thread(shortList, ConversationRow.Replies(2), *rows(stain, turnLeft.copy(body = MessageBody.Deleted, actions = emptyList()), torches).toTypedArray())),
+        conversation("Open3-A6-header-largest-text", states.copy(id = idOf("room-6"), place = general.copy(name = Cast.Channels.planningTheRaid, newThreads = 1), field = FieldState.Open("", FieldPlace.Channel(Cast.Channels.planningTheRaid)))
+            .with(*rows(message("sunset", lin, "20:21", text(Cast.Messages.bridgeAtSunset)), message("view", ada, "20:24", text(Cast.Messages.whatAView))).toTypedArray())),
+        conversation("Open3-B1-reaction-added-or-removed", states.with(today, *rows(
+            raid.copy(reactions = listOf(reactions[0].copy(yours = false)), changes = listOf(ofParty.copy(step = ChangeStep.Failed))), shields,
+            list.copy(startsGroup = true, reactions = listOf(Reaction(reactions[0].emoji, 4, yours = true), Reaction(Emoji.Sign("🧌", "🧌"), 2, yours = false)), changes = listOf(Change("thumbs", MessageActionKind.React, ChangeStep.Failed, reactions[0].emoji, removes = true))),
+        ).toTypedArray())),
+        conversation("Open3-B2-edit-copy-the-text", overtaken),
+        Fixture("Open3-B2-edit-copied") { CompositionLocalProvider(LocalCopied provides edit.id) { ConversationScreen(overtaken) { _, _ -> } } },
+        conversation("Open3-C1-same-name-one", dm(kariNordmann, "@${kariNordmann.handle} · online").with(*rows(message("coming", kariNordmann, "20:02", text(Cast.Messages.comingOnSaturday)), message("yes", ada, "20:05", text(Cast.Messages.yes))).toTypedArray())),
+        conversation("Open3-C1-same-name-two", dm(otherKariNordmann, "@${otherKariNordmann.handle} · online").with(*rows(message("invoice", otherKariNordmann, "18:40", text(Cast.Messages.invoice)), message("thanks", ada, "18:52", text(Cast.Messages.thanks))).toTypedArray())),
         withKeyboard("Open-3.10", asked.field { copy(text = Cast.Messages.hereItIs) }),
         conversation("States-D-3:message=unknown", states.with(today, *rows(
             raid, message("unknown", mira, "20:02", text("")).run { copy(actions = actions - MessageActionKind.CopyText) }, message("missing", lin, "20:03", text(Cast.Messages.agreed), replyTo = ReplyLine.Missing), message("gone", bjorn, "20:04", text(Cast.Messages.seeYouThere), replyTo = ReplyLine.Deleted),

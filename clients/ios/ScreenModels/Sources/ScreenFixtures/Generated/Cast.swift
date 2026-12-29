@@ -23,6 +23,8 @@ public enum Cast {
   public static let bjorn: CastPerson = CastPerson(id: "bjorn", name: "Björn", handle: "bjorn", isBot: false)
   public static let lin: CastPerson = CastPerson(id: "lin", name: "Lin", handle: "lin", isBot: false)
   public static let kari: CastPerson = CastPerson(id: "kari", name: "Kari", handle: "kari", isBot: false)
+  public static let kariNordmann: CastPerson = CastPerson(id: "kariNordmann", name: "Kari Nordmann", handle: "kari", isBot: false)
+  public static let otherKariNordmann: CastPerson = CastPerson(id: "otherKariNordmann", name: "Kari Nordmann", handle: "kari.nordmann", isBot: false)
   public static let tor: CastPerson = CastPerson(id: "tor", name: "Tor", handle: "tor", isBot: false)
   public static let edda: CastPerson = CastPerson(id: "edda", name: "Edda", handle: "edda", isBot: false)
   public static let finn: CastPerson = CastPerson(id: "finn", name: "Finn", handle: "finn", isBot: false)
@@ -35,7 +37,7 @@ public enum Cast {
   public static let vex: CastPerson = CastPerson(id: "vex", name: "vex_44", handle: "vex_44", isBot: false)
   public static let maple: CastPerson = CastPerson(id: "maple", name: "Maple Syrup", handle: "maple", isBot: false)
   public static let rota: CastPerson = CastPerson(id: "rota", name: "Rota Bot", handle: "rota", isBot: true)
-  public static let people: [CastPerson] = [ada, mira, sam, bjorn, lin, kari, tor, edda, finn, greta, hugo, idun, joar, liv, nils, vex, maple, rota]
+  public static let people: [CastPerson] = [ada, mira, sam, bjorn, lin, kari, kariNordmann, otherKariNordmann, tor, edda, finn, greta, hugo, idun, joar, liv, nils, vex, maple, rota]
 
   public static let midgard: CastServer = CastServer(id: "midgard", name: "Midgard Crew", host: "chat.midgard.example", handle: "ada")
   public static let vanaheim: CastServer = CastServer(id: "vanaheim", name: "Vanaheim", host: "chat.midgard.example", handle: "ada")
@@ -46,7 +48,7 @@ public enum Cast {
   public static let backupCodes: [String] = ["MBM77-4G7OW-KL4IQ-VPI7A-WECF4-H", "YCTOH-4ZK7Y-BLRIZ-LXWYW-BOCPG-Y", "XEBFY-FRDBR-KBSKB-TEPXV-ZLBT5-R", "4CDOK-GWHDM-LR6EM-WWCSL-FNA2M-R", "YHO27-GBKHE-B5CNO-KBIUO-MYGKG-P", "UTWJU-SDPBT-4ZJXO-MAV2S-33KVO-2", "ZACX4-2OFZ3-FJVRL-OV4ZU-VH5KF-P", "5YGTJ-E3H5L-OPQUO-FXCUI-HICEQ-S", "66EXN-MSQZL-BVND5-NWSDF-LBVVY-W", "MLM6L-IVKGG-7FYQV-RMBFG-Q4K2W-X"]
   public static let safetyNumber: [String] = ["40713", "95518", "02264", "77190", "38452", "61037", "25986", "14703", "80649", "53271", "09935", "66418"]
   public static let days: [String] = ["Thursday 26 November", "Monday 21 December", "Saturday 19 December"]
-  public static let times: [String] = ["Tue", "Mon", "12 Dec", "25 November", "21 December", "Mon 18:02", "Mon 21:41", "today 19:41", "today 19:58", "today 20:12", "today 20:21"]
+  public static let times: [String] = ["Tue", "Mon", "12 Dec", "25 November", "21 December", "Mon 18:02", "Mon 21:41", "today 19:41", "today 19:58", "today 20:12", "today 20:21", "9 Dec"]
 
   public enum Hosts {
     public static let midgard = "chat.midgard.example"
@@ -68,6 +70,7 @@ public enum Cast {
     public static let trades = "trades"
     public static let maps = "maps"
     public static let longName = "screenshots-and-clips-from-saturday"
+    public static let planningTheRaid = "planning-the-raid"
   }
 
   public enum Rooms {
@@ -162,6 +165,16 @@ public enum Cast {
     public static let otherSide = "see you on the other side"
     public static let takeCare = "take care"
     public static let hereItIs = "here it is"
+    public static let complete = "then we are complete"
+    public static let asAlways = "I do, as always"
+    public static let seeThePatchNotes = "ok, see the patch notes"
+    public static let secondKey = "found the second key"
+    public static let bringTheTorches = "I bring the torches"
+    public static let shieldsAndMap = "in. I bring the good shields and the map"
+    public static let comingOnSaturday = "are you coming on saturday?"
+    public static let yes = "yes"
+    public static let invoice = "the invoice is in your mail"
+    public static let thanks = "thanks, got it"
   }
 
   public enum Drafts {

@@ -216,7 +216,7 @@ private fun Written(message: MessageRow, spans: List<Span>?, parts: List<Part>?,
             val name = change.name(spoken = true)
             for (action in change.actions()) add(Part(when (action) {
                 is MessageAction.RetryChange -> Words.d2ChangeRowRetryChange(name)
-                is MessageAction.CopyChange -> "$name · ${Words.d2ChangeRowCopyTheText()}"
+                is MessageAction.CopyChange -> Words.d2ChangeRowCopyTheUnsavedText()
                 else -> Words.d2ChangeRowDiscardChange(name)
             }, action))
         }

@@ -77,13 +77,14 @@ test('a phone file runs the mobile area alone', () => {
 });
 
 test("the design return's data runs mobile, its artboards nothing", () => {
-  const dir = 'docs/design/mobile-handoff/return-2026-12-25';
-  const files = trackedFiles().filter((file) => file.startsWith(`${dir}/`));
-  const data = files.filter((file) => file.startsWith(`${dir}/data/`));
-  const rest = files.filter((file) => !file.startsWith(`${dir}/data/`));
-  assert.ok(data.length > 0 && rest.some((file) => file.startsWith(`${dir}/canvas/`)), 'the return is in the tree');
-  for (const file of data) assert.deepEqual(areaNames([file]), ['mobile'], file);
-  for (const file of rest) assert.deepEqual(areaNames([file]), [], file);
+  for (const dir of ['docs/design/mobile-handoff/return-2026-12-25', 'docs/design/mobile-handoff/return-2026-12-29-3']) {
+    const files = trackedFiles().filter((file) => file.startsWith(`${dir}/`));
+    const data = files.filter((file) => file.startsWith(`${dir}/data/`));
+    const rest = files.filter((file) => !file.startsWith(`${dir}/data/`));
+    assert.ok(data.length > 0 && rest.some((file) => file.startsWith(`${dir}/canvas/`)), 'the return is in the tree');
+    for (const file of data) assert.deepEqual(areaNames([file]), ['mobile'], file);
+    for (const file of rest) assert.deepEqual(areaNames([file]), [], file);
+  }
 });
 
 test('a desktop string runs desktop and mobile', () => {

@@ -307,10 +307,10 @@ internal val components = Built(
         },
         Fixture("K-1-navigation:part=headers") {
             Board(12.dp) {
-                PhoneHeader(Cast.Channels.general, none, about = "${Cast.midgard.name} · ${Words.settingsRedesignMembersCountOther(5)}", sign = "#", actions = listOf(HeaderAction(Words.layoutHeaderThreads(), Icons.threads, none), HeaderAction(Words.dAChannelChannelInfoAndMembers(), Icons.info, none)))
-                PhoneHeader(Cast.mira.name, none, about = "@${Cast.mira.handle} · ${Words.presenceOnline()}", person = mira, actions = listOf(HeaderAction(Words.callStart(), Icons.call, none), HeaderAction(Words.dEAConversationInfo(), Icons.info, none)))
+                PhoneHeader(Cast.Channels.general, none, about = "${Cast.midgard.name} · ${Words.settingsRedesignMembersCountOther(5)}", sign = "#", actions = listOf(HeaderAction(Words.layoutHeaderThreads(), Icons.threads, onClick = none), HeaderAction(Words.dAChannelChannelInfoAndMembers(), Icons.info, onClick = none)))
+                PhoneHeader(Cast.mira.name, none, about = "@${Cast.mira.handle} · ${Words.presenceOnline()}", person = mira, actions = listOf(HeaderAction(Words.callStart(), Icons.call, onClick = none), HeaderAction(Words.dEAConversationInfo(), Icons.info, onClick = none)))
                 PhoneHeader(Words.notifyTitle(), none)
-                PhoneHeader(Cast.Channels.longName, none, about = Cast.midgard.name, sign = "#", actions = listOf(HeaderAction(Words.layoutHeaderThreads(), Icons.threads, none)))
+                PhoneHeader(Cast.Channels.longName, none, about = Cast.midgard.name, sign = "#", actions = listOf(HeaderAction(Words.layoutHeaderThreads(), Icons.threads, onClick = none)))
             }
         },
         Fixture("K-1-navigation:part=servers") {

@@ -180,6 +180,23 @@ class ActivityTest : OnPhone(home) {
         }
     }
 
+    /** The finger keeps their order and nothing else. */
+    @Test fun whatIsRemovedUnderAFingerIsGoneAtOnce() {
+        fun wrote(name: String, words: String) = row(name).copy(what = What.Wrote(excerptOf(words)))
+        var shown by mutableStateOf(listOf(wrote("One", "the map"), wrote("Two", "the rope"), wrote("Three", "the key")))
+        show({ ActivityScreen(activity.copy(fresh = Loadable.Ready(shown), earlier = emptyList())) { sent += it } }) {
+            compose.onNodeWithContentDescription("Three", substring = true).performTouchInput { down(center) }
+            compose.runOnIdle { shown = listOf(wrote("New", "the troll"), wrote("Two", "the rope").copy(what = What.Deleted), wrote("Three", "the key")) }
+            compose.waitForIdle()
+            assertTrue("${said()}", said().none { "the map" in it || "the rope" in it })
+            assertEquals("the one that left keeps its room", listOf("Two", "Three"), timesFromTop())
+            compose.onNode(hasScrollToIndexAction()).performTouchInput { up() }
+            compose.waitForIdle()
+            assertEquals(listOf("New", "Two", "Three"), timesFromTop())
+            assertEquals(listOf<ActivityAction>(ActivityAction.Open(idOf("Three"))), sent)
+        }
+    }
+
     /** The labels and the button are no rows. */
     @Test fun aLongListTellsItsCount() = activity(activity.copy(fresh = Loadable.Ready(List(60) { row("Nr $it") }), earlier = List(40) { row("Old $it") })) {
         val list = compose.onNode(hasScrollToIndexAction())

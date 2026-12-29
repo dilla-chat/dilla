@@ -38,6 +38,7 @@ import chat.dilla.design.Words
 import chat.dilla.design.at
 import chat.dilla.design.spokenName
 import chat.dilla.model.Emoji
+import chat.dilla.model.Mark
 import chat.dilla.model.MessageAction
 import chat.dilla.model.Reaction
 import chat.dilla.model.ThreadChip
@@ -80,7 +81,7 @@ internal fun Reaction.spoken(): String {
     return if (yours) Words.dAChannelEmojiNReactionsIncludingYours(called, count) else Words.dAChannelEmojiNReactions(called, count)
 }
 @Composable
-internal fun ThreadChip.spoken(): String = "${Words.threadSummaryOther(replies)} · ${Words.threadSummaryLast(last)}"
+internal fun ThreadChip.spoken(): String = listOfNotNull(Words.threadSummaryOther(replies), Words.threadSummaryLast(last), if (unread > 0) Mark.New(unread).spoken() else null).joinToString(" · ")
 /** For a part that is said and done by the one stop of what is around it. */
 internal fun Modifier.silentIf(silent: Boolean) = if (silent) unspoken() else this
 
@@ -115,14 +116,17 @@ private fun DashedChip(name: String, sign: String, silent: Boolean, onClick: () 
 @Composable
 fun ThreadChipView(thread: ThreadChip, onOpen: () -> Unit, modifier: Modifier = Modifier, silent: Boolean = false) {
     val name = thread.spoken()
+    val isNew = thread.unread > 0
     Box(modifier.heightIn(min = Sizes.touchTarget).clickable(null, Touch.raised(Sizes.radiusRow), role = Role.Button, onClick = onOpen).semantics { spokenName = name }.silentIf(silent), Alignment.CenterStart) {
         FlowRow(
-            Modifier.heightIn(min = Sizes.threadChip).border(1.dp, Dilla.colors.controlEdge, RoundedCornerShape(Sizes.radiusRow)).padding(horizontal = Sizes.threadChipPadding, vertical = Sizes.fieldGap),
+            Modifier.heightIn(min = Sizes.threadChip).background(Colors.surface, RoundedCornerShape(Sizes.radiusRow)).border(1.dp, if (isNew) Colors.accent else Dilla.colors.controlEdge, RoundedCornerShape(Sizes.radiusRow))
+                .padding(start = Sizes.threadChipPadding, top = Sizes.fieldGap, end = if (isNew && !Dilla.look.stacks) Sizes.chipGap else Sizes.threadChipPadding, bottom = Sizes.fieldGap),
             Arrangement.spacedBy(Sizes.chipGap), itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             DillaText(Words.threadSummaryOther(thread.replies), Type.`interface`.copy(weight = BOLD), Modifier.unspoken(), Dilla.colors.accentSign)
             DillaText("·", Type.`interface`, Modifier.unspoken(), Dilla.colors.textQuiet)
             DillaText(Words.threadSummaryLast(thread.last), Type.`interface`, Modifier.unspoken(), Dilla.colors.textQuiet)
+            if (isNew) MarkChip(Mark.New(thread.unread), if (Dilla.look.stacks) Modifier else Modifier.padding(start = Sizes.rowPreviewGap))
         }
     }
 }

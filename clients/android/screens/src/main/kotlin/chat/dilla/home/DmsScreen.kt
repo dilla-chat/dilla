@@ -85,7 +85,7 @@ private fun ColumnScope.Conversations(rows: Loadable<List<DmRow>>, send: (DmsAct
 private fun Rows(rows: List<DmRow>, send: (DmsAction) -> Unit) {
     val still = rememberStill(remember(rows) { rows.once { it.id.key } })
     LazyColumn(Modifier.fillMaxSize().then(still.touch).listOfItems(still.rows.size), still.list, contentPadding = PaddingValues(vertical = Sizes.rowPreviewGap)) {
-        rows(still.once) { at, row ->
+        rows(still) { at, row ->
             DmRowView(row, { send(DmsAction.Open(row.id)) }, { send(DmsAction.Actions(row.id)) }, { send(DmsAction.MarkRead(row.id)) }, Modifier.itemOfList(at))
         }
     }

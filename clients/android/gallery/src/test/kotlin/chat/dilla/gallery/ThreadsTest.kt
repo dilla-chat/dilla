@@ -8,9 +8,11 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextInput
@@ -22,11 +24,14 @@ import chat.dilla.conversation.ConversationRow
 import chat.dilla.conversation.ConversationScreen
 import chat.dilla.conversation.ConversationSheet
 import chat.dilla.conversation.ConversationState
+import chat.dilla.conversation.Newest
 import chat.dilla.conversation.Pin
 import chat.dilla.conversation.PinRemoved
 import chat.dilla.conversation.Pinned
 import chat.dilla.conversation.Place
+import chat.dilla.conversation.StartAt
 import chat.dilla.conversation.ThreadRow
+import chat.dilla.conversation.ThreadStart
 import chat.dilla.conversation.ThreadsAction
 import chat.dilla.conversation.ThreadsScreen
 import chat.dilla.conversation.ThreadsState
@@ -39,6 +44,8 @@ import chat.dilla.model.FieldPlace
 import chat.dilla.model.FieldState
 import chat.dilla.model.Loadable
 import chat.dilla.model.MessageBody
+import chat.dilla.model.Person
+import chat.dilla.model.ThreadChip
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -64,6 +71,8 @@ class ThreadsTest : OnPhone(conversation) {
         listed = threads
         show({ ThreadsScreen(ThreadsState(idOf("room-1"), "general", "Midgard Crew", listed)) { asked += it } }, text = text, test = test)
     }
+    private fun said(words: String, by: Person = mira) = ThreadStart.Said(by, "20:11", excerptOf(words))
+    private fun answered(id: String, words: String, replies: Int = 1, last: String = "Tue") = ThreadRow(id, said(words), null, replies, last)
     private fun stop(start: String): SemanticsNode = stops().first { it.speech().joinToString(" · ").startsWith(start) }
     private fun speech() = stops().map { it.speech().joinToString(" · ") }.filter { it.isNotEmpty() }
     private fun top(words: String) = stop(words).boundsInRoot.top
@@ -100,10 +109,17 @@ class ThreadsTest : OnPhone(conversation) {
         page(channel) { assertTrue(SemanticsActions.OnClick !in stop("general · Midgard Crew").config) }
     }
 
-    @Test fun theThreadsOfAChannelOpen() = list(Loadable.Ready(listOf(ThreadRow("a", "Mira", excerptOf("the map"), 2, "20:14"), ThreadRow("b", null, null, 1, "Tue"), ThreadRow("c", "Tor", Excerpt.Blocked, 3, "Mon")))) {
-        assertEquals(listOf("Back to #general", "Threads · general · Midgard Crew", "Mira: the map · 2 replies · last 20:14", "The message that started this thread cannot be shown here. · 1 reply · last Tue"), speech().take(4))
+    @Test fun theThreadsOfAChannelOpen() = list(Loadable.Ready(listOf(
+        ThreadRow("a", said("the map"), Newest("Sam", excerptOf("found it")), 2, "20:14", unread = 1), ThreadRow("b", ThreadStart.Missing, Newest(null, excerptOf("so be it")), 1, "Tue"),
+        ThreadRow("c", ThreadStart.Said(Cast.tor.person(), "20:02", Excerpt.Blocked), Newest("Tor", Excerpt.Blocked), 3, "Mon"), ThreadRow("d", ThreadStart.Removed, null, 0, "Mon"),
+    ))) {
+        assertEquals(listOf(
+            "Back to #general", "Threads · general · Midgard Crew", "Mira, 20:11 · the map · Newest reply, Sam: found it · 2 replies · last 20:14 · 1 new",
+            "The message that started this thread cannot be shown here. · Newest reply, You: so be it · 1 reply · last Tue",
+        ), speech().take(4))
         val blocked = speech()[4]
-        assertTrue(blocked, "Tor" !in blocked && blocked.endsWith("3 replies · last Mon"))
+        assertTrue(blocked, "Tor" !in blocked && blocked.startsWith("20:02 · ") && blocked.endsWith("3 replies · last Mon"))
+        assertEquals("message deleted · No replies yet.", speech()[5])
         for (row in listOf("Mira", "The message")) stop(row).press()
         compose.onNodeWithContentDescription("Back to #general").performClick()
         assertEquals(listOf(ThreadsAction.Open("a"), ThreadsAction.Open("b"), ThreadsAction.Back), asked)
@@ -129,11 +145,124 @@ class ThreadsTest : OnPhone(conversation) {
 
     @Test fun pinsThatDoNotComeAreNotNone() {
         page(pinned(Loadable.Ready(emptyList()))) { assertTrue("${speech()}", "Nothing is pinned here yet." in speech()) }
-        page(pinned(Loadable.Loading)) { assertTrue("${speech()}", "Nothing is pinned here yet." !in speech() && speech().any { "oading" in it }) }
+        page(pinned(Loadable.Loading)) { assertTrue("${speech()}", "Nothing is pinned here yet." !in speech() && "Loading pinned messages…" in speech()) }
         page(pinned(Loadable.Failed, Place.Dm(mira, "@mira"))) {
-            assertTrue("${speech()}", "Nothing is pinned here yet." !in speech() && speech().any { "Mira" in it })
+            assertTrue("${speech()}", "Nothing is pinned here yet." !in speech() && "Pinned messages could not be loaded." in speech() && speech().any { "Mira" in it })
             button("Try again").performClick()
             assertEquals(listOf<ConversationAction>(ConversationAction.LoadPins), sent)
+        }
+    }
+
+    /** Said once, and not at all where they are there at once. All the while the sheet is as high. */
+    @Test fun aReaderIsToldOfPinsOnlyIfTheyTakeAWhile() {
+        val words = "Loading pinned messages…"
+        fun isTold() = words in told()
+        fun opened(test: () -> Unit) = page(channel.copy(typing = null)) {
+            compose.mainClock.autoAdvance = false
+            compose.runOnIdle { shown = pinned(Loadable.Loading) }
+            compose.mainClock.advanceTimeByFrame()
+            test()
+            compose.mainClock.autoAdvance = true
+        }
+        opened {
+            pass(400)
+            val high = top("Pinned in")
+            assertTrue("a quick sheet does not speak twice", !isTold())
+            pass(200)
+            assertTrue("${told()}", isTold())
+            pass(6_000)
+            assertTrue("once", !isTold())
+            for (pins in listOf(Loadable.Ready(emptyList()), Loadable.Failed, Loadable.Ready(listOf(Pin("a", mira, "Mon 18:02", excerptOf("the rules")))))) {
+                change(pinned(pins))
+                pass(100)
+                assertEquals("$pins", high, top("Pinned in"), 0f)
+                assertTrue("nothing more is said", told().none { "oad" in it })
+            }
+        }
+        opened {
+            pass(300)
+            change(pinned(Loadable.Ready(emptyList())))
+            pass(1_000)
+            assertTrue("${told()}", !isTold())
+        }
+    }
+    private fun pass(ms: Long) { compose.mainClock.advanceTimeBy(ms); compose.waitForIdle() }
+
+    /** Where rows change places by themselves a finger opens the wrong one. The next time the page is opened they are in order. */
+    @Test fun noThreadChangesItsPlaceWhileOneLooks() {
+        val before = listOf(answered("a", "the map"), answered("b", "the rope"), answered("c", "the key"))
+        val after = listOf(answered("d", "the troll"), answered("c", "the key", 2, "20:14").copy(unread = 1), before[0], before[1])
+        fun rows() = speech().filter { "Mira, 20:11" in it }.map { it.substringAfter("Mira, 20:11 · ").substringBefore(" · ") }
+        list(Loadable.Ready(before)) {
+            compose.runOnIdle { listed = Loadable.Ready(after) }
+            compose.waitForIdle()
+            assertEquals("a new one stands below", listOf("the map", "the rope", "the key", "the troll"), rows())
+            assertTrue("each as it is now: ${speech()}", speech().any { it.endsWith("the key · 2 replies · last 20:14 · 1 new") })
+        }
+        list(Loadable.Ready(after)) { assertEquals(listOf("the troll", "the key", "the map", "the rope"), rows()) }
+    }
+
+    /** The finger keeps their order and nothing else. */
+    @Test fun whatIsRemovedUnderAFingerIsGoneAtOnce() = list(Loadable.Ready(listOf(answered("a", "the map"), answered("b", "the rope"), answered("c", "the key")))) {
+        val finger = compose.onNode(hasContentDescription("the rope", substring = true))
+        finger.performTouchInput { down(center) }
+        val before = top("Mira, 20:11 · the key")
+        compose.runOnIdle { listed = Loadable.Ready(listOf(answered("a", "the map"), answered("c", "the key").copy(first = ThreadStart.Removed))) }
+        compose.waitForIdle()
+        nowhere("the key")
+        nowhere("the rope")
+        assertEquals("nothing moves", before, top("message deleted"), 0f)
+        compose.onRoot().performTouchInput { up() }
+        compose.waitForIdle()
+        assertTrue("and now it does", top("message deleted") < before)
+        assertEquals("nothing was opened", emptyList<ThreadsAction>(), asked)
+    }
+
+    /** As in a channel: where what is new begins, and there it opens. */
+    @Test fun aThreadOpensWhereWhatIsNewBegins() = page(thread(row("a"), ConversationRow.Replies(60), *(1..30).map { row("$it") }.toTypedArray(), ConversationRow.New, *(31..60).map { row("$it") }.toTypedArray()).let { it.copy(content = (it.content as Content.Rows).copy(startAt = StartAt.New)) }) {
+        assertTrue("${speech()}", "New messages" in speech() && speech().any { it.endsWith("text of 31") } && speech().none { it.endsWith("text of 60") })
+    }
+
+    /** By a word and not by the colour alone. */
+    @Test fun whatIsNewInAThreadIsSaid() {
+        fun answered(unread: Int) = state(row("a").let { it.copy(message = it.message.copy(thread = ThreadChip(4, "20:32", unread))) }, if (unread > 0) 2 else 0)
+        page(answered(unread = 2)) {
+            assertTrue("${speech()}", "Threads, 2 with new replies" in speech() && speech().any { it.endsWith("4 replies · last 20:32 · 2 new") })
+            stop("Threads, 2").press()
+            assertEquals(listOf<ConversationAction>(ConversationAction.OpenThreads), sent)
+            change(answered(unread = 0))
+            assertTrue("${speech()}", "Threads" in speech() && speech().any { it.endsWith("4 replies · last 20:32") })
+        }
+    }
+    private fun state(row: ConversationRow, threads: Int) = channel.copy(typing = null, place = Place.Channel("general", "Midgard Crew", 5, threads), content = Content.Rows(listOf(row)))
+
+    /** It takes the place of the sentence, and nobody is told: they know the thread already. */
+    @Test fun aFirstMessageThatComesLaterTakesItsPlace() = page(thread(ConversationRow.FirstMissing, ConversationRow.Replies(1), row("b"))) {
+        val (sentence, before) = "The message that started this thread cannot be shown here." to told()
+        assertTrue("${speech()}", sentence in speech())
+        val at = top(sentence)
+        change(thread(row("a"), ConversationRow.Replies(1), row("b")))
+        nowhere(sentence)
+        assertEquals(at, top("Mira, 20:11 · text of a"), 12 * stop("Mira, 20:11 · text of a").density)
+        assertEquals(before, told())
+    }
+
+    /** Whoever blocks somebody while the list is open: their words are gone at once, and nothing moves. */
+    @Test fun whoIsBlockedGoesFromTheOpenPins() {
+        val (rota, last) = Pin("b", mira, "Tue 9:00", excerptOf("the rota ".repeat(12))) to Pin("c", Cast.tor.person(), "Wed 9:00", excerptOf("the last"))
+        page(pinned(Loadable.Ready(listOf(rota, last)))) {
+            val before = top("Tor, Wed 9:00")
+            compose.mainClock.autoAdvance = false
+            compose.runOnIdle { shown = pinned(Loadable.Ready(listOf(rota.copy(excerpt = Excerpt.Blocked), last))) }
+            repeat(3) { compose.mainClock.advanceTimeByFrame(); compose.waitForIdle() }
+            nowhere("the rota")
+            assertTrue("${speech()}", speech().none { it.startsWith("Mira") })
+            compose.mainClock.autoAdvance = true
+            compose.waitForIdle()
+            assertEquals(before, top("Tor, Wed 9:00"), 0f)
+            // And back: as it was, with nothing left over it.
+            change(pinned(Loadable.Ready(listOf(rota, last))))
+            assertEquals("${speech()}", 1, speech().count { "the rota" in it })
         }
     }
 
@@ -193,11 +322,11 @@ class ThreadsTest : OnPhone(conversation) {
         }
     }
 
-    @Test fun whatIsRemovedGoesFromTheOpenListOfThreads() = list(Loadable.Ready(listOf(ThreadRow("a", "Mira", excerptOf("the map"), 2, "20:14"), ThreadRow("b", "Mira", excerptOf("the rope"), 1, "Tue")))) {
-        compose.runOnIdle { listed = Loadable.Ready(listOf(ThreadRow("a", null, null, 2, "20:14"), ThreadRow("b", "Mira", excerptOf("the rope"), 1, "Tue"))) }
+    @Test fun whatIsRemovedGoesFromTheOpenListOfThreads() = list(Loadable.Ready(listOf(answered("a", "the map", 2, "20:14"), answered("b", "the rope")))) {
+        compose.runOnIdle { listed = Loadable.Ready(listOf(answered("a", "the map", 2, "20:14").copy(first = ThreadStart.Removed), answered("b", "the rope"))) }
         compose.waitForIdle()
         nowhere("the map")
-        assertTrue("${speech()}", speech().any { it.startsWith("The message that started this thread cannot be shown here. · 2 replies") })
+        assertTrue("${speech()}", speech().any { it.startsWith("message deleted · 2 replies") })
     }
 
     /** The app names what it holds, where it knows. Where it does not, the page claims nothing. */
@@ -208,7 +337,7 @@ class ThreadsTest : OnPhone(conversation) {
 
     /** More than fifty do not come. */
     @Test fun aListOfThreadsSaysWhereItStops() {
-        fun threads(count: Int) = Loadable.Ready(List(count) { ThreadRow("$it", "Mira", excerptOf("thread $it"), 1, "Tue") })
+        fun threads(count: Int) = Loadable.Ready(List(count) { answered("$it", "thread $it") })
         val words = "The newest 50 threads are shown."
         for ((count, isSaid) in listOf(49 to false, 50 to true)) list(threads(count)) {
             compose.onNode(hasScrollToIndexAction()).performScrollToIndex(count - 1)

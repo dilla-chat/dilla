@@ -25,7 +25,7 @@ import chat.dilla.design.Type
 import chat.dilla.design.style
 
 /**
- * A row that is [removed] while one looks at it keeps its place and its height, as long as it is drawn. What it said fades for the eye alone: a reader and a finger have only what
+ * A row that is [removed], or hidden, while one looks at it keeps its place and its height, as long as it is drawn. What it said fades for the eye alone: a reader and a finger have only what
  * it says now. [row] is drawn with the state that it is given, and does something only where it is live.
  */
 @Composable
@@ -35,11 +35,11 @@ internal fun <T : Any> RemovedInPlace(now: T, removed: (T) -> Boolean, row: @Com
     val whole = remember { arrayOf<Any?>(null) }
     // As it was, until it has faded, and no longer.
     var was by remember { mutableStateOf<T?>(null) }
-    val light = remember { Animatable(1f) }
+    val light = remember(isRemoved) { Animatable(1f) }
     val time = if (Dilla.look.reducedMotion) 0 else Dilla.time(Motion.toast)
     val isGoing = isRemoved && whole[0] != null
     // Here and not after the drawing: the eye would see it gone for one frame, and then again.
-    if (!isRemoved) whole[0] = now else if (isGoing) {
+    if (!isRemoved) { whole[0] = now; was = null } else if (isGoing) {
         // Nothing but the row as it was is ever put there.
         @Suppress("UNCHECKED_CAST")
         if (time > 0) was = whole[0] as T

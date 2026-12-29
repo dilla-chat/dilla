@@ -965,6 +965,9 @@ public enum Words {
   /// Waiting to send · no connection
   public static func d2WaitingToSendNoConnection() -> String { Self.text("d2.waiting_to_send_no_connection") }
 
+  /// Add reaction {emoji}
+  public static func d2ChangeRowAddReactionEmoji(emoji: String) -> String { Self.text("d2_change_row.add_reaction_emoji", emoji) }
+
   /// {change} · not saved
   public static func d2ChangeRowChangeNotSaved(change: String) -> String { Self.text("d2_change_row.change_not_saved", change) }
 
@@ -977,6 +980,9 @@ public enum Words {
   /// copy the text
   public static func d2ChangeRowCopyTheText() -> String { Self.text("d2_change_row.copy_the_text") }
 
+  /// Copy the unsaved text
+  public static func d2ChangeRowCopyTheUnsavedText() -> String { Self.text("d2_change_row.copy_the_unsaved_text") }
+
   /// Discard {change}
   public static func d2ChangeRowDiscardChange(change: String) -> String { Self.text("d2_change_row.discard_change", change) }
 
@@ -986,8 +992,14 @@ public enum Words {
   /// Reaction {emoji}
   public static func d2ChangeRowReactionEmoji(emoji: String) -> String { Self.text("d2_change_row.reaction_emoji", emoji) }
 
+  /// Remove reaction {emoji}
+  public static func d2ChangeRowRemoveReactionEmoji(emoji: String) -> String { Self.text("d2_change_row.remove_reaction_emoji", emoji) }
+
   /// Retry {change}
   public static func d2ChangeRowRetryChange(change: String) -> String { Self.text("d2_change_row.retry_change", change) }
+
+  /// The message has changed since you wrote this.
+  public static func d2ChangeRowTheMessageHasChangedSince() -> String { Self.text("d2_change_row.the_message_has_changed_since") }
 
   /// +{n}
   public static func d4N(n: Int) -> String { Self.text("d4.n", n) }
@@ -1024,6 +1036,12 @@ public enum Words {
 
   /// This message cannot be shown here.
   public static func d6MessageCannotBeShownHere() -> String { Self.text("d6.message_cannot_be_shown_here") }
+
+  /// Loading pinned messages…
+  public static func d7PinsLoadingPinnedMessages() -> String { Self.text("d7_pins.loading_pinned_messages") }
+
+  /// Pinned messages could not be loaded.
+  public static func d7PinsPinnedMessagesCouldNotBe() -> String { Self.text("d7_pins.pinned_messages_could_not_be") }
 
   /// Attach a photo or file
   public static func dAChannelAttachAPhotoOrFile() -> String { Self.text("d_a_channel.attach_a_photo_or_file") }
@@ -1243,6 +1261,12 @@ public enum Words {
 
   /// The newest {n} threads are shown.
   public static func fTheNewestNThreadsAreShown(n: Int) -> String { Self.text("f.the_newest_n_threads_are_shown", n) }
+
+  /// Threads, {n} with new replies
+  public static func fThreadsButtonThreadsNWithNew(n: Int) -> String { Self.text("f_threads_button.threads_n_with_new", n) }
+
+  /// Newest reply
+  public static func fThreadsRowNewestReply() -> String { Self.text("f_threads_row.newest_reply") }
 
   /// Back
   public static func factorBack() -> String { Self.text("factor.back") }
@@ -2645,14 +2669,8 @@ public enum Words {
   /// Nothing is pinned here yet.
   public static func shellPinsEmpty() -> String { Self.text("shell.pins.empty") }
 
-  /// Couldn’t load pinned messages.
-  public static func shellPinsFailed() -> String { Self.text("shell.pins.failed") }
-
   /// Go to message
   public static func shellPinsJump() -> String { Self.text("shell.pins.jump") }
-
-  /// Loading pinned messages…
-  public static func shellPinsLoading() -> String { Self.text("shell.pins.loading") }
 
   /// Pinned messages
   public static func shellPinsOpen() -> String { Self.text("shell.pins.open") }

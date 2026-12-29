@@ -129,7 +129,7 @@ private fun Page(state: ConversationState, send: (ConversationAction) -> Unit) {
         send(action)
     } }
     if (writesNext) LaunchedEffect(Unit) { delay(ANSWERED_WITHIN); writesNext = false }
-    SheetOver(sheet?.let { { Sheet(it, state, act) } }) { CompositionLocalProvider(LocalCopied provides copied) { Conversation(state, writesNext && sheet == null, { writesNext = false }, copies, act) } }
+    SheetOver(sheet?.let { { Sheet(it, state, act) } }) { CompositionLocalProvider(LocalCopied provides (copied ?: LocalCopied.current)) { Conversation(state, writesNext && sheet == null, { writesNext = false }, copies, act) } }
 }
 /** So long the button says it, in milliseconds. */
 private const val COPIED = 2000L
@@ -374,14 +374,14 @@ private fun Header(state: ConversationState, isShort: Boolean, send: (Conversati
         is Place.Channel -> PhoneHeader(
             place.name, back, sign = "# ", about = if (isShort) null else listOfNotNull(isolated(place.server), place.members?.let { Words.settingsRedesignMembersCountOther(it) }).joinToString(" · "), backName = Words.dAChannelBackToServer(place.server),
             actions = listOf(
-                HeaderAction(Words.layoutHeaderThreads(), Icons.threads) { send(ConversationAction.OpenThreads) },
+                HeaderAction(if (place.newThreads > 0) Words.fThreadsButtonThreadsNWithNew(place.newThreads) else Words.layoutHeaderThreads(), Icons.threads, isMarked = place.newThreads > 0) { send(ConversationAction.OpenThreads) },
                 HeaderAction(Words.dAChannelChannelInfoAndMembers(), Icons.info) { send(ConversationAction.OpenInfo) },
             ),
         )
         // Of somebody who has left nobody knows how they are, and nobody can call them.
-        is Place.Dm -> if ((state.field as? FieldState.Closed)?.reason is FieldClosed.HasLeft) PhoneHeader(
-            place.person.name, back, about = if (isShort) null else "@${isolated(place.person.handle)}", person = place.person.copy(presence = Presence.Offline), backName = Words.dEABackToMessages(), actions = callAndInfo(place.person.name, send).drop(1),
-        ) else PhoneHeader(place.person.name, back, about = place.about.takeIf { !isShort }, person = place.person, backName = Words.dEABackToMessages(), actions = callAndInfo(place.person.name, send))
+        is Place.Dm -> "@${isolated(place.person.handle)}".let { handle -> if ((state.field as? FieldState.Closed)?.reason is FieldClosed.HasLeft) PhoneHeader(
+            place.person.name, back, about = if (isShort) null else handle, handle = handle.takeIf { !isShort }, person = place.person.copy(presence = Presence.Offline), backName = Words.dEABackToMessages(), actions = callAndInfo(place.person.name, send).drop(1),
+        ) else PhoneHeader(place.person.name, back, about = place.about.takeIf { !isShort }, handle = handle.takeIf { !isShort }, person = place.person, backName = Words.dEABackToMessages(), actions = callAndInfo(place.person.name, send)) }
         // The way back leads to the message that started it, and so does what says where one is.
         is Place.Thread -> PhoneHeader(
             Words.threadTitle(), back, about = if (isShort) null else "# ${isolated(place.channel)} · ${isolated(place.server)}", saidAbout = "${isolated(place.channel)} · ${isolated(place.server)}",

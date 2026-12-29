@@ -1658,6 +1658,11 @@ object Words {
     fun d2WaitingToSendNoConnection(): String =
         stringResource(R.string.d2_waiting_to_send_no_connection)
 
+    /** Add reaction {emoji} */
+    @Composable
+    fun d2ChangeRowAddReactionEmoji(emoji: String): String =
+        stringResource(R.string.d2_change_row_add_reaction_emoji, emoji)
+
     /** {change} · not saved */
     @Composable
     fun d2ChangeRowChangeNotSaved(change: String): String =
@@ -1678,6 +1683,11 @@ object Words {
     fun d2ChangeRowCopyTheText(): String =
         stringResource(R.string.d2_change_row_copy_the_text)
 
+    /** Copy the unsaved text */
+    @Composable
+    fun d2ChangeRowCopyTheUnsavedText(): String =
+        stringResource(R.string.d2_change_row_copy_the_unsaved_text)
+
     /** Discard {change} */
     @Composable
     fun d2ChangeRowDiscardChange(change: String): String =
@@ -1693,10 +1703,20 @@ object Words {
     fun d2ChangeRowReactionEmoji(emoji: String): String =
         stringResource(R.string.d2_change_row_reaction_emoji, emoji)
 
+    /** Remove reaction {emoji} */
+    @Composable
+    fun d2ChangeRowRemoveReactionEmoji(emoji: String): String =
+        stringResource(R.string.d2_change_row_remove_reaction_emoji, emoji)
+
     /** Retry {change} */
     @Composable
     fun d2ChangeRowRetryChange(change: String): String =
         stringResource(R.string.d2_change_row_retry_change, change)
+
+    /** The message has changed since you wrote this. */
+    @Composable
+    fun d2ChangeRowTheMessageHasChangedSince(): String =
+        stringResource(R.string.d2_change_row_the_message_has_changed_since)
 
     /** +{n} */
     @Composable
@@ -1757,6 +1777,16 @@ object Words {
     @Composable
     fun d6MessageCannotBeShownHere(): String =
         stringResource(R.string.d6_message_cannot_be_shown_here)
+
+    /** Loading pinned messages… */
+    @Composable
+    fun d7PinsLoadingPinnedMessages(): String =
+        stringResource(R.string.d7_pins_loading_pinned_messages)
+
+    /** Pinned messages could not be loaded. */
+    @Composable
+    fun d7PinsPinnedMessagesCouldNotBe(): String =
+        stringResource(R.string.d7_pins_pinned_messages_could_not_be)
 
     /** Attach a photo or file */
     @Composable
@@ -2117,6 +2147,16 @@ object Words {
     @Composable
     fun fTheNewestNThreadsAreShown(n: Int): String =
         stringResource(R.string.f_the_newest_n_threads_are_shown, n)
+
+    /** Threads, {n} with new replies */
+    @Composable
+    fun fThreadsButtonThreadsNWithNew(n: Int): String =
+        stringResource(R.string.f_threads_button_threads_n_with_new, n)
+
+    /** Newest reply */
+    @Composable
+    fun fThreadsRowNewestReply(): String =
+        stringResource(R.string.f_threads_row_newest_reply)
 
     /** Back */
     @Composable
@@ -4438,20 +4478,10 @@ object Words {
     fun shellPinsEmpty(): String =
         stringResource(R.string.shell_pins_empty)
 
-    /** Couldn’t load pinned messages. */
-    @Composable
-    fun shellPinsFailed(): String =
-        stringResource(R.string.shell_pins_failed)
-
     /** Go to message */
     @Composable
     fun shellPinsJump(): String =
         stringResource(R.string.shell_pins_jump)
-
-    /** Loading pinned messages… */
-    @Composable
-    fun shellPinsLoading(): String =
-        stringResource(R.string.shell_pins_loading)
 
     /** Pinned messages */
     @Composable

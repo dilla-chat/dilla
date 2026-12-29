@@ -184,6 +184,14 @@ internal fun WordButton(text: String, onClick: () -> Unit, modifier: Modifier = 
     Alignment.Center,
 ) { DillaText(text, type.copy(weight = SEMI_BOLD), if (name == null) Modifier else Modifier.unspoken(), color) }
 
+/** A button with an edge that is only as wide as its word: the one thing to do on a page that has nothing else. */
+@Composable
+internal fun SmallButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) = Box(
+    modifier.heightIn(min = Sizes.touchTarget).clip(RoundedCornerShape(Sizes.radiusButton)).border(1.dp, Dilla.colors.controlEdge, RoundedCornerShape(Sizes.radiusButton))
+        .clickable(null, Touch.raised(Sizes.radiusButton), role = Role.Button, onClick = oncePer(text, onClick)).padding(horizontal = Sizes.emptyMarkBelow),
+    Alignment.Center,
+) { DillaText(text, Type.body.copy(weight = BOLD), color = Colors.text) }
+
 /** It is higher than the line it stands in: [by] of it lies over what is above, and as much over what is below. */
 internal fun Modifier.overlapping(by: Dp): Modifier = layout { measurable, constraints ->
     val inside = measurable.measure(constraints)

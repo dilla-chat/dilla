@@ -42,8 +42,8 @@ sealed interface NewsPlace {
 
 /** What stands in the header. */
 sealed interface Place {
-    /** [members] is null until the instance has said it. */
-    data class Channel(val name: String, val server: String, val members: Int?) : Place { override fun toString() = printed(name, server, members) }
+    /** [members] is null until the instance has said it. [newThreads]: how many of its threads have answers of others that are new to this person. */
+    data class Channel(val name: String, val server: String, val members: Int?, val newThreads: Int = 0) : Place { override fun toString() = printed(name, server, members, newThreads) }
     /** [about]: how they are, or when they were last seen, as finished short text. */
     data class Dm(val person: Person, val about: String) : Place { override fun toString() = printed(person, about) }
     /** [people]: how many they are, this person among them. */
