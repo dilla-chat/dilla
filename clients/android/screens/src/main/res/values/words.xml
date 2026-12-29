@@ -288,7 +288,6 @@
     <string name="c3_remove_this_instance">Remove this instance?</string>
     <string name="c3_this_phone_signs_out_of">This phone signs out of %1$s. Your account there stays, and so do your other devices.</string>
     <string name="c3_what_this_phone_holds">Everything this phone holds for %1$s is deleted: messages, keys, and texts that were not sent yet. Your account stays, and this phone stays in its list of devices until you remove it there. To come back you need your password, your second factor and your recovery key.</string>
-    <string name="c3_you_can_sign_in_again">You can sign in again later with your password and recovery key.</string>
     <string name="c3_remove_instance_earlier_messages_come_back_only">Earlier messages come back only if your history backup is on.</string>
     <string name="c3_remove_instance_gone_from_this_phone">Gone from this phone</string>
     <string name="c3_remove_instance_if_you_add_it_again">If you add it again</string>

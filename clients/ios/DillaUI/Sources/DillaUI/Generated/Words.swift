@@ -809,9 +809,6 @@ public enum Words {
   /// Everything this phone holds for {host} is deleted: messages, keys, and texts that were not sent yet. Your account stays, and this phone stays in its list of devices until you remove it there. To come back you need your password, your second factor and your recovery key.
   public static func c3WhatThisPhoneHolds(host: String) -> String { Self.text("c3.what_this_phone_holds", host) }
 
-  /// You can sign in again later with your password and recovery key.
-  public static func c3YouCanSignInAgain() -> String { Self.text("c3.you_can_sign_in_again") }
-
   /// Earlier messages come back only if your history backup is on.
   public static func c3RemoveInstanceEarlierMessagesComeBackOnly() -> String { Self.text("c3_remove_instance.earlier_messages_come_back_only") }
 

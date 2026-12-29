@@ -86,7 +86,8 @@ test('a token without a unit in px is not a length', () => {
 });
 
 test('our own values say where they were read', () => {
-  for (const [token, { from }] of Object.values(sources.values).flatMap(Object.entries)) assert.ok(existsSync(join(CANVAS, `${from}.dc.html`)), `${token}: ${from}`);
+  const { firstEmoji, ...groups } = sources.values;
+  for (const [token, { from }] of [...Object.values(groups).flatMap(Object.entries), ['firstEmoji', firstEmoji]]) assert.ok(existsSync(join(CANVAS, `${from}.dc.html`)), `${token}: ${from}`);
   // What the sign-in screens measure, as their artboards draw it.
   for (const [name, length] of Object.entries({ brandTile: 24, startTitleTop: 28, startCaretWidth: 16, startCaretHeight: 32, cardPadding: 16, choiceCardPadding: 14, skeletonRow: 56 })) {
     assert.match(KT.values, new RegExp(`val ${name}: Dp = ${length}\\.dp\n`));
@@ -482,6 +483,17 @@ test('a stop may differ between the phones, or be on one alone', () => {
   assert.throws(() => stops([{ ios: 'This iPhone' }]), /android/);
   assert.match(file('gallery/Catalogue.kt'), /"Speaker · This phone · in use"/);
   assert.match(file('Generated/Catalogue.swift'), /"Speaker · This iPhone · in use"/);
+});
+
+test('the first emoji are those of the board, written as the desktop writes them', () => {
+  const { value } = sources.values.firstEmoji;
+  const bare = (sign) => sign.replace('\u{FE0F}', '');
+  const drawn = [...elements(parse('States-D-4'), 'button')].filter(({ attrs }) => attrs['aria-label'] === 'React').slice(0, 5).map((button) => bare(tidy(whole(button))));
+  assert.deepEqual(value.map(bare), drawn);
+  // A reaction is counted by its text: with another writing of the heart there would be two of them.
+  const known = new Set(readFileSync(join(ROOT, 'clients', 'desktop', 'dilla-emoji', 'data', 'emoji-test-15.1.txt'), 'utf8').split('\n').filter((line) => line.includes('; fully-qualified')).map((line) => String.fromCodePoint(...line.split(';')[0].trim().split(' ').map((code) => parseInt(code, 16)))));
+  for (const sign of value) assert.ok(known.has(sign), sign);
+  for (const values of [KT.values, SWIFT.values]) assert.ok(values.includes(value.map((sign) => `"${sign}"`).join(', ')));
 });
 
 test('what is not built says why', () => {

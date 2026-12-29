@@ -82,7 +82,7 @@ for byte. Nothing that was there before got another value or another text.
 
 ## What the return of 2026-12-29 changed
 
-Ten points that the builders had left open, drawn for both phones. 4 files are new, 16 changed, none went away. Nothing that
+Ten points that the builders had left open, drawn for both phones. 4 files are new, 17 changed, none went away. Nothing that
 was there before got another value, and no word of the list got another text.
 
 - `Open-1` to `Open-3` draw 29 states: who is typing, the states of a conversation that no board had, searching, removing an
@@ -93,7 +93,9 @@ was there before got another value, and no word of the list got another text.
 - `T-A` has the words for a wrong code that `States-SI-1` had already.
 - `HO-4-builders` has four more items: what lets a waiting phone back in, whether a left server can be told from a deleted
   account, which files keep hidden details, and whether a connected keyboard's Enter can be told from the phone's own.
-- The rest follows from these: `HO-1-screens-1` and `-4`, and `dilla-screens.json`. `canvas.json` came back as it was, so the
-  place of the new boards on the canvas is not in it.
+- The rest follows from these: `HO-1-screens-1` and `-4`, `dilla-screens.json` and `canvas.json`.
 - Ours: a message takes as many files as the instance allows, so "{n} of 10 files" has a place for that number. "You can sign
-  in again later with your password and recovery key." is drawn on `Open-2` and is in no word table.
+  in again later with your password and recovery key." is drawn on `Open-2`, is in no word table and leaves out the second
+  factor that every account needs: it is not a word of the phones, and another one is asked for.
+- In `clients/phone-core/design/catalogue.json` the new states have the kind `next`: drawn and not built. **Whoever builds one
+  makes it a `screen` in the same commit**, with its looks and its reading order; only then a phone's list and tests know it.

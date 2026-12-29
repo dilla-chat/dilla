@@ -862,3 +862,6 @@ object Motion {
     /** Reduced motion: the same. */
     val slowConnectionAfter: MotionToken = MotionToken(ms = 5000, reducedMs = 5000)
 }
+
+/** The emoji to react with that an account sees before it has picked five of its own, in this order. */
+val firstEmoji: List<String> = listOf("👍", "❤️", "😂", "🎉", "👀")

@@ -1398,11 +1398,6 @@ object Words {
     fun c3WhatThisPhoneHolds(host: String): String =
         stringResource(R.string.c3_what_this_phone_holds, host)
 
-    /** You can sign in again later with your password and recovery key. */
-    @Composable
-    fun c3YouCanSignInAgain(): String =
-        stringResource(R.string.c3_you_can_sign_in_again)
-
     /** Earlier messages come back only if your history backup is on. */
     @Composable
     fun c3RemoveInstanceEarlierMessagesComeBackOnly(): String =

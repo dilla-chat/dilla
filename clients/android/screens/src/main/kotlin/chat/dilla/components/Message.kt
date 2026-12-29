@@ -1,5 +1,6 @@
 package chat.dilla.components
 
+import android.os.SystemClock
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -336,15 +337,28 @@ fun NewMessagesLine(modifier: Modifier = Modifier) = SectionLine(Words.messagesN
 private fun Quiet(text: String) =
     BasicText(text, Modifier.padding(vertical = Sizes.messageStateGap), Type.`interface`.style(Dilla.colors.textQuiet).copy(fontStyle = FontStyle.Italic))
 
-/** [what] did not arrive. Of two quick taps on the two buttons the first counts: once a change is settled, the next one that failed stands in its place. */
+/**
+ * [what] did not arrive. Once a change is settled, the next one that failed stands in its place and may look the same. So after a tap the buttons take none for so long that
+ * whoever taps again has seen which one it is.
+ */
 @Composable
 private fun Failed(what: String, retry: MessageAction?, discard: MessageAction?, onAction: (MessageAction) -> Unit) = FlowRow(Modifier.overlapping(Sizes.fieldPadding), itemVerticalAlignment = Alignment.CenterVertically) {
-    val once = onceForAll(Unit, onAction)
+    val pressed = remember { mutableStateOf<Long?>(null) }
+    val began = remember(retry ?: discard) { SystemClock.uptimeMillis() }
+    val once = { action: MessageAction ->
+        val now = SystemClock.uptimeMillis()
+        val last = pressed.value
+        if (last == null || now - last >= AFTER_A_TAP && now - began >= NEXT_IS_READ) { pressed.value = now; onAction(action) }
+    }
     val type = Type.`interface`
     DillaText(what, type, Modifier.unspoken(), Colors.danger)
     if (retry != null) WordButton(Words.shellMessageRetry(), { once(retry) }, type = type)
     if (discard != null) WordButton(Words.shellMessageDiscard(), { once(discard) }, type = type, color = Colors.textStrong)
 }
+
+/** In milliseconds. */
+private const val AFTER_A_TAP = 1000L
+private const val NEXT_IS_READ = 500L
 
 /** Nothing of it is drawn or said, nor who wrote it, before a tap. */
 @Composable

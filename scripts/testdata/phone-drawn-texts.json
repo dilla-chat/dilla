@@ -216,7 +216,7 @@
     "off",
     "on"
   ],
-  "missing": [],
+  "missing": ["You can sign in again later with your password and recovery key."],
   "sameAs": {
     "mentioned you: @Ada saw your note about the rota, it looks right to me": "g4_activity.mentioned_you",
     "Unread": "activity.unread",

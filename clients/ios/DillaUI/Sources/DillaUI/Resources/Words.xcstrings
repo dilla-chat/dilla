@@ -2993,17 +2993,6 @@
         }
       }
     },
-    "c3.you_can_sign_in_again": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "You can sign in again later with your password and recovery key."
-          }
-        }
-      }
-    },
     "c3_remove_instance.earlier_messages_come_back_only": {
       "extractionState": "manual",
       "localizations": {

@@ -19,7 +19,7 @@
  *   one        the text for exactly one. A desktop key takes it by itself from its neighbour (`x.other` and `x.one`).
  *   split      several texts in one entry: { new key: text }. A new key can be changed like any other.
  *   neverOne   texts with {n} or {count} that read the same for one
- * values.json: { colors: { token: { value, from } }, sizes: { token: { ios, android, unit?, note?, from } } }: what the return
+ * values.json: { colors: { token: { value, from } }, sizes: { token: { ios, android, unit?, note?, from } }, firstEmoji: { value, from } }: what the return
  *   leaves out, with the artboard it was read from. A size with a unit is a plain number, as in the return.
  * avatars.json: [{ name, ground, initials }], examples of the desktop's rule for a person without a picture, for the phones' tests:
  *   `ground` is the place in Colors.avatarGrounds, FNV-1a over the code points of `avatar58:<name>`, modulo their number.
@@ -300,6 +300,10 @@ ${Object.entries(groups).map(([object, list]) => `
 public enum ${object} {
 ${list.map(({ name, note, swift: [type, value] }) => `${note ? `  /// ${remark(note)}\n` : ''}  public static let ${quoted(name, SWIFT_WORDS)}: ${type} = ${value}\n`).join('')}}
 `).join('')}`;
+
+const FIRST = 'The emoji to react with that an account sees before it has picked five of its own, in this order.';
+const kotlinFirst = (signs) => `\n/** ${FIRST} */\nval firstEmoji: List<String> = listOf(${signs.map((sign) => `"${sign}"`).join(', ')})\n`;
+const swiftFirst = (signs) => `\n/// ${FIRST}\npublic let firstEmoji: [String] = [${signs.map((sign) => `"${sign}"`).join(', ')}]\n`;
 
 // ---- Words
 
@@ -803,12 +807,12 @@ export async function generate(sources) {
   const screens = buildCatalogue(from.catalogue), cast = buildCast(from.cast);
   const assets = `${IOS_RESOURCES}/Icons.xcassets`;
   return new Map([
-    [`${ANDROID_CODE}/Values.kt`, kotlinValues(values)],
+    [`${ANDROID_CODE}/Values.kt`, kotlinValues(values) + kotlinFirst(from.values.firstEmoji.value)],
     [`${ANDROID_CODE}/Words.kt`, kotlinWords(words)],
     [`${ANDROID_CODE}/Icons.kt`, kotlinIcons(icons)],
     [`${ANDROID_CODE}/Fonts.kt`, kotlinFonts],
     [`${ANDROID_RES}/values/words.xml`, wordsXml(words)],
-    [`${IOS_CODE}/Values.swift`, swiftValues(values)],
+    [`${IOS_CODE}/Values.swift`, swiftValues(values) + swiftFirst(from.values.firstEmoji.value)],
     [`${IOS_CODE}/Words.swift`, swiftWords(words)],
     [`${IOS_CODE}/Icons.swift`, swiftIcons(icons)],
     [`${IOS_CODE}/Fonts.swift`, swiftFonts],

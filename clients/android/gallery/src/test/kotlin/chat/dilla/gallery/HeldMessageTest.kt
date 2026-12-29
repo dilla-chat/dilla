@@ -36,9 +36,11 @@ import chat.dilla.model.Reaction
 import chat.dilla.model.Reactor
 import chat.dilla.model.ReplyLine
 import chat.dilla.model.Span
+import java.time.Duration
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.robolectric.shadows.ShadowSystemClock
 
 /** What is offered for a message that a finger is held on. */
 class HeldMessageTest : OnPhone(conversation) {
@@ -219,12 +221,28 @@ class HeldMessageTest : OnPhone(conversation) {
             assertEquals("two quick taps are one", listOf<ConversationAction>(ConversationAction.Act("a", MessageAction.DiscardChange("change 1"))), sent)
             assertTrue("the other is there and says what it is: ${said()}", said().any { "Delete · not saved" in it })
             assertTrue("and so is the message", isThere("text of a"))
+            ShadowSystemClock.advanceBy(Duration.ofMillis(700))
+            tap("discard")
+            assertEquals("a slower second tap was meant for the first", 1, sent.size)
             later()
             tap("discard")
             assertEquals(ConversationAction.Act("a", MessageAction.DiscardChange("change 2")), sent.last())
             assertTrue("nothing failed is left: ${said()}", !isThere("not saved"))
         }
         start()
+    }
+
+    /** The app may need longer than that: whoever taps again as the next one comes has not read it. */
+    @Test fun theNextChangeIsReadBeforeItCanBeGivenUp() = page(with(row("a").copy(marks = setOf(failed("change 1", MessageActionKind.Edit))))) {
+        tap("discard")
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(3))
+        change(with(row("a").copy(marks = setOf(failed("change 2", MessageActionKind.Edit)))))
+        ShadowSystemClock.advanceBy(Duration.ofMillis(300))
+        tap("discard")
+        assertEquals(1, sent.size)
+        later()
+        tap("discard")
+        assertEquals(ConversationAction.Act("a", MessageAction.DiscardChange("change 2")), sent.last())
     }
 
     /** One's own message that was not sent is given up as itself, and a change by its own id. */

@@ -429,7 +429,6 @@
     "c2.no_answer_yet": { "text": "No answer yet. Dilla does not know whether you left.", "where": "States-C-4" },
     "c3.cant_be_reached": { "text": "Can’t be reached right now.", "where": "States-C-5" },
     "c3.what_this_phone_holds": { "text": "Everything this phone holds for {host} is deleted: messages, keys, and texts that were not sent yet. Your account stays, and this phone stays in its list of devices until you remove it there. To come back you need your password, your second factor and your recovery key.", "where": "States-C-5" },
-    "c3.you_can_sign_in_again": { "text": "You can sign in again later with your password and recovery key.", "where": "Open-2" },
     "c3.key_was_not_deleted": { "text": "This phone could not delete the key of {host}, so nothing was removed. Try again.", "where": "States-C-5" },
     "c3.removal_is_not_finished": { "text": "The removal is not finished. Remove it again in a moment.", "where": "States-C-5" },
     "g1.loading_conversations": { "text": "Loading conversations…", "where": "States-G-1" },

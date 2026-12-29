@@ -9,7 +9,7 @@ Read the files for tasks 6, 7 and 8 first: all of their rules hold here. This fi
 - `ConversationState.id`: which conversation it is, as two can have the same name. With another id the whole page begins anew (Compose `key`, SwiftUI `.id`), so that nothing written, scrolled or told in one is ever seen in another.
 - `Place`: `channel(name, server, members?)`, `dm(person, about)`, `group(title, people)`, where `people` counts this person too. `about` is finished short text ("@mira · online", "@mira").
 - `Content`: `loading(slow)`, `waitsForConnection`, `rows(rows, older, startAt, joinedLater)`. `rows` go from the oldest to the newest. Empty rows are "nothing here yet.", and with `joinedLater` also "Messages sent before this device joined are not shown." **`joinedLater` is true until it is known that nothing was there before**: today that is known only where this device made the channel.
-- `Older`: `none`, `offered`, `loading`, `notNow`. **`notNow`:** there are more, but the last try did not bring them or there is no connection. Then "Load earlier" stands there and nothing is asked for by itself. `StartAt`: `newest`, `new`, `message(id)`.
+- `Older`: `none`, `offered`, `loading`, `failed`. **`failed`** (before 29 December `notNow`): there are more, and the last try did not bring them; see (e) 2. `StartAt`: `newest`, `new`, `message(id)`.
 - `ConversationRow`: `day(id, day)`, `new`, `message(MessageRow)`, `missedCall(id, time)`, `beginning`.
 - `Typing`: `one(name)`, `many`. `News(id, person, title, where, time)`, `NewsPlace`: `dm`, `channel(name, server)`.
 - Actions: `back`, `openThreads`, `openInfo`, `call`, `callBack(id)`, `loadOlder`, `atNewest(isThere)`, `act(id, MessageAction)`, `field(FieldAction)`, `openNews(id)`, `newsGone(id)`, `onCall(CallBarAction)`.
@@ -20,8 +20,7 @@ Read the files for tasks 6, 7 and 8 first: all of their rules hold here. This fi
 
 ### Where the list stands
 - It is laid from its lower end. So nothing moves when older messages come, when the keyboard opens, or when a page has few rows.
-- **Who is typing is the lowest row of the list**, and not a line below it: it is seen at the bottom, moves nobody who reads further up, and nothing under a finger. Whoever is at the very bottom sees the messages go up by its height, and down again. A name in it ends after 24 characters, counted as code points (on the iPhone too, where a `Character` can be several). Only where there are no messages it stands above the field.
-  - **It is no message and counts nowhere:** not in where the page opens, not in "three rows up", not in "within one touch target of the bottom", nor in when older ones are asked for. It is never the place that is kept: whoever leaves there was at the newest.
+- **Who is typing is not in the list** (changed on 29 December, see (e) 1): a line of its own between the list and the field. A name in it ends after 24 characters, counted as code points (on the iPhone too, where a `Character` can be several).
 - **The place that is kept while the page is put away is a message and its offset, not a number:** others may come below it meanwhile. Who was at the newest comes back to the newest.
 - It opens at `startAt`, and only the first drawing asks for that. `new`: the line "New messages" near the top; if less than a page is new, the newest at the bottom. `message(id)`: in the middle, tinted for two seconds.
 - Whoever is at the bottom (within one touch target of it) sees what comes there. Whoever has gone up stays where they are, to the pixel. **What a person has just sent from this phone they always see:** a new message of one's own that is on its way. One written on another device, or one that is the last because another was discarded, moves nobody.
@@ -53,7 +52,7 @@ Read the files for tasks 6, 7 and 8 first: all of their rules hold here. This fi
 - `startsGroup`: another person, another day, the line of the new messages between them, or more than 7 minutes after the message before. A message that answers another begins a group.
 - The line "New messages" stays where it was as the page opened, until the person leaves.
 - Loading is `slow` after five seconds, and the connection line comes after three.
-- After a failure to load older messages `older` is `notNow` until a person asks or the connection is back. `offered` asks at once, so a failure must never lead straight back to it.
+- After a failure to load older messages `older` is `failed` until the page asks again (`loadOlder`) or the connection is back. `offered` asks at once, so a failure must never lead straight back to it.
 - **The engine's page slides:** it holds the newest 100 messages, 100 more for each time older ones are asked for, and 100 again each time the conversation is opened. When 15 come, the 15 oldest leave, and whoever reads among those loses their place. So the view-model lets the page grow by what comes while the page has said `atNewest(false)`, and lets it shrink only after `atNewest(true)`, or when the conversation is left.
 - **`atNewest(isThere)`:** whether the person is at the end, within one touch target of the newest message; who is typing does not count. The page tells it by itself, once as the list opens (also after a turn and on the way back from another page) and then at each change, never for each step of a scroll. Until it has told anything the view-model takes the person to be there.
 - `own` is this person on any device: it decides the word "you" and what can be edited. What is on its way was written on this phone.
@@ -125,7 +124,7 @@ What this does not say: the emulator runs on a fast computer and paints without 
 - "jump to present" is left out where the list is lower than three touch targets.
 - With the largest letters the hint in the empty field is "Message", and a reader still hears "Message Mira".
 - Slow mode holds back only sending, and not the change of an old message.
-- Enter on the keyboard makes a new line; only the button sends.
+- Enter on the phone's own keyboard makes a new line, and only the button sends. For a connected keyboard see (e) 9.
 - Over the limit the count is red and Send is off. The text is never cut.
 
 ### What a reader has
@@ -182,7 +181,7 @@ What this does not say: the emulator runs on a fast computer and paints without 
 - `ConversationSheet` has four more: `actions(id, recent)`, `askDelete(id)`, `whoReacted(id, emoji?)`, `askThrowAway(writing)`. Actions: `delete(id)`, `throwChangeAway(writing)`. `writing` is the number of the text in the field.
 - `Reaction(emoji, count, yours, people)`, `Reactor(person, isYou)`. `people` are those who are known; the others are only counted.
 - `MessageActionKind.unpin`, after `pin`.
-- `MessageMark.saving`: something about the message is on its way. `MessageMark.notSaved(id, what)`: it did not arrive. **`id` is that of the change itself, not of the message**, and `what` is the action that was asked for (`edit`, `delete`, `react`, `pin`, `unpin`).
+- `MessageMark.saving`: something about the message is on its way. `MessageMark.notSaved(id, what)`: it did not arrive. **`id` is that of the change itself, not of the message**, and `what` is the action that was asked for (`edit`, `delete`, `react`, `pin`, `unpin`). Taking a reaction away is `react` too.
 - `MessageAction.retryChange(id)` and `.discardChange(id)`, with the id of the change. **`do(retry)` and `do(discard)` mean the message itself, one that was not sent, and never a change of one.**
 
 ### Rules
@@ -197,7 +196,7 @@ What this does not say: the emulator runs on a fast computer and paints without 
   - They keep the places in which they stood as the sheet opened. A new one stands behind them.
 - **Cancel after a change that was not saved asks first:** "Throw your change away?", "Keep writing", "Throw away". Any other Cancel does not ask. The question stands only while the change with that number is still one that failed: if the message is deleted meanwhile, it goes, and the draft that came back is not touched.
 - `saving`: "saving…" under the message. `notSaved`: what it was and "not saved", as "Delete · not saved", with "retry" and "discard" beside it. Both are drawn and said on every message, also on one that this device cannot read. The two buttons are not in the message's sheet, where a "Discard" beside "Delete" would read as if it were about the message.
-- **Several changes of one message can have failed.** The oldest stands there, and the next one once it is settled. Of two quick taps on the two buttons only the first counts, so a double tap gives up one change and not two.
+- **Several changes of one message can have failed.** The oldest stands there, and the next one once it is settled. Two of one kind look the same, so **after a tap on either button both take none for a second, and none for half a second from when another change stands there:** a slower second tap must not give up a change that nobody has read. Not dimmed: it is over before anybody would see why.
 - After "Reply" or "Edit", from the sheet, a swipe or a reader, the field has the cursor once it holds the answer or the change, and the keyboard opens. **Only the tap does that:** not a draft that answered something before, and not when its original is changed or deleted.
 
 ### What the view-model owes this screen
@@ -211,5 +210,54 @@ What this does not say: the emulator runs on a fast computer and paints without 
 | Who reacted | up to three: this person first, then the newest (`Reaction.reactors`) | everybody; until then "and 4 more" |
 | A removal, a reaction or a pin on its way, or failed | yes (`PendingAction`: its own `msg_id`, `kind`, `failed`, `reason`); `retry` and `discard` take that id. `retry` refuses one that has not failed, but `discard` also drops one that is still on its way | the view-model looks whether that change has failed before it calls `discard` |
 | Retry of a message whose file is gone | a sentence on the desktop (`shell.message.attachmentGone`) | not on this page yet |
-| The five recent emoji | yes: the engine keeps up to 32, newest first, in the account's record (`emoji.recent`), the same on every device. The sheet shows the first five; what is picked is told to the engine (`picked`). The phone keeps no list of its own | which five a new account sees, before anything was picked |
+| The five recent emoji | yes: the engine keeps up to 32, newest first, in the account's record (`emoji.recent`), the same on every device. The sheet shows the first five; what is picked is told to the engine (`picked`). The phone keeps no list of its own | the desktop shows no row to a new account. The phones show the five of the board then, `firstEmoji` in `clients/phone-core/design/values.json`, and they fill the row while fewer than five were picked |
 | Sound and video in place | not part of this | comes with the viewer, (c2) |
+
+## (e) The design's answers of 29 December
+
+The numbers are those of `Open-T`, which has the words and what a reader hears. This part holds what the page and the view-model do. Points 3, 4, 6 and 10 come with the screens they belong to.
+
+### 1 Who is typing
+- One line, at least 22 high (`typing-line-height`), between the list and what stands over the field. It is there with and without messages, fades in and out in 120 ms, and is not announced.
+- **At the newest message the list rises by its height, and goes down again. Whoever has gone up sees nothing move:** the list gets lower at its lower end, and in the same frame it is scrolled by as much. It never changes while the list moves or a finger is on it.
+- "At the newest" is as before: within one touch target of the end.
+
+### 2 The states of a conversation
+- **Nobody has written there yet**, known for sure (`joinedLater` is false). At the foot of the list, one stop: in a channel the sign, "Welcome to #general", "This is where the channel begins.", "nothing here yet."; with a person their picture, name, handle and "This is the start of your conversation."; in a group its title and that sentence. The first message comes below these lines, and they stay as the oldest row (`beginning`). With `joinedLater` it stays "nothing here yet." and "Messages sent before this device joined are not shown.", in the middle.
+- **The first load:** "loading messages…" is one quiet line beside the spinner, in the middle, and is told once. After five seconds as before.
+- **Older ones could not be loaded:** "Older messages could not be loaded." and "Try again" are the first row, told once as it comes. The list stays where it is. Asked again by the button, or by itself when the row has been out of sight and comes back. Without a connection it is the same: `offered` until the page asks, and then `failed`.
+- `FieldClosed.hasLeft(name)`: they left the last server that both were in, or their account is gone; the words fit both. The header then has no call button and no presence, whatever `place` says.
+- `FieldClosed.waitsToBeLetIn`: this phone is waiting to be let back in. The page draws the banner with the spinner at the foot of the list (told once as it comes), and "You can write here again when this phone is back in." in the place of the field. When the field opens after that, once: "This phone is back in. You can write here again."
+- In every closed state the draft is kept, and the field comes back by itself when the state says so.
+- **What failed is told, once and politely, in the words that the message shows:** "not sent", or "Delete · not saved". Several that fail together are one: "2 failed". What had failed before the page opened is not told, and what fails again after "retry" is.
+
+### 5 Several files
+- `FieldState.Open.mostFiles`: how many a message takes, from the engine. From two files on "2 of 10 files" stands at the top left of the tray. Without the number there is no count.
+- A reader has "Attachments, 2 of 10 files", then each card: "picture, 1 of 2, 2.1 MB", or for what is no picture "troll-fight.mov, 2 of 2, 18 MB". While it is on its way or failed, that stands in the place of the size. The cross stays a stop of its own, "Remove map.jpg". A single file is said as before.
+- "2 files added" once, when files come into the tray: not for those of a draft as the page opens, and not after one was removed. So the view-model puts all that were picked together into one state.
+
+### 7 A sheet that leaves
+- The dimming is as strong as the sheet is far up, also under a finger, and both take 220 ms down (`scrim-out`, `sheet-down`) and 280 up. With reduced motion both cross-fade in 120. The page takes touches when both are gone, and not before.
+
+### 8 Little height
+- **What gives way, first to last:** the header, the typing line, the conversation down to one line, the names to pick from down to one, the files down to their count, the call bar down to one line of 28 (`call-bar-one-line-height`). What stands over the field besides these scrolls. **Never gone:** the call bar, the strip of the reply or the change, one line of text, and Send.
+- The header and the typing line go only where the others do not fit in their least form together with them; `48-1.1` draws all of them on 360 x 640. A field of several lines shrinks to one line before anything of the least forms goes.
+- The call bar as one line stands at the top, under the status bar: "Voice connected · Lounge" and at its end "microphone on" or "muted"; while it comes back "Rejoining Lounge…". It is one stop and no button: 28 is too low for a finger.
+- Where the conversation has less than one and a half touch targets, it is the newest messages with one line each, the name and how it begins. Hidden texts, and people who are blocked, are as in every other excerpt. Nothing can be tapped there.
+
+### 9 Enter on a connected keyboard
+- **Enter sends only if the key comes from a real keyboard.** Android: the event's device is there and not virtual, and the event has no flag of a soft keyboard; the phone's input method has the key first, as it may close a word with it. iPhone: a `UIKeyCommand` or `pressesBegan`, never `\n` in the text. In doubt it is a new line.
+- Shift and Enter make a new line. Enter with another key held is not ours. A key that is held down sends once.
+- Where Send is off, Enter does nothing, and it makes no new line either.
+- While a message is changed Enter saves and Escape cancels, as the cross does: after a change that was not saved it asks first. Escape also takes a reply away.
+- While names to pick from are open, one of them is marked, the first at the beginning; the arrows go through them and around, Enter and Tab take the marked one, and Escape closes the list until another word begins. The mark is only drawn once such a key was used or a keyboard is connected.
+- With a connected keyboard "Enter sends · Shift + Enter makes a new line" stands below the field, unless the height is short, and the field's hint is "Enter sends".
+
+### What the engine gives today, and what is open
+| What the page shows | Today | Open |
+|---|---|---|
+| Nobody has written there yet | only where this device made the channel | see (a) |
+| Somebody has left | not looked up yet | how the view-model knows it: no server in common, or the account is gone |
+| Waiting to be let back in | yes, the desktop has the state | how long it can last |
+| How many files a message takes | yes (`MAX_ATTACHMENTS`) | |
+| What failed | yes | |
