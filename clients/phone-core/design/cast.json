@@ -121,7 +121,8 @@
       "raidQuestion": "raid tonight at 20:00?",
       "tookEverything": "last time the troll took everything",
       "shortList": "packing list: rope, torches",
-      "whereTheMapIs": "@Ada the map is in #loot, see maps.midgard.example/bridge and ask @Björn"
+      "whereTheMapIs": "@Ada the map is in #loot, see maps.midgard.example/bridge and ask @Björn",
+      "rotaLooksRight": "@Ada saw your note about the rota, it looks right to me"
     },
     "drafts": {
       "shieldsAndRope": "in. I bring the good shields and rope",

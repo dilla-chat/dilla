@@ -152,6 +152,7 @@ public enum Cast {
     public static let tookEverything = "last time the troll took everything"
     public static let shortList = "packing list: rope, torches"
     public static let whereTheMapIs = "@Ada the map is in #loot, see maps.midgard.example/bridge and ask @Björn"
+    public static let rotaLooksRight = "@Ada saw your note about the rota, it looks right to me"
   }
 
   public enum Drafts {

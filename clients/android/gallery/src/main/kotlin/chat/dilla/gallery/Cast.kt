@@ -143,6 +143,7 @@ object Cast {
         const val tookEverything = "last time the troll took everything"
         const val shortList = "packing list: rope, torches"
         const val whereTheMapIs = "@Ada the map is in #loot, see maps.midgard.example/bridge and ask @Björn"
+        const val rotaLooksRight = "@Ada saw your note about the rota, it looks right to me"
     }
 
     object Drafts {

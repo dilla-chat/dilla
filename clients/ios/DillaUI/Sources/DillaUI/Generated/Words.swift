@@ -533,6 +533,9 @@ public enum Words {
   /// Hear about messages and calls
   public static func a5NotificationsHearAboutMessagesAndCalls() -> String { Self.text("a5_notifications.hear_about_messages_and_calls") }
 
+  /// Direct message
+  public static func activityDm() -> String { Self.text("activity.dm") }
+
   /// Nothing new
   public static func activityEmptyTitle() -> String { Self.text("activity.emptyTitle") }
 
@@ -1219,6 +1222,9 @@ public enum Words {
 
   /// To report something, press and hold the message.
   public static func g3ToReportSomethingPressAnd() -> String { Self.text("g3.to_report_something_press_and") }
+
+  /// Loading activity…
+  public static func g4LoadingActivity() -> String { Self.text("g4.loading_activity") }
 
   /// Mentions, direct messages and missed calls show up here.
   public static func g4MentionsDirectMessagesAndMissed() -> String { Self.text("g4.mentions_direct_messages_and_missed") }

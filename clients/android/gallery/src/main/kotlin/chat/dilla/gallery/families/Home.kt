@@ -120,7 +120,7 @@ internal val home = Built(
         home("States-C-5:state=never", main.copy(servers = oneIsLost(lastSeen = null))),
         home("States-C-5:state=failed", main.copy(sheet = HomeSheet.RemoveInstance(Cast.bridgeWatch.at.instance, RemoveState.KeyKept))),
         home("States-C-5:state=unfinished", main.copy(sheet = HomeSheet.RemoveInstance(Cast.bridgeWatch.at.instance, RemoveState.Unfinished))),
-    ) + dmFixtures,
-    // Activity and search come in the next parts of this task.
-    later = setOf("Activity", "G-2.2", "G-2.3", "G-3.1", "G-3.2"),
+    ) + dmFixtures + activityFixtures,
+    // Search comes in the next part of this task.
+    later = setOf("G-3.1", "G-3.2"),
 )

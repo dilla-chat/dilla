@@ -102,5 +102,37 @@ Read `2026-12-25-phone-screens-iphone-after-task-6.md` and the file for task 7 f
 - The titles take the tokens: 32/36, where `DMs` draws 30/32 and `States-G-1` 30/36.
 - `G-1.1` draws the tab without a mark beside "0 conversations"; Android does the same.
 - `T-C` and `T-G` have the sentence "Couldn’t reach the server. Try again." and beside it the button "Try again". So have both phones: the last two words are there twice.
-- How many are picked is drawn on no board.
+- "2 picked", over the button when the search hides somebody who is ticked, is drawn on no board. Is it right, and should it stand there always?
 - "That did not work ({code}). Try again." is the desktop's own sentence, without its "or reload the page". A code tells a person nothing: a wish for both.
+
+## Part (c): Activity
+
+### Shared data that changed
+- Words: the desktop's `activity.dm`; our own `g4.loading_activity`. The cast has one more message, `rotaLooksRight`.
+- Two screens that no board draws: `Activity:state=failed`, `Activity:state=gone`. The five ids have a reading order.
+
+### Types
+- `ActivityState(fresh: Loadable, earlier, older, connection?, callBar?, tabs)`. A row is unread because it is in `fresh`; there is no field for it. `older`: `None`, `Offered`, `Loading`.
+- `ActivityRow`: `Entry(id, person, place, time, what)`, `Gone(id, channel)`. `ActivityPlace`: `Channel(name, server)`, `Direct`. `What`: `Mentioned(excerpt)`, `Wrote(excerpt)`, `MissedCall`, `Deleted`.
+- Actions: `Open(id)`, `CallBack(id)`, `Dismiss(id)`, `ShowOlder`, `TryAgain`, `Tab`, `OnCall`.
+
+### Rules
+- "Nothing new" stands only where there is nothing at all: no new rows, no earlier ones and none to ask for. Else the earlier ones stand there without the label "New".
+- A row is one stop: "unread", who, where, what, when. The "#" is drawn and not read. "Call back" is a stop of its own after the row.
+- What is new has a dot and the word "unread"; a missed call is told by its words, and its colour only adds to that.
+- **A deleted message:** the sentence in its place, and a tap still opens the conversation at that time.
+- **A channel that the person can no longer see:** neither who wrote nor what. A tap does nothing; a swipe to the left takes the row away, and a reader has the action "Dismiss".
+- The first line: the name at its own width, but no more than 0.6 of the line; the place has the rest and ends in "…"; the time stands at the right edge.
+- While they load, the grey bars are one stop: "Loading activity…". A channel that is gone is one stop as well. On Android a name alone did not make them one.
+- With the largest text the name, the place and the time stand under each other, and "Call back" under the row.
+- The list stays still under a finger, as the conversations do. Its count for a reader is of the rows, without the two labels and "Show older".
+- "Show older" is off while they are on their way.
+
+### What the view-model owes this screen
+- Rows of people who are blocked are in neither list.
+- Whether a message is deleted or a channel is gone is known when the list is made, not at the tap. Nothing of what was said there is handed to the screen.
+- An excerpt goes the way of every message, so hidden text stays hidden.
+
+### For the design
+- The title takes the token 24/30; `Activity` draws that, `States-G-2` 22/28.
+- The sentence at the top of an empty page has no full stop, as on the desktop; the board has one.

@@ -1937,6 +1937,17 @@
         }
       }
     },
+    "activity.dm": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Direct message"
+          }
+        }
+      }
+    },
     "activity.emptyTitle": {
       "extractionState": "manual",
       "localizations": {
@@ -4628,6 +4639,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "To report something, press and hold the message."
+          }
+        }
+      }
+    },
+    "g4.loading_activity": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loading activity…"
           }
         }
       }

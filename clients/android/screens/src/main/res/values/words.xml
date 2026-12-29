@@ -177,6 +177,7 @@
     <string name="a5_microphone_talk_in_lounge">Talk in %1$s</string>
     <string name="a5_notifications_dilla_can_tell_you_when">Dilla can tell you when someone writes to you directly or calls you. A notification says who and where, never what was written. Everything works without them too.</string>
     <string name="a5_notifications_hear_about_messages_and_calls">Hear about messages and calls</string>
+    <string name="activity_dm">Direct message</string>
     <string name="activity_emptyTitle">Nothing new</string>
     <string name="activity_title">Activity</string>
     <string name="activity_unread">unread</string>
@@ -442,6 +443,7 @@
     <string name="g3_on_for_you_not_yet">On for you. Not yet for %1$s.</string>
     <string name="g3_safety">Safety</string>
     <string name="g3_to_report_something_press_and">To report something, press and hold the message.</string>
+    <string name="g4_loading_activity">Loading activity…</string>
     <string name="g4_mentions_direct_messages_and_missed">Mentions, direct messages and missed calls show up here.</string>
     <string name="g4_activity_earlier">Earlier</string>
     <string name="g4_activity_mentioned_you">mentioned you:</string>

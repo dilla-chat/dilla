@@ -1,0 +1,45 @@
+package chat.dilla.gallery
+
+import chat.dilla.home.ActivityAction
+import chat.dilla.home.ActivityPlace
+import chat.dilla.home.ActivityRow
+import chat.dilla.home.ActivityScreen
+import chat.dilla.home.ActivityState
+import chat.dilla.home.Older
+import chat.dilla.home.TabMarks
+import chat.dilla.home.What
+import chat.dilla.model.Loadable
+import chat.dilla.model.Mark
+
+private fun entry(id: String, person: CastPerson, place: ActivityPlace, time: String, what: What) = ActivityRow.Entry(idOf(id), person.person(), place, time, what)
+private fun inChannel(name: String) = ActivityPlace.Channel(name, Cast.midgard.name)
+
+internal val activity = ActivityState(
+    fresh = Loadable.Ready(listOf(
+        entry("mention-map", Cast.mira, inChannel(Cast.Channels.general), "20:11", What.Mentioned(excerptOf(Cast.Messages.theMap))),
+        entry("dm-outbox", Cast.mira, ActivityPlace.Direct, "20:14", What.Wrote(excerptOf(Cast.Messages.outbox))),
+        entry("call-sam", Cast.sam, ActivityPlace.Direct, "19:02", What.MissedCall),
+    )),
+    earlier = listOf(
+        entry("mention-rota", Cast.bjorn, inChannel(Cast.Channels.random), Cast.times[0], What.Mentioned(excerptOf(Cast.Messages.rotaLooksRight))),
+        entry("mention-loot", Cast.lin, inChannel(Cast.Channels.loot), Cast.times[1], What.Deleted),
+    ),
+    older = Older.Offered, connection = null, callBar = null, main.tabs,
+)
+private val nothing = activity.copy(fresh = Loadable.Ready(emptyList()), earlier = emptyList(), older = Older.None)
+
+private fun afterOn(state: ActivityState, action: ActivityAction): ActivityState = when (action) {
+    is ActivityAction.Dismiss -> state.copy(fresh = (state.fresh as? Loadable.Ready)?.let { ready -> Loadable.Ready(ready.value.filter { it.id != action.id }) } ?: state.fresh, earlier = state.earlier.filter { it.id != action.id })
+    ActivityAction.ShowOlder -> state.copy(older = Older.Loading)
+    ActivityAction.TryAgain -> activity
+    else -> state
+}
+private fun activity(id: String, state: ActivityState) = fixture(id, state, next = ::afterOn) { shown, send -> ActivityScreen(shown, send) }
+
+internal val activityFixtures = listOf(
+    activity("Activity", activity),
+    activity("G-2.2", nothing.copy(fresh = Loadable.Loading)),
+    activity("G-2.3", nothing.copy(tabs = TabMarks(Mark.None, Mark.None))),
+    activity("Activity:state=failed", nothing.copy(fresh = Loadable.Failed)),
+    activity("Activity:state=gone", nothing.copy(fresh = Loadable.Ready(listOf(ActivityRow.Gone(idOf("mention-officers"), Cast.Channels.officers))), tabs = TabMarks(activity.tabs.messages, Mark.Mention(1)))),
+)

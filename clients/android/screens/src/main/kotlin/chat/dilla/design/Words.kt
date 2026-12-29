@@ -873,6 +873,11 @@ object Words {
     fun a5NotificationsHearAboutMessagesAndCalls(): String =
         stringResource(R.string.a5_notifications_hear_about_messages_and_calls)
 
+    /** Direct message */
+    @Composable
+    fun activityDm(): String =
+        stringResource(R.string.activity_dm)
+
     /** Nothing new */
     @Composable
     fun activityEmptyTitle(): String =
@@ -2077,6 +2082,11 @@ object Words {
     @Composable
     fun g3ToReportSomethingPressAnd(): String =
         stringResource(R.string.g3_to_report_something_press_and)
+
+    /** Loading activity… */
+    @Composable
+    fun g4LoadingActivity(): String =
+        stringResource(R.string.g4_loading_activity)
 
     /** Mentions, direct messages and missed calls show up here. */
     @Composable
