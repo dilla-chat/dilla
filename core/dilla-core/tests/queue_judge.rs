@@ -12,6 +12,7 @@ use openmls::treesync::RatchetTree;
 use openmls_basic_credential::SignatureKeyPair;
 use openmls_rust_crypto::{OpenMlsRustCrypto, RustCrypto};
 use openmls_traits::signatures::Signer as _;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tls_codec::{Deserialize as _, SecretVLBytes, Serialize as _};
@@ -842,4 +843,356 @@ fn the_state_says_when_a_leaf_ends_and_whose_context_it_is() {
         members[1].not_after.is_some(),
         "Bob holds his KeyPackage's leaf"
     );
+}
+
+/// The keys that may occur once, counted anew for every question: the rule that `judge_queue` follows
+/// with the keys it has kept from the calls before.
+#[derive(Default)]
+struct CountedAnew {
+    signature: BTreeMap<Vec<u8>, usize>,
+    hpke: BTreeMap<Vec<u8>, usize>,
+}
+
+impl CountedAnew {
+    fn of(ds: &DillaPublicGroup) -> Self {
+        let mut counted = Self::default();
+        for leaf in ds
+            .members()
+            .iter()
+            .map(|m| LeafNodeIndex::new(m.leaf_index))
+        {
+            let leaf = ds.leaf(leaf).expect("a member's leaf");
+            counted.leaf(leaf);
+        }
+        for key in parent_keys(&ds.export_ratchet_tree()) {
+            *counted.hpke.entry(key).or_default() += 1;
+        }
+        counted
+    }
+
+    fn leaf(&mut self, leaf: &LeafNode) {
+        let signature = leaf.signature_key().as_slice().to_vec();
+        *self.signature.entry(signature).or_default() += 1;
+        *self.hpke.entry(encryption_key(leaf)).or_default() += 1;
+    }
+
+    fn package(&mut self, kp: &KeyPackage) {
+        self.leaf(kp.leaf_node());
+        let init = kp.hpke_init_key().as_slice().to_vec();
+        *self.hpke.entry(init).or_default() += 1;
+    }
+
+    fn fits(&self, kp: &KeyPackage, own: usize) -> bool {
+        let once = |keys: &BTreeMap<Vec<u8>, usize>, key: &[u8]| {
+            keys.get(key).copied().unwrap_or_default() <= own
+        };
+        let (init, encryption) = (
+            kp.hpke_init_key().as_slice(),
+            encryption_key(kp.leaf_node()),
+        );
+        once(&self.signature, kp.leaf_node().signature_key().as_slice())
+            && init != encryption
+            && once(&self.hpke, init)
+            && once(&self.hpke, &encryption)
+    }
+}
+
+fn encryption_key(leaf: &LeafNode) -> Vec<u8> {
+    leaf.encryption_key()
+        .tls_serialize_detached()
+        .expect("serialize")[1..]
+        .to_vec()
+}
+
+/// A proposal the instance's queue holds, as the test made it. `kp` is `None` for a Remove.
+struct Held {
+    reference: Vec<u8>,
+    message: MlsMessageOut,
+    kp: Option<KeyPackage>,
+}
+
+struct Numbers(u64);
+
+impl Numbers {
+    /// xorshift64, so that a seed that fails can be run again.
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % n as u64) as usize
+    }
+}
+
+/// A group whose queue changes at random. `packages` is every package that was ever proposed.
+struct Changing {
+    room: Room,
+    held: Vec<Held>,
+    packages: Vec<Package>,
+    numbers: Numbers,
+    refused: usize,
+    merged: usize,
+}
+
+impl Changing {
+    fn hold(&mut self, message: MlsMessageOut, kp: Option<KeyPackage>) {
+        let reference = self.room.queue(&message);
+        if self.held.iter().all(|h| h.reference != reference) {
+            self.held.push(Held {
+                reference,
+                message,
+                kp,
+            });
+        }
+    }
+
+    fn add(&mut self, package: Package) {
+        let kp = package.build();
+        let message = external_propose_add(
+            kp.clone(),
+            self.room.group_id.clone(),
+            GroupEpoch::from(self.room.ds.epoch()),
+            &self.room.instance,
+        )
+        .expect("external Add");
+        self.hold(message, Some(kp));
+        self.packages.push(package);
+    }
+
+    fn unqueue(&mut self, at: usize) {
+        let held = self.held.swap_remove(at);
+        let bytes = tls_codec::VLBytes::from(held.reference)
+            .tls_serialize_detached()
+            .expect("serialize");
+        let reference = openmls::ciphersuite::hash_ref::ProposalRef::tls_deserialize_exact(bytes)
+            .expect("a reference");
+        self.room.ds.remove_proposal(&reference).expect("remove");
+    }
+
+    fn load_again(&mut self, state: &[u8]) {
+        self.room.ds =
+            DillaPublicGroup::import_state(state, &self.room.group_id).expect("import_state");
+    }
+
+    /// Alice commits what fits. `lands` says whether the instance keeps the commit: if not, its handle
+    /// is thrown away with the merged tree and loaded from the state before.
+    fn commit(&mut self, lands: bool) {
+        for at in (0..self.held.len()).rev() {
+            let reference = self.held[at].reference.clone();
+            if self.verdicts(&self.room.ds, true, &[&reference])[0] != QueueVerdict::Fits {
+                self.unqueue(at);
+            }
+        }
+        let before = self.room.ds.export_state();
+        let room = &mut self.room;
+        for held in &self.held {
+            let Ok(DillaProcessed::Proposal(p)) = room
+                .alice
+                .process_message(&room.alice_p, protocol(&held.message))
+            else {
+                panic!("Alice does not take the proposal");
+            };
+            room.alice
+                .store_pending_proposal(&room.alice_p, *p)
+                .expect("store_pending_proposal");
+        }
+        let bundle = room
+            .alice
+            .self_update(&room.alice_p, &room.alice_signer)
+            .expect("Alice commits what fits");
+        let Ok(PublicProcessed::StagedCommit { staged, .. }) = room
+            .ds
+            .process_message(&RustCrypto::default(), protocol(&bundle.commit))
+        else {
+            panic!("the instance takes the commit");
+        };
+        room.ds.merge_commit(*staged).expect("merge");
+        self.held.clear();
+        self.agree();
+        if !lands {
+            self.load_again(&before);
+        }
+        // Alice's commit stands either way: the instance reads it again when it was thrown away.
+        self.room
+            .alice
+            .merge_pending_commit(&self.room.alice_p)
+            .expect("merge");
+        if !lands {
+            let Ok(PublicProcessed::StagedCommit { staged, .. }) = self
+                .room
+                .ds
+                .process_message(&RustCrypto::default(), protocol(&bundle.commit))
+            else {
+                panic!("the instance takes the commit again");
+            };
+            self.room.ds.merge_commit(*staged).expect("merge");
+        }
+        self.merged += 1;
+    }
+
+    fn step(&mut self) {
+        let device = 0x10 + self.packages.len() as u8;
+        let some = |numbers: &mut Numbers, n: usize| (n > 0).then(|| numbers.below(n));
+        match self.numbers.below(12) {
+            // A new device.
+            0..=3 => self.add(Package::honest(device)),
+            // A replaced device, or one of another device's keys: the package it is taken from may be
+            // queued, withdrawn, in the tree or gone from it.
+            4..=6 => {
+                if let Some(at) = some(&mut self.numbers, self.packages.len()) {
+                    let (from, how) = (&self.packages[at], self.numbers.below(4));
+                    let mut package = Package::honest(from.device);
+                    match how {
+                        0 => package.signer = from.signer.clone(),
+                        1 => package.encryption = from.encryption.clone(),
+                        2 => package.init = from.init.clone(),
+                        _ => package.init = from.encryption.clone(),
+                    }
+                    self.add(package);
+                }
+            }
+            // The same proposal again.
+            7 => {
+                if let Some(at) = some(&mut self.numbers, self.held.len()) {
+                    let message = self.held[at].message.clone();
+                    self.hold(message, None);
+                }
+            }
+            // One whose transaction failed goes out of the queue, and sometimes comes back.
+            8 => {
+                if let Some(at) = some(&mut self.numbers, self.held.len()) {
+                    let (message, kp) = (self.held[at].message.clone(), self.held[at].kp.clone());
+                    self.unqueue(at);
+                    if self.numbers.below(2) == 0 {
+                        self.agree();
+                        self.hold(message, kp);
+                    }
+                }
+            }
+            // The Remove of a member, and an Add of it under the key it has.
+            9 => {
+                let members = self.room.ds.members();
+                let member = &members[self.numbers.below(members.len())];
+                if member.leaf_index != 0 {
+                    let remove = external_propose_remove(
+                        LeafNodeIndex::new(member.leaf_index),
+                        self.room.group_id.clone(),
+                        GroupEpoch::from(self.room.ds.epoch()),
+                        &self.room.instance,
+                    )
+                    .expect("external Remove");
+                    self.hold(remove, None);
+                    let key = member.signature_key;
+                    if let Some(from) = self.packages.iter().find(|p| p.signer.public() == key) {
+                        let mut package = Package::honest(from.device);
+                        package.signer = from.signer.clone();
+                        self.add(package);
+                    }
+                }
+            }
+            10 => {
+                let state = self.room.ds.export_state();
+                self.load_again(&state);
+            }
+            _ => {
+                let lands = self.numbers.below(2) == 0;
+                self.commit(lands);
+            }
+        }
+    }
+
+    fn verdicts(
+        &self,
+        ds: &DillaPublicGroup,
+        against_queue: bool,
+        references: &[&[u8]],
+    ) -> Vec<QueueVerdict> {
+        let judged: Vec<QueuedRef<'_>> = references
+            .iter()
+            .map(|reference| QueuedRef {
+                reference,
+                rehearsed: true,
+            })
+            .collect();
+        ds.judge_queue(against_queue, &judged).expect("judge_queue")
+    }
+
+    /// Asks about each proposal alone, then about all, against the queue and without it: the handle that
+    /// has kept keys, one that has just been loaded, and the keys counted anew say the same.
+    fn agree(&mut self) {
+        let fresh = || {
+            DillaPublicGroup::import_state(&self.room.ds.export_state(), &self.room.group_id)
+                .expect("import_state")
+        };
+        let missing: &[u8] = &[7; 32];
+        for against_queue in [true, false] {
+            let mut counted = CountedAnew::of(&self.room.ds);
+            if against_queue {
+                for kp in self.held.iter().filter_map(|h| h.kp.as_ref()) {
+                    counted.package(kp);
+                }
+            }
+            let own = usize::from(against_queue);
+            for held in &self.held {
+                let asked = [held.reference.as_slice(), missing];
+                let kept = self.verdicts(&self.room.ds, against_queue, &asked);
+                assert_eq!(kept, self.verdicts(&fresh(), against_queue, &asked));
+                let fits = held.kp.as_ref().is_none_or(|kp| counted.fits(kp, own));
+                assert_eq!(kept[0] == QueueVerdict::Fits, fits, "{:?}", kept[0]);
+                assert_eq!(kept[1], QueueVerdict::Missing);
+                self.refused += usize::from(!fits);
+            }
+            let all: Vec<&[u8]> = self.held.iter().map(|h| h.reference.as_slice()).collect();
+            assert_eq!(
+                self.verdicts(&self.room.ds, against_queue, &all),
+                self.verdicts(&fresh(), against_queue, &all)
+            );
+        }
+    }
+}
+
+/// What the judge keeps between two calls changes no answer.
+#[test]
+fn a_judge_that_has_kept_keys_answers_as_one_that_reads_them_all() {
+    let (mut refused, mut merged) = (0, 0);
+    for seed in 1..=16 {
+        let mut changing = Changing {
+            room: room(),
+            held: Vec::new(),
+            packages: Vec::new(),
+            numbers: Numbers(seed * 0x9e37_79b9),
+            refused: 0,
+            merged: 0,
+        };
+        for _ in 0..40 {
+            changing.step();
+            changing.agree();
+        }
+        refused += changing.refused;
+        merged += changing.merged;
+    }
+    assert!(refused > 100, "only {refused} refusals were compared");
+    assert!(merged > 20, "only {merged} merges were compared");
+}
+
+/// Every Add is judged when it is queued, against all that are queued before it. That takes one decoding
+/// for each, so twice the Adds are twice the work.
+#[cfg(feature = "test-hooks")]
+#[test]
+fn an_add_is_decoded_once_however_many_are_queued() {
+    for adds in [256, 512] {
+        let mut room = room();
+        for n in 0..adds {
+            let add = room.add(&Package::honest(n as u8));
+            let reference = room.queue(&add);
+            let judged = [QueuedRef {
+                reference: &reference,
+                rehearsed: true,
+            }];
+            assert_eq!(
+                room.ds.judge_queue(true, &judged).expect("judge_queue"),
+                [QueueVerdict::Fits]
+            );
+        }
+        assert_eq!(room.ds.judge_decodes(), adds);
+    }
 }

@@ -3,6 +3,7 @@
 
 use super::state::{DillaPublicGroup, PublicGroupError, openmls};
 use crate::mls::{CIPHERSUITE, DILLA_BINDING, context_extensions, leaf_capabilities};
+use openmls::ciphersuite::hash_ref::ProposalRef;
 use openmls::messages::group_info::VerifiableGroupInfo;
 use openmls::prelude::*;
 use openmls_basic_credential::SignatureKeyPair;
@@ -44,35 +45,67 @@ impl Keys {
         }
     }
 
-    fn add_package(&mut self, kp: &KeyPackage) {
+    fn add_package(&mut self, keys: &PackageKeys) {
         self.add(
-            kp.leaf_node().signature_key().as_slice().to_vec(),
-            [
-                encryption_key(kp.leaf_node()),
-                kp.hpke_init_key().as_slice().to_vec(),
-            ],
+            keys.signature.clone(),
+            [keys.encryption.clone(), keys.init.clone()],
         );
     }
 
-    /// Whether the package's keys occur nowhere else. `counted` says that they are in here once
-    /// themselves.
-    fn fit(&self, kp: &KeyPackage, counted: bool) -> Result<(), &'static str> {
+    fn signatures(&self, key: &[u8]) -> usize {
+        self.signature.get(key).copied().unwrap_or_default()
+    }
+
+    fn hpkes(&self, key: &[u8]) -> usize {
+        self.hpke.get(key).copied().unwrap_or_default()
+    }
+}
+
+/// The keys of an Add's KeyPackage.
+struct PackageKeys {
+    signature: Vec<u8>,
+    encryption: Vec<u8>,
+    init: Vec<u8>,
+}
+
+impl PackageKeys {
+    fn of(kp: &KeyPackage) -> Self {
+        Self {
+            signature: kp.leaf_node().signature_key().as_slice().to_vec(),
+            encryption: encryption_key(kp.leaf_node()),
+            init: kp.hpke_init_key().as_slice().to_vec(),
+        }
+    }
+
+    /// Whether the keys occur nowhere else in the tree and the queue. `counted` says that they are in
+    /// `queue` once themselves.
+    fn fit(&self, tree: &Keys, queue: &Keys, counted: bool) -> Result<(), &'static str> {
         let own = usize::from(counted);
-        let elsewhere =
-            |keys: &BTreeMap<Vec<u8>, usize>, key: &[u8]| keys.get(key).is_some_and(|n| *n > own);
-        let encryption = encryption_key(kp.leaf_node());
-        let init = kp.hpke_init_key().as_slice();
-        if elsewhere(&self.signature, kp.leaf_node().signature_key().as_slice()) {
+        let hpke_elsewhere = |key: &[u8]| tree.hpkes(key) + queue.hpkes(key) > own;
+        if tree.signatures(&self.signature) + queue.signatures(&self.signature) > own {
             return Err("the signature key is in use in the group");
         }
-        if init == encryption.as_slice() || elsewhere(&self.hpke, init) {
+        if self.init == self.encryption || hpke_elsewhere(&self.init) {
             return Err("the init key is in use in the group");
         }
-        if elsewhere(&self.hpke, &encryption) {
+        if hpke_elsewhere(&self.encryption) {
             return Err("the encryption key is in use in the group");
         }
         Ok(())
     }
+}
+
+/// The keys that `judge_queue` has read, so that the next call need not decode them again. It decides
+/// nothing: every call asks the queue which proposals it holds and the group which tree it has, and what
+/// is not known for exactly those is read.
+#[derive(Default)]
+pub(super) struct KnownKeys {
+    /// The keys of the tree with this epoch and tree hash.
+    tree: Option<(u64, Vec<u8>, Keys)>,
+    /// By reference, which is a hash of the proposal; `None` for one that is not an Add.
+    queued: BTreeMap<Vec<u8>, Option<PackageKeys>>,
+    #[cfg(feature = "test-hooks")]
+    decoded: usize,
 }
 
 /// The KeyPackage rules that need no group: suite, version and a leaf that supports what every dilla
@@ -168,37 +201,60 @@ impl DillaPublicGroup {
         against_queue: bool,
         judged: &[QueuedRef<'_>],
     ) -> Result<Vec<QueueVerdict>, PublicGroupError> {
-        let queue: BTreeMap<Vec<u8>, QueuedProposal> = self
-            .group
-            .queued_proposals(&self.store)
-            .map_err(openmls)?
+        let mut known = self.known.lock().unwrap_or_else(|e| e.into_inner());
+        let known = &mut *known;
+        let (epoch, tree_hash) = (self.epoch(), self.tree_hash());
+        let tree = match known.tree.take() {
+            Some((e, hash, keys)) if e == epoch && hash == tree_hash => keys,
+            _ => self.tree_keys(),
+        };
+        let (_, _, tree) = known.tree.insert((epoch, tree_hash, tree));
+
+        let references: BTreeMap<Vec<u8>, ProposalRef> = self
+            .store
+            .queued_references::<_, ProposalRef>(self.group.group_id())?
             .into_iter()
-            .map(|(reference, proposal)| (reference.as_slice().to_vec(), proposal))
+            .map(|reference| (reference.as_slice().to_vec(), reference))
             .collect();
-        let mut keys = Keys::default();
-        for member in self.group.members() {
-            keys.add(member.signature_key, [member.encryption_key]);
+        known.queued.retain(|held, _| references.contains_key(held));
+        let mut decoded: BTreeMap<&[u8], QueuedProposal> = BTreeMap::new();
+        let asked: BTreeSet<&[u8]> = judged.iter().map(|item| item.reference).collect();
+        for (held, reference) in &references {
+            if known.queued.contains_key(held) && !asked.contains(held.as_slice()) {
+                continue;
+            }
+            let queued: QueuedProposal = self
+                .store
+                .queued_proposal(self.group.group_id(), reference)?
+                .ok_or(PublicGroupError::StateMissing)?;
+            #[cfg(feature = "test-hooks")]
+            {
+                known.decoded += 1;
+            }
+            let keys = match queued.proposal() {
+                Proposal::Add(add) => Some(PackageKeys::of(add.key_package())),
+                _ => None,
+            };
+            known.queued.insert(held.clone(), keys);
+            decoded.insert(held, queued);
         }
-        for key in self.parent_keys() {
-            *keys.hpke.entry(key).or_default() += 1;
-        }
+
+        let mut queue = Keys::default();
         if against_queue {
-            for queued in queue.values() {
-                if let Proposal::Add(add) = queued.proposal() {
-                    keys.add_package(add.key_package());
-                }
+            for keys in known.queued.values().flatten() {
+                queue.add_package(keys);
             }
         }
         judged
             .iter()
             .map(|item| {
-                let Some(queued) = queue.get(item.reference) else {
+                let Some(queued) = decoded.get(item.reference) else {
                     return Ok(QueueVerdict::Missing);
                 };
                 let verdict = match queued.proposal() {
                     Proposal::Add(add) => {
                         let kp = add.key_package();
-                        match keys.fit(kp, against_queue) {
+                        match PackageKeys::of(kp).fit(tree, &queue, against_queue) {
                             Ok(()) => self.judge_package(kp, item.rehearsed)?,
                             refused => refused,
                         }
@@ -211,6 +267,23 @@ impl DillaPublicGroup {
                 Ok(verdict.map_or_else(QueueVerdict::Refused, |()| QueueVerdict::Fits))
             })
             .collect()
+    }
+
+    /// How many queued proposals `judge_queue` has decoded since the group was loaded.
+    #[cfg(feature = "test-hooks")]
+    pub fn judge_decodes(&self) -> usize {
+        self.known.lock().unwrap_or_else(|e| e.into_inner()).decoded
+    }
+
+    fn tree_keys(&self) -> Keys {
+        let mut keys = Keys::default();
+        for member in self.group.members() {
+            keys.add(member.signature_key, [member.encryption_key]);
+        }
+        for key in self.parent_keys() {
+            *keys.hpke.entry(key).or_default() += 1;
+        }
+        keys
     }
 
     fn parent_keys(&self) -> impl Iterator<Item = Vec<u8>> {

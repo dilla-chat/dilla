@@ -188,6 +188,33 @@ impl PublicStore {
             .map(|entry| entry.received.clone()))
     }
 
+    /// The references of the group's queued proposals, without decoding the proposals.
+    pub(crate) fn queued_references<K: Serialize, R: DeserializeOwned>(
+        &self,
+        group_id: &K,
+    ) -> Result<Vec<R>, PublicStoreError> {
+        let g = Self::enc(group_id)?;
+        self.lock()
+            .proposals
+            .keys()
+            .filter(|(gid, _)| gid == &g)
+            .map(|(_, reference)| Self::dec(reference))
+            .collect()
+    }
+
+    pub(crate) fn queued_proposal<K: Serialize, R: Serialize, P: DeserializeOwned>(
+        &self,
+        group_id: &K,
+        proposal_ref: &R,
+    ) -> Result<Option<P>, PublicStoreError> {
+        let (g, r) = (Self::enc(group_id)?, Self::enc(proposal_ref)?);
+        self.lock()
+            .proposals
+            .get(&(g, r))
+            .map(|entry| Self::dec(&entry.proposal))
+            .transpose()
+    }
+
     fn put_entity<K: Serialize, V: Serialize>(
         &self,
         group_id: &K,

@@ -1,7 +1,7 @@
 //! The delivery service's view of a group: the public tree, the epoch, the extensions and the leaf
 //! credentials. It holds no group secret and cannot decrypt.
 
-use super::judge::{add_is_usable, key_package_serves_dilla};
+use super::judge::{KnownKeys, add_is_usable, key_package_serves_dilla};
 use super::{PublicStore, PublicStoreError};
 use crate::error::ProtocolError;
 use crate::identity::CredentialIdentity;
@@ -17,6 +17,7 @@ use openmls::messages::group_info::{GroupInfo, VerifiableGroupInfo};
 use openmls::prelude::*;
 use openmls::treesync::{LeafNodeSource, RatchetTree};
 use openmls_traits::signatures::Signer;
+use std::sync::Mutex;
 use tls_codec::{Deserialize as _, Serialize as _};
 
 #[derive(Debug, thiserror::Error)]
@@ -80,6 +81,7 @@ pub enum PublicProcessed {
 pub struct DillaPublicGroup {
     pub(super) group: PublicGroup,
     pub(super) store: PublicStore,
+    pub(super) known: Mutex<KnownKeys>,
     binding: PublicGroupBinding,
 }
 
@@ -189,6 +191,7 @@ impl DillaPublicGroup {
             Self {
                 group,
                 store,
+                known: Mutex::default(),
                 binding,
             },
             info,
@@ -212,6 +215,7 @@ impl DillaPublicGroup {
         Ok(Self {
             group,
             store,
+            known: Mutex::default(),
             binding,
         })
     }
