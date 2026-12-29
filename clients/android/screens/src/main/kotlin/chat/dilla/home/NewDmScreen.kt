@@ -78,8 +78,15 @@ fun NewDmScreen(state: NewDmState, send: (NewDmAction) -> Unit) = BoxWithConstra
 @Composable
 private fun ColumnScope.People(state: NewDmState, people: List<Pickable>, hint: String?, isLow: Boolean, send: (NewDmAction) -> Unit) {
     val list = rememberLazyListState()
-    // The sentence can make the foot the last row of the list, or higher than it was. Whoever has pressed its button sees both, or with large letters at least the button at its end.
-    LaunchedEffect(state.failure) { if (state.failure != null && isLow) snapshotFlow { list.layoutInfo.totalItemsCount }.first { it > people.size + 1 }.let { list.scrollToItem(it - 1, scrollOffset = Int.MAX_VALUE / 2) } }
+    // The sentence can make the foot the last row of the list, or higher than it was. Whoever has pressed its button sees both. With large letters there may be no room for that:
+    // then the sentence is seen from its beginning, as it says what a second try would do.
+    LaunchedEffect(state.failure) {
+        if (state.failure == null || !isLow) return@LaunchedEffect
+        val last = snapshotFlow { list.layoutInfo.totalItemsCount }.first { it > people.size + 2 } - 1
+        list.scrollToItem(last)
+        // The field lies over the upper end of the list.
+        list.scrollToItem(last, -(list.layoutInfo.visibleItemsInfo.firstOrNull { it.contentType == NewDmAction.Search::class }?.size ?: 0))
+    }
     LazyColumn(Modifier.weight(1f).fillMaxWidth().listOfItems(people.size), list) {
         if (hint != null) item(key = "hint", contentType = NewDmAction.Back::class) { DillaText(hint, Type.extraSmall, Modifier.padding(start = Sizes.marginRow, top = Sizes.rowGap, end = Sizes.marginRow), Dilla.colors.textQuiet) }
         stickyHeader(key = "search", contentType = NewDmAction.Search::class) {
@@ -93,9 +100,12 @@ private fun ColumnScope.People(state: NewDmState, people: List<Pickable>, hint: 
         itemsIndexed(people, key = { _, it -> it.person.id.key }, contentType = { _, _ -> Pickable::class }) { at, it ->
             PersonPick(it.person, it.picked, { on -> send(NewDmAction.Pick(it.person.id, on)) }, Modifier.itemOfList(at), enabled = !state.opening && (it.picked || !state.isFull))
         }
-        if (isLow) item(key = "foot", contentType = NewDmAction.Start::class) { Foot(state) { send(NewDmAction.Start) } }
+        if (isLow) {
+            item(key = "about", contentType = NewDmState::class) { About(state) }
+            item(key = "foot", contentType = NewDmAction.Start::class) { Start(state) { send(NewDmAction.Start) } }
+        }
     }
-    if (!isLow) Foot(state) { send(NewDmAction.Start) }
+    if (!isLow) { About(state); Start(state) { send(NewDmAction.Start) } }
 }
 /** So many rows high the page has to be, for the field, the foot and two of them; a sentence in the foot takes a third more. */
 private const val ROWS = 7
@@ -104,9 +114,14 @@ private const val LARGE_ROWS = 10
 private const val FEW_ROWS = 5
 
 @Composable
-private fun Foot(state: NewDmState, onStart: () -> Unit) = Column(Modifier.padding(horizontal = Sizes.marginRow, vertical = Sizes.rowGap), Arrangement.spacedBy(Sizes.rowGap)) {
+private fun About(state: NewDmState) = Column(Modifier.padding(start = Sizes.marginRow, top = Sizes.rowGap, end = Sizes.marginRow), Arrangement.spacedBy(Sizes.rowGap)) {
     if (state.hidesChosen) DillaText(Words.g1NPicked(state.chosen), Type.`interface`, color = Colors.textStrong)
     DillaText(Words.shellDmsGroupLimit(state.most), Type.`interface`, color = Dilla.colors.textQuiet)
+}
+
+/** What became of it, and the button. */
+@Composable
+private fun Start(state: NewDmState, onStart: () -> Unit) = Column(Modifier.padding(horizontal = Sizes.marginRow, vertical = Sizes.rowGap), Arrangement.spacedBy(Sizes.rowGap)) {
     state.failure?.let { FieldError(it.words(isGroup = state.button == NewDmButton.StartGroup)) }
     DillaButton(if (state.button == NewDmButton.StartGroup) Words.shellDmsStartGroup() else Words.shellDmsOpen(), onStart, enabled = state.canStart, busy = state.opening)
 }

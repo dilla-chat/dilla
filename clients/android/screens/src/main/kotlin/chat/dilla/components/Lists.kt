@@ -41,11 +41,11 @@ internal fun <T> rememberStill(now: List<T>, list: LazyListState = rememberLazyL
     if (!isTouched) {
         val before = drawn.rows
         drawn.rows = now
-        // By itself the list would keep the highest row in sight in its place: what came above it would be out of sight, and if that row went to the top the reader would go with it.
-        if (before.firstOrNull()?.let(id) != now.firstOrNull()?.let(id)) SideEffect {
+        // By itself the list would keep the highest row in sight in its place: what came above it would be out of sight, and if that row went up the reader would go with it.
+        if (before !== now) SideEffect {
             Snapshot.withoutReadObservation {
-                if (list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset <= near) list.requestScrollToItem(0, list.firstVisibleItemScrollOffset)
-                else list.holdWithout(before.map(id), now.map(id))
+                if (list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > near) list.holdWithout(before, now, id)
+                else if (before.firstOrNull()?.let(id) != now.firstOrNull()?.let(id)) list.requestScrollToItem(0, list.firstVisibleItemScrollOffset)
             }
         }
     }
@@ -62,12 +62,16 @@ internal fun <T> rememberStill(now: List<T>, list: LazyListState = rememberLazyL
 private class Drawn<T>(var rows: List<T>)
 
 /** Where a row in sight has gone up past others: the highest that has not, and is not cut by the upper edge, stays in its place. */
-private fun LazyListState.holdWithout(before: List<Any>, now: List<Any>) {
-    val places = now.withIndex().associate { (at, id) -> id to at }
-    fun hasGoneUp(at: Int): Boolean { val place = places[before[at]] ?: return false; return (0 until at).any { (places[before[it]] ?: -1) > place } }
-    val (gone, rest) = layoutInfo.visibleItemsInfo.filter { it.index in before.indices }.partition { hasGoneUp(it.index) }
+private fun <T> LazyListState.holdWithout(before: List<T>, now: List<T>, id: (T) -> Any) {
+    val inSight = layoutInfo.visibleItemsInfo.filter { it.index in before.indices }
+    // Mostly rows came above or below them all, and those in sight are as they were. That is seen without a look at every row.
+    fun haveMoved(by: Int) = inSight.any { row -> now.getOrNull(row.index + by)?.let(id) != id(before[row.index]) }
+    if (!haveMoved(0) || !haveMoved(now.size - before.size)) return
+    val places = now.withIndex().associate { (at, row) -> id(row) to at }
+    fun hasGoneUp(at: Int): Boolean { val place = places[id(before[at])] ?: return false; return (0 until at).any { (places[id(before[it])] ?: -1) > place } }
+    val (gone, rest) = inSight.partition { hasGoneUp(it.index) }
     if (gone.isEmpty()) return
-    val stay = rest.filter { before[it.index] in places }
+    val stay = rest.filter { id(before[it.index]) in places }
     val held = stay.firstOrNull { it.offset >= 0 } ?: stay.firstOrNull() ?: return
-    requestScrollToItem(places.getValue(before[held.index]), -held.offset)
+    requestScrollToItem(places.getValue(id(before[held.index])), -held.offset)
 }

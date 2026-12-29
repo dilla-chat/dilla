@@ -74,7 +74,7 @@ Read `2026-12-25-phone-screens-iphone-after-task-6.md` and the file for task 7 f
 - `NewDmFailure`: `NoAnswer`, `CannotReceive`, `TooMany`, `Failed(code)`. **The next pick takes it away.** Actions: `Back`, `Search(query)`, `Pick(id, on)`, `Start`, `TryAgain`.
 
 ### Rules
-- **A list whose rows change places stays still under a finger:** a press opens the row it began on. Whoever is at the top sees what comes there; whoever has gone down stays where they are. **Also when the highest row in sight is the one that goes to the top:** the list must not follow it, and the rows below it stay to the pixel. The same holds for Activity. The rows of Home do not change places by themselves.
+- **A list whose rows change places stays still under a finger:** a press opens the row it began on. Whoever is at the top sees what comes there; whoever has gone down stays where they are. **Also when the highest row in sight is one that goes up,** to the top or below a row that stands there already: the list must not follow it, and the rows below it stay to the pixel. The same holds for Activity. The rows of Home do not change places by themselves.
 - Loading: grey bars, and the header says "Loading conversations…". Without a connection the rows stay as they were, below the line that says so. With nobody online the header has only the number of conversations and no dot.
 - The two buttons of the header are read after the title and its line, "Search" first.
 - `most` counts the person too: nine others at most. Then the rows that are not ticked are off. `chosen` counts also those that the search does not show now.
@@ -93,7 +93,7 @@ Read `2026-12-25-phone-screens-iphone-after-task-6.md` and the file for task 7 f
   | the rest | `Failed(code)` | the desktop's sentence with the code, never the server's words | on |
 
 - **A try again for a group makes a second group today:** the engine takes a new key for each request. It is to keep one key for one choice (backlog, desktop and phones). Then `NoAnswer` may say "Try again" for a group as well: only `NewDmFailure.words` changes, no type.
-- **When it fails, the sentence and the button are in sight,** also on 360 x 640 beside the keyboard, where they are the last row of the list and the sentence has made that row higher: the list goes to its end, once. With large letters the row can be higher than the view, and then its end with the button is seen.
+- **When it fails, the sentence and the button are in sight,** also on 360 x 640 beside the keyboard, where they are the last row of the list and the sentence has made that row higher: the list goes to its end, once. Where the two do not both fit, with large letters, **the beginning of the sentence is in sight, right below the search field, and not the button:** it warns of a second group.
 - **An error before anything was sent is no answer in doubt:** the engine's own errors of that kind mean that there is no group, so they are `Failed(code)`, not `NoAnswer`.
 - While the conversation is opened nothing is pressed twice.
 - **Under a title (`PhoneHeader`) stands a sentence, `sub`, or names, `about`.** A sentence wraps and is never cut; the header grows with it. Names, as "Midgard Crew · 5 members", take two lines at most and then end in "…". The title itself is one line.

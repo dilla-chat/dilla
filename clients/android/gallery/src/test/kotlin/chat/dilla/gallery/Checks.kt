@@ -176,8 +176,8 @@ val everyTargetIsLarge = Check { shown ->
             }
             return length to other
         }
-        // One that the edge of its list cuts can be scrolled whole: a step of the walk may leave it a little short at both ends.
-        val least = Sizes.touchTarget.value - if (node.scrolls() && node.boundsInRoot.height < node.size.height - ROUNDING) 2 else 1
+        // One that is large enough and that the edge of its list cuts can be scrolled whole: a step of the walk may leave it a little short at both ends.
+        val least = Sizes.touchTarget.value - if (node.scrolls() && node.size.height >= Sizes.touchTarget.value * node.inDp && node.boundsInRoot.height < node.size.height - ROUNDING) 2 else 1
         val reached = node.points().asSequence().filter { tapped(it) == node.id }
         if (node.id !in stops) return@mapNotNull if (reached.none() || node.hasTwin()) null else "a finger finds ${node.called}, a screen reader does not"
         val tries = reached.map { reach(it, 1f, 0f) to reach(it, 0f, 1f) }

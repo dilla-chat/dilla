@@ -82,6 +82,7 @@ class KeyboardTest : OnPhone(conversation) {
         if (event.action == KeyEvent.ACTION_DOWN) keyboard().run { finishComposingText(); commitText(if (event.keyCode == KeyEvent.KEYCODE_ENTER) "\n" else event.unicodeChar.toChar().toString(), 1) }
         return true
     }
+    private fun write(words: String) { compose.runOnUiThread { keyboard().commitText(words, 1) }; compose.waitForIdle() }
     private fun compose(word: String) { compose.runOnUiThread { keyboard().setComposingText(word, 1) }; compose.waitForIdle() }
     private fun down(key: Int, repeat: Int = 0, meta: Int = 0, device: Int = KEYBOARD_ID, flags: Int = 0) = event(KeyEvent.ACTION_DOWN, key, repeat, meta, device, flags)
     private fun press(key: Int, meta: Int = 0, device: Int = KEYBOARD_ID, flags: Int = 0) { down(key, 0, meta, device, flags); event(KeyEvent.ACTION_UP, key, 0, meta, device, flags) }
@@ -141,7 +142,7 @@ class KeyboardTest : OnPhone(conversation) {
         assertEquals("the next press sends", 1, sends())
     }
 
-    /** The one of the emulator does. Without a word that it has open, Enter is the page's before it is the method's. */
+    /** Google's does: the line that it writes is the press. */
     @Test fun enterSendsAlsoWhereTheInputMethodWouldWriteALine() {
         method = ::writesAll
         page {
@@ -162,12 +163,55 @@ class KeyboardTest : OnPhone(conversation) {
             for (repeat in 1..3) down(KeyEvent.KEYCODE_ENTER, repeat)
             event(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER)
             assertEquals("the word is taken, once", 0 to "here it is橋", sends() to written())
+            // It has no word any more.
+            method = { false }
             press(KeyEvent.KEYCODE_ENTER)
             assertEquals(1, sends())
         }
         // Its Escape gives up the word, and not the answer.
         method = { true }
         page(open.copy(reply = ReplyLine.To("Mira", excerptOf("send me the map")))) { compose("はし"); press(KeyEvent.KEYCODE_ESCAPE); assertEquals(0, sent.count { it is FieldAction.Cancel }) }
+    }
+
+    /** Some show the word in their own bar only, and to the field there is none. They have the key first all the same. */
+    @Test fun aWordThatTheFieldDoesNotKnowOfIsNotSent() {
+        method = { event -> if (event.action == KeyEvent.ACTION_DOWN && event.keyCode == KeyEvent.KEYCODE_ENTER) keyboard().commitText("橋", 1); true }
+        page { press(KeyEvent.KEYCODE_ENTER); assertEquals(0 to "here it is橋", sends() to written()) }
+        // It takes the word without a letter to the field.
+        method = { true }
+        page { press(KeyEvent.KEYCODE_ENTER); assertEquals(0 to "here it is", sends() to written()) }
+        page(open.copy(reply = ReplyLine.To("Mira", excerptOf("send me the map")))) { press(KeyEvent.KEYCODE_ESCAPE); assertEquals("its Escape neither", 0, sent.count { it is FieldAction.Cancel }) }
+    }
+
+    /** Only the one line that the method wrote for this press counts as one, and only that goes. */
+    @Test fun nothingButTheLineOfThePressIsAPress() {
+        fun stays(where: String, text: String) = assertEquals(where, 0 to text, sends() to written())
+        page { method = { true }; press(KeyEvent.KEYCODE_ENTER); write("a pasted text\n"); stays("pasted", "here it is" + "a pasted text\n") }
+        page { method = { true }; press(KeyEvent.KEYCODE_ENTER); write("\n\n"); stays("two lines", "here it is\n\n") }
+        page { method = { true }; press(KeyEvent.KEYCODE_ENTER); write("橋"); write("\n"); stays("the press was for the word", "here it is橋\n") }
+        page {
+            method = { true }
+            press(KeyEvent.KEYCODE_ENTER)
+            press(KeyEvent.KEYCODE_V, meta = KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON)
+            write("\n")
+            stays("another key came between", "here it is\n")
+        }
+        page {
+            method = { true }
+            press(KeyEvent.KEYCODE_ENTER)
+            compose.runOnUiThread { keyboard().setSelection(4, 4) }
+            compose.waitForIdle()
+            write("\n")
+            stays("the cursor went elsewhere", "here\n it is")
+        }
+        // In the middle of the text the line goes from there.
+        page {
+            method = ::writesAll
+            compose.runOnUiThread { keyboard().setSelection(4, 4) }
+            compose.waitForIdle()
+            press(KeyEvent.KEYCODE_ENTER)
+            assertEquals("here it is", (sent.last { it is FieldAction.Send } as FieldAction.Send).written.text)
+        }
     }
 
     /** Many keep the last word open while one types. What they pass on, or write a line for, they did not want for the word. */

@@ -192,6 +192,18 @@ class DmsTest : OnPhone(home) {
         }
     }
 
+    /** One for the conversation that is first already, and one for the highest row in sight. */
+    @Test fun twoMessagesAtOncePullNobodyAlong() {
+        var shown by mutableStateOf(List(100) { row("Nr $it") })
+        show({ DmsScreen(dms.copy(rows = Loadable.Ready(shown))) { sent += it } }) {
+            compose.onNode(hasScrollToIndexAction()).performScrollToIndex(60)
+            val before = stop("Nr 61").positionInRoot.y
+            compose.runOnIdle { shown = listOf(shown[0], shown[60]) + shown.filterIndexed { at, _ -> at != 0 && at != 60 } }
+            compose.waitForIdle()
+            assertEquals(before, stop("Nr 61").positionInRoot.y, 1f)
+        }
+    }
+
     // Whom to write to
 
     private val people = (whom.people as Loadable.Ready).value
@@ -337,8 +349,10 @@ class DmsTest : OnPhone(home) {
                 compose.waitForIdle()
                 compose.runOnIdle { shown = many.copy(failure = failure) }
                 compose.waitForIdle()
-                assertWhole("the button at $text", compose.onNode(start).fetchSemanticsNode())
-                if (text == 1f) assertWhole("the sentence", stops().first { it.speech().any { words -> if (failure == NewDmFailure.NoAnswer) "group was made" in words else "E_INTERNAL" in words } })
+                val sentence = stops().first { it.speech().any { words -> if (failure == NewDmFailure.NoAnswer) "group was made" in words else "E_INTERNAL" in words } }
+                val under = field().fetchSemanticsNode().boundsInRoot.bottom
+                assertTrue("the sentence at $text begins at ${sentence.positionInRoot.y}, the field ends at $under", sentence.positionInRoot.y >= under && sentence.boundsInRoot.height >= 20 * text * sentence.density)
+                if (text == 1f) { assertWhole("the button", compose.onNode(start).fetchSemanticsNode()); assertWhole("the sentence", sentence) }
                 // It is no hold: who scrolls away stays away.
                 compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
                 compose.runOnIdle { shown = shown.copy(query = "n") }
