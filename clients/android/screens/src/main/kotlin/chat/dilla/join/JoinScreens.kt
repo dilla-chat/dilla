@@ -124,7 +124,8 @@ fun JoinScreen(state: JoinState, send: (JoinAction) -> Unit) = OnboardingPage(
     val canConnect = host != null && state.problem == null
     LabelledField(
         Words.onboardingConnectInvite(), state.invite.text, { send(JoinAction.Edit(Secret(it))) }, FieldKind.Invite, busy = state.busy, hint = Words.a1StartHttps(), error = wrong,
-        onDone = { if (canConnect) send(JoinAction.Connect) },
+        // After a lost connection it is the "Try again" of the banner.
+        onDone = { if (canConnect || host != null && state.problem == InviteProblem.Failed) send(JoinAction.Connect) },
     )
     if (wrong != null) FieldError(wrong)
     val isClosed = state.problem == InviteProblem.NoNewAccounts

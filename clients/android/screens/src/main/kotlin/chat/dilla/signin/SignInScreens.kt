@@ -110,7 +110,7 @@ private fun StartPage(state: StartState, send: (StartAction) -> Unit) = Onboardi
         is Unfinished.Unknown -> {
             NotMade(unfinished.failure, unfinished.instance, onTryAgain = null, mayExist = true)
             AccountUnknown(unfinished.instance.shown, under, onAskAgain = if (unfinished.asking || unfinished.failure.hasToWait) null else ({ send(StartAction.AskAgain) }), unfinished.isMade)
-            TextButton(Words.bootRevokedAction(), { send(StartAction.ForgetDevice) }, Modifier.fillMaxWidth(), quiet = true)
+            TextButton(Words.bootRevokedAction(), { send(StartAction.ForgetDevice) }, Modifier.fillMaxWidth(), quiet = true, enabled = !state.checking)
         }
     }
     // While something is checked or wrong, the page is about that alone.

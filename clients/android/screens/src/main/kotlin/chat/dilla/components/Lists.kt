@@ -39,11 +39,14 @@ internal fun <T> rememberStill(now: List<T>, list: LazyListState = rememberLazyL
     val drawn = remember { Drawn(now) }
     val near = with(LocalDensity.current) { if (edge == Dp.Infinity) Int.MAX_VALUE else edge.roundToPx() }
     if (!isTouched) {
-        val isNew = drawn.rows.firstOrNull()?.let(id) != now.firstOrNull()?.let(id)
+        val before = drawn.rows
         drawn.rows = now
-        // By itself the list would keep the row that was the first in its place, and what came above it out of sight.
-        if (isNew) SideEffect {
-            Snapshot.withoutReadObservation { if (list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset <= near) list.requestScrollToItem(0, list.firstVisibleItemScrollOffset) }
+        // By itself the list would keep the highest row in sight in its place: what came above it would be out of sight, and if that row went to the top the reader would go with it.
+        if (before.firstOrNull()?.let(id) != now.firstOrNull()?.let(id)) SideEffect {
+            Snapshot.withoutReadObservation {
+                if (list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset <= near) list.requestScrollToItem(0, list.firstVisibleItemScrollOffset)
+                else list.holdWithout(before.map(id), now.map(id))
+            }
         }
     }
     val touch = Modifier.pointerInput(Unit) {
@@ -57,3 +60,14 @@ internal fun <T> rememberStill(now: List<T>, list: LazyListState = rememberLazyL
     return Still(drawn.rows, list, touch, isTouched)
 }
 private class Drawn<T>(var rows: List<T>)
+
+/** Where a row in sight has gone up past others: the highest that has not, and is not cut by the upper edge, stays in its place. */
+private fun LazyListState.holdWithout(before: List<Any>, now: List<Any>) {
+    val places = now.withIndex().associate { (at, id) -> id to at }
+    fun hasGoneUp(at: Int): Boolean { val place = places[before[at]] ?: return false; return (0 until at).any { (places[before[it]] ?: -1) > place } }
+    val (gone, rest) = layoutInfo.visibleItemsInfo.filter { it.index in before.indices }.partition { hasGoneUp(it.index) }
+    if (gone.isEmpty()) return
+    val stay = rest.filter { before[it.index] in places }
+    val held = stay.firstOrNull { it.offset >= 0 } ?: stay.firstOrNull() ?: return
+    requestScrollToItem(places.getValue(before[held.index]), -held.offset)
+}

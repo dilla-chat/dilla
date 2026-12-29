@@ -7,15 +7,18 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -42,6 +45,7 @@ import chat.dilla.design.Type
 import chat.dilla.design.Words
 import chat.dilla.model.BannerKind
 import chat.dilla.model.Loadable
+import kotlinx.coroutines.flow.first
 
 /** Whom to write to: one opens a conversation, more of them a group. */
 @Composable
@@ -73,7 +77,10 @@ fun NewDmScreen(state: NewDmState, send: (NewDmAction) -> Unit) = BoxWithConstra
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ColumnScope.People(state: NewDmState, people: List<Pickable>, hint: String?, isLow: Boolean, send: (NewDmAction) -> Unit) {
-    LazyColumn(Modifier.weight(1f).fillMaxWidth().listOfItems(people.size)) {
+    val list = rememberLazyListState()
+    // The sentence can make the foot the last row of the list, or higher than it was. Whoever has pressed its button sees both, or with large letters at least the button at its end.
+    LaunchedEffect(state.failure) { if (state.failure != null && isLow) snapshotFlow { list.layoutInfo.totalItemsCount }.first { it > people.size + 1 }.let { list.scrollToItem(it - 1, scrollOffset = Int.MAX_VALUE / 2) } }
+    LazyColumn(Modifier.weight(1f).fillMaxWidth().listOfItems(people.size), list) {
         if (hint != null) item(key = "hint", contentType = NewDmAction.Back::class) { DillaText(hint, Type.extraSmall, Modifier.padding(start = Sizes.marginRow, top = Sizes.rowGap, end = Sizes.marginRow), Dilla.colors.textQuiet) }
         stickyHeader(key = "search", contentType = NewDmAction.Search::class) {
             Box(Modifier.background(Colors.ground).padding(start = Sizes.marginRow, top = Sizes.rowGap, end = Sizes.marginRow, bottom = Sizes.chipGap)) {

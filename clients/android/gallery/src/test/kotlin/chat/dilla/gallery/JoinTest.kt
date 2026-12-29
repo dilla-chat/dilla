@@ -137,6 +137,28 @@ class JoinTest : OnPhone(join) {
         show({ JoinScreen(JOIN.copy(problem = InviteProblem.Failed)) {} }) { assertEquals(Cast.Invites.raid, fieldText("Invite link")) }
     }
 
+    /** The keyboard's Go is the banner's "Try again" then. After what an invite cannot mend it is nothing. */
+    @Test fun goTriesALostConnectionAgain() {
+        for ((problem, sends) in listOf(null to 1, InviteProblem.Failed to 1, InviteProblem.Expired to 0, InviteProblem.NotAnInvite to 0)) {
+            val sent = mutableListOf<JoinAction>()
+            show({ JoinScreen(JOIN.copy(problem = problem)) { sent += it } }) {
+                compose.onNode(hasSetTextAction()).performClick().performImeAction()
+                assertEquals("$problem", sends, sent.count { it == JoinAction.Connect })
+            }
+        }
+    }
+
+    @Test fun nobodyForgetsWhileAnAddressIsChecked() {
+        for (checking in listOf(false, true)) {
+            val sent = mutableListOf<StartAction>()
+            show({ StartScreen(DOUBT.copy(checking = checking)) { sent += it } }) {
+                assertEquals("checking $checking", checking, isOff("Forget this device"))
+                button("Forget this device").performScrollTo().fetchSemanticsNode().press()
+                assertEquals(if (checking) 0 else 1, sent.count { it == StartAction.ForgetDevice })
+            }
+        }
+    }
+
     @Test fun aTurnedPhoneKeepsTheForm() = gallery("id" to "Account") { scenario ->
         compose.onNode(hasSetTextAction() and hasText("Username")).performTextReplacement("adam")
         compose.onNode(hasSetTextAction() and hasText("Password")).performTextReplacement("half a pass")
