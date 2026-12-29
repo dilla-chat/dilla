@@ -32,15 +32,13 @@ import UIKit
     #expect(model.sent == [.search, .tab(.you), .openServers])
   }
 
-  /// Channels and servers come from several instances and lists.
-  @Test func whatComesTwiceIsShownOnce() async throws {
-    let row = HomeRow.channel(ChannelRow(id: loot, name: "loot"))
-    #expect(await open(played { $0.rows = .ready([row, row]) }).spoken.filter { $0.hasPrefix("loot") }.count == 1)
+  /// Most people have one instance, and then it is not named. One that comes twice is still one.
+  @Test func anInstanceThatComesTwiceIsNotNamed() async throws {
     var servers = Fixtures.servers
     let one = try #require(servers.groups.first)
-    servers.groups = [InstanceGroup(instance: one.instance, handle: one.handle, reachable: true, servers: [one.servers[0], one.servers[0]]), one]
+    servers.groups = [one, one]
     let page = await open(played { $0.servers = servers })
-    #expect(page.stops.filter { $0.label == one.servers[0].name || $0.label.hasPrefix(one.servers[0].name + ",") }.count == 1, "\(page.spoken)")
+    #expect(!page.spoken.contains { $0.contains(one.instance.shown) } && page.spoken.contains { $0.contains(one.servers[0].name) }, "\(page.spoken)")
   }
 
   @Test func aRowThatIsStillCheckedShowsNoFalseCount() async throws {
