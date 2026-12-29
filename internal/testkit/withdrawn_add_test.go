@@ -115,17 +115,23 @@ func TestAWithdrawnAddIsCommittedAndTakenOutWhateverTheReason(t *testing.T) {
 	})
 }
 
-// protocol/02 invariant 11: the history that a heal replays is not judged by what holds today.
-func TestAHealTakesAnAddWhateverBecameOfItsDevice(t *testing.T) {
-	for _, scenario := range []string{"heal_add_of_the_backup.scn", "heal_add_of_the_tail.scn"} {
-		t.Run(scenario, func(t *testing.T) {
-			eachLostPlace(t, scenario, func(t *testing.T, h *testkit.Harness) {
-				if n := liveMembers(t, h, textGroupOf(t, h.Repo(), withdrawnChannel).GroupID); n != 2 {
-					t.Errorf("%d members after the heal and alice's commit, want alice and bob", n)
-				}
-			})
-		})
-	}
+// protocol/02 invariant 11: the history that a heal replays is not judged by what holds today. Here the Add is in the
+// backup.
+func TestAHealTakesAnAddOfTheBackupWhateverBecameOfItsDevice(t *testing.T) {
+	aliceAndBobAreLeftAfterTheHeal(t, "heal_add_of_the_backup.scn")
+}
+
+// Here the Add is in the tail that the healer uploads.
+func TestAHealTakesAnAddOfTheTailWhateverBecameOfItsDevice(t *testing.T) {
+	aliceAndBobAreLeftAfterTheHeal(t, "heal_add_of_the_tail.scn")
+}
+
+func aliceAndBobAreLeftAfterTheHeal(t *testing.T, scenario string) {
+	eachLostPlace(t, scenario, func(t *testing.T, h *testkit.Harness) {
+		if n := liveMembers(t, h, textGroupOf(t, h.Repo(), withdrawnChannel).GroupID); n != 2 {
+			t.Errorf("%d members after the heal and alice's commit, want alice and bob", n)
+		}
+	})
 }
 
 // protocol/02 invariant 4: the first member to come back ends an epoch whose Add has ended.

@@ -63,6 +63,9 @@ const (
 type HostOptions struct {
 	// DataDir holds the SQLite file, the wazero cache and the snapshots; use t.TempDir().
 	DataDir string
+	// WasmCacheDir is where the compiled wasi core is kept, in place of DataDir. Hosts may share one, also at the
+	// same time: wazero writes an entry under a name of its own and renames it. Ignored when Wasm is set.
+	WasmCacheDir string
 	// CorePath is the wasm32-wasip1 build of dilla-core-wasi. Ignored when Wasm is set.
 	CorePath string
 	// Wasm is a runtime the caller owns and keeps across hosts; nil means NewHost compiles one
@@ -305,8 +308,12 @@ func NewHost(ctx context.Context, o HostOptions) (*Host, error) {
 		if err != nil {
 			return nil, fmt.Errorf("dilladtest: read the wasi core %q: %w", o.CorePath, err)
 		}
+		cacheDir := o.WasmCacheDir
+		if cacheDir == "" {
+			cacheDir = filepath.Join(o.DataDir, "wazero-cache")
+		}
 		h.wasm, err = mlswasi.New(ctx, module, mlswasi.Options{
-			CacheDir: filepath.Join(o.DataDir, "wazero-cache"),
+			CacheDir: cacheDir,
 			Now:      clk.Now,
 		})
 		if err != nil {
