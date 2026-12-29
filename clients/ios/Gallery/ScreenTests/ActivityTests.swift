@@ -125,6 +125,22 @@ import UIKit
     #expect(page.spoken.contains("New · 61"))
   }
 
+  /// Whatever it is given: with an id twice it would end the app as soon as the order changes.
+  @Test func aListTakesNoIdTwice() async throws {
+    struct Line: Identifiable, Equatable { let id: Int }
+    struct Lines: View {
+      let model: Played<[Int], Int>
+      var body: some View { StillList(rows: model.state.map(Line.init), padding: 0) { Text(verbatim: "row \($0.id)").frame(height: Sizes.pictureTile) } }
+    }
+    let model = Played<[Int], Int>(Array(0..<20) + [3]), page = await Hosted(Lines(model: model), size: CGSize(width: 390, height: 400)), list = try #require(page.views(UIScrollView.self).first)
+    #expect(abs(list.contentSize.height - 20 * Sizes.pictureTile) < 1, "\(list.contentSize.height)")
+    list.setContentOffset(CGPoint(x: 0, y: 3 * Sizes.pictureTile), animated: false)
+    await page.settle()
+    model.state = [4] + (0..<20).filter { $0 != 4 } + [4, 3]
+    await page.settle(frames: 8)
+    #expect(abs(list.contentSize.height - 20 * Sizes.pictureTile) < 1 && page.spoken.contains("row 5"), "\(page.spoken)")
+  }
+
   /// It is in one list, and should it be in both, it is new.
   @Test func aRowThatComesTwiceIsShownOnce() async throws {
     let row = entry(.missedCall, id: "a", place: .direct, time: "19:02"), model = model { ($0.fresh, $0.earlier, $0.older) = (.ready([row]), [row], .none) }, page = await open(model)

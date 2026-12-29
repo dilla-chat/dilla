@@ -61,7 +61,7 @@ import UIKit
   @Test func theSheetOfAConversationOffersWhatFits() async throws {
     let sheet = { (isUnread: Bool, muted: Bool) in DmSheet.actions(id: self.mira, title: "Mira", isUnread: isUnread, muted: muted) }
     let model = dms { $0.sheet = sheet(true, false) }, page = await open(model)
-    #expect(page.spoken == ["Conversation actions", "Mira", "Mark as read", "Mute", "Notify · default"], "and nothing behind it")
+    #expect(page.spoken == ["Conversation actions · 3 actions", "Mira", "Mark as read", "Mute", "Notify · default"], "and nothing behind it")
     for name in ["Mark as read", "Mute", "Notify"] { try await page.press(name) }
     #expect(page.escape() && model.sent == [.markRead(id: mira), .mute(id: mira, on: true), .askNotify(id: mira), .closeSheet])
     let other = dms { $0.sheet = sheet(false, true) }, second = await open(other)

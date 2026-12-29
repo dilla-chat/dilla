@@ -11,6 +11,8 @@ struct BannerView: View {
   var isBusy = false
   /// The number in it counts down.
   var isCountdown = false
+  /// It is announced as it comes, unless the page does so.
+  var saysItself = true
 
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: Sizes.radiusButton)
@@ -30,7 +32,7 @@ struct BannerView: View {
     .overlay(alignment: .leading) { edge.frame(width: Sizes.bannerEdge) }
     .clipShape(shape)
     .overlay { shape.strokeBorder(look.contrast && kind == .warning ? Colors.warn : look.colors.cardEdge).mask { Rectangle().padding(.leading, Sizes.bannerEdge) } }
-    .announced([text, detail].compactMap(\.self).joined(separator: " "), isCountdown: isCountdown)
+    .modifier(SaidByItself(text: saysItself ? [text, detail].compactMap(\.self).joined(separator: " ") : nil, isCountdown: isCountdown))
   }
 
   private var edge: Color {
@@ -40,4 +42,10 @@ struct BannerView: View {
     case .error: Colors.danger
     }
   }
+}
+
+private struct SaidByItself: ViewModifier {
+  let text: String?
+  let isCountdown: Bool
+  func body(content: Content) -> some View { if let text { content.announced(text, isCountdown: isCountdown) } else { content } }
 }

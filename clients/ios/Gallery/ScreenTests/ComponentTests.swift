@@ -276,7 +276,7 @@ import UIKit
     #expect(offered.map(\.name) == ["Message actions", "Copy text", "Thumbs up, 3 reactions", "Who reacted"])
     #expect(offered[2].run() && sent.sent == [.whoReacted(thumb)])
     let sheet = await Hosted(MessageActions(message: message, recent: [thumb], onAction: { _ in }, onClose: {}))
-    #expect(sheet.spoken == ["Message actions", "Copy text"])
+    #expect(sheet.spoken == ["Message actions · 1 action", "Copy text"])
   }
 
   /// Shown without a finger, and hidden again when the message becomes another one.

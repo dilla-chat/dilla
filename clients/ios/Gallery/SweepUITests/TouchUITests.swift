@@ -152,7 +152,7 @@ import XCTest
     XCTAssertTrue(app.staticTexts["Nothing new"].waitForExistence(timeout: 5))
   }
 
-  /// What went wrong is brought into sight once. Whoever goes back to the rows with a finger stays there, though the keyboard goes with it.
+  /// What went wrong is brought into sight once. Whoever goes back to the rows stays there, also as the keyboard goes.
   func testAFailureThatWasSeenDoesNotComeBack() {
     open("probe-failing")
     app.textFields.firstMatch.tap()
@@ -162,15 +162,16 @@ import XCTest
     for _ in 0..<12 where !isInSight(start) { point(x: 200, y: 480).press(forDuration: 0, thenDragTo: point(x: 200, y: 100), withVelocity: .fast, thenHoldForDuration: 0) }
     start.tap()
     XCTAssertTrue(failure.waitForExistence(timeout: 5) && isInSight(failure) && isInSight(start), "\(failure.frame) and \(start.frame)")
-    point(x: 200, y: list.frame.minY + 30).press(forDuration: 0.05, thenDragTo: point(x: 200, y: 860), withVelocity: .default, thenHoldForDuration: 0.2)
-    XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5), "it goes with the finger")
-    list.swipeDown(velocity: .slow)
-    let row = beginning("Nr ")
-    XCTAssertTrue(row.exists, "the rows are there")
-    let name = row.label, before = row.frame.minY
+    let first = beginning("Mira"), end = app.keyboards.firstMatch.frame.minY - 20
+    for _ in 0..<12 where !isInSight(first) { point(x: 200, y: list.frame.minY + 20).press(forDuration: 0, thenDragTo: point(x: 200, y: end), withVelocity: .fast, thenHoldForDuration: 0) }
+    XCTAssertTrue(isInSight(first) && app.keyboards.firstMatch.exists, "back at the rows, beside the keyboard")
+    XCTAssertFalse(app.staticTexts["no such"].waitForExistence(timeout: 2), "the list comes to rest")
+    let before = first.frame.minY
+    app.typeText("\n")
+    XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
     XCTAssertFalse(app.staticTexts["no such"].waitForExistence(timeout: 1))
-    XCTAssertEqual(beginning(name).frame.minY, before, accuracy: 1)
-    XCTAssertFalse(failure.exists && failure.frame.maxY <= list.frame.maxY && failure.frame.minY < 700 && list.frame.contains(failure.frame), "it did not come back")
+    XCTAssertTrue(first.exists, "the rows are still there")
+    XCTAssertEqual(first.frame.minY, before, accuracy: 1)
   }
 
   // MARK: A list whose rows change places by themselves

@@ -19,6 +19,8 @@ struct BottomSheet<Content: View>: View {
   var titled = SheetTitle.heading
   /// A list of actions is never cut at half of the screen: it may be as high as the full sheet.
   var mayGrow = false
+  /// How many actions it lists. A reader hears it after the title.
+  var actions: Int?
   let onClose: () -> Void
   @ViewBuilder let content: Content
 
@@ -78,7 +80,7 @@ struct BottomSheet<Content: View>: View {
     .frame(minHeight: isTitled ? nil : Sizes.touchTarget, alignment: .bottom)
     .contentShape(Rectangle())
     .accessibilityElement(children: .ignore)
-    .accessibilityLabel(Text(said: title)).accessibilityAddTraits(.isHeader)
+    .accessibilityLabel(Text(said: title)).accessibilityValue(Text(said: actions.map { Words.s413SheetNActions(n: $0) } ?? "")).accessibilityAddTraits(.isHeader)
     .padding(.top, isTitled ? 0 : Sizes.sheetHandleHeight + Sizes.sheetTitleGap - Sizes.touchTarget)
   }
 
@@ -247,7 +249,7 @@ struct ActionSheet<Top: View, Below: View>: View {
   @ViewBuilder let below: Below
 
   var body: some View {
-    BottomSheet(size: .small, title: title, titled: titled, mayGrow: true, onClose: onClose) {
+    BottomSheet(size: .small, title: title, titled: titled, mayGrow: true, actions: actions.count, onClose: onClose) {
       top
       ForEach(actions.indices, id: \.self) { SheetRow(row: actions[$0]) }
       below

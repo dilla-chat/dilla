@@ -216,11 +216,11 @@ import UIKit
 
   @Test func aSheetOffersWhatFits() async throws {
     let channel = asking(.channel(id: loot, name: "loot", server: "Midgard Crew", isUnread: false, muted: true, notify: .nothing)), page = await open(channel)
-    #expect(page.spoken == ["Channel actions", "loot · Midgard Crew", "Unmute", "Notify · nothing", "Pinned messages", "Copy link"])
+    #expect(page.spoken == ["Channel actions · 4 actions", "loot · Midgard Crew", "Unmute", "Notify · nothing", "Pinned messages", "Copy link"])
     for row in ["Unmute", "Notify", "Pinned messages", "Copy link"] { try await page.press(row) }
     #expect(channel.sent == [.mute(id: loot, on: false), .askNotify(id: loot), .openPins(id: loot), .copyLink(id: loot)])
     let id = Cast.vanaheim.at, server = asking(.server(id: id, name: "Vanaheim", isUnread: true, muted: false), over: Fixtures.servers), other = await open(server)
-    #expect(other.spoken == ["Server actions", "Vanaheim", "Mark as read", "Mute server", "Notify", "Leave Vanaheim · You can rejoin with a new invite."])
+    #expect(other.spoken == ["Server actions · 4 actions", "Vanaheim", "Mark as read", "Mute server", "Notify", "Leave Vanaheim · You can rejoin with a new invite."])
   }
 
   @Test func oneOfTheChoicesIsChosen() async throws {

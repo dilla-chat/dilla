@@ -5,6 +5,8 @@ import SwiftUI
 struct StillList<Row: Identifiable & Equatable, Content: View>: View where Row.ID: Sendable {
   let rows: [Row]
   let padding: CGFloat
+  /// What the rows are about. Those about something else begin at the top.
+  var about = ""
   @ViewBuilder let content: (Row) -> Content
   /// What the finger found.
   @State private var held: [Row]?
@@ -25,8 +27,15 @@ struct StillList<Row: Identifiable & Equatable, Content: View>: View where Row.I
     .scrollPosition($place, anchor: .top)
     .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top <= 1 } action: { isAtTop = $1 }
     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { seen.height = $0 }
-    .onChange(of: shown.map(\.id)) { if !isAtTop { keep(from: $0, to: $1) } }
+    .onChange(of: Order(about: about, ids: shown.map(\.id))) { old, new in
+      if old.about != new.about { place.scrollTo(edge: .top) } else if !isAtTop { keep(from: old.ids, to: new.ids) }
+    }
     .gesture(Finger { isDown in held = isDown ? rows : nil })
+  }
+
+  private struct Order: Equatable {
+    let about: String
+    let ids: [Row.ID]
   }
 
   /// A row that comes twice is shown in its first place.

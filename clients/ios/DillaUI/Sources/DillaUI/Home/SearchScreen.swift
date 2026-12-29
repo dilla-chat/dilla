@@ -35,7 +35,7 @@ struct SearchScreen: View {
           EmptyNote(icon: Icons.search, title: instead, text: state.isTooLong ? Words.searchNote() : state.since.map { Words.g5ThisPhoneHoldsMessagesSince(date: $0) } ?? Words.searchNote())
         }
       } else {
-        StillList(rows: lines(isLow: isLow), padding: 0, content: line).scrollDismissesKeyboard(.interactively)
+        StillList(rows: lines(isLow: isLow), padding: 0, about: "\(state.query.trimmed) \(state.scopes.firstIndex(of: state.scope) ?? 0)", content: line).scrollDismissesKeyboard(.interactively)
         if !isLow { note }
       }
     }
@@ -74,7 +74,7 @@ struct SearchScreen: View {
       }
       .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, Sizes.marginRow).padding(.vertical, Sizes.rowGap)
     case .failed:
-      BannerView(kind: .error, text: Words.searchFailed(), button: (Words.j1TryAgain(), { send(.tryAgain) })).padding(.top, Sizes.bannerMarginTop).padding(.horizontal, Sizes.marginBanner)
+      BannerView(kind: .error, text: Words.searchFailed(), button: (Words.j1TryAgain(), { send(.tryAgain) }), saysItself: false).padding(.top, Sizes.bannerMarginTop).padding(.horizontal, Sizes.marginBanner)
     case .label(let group): GroupLabel(text: group.word).padding(.horizontal, Sizes.marginRow).padding(.top, Sizes.groupLabelPaddingTop).padding(.bottom, Sizes.groupLabelPaddingBottom)
     case .channel(let channel, let query): FoundRow(name: channel.name, beside: channel.server, query: query, hasSign: !channel.isVoice) { send(.openChannel(id: channel.id)) }
     case .person(let person, let query): FoundRow(name: person.name, beside: "@\(person.handle)", query: query) { send(.openPerson(id: person.id)) }
@@ -142,8 +142,8 @@ extension SearchScope {
   }
 }
 
-/// What a reader hears of the search: that it goes on, and once how much it found, or what the page says instead. The banner of a search
-/// that failed says so itself.
+/// What a reader hears of the search: that it goes on, and once how much it found, or what the page says instead, or that it
+/// failed: the banner of that may not be on the screen.
 private struct Told: ViewModifier {
   private struct Moment: Equatable {
     let query: String
@@ -159,7 +159,7 @@ private struct Told: ViewModifier {
   func body(content: Content) -> some View {
     // Not when a row goes later: the moment is the same.
     content.onChange(of: Moment(query: state.query.trimmed, scope: state.scope, stage: state.messages.stage, instead: instead), initial: true) {
-      let words = instead ?? (!state.asks || state.messages.stage == .failed ? nil : state.messages.stage == .searching ? Words.searchLoading() : Words.settingsRedesignSearchResultsOther(n: state.found))
+      let words = instead ?? (!state.asks ? nil : state.messages.stage == .failed ? Words.searchFailed() : state.messages.stage == .searching ? Words.searchLoading() : Words.settingsRedesignSearchResultsOther(n: state.found))
       if let words, words != last { announce(words.plain, .usual) }
       last = words
     }

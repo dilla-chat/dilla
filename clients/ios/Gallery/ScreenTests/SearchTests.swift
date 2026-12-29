@@ -13,6 +13,8 @@ import UIKit
     await Hosted(SearchState.screen(model), text: text, size: size, keyboard: keyboard, heard: heard)
   }
   private func spoken(_ state: SearchState) async -> [String] { await open(Played(state)).spoken }
+  /// What matched stands on it.
+  private static let mark = Colors.ground.mix(with: Color(.sRGB, red: 90 / 255, green: 168 / 255, blue: 230 / 255), by: 0.22, in: .device)
   private func press(_ page: Hosted, _ start: String) throws { _ = try #require(page.stops.first { $0.spoken.hasPrefix(start) }, "\(page.spoken)").element.accessibilityActivate() }
 
   @Test func whatWasFoundOpens() async throws {
@@ -118,10 +120,60 @@ import UIKit
   @Test func whatWasFoundIsMarked() async throws {
     func marks(_ query: String) async throws -> Bool {
       let page = await open(Played<SearchState, SearchAction>(Fixtures.nothing(for: query).with([hits[1]]))), row = try #require(page.stops.first { $0.spoken.hasPrefix("Mira") }).frame
-      return Picture(page).places(of: Colors.ground.mix(with: Color(.sRGB, red: 90 / 255, green: 168 / 255, blue: 230 / 255), by: 0.22, in: .device), in: row, within: 3).count > 200
+      return Picture(page).places(of: Self.mark, in: row, within: 3).count > 200
     }
     #expect(try await marks("map"))
     #expect(try await !marks("ome"), "the middle of a word")
+  }
+
+  /// The "#" is no part of a voice channel. A reader does not hear it either way.
+  @Test func aVoiceChannelHasNoSign() async throws {
+    func start(isVoice: Bool) async throws -> CGFloat {
+      var state = Fixtures.nothing(for: "map")
+      state.channels = [FoundChannel(id: idOf("c"), name: "maps", server: "Midgard Crew", isVoice: isVoice)]
+      let page = await open(Played(state)), row = try #require(page.stops.first { $0.spoken.hasPrefix("maps") }).frame
+      return try #require(Picture(page).places(of: Self.mark, in: row, within: 3).map(\.x).min())
+    }
+    let (voice, text) = (try await start(isVoice: true), try await start(isVoice: false))
+    #expect(abs(voice - Sizes.marginRow) < 2 && text > voice + 10, "\(voice) and \(text)")
+  }
+
+  /// Whoever has gone down in what was found sees the first of what comes for another text, and stays where they are as more comes for the same.
+  @Test func anotherTextBeginsAtTheTop() async throws {
+    func many(_ query: String, _ count: Int = 40, scope: Int = 0) -> SearchState {
+      var state = Fixtures.nothing(for: query).with((0..<count).map { Hit(id: idOf("m\($0)"), author: .you, place: .direct, time: "\($0)", excerpt: hits[0].excerpt) })
+      state.scope = state.scopes[scope]
+      state.answer = SearchAnswer(query: query, scope: state.scope, hits: state.answer.hits, stage: .ended)
+      return state
+    }
+    let model = Played<SearchState, SearchAction>(many("map")), page = await open(model), list = try #require(page.views(UIScrollView.self).first), top = list.contentOffset.y
+    func down(then state: SearchState) async -> CGFloat {
+      list.setContentOffset(CGPoint(x: 0, y: top + 600), animated: false)
+      await page.settle()
+      model.state = state
+      await page.settle(frames: 8)
+      return list.contentOffset.y - top
+    }
+    #expect(await down(then: many("map", 41)) > 500)
+    #expect(await down(then: many("map ")) > 500, "the same text")
+    #expect(await abs(down(then: many("maps"))) < 1)
+    #expect(await abs(down(then: many("maple"))) < 1, "and again")
+    #expect(await abs(down(then: many("maple", scope: 1))) < 1, "another place")
+  }
+
+  /// The row that says it is not on the screen then.
+  @Test func aFailureIsHeardFurtherDownToo() async throws {
+    let some = (0..<40).map { Hit(id: idOf("m\($0)"), author: .you, place: .direct, time: "\($0)", excerpt: hits[0].excerpt) }, heard = Heard()
+    let model = Played<SearchState, SearchAction>(Fixtures.found.with(some, .searching)), page = await open(model, heard: heard), list = try #require(page.views(UIScrollView.self).first)
+    list.setContentOffset(CGPoint(x: 0, y: 1200), animated: false)
+    await page.settle()
+    heard.said = []
+    model.state = Fixtures.found.with(some, .failed)
+    await page.settle(frames: 8)
+    #expect(heard.said == ["Your messages could not be searched"])
+    list.setContentOffset(.zero, animated: false)
+    await page.settle(frames: 8)
+    #expect(heard.said.count == 1, "once: \(heard.said)")
   }
 
   /// On its side a keyboard leaves room for little: the filters and the results share it.
