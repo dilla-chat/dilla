@@ -19,7 +19,7 @@ targets:
   Probe:
     type: application
     platform: iOS
-    sources: [App]
+    sources: [App, Marks]
     dependencies:
       - package: binding
         product: phone_client_probe
@@ -31,7 +31,7 @@ targets:
   Stand:
     type: application
     platform: iOS
-    sources: [Stand]
+    sources: [Stand, Marks]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: chat.dilla.m0.stand

@@ -5,6 +5,7 @@
 //              x14 are 10 that count: every fourth is a direct message, and the first has only half of the changes.
 //   3x40       row 3's other leavings, 30 of them quiet
 //   ledger     row 8, after the others, with the control "loss"
+//   starts     where the time of a cold start goes, the probe and the empty app in turn
 //   Row 5 waits a minute each time. `quick5` waits 5 s and is only for trying the driver.
 // Environment: M0 (experiments/mobile-m0 of M0's branch, for run-host.mjs), PEER (its m0-peer), BIN (probe-writer and probe-ledger),
 // and what run-host.mjs needs. The work folder is new, or one of an earlier run: then its server and accounts are used again.
@@ -233,6 +234,47 @@ async function ledger() {
   };
 }
 
+// Interface tests leave this on in a simulator, and every start of any app then takes about 1.3 s more.
+function refuseAutomation() {
+  let on = '';
+  try { on = simctl('spawn', device, 'defaults', 'read', 'com.apple.Accessibility', 'AutomationEnabled'); } catch { /* never set: off */ }
+  if (String(on).trim() === '1') throw new Error('automation is on in this simulator: use one that has run no interface test, or erase it');
+}
+
+// One cold start of an app, step by step. `simctl` is what the driver itself takes until the process is there: no person waits for it.
+async function start(app) {
+  const file = join(simctl('get_app_container', device, app, 'data'), 'Documents/marks.jsonl');
+  try { simctl('terminate', device, app); } catch { /* it did not run */ }
+  rmSync(file, { force: true });
+  await sleep(1500);
+  const asked = Date.now(), last = app === APP ? 'started' : 'page';
+  simctl('launch', device, app);
+  let m = {};
+  for (const end = Date.now() + 20_000; !(m[last] && m.page);) {
+    if (Date.now() > end) throw new Error('no marks');
+    await sleep(20);
+    if (existsSync(file)) m = JSON.parse(readFileSync(file, 'utf8'));
+  }
+  return {
+    app: app === APP ? 'probe' : 'empty', simctl: m.process - asked, libraries: m.loaded - m.process, to_main: m.main - m.loaded, uikit: m.launched - m.main,
+    ...app === APP ? { to_work: m.work - m.launched, lock_and_keys: m.keys - m.work, client: m.started - m.keys } : {}, page_after_launch: m.page - m.launched,
+    process_to_launched: m.launched - m.process, process_to_page: m.page - m.process,
+  };
+}
+async function starts(times) {
+  const done = [];
+  for (const app of [STAND, APP]) await start(app); // the first after installing is not like the others
+  for (let i = 0; i < times; i++) for (const app of [STAND, APP]) done.push(await start(app));
+  for (const app of ['empty', 'probe']) {
+    const mine = done.filter(d => d.app === app);
+    for (const key of Object.keys(mine[0]).slice(1)) {
+      const all = mine.map(d => d[key]).sort((a, b) => a - b);
+      console.log(`${app} ${key.padEnd(20)} median ${all[all.length >> 1].toFixed(1).padStart(8)}  least ${all[0].toFixed(1).padStart(8)}  worst ${all.at(-1).toFixed(1).padStart(8)}`);
+    }
+  }
+  return done;
+}
+
 async function back(ms) {
   if (!now().some(is('page'))) { mark(); front(); await arrive(); }
   if (!now().some(is('quiet'))) await leave();
@@ -250,9 +292,10 @@ async function back(ms) {
 const numbers = {};
 let bad = 0;
 try {
+  refuseAutomation();
   for (const name of rows) {
-    const [, which, times] = /^(\w+?)(?:x(\d+))?$/.exec(name), done = numbers[which] = which === 'changes' ? await changes(Number(times ?? 14)) : [];
-    for (let i = 0; which !== 'changes' && i < Number(times ?? 1); i++) {
+    const [, which, times] = /^(\w+?)(?:x(\d+))?$/.exec(name), done = numbers[which] = which === 'changes' ? await changes(Number(times ?? 14)) : which === 'starts' ? await starts(Number(times ?? 10)) : [];
+    for (let i = 0; !['changes', 'starts'].includes(which) && i < Number(times ?? 1); i++) {
       try { done.push(await row[which](i)); } catch (e) { bad++; done.push({ error: e.message }); console.log(`row ${which}, ${i + 1}: ${e.message}`); await dead(); sends(false); mark(); }
       writeFileSync(join(work, 'numbers.json'), JSON.stringify(numbers, null, 1));
     }

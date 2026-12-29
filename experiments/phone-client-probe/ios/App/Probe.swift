@@ -69,13 +69,17 @@ final class Probe: ObservableObject {
     if isLeaving { return }
     guard client == nil else { return note("failed", ["code": "E_ALREADY"]) }
     note("coming", ["cold": cold, "ms": since()])
+    Marks.note("work")
     guard lock.take(seconds: 5) else { return note("failed", ["code": "E_LOCKED"]) }
     let keys = Keys()
     // Another account comes with other keys, and with other channels.
     if try keys.take(from: Shared.file("keys.txt")) { UserDefaults.standard.removeObject(forKey: "last") }
+    Marks.note("keys")
     let client: PhoneClient
     do { client = try PhoneClient.start(root: Shared.file("reader").path, keys: keys) } catch { lock.free(); throw error }
     self.client = client
+    Marks.note("started")
+    Marks.write()
     note("started", ["ms": since()])
 
     var last = UserDefaults.standard.data(forKey: "last"), opened = false
