@@ -3,6 +3,7 @@ package chat.dilla.home
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,11 +24,16 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.paneTitle
@@ -70,9 +76,9 @@ internal fun ServerMenu(state: ServersState, isInFront: Boolean, send: (HomeActi
         for (group in state.groups) {
             val first = before
             before += group.servers.size
-            if (isNamed) item(group.instance.shown, contentType = InstanceGroup::class) { InstanceLine(group) }
-            itemsIndexed(group.servers, { _, it -> "${group.instance.shown} ${it.id}" }, { _, _ -> ServerRow::class }) { at, server ->
-                ServerItem(server, { send(HomeAction.OpenServer(server.id)) }, { send(HomeAction.ServerActions(server.id)) }, Modifier.itemOfList(first + at), isReachable = group.lastSeen == null)
+            if (isNamed) item(group.instance.shown, contentType = InstanceGroup::class) { InstanceLine(group) { send(HomeAction.AskRemoveInstance(group.instance)) } }
+            itemsIndexed(group.servers, { _, it -> it.id.key }, { _, _ -> ServerRow::class }) { at, server ->
+                ServerItem(server, { send(HomeAction.OpenServer(server.id)) }, { send(HomeAction.ServerActions(server.id)) }, Modifier.itemOfList(first + at), isReachable = group.reachable)
             }
         }
         item {
@@ -86,42 +92,47 @@ internal fun ServerMenu(state: ServersState, isInFront: Boolean, send: (HomeActi
     }
 }
 
-/** Whose servers come next, and as whom this phone is there. The two are one stop. */
+/** Whose servers come next, and as whom this phone is there. The two are one stop. Held, or by its action, it asks whether to remove the instance. */
 @Composable
-private fun InstanceLine(group: InstanceGroup) = Column(Modifier.padding(horizontal = Sizes.dropdownRowPadding)) {
-    val place = placeOf(group.instance, group.handle)
-    val quiet = Dilla.colors.textQuiet
-    val line = Dilla.colors.cardEdge
-    val label = Type.micro.copy(weight = Type.body.weight)
-    Layout(
-        {
-            DillaText(group.instance.shown, label, Modifier.unspoken(), quiet)
-            DillaText("@${group.handle}", label.copy(capitals = false, tracking = 0f), Modifier.unspoken(), quiet)
-            Box(Modifier.background(line))
-        },
-        Modifier.fillMaxWidth().semantics(mergeDescendants = true) { spokenName = place; heading() },
-    ) { (host, handle, rule), room ->
-        // Neither name is ever cut: where they do not fit beside each other, the handle goes below.
-        val gap = Sizes.dropdownLineGap.roundToPx()
-        val loose = room.copy(minWidth = 0, minHeight = 0)
-        val who = handle.measure(loose)
-        val where = host.measure(loose)
-        val rest = room.maxWidth - where.width - who.width - 2 * gap
-        val least = Sizes.dropdownInstance.roundToPx()
-        if (rest < 0) {
-            val high = max(least, where.height + who.height)
-            layout(room.maxWidth, high) { where.place(0, (high - where.height - who.height) / 2); who.place(0, (high + where.height - who.height) / 2) }
-        } else {
-            val between = rule.measure(Constraints.fixed(rest, 1.dp.roundToPx()))
-            val high = max(least, max(where.height, who.height))
-            layout(room.maxWidth, high) {
-                where.place(0, (high - where.height) / 2)
-                between.place(where.width + gap, high / 2)
-                who.place(room.maxWidth - who.width, (high - who.height) / 2)
+private fun InstanceLine(group: InstanceGroup, onRemove: () -> Unit) {
+    val held by rememberUpdatedState(onRemove)
+    // no role: it is a heading, and a reader has the same as an action.
+    Column(Modifier.pointerInput(Unit) { detectTapGestures(onLongPress = { held() }) }.padding(horizontal = Sizes.dropdownRowPadding)) {
+        val removeIt = Words.c3Remove()
+        val place = placeOf(group.instance, group.handle)
+        val quiet = Dilla.colors.textQuiet
+        val line = Dilla.colors.cardEdge
+        val label = Type.micro.copy(weight = Type.body.weight)
+        Layout(
+            {
+                DillaText(group.instance.shown, label, Modifier.unspoken(), quiet)
+                DillaText("@${group.handle}", label.copy(capitals = false, tracking = 0f), Modifier.unspoken(), quiet)
+                Box(Modifier.background(line))
+            },
+            Modifier.fillMaxWidth().semantics(mergeDescendants = true) { spokenName = place; heading(); customActions = listOf(CustomAccessibilityAction(removeIt) { onRemove(); true }) },
+        ) { (host, handle, rule), room ->
+            // Neither name is ever cut: where they do not fit beside each other, the handle goes below.
+            val gap = Sizes.dropdownLineGap.roundToPx()
+            val loose = room.copy(minWidth = 0, minHeight = 0)
+            val who = handle.measure(loose)
+            val where = host.measure(loose)
+            val rest = room.maxWidth - where.width - who.width - 2 * gap
+            val least = Sizes.dropdownInstance.roundToPx()
+            if (rest < 0) {
+                val high = max(least, where.height + who.height)
+                layout(room.maxWidth, high) { where.place(0, (high - where.height - who.height) / 2); who.place(0, (high + where.height - who.height) / 2) }
+            } else {
+                val between = rule.measure(Constraints.fixed(rest, 1.dp.roundToPx()))
+                val high = max(least, max(where.height, who.height))
+                layout(room.maxWidth, high) {
+                    where.place(0, (high - where.height) / 2)
+                    between.place(where.width + gap, high / 2)
+                    who.place(room.maxWidth - who.width, (high - who.height) / 2)
+                }
             }
         }
+        if (!group.reachable) DillaText(group.lastSeen?.let { Words.c3CantBeReachedRightNow(it) } ?: Words.c3CantBeReached(), Type.`interface`, Modifier.padding(bottom = Sizes.rowPreviewGap), Colors.warn)
     }
-    if (group.lastSeen != null) DillaText(Words.c3CantBeReachedRightNow(group.lastSeen), Type.`interface`, Modifier.padding(bottom = Sizes.rowPreviewGap), Colors.warn)
 }
 
 /** One more server or instance. [hint]: by which way. */

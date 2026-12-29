@@ -154,9 +154,9 @@ class MessageTest : OnStage() {
 
     @Test fun twoPeopleOfOneNameAreTwo() {
         val sent = mutableListOf<MessageAction>()
-        show { MessageView(packing.copy(actions = emptyList(), body = MessageBody.Text(listOf(Span.Mention("one", "Sam", you = false), Span.Mention("other", "Sam", you = false), Span.ChannelLink("a", "loot"), Span.ChannelLink("b", "loot")))), { sent += it }) }
+        show { MessageView(packing.copy(actions = emptyList(), body = MessageBody.Text(listOf(Span.Mention(idOf("one"), "Sam", you = false), Span.Mention(idOf("other"), "Sam", you = false), Span.ChannelLink(idOf("a"), "loot"), Span.ChannelLink(idOf("b"), "loot")))), { sent += it }) }
         for (action in stops().first().does()) action.press()
-        assertEquals(listOf(MessageAction.OpenPerson("one"), MessageAction.OpenPerson("other"), MessageAction.OpenChannel("a"), MessageAction.OpenChannel("b")), sent)
+        assertEquals(listOf(MessageAction.OpenPerson(idOf("one")), MessageAction.OpenPerson(idOf("other")), MessageAction.OpenChannel(idOf("a")), MessageAction.OpenChannel(idOf("b"))), sent)
     }
 
     @Test fun filesAreActionsOfTheirMessage() {
@@ -187,8 +187,8 @@ class MessageTest : OnStage() {
                 for (body in listOf(spoiler, blocked)) {
                     val line = checkNotNull(body.excerpt())
                     MessageView(packing.copy(replyTo = ReplyLine.To("vex", line)), {})
-                    ChannelRow(HomeRow.Channel("c", "general", LastMessage("vex", line), Mark.None), {}, {}, {})
-                    DmRowView(DmRow("g", listOf(Cast.sam.person(), Cast.lin.person()), "Sam, Lin", DmPreview.FromMember("vex", line), "", Mark.None, muted = false, callTime = null), {}, {}, {})
+                    ChannelRow(HomeRow.Channel(idOf("c"), "general", LastMessage("vex", line), Mark.None), {}, {}, {})
+                    DmRowView(DmRow(idOf("g"), listOf(Cast.sam.person(), Cast.lin.person()), "Sam, Lin", DmPreview.FromMember("vex", line), "", Mark.None, muted = false, callTime = null), {}, {}, {})
                 }
                 MessageView(everything.copy(author = Cast.vex.person(), body = blocked), {}, Modifier.height(80.dp))
             }
@@ -300,7 +300,7 @@ class MessageTest : OnStage() {
             val build = type.declaredConstructors.filterNot { it.parameterTypes.any { each -> each == Int::class.javaPrimitiveType && it.isSynthetic } }.maxBy { it.parameterCount }
             build.isAccessible = true
             val names = type.declaredFields.filterNot { java.lang.reflect.Modifier.isStatic(it.modifiers) }.map { it.name }
-            val given = build.parameterTypes.mapIndexed { at, each -> if (each.simpleName == "DefaultConstructorMarker") null else if (names.getOrNull(at) in setOf("to", "link")) "good.example/$text".replace(' ', '-') else if (names.getOrNull(at) == "host") text.replace(' ', '-') else if (names.getOrNull(at) in setOf("id", "instanceId", "file") || type == UploadStep.Failed::class.java) "id" else filled(each, text).first() }
+            val given = build.parameterTypes.mapIndexed { at, each -> if (each.simpleName == "DefaultConstructorMarker") null else if (names.getOrNull(at) in setOf("to", "link")) "good.example/$text".replace(' ', '-') else if (names.getOrNull(at) == "host") text.replace(' ', '-') else if (each == String::class.java && names.getOrNull(at) in setOf("id", "instanceId", "file") || type == UploadStep.Failed::class.java) "id" else filled(each, text).first() }
             listOf(build.newInstance(*given.toTypedArray()))
         }
     }

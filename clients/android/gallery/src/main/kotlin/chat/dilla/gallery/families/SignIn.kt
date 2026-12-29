@@ -62,16 +62,16 @@ private val code = CodeState(HOST, HANDLE, CodeKind.Authenticator, Secret(Cast.S
 private val addDevice = AddDeviceState.EnterKey(HOST, HANDLE, key = Secret(KEY.take(22)), helpers = KeyHelper.entries.toSet(), problem = null, adding = false)
 private val added = AddedState(HOST, HANDLE, Cast.Devices.phone, restored = Progress(3, 10))
 
-private val lounge = HomeRow.Voice("lounge", Cast.Rooms.lounge, listOf(
+private val lounge = HomeRow.Voice(idOf("lounge"), Cast.Rooms.lounge, listOf(
     VoicePerson(Cast.mira.person(), speaking = true), VoicePerson(Cast.sam.person(), live = true), VoicePerson(Cast.bjorn.person(), microphoneOff = true),
 ))
-private val general = HomeRow.Channel("general", Cast.Channels.general, LastMessage(Cast.mira.name, excerptOf(Cast.Messages.packingList)), Mark.New(3))
-private val raids = HomeRow.Category("raids", Cast.Categories.raids, folded = false, shown = 2, total = 2)
-private val loot = HomeRow.Channel("loot", Cast.Channels.loot, LastMessage(Cast.lin.name, excerptOf("@${Cast.ada.name} ${Cast.Messages.whichChest}")), Mark.Mention(1))
-private val longName = HomeRow.Channel("long", Cast.Channels.longName, last = null, mark = Mark.None)
-private val officers = HomeRow.Channel("officers", Cast.Channels.officers, last = null, mark = Mark.None, isPrivate = true)
-private val harbour = HomeRow.Voice("harbour", Cast.Rooms.harbour, emptyList())
-private val afk = HomeRow.Voice("afk", Cast.Rooms.afk, emptyList(), isAfk = true)
+private val general = HomeRow.Channel(idOf("general"), Cast.Channels.general, LastMessage(Cast.mira.name, excerptOf(Cast.Messages.packingList)), Mark.New(3))
+private val raids = HomeRow.Category(idOf("raids"), Cast.Categories.raids, folded = false, shown = 2, total = 2)
+private val loot = HomeRow.Channel(idOf("loot"), Cast.Channels.loot, LastMessage(Cast.lin.name, excerptOf("@${Cast.ada.name} ${Cast.Messages.whichChest}")), Mark.Mention(1))
+private val longName = HomeRow.Channel(idOf("long"), Cast.Channels.longName, last = null, mark = Mark.None)
+private val officers = HomeRow.Channel(idOf("officers"), Cast.Channels.officers, last = null, mark = Mark.None, isPrivate = true)
+private val harbour = HomeRow.Voice(idOf("harbour"), Cast.Rooms.harbour, emptyList())
+private val afk = HomeRow.Voice(idOf("afk"), Cast.Rooms.afk, emptyList(), isAfk = true)
 
 private val marks = TabMarks(messages = Mark.New(2), activity = Mark.Mention(3))
 internal val main = HomeState(

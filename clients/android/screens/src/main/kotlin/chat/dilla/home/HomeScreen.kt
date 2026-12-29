@@ -121,7 +121,7 @@ private fun Rows(rows: List<HomeRow>, isCurrent: Boolean, send: (HomeAction) -> 
     // With large text the rows go from edge to edge, and lines part them.
     val sides = if (Dilla.look.stacks) PaddingValues() else PaddingValues(Sizes.listPadding)
     LazyColumn(Modifier.fillMaxSize().listOfItems(rows.size), contentPadding = sides) {
-        itemsIndexed(rows, key = { _, it -> it.id }, contentType = { _, it -> it::class }) { at, row ->
+        itemsIndexed(rows, key = { _, it -> it.id.key }, contentType = { _, it -> it::class }) { at, row ->
             val item = Modifier.itemOfList(at)
             when (row) {
                 is HomeRow.Channel -> ChannelRow(row, { send(HomeAction.OpenChannel(row.id)) }, { send(HomeAction.ChannelActions(row.id)) }, { send(HomeAction.MarkRead(row.id)) }, item)

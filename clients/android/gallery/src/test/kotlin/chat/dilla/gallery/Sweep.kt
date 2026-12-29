@@ -249,7 +249,7 @@ object Bars {
 }
 
 /** What the window of [node] shows, as Android paints it. */
-private fun painted(node: SemanticsNode): Bitmap {
+internal fun painted(node: SemanticsNode): Bitmap {
     val view = (node.root as ViewRootForTest).view
     return Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888).also { bitmap -> InstrumentationRegistry.getInstrumentation().runOnMainSync { view.draw(Canvas(bitmap)) } }
 }

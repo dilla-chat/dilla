@@ -719,6 +719,9 @@ public enum Words {
   /// {server} is set to mentions only
   public static func c2MidgardCrewIsSetTo(server: String) -> String { Self.text("c2.midgard_crew_is_set_to", server) }
 
+  /// No answer yet. Dilla does not know whether you left.
+  public static func c2NoAnswerYet() -> String { Self.text("c2.no_answer_yet") }
+
   /// nothing
   public static func c2Nothing() -> String { Self.text("c2.nothing") }
 
@@ -737,11 +740,20 @@ public enum Words {
   /// You own {server}, so you cannot leave it.
   public static func c2YouOwnServer(server: String) -> String { Self.text("c2.you_own_server", server) }
 
+  /// Can’t be reached right now.
+  public static func c3CantBeReached() -> String { Self.text("c3.cant_be_reached") }
+
   /// Can’t be reached right now. Last connected {time}.
   public static func c3CantBeReachedRightNow(time: String) -> String { Self.text("c3.cant_be_reached_right_now", time) }
 
   /// direct messages stay readable
   public static func c3DirectMessagesStayReadable() -> String { Self.text("c3.direct_messages_stay_readable") }
+
+  /// This phone could not delete the key of {host}, so nothing was removed. Try again.
+  public static func c3KeyWasNotDeleted(host: String) -> String { Self.text("c3.key_was_not_deleted", host) }
+
+  /// The removal is not finished. Remove it again in a moment.
+  public static func c3RemovalIsNotFinished() -> String { Self.text("c3.removal_is_not_finished") }
 
   /// Remove
   public static func c3Remove() -> String { Self.text("c3.remove") }
@@ -751,6 +763,9 @@ public enum Words {
 
   /// This phone signs out of {instance}. Your account there stays, and so do your other devices.
   public static func c3ThisPhoneSignsOutOf(instance: String) -> String { Self.text("c3.this_phone_signs_out_of", instance) }
+
+  /// Everything this phone holds for {host} is deleted: messages, keys, and texts that were not sent yet. Your account stays, and this phone stays in its list of devices until you remove it there. To come back you need your password, your second factor and your recovery key.
+  public static func c3WhatThisPhoneHolds(host: String) -> String { Self.text("c3.what_this_phone_holds", host) }
 
   /// Sign in
   public static func c4SignIn() -> String { Self.text("c4.sign_in") }
@@ -1093,6 +1108,9 @@ public enum Words {
 
   /// Add passkey
   public static func factorSettingsPasskeysAdd() -> String { Self.text("factorSettings.passkeys.add") }
+
+  /// Removing…
+  public static func factorSettingsRemoveBusy() -> String { Self.text("factorSettings.removeBusy") }
 
   /// Type your password to change how you sign in.
   public static func factorSettingsStepUpBody() -> String { Self.text("factorSettings.stepUp.body") }

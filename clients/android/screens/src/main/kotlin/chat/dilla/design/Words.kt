@@ -1253,6 +1253,11 @@ object Words {
     fun c2MidgardCrewIsSetTo(server: String): String =
         stringResource(R.string.c2_midgard_crew_is_set_to, server)
 
+    /** No answer yet. Dilla does not know whether you left. */
+    @Composable
+    fun c2NoAnswerYet(): String =
+        stringResource(R.string.c2_no_answer_yet)
+
     /** nothing */
     @Composable
     fun c2Nothing(): String =
@@ -1278,6 +1283,11 @@ object Words {
     fun c2YouOwnServer(server: String): String =
         stringResource(R.string.c2_you_own_server, server)
 
+    /** Can’t be reached right now. */
+    @Composable
+    fun c3CantBeReached(): String =
+        stringResource(R.string.c3_cant_be_reached)
+
     /** Can’t be reached right now. Last connected {time}. */
     @Composable
     fun c3CantBeReachedRightNow(time: String): String =
@@ -1287,6 +1297,16 @@ object Words {
     @Composable
     fun c3DirectMessagesStayReadable(): String =
         stringResource(R.string.c3_direct_messages_stay_readable)
+
+    /** This phone could not delete the key of {host}, so nothing was removed. Try again. */
+    @Composable
+    fun c3KeyWasNotDeleted(host: String): String =
+        stringResource(R.string.c3_key_was_not_deleted, host)
+
+    /** The removal is not finished. Remove it again in a moment. */
+    @Composable
+    fun c3RemovalIsNotFinished(): String =
+        stringResource(R.string.c3_removal_is_not_finished)
 
     /** Remove */
     @Composable
@@ -1302,6 +1322,11 @@ object Words {
     @Composable
     fun c3ThisPhoneSignsOutOf(instance: String): String =
         stringResource(R.string.c3_this_phone_signs_out_of, instance)
+
+    /** Everything this phone holds for {host} is deleted: messages, keys, and texts that were not sent yet. Your account stays, and this phone stays in its list of devices until you remove it there. To come back you need your password, your second factor and your recovery key. */
+    @Composable
+    fun c3WhatThisPhoneHolds(host: String): String =
+        stringResource(R.string.c3_what_this_phone_holds, host)
 
     /** Sign in */
     @Composable
@@ -1867,6 +1892,11 @@ object Words {
     @Composable
     fun factorSettingsPasskeysAdd(): String =
         stringResource(R.string.factorSettings_passkeys_add)
+
+    /** Removing… */
+    @Composable
+    fun factorSettingsRemoveBusy(): String =
+        stringResource(R.string.factorSettings_removeBusy)
 
     /** Type your password to change how you sign in. */
     @Composable

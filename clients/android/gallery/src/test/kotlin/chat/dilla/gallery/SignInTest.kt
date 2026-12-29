@@ -670,7 +670,7 @@ class SignInTest : OnPhone(signIn) {
     /** Three lines, then "…", and the reader gets all of it. */
     @Test fun aNameOfFourLinesEndsAfterThree() {
         val name = "screenshots-and-clips-from-saturday-and-from-every-other-day-of-the-whole-week"
-        show({ HomeScreen(HOME.copy(rows = HomeRows.Ready(listOf(HomeRow.Channel("long", name, null, Mark.None), HomeRow.Voice("voice", name, emptyList()))))) {} }, width = 360, height = 640, text = 2f) {
+        show({ HomeScreen(HOME.copy(rows = HomeRows.Ready(listOf(HomeRow.Channel(idOf("long"), name, null, Mark.None), HomeRow.Voice(idOf("voice"), name, emptyList()))))) {} }, width = 360, height = 640, text = 2f) {
             for (row in parts().filter { node -> node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == name } == true }.also { assertEquals(2, it.size) }) {
                 assertEquals(3, row.layout().lineCount)
                 assertTrue(row.layout().isLineEllipsized(2))
@@ -693,7 +693,7 @@ class SignInTest : OnPhone(signIn) {
     /** What people wrote runs in its own direction, and two of them in one line do not turn each other round. */
     @Test fun aNameFromRightToLeftKeepsItsPlace() {
         val (dana, question) = "דנה" to "מי בא?"
-        val rows = listOf(HomeRow.Channel("a", "שאלות?", LastMessage(dana, excerptOf(question)), Mark.None), HomeRow.Channel("b", "b", LastMessage(dana, excerptOf("who?")), Mark.None), HomeRow.Voice("c", "קפה", listOf(VoicePerson(Cast.mira.person()))), HomeRow.Category("d", "פשיטות", folded = true, shown = 1, total = 5))
+        val rows = listOf(HomeRow.Channel(idOf("a"), "שאלות?", LastMessage(dana, excerptOf(question)), Mark.None), HomeRow.Channel(idOf("b"), "b", LastMessage(dana, excerptOf("who?")), Mark.None), HomeRow.Voice(idOf("c"), "קפה", listOf(VoicePerson(Cast.mira.person()))), HomeRow.Category(idOf("d"), "פשיטות", folded = true, shown = 1, total = 5))
         show({ HomeScreen(HOME.copy(rows = HomeRows.Ready(rows))) {} }) {
             fun SemanticsNode.at(text: String) = layout().run { layoutInput.text.text.indexOf(text).let { getBoundingBox(it) } }
             // The question mark of a Hebrew name stands at its left, where its line ends.
@@ -770,7 +770,7 @@ class SignInTest : OnPhone(signIn) {
     }
 
     @Test fun aRowSaysWhatItShows() {
-        val row = HomeRow.Channel("general", "general", null, Mark.New(3))
+        val row = HomeRow.Channel(idOf("general"), "general", null, Mark.New(3))
         var state by mutableStateOf(HOME)
         fun said(shown: HomeRow): List<String> { state = HOME.copy(rows = HomeRows.Ready(listOf(shown))); return said() }
         show({ HomeScreen(state) {} }) {
@@ -780,12 +780,12 @@ class SignInTest : OnPhone(signIn) {
             assertTrue("general, channel · 2 mentions · muted" in said(row.copy(mark = Mark.Mention(2), muted = true)))
             assertTrue("general, channel · slow" in said(row.copy(mark = Mark.None, isSlow = true)))
             assertTrue("general, channel · checking with the server…" in said(row.copy(checking = true)))
-            assertTrue("Raids · 1 of 5 shown, collapsed" in said(HomeRow.Category("raids", "Raids", folded = true, shown = 1, total = 5)))
-            assertTrue("Raids, collapsed" in said(HomeRow.Category("raids", "Raids", folded = true, shown = 0, total = 5)))
+            assertTrue("Raids · 1 of 5 shown, collapsed" in said(HomeRow.Category(idOf("raids"), "Raids", folded = true, shown = 1, total = 5)))
+            assertTrue("Raids, collapsed" in said(HomeRow.Category(idOf("raids"), "Raids", folded = true, shown = 0, total = 5)))
             val sam = VoicePerson(Cast.sam.person())
             for ((person, words) in listOf(sam to "", sam.copy(speaking = true) to "", sam.copy(live = true) to ", sharing a screen", sam.copy(microphoneOff = true) to ", muted", sam.copy(soundOff = true, microphoneOff = true) to ", deafened",
                 sam.copy(isYou = true) to ", you", sam.copy(isYou = true, live = true, microphoneOff = true) to ", you, sharing a screen, muted"))
-                said(HomeRow.Voice("lounge", "Lounge", listOf(person, VoicePerson(Cast.mira.person())))).filter { "Sam" in it || "Mira" in it }.let { assertEquals(listOf("Lounge, voice channel, 2 in voice · Sam$words · Mira"), it) }
+                said(HomeRow.Voice(idOf("lounge"), "Lounge", listOf(person, VoicePerson(Cast.mira.person())))).filter { "Sam" in it || "Mira" in it }.let { assertEquals(listOf("Lounge, voice channel, 2 in voice · Sam$words · Mira"), it) }
         }
     }
 
@@ -795,12 +795,12 @@ class SignInTest : OnPhone(signIn) {
             val row = compose.onNodeWithContentDescription("general, channel · 3 new")
             row.performTouchInput { longClick() }
             row.performTouchInput { down(Offset(width * 0.8f, height / 2f)); repeat(10) { moveBy(Offset(-width * 0.05f, 0f)) }; up() }
-            assertEquals(listOf(HomeAction.ChannelActions("general"), HomeAction.MarkRead("general")), sent)
+            assertEquals(listOf(HomeAction.ChannelActions(idOf("general")), HomeAction.MarkRead(idOf("general"))), sent)
             sent.clear()
             val actions = row.fetchSemanticsNode().config[SemanticsActions.CustomActions]
             assertEquals(listOf("Channel actions", "Mark as read"), actions.map { it.label })
             compose.runOnUiThread { actions.forEach { it.action() } }
-            assertEquals(listOf(HomeAction.ChannelActions("general"), HomeAction.MarkRead("general")), sent)
+            assertEquals(listOf(HomeAction.ChannelActions(idOf("general")), HomeAction.MarkRead(idOf("general"))), sent)
             // Half a swipe is none, and what is read has nothing to mark.
             sent.clear()
             row.performTouchInput { down(Offset(width * 0.8f, height / 2f)); repeat(3) { moveBy(Offset(-width * 0.05f, 0f)) }; up() }
@@ -827,8 +827,8 @@ class SignInTest : OnPhone(signIn) {
     /** Every stop that the design lists for Home, and what it does. */
     @Test fun everyStopOfHomeIsAControl() {
         val wanted = listOf(
-            HomeAction.Search, HomeAction.OpenVoice("lounge"), HomeAction.OpenChannel("general"), HomeAction.ToggleCategory("raids"), HomeAction.OpenChannel("loot"),
-            HomeAction.OpenChannel("long"), HomeAction.OpenChannel("officers"), HomeAction.OpenVoice("harbour"), HomeAction.OpenVoice("afk"),
+            HomeAction.Search, HomeAction.OpenVoice(idOf("lounge")), HomeAction.OpenChannel(idOf("general")), HomeAction.ToggleCategory(idOf("raids")), HomeAction.OpenChannel(idOf("loot")),
+            HomeAction.OpenChannel(idOf("long")), HomeAction.OpenChannel(idOf("officers")), HomeAction.OpenVoice(idOf("harbour")), HomeAction.OpenVoice(idOf("afk")),
             HomeAction.Tab(HomeTab.Home), HomeAction.Tab(HomeTab.Messages), HomeAction.Tab(HomeTab.Activity), HomeAction.Tab(HomeTab.You), HomeAction.OpenServers,
         )
         // One of them is a text: who is there. The first opens a list over the others, so it comes last.
@@ -879,9 +879,9 @@ class SignInTest : OnPhone(signIn) {
         val HOME = HomeState(
             ServerHead("Midgard Crew", online = 4, inVoice = 1, mentionsElsewhere = 0), connection = null,
             HomeRows.Ready(listOf(
-                HomeRow.Voice("lounge", "Lounge", listOf(VoicePerson(Cast.mira.person(), speaking = true))),
-                HomeRow.Channel("general", "general", null, Mark.New(3)),
-                HomeRow.Channel("officers", "officers", null, Mark.None, isPrivate = true),
+                HomeRow.Voice(idOf("lounge"), "Lounge", listOf(VoicePerson(Cast.mira.person(), speaking = true))),
+                HomeRow.Channel(idOf("general"), "general", null, Mark.New(3)),
+                HomeRow.Channel(idOf("officers"), "officers", null, Mark.None, isPrivate = true),
             )),
             callBar = null, TabMarks(Mark.None, Mark.None), notice = null,
         )

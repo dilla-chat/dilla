@@ -11,6 +11,7 @@ import chat.dilla.model.Mark
 import chat.dilla.model.NotifyChoice
 import chat.dilla.model.Person
 import chat.dilla.model.Progress
+import chat.dilla.model.RemoteId
 import chat.dilla.model.printed
 
 /**
@@ -39,16 +40,16 @@ data class ServerHead(val name: String, val online: Int, val inVoice: Int, val m
 
 /** The servers of this phone by their instance. With one instance no name of it is shown: most people have no other. */
 data class ServersState(val groups: List<InstanceGroup>)
-/** [lastSeen]: when this phone was last connected to an [instance] that cannot be reached now, and null while it can. */
-data class InstanceGroup(val instance: Host, val handle: String, val servers: List<ServerRow>, val lastSeen: String? = null) { override fun toString() = printed(instance, handle, servers, lastSeen) }
+/** [lastSeen]: when this phone was last connected to an [instance] that is not [reachable] now. It can be unknown, as after an instance was added and never answered. */
+data class InstanceGroup(val instance: Host, val handle: String, val servers: List<ServerRow>, val reachable: Boolean = true, val lastSeen: String? = null) { override fun toString() = printed(instance, handle, servers, reachable, lastSeen) }
 
 /** A server in the list that the header opens. [initials] stand in its tile. [count]: who is there, once it is known. */
-data class ServerRow(val id: String, val name: String, val initials: String, val count: ServerCount?, val mark: Mark, val isOpen: Boolean, val muted: Boolean = false) { override fun toString() = printed(name, count, mark, isOpen, muted, id = id) }
+data class ServerRow(val id: RemoteId, val name: String, val initials: String, val count: ServerCount?, val mark: Mark, val isOpen: Boolean, val muted: Boolean = false) { override fun toString() = printed(name, count, mark, isOpen, muted, id = id) }
 data class ServerCount(val online: Int, val inVoice: Int)
 
 /** A conversation with one person or a group. [callTime]: this phone is in a call there, for so long. */
 data class DmRow(
-    val id: String,
+    val id: RemoteId,
     val people: List<Person>,
     val title: String,
     val preview: DmPreview,
@@ -77,11 +78,11 @@ sealed interface HomeRows {
 }
 
 sealed interface HomeRow {
-    val id: String
+    val id: RemoteId
 
     /** [last]: the last message, for the line below the name. [checking]: what is unread is not known yet, so no count is shown. */
     data class Channel(
-        override val id: String,
+        override val id: RemoteId,
         val name: String,
         val last: LastMessage?,
         val mark: Mark,
@@ -94,10 +95,10 @@ sealed interface HomeRow {
     }
 
     /** [count]: how many are there. It can be known before the [people] are, who then are none. */
-    data class Voice(override val id: String, val name: String, val people: List<VoicePerson>, val isAfk: Boolean = false, val count: Int = people.size) : HomeRow { override fun toString() = printed(name, people, isAfk, count, id = id) }
+    data class Voice(override val id: RemoteId, val name: String, val people: List<VoicePerson>, val isAfk: Boolean = false, val count: Int = people.size) : HomeRow { override fun toString() = printed(name, people, isAfk, count, id = id) }
 
     /** Of [total] channels a folded category still shows [shown]: those with something unread. They come after it as rows of their own. */
-    data class Category(override val id: String, val name: String, val folded: Boolean, val shown: Int, val total: Int) : HomeRow { override fun toString() = printed(name, folded, shown, total, id = id) }
+    data class Category(override val id: RemoteId, val name: String, val folded: Boolean, val shown: Int, val total: Int) : HomeRow { override fun toString() = printed(name, folded, shown, total, id = id) }
 }
 
 /** [author] is null where the text says itself who did what. Of a blocked person the row draws no name either. The screen puts the two together, so that neither turns the other's letters round. */
@@ -116,13 +117,14 @@ data class VoicePerson(
 /** What a person asked for by holding something, over Home. */
 sealed interface HomeSheet {
     /** What can be done with a text channel. [notify] is null where the channel does as its server. */
-    data class Channel(val id: String, val name: String, val server: String, val isUnread: Boolean, val muted: Boolean, val notify: NotifyChoice?) : HomeSheet { override fun toString() = printed(name, server, isUnread, muted, notify, id = id) }
-    /** What can be done with a server. */
-    data class Server(val id: String, val name: String, val isUnread: Boolean, val muted: Boolean) : HomeSheet { override fun toString() = printed(name, isUnread, muted, id = id) }
-    data class Notify(val id: String, val state: NotifyChoiceState) : HomeSheet { override fun toString() = printed(state, id = id) }
-    data class Leave(val id: String, val state: LeaveState) : HomeSheet { override fun toString() = printed(state, id = id) }
-    /** Whether this phone shall sign out of an instance. */
-    data class RemoveInstance(val instance: Host) : HomeSheet { override fun toString() = printed(instance) }
+    data class Channel(val id: RemoteId, val name: String, val server: String, val isUnread: Boolean, val muted: Boolean, val notify: NotifyChoice?) : HomeSheet { override fun toString() = printed(name, server, isUnread, muted, notify, id = id) }
+    /** What can be done with a server. An owner is told that they cannot leave it. While its instance is not [reachable], nobody can. */
+    data class Server(val id: RemoteId, val name: String, val isUnread: Boolean, val muted: Boolean, val isOwner: Boolean = false, val reachable: Boolean = true) : HomeSheet { override fun toString() = printed(name, isUnread, muted, isOwner, reachable, id = id) }
+    /** [failed]: the last choice could not be kept, with this code. The [state] is what holds. */
+    data class Notify(val id: RemoteId, val state: NotifyChoiceState, val failed: String? = null) : HomeSheet { override fun toString() = printed(state, failed, id = id) }
+    data class Leave(val id: RemoteId, val state: LeaveState) : HomeSheet { override fun toString() = printed(state, id = id) }
+    /** Whether this phone shall delete all that it holds for an instance. The instance is told nothing. */
+    data class RemoveInstance(val instance: Host, val state: RemoveState = RemoveState.Asked) : HomeSheet { override fun toString() = printed(instance, state) }
 }
 
 /** How much notifies. */
@@ -138,11 +140,22 @@ sealed interface LeaveState {
     val server: String
 
     data class Asked(override val server: String) : LeaveState { override fun toString() = printed(server) }
-    /** The instance was asked, and until it answers there is no way back. */
+    /** The instance was asked, and there is no way back. It always ends: by the answer, or as [NoAnswer] when the engine has waited long enough. */
     data class Leaving(override val server: String) : LeaveState { override fun toString() = printed(server) }
     data class Failed(override val server: String, val code: String) : LeaveState { override fun toString() = printed(server, code) }
-    /** The owner cannot leave. */
+    /** The person may be out already. To ask again does no harm, and the list of servers says what is true once the instance answers. */
+    data class NoAnswer(override val server: String) : LeaveState { override fun toString() = printed(server) }
+    /** The owner cannot leave. Also where the instance refuses because the person has become the owner meanwhile. */
     data class Owner(override val server: String) : LeaveState { override fun toString() = printed(server) }
+}
+
+enum class RemoveState {
+    Asked,
+    Removing,
+    /** The phone's store of keys refused, and nothing was deleted. */
+    KeyKept,
+    /** The key is gone, and the rest could not be deleted yet. The instance stays in the list, so that it can be removed again. */
+    Unfinished,
 }
 
 enum class HomeNotice(override val kind: BannerKind) : Banner {
@@ -162,33 +175,35 @@ sealed interface TabsAction {
 }
 
 sealed interface HomeAction {
-    data class OpenChannel(val id: String) : HomeAction
-    data class OpenVoice(val id: String) : HomeAction
-    data class ToggleCategory(val id: String) : HomeAction
+    data class OpenChannel(val id: RemoteId) : HomeAction
+    data class OpenVoice(val id: RemoteId) : HomeAction
+    data class ToggleCategory(val id: RemoteId) : HomeAction
     /** The sheet of a channel, text or voice. */
-    data class ChannelActions(val id: String) : HomeAction
+    data class ChannelActions(val id: RemoteId) : HomeAction
     /** A channel, or all of a server. */
-    data class MarkRead(val id: String) : HomeAction
+    data class MarkRead(val id: RemoteId) : HomeAction
     data object OpenServers : HomeAction
     data object CloseServers : HomeAction
-    data class OpenServer(val id: String) : HomeAction
+    data class OpenServer(val id: RemoteId) : HomeAction
     /** The sheet of a server. */
-    data class ServerActions(val id: String) : HomeAction
+    data class ServerActions(val id: RemoteId) : HomeAction
     /** To sign in at one more. */
     data object AddInstance : HomeAction
     data object CloseRemoved : HomeAction
     /** The sheet that is open goes, and nothing is done. */
     data object CloseSheet : HomeAction
-    data class Mute(val id: String, val on: Boolean) : HomeAction
+    data class Mute(val id: RemoteId, val on: Boolean) : HomeAction
     /** The sheet for how much notifies, of a channel or a server. */
-    data class AskNotify(val id: String) : HomeAction
+    data class AskNotify(val id: RemoteId) : HomeAction
     /** Null: a channel does as its server. */
-    data class Notify(val id: String, val choice: NotifyChoice?) : HomeAction
-    data class OpenPins(val id: String) : HomeAction
-    data class CopyLink(val id: String) : HomeAction
+    data class Notify(val id: RemoteId, val choice: NotifyChoice?) : HomeAction
+    data class OpenPins(val id: RemoteId) : HomeAction
+    data class CopyLink(val id: RemoteId) : HomeAction
     /** The question first. */
-    data class AskLeave(val id: String) : HomeAction
-    data class Leave(val id: String) : HomeAction
+    data class AskLeave(val id: RemoteId) : HomeAction
+    data class Leave(val id: RemoteId) : HomeAction
+    /** The question first. */
+    data class AskRemoveInstance(val instance: Host) : HomeAction
     data class RemoveInstance(val instance: Host) : HomeAction
     data object Search : HomeAction
     data class Tab(val tab: HomeTab) : HomeAction

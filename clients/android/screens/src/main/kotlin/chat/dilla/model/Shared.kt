@@ -1,7 +1,17 @@
 package chat.dilla.model
 
 
-// What several screens show. An id is an opaque string, a time finished short text.
+// What several screens show. An id is an opaque string, and what an instance gave one is a [RemoteId]; a time finished short text.
+
+/**
+ * Which server, channel, conversation or person. Each instance picks its own ids, and one that means harm can give something of its own the id of something
+ * elsewhere. So whatever leads to one of them, or names it in a state, an action or a sheet, has always both.
+ */
+data class RemoteId(val instance: Host, val id: String) {
+    /** For lists: what they keep of a row has to fit into a saved state. */
+    val key: String get() = "${instance.shown} $id"
+    override fun toString() = printed(instance, id = id)
+}
 
 /** A picture that the app's PictureSource paints. */
 data class PictureRef(val id: String)
@@ -10,7 +20,7 @@ enum class Presence { Online, Idle, DoNotDisturb, Offline }
 
 /** [handle] is without the @. Without a [picture], [initials] stand on the ground that the name chooses (avatarGround). */
 data class Person(
-    val id: String,
+    val id: RemoteId,
     val name: String,
     val handle: String,
     val initials: String,

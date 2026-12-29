@@ -15,10 +15,12 @@ import chat.dilla.design.PictureSource
 import chat.dilla.design.avatarGround
 import chat.dilla.design.initialsOf
 import chat.dilla.model.Excerpt
+import chat.dilla.model.Host
 import chat.dilla.model.MessageBody
 import chat.dilla.model.Person
 import chat.dilla.model.PictureRef
 import chat.dilla.model.Presence
+import chat.dilla.model.RemoteId
 import chat.dilla.model.ScreenModel
 import chat.dilla.model.Span
 import chat.dilla.model.excerpt
@@ -91,9 +93,13 @@ fun <S, A> Shown(name: String, start: S, next: (S, A) -> S, screen: @Composable 
     screen(state, model::send)
 }
 
+/** Something of an instance, of Midgard's where no other is named. */
+fun idOf(id: String, host: String = Cast.Hosts.midgard) = RemoteId(checkNotNull(Host.of(host)), id)
+val CastServer.at get() = idOf(id, host)
+
 /** Someone of the cast as the screens show them. */
 fun CastPerson.person(presence: Presence = Presence.Online, picture: PictureRef? = null) =
-    Person(id, name, handle, initialsOf(name), picture, isBot, presence)
+    Person(idOf(id), name, handle, initialsOf(name), picture, isBot, presence)
 
 /** What somebody wrote, as another place shows it: by the way that every message takes. */
 fun excerptOf(text: String): Excerpt = checkNotNull(MessageBody.Text(listOf(Span.Plain(text))).excerpt())

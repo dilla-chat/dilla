@@ -123,10 +123,7 @@ private fun HomeName(shown: String, mentionsElsewhere: Int, below: String, isLiv
         Row(horizontalArrangement = Arrangement.spacedBy(Sizes.serverSwitchGap), verticalAlignment = Alignment.CenterVertically) {
             ServerName(shown, Modifier.weight(1f, fill = false))
             if (!large) {
-                val open = if (isOpen) Modifier.background(Colors.tintAccent, CircleShape) else Modifier
-                Box(Modifier.size(Sizes.serverSwitchMark).then(open).border(1.dp, if (isOpen) Colors.accent else Dilla.colors.controlEdge, CircleShape), Alignment.Center) {
-                    Sign(if (isOpen) Icons.chevronUp else Icons.chevronDown, Sizes.serverSwitchIcon, if (isOpen) Dilla.colors.accentSign else Colors.textStrong)
-                }
+                OpensServers(isOpen)
                 MarkChip(mark)
             }
         }
@@ -135,6 +132,17 @@ private fun HomeName(shown: String, mentionsElsewhere: Int, below: String, isLiv
             Dot(if (isLive) Colors.live else Dilla.colors.textQuiet, Sizes.onlineDot)
             DillaText(below, Type.`interface`, if (isOpen) Modifier.unspoken() else Modifier, color = Dilla.colors.textQuiet)
         }
-        if (large) MarkChip(mark, Modifier.padding(top = Sizes.rowPreviewGap), large = true)
+        // The name needs all of its line then. That it opens something is still to be seen.
+        if (large) Row(Modifier.padding(top = Sizes.rowPreviewGap), Arrangement.spacedBy(Sizes.serverSwitchGap), Alignment.CenterVertically) {
+            OpensServers(isOpen)
+            MarkChip(mark, large = true)
+        }
+    }
+}
+@Composable
+private fun OpensServers(isOpen: Boolean) {
+    val open = if (isOpen) Modifier.background(Colors.tintAccent, CircleShape) else Modifier
+    Box(Modifier.size(Sizes.serverSwitchMark).then(open).border(1.dp, if (isOpen) Colors.accent else Dilla.colors.controlEdge, CircleShape), Alignment.Center) {
+        Sign(if (isOpen) Icons.chevronUp else Icons.chevronDown, Sizes.serverSwitchIcon, if (isOpen) Dilla.colors.accentSign else Colors.textStrong)
     }
 }

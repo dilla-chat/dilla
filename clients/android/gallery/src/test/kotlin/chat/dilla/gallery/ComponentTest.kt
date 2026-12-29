@@ -346,13 +346,13 @@ class ComponentTest : OnStage() {
         assertEquals("the sheet's list, in its order", inTheSheet, twins.filterNot { it == "React" })
 
         val asked = mutableListOf<String>()
-        val dm = DmRow("mira", listOf(Cast.mira.person()), "Mira", DmPreview.NoMessages, "", Mark.New(2), muted = false, callTime = null)
+        val dm = DmRow(idOf("mira"), listOf(Cast.mira.person()), "Mira", DmPreview.NoMessages, "", Mark.New(2), muted = false, callTime = null)
         show {
             Column {
-                ChannelRow(HomeRow.Channel("general", "general", null, Mark.New(3)), {}, { asked += "channel" }, { asked += "read channel" })
+                ChannelRow(HomeRow.Channel(idOf("general"), "general", null, Mark.New(3)), {}, { asked += "channel" }, { asked += "read channel" })
                 DmRowView(dm, {}, { asked += "dm" }, { asked += "read dm" })
                 MemberRow(Cast.sam.person(), {}, { asked += "person" })
-                ServerList(listOf(ServerRow("crew", "Midgard Crew", "MC", null, Mark.None, isOpen = false)), {}, { asked += "server $it" })
+                ServerList(listOf(ServerRow(idOf("crew"), "Midgard Crew", "MC", null, Mark.None, isOpen = false)), {}, { asked += "server ${it.id}" })
             }
         }
         for (row in listOf("general, channel", "Mira · 2 new")) {
@@ -445,7 +445,7 @@ class ComponentTest : OnStage() {
             override fun iterator(): Iterator<T> = all.iterator().also { times++ }
         }
         val people = Asked(listOf(VoicePerson(Cast.mira.person())))
-        val room = HomeRow.Voice("lounge", "Lounge", people)
+        val room = HomeRow.Voice(idOf("lounge"), "Lounge", people)
         var home by mutableStateOf(HomeState(ServerHead("Midgard Crew", 4, 1, 0), null, HomeRows.Ready(listOf(room)), CallBar(CallPlace.Dm("Mira"), "02:14", CallBarState.Connected), TabMarks(Mark.None, Mark.None), null))
         val actions = Asked(listOf(MessageActionKind.CopyText))
         var field by mutableStateOf(FieldState.Open("", FieldPlace.Thread).copy(slowFor = "0:42"))
@@ -584,7 +584,7 @@ class ComponentTest : OnStage() {
         // And as many of them are drawn, not only said.
         val drawn = compose.onAllNodes(isRoot(), useUnmergedTree = true).fetchSemanticsNodes().flatMap { it.withAllBelow() }.mapNotNull { it.config.getOrNull(SemanticsProperties.Text)?.joinToString() }
         for (word in listOf("Mute", "Unmute", "Mic off", "Muted", "Deafen", "Undeafen", "Headset", "On", "Off", "online · @mira", "idle · @mira", "do not disturb · @mira", "offline · @mira")) assertTrue("$word in $drawn", word in drawn)
-        show { Column { for (mark in listOf(Mark.New(3), Mark.Mention(1))) DmRowView(DmRow("mira", listOf(Cast.mira.person()), "Mira", DmPreview.NoMessages, "", mark, muted = false, callTime = null), {}, {}, {}) } }
+        show { Column { for (mark in listOf(Mark.New(3), Mark.Mention(1))) DmRowView(DmRow(idOf("mira"), listOf(Cast.mira.person()), "Mira", DmPreview.NoMessages, "", mark, muted = false, callTime = null), {}, {}, {}) } }
         assertEquals(listOf("Mira · 3 new", "Mira · 1 mention"), said().filter { it.startsWith("Mira") && "new" in it || "mention" in it }.map { it.substringBefore(" · No") })
     }
 

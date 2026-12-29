@@ -106,7 +106,7 @@ class OthersWordsTest : OnStage() {
         val someone = Cast.mira.person().copy(name = bad, handle = bad)
         val message = packing.copy(
             author = someone, replyTo = ReplyLine.To(bad, excerptOf(bad)), actions = MessageActionKind.entries,
-            body = MessageBody.Text(listOf(Span.Plain(bad), Span.Mention("m", bad, you = false), Span.Mention("m", bad, you = true), Span.ChannelLink("c", bad), Span.Code(bad), Span.Spoiler(bad), Span.Emoji(PictureRef("x"), bad))),
+            body = MessageBody.Text(listOf(Span.Plain(bad), Span.Mention(idOf("m"), bad, you = false), Span.Mention(idOf("m"), bad, you = true), Span.ChannelLink(idOf("c"), bad), Span.Code(bad), Span.Spoiler(bad), Span.Emoji(PictureRef("x"), bad))),
         )
         val files = listOf(FileCard.File("one", bad, "1 MB", FileState.Ready), FileCard.Upload("two", bad, null, UploadStep.Paused))
         show {
@@ -115,8 +115,8 @@ class OthersWordsTest : OnStage() {
                 Attachments(files, {})
                 PreviewCard(LinkPreview(checkNotNull(Link.of("good.example")), bad, bad, picture = null), {})
                 Reactions(listOf(Reaction(Emoji.Own(PictureRef("x"), bad), 1, yours = false)), true, {})
-                ChannelRow(HomeRow.Channel("c", bad, LastMessage(bad, excerptOf(bad)), Mark.None), {}, {}, {})
-                DmRowView(DmRow("d", listOf(someone), bad, DmPreview.FromMember(bad, excerptOf(bad)), "", Mark.None, muted = false, callTime = null), {}, {}, {})
+                ChannelRow(HomeRow.Channel(idOf("c"), bad, LastMessage(bad, excerptOf(bad)), Mark.None), {}, {}, {})
+                DmRowView(DmRow(idOf("d"), listOf(someone), bad, DmPreview.FromMember(bad, excerptOf(bad)), "", Mark.None, muted = false, callTime = null), {}, {}, {})
                 MessageField(FieldState.Open("", FieldPlace.Channel(bad)).copy(reply = ReplyLine.To(bad, excerptOf(bad)), files = files.drop(1)), {})
             }
         }

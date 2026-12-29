@@ -203,7 +203,7 @@ private val bjorn = Cast.bjorn.person(Presence.Idle)
 private val lin = Cast.lin.person()
 private val rota = Cast.rota.person()
 private val offline = Cast.lin.person(Presence.Offline)
-private val long = Person("max", Cast.Profiles.longName, "max", initialsOf(Cast.Profiles.longName), picture = null, isBot = false, Presence.Offline)
+private val long = Person(idOf("max"), Cast.Profiles.longName, "max", initialsOf(Cast.Profiles.longName), picture = null, isBot = false, Presence.Offline)
 
 private val thumbsUp = Emoji.Sign("👍", Cast.Reactions.thumbsUp)
 private val heart = Emoji.Sign("❤", Cast.Reactions.heart)
@@ -214,11 +214,11 @@ internal val recent = listOf(thumbsUp, heart, laughing, party, eyes)
 private val own = listOf(Cast.Emoji.gg, Cast.Emoji.rip, Cast.Emoji.loot, Cast.Emoji.troll, Cast.Emoji.afk).map { Emoji.Own(PictureRef(it), it) }
 
 private fun channel(id: String, name: String, mark: Mark = Mark.None, last: LastMessage? = null, isPrivate: Boolean = false, muted: Boolean = false, checking: Boolean = false) =
-    HomeRow.Channel(id, name, last, mark, isPrivate, muted = muted, checking = checking)
+    HomeRow.Channel(idOf(id), name, last, mark, isPrivate, muted = muted, checking = checking)
 private val general = channel("general", Cast.Channels.general)
 private val unread = channel("unread", Cast.Channels.general, Mark.New(3), LastMessage(Cast.mira.name, excerptOf(Cast.Messages.shortList)))
 private val loot = channel("loot", Cast.Channels.loot, Mark.Mention(1), LastMessage(Cast.lin.name, excerptOf("@${Cast.ada.name} ${Cast.Messages.whichChest}")))
-private val lounge = HomeRow.Voice("lounge", Cast.Rooms.lounge, listOf(VoicePerson(mira, speaking = true), VoicePerson(sam, live = true), VoicePerson(bjorn, microphoneOff = true)))
+private val lounge = HomeRow.Voice(idOf("lounge"), Cast.Rooms.lounge, listOf(VoicePerson(mira, speaking = true), VoicePerson(sam, live = true), VoicePerson(bjorn, microphoneOff = true)))
 
 private fun link(address: String) = checkNotNull(Link.of(address))
 private fun text(vararg spans: Span) = MessageBody.Text(spans.toList())
@@ -231,7 +231,7 @@ private fun message(id: String, author: Person, time: String, body: MessageBody,
     MessageRow(id, author, own = author == ada, time, startsGroup, body, replyTo, marks = marks, actions = actions)
 
 private val map = text(
-    Span.Mention(Cast.ada.id, Cast.ada.name, you = true), Span.Plain(" the map is in "), Span.ChannelLink("loot", Cast.Channels.loot), Span.Plain(", see "), Span.Link(link("${Cast.Hosts.maps}/bridge")), Span.Plain(" and ask "), Span.Mention(Cast.bjorn.id, Cast.bjorn.name, you = false),
+    Span.Mention(idOf(Cast.ada.id), Cast.ada.name, you = true), Span.Plain(" the map is in "), Span.ChannelLink(idOf("loot"), Cast.Channels.loot), Span.Plain(", see "), Span.Link(link("${Cast.Hosts.maps}/bridge")), Span.Plain(" and ask "), Span.Mention(idOf(Cast.bjorn.id), Cast.bjorn.name, you = false),
 )
 internal val packing = message("packing", mira, "20:11", text(Cast.Messages.shortList))
 
@@ -241,7 +241,7 @@ private val messages = listOf(
     message("troll", bjorn, "19:52", text(Cast.Messages.tookEverything), startsGroup = false),
     message("reactions", bjorn, "19:52", text(Cast.Messages.raidTonight)).copy(reactions = listOf(Reaction(thumbsUp, 3, yours = true), Reaction(party, 1, yours = false)), thread = ThreadChip(2, "20:14")),
     message("hello", bjorn, "19:53", text(Cast.Messages.hello), startsGroup = false),
-    message("mention", mira, "19:53", text(Span.Mention(Cast.ada.id, Cast.ada.name, you = true), Span.Plain(" the map from saturday is in "), Span.ChannelLink("loot", Cast.Channels.loot)), marks = setOf(MessageMark.Pinned)),
+    message("mention", mira, "19:53", text(Span.Mention(idOf(Cast.ada.id), Cast.ada.name, you = true), Span.Plain(" the map from saturday is in "), Span.ChannelLink(idOf("loot"), Cast.Channels.loot)), marks = setOf(MessageMark.Pinned)),
     message("shields", ada, "19:54", text(Cast.Messages.shields), marks = setOf(MessageMark.Edited)),
     message("reply", sam, "19:58", text(Cast.Messages.thursdayItIs), replyTo = ReplyLine.To(Cast.mira.name, excerptOf(Cast.Messages.thursdayWorks))),
     message("lost", rota, "20:00", text(Cast.Messages.rotaIsUp), replyTo = ReplyLine.Deleted),
@@ -304,9 +304,9 @@ internal val components = Built(
                 HomeHeader(ServerHead(Cast.midgard.name, online = 4, inVoice = 3, mentionsElsewhere = 2), loading = false, { open(!isOpen) }, none, isOpen = isOpen)
                 if (isOpen) ServerList(
                     listOf(
-                        ServerRow("midgard", Cast.midgard.name, initialsOf(Cast.midgard.name), count = null, Mark.None, isOpen = true),
-                        ServerRow("vanaheim", Cast.vanaheim.name, initialsOf(Cast.vanaheim.name), count = null, Mark.Mention(2), isOpen = false),
-                        ServerRow("bridge", Cast.bridgeWatch.name, initialsOf(Cast.bridgeWatch.name), ServerCount(online = 1, inVoice = 3), Mark.New(5), isOpen = false),
+                        ServerRow(idOf("midgard"), Cast.midgard.name, initialsOf(Cast.midgard.name), count = null, Mark.None, isOpen = true),
+                        ServerRow(idOf("vanaheim"), Cast.vanaheim.name, initialsOf(Cast.vanaheim.name), count = null, Mark.Mention(2), isOpen = false),
+                        ServerRow(Cast.bridgeWatch.at, Cast.bridgeWatch.name, initialsOf(Cast.bridgeWatch.name), ServerCount(online = 1, inVoice = 3), Mark.New(5), isOpen = false),
                     ),
                     { open(false) }, {},
                 )
@@ -334,10 +334,10 @@ internal val components = Built(
                 ChannelRow(general, none, none, none)
                 ChannelRow(unread, none, none, none)
                 ChannelRow(loot, none, none, none)
-                ChannelRow(general.copy(id = "selected"), none, none, none, selected = true)
+                ChannelRow(general.copy(id = idOf("selected")), none, none, none, selected = true)
                 ChannelRow(channel("officers", Cast.Channels.officers, isPrivate = true), none, none, none)
                 ChannelRow(channel("patch", Cast.Channels.patchNotes, muted = true), none, none, none)
-                VoiceRow(HomeRow.Voice("lounge", Cast.Rooms.lounge, people = emptyList(), count = 3), current = false, none, none)
+                VoiceRow(HomeRow.Voice(idOf("lounge"), Cast.Rooms.lounge, people = emptyList(), count = 3), current = false, none, none)
                 ChannelRow(channel("long", Cast.Channels.longName, Mark.New(12)), none, none, none)
                 ChannelRow(channel("planning", Cast.Channels.planning, checking = true), none, none, none)
             }
@@ -345,23 +345,23 @@ internal val components = Built(
         Fixture("K-2-rows:part=categories") {
             val (folded, fold) = kept("folded", false)
             Board(side = 8.dp) {
-                CategoryRow(HomeRow.Category("raids", Cast.Categories.raids, folded, shown = 0, total = 1), { fold(!folded) })
+                CategoryRow(HomeRow.Category(idOf("raids"), Cast.Categories.raids, folded, shown = 0, total = 1), { fold(!folded) })
                 if (!folded) ChannelRow(channel("loot", Cast.Channels.loot), none, none, none)
-                CategoryRow(HomeRow.Category("archive", Cast.Categories.archive, folded = true, shown = 0, total = 2), none)
+                CategoryRow(HomeRow.Category(idOf("archive"), Cast.Categories.archive, folded = true, shown = 0, total = 2), none)
                 DayLine(Words.d1DayToday())
                 NewMessagesLine()
                 VoiceRow(lounge.copy(people = lounge.people + VoicePerson(lin, soundOff = true, microphoneOff = true), count = 4), current = true, none, none)
-                VoiceRow(HomeRow.Voice("harbour", Cast.Rooms.harbour, listOf(VoicePerson(ada, isYou = true))), current = true, none, none)
+                VoiceRow(HomeRow.Voice(idOf("harbour"), Cast.Rooms.harbour, listOf(VoicePerson(ada, isYou = true))), current = true, none, none)
             }
         },
         Fixture("K-2-rows:part=dms") {
             Board {
-                fun row(id: String, person: Person, preview: DmPreview, time: String, mark: Mark = Mark.None, muted: Boolean = false, callTime: String? = null) = DmRow(id, listOf(person), person.name, preview, time, mark, muted, callTime)
+                fun row(id: String, person: Person, preview: DmPreview, time: String, mark: Mark = Mark.None, muted: Boolean = false, callTime: String? = null) = DmRow(idOf(id), listOf(person), person.name, preview, time, mark, muted, callTime)
                 for (row in listOf(
                     row("mira", mira, DmPreview.FromThem(excerptOf(Cast.Messages.sendTheMap)), "20:14", Mark.New(2)),
                     row("bjorn", bjorn, DmPreview.FromYou(excerptOf(Cast.Messages.atTheBridge)), "18:02"),
                     row("kari", Cast.kari.person(Presence.Offline), DmPreview.FromThem(excerptOf(Cast.Messages.patchNotes)), Cast.times[2], muted = true),
-                    DmRow("group", listOf(sam, lin, bjorn), "${Cast.sam.name}, ${Cast.lin.name}, ${Cast.bjorn.name}", DmPreview.FromMember(Cast.lin.name, excerptOf(Cast.Messages.whoBringsSnacks)), Cast.times[0], Mark.Mention(1), muted = false, callTime = null),
+                    DmRow(idOf("group"), listOf(sam, lin, bjorn), "${Cast.sam.name}, ${Cast.lin.name}, ${Cast.bjorn.name}", DmPreview.FromMember(Cast.lin.name, excerptOf(Cast.Messages.whoBringsSnacks)), Cast.times[0], Mark.Mention(1), muted = false, callTime = null),
                     row("call", mira, DmPreview.FromThem(excerptOf(Cast.Messages.sendTheMap)), "now", callTime = "02:14"),
                     row("long", long, DmPreview.NoMessages, ""),
                 )) DmRowView(row, none, none, none)
@@ -605,7 +605,7 @@ private fun channelActions() = listOf(
 
 @Composable
 private fun People() = LazyColumn(contentPadding = PaddingValues(bottom = 8.dp)) {
-    items(listOf(mira, bjorn, sam, ada, offline, Cast.kari.person(Presence.Offline), rota), key = { it.id }) { MemberRow(it, none, none, isOwner = it == mira, isYou = it == ada) }
+    items(listOf(mira, bjorn, sam, ada, offline, Cast.kari.person(Presence.Offline), rota), key = { it.id.key }) { MemberRow(it, none, none, isOwner = it == mira, isYou = it == ada) }
 }
 
 @Composable

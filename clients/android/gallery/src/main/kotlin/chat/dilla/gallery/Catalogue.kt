@@ -1984,6 +1984,8 @@ object Catalogue {
                 "Midgard Crew · 4 online · 3 in voice · Open now" to listOf("Server actions"),
                 "Vanaheim · 2 online · 2 mentions" to listOf("Server actions"),
                 "Bridge Watch · 1 online · 3 in voice · 5 new" to listOf("Server actions"),
+                "chat.midgard.example · @ada" to listOf("Remove"),
+                "dilla.bridgewatch.example · @ada_bw" to listOf("Remove"),
             )),
         CatalogueEntry("41-3.1", "4.2 catching up · the list is usable, and says it is not yet up to date", Family.Home, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), listOf(
             "Catching up…",
@@ -2110,10 +2112,12 @@ object Catalogue {
                 "Midgard Crew · 4 online · 3 in voice · Open now" to listOf("Server actions"),
                 "Vanaheim · 2 online" to listOf("Server actions"),
                 "Bridge Watch · direct messages stay readable" to listOf("Server actions"),
+                "chat.midgard.example · @ada" to listOf("Remove"),
+                "dilla.bridgewatch.example · @ada_bw" to listOf("Remove"),
             )),
         CatalogueEntry("C-5.2", "C3 remove an instance", Family.Home, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), listOf(
             "Remove this instance?",
-            "This phone signs out of dilla.bridgewatch.example. Your account there stays, and so do your other devices.",
+            "Everything this phone holds for dilla.bridgewatch.example is deleted: messages, keys, and texts that were not sent yet. Your account stays, and this phone stays in its list of devices until you remove it there. To come back you need your password, your second factor and your recovery key.",
             "Remove",
             "Cancel",
         ),
@@ -2127,6 +2131,75 @@ object Catalogue {
         CatalogueEntry("G-2.3", "G4 activity · nothing new", Family.Home, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), emptyList()),
         CatalogueEntry("G-3.1", "G5 search · results, and where to search", Family.Home, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), emptyList()),
         CatalogueEntry("G-3.2", "G5 search · nothing matches, on a phone with little history", Family.Home, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), emptyList()),
+        CatalogueEntry("States-C-4:state=actions", "C2 actions on a server · no board", Family.Home, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), listOf(
+            "Server actions",
+            "Vanaheim",
+            "Mark as read",
+            "Mute server",
+            "Notify",
+            "Leave Vanaheim · You can rejoin with a new invite.",
+        ),
+            actions = mapOf(
+                "Server actions" to listOf("Close"),
+            )),
+        CatalogueEntry("States-C-4:state=owner", "C2 actions on a server that is one’s own · no board", Family.Home, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), listOf(
+            "Server actions",
+            "Midgard Crew",
+            "Mute server",
+            "Notify",
+            "You own Midgard Crew, so you cannot leave it. · Hand it to another member or delete it. Both are done in the desktop app.",
+        ),
+            actions = mapOf(
+                "Server actions" to listOf("Close"),
+            )),
+        CatalogueEntry("States-C-4:state=noanswer", "C2 leaving a server · no answer came · no board", Family.Home, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), listOf(
+            "Leave Midgard Crew?",
+            "No answer yet. Dilla does not know whether you left.",
+            "Try again",
+            "Close",
+        ),
+            actions = mapOf(
+                "Leave Midgard Crew?" to listOf("Close"),
+            )),
+        CatalogueEntry("States-C-5:state=never", "C3 an instance that this phone never reached · no board", Family.Home, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), listOf(
+            "Midgard Crew. Close the server list",
+            "chat.midgard.example · @ada",
+            "Midgard Crew · 4 online · 3 in voice · Open now",
+            "Vanaheim · 2 online",
+            "dilla.bridgewatch.example · @ada_bw",
+            "Can’t be reached right now.",
+            "Bridge Watch · direct messages stay readable",
+            "Join a server · by invite",
+            "Add an instance · sign in",
+            "A new server is made in the desktop app. This phone joins by invite.",
+        ),
+            actions = mapOf(
+                "Midgard Crew · 4 online · 3 in voice · Open now" to listOf("Server actions"),
+                "Vanaheim · 2 online" to listOf("Server actions"),
+                "Bridge Watch · direct messages stay readable" to listOf("Server actions"),
+                "chat.midgard.example · @ada" to listOf("Remove"),
+                "dilla.bridgewatch.example · @ada_bw" to listOf("Remove"),
+            )),
+        CatalogueEntry("States-C-5:state=failed", "C3 remove an instance · the key stays · no board", Family.Home, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), listOf(
+            "Remove this instance?",
+            "Everything this phone holds for dilla.bridgewatch.example is deleted: messages, keys, and texts that were not sent yet. Your account stays, and this phone stays in its list of devices until you remove it there. To come back you need your password, your second factor and your recovery key.",
+            "This phone could not delete the key of dilla.bridgewatch.example, so nothing was removed. Try again.",
+            "Remove",
+            "Cancel",
+        ),
+            actions = mapOf(
+                "Remove this instance?" to listOf("Close"),
+            )),
+        CatalogueEntry("States-C-5:state=unfinished", "C3 remove an instance · not finished · no board", Family.Home, listOf(Look.Normal, Look.Large, Look.Small, Look.Contrast), listOf(
+            "Remove this instance?",
+            "Everything this phone holds for dilla.bridgewatch.example is deleted: messages, keys, and texts that were not sent yet. Your account stays, and this phone stays in its list of devices until you remove it there. To come back you need your password, your second factor and your recovery key.",
+            "The removal is not finished. Remove it again in a moment.",
+            "Remove",
+            "Cancel",
+        ),
+            actions = mapOf(
+                "Remove this instance?" to listOf("Close"),
+            )),
     )
 
     private val conversation: List<CatalogueEntry> = listOf(

@@ -61,6 +61,8 @@ class SweepTest {
             "K-2-rows:part=members" to setOf("SA", "RB", "MI", "BJ", "AD", "LI"), "K-2-rows:part=swipes" to setOf("MI"),
             "K-3-messages" to setOf("BJ", "AD", "MI", "LI", "RB", "VE", "SA", "KA"), "K-3-messages:part=cards" to setOf("MI", "RB"), "K-3-messages:part=field" to setOf("MI"), "K-3-messages:part=actions" to setOf("MI"),
             "K-5-calls:part=people" to setOf("AD", "MI", "SA", "BJ", "LI", "KA", "TO", "ED", "FI"),
+            "States-C-4:state=actions" to setOf("MI", "SA", "BJ", "MC", "VA", "BW"), "States-C-4:state=owner" to setOf("MI", "SA", "BJ", "MC", "VA", "BW"), "States-C-5:state=never" to setOf("MI", "SA", "BJ", "MC", "VA", "BW"),
+            "States-C-4:state=noanswer" to setOf("MI", "SA", "BJ"), "States-C-5:state=failed" to setOf("MI", "SA", "BJ"), "States-C-5:state=unfinished" to setOf("MI", "SA", "BJ"),
             "K-4-sheets:part=half" to setOf("MI", "BJ", "SA", "AD", "LI", "KA", "RB"),
         )
 

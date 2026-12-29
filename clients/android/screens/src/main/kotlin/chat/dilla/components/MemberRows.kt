@@ -50,6 +50,7 @@ import chat.dilla.home.ServerRow
 import chat.dilla.model.Mark
 import chat.dilla.model.Person
 import chat.dilla.model.Presence
+import chat.dilla.model.RemoteId
 import kotlin.math.min
 
 /** Somebody of a server, with how they are as a shape and as a word. A long press opens the sheet about them. */
@@ -100,7 +101,7 @@ private fun PresenceShape(presence: Presence) {
 
 /** The servers of this phone, under the header that opened them. [onActions]: the sheet about one of them. */
 @Composable
-fun ServerList(servers: List<ServerRow>, onOpen: (String) -> Unit, onActions: (String) -> Unit, modifier: Modifier = Modifier) = Column(modifier.padding(vertical = Sizes.listPadding).dropdown()) {
+fun ServerList(servers: List<ServerRow>, onOpen: (RemoteId) -> Unit, onActions: (RemoteId) -> Unit, modifier: Modifier = Modifier) = Column(modifier.padding(vertical = Sizes.listPadding).dropdown()) {
     for (server in servers) ServerItem(server, { onOpen(server.id) }, { onActions(server.id) })
 }
 
@@ -155,7 +156,7 @@ internal fun ServerItem(server: ServerRow, onOpen: () -> Unit, onActions: () -> 
             Alignment.Center,
         ) { DillaText(server.initials, Type.`interface`.copy(weight = BOLD), Modifier.fixedSize().unspoken(), faded(if (open) Colors.inkOnAccent else Colors.textStrong), maxLines = 1) }
         Column(Modifier.weight(1f), Arrangement.spacedBy(Sizes.textGapSmall)) {
-            DillaText(server.name, if (open) Type.body.copy(weight = BOLD) else Type.body, Modifier.unspoken(), name, TextAlign.Left, Shortening.Name)
+            DillaText(server.name, Type.body.copy(weight = if (open || mark is Mark.Mention) BOLD else if (mark is Mark.New) SEMI_BOLD else Type.body.weight), Modifier.unspoken(), name, TextAlign.Left, Shortening.Name)
             if (count != null) DillaText(count, Type.`interface`, Modifier.unspoken(), Dilla.colors.textQuiet)
             if (large) Beside(mark, word)
         }

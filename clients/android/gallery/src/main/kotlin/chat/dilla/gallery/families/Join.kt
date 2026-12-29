@@ -97,7 +97,7 @@ private fun authenticator(id: String, state: AuthenticatorState) = fixture(id, s
 private fun typed(state: JoinServerState, action: JoinServerAction) = if (action is JoinServerAction.Edit) state.copy(invite = action.invite, problem = state.problem.takeIf { it == JoinServerProblem.SignedOut }) else state
 
 /** Home as these boards draw it: fewer channels, and nobody by name in the voice channel. */
-private val overHome = main.copy(rows = HomeRows.Ready((main.rows as HomeRows.Ready).rows.filterNot { it.id == "officers" || it.id == "afk" }.map { if (it is HomeRow.Voice) it.copy(people = emptyList(), count = it.count) else it }))
+private val overHome = main.copy(rows = HomeRows.Ready((main.rows as HomeRows.Ready).rows.filterNot { it.id == idOf("officers") || it.id == idOf("afk") }.map { if (it is HomeRow.Voice) it.copy(people = emptyList(), count = it.count) else it }))
 private val opensServer = JoinServerState(Secret(Cast.Invites.vanaheim), HOST, HANDLE, problem = null, busy = false)
 private fun joinServer(id: String, state: JoinServerState) = fixture(id, state, next = ::typed) { shown, send -> SheetOver({ JoinServerSheet(shown, send) }) { HomeScreen(overHome) {} } }
 

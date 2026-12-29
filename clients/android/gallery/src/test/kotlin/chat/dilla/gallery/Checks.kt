@@ -109,7 +109,7 @@ val everyTextIsSeen = Check { shown ->
 }
 /** A flag is two letters of its own kind, and a keycap a digit in a box. */
 private val EMOJI_ALONE = Regex("""[^\p{L}\p{N}]*(?:\p{IsExtended_Pictographic}|[\x{1F1E6}-\x{1F1FF}]{2}|[0-9#*]\x{FE0F}?\x{20E3})[^\p{L}\p{N}]*""")
-private fun Bitmap.has(colors: List<Int>, place: Rect) = rows(place).any { row -> row.any { spot -> colors.any { it.isNear(spot) } } }
+internal fun Bitmap.has(colors: List<Int>, place: Rect) = rows(place).any { row -> row.any { spot -> colors.any { it.isNear(spot) } } }
 private fun Bitmap.hasSeveralColors(place: Rect): Boolean {
     val ground = rows(place).firstOrNull()?.first() ?: return false
     return rows(place).any { row -> row.any { it != ground } }
