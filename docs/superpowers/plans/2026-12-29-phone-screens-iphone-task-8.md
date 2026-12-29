@@ -35,7 +35,9 @@ Read `2026-12-25-phone-screens-iphone-after-task-6.md` and the file for task 7 f
 - **What became of leaving is told.** All states of `Leave` are one and the same sheet whose words change, so that a reader keeps their place. When it turns to "No answer yet. Dilla does not know whether you left." the sentence is announced, as a failure is.
 - Nobody in a voice channel is not counted in the header: "2 online". **With a failed list there is no count and no dot under the name:** the last count is no longer true.
 - The heading of an instance is held as a whole, together with "Can’t be reached right now." under it. For one that cannot be reached that is at least 48 high.
-- A long list draws only the rows in sight, and still tells a reader how many there are and which row this is (`collectionInfo` and `collectionItemInfo` on Android).
+- **On Android only:** a long list draws only the rows in sight, and still tells a reader how many there are and which row this is (`collectionInfo` and `collectionItemInfo`). Lists on iOS do not say it by themselves, and the iPhone adds nothing.
+- `channelGone` is on neither phone.
+- **A button that turns busy is the same button for a reader,** who keeps their place on it: when the spinner comes, when it goes, and also where it looks different while it waits ("Forget" in a question).
 - "slow" is a small tag behind the name of a channel; "muted" stands at the right.
 
 - The round arrow beside the server's name stays at every size of text. Where the name needs its whole line, the arrow goes below with the mark.

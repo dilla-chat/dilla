@@ -57,6 +57,12 @@ class SweepTest {
         val HELD_ASIDE = setOf("K-2-rows:part=swipes")
         val BY_PLACE = setOf(nothingLeavesTheSides, noTextIsCut, everyTextIsSeen)
 
+        /** By id, the beginnings of what a page does not have with the largest letters: a sheet is as high as it goes there, and the files make room for the names to pick from. */
+        val GIVES_WAY = mapOf(
+            "K-3-messages:part=emoji" to setOf("Sheet size · "), "E-1.3" to setOf("Sheet size · "),
+            "48-1.1" to setOf("Waiting for uploads", "map.jpg", "Remove ", "bridge-at-sunset.jpg", "retry", "map-old.png", "The place it was taken"),
+        )
+
         /** Pages with something that floats over a list, as designed. */
         val FLOATS = setOf("D-2.2", "I-3.2", "States-I-3:where=channel")
 
@@ -73,7 +79,8 @@ class SweepTest {
             "States-C-4:state=noanswer" to setOf("MI", "SA", "BJ"), "States-C-5:state=failed" to setOf("MI", "SA", "BJ"), "States-C-5:state=unfinished" to setOf("MI", "SA", "BJ"),
             "DMs" to setOf("MI", "BJ", "SA", "LI", "KA"), "DMs:state=notext" to setOf("MI", "BJ", "SA", "LI", "KA"), "DMs:state=actions" to setOf("MI", "BJ", "SA", "LI", "KA"), "DMs:state=notify" to setOf("MI", "BJ", "SA", "LI", "KA"), "G-1.2" to setOf("MI", "BJ", "SA", "LI", "KA", "MV"),
             "G-1.3" to setOf("MI", "BJ", "SA", "LI", "KA"), "States-G-1:state=refused" to setOf("MI", "BJ", "SA", "LI", "KA"), "States-G-1:state=noanswer" to setOf("MI", "BJ", "SA", "LI", "KA"),
-            "Channel:call=none" to setOf("AD", "BJ", "MI"), "Channel:call=voice" to setOf("AD", "BJ", "MI"), "Channel:messageType=mono" to setOf("AD", "BJ", "MI"), "DM:start=none" to setOf("AD", "MI"),
+            "Channel:call=none" to setOf("AD", "BJ", "MI"), "Channel:call=voice" to setOf("AD", "BJ", "MI"), "Channel:messageType=mono" to setOf("AD", "BJ", "MI"), "DM:start=none" to setOf("AD", "MI"), "DM:start=attach" to setOf("AD", "MI"), "DM:start=replying" to setOf("AD", "MI"), "DM:start=photo" to setOf("AD", "MI"), "E-1.2" to setOf("AD", "MI"),
+            "E-1.3" to setOf("MI"), "E-2.1" to setOf("MI"), "E-2.2" to setOf("MI"), "E-2.3" to setOf("MI"), "E-3.2" to setOf("MI"), "44-2.1" to setOf("MI"), "48-1.1" to setOf("KA", "MI"), "States-D-3:message=unknown" to setOf("BJ", "LI", "MI"),
             "41-1.1" to setOf("AD", "MI"), "41-2.2" to setOf("AD", "BJ", "MI"), "48-1.2" to setOf("AD", "BJ", "MI"), "410-1.2" to setOf("AD", "BJ", "MI"),
             "414-1.1" to setOf("AD", "BJ", "MI"), "414-1.2" to setOf("AD", "BJ", "MI"), "D-1.1" to setOf("AD", "BJ", "MI"), "D-2.2" to setOf("AD", "BJ", "LI", "MI", "SA"),
             "D-3.1" to setOf("AD", "BJ", "LI", "MI"), "D-6.1" to setOf("LI", "MI"), "I-3.2" to setOf("BJ", "LI", "MI"), "K-4.2" to setOf("SA"),
@@ -88,7 +95,7 @@ class SweepTest {
         val spoken = Catalogue.entries.filter { it.read.isNotEmpty() }.associateBy { it.id }
         val order = readInOrder({ spoken[it]?.actions }) { page ->
             // The emoji picker is a whole sheet at the largest text, and has no other size to go to.
-            spoken[page.id]?.read?.filterNot { page.id == "K-3-messages:part=emoji" && page.factor > 1f && it.startsWith("Sheet size · ") }
+            spoken[page.id]?.read?.filterNot { stop -> page.factor > 1f && GIVES_WAY[page.id].orEmpty().any { stop.startsWith(it) } }
         }
 
         /** One walk through every page for all the tests: opening a page costs more than looking at it. */

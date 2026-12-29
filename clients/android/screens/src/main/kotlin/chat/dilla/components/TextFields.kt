@@ -73,6 +73,8 @@ import chat.dilla.design.at
 import chat.dilla.design.plain
 import chat.dilla.design.spokenName
 import chat.dilla.design.style
+import chat.dilla.model.FieldAction
+import chat.dilla.model.FieldState
 import kotlin.math.min
 
 /**
@@ -86,23 +88,25 @@ private class Typing(text: String, selection: TextRange, private val showsStart:
     private var seen = text
     private val sent = ArrayDeque<String>()
 
-    fun given(text: String) {
+    fun given(text: String, cursor: Int?) {
         if (text == seen) return
         seen = text
         val own = sent.indexOf(text)
         if (own >= 0) repeat(own + 1) { sent.removeFirst() }
         else {
             sent.clear()
-            value = TextFieldValue(text, TextRange(if (showsStart) 0 else text.length))
+            value = TextFieldValue(text, TextRange(if (cursor != null) text.unitsOf(cursor) else if (showsStart) 0 else text.length))
         }
     }
 
-    fun typed(new: TextFieldValue, send: (String) -> Unit) {
+    /** [send] hears of a new text, and [moved] also when only the cursor went elsewhere. */
+    fun typed(new: TextFieldValue, send: (String) -> Unit, moved: ((String, Int?) -> Unit)?) {
         val changed = new.text != value.text
+        val moves = changed || new.selection != value.selection
         value = new
-        if (!changed) return
-        sent += new.text
-        send(new.text)
+        if (changed) sent += new.text
+        if (moved != null) { if (moves) moved(new.text, if (new.selection.collapsed) new.text.codePointCount(0, new.selection.end) else null) }
+        else if (changed) send(new.text)
     }
 
     fun left() {
@@ -116,26 +120,30 @@ private class Typing(text: String, selection: TextRange, private val showsStart:
     }
 }
 
+/** Where the character at [cursor] begins, in the units of the phone. A number that is too large is the end. */
+private fun String.unitsOf(cursor: Int): Int = if (cursor >= codePointCount(0, length)) length else offsetByCodePoints(0, cursor.coerceAtLeast(0))
+
 /**
  * The part that both kinds of field share. [clean] leaves out what the field does not take. While it is [busy] it can only be read, but
  * whoever is in it stays there with the keyboard, for the next try: turned off or made to be read only, it would lose them. [onLeft]:
  * the person was in there and has gone. [staysAtEnd]: the cursor goes nowhere else. [isSecret]: not even the cursor is saved, as its place says how
- * long the secret is. [showsStart]: of a text that is put there and is too long for the line, the beginning is in sight. [lines]: so many at most, then it scrolls.
+ * long the secret is. [showsStart]: of a text that is put there and is too long for the line, the beginning is in sight. [lines]: so many at most, then it scrolls. [cursor]: see [FieldState.Open], and [onMoved], in the place of [onText], [FieldAction.Edit].
  */
 @Composable
 internal fun Field(
     text: String, onText: (String) -> Unit, modifier: Modifier, busy: Boolean, isSecret: Boolean, type: TypeToken, error: String?, name: String?, state: String?, content: ContentType?, keyboard: KeyboardOptions, onDone: (() -> Unit)?,
-    shown: VisualTransformation = VisualTransformation.None, onLeft: () -> Unit = {}, staysAtEnd: Boolean = false, showsStart: Boolean = false, lines: Int = 1, clean: (String) -> String = { it }, look: @Composable (isFocused: Boolean, inner: @Composable () -> Unit) -> Unit,
+    shown: VisualTransformation = VisualTransformation.None, onLeft: () -> Unit = {}, staysAtEnd: Boolean = false, showsStart: Boolean = false, lines: Int = 1, cursor: Int? = null, onMoved: ((String, Int?) -> Unit)? = null, clean: (String) -> String = { it }, look: @Composable (isFocused: Boolean, inner: @Composable () -> Unit) -> Unit,
 ) {
     val fresh = { Typing(text, TextRange(if (showsStart) 0 else text.length), showsStart) }
     val typing = if (isSecret) remember(calculation = fresh) else rememberSaveable(saver = Typing.saver(text), init = fresh)
-    typing.given(text)
+    typing.given(text, cursor)
     val touches = remember { MutableInteractionSource() }
     val isFocused by touches.collectIsFocusedAsState()
     var wasFocused by remember { mutableStateOf(false) }
     LaunchedEffect(isFocused) {
         if (wasFocused && !isFocused) {
-            typing.left()
+            // Of a message nothing is ever refused, so what has not come back yet still will.
+            if (onMoved == null) typing.left()
             onLeft()
         }
         wasFocused = isFocused
@@ -148,7 +156,7 @@ internal fun Field(
                 if (busy) return@BasicTextField
                 val kept = clean(new.text)
                 val taken = if (kept == new.text) new else TextFieldValue(kept, TextRange(clean(new.text.take(new.selection.end)).length))
-                typing.typed(if (staysAtEnd) TextFieldValue(kept, TextRange(kept.length)) else taken, onText)
+                typing.typed(if (staysAtEnd) TextFieldValue(kept, TextRange(kept.length)) else taken, onText, onMoved)
             },
             modifier.semantics {
                 if (name != null) spokenName = name

@@ -749,6 +749,8 @@ object Sizes {
     val icMentionUnderline: Dp = 2.dp
     /** Read from T-414. At the left of a selected row or message, with an outline of 1. */
     val icSelectedEdge: Dp = 3.dp
+    /** Read from States-48-1. */
+    val trayThumbnail: Dp = 40.dp
     /** Read from K-3-messages. */
     val trayTileWidth: Dp = 104.dp
     /** Read from K-3-messages. */

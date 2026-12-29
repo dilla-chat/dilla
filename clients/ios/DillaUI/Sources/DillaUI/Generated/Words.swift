@@ -152,6 +152,12 @@ public enum Words {
   /// Forgetting clears what Dilla saved for {instance} on this phone. Your other instances stay.
   public static func s44ForgettingClearsWhatDillaSaved(instance: String) -> String { Self.text("4_4.forgetting_clears_what_dilla_saved", instance) }
 
+  /// blocked · open Settings
+  public static func s45BlockedOpenSettings() -> String { Self.text("4_5.blocked_open_settings") }
+
+  /// The camera is blocked. Allow Dilla to use the camera in the system settings, or choose from your photos.
+  public static func s45CameraIsBlocked() -> String { Self.text("4_5.camera_is_blocked") }
+
   /// Dilla may not reach your home network
   public static func s45DillaMayNotReachYour() -> String { Self.text("4_5.dilla_may_not_reach_your") }
 
@@ -1054,6 +1060,12 @@ public enum Words {
 
   /// blocked · open Settings
   public static func eBlockedOpenSettings() -> String { Self.text("e.blocked_open_settings") }
+
+  /// Your change was not saved.
+  public static func eChangeNotSaved() -> String { Self.text("e.change_not_saved") }
+
+  /// Your change was not saved ({code}).
+  public static func eChangeNotSavedCode(code: String) -> String { Self.text("e.change_not_saved_code", code) }
 
   /// This file is larger than {instance} allows.
   public static func eFileIsLargerThan(instance: String) -> String { Self.text("e.file_is_larger_than", instance) }
@@ -2450,6 +2462,9 @@ public enum Words {
   /// retry
   public static func shellMessageRetry() -> String { Self.text("shell.message.retry") }
 
+  /// saving…
+  public static func shellMessageSaving() -> String { Self.text("shell.message.saving") }
+
   /// Done
   public static func shellModerationDone() -> String { Self.text("shell.moderation.done") }
 
@@ -2488,6 +2503,9 @@ public enum Words {
 
   /// Remove {name}
   public static func shellTrayRemove(name: String) -> String { Self.text("shell.tray.remove", name) }
+
+  /// A message carries at most 10 files.
+  public static func shellTrayTooMany() -> String { Self.text("shell.tray.tooMany") }
 
   /// uploading
   public static func shellTrayUploading() -> String { Self.text("shell.tray.uploading") }

@@ -17,14 +17,21 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredWidthIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -196,19 +203,50 @@ private fun UploadRow(file: FileCard.Upload, silent: Boolean, onRetry: () -> Uni
     }
 }
 
-/** What goes out with the next message, above the field. */
+/** What goes out with the next message, above the field. [isShort]: where there is little room it is one line of small pictures, until a tap opens it. [scrolls]: its page gives it only so much height. */
 @Composable
-internal fun Tray(files: List<FileCard>, onRetry: (String) -> Unit, onRemove: (String) -> Unit, modifier: Modifier = Modifier) {
+internal fun Tray(files: List<FileCard>, areFull: Boolean, isShort: Boolean, scrolls: Boolean, onRetry: (String) -> Unit, onRemove: (String) -> Unit, modifier: Modifier = Modifier) {
     val uploads = files.filterIsInstance<FileCard.Upload>()
     val shape = RoundedCornerShape(Sizes.radiusCard)
+    var isOpen by rememberSaveable { mutableStateOf(false) }
     Column(modifier) {
+        if (areFull) DillaText(Words.shellTrayTooMany(), Type.extraSmall, Modifier.padding(start = Sizes.fieldGap, bottom = Sizes.chipGap).semantics { liveRegion = LiveRegionMode.Polite }, Colors.textStrong)
+        if (isShort && !isOpen) { SmallTray(uploads) { isOpen = true }; return@Column }
         if (uploads.any { it.step.isOnItsWay })
             DillaText(Words.shellTrayNotReady(), Type.extraSmall, Modifier.padding(start = Sizes.fieldGap, bottom = Sizes.chipGap).semantics { liveRegion = LiveRegionMode.Polite }, Dilla.colors.textQuiet)
-        Column(Modifier.fillMaxWidth().background(Colors.surface, shape).border(1.dp, Dilla.colors.cardEdge, shape).padding(Sizes.chipPadding), Arrangement.spacedBy(Sizes.fieldGap)) {
+        Column(Modifier.fillMaxWidth().background(Colors.surface, shape).border(1.dp, Dilla.colors.cardEdge, shape).then(if (scrolls) Modifier.verticalScroll(rememberScrollState()) else Modifier).padding(Sizes.chipPadding), Arrangement.spacedBy(Sizes.fieldGap)) {
             if (Dilla.look.stacks) for (file in uploads) UploadRow(file, silent = false, { onRetry(file.id) }, { onRemove(file.id) })
             else Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(Sizes.chipPadding)) { for (file in uploads) TrayTile(file, { onRetry(file.id) }, { onRemove(file.id) }) }
-            if (uploads.any { it.picture != null }) DillaText(Words.dEAThePlaceItWasTaken(), Type.extraSmall, color = Dilla.colors.textQuiet)
+            if (uploads.any { it.picture != null } && uploads.all { it.picture == null || it.isCleaned }) DillaText(Words.dEAThePlaceItWasTaken(), Type.extraSmall, color = Dilla.colors.textQuiet)
         }
+    }
+}
+private val UploadStep.isWrong get() = this is UploadStep.Failed || this is UploadStep.TooLarge
+
+/** With large text the words below the pictures have no room, and the count says it. */
+@Composable
+private fun SmallTray(files: List<FileCard.Upload>, onOpen: () -> Unit) {
+    val large = Dilla.look.stacks
+    val wrong = files.count { it.step.isWrong }
+    val count = listOfNotNull(Words.s48NFiles(files.size), if (wrong > 0) Words.s48NFailed(wrong) else null)
+    val name = count.joinToString(" · ")
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = Sizes.touchTarget).clickable(null, Touch.raised(Sizes.radiusCard), role = Role.Button, onClick = onOpen).semantics { spokenName = name }.padding(horizontal = Sizes.fieldGap),
+        Arrangement.spacedBy(Sizes.fieldGap), Alignment.CenterVertically,
+    ) {
+        // Those that do not fit are in the count.
+        Row(Modifier.weight(1f).clipToBounds().unspoken(), Arrangement.spacedBy(Sizes.fieldGap)) {
+            for (file in files) Column(Modifier.requiredWidthIn(min = Sizes.trayThumbnail)) {
+                Box(Modifier.size(Sizes.trayThumbnail).clip(RoundedCornerShape(Sizes.radiusRow)).background(Colors.surfaceHigh), Alignment.Center) {
+                    if (file.picture != null) Dilla.pictures.Picture(file.picture, Modifier.matchParentSize()) else Sign(Icons.file, Sizes.rowSign, Colors.textStrong)
+                }
+                if (!large) DillaText(
+                    when (file.step) { is UploadStep.Failed, is UploadStep.TooLarge -> Words.s48Failed(); is UploadStep.Ready -> Words.shellTrayReady(); UploadStep.Paused -> Words.ePaused(); else -> Words.s48Sending() },
+                    Type.extraSmall, color = if (file.step.isWrong) Colors.danger else Dilla.colors.textQuiet, maxLines = 1,
+                )
+            }
+        }
+        Column(Modifier.unspoken(), horizontalAlignment = Alignment.End) { for (words in count) DillaText(words, Type.extraSmall, color = Dilla.colors.textQuiet) }
     }
 }
 
@@ -254,12 +292,14 @@ fun PreviewCard(preview: LinkPreview, onOpen: () -> Unit, modifier: Modifier = M
 
 /** Where photos and files come from. Each opens the phone's own picker. */
 enum class AttachFrom { Photos, Camera, Files }
+/** [onSettings]: the person has refused the camera, and only the phone's settings can allow it again. */
 @Composable
-fun AttachSheet(onPick: (AttachFrom) -> Unit, onClose: () -> Unit) = ActionSheet(
+fun AttachSheet(onPick: (AttachFrom) -> Unit, onClose: () -> Unit, onSettings: (() -> Unit)? = null) = ActionSheet(
     Words.dEAAttachUpTo1025(),
     listOf(
         SheetAction(Words.dEAPhotos(), second = Words.dEAPickFromYourLibraryDilla(), leadsOn = true) { onPick(AttachFrom.Photos) },
-        SheetAction(Words.callStageBarCamera(), second = Words.dEATakeAPhotoNow(), leadsOn = true) { onPick(AttachFrom.Camera) },
+        if (onSettings != null) SheetAction(Words.callStageBarCamera(), hint = Words.s45BlockedOpenSettings(), second = Words.s45CameraIsBlocked(), onClick = onSettings)
+        else SheetAction(Words.callStageBarCamera(), second = Words.dEATakeAPhotoNow(), leadsOn = true) { onPick(AttachFrom.Camera) },
         SheetAction(Words.dEAFiles(), second = Words.dEAAnyFileOnThisPhone(), leadsOn = true) { onPick(AttachFrom.Files) },
     ),
     onClose, SheetTitle.Label,

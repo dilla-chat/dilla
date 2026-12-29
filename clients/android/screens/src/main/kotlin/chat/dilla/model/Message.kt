@@ -159,8 +159,8 @@ sealed interface FileCard {
     data class Picture(override val id: String, val picture: PictureRef, val state: PictureState) : FileCard
     /** [about]: its size, or how long it plays and its size. */
     data class File(override val id: String, val name: String, val about: String, val state: FileState) : FileCard { override fun toString() = printed(name) }
-    /** On its way out. [picture] is null for what is no picture. */
-    data class Upload(override val id: String, val name: String, val picture: PictureRef?, val step: UploadStep) : FileCard { override fun toString() = printed(name) }
+    /** On its way out. [picture] is null for what is no picture. [isCleaned]: the engine reports whether a picture is cleaned; false until it does. */
+    data class Upload(override val id: String, val name: String, val picture: PictureRef?, val step: UploadStep, val isCleaned: Boolean = false) : FileCard { override fun toString() = printed(name) }
 }
 sealed interface PictureState {
     data object Ready : PictureState
@@ -179,7 +179,7 @@ sealed interface UploadStep {
     data class Uploading(val part: Float) : UploadStep
     data object Paused : UploadStep
     data object Waiting : UploadStep
-    data class Failed(val code: String) : UploadStep
+    data class Failed(val code: String) : UploadStep { override fun toString() = printed(code) }
     /** It never goes. [instance]: whose own limit it is over; null for the limit of Dilla. */
     data class TooLarge(val instance: Host? = null) : UploadStep
     data class Ready(val size: String) : UploadStep { override fun toString() = printed(size) }
@@ -232,26 +232,39 @@ sealed interface FieldPlace {
     data object Thread : FieldPlace
 }
 
+/** A message of one's own is changed in the field. */
+sealed interface Editing {
+    data object Open : Editing
+    /** The change is on its way, and its text stays where it is until it has arrived. */
+    data object Saving : Editing
+    /** It did not arrive. The text is still there, to send it again. */
+    data class Failed(val code: String) : Editing { override fun toString() = printed(code) }
+}
+
 sealed interface FieldState {
     /**
      * [left]: how many characters may still come, near the limit only; less than 0 are too many. [slowFor]: how long until the next message
      * may go; until then a person can write on, and only the sending waits. A change of an old message is no new one and waits for nothing. [fetchesPreview]: the page of a link is on its way.
+     * [cursor]: where it goes in a [text] that the person did not type, such as after a name that was picked; counted as in [FieldAction.Edit], null for the end.
+     * [filesAreFull]: more were picked than a message takes, and those did not come along.
      */
     data class Open(
         val text: String,
         val place: FieldPlace,
         val reply: ReplyLine? = null,
-        val editing: Boolean = false,
+        val editing: Editing? = null,
         val files: List<FileCard> = emptyList(),
         val suggestions: List<Suggestion> = emptyList(),
         val left: Int? = null,
         val slowFor: String? = null,
         val fetchesPreview: Boolean = false,
+        val cursor: Int? = null,
+        val filesAreFull: Boolean = false,
     ) : FieldState {
         /** Slow mode holds back what would be sent now. */
-        val waits: Boolean get() = slowFor != null && !editing
+        val waits: Boolean get() = slowFor != null && editing == null
         /** Whether there is something to send, and nothing in its way. */
-        val canSend: Boolean get() = !waits && (text.isNotBlank() || files.isNotEmpty()) && (left ?: 0) >= 0 && files.all { it !is FileCard.Upload || it.step is UploadStep.Ready }
+        val canSend: Boolean get() = !waits && editing != Editing.Saving && (text.isNotBlank() || files.isNotEmpty()) && (left ?: 0) >= 0 && files.all { it !is FileCard.Upload || it.step is UploadStep.Ready }
         override fun toString() = printed(text)
     }
     data class Closed(val reason: FieldClosed) : FieldState
@@ -274,7 +287,11 @@ sealed interface Suggestion {
 }
 
 sealed interface FieldAction {
-    data class Edit(val text: String) : FieldAction { override fun toString() = printed(text) }
+    /**
+     * Something was typed, or only the cursor went elsewhere. [cursor]: how many characters stand before it, each counted once however many
+     * units the phone needs for it; null while a piece of the text is marked. It says which name or emoji is being written.
+     */
+    data class Edit(val text: String, val cursor: Int?) : FieldAction { override fun toString() = printed(text) }
     /** Two quick taps give two of them, the second before the field could show that the first was taken: without [FieldState.Open.canSend] nothing is sent. */
     data object Send : FieldAction
     data object Attach : FieldAction

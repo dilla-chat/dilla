@@ -115,11 +115,9 @@ fun DillaButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier
         kind == ButtonKind.Join -> Colors.live
         else -> Color.Transparent
     }
-    // Off, it has a border only with more contrast, and that in dashes: it is no button to press.
-    val dash = Dilla.lengths.offBorder
     val isOutlined = kind == ButtonKind.Secondary || kind == ButtonKind.Aside
-    val color = if (on && kind == ButtonKind.Aside) Colors.accent else Dilla.colors.controlEdge
-    val edge = if (on && isOutlined) Modifier.border(1.dp, color, RoundedCornerShape(Sizes.radiusButton)) else if (!on && dash != null) Modifier.dashed(dash, color, Sizes.radiusButton) else Modifier
+    val color = if (kind == ButtonKind.Aside) Colors.accent else Dilla.colors.controlEdge
+    val edge = if (!on) offEdge() else if (isOutlined) Modifier.border(1.dp, color, RoundedCornerShape(Sizes.radiusButton)) else Modifier
     val shape = RoundedCornerShape(Sizes.radiusButton)
     val type = if (light) Type.body.copy(weight = if (kind == ButtonKind.Aside) SEMI_BOLD else Type.body.weight) else Type.row.copy(weight = BOLD)
     val waiting = Words.s41CheckingWithTheServer().takeIf { busy && !saysBusy }
@@ -149,12 +147,29 @@ fun SmallButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier
     ) { DillaText(text, Type.interfaceLarge, color = if (enabled) Colors.text else Dilla.colors.textQuiet, align = TextAlign.Center) }
 }
 
-/** A way that is not the main one. [quiet]: it leads back, not on. [danger]: it cannot be undone. [align]: how it stands on two lines, at the start where it belongs to a field. */
+/**
+ * A way that is not the main one. [quiet]: it leads back, not on. [danger]: it cannot be undone. [align]: how it stands on two lines, at the start where it
+ * belongs to a field. [busy]: it was chosen and is on its way. It looks like the wide button then, and stays the same one, so that a reader keeps their place.
+ */
 @Composable
-fun TextButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, quiet: Boolean = false, enabled: Boolean = true, align: TextAlign = TextAlign.Center, danger: Boolean = false, beside: Dp = 0.dp) = Box(
-    modifier.heightIn(min = Sizes.touchTarget).clip(RoundedCornerShape(Sizes.radiusButton)).clickable(null, Touch.raised(Sizes.radiusButton), enabled = enabled, role = Role.Button, onClick = oncePer(text to enabled, onClick)).padding(horizontal = beside),
-    Alignment.Center,
-) { DillaText(text, Type.body, color = if (!enabled) Dilla.colors.textQuiet else if (danger) Colors.danger else if (quiet) Colors.textStrong else Dilla.colors.accentSign, align = align) }
+fun TextButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, quiet: Boolean = false, enabled: Boolean = true, align: TextAlign = TextAlign.Center, danger: Boolean = false, beside: Dp = 0.dp, busy: Boolean = false) {
+    val on = enabled && !busy
+    val ground = if (busy) Modifier.background(Colors.surfaceHigh).then(offEdge()) else Modifier
+    val inside = if (busy) Modifier.padding(horizontal = Sizes.buttonPaddingHorizontal, vertical = Sizes.buttonPaddingVertical) else Modifier.padding(horizontal = beside)
+    Row(
+        modifier.heightIn(min = if (busy) Sizes.button else Sizes.touchTarget).clip(RoundedCornerShape(Sizes.radiusButton)).then(ground)
+            .clickable(null, Touch.raised(Sizes.radiusButton), enabled = on, role = Role.Button, onClick = oncePer(text to on, onClick)).then(inside),
+        Arrangement.spacedBy(Sizes.buttonGap, Alignment.CenterHorizontally), Alignment.CenterVertically,
+    ) {
+        if (busy) Spinner()
+        val ink = if (!on) Dilla.colors.textQuiet else if (danger) Colors.danger else if (quiet) Colors.textStrong else Dilla.colors.accentSign
+        DillaText(text, if (busy) Type.row.copy(weight = BOLD) else Type.body, Modifier.weight(1f, fill = false), ink, align)
+    }
+}
+
+/** Off, a button has a border only with more contrast, and that in dashes: it is no button to press. */
+@Composable
+private fun offEdge(): Modifier = Dilla.lengths.offBorder?.let { Modifier.dashed(it, Dilla.colors.controlEdge, Sizes.radiusButton) } ?: Modifier
 
 /** One word that is a button, inside of a card or a line. [name]: what a reader and a voice call it, where the word alone does not say what it does. */
 @Composable

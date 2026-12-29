@@ -48,6 +48,8 @@
     <string name="s4_3_you_can_write_here_again">You can write here again after the update.</string>
     <string name="s4_3_your_direct_messages_stay_readable">Your direct messages stay readable. Channels of this instance wait for the update.</string>
     <string name="s4_4_forgetting_clears_what_dilla_saved">Forgetting clears what Dilla saved for %1$s on this phone. Your other instances stay.</string>
+    <string name="s4_5_blocked_open_settings">blocked · open Settings</string>
+    <string name="s4_5_camera_is_blocked">The camera is blocked. Allow Dilla to use the camera in the system settings, or choose from your photos.</string>
     <string name="s4_5_dilla_may_not_reach_your">Dilla may not reach your home network</string>
     <string name="s4_5_instance_is_on_the_network">%1$s is on the network you are on. The phone asks once whether Dilla may find devices there. Dilla uses it only to reach your instance. Instances on the internet work without it.</string>
     <string name="s4_5_reach_an_instance_at_home">Reach an instance at home</string>
@@ -378,6 +380,8 @@
     <string name="dm_call_to_the_conversation_with_name">To the conversation with %1$s. The call goes on</string>
     <string name="dm_call_you_hear_no_ringing_tone">You hear no ringing tone. %1$s’s devices are ringing.</string>
     <string name="e_blocked_open_settings">blocked · open Settings</string>
+    <string name="e_change_not_saved">Your change was not saved.</string>
+    <string name="e_change_not_saved_code">Your change was not saved (%1$s).</string>
     <string name="e_file_is_larger_than">This file is larger than %1$s allows.</string>
     <string name="e_paused">paused</string>
     <string name="e_waiting_for_the_connection">waiting for the connection</string>
@@ -873,6 +877,7 @@
     <string name="shell_message_replyJump">Go to the original message</string>
     <string name="shell_message_replyMissing">the original message cannot be shown here</string>
     <string name="shell_message_retry">retry</string>
+    <string name="shell_message_saving">saving…</string>
     <string name="shell_moderation_done">Done</string>
     <string name="shell_noServer_title">You are not in a server yet</string>
     <string name="shell_pins_jump">Go to message</string>
@@ -886,6 +891,7 @@
     <string name="shell_tray_reading">reading</string>
     <string name="shell_tray_ready">ready</string>
     <string name="shell_tray_remove">Remove %1$s</string>
+    <string name="shell_tray_tooMany">A message carries at most 10 files.</string>
     <string name="shell_tray_uploading">uploading</string>
     <string name="signIn_key_isBackupCode">That looks like a backup code, not the recovery key. This step needs the 52-character recovery key you saved when you created the account.</string>
     <string name="signalSettings_keyboard_search">Search</string>

@@ -36,6 +36,7 @@ import chat.dilla.home.DmPreview
 import chat.dilla.home.DmRow
 import chat.dilla.home.HomeRow
 import chat.dilla.home.LastMessage
+import chat.dilla.model.Editing
 import chat.dilla.model.Emoji
 import chat.dilla.model.Enclosed
 import chat.dilla.model.Excerpt
@@ -263,11 +264,11 @@ class MessageTest : OnStage() {
         assertEquals(listOf("Slow mode is on. You can send again in 0:41."), waits())
         assertTrue(nodes().none { SemanticsProperties.LiveRegion in it.config })
         // To change a message is not to send one.
-        state = state.copy(editing = true)
+        state = state.copy(editing = Editing.Open)
         compose.waitForIdle()
         assertEquals(emptyList<String>(), waits())
         send().assertIsEnabled()
-        state = state.copy(editing = false, slowFor = null)
+        state = state.copy(editing = null, slowFor = null)
         send().performTouchInput { click() }
         assertEquals(listOf("agreed", "and one more"), sent)
     }
@@ -332,6 +333,17 @@ class MessageTest : OnStage() {
         for ((code, says) in listOf("E_NETWORK" to "failed (E_NETWORK)", "call 0900 123" to "failed")) {
             show { Attachments(listOf(FileCard.Upload("up", "up.mov", null, UploadStep.Failed(code))), {}) }
             assertTrue("${said()}", said().any { says in it } && said().none { "0900" in it })
+            activity.close()
+        }
+    }
+
+    /** The engine reports whether a picture is cleaned; false until it does. The page says it only when it is true of all of them. */
+    @Test fun hiddenDetailsAreOnlySaidToBeRemovedWhereTheyAre() {
+        fun photo(id: String, isCleaned: Boolean) = FileCard.Upload(id, "$id.jpg", PictureRef(id), UploadStep.Ready("2 MB"), isCleaned)
+        for ((files, says) in listOf(listOf(photo("a", true)) to true, listOf(photo("b", false)) to false, listOf(photo("c", true), photo("d", false)) to false, listOf(FileCard.Upload("e", "e.pdf", null, UploadStep.Ready("2 MB"))) to false)) {
+            show { MessageField(FieldState.Open("", FieldPlace.Person("Mira"), files = files), {}) }
+            assertEquals("$files", says, compose.onAllNodes(hasText("hidden details", substring = true)).fetchSemanticsNodes().isNotEmpty())
+            // Another page would stand beside this one.
             activity.close()
         }
     }

@@ -132,6 +132,7 @@ import chat.dilla.model.CallBarState
 import chat.dilla.model.CallPlace
 import chat.dilla.model.ConnectionLine
 import chat.dilla.model.DockState
+import chat.dilla.model.Editing
 import chat.dilla.model.Emoji
 import chat.dilla.model.EmojiGroup
 import chat.dilla.model.EmojiPickerAction
@@ -216,7 +217,7 @@ private val laughing = Emoji.Sign("😂", Cast.Reactions.laughing)
 private val party = Emoji.Sign("🎉", Cast.Reactions.party)
 private val eyes = Emoji.Sign("👀", Cast.Reactions.eyes)
 internal val recent = listOf(thumbsUp, heart, laughing, party, eyes)
-private val own = listOf(Cast.Emoji.gg, Cast.Emoji.rip, Cast.Emoji.loot, Cast.Emoji.troll, Cast.Emoji.afk).map { Emoji.Own(PictureRef(it), it) }
+internal val ownEmoji = listOf(Cast.Emoji.gg, Cast.Emoji.rip, Cast.Emoji.loot, Cast.Emoji.troll, Cast.Emoji.afk).map { Emoji.Own(PictureRef(it), it) }
 
 private fun channel(id: String, name: String, mark: Mark = Mark.None, last: LastMessage? = null, isPrivate: Boolean = false, muted: Boolean = false, checking: Boolean = false) =
     HomeRow.Channel(idOf(id), name, last, mark, isPrivate, muted = muted, checking = checking)
@@ -258,9 +259,9 @@ private val bridgeMap = LinkPreview(link(Cast.Hosts.maps), Cast.Links.mapTitle, 
 private fun open(text: String = "", place: FieldPlace = FieldPlace.Channel(Cast.Channels.general)) = FieldState.Open(text, place)
 /** What a field shows after an [action], as the client does it. */
 internal fun fieldAfter(state: FieldState.Open, action: FieldAction): FieldState.Open = when (action) {
-    is FieldAction.Edit -> state.copy(text = action.text)
-    FieldAction.Send -> if (!state.canSend) state else state.copy(text = "", reply = null, editing = false, files = emptyList())
-    FieldAction.Cancel -> state.copy(reply = null, editing = false)
+    is FieldAction.Edit -> state.copy(text = action.text, cursor = action.cursor)
+    FieldAction.Send -> if (!state.canSend) state else state.copy(text = "", reply = null, editing = null, files = emptyList())
+    FieldAction.Cancel -> state.copy(reply = null, editing = null)
     is FieldAction.Pick -> state.copy(suggestions = emptyList())
     is FieldAction.RemoveFile -> state.copy(files = state.files.filter { it.id != action.file })
     FieldAction.RemovePreview -> state.copy(fetchesPreview = false)
@@ -268,7 +269,7 @@ internal fun fieldAfter(state: FieldState.Open, action: FieldAction): FieldState
 }
 /** A field that takes what is typed. */
 @Composable
-private fun TypedField(name: String, start: FieldState.Open) {
+internal fun TypedField(name: String, start: FieldState.Open) {
     val model = keptModel<FieldState.Open, FieldAction>(start, name) { state, action -> fieldAfter(state, action) }
     val state by model.state.collectAsState()
     MessageField(state, model::send)
@@ -431,7 +432,7 @@ internal val components = Built(
                 MessageText(map.spans, {}, Modifier.semantics(mergeDescendants = true) {})
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { for (tag in Tag.entries) TagView(tag) }
                 val (all, showAll) = kept("all", false)
-                Reactions((recent + own).mapIndexed { at, emoji -> Reaction(emoji, at + 1, yours = at == 6) }, canReact = false, { if (it == MessageAction.ShowReactions) showAll(true) }, all = all)
+                Reactions((recent + ownEmoji).mapIndexed { at, emoji -> Reaction(emoji, at + 1, yours = at == 6) }, canReact = false, { if (it == MessageAction.ShowReactions) showAll(true) }, all = all)
             }
         },
         Fixture("K-2-rows:part=swipes") {
@@ -453,7 +454,7 @@ internal val components = Built(
                     listOf(
                         FileCard.Picture("loading", PictureRef("loading"), PictureState.Loading), FileCard.Picture("lost", PictureRef("lost"), PictureState.NotSaved),
                         FileCard.File("horn", Cast.Files.horn, "0:42 · 310 KB", FileState.Ready), FileCard.File("video", Cast.Files.video, "18 MB", FileState.CannotPlay), FileCard.File("recording", Cast.Files.recording, "212 MB", FileState.TooLarge),
-                        FileCard.File("gone", Cast.Files.oldMap, "2 MB", FileState.Gone), FileCard.Upload("sending", Cast.Files.sunset, PictureRef("sunset"), UploadStep.Uploading(0.5f)),
+                        FileCard.File("gone", Cast.Files.oldMap, "2 MB", FileState.Gone), FileCard.Upload("sending", Cast.Files.sunset, PictureRef("sunset"), UploadStep.Uploading(0.5f), isCleaned = true),
                     ),
                     {},
                 )
@@ -469,15 +470,15 @@ internal val components = Built(
                 TypedField("reply", open(Cast.Drafts.short).copy(reply = ReplyLine.To(Cast.mira.name, excerptOf(Cast.Messages.sendTheMap))))
                 MessageField(open().copy(slowFor = "0:42"), {})
                 MessageField(FieldState.Closed(FieldClosed.Paused(TrustStop.PersonChanged(Cast.mira.name))), {})
-                TypedField("editing", open(Cast.Messages.shields).copy(editing = true))
+                TypedField("editing", open(Cast.Messages.shields).copy(editing = Editing.Open))
                 TypedField("near", open(Cast.Drafts.nearTheLimit, FieldPlace.Person(Cast.mira.name)).copy(left = 120))
                 TypedField("over", open(Cast.Drafts.overTheLimit, FieldPlace.Person(Cast.mira.name)).copy(left = -86))
-                TypedField("mention", open(Cast.Drafts.mention).copy(suggestions = listOf(Suggestion.Someone(mira), Suggestion.Everyone, Suggestion.Channel(Cast.Channels.general), Suggestion.OfEmoji(own.first()))))
+                TypedField("mention", open(Cast.Drafts.mention).copy(suggestions = listOf(Suggestion.Someone(mira), Suggestion.Everyone, Suggestion.Channel(Cast.Channels.general), Suggestion.OfEmoji(ownEmoji.first()))))
                 TypedField("preview", open(Cast.Links.map, FieldPlace.Thread).copy(fetchesPreview = true))
                 TypedField("files", open(Cast.Messages.hereTheyAre, FieldPlace.Room(Cast.Rooms.lounge)).copy(files = listOf(
-                    FileCard.Upload("one", Cast.Files.map, PictureRef("map"), UploadStep.Uploading(0.5f)), FileCard.Upload("two", Cast.Files.sunset, PictureRef("sunset"), UploadStep.Failed(Cast.Technical.otherError)),
+                    FileCard.Upload("one", Cast.Files.map, PictureRef("map"), UploadStep.Uploading(0.5f), isCleaned = true), FileCard.Upload("two", Cast.Files.sunset, PictureRef("sunset"), UploadStep.Failed(Cast.Technical.otherError), isCleaned = true),
                     FileCard.Upload("three", Cast.Files.tooLarge, null, UploadStep.TooLarge()), FileCard.Upload("four", Cast.Files.plan, null, UploadStep.Ready("1.2 MB")),
-                    FileCard.Upload("five", Cast.Files.horn, null, UploadStep.Paused), FileCard.Upload("six", Cast.Files.oldMap, PictureRef("old"), UploadStep.Waiting),
+                    FileCard.Upload("five", Cast.Files.horn, null, UploadStep.Paused), FileCard.Upload("six", Cast.Files.oldMap, PictureRef("old"), UploadStep.Waiting, isCleaned = true),
                 )))
                 MessageField(FieldState.Closed(FieldClosed.ReadOnly(Cast.Channels.announcements)), {})
                 MessageField(FieldState.Closed(FieldClosed.MayNotWrite(Cast.Channels.officers)), {})
@@ -489,7 +490,7 @@ internal val components = Built(
         Fixture("K-3-messages:part=attach") { WithSheet(Words.dEAAttach()) { close -> AttachSheet({}, close) } },
         Fixture("K-3-messages:part=emoji") {
             WithSheet(Words.shellComposerEmoji()) { close ->
-                val model = keptModel<EmojiPickerState, EmojiPickerAction>(EmojiPickerState("", EmojiTab.Server, Cast.midgard.name, listOf(EmojiGroup(null, Cast.pickerEmoji.map { Emoji.Sign(it, it) } + own))), "picker") { state, action ->
+                val model = keptModel<EmojiPickerState, EmojiPickerAction>(EmojiPickerState("", EmojiTab.Server, Cast.midgard.name, listOf(EmojiGroup(null, Cast.pickerEmoji.map { Emoji.Sign(it, it) } + ownEmoji))), "picker") { state, action ->
                     when (action) { is EmojiPickerAction.Search -> state.copy(query = action.query); is EmojiPickerAction.ShowTab -> state.copy(tab = action.tab); is EmojiPickerAction.Pick -> state }
                 }
                 val state by model.state.collectAsState()

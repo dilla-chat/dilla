@@ -221,8 +221,10 @@ private fun ToNewest(list: LazyListState, rows: List<ConversationRow>, isDown: B
     val seen = remember { mutableStateOf(newest) }
     if (isDown) SideEffect { seen.value = newest }
     val isFar by remember(list, rows) { derivedStateOf { list.seenOf(rows).run { row >= ROWS_AWAY || hidden > list.layoutInfo.viewportSize.height / 2 } } }
-    val isAway = isFar || !isDown && seen.value != newest
-    if (!isAway) return
+    // Over the few lines that the keyboard leaves it would hide what one reads.
+    val least = with(LocalDensity.current) { (Sizes.touchTarget * 3).roundToPx() }
+    val hasRoom by remember(list) { derivedStateOf { list.layoutInfo.viewportSize.height >= least } }
+    if (!hasRoom || !isFar && (isDown || seen.value == newest)) return
     val scope = rememberCoroutineScope()
     val shape = RoundedCornerShape(Sizes.touchTarget / 2)
     FlowRow(

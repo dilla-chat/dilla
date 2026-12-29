@@ -518,6 +518,28 @@
         }
       }
     },
+    "4_5.blocked_open_settings": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "blocked · open Settings"
+          }
+        }
+      }
+    },
+    "4_5.camera_is_blocked": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The camera is blocked. Allow Dilla to use the camera in the system settings, or choose from your photos."
+          }
+        }
+      }
+    },
     "4_5.dilla_may_not_reach_your": {
       "extractionState": "manual",
       "localizations": {
@@ -3957,6 +3979,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "blocked · open Settings"
+          }
+        }
+      }
+    },
+    "e.change_not_saved": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your change was not saved."
+          }
+        }
+      }
+    },
+    "e.change_not_saved_code": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your change was not saved (%1$@)."
           }
         }
       }
@@ -9318,6 +9362,17 @@
         }
       }
     },
+    "shell.message.saving": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "saving…"
+          }
+        }
+      }
+    },
     "shell.moderation.done": {
       "extractionState": "manual",
       "localizations": {
@@ -9457,6 +9512,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "Remove %1$@"
+          }
+        }
+      }
+    },
+    "shell.tray.tooMany": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A message carries at most 10 files."
           }
         }
       }

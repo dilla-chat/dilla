@@ -378,8 +378,7 @@ fun Question(title: String, text: String, main: SheetAction, other: SheetAction?
         DillaText(text, Type.interfaceLarge, Modifier.padding(bottom = Sizes.sheetPaddingHorizontal).then(if (tells) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier), Dilla.colors.textQuiet)
         if (wrong != null) FieldError(wrong, Modifier.padding(bottom = Sizes.sheetPaddingHorizontal))
         DillaButton(main.text, main.onClick, kind = if (main.danger) ButtonKind.Danger else ButtonKind.Main, enabled = main.enabled, busy = busy, saysBusy = true)
-        if (other != null && otherIsBusy) DillaButton(other.text, other.onClick, Modifier.padding(top = Sizes.rowPreviewGap), ButtonKind.Danger, busy = true, saysBusy = true)
-        else if (other != null) TextButton(other.text, other.onClick, Modifier.padding(top = Sizes.rowPreviewGap).fillMaxWidth(), quiet = true, enabled = !busy, danger = other.danger)
+        if (other != null) TextButton(other.text, other.onClick, Modifier.padding(top = Sizes.rowPreviewGap).fillMaxWidth(), quiet = true, enabled = !busy, danger = other.danger, busy = otherIsBusy)
     }
 }
 

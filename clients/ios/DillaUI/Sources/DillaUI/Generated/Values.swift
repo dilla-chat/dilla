@@ -753,6 +753,8 @@ public enum Sizes {
   public static let icMentionUnderline: CGFloat = 2
   /// Read from T-414. At the left of a selected row or message, with an outline of 1.
   public static let icSelectedEdge: CGFloat = 3
+  /// Read from States-48-1.
+  public static let trayThumbnail: CGFloat = 40
   /// Read from K-3-messages.
   public static let trayTileWidth: CGFloat = 104
   /// Read from K-3-messages.

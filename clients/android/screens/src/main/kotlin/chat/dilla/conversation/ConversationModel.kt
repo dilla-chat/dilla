@@ -1,17 +1,22 @@
 package chat.dilla.conversation
 
+import chat.dilla.components.AttachFrom
 import chat.dilla.model.CallBar
 import chat.dilla.model.CallBarAction
 import chat.dilla.model.ConnectionLine
+import chat.dilla.model.EmojiPickerAction
+import chat.dilla.model.EmojiPickerState
 import chat.dilla.model.FieldAction
 import chat.dilla.model.FieldState
 import chat.dilla.model.MessageAction
 import chat.dilla.model.MessageRow
 import chat.dilla.model.Person
+import chat.dilla.model.RemoteId
 import chat.dilla.model.printed
 
-/** A channel, a conversation with people, or a thread. */
+/** A channel, a conversation with people, or a thread. [id]: which one. With another id the page begins anew, and nothing of the one before stays on it: two can have the same name. */
 data class ConversationState(
+    val id: RemoteId,
     val place: Place,
     val content: Content,
     val field: FieldState,
@@ -19,6 +24,7 @@ data class ConversationState(
     val callBar: CallBar? = null,
     val typing: Typing? = null,
     val news: News? = null,
+    val sheet: ConversationSheet? = null,
 ) {
     /** Without a connection nobody can be seen typing. */
     val seenTyping: Typing? get() = typing.takeIf { connection == null }
@@ -85,6 +91,16 @@ sealed interface Typing {
     data object Many : Typing
 }
 
+/** What lies over the conversation. The field keeps what stands in it. */
+sealed interface ConversationSheet {
+    /** Not [cameraIsOpen]: the person has refused it. */
+    data class Attach(val cameraIsOpen: Boolean = true) : ConversationSheet
+    /** [size] is over what a message takes, finished short text. [smaller]: how large a smaller version would be; null if none can be made. */
+    data class TooLarge(val file: String, val name: String, val size: String, val smaller: String?) : ConversationSheet { override fun toString() = printed(name, size) }
+    /** Every emoji, for a reaction to the message [id]. */
+    data class PickEmoji(val id: String, val state: EmojiPickerState) : ConversationSheet { override fun toString() = printed(state, id = id) }
+}
+
 sealed interface ConversationAction {
     data object Back : ConversationAction
     data object OpenThreads : ConversationAction
@@ -101,6 +117,13 @@ sealed interface ConversationAction {
     data class AtNewest(val isThere: Boolean) : ConversationAction
     data class Act(val id: String, val action: MessageAction) : ConversationAction
     data class Field(val action: FieldAction) : ConversationAction
+    data object CloseSheet : ConversationAction
+    data class Attach(val from: AttachFrom) : ConversationAction
+    /** The page of the phone's settings where the camera is allowed. */
+    data object OpenSettings : ConversationAction
+    /** A smaller version of the file in [ConversationSheet.TooLarge]. Closing that sheet leaves the file out. */
+    data class SendSmaller(val file: String) : ConversationAction
+    data class OfEmoji(val action: EmojiPickerAction) : ConversationAction
     data class OpenNews(val id: String) : ConversationAction
     /** Its time is over, or it was swiped away. */
     data class NewsGone(val id: String) : ConversationAction

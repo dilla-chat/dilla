@@ -49,8 +49,8 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
-import chat.dilla.components.PhoneHeader
 import chat.dilla.components.BottomSheet
+import chat.dilla.components.ButtonKind
 import chat.dilla.components.CallBarView
 import chat.dilla.components.ChannelRow
 import chat.dilla.components.DillaButton
@@ -62,8 +62,11 @@ import chat.dilla.components.MemberRow
 import chat.dilla.components.MessageField
 import chat.dilla.components.MessageSheet
 import chat.dilla.components.MessageView
+import chat.dilla.components.PhoneHeader
+import chat.dilla.components.Question
 import chat.dilla.components.RoomPerson
 import chat.dilla.components.ServerList
+import chat.dilla.components.SheetAction
 import chat.dilla.components.SheetOver
 import chat.dilla.components.SheetSize
 import chat.dilla.components.SwitchRow
@@ -125,6 +128,33 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(qualifiers = "w412dp-h915dp-xhdpi")
 class ComponentTest : OnStage() {
+    /** A reader stands on the button that was pressed, and stays there while it is on its way and after. */
+    @Test fun aButtonThatTurnsBusyStaysTheSame() {
+        var busy by mutableStateOf(false)
+        var other by mutableStateOf(false)
+        show {
+            SheetOver({ Question("Forget it?", "It is gone then.", SheetAction("Keep", enabled = !other) {}, SheetAction("Forget", danger = true) {}, {}, busy = busy, otherIsBusy = other) }) {}
+        }
+        fun at(text: String) = compose.onNodeWithText(text).fetchSemanticsNode().id
+        val (main, second) = at("Keep") to at("Forget")
+        busy = true; compose.waitForIdle()
+        assertEquals("the main one, busy", main to second, at("Keep") to at("Forget"))
+        busy = false; other = true; compose.waitForIdle()
+        assertEquals("the other one, busy", main to second, at("Keep") to at("Forget"))
+        other = false; compose.waitForIdle()
+        assertEquals("both, after it", main to second, at("Keep") to at("Forget"))
+    }
+
+    /** The wide button of a form, also with its arrow. */
+    @Test fun aFormsButtonThatTurnsBusyStaysTheSame() {
+        var busy by mutableStateOf(false)
+        show { Column { for (kind in ButtonKind.entries) DillaButton(kind.name, {}, kind = kind, busy = busy, arrow = !busy) } }
+        fun all() = ButtonKind.entries.map { compose.onNodeWithText(it.name).fetchSemanticsNode().id }
+        val before = all()
+        busy = true; compose.waitForIdle()
+        assertEquals(before, all())
+    }
+
     /** A name under a title may end in "…", after two lines. A sentence there never does. */
     @Test fun aLongNameUnderATitleTakesTwoLinesAtMost() {
         val long = "The very long name of a server whose people like long names ".repeat(3).trim()

@@ -243,6 +243,16 @@ object Words {
     fun s44ForgettingClearsWhatDillaSaved(instance: String): String =
         stringResource(R.string.s4_4_forgetting_clears_what_dilla_saved, instance)
 
+    /** blocked · open Settings */
+    @Composable
+    fun s45BlockedOpenSettings(): String =
+        stringResource(R.string.s4_5_blocked_open_settings)
+
+    /** The camera is blocked. Allow Dilla to use the camera in the system settings, or choose from your photos. */
+    @Composable
+    fun s45CameraIsBlocked(): String =
+        stringResource(R.string.s4_5_camera_is_blocked)
+
     /** Dilla may not reach your home network */
     @Composable
     fun s45DillaMayNotReachYour(): String =
@@ -1802,6 +1812,16 @@ object Words {
     @Composable
     fun eBlockedOpenSettings(): String =
         stringResource(R.string.e_blocked_open_settings)
+
+    /** Your change was not saved. */
+    @Composable
+    fun eChangeNotSaved(): String =
+        stringResource(R.string.e_change_not_saved)
+
+    /** Your change was not saved ({code}). */
+    @Composable
+    fun eChangeNotSavedCode(code: String): String =
+        stringResource(R.string.e_change_not_saved_code, code)
 
     /** This file is larger than {instance} allows. */
     @Composable
@@ -4113,6 +4133,11 @@ object Words {
     fun shellMessageRetry(): String =
         stringResource(R.string.shell_message_retry)
 
+    /** saving… */
+    @Composable
+    fun shellMessageSaving(): String =
+        stringResource(R.string.shell_message_saving)
+
     /** Done */
     @Composable
     fun shellModerationDone(): String =
@@ -4177,6 +4202,11 @@ object Words {
     @Composable
     fun shellTrayRemove(name: String): String =
         stringResource(R.string.shell_tray_remove, name)
+
+    /** A message carries at most 10 files. */
+    @Composable
+    fun shellTrayTooMany(): String =
+        stringResource(R.string.shell_tray_tooMany)
 
     /** uploading */
     @Composable
