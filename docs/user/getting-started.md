@@ -936,8 +936,8 @@ Tick "I saved my recovery key somewhere safe", then press **I saved it**. That c
   - You can also close the app. Connect with the same invite link later, and Dilla asks then.
 - If the account was made and only the last part failed, the step says "Your account was made, but this device has not
   finished it yet." Press **Try again**. Nothing is lost, and you do not enter anything again.
-- If you tried more than once, Dilla tells you the name of the account before it goes on: "Your account was made as
-  {name}". Only one try counted. If your password is refused later, use the one from another try.
+- If it is not clear which of your tries made the account, Dilla tells you its name before it goes on: "Your account was
+  made as {name}". Only one try counted. If your password is refused later, use the one from another try.
 - **Start over** is also there while the account is in doubt or not finished. Use it if you no longer have the recovery
   key, if the instance is gone for good, or if another instance answers at its address. Dilla asks first, because only
   this device can finish the account. After you start over nobody can sign in to it, and its name may stay taken.

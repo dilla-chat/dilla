@@ -1361,7 +1361,7 @@ fn files_with(dir: &std::path::Path, text: &str) -> Vec<std::path::PathBuf> {
         if path.is_dir() {
             found.extend(files_with(&path, text));
         } else {
-            let bytes = std::fs::read(&path).unwrap_or_default();
+            let bytes = std::fs::read(&path).unwrap();
             if bytes.windows(text.len()).any(|w| w == text.as_bytes()) {
                 found.push(path);
             }
@@ -1379,9 +1379,8 @@ fn nothing_written_is_readable_on_the_disk(cx: &mut TestAppContext) {
     let two = TwoDevices::new("qf-readable");
     let data = two.cfg().data_dir.clone();
     let old = dilla_client::state::ChannelId([0xee; 16]);
-    dilla_client::prefs::Prefs::instance(&data)
-        .set(&format!("drafts.{}", old.hex()), &"zebra of an older app")
-        .unwrap();
+    let older_app = format!(r#"{{"drafts.{}": "zebra of an older app"}}"#, old.hex());
+    std::fs::write(data.join("prefs.json"), older_app).unwrap();
     assert_eq!(
         files_with(&two.root(), MARK).len(),
         1,

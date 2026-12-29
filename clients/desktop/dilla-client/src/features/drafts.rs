@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, params};
 
@@ -20,8 +20,10 @@ use crate::seams::{InstanceConfig, Keychain};
 use crate::state::{ChannelId, MessageId};
 use crate::store::{StoreError, open_side_connection};
 
-const SCHEMA: &str =
-    "CREATE TABLE IF NOT EXISTS unsent_texts (key TEXT PRIMARY KEY, text TEXT NOT NULL)";
+/// The second table has what was moved from an older app's file, as it stood there, until the file let go of it.
+const SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS unsent_texts (key TEXT PRIMARY KEY, text TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS moved_texts (key TEXT PRIMARY KEY, text TEXT NOT NULL)";
 
 pub(super) const CHANNEL: &str = "drafts.";
 const THREAD: &str = "threads.draft.";
@@ -35,7 +37,7 @@ const FLUSH: Duration = Duration::from_secs(3);
 type Texts = BTreeMap<String, String>;
 
 /// Whether `key` is one of this area, in the table and in an old `prefs.json`.
-fn is_own(key: &str) -> bool {
+pub(crate) fn is_own(key: &str) -> bool {
     [CHANNEL, THREAD, super::sending::PREFIX]
         .iter()
         .any(|prefix| key.starts_with(prefix))
@@ -136,6 +138,7 @@ impl Kept {
     fn over(mut conn: Connection, prefs: &Prefs) -> rusqlite::Result<Self> {
         conn.execute_batch(SCHEMA)?;
         adopt(&mut conn, prefs)?;
+        let old = OldFile::unless_gone(prefs, &conn);
         let drafts = Drafts::default();
         {
             let mut state = drafts.0.state();
@@ -148,7 +151,7 @@ impl Kept {
         std::thread::Builder::new()
             .name("dilla-drafts".into())
             .spawn(move || {
-                write_changes(&shared, conn);
+                write_changes(&shared, conn, old);
                 drop(hold);
             })
             .expect("a thread starts");
@@ -163,9 +166,12 @@ impl Drafts {
     pub fn stored(cfg: &InstanceConfig, kc: &dyn Keychain) -> Vec<(String, String)> {
         let there = cfg.data_dir.join(crate::store::DB_FILE).exists();
         let texts = there.then(|| open_side_connection(cfg, kc).ok()).flatten();
-        let mut texts = texts.and_then(|conn| read(&conn).ok()).unwrap_or_default();
+        let read = |conn: Connection| Some((read(&conn).ok()?, moved(&conn).unwrap_or_default()));
+        let (mut texts, moved) = texts.and_then(read).unwrap_or_default();
         for (key, text) in left_in(&Prefs::instance(&cfg.data_dir)) {
-            texts.entry(key).or_insert(text);
+            if moved.get(&key) != Some(&text) {
+                texts.entry(key).or_insert(text);
+            }
         }
         texts.into_iter().collect()
     }
@@ -240,20 +246,77 @@ impl Drafts {
     }
 }
 
+/// The file of an older app that could not be rewritten yet.
+struct OldFile {
+    prefs: Prefs,
+    pause: Duration,
+    next: Instant,
+}
+
+impl OldFile {
+    /// Takes the texts out of `prefs`, which the store has; `None` when that is done.
+    fn unless_gone(prefs: &Prefs, conn: &Connection) -> Option<Self> {
+        let old = Self {
+            prefs: prefs.clone(),
+            pause: RETRY,
+            next: Instant::now() + RETRY,
+        };
+        let left = !old.let_go(conn);
+        if left {
+            log::warn!(
+                "drafts: the unsent text of an older app is still in the preferences file; it is tried again"
+            );
+        }
+        left.then_some(old)
+    }
+
+    /// Whether the file has none of the texts any more. Then what is noted of them goes too: text that an older app puts
+    /// there later is new.
+    fn let_go(&self, conn: &Connection) -> bool {
+        self.prefs.forget(is_own).is_ok()
+            && moved(conn)
+                .is_ok_and(|m| m.is_empty() || conn.execute("DELETE FROM moved_texts", []).is_ok())
+    }
+
+    /// Tries again, each time after twice the pause. `None` when it is done.
+    fn again(mut self, conn: &Connection) -> Option<Self> {
+        if self.let_go(conn) {
+            log::info!("drafts: the preferences file has no unsent text any more");
+            return None;
+        }
+        self.pause *= 2;
+        self.next = Instant::now() + self.pause;
+        Some(self)
+    }
+}
+
 /// The writer's thread: writes what changed until the client lets go. Then it tries once more what is left.
-fn write_changes(shared: &Shared, mut conn: Connection) {
+fn write_changes(shared: &Shared, mut conn: Connection, mut old: Option<OldFile>) {
+    let mut failing = false;
     let mut state = shared.state();
     loop {
-        while state.unwritten.is_empty() && state.writes {
-            state.tried = state.changes;
-            shared.tried.notify_all();
-            state = shared
-                .wake
-                .wait(state)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(file) = old.take_if(|f| f.next <= Instant::now()) {
+            drop(state);
+            old = file.again(&conn);
+            state = shared.state();
         }
         if state.unwritten.is_empty() {
-            return;
+            if !state.writes {
+                return;
+            }
+            state.tried = state.changes;
+            shared.tried.notify_all();
+            state = match &old {
+                Some(file) => {
+                    let pause = file.next.saturating_duration_since(Instant::now());
+                    let waited = shared.wake.wait_timeout(state, pause);
+                    waited.unwrap_or_else(std::sync::PoisonError::into_inner).0
+                }
+                None => {
+                    (shared.wake.wait(state)).unwrap_or_else(std::sync::PoisonError::into_inner)
+                }
+            };
+            continue;
         }
         let (keys, changes) = (std::mem::take(&mut state.unwritten), state.changes);
         let texts: Vec<_> = keys
@@ -265,8 +328,14 @@ fn write_changes(shared: &Shared, mut conn: Connection) {
         state = shared.state();
         state.tried = changes;
         shared.tried.notify_all();
-        if written.is_err() {
-            log::warn!("drafts: unsent text could not be written to the store");
+        if written.is_ok() && failing {
+            log::info!("drafts: the store takes unsent text again");
+        }
+        let before = std::mem::replace(&mut failing, written.is_err());
+        if failing {
+            if !before {
+                log::warn!("drafts: unsent text could not be written to the store");
+            }
             state.unwritten.extend(keys);
             if !state.writes {
                 return;
@@ -282,6 +351,11 @@ fn write_changes(shared: &Shared, mut conn: Connection) {
 
 fn write(conn: &mut Connection, texts: &[(String, Option<String>)]) -> rusqlite::Result<()> {
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    put(&tx, texts)?;
+    tx.commit()
+}
+
+fn put(tx: &Connection, texts: &[(String, Option<String>)]) -> rusqlite::Result<()> {
     for (key, text) in texts {
         match text {
             Some(text) => tx.execute(
@@ -291,11 +365,20 @@ fn write(conn: &mut Connection, texts: &[(String, Option<String>)]) -> rusqlite:
             None => tx.execute("DELETE FROM unsent_texts WHERE key = ?1", [key])?,
         };
     }
-    tx.commit()
+    Ok(())
 }
 
 fn read(conn: &Connection) -> rusqlite::Result<Texts> {
-    let mut rows = conn.prepare("SELECT key, text FROM unsent_texts")?;
+    texts_of(conn, "SELECT key, text FROM unsent_texts")
+}
+
+/// What was moved from an older app's file that did not let go of it yet.
+fn moved(conn: &Connection) -> rusqlite::Result<Texts> {
+    texts_of(conn, "SELECT key, text FROM moved_texts")
+}
+
+fn texts_of(conn: &Connection, query: &str) -> rusqlite::Result<Texts> {
+    let mut rows = conn.prepare(query)?;
     let rows = rows.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
     rows.collect()
 }
@@ -307,31 +390,30 @@ fn left_in(prefs: &Prefs) -> Vec<(String, String)> {
     texts
 }
 
-/// Moves what an older app kept in `prefs` to the store. The file lets go of it only once the store has it, so a stop in
-/// between leaves it in both, and the next start then finds it there. The file can also hold other text for a key: somebody
+/// Moves what an older app kept in `prefs` to the store, and notes it there: while the file still has it, a later start
+/// knows it and does not bring back what was sent or changed since. The file can also hold other text for a key: somebody
 /// went back to the older app for a while. Both are kept then.
 fn adopt(conn: &mut Connection, prefs: &Prefs) -> rusqlite::Result<()> {
-    let texts = read(conn)?;
-    let moved: Vec<_> = left_in(prefs)
-        .into_iter()
-        .filter_map(|(key, text)| match texts.get(&key) {
-            Some(there) if there.contains(&text) => None,
-            Some(there) => {
-                let both = super::sending::before(there, &text);
-                Some((key, Some(both)))
-            }
-            None => Some((key, Some(text))),
-        })
-        .collect();
-    if !moved.is_empty() {
-        write(conn, &moved)?;
+    let moved = moved(conn)?;
+    let mut old = left_in(prefs);
+    old.retain(|(key, text)| moved.get(key) != Some(text));
+    if old.is_empty() {
+        return Ok(());
     }
-    if prefs.forget(is_own).is_err() {
-        log::warn!(
-            "drafts: the unsent text of an older app could not be removed from the preferences"
-        );
+    let mut texts = read(conn)?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    for (key, text) in old {
+        tx.execute(
+            "INSERT OR REPLACE INTO moved_texts (key, text) VALUES (?1, ?2)",
+            params![key, text],
+        )?;
+        let whole = match texts.remove(&key) {
+            Some(there) if there != text => super::sending::before(&there, &text),
+            _ => text,
+        };
+        put(&tx, &[(key, Some(whole))])?;
     }
-    Ok(())
+    tx.commit()
 }
 
 #[cfg(test)]
@@ -358,12 +440,28 @@ mod tests {
             Kept::over(self.conn(), &Prefs::instance(self.dir.path())).unwrap()
         }
 
+        fn older_app_keeps(&self, key: &str, text: &str) {
+            let put = |file: &mut serde_json::Map<_, _>| file.insert(key.into(), text.into());
+            self.prefs.update(|file| drop(put(file))).unwrap();
+        }
+
         fn file(&self) -> String {
             std::fs::read_to_string(self.prefs.path()).unwrap_or_default()
         }
     }
 
     const A: ChannelId = ChannelId([0xa1; 16]);
+
+    /// The client lets go, and so does the store: the next one starts only then.
+    fn close(kept: Kept) {
+        let open = kept.open.clone();
+        drop(kept);
+        let deadline = Instant::now() + FLUSH;
+        while open.strong_count() > 0 {
+            assert!(Instant::now() < deadline, "the store is let go");
+            std::thread::yield_now();
+        }
+    }
 
     fn told(drafts: &Drafts) -> Vec<String> {
         drafts.all().into_iter().map(|(_, text)| text).collect()
@@ -377,16 +475,10 @@ mod tests {
         kept.drafts.set_channel(A, "half a thought");
         kept.drafts.set(thread_key(root), "a reply");
         assert!(kept.drafts.flush());
-        let open = kept.open.clone();
         // Whoever still has the texts does not hold the store.
         let late = kept.drafts.clone();
         kept.drafts.set_channel(A, "a thought");
-        drop(kept);
-        let deadline = std::time::Instant::now() + FLUSH;
-        while open.strong_count() > 0 {
-            assert!(std::time::Instant::now() < deadline, "the store is let go");
-            std::thread::yield_now();
-        }
+        close(kept);
         late.set_channel(A, "too late");
         assert!(!late.flush(), "said, and not waited for");
 
@@ -418,18 +510,18 @@ mod tests {
         let store = Store::new();
         let (draft, thread) = (channel_key(A), thread_key(MessageId([0xb2; 16])));
         let waits = format!("{}{}.0a", super::super::sending::PREFIX, A.hex());
-        let old = |prefs: &Prefs| {
-            prefs.set(&draft, &"typed").unwrap();
-            prefs.set(&thread, &"a reply").unwrap();
-            prefs.set(&waits, &"on its way").unwrap();
+        let old = || {
+            store.older_app_keeps(&draft, "typed");
+            store.older_app_keeps(&thread, "a reply");
+            store.older_app_keeps(&waits, "on its way");
         };
-        old(&store.prefs);
+        old();
         store.prefs.set("layout.sidebarWidth", &240).unwrap();
         let mut conn = store.conn();
         conn.execute_batch(SCHEMA).unwrap();
         adopt(&mut conn, &store.prefs).unwrap();
         // As if the app had stopped before the file was written, with a write of it under way.
-        old(&store.prefs);
+        old();
         let leftover = store.prefs.path().with_extension("json.tmp");
         std::fs::write(&leftover, "typed").unwrap();
 
@@ -444,22 +536,59 @@ mod tests {
         }
     }
 
-    /// Somebody went back to the older app, wrote there, and updated again: both texts are there.
+    /// Somebody went back to the older app, wrote there, and updated again: both texts are there, and what is changed then
+    /// stays changed.
     #[test]
-    fn text_from_a_visit_to_the_older_app_is_joined() {
+    fn text_from_the_older_app_is_joined_even_when_the_draft_contains_it() {
         let store = Store::new();
-        store.open().drafts.set_channel(A, "new");
-        store.prefs.set(&channel_key(A), &"old").unwrap();
+        store.open().drafts.set_channel(A, "see you at 8");
+        store.older_app_keeps(&channel_key(A), "at 8");
         for _ in 0..2 {
-            assert_eq!(store.open().drafts.channel(A), "new\n\nold");
+            assert_eq!(store.open().drafts.channel(A), "see you at 8\n\nat 8");
         }
+        store.open().drafts.set_channel(A, "see you");
+        assert_eq!(store.open().drafts.channel(A), "see you");
+    }
+
+    /// The old file cannot be written, as when another program has it open: what was sent or changed since does not come
+    /// back at a later start, and the file lets go of the texts as soon as it can be written.
+    #[test]
+    fn a_file_that_cannot_be_rewritten_brings_nothing_back() {
+        let store = Store::new();
+        store.older_app_keeps(&channel_key(A), "typed");
+        let in_the_way = store.prefs.path().with_extension("json.tmp");
+        std::fs::create_dir(&in_the_way).unwrap();
+        let kept = store.open();
+        assert_eq!(kept.drafts.channel(A), "typed");
+        kept.drafts.set_channel(A, "");
+        close(kept);
+        assert!(store.file().contains("typed"), "it could not be written");
+
+        let kept = store.open();
+        assert_eq!(kept.drafts.channel(A), "", "it was sent");
+        kept.drafts.set_channel(A, "newer");
+        close(kept);
+        let kept = store.open();
+        assert_eq!(kept.drafts.channel(A), "newer");
+
+        std::fs::remove_dir(&in_the_way).unwrap();
+        let deadline = Instant::now() + 10 * RETRY;
+        while store.file().contains("typed") {
+            assert!(Instant::now() < deadline, "it is tried again");
+            std::thread::yield_now();
+        }
+        close(kept);
+
+        // What the older app writes after that is new, also when it is the same.
+        store.older_app_keeps(&channel_key(A), "typed");
+        assert_eq!(store.open().drafts.channel(A), "newer\n\ntyped");
     }
 
     /// The store did not take the texts: the file keeps them.
     #[test]
     fn the_file_keeps_what_the_store_did_not_take() {
         let store = Store::new();
-        store.prefs.set(&channel_key(A), &"typed").unwrap();
+        store.older_app_keeps(&channel_key(A), "typed");
         let conn = store.conn();
         conn.execute_batch("CREATE TABLE unsent_texts (key TEXT PRIMARY KEY)")
             .unwrap();

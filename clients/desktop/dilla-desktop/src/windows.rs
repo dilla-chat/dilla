@@ -137,11 +137,11 @@ pub fn running_client(cx: &App, id: InstanceId) -> Option<Rc<Client>> {
         .and_then(|l| l.client.clone())
 }
 
-/// The app quits, asked or not: the store takes what was typed until now.
-pub fn flush_drafts(cx: &App) {
+/// The app quits, asked or not: the clients stop, and then the stores take what was typed until now.
+pub fn halt_clients(cx: &App) {
     for id in running_instances(cx) {
         if let Some(client) = running_client(cx, id) {
-            client.drafts().flush();
+            client.halt();
         }
     }
 }

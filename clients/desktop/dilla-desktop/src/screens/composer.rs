@@ -10,10 +10,10 @@
 //! read-only line (`.d-composer__notice`, 12.5px `--fg-2`); over it, the mention list; below it, the counter near the
 //! 4000-byte budget.
 //!
-//! What the composer keeps: a draft per channel in the instance's prefs (`drafts.<channel>`), written as the text changes
-//! and read back when the channel is shown again; the typing signal (an "on" while text is being written, an "off" when it
-//! is sent or emptied); the mention list (arrows, Tab and Enter choose, Escape closes); Up in an empty field edits the
-//! newest own message.
+//! What the composer keeps: a draft per channel in the instance's encrypted store ([`dilla_client::features::drafts`]),
+//! written as the text changes and read back when the channel is shown again; the typing signal (an "on" while text is
+//! being written, an "off" when it is sent or emptied); the mention list (arrows, Tab and Enter choose, Escape closes);
+//! Up in an empty field edits the newest own message.
 
 use std::time::Duration;
 
@@ -85,7 +85,7 @@ const SYMBOL_FALLBACK: &str = "DejaVu Sans";
 const FIELD_PAD: f32 = 5.0;
 const FIELD_MAX: f32 = 220.0;
 
-/// How long a change waits before the draft is written to the prefs.
+/// How long a change waits before the draft is kept.
 const DRAFT_DELAY: Duration = Duration::from_millis(400);
 
 /// The rows the field grows to before it scrolls.

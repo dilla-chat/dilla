@@ -277,7 +277,7 @@ pub struct AppView {
     /// Package 10d: the failure splash's reset confirmation is open.
     boot_confirming: bool,
     /// The messages an ended client still had to send, with its instance: a new client of it can send them again.
-    unsent_messages: Option<(InstanceId, Vec<boot::Unsent>)>,
+    unsent_messages: Option<(InstanceId, Drafts, Vec<boot::Unsent>)>,
     /// The unsent text the failure splash offers to copy, and whether it was copied a moment ago. Only while it shows.
     unsent: Option<String>,
     unsent_copied: bool,
@@ -1303,12 +1303,14 @@ impl AppView {
             boot::StartFailure::Revoked | boot::StartFailure::HostRestored
         );
         self.unsent = forgets
-            .then(|| Drafts::stored(&cfg, self.launch.keychain.as_ref()))
-            .and_then(|kept| {
-                let of_this = self.unsent_messages.iter().filter(|(id, _)| *id == cfg.id);
-                let messages: Vec<_> = of_this.flat_map(|(_, m)| m.clone()).collect();
-                boot::unsent_text(kept, &messages)
-            });
+            .then(|| match &self.unsent_messages {
+                // Also what the store did not take.
+                Some((id, drafts, messages)) if *id == cfg.id => {
+                    boot::unsent_text(drafts.all(), messages)
+                }
+                _ => boot::unsent_text(Drafts::stored(&cfg, self.launch.keychain.as_ref()), &[]),
+            })
+            .flatten();
         self.unsent_copied = false;
         self.screen = Screen::Fatal(error, cfg);
         self.fit_window(window, cx);
@@ -1382,7 +1384,7 @@ impl AppView {
         );
         // Before the views go.
         let messages = self.unsent_in(&client.state().borrow().clone(), cx);
-        self.unsent_messages = Some((cfg.id, messages));
+        self.unsent_messages = Some((cfg.id, client.drafts().clone(), messages));
         // Not waited for: the server may never answer. The call's media goes with the views, below.
         drop(crate::screens::voice::leave_call(&client, cx));
         self.release(&client, window, cx);

@@ -109,6 +109,10 @@ impl Prefs {
             !names_a_secret(key),
             "preference {key:?} names a secret: secrets go to the keychain, never to prefs"
         );
+        debug_assert!(
+            !crate::features::drafts::is_own(key),
+            "preference {key:?} is what a person wrote: that goes to the encrypted store"
+        );
         let value = serde_json::to_value(v).map_err(|e| PrefsError::Encode(e.to_string()))?;
         self.update(|map| {
             map.insert(key.to_owned(), value);
@@ -122,10 +126,20 @@ impl Prefs {
         })
     }
 
-    /// Removes every key that `of` names, also from what a write that never ended left beside the file.
+    /// Removes every key that `of` names, also from what a write that never ended left beside the file. `Ok` when the
+    /// disk has it so, and a power cut cannot bring the old file back.
     pub(crate) fn forget(&self, of: impl Fn(&str) -> bool) -> Result<(), PrefsError> {
-        if read(&self.path).keys().any(|key| of(key)) {
-            return self.update(|map| map.retain(|key, _| !of(key)));
+        let io = |e: std::io::Error| PrefsError::Io(e.to_string());
+        if load(&self.path).map_err(io)?.keys().any(|key| of(key)) {
+            self.update(|map| map.retain(|key, _| !of(key)))?;
+            let file = std::fs::OpenOptions::new().write(true).open(&self.path);
+            file.and_then(|f| f.sync_all()).map_err(io)?;
+            #[cfg(unix)]
+            if let Some(dir) = self.path.parent() {
+                let dir = std::fs::File::open(dir);
+                dir.and_then(|d| d.sync_all()).map_err(io)?;
+            }
+            return Ok(());
         }
         match std::fs::remove_file(self.unfinished()) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
@@ -145,7 +159,7 @@ impl Prefs {
         let _write = WRITE
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut map = read(&self.path);
+        let mut map = load(&self.path).map_err(|e| PrefsError::Io(e.to_string()))?;
         f(&mut map);
         let bytes = serde_json::to_vec_pretty(&Value::Object(map.clone()))
             .map_err(|e| PrefsError::Encode(e.to_string()))?;
@@ -164,14 +178,20 @@ impl Prefs {
 }
 
 fn read(path: &Path) -> Map<String, Value> {
-    std::fs::read(path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        .and_then(|v| match v {
-            Value::Object(map) => Some(map),
-            _ => None,
-        })
-        .unwrap_or_default()
+    load(path).unwrap_or_default()
+}
+
+/// What the file holds; empty when there is none or it is broken. An error when it is there and cannot be read now:
+/// whoever writes it then would drop all that it holds.
+fn load(path: &Path) -> std::io::Result<Map<String, Value>> {
+    let bytes = match std::fs::read(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),
+        read => read?,
+    };
+    Ok(match serde_json::from_slice(&bytes) {
+        Ok(Value::Object(map)) => map,
+        _ => Map::new(),
+    })
 }
 
 /// Whether a preference key names a secret: one of its words (split at `.`, `_`, `-` and lower-to-upper case changes)
@@ -438,6 +458,16 @@ mod tests {
     }
 
     /// R21: no value reaches the preferences' Debug output.
+    /// A file that is there and cannot be read is not taken for an empty one: nothing says that a key is gone from it.
+    #[test]
+    fn a_file_that_cannot_be_read_has_forgotten_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let prefs = Prefs::instance(dir.path());
+        assert!(prefs.forget(|_| true).is_ok(), "there is none");
+        std::fs::create_dir(prefs.path()).unwrap();
+        assert!(prefs.forget(|_| true).is_err());
+    }
+
     #[test]
     fn a_value_stays_out_of_debug() {
         let dir = scratch("debug");
